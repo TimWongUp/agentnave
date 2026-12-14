@@ -10,10 +10,12 @@
 
 ## 版本 PR 同步清单（单 PR 内同步）
 
+同一候选的运行代码已核实且未变化时，无需重复安装，门控不变。
+
 1. **版本号**（严格递增稳定 `MAJOR.MINOR.PATCH`，一致性由自动化测试与 CI 强校验）：`pyproject.toml`、`src/agentnave/__init__.py`、`apps/tray/Cargo.toml`。
 2. **锁文件**：`uv.lock`（`uv lock`）、`apps/tray/Cargo.lock`。
 3. **文档与更新日志**：
-   - `docs/releases/v<version>.md`（非空，且含 `## 升级` 节——CI 从该节截断生成应用内更新说明）。
+   - `docs/releases/v<version>.md`（标题可选；正文非空；`## 升级` 独立成节。应用内只显示去掉可选标题、该节之前的正文，关键风险写在这段正文；`## 升级` 放详细步骤）。
    - `docs/installation.md`、`README.md`、`README.en.md`、`docs/linux-headless.md` 中的版本示例与升级说明。
 
 ## 失败恢复

@@ -1,16 +1,17 @@
 use super::{
-    BotConfig, BotRoomConfig, BotRoomsFile, BotsFile, Provider, RoomKind, STEWARD_BOT_ID, absolute,
-    short, slug, team, trim, validate, validate_rooms,
+    BotConfig, BotRoomConfig, BotRoomsFile, BotSkillRef, BotsFile, PERSONA_FILENAME, Provider,
+    STEWARD_BOT_ID, short, skills, slug, team, trim, validate, validate_rooms,
 };
 use crate::accounts::Kind;
 use crate::data_files::{create_private_dir, write_atomic};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 pub(crate) const BOTS_FILE: &str = "bots.json";
 pub(crate) const ROOMS_FILE: &str = "bot-rooms.json";
@@ -37,7 +38,10 @@ Omit credentials, payment card numbers, and any other secrets.";
 
 static WRITING: Mutex<()> = Mutex::new(());
 
-pub(super) fn writing() -> MutexGuard<'static, ()> {
+/// The store's write lock. It also serializes every change of the specialist or the general
+/// memory root, and is always taken before `memory::sync_lock` and the settings write lock, so
+/// two root changes can never both pass their overlap checks.
+pub(crate) fn writing() -> MutexGuard<'static, ()> {
     WRITING.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
@@ -58,6 +62,13 @@ impl StoreError {
     pub fn not_found(message: impl Into<String>) -> Self {
         Self {
             status: 404,
+            message: message.into(),
+        }
+    }
+
+    pub fn gone(message: impl Into<String>) -> Self {
+        Self {
+            status: 410,
             message: message.into(),
         }
     }
@@ -85,14 +96,9 @@ pub(crate) fn default_bots_root_in(home: &Path) -> PathBuf {
     home.join(BOTS_ROOT_DIR)
 }
 
-/// A Bot's home under the Bot root, always `~/.agentnave-bots/<id>` (ADR-0152 §1).
+/// A Bot's home under the specialist root: `<root>/<id>` (ADR-0152 §1, ADR-0153).
 pub(crate) fn bot_home(bots_root: &Path, id: &str) -> PathBuf {
     bots_root.join(id)
-}
-
-/// The Bot's home for a user home directory, its legacy `dir` included.
-pub(crate) fn bot_dir(home: &Path, bot: &BotConfig) -> PathBuf {
-    bot.home(&default_bots_root_in(home))
 }
 
 pub(crate) fn plain_entry(meta: &fs::Metadata) -> bool {
@@ -210,15 +216,19 @@ pub(crate) fn dirs_same(a: &Path, b: &Path) -> bool {
     !sa.is_empty() && sa == sb
 }
 
-fn check_no_escaping_symlinks(path: &Path, home: &Path) -> Result<(), String> {
+/// Refuse a Bot home (or the specialist root itself) that is a link or is reached through one.
+pub(crate) fn check_no_escaping_symlinks(
+    path: &Path,
+    home: &Path,
+    bots_root: &Path,
+) -> Result<(), String> {
     if let Ok(meta) = fs::symlink_metadata(path)
         && (!plain_entry(&meta) || !meta.is_dir())
     {
         return Err("Bot 目录不能是符号链接或非目录".into());
     }
-    let bots_root = default_bots_root_in(home);
-    if path.starts_with(&bots_root)
-        && let Ok(meta) = fs::symlink_metadata(&bots_root)
+    if path.starts_with(bots_root)
+        && let Ok(meta) = fs::symlink_metadata(bots_root)
         && (!plain_entry(&meta) || !meta.is_dir())
     {
         return Err("Bot 根目录不能是符号链接".into());
@@ -308,6 +318,7 @@ pub(crate) fn read_bots(root: &Path) -> Result<BotsFile, StoreError> {
         Err(err) if err.kind() == ErrorKind::NotFound => {
             return Ok(BotsFile {
                 version: 1,
+                root: None,
                 steward_enabled: true,
                 bots: Vec::new(),
             });
@@ -350,20 +361,6 @@ pub(super) fn save_bots_doc(root: &Path, doc: &BotsFile) -> Result<(), StoreErro
     write_atomic(root, BOTS_FILE, &value).map_err(StoreError::internal)
 }
 
-fn validate_rooms_doc(doc: &BotRoomsFile) -> Result<Value, StoreError> {
-    let value = serde_json::to_value(doc)
-        .map_err(|err| StoreError::internal(format!("序列化 {ROOMS_FILE} 失败：{err}")))?;
-    let raw = serde_json::to_string_pretty(&value)
-        .map_err(|err| StoreError::internal(format!("序列化 {ROOMS_FILE} 失败：{err}")))?;
-    validate_rooms(&raw).map_err(StoreError::bad_request)?;
-    Ok(value)
-}
-
-fn save_rooms_doc(root: &Path, doc: &BotRoomsFile) -> Result<(), StoreError> {
-    let value = validate_rooms_doc(doc)?;
-    write_atomic(root, ROOMS_FILE, &value).map_err(StoreError::internal)
-}
-
 fn write_persona(dir: &Path, filename: &str, text: &str) -> Result<(), StoreError> {
     if !plain_dir(dir) {
         return Err(StoreError::bad_request("Bot 目录不存在或为符号链接"));
@@ -382,16 +379,6 @@ fn write_persona(dir: &Path, filename: &str, text: &str) -> Result<(), StoreErro
         Ok(())
     };
     write().map_err(|err| StoreError::internal(format!("无法写入 {filename}：{err}")))
-}
-
-fn read_persona(dir: &Path, filename: &str) -> String {
-    let Ok(path) = resolve_within_dir(dir, &[filename]) else {
-        return String::new();
-    };
-    if !plain_file(&path) {
-        return String::new();
-    }
-    fs::read_to_string(path).unwrap_or_default()
 }
 
 fn read_regular_bytes(base: &Path, parts: &[&str]) -> Option<Vec<u8>> {
@@ -493,17 +480,122 @@ fn read_log_facts(target_dir: &Path) -> Vec<Value> {
     facts
 }
 
+/// bots.json v3 layout inside a home, as the service reads it (`bot_projects.py`).
+const METHODS_FILE: &str = "methods.md";
+const PROJECTS_DIR: &str = "projects";
+const PROJECT_FILE: &str = "PROJECT.json";
+
+fn hex_run(text: &str, len: usize) -> bool {
+    text.len() == len
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn valid_date(date: &str) -> bool {
+    let b = date.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && [&b[0..4], &b[5..7], &b[8..10]]
+            .iter()
+            .all(|part| part.iter().all(u8::is_ascii_digit))
+}
+
+/// `- [YYYY-MM-DD] [m-xxxxxxxx] [from:<sources>] [evidence:<ref>] text`.
+fn parse_method_line(line: &str) -> Option<Value> {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let rest = line.strip_prefix("- [")?;
+    let (date, rest) = rest.split_at_checked(10)?;
+    let rest = rest.strip_prefix("] [m-")?;
+    let (id, rest) = rest.split_at_checked(8)?;
+    let rest = rest.strip_prefix("] [from:")?;
+    let (sources, rest) = rest.split_once("] [evidence:")?;
+    let (evidence, text) = rest.split_once("] ")?;
+    let token = |s: &str| !s.is_empty() && !s.contains(|c: char| c == ']' || c.is_whitespace());
+    if !valid_date(date) || !hex_run(id, 8) || !token(sources) || !token(evidence) {
+        return None;
+    }
+    if text.is_empty() || text.contains('\n') {
+        return None;
+    }
+    Some(json!({
+        "date": date,
+        "method_id": format!("m-{id}"),
+        "sources": sources.split(',').collect::<Vec<_>>(),
+        "evidence": evidence,
+        "text": text,
+    }))
+}
+
+/// The verified cross-project methods of a v3 home and the fingerprint a write must quote.
+fn read_methods(target_dir: &Path) -> (String, Vec<Value>) {
+    let raw = read_regular_bytes(target_dir, &[METHODS_FILE]).unwrap_or_default();
+    let methods = String::from_utf8_lossy(&raw)
+        .split('\n')
+        .filter_map(parse_method_line)
+        .collect();
+    (sha256_hex(&raw), methods)
+}
+
+/// The projects a v3 home has experience in: identity metadata only, never their observations.
+fn list_projects(target_dir: &Path) -> Vec<Value> {
+    let Ok(base) = resolve_within_dir(target_dir, &[PROJECTS_DIR]) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.strip_prefix("p-").is_some_and(|hex| hex_run(hex, 24)))
+        .collect();
+    keys.sort();
+    keys.into_iter()
+        .filter_map(|key| {
+            let raw = read_regular_bytes(target_dir, &[PROJECTS_DIR, &key, PROJECT_FILE])?;
+            let meta: serde_json::Map<String, Value> = serde_json::from_slice(&raw).ok()?;
+            let field = |name: &str| meta.get(name).and_then(Value::as_str).unwrap_or_default();
+            let identity = field("identity");
+            (sha256_hex(identity.as_bytes())[..24] == key[2..])
+                .then(|| json!({ "key": key, "identity": identity, "root": field("root") }))
+        })
+        .collect()
+}
+
+fn read_bot_persona(dir: &Path, provider: Option<Provider>) -> (&'static str, String) {
+    if let Ok(path) = resolve_within_dir(dir, &[PERSONA_FILENAME])
+        && plain_file(&path)
+    {
+        return (
+            PERSONA_FILENAME,
+            fs::read_to_string(path).unwrap_or_default(),
+        );
+    }
+    if let Some(p) = provider {
+        let legacy = p.persona_filename();
+        if let Ok(path) = resolve_within_dir(dir, &[legacy])
+            && plain_file(&path)
+        {
+            return (legacy, fs::read_to_string(path).unwrap_or_default());
+        }
+    }
+    (PERSONA_FILENAME, String::new())
+}
+
 pub(crate) fn bot_view(bot: &BotConfig, bots_root: &Path) -> Value {
     let home = bot.home(bots_root);
     let dir = home.as_path();
     let dir_exists = plain_dir(dir);
-    let persona_filename = bot.provider.persona_filename();
-    let persona_text = read_persona(dir, persona_filename);
+    let (persona_filename, persona_text) = read_bot_persona(dir, bot.provider);
+    let skill_statuses: Vec<skills::SkillStatus> =
+        bot.skills.iter().map(skills::inspect_skill).collect();
     json!({
         "id": bot.id,
         "name": bot.name,
         "description": bot.description,
-        "provider": bot.provider.as_str(),
+        "provider": bot.provider.map(Provider::as_str),
         "account": bot.account,
         "model": bot.model,
         "effort": bot.effort,
@@ -512,6 +604,8 @@ pub(crate) fn bot_view(bot: &BotConfig, bots_root: &Path) -> Value {
         "profile_limit_bytes": bot.profile_limit_bytes,
         "log_window_bytes": bot.log_window_bytes,
         "references": bot.references,
+        "skills": bot.skills,
+        "skill_statuses": skill_statuses,
         "team": bot.team,
         "persona_filename": persona_filename,
         "persona_text": persona_text,
@@ -519,7 +613,10 @@ pub(crate) fn bot_view(bot: &BotConfig, bots_root: &Path) -> Value {
     })
 }
 
-pub(crate) fn room_view(room: &BotRoomConfig, conversation_id: Option<&str>) -> Value {
+/// An old room as read-only history (ADR-0153): every conversation it ever had, newest first,
+/// so a reset or an earlier segment stays reachable.
+pub(crate) fn room_view(room: &BotRoomConfig, history: Option<&RoomHistory>) -> Value {
+    let conversations = history.map_or(&[][..], |h| h.conversations.as_slice());
     json!({
         "id": room.id,
         "kind": room.kind.as_str(),
@@ -527,123 +624,79 @@ pub(crate) fn room_view(room: &BotRoomConfig, conversation_id: Option<&str>) -> 
         "bots": room.bots,
         "lead_bot": room.lead_bot,
         "cwd": room.cwd,
-        "conversation_id": conversation_id,
+        "conversation_id": conversations.first(),
+        "conversations": conversations,
     })
 }
 
-fn seat_matches_room_config(
-    seat: &Value,
-    room: &BotRoomConfig,
-    bot: &BotConfig,
-    expected_cwd: &Path,
-    bots_root: &Path,
-) -> bool {
-    if seat["room_id"].as_str() != Some(room.id.as_str()) {
-        return false;
-    }
-    if seat["provider"].as_str() != Some(bot.provider.as_str()) {
-        return false;
-    }
-    if seat["account"].as_str() != Some(bot.account.as_str()) {
-        return false;
-    }
-    let seat_cwd = seat["cwd"].as_str().unwrap_or_default();
-    if !dirs_same(Path::new(seat_cwd), expected_cwd) {
-        return false;
-    }
-    let seat_bot_dir = seat["bot_dir"].as_str().unwrap_or_default();
-    if !dirs_same(Path::new(seat_bot_dir), &bot.home(bots_root)) {
-        return false;
-    }
-    let opts = seat.get("provider_options").and_then(Value::as_object);
-    let model = opts.and_then(|o| o.get("model")).and_then(Value::as_str);
-    if model != Some(bot.model.as_str()) {
-        return false;
-    }
-    // Python `_bot_provider_options` stores the reasoning level under `"effort"` for all providers.
-    let seat_effort = opts.and_then(|o| o.get("effort")).and_then(Value::as_str);
-    seat_effort == bot.effort.as_deref()
+/// A room whose entry left `bot-rooms.json` but whose conversations remain: shown under its id
+/// with the members its newest conversation seated.
+fn removed_room_view(id: &str, history: &RoomHistory) -> Value {
+    json!({
+        "id": id,
+        "kind": if history.bots.len() > 1 { "group" } else { "direct" },
+        "title": id,
+        "bots": history.bots,
+        "lead_bot": Value::Null,
+        "cwd": Value::Null,
+        "removed": true,
+        "conversation_id": history.conversations.first(),
+        "conversations": history.conversations,
+    })
 }
 
-fn conversation_matches_room(
-    seats: &[Value],
-    room: &BotRoomConfig,
-    bots_by_id: &HashMap<&str, &BotConfig>,
-    bots_root: &Path,
-) -> bool {
-    if seats.len() != room.bots.len() {
-        return false;
-    }
-    let Some(first_bot) = room.bots.first().and_then(|id| bots_by_id.get(id.as_str())) else {
-        return false;
-    };
-    let first_home = first_bot.home(bots_root);
-    let expected_cwd = room.cwd.as_deref().map_or(first_home.as_path(), Path::new);
-    let mut seen = HashSet::new();
-    for seat in seats {
-        let Some(seat_id) = seat["id"].as_str() else {
-            return false;
-        };
-        if !seen.insert(seat_id) {
-            return false;
-        }
-        let Some(bot) = bots_by_id.get(seat_id) else {
-            return false;
-        };
-        if !seat_matches_room_config(seat, room, bot, expected_cwd, bots_root) {
-            return false;
-        }
-    }
-    room.bots.iter().all(|id| seen.contains(id.as_str()))
+#[derive(Default)]
+pub(crate) struct RoomHistory {
+    /// Newest first.
+    conversations: Vec<String>,
+    /// The Bots seated in the newest conversation.
+    bots: Vec<String>,
 }
 
-/// Best-effort lookup of the latest `conversation_id` per `room_id` from `agentnave.db` whose saved
-/// seats still match the room's and bots' current configuration.
-pub(crate) fn room_conversations(
-    root: &Path,
-    bots_root: &Path,
-    rooms: &[BotRoomConfig],
-    bots: &[BotConfig],
-) -> HashMap<String, String> {
-    let mut map = HashMap::new();
+/// Every bot-room conversation in `agentnave.db`, grouped by the `room_id` its seats recorded,
+/// newest first. Read whatever the room's or its Bots' configuration has become since: rooms no
+/// longer start rounds (ADR-0153).
+pub(crate) fn room_conversations(root: &Path) -> Vec<(String, RoomHistory)> {
+    let mut rooms: Vec<(String, RoomHistory)> = Vec::new();
     let Ok(Some(conn)) = crate::db::read(root) else {
-        return map;
+        return rooms;
     };
     let Ok(mut stmt) = conn.prepare(
         "SELECT id, seats FROM conversations WHERE host = 'bot-room' ORDER BY created DESC, rowid DESC",
     ) else {
-        return map;
+        return rooms;
     };
     let Ok(rows) = stmt.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     }) else {
-        return map;
+        return rooms;
     };
-    let rooms_by_id: HashMap<&str, &BotRoomConfig> =
-        rooms.iter().map(|r| (r.id.as_str(), r)).collect();
-    let bots_by_id: HashMap<&str, &BotConfig> = bots.iter().map(|b| (b.id.as_str(), b)).collect();
-    for row in rows.flatten() {
-        let (conv_id, seats_raw) = row;
+    for (conv_id, seats_raw) in rows.flatten() {
         let Ok(seats) = serde_json::from_str::<Vec<Value>>(&seats_raw) else {
             continue;
         };
-        let Some(room_id) = seats
-            .first()
-            .and_then(|s| s["room_id"].as_str())
-            .filter(|id| !id.is_empty())
-        else {
+        let Some(room_id) = seats.first().and_then(|s| s["room_id"].as_str()) else {
             continue;
         };
-        if map.contains_key(room_id) {
-            continue;
-        }
-        if let Some(room) = rooms_by_id.get(room_id)
-            && conversation_matches_room(&seats, room, &bots_by_id, bots_root)
-        {
-            map.insert(room_id.to_owned(), conv_id);
-        }
+        let at = match rooms.iter().position(|(id, _)| id == room_id) {
+            Some(at) => at,
+            None => {
+                let bots = seats
+                    .iter()
+                    .filter_map(|seat| seat["bot"].as_str().or_else(|| seat["id"].as_str()))
+                    .map(str::to_owned)
+                    .collect();
+                let history = RoomHistory {
+                    conversations: Vec::new(),
+                    bots,
+                };
+                rooms.push((room_id.to_owned(), history));
+                rooms.len() - 1
+            }
+        };
+        rooms[at].1.conversations.push(conv_id);
     }
-    map
+    rooms
 }
 
 pub(crate) fn models_by_provider_from_detected(detected: &Value) -> Value {
@@ -670,24 +723,160 @@ fn read_created_offers(root: &Path) -> HashMap<String, String> {
         .collect()
 }
 
-fn save_created_offers(root: &Path, offers: &HashMap<String, String>) -> Result<(), StoreError> {
-    let value = serde_json::to_value(offers)
-        .map_err(|err| StoreError::internal(format!("序列化 {STEWARD_OFFERS_FILE} 失败：{err}")))?;
-    write_atomic(root, STEWARD_OFFERS_FILE, &value).map_err(StoreError::internal)
+fn supports_clean_provider(provider: &str) -> bool {
+    matches!(provider, "claude" | "codex") || (!cfg!(windows) && provider == "antigravity")
 }
 
-pub(crate) fn set_steward_enabled(root: &Path, enabled: bool) -> Result<bool, StoreError> {
-    let _guard = writing();
-    let mut file = read_bots(root)?;
-    file.steward_enabled = enabled;
-    save_bots_doc(root, &file)?;
-    Ok(enabled)
+fn seat_has_clean_candidate(seat: &Value) -> bool {
+    seat["provider"]
+        .as_str()
+        .is_some_and(supports_clean_provider)
+        || seat["fallbacks"].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .any(|fb| fb["provider"].as_str().is_some_and(supports_clean_provider))
+        })
+}
+
+fn seat_option(id: &str, label: Option<&str>, seat: &Value) -> Value {
+    let provider = seat["provider"].as_str().unwrap_or_default();
+    let model = seat["model"].as_str().unwrap_or_default();
+    let display = label
+        .map(trim)
+        .filter(|s| !s.is_empty() && *s != id)
+        .map_or_else(|| id.to_owned(), |role| format!("{role} ({id})"));
+    json!({
+        "id": id,
+        "label": display,
+        "provider": provider,
+        "model": model,
+    })
+}
+
+/// Configured local AGN seats that can run a specialist memory import (non-image, non-auto,
+/// with at least one clean-environment-capable provider in primary or fallbacks).
+///
+/// Lookup order matches `tray_private_client()` strictly:
+/// `decision-seats.json` -> `orchestration.json` -> `review-slots.json` (with legacy `review.json`
+/// fallback), using each file's existing compatible reader & normalizer (legacy `parallel`,
+/// retired providers, etc.). First source wins on identical IDs — never falls through to a later
+/// source when an earlier source claims the same ID with an ineligible seat.
+pub(crate) fn collect_import_seats(root: &Path) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut consider = |id: &str, label: Option<&str>, seat: &Value, is_image: bool| {
+        if id.is_empty() || id == "auto" {
+            return;
+        }
+        // First source owns the ID even if ineligible (image / non-clean provider) so UI never
+        // implicitly shadows an earlier source's seat with a later source.
+        if !seen.insert(id.to_owned()) {
+            return;
+        }
+        if !is_image && seat_has_clean_candidate(seat) {
+            out.push(seat_option(id, label, seat));
+        }
+    };
+
+    if let Ok(Some(doc)) = crate::decision_seats::read(root)
+        && let Some(seats) = doc["seats"].as_array()
+    {
+        for seat in seats {
+            let is_image = seat["kind"].as_str() == Some(crate::orchestration_roles::IMAGE_KIND);
+            if let Some(id) = seat["id"].as_str() {
+                consider(id, seat["role"].as_str(), seat, is_image);
+            }
+        }
+    }
+
+    if let Ok(doc) = crate::members::read_orchestration(root)
+        && let Some(catalog) = crate::orchestration_roles::catalog().as_array()
+    {
+        let enabled: Option<std::collections::HashSet<&str>> = doc
+            .get("enabled_roles")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).collect());
+        for role in catalog {
+            let Some(group) = role["group"].as_str() else {
+                continue;
+            };
+            let is_enabled = match &enabled {
+                Some(set) => set.contains(group),
+                None => role["legacy_enabled"].as_bool().unwrap_or(false),
+            };
+            if !is_enabled {
+                continue;
+            }
+            let Some(prefix) = role["seat_prefix"].as_str() else {
+                continue;
+            };
+            let Some(group_seats) = doc.get(group).and_then(Value::as_object) else {
+                continue;
+            };
+            let group_name = role["name_zh"].as_str().unwrap_or(group);
+            for diff in crate::orchestration_roles::DIFFICULTIES {
+                if let Some(seat) = group_seats.get(diff) {
+                    let id = format!("{prefix}-{diff}");
+                    let label = format!("{group_name} · {diff}");
+                    consider(&id, Some(&label), seat, false);
+                }
+            }
+        }
+    }
+
+    if let Ok(doc) = crate::review_slots::resolve(root)
+        && let Some(local) = doc.get("local").and_then(Value::as_object)
+    {
+        for slot in crate::review_slots::slots()
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let Some(slot_id) = slot["id"].as_str() else {
+                continue;
+            };
+            if let Some(seat) = local.get(slot_id)
+                && seat.is_object()
+            {
+                consider(slot_id, slot["name_zh"].as_str(), seat, false);
+            }
+        }
+    }
+
+    out
+}
+
+/// Whether `bot` still has a complete legacy binding pointing to an existing clean account.
+pub(crate) fn has_valid_legacy_binding(root: &Path, bot: &BotConfig) -> bool {
+    if !bot.has_complete_legacy_binding() {
+        return false;
+    }
+    let (Some(provider), Some(account_id)) = (bot.provider, bot.account.as_deref()) else {
+        return false;
+    };
+    crate::accounts::read(root).is_ok_and(|accounts| {
+        accounts.iter().any(|acc| {
+            acc.id == account_id && acc.provider == provider.as_str() && acc.kind == Kind::Clean
+        })
+    })
 }
 
 pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Value) -> Value {
-    let (bots_list, steward_enabled, bots_error) = match read_bots(root) {
-        Ok(file) => (file.bots, file.steward_enabled, Value::Null),
-        Err(err) => (Vec::new(), true, json!(err.message)),
+    let (bots_version, bots_root, bots_list, steward_enabled, bots_error) = match read_bots(root) {
+        Ok(file) => (
+            file.version,
+            file.bots_root(home),
+            file.bots,
+            file.steward_enabled,
+            Value::Null,
+        ),
+        Err(err) => (
+            1,
+            default_bots_root_in(home),
+            Vec::new(),
+            true,
+            json!(err.message),
+        ),
     };
     let (rooms_list, rooms_error) = match read_rooms(root) {
         Ok(file) => (file.rooms, Value::Null),
@@ -703,32 +892,44 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
                 "provider": account.provider,
                 "label": account.label,
                 "dir": account.dir.display().to_string(),
+                "shares": account.shares,
             })
         })
         .collect();
-    let bots_root = default_bots_root_in(home);
+    let legacy_clean_permissions = crate::memory::clean::legacy_permission_warnings(root, home);
+    let import_seats = collect_import_seats(root);
     let bots: Vec<Value> = bots_list
         .iter()
         .map(|bot| bot_view(bot, &bots_root))
         .collect();
-    let conv_map = room_conversations(root, &bots_root, &rooms_list, &bots_list);
+    let history = room_conversations(root);
+    let of = |id: &str| history.iter().find(|(room, _)| room == id).map(|(_, h)| h);
     let rooms: Vec<Value> = rooms_list
         .iter()
-        .map(|room| room_view(room, conv_map.get(&room.id).map(String::as_str)))
+        .map(|room| room_view(room, of(&room.id)))
+        .chain(
+            history
+                .iter()
+                .filter(|(id, _)| !rooms_list.iter().any(|room| &room.id == id))
+                .map(|(id, h)| removed_room_view(id, h)),
+        )
         .collect();
     let created_offers = read_created_offers(root);
     json!({
         "preview": crate::PREVIEW,
+        "bots_version": bots_version,
         "bots_root": bots_root.display().to_string(),
+        "bots_migration": super::roots::blocking_message(root),
         "steward_enabled": steward_enabled,
         "created_offers": created_offers,
         "bots_error": bots_error,
         "rooms_error": rooms_error,
         "clean_accounts": clean_accounts,
+        "import_seats": import_seats,
+        "legacy_clean_permissions": legacy_clean_permissions,
         "models_by_provider": models_by_provider,
         "bots": bots,
         "rooms": rooms,
-        "available_seats": team::available_seats(root),
     })
 }
 
@@ -767,32 +968,146 @@ fn opt_u32(value: &Value, key: &str) -> Result<Option<u32>, StoreError> {
     }
 }
 
-pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Value, StoreError> {
+pub(crate) struct UpgradeQuiescence<'a> {
+    pub runtime: &'a super::client::BotRuntime,
+    pub app_data: Option<&'a Path>,
+    pub tool_dirs: Option<&'a crate::tool_dirs::ToolDirs>,
+    pub wait_budget: Duration,
+}
+
+enum FieldPatch<T> {
+    Omit,
+    Clear,
+    Set(T),
+}
+
+fn opt_provider_patch(value: &Value) -> Result<FieldPatch<Provider>, StoreError> {
+    match value.get("provider") {
+        None => Ok(FieldPatch::Omit),
+        Some(Value::Null) => Ok(FieldPatch::Clear),
+        Some(Value::String(raw)) if trim(raw).is_empty() => Ok(FieldPatch::Clear),
+        Some(raw) => {
+            let provider: Provider = serde_json::from_value(raw.clone()).map_err(|_| {
+                StoreError::bad_request("provider 仅支持 claude、codex 或 antigravity")
+            })?;
+            if cfg!(windows) && provider == Provider::Antigravity {
+                return Err(StoreError::bad_request(
+                    "Windows 暂不支持 Antigravity 干净账号",
+                ));
+            }
+            Ok(FieldPatch::Set(provider))
+        }
+    }
+}
+
+fn opt_string_patch(value: &Value, key: &str) -> Result<FieldPatch<String>, StoreError> {
+    match value.get(key) {
+        None => Ok(FieldPatch::Omit),
+        Some(Value::Null) => Ok(FieldPatch::Clear),
+        Some(Value::String(text)) => {
+            let trimmed = trim(text);
+            if trimmed.is_empty() {
+                Ok(FieldPatch::Clear)
+            } else {
+                Ok(FieldPatch::Set(trimmed.to_owned()))
+            }
+        }
+        Some(_) => Err(StoreError::bad_request(format!("{key} 必须为字符串"))),
+    }
+}
+
+fn opt_skills_patch(
+    value: &Value,
+    bot_id: &str,
+) -> Result<FieldPatch<Vec<BotSkillRef>>, StoreError> {
+    match value.get("skills") {
+        None => Ok(FieldPatch::Omit),
+        Some(Value::Array(items)) => {
+            let mut list = Vec::with_capacity(items.len());
+            for item in items {
+                let parsed: BotSkillRef = serde_json::from_value(item.clone()).map_err(|_| {
+                    StoreError::bad_request("skills 每项必须仅包含字符串字段 root 和 path")
+                })?;
+                list.push(parsed);
+            }
+            skills::validate_skills(bot_id, &list).map_err(StoreError::bad_request)?;
+            Ok(FieldPatch::Set(list))
+        }
+        Some(_) => Err(StoreError::bad_request("skills 必须为数组")),
+    }
+}
+
+fn resolve_patch<T: Clone>(patch: FieldPatch<T>, existing: Option<&T>) -> Option<T> {
+    match patch {
+        FieldPatch::Omit => existing.cloned(),
+        FieldPatch::Clear => None,
+        FieldPatch::Set(v) => Some(v),
+    }
+}
+
+struct FormatUpgradeGuard<'a> {
+    root: &'a Path,
+    lease_id: Option<String>,
+}
+
+impl Drop for FormatUpgradeGuard<'_> {
+    fn drop(&mut self) {
+        crate::update::guard::clear_owned(self.root, self.lease_id.as_deref());
+    }
+}
+
+fn format_upgrade_blockers(blockers: &[crate::update::Blocker]) -> String {
+    if blockers.is_empty() {
+        return String::new();
+    }
+    let first = &blockers[0];
+    if blockers.len() == 1 {
+        format!("{}。{}", first.summary, first.action)
+    } else {
+        format!(
+            "有 {} 项未结工作或未确认连接（如：{}）。请先完成答复、收取、取消或重启旧版宿主连接后重试。",
+            blockers.len(),
+            first.summary
+        )
+    }
+}
+
+pub(crate) fn save_bot_with(
+    root: &Path,
+    home: &Path,
+    payload: &Value,
+    quiescence: Option<&UpgradeQuiescence<'_>>,
+) -> Result<Value, StoreError> {
     let original_id = opt_nonblank_string(payload, "original_id")?;
-    let setup_steward = payload["setup_steward"].as_bool().unwrap_or(false);
-    let offer_id = opt_nonblank_string(payload, "offer_id")?;
+    // ADR-0153: the steward keeps only its history and assets, and a steward proposal no longer
+    // creates a Bot; neither path writes a Bot.
+    if payload["setup_steward"].as_bool() == Some(true)
+        || opt_nonblank_string(payload, "offer_id")?.is_some()
+    {
+        return Err(StoreError::gone(super::RETIRED));
+    }
     let id = payload["id"]
         .as_str()
         .map(trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| StoreError::bad_request("请填写 Bot ID"))?
         .to_owned();
-    let is_steward = id == STEWARD_BOT_ID;
-    if is_steward {
-        if original_id.as_deref() != Some(STEWARD_BOT_ID) && !setup_steward {
-            return Err(StoreError::bad_request(
-                "Bot ID `steward` 为内置总管保留词，不能用于普通新建",
-            ));
-        }
-    } else {
-        if original_id.as_deref() == Some(STEWARD_BOT_ID) {
-            return Err(StoreError::bad_request("内置总管的 ID 不能修改"));
-        }
-        if !slug(&id) {
-            return Err(StoreError::bad_request(
-                "Bot ID 须为 1–64 位小写字母、数字、`-` 或 `_`，且不能使用保留词",
-            ));
-        }
+    if id == STEWARD_BOT_ID || original_id.as_deref() == Some(STEWARD_BOT_ID) {
+        return Err(StoreError::bad_request(
+            "总管已停用，只保留历史与资产，不能新建或修改",
+        ));
+    }
+    if !slug(&id) {
+        return Err(StoreError::bad_request(
+            "Bot ID 须为 1–64 位小写字母、数字、`-` 或 `_`，且不能使用保留词",
+        ));
+    }
+    if let Some(orig) = original_id.as_deref()
+        && orig != id
+    {
+        return Err(StoreError::bad_request(
+            "专业员工 ID 固定不可修改，请仅修改显示名称",
+        ));
     }
     let name = opt_nonblank_string(payload, "name")?;
     let description = payload["description"]
@@ -801,26 +1116,10 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
         .filter(|s| short(s, 200))
         .ok_or_else(|| StoreError::bad_request("Bot 简介需为 1–200 个字符"))?
         .to_owned();
-    let provider: Provider = serde_json::from_value(payload["provider"].clone())
-        .map_err(|_| StoreError::bad_request("provider 仅支持 claude、codex 或 antigravity"))?;
-    if cfg!(windows) && provider == Provider::Antigravity {
-        return Err(StoreError::bad_request(
-            "Windows 暂不支持 Antigravity 干净账号",
-        ));
-    }
-    let account_id = payload["account"]
-        .as_str()
-        .map(trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| StoreError::bad_request("Bot 必须选择干净账号"))?
-        .to_owned();
-    let model = payload["model"]
-        .as_str()
-        .map(trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| StoreError::bad_request("Bot 必须选择模型"))?
-        .to_owned();
-    let effort = opt_nonblank_string(payload, "effort")?;
+    let provider_patch = opt_provider_patch(payload)?;
+    let account_patch = opt_string_patch(payload, "account")?;
+    let model_patch = opt_string_patch(payload, "model")?;
+    let effort_patch = opt_string_patch(payload, "effort")?;
     let profile_limit_bytes = opt_u32(payload, "profile_limit_bytes")?;
     let log_window_bytes = opt_u32(payload, "log_window_bytes")?;
     let references = match payload.get("references") {
@@ -842,75 +1141,110 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
         }
         Some(_) => return Err(StoreError::bad_request("references 必须为数组")),
     };
+    let skills_patch = opt_skills_patch(payload, &id)?;
     let persona_text = match payload.get("persona_text") {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) => Some(text.as_str()),
         Some(_) => return Err(StoreError::bad_request("persona_text 必须为字符串")),
     };
-    let members = team::parse(payload)?;
-    if is_steward && !members.is_empty() {
-        return Err(StoreError::bad_request(
-            "总管自动使用全员名单，不能手动配置团队",
-        ));
-    }
-
-    let accounts = crate::accounts::read(root).map_err(StoreError::conflict)?;
-    let valid_account = accounts.iter().any(|acc| {
-        acc.id == account_id && acc.provider == provider.as_str() && acc.kind == Kind::Clean
-    });
-    if !valid_account {
-        return Err(StoreError::bad_request(format!(
-            "账号 `{account_id}` 必须是 {} 的已登记干净账号",
-            provider.as_str()
-        )));
+    // Team rosters no longer dispatch anything (ADR-0153); a saved roster stays as it was.
+    if payload["team"]
+        .as_array()
+        .is_some_and(|team| !team.is_empty())
+    {
+        return Err(StoreError::gone(super::RETIRED));
     }
 
     let _guard = writing();
-    let mut created_offers = if offer_id.is_some() {
-        Some(read_created_offers(root))
-    } else {
-        None
-    };
-    if let (Some(oid), Some(offers)) = (offer_id.as_deref(), created_offers.as_ref())
-        && offers.contains_key(oid)
-    {
-        return Err(StoreError::conflict(
-            "该提议已创建过 Bot，同一提议只能创建一次",
-        ));
+    if let Some(message) = super::roots::blocking_message(root) {
+        return Err(StoreError::conflict(message));
     }
     let mut file = read_bots(root)?;
-    let existing_pos = match original_id.as_deref() {
-        Some(orig) => {
-            let pos = file
+    let locate = |file: &BotsFile| -> Result<Option<usize>, StoreError> {
+        match original_id.as_deref() {
+            Some(orig) => file
                 .bots
                 .iter()
                 .position(|b| b.id == orig)
-                .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{orig}`")))?;
-            if orig != id && file.bots.iter().any(|b| b.id == id) {
-                return Err(StoreError::conflict(format!("Bot `{id}` 已存在")));
+                .map(Some)
+                .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{orig}`"))),
+            None if file.bots.iter().any(|b| b.id == id) => {
+                Err(StoreError::conflict(format!("Bot `{id}` 已存在")))
             }
-            Some(pos)
-        }
-        None => {
-            if file.bots.iter().any(|b| b.id == id) {
-                return Err(StoreError::conflict(format!("Bot `{id}` 已存在")));
-            }
-            None
+            None => Ok(None),
         }
     };
+    let mut existing_pos = locate(&file)?;
 
-    let bots_root = default_bots_root_in(home);
-    let legacy_dir = existing_pos
-        .and_then(|pos| file.bots[pos].legacy_dir.clone())
+    let existing = existing_pos.map(|pos| &file.bots[pos]);
+    let provider = resolve_patch(provider_patch, existing.and_then(|b| b.provider.as_ref()));
+    let account = resolve_patch(account_patch, existing.and_then(|b| b.account.as_ref()));
+    let model = resolve_patch(model_patch, existing.and_then(|b| b.model.as_ref()));
+    let effort = resolve_patch(effort_patch, existing.and_then(|b| b.effort.as_ref()));
+
+    // Validate clean account only when a new or changed account binding is explicitly requested.
+    // Editing an existing employee whose legacy clean account was removed must still succeed
+    // (deleting a runtime environment never loses the employee, ADR-0153).
+    if let Some(account_id) = account.as_deref() {
+        let Some(prov) = provider else {
+            return Err(StoreError::bad_request(
+                "指定干净账号时必须同时指定对应的 CLI",
+            ));
+        };
+        let binding_changed = match existing {
+            Some(prev) => {
+                prev.provider != Some(prov) || prev.account.as_deref() != Some(account_id)
+            }
+            None => true,
+        };
+        if binding_changed {
+            let accounts = crate::accounts::read(root).map_err(StoreError::conflict)?;
+            let valid_account = accounts.iter().any(|acc| {
+                acc.id == account_id && acc.provider == prov.as_str() && acc.kind == Kind::Clean
+            });
+            if !valid_account {
+                return Err(StoreError::bad_request(format!(
+                    "账号 `{account_id}` 必须是 {} 的已登记干净账号",
+                    prov.as_str()
+                )));
+            }
+        }
+    }
+
+    // ADR-0153: the first save on a v1/v2 file (or on no file yet) moves it to v3 inside a
+    // verified write-quiescence window reusing the update guard, after the tray's own private
+    // service and every live host connection report exactly the version this tray writes. Legacy
+    // `dir` homes are copied into the specialist root first; their folders and the legacy bindings
+    // stay as they were.
+    let mut quiescence_window = None;
+    let mut switch = None;
+    if file.version < super::roots::BOTS_VERSION {
+        quiescence_window = Some(enter_quiescence(root, quiescence)?);
+        // Re-read under quiescence to ensure no external concurrent change or future version.
+        file = read_bots(root)?;
+        existing_pos = locate(&file)?;
+        switch = Some(super::roots::begin(root, home, &mut file, None)?);
+    }
+    // Every tray-side Bot asset write holds the lock the service writes under (a move already
+    // holds it inside `switch`).
+    let _assets = if switch.is_none() {
+        // A v3 root already in use must still be one the service accepts.
+        super::roots::check_current_root(root, home, &file)?;
+        Some(super::roots::AssetsLock::for_write(root)?)
+    } else {
+        None
+    };
+    let existing = existing_pos.map(|pos| &file.bots[pos]);
+
+    let bots_root = file.bots_root(home);
+    let legacy_dir = existing
+        .and_then(|b| b.legacy_dir.clone())
         .filter(|dir| Path::new(dir).is_absolute());
-    // A Bot still in its legacy `dir` keeps that home across edits and renames until the
-    // start-up migration moves it; the fixed place stays free for that move.
     let dir_buf = legacy_dir
         .as_deref()
         .map_or_else(|| bot_home(&bots_root, &id), PathBuf::from);
     let dir_path = dir_buf.as_path();
-    // A legacy `dir` may sit where another Bot's fixed home is (a pre-ADR-0152 rename keeps its
-    // old folder): never let two Bots share or nest homes, or one overwrites or deletes the other.
+    check_no_escaping_symlinks(dir_path, home, &bots_root).map_err(StoreError::bad_request)?;
     if let Some(other) = file.bots.iter().enumerate().find_map(|(idx, other)| {
         (existing_pos != Some(idx) && dirs_overlap(dir_path, &other.home(&bots_root)))
             .then_some(other)
@@ -921,53 +1255,19 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
             other.id
         )));
     }
-    let previous_home = if legacy_dir.is_some() {
-        None
-    } else {
-        renamed_home(&bots_root, home, original_id.as_deref(), &id)?
+    let previous_provider = existing.and_then(|b| b.provider);
+    let members = existing.map_or_else(Vec::new, |b| b.team.clone());
+    let bot_skills = match skills_patch {
+        FieldPatch::Omit => existing.map_or_else(Vec::new, |b| b.skills.clone()),
+        FieldPatch::Clear => Vec::new(),
+        FieldPatch::Set(list) => list,
     };
-    let own: Vec<&str> = [Some(id.as_str()), original_id.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect();
-    team::check(&members, &own, &file.bots, &team::available_seats(root))?;
-    // Validate updated `bot-rooms.json` before modifying `bots.json` when renaming a Bot.
-    let mut renamed_rooms: Option<BotRoomsFile> = None;
-    if let Some(orig) = original_id.as_deref()
-        && orig != id
-    {
-        let mut rooms_doc = read_rooms(root)?;
-        let mut changed = false;
-        for room in &mut rooms_doc.rooms {
-            for member in &mut room.bots {
-                if member == orig {
-                    *member = id.clone();
-                    changed = true;
-                }
-            }
-            if room.lead_bot.as_deref() == Some(orig) {
-                room.lead_bot = Some(id.clone());
-                changed = true;
-            }
-        }
-        if changed {
-            validate_rooms_doc(&rooms_doc)?;
-            renamed_rooms = Some(rooms_doc);
-        }
-    }
-
-    prepare_home(previous_home.as_deref(), dir_path)?;
-    if let Some(text) = persona_text {
-        write_persona(dir_path, provider.persona_filename(), text)?;
-    }
-
-    let previous_bots = file.clone();
     let bot = BotConfig {
         id: id.clone(),
         name,
         description,
         provider,
-        account: account_id,
+        account,
         model,
         effort,
         retired_memory: None,
@@ -975,82 +1275,133 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
         profile_limit_bytes,
         log_window_bytes,
         references,
+        skills: bot_skills,
         team: members,
     };
+
+    prepare_home(dir_path)?;
+    if let Some(text) = persona_text {
+        write_persona(dir_path, PERSONA_FILENAME, text)?;
+    } else if let Some(old_provider) = previous_provider
+        && provider != Some(old_provider)
+    {
+        // V-D4: when an existing bot's legacy `provider` is cleared or changed without submitting
+        // `persona_text`, preserve its legacy persona by materializing `PERSONA.md` before saving
+        // so the persona remains readable after the old provider reference leaves `bots.json`.
+        let persona_path =
+            resolve_within_dir(dir_path, &[PERSONA_FILENAME]).map_err(StoreError::bad_request)?;
+        if !plain_file(&persona_path) {
+            let legacy_name = old_provider.persona_filename();
+            let legacy_path =
+                resolve_within_dir(dir_path, &[legacy_name]).map_err(StoreError::bad_request)?;
+            if plain_file(&legacy_path) {
+                let legacy_text = fs::read_to_string(&legacy_path).map_err(|err| {
+                    StoreError::internal(format!("无法读取旧人设文件 {legacy_name}：{err}"))
+                })?;
+                write_persona(dir_path, PERSONA_FILENAME, &legacy_text)?;
+            }
+        }
+    }
+
     match existing_pos {
         Some(pos) => file.bots[pos] = bot.clone(),
         None => file.bots.push(bot.clone()),
     }
-    // Other bots' teams follow a rename in the same write as the bot itself.
-    if let Some(orig) = original_id.as_deref()
-        && orig != id
-    {
-        team::rename(&mut file.bots, orig, &id);
+    save_bots_doc(root, &file)?;
+    if let Some(switch) = switch {
+        switch.commit();
     }
-    if let Err(err) = save_bots_doc(root, &file) {
-        if let Some(old) = &previous_home {
-            let _ = fs::rename(dir_path, old);
-        }
-        return Err(err);
-    }
-
-    if let Some(rooms_doc) = renamed_rooms
-        && let Err(err) = save_rooms_doc(root, &rooms_doc)
-    {
-        if let Err(rb) = save_bots_doc(root, &previous_bots) {
-            return Err(StoreError::internal(format!(
-                "{}（且回滚 {BOTS_FILE} 失败：{}）",
-                err.message, rb.message
-            )));
-        }
-        return Err(err);
-    }
-
-    if let (Some(oid), Some(mut offers)) = (offer_id, created_offers.take()) {
-        offers.insert(oid, id.clone());
-        save_created_offers(root, &offers)?;
-    }
+    drop(quiescence_window);
 
     Ok(bot_view(&bot, &bots_root))
 }
 
-/// The current home of a Bot being renamed to `id`, when there is one to move along; refuses a
-/// rename onto a folder that already exists.
-fn renamed_home(
-    bots_root: &Path,
-    home: &Path,
-    original_id: Option<&str>,
-    id: &str,
-) -> Result<Option<PathBuf>, StoreError> {
-    let target = bot_home(bots_root, id);
-    check_no_escaping_symlinks(&target, home).map_err(StoreError::bad_request)?;
-    let previous = original_id
-        .filter(|orig| *orig != id)
-        .map(|orig| bot_home(bots_root, orig))
-        .filter(|old| fs::symlink_metadata(old).is_ok());
-    if previous.is_some() && fs::symlink_metadata(&target).is_ok() {
-        return Err(StoreError::conflict(format!(
-            "目录 `{}` 已存在，无法改名",
-            target.display()
-        )));
-    }
-    Ok(previous)
+/// Field order stops the heartbeat before the guard is cleared.
+struct QuiescenceWindow<'a> {
+    _heartbeat: crate::update::guard::GuardHeartbeat,
+    _guard: FormatUpgradeGuard<'a>,
 }
 
-/// Create the Bot's home, moving a renamed Bot's folder there first so its memory follows the id.
-fn prepare_home(previous: Option<&Path>, dir: &Path) -> Result<(), StoreError> {
-    let create = |path: &Path| {
-        create_private_dir(path)
-            .map_err(|err| StoreError::internal(format!("无法创建 Bot 目录：{err}")))
+/// The verified write-quiescence window for changing the `bots.json` format or the specialist
+/// root (ADR-0153): the update guard's draining state, kept fresh, plus the tray's private
+/// service and every live host connection idle and reporting exactly the version this tray
+/// writes. Dropping the returned window lifts the guard.
+fn enter_quiescence<'a>(
+    root: &'a Path,
+    quiescence: Option<&UpgradeQuiescence<'_>>,
+) -> Result<QuiescenceWindow<'a>, StoreError> {
+    let version = super::roots::BOTS_VERSION;
+    let Some(q) = quiescence else {
+        return Err(StoreError::conflict(format!(
+            "无法升级到 bots.json v{version}：缺少本机服务能力核验上下文"
+        )));
     };
-    if let Some(old) = previous {
-        if let Some(parent) = dir.parent() {
-            create(parent)?;
-        }
-        fs::rename(old, dir)
-            .map_err(|err| StoreError::internal(format!("无法随改名移动 Bot 目录：{err}")))?;
+    let guard_state =
+        crate::update::guard::enter_format_upgrade(root, crate::update::INSTALL_VERSION)
+            .map_err(StoreError::conflict)?;
+    let cleanup = FormatUpgradeGuard {
+        root,
+        lease_id: guard_state.lease_id.clone(),
+    };
+    let heartbeat = crate::update::guard::GuardHeartbeat::start_with_lease(
+        root.to_path_buf(),
+        guard_state.lease_id.clone(),
+    );
+    let mut blockers = q
+        .runtime
+        .bots_format_preflight_blockers(root, q.app_data, q.tool_dirs);
+    blockers.extend(crate::update::guard::preflight_connections_for_bots_format(
+        root,
+        guard_state.started_ms,
+        q.wait_budget,
+    ));
+    if !blockers.is_empty() {
+        return Err(StoreError::conflict(format!(
+            "无法升级到 bots.json v{version}（需要写入静止窗口且排除旧版或不明版本的服务）：{}",
+            format_upgrade_blockers(&blockers)
+        )));
     }
-    create(dir)?;
+    Ok(QuiescenceWindow {
+        _heartbeat: heartbeat,
+        _guard: cleanup,
+    })
+}
+
+/// Switch the specialist root to the empty folder `target` (ADR-0153): copy the current root and
+/// any legacy homes there inside the quiescence window, then commit by saving `bots.json` v3.
+/// The old root stays in place and is never treated as the latest copy again.
+pub(crate) fn switch_root(
+    root: &Path,
+    home: &Path,
+    target: &str,
+    quiescence: Option<&UpgradeQuiescence<'_>>,
+) -> Result<Value, StoreError> {
+    let _guard = writing();
+    if let Some(message) = super::roots::blocking_message(root) {
+        return Err(StoreError::conflict(message));
+    }
+    let file = read_bots(root)?;
+    let old_root = file.bots_root(home);
+    // Surface target mistakes before pausing anything.
+    super::roots::check_target_only(root, home, &file, target)?;
+    let window = enter_quiescence(root, quiescence)?;
+    let mut file = read_bots(root)?;
+    let switch = super::roots::begin(root, home, &mut file, Some(target))?;
+    save_bots_doc(root, &file)?;
+    switch.commit();
+    drop(window);
+    Ok(json!({
+        "ok": true,
+        "root": file.bots_root(home).display().to_string(),
+        "old_root": old_root.display().to_string(),
+        "bots_version": file.version,
+    }))
+}
+
+/// Create the Bot's home folder safely.
+fn prepare_home(dir: &Path) -> Result<(), StoreError> {
+    create_private_dir(dir)
+        .map_err(|err| StoreError::internal(format!("无法创建 Bot 目录：{err}")))?;
     if !plain_dir(dir) {
         return Err(StoreError::bad_request("Bot 目录不是安全普通目录"));
     }
@@ -1077,55 +1428,28 @@ pub(crate) fn delete_bot(
         return Err(StoreError::bad_request("缺少 Bot ID"));
     }
     if id == STEWARD_BOT_ID {
-        return Err(StoreError::bad_request("总管不可删除，可在设置中关闭"));
+        return Err(StoreError::bad_request(
+            "总管已停用，其历史与资产保留，不能删除",
+        ));
     }
     let _guard = writing();
+    if let Some(message) = super::roots::blocking_message(root) {
+        return Err(StoreError::conflict(message));
+    }
+    let _assets = super::roots::AssetsLock::for_write(root)?;
     let mut file = read_bots(root)?;
     let pos = file
         .bots
         .iter()
         .position(|b| b.id == id)
         .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{id}`")))?;
-    // Read & pre-validate updated `bot-rooms.json` before modifying `bots.json`.
-    let mut rooms_doc = read_rooms(root)?;
-    let previous_bots = file.clone();
+    // Old rooms stay exactly as they were (ADR-0153): history only, exempt from cleanup.
     let removed = file.bots.remove(pos);
     team::forget(&mut file.bots, id);
-
-    let before = rooms_doc.rooms.len();
-    let mut rooms_changed = false;
-    rooms_doc.rooms.retain_mut(|room| match room.kind {
-        RoomKind::Direct => !room.bots.iter().any(|b| b == id),
-        RoomKind::Group => {
-            let old_len = room.bots.len();
-            room.bots.retain(|b| b != id);
-            if room.bots.len() != old_len {
-                rooms_changed = true;
-            }
-            if room.lead_bot.as_deref() == Some(id) {
-                room.lead_bot = None;
-                rooms_changed = true;
-            }
-            !room.bots.is_empty()
-        }
-    });
-    let write_rooms = rooms_changed || rooms_doc.rooms.len() != before;
-    if write_rooms {
-        validate_rooms_doc(&rooms_doc)?;
-    }
     save_bots_doc(root, &file)?;
-    if write_rooms && let Err(err) = save_rooms_doc(root, &rooms_doc) {
-        if let Err(rb) = save_bots_doc(root, &previous_bots) {
-            return Err(StoreError::internal(format!(
-                "{}（且回滚 {BOTS_FILE} 失败：{}）",
-                err.message, rb.message
-            )));
-        }
-        return Err(err);
-    }
 
-    // A legacy `dir` lies outside `~/.agentnave-bots` and is never deleted.
-    let bots_root = default_bots_root_in(home);
+    // A legacy `dir` lies outside the specialist root and is never deleted.
+    let bots_root = file.bots_root(home);
     if remove_dir
         && removed.legacy_dir.is_none()
         && let Some(target) = deletable_bot_dir(&bots_root, &removed.id)
@@ -1141,151 +1465,6 @@ pub(crate) fn delete_bot(
     Ok(false)
 }
 
-pub(crate) fn save_room(root: &Path, home: &Path, payload: &Value) -> Result<Value, StoreError> {
-    let original_id = opt_nonblank_string(payload, "original_id")?;
-    let id = payload["id"]
-        .as_str()
-        .map(trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| StoreError::bad_request("请填写房间 ID"))?
-        .to_owned();
-    if !slug(&id) {
-        return Err(StoreError::bad_request(
-            "房间 ID 须为 1–64 位小写字母、数字、`-` 或 `_`，且不能使用保留词",
-        ));
-    }
-    let kind: RoomKind = serde_json::from_value(payload["kind"].clone())
-        .map_err(|_| StoreError::bad_request("房间类型仅支持 direct 或 group"))?;
-    let title = payload["title"]
-        .as_str()
-        .map(trim)
-        .filter(|s| short(s, 120))
-        .ok_or_else(|| StoreError::bad_request("房间标题需为 1–120 个字符"))?
-        .to_owned();
-    let bots_arr = payload["bots"]
-        .as_array()
-        .ok_or_else(|| StoreError::bad_request("bots 必须为数组"))?;
-    let mut bots = Vec::with_capacity(bots_arr.len());
-    let mut seen = HashSet::new();
-    for item in bots_arr {
-        let member_id = item
-            .as_str()
-            .map(trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| StoreError::bad_request("房间成员必须为 Bot ID"))?;
-        let valid_member = match kind {
-            RoomKind::Direct => super::bot_id(member_id),
-            RoomKind::Group => slug(member_id),
-        };
-        if !valid_member || !seen.insert(member_id.to_owned()) {
-            return Err(StoreError::bad_request(format!(
-                "房间成员 `{member_id}` 无效或重复"
-            )));
-        }
-        bots.push(member_id.to_owned());
-    }
-    match kind {
-        RoomKind::Direct if bots.len() != 1 => {
-            return Err(StoreError::bad_request("单聊房只能包含 1 个 Bot"));
-        }
-        RoomKind::Group if !(1..=16).contains(&bots.len()) => {
-            return Err(StoreError::bad_request("群聊房须包含 1–16 个 Bot"));
-        }
-        _ => {}
-    }
-    let lead_bot = opt_nonblank_string(payload, "lead_bot")?;
-    if let Some(lead) = &lead_bot {
-        if lead == STEWARD_BOT_ID {
-            return Err(StoreError::bad_request("总管不能设为默认响应成员"));
-        }
-        if !bots.contains(lead) {
-            return Err(StoreError::bad_request("lead_bot 必须是房间成员"));
-        }
-    }
-    let cwd = opt_nonblank_string(payload, "cwd")?;
-    if let Some(path) = &cwd {
-        let dir = Path::new(path);
-        if !dir.is_absolute() || !absolute(path) {
-            return Err(StoreError::bad_request(
-                "cwd 必须是当前平台的绝对路径且不含 `.` / `..`",
-            ));
-        }
-        if dir.exists() && !plain_dir(dir) {
-            return Err(StoreError::bad_request("cwd 存在但不是安全的普通目录"));
-        }
-    }
-    let _guard = writing();
-    let bots_doc = read_bots(root)?;
-    let known: HashSet<&str> = bots_doc.bots.iter().map(|b| b.id.as_str()).collect();
-    for bot_id in &bots {
-        if !known.contains(bot_id.as_str()) {
-            return Err(StoreError::bad_request(format!(
-                "Bot `{bot_id}` 未在 bots.json 中登记"
-            )));
-        }
-    }
-
-    let mut rooms_doc = read_rooms(root)?;
-    let existing_pos = match original_id.as_deref() {
-        Some(orig) => {
-            let pos = rooms_doc
-                .rooms
-                .iter()
-                .position(|r| r.id == orig)
-                .ok_or_else(|| StoreError::not_found(format!("找不到房间 `{orig}`")))?;
-            if orig != id && rooms_doc.rooms.iter().any(|r| r.id == id) {
-                return Err(StoreError::conflict(format!("房间 `{id}` 已存在")));
-            }
-            Some(pos)
-        }
-        None => {
-            if rooms_doc.rooms.iter().any(|r| r.id == id) {
-                return Err(StoreError::conflict(format!("房间 `{id}` 已存在")));
-            }
-            None
-        }
-    };
-
-    let room = BotRoomConfig {
-        id: id.clone(),
-        kind,
-        title,
-        bots,
-        lead_bot,
-        cwd,
-        retired_access: None,
-    };
-    match existing_pos {
-        Some(pos) => rooms_doc.rooms[pos] = room.clone(),
-        None => rooms_doc.rooms.push(room.clone()),
-    }
-    save_rooms_doc(root, &rooms_doc)?;
-    let conv_id = room_conversations(
-        root,
-        &default_bots_root_in(home),
-        &rooms_doc.rooms,
-        &bots_doc.bots,
-    )
-    .remove(&room.id);
-    Ok(room_view(&room, conv_id.as_deref()))
-}
-
-pub(crate) fn delete_room(root: &Path, id: &str) -> Result<(), StoreError> {
-    let id = trim(id);
-    if id.is_empty() {
-        return Err(StoreError::bad_request("缺少房间 ID"));
-    }
-    let _guard = writing();
-    let mut rooms_doc = read_rooms(root)?;
-    let pos = rooms_doc
-        .rooms
-        .iter()
-        .position(|r| r.id == id)
-        .ok_or_else(|| StoreError::not_found(format!("找不到房间 `{id}`")))?;
-    rooms_doc.rooms.remove(pos);
-    save_rooms_doc(root, &rooms_doc)
-}
-
 pub(crate) fn find_bot(root: &Path, bot_id: &str) -> Result<BotConfig, StoreError> {
     let file = read_bots(root)?;
     file.bots
@@ -1294,12 +1473,27 @@ pub(crate) fn find_bot(root: &Path, bot_id: &str) -> Result<BotConfig, StoreErro
         .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{bot_id}`")))
 }
 
-pub(crate) fn find_room(root: &Path, room_id: &str) -> Result<BotRoomConfig, StoreError> {
-    let file = read_rooms(root)?;
-    file.rooms
+/// A Bot's home and the `bots.json` version it is read under, after the checks the service makes
+/// before any use: a v3 root clear of the general memory root, and no link on the way.
+fn find_bot_home(
+    root: &Path,
+    home: &Path,
+    bot_id: &str,
+) -> Result<(BotConfig, PathBuf, u8), StoreError> {
+    let file = read_bots(root)?;
+    let bots_root = file.bots_root(home);
+    let version = file.version;
+    let bot = file
+        .bots
         .into_iter()
-        .find(|r| r.id == room_id)
-        .ok_or_else(|| StoreError::not_found(format!("找不到房间 `{room_id}`")))
+        .find(|b| b.id == bot_id)
+        .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{bot_id}`")))?;
+    if version == super::roots::BOTS_VERSION {
+        super::roots::check_root_in_use(root, home, &bots_root)?;
+    }
+    let target_dir = bot.home(&bots_root);
+    check_no_escaping_symlinks(&target_dir, home, &bots_root).map_err(StoreError::bad_request)?;
+    Ok((bot, target_dir, version))
 }
 
 pub(crate) fn read_memory_overview(
@@ -1311,11 +1505,9 @@ pub(crate) fn read_memory_overview(
     if bot_id.is_empty() {
         return Err(StoreError::bad_request("缺少 bot 参数"));
     }
-    let bot = find_bot(root, bot_id)?;
-    let target_dir = bot_dir(home, &bot);
-    check_no_escaping_symlinks(&target_dir, home).map_err(StoreError::bad_request)?;
+    let (bot, target_dir, version) = find_bot_home(root, home, bot_id)?;
     let profile_raw = read_regular_bytes(&target_dir, &["PROFILE.md"]).unwrap_or_default();
-    Ok(json!({
+    let mut overview = json!({
         "bot": bot.id,
         "dir": target_dir.display().to_string(),
         "profile": String::from_utf8_lossy(&profile_raw),
@@ -1324,7 +1516,17 @@ pub(crate) fn read_memory_overview(
         "profile_limit_bytes": bot.profile_limit_bytes.unwrap_or(DEFAULT_PROFILE_LIMIT_BYTES),
         "facts": read_log_facts(&target_dir),
         "export_prompt": IMPORT_EXPORT_PROMPT,
-    }))
+        "bots_version": version,
+    });
+    // v3 adds the verified methods and which projects have experience; no project's
+    // observations are shown or merged here.
+    if version == super::roots::BOTS_VERSION {
+        let (methods_sha, methods) = read_methods(&target_dir);
+        overview["methods_sha"] = json!(methods_sha);
+        overview["methods"] = json!(methods);
+        overview["projects"] = json!(list_projects(&target_dir));
+    }
+    Ok(overview)
 }
 
 pub(crate) fn recall_local(
@@ -1338,31 +1540,44 @@ pub(crate) fn recall_local(
     if bot_id.is_empty() {
         return Err(StoreError::bad_request("缺少 bot 参数"));
     }
-    let bot = find_bot(root, bot_id)?;
+    let (_, private, version) = find_bot_home(root, home, bot_id)?;
     let capped = limit.clamp(1, MAX_RECALL_LIMIT);
     let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
     if words.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
-    let private = bot_dir(home, &bot);
-    check_no_escaping_symlinks(&private, home).map_err(StoreError::bad_request)?;
+    let hit = |text: &str| {
+        let folded = text.to_lowercase();
+        words.iter().all(|word| folded.contains(word))
+    };
+    // As the service recalls without a task project: v3 searches verified methods and legacy
+    // unscoped facts, each labelled, and never any project's observations.
+    let scoped = version == super::roots::BOTS_VERSION;
     let mut matches: Vec<(String, Value)> = Vec::new();
-    for path in log_paths(&private).into_iter().rev() {
-        let Ok(content) = fs::read_to_string(&path) else {
-            continue;
-        };
-        for line in content.lines().rev() {
-            let Some((date, fact_id, text)) = parse_fact_line(line) else {
-                continue;
-            };
-            if words.iter().all(|word| text.to_lowercase().contains(word)) {
+    if scoped {
+        for method in read_methods(&private).1 {
+            let text = method["text"].as_str().unwrap_or_default();
+            if hit(text) {
+                let date = method["date"].as_str().unwrap_or_default().to_owned();
                 matches.push((
                     date.clone(),
-                    json!({ "date": date, "fact_id": fact_id, "text": text }),
+                    json!({ "scope": "method", "date": date, "text": text }),
                 ));
             }
         }
     }
+    let scope = if scoped { "legacy" } else { "private" };
+    for fact in read_log_facts(&private) {
+        let text = fact["text"].as_str().unwrap_or_default();
+        if hit(text) {
+            let date = fact["date"].as_str().unwrap_or_default().to_owned();
+            matches.push((
+                date.clone(),
+                json!({ "scope": scope, "date": date, "fact_id": fact["fact_id"], "text": text }),
+            ));
+        }
+    }
+    // Newest first; equal dates keep source order, as the service's stable sort does.
     matches.sort_by(|a, b| b.0.cmp(&a.0));
     Ok(matches
         .into_iter()

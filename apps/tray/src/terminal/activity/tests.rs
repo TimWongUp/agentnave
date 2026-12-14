@@ -47,7 +47,6 @@ fn boss_running(provider: &str, session: Arc<Session>, workspaces: Vec<String>) 
         started: SystemTime::now(),
         pending: 0,
         account: None,
-        bot: None,
     }
 }
 

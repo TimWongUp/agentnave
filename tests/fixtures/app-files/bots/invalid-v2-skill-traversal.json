@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "bots": [
+    {
+      "id": "editor",
+      "description": "技能相对路径越界",
+      "skills": [
+        {
+          "root": "/Users/tim/skills-lib",
+          "path": "../escape/SKILL.md"
+        }
+      ]
+    }
+  ]
+}

@@ -4,18 +4,19 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import pytest
 from mcp.client import Client
 
-from agentnave import mcp_runtime
+from agentnave import mcp_runtime, t3
 from agentnave.adapters.base import AdapterHooks
 from agentnave.bot_memory import list_log_facts
+from agentnave.bot_projects import Observation, read_project_observations, resolve_project
+from agentnave.bots import read_bots
 from agentnave.core import SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
 from agentnave.host import Host
 from agentnave.mcp_server import mcp
@@ -23,17 +24,8 @@ from agentnave.retention import cleanup as cleanup_expired
 from agentnave.t3 import reset_t3_mode_cache
 
 
-def _meetings_mode(_host: Host) -> Literal["meetings"]:
-    return "meetings"
-
-
 def _payload(value: object) -> dict[str, Any]:
     return cast(dict[str, Any], value)
-
-
-def _traces(trace_file: Path) -> list[dict[str, Any]]:
-    lines = trace_file.read_text(encoding="utf-8").splitlines()
-    return [json.loads(line) for line in lines if line.strip()]
 
 
 def _install_bot_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -119,12 +111,32 @@ def _install_bot_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     return trace_file
 
 
+def _git_init(work_dir: Path) -> None:
+    subprocess.run(["git", "init", "-b", "main"], cwd=work_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=work_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=work_dir, check=True)
+    (work_dir / "a.txt").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "add", "a.txt"], cwd=work_dir, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=work_dir, check=True, capture_output=True)
+
+
+def _project_facts(bots_root: Path, bot_id: str, work_dir: Path) -> list[Observation]:
+    """Observations a v3 specialist recorded for the project work_dir belongs to."""
+    scope = resolve_project(work_dir)
+    assert scope is not None
+    document = read_bots(bots_root.parent / "data")
+    assert document is not None
+    bot = next(item for item in document.bots if item.id == bot_id)
+    return read_project_observations(bot, scope.key)
+
+
 def _setup_bots_fixture(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
     clean_account: bool = True,
     with_rooms: bool = True,
+    bots_version: int = 1,
 ) -> tuple[Path, Path, Path, Path]:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
@@ -166,8 +178,9 @@ def _setup_bots_fixture(
     (beta_dir / "CLAUDE.md").write_text("BETA_PERSONA: 专注运营文案。", encoding="utf-8")
     (alpha_dir / "PROFILE.md").write_text("- 输出先给结论\n", encoding="utf-8")
 
-    bots_doc = {
-        "version": 1,
+    bots_doc: dict[str, Any] = {
+        "version": bots_version,
+        **({"root": str(bots_root)} if bots_version >= 3 else {}),
         "bots": [
             {
                 "id": "alpha",
@@ -289,6 +302,11 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
             "bot",
             "prompt",
             "cwd",
+            "seat",
+            "provider",
+            "account",
+            "model",
+            "effort",
             "title",
             "session_id",
             "access",
@@ -297,7 +315,9 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
             "manager_model",
         }
         bot_schema = _payload(props["bot"])
-        assert bot_schema["enum"] == ["alpha", "beta"]
+        assert "enum" not in bot_schema
+        assert "alpha" in str(bot_schema["description"])
+        assert "beta" in str(bot_schema["description"])
         assert "架构师" in str(bot_schema["description"])
 
         members_res = await client.call_tool("list_members", {})
@@ -416,10 +436,6 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
                 },
             ),
             (
-                "run_bot_room",
-                {"room_id": "dm-alpha", "prompt": "hi", "manager_session_id": "s"},
-            ),
-            (
                 "bot_memory_action",
                 {"action": "overview", "bot": "alpha"},
             ),
@@ -430,6 +446,11 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
                 "child thread" in str(refused.content).lower()
                 or "delegated" in str(refused.content).lower()
             )
+        gone_room = await client.call_tool(
+            "run_bot_room",
+            {"room_id": "dm-alpha", "prompt": "hi", "manager_session_id": "s"},
+        )
+        assert gone_room.is_error and "unknown tool" in str(gone_room.content).lower()
 
 
 @pytest.mark.asyncio
@@ -457,14 +478,9 @@ async def test_start_bot_e2e_context_memory_resume_and_isolation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
-    _, bots_root, clean_dir, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
-    # Initialize git repo in work_dir so write-task auto-isolation can run.
-    subprocess.run(["git", "init", "-b", "main"], cwd=work_dir, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=work_dir, check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=work_dir, check=True)
-    (work_dir / "a.txt").write_text("hello\n", encoding="utf-8")
-    subprocess.run(["git", "add", "a.txt"], cwd=work_dir, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=work_dir, check=True, capture_output=True)
+    _, bots_root, clean_dir, work_dir = _setup_bots_fixture(tmp_path, monkeypatch, bots_version=3)
+    # A Git repository: write-task auto-isolation can run and v3 experience has a project.
+    _git_init(work_dir)
 
     async with Client(mcp) as client:
         # 1) Dispatch alpha (even though HOST is claude and EXCLUDED_PROVIDERS has claude).
@@ -505,13 +521,17 @@ async def test_start_bot_e2e_context_memory_resume_and_isolation(
             "用户每周五看周报" not in traces[0]["head"] and "<user_memory>" not in traces[0]["head"]
         )
         assert "not a conversation with me" in traces[0]["head"]
-        assert "输出先给结论" in traces[0]["head"]
+        # v3: the legacy PROFILE.md stays out of the context; it is kept for lookup only.
+        assert "输出先给结论" not in traces[0]["head"]
         assert "recall-memory" in traces[0]["head"]
 
-        # Verify private log written at once, `[全局]` lines ignored, secret blocked.
-        alpha_facts = list_log_facts(bots_root / "alpha")
+        # The project's observation is written at once with its source; `[全局]` lines are
+        # ignored, the secret is blocked, and nothing lands in the unscoped legacy logs.
+        alpha_facts = _project_facts(bots_root, "alpha", work_dir)
         assert any("uv 管理环境" in f["text"] for f in alpha_facts)
+        assert all(f["source"].startswith("task:") for f in alpha_facts)
         assert not any("sk-supersecret" in f["text"] for f in alpha_facts)
+        assert list_log_facts(bots_root / "alpha") == []
         assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
         assert not (bots_root / "alpha" / "pending.json").exists()
 
@@ -527,7 +547,9 @@ async def test_start_bot_e2e_context_memory_resume_and_isolation(
             },
         )
         assert not fail_res.is_error
-        assert not any("失败不应写入" in f["text"] for f in list_log_facts(bots_root / "alpha"))
+        assert not any(
+            "失败不应写入" in f["text"] for f in _project_facts(bots_root, "alpha", work_dir)
+        )
 
         # 3) Same bot resumes session_id (omitting cwd); another bot on same clean account is refused.
         resume_ok = await client.call_tool(
@@ -595,303 +617,37 @@ async def test_start_bot_e2e_context_memory_resume_and_isolation(
 
 
 @pytest.mark.asyncio
-async def test_bot_rooms_on_demand_pass_retention_and_memory_actions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
-    data_dir, bots_root, _, _ = _setup_bots_fixture(tmp_path, monkeypatch)
-    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
-
-    async with Client(mcp) as client:
-        # 1) Direct room (single bot) works and is marked host='bot-room' (exempt from retention).
-        dm = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "dm-alpha",
-                "prompt": "你好架构师",
-                "wait": True,
-                "manager_session_id": "tray-dm-alpha",
-            },
-        )
-        assert not dm.is_error
-        dm_payload = _payload(dm.structured_content)
-        dm_group_id = str(dm_payload["group_id"])
-        assert dm_payload["members"][0]["bot"] == "alpha"
-
-        # 2) Group room without lead_bot refuses unmentioned broadcasts.
-        refused_no_lead = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "no-lead-room",
-                "prompt": "谁在",
-                "manager_session_id": "tray-no-lead",
-            },
-        )
-        assert refused_no_lead.is_error
-        assert "lead_bot" in str(refused_no_lead.content)
-
-        # 3) Group room with lead_bot wakes only lead_bot when unmentioned; beta has zero calls.
-        r1 = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "team-room",
-                "prompt": "第一条讨论主题",
-                "wait": True,
-                "manager_session_id": "tray-team",
-            },
-        )
-        assert not r1.is_error
-        r1_data = _payload(r1.structured_content)
-        group_id = str(r1_data["group_id"])
-        assert [s["seat_id"] for s in r1_data["round"]["seats"]] == ["alpha"]
-
-        # Next turn explicitly mentions beta: beta wakes and catches up on missed message via cursor.
-        r2 = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "team-room",
-                "conversation_id": group_id,
-                "prompt": "请运营补充",
-                "mentions": ["beta"],
-                "wait": True,
-                "manager_session_id": "tray-team",
-            },
-        )
-        assert not r2.is_error
-        r2_data = _payload(r2.structured_content)
-        assert [s["seat_id"] for s in r2_data["round"]["seats"]] == ["beta"]
-
-        # Next turn uses all_members=True: beta replies [PASS] (skipped=True), alpha writes memory.
-        r3 = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "team-room",
-                "conversation_id": group_id,
-                "prompt": "SAY_PASS_IF_BETA WRITE_MEMORIES",
-                "all_members": True,
-                "is_winding_down": True,
-                "wait": True,
-                "manager_session_id": "tray-team",
-            },
-        )
-        assert not r3.is_error
-        r3_wait = _payload(_payload(r3.structured_content)["wait"])
-        r3_round = _payload(r3_wait["rounds"][0])
-        seats_by_id = {s["seat_id"]: s for s in r3_round["seats"]}
-        assert seats_by_id["beta"]["skipped"] is True
-        assert "output" not in seats_by_id["beta"]
-        assert seats_by_id["alpha"]["status"] == "succeeded"
-        # The service no longer collects general memory: a room Bot edits it directly.
-        assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
-        # A room turn is the user's own conversation: no handed-out note.
-        alpha_r3 = [t for t in _traces(trace_file) if "WRITE_MEMORIES" in t["task"]]
-        assert alpha_r3 and all("not a conversation with me" not in t["head"] for t in alpha_r3)
-        first_turn = [t for t in _traces(trace_file) if "第一条讨论主题" in t["task"]]
-        assert "<user_memory>" not in first_turn[0]["head"]
-
-        # Verify beta actually caught up on '第一条讨论主题' in r2.
-        traces = [
-            json.loads(line)
-            for line in trace_file.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-        beta_r2 = [t for t in traces if "BETA_PERSONA" in t["head"] and "请运营补充" in t["task"]]
-        assert len(beta_r2) == 1
-        assert "第一条讨论主题" in beta_r2[0]["task"]
-
-        # 4) bot_memory_action: overview, save_profile, recall, import.
-        ov = _payload(
-            (
-                await client.call_tool("bot_memory_action", {"action": "overview", "bot": "alpha"})
-            ).structured_content
-        )
-        assert set(ov) == {
-            "bot",
-            "dir",
-            "profile",
-            "profile_sha",
-            "profile_limit_bytes",
-            "facts",
-            "export_prompt",
-        }
-        stale = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "save_profile",
-                "bot": "alpha",
-                "new_profile": "- 不该写入\n",
-                "expected_profile_sha": "0" * 64,
-            },
-        )
-        assert stale.is_error and "changed since" in str(stale.content)
-        saved = _payload(
-            (
-                await client.call_tool(
-                    "bot_memory_action",
-                    {
-                        "action": "save_profile",
-                        "bot": "alpha",
-                        "new_profile": "- 精简后档案：输出先给结论\n",
-                        "expected_profile_sha": ov["profile_sha"],
-                    },
-                )
-            ).structured_content
-        )
-        profile = bots_root / "alpha" / "PROFILE.md"
-        assert profile.read_text(encoding="utf-8") == "- 精简后档案：输出先给结论\n"
-        assert saved["profile_sha"] != ov["profile_sha"]
-        history = (data_dir / "memory-history" / "bot-alpha.jsonl").read_text(encoding="utf-8")
-        assert '"by": "app"' in history and '"by": "room:team-room"' in history
-
-        recalled = _payload(
-            (
-                await client.call_tool(
-                    "bot_memory_action",
-                    {"action": "recall", "bot": "alpha", "query": "周报"},
-                )
-            ).structured_content
-        )
-        # Every Bot recalls the general memory (ADR-0152): no per-Bot switch, no host switch.
-        assert [(m["scope"], m.get("file")) for m in recalled["matches"]] == [
-            ("general", "life.md")
-        ]
-        # A memory root reached through a link (like /tmp on macOS) is resolved before recall.
-        linked = tmp_path / "linked-memory"
-        linked.symlink_to(tmp_path / ".agentnave-memory", target_is_directory=True)
-        (data_dir / "settings.json").write_text(
-            json.dumps({"version": 1, "memory": {"root": str(linked), "apps": {}}}),
-            encoding="utf-8",
-        )
-        via_link = _payload(
-            (
-                await client.call_tool(
-                    "bot_memory_action",
-                    {"action": "recall", "bot": "alpha", "query": "周报"},
-                )
-            ).structured_content
-        )
-        assert [m.get("file") for m in via_link["matches"]] == ["life.md"]
-        for retired in ("resolve_pending", "promote_to_shared", "start_dream", "apply_dream"):
-            gone = await client.call_tool("bot_memory_action", {"action": retired, "bot": "alpha"})
-            assert gone.is_error
-
-        imp = _payload(
-            (
-                await client.call_tool(
-                    "bot_memory_action",
-                    {
-                        "action": "start_import",
-                        "bot": "alpha",
-                        "raw_text": "## Instructions\n[2026-11-01] - 回复先给结论",
-                        "wait": True,
-                        "manager_session_id": "tray-import",
-                    },
-                )
-            ).structured_content
-        )
-        assert imp["bot"] == "alpha"
-        # An import writes only the Bot's private memory: its `[全局]` lines are ignored.
-        assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
-
-    # 5) Retention cleanup must never delete bot-room conversations even if old.
-    import sqlite3
-    import time
-
-    (data_dir / "settings.json").write_text(
-        json.dumps({"version": 1, "history_retention_days": 30}), encoding="utf-8"
-    )
-    cleanup_expired(data_dir, now=time.time() + 120 * 86400)
-    with sqlite3.connect(data_dir / "agentnave.db") as conn:
-        ids = {row[0] for row in conn.execute("SELECT id FROM conversations").fetchall()}
-    assert dm_group_id in ids
-    assert group_id in ids
-
-
-@pytest.mark.asyncio
-async def test_tray_private_tools_rejected_without_env_and_stripped_from_children(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
-    _setup_bots_fixture(tmp_path, monkeypatch)
-    monkeypatch.delenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", raising=False)
-
-    async with Client(mcp) as client:
-        for tool_name, args in (
-            (
-                "run_bot_room",
-                {"room_id": "dm-alpha", "prompt": "hi", "manager_session_id": "boss-1"},
-            ),
-            ("bot_memory_action", {"action": "overview", "bot": "alpha"}),
-        ):
-            res = await client.call_tool(tool_name, args)
-            assert res.is_error
-            assert "private stdio client" in str(res.content).lower()
-
-    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
-    async with Client(mcp) as client:
-        dm = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "dm-alpha",
-                "prompt": "check env stripped",
-                "wait": True,
-                "manager_session_id": "tray-dm-env",
-            },
-        )
-        assert not dm.is_error
-        dm_payload = _payload(dm.structured_content)
-        dm_group_id = str(dm_payload["group_id"])
-        dm_round_id = str(_payload(dm_payload["round"])["round_id"])
-    traces = [
-        json.loads(line)
-        for line in trace_file.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    assert len(traces) == 1
-    assert traces[0]["tray_private_env"] is None
-
-    # Public meeting tools (run_round / decide_answers, even on a fresh server restart before any
-    # in-memory load) must never control a Bot room.
-    monkeypatch.delenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", raising=False)
-    async with Client(mcp) as client:
-        hijack_decide = await client.call_tool(
-            "decide_answers",
-            {"round_id": dm_round_id, "decisions": {"alpha": "publish"}},
-        )
-        assert hijack_decide.is_error
-        assert "bot room" in str(hijack_decide.content).lower()
-
-        hijack_round = await client.call_tool(
-            "run_round",
-            {
-                "group_id": dm_group_id,
-                "seats": ["alpha"],
-                "prompt": "try driving bot room via run_round",
-                "manager_session_id": "tray-dm-env",
-            },
-        )
-        assert hijack_round.is_error
-        assert "bot room" in str(hijack_round.content).lower()
-
-        hijack_post = await client.call_tool(
-            "run_round",
-            {
-                "group_id": dm_group_id,
-                "prompt": "try posting into bot room via run_round",
-                "manager_session_id": "tray-dm-env",
-            },
-        )
-        assert hijack_post.is_error
-        assert "bot room" in str(hijack_post.content).lower()
-
-
-@pytest.mark.asyncio
 async def test_queued_continuation_preserves_bot_identity_and_memory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _install_bot_fake_claude(tmp_path, monkeypatch)
-    _, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
-    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _meetings_mode)
+    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch, bots_version=3)
+    _git_init(work_dir)
+    (data_dir / "t3-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "enabled": True,
+                "bosses": ["codex"],
+                "seats": [
+                    {
+                        "id": "worker-easy",
+                        "kind": "worker",
+                        "role": "通用实现",
+                        "description": "常规代码修改",
+                        "access": "write",
+                        "difficulty": "easy",
+                        "candidates": [{"instance": "t3-codex", "model": "gpt-5.4"}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mcp_runtime, "HOST", Host(name="codex", source="env"))
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-queue")
+    t3.reset_t3_mode_cache()
 
     async with Client(mcp) as client:
         tools = await client.list_tools()
@@ -949,8 +705,8 @@ async def test_queued_continuation_preserves_bot_identity_and_memory(
         assert update2["status"] == "succeeded"
         assert update2["bot"] == "alpha"
 
-        # A queued continuation still settles memories into alpha's logs, and no global line.
-        assert any("uv 管理环境" in f["text"] for f in list_log_facts(bots_root / "alpha"))
+        # A queued continuation settles memories into the same project, and no global line.
+        assert any("uv 管理环境" in f["text"] for f in _project_facts(bots_root, "alpha", work_dir))
         assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
 
         # Subsequent beta resume of the continued session_id must still be blocked.
@@ -966,394 +722,6 @@ async def test_queued_continuation_preserves_bot_identity_and_memory(
         )
         assert hijack.is_error
         assert "alpha" in str(hijack.content)
-
-
-@pytest.mark.asyncio
-async def test_start_bot_rejects_room_session_and_snapshots_bot_dir_mid_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _install_bot_fake_claude(tmp_path, monkeypatch)
-    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
-    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
-
-    async with Client(mcp) as client:
-        # 1) Bot room produces sess-alpha; start_bot must refuse resuming that room session.
-        dm = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "dm-alpha",
-                "prompt": "room hello",
-                "wait": True,
-                "manager_session_id": "shared-boss",
-            },
-        )
-        assert not dm.is_error
-        dm_group_id = str(_payload(dm.structured_content)["group_id"])
-        cross_resume = await client.call_tool(
-            "start_bot",
-            {
-                "bot": "alpha",
-                "prompt": "resume room session from start_bot",
-                "session_id": "sess-alpha",
-                "cwd": str(work_dir),
-                "manager_session_id": "shared-boss",
-            },
-        )
-        assert cross_resume.is_error
-        assert "meeting or bot room" in str(cross_resume.content).lower()
-
-        # Even if a later room round fails and clears current state.sessions, start_bot must still
-        # refuse resuming the earlier room session_id recorded in round history.
-        failed_round = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "dm-alpha",
-                "conversation_id": dm_group_id,
-                "prompt": "FAIL_NOW",
-                "wait": True,
-                "manager_session_id": "shared-boss",
-            },
-        )
-        assert not failed_round.is_error
-        failed_payload = _payload(failed_round.structured_content)
-        failed_round_id = str(_payload(failed_payload["round"])["round_id"])
-        if _payload(failed_payload["wait"]).get("pending_ids"):
-            await client.call_tool(
-                "wait", {"ids": [failed_round_id], "manager_session_id": "shared-boss"}
-            )
-        after_fail_resume = await client.call_tool(
-            "start_bot",
-            {
-                "bot": "alpha",
-                "prompt": "resume room session after failure cleared active session",
-                "session_id": "sess-alpha",
-                "cwd": str(work_dir),
-                "manager_session_id": "shared-boss",
-            },
-        )
-        assert after_fail_resume.is_error
-        assert "meeting or bot room" in str(after_fail_resume.content).lower()
-
-        # 2) Moving the memory root while a turn is running leaves the Bot's home where it is:
-        # Bot homes live outside the memory root (ADR-0152).
-        relocated = tmp_path / "relocated"
-        relocated.mkdir()
-        launch_facts = list_log_facts(bots_root / "alpha")
-        started = await client.call_tool(
-            "start_bot",
-            {
-                "bot": "alpha",
-                "prompt": "SLOW_WRITE WRITE_MEMORIES",
-                "cwd": str(work_dir),
-                "wait": False,
-                "manager_session_id": "boss-snapshot",
-            },
-        )
-        assert not started.is_error
-        inv_id = str(_payload(started.structured_content)["invocation_id"])
-
-        _move_memory_root(data_dir, tmp_path / "relocated")
-
-        waited = _payload(
-            (
-                await client.call_tool(
-                    "wait", {"ids": [inv_id], "manager_session_id": "boss-snapshot"}
-                )
-            ).structured_content
-        )
-        assert _payload(waited["updates"][0])["status"] == "succeeded"
-        after_move = list_log_facts(bots_root / "alpha")
-        assert launch_facts == [] and any("uv 管理环境" in f["text"] for f in after_move)
-        assert list(relocated.iterdir()) == []
-
-        # 3) A rejected run_bot_room while a round is busy must not leak its worker channel, and
-        # the round still settles into the Bot's own home.
-        relocated_2 = tmp_path / "relocated-2"
-        relocated_2.mkdir()
-        busy_start = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "dm-alpha",
-                "prompt": "SLOW_WRITE WRITE_MEMORIES",
-                "wait": False,
-                "manager_session_id": "tray-busy-room",
-            },
-        )
-        assert not busy_start.is_error
-        busy_payload = _payload(busy_start.structured_content)
-        busy_group_id = str(busy_payload["group_id"])
-        busy_round_id = str(_payload(busy_payload["round"])["round_id"])
-
-        _move_memory_root(data_dir, tmp_path / "relocated-2")
-
-        rejected_busy = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "dm-alpha",
-                "conversation_id": busy_group_id,
-                "prompt": "concurrent rejected turn",
-                "wait": False,
-                "manager_session_id": "tray-busy-room",
-            },
-        )
-        assert rejected_busy.is_error
-        assert "running round" in str(rejected_busy.content).lower()
-
-        busy_done = await client.call_tool(
-            "wait", {"ids": [busy_round_id], "manager_session_id": "tray-busy-room"}
-        )
-        assert not busy_done.is_error
-        # The same fact again is a duplicate in the Bot's own home; nothing lands elsewhere.
-        assert list_log_facts(bots_root / "alpha") == after_move
-        assert list(relocated_2.iterdir()) == []
-        inv_list = _payload((await client.call_tool("list_invocations", {})).structured_content)
-        assert inv_list["restart_safe"] is True
-
-
-@pytest.mark.asyncio
-async def test_room_ownership_recall_channel_and_import_writes_private(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
-    _, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
-    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
-
-    async with Client(mcp) as client:
-        # Seed a fact in alpha's log so recall-memory inside a room has data to retrieve.
-        seed = await client.call_tool(
-            "start_bot",
-            {
-                "bot": "alpha",
-                "prompt": "WRITE_MEMORIES",
-                "cwd": str(work_dir),
-                "wait": True,
-                "manager_session_id": "boss-seed",
-            },
-        )
-        assert not seed.is_error
-
-        # 1) Bot room seat receives recall-memory channel and can invoke worker_cli recall-memory.
-        dm = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "dm-alpha",
-                "prompt": "RECALL_IN_ROOM",
-                "wait": True,
-                "manager_session_id": "tray-c3",
-            },
-        )
-        assert not dm.is_error
-        dm_payload = _payload(dm.structured_content)
-        dm_group_id = str(dm_payload["group_id"])
-        dm_round = _payload(_payload(dm_payload["wait"])["rounds"][0])
-        dm_out = str(_payload(dm_round["seats"][0])["output"])
-        assert "RECALL:0:" in dm_out
-        assert "uv 管理环境" in dm_out
-
-        traces = [
-            json.loads(line)
-            for line in trace_file.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-        room_trace = [t for t in traces if "RECALL_IN_ROOM" in t["task"]]
-        assert len(room_trace) == 1
-        assert room_trace[0]["has_worker_url"] is True
-        assert "recall-memory" in room_trace[0]["head"]
-
-        # 2) run_bot_room rejects conversation_id belonging to another room.
-        wrong_room = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "team-room",
-                "conversation_id": dm_group_id,
-                "prompt": "wrong room",
-                "manager_session_id": "tray-c3",
-            },
-        )
-        assert wrong_room.is_error
-        assert "does not belong to bot room" in str(wrong_room.content).lower()
-
-        # 3) An import writes its lines straight into the Bot's private memory.
-        before_private = len(list_log_facts(bots_root / "alpha"))
-        imp = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "start_import",
-                "bot": "alpha",
-                "raw_text": "IMPORT_UNTAGGED\n偏好简洁输出",
-                "wait": True,
-                "manager_session_id": "tray-import-mode",
-            },
-        )
-        assert not imp.is_error
-        facts = list_log_facts(bots_root / "alpha")
-        assert len(facts) == before_private + 1
-        assert facts[-1]["text"] == "未带全局标签的导入条目"
-
-
-@pytest.mark.asyncio
-async def test_room_config_change_rejected_on_stale_conversation_and_bot_home_is_derived(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _install_bot_fake_claude(tmp_path, monkeypatch)
-    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
-    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
-
-    # Add another bot; its home is derived from the memory root like every other.
-    custom_dir = bots_root / "gamma"
-    custom_dir.mkdir(parents=True)
-    (custom_dir / "CLAUDE.md").write_text("GAMMA_PERSONA", encoding="utf-8")
-    (custom_dir / "logs").mkdir()
-    (custom_dir / "logs" / "2026-12.md").write_text(
-        "- [2026-12-01] [f-11223344] 自定义目录事实\n", encoding="utf-8"
-    )
-    bots_doc = json.loads((data_dir / "bots.json").read_text(encoding="utf-8"))
-    bots_doc["bots"].append(
-        {
-            "id": "gamma",
-            "name": "自定义",
-            "description": "自定义目录 Bot",
-            "provider": "claude",
-            "account": "claude-clean",
-            "model": "claude-opus-5-5",
-        }
-    )
-    (data_dir / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
-
-    # Open a conversation, then move dm-alpha's folder and verify the stale conv is rejected.
-    rooms_doc = json.loads((data_dir / "bot-rooms.json").read_text(encoding="utf-8"))
-    for room in rooms_doc["rooms"]:
-        if room["id"] == "dm-alpha":
-            room["cwd"] = str(work_dir)
-    (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
-
-    async with Client(mcp) as client:
-        first = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "dm-alpha",
-                "prompt": "hello write",
-                "wait": True,
-                "manager_session_id": "tray-config-check",
-            },
-        )
-        assert not first.is_error
-        group_id = str(_payload(first.structured_content)["group_id"])
-
-        moved_dir = tmp_path / "moved-room"
-        moved_dir.mkdir()
-        for room in rooms_doc["rooms"]:
-            if room["id"] == "dm-alpha":
-                room["cwd"] = str(moved_dir)
-        (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
-
-        stale = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "dm-alpha",
-                "conversation_id": group_id,
-                "prompt": "should reject stale write session",
-                "wait": False,
-                "manager_session_id": "tray-config-check",
-            },
-        )
-        assert stale.is_error
-        assert "configuration changed" in str(stale.content).lower()
-
-        # Starting fresh without stale conversation_id succeeds with the updated config.
-        fresh = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "dm-alpha",
-                "prompt": "fresh read-only turn",
-                "wait": True,
-                "manager_session_id": "tray-config-check",
-            },
-        )
-        assert not fresh.is_error
-        assert str(_payload(fresh.structured_content)["group_id"]) != group_id
-
-        imported = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "start_import",
-                "bot": "gamma",
-                "raw_text": "IMPORT_UNTAGGED 自定义目录导入",
-                "wait": True,
-                "manager_session_id": "tray-config-check",
-            },
-        )
-        assert not imported.is_error
-        gamma_ov = _payload(
-            (
-                await client.call_tool("bot_memory_action", {"action": "overview", "bot": "gamma"})
-            ).structured_content
-        )
-        assert gamma_ov["dir"] == str(custom_dir)
-        texts = {f["text"] for f in gamma_ov["facts"]}
-        assert {"自定义目录事实", "未带全局标签的导入条目"} <= texts
-
-        # POSIX literal backslash in cwd must not alias a nested directory.
-        if sys.platform != "win32":
-            bs_dir = tmp_path / r"a\b"
-            nested_dir = tmp_path / "a" / "b"
-            bs_dir.mkdir(parents=True)
-            nested_dir.mkdir(parents=True)
-            for room in rooms_doc["rooms"]:
-                if room["id"] == "dm-alpha":
-                    room["cwd"] = str(bs_dir)
-            (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
-            bs_run = await client.call_tool(
-                "run_bot_room",
-                {
-                    "room_id": "dm-alpha",
-                    "prompt": "bs cwd",
-                    "wait": True,
-                    "manager_session_id": "tray-config-check",
-                },
-            )
-            assert not bs_run.is_error
-            bs_gid = str(_payload(bs_run.structured_content)["group_id"])
-            for room in rooms_doc["rooms"]:
-                if room["id"] == "dm-alpha":
-                    room["cwd"] = str(nested_dir)
-            (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
-            bs_stale = await client.call_tool(
-                "run_bot_room",
-                {
-                    "room_id": "dm-alpha",
-                    "conversation_id": bs_gid,
-                    "prompt": "should reject distinct cwd",
-                    "wait": False,
-                    "manager_session_id": "tray-config-check",
-                },
-            )
-            assert bs_stale.is_error
-            assert "configuration changed" in str(bs_stale.content).lower()
-
-        # Replacing a Bot home with a symlink to outside is rejected on both read and write.
-        outside = tmp_path / "outside-home"
-        outside.mkdir()
-        shutil.rmtree(custom_dir)
-        try:
-            custom_dir.symlink_to(outside, target_is_directory=True)
-        except OSError:
-            return
-        bad_read = await client.call_tool(
-            "bot_memory_action", {"action": "overview", "bot": "gamma"}
-        )
-        assert bad_read.is_error
-        bad_write = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "save_profile",
-                "bot": "gamma",
-                "new_profile": "- 越界写入\n",
-                "expected_profile_sha": gamma_ov["profile_sha"],
-            },
-        )
-        assert bad_write.is_error
-        assert not (outside / "PROFILE.md").exists()
 
 
 @pytest.mark.asyncio
@@ -1401,177 +769,6 @@ async def test_resumed_bot_turn_sends_its_context_only_when_new_or_changed(
     assert third.index("以下材料已更新") < third.index("<bot_materials>")
     assert "改成先列风险" in third and "输出先给结论" not in third
     assert "<bot_materials>" in fifth and "以下材料已更新" not in fifth
-
-
-@pytest.mark.asyncio
-async def test_room_seat_gets_channel_usage_once_and_skips_unchanged_context(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
-    _setup_bots_fixture(tmp_path, monkeypatch)
-    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
-    async with Client(mcp) as client:
-        first = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "dm-alpha",
-                "prompt": "第一轮",
-                "wait": True,
-                "manager_session_id": "tray-room-dedup",
-            },
-        )
-        assert not first.is_error, first.content
-        group_id = str(_payload(first.structured_content)["group_id"])
-        second = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "dm-alpha",
-                "conversation_id": group_id,
-                "prompt": "第二轮",
-                "wait": True,
-                "manager_session_id": "tray-room-dedup",
-            },
-        )
-        assert not second.is_error, second.content
-    traces = [
-        json.loads(line)
-        for line in trace_file.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    assert len(traces) == 2
-    head = traces[0]["head"]
-    assert "<bot_materials>" in head and head.count("worker_cli") == 1
-    assert all(part in head for part in ("- `ask ", "milestone", "note", "fetch-ref"))
-    assert "<bot_materials>" not in traces[1]["head"] and "worker_cli" not in traces[1]["head"]
-    assert "第二轮" in traces[1]["task"]
-
-
-@pytest.mark.asyncio
-async def test_group_bot_room_without_cwd_keeps_each_bot_in_its_own_home_dir(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
-    data_root, bots_root, _, _ = _setup_bots_fixture(tmp_path, monkeypatch)
-    # Remove explicit cwd from the multi-bot room so each seat falls back to its own bot dir.
-    rooms_path = data_root / "bot-rooms.json"
-    rooms_doc = json.loads(rooms_path.read_text(encoding="utf-8"))
-    for room in rooms_doc["rooms"]:
-        if room["kind"] == "group":
-            room.pop("cwd", None)
-    rooms_path.write_text(json.dumps(rooms_doc), encoding="utf-8")
-    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
-    async with Client(mcp) as client:
-        res = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "team-room",
-                "all_members": True,
-                "prompt": "各自报一下自己的目录",
-                "wait": True,
-                "manager_session_id": "tray-room-cwd",
-            },
-        )
-        assert not res.is_error, res.content
-        payload = _payload(res.structured_content)
-        members = {m["id"]: m["cwd"] for m in payload["members"]}
-        assert Path(members["alpha"]).resolve() == (bots_root / "alpha").resolve()
-        assert Path(members["beta"]).resolve() == (bots_root / "beta").resolve()
-        group_id = str(payload["group_id"])
-        # Second round in the same conversation passes _verify_existing_bot_room.
-        res2 = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "team-room",
-                "conversation_id": group_id,
-                "mentions": ["beta"],
-                "prompt": "第二轮只问 beta",
-                "wait": True,
-                "manager_session_id": "tray-room-cwd",
-            },
-        )
-        assert not res2.is_error, res2.content
-    traces = [
-        json.loads(line)
-        for line in trace_file.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    assert len(traces) == 3
-    by_cwd = [Path(t["cwd"]).resolve() for t in traces]
-    assert (bots_root / "alpha").resolve() in by_cwd
-    assert (bots_root / "beta").resolve() in by_cwd
-    assert by_cwd[-1] == (bots_root / "beta").resolve()
-
-
-@pytest.mark.asyncio
-async def test_legacy_group_room_without_cwd_resumes_with_each_seat_moved_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from agentnave import mcp_bots
-
-    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
-    data_root, bots_root, _, _ = _setup_bots_fixture(tmp_path, monkeypatch)
-    rooms_path = data_root / "bot-rooms.json"
-    rooms_doc = json.loads(rooms_path.read_text(encoding="utf-8"))
-    team_room = next(room for room in rooms_doc["rooms"] if room["id"] == "team-room")
-    external_cwd = team_room.pop("cwd")
-    rooms_path.write_text(json.dumps(rooms_doc), encoding="utf-8")
-    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
-    args: dict[str, Any] = {
-        "room_id": "team-room",
-        "all_members": True,
-        "wait": True,
-        "manager_session_id": "tray-legacy-room",
-    }
-
-    def traces() -> list[dict[str, Any]]:
-        lines = trace_file.read_text(encoding="utf-8").splitlines()
-        return [json.loads(line) for line in lines if line.strip()]
-
-    async with Client(mcp) as client:
-        # Opened before per-seat home dirs: every seat ran in the first bot's dir.
-        def first_bot_dir(room: object, bot: object) -> Path:
-            return bots_root / "alpha"
-
-        with monkeypatch.context() as legacy:
-            legacy.setattr(mcp_bots, "_room_seat_cwd", first_bot_dir)
-            first = await client.call_tool("run_bot_room", {**args, "prompt": "LEGACY_FIRST"})
-            assert not first.is_error, first.content
-        group_id = str(_payload(first.structured_content)["group_id"])
-        assert {Path(t["cwd"]).resolve() for t in traces()} == {(bots_root / "alpha").resolve()}
-        resumed = await client.call_tool(
-            "run_bot_room", {**args, "prompt": "AFTER_UPGRADE", "conversation_id": group_id}
-        )
-        assert not resumed.is_error, resumed.content
-
-        # A room that ran in an external project dir and later dropped it is a real change.
-        team_room["cwd"] = external_cwd
-        rooms_path.write_text(json.dumps(rooms_doc), encoding="utf-8")
-        project = await client.call_tool("run_bot_room", {**args, "prompt": "IN_PROJECT"})
-        assert not project.is_error, project.content
-        team_room.pop("cwd")
-        rooms_path.write_text(json.dumps(rooms_doc), encoding="utf-8")
-        changed = await client.call_tool(
-            "run_bot_room",
-            {
-                **args,
-                "prompt": "DROPPED_CWD",
-                "conversation_id": str(_payload(project.structured_content)["group_id"]),
-            },
-        )
-        assert changed.is_error and "configuration changed" in str(changed.content)
-
-    upgraded = [t for t in traces() if "AFTER_UPGRADE" in t["task"]]
-    assert len(upgraded) == 2
-    by_cwd = {Path(t["cwd"]).resolve(): t for t in upgraded}
-    alpha, beta = (
-        by_cwd[(bots_root / "alpha").resolve()],
-        by_cwd[(bots_root / "beta").resolve()],
-    )
-    # alpha keeps its dir and native session; beta starts afresh at home with the room history.
-    assert "--resume=sess-alpha" in alpha["argv"]
-    assert not any(arg.startswith("--resume") for arg in beta["argv"])
-    assert "LEGACY_FIRST" in beta["task"]
-    assert not any("DROPPED_CWD" in t["task"] for t in traces())
 
 
 @pytest.mark.asyncio
@@ -1676,128 +873,498 @@ async def test_bot_context_cache_is_per_account_and_only_for_sessions_that_recei
     )
 
 
-@pytest.mark.asyncio
-async def test_legacy_group_room_migration_checks_owner_and_preserves_concurrent_migration(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from agentnave import mcp_bots
+def _seed_legacy_room_and_delegation_data(
+    data_dir: Path, work_dir: Path, bots_root: Path
+) -> tuple[str, str, str, str]:
+    """Seed a legacy bot-room (with bot_offer + room session) and a legacy delegation-tree
+    conversation (including an interrupted running task) directly into SQLite."""
     from agentnave.conversations import Conversations
     from agentnave.core import InvocationManager
     from agentnave.host import Host
-    from agentnave.store import RoundRecord, SeatRunRecord, SessionRecord
+    from agentnave.store import (
+        BOT_ROOM_HOST,
+        Conversation,
+        EntryRecord,
+        Record,
+        RoundRecord,
+        SeatRecord,
+        SeatRunRecord,
+        SessionRecord,
+        TaskRecord,
+        now,
+    )
 
-    _install_bot_fake_claude(tmp_path, monkeypatch)
-    data_root, bots_root, _, _ = _setup_bots_fixture(tmp_path, monkeypatch)
-    rooms_path = data_root / "bot-rooms.json"
-    rooms_doc = json.loads(rooms_path.read_text(encoding="utf-8"))
-    next(room for room in rooms_doc["rooms"] if room["id"] == "team-room").pop("cwd")
-    rooms_path.write_text(json.dumps(rooms_doc), encoding="utf-8")
-    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
-
-    first = Conversations(InvocationManager(), data_root, host=Host("claude", "env"))
-    room, bots = mcp_bots._resolve_room_and_bots("team-room", data_root)  # pyright: ignore[reportPrivateUsage]
-
-    def first_bot_dir(_room: object, _bot: object) -> Path:
-        return bots_root / "alpha"
-
-    with monkeypatch.context() as legacy:
-        legacy.setattr(mcp_bots, "_room_seat_cwd", first_bot_dir)
-        group_id, _ = mcp_bots._open_bot_room_show(first, room, bots, "owner-room")  # pyright: ignore[reportPrivateUsage]
-    # Simulate an unrecovered crashed round on disk so record.acquire() would persist recovery
-    # if a foreign caller were allowed to take the write lock before ownership validation.
-    with first._writing(group_id) as record:  # pyright: ignore[reportPrivateUsage]
-        record.state.sessions["alpha"] = SessionRecord(session_id="orig-alpha", cursor=5)
-        record.state.sessions["beta"] = SessionRecord(session_id="orig-beta", cursor=5)
-        record.state.rounds.append(
+    convs = Conversations(InvocationManager(), data_dir, host=Host("claude", "env"))
+    db = convs.db
+    locks_dir = data_dir / "locks"
+    locks_dir.mkdir(parents=True, exist_ok=True)
+    ws_room = convs.new_manager_session("tray-legacy-room")
+    ws_boss = convs.new_manager_session("boss-legacy")
+    room_id = "legacy-room-conv"
+    round_id = "legacy-room-round-1"
+    room_state = Conversation(
+        id=room_id,
+        title="总管与团队旧房间",
+        kind="show",
+        created=now(),
+        cwd=str(work_dir),
+        manager_session=ws_room,
+        host=BOT_ROOM_HOST,
+        seats=[
+            SeatRecord(
+                id="alpha",
+                provider="claude",
+                cwd=str(bots_root / "alpha"),
+                account="claude-clean",
+                role="架构师",
+                bot="alpha",
+                bot_dir=str(bots_root / "alpha"),
+                room_id="dm-alpha",
+            ),
+            SeatRecord(
+                id="steward",
+                provider="claude",
+                cwd=str(bots_root / "steward"),
+                account="claude-clean",
+                role="总管",
+                bot="steward",
+                bot_dir=str(bots_root / "steward"),
+                room_id="dm-alpha",
+            ),
+        ],
+        sessions={"alpha": SessionRecord()},
+        rounds=[
             RoundRecord(
-                id="crashed-round",
                 number=1,
+                id=round_id,
                 order="parallel",
-                status="running",
-                seats=[SeatRunRecord(seat_id="beta", status="running")],
+                status="finished",
+                seats=[
+                    SeatRunRecord(
+                        seat_id="alpha",
+                        invocation_id="legacy-seat-inv-1",
+                        status="succeeded",
+                        session_id="sess-alpha",
+                        output="旧房间历史回复",
+                    )
+                ],
             )
-        )
-        first._persist(record)  # pyright: ignore[reportPrivateUsage]
+        ],
+        entries=[
+            EntryRecord(round=1, kind="task", text="帮我建一个评审 Bot", time=now()),
+            EntryRecord(
+                round=1,
+                kind="bot_offer",
+                seat="steward",
+                text="提议新建 Bot：评审员 (reviewer) — 代码审查",
+                time=now(),
+                bot_offer={
+                    "offer_id": "offer-123",
+                    "id": "reviewer",
+                    "name": "评审员",
+                    "description": "代码审查",
+                    "provider": "claude",
+                    "account": "claude-clean",
+                    "model": "claude-sonnet-4-6",
+                },
+            ),
+        ],
+    )
+    Record.create(db, locks_dir, room_state).release()
 
-    before, rev_before = first.db.load(group_id)
-    async with Client(mcp) as client:
-        rejected = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "team-room",
-                "mentions": ["beta"],
-                "prompt": "unauthorized probe",
-                "conversation_id": group_id,
-                "manager_session_id": "different-workspace",
-            },
-        )
-    assert rejected.is_error
-    after, rev_after = first.db.load(group_id)
-    assert (rev_after, after.sessions, after.rounds[0].status) == (
-        rev_before,
-        before.sessions,
-        "running",
+    tree_id = "legacy-delegation-conv"
+    tree_state = Conversation(
+        id=tree_id,
+        title="旧派活树历史",
+        kind="task",
+        created=now(),
+        cwd=str(work_dir),
+        manager_session=ws_boss,
+        host="claude",
+        tasks=[
+            TaskRecord(
+                id="t-root",
+                provider="claude",
+                model="claude-sonnet-4-6",
+                cwd=str(work_dir),
+                prompt="总任务",
+                time=now(),
+                status="succeeded",
+                bot="alpha",
+                bot_dir=str(bots_root / "alpha"),
+                invocation_id="inv-root",
+                root_invocation_id="inv-root",
+                delegation_depth=1,
+                output="根任务完成",
+            ),
+            TaskRecord(
+                id="t-child",
+                provider="claude",
+                model="claude-sonnet-4-6",
+                cwd=str(work_dir),
+                prompt="子任务",
+                time=now(),
+                status="succeeded",
+                bot="beta",
+                bot_dir=str(bots_root / "beta"),
+                invocation_id="inv-child",
+                parent_invocation_id="inv-root",
+                root_invocation_id="inv-root",
+                dispatched_by="alpha",
+                delegation_depth=2,
+                output="子任务完成",
+            ),
+        ],
     )
+    Record.create(db, locks_dir, tree_state).release()
 
-    # A stale second server that still holds the pre-migration snapshot in memory must not
-    # overwrite a seat already migrated by the first server.
-    stale = Conversations(InvocationManager(), data_root, host=Host("claude", "env"))
-    stale.scan()
-    mcp_bots._verify_existing_bot_room(  # pyright: ignore[reportPrivateUsage]
-        first, group_id, room, bots, ["beta"], manager_session_id="owner-room"
+    interrupted_id = "legacy-jump-interrupted"
+    interrupted_state = Conversation(
+        id=interrupted_id,
+        title="跳版中断任务",
+        kind="task",
+        created=now(),
+        cwd=str(work_dir),
+        manager_session=ws_boss,
+        host="claude",
+        tasks=[
+            TaskRecord(
+                id="t-running",
+                provider="claude",
+                model="claude-sonnet-4-6",
+                cwd=str(work_dir),
+                prompt="升级前未结任务",
+                time=now(),
+                status="running",
+                bot="alpha",
+                bot_dir=str(bots_root / "alpha"),
+            )
+        ],
     )
-    with first._writing(group_id) as record:  # pyright: ignore[reportPrivateUsage]
-        assert record.state.sessions["alpha"].session_id == "orig-alpha"
-        assert record.state.sessions["beta"].session_id is None
-        record.state.sessions["beta"] = SessionRecord(session_id="new-beta", cursor=7)
-        first._persist(record)  # pyright: ignore[reportPrivateUsage]
-    mcp_bots._verify_existing_bot_room(  # pyright: ignore[reportPrivateUsage]
-        stale, group_id, room, bots, ["beta"], manager_session_id="owner-room"
-    )
-    persisted, _ = first.db.load(group_id)
-    assert persisted.sessions["beta"] == SessionRecord(session_id="new-beta", cursor=7)
+    Record.create(db, locks_dir, interrupted_state).release()
+    return room_id, round_id, tree_id, interrupted_id
 
 
 @pytest.mark.asyncio
-async def test_bot_room_does_not_retain_blank_session_id(
+async def test_bot_memory_actions_and_legacy_room_read_only_retention(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agentnave.conversations import Conversations
-    from agentnave.core import InvocationManager
-
     _install_bot_fake_claude(tmp_path, monkeypatch)
-    data_root, _, _, _ = _setup_bots_fixture(tmp_path, monkeypatch)
-    script = tmp_path / ("claude.py" if os.name == "nt" else "claude")
-    script.write_text(
-        script.read_text(encoding="utf-8").replace(
-            "sess = 'sess-alpha' if alpha else 'sess-beta'",
-            "sess = '   '",
-        ),
-        encoding="utf-8",
+    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch, bots_version=3)
+    room_id, _round_id, tree_id, interrupted_id = _seed_legacy_room_and_delegation_data(
+        data_dir, work_dir, bots_root
     )
     monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+
     async with Client(mcp) as client:
-        res = await client.call_tool(
-            "run_bot_room",
+        # 1) Memory overview, save_profile (optimistic lock), recall (including symlinked root),
+        # and start_import all keep working.
+        ov = _payload(
+            (
+                await client.call_tool("bot_memory_action", {"action": "overview", "bot": "alpha"})
+            ).structured_content
+        )
+        assert ov["bot"] == "alpha" and ov["profile_sha"]
+
+        conflict = await client.call_tool(
+            "bot_memory_action",
             {
-                "room_id": "dm-alpha",
-                "prompt": "blank session probe",
-                "wait": True,
-                "manager_session_id": "room-blank-probe",
+                "action": "save_profile",
+                "bot": "alpha",
+                "new_profile": "- 冲突写入\n",
+                "expected_profile_sha": "0" * 64,
             },
         )
-        assert not res.is_error, res.content
-        group_id = str(_payload(res.structured_content)["group_id"])
-    state, _ = Conversations(InvocationManager(), data_root).db.load(group_id)
-    assert state.sessions["alpha"].session_id is None
-    assert state.sessions["alpha"].cursor == 0
+        assert conflict.is_error
+
+        saved = _payload(
+            (
+                await client.call_tool(
+                    "bot_memory_action",
+                    {
+                        "action": "save_profile",
+                        "bot": "alpha",
+                        "new_profile": "- 精简后档案：输出先给结论\n",
+                        "expected_profile_sha": ov["profile_sha"],
+                    },
+                )
+            ).structured_content
+        )
+        profile = bots_root / "alpha" / "PROFILE.md"
+        assert profile.read_text(encoding="utf-8") == "- 精简后档案：输出先给结论\n"
+        assert saved["profile_sha"] != ov["profile_sha"]
+        history = (data_dir / "memory-history" / "bot-alpha.jsonl").read_text(encoding="utf-8")
+        assert '"by": "app"' in history
+
+        recalled = _payload(
+            (
+                await client.call_tool(
+                    "bot_memory_action",
+                    {"action": "recall", "bot": "alpha", "query": "周报"},
+                )
+            ).structured_content
+        )
+        assert [(m["scope"], m.get("file")) for m in recalled["matches"]] == [
+            ("general", "life.md")
+        ]
+        linked = tmp_path / "linked-memory"
+        linked.symlink_to(tmp_path / ".agentnave-memory", target_is_directory=True)
+        (data_dir / "settings.json").write_text(
+            json.dumps({"version": 1, "memory": {"root": str(linked), "apps": {}}}),
+            encoding="utf-8",
+        )
+        via_link = _payload(
+            (
+                await client.call_tool(
+                    "bot_memory_action",
+                    {"action": "recall", "bot": "alpha", "query": "周报"},
+                )
+            ).structured_content
+        )
+        assert [m.get("file") for m in via_link["matches"]] == ["life.md"]
+        for retired in ("resolve_pending", "promote_to_shared", "start_dream", "apply_dream"):
+            gone = await client.call_tool("bot_memory_action", {"action": retired, "bot": "alpha"})
+            assert gone.is_error
+
+        imp = _payload(
+            (
+                await client.call_tool(
+                    "bot_memory_action",
+                    {
+                        "action": "start_import",
+                        "bot": "alpha",
+                        "raw_text": "## Instructions\n[2026-11-01] - 回复先给结论",
+                        "wait": True,
+                        "manager_session_id": "tray-import",
+                    },
+                )
+            ).structured_content
+        )
+        assert imp["bot"] == "alpha"
+        assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
+
+        # 2) Legacy bot-room (with bot_offer), legacy delegation tree, and jump-version
+        # interrupted tasks remain readable and never fabricate recovery.
+        room_read = _payload(
+            (
+                await client.call_tool(
+                    "read_conversation",
+                    {"conversation_id": room_id, "manager_session_id": "tray-legacy-room"},
+                )
+            ).structured_content
+        )
+        messages = room_read["messages"]
+        offer_entries = [m for m in messages if m.get("kind") == "bot_offer"]
+        assert len(offer_entries) == 1
+        assert "reviewer" in str(offer_entries[0]["text"])
+
+        tree_read = _payload(
+            (
+                await client.call_tool(
+                    "read_conversation",
+                    {"conversation_id": tree_id, "manager_session_id": "boss-legacy"},
+                )
+            ).structured_content
+        )
+        assert len(tree_read["tasks"]) == 2
+        assert {t["bot"] for t in tree_read["tasks"]} == {"alpha", "beta"}
+
+        interrupted_read = _payload(
+            (
+                await client.call_tool(
+                    "read_conversation",
+                    {"conversation_id": interrupted_id, "manager_session_id": "boss-legacy"},
+                )
+            ).structured_content
+        )
+        assert interrupted_read["tasks"][0]["status"] == "interrupted"
+
+    # Also verify SQLite persisted bot_offer payload and delegation lineage remain intact.
+    from agentnave import views
+    from agentnave.db import Database
+
+    db = Database(data_dir)
+    persisted_room, _ = db.load(room_id)
+    room_proj = views.snapshot(persisted_room)
+    director = cast(dict[str, Any], room_proj["director"])
+    proj_messages = cast(list[dict[str, Any]], director["messages"])
+    proj_offers = [e for e in proj_messages if e.get("kind") == "bot_offer"]
+    assert len(proj_offers) == 1
+    assert proj_offers[0]["bot_offer"]["offer_id"] == "offer-123"
+    assert proj_offers[0]["bot_offer"]["id"] == "reviewer"
+    persisted_tree, _ = db.load(tree_id)
+    child_task = next(t for t in persisted_tree.tasks if t.id == "t-child")
+    assert (
+        child_task.parent_invocation_id,
+        child_task.dispatched_by,
+        child_task.delegation_depth,
+    ) == (
+        "inv-root",
+        "alpha",
+        2,
+    )
+
+    # 3) Retention cleanup must never delete legacy bot-room conversations even if old.
+    import sqlite3
+    import time
+
+    (data_dir / "settings.json").write_text(
+        json.dumps({"version": 1, "history_retention_days": 30}), encoding="utf-8"
+    )
+    cleanup_expired(data_dir, now=time.time() + 120 * 86400)
+    with sqlite3.connect(data_dir / "agentnave.db") as conn:
+        ids = {row[0] for row in conn.execute("SELECT id FROM conversations").fetchall()}
+    assert room_id in ids
 
 
 @pytest.mark.asyncio
-async def test_steward_excluded_from_start_bot_and_list_members_and_disabled_gate(
+async def test_run_bot_room_removed_and_legacy_room_blocked_from_meetings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch, bots_version=3)
+    room_id, round_id, _tree_id, _interrupted_id = _seed_legacy_room_and_delegation_data(
+        data_dir, work_dir, bots_root
+    )
+    monkeypatch.delenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", raising=False)
+
+    async with Client(mcp) as client:
+        listed_names = [t.name for t in (await client.list_tools()).tools]
+        assert "run_bot_room" not in listed_names
+        assert "bot_memory_action" not in listed_names
+
+        room_res = await client.call_tool(
+            "run_bot_room",
+            {"room_id": "dm-alpha", "prompt": "hi", "manager_session_id": "boss-1"},
+        )
+        assert room_res.is_error and "unknown tool" in str(room_res.content).lower()
+
+        mem_res = await client.call_tool(
+            "bot_memory_action", {"action": "overview", "bot": "alpha"}
+        )
+        assert mem_res.is_error and "private stdio client" in str(mem_res.content).lower()
+
+        # Public meeting tools must still refuse controlling a legacy Bot room.
+        hijack_decide = await client.call_tool(
+            "decide_answers",
+            {"round_id": round_id, "decisions": {"alpha": "publish"}},
+        )
+        assert hijack_decide.is_error and "bot room" in str(hijack_decide.content).lower()
+
+        hijack_round = await client.call_tool(
+            "run_round",
+            {
+                "group_id": room_id,
+                "seats": ["alpha"],
+                "prompt": "try driving legacy bot room via run_round",
+                "manager_session_id": "tray-legacy-room",
+            },
+        )
+        assert hijack_round.is_error and "bot room" in str(hijack_round.content).lower()
+
+        hijack_post = await client.call_tool(
+            "run_round",
+            {
+                "group_id": room_id,
+                "prompt": "try posting into legacy bot room via run_round",
+                "manager_session_id": "tray-legacy-room",
+            },
+        )
+        assert hijack_post.is_error and "bot room" in str(hijack_post.content).lower()
+
+    # Even for the tray private client, run_bot_room is gone, while bot_memory_action works
+    # and strips AGENTNAVE_TRAY_PRIVATE_CLIENT from spawned child processes.
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    async with Client(mcp) as client:
+        gone_private = await client.call_tool(
+            "run_bot_room",
+            {"room_id": "dm-alpha", "prompt": "hi", "manager_session_id": "tray-1"},
+        )
+        assert gone_private.is_error and "unknown tool" in str(gone_private.content).lower()
+
+        imp = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "start_import",
+                "bot": "alpha",
+                "raw_text": "- fact",
+                "wait": True,
+                "manager_session_id": "tray-env",
+            },
+        )
+        assert not imp.is_error, imp.content
+    traces = [
+        json.loads(line)
+        for line in trace_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(traces) == 1
+    assert traces[0]["tray_private_env"] is None
+
+
+@pytest.mark.asyncio
+async def test_start_bot_rejects_legacy_room_session_and_snapshots_bot_dir_mid_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch, bots_version=3)
+    _seed_legacy_room_and_delegation_data(data_dir, work_dir, bots_root)
+
+    async with Client(mcp) as client:
+        # Legacy room recorded sess-alpha in rounds[].seats[] (even with state.sessions cleared);
+        # start_bot must still refuse resuming that room session.
+        cross_resume = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "alpha",
+                "prompt": "resume room session from start_bot",
+                "session_id": "sess-alpha",
+                "cwd": str(work_dir),
+                "manager_session_id": "tray-legacy-room",
+            },
+        )
+        assert cross_resume.is_error
+        assert "meeting or bot room" in str(cross_resume.content).lower()
+
+        # Moving the memory root while a turn is running leaves the Bot's home where it is.
+        relocated = tmp_path / "relocated"
+        relocated.mkdir()
+        _git_init(work_dir)
+        assert resolve_project(work_dir) is not None
+        launch_facts = list_log_facts(bots_root / "alpha")
+        started = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "alpha",
+                "prompt": "SLOW_WRITE WRITE_MEMORIES",
+                "cwd": str(work_dir),
+                "wait": False,
+                "manager_session_id": "boss-snapshot",
+            },
+        )
+        assert not started.is_error
+        inv_id = str(_payload(started.structured_content)["invocation_id"])
+
+        _move_memory_root(data_dir, tmp_path / "relocated")
+
+        waited = _payload(
+            (
+                await client.call_tool(
+                    "wait", {"ids": [inv_id], "manager_session_id": "boss-snapshot"}
+                )
+            ).structured_content
+        )
+        assert _payload(waited["updates"][0])["status"] == "succeeded"
+        after_move = _project_facts(bots_root, "alpha", work_dir)
+        assert launch_facts == [] and any("uv 管理环境" in f["text"] for f in after_move)
+        assert list(relocated.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_steward_retired_and_legacy_team_bot_runs_without_delegation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
     data_dir, bots_root, _clean_dir, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
     steward_dir = bots_root / "steward"
     steward_dir.mkdir(parents=True)
@@ -1821,7 +1388,8 @@ async def test_steward_excluded_from_start_bot_and_list_members_and_disabled_gat
         listed = await client.call_tool("list_members", {})
         assert _payload(listed.structured_content).get("bots", []) == []
 
-    # Steward + alpha -> start_bot & list_members only expose alpha; direct start_bot(steward) fails.
+    # Steward + alpha (with legacy team field) -> steward is excluded and rejected on start_bot
+    # and start_import; alpha still runs cleanly without <bot_team> or dispatch instructions.
     alpha_entry = {
         "id": "alpha",
         "name": "架构师",
@@ -1829,17 +1397,38 @@ async def test_steward_excluded_from_start_bot_and_list_members_and_disabled_gat
         "provider": "claude",
         "account": "claude-clean",
         "model": "claude-sonnet-4-6",
+        "team": [{"kind": "bot", "id": "beta", "description": "文档"}],
+    }
+    beta_entry = {
+        "id": "beta",
+        "name": "文档员",
+        "description": "负责文档",
+        "provider": "claude",
+        "account": "claude-clean",
+        "model": "claude-sonnet-4-6",
     }
     (data_dir / "bots.json").write_text(
-        json.dumps({"version": 1, "steward_enabled": True, "bots": [steward_entry, alpha_entry]}),
+        json.dumps(
+            {
+                "version": 1,
+                "steward_enabled": True,
+                "bots": [steward_entry, alpha_entry, beta_entry],
+            }
+        ),
         encoding="utf-8",
     )
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
     async with Client(mcp) as client:
         tools = await client.list_tools()
         start_bot_tool = next(tool for tool in tools.tools if tool.name == "start_bot")
-        assert start_bot_tool.input_schema["properties"]["bot"]["enum"] == ["alpha"]
+        bot_prop = _payload(start_bot_tool.input_schema["properties"])["bot"]
+        assert "enum" not in bot_prop
+        assert "alpha" in str(bot_prop["description"])
+        assert "beta" in str(bot_prop["description"])
+        assert "steward" not in str(bot_prop["description"])
         listed = await client.call_tool("list_members", {})
-        assert [b["id"] for b in _payload(listed.structured_content)["bots"]] == ["alpha"]
+        assert [b["id"] for b in _payload(listed.structured_content)["bots"]] == ["alpha", "beta"]
+
         err = await client.call_tool(
             "start_bot",
             {
@@ -1849,42 +1438,8 @@ async def test_steward_excluded_from_start_bot_and_list_members_and_disabled_gat
                 "manager_session_id": "boss-1",
             },
         )
-        assert err.is_error
+        assert err.is_error and "retired" in str(err.content).lower()
 
-    # Disabled steward cannot run in its direct room.
-    (data_dir / "bots.json").write_text(
-        json.dumps({"version": 1, "steward_enabled": False, "bots": [steward_entry]}),
-        encoding="utf-8",
-    )
-    (data_dir / "bot-rooms.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "rooms": [
-                    {
-                        "id": "dm-steward",
-                        "kind": "direct",
-                        "title": "总管",
-                        "bots": ["steward"],
-                        "cwd": str(work_dir),
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
-    async with Client(mcp) as client:
-        disabled_res = await client.call_tool(
-            "run_bot_room",
-            {
-                "room_id": "dm-steward",
-                "prompt": "帮我建一个 bot",
-                "manager_session_id": "tray-1",
-            },
-        )
-        assert disabled_res.is_error
-        # Nor through the memory center.
         import_res = await client.call_tool(
             "bot_memory_action",
             {
@@ -1894,172 +1449,118 @@ async def test_steward_excluded_from_start_bot_and_list_members_and_disabled_gat
                 "manager_session_id": "tray-1",
             },
         )
-        assert import_res.is_error and "disabled" in str(import_res.content).lower()
+        assert import_res.is_error and "retired" in str(import_res.content).lower()
+
+        # Legacy overview read on steward remains available, while saving PROFILE.md is refused.
+        ov = await client.call_tool("bot_memory_action", {"action": "overview", "bot": "steward"})
+        assert not ov.is_error, ov.content
+        ov_data = ov.structured_content
+        assert ov_data is not None
+        save_res = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "save_profile",
+                "bot": "steward",
+                "new_profile": "should not write",
+                "expected_profile_sha": str(ov_data["profile_sha"]),
+            },
+        )
+        assert save_res.is_error and "retired" in str(save_res.content).lower()
+        assert not (steward_dir / "PROFILE.md").exists()
+
+        # Alpha with legacy `team` still runs under its clean account binding, without delegation.
+        ok = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "alpha",
+                "prompt": "写架构方案",
+                "cwd": str(work_dir),
+                "wait": True,
+                "manager_session_id": "boss-1",
+            },
+        )
+        assert not ok.is_error, ok.content
+    traces = [
+        json.loads(line)
+        for line in trace_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(traces) == 1
+    head = traces[0]["head"]
+    assert "ALPHA_PERSONA" in head
+    assert "<bot_team>" not in head
+    assert "dispatch --target" not in head
+    assert "propose-bot" not in head
+    assert "<steward_builtin_instructions>" not in head
 
 
 @pytest.mark.asyncio
-async def test_steward_propose_bot_sidecar_validation_and_persistence(
+async def test_worker_cli_and_sidecar_reject_retired_dispatch_and_propose_bot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agentnave.collab.sidecar import ENV_AUTH, SidecarError
+    import asyncio
+
+    from agentnave.collab import worker_cli
+    from agentnave.collab.sidecar import ENV_AUTH, ENV_DROPBOX, SidecarError
     from agentnave.conversations import Conversations
     from agentnave.core import InvocationManager
-    from agentnave.group import GroupSeat
-    from agentnave.store import BOT_ROOM_HOST
 
-    data_dir, bots_root, _clean_dir, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
-    steward_dir = bots_root / "steward"
-    steward_dir.mkdir(parents=True)
-    bots_doc = json.loads((data_dir / "bots.json").read_text(encoding="utf-8"))
-    bots_doc["bots"].insert(
-        0,
-        {
-            "id": "steward",
-            "name": "总管",
-            "description": "引导建 Bot",
-            "provider": "claude",
-            "account": "claude-clean",
-            "model": "claude-sonnet-4-6",
-        },
-    )
-    (data_dir / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
+    data_dir, bots_root, _clean_dir, _work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
 
+    # 1) worker_cli physically no longer exposes dispatch or propose-bot subcommands.
+    for argv in (
+        ["dispatch", "--target", "beta", "--prompt", "hi"],
+        ["propose-bot", "--id", "reviewer", "--name", "评审", "--description", "审查"],
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            worker_cli.main(argv)
+        assert exc_info.value.code == 2
+
+    # 2) Sidecar rejects raw HTTP and File-Drop dispatch / propose-bot actions with 400
+    # unsupported_action, while keeping note and recall-memory working.
     convs = Conversations(InvocationManager(), data_dir)
     try:
-        record = convs.open_show(
-            "总管",
-            work_dir,
-            [
-                GroupSeat(
-                    id="steward",
-                    provider="claude",
-                    provider_options={"model": "claude-sonnet-4-6"},
-                    cwd=work_dir,
-                    role="总管",
-                    access="read",
-                    account="claude-clean",
-                    bot_id="steward",
-                    bot_dir=str(steward_dir),
-                    room_id="dm-steward",
-                )
-            ],
-            review=False,
-            isolated=False,
-            manager_session_id="tray-steward",
-            host=BOT_ROOM_HOST,
-        )
-        conv_id = record.state.id
-
-        # Non-steward binding is refused with 403.
-        other_env = await convs.collab.register_worker_channel(
-            invocation_id="inv-other",
+        env = await convs.collab.register_worker_channel(
+            invocation_id="inv-bot-1",
             workspace_id="ws-1",
-            conversation_id=conv_id,
-            allow_propose_bot=False,
+            conversation_id="conv-1",
+            bot_memory=(bots_root / "alpha", tmp_path / ".agentnave-memory"),
         )
-        with pytest.raises(SidecarError) as exc_info:
-            await convs.collab.sidecar.dispatch_action(
-                "inv-other",
-                other_env[ENV_AUTH],
-                {
-                    "action": "propose-bot",
-                    "id": "reviewer",
-                    "name": "评审员",
-                    "description": "做代码评审",
-                },
-            )
-        assert exc_info.value.status == 403
-
-        # Steward binding validates duplicate id, reserved id, invalid account, and persists valid offer.
-        steward_env = await convs.collab.register_worker_channel(
-            invocation_id="inv-steward",
-            workspace_id="ws-1",
-            conversation_id=conv_id,
-            allow_propose_bot=True,
-        )
-        token = steward_env[ENV_AUTH]
-
-        with pytest.raises(SidecarError) as dup_exc:
-            await convs.collab.sidecar.dispatch_action(
-                "inv-steward",
-                token,
-                {
-                    "action": "propose-bot",
-                    "id": "alpha",
-                    "name": "重名",
-                    "description": "重名测试",
-                },
-            )
-        assert dup_exc.value.code == "bot_id_taken"
-
-        with pytest.raises(SidecarError) as res_exc:
-            await convs.collab.sidecar.dispatch_action(
-                "inv-steward",
-                token,
-                {
-                    "action": "propose-bot",
-                    "id": "steward",
-                    "name": "保留字",
-                    "description": "保留字测试",
-                },
-            )
-        assert res_exc.value.status == 400
-
-        with pytest.raises(SidecarError) as acc_exc:
-            await convs.collab.sidecar.dispatch_action(
-                "inv-steward",
-                token,
-                {
-                    "action": "propose-bot",
-                    "id": "reviewer",
-                    "name": "评审员",
-                    "description": "做代码评审",
-                    "provider": "claude",
-                    "account": "missing-clean",
-                },
-            )
-        assert acc_exc.value.code == "invalid_account"
-
-        ok = await convs.collab.sidecar.dispatch_action(
-            "inv-steward",
-            token,
+        token = env[ENV_AUTH]
+        retired_payloads: list[dict[str, object]] = [
+            {"action": "dispatch", "target": "beta", "prompt": "hi"},
             {
                 "action": "propose-bot",
                 "id": "reviewer",
-                "name": "评审员",
-                "description": "专注代码评审",
-                "persona": "严格审查边界条件。",
-                "provider": "claude",
-                "account": "claude-clean",
-                "model": "claude-sonnet-4-6",
+                "name": "评审",
+                "description": "审查",
             },
+        ]
+        for retired_payload in retired_payloads:
+            with pytest.raises(SidecarError) as exc_info:
+                await convs.collab.sidecar.dispatch_action("inv-bot-1", token, retired_payload)
+            assert exc_info.value.status == 400
+            assert exc_info.value.code == "unsupported_action"
+
+        # File-Drop transport also rejects retired actions.
+        dropbox = Path(env[ENV_DROPBOX])
+        resp = await asyncio.to_thread(
+            worker_cli._send_dropbox,  # pyright: ignore[reportPrivateUsage]
+            dropbox,
+            token,
+            {"action": "dispatch", "target": "beta", "prompt": "hi"},
+            5.0,
         )
-        assert ok["ok"] is True
-        offer_id = str(ok["offer_id"])
-        assert offer_id
+        assert resp["ok"] is False and resp["code"] == "unsupported_action"
 
-        # Persisted in SQLite room entries without volatile in-process state.
-        persisted, _ = convs.db.load(conv_id)
-        offer_entries = [e for e in persisted.entries if e.kind == "bot_offer"]
-        assert len(offer_entries) == 1
-        assert offer_entries[0].bot_offer is not None
-        assert offer_entries[0].bot_offer["offer_id"] == offer_id
-        assert offer_entries[0].bot_offer["id"] == "reviewer"
-
-        # Disabling steward blocks further propose-bot calls.
-        bots_doc["steward_enabled"] = False
-        (data_dir / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
-        with pytest.raises(SidecarError) as off_exc:
-            await convs.collab.sidecar.dispatch_action(
-                "inv-steward",
-                token,
-                {
-                    "action": "propose-bot",
-                    "id": "another",
-                    "name": "另一个",
-                    "description": "关闭后不可提议",
-                },
-            )
-        assert off_exc.value.code == "steward_disabled"
+        # Existing primitives (note, recall-memory) still work.
+        note_res = await convs.collab.sidecar.dispatch_action(
+            "inv-bot-1", token, {"action": "note", "body": "progress"}
+        )
+        assert note_res["ok"] is True
+        recall_res = await convs.collab.sidecar.dispatch_action(
+            "inv-bot-1", token, {"action": "recall-memory", "query": "周报"}
+        )
+        assert recall_res["ok"] is True and recall_res["items"]
     finally:
         await convs.collab.close()

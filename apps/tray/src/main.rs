@@ -13,6 +13,7 @@ mod data_files;
 mod db;
 mod decision_seats;
 mod detect;
+mod dream;
 mod endpoint;
 mod git_pr;
 mod hosts;
@@ -104,6 +105,18 @@ fn percent_encode(text: &str) -> String {
         .collect()
 }
 
+fn update_blocks_new_work(method: &str, path: &str) -> bool {
+    let route = path.split_once('?').map_or(path, |(r, _)| r);
+    method == "POST"
+        && matches!(
+            route,
+            "/app/bots/memory/import"
+                | "/app/bots/memory/save-profile"
+                | "/app/memory/dream/run"
+                | "/app/accounts/login"
+        )
+}
+
 fn preview_refuses(preview: bool, method: &str, path: &str) -> bool {
     preview
         && method != "GET"
@@ -112,8 +125,8 @@ fn preview_refuses(preview: bool, method: &str, path: &str) -> bool {
         && !(method == "POST"
             && ((cfg!(unix) && matches!(path, "/app/hosts/reload-copy" | "/app/hosts/stop-copy"))
                 || path.starts_with("/app/video-packs/")
-                // The embedded terminal runs the user's own CLI and writes no App data.
-                || (path.starts_with("/app/terminal/") && path != "/app/terminal/handover")
+                // A sign-in terminal runs the user's own CLI and writes no App data.
+                || path.starts_with("/app/terminal/")
                 || matches!(
                     path,
                     "/app/preferences"
@@ -367,7 +380,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     let mut memory_watcher = memory::Watcher::new(reader.root(), &home);
     if !PREVIEW {
         memory::ensure_initialized(reader.root(), &home);
-        bots::migrate::run(reader.root(), &home);
+        bots::roots::run(reader.root());
         memory_watcher.startup_sync();
         for failure in memory::clean::sync(reader.root(), &home, &[]) {
             eprintln!("无法同步干净账号的记忆块：{failure}");
@@ -455,6 +468,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     });
     usage::start(reader.clone());
     isolated::cleanup::start(handle.clone(), reader.clone());
+    dream::start(handle.clone(), reader.clone());
     alerts::start(handle.clone(), reader.clone());
     thread::spawn(move || poll(handle, reader, overview, memory_watcher));
     Ok(())
@@ -508,6 +522,12 @@ impl ProtocolRequest {
             _ if reader.uninstalling() && method != "GET" && !path.starts_with("/app/window/") => {
                 response::Response::error(409, "卸载已开始，请完成卸载或重新打开 App")
             }
+            _ if !PREVIEW
+                && update_blocks_new_work(method, path)
+                && let Some(msg) = update::new_work_blocked(app, reader.root()) =>
+            {
+                response::Response::error(409, &msg)
+            }
             _ if path == "/app/bots" || path.starts_with("/app/bots/") => {
                 bots::request(app, reader, method, path, action, self.request.body())
             }
@@ -538,6 +558,9 @@ impl ProtocolRequest {
             }
             _ if path.starts_with("/app/git-pr/") => {
                 git_pr::request(app, reader, method, path, action, self.request.body())
+            }
+            _ if path == "/app/memory/dream" || path.starts_with("/app/memory/dream/") => {
+                dream::request(app, reader, method, path, action, self.request.body())
             }
             _ if path == "/app/isolated/cleanup" || path == "/app/isolated/cleanup/run" => {
                 isolated::cleanup::request(app, reader, method, path, action)
@@ -631,6 +654,8 @@ mod tests {
             ("POST", "/app/settings/scorer/pick"),
             ("POST", "/app/memory/pick"),
             ("POST", "/app/memory/relocate"),
+            ("POST", "/app/memory/dream/settings"),
+            ("POST", "/app/memory/dream/run"),
             ("POST", "/app/characters/gpt"),
             ("POST", "/app/service/install"),
             ("POST", "/app/update/apply"),
@@ -649,6 +674,7 @@ mod tests {
             ("DELETE", "/settings/members"),
             ("POST", "/app/bots/save"),
             ("POST", "/app/bots/delete"),
+            ("POST", "/app/bots/root"),
             ("POST", "/app/bots/rooms/save"),
             ("POST", "/app/bots/rooms/delete"),
             ("POST", "/app/bots/terminal"),
@@ -657,6 +683,9 @@ mod tests {
             ("POST", "/app/bots/rooms/answer-prompt"),
             ("POST", "/app/bots/memory/save-profile"),
             ("POST", "/app/bots/memory/import"),
+            ("POST", "/app/bots/skills/pick-root"),
+            ("POST", "/app/bots/skills/pick-file"),
+            ("POST", "/app/bots/skills/relink"),
         ] {
             assert!(preview_refuses(true, method, path), "{method} {path}");
             assert!(!preview_refuses(false, method, path), "{method} {path}");
@@ -714,7 +743,6 @@ mod tests {
             "GET",
             "/app/bots/memory/recall?bot=editor&query=rust&limit=20"
         ));
-        assert!(!preview_refuses(true, "GET", "/app/bots/rooms/runtime"));
         assert!(!preview_refuses(true, "POST", "/app/window/drag"));
         assert!(!preview_refuses(true, "POST", "/app/window/minimize"));
         assert!(!preview_refuses(true, "POST", "/app/window/close"));
@@ -728,8 +756,6 @@ mod tests {
             "/app/storage/preview?days=30"
         ));
         assert!(!preview_refuses(true, "POST", "/app/theme/dark"));
-        assert!(!preview_refuses(true, "POST", "/app/terminal/start"));
-        assert!(preview_refuses(true, "POST", "/app/terminal/handover"));
         assert!(!preview_refuses(true, "POST", "/app/terminal/input"));
         assert!(!preview_refuses(true, "POST", "/app/terminal/close"));
         assert!(!preview_refuses(true, "POST", "/app/projects/pick"));
@@ -745,6 +771,21 @@ mod tests {
             preview_refuses(true, "POST", "/app/hosts/reload-copy"),
             !cfg!(unix)
         );
+        for blocked in [
+            "/app/bots/memory/import",
+            "/app/memory/dream/run",
+            "/app/accounts/login",
+        ] {
+            assert!(update_blocks_new_work("POST", blocked), "{blocked}");
+        }
+        for allowed in [
+            "/app/bots/memory/dismiss-import",
+            "/app/terminal/input?session=1",
+            "/app/terminal/close?session=1",
+            "/app/update/apply",
+        ] {
+            assert!(!update_blocks_new_work("POST", allowed), "{allowed}");
+        }
         assert_eq!(
             preview_refuses(true, "POST", "/app/hosts/stop-copy"),
             !cfg!(unix)

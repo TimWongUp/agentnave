@@ -36,16 +36,16 @@
     "meetings_when_asked": "\n- 开会：只在用户要求时开会。",
     "meetings_on_tradeoffs": "\n- 开会：有实质取舍或分歧时，boss 可以开 AgentNave 会议室出决定，会上不改代码。",
     "image_generation": "\n- 生成图片派 `image-generator` 工位，prompt 写清需求和产物路径。",
-    "dispatch_decision": "\n- 决策模型选位，单项 `seat` 用 `auto` 时传 `access`（`read` 或 `write`）。用户点名 CLI 也经 AgentNave 派发。明显选错或选不出时改选并说明，再不行自己做或报告；不静默换模型，没有生图工位不拿别的顶替。\n- App 保存的工位模型和推理档视同用户明确选择（含 Claude 原生子代理同系列别名授权），宿主自带子代理也须遵从；替代须用户授权。",
-    "dispatch_split": "\n- 按任务类型和难度选下列工位，经 AgentNave 派发，用户点名 CLI 也一样。同难度专项优先（不可用时由服务按同难度通用工位兜底），全部不可用时自己做或报告；不跨难度、不静默换模型。\n- App 保存的工位模型和推理档视同用户明确选择（含 Claude 原生子代理同系列别名授权），宿主自带子代理也须遵从；替代须用户授权。",
+    "dispatch_decision": "\n- 决策模型一次匹配工位与专业员工：单项 `seat` 用 `auto` 时传 `access`（`read` 或 `write`），命中直派；点名员工走 `start_bot`（不增权、缺失或重名报）。点名与指定范围优先；失败或阻塞不回落，选错或无匹配再改选、自做或报，不静默换模型或顶替生图。\n- App 保存的工位模型和推理档视同用户明确选择（含 Claude 原生子代理同系列别名授权），宿主自带子代理也须遵从；替代须用户授权。",
+    "dispatch_split": "\n- 按类型难度选下列工位经 AgentNave 派发，点名与指定范围优先；专业员工按简介与工位走 `start_bot`（不增权、阻塞不回落）。同难度专项优先（服务兜底通用），全不可用自做或报；不跨难度、不静默换模型。\n- App 保存的工位模型和推理档视同用户明确选择（含 Claude 原生子代理同系列别名授权），宿主自带子代理也须遵从；替代须用户授权。",
     "t3_non_t3_heading": "\n\n### 不在 T3 Code 里时这样派\n",
     "t3_head": "\n\n### 在 T3 Code 里：不用上面的派法和工位\n",
-    "t3_pick_decision": "\n- 本机由决策模型选工位，同 CLI 也按该工位派发。评审用对应槽位。",
-    "t3_pick_boss": "\n- 本机不带任务先取 T3 工位，按类型和难度填 `seat`，评审用对应槽位。同 CLI 也按该工位派发。",
-    "t3_tail": "\n- 选位工具没列出时先加载或稍等，仍不可用就报告，不跳过选位或自行完成。\n- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停。其他原因不可用时不换。远程依次选点名、收藏、合用的模型，填 `providerInstanceId` 和 `model`。报告实际候选或阻塞。\n- 开会仍用 AgentNave。不主动调 `t3_worktree_handoff`。",
+    "t3_pick_decision": "\n- 本机由决策模型选工位（一次匹配普通与专业员工，点名传 `bot`，失败或阻塞不回落），同 CLI 也按该工位派发。评审用对应槽位。",
+    "t3_pick_boss": "\n- 本机不带任务先取 T3 工位与员工简介，按类型难度填 `seat`（员工传 `bot`），评审用槽位，同 CLI 也按工位派发。",
+    "t3_tail": "\n- 选位工具没列出时先加载或稍等，仍不可用就报告，不跳过选位或自行完成。\n- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停。其他原因不可用时不换；点名员工不增权、冲突报。远程按点名、收藏、合用填 `providerInstanceId` 和 `model`，报候选或阻塞。\n- 开会仍用 AgentNave，员工同走它。不主动调 `t3_worktree_handoff`。",
     "t3_only_scope": "\n- 以上只对 T3 Code 里的 {names} 适用；其他读到这里的 CLI，以及不在 T3 Code 里时，只按用户当次明确的要求派发，不主动通过 AgentNave 派发。",
     "t3_only_head": "\n\n### 在 T3 Code 里这样派\n",
-    "t3_entry": "\n- 本机未点名派发以 `recommend_seat` 回执 `target` 为准，原样填进 `delegate_task`；用户点名或派往远端时按目标机模型列表选择。"
+    "t3_entry": "\n- 本机 `recommend_seat` 只选不启，逐项互斥：`target` 传 `delegate_task`，`start_bot` 调 `start_bot`，阻塞即停报；点名与远端按目标机列表，远端不带本机员工与记忆。"
   },
   "switches": {
     "lead_only": {

@@ -117,6 +117,8 @@ where
     if crate::PREVIEW {
         return;
     }
+    // A root change: the Bot store lock first (see `bots::store::writing`).
+    let _roots = crate::bots::store::writing();
     let _guard = sync_lock();
     match crate::settings::has_raw_memory_section(data_root) {
         Ok(true) | Err(_) => return,

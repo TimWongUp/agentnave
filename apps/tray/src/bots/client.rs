@@ -1,12 +1,13 @@
-use crate::process::hide_window;
+use crate::dream::CallFailure;
+use crate::process::{ProcessTreeGuard, spawn_process_tree};
 use crate::tool_dirs::ToolDirs;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -15,68 +16,10 @@ use tauri::{AppHandle, Manager};
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const WAIT_TIMEOUT: Duration = Duration::from_secs(330);
+const PREFLIGHT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 // Exceeds the MCP server's 2s graceful shutdown window so `relay` + inner server exit cleanly.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(4);
 const MAX_WAIT_PAGES: usize = 64;
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct QueuedMessage {
-    #[serde(rename = "id")]
-    pub queue_id: String,
-    #[serde(rename = "text")]
-    pub prompt: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mentions: Option<Vec<String>>,
-    pub all_members: bool,
-    pub is_winding_down: bool,
-    pub created_at: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct PendingPrompt {
-    pub invocation_id: String,
-    pub prompt_id: String,
-    pub seat_id: String,
-    pub kind: String,
-    pub tool_name: String,
-    pub tool_input: String,
-    pub questions: Vec<Value>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct RoomRuntime {
-    pub room_id: String,
-    pub conversation_id: Option<String>,
-    pub active_round_id: Option<String>,
-    pub running: bool,
-    pub starting: bool,
-    pub seat_stages: HashMap<String, String>,
-    pub queued_messages: Vec<QueuedMessage>,
-    pub pending_prompts: Vec<PendingPrompt>,
-    pub last_error: Option<String>,
-    #[serde(skip)]
-    committed_seats: HashSet<String>,
-    #[serde(skip)]
-    cancel_pending: bool,
-}
-
-impl RoomRuntime {
-    pub(crate) fn new(room_id: &str) -> Self {
-        Self {
-            room_id: room_id.to_owned(),
-            conversation_id: None,
-            active_round_id: None,
-            running: false,
-            seat_stages: HashMap::new(),
-            queued_messages: Vec::new(),
-            pending_prompts: Vec::new(),
-            last_error: None,
-            committed_seats: HashSet::new(),
-            starting: false,
-            cancel_pending: false,
-        }
-    }
-}
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ImportJob {
@@ -85,14 +28,6 @@ pub(crate) struct ImportJob {
     pub status: String,
     pub error: Option<String>,
     pub updated_at: String,
-}
-
-pub(crate) struct SendOutcome {
-    pub queued: bool,
-    pub queue_id: Option<String>,
-    pub group_id: Option<String>,
-    pub round_id: Option<String>,
-    pub runtime: RoomRuntime,
 }
 
 #[derive(Clone)]
@@ -106,12 +41,14 @@ impl Default for BotRuntime {
             inner: Arc::new(BotRuntimeInner {
                 client: Mutex::new(None),
                 spawn_lock: Mutex::new(()),
+                starting_spawns: AtomicUsize::new(0),
                 in_flight_spawns: Mutex::new(Vec::new()),
-                rooms: Mutex::new(HashMap::new()),
+                active_probes: Mutex::new(Vec::new()),
                 import_jobs: Mutex::new(HashMap::new()),
+                dreaming: Arc::new(AtomicBool::new(false)),
                 stopping: AtomicBool::new(false),
-                next_queue_id: AtomicU64::new(1),
                 launcher_override: Mutex::new(None),
+                probe_timeout: Mutex::new(PREFLIGHT_PROBE_TIMEOUT),
             }),
         }
     }
@@ -120,45 +57,69 @@ impl Default for BotRuntime {
 struct BotRuntimeInner {
     client: Mutex<Option<Arc<McpClient>>>,
     spawn_lock: Mutex<()>,
+    /// Count of `get_client` cold starts from before `resolve_launcher` through `self.client`
+    /// publication, closing the window before `in_flight_spawns` is populated.
+    starting_spawns: AtomicUsize,
     in_flight_spawns: Mutex<Vec<Arc<McpClient>>>,
-    rooms: Mutex<HashMap<String, RoomRuntime>>,
+    /// Ephemeral capability-probe clients owned exclusively by `bots_format_preflight_blockers`.
+    /// Never stored in `client`, never serve business RPCs, counted in `update_preflight_blockers`
+    /// (`restart_safe`), and torn down on drop or `shutdown_now`.
+    active_probes: Mutex<Vec<Arc<McpClient>>>,
     import_jobs: Mutex<HashMap<String, ImportJob>>,
+    /// A tray dream run (`crate::dream`) holds this across and between its RPCs; it blocks
+    /// updates and client recycling like an import job (ADR-0153 phase 5).
+    dreaming: Arc<AtomicBool>,
     stopping: AtomicBool,
-    next_queue_id: AtomicU64,
     launcher_override: Mutex<Option<PathBuf>>,
+    probe_timeout: Mutex<Duration>,
+}
+
+struct StartingSpawnGuard<'a>(&'a AtomicUsize);
+
+impl Drop for StartingSpawnGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// RAII owner for an ephemeral capability-probe MCP client: shuts down and reaps the child
+/// process FIRST (without holding `active_probes`), and only then removes it from `active_probes`
+/// so concurrent preflight / `shutdown_now` never observe an empty probe list while a child is
+/// still exiting.
+struct EphemeralProbe<'a> {
+    inner: &'a BotRuntimeInner,
+    client: Arc<McpClient>,
+}
+
+impl Drop for EphemeralProbe<'_> {
+    fn drop(&mut self) {
+        self.client.shutdown();
+        self.inner
+            .active_probes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|c| !Arc::ptr_eq(c, &self.client));
+    }
+}
+
+/// The single tray dream slot; dropping it frees the slot.
+pub(crate) struct DreamHold(Arc<AtomicBool>);
+
+impl Drop for DreamHold {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 type PendingReplies = Arc<Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>>;
 
-pub(crate) struct SendRoomParams<'a> {
-    pub root: &'a Path,
-    pub app_data: Option<PathBuf>,
-    pub tool_dirs: Option<ToolDirs>,
-    pub room_id: &'a str,
-    pub prompt: &'a str,
-    pub mentions: Option<Vec<String>>,
-    pub all_members: bool,
-    pub is_winding_down: bool,
-    pub conversation_id: Option<String>,
-}
-
-pub(crate) struct AnswerPromptParams<'a> {
-    pub root: &'a Path,
-    pub app_data: Option<&'a Path>,
-    pub tool_dirs: Option<&'a ToolDirs>,
-    pub room_id: &'a str,
-    pub invocation_id: &'a str,
-    pub prompt_id: &'a str,
-    pub decision: Option<&'a str>,
-    pub reason: Option<&'a str>,
-    pub answers: Option<&'a Value>,
-}
-
 struct McpClient {
+    launcher: PathBuf,
     next_id: AtomicU64,
     writer: Mutex<Option<ChildStdin>>,
     pending: PendingReplies,
     child: Mutex<Option<Child>>,
+    tree: Mutex<Option<ProcessTreeGuard>>,
     alive: AtomicBool,
 }
 
@@ -170,14 +131,12 @@ impl McpClient {
             .stderr(Stdio::null())
             .current_dir(crate::temp_dir::usable());
         crate::temp_dir::strip_child_env(&mut cmd);
-        hide_window(&mut cmd);
         cmd.env("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1");
         if is_non_default_data_root(data_root) {
             cmd.env("AGENTNAVE_DATA_DIR", data_root);
         }
-        let mut child = cmd
-            .spawn()
-            .map_err(|err| format!("无法启动本地服务通道：{err}"))?;
+        let (mut child, tree) =
+            spawn_process_tree(&mut cmd).map_err(|err| format!("无法启动本地服务通道：{err}"))?;
         let stdin = child
             .stdin
             .take()
@@ -189,10 +148,12 @@ impl McpClient {
 
         let pending: PendingReplies = Arc::new(Mutex::new(HashMap::new()));
         let client = Arc::new(Self {
+            launcher: launcher.to_path_buf(),
             next_id: AtomicU64::new(1),
             writer: Mutex::new(Some(stdin)),
             pending: Arc::clone(&pending),
             child: Mutex::new(Some(child)),
+            tree: Mutex::new(Some(tree)),
             alive: AtomicBool::new(true),
         });
 
@@ -317,6 +278,10 @@ impl McpClient {
     }
 
     fn initialize(&self) -> Result<(), String> {
+        self.initialize_with_timeout(INITIALIZE_TIMEOUT)
+    }
+
+    fn initialize_with_timeout(&self, timeout: Duration) -> Result<(), String> {
         let params = json!({
             "protocolVersion": "2025-03-26",
             "capabilities": {},
@@ -325,7 +290,7 @@ impl McpClient {
                 "version": env!("CARGO_PKG_VERSION"),
             }
         });
-        let result = self.request("initialize", params, INITIALIZE_TIMEOUT)?;
+        let result = self.request("initialize", params, timeout)?;
         if result.is_null() {
             return Err("本地服务 initialize 未返回结果".to_owned());
         }
@@ -382,18 +347,24 @@ impl McpClient {
             let deadline = Instant::now() + SHUTDOWN_GRACE;
             loop {
                 match child.try_wait() {
-                    Ok(Some(_)) => return,
+                    Ok(Some(_)) => break,
                     Ok(None) if Instant::now() < deadline => {
                         thread::sleep(Duration::from_millis(50));
                     }
                     _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return;
+                        if let Some(mut tree) =
+                            self.tree.lock().unwrap_or_else(|p| p.into_inner()).take()
+                        {
+                            tree.terminate();
+                        }
+                        crate::process::stop(&mut child, true);
+                        break;
                     }
                 }
             }
         }
+        // Always release the Job Object handle once the child is reaped.
+        let _ = self.tree.lock().unwrap_or_else(|p| p.into_inner()).take();
     }
 }
 
@@ -496,13 +467,93 @@ impl BotRuntime {
         rt
     }
 
-    #[cfg(test)]
-    pub(crate) fn insert_room_for_test(&self, room_id: &str, room: RoomRuntime) {
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_launcher(&self, launcher: PathBuf) {
+        *self
+            .inner
+            .launcher_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(launcher);
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_probe_timeout(&self, timeout: Duration) {
+        *self
+            .inner
+            .probe_timeout
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = timeout;
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn has_live_shared_client(&self) -> bool {
         self.inner
-            .rooms
+            .client
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(room_id.to_owned(), room);
+            .as_ref()
+            .is_some_and(|c| c.is_alive())
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn active_probe_count(&self) -> usize {
+        self.inner
+            .active_probes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len()
+    }
+
+    /// Reclaim the cached shared private client ONLY when it is completely idle (no running
+    /// import jobs, no concurrent cold starts, and no in-flight RPCs). Called after an in-place
+    /// service upgrade writes `active.json` so subsequent calls connect to the newly installed
+    /// service without setting `stopping` or interrupting active work.
+    pub(crate) fn recycle_idle_client(&self) -> bool {
+        if self.inner.starting_spawns.load(Ordering::SeqCst) > 0
+            || self.inner.dreaming.load(Ordering::SeqCst)
+        {
+            return false;
+        }
+        if !self
+            .inner
+            .in_flight_spawns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+        {
+            return false;
+        }
+        let has_active_job = self
+            .inner
+            .import_jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .any(|job| {
+                !matches!(
+                    job.status.as_str(),
+                    "done" | "completed" | "failed" | "cancelled"
+                )
+            });
+        if has_active_job {
+            return false;
+        }
+        let recycled = {
+            let mut guard = self.inner.client.lock().unwrap_or_else(|p| p.into_inner());
+            let idle = guard.as_ref().is_some_and(|client| {
+                client
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_empty()
+            });
+            if idle { guard.take() } else { None }
+        };
+        if let Some(old) = recycled {
+            old.shutdown();
+            return true;
+        }
+        false
     }
 
     pub(crate) fn shutdown_now(&self) {
@@ -519,6 +570,33 @@ impl BotRuntime {
     ) -> Result<Value, String> {
         self.inner
             .call_tool(root, app_data, tool_dirs, name, arguments, CALL_TIMEOUT)
+    }
+
+    /// Take the single tray dream slot, or `None` while another dream run holds it.
+    pub(crate) fn hold_dream(&self) -> Option<DreamHold> {
+        self.inner
+            .dreaming
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+            .then(|| DreamHold(Arc::clone(&self.inner.dreaming)))
+    }
+
+    pub(crate) fn dreaming(&self) -> bool {
+        self.inner.dreaming.load(Ordering::SeqCst)
+    }
+
+    /// A private call with its own timeout that tells a rejection from an unknown outcome.
+    pub(crate) fn call_tool_waiting(
+        &self,
+        root: &Path,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+        name: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> Result<Value, CallFailure> {
+        self.inner
+            .call_tool_classified(root, app_data, tool_dirs, name, arguments, timeout)
     }
 
     pub(crate) fn spawn_import_wait(
@@ -588,6 +666,288 @@ impl BotRuntime {
             .cloned()
     }
 
+    pub(crate) fn update_preflight_blockers(&self) -> Vec<crate::update::Blocker> {
+        self.preflight_blockers_inner(None, None)
+    }
+
+    /// Preflight the tray's private service before writing `bots.json` in the current format or
+    /// switching the specialist root (ADR-0153).
+    ///
+    /// - When a shared private client is already running, inspects it **read-only**: timeouts,
+    ///   errors, busy state, or unsupported `bots_version` only defer the upgrade and NEVER shut
+    ///   down or evict the shared client (preserving in-flight imports and unread results).
+    /// - When no shared client is running (`live_client` is `None`), spawns a short-lived,
+    ///   isolated `EphemeralProbe` process that never enters the shared cache and is always shut
+    ///   down and reaped before returning.
+    pub(crate) fn bots_format_preflight_blockers(
+        &self,
+        root: &Path,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+    ) -> Vec<crate::update::Blocker> {
+        self.preflight_blockers_inner(
+            Some((root, app_data, tool_dirs)),
+            Some(u64::from(super::roots::BOTS_VERSION)),
+        )
+    }
+
+    fn preflight_blockers_inner(
+        &self,
+        cold_probe: Option<(&Path, Option<&Path>, Option<&ToolDirs>)>,
+        min_bots_version: Option<u64>,
+    ) -> Vec<crate::update::Blocker> {
+        let mut blockers = Vec::new();
+        {
+            let jobs = self
+                .inner
+                .import_jobs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.inner.dreaming.load(Ordering::SeqCst) {
+                blockers.push(crate::update::Blocker {
+                    kind: "memory_dream".to_owned(),
+                    source: "tray-dream".to_owned(),
+                    summary: "记忆页的做梦正在运行".to_owned(),
+                    action: "请等待做梦结束后再重试".to_owned(),
+                });
+            }
+            for job in jobs.values() {
+                if !matches!(
+                    job.status.as_str(),
+                    "done" | "completed" | "failed" | "cancelled"
+                ) {
+                    blockers.push(crate::update::Blocker {
+                        kind: "bot_import".to_owned(),
+                        source: format!("bot:{}", job.bot),
+                        summary: format!("Bot {} 正在导入记忆", job.bot),
+                        action: "请等待记忆导入完成，或取消导入任务".to_owned(),
+                    });
+                }
+            }
+        }
+        let spawning = self.inner.starting_spawns.load(Ordering::SeqCst) > 0
+            || !self
+                .inner
+                .in_flight_spawns
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty();
+        if spawning {
+            blockers.push(crate::update::Blocker {
+                kind: "tray_service_unverified".to_owned(),
+                source: "tray-private-service".to_owned(),
+                summary: "托盘本地私有服务通道正在启动，状态尚未确认".to_owned(),
+                action: "请稍候片刻确认无未结任务后再重试".to_owned(),
+            });
+            return blockers;
+        }
+        let probing = !self
+            .inner
+            .active_probes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if probing {
+            blockers.push(crate::update::Blocker {
+                kind: "tray_service_probing".to_owned(),
+                source: "tray-private-service".to_owned(),
+                summary: "正在探测本机 AgentNave 服务的协议能力".to_owned(),
+                action: "请等待当前探测完成后再重试".to_owned(),
+            });
+            return blockers;
+        }
+        let live_client = self
+            .inner
+            .client
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|client| client.is_alive())
+            .cloned();
+        let probe_timeout = *self
+            .inner
+            .probe_timeout
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        match live_client {
+            Some(shared_client) => {
+                // Strictly read-only inspection of the existing shared channel: never shut down
+                // or evict it on error/timeout/version mismatch.
+                inspect_client_for_preflight(
+                    &shared_client,
+                    min_bots_version,
+                    probe_timeout,
+                    &mut blockers,
+                );
+            }
+            None => {
+                if let Some((root, app_data, tool_dirs)) = cold_probe {
+                    self.probe_ephemeral_on_disk(
+                        root,
+                        app_data,
+                        tool_dirs,
+                        min_bots_version,
+                        probe_timeout,
+                        &mut blockers,
+                    );
+                }
+                // Re-check for BOTH update preflight and cold probe: if a shared client started
+                // or appeared between the initial check and `live_client == None`, defer instead
+                // of assuming quiescence.
+                if blockers.is_empty() && self.shared_channel_active() {
+                    blockers.push(crate::update::Blocker {
+                        kind: "tray_service_busy".to_owned(),
+                        source: "tray-private-service".to_owned(),
+                        summary: "探测期间托盘私有服务通道已启动或有新任务进入".to_owned(),
+                        action: "请等待当前任务完成后再重试".to_owned(),
+                    });
+                }
+            }
+        }
+        blockers
+    }
+
+    fn shared_channel_active(&self) -> bool {
+        if self.inner.starting_spawns.load(Ordering::SeqCst) > 0
+            || self.inner.dreaming.load(Ordering::SeqCst)
+        {
+            return true;
+        }
+        if !self
+            .inner
+            .in_flight_spawns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+        {
+            return true;
+        }
+        if self
+            .inner
+            .client
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|c| c.is_alive())
+        {
+            return true;
+        }
+        self.inner
+            .import_jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .any(|job| {
+                !matches!(
+                    job.status.as_str(),
+                    "done" | "completed" | "failed" | "cancelled"
+                )
+            })
+    }
+
+    /// Spawn a short-lived, private, non-shared MCP process solely to verify on-disk service
+    /// capability (`list_invocations` + `bots_version`). The process is never cached in `client`,
+    /// never accepts business calls, and is unconditionally shut down and reaped on drop.
+    fn probe_ephemeral_on_disk(
+        &self,
+        root: &Path,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+        min_bots_version: Option<u64>,
+        probe_timeout: Duration,
+        blockers: &mut Vec<crate::update::Blocker>,
+    ) {
+        if crate::PREVIEW {
+            blockers.push(crate::update::Blocker {
+                kind: "tray_service_unverified".to_owned(),
+                source: "tray-private-service".to_owned(),
+                summary: "预览版只读：不会启动本地服务探测或升级 bots.json".to_owned(),
+                action: "请在正式版中进行该操作".to_owned(),
+            });
+            return;
+        }
+        if self.inner.stopping.load(Ordering::SeqCst) {
+            blockers.push(crate::update::Blocker {
+                kind: "tray_service_unverified".to_owned(),
+                source: "tray-private-service".to_owned(),
+                summary: "应用正在退出，已取消本机服务能力探测".to_owned(),
+                action: "请重新打开应用后再试".to_owned(),
+            });
+            return;
+        }
+        let override_path = self
+            .inner
+            .launcher_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let launcher = match override_path {
+            Some(path) => path,
+            None => match resolve_launcher(app_data, tool_dirs) {
+                Ok(path) => path,
+                Err(err) => {
+                    blockers.push(crate::update::Blocker {
+                        kind: "tray_service_unverified".to_owned(),
+                        source: "tray-private-service".to_owned(),
+                        summary: format!("无法启动或核实本机 AgentNave 服务的员工配置版本：{err}"),
+                        action: "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
+                            .to_owned(),
+                    });
+                    return;
+                }
+            },
+        };
+        let spawned = match McpClient::spawn_process(&launcher, root) {
+            Ok(client) => client,
+            Err(err) => {
+                blockers.push(crate::update::Blocker {
+                    kind: "tray_service_unverified".to_owned(),
+                    source: "tray-private-service".to_owned(),
+                    summary: format!("无法启动或核实本机 AgentNave 服务的员工配置版本：{err}"),
+                    action: "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
+                        .to_owned(),
+                });
+                return;
+            }
+        };
+        {
+            let mut active = self
+                .inner
+                .active_probes
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.inner.stopping.load(Ordering::SeqCst) {
+                drop(active);
+                spawned.shutdown();
+                blockers.push(crate::update::Blocker {
+                    kind: "tray_service_unverified".to_owned(),
+                    source: "tray-private-service".to_owned(),
+                    summary: "应用正在退出，已取消本机服务能力探测".to_owned(),
+                    action: "请重新打开应用后再试".to_owned(),
+                });
+                return;
+            }
+            active.push(Arc::clone(&spawned));
+        }
+        let probe = EphemeralProbe {
+            inner: &self.inner,
+            client: spawned,
+        };
+        if let Err(err) = probe.client.initialize_with_timeout(probe_timeout) {
+            blockers.push(crate::update::Blocker {
+                kind: "tray_service_unverified".to_owned(),
+                source: "tray-private-service".to_owned(),
+                summary: format!("无法初始化本机 AgentNave 服务探测通道：{err}"),
+                action:
+                    "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
+                        .to_owned(),
+            });
+            return;
+        }
+        inspect_client_for_preflight(&probe.client, min_bots_version, probe_timeout, blockers);
+    }
+
     pub(crate) fn clear_import_job(&self, bot: &str) {
         self.inner
             .import_jobs
@@ -595,322 +955,49 @@ impl BotRuntime {
             .unwrap_or_else(|p| p.into_inner())
             .remove(bot);
     }
-
-    pub(crate) fn clear_room_conversation(&self, room_id: &str) {
-        let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(room) = rooms.get_mut(room_id)
-            && !room.running
-            && !room.starting
-        {
-            room.conversation_id = None;
-        }
-    }
-
-    pub(crate) fn clear_all_idle_room_conversations(&self) {
-        let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
-        for room in rooms.values_mut() {
-            if !room.running && !room.starting {
-                room.conversation_id = None;
-            }
-        }
-    }
-
-    pub(crate) fn snapshot_rooms_with_live(
-        &self,
-        live_seats: &HashMap<String, (Option<String>, HashMap<String, Value>)>,
-    ) -> Value {
-        let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
-        for room in rooms.values_mut() {
-            if !room.running {
-                continue;
-            }
-            let Some(cid) = room.conversation_id.as_deref() else {
-                continue;
-            };
-            let Some((live_round_id, seats)) = live_seats.get(cid) else {
-                continue;
-            };
-            if room.active_round_id.is_some()
-                && live_round_id.as_deref() != room.active_round_id.as_deref()
-            {
-                continue;
-            }
-            for (seat_id, tail) in seats {
-                let active_output = tail["output"]
-                    .as_str()
-                    .is_some_and(|s| !s.trim().is_empty())
-                    || tail["output_at"]
-                        .as_str()
-                        .is_some_and(|s| !s.trim().is_empty())
-                    || tail["tools"].as_array().is_some_and(|arr| !arr.is_empty())
-                    || tail["doing"]
-                        .as_str()
-                        .is_some_and(|d| !d.trim().is_empty() && d != "reading");
-                if active_output {
-                    let current = room.seat_stages.get(seat_id).map(String::as_str);
-                    if matches!(current, None | Some("reading" | "idle")) {
-                        room.committed_seats.insert(seat_id.clone());
-                        room.seat_stages
-                            .insert(seat_id.clone(), "working".to_owned());
-                    }
-                }
-            }
-        }
-        let snapshot = rooms.clone();
-        drop(rooms);
-        json!({
-            "preview": crate::PREVIEW,
-            "rooms": snapshot,
-        })
-    }
-
-    pub(crate) fn send_room_message(
-        &self,
-        params: SendRoomParams<'_>,
-    ) -> Result<SendOutcome, String> {
-        let SendRoomParams {
-            root,
-            app_data,
-            tool_dirs,
-            room_id,
-            prompt,
-            mentions,
-            all_members,
-            is_winding_down,
-            conversation_id,
-        } = params;
-        if crate::PREVIEW {
-            return Err("预览版只读：不会启动本地服务通道".into());
-        }
-        {
-            let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
-            let room = rooms
-                .entry(room_id.to_owned())
-                .or_insert_with(|| RoomRuntime::new(room_id));
-            if room.conversation_id.is_none()
-                && let Some(cid) = conversation_id.as_ref().filter(|s| !s.trim().is_empty())
-            {
-                room.conversation_id = Some(cid.clone());
-            }
-            if room.active_round_id.is_some() || room.starting || !room.queued_messages.is_empty() {
-                let seq = self.inner.next_queue_id.fetch_add(1, Ordering::SeqCst);
-                let queue_id = format!("q-{seq}");
-                room.queued_messages.push(QueuedMessage {
-                    queue_id: queue_id.clone(),
-                    prompt: prompt.to_owned(),
-                    mentions,
-                    all_members,
-                    is_winding_down,
-                    created_at: crate::update::rfc3339(SystemTime::now()),
-                });
-                let runtime_snapshot = room.clone();
-                let need_drain = room.active_round_id.is_none() && !room.starting;
-                drop(rooms);
-                if need_drain {
-                    BotRuntimeInner::maybe_drain_queue(
-                        Arc::clone(&self.inner),
-                        root.to_path_buf(),
-                        app_data,
-                        tool_dirs,
-                        room_id.to_owned(),
-                    );
-                }
-                return Ok(SendOutcome {
-                    queued: true,
-                    queue_id: Some(queue_id),
-                    group_id: runtime_snapshot.conversation_id.clone(),
-                    round_id: runtime_snapshot.active_round_id.clone(),
-                    runtime: runtime_snapshot,
-                });
-            }
-            room.starting = true;
-            room.cancel_pending = false;
-            room.last_error = None;
-        }
-
-        let started = self.inner.start_round(
-            root,
-            app_data.as_deref(),
-            tool_dirs.as_ref(),
-            room_id,
-            prompt,
-            mentions,
-            all_members,
-            is_winding_down,
-            conversation_id.as_deref(),
-        );
-        match started {
-            Ok((group_id, round_id, runtime)) => {
-                if runtime.running {
-                    BotRuntimeInner::spawn_wait_loop(
-                        Arc::clone(&self.inner),
-                        root.to_path_buf(),
-                        app_data,
-                        tool_dirs,
-                        room_id.to_owned(),
-                        round_id.clone().unwrap_or_default(),
-                    );
-                } else {
-                    BotRuntimeInner::maybe_drain_queue(
-                        Arc::clone(&self.inner),
-                        root.to_path_buf(),
-                        app_data,
-                        tool_dirs,
-                        room_id.to_owned(),
-                    );
-                }
-                Ok(SendOutcome {
-                    queued: false,
-                    queue_id: None,
-                    group_id,
-                    round_id,
-                    runtime,
-                })
-            }
-            Err(err) => {
-                BotRuntimeInner::maybe_drain_queue(
-                    Arc::clone(&self.inner),
-                    root.to_path_buf(),
-                    app_data,
-                    tool_dirs,
-                    room_id.to_owned(),
-                );
-                Err(err)
-            }
-        }
-    }
-
-    pub(crate) fn cancel_room(
-        &self,
-        root: &Path,
-        app_data: Option<&Path>,
-        tool_dirs: Option<&ToolDirs>,
-        room_id: &str,
-        queue_id: Option<&str>,
-    ) -> Result<RoomRuntime, String> {
-        if crate::PREVIEW {
-            return Err("预览版只读：不会启动本地服务通道".into());
-        }
-        if let Some(qid) = queue_id.filter(|s| !s.trim().is_empty()) {
-            let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
-            let room = rooms
-                .entry(room_id.to_owned())
-                .or_insert_with(|| RoomRuntime::new(room_id));
-            let before = room.queued_messages.len();
-            room.queued_messages.retain(|msg| msg.queue_id != qid);
-            if room.queued_messages.len() == before {
-                return Err("该排队消息已开始发送或不存在，如需中止请点击停止当前轮次".into());
-            }
-            return Ok(room.clone());
-        }
-
-        let (active_round_id, was_starting) = {
-            let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
-            let room = rooms
-                .entry(room_id.to_owned())
-                .or_insert_with(|| RoomRuntime::new(room_id));
-            room.queued_messages.clear();
-            let starting = room.starting;
-            if starting && room.active_round_id.is_none() {
-                room.cancel_pending = true;
-            }
-            (room.active_round_id.clone(), starting)
-        };
-
-        if let Some(round_id) = active_round_id {
-            let res = self.inner.call_tool(
-                root,
-                app_data,
-                tool_dirs,
-                "cancel",
-                json!({ "id": round_id }),
-                CALL_TIMEOUT,
-            )?;
-            let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
-            let room = rooms
-                .entry(room_id.to_owned())
-                .or_insert_with(|| RoomRuntime::new(room_id));
-            if room.active_round_id.as_deref() == Some(&round_id) {
-                if res["round"].is_object() {
-                    apply_round_update(room, &res["round"]);
-                }
-                for stage in room.seat_stages.values_mut() {
-                    if matches!(stage.as_str(), "reading" | "working") {
-                        *stage = "failed".to_owned();
-                    }
-                }
-                room.active_round_id = None;
-                room.running = false;
-                room.cancel_pending = false;
-                room.pending_prompts.clear();
-                room.committed_seats.clear();
-            }
-            return Ok(room.clone());
-        }
-
-        let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
-        let room = rooms
-            .entry(room_id.to_owned())
-            .or_insert_with(|| RoomRuntime::new(room_id));
-        if was_starting && room.starting {
-            room.running = false;
-        }
-        Ok(room.clone())
-    }
-
-    pub(crate) fn answer_room_prompt(
-        &self,
-        params: AnswerPromptParams<'_>,
-    ) -> Result<RoomRuntime, String> {
-        let AnswerPromptParams {
-            root,
-            app_data,
-            tool_dirs,
-            room_id,
-            invocation_id,
-            prompt_id,
-            decision,
-            reason,
-            answers,
-        } = params;
-        if crate::PREVIEW {
-            return Err("预览版只读：不会启动本地服务通道".into());
-        }
-        let mut args = Map::new();
-        args.insert("invocation_id".into(), json!(invocation_id));
-        args.insert("prompt_id".into(), json!(prompt_id));
-        args.insert(
-            "manager_session_id".into(),
-            json!(format!("tray-bot-room:{room_id}")),
-        );
-        if let Some(d) = decision.filter(|s| !s.trim().is_empty()) {
-            args.insert("decision".into(), json!(d));
-        }
-        if let Some(r) = reason.filter(|s| !s.trim().is_empty()) {
-            args.insert("reason".into(), json!(r));
-        }
-        if let Some(a) = answers.filter(|v| !v.is_null()) {
-            args.insert("answers".into(), a.clone());
-        }
-        self.inner.call_tool(
-            root,
-            app_data,
-            tool_dirs,
-            "answer_prompt",
-            Value::Object(args),
-            CALL_TIMEOUT,
-        )?;
-        let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
-        let room = rooms
-            .entry(room_id.to_owned())
-            .or_insert_with(|| RoomRuntime::new(room_id));
-        room.pending_prompts
-            .retain(|p| !(p.invocation_id == invocation_id && p.prompt_id == prompt_id));
-        Ok(room.clone())
-    }
 }
 
 impl BotRuntimeInner {
+    fn desired_launcher(
+        &self,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+    ) -> Result<PathBuf, String> {
+        let override_path = self
+            .launcher_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        match override_path {
+            Some(path) => Ok(path),
+            None => resolve_launcher(app_data, tool_dirs),
+        }
+    }
+
+    fn has_active_import_job(&self) -> bool {
+        self.import_jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .any(|job| {
+                !matches!(
+                    job.status.as_str(),
+                    "done" | "completed" | "failed" | "cancelled"
+                )
+            })
+    }
+
+    fn is_client_stale_and_idle(&self, client: &McpClient, wanted: Option<&Path>) -> bool {
+        wanted.is_some_and(|path| client.launcher != path)
+            && !self.has_active_import_job()
+            && !self.dreaming.load(Ordering::SeqCst)
+            && client
+                .pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
+    }
+
     fn get_client(
         &self,
         root: &Path,
@@ -920,6 +1007,7 @@ impl BotRuntimeInner {
         if crate::PREVIEW {
             return Err("预览版只读：不会启动本地服务通道".into());
         }
+        let wanted = self.desired_launcher(app_data, tool_dirs).ok();
         {
             let guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
             if self.stopping.load(Ordering::SeqCst) {
@@ -927,6 +1015,7 @@ impl BotRuntimeInner {
             }
             if let Some(existing) = guard.as_ref()
                 && existing.is_alive()
+                && !self.is_client_stale_and_idle(existing, wanted.as_deref())
             {
                 return Ok(Arc::clone(existing));
             }
@@ -934,31 +1023,30 @@ impl BotRuntimeInner {
 
         // Serialize cold starts without blocking `shutdown_now()` (which never locks `spawn_lock`).
         let _spawn_guard = self.spawn_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let dead_client = {
+        let wanted = self.desired_launcher(app_data, tool_dirs).ok();
+        let dead_or_stale = {
             let mut guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
             if self.stopping.load(Ordering::SeqCst) {
                 return Err("应用正在退出".into());
             }
             if let Some(existing) = guard.as_ref()
                 && existing.is_alive()
+                && !self.is_client_stale_and_idle(existing, wanted.as_deref())
             {
                 return Ok(Arc::clone(existing));
             }
             guard.take()
         };
-        if let Some(dead) = dead_client {
-            dead.shutdown();
+        if let Some(old) = dead_or_stale {
+            old.shutdown();
         }
 
-        let override_path = self
-            .launcher_override
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let launcher = match override_path {
-            Some(path) => path,
-            None => resolve_launcher(app_data, tool_dirs)?,
-        };
+        // Register cold-start activity BEFORE `resolve_launcher` / `spawn_process` so preflight
+        // never observes an unregistered startup window.
+        self.starting_spawns.fetch_add(1, Ordering::SeqCst);
+        let _starting = StartingSpawnGuard(&self.starting_spawns);
+
+        let launcher = self.desired_launcher(app_data, tool_dirs)?;
         let spawned = McpClient::spawn_process(&launcher, root)?;
         {
             let mut in_flight = self
@@ -973,26 +1061,33 @@ impl BotRuntimeInner {
             in_flight.push(Arc::clone(&spawned));
         }
         let init_res = spawned.initialize();
-        {
-            let mut in_flight = self
-                .in_flight_spawns
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            in_flight.retain(|c| !Arc::ptr_eq(c, &spawned));
-        }
         if let Err(err) = init_res {
+            self.in_flight_spawns
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .retain(|c| !Arc::ptr_eq(c, &spawned));
             spawned.shutdown();
             return Err(err);
         }
 
+        // Publish `self.client` BEFORE removing from `in_flight_spawns` so preflight has zero
+        // handoff gap between `in_flight_spawns` and `self.client`.
         let mut guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
         if self.stopping.load(Ordering::SeqCst) {
             drop(guard);
+            self.in_flight_spawns
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .retain(|c| !Arc::ptr_eq(c, &spawned));
             spawned.shutdown();
             return Err("应用正在退出".into());
         }
         let replaced = guard.replace(Arc::clone(&spawned));
         drop(guard);
+        self.in_flight_spawns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|c| !Arc::ptr_eq(c, &spawned));
         if let Some(old) = replaced {
             old.shutdown();
         }
@@ -1008,9 +1103,26 @@ impl BotRuntimeInner {
         arguments: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let client = self.get_client(root, app_data, tool_dirs)?;
+        self.call_tool_classified(root, app_data, tool_dirs, name, arguments, timeout)
+            .map_err(|(CallFailure::Rejected(err) | CallFailure::Unknown(err))| err)
+    }
+
+    fn call_tool_classified(
+        &self,
+        root: &Path,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+        name: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> Result<Value, CallFailure> {
+        let client = self
+            .get_client(root, app_data, tool_dirs)
+            .map_err(CallFailure::Rejected)?;
+        let started = Instant::now();
         let result = client.call_tool(name, arguments, timeout);
-        if result.is_err() && !client.is_alive() {
+        let alive = client.is_alive();
+        if result.is_err() && !alive {
             let removed = {
                 let mut guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
                 if guard
@@ -1026,7 +1138,13 @@ impl BotRuntimeInner {
                 dead.shutdown();
             }
         }
-        result
+        result.map_err(|err| {
+            if !alive || started.elapsed() >= timeout {
+                CallFailure::Unknown(err)
+            } else {
+                CallFailure::Rejected(err)
+            }
+        })
     }
 
     fn shutdown_now(&self) {
@@ -1038,492 +1156,116 @@ impl BotRuntimeInner {
             .unwrap_or_else(|p| p.into_inner())
             .drain(..)
             .collect();
+        let probes: Vec<Arc<McpClient>> = self
+            .active_probes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .drain(..)
+            .collect();
         if let Some(client) = client {
             client.shutdown();
         }
         for pending in initializing {
             pending.shutdown();
         }
+        for probe in probes {
+            probe.shutdown();
+        }
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn start_round(
-        &self,
-        root: &Path,
-        app_data: Option<&Path>,
-        tool_dirs: Option<&ToolDirs>,
-        room_id: &str,
-        prompt: &str,
-        mentions: Option<Vec<String>>,
-        all_members: bool,
-        is_winding_down: bool,
-        conversation_id: Option<&str>,
-    ) -> Result<(Option<String>, Option<String>, RoomRuntime), String> {
-        let effective_cid = {
-            let rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-            conversation_id
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned)
-                .or_else(|| {
-                    rooms
-                        .get(room_id)
-                        .and_then(|room| room.conversation_id.clone())
+fn inspect_client_for_preflight(
+    client: &McpClient,
+    min_bots_version: Option<u64>,
+    timeout: Duration,
+    blockers: &mut Vec<crate::update::Blocker>,
+) {
+    let before_pending = client
+        .pending
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .len();
+    if before_pending > 0 {
+        blockers.push(crate::update::Blocker {
+            kind: "tray_service_busy".to_owned(),
+            source: "tray-private-service".to_owned(),
+            summary: format!("托盘私有服务通道仍有 {before_pending} 个在途请求正在处理"),
+            action: "请等待当前记忆保存或导入请求返回后再重试".to_owned(),
+        });
+        return;
+    }
+    let before_next_id = client.next_id.load(Ordering::SeqCst);
+    match client.call_tool("list_invocations", json!({}), timeout) {
+        Ok(listed) => {
+            let after_pending = client
+                .pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .len();
+            let after_next_id = client.next_id.load(Ordering::SeqCst);
+            let rpc_traffic = after_pending > 0 || after_next_id != before_next_id + 1;
+            let safe = listed["restart_safe"].as_bool().unwrap_or(false);
+            let unsettled = listed["invocations"].as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item["status"].as_str() == Some("running")
+                        || item["result_read"].as_bool() != Some(true)
                 })
-        };
-        let build_args = |cid: Option<&str>| {
-            let mut args = Map::new();
-            args.insert("room_id".into(), json!(room_id));
-            args.insert("prompt".into(), json!(prompt));
-            if let Some(list) = mentions.as_ref().filter(|m| !m.is_empty()) {
-                args.insert("mentions".into(), json!(list));
-            }
-            args.insert("all_members".into(), json!(all_members));
-            args.insert("is_winding_down".into(), json!(is_winding_down));
-            if let Some(cid) = cid {
-                args.insert("conversation_id".into(), json!(cid));
-            }
-            args.insert("wait".into(), json!(false));
-            args.insert(
-                "manager_session_id".into(),
-                json!(format!("tray-bot-room:{room_id}")),
-            );
-            Value::Object(args)
-        };
-
-        let first_attempt = self.call_tool(
-            root,
-            app_data,
-            tool_dirs,
-            "run_bot_room",
-            build_args(effective_cid.as_deref()),
-            CALL_TIMEOUT,
-        );
-        let res = match first_attempt {
-            Ok(val) => val,
-            Err(err)
-                if effective_cid.is_some()
-                    && err.to_ascii_lowercase().contains("configuration changed") =>
+            });
+            if !safe || unsettled || rpc_traffic {
+                let reported = listed["blockers"].as_array().cloned().unwrap_or_default();
+                if rpc_traffic || reported.is_empty() {
+                    blockers.push(crate::update::Blocker {
+                        kind: "tray_service_busy".to_owned(),
+                        source: "tray-private-service".to_owned(),
+                        summary: if rpc_traffic {
+                            "探测期间托盘私有服务通道有新的在途请求往来".to_owned()
+                        } else {
+                            "托盘私有服务通道仍有未结任务或未收结果".to_owned()
+                        },
+                        action: "请在记忆页等待导入或保存结束、收取结果或取消后再重试".to_owned(),
+                    });
+                } else if blockers.is_empty() {
+                    for item in reported {
+                        blockers.push(crate::update::Blocker {
+                            kind: item["kind"]
+                                .as_str()
+                                .unwrap_or("tray_service_busy")
+                                .to_owned(),
+                            source: "tray-private-service".to_owned(),
+                            summary: item["summary"]
+                                .as_str()
+                                .unwrap_or("托盘私有服务仍有未结工作")
+                                .to_owned(),
+                            action: item["action"]
+                                .as_str()
+                                .unwrap_or("请先完成答复、收取或取消后再重试")
+                                .to_owned(),
+                        });
+                    }
+                }
+            } else if let Some(required) = min_bots_version
+                && listed["bots_version"].as_u64() != Some(required)
             {
-                // Room or Bot config changed since the previous conversation; open a fresh one
-                // so updated read-only permissions, members, cwd, or accounts take effect cleanly.
-                {
-                    let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-                    if let Some(room) = rooms.get_mut(room_id) {
-                        room.conversation_id = None;
-                    }
-                }
-                match self.call_tool(
-                    root,
-                    app_data,
-                    tool_dirs,
-                    "run_bot_room",
-                    build_args(None),
-                    CALL_TIMEOUT,
-                ) {
-                    Ok(val) => val,
-                    Err(retry_err) => {
-                        let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-                        let room = rooms
-                            .entry(room_id.to_owned())
-                            .or_insert_with(|| RoomRuntime::new(room_id));
-                        room.starting = false;
-                        room.running = false;
-                        room.cancel_pending = false;
-                        room.active_round_id = None;
-                        room.last_error = Some(retry_err.clone());
-                        return Err(retry_err);
-                    }
-                }
-            }
-            Err(err) => {
-                let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-                let room = rooms
-                    .entry(room_id.to_owned())
-                    .or_insert_with(|| RoomRuntime::new(room_id));
-                room.starting = false;
-                room.running = false;
-                room.cancel_pending = false;
-                room.active_round_id = None;
-                room.last_error = Some(err.clone());
-                return Err(err);
-            }
-        };
-
-        let group_id = res["group_id"].as_str().map(str::to_owned);
-        let round = &res["round"];
-        let round_id = round["round_id"].as_str().map(str::to_owned);
-        let finished = is_round_finished(round);
-
-        let (cancel_now, snapshot) = {
-            let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-            let room = rooms
-                .entry(room_id.to_owned())
-                .or_insert_with(|| RoomRuntime::new(room_id));
-            room.starting = false;
-            if let Some(gid) = &group_id {
-                room.conversation_id = Some(gid.clone());
-            }
-            room.committed_seats.clear();
-            room.pending_prompts.clear();
-            room.seat_stages.clear();
-            room.last_error = None;
-            if round.is_object() {
-                apply_round_update(room, round);
-            }
-            let cancel_requested = room.cancel_pending;
-            room.cancel_pending = false;
-            if cancel_requested
-                && !finished
-                && let Some(rid) = &round_id
-            {
-                // Keep the round active until the server actually confirms cancellation.
-                room.active_round_id = Some(rid.clone());
-                room.running = true;
-                (Some(rid.clone()), room.clone())
-            } else if cancel_requested {
-                room.active_round_id = None;
-                room.running = false;
-                room.pending_prompts.clear();
-                room.committed_seats.clear();
-                (None, room.clone())
-            } else if !finished && let Some(rid) = &round_id {
-                room.active_round_id = Some(rid.clone());
-                room.running = true;
-                (None, room.clone())
-            } else {
-                room.active_round_id = None;
-                room.running = false;
-                room.pending_prompts.clear();
-                room.committed_seats.clear();
-                (None, room.clone())
-            }
-        };
-        if let Some(rid) = cancel_now {
-            match self.call_tool(
-                root,
-                app_data,
-                tool_dirs,
-                "cancel",
-                json!({ "id": rid }),
-                CALL_TIMEOUT,
-            ) {
-                Ok(res) => {
-                    let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-                    let room = rooms
-                        .entry(room_id.to_owned())
-                        .or_insert_with(|| RoomRuntime::new(room_id));
-                    if room.active_round_id.as_deref() == Some(rid.as_str()) {
-                        if res["round"].is_object() {
-                            apply_round_update(room, &res["round"]);
-                        }
-                        for stage in room.seat_stages.values_mut() {
-                            if matches!(stage.as_str(), "reading" | "working") {
-                                *stage = "failed".to_owned();
-                            }
-                        }
-                        room.active_round_id = None;
-                        room.running = false;
-                        room.pending_prompts.clear();
-                        room.committed_seats.clear();
-                    }
-                    return Ok((group_id, round_id, room.clone()));
-                }
-                Err(err) => {
-                    let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-                    let room = rooms
-                        .entry(room_id.to_owned())
-                        .or_insert_with(|| RoomRuntime::new(room_id));
-                    room.last_error = Some(format!("取消启动中的轮次失败：{err}"));
-                    return Ok((group_id, round_id, room.clone()));
-                }
+                blockers.push(crate::update::Blocker {
+                    kind: "tray_service_unsupported_bots_format".to_owned(),
+                    source: "tray-private-service".to_owned(),
+                    summary: format!(
+                        "托盘私有服务通道不支持 bots.json v{required}（缺少或不满足整数 bots_version == {required}）"
+                    ),
+                    action: "请先升级并重启本机服务后再试（无需绑定客户端或登录账号）".to_owned(),
+                });
             }
         }
-        Ok((group_id, round_id, snapshot))
-    }
-
-    fn take_next_queued(&self, room_id: &str) -> Option<(QueuedMessage, Option<String>)> {
-        let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-        let room = rooms.get_mut(room_id)?;
-        if room.active_round_id.is_some() || room.starting || room.queued_messages.is_empty() {
-            return None;
-        }
-        room.starting = true;
-        room.cancel_pending = false;
-        Some((room.queued_messages.remove(0), room.conversation_id.clone()))
-    }
-
-    fn drain_until_running(
-        &self,
-        root: &Path,
-        app_data: Option<&Path>,
-        tool_dirs: Option<&ToolDirs>,
-        room_id: &str,
-    ) -> Option<String> {
-        while !self.stopping.load(Ordering::SeqCst) {
-            let (msg, cid) = self.take_next_queued(room_id)?;
-            if let Ok((_, Some(rid), runtime)) = self.start_round(
-                root,
-                app_data,
-                tool_dirs,
-                room_id,
-                &msg.prompt,
-                msg.mentions,
-                msg.all_members,
-                msg.is_winding_down,
-                cid.as_deref(),
-            ) && runtime.running
-            {
-                return Some(rid);
-            }
-        }
-        None
-    }
-
-    fn maybe_drain_queue(
-        inner: Arc<BotRuntimeInner>,
-        root: PathBuf,
-        app_data: Option<PathBuf>,
-        tool_dirs: Option<ToolDirs>,
-        room_id: String,
-    ) {
-        let has_work = {
-            let rooms = inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
-            rooms.get(&room_id).is_some_and(|room| {
-                room.active_round_id.is_none() && !room.starting && !room.queued_messages.is_empty()
-            })
-        };
-        if !has_work {
-            return;
-        }
-        thread::spawn(move || {
-            if let Some(rid) =
-                inner.drain_until_running(&root, app_data.as_deref(), tool_dirs.as_ref(), &room_id)
-            {
-                Self::spawn_wait_loop(inner, root, app_data, tool_dirs, room_id, rid);
-            }
-        });
-    }
-
-    fn spawn_wait_loop(
-        inner: Arc<BotRuntimeInner>,
-        root: PathBuf,
-        app_data: Option<PathBuf>,
-        tool_dirs: Option<ToolDirs>,
-        room_id: String,
-        mut round_id: String,
-    ) {
-        thread::spawn(move || {
-            let manager_session_id = format!("tray-bot-room:{room_id}");
-            loop {
-                if inner.stopping.load(Ordering::SeqCst) {
-                    break;
-                }
-                {
-                    let rooms = inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
-                    if rooms
-                        .get(&room_id)
-                        .and_then(|r| r.active_round_id.as_deref())
-                        != Some(&round_id)
-                    {
-                        break;
-                    }
-                }
-                let waited = wait_and_collect_pages(
-                    &inner,
-                    &root,
-                    app_data.as_deref(),
-                    tool_dirs.as_ref(),
-                    json!({
-                        "ids": [round_id],
-                        "wait_seconds": 270,
-                        "manager_session_id": manager_session_id,
-                    }),
-                    &manager_session_id,
-                );
-                let val = match waited {
-                    Ok(v) => v,
-                    Err(err) => {
-                        if inner.stopping.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        let mut rooms = inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
-                        if let Some(room) = rooms.get_mut(&room_id)
-                            && room.active_round_id.as_deref() == Some(&round_id)
-                        {
-                            room.last_error = Some(err);
-                            room.active_round_id = None;
-                            room.running = false;
-                            room.pending_prompts.clear();
-                            room.committed_seats.clear();
-                            for stage in room.seat_stages.values_mut() {
-                                if matches!(stage.as_str(), "reading" | "working") {
-                                    *stage = "failed".to_owned();
-                                }
-                            }
-                        }
-                        drop(rooms);
-                        if let Some(new_rid) = inner.drain_until_running(
-                            &root,
-                            app_data.as_deref(),
-                            tool_dirs.as_ref(),
-                            &room_id,
-                        ) {
-                            round_id = new_rid;
-                            continue;
-                        }
-                        break;
-                    }
-                };
-
-                let finished = {
-                    let mut rooms = inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
-                    let Some(room) = rooms.get_mut(&room_id) else {
-                        break;
-                    };
-                    if room.active_round_id.as_deref() != Some(&round_id) {
-                        break;
-                    }
-                    let round_obj = val["rounds"]
-                        .as_array()
-                        .and_then(|arr| arr.first())
-                        .unwrap_or(&Value::Null);
-                    if round_obj.is_object() {
-                        apply_round_update(room, round_obj);
-                    }
-                    let done = is_round_finished(round_obj) || val["all_finished"] == true;
-                    if done {
-                        room.active_round_id = None;
-                        room.running = false;
-                        room.pending_prompts.clear();
-                        room.committed_seats.clear();
-                    }
-                    done
-                };
-
-                if !finished {
-                    continue;
-                }
-                match inner.drain_until_running(
-                    &root,
-                    app_data.as_deref(),
-                    tool_dirs.as_ref(),
-                    &room_id,
-                ) {
-                    Some(new_round_id) => round_id = new_round_id,
-                    None => break,
-                }
-            }
-        });
-    }
-}
-
-fn is_round_finished(round: &Value) -> bool {
-    matches!(
-        round["status"].as_str(),
-        Some("finished" | "failed" | "cancelled")
-    )
-}
-
-pub(crate) fn apply_round_update(room: &mut RoomRuntime, round: &Value) {
-    let mut prompts_out = Vec::new();
-    let round_done = is_round_finished(round);
-    let round_status = round["status"].as_str().unwrap_or("running");
-    if round_status == "failed"
-        && let Some(err) = round["error"].as_str().filter(|s| !s.is_empty())
-    {
-        room.last_error = Some(err.to_owned());
-    }
-
-    for seat in round["seats"].as_array().into_iter().flatten() {
-        let Some(seat_id) = seat["seat_id"].as_str() else {
-            continue;
-        };
-        let status = seat["status"].as_str().unwrap_or("running");
-        let skipped = seat["skipped"].as_bool() == Some(true);
-        let seat_invocation = seat["invocation_id"].as_str().unwrap_or_default();
-
-        let mut seat_prompts = Vec::new();
-        for prompt in seat["prompts"].as_array().into_iter().flatten() {
-            let is_pending = prompt
-                .get("status")
-                .and_then(Value::as_str)
-                .is_none_or(|s| s == "pending");
-            if !is_pending {
-                continue;
-            }
-            let Some(prompt_id) = prompt["prompt_id"].as_str() else {
-                continue;
-            };
-            let inv_id = prompt
-                .get("invocation_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(seat_invocation);
-            seat_prompts.push(PendingPrompt {
-                invocation_id: inv_id.to_owned(),
-                prompt_id: prompt_id.to_owned(),
-                seat_id: seat_id.to_owned(),
-                kind: prompt["kind"].as_str().unwrap_or("permission").to_owned(),
-                tool_name: prompt["tool_name"].as_str().unwrap_or_default().to_owned(),
-                tool_input: prompt["tool_input"].as_str().unwrap_or_default().to_owned(),
-                questions: prompt["questions"].as_array().cloned().unwrap_or_default(),
+        Err(_) => {
+            blockers.push(crate::update::Blocker {
+                kind: "tray_service_unverified".to_owned(),
+                source: "tray-private-service".to_owned(),
+                summary: "无法核实托盘私有服务通道的当前状态".to_owned(),
+                action: "请确认本机 AgentNave 服务已正常安装、且记忆导入已收尾或取消后再重试"
+                    .to_owned(),
             });
         }
-
-        let has_output = seat["output"]
-            .as_str()
-            .is_some_and(|s| !s.trim().is_empty())
-            || seat["output_returned"] == true
-            || seat["progress_heads"]
-                .as_array()
-                .is_some_and(|arr| !arr.is_empty())
-            || matches!(seat["activity"]["kind"].as_str(), Some("tool" | "message"));
-
-        let stage = if skipped {
-            "skipped"
-        } else {
-            match status {
-                "succeeded" => "done",
-                "failed" | "blocked" | "cancelled" | "not_started" => {
-                    if room.last_error.is_none()
-                        && let Some(msg) = seat["error"]["message"].as_str()
-                    {
-                        room.last_error = Some(msg.to_owned());
-                    }
-                    "failed"
-                }
-                "pending_review" => {
-                    room.committed_seats.insert(seat_id.to_owned());
-                    "working"
-                }
-                "private" => "done",
-                _ => {
-                    if round_done {
-                        if round_status == "finished" {
-                            "done"
-                        } else {
-                            "failed"
-                        }
-                    } else if room.committed_seats.contains(seat_id)
-                        || !seat_prompts.is_empty()
-                        || has_output
-                    {
-                        room.committed_seats.insert(seat_id.to_owned());
-                        "working"
-                    } else {
-                        "reading"
-                    }
-                }
-            }
-        };
-
-        room.seat_stages
-            .insert(seat_id.to_owned(), stage.to_owned());
-        if !round_done {
-            prompts_out.extend(seat_prompts);
-        }
     }
-    room.pending_prompts = prompts_out;
 }
 
 fn merge_object_fields(target: &mut Map<String, Value>, source: &Map<String, Value>) {

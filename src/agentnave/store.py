@@ -157,6 +157,14 @@ class TaskLineage:
         }
 
 
+class BotProjectRecord(BaseModel):
+    """The verified Git common-dir project a specialist run was bound to (ADR-0153)."""
+
+    key: str
+    identity: str
+    root: str
+
+
 class TaskRecord(BaseModel):
     id: str
     provider: str
@@ -184,6 +192,11 @@ class TaskRecord(BaseModel):
     bot: str | None = None
     bot_dir: str | None = None
     bot_memory_mode: StoredBotMemoryMode | None = None
+    bot_general_memory: bool | None = None
+    # bots.json v3 scoping the run started under (ADR-0153): 3 with the project key it was bound
+    # to (None: no verifiable project); None layout means legacy unscoped materials.
+    bot_memory_layout: Literal[3] | None = None
+    bot_project: BotProjectRecord | None = None
     # Delegation tree lineage (ADR-0144 §8); None/empty on ordinary tasks.
     invocation_id: str | None = None
     parent_invocation_id: str | None = None

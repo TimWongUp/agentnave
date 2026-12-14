@@ -330,7 +330,7 @@ test("meeting seats are picked one by one, shown in the three meeting presets, k
 
   assert.equal(app.run('$("orchestration-meeting").hidden'), false);
   assert.equal(rows().length, 4);
-  assert.equal(rows()[0].children[1].children[1].children[0], "会议席位的模型从「员工」中选择");
+  assert.equal(rows()[0].children[1].children[1].children[0], "会议席位的模型从「客户端与环境」中选择");
   assert.equal(rows()[1].children[0].children[0], "席位 1");
   assert.equal(rows()[1].children[1].children[0].children[0].children[0], "由 boss 选");
   assert.equal(preview("meetings"), "H\nT");
@@ -937,7 +937,7 @@ test("task seats offer only CLIs Employees enabled, not a connected boss's other
     .filter((option) => option.attrs.value && !option.attrs.disabled).map((option) => option.attrs.value))`));
   assert.deepEqual(clis(null), ["codex"]);
   assert.match(app.run(`seatSelects("seat", "工位", { provider: "grok", model: "g" }, () => {})[0].children.flat()
-    .find((option) => option.attrs.value === "grok").children.join("")`), /员工里已停用/);
+    .find((option) => option.attrs.value === "grok").children.join("")`), /客户端里已停用/);
 });
 
 test("DeepSeek route selection is explicit, model scoped and preserves other settings", () => {
@@ -2579,7 +2579,7 @@ test("employees render as a compact left CLI list, with Claude default status at
   assert.deepEqual(Array.from(leftAfter, (c) => c.dataset.memberKey), ["cli:codex", "cli:claude"]);
 
   const detailRows = app.run('collectByClass($("cli-cards").children, "detail-rows")[0]');
-  assert.equal(detailRows.children.at(-2).className, "s-row claude-accounts-row", "Accounts group sits after settings items and before footer");
+  assert.equal(detailRows.children.find((row) => row.className?.startsWith?.("s-row"))?.className, "s-row claude-accounts-row", "Accounts come before the model settings");
 
   const accountItems = app.run('collectByClass($("cli-cards").children, "account-item")');
   assert.equal(accountItems.length, 3);
@@ -3008,7 +3008,7 @@ test("clean accounts sit apart in each CLI's detail, are added by name and read 
   // CLI there is nothing to choose to share the quota with.
   app.run('findKey($("cli-cards").children, "codex/accounts/add-clean").listeners.click()');
   const dialog = () => app.run("__dialogs[0]");
-  assert.match(JSON.stringify(dialog()), /添加干净账号/);
+  assert.match(JSON.stringify(dialog()), /添加独立运行环境/);
   assert.equal(app.run('findKey(__dialogs[0].children, "claude/accounts/mode-existing")'), null);
   assert.equal(app.run('findKey(__dialogs[0].children, "codex/accounts/shares")'), null);
   assert.doesNotMatch(JSON.stringify(dialog()), /Google/);
@@ -3441,4 +3441,64 @@ test("model pool shows, counts, preserves, and allows unticking CLI-unlisted mod
     "Not listed by CLI",
   );
   assert.match(enApp.run('poolConflicts("codex")[0].children[0]'), /Not listed by CLI.*gone-model/i);
+});
+
+test("phase 6 client environment helpers: direct jump selects clean-capable CLI, reuse hint warns on same-source duplicates", async () => {
+  const app = accountCardsEditor(async () => ({ ok: true, json: async () => ({ logged_in: false }) }));
+  app.run(`
+    globalThis.location = { hash: "#bots" };
+    globalThis.__order = [];
+    let mockTab = "bots";
+    Object.defineProperty(AN.settings, "currentTab", { get: () => mockTab, configurable: true });
+    AN.settings.setTab = (tab) => { globalThis.__order.push("setTab:" + tab); mockTab = tab; };
+    detected.claude = { installed: true };
+    detected.codex = { installed: true };
+    AN.settings.cleanProviders = ["claude", "codex"];
+    AN.settings.accounts = [{ id: "a1", provider: "claude", label: "工作", dir: "/m/a1", managed: true }];
+    AN.settings.clean = [
+      { id: "c1", provider: "claude", label: "干净 A", dir: "/m/claude/c1", managed: true, kind: "clean", shares: null },
+      { id: "c2", provider: "claude", label: "干净 B", dir: "/m/claude/c2", managed: true, kind: "clean", shares: null },
+    ];
+    const origReplace = $("cli-cards").replaceChildren.bind($("cli-cards"));
+    $("cli-cards").replaceChildren = (...args) => { globalThis.__order.push("render:" + AN.settings.currentTab); return origReplace(...args); };
+    renderCards();
+    globalThis.__order = [];
+    AN.settings.openClientEnvironment("codex");
+  `);
+  await new Promise(setImmediate);
+  assert.equal(app.run("selectedMember"), "cli:codex");
+  assert.equal(app.run("location.hash"), "members");
+  assert.deepEqual(Array.from(app.run("__order")).slice(0, 2), ["setTab:members", "render:members"]);
+
+  // If the target clean-capable CLI is not installed (falls into missing), pendingCleanFocus clears without leaking.
+  app.run(`
+    let focusedLater = 0;
+    detected.codex = { installed: false };
+    AN.settings.openClientEnvironment("codex");
+    detected.codex = { installed: true };
+    $("cli-cards").querySelector = () => ({ scrollIntoView() { focusedLater += 1; }, querySelector() { return { focus() { focusedLater += 1; } }; } });
+    renderCards();
+    globalThis.__focusedLater = focusedLater;
+  `);
+  assert.equal(app.run("__focusedLater"), 0);
+
+  // Switching back to Claude shows same-source ambiguity warning and origin-account reuse hint in add dialog.
+  app.run(`
+    AN.settings.openClientEnvironment("claude");
+    findKey($("cli-cards").children, "claude/accounts/c1/toggle").listeners.click();
+  `);
+  await new Promise(setImmediate);
+  const cleanRow = app.run('collectByClass($("cli-cards").children, "claude-accounts-row")[1]');
+  assert.match(JSON.stringify(cleanRow), /同源存在多个独立环境/);
+  assert.match(JSON.stringify(cleanRow), /共用额度/);
+
+  app.run('findKey($("cli-cards").children, "claude/accounts/add-clean").listeners.click()');
+  await new Promise(setImmediate);
+  assert.match(JSON.stringify(app.run("__dialogs[0]")), /环境/);
+  assert.match(JSON.stringify(app.run("__dialogs[0]")), /已有独立运行环境（干净 A、干净 B）/);
+  // Switching shares to named account a1 (which has no clean env yet) clears the reuse warning.
+  const shares = app.run('findKey(__dialogs[0].children, "claude/accounts/shares")');
+  shares.listeners.change({ target: { value: "a1" } });
+  const reuse = app.run('collectByClass(__dialogs[0].children, "account-reuse-note")[0]');
+  assert.equal(reuse.hidden, true);
 });

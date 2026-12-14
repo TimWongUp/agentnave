@@ -23,7 +23,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-pub(crate) use auth::{AGY_FILE_TOKEN_STORAGE, CONFIG_VARIABLE, config_variable, login_args};
+pub(crate) use auth::{AGY_FILE_TOKEN_STORAGE, config_variable, login_args};
 pub(crate) use request::{Context, request};
 
 pub(crate) const FILE: &str = "accounts.json";

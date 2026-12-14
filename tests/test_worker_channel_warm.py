@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -45,6 +46,10 @@ _POSIX_AGY_CLEAN = pytest.mark.skipif(
 
 def _meetings_mode(_host: Host) -> Literal["meetings"]:
     return "meetings"
+
+
+def _off_mode(_host: Host) -> Literal["off"]:
+    return "off"
 
 
 def _payload(value: object) -> dict[str, Any]:
@@ -125,7 +130,8 @@ def _setup(
                 "team": team,
             }
         )
-    (data_dir / "bots.json").write_text(json.dumps({"version": 1, "bots": bots}), encoding="utf-8")
+    bots_doc = {"version": 3, "root": str(tmp_path / ".agentnave-bots"), "bots": bots}
+    (data_dir / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
     work = tmp_path / "work"
     work.mkdir()
     rooms = {
@@ -188,16 +194,6 @@ def _turn(result: InvocationResult) -> dict[str, Any]:
 def _assert_channel_ok(turn: dict[str, Any]) -> None:
     assert turn["env"] == ENV_NAMES
     assert turn["calls"] and all(call.get("ok") is True for call in turn["calls"]), turn["calls"]
-
-
-def _child(rt: mcp_runtime.Runtime, bot: str) -> str:
-    conversations = rt.conversations
-    for invocation_id in conversations.collab.delegation.delegated_invocations:
-        conversation_id, task_id = conversations.task_invocations[invocation_id]
-        record = conversations.records[conversation_id]
-        if any(task.id == task_id and task.bot == bot for task in record.state.tasks):
-            return invocation_id
-    raise AssertionError(f"no delegated {bot}")
 
 
 async def _until(predicate: Any, timeout: float = 30.0) -> None:
@@ -286,15 +282,15 @@ async def test_bot_resume_reuses_kept_process_and_its_idle_channel(
 
 @_POSIX_AGY_CLEAN
 @pytest.mark.asyncio
-async def test_queued_turn_and_room_resume_reuse_the_kept_process(
+async def test_queued_turn_reuses_the_kept_process(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_agy: str,
     runtimes: list[mcp_runtime.Runtime],
 ) -> None:
     _data, work = _setup(tmp_path, monkeypatch, fake_agy, {"solo": []})
-    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
-    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _meetings_mode)
+    # start_bot stays available when ordinary auto-dispatch is off (ADR-0153).
+    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _off_mode)
     async with Client(mcp) as client:
         rt = runtimes[-1]
         first_id = await _start(client, "solo", {"actions": _ACTIONS, "sleep": 1.0}, work)
@@ -319,164 +315,96 @@ async def test_queued_turn_and_room_resume_reuse_the_kept_process(
             first["dropbox"],
         )
 
-        room = {"room_id": "dm-solo", "wait": True, "manager_session_id": "tray-dm"}
-        opened = await client.call_tool(
-            "run_bot_room", {**room, "prompt": "hi\n" + _plan({"actions": _ACTIONS})}
-        )
-        assert not opened.is_error, opened.content
-        room_invocation = _payload(opened.structured_content)["round"]["seats"][0]["invocation_id"]
-        refused = await client.call_tool(
-            "send_to_agent",
-            {
-                "invocation_id": room_invocation,
-                "mode": "cancel_queue",
-                "manager_session_id": "tray-dm",
-            },
-        )
-        assert refused.is_error and "non-task invocation" in str(refused.content)
-        group_id = str(_payload(opened.structured_content)["group_id"])
-        again = await client.call_tool(
-            "run_bot_room",
-            {
-                **room,
-                "conversation_id": group_id,
-                "prompt": "more\n" + _plan({"actions": _ACTIONS}),
-            },
-        )
-        assert not again.is_error, again.content
-        outputs = [
-            json.loads(seat.output)
-            for round_ in rt.conversations.records[group_id].state.rounds
-            for seat in round_.seats
-            if seat.output
-        ]
-        assert len(outputs) == 2
-        for turn in outputs:
-            _assert_channel_ok(turn)
-        assert outputs[1]["pid"] == outputs[0]["pid"] and outputs[1]["turn"] == 2
-        assert outputs[1]["dropbox"] == outputs[0]["dropbox"]
-
-
-_TREE = {
-    "lead": [{"kind": "bot", "id": "mid"}, {"kind": "bot", "id": "leaf"}],
-    "mid": [{"kind": "bot", "id": "leaf"}],
-    "leaf": [],
-}
-
 
 @_POSIX_AGY_CLEAN
 @pytest.mark.asyncio
-async def test_sleeping_parent_stays_warm_and_wakes_on_its_process(
+async def test_meetings_only_refuses_new_work_but_settles_a_running_bot(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_agy: str,
     runtimes: list[mcp_runtime.Runtime],
 ) -> None:
-    _data, work = _setup(tmp_path, monkeypatch, fake_agy, _TREE)
-    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _meetings_mode)
+    _data, work = _setup(tmp_path, monkeypatch, fake_agy, {"solo": []})
+    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _off_mode)
     async with Client(mcp) as client:
         rt = runtimes[-1]
-        manager = rt.conversations.manager
-        sidecar = rt.conversations.collab.sidecar
-        plan = {
-            "dispatch": [{"target": "leaf", "plan": {"actions": [["note", "leaf"]], "sleep": 1.5}}],
-            "woken": [
-                ["note", "woken"],
-                ["dispatch", "--target", "leaf", "--prompt", "missing source"],
-            ],
-        }
-        lead = await _start(client, "lead", plan, work)
-        await _until(lambda: manager._records[lead].awaiting_delegates)
-        leaf = _child(rt, "leaf")
-        send_args = {"mode": "steer", "message": "follow-up", "manager_session_id": BOSS}
-        parked = await client.call_tool("send_to_agent", {**send_args, "invocation_id": lead})
-        assert parked.is_error and "awaiting delegated children" in str(parked.content)
-        queued = await client.call_tool(
-            "send_to_agent", {**send_args, "invocation_id": lead, "fallback": "queue"}
+        first_id = await _start(client, "solo", {"actions": _ACTIONS, "sleep": 1.0}, work)
+        monkeypatch.setattr(mcp_runtime, "orchestration_mode", _meetings_mode)
+        listed = {tool.name for tool in (await client.list_tools(cache_mode="refresh")).tools}
+        assert "start_bot" not in listed and "send_to_agent" in listed
+        refused_start = await client.call_tool(
+            "start_bot",
+            {"bot": "solo", "prompt": "again", "cwd": str(work), "manager_session_id": BOSS},
         )
-        assert not queued.is_error
-        assert _payload(queued.structured_content)["takes_effect"] == "next_turn"
-        child = await client.call_tool(
-            "send_to_agent", {**send_args, "invocation_id": leaf, "fallback": "queue"}
-        )
-        assert child.is_error and "delegated child" in str(child.content)
-        cleared = await client.call_tool(
-            "send_to_agent",
-            {"mode": "cancel_queue", "invocation_id": lead, "manager_session_id": BOSS},
-        )
-        assert not cleared.is_error
-        lead_session = manager._records[lead].session_id
-        token = manager.warm_channel_auth("antigravity", lead_session)
-        assert token is not None
-        # Asleep: no CLI or account slot is held, the process stays kept, the channel is idle.
-        assert lead not in manager.running_cli_ids()
-        await _assert_idle(sidecar, token)
-        final = _turn(await _finished(rt, lead))
-        # Turn 2 of the same fake process: the wake-up resumed the kept process with fresh
-        # wake_result_ids enforcement on the reused channel slot.
-        assert final["woken"] and final["turn"] == 2
-        assert final["env"] == ENV_NAMES
-        assert final["calls"][0]["ok"] is True
-        assert final["calls"][1]["code"] == "source_result_required"
-        assert final["dropbox"] == lead
-        leaf_session = manager._records[leaf].session_id
-        # A leaf child is never resumed, so it never takes a WarmPool place.
-        assert manager.warm_channel_auth("antigravity", leaf_session) is None
-        assert ("antigravity", leaf_session) not in manager._pool._entries
-        assert manager.warm_channel_auth("antigravity", lead_session) == token
-
-
-@_POSIX_AGY_CLEAN
-@pytest.mark.asyncio
-async def test_cancelled_sleeping_parent_is_evicted_and_relay_child_leaves_the_pool(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    fake_agy: str,
-    runtimes: list[mcp_runtime.Runtime],
-) -> None:
-    _data, work = _setup(tmp_path, monkeypatch, fake_agy, _TREE)
-    async with Client(mcp) as client:
-        rt = runtimes[-1]
-        manager = rt.conversations.manager
-        sidecar = rt.conversations.collab.sidecar
-        doomed = await _start(
-            client, "lead", {"dispatch": [{"target": "leaf", "plan": {"sleep": 30}}]}, work
-        )
-        await _until(lambda: manager._records[doomed].awaiting_delegates)
-        session = manager._records[doomed].session_id
-        token = manager.warm_channel_auth("antigravity", session)
-        assert token is not None
-        assert not (await client.call_tool("cancel", {"id": doomed})).is_error
-        result = await _finished(rt, doomed)
-        assert result.status is InvocationStatus.CANCELLED
-        assert manager.warm_channel_auth("antigravity", session) is None
-        assert token not in native_prompts._EPHEMERAL_SECRETS
-        assert token not in sidecar._token_to_slot
-
-        relay_plan: dict[str, Any] = {
-            "dispatch": [
+        assert refused_start.is_error and "meetings-only" in str(refused_start.content)
+        for mode in ("queue", "steer"):
+            refused = await client.call_tool(
+                "send_to_agent",
                 {
-                    "target": "mid",
-                    "plan": {
-                        "dispatch": [{"target": "leaf", "plan": {}}],
-                        "woken": [["note", "mid woken"]],
-                    },
+                    "invocation_id": first_id,
+                    "mode": mode,
+                    "message": "next",
+                    "manager_session_id": BOSS,
+                },
+            )
+            assert refused.is_error and "meetings-only" in str(refused.content)
+        cancelled = await client.call_tool(
+            "send_to_agent",
+            {"invocation_id": first_id, "mode": "cancel_queue", "manager_session_id": BOSS},
+        )
+        assert not cancelled.is_error, cancelled.content
+
+        # Emptying bots.json mid-flight must not block settling the running task (D1 / S-1),
+        # while wrong manager_session_id is still refused and update-guard still precedes mode checks.
+        (_data / "bots.json").write_text('{"version": 2, "bots": []}', encoding="utf-8")
+        listed_empty = {tool.name for tool in (await client.list_tools(cache_mode="refresh")).tools}
+        assert "start_bot" not in listed_empty and "send_to_agent" in listed_empty
+        wrong_owner = await client.call_tool(
+            "send_to_agent",
+            {
+                "invocation_id": first_id,
+                "mode": "cancel_queue",
+                "manager_session_id": "other-boss-session",
+            },
+        )
+        assert wrong_owner.is_error
+        still_settles = await client.call_tool(
+            "send_to_agent",
+            {"invocation_id": first_id, "mode": "cancel_queue", "manager_session_id": BOSS},
+        )
+        assert not still_settles.is_error, still_settles.content
+
+        # Update guard takes precedence over meetings-only / no-bots refusal for queue/steer (S-1).
+        guard_path = _data / "update-guard.json"
+        now_ms = int(time.time() * 1000)
+        guard_path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "state": "draining",
+                    "target_version": "1.20.0",
+                    "app_version": "1.19.1",
+                    "pid": os.getpid(),
+                    "started_ms": now_ms,
+                    "updated_ms": now_ms,
                 }
-            ],
-            "woken": [["note", "lead woken"]],
-        }
-        lead = await _start(client, "lead", relay_plan, work)
-        final = _turn(await _finished(rt, lead))
-        assert final["woken"] and final["turn"] == 2
-        _assert_channel_ok(final)
-        mid = _child(rt, "mid")
-        mid_result = _turn(await _finished(rt, mid))
-        assert mid_result["woken"] and mid_result["turn"] == 2
-        mid_session = manager._records[mid].session_id
-        # The relay child woke once on its own process, then left the WarmPool for good.
-        assert manager.warm_channel_auth("antigravity", mid_session) is None
-        lead_session = manager._records[lead].session_id
-        assert manager.warm_channel_auth("antigravity", lead_session) is not None
+            ),
+            encoding="utf-8",
+        )
+        try:
+            guarded = await client.call_tool(
+                "send_to_agent",
+                {
+                    "invocation_id": first_id,
+                    "mode": "queue",
+                    "message": "blocked by guard",
+                    "manager_session_id": BOSS,
+                },
+            )
+            assert guarded.is_error and "更新" in str(guarded.content)
+        finally:
+            guard_path.unlink(missing_ok=True)
+        _assert_channel_ok(_turn(await _finished(rt, first_id)))
 
 
 def _no_refs(*_: object) -> dict[str, object]:
@@ -924,9 +852,7 @@ async def test_memory_import_and_non_channel_keep_warm_false_skip_warm_pool(
                 "manager_session_id": BOSS,
             },
         )
-        assert refused.is_error and "only accepts invocations from start_bot" in str(
-            refused.content
-        )
+        assert refused.is_error and "private memory import" in str(refused.content)
         assert (await _finished(rt, str(imp["invocation_id"]))).status is InvocationStatus.SUCCEEDED
         assert len(manager._pool) == 0
 
@@ -950,7 +876,17 @@ async def test_memory_import_and_non_channel_keep_warm_false_skip_warm_pool(
             access="read",
             keep_warm=False,
         )
-        refused = await client.call_tool(
+        refused_queue = await client.call_tool(
+            "send_to_agent",
+            {
+                "invocation_id": started.invocation_id,
+                "mode": "queue",
+                "message": "next",
+                "manager_session_id": BOSS,
+            },
+        )
+        assert refused_queue.is_error and "meetings-only" in str(refused_queue.content)
+        settled_plain = await client.call_tool(
             "send_to_agent",
             {
                 "invocation_id": started.invocation_id,
@@ -958,9 +894,7 @@ async def test_memory_import_and_non_channel_keep_warm_false_skip_warm_pool(
                 "manager_session_id": BOSS,
             },
         )
-        assert refused.is_error and "only accepts invocations from start_bot" in str(
-            refused.content
-        )
+        assert not settled_plain.is_error, settled_plain.content
         plain_result = await _finished(rt, started.invocation_id)
         assert plain_result.status is InvocationStatus.SUCCEEDED
         assert len(manager._pool) == 0

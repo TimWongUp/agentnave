@@ -483,7 +483,7 @@ def _reject_bot_room(conversations: Conversations, group_id: str) -> None:
     record = conversations.records.get(group_id) or conversations.load(group_id)
     if record is not None and record.state.host == BOT_ROOM_HOST:
         raise ToolError(
-            "This conversation is a Bot room managed by the AgentNave App and cannot be "
+            "This conversation is a read-only legacy Bot room and cannot be "
             "controlled via meeting tools."
         )
 
@@ -607,7 +607,13 @@ async def run_round(
     entries contains committed message_ids; unreceived flags ends/blockers/reviews for wait.
     At meeting close, post the summary you give the user as a prompt with no seats.
     """
+    from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
+
     conversations = _conversations(ctx)
+    try:
+        ensure_new_work_allowed(conversations.root, action="发起或继续会议")
+    except UpdateGuardError as exc:
+        raise ToolError(str(exc)) from exc
     if retry_seats is not None:
         extras = (
             prompt,

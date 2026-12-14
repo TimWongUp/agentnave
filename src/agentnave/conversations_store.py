@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from agentnave.conversations import Conversations
 
 from agentnave import accounts, views
-from agentnave.bot_memory import apply_memory_proposals
+from agentnave.bot_memory import BotMemoryScope, apply_memory_proposals
 from agentnave.bots import BotConfig, memory_root, read_bots_safe
 from agentnave.core import InvocationManager
 from agentnave.db import ClaimStatus, Database, Workspace
@@ -46,6 +46,7 @@ from agentnave.naming import MemberIdentity, MemberName
 from agentnave.native_sessions import boss_key, session_file, session_model
 from agentnave.private_naming import naming_peers, naming_scope, private_states
 from agentnave.store import (
+    BotProjectRecord,
     Conversation,
     EntryRecord,
     Record,
@@ -65,10 +66,22 @@ type Decision = Literal["publish", "private"]
 type Access = Literal["read", "write"]
 
 
-def settle_bot_memory(bot_id: str, output: str, data_root: Path, *, by: str) -> list[str]:
+def settle_bot_memory(
+    bot_id: str,
+    output: str,
+    data_root: Path,
+    *,
+    by: str,
+    layout: int | None = None,
+    project: BotProjectRecord | None = None,
+) -> list[str]:
     """Write the memory lines a succeeded bot turn put in its delivery header (ADR-0152). The
-    Bot's home comes from bots.json (`~/.agentnave-bots/<id>`, or its legacy `dir` until the App
-    moves it), never from where its run started."""
+    Bot's home comes from bots.json, never from where its run started. Under bots.json v3 a task
+    writes only into the project it was bound to, with its source; an import keeps the unscoped
+    legacy targets; v1/v2 files get no new experience until the tray upgrades them (ADR-0153)."""
+    from agentnave.bot_projects import ProjectScope, apply_project_observations
+    from agentnave.bot_roots import UPGRADE_HINT, BotAssetsBlocked
+
     proposals = extract_memory_proposals(output)
     if not proposals:
         return []
@@ -78,8 +91,33 @@ def settle_bot_memory(bot_id: str, output: str, data_root: Path, *, by: str) -> 
     bot = next((item for item in (document.bots if document else ()) if item.id == bot_id), None)
     if bot is None:
         return [f"Bot memory update skipped: bot {bot_id!r} is no longer registered in bots.json."]
+    if not bot.scoped_memory:
+        return [
+            f"员工 {bot_id!r} 的经验未写入：bots.json 仍为 v{bot.bots_version}，"
+            f"不能写入按项目区分的新经验。{UPGRADE_HINT}"
+        ]
+    importing = by.startswith("import:")
+    if layout != 3:
+        return [
+            f"员工 {bot_id!r} 的经验未写入：该任务启动于 bots.json 升级前，"
+            "无法核实项目归属，请重新开始任务。"
+        ]
+    if not importing and project is None:
+        return [f"员工 {bot_id!r} 的经验未写入：任务目录没有可核实的项目归属，不猜测归属。"]
     try:
-        applied = apply_memory_proposals(bot, proposals, by=by, data_root=data_root)
+        if importing:
+            applied = apply_memory_proposals(bot, proposals, by=by, data_root=data_root)
+        else:
+            assert project is not None
+            applied = apply_project_observations(
+                bot,
+                ProjectScope(project.key, project.identity, project.root),
+                proposals,
+                source=by,
+                data_root=data_root,
+            )
+    except BotAssetsBlocked as exc:
+        return [f"员工 {bot_id!r} 的经验未写入：{exc}"]
     except (OSError, TimeoutError, ValueError) as exc:
         return [f"Bot memory update failed ({bot_id}): {exc}"]
     notes: list[str] = []
@@ -745,7 +783,6 @@ class ConversationStore(Groups):
         await self.manager.answer_prompt(invocation_id, prompt_id, decision, reason, answers)
 
     def _forget_invocation(self, invocation_id: str) -> None:
-        self.collab.delegation.forget(invocation_id)
         self.collab.forget_boss_bot_invocation(invocation_id)
         self.task_invocations.pop(invocation_id, None)
         self.delivered_tasks.discard(invocation_id)
@@ -1115,10 +1152,17 @@ class ConversationStore(Groups):
                 if notes:
                     run.transport_warnings.extend(notes)
 
-    def bot_memory_dirs(self, bot: BotConfig) -> tuple[Path, Path]:
-        """A Bot run's recall scope: its home and the general memory, which every Bot reads
-        (ADR-0152)."""
-        return bot.local_dir(), memory_root(self.root)
+    def bot_memory_dirs(
+        self, bot: BotConfig, *, include_general: bool = False, project: str | None = None
+    ) -> BotMemoryScope:
+        """A specialist run's recall scope: its private home (v3: methods, the bound project and
+        legacy facts) plus optional host-authorized read-only general memory (ADR-0153)."""
+        return BotMemoryScope(
+            bot.local_dir(),
+            memory_root(self.root) if include_general else None,
+            scoped=bot.scoped_memory,
+            project=project if bot.scoped_memory else None,
+        )
 
     def _holds_answers(self, round_: Round) -> bool:
         return self.records[round_.group.id].state.review

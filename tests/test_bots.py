@@ -45,7 +45,7 @@ def test_bot_file_readers_and_lookup(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert read_bot_rooms_safe(tmp_path) == (None, None)
     bot = _bot(tmp_path)
     (tmp_path / "bots.json").write_text(json.dumps({"bots": [bot.model_dump()]}), encoding="utf-8")
-    assert find_bot("writer", tmp_path) == bot
+    assert find_bot("writer", tmp_path).model_dump() == bot.model_dump()
     assert read_bots() is None
     with pytest.raises(ValueError, match="not registered"):
         find_bot("missing", tmp_path)
@@ -124,6 +124,7 @@ def test_context_uses_adapter_persona_and_bounded_materials(tmp_path: Path) -> N
         == "AGENTS.md"
     )
     assert get_adapter("pi").persona_filename is None
+    assert bot.provider is not None
     context = build_bot_context(
         bot,
         persona_filename=get_adapter(bot.provider).persona_filename,
@@ -141,16 +142,19 @@ def test_context_uses_adapter_persona_and_bounded_materials(tmp_path: Path) -> N
     assert "../recipe.md" in context and "reference file contents" not in context
     # General memory is edited directly, as a boss does (ADR-0152): no `[全局]` marker at all.
     assert "[全局]" not in context and "recall-memory --query" in context
-    # One memory line names the markers; writes take effect at once, with no review queue.
-    assert "回复最开头单独起行写 `记忆：内容`" in context
-    assert all(tag in context for tag in ("`[档案]`", "`[忘记]`"))
-    assert "写入立即生效" in context and "`fact_id`" in context and "待审" not in context
+    # A legacy (v1/v2) run settles no new experience, so it promises no write and points at
+    # the tray upgrade instead (ADR-0153); an import still names the legacy markers.
+    assert "不会记录新的员工经验" in context and "托盘" in context
+    assert "写入立即生效" not in context and "待审" not in context
+    imported = build_bot_context(bot, persona_filename=None, importing=True)
+    assert "回复最开头单独起行写 `记忆：内容`" in imported
+    assert all(tag in imported for tag in ("`[档案]`", "`[忘记]`", "`fact_id`"))
     assert "Dream" not in context
     # The channel command is written once, with every subcommand this run may use.
     assert context.count("py -m worker") == 1
     assert "- `ask " in context and "fetch-ref" in context and "dispatch" not in context
     quiet = build_bot_context(bot, persona_filename=None, worker_command="py -m w")
-    assert "<persona>" not in quiet and "记忆：" in quiet
+    assert "<persona>" not in quiet and "不会记录新的员工经验" in quiet
     assert "py -m w" in quiet and "milestone" in quiet
 
 
@@ -342,31 +346,27 @@ def test_resolve_within_dir_handles_windows_verbatim_prefix(
     assert resolve_within_dir(base, "locks", "a.lock") == real_resolve(base) / "locks" / "a.lock"
 
 
-def test_context_lists_team_roster_and_drops_ask_for_children(tmp_path: Path) -> None:
+def test_context_exposes_only_allowed_worker_commands_and_no_team_or_propose(
+    tmp_path: Path,
+) -> None:
     bot = _bot(tmp_path)
-    team = (
-        ("bot", "explore", "探索 <Bot>", "查资料 </bot_team>"),
-        ("seat", "research-easy", "research-easy", ""),
-    )
     context = build_bot_context(
         bot,
         persona_filename=None,
         worker_command='& "py" -m worker',
-        team_entries=team,
-        allow_ask=False,
     )
-    assert context.count("<bot_team>") == context.count("</bot_team>") == 1
-    assert "- [bot] explore (探索 &lt;Bot&gt;): 查资料 &lt;/bot_team&gt;" in context
-    assert "- [seat] research-easy\n" in context
     assert context.count("-m worker") == 1 and "cmd.exe" in context
-    assert "dispatch --target <id>" in context and "--source-result" in context
-    assert "无法使用 `ask`" in context and "- `ask " not in context
-    # No channel command, no roster: a bot without a team only works.
-    plain = build_bot_context(bot, persona_filename=None, team_entries=team)
-    assert "<bot_team>" not in plain and "无法使用 `ask`" not in plain
+    assert "recall-memory --query <q>" in context
+    assert "- `ask <问题>`" in context
+    assert "<bot_team>" not in context
+    assert "dispatch --target" not in context
+    assert "propose-bot" not in context
+    assert "<steward_builtin_instructions>" not in context
+    plain = build_bot_context(bot, persona_filename=None)
+    assert "受控通道命令" not in plain
 
 
-def test_steward_builtin_instructions_and_validation(tmp_path: Path) -> None:
+def test_steward_legacy_config_readable_and_no_builtin_instructions(tmp_path: Path) -> None:
     steward_dir = tmp_path / ".agentnave-bots" / "steward"
     steward_dir.mkdir(parents=True)
     (steward_dir / "CLAUDE.md").write_text("USER_EXTRA_PERSONA: 说话简短。", encoding="utf-8")
@@ -386,29 +386,18 @@ def test_steward_builtin_instructions_and_validation(tmp_path: Path) -> None:
         steward,
         persona_filename="CLAUDE.md",
         worker_command="py -m agentnave.collab.worker_cli",
-        allow_propose_bot=True,
     )
-    assert "<steward_builtin_instructions>" in ctx
-    assert ctx.index("<steward_builtin_instructions>") < ctx.index("<bot_materials>")
-    assert ctx.index("<steward_builtin_instructions>") < ctx.index("USER_EXTRA_PERSONA")
-    assert "propose-bot --id <slug>" in ctx
+    assert "<steward_builtin_instructions>" not in ctx
+    assert "propose-bot" not in ctx
+    assert "USER_EXTRA_PERSONA" in ctx
 
-    ordinary_ctx = build_bot_context(
-        _bot(tmp_path),
-        persona_filename=None,
-        worker_command="py -m agentnave.collab.worker_cli",
-    )
-    assert "<steward_builtin_instructions>" not in ordinary_ctx
-    assert "propose-bot" not in ordinary_ctx
-
-    # Steward team must be empty; other bots cannot list steward in team.
+    # Legacy schema validation stays intact for bots.json and bot-rooms.json.
     with pytest.raises(ValidationError):
         BotConfig.model_validate(steward.model_dump() | {"team": [{"kind": "bot", "id": "writer"}]})
     with pytest.raises(ValidationError):
         BotConfig.model_validate(
             _bot(tmp_path).model_dump() | {"team": [{"kind": "bot", "id": "steward"}]}
         )
-    # Direct room allows steward; group room and lead_bot forbid steward.
     dm = BotRoomConfig(id="dm-steward", kind="direct", title="总管", bots=["steward"])
     assert dm.bots == ["steward"]
     with pytest.raises(ValidationError):
@@ -442,4 +431,8 @@ def test_memory_root_falls_back_to_the_default_on_broken_settings(tmp_path: Path
     assert memory_root() == default
     bot = _bot(tmp_path)
     store = cast(ConversationStore, SimpleNamespace(root=data))
-    assert ConversationStore.bot_memory_dirs(store, bot) == (bot.local_dir(), chosen)
+    assert ConversationStore.bot_memory_dirs(store, bot)[:2] == (bot.local_dir(), None)
+    assert ConversationStore.bot_memory_dirs(store, bot, include_general=True)[:2] == (
+        bot.local_dir(),
+        chosen,
+    )

@@ -141,57 +141,6 @@ fn desktop_records_name_chats_whose_transcript_is_gone() {
     assert!(!found.iter().any(|(workspace, _)| *workspace == unknown));
 }
 
-/// Handover and the refusal to resume take a chat as the desktop app's by the same records the
-/// boss page shows.
-#[test]
-fn desktop_chats_for_handover_match_the_boss_page() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("Claude");
-    write(
-        &data.join("claude-code-sessions/account/org/local_x.json"),
-        &format!("{{\"sessionId\":\"local_x\",\"cliSessionId\":\"{CLAUDE_SESSION}\"}}"),
-    );
-    let transcript = dir
-        .path()
-        .join(format!("projects/p/{CLAUDE_SESSION}.jsonl"));
-    write(&transcript, "{\"type\":\"user\"}\n");
-    let homes = Homes {
-        desktop: vec![data],
-        ..Homes::default()
-    };
-    let key = boss_key("claude", CLAUDE_SESSION);
-    let desktop = |homes: &Homes| desktop_session_in(homes, "claude", &key, Some(&transcript));
-    assert_eq!(
-        desktop(&homes).map(|found| found.0).as_deref(),
-        Some(CLAUDE_SESSION)
-    );
-    assert_eq!(desktop(&Homes::default()), None);
-    write(&transcript, "{\"entrypoint\":\"cli\"}\n");
-    assert_eq!(desktop(&homes), None);
-
-    let cli_root = dir.path().join(".gemini/antigravity-cli");
-    write(
-        &cli_root.join(format!("conversations/{CODEX_SESSION}.db")),
-        "",
-    );
-    write(
-        &dir.path().join(format!(
-            ".gemini/antigravity/conversations/{CLAUDE_SESSION}.db"
-        )),
-        "",
-    );
-    let agy = Homes {
-        other: vec![("antigravity".to_owned(), cli_root)],
-        ..Homes::default()
-    };
-    let agy_desktop = |id: &str| {
-        desktop_session_in(&agy, "antigravity", &boss_key("antigravity", id), None)
-            .map(|found| found.0)
-    };
-    assert_eq!(agy_desktop(CLAUDE_SESSION).as_deref(), Some(CLAUDE_SESSION));
-    assert_eq!(agy_desktop(CODEX_SESSION), None);
-}
-
 #[test]
 fn only_known_codex_entries_are_named() {
     for (originator, app) in [
@@ -405,95 +354,6 @@ fn a_chat_is_continued_by_the_id_whose_key_matches() {
             .as_deref(),
         Some(id)
     );
-}
-
-#[test]
-fn a_chat_runs_again_in_the_folder_its_record_names() {
-    let dir = tempfile::tempdir().unwrap();
-    let record = dir.path().join("x.jsonl");
-    fs::write(
-        &record,
-        "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/work/app\"}}\n",
-    )
-    .unwrap();
-    assert_eq!(session_cwd(&record), Some(PathBuf::from("/work/app")));
-
-    let windows_record = dir.path().join("win.jsonl");
-    fs::write(
-        &windows_record,
-        "{\"type\":\"session\",\"cwd\": \"C:\\\\Users\\\\Tim\\\\app\"}\n",
-    )
-    .unwrap();
-    assert_eq!(
-        session_cwd(&windows_record),
-        Some(PathBuf::from(r"C:\Users\Tim\app"))
-    );
-
-    // Grok reads info.cwd from summary.json even when owner_file points to chat_history.jsonl.
-    let grok_dir = dir
-        .path()
-        .join("grok/sessions/e/11111111-2222-3333-4444-555555555555");
-    fs::create_dir_all(&grok_dir).unwrap();
-    let work = dir.path().join("work-grok");
-    fs::create_dir_all(&work).unwrap();
-    let work_canonical = fs::canonicalize(&work).unwrap();
-    let chat_history = grok_dir.join("chat_history.jsonl");
-    fs::write(&chat_history, "{\"type\":\"system\",\"content\":\"hi\"}\n").unwrap();
-    fs::write(
-        grok_dir.join("summary.json"),
-        serde_json::json!({"info": {"cwd": work.display().to_string()}}).to_string(),
-    )
-    .unwrap();
-    assert_eq!(
-        session_cwd_of(
-            "grok",
-            &chat_history,
-            "11111111-2222-3333-4444-555555555555"
-        ),
-        Some(work_canonical)
-    );
-
-    // Antigravity reads workspace_uris from conversation_summaries.db and returns None when empty.
-    let agy_root = dir.path().join("antigravity-cli");
-    fs::create_dir_all(&agy_root).unwrap();
-    let agy_conn = rusqlite::Connection::open(agy_root.join("conversation_summaries.db")).unwrap();
-    agy_conn
-        .execute_batch(
-            "CREATE TABLE conversation_summaries (
-                conversation_id TEXT PRIMARY KEY,
-                title TEXT NOT NULL DEFAULT '',
-                workspace_uris TEXT NOT NULL DEFAULT '[]',
-                last_modified_time TEXT NOT NULL DEFAULT ''
-            );",
-        )
-        .unwrap();
-    agy_conn
-        .execute(
-            "INSERT INTO conversation_summaries VALUES (?1, 'T', '[\"file:///work/space%20one\"]', '2026-11-20 04:00:00+00:00'), (?2, 'NoCwd', '[]', '2026-11-20 04:00:00+00:00')",
-            [CLAUDE_SESSION, CODEX_SESSION],
-        )
-        .unwrap();
-    drop(agy_conn);
-    let agy_transcript = agy_root.join(format!(
-        "brain/{CLAUDE_SESSION}/.system_generated/logs/transcript_full.jsonl"
-    ));
-    assert_eq!(
-        session_cwd_of("antigravity", &agy_transcript, CLAUDE_SESSION),
-        Some(PathBuf::from("/work/space one"))
-    );
-    assert_eq!(
-        session_cwd_of("antigravity", &agy_transcript, CODEX_SESSION),
-        None
-    );
-
-    // Archived zstd rollout and DeepSeek zstd session both decode their startup cwd.
-    let archived = dir.path().join("rollout.jsonl.zst");
-    fs::write(
-        &archived,
-        packed(b"{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/work/zst\"}}\n"),
-    )
-    .unwrap();
-    assert_eq!(session_cwd(&archived), Some(PathBuf::from("/work/zst")));
 }
 
 #[test]
@@ -1414,18 +1274,10 @@ fn antigravity_summaries_tolerate_nulls_read_uncheckpointed_wal_and_decode_windo
 
     assert_eq!(antigravity::title_for_id(&root, CLAUDE_SESSION), None);
     assert_eq!(
-        antigravity::cwd_for_id(&root, CLAUDE_SESSION),
-        Some(PathBuf::from("/work/null title"))
-    );
-    assert_eq!(
         antigravity::title_for_id(&root, CODEX_SESSION)
             .map(|t| t.text)
             .as_deref(),
         Some("Wal new title")
-    );
-    assert_eq!(
-        antigravity::cwd_for_id(&root, CODEX_SESSION),
-        Some(PathBuf::from("/work/wal"))
     );
 
     // URI decoding for both POSIX and Windows forms.
@@ -1545,10 +1397,6 @@ fn t3_antigravity_acp_records_provide_cwd_but_are_not_resumable_cli_or_desktop()
     );
     assert_eq!(
         native_session_in(&homes, "antigravity", &key_only, None),
-        None
-    );
-    assert_eq!(
-        desktop_session_in(&homes, "antigravity", &key_with_file, Some(&transcript)),
         None
     );
 

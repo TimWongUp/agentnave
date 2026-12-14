@@ -74,10 +74,10 @@ function h(spec, props = {}, ...kids) {
 test("memory-settings renders root path, picker relocate flow, and grouped boss toggles without subtitles", async () => {
   const settingsHtml = readFileSync(`${__dirname}/../settings.html`, "utf8");
   assert.match(settingsHtml, /<script src="\.\/memory-settings\.js" defer><\/script>/);
-  assert.match(settingsHtml, /id="nav-memory"[^>]*href="#memory"[^>]*data-en="Memory">记忆</);
+  assert.match(settingsHtml, /id="nav-memory"[^>]*href="#memory"[^>]*data-en="General memory">通用记忆</);
   assert.match(
     settingsHtml,
-    /<section id="pane-memory"[^>]*>\s*<header class="s-head"><h1 class="s-head-title"[^>]*>记忆<\/h1><\/header>\s*<div id="memory-settings"><\/div>\s*<\/section>/,
+    /<section id="pane-memory"[^>]*>\s*<header class="s-head"><h1 class="s-head-title"[^>]*>通用记忆<\/h1><\/header>\s*<div id="memory-settings"><\/div>\s*<div id="memory-dream" class="s-group"><\/div>\s*<\/section>/,
     "no redundant subtitle in pane-memory",
   );
 
@@ -234,4 +234,154 @@ test("memory-settings shows memory_error while keeping controls fixable", async 
   await new Promise(setImmediate);
   assert.equal(posts[0].path, "/app/settings");
   assert.equal(notice.textContent, "已保存");
+});
+
+test("memory-settings renders conservative warnings for unowned legacy clean-account permissions", async () => {
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-settings" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      load: async () => ({
+        root: "/Users/me/.agentnave-memory",
+        configured_root: null,
+        apps: {},
+        bosses: [],
+        legacy_clean_permissions: [{
+          account_id: "c1",
+          message: "独立环境「c1」（claude）的 /a/c1/settings.json 仍保留 permissions.additionalDirectories，未自动撤销。",
+        }],
+        error: null,
+        memory_error: null,
+      }),
+      post: async () => ({}),
+    },
+    document: { hidden: false, addEventListener() {} },
+    addEventListener() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../memory-settings.js`, "utf8"), context);
+  await context.window.AgentNaveMemorySettings.load();
+
+  const warns = root.findAll((n) => n.className.includes("memory-legacy-perm"));
+  assert.equal(warns.length, 1);
+  assert.match(warns[0].children[0].textContent, /未自动撤销/);
+});
+
+test("memory-settings keeps general memory and specialist roots apart and switches specialists via the tray", async () => {
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const posts = [];
+  let state = {
+    root: "/Users/me/.agentnave-memory",
+    configured_root: null,
+    bots_root: "/Users/me/.agentnave-bots",
+    bots_version: 2,
+    bots_error: null,
+    bots_migration: null,
+    apps: {},
+    bosses: [],
+    error: null,
+    memory_error: null,
+  };
+  let switchErr = null;
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-settings" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      load: async () => structuredClone(state),
+      post: async (path, body) => {
+        posts.push({ path, body });
+        if (path === "/app/memory/pick") return { path: "/Volumes/disk/specialists" };
+        if (path === "/app/bots/root") {
+          if (switchErr) throw new Error(switchErr);
+          state = { ...state, bots_root: body.target, bots_version: 3 };
+          return { ok: true, root: body.target };
+        }
+        return {};
+      },
+    },
+    document: { hidden: false, addEventListener() {} },
+    addEventListener() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../memory-settings.js`, "utf8"), context);
+  await context.window.AgentNaveMemorySettings.load();
+
+  const label = (id) => root.findAll((n) => n.attrs.id === id)[0].textContent;
+  const code = (id) => root.findAll((n) => n.tagName === "CODE" && n.attrs.id === id)[0].textContent;
+  const button = (id) => root.findAll((n) => n.tagName === "BUTTON" && n.attrs.id === id)[0];
+  const notes = () => root.findAll((n) => n.className.includes("specialist-root-note"));
+  assert.equal(label("memory-root-label"), "通用记忆");
+  assert.equal(label("specialist-root-label"), "专业员工");
+  assert.equal(code("memory-root-path"), "/Users/me/.agentnave-memory");
+  assert.equal(code("specialist-root-path"), "/Users/me/.agentnave-bots");
+  // An old-format file says the tray completes the upgrade.
+  assert.equal(notes().length, 1);
+  assert.match(notes()[0].children[0].textContent, /托盘完成升级/);
+
+  await button("specialist-relocate").listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(posts.map((p) => p.path), ["/app/memory/pick", "/app/bots/root"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(posts[1].body)), { target: "/Volumes/disk/specialists" });
+  assert.equal(code("specialist-root-path"), "/Volumes/disk/specialists");
+  assert.equal(code("memory-root-path"), "/Users/me/.agentnave-memory");
+  assert.equal(notes().length, 0);
+
+  // A refused switch keeps the shown root and reports why.
+  switchErr = "员工根目录不能与通用记忆根相同或互相包含";
+  await button("specialist-relocate").listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.equal(notice.textContent, switchErr);
+  assert.equal(code("specialist-root-path"), "/Volumes/disk/specialists");
+
+  // An unfinished move disables the switch and shows the tray's verdict.
+  state = { ...state, bots_migration: "专业员工根目录正在迁移或上次迁移未核验完成" };
+  await context.window.AgentNaveMemorySettings.load();
+  assert.equal(button("specialist-relocate").disabled, true);
+  assert.equal(button("memory-relocate").disabled, false);
+  assert.match(notes()[0].children[0].textContent, /未核验完成/);
+});
+
+test("memory-dream lists the last run by specialist display name, falling back to the id", async () => {
+  const settingsHtml = readFileSync(`${__dirname}/../settings.html`, "utf8");
+  assert.match(settingsHtml, /<script src="\.\/memory-dream\.js" defer><\/script>/);
+
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const state = {
+    schedule: { version: 1, enabled: false, time: "23:30", seat: "seat-a", prefilter: false },
+    seats: [{ id: "seat-a", label: "工位 A" }],
+    running: false,
+    error: null,
+    names: { video: "视频制作师" },
+    last: { day: "2026-12-13", trigger: "auto", state: "finished", error: null, items: [
+      { bot: null, scope: "general", status: "completed", summary: "改了 2 行" },
+      { bot: "video", scope: "p-1", status: "failed", summary: "范围已不存在" },
+      { bot: "nameless", scope: "p-2", status: "unknown", summary: "" },
+    ] },
+  };
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      load: async (path) => (path === "/app/memory/dream" ? structuredClone(state) : {}),
+      post: async () => ({}),
+    },
+    document: { hidden: false, addEventListener() {} },
+    addEventListener() {},
+    setTimeout,
+    clearTimeout,
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../memory-dream.js`, "utf8"), context);
+  await context.window.AgentNaveMemoryDream.load();
+
+  const rows = root.findAll((n) => typeof n.className === "string" && n.className.split(" ").includes("dream-item"));
+  const names = rows.map((row) => row.findAll((n) => n.className === "dream-item-name")[0].textContent);
+  assert.deepEqual(names, ["通用记忆", "视频制作师", "nameless"]);
+  const badges = rows.map((row) => row.findAll((n) => n.className.startsWith("badge "))[0].textContent);
+  // A failure or an unknown outcome never reads as done.
+  assert.deepEqual(badges, ["已完成", "失败", "结果未知"]);
 });

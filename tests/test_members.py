@@ -152,14 +152,20 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     assert "不带任务先取 T3 工位" in rules["sections"]["t3_pick_boss"]
     entry = rules["sections"]["t3_entry"]
     assert "`recommend_seat`" in entry and "`delegate_task`" in entry
+    assert "`start_bot`" in entry and "只选不启" in entry and "远端不带本机员工与记忆" in entry
     assert "orchestrator_capabilities" not in entry
     for steps in [*rules["t3_order"].values(), only["dispatch"]]:
         assert steps[1] == "t3_entry"
     assert "`read` 或 `write`" in rules["sections"]["dispatch_decision"]
+    assert "失败或阻塞不回落" in rules["sections"]["dispatch_decision"]
+    assert "`start_bot`" in rules["sections"]["dispatch_decision"]
+    assert "`start_bot`" in rules["sections"]["dispatch_split"]
+    assert "阻塞不回落" in rules["sections"]["dispatch_split"]
     assert "seat='auto' needs access" not in rules["sections"]["dispatch_decision"]
     assert "Codex" in rules["sections"]["codex_entry_insert"]
     assert "不跳过选位或自行完成" in rules["sections"]["t3_tail"]
     assert "其他原因不可用时不换" in rules["sections"]["t3_tail"]
+    assert "点名员工不增权" in rules["sections"]["t3_tail"]
     assert "t3_worktree_handoff" in rules["sections"]["t3_tail"]
     assert (
         "本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停"

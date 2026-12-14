@@ -163,8 +163,11 @@ fn write_embedded_wheel(skills: &std::path::Path, version: &str) {
         "agentnave-meeting",
         "agentnave-handover",
         "agentnave-review",
+        // Read only by the service (`dream_run`), never installed into a host.
+        "agentnave-dream",
     ] {
         let root = skills.join(skill);
+        println!("cargo:rerun-if-changed={}", root.display());
         let mut files = Vec::new();
         collect(&root, &root, &mut files);
         files.sort();

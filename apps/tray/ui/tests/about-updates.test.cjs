@@ -336,3 +336,41 @@ test("reopening the retained settings frame with ?uninstall opens the uninstall 
   winListeners.get("message")({ source: settingsWindow.parent, data: { type: "agentnave:settings", action: "uninstall" } });
   assert.equal(opened.length, 2, "a closed dialog reopens when a new uninstall message arrives");
 });
+
+test("About surfaces service_upgraded guard and deferred blockers with retry action", async () => {
+  const nodes = new Map();
+  const element = () => ({ textContent: "", hidden: false, disabled: false, className: "", addEventListener() {}, setAttribute() {} });
+  let status = {
+    version: "1.19.0",
+    update: { state: "failed", error: "更新已暂缓", blockers: [{ summary: "内嵌聊天终端仍在运行", action: "请关闭终端" }] },
+    service: null,
+    guard: null,
+  };
+  const S = {
+    $: id => { if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id); },
+    L: zh => zh,
+    apiGetStatus: async () => status,
+    apiCheckUpdate: async () => status,
+    bindAdvanced() {},
+    showNotice() {},
+  };
+  vm.runInNewContext(readFileSync(`${__dirname}/../update-settings.js`, "utf8"), {
+    AN: { settings: S }, window: { addEventListener() {}, dispatchEvent() {} },
+    document: { addEventListener() {} }, CustomEvent: class {},
+  });
+  await S.loadStatus();
+  assert.equal(nodes.get("update-error-box").hidden, false);
+  assert.match(nodes.get("update-error-text").textContent, /内嵌聊天终端仍在运行/);
+  assert.equal(nodes.get("btn-retry-update").hidden, false);
+
+  status = {
+    version: "1.19.0",
+    update: { state: "none" },
+    service: null,
+    guard: { state: "service_upgraded", target_version: "1.20.0", app_version: "1.19.0", message: "本机服务已升级至 v1.20.0，请重试更新" },
+  };
+  await S.loadStatus();
+  assert.equal(nodes.get("update-error-box").hidden, false);
+  assert.match(nodes.get("update-error-text").textContent, /本机服务已升级至 v1\.20\.0/);
+  assert.equal(nodes.get("btn-retry-update").hidden, false);
+});

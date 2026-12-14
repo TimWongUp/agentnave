@@ -2,8 +2,12 @@
 //! local storage, and private STDIO MCP client (ADR-0144).
 
 mod client;
-pub(crate) mod migrate;
+pub(crate) mod picker;
 mod request;
+pub(crate) mod roots;
+#[cfg(test)]
+mod roots_tests;
+pub(crate) mod skills;
 pub(crate) mod store;
 mod team;
 #[cfg(test)]
@@ -16,8 +20,14 @@ use std::path::{Path, PathBuf};
 
 pub use client::{BotRuntime, shutdown};
 pub(crate) use request::request;
+pub use skills::BotSkillRef;
 
 pub(crate) const STEWARD_BOT_ID: &str = "steward";
+pub(crate) const PERSONA_FILENAME: &str = "PERSONA.md";
+/// The answer to a page or caller still reaching for the tray's Bot rooms, steward or tuning
+/// terminal (ADR-0153): chats live in the host; old rooms are history only.
+pub(crate) const RETIRED: &str =
+    "托盘内的 Bot 房间、总管与调教终端已移除：请回到宿主聊天窗口交代工作，旧房间只能查看历史";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -92,18 +102,21 @@ pub struct BotConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub description: String,
-    pub provider: Provider,
-    pub account: String,
-    pub model: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// The per-Bot memory switch earlier versions kept (ADR-0152 dropped it): read and ignored,
     /// left out on the next save.
     #[serde(default, rename = "memory", skip_serializing)]
     pub retired_memory: Option<Value>,
-    /// A pre-ADR-0152 home folder, kept only until the start-up migration moves it into
-    /// `~/.agentnave-bots/<id>`; a failed move keeps it so the next start retries. Until then it
-    /// is the Bot's home for the tray and the service alike.
+    /// A pre-ADR-0152 home folder (v1/v2 only). It stays the Bot's home for the tray and the
+    /// service alike until the move to v3 copies it into the specialist root (ADR-0153); v3
+    /// never carries it, and the old folder itself is never removed.
     #[serde(default, rename = "dir", skip_serializing_if = "Option::is_none")]
     pub legacy_dir: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,18 +126,28 @@ pub struct BotConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<BotSkillRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub team: Vec<BotTeamMember>,
 }
 
 impl BotConfig {
-    /// This Bot's home: its legacy `dir` until the start-up migration moves it, else
-    /// `<bots_root>/<id>` (ADR-0152 §1).
+    /// This Bot's home: its legacy `dir` until the move to v3 merges it, else
+    /// `<bots_root>/<id>` (ADR-0152 §1, ADR-0153).
     pub(crate) fn home(&self, bots_root: &Path) -> PathBuf {
         self.legacy_dir
             .as_deref()
             .map(Path::new)
             .filter(|dir| dir.is_absolute())
             .map_or_else(|| store::bot_home(bots_root, &self.id), Path::to_path_buf)
+    }
+
+    /// Whether this entry still carries a complete legacy binding (provider, account, and model
+    /// all set and non-blank), regardless of v2-only fields such as `skills`.
+    pub(crate) fn has_complete_legacy_binding(&self) -> bool {
+        self.provider.is_some()
+            && self.account.as_deref().is_some_and(|s| !trim(s).is_empty())
+            && self.model.as_deref().is_some_and(|s| !trim(s).is_empty())
     }
 }
 
@@ -133,9 +156,23 @@ impl BotConfig {
 pub struct BotsFile {
     #[serde(default = "v1")]
     pub version: u8,
+    /// The chosen specialist root, the single source of truth from v3 on (required there,
+    /// refused in v1/v2, which always use `~/.agentnave-bots`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
     #[serde(default = "default_true")]
     pub steward_enabled: bool,
     pub bots: Vec<BotConfig>,
+}
+
+impl BotsFile {
+    /// The specialist root this file names: its v3 `root`, else the default under `home`.
+    pub(crate) fn bots_root(&self, home: &Path) -> PathBuf {
+        match (self.version, self.root.as_deref()) {
+            (roots::BOTS_VERSION, Some(root)) => PathBuf::from(root),
+            _ => store::default_bots_root_in(home),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,9 +259,39 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
 }
 
 pub fn validate(raw: &str) -> Result<(), String> {
-    let document: BotsFile = parse(raw)?;
-    if document.version != 1 {
-        return Err("bots.json needs version 1".into());
+    let raw_value: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    let document: BotsFile =
+        serde_json::from_value(raw_value.clone()).map_err(|e| e.to_string())?;
+    if !matches!(document.version, 1..=roots::BOTS_VERSION) {
+        return Err("bots.json needs version 1, 2 or 3".into());
+    }
+    if document.version == roots::BOTS_VERSION {
+        match document.root.as_deref() {
+            Some(root) if absolute(root) && root.trim() == root && !root.contains(['\r', '\n']) => {
+            }
+            _ => return Err("bots.json v3 needs an absolute root".into()),
+        }
+        // Key presence, as the service checks it: `"dir": null` is refused too.
+        if let Some(item) = raw_value
+            .get("bots")
+            .and_then(Value::as_array)
+            .and_then(|items| items.iter().find(|item| item.get("dir").is_some()))
+        {
+            let id = item.get("id").and_then(Value::as_str).unwrap_or("?");
+            return Err(format!("{id}: dir is not allowed in bots.json v3"));
+        }
+    } else if raw_value.get("root").is_some() {
+        return Err("root is only allowed in bots.json v3".into());
+    }
+    if document.version == 1
+        && let Some(bots_arr) = raw_value.get("bots").and_then(Value::as_array)
+    {
+        for item in bots_arr {
+            if item.get("skills").is_some() {
+                let id = item.get("id").and_then(Value::as_str).unwrap_or("?");
+                return Err(format!("{id}: skills are only allowed in bots.json v2"));
+            }
+        }
     }
     let mut ids = HashSet::new();
     for bot in &document.bots {
@@ -237,8 +304,22 @@ pub fn validate(raw: &str) -> Result<(), String> {
         if !short(&bot.description, 200) {
             return Err(format!("{}: description must be 1–200 characters", bot.id));
         }
-        if trim(&bot.account).is_empty() || trim(&bot.model).is_empty() {
-            return Err(format!("{}: account and model must not be blank", bot.id));
+        if document.version == 1 {
+            if bot.provider.is_none() {
+                return Err(format!("{}: provider is required in bots.json v1", bot.id));
+            }
+            if bot.account.as_deref().is_none_or(|s| trim(s).is_empty())
+                || bot.model.as_deref().is_none_or(|s| trim(s).is_empty())
+            {
+                return Err(format!("{}: account and model must not be blank", bot.id));
+            }
+        } else if bot.account.as_deref().is_some_and(|s| trim(s).is_empty())
+            || bot.model.as_deref().is_some_and(|s| trim(s).is_empty())
+        {
+            return Err(format!(
+                "{}: account and model must not be blank when set",
+                bot.id
+            ));
         }
         if [bot.profile_limit_bytes, bot.log_window_bytes]
             .into_iter()
@@ -250,6 +331,7 @@ pub fn validate(raw: &str) -> Result<(), String> {
         if bot.references.len() > 32 || bot.references.iter().any(|s| trim(s).is_empty()) {
             return Err(format!("{}: expected up to 32 nonblank references", bot.id));
         }
+        skills::validate_skills(&bot.id, &bot.skills)?;
         if bot.team.len() > 32 {
             return Err(format!("{}: expected up to 32 team members", bot.id));
         }

@@ -1,0 +1,1551 @@
+"""Read-only daily session source discovery for general memory dreaming (ADR-0152 §5, ADR-0153).
+
+Collects local client sessions with qualifying activity on a given local date, filtering out
+verifiably non-user sessions (AgentNave tasks/meetings, T3 delegated child threads, Claude
+subagents, Codex subagents/automations, Grok/DeepSeek/Hermes subagents/cron) while keeping
+unverifiable sessions marked as ``"unknown"`` instead of blindly trusting text.
+
+Strictly read-only: never writes to the AgentNave data root, client databases, or memory roots,
+and introduces no process-local volatile state.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, tzinfo
+from pathlib import Path
+from typing import Literal, cast
+from urllib.parse import unquote
+
+from agentnave.accounts import AccountsFile, normal_dir
+from agentnave.db import NAME as AGN_DB_NAME
+from agentnave.native_sessions import object_dict, parse_json_object, zcode_database
+from agentnave.store import BOT_ROOM_HOST
+from agentnave.t3 import DELEGATED_THREAD_PREFIX, t3_home
+
+type Provenance = Literal["user", "unknown"]
+
+_MAX_LINE_BYTES = 4 * 1024 * 1024
+_ZSTD_TIMEOUT_SECS = 15
+
+_USER_MARKERS = frozenset({"user", "human", "real_user"})
+_NON_USER_MARKERS = frozenset(
+    {
+        "agent",
+        "assistant",
+        "system",
+        "delegated",
+        "delegated_task",
+        "subagent",
+        "bot",
+        "worker",
+        "tool",
+        "cron",
+        "scheduler",
+        "schedule",
+        "timer",
+        "automation",
+        "synthetic",
+        "memory_consolidation",
+        "delegate",
+        "delegation",
+    }
+)
+_CODEX_INTERACTIVE_SOURCES = frozenset({"cli", "vscode", "desktop", "tui", "app"})
+_HERMES_INTERACTIVE_SOURCES = frozenset(
+    {
+        "cli",
+        "desktop",
+        "tui",
+        "telegram",
+        "discord",
+        "slack",
+        "whatsapp",
+        "web",
+        "app",
+        "chat",
+        "interactive",
+        "local",
+    }
+)
+_CODEX_INJECTED_PREFIXES = (
+    "<environment_context>",
+    "<INSTRUCTIONS>",
+    "<permissions",
+    "<user_instructions>",
+    "# AGENTS.md",
+    "<!-- AGENTNAVE:",
+)
+_UUID_RE = re.compile(
+    r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+)
+
+
+@dataclass(frozen=True)
+class _ScanCtx:
+    day: date
+    tz: tzinfo
+    excluded_pairs: set[tuple[str, str]]
+    t3_excluded_ids: set[str]
+
+    def is_excluded(self, provider: str, session_id: str | None) -> bool:
+        if not session_id:
+            return False
+        return (
+            session_id in self.t3_excluded_ids
+            or (_norm_provider(provider), session_id) in self.excluded_pairs
+        )
+
+    def on_day(self, moment: datetime | None) -> datetime | None:
+        return (
+            moment if moment is not None and moment.astimezone(self.tz).date() == self.day else None
+        )
+
+    def mtime_before_day(self, path: Path) -> bool:
+        mtime = _file_mtime(path)
+        return mtime is not None and mtime.astimezone(self.tz).date() < self.day
+
+    def item(
+        self,
+        item_id: str,
+        path: Path,
+        provider: str,
+        provenance: Provenance,
+        moment: datetime,
+        **extra: object,
+    ) -> dict[str, object]:
+        try:
+            abs_path = str(path.resolve())
+        except OSError:
+            abs_path = str(path.absolute())
+        entry: dict[str, object] = {
+            "id": item_id,
+            "path": abs_path,
+            "provider": provider,
+            "provenance": provenance,
+            "time": moment.astimezone(self.tz).isoformat(),
+        }
+        for key, value in extra.items():
+            if value is not None and value != "":
+                entry[key] = value
+        return entry
+
+
+def dream_sources(root: Path, day: date) -> list[dict[str, object]]:
+    """Return the deduplicated, deterministically sorted daily session list for general dreaming.
+
+    Args:
+        root: AgentNave data root (containing ``agentnave.db``, ``accounts.json``, etc.).
+        day: Local calendar date to collect sessions for.
+    """
+    return _collect_dream_sources(root, day)
+
+
+def _collect_dream_sources(
+    root: Path,
+    day: date,
+    *,
+    home: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    tz: tzinfo | None = None,
+    platform: str | None = None,
+) -> list[dict[str, object]]:
+    local_tz = tz if tz is not None else (datetime.now().astimezone().tzinfo or UTC)
+    eff_home = home if home is not None else Path.home()
+    eff_env = os.environ if env is None else env
+    eff_platform = sys.platform if platform is None else platform
+
+    excluded_pairs, bot_rooms = _load_agn_db(root, day, local_tz)
+    t3_root = _resolve_t3_home(eff_home, eff_env)
+    t3_excluded_ids, t3_items = _scan_t3(t3_root, day, local_tz)
+    ctx = _ScanCtx(day, local_tz, excluded_pairs, t3_excluded_ids)
+
+    non_clean_accounts, clean_dirs = _load_accounts(root)
+    t3_claude_homes, t3_codex_homes = _read_t3_instance_homes(t3_root, eff_home)
+    collected: list[dict[str, object]] = [*bot_rooms, *t3_items]
+
+    for provider, proj_dir in _discover_claude_roots(
+        eff_home, eff_env, eff_platform, non_clean_accounts, clean_dirs, t3_claude_homes
+    ):
+        collected.extend(_scan_claude_projects(proj_dir, provider, ctx))
+
+    collected.extend(
+        _scan_codex_roots(
+            _discover_codex_roots(
+                eff_home, eff_env, non_clean_accounts, clean_dirs, t3_codex_homes
+            ),
+            ctx,
+        )
+    )
+    for brain_dir, from_t3 in _discover_antigravity_roots(
+        eff_home, eff_env, t3_root, non_clean_accounts, clean_dirs
+    ):
+        collected.extend(_scan_antigravity_brain(brain_dir, from_t3, ctx))
+
+    for prov, var, defaults in (
+        ("codebuddy", "CODEBUDDY_CONFIG_DIR", (".codebuddy",)),
+        ("workbuddy", "WORKBUDDY_CONFIG_DIR", (".workbuddy", ".workbuddy-ai")),
+    ):
+        for proj_dir in _discover_simple_roots(
+            eff_home, eff_env, var, defaults, "projects", clean_dirs
+        ):
+            collected.extend(_scan_buddy_projects(proj_dir, prov, ctx))
+
+    for sdir in _discover_simple_roots(
+        eff_home, eff_env, "GROK_HOME", (".grok",), "sessions", clean_dirs
+    ):
+        collected.extend(_scan_grok_sessions(sdir, ctx))
+    for sdir in _discover_simple_roots(
+        eff_home, eff_env, "PI_CODING_AGENT_DIR", (".pi/agent",), "sessions", clean_dirs
+    ):
+        collected.extend(_scan_pi_sessions(sdir, ctx))
+    for sdir in _discover_simple_roots(
+        eff_home, eff_env, "DSH_HOME", (".dsh",), "sessions", clean_dirs
+    ):
+        collected.extend(_scan_deepseek_sessions(sdir, ctx))
+    for db_path in _discover_hermes_dbs(eff_home, eff_env, eff_platform):
+        collected.extend(_scan_hermes_db(db_path, ctx))
+
+    zcode_db = _discover_zcode_db(eff_home) if home is not None else zcode_database()
+    if zcode_db.is_file():
+        collected.extend(_scan_zcode_db(zcode_db, ctx))
+    return _dedupe_and_sort(collected)
+
+
+# ---------------------------------------------------------------------------
+# Generic helpers
+# ---------------------------------------------------------------------------
+
+
+def _norm_provider(provider: str) -> str:
+    lowered = provider.strip().lower()
+    return "claude" if lowered == "claude-desktop" else lowered
+
+
+def _newer(current: datetime | None, candidate: datetime) -> datetime:
+    return candidate if current is None or candidate > current else current
+
+
+def _expand_tilde(raw: str, home: Path) -> Path:
+    trimmed = raw.strip()
+    if trimmed == "~":
+        return home
+    if trimmed.startswith(("~/", "~\\")):
+        return home / trimmed[2:]
+    return Path(trimmed)
+
+
+def _canon_str(path: Path) -> str:
+    try:
+        return normal_dir(path.resolve())
+    except OSError:
+        return normal_dir(path)
+
+
+def _resolve_t3_home(home: Path, env: Mapping[str, str]) -> Path:
+    raw = env.get("T3CODE_HOME", "").strip()
+    if raw:
+        return _expand_tilde(raw, home)
+    return home / ".t3" if home != Path.home() else t3_home(env)
+
+
+def _open_sqlite_ro(path: Path) -> sqlite3.Connection:
+    mode = "mode=ro" if path.with_name(path.name + "-wal").exists() else "immutable=1"
+    return sqlite3.connect(f"{path.as_uri()}?{mode}", uri=True, timeout=1)
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    try:
+        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    except sqlite3.Error:
+        return set()
+    return {str(row[1]) for row in rows if len(row) > 1 and isinstance(row[1], str)}
+
+
+def _existing_tables(conn: sqlite3.Connection) -> set[str]:
+    try:
+        rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    except sqlite3.Error:
+        return set()
+    return {str(row[0]) for row in rows if row and isinstance(row[0], str)}
+
+
+def _first_col(cols: set[str], candidates: tuple[str, ...]) -> str | None:
+    return next((name for name in candidates if name in cols), None)
+
+
+def _read_small_json(path: Path) -> dict[str, object] | None:
+    try:
+        if not path.is_file() or path.stat().st_size > _MAX_LINE_BYTES:
+            return None
+        return parse_json_object(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _parse_ts(value: object) -> datetime | None:
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo is not None else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        num = float(value)
+        if num <= 0.0:
+            return None
+        num = num / 1_000_000.0 if num > 1e14 else (num / 1_000.0 if num > 1e11 else num)
+        try:
+            return datetime.fromtimestamp(num, UTC)
+        except (OSError, OverflowError, ValueError):
+            return None
+    return None
+
+
+def _file_mtime(path: Path) -> datetime | None:
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime, UTC)
+    except OSError:
+        return None
+
+
+def _dedupe_and_sort(items: list[dict[str, object]]) -> list[dict[str, object]]:
+    by_id: dict[str, dict[str, object]] = {}
+    for item in items:
+        item_id = str(item["id"])
+        existing = by_id.get(item_id)
+        if existing is None or (
+            1 if item["provenance"] == "user" else 0,
+            str(item["time"]),
+        ) > (1 if existing["provenance"] == "user" else 0, str(existing["time"])):
+            by_id[item_id] = item
+    return sorted(by_id.values(), key=lambda x: (str(x["time"]), str(x["provider"]), str(x["id"])))
+
+
+def _iter_jsonl(path: Path) -> Iterator[dict[str, object]] | None:
+    if path.suffix in {".zst", ".zstd"}:
+        raw = _decompress_zstd(path)
+        return None if raw is None else _iter_bytes_lines(raw)
+    try:
+        return _iter_file_lines(path)
+    except OSError:
+        return None
+
+
+def _iter_file_lines(path: Path) -> Iterator[dict[str, object]]:
+    with path.open("rb") as handle:
+        for raw_line in handle:
+            if (
+                raw_line
+                and len(raw_line) <= _MAX_LINE_BYTES
+                and (obj := parse_json_object(raw_line.decode("utf-8", "replace"))) is not None
+            ):
+                yield obj
+
+
+def _iter_bytes_lines(data: bytes) -> Iterator[dict[str, object]]:
+    for raw_line in data.splitlines():
+        if (
+            raw_line
+            and len(raw_line) <= _MAX_LINE_BYTES
+            and (obj := parse_json_object(raw_line.decode("utf-8", "replace"))) is not None
+        ):
+            yield obj
+
+
+def _decompress_zstd(path: Path) -> bytes | None:
+    try:
+        zstd_mod = importlib.import_module("compression.zstd")
+        decompress = cast(Callable[[bytes], bytes], zstd_mod.decompress)
+        return decompress(path.read_bytes())
+    except Exception:
+        pass
+    zstd_bin = shutil.which("zstd")
+    if zstd_bin is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [zstd_bin, "-dc", str(path)],
+            capture_output=True,
+            check=False,
+            timeout=_ZSTD_TIMEOUT_SECS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+# ---------------------------------------------------------------------------
+# AgentNave DB & Accounts
+# ---------------------------------------------------------------------------
+
+
+def _load_accounts(root: Path) -> tuple[dict[str, list[Path]], set[str]]:
+    non_clean: dict[str, list[Path]] = {"claude": [], "codex": [], "antigravity": []}
+    clean_dirs: set[str] = set()
+    accounts_path = root / "accounts.json"
+    if not accounts_path.is_file():
+        return non_clean, clean_dirs
+    try:
+        doc = AccountsFile.model_validate_json(accounts_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return non_clean, clean_dirs
+    for account in doc.accounts:
+        path = Path(account.dir)
+        if account.kind == "clean":
+            clean_dirs.add(_canon_str(path))
+        elif account.provider in non_clean:
+            non_clean[account.provider].append(path)
+    return non_clean, clean_dirs
+
+
+def _load_agn_db(
+    root: Path, day: date, local_tz: tzinfo
+) -> tuple[set[tuple[str, str]], list[dict[str, object]]]:
+    excluded: set[tuple[str, str]] = set()
+    bot_rooms: list[dict[str, object]] = []
+    db_path = root / AGN_DB_NAME
+    if not db_path.is_file():
+        return excluded, bot_rooms
+    try:
+        with closing(_open_sqlite_ro(db_path)) as conn:
+            tables = _existing_tables(conn)
+            if "tasks" in tables:
+                for prov, sid in conn.execute(
+                    "SELECT provider, session_id FROM tasks WHERE session_id IS NOT NULL AND session_id != ''"
+                ):
+                    if isinstance(prov, str) and isinstance(sid, str):
+                        excluded.add((_norm_provider(prov), sid))
+            seat_providers = _collect_show_exclusions(conn, tables, excluded)
+            if "rounds" in tables:
+                _collect_round_exclusions(conn, seat_providers, excluded)
+            if "conversations" in tables and "entries" in tables:
+                bot_rooms = _collect_legacy_bot_rooms(conn, db_path, day, local_tz)
+    except (OSError, sqlite3.Error):
+        return excluded, bot_rooms
+    return excluded, bot_rooms
+
+
+def _collect_show_exclusions(
+    conn: sqlite3.Connection, tables: set[str], excluded: set[tuple[str, str]]
+) -> dict[str, dict[str, str]]:
+    seat_providers: dict[str, dict[str, str]] = {}
+    if "conversations" not in tables:
+        return seat_providers
+    for conv_id, seats_raw, sessions_raw in conn.execute(
+        "SELECT id, seats, sessions FROM conversations WHERE kind = 'show'"
+    ):
+        if not isinstance(conv_id, str):
+            continue
+        by_seat: dict[str, str] = {}
+        seats_obj: object
+        try:
+            seats_obj = cast(object, json.loads(seats_raw)) if isinstance(seats_raw, str) else []
+        except ValueError:
+            seats_obj = []
+        if isinstance(seats_obj, list):
+            for seat in cast(list[object], seats_obj):
+                s = object_dict(seat)
+                sid, prov = s.get("id"), s.get("provider")
+                if isinstance(sid, str) and isinstance(prov, str) and sid and prov:
+                    by_seat[sid] = prov
+        seat_providers[conv_id] = by_seat
+        sessions_obj = parse_json_object(sessions_raw) if isinstance(sessions_raw, str) else None
+        if sessions_obj is not None:
+            for seat_id, rec in sessions_obj.items():
+                sess_id = object_dict(rec).get("session_id")
+                if isinstance(sess_id, str) and sess_id and (prov := by_seat.get(seat_id)):
+                    excluded.add((_norm_provider(prov), sess_id))
+    return seat_providers
+
+
+def _collect_round_exclusions(
+    conn: sqlite3.Connection,
+    seat_providers: dict[str, dict[str, str]],
+    excluded: set[tuple[str, str]],
+) -> None:
+    for conv_id, body_raw in conn.execute("SELECT conversation_id, body FROM rounds"):
+        if not isinstance(conv_id, str) or not isinstance(body_raw, str):
+            continue
+        body = parse_json_object(body_raw)
+        if body is None or not isinstance(runs := body.get("seats"), list):
+            continue
+        by_seat = seat_providers.get(conv_id, {})
+        for run in cast(list[object], runs):
+            r = object_dict(run)
+            seat_id, sess_id = r.get("seat_id"), r.get("session_id")
+            if (
+                isinstance(seat_id, str)
+                and isinstance(sess_id, str)
+                and sess_id
+                and (prov := by_seat.get(seat_id))
+            ):
+                excluded.add((_norm_provider(prov), sess_id))
+
+
+def _collect_legacy_bot_rooms(
+    conn: sqlite3.Connection, db_path: Path, day: date, local_tz: tzinfo
+) -> list[dict[str, object]]:
+    ctx = _ScanCtx(day, local_tz, set(), set())
+    out: list[dict[str, object]] = []
+    for conv_id, cwd in conn.execute(
+        "SELECT id, cwd FROM conversations WHERE kind = 'show' AND host = ?", (BOT_ROOM_HOST,)
+    ).fetchall():
+        if not isinstance(conv_id, str) or not conv_id:
+            continue
+        latest: datetime | None = None
+        for (body_raw,) in conn.execute(
+            "SELECT body FROM entries WHERE conversation_id = ? ORDER BY position ASC", (conv_id,)
+        ):
+            entry = parse_json_object(body_raw) if isinstance(body_raw, str) else None
+            if (
+                entry is None
+                or entry.get("kind") != "task"
+                or entry.get("seat") is not None
+                or entry.get("forward_id") is not None
+                or not isinstance(text := entry.get("text"), str)
+                or not text.strip()
+            ):
+                continue
+            if (moment := ctx.on_day(_parse_ts(entry.get("time")))) is not None:
+                latest = _newer(latest, moment)
+        if latest is not None:
+            out.append(
+                ctx.item(
+                    f"bot-room:{conv_id}",
+                    db_path,
+                    "bot-room",
+                    "user",
+                    latest,
+                    conversation_id=conv_id,
+                    table="entries",
+                    cwd=cwd if isinstance(cwd, str) else None,
+                )
+            )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# T3 Code
+# ---------------------------------------------------------------------------
+
+
+def _read_t3_instance_homes(t3_root: Path, home: Path) -> tuple[list[Path], list[Path]]:
+    """Strictly read-only extraction of config.homePath for claudeAgent and codex instances."""
+    claude_homes: list[Path] = []
+    codex_homes: list[Path] = []
+    doc = _read_small_json(t3_root / "userdata" / "settings.json")
+    if doc is None:
+        return claude_homes, codex_homes
+    for container in ("providerInstances", "providers"):
+        for key, raw_entry in object_dict(doc.get(container)).items():
+            entry = object_dict(raw_entry)
+            driver = str(entry.get("driver") or "")
+            raw_home = object_dict(entry.get("config")).get("homePath")
+            if not isinstance(raw_home, str) or not raw_home.strip():
+                continue
+            path = _expand_tilde(raw_home, home)
+            if driver == "claudeAgent" or "claudeAgent" in key:
+                claude_homes.append(path)
+            elif driver == "codex" or "codex" in key:
+                codex_homes.append(path)
+    return claude_homes, codex_homes
+
+
+def _scan_t3(
+    t3_root: Path, day: date, local_tz: tzinfo
+) -> tuple[set[str], list[dict[str, object]]]:
+    excluded_ids: set[str] = set()
+    db_path = next(
+        (
+            p
+            for p in (t3_root / "userdata" / "state.sqlite", t3_root / "state.sqlite")
+            if p.is_file()
+        ),
+        None,
+    )
+    if db_path is None:
+        return excluded_ids, []
+    try:
+        with closing(_open_sqlite_ro(db_path)) as conn:
+            tables = _existing_tables(conn)
+            thread_table = _first_col(tables, ("projection_threads", "threads"))
+            msg_table = _first_col(
+                tables, ("projection_thread_messages", "thread_messages", "messages")
+            )
+            if thread_table is None:
+                return excluded_ids, []
+            project_cwds = _load_t3_project_cwds(conn, tables)
+            kept = _load_t3_threads(conn, thread_table, project_cwds, excluded_ids)
+            items = (
+                _collect_t3_messages(conn, db_path, msg_table, kept, day, local_tz)
+                if msg_table is not None
+                else []
+            )
+            return excluded_ids, items
+    except (OSError, sqlite3.Error):
+        return excluded_ids, []
+
+
+def _load_t3_project_cwds(conn: sqlite3.Connection, tables: set[str]) -> dict[str, str]:
+    proj_table = _first_col(tables, ("projection_projects", "projects"))
+    if proj_table is None:
+        return {}
+    cols = _table_columns(conn, proj_table)
+    id_col = _first_col(cols, ("project_id", "id"))
+    cwd_col = _first_col(cols, ("workspace_root", "cwd", "path", "root_path"))
+    if id_col is None or cwd_col is None:
+        return {}
+    return {
+        pid: cwd
+        for pid, cwd in conn.execute(f"SELECT {id_col}, {cwd_col} FROM {proj_table}")  # noqa: S608
+        if isinstance(pid, str) and isinstance(cwd, str) and pid and cwd
+    }
+
+
+def _load_t3_threads(
+    conn: sqlite3.Connection,
+    thread_table: str,
+    project_cwds: dict[str, str],
+    excluded_ids: set[str],
+) -> dict[str, tuple[str | None, str | None, str | None]]:
+    cols = _table_columns(conn, thread_table)
+    id_col = _first_col(cols, ("thread_id", "id"))
+    if id_col is None:
+        return {}
+    parent_col = _first_col(cols, ("parent_thread_id", "parent_id"))
+    creator_cols = [
+        c for c in ("created_by", "creator", "origin", "source", "initiator", "kind") if c in cols
+    ]
+    sess_cols = [
+        c
+        for c in ("provider_session_id", "session_id", "runtime_session_id", "native_session_id")
+        if c in cols
+    ]
+    cwd_col = _first_col(cols, ("cwd", "workspace_root", "worktree_path", "project_path"))
+    proj_col = _first_col(cols, ("project_id",))
+    select_cols = list(
+        dict.fromkeys(
+            c for c in (id_col, parent_col, cwd_col, proj_col, *creator_cols, *sess_cols) if c
+        )
+    )
+    idx = {name: i for i, name in enumerate(select_cols)}
+    kept: dict[str, tuple[str | None, str | None, str | None]] = {}
+    for row in conn.execute(f"SELECT {', '.join(select_cols)} FROM {thread_table}"):  # noqa: S608
+        tid = row[idx[id_col]]
+        if not isinstance(tid, str) or not tid:
+            continue
+        parent = row[idx[parent_col]] if parent_col else None
+        creators = [str(row[idx[c]]).strip().lower() for c in creator_cols if row[idx[c]]]
+        sessions = [
+            str(row[idx[c]]).strip()
+            for c in sess_cols
+            if isinstance(row[idx[c]], str) and str(row[idx[c]]).strip()
+        ]
+        if (
+            tid.startswith(DELEGATED_THREAD_PREFIX)
+            or (isinstance(parent, str) and bool(parent.strip()))
+            or any(val in _NON_USER_MARKERS for val in creators)
+        ):
+            excluded_ids.update(sessions)
+            continue
+        cwd_val = row[idx[cwd_col]] if cwd_col else None
+        cwd = cwd_val if isinstance(cwd_val, str) and cwd_val else None
+        if cwd is None and proj_col and isinstance(row[idx[proj_col]], str):
+            cwd = project_cwds.get(row[idx[proj_col]])
+        kept[tid] = (
+            next((val for val in creators if val in _USER_MARKERS), None),
+            cwd,
+            sessions[0] if sessions else None,
+        )
+    return kept
+
+
+def _collect_t3_messages(
+    conn: sqlite3.Connection,
+    db_path: Path,
+    msg_table: str,
+    kept: dict[str, tuple[str | None, str | None, str | None]],
+    day: date,
+    local_tz: tzinfo,
+) -> list[dict[str, object]]:
+    ctx = _ScanCtx(day, local_tz, set(), set())
+    cols = _table_columns(conn, msg_table)
+    tid_col = _first_col(cols, ("thread_id",))
+    role_col = _first_col(cols, ("role",))
+    ts_col = _first_col(cols, ("created_at", "timestamp", "updated_at"))
+    if tid_col is None or role_col is None or ts_col is None:
+        return []
+    creator_cols = [
+        c
+        for c in ("created_by", "creator", "author", "sender", "origin", "source", "kind")
+        if c in cols
+    ]
+    per_thread: dict[str, tuple[bool, datetime]] = {}
+    sql = f"SELECT {', '.join([tid_col, role_col, ts_col, *creator_cols])} FROM {msg_table}"  # noqa: S608
+    for row in conn.execute(sql):
+        tid, role, raw_ts = row[0], row[1], row[2]
+        if not isinstance(tid, str) or tid not in kept:
+            continue
+        if not isinstance(role, str) or role.strip().lower() != "user":
+            continue
+        if (moment := ctx.on_day(_parse_ts(raw_ts))) is None:
+            continue
+        creators = [str(v).strip().lower() for v in row[3:] if v is not None and str(v).strip()]
+        if any(val in _NON_USER_MARKERS for val in creators):
+            continue
+        is_user = any(val in _USER_MARKERS for val in creators) or (
+            not creators and kept[tid][0] in _USER_MARKERS
+        )
+        prev = per_thread.get(tid)
+        per_thread[tid] = (
+            (prev[0] or is_user, _newer(prev[1], moment)) if prev else (is_user, moment)
+        )
+    return [
+        ctx.item(
+            f"t3:{tid}",
+            db_path,
+            "t3",
+            "user" if has_user else "unknown",
+            latest,
+            thread_id=tid,
+            session_id=kept[tid][2],
+            table=msg_table,
+            cwd=kept[tid][1],
+        )
+        for tid, (has_user, latest) in per_thread.items()
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Root Discovery
+# ---------------------------------------------------------------------------
+
+
+def _scan_prefixed_homes(
+    search_roots: list[Path],
+    prefix: str,
+    predicate: Callable[[Path], bool],
+    clean_dirs: set[str],
+) -> list[Path]:
+    found: list[Path] = []
+    visited: set[str] = set()
+    for base in search_roots:
+        key = _canon_str(base)
+        if key in visited or not base.is_dir():
+            continue
+        visited.add(key)
+        try:
+            entries = sorted(base.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_dir() or _canon_str(entry) in clean_dirs:
+                continue
+            if not entry.name.lower().lstrip(".").startswith(prefix):
+                continue
+            if predicate(entry):
+                found.append(entry)
+                continue
+            try:
+                subs = sorted(entry.iterdir())
+            except OSError:
+                continue
+            found.extend(
+                sub
+                for sub in subs
+                if sub.is_dir() and _canon_str(sub) not in clean_dirs and predicate(sub)
+            )
+    return found
+
+
+def _default_claude_desktop_dirs(home: Path, env: Mapping[str, str], platform: str) -> list[Path]:
+    if platform == "darwin":
+        base = home / "Library" / "Application Support"
+        return [base / "Claude", base / "Claude-3p"]
+    if platform == "win32":
+        out: list[Path] = []
+        if appdata := env.get("APPDATA", "").strip():
+            out.extend([Path(appdata) / "Claude", Path(appdata) / "Claude-3p"])
+        if local := env.get("LOCALAPPDATA", "").strip():
+            out.append(Path(local) / "Claude-3p")
+        return out
+    xdg = env.get("XDG_CONFIG_HOME", "").strip()
+    base = _expand_tilde(xdg, home) if xdg else home / ".config"
+    return [base / "Claude", base / "Claude-3p"]
+
+
+def _discover_claude_roots(
+    home: Path,
+    env: Mapping[str, str],
+    platform: str,
+    non_clean_accounts: dict[str, list[Path]],
+    clean_dirs: set[str],
+    t3_claude_homes: list[Path],
+) -> list[tuple[str, Path]]:
+    out: list[tuple[str, Path]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(provider: str, projects: Path) -> None:
+        if projects.is_dir() and _canon_str(projects.parent) not in clean_dirs:
+            key = (provider, _canon_str(projects))
+            if key not in seen:
+                seen.add(key)
+                out.append((provider, projects))
+
+    raw_env = env.get("CLAUDE_CONFIG_DIR", "").strip()
+    explicit = _expand_tilde(raw_env, home) if raw_env else None
+    search_roots = [home, explicit.parent] if explicit else [home]
+    if explicit:
+        add("claude", explicit / "projects")
+    for acct_dir in non_clean_accounts.get("claude", ()):
+        add("claude", acct_dir / "projects")
+    add("claude", home / ".claude" / "projects")
+    for found in _scan_prefixed_homes(
+        search_roots, "claude", lambda d: (d / "projects").is_dir(), clean_dirs
+    ):
+        add("claude", found / "projects")
+    for t3_dir in t3_claude_homes:
+        add("claude", t3_dir / "projects")
+    for base in _default_claude_desktop_dirs(home, env, platform):
+        sessions = base / "local-agent-mode-sessions"
+        if sessions.is_dir():
+            for proj in sorted(sessions.glob("*/*/local_*/.claude/projects")):
+                add("claude-desktop", proj)
+    return out
+
+
+def _discover_codex_roots(
+    home: Path,
+    env: Mapping[str, str],
+    non_clean_accounts: dict[str, list[Path]],
+    clean_dirs: set[str],
+    t3_codex_homes: list[Path],
+) -> list[Path]:
+    homes: list[Path] = []
+    seen: set[str] = set()
+
+    def add(path: Path) -> None:
+        if path.is_dir():
+            key = _canon_str(path)
+            if key not in clean_dirs and key not in seen:
+                seen.add(key)
+                homes.append(path)
+
+    raw_env = env.get("CODEX_HOME", "").strip()
+    explicit = _expand_tilde(raw_env, home) if raw_env else None
+    search_roots = [home, explicit.parent] if explicit else [home]
+    if explicit:
+        add(explicit)
+    for acct_dir in non_clean_accounts.get("codex", ()):
+        add(acct_dir)
+    add(home / ".codex")
+    for found in _scan_prefixed_homes(
+        search_roots,
+        "codex",
+        lambda d: (d / "sessions").is_dir() or (d / "auth.json").is_file(),
+        clean_dirs,
+    ):
+        add(found)
+    for t3_dir in t3_codex_homes:
+        add(t3_dir)
+    return homes
+
+
+def _discover_antigravity_roots(
+    home: Path,
+    env: Mapping[str, str],
+    t3_root: Path,
+    non_clean_accounts: dict[str, list[Path]],
+    clean_dirs: set[str],
+) -> list[tuple[Path, bool]]:
+    out: list[tuple[Path, bool]] = []
+    seen: set[str] = set()
+
+    def add(brain: Path, from_t3: bool) -> None:
+        if brain.is_dir() and _canon_str(brain.parent) not in clean_dirs:
+            key = _canon_str(brain)
+            if key not in seen:
+                seen.add(key)
+                out.append((brain, from_t3))
+
+    for var in ("ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_CLI_HOME"):
+        if raw := env.get(var, "").strip():
+            add(_expand_tilde(raw, home) / "brain", False)
+    if gemini_home := env.get("GEMINI_HOME", "").strip():
+        base = _expand_tilde(gemini_home, home)
+        for folder in ("antigravity-acp", "antigravity-cli", "antigravity"):
+            add(base / folder / "brain", False)
+    for acct_dir in non_clean_accounts.get("antigravity", ()):
+        add(acct_dir / ".gemini" / "antigravity-cli" / "brain", False)
+        add(acct_dir / "brain", False)
+    for folder in ("antigravity-cli", "antigravity", "antigravity-insiders"):
+        add(home / ".gemini" / folder / "brain", False)
+    t3_agy = t3_root / "userdata" / "providers" / "antigravity"
+    if t3_agy.is_dir():
+        for brain in sorted(t3_agy.glob("*/antigravity-acp/brain")):
+            add(brain, True)
+    return out
+
+
+def _discover_simple_roots(
+    home: Path,
+    env: Mapping[str, str],
+    var: str,
+    defaults: tuple[str, ...],
+    subfolder: str,
+    clean_dirs: set[str],
+) -> list[Path]:
+    out: list[Path] = []
+    seen: set[str] = set()
+    bases = [home / rel for rel in defaults]
+    if raw := env.get(var, "").strip():
+        bases.insert(0, _expand_tilde(raw, home))
+    for base in bases:
+        target = base / subfolder
+        if target.is_dir() and _canon_str(base) not in clean_dirs:
+            key = _canon_str(target)
+            if key not in seen:
+                seen.add(key)
+                out.append(target)
+    return out
+
+
+def _discover_hermes_dbs(home: Path, env: Mapping[str, str], platform: str) -> list[Path]:
+    if raw := env.get("HERMES_HOME", "").strip():
+        base = _expand_tilde(raw, home)
+    elif platform == "win32":
+        local = env.get("LOCALAPPDATA", "").strip()
+        installed = (Path(local) if local else home / "AppData" / "Local") / "hermes"
+        base = installed if installed.is_dir() else home / ".hermes"
+    else:
+        base = home / ".hermes"
+    candidates = [base / "state.db"]
+    if (profiles := base / "profiles").is_dir():
+        candidates.extend(sorted(profiles.glob("*/state.db")))
+    out: list[Path] = []
+    seen: set[str] = set()
+    for db_path in candidates:
+        if db_path.is_file() and (key := _canon_str(db_path)) not in seen:
+            seen.add(key)
+            out.append(db_path)
+    return out
+
+
+def _discover_zcode_db(home: Path) -> Path:
+    doc = _read_small_json(home / ".zcode" / "cli" / "config.json")
+    if doc is not None:
+        override = object_dict(doc.get("storage")).get("sessionDbPath")
+        if isinstance(override, str) and override.strip():
+            return _expand_tilde(override, home)
+    return home / ".zcode" / "cli" / "db" / "db.sqlite"
+
+
+# ---------------------------------------------------------------------------
+# Client Scanners
+# ---------------------------------------------------------------------------
+
+
+def _has_text_content(content: object) -> bool:
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):
+        return any(
+            object_dict(block).get("type") == "text"
+            and isinstance(text := object_dict(block).get("text"), str)
+            and bool(text.strip())
+            for block in cast(list[object], content)
+        )
+    return False
+
+
+def _scan_claude_projects(
+    projects_dir: Path, default_provider: str, ctx: _ScanCtx
+) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for path in sorted(projects_dir.rglob("*.jsonl")):
+        if not path.is_file() or "subagents" in path.parts or ctx.mtime_before_day(path):
+            continue
+        if (item := _inspect_claude_file(path, default_provider, ctx)) is not None:
+            out.append(item)
+    return out
+
+
+def _inspect_claude_file(
+    path: Path, default_provider: str, ctx: _ScanCtx
+) -> dict[str, object] | None:
+    if (lines := _iter_jsonl(path)) is None:
+        return None
+    session_id, provider, cwd, latest = path.stem, default_provider, None, None
+    for event in lines:
+        if isinstance(raw_sid := event.get("sessionId"), str) and raw_sid:
+            session_id = raw_sid
+        if isinstance(raw_cwd := event.get("cwd"), str) and raw_cwd:
+            cwd = raw_cwd
+        if provider == "claude" and event.get("entrypoint") in {
+            "claude-desktop",
+            "claude-desktop-3p",
+        }:
+            provider = "claude-desktop"
+        if (
+            event.get("type") != "user"
+            or event.get("isMeta") is True
+            or event.get("isSidechain") is True
+            or event.get("isSynthetic") is True
+            or event.get("isCompactSummary") is True
+            or event.get("parent_tool_use_id") is not None
+            or str(event.get("origin") or event.get("source") or "").strip().lower()
+            in _NON_USER_MARKERS
+        ):
+            continue
+        if (moment := ctx.on_day(_parse_ts(event.get("timestamp")))) is None:
+            continue
+        msg = object_dict(event.get("message"))
+        if msg and msg.get("role") not in (None, "user"):
+            continue
+        if _has_text_content(msg.get("content")):
+            latest = _newer(latest, moment)
+    if latest is None or ctx.is_excluded(provider, session_id):
+        return None
+    return ctx.item(
+        f"{provider}:{session_id}", path, provider, "user", latest, session_id=session_id, cwd=cwd
+    )
+
+
+def _codex_fallback_id(path: Path) -> str:
+    name = path.name
+    for suffix in (".jsonl.zst", ".jsonl.zstd", ".jsonl"):
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    matches = _UUID_RE.findall(name)
+    return matches[0].lower() if matches else name
+
+
+def _codex_has_user_text(content: object) -> bool:
+    if isinstance(content, str):
+        s = content.strip()
+        return bool(s) and not s.startswith(_CODEX_INJECTED_PREFIXES)
+    if isinstance(content, list):
+        for block in cast(list[object], content):
+            item = object_dict(block)
+            if item.get("type") in {"text", "input_text"} and isinstance(
+                text := item.get("text"), str
+            ):
+                s = text.strip()
+                if s and not s.startswith(_CODEX_INJECTED_PREFIXES):
+                    return True
+    return False
+
+
+def _scan_codex_roots(codex_homes: list[Path], ctx: _ScanCtx) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for base in codex_homes:
+        files: list[Path] = []
+        if (sessions := base / "sessions").is_dir():
+            for pat in ("*/*/*/rollout-*.jsonl", "*/*/*/rollout-*.jsonl.zst"):
+                files.extend(sessions.glob(pat))
+        if (archived := base / "archived_sessions").is_dir():
+            for pat in ("*.jsonl", "*.jsonl.zst"):
+                files.extend(archived.glob(pat))
+        for path in sorted(files):
+            if (
+                path.is_file()
+                and not ctx.mtime_before_day(path)
+                and (item := _inspect_codex_file(path, ctx)) is not None
+            ):
+                out.append(item)
+    return out
+
+
+def _inspect_codex_file(path: Path, ctx: _ScanCtx) -> dict[str, object] | None:
+    session_id = _codex_fallback_id(path)
+    lines = _iter_jsonl(path)
+    if lines is None:
+        mtime = ctx.on_day(_file_mtime(path))
+        if mtime is not None and not ctx.is_excluded("codex", session_id):
+            return ctx.item(
+                f"codex:{session_id}", path, "codex", "unknown", mtime, session_id=session_id
+            )
+        return None
+    cwd, source_kind, latest = None, None, None
+    for event in lines:
+        kind, payload = event.get("type"), object_dict(event.get("payload"))
+        if kind == "session_meta":
+            if isinstance(raw_id := payload.get("id"), str) and raw_id:
+                session_id = raw_id
+            if isinstance(raw_cwd := payload.get("cwd"), str) and raw_cwd:
+                cwd = raw_cwd
+            raw_source = payload.get("source")
+            if isinstance(raw_source, dict):
+                return None
+            if isinstance(raw_source, str) and raw_source.strip():
+                source_kind = raw_source.strip().lower()
+                if source_kind in _NON_USER_MARKERS:
+                    return None
+        elif (
+            kind == "response_item"
+            and payload.get("type") == "message"
+            and payload.get("role") == "user"
+            and (moment := ctx.on_day(_parse_ts(event.get("timestamp")))) is not None
+            and _codex_has_user_text(payload.get("content"))
+        ) or (
+            kind == "event_msg"
+            and payload.get("type") == "user_message"
+            and (moment := ctx.on_day(_parse_ts(event.get("timestamp")))) is not None
+            and isinstance(msg := payload.get("message"), str)
+            and msg.strip()
+        ):
+            latest = _newer(latest, moment)
+    if latest is None or ctx.is_excluded("codex", session_id):
+        return None
+    prov: Provenance = "user" if source_kind in _CODEX_INTERACTIVE_SOURCES else "unknown"
+    return ctx.item(
+        f"codex:{session_id}", path, "codex", prov, latest, session_id=session_id, cwd=cwd
+    )
+
+
+def _load_agy_cwds(agy_root: Path) -> dict[str, str]:
+    db_path = agy_root / "conversation_summaries.db"
+    if not db_path.is_file():
+        return {}
+    out: dict[str, str] = {}
+    try:
+        with closing(_open_sqlite_ro(db_path)) as conn:
+            rows = conn.execute(
+                "SELECT conversation_id, workspace_uris FROM conversation_summaries WHERE workspace_uris != ''"
+            ).fetchall()
+    except (OSError, sqlite3.Error):
+        return {}
+    for cid, uris_raw in rows:
+        if not isinstance(cid, str) or not isinstance(uris_raw, str):
+            continue
+        try:
+            uris = cast(object, json.loads(uris_raw))
+        except ValueError:
+            continue
+        if isinstance(uris, list):
+            for uri in cast(list[object], uris):
+                if (
+                    isinstance(uri, str)
+                    and uri.startswith("file://")
+                    and (decoded := unquote(uri.removeprefix("file://")))
+                ):
+                    out[cid] = decoded
+                    break
+    return out
+
+
+def _scan_antigravity_brain(
+    brain_dir: Path, from_t3: bool, ctx: _ScanCtx
+) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    cwds = _load_agy_cwds(brain_dir.parent)
+    for path in sorted(brain_dir.glob("*/.system_generated/logs/transcript_full.jsonl")):
+        if not path.is_file() or ctx.mtime_before_day(path):
+            continue
+        conv_id = path.parents[2].name
+        if ctx.is_excluded("antigravity", conv_id):
+            continue
+        if (item := _inspect_agy_file(path, conv_id, from_t3, cwds.get(conv_id), ctx)) is not None:
+            out.append(item)
+    return out
+
+
+def _inspect_agy_file(
+    path: Path, conv_id: str, from_t3: bool, cwd: str | None, ctx: _ScanCtx
+) -> dict[str, object] | None:
+    if (lines := _iter_jsonl(path)) is None:
+        return None
+    has_req, latest = False, None
+    for event in lines:
+        if (
+            event.get("is_subagent") is True
+            or event.get("parent_conversation_id")
+            or str(event.get("source") or "").strip().lower() in _NON_USER_MARKERS
+        ):
+            return None
+        if event.get("type") != "USER_INPUT":
+            continue
+        if (
+            moment := ctx.on_day(_parse_ts(event.get("created_at") or event.get("timestamp")))
+        ) is None:
+            continue
+        if isinstance(content := event.get("content"), str) and content.strip():
+            has_req = has_req or ("<USER_REQUEST>" in content)
+            latest = _newer(latest, moment)
+    if latest is None:
+        return None
+    prov: Provenance = "user" if (has_req and not from_t3) else "unknown"
+    return ctx.item(
+        f"antigravity:{conv_id}", path, "antigravity", prov, latest, session_id=conv_id, cwd=cwd
+    )
+
+
+def _scan_buddy_projects(
+    projects_dir: Path, provider: str, ctx: _ScanCtx
+) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for path in sorted(projects_dir.rglob("*.jsonl")):
+        if not path.is_file() or "subagents" in path.parts or ctx.mtime_before_day(path):
+            continue
+        if (lines := _iter_jsonl(path)) is None:
+            continue
+        session_id, cwd, latest = path.stem, None, None
+        for event in lines:
+            if isinstance(raw_sid := event.get("sessionId"), str) and raw_sid:
+                session_id = raw_sid
+            if isinstance(raw_cwd := event.get("cwd"), str) and raw_cwd:
+                cwd = raw_cwd
+            if (
+                event.get("type") == "message"
+                and event.get("role") == "user"
+                and event.get("isMeta") is not True
+                and event.get("isSidechain") is not True
+                and (moment := ctx.on_day(_parse_ts(event.get("timestamp")))) is not None
+                and _has_text_content(event.get("content"))
+            ):
+                latest = _newer(latest, moment)
+        if latest is not None and not ctx.is_excluded(provider, session_id):
+            out.append(
+                ctx.item(
+                    f"{provider}:{session_id}",
+                    path,
+                    provider,
+                    "user",
+                    latest,
+                    session_id=session_id,
+                    cwd=cwd,
+                )
+            )
+    return out
+
+
+def _grok_day_ts(session_dir: Path, chat_path: Path, ctx: _ScanCtx) -> datetime | None:
+    updates = session_dir / "updates.jsonl"
+    if (
+        updates.is_file()
+        and not ctx.mtime_before_day(updates)
+        and (lines := _iter_jsonl(updates)) is not None
+    ):
+        latest: datetime | None = None
+        for event in lines:
+            if (
+                moment := ctx.on_day(_parse_ts(event.get("timestamp_us") or event.get("timestamp")))
+            ) is not None:
+                latest = _newer(latest, moment)
+        if latest is not None:
+            return latest
+    return ctx.on_day(_file_mtime(chat_path))
+
+
+def _scan_grok_sessions(sessions_dir: Path, ctx: _ScanCtx) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for chat_path in sorted(sessions_dir.glob("*/*/chat_history.jsonl")):
+        if not chat_path.is_file() or ctx.mtime_before_day(chat_path):
+            continue
+        session_dir = chat_path.parent
+        session_id = session_dir.name
+        if ctx.is_excluded("grok", session_id):
+            continue
+        summary = _read_small_json(session_dir / "summary.json") or {}
+        if str(summary.get("session_kind") or "").startswith("subagent") or summary.get(
+            "parent_session_id"
+        ):
+            continue
+        if (day_ts := _grok_day_ts(session_dir, chat_path, ctx)) is None:
+            continue
+        if (lines := _iter_jsonl(chat_path)) is None:
+            continue
+        if any(
+            ev.get("type") == "user"
+            and ev.get("prompt_index") is not None
+            and _has_text_content(ev.get("content"))
+            for ev in lines
+        ):
+            cwd = object_dict(summary.get("info")).get("cwd") or summary.get("cwd")
+            out.append(
+                ctx.item(
+                    f"grok:{session_id}",
+                    chat_path,
+                    "grok",
+                    "user",
+                    day_ts,
+                    session_id=session_id,
+                    cwd=cwd if isinstance(cwd, str) else None,
+                )
+            )
+    return out
+
+
+def _scan_pi_sessions(sessions_dir: Path, ctx: _ScanCtx) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for path in sorted(sessions_dir.glob("*/*.jsonl")):
+        if not path.is_file() or ctx.mtime_before_day(path) or (lines := _iter_jsonl(path)) is None:
+            continue
+        session_id = path.stem.split("_", 1)[1] if "_" in path.stem else path.stem
+        cwd, latest = None, None
+        for event in lines:
+            kind = event.get("type")
+            if kind == "session":
+                if isinstance(event.get("id"), str) and event["id"]:
+                    session_id = str(event["id"])
+                if isinstance(event.get("cwd"), str) and event["cwd"]:
+                    cwd = str(event["cwd"])
+            elif kind == "message":
+                msg = object_dict(event.get("message"))
+                if (
+                    msg.get("role") == "user"
+                    and (moment := ctx.on_day(_parse_ts(event.get("timestamp")))) is not None
+                    and _has_text_content(msg.get("content"))
+                ):
+                    latest = _newer(latest, moment)
+        if latest is not None and not ctx.is_excluded("pi", session_id):
+            out.append(
+                ctx.item(
+                    f"pi:{session_id}", path, "pi", "user", latest, session_id=session_id, cwd=cwd
+                )
+            )
+    return out
+
+
+def _latest_deepseek_file(session_dir: Path) -> Path | None:
+    best: tuple[int, int, Path] | None = None
+    for entry in session_dir.iterdir():
+        if not entry.is_file() or not entry.name.startswith("session"):
+            continue
+        rest = entry.name.removeprefix("session")
+        for suffix in (".jsonl.zstd", ".jsonl"):
+            if rest.endswith(suffix):
+                rest = rest[: -len(suffix)]
+                break
+        else:
+            continue
+        version = (
+            0
+            if rest == ""
+            else (int(rest[2:]) if rest.startswith(".v") and rest[2:].isdigit() else -1)
+        )
+        if version < 0:
+            continue
+        try:
+            mtime_ns = entry.stat().st_mtime_ns
+        except OSError:
+            continue
+        if best is None or (version, mtime_ns) > (best[0], best[1]):
+            best = (version, mtime_ns, entry)
+    return best[2] if best else None
+
+
+def _scan_deepseek_sessions(sessions_dir: Path, ctx: _ScanCtx) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for session_dir in sorted(sessions_dir.glob("*/*")):
+        if not session_dir.is_dir():
+            continue
+        path = _latest_deepseek_file(session_dir)
+        if path is None or ctx.mtime_before_day(path):
+            continue
+        session_id = session_dir.name
+        lines = _iter_jsonl(path)
+        if lines is None:
+            mtime = ctx.on_day(_file_mtime(path))
+            if mtime is not None and not ctx.is_excluded("deepseek", session_id):
+                out.append(
+                    ctx.item(
+                        f"deepseek:{session_id}",
+                        path,
+                        "deepseek",
+                        "unknown",
+                        mtime,
+                        session_id=session_id,
+                    )
+                )
+            continue
+        if (item := _inspect_deepseek_lines(path, session_id, lines, ctx)) is not None:
+            out.append(item)
+    return out
+
+
+def _inspect_deepseek_lines(
+    path: Path, session_id: str, lines: Iterator[dict[str, object]], ctx: _ScanCtx
+) -> dict[str, object] | None:
+    cwd, has_user, latest = None, False, None
+    for event in lines:
+        kind = event.get("type")
+        if kind == "session":
+            if isinstance(event.get("id"), str) and event["id"]:
+                session_id = str(event["id"])
+            if isinstance(event.get("cwd"), str) and event["cwd"]:
+                cwd = str(event["cwd"])
+            if (
+                isinstance(depth := event.get("delegationDepth"), int)
+                and depth > 0
+                and event.get("parentSession")
+            ):
+                return None
+        elif (
+            kind == "user/message"
+            and (moment := ctx.on_day(_parse_ts(event.get("time")))) is not None
+        ):
+            src = (
+                str(object_dict(object_dict(event.get("data")).get("source")).get("kind") or "")
+                .strip()
+                .lower()
+            )
+            if src in _NON_USER_MARKERS:
+                continue
+            has_user = has_user or (src == "user")
+            latest = _newer(latest, moment)
+    if latest is None or ctx.is_excluded("deepseek", session_id):
+        return None
+    return ctx.item(
+        f"deepseek:{session_id}",
+        path,
+        "deepseek",
+        "user" if has_user else "unknown",
+        latest,
+        session_id=session_id,
+        cwd=cwd,
+    )
+
+
+def _scan_hermes_db(db_path: Path, ctx: _ScanCtx) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    try:
+        with closing(_open_sqlite_ro(db_path)) as conn:
+            tables = _existing_tables(conn)
+            if "sessions" not in tables or "messages" not in tables:
+                return []
+            s_cols, m_cols = _table_columns(conn, "sessions"), _table_columns(conn, "messages")
+            if "id" not in s_cols or "session_id" not in m_cols or "role" not in m_cols:
+                return []
+            src_col = "source" if "source" in s_cols else "NULL"
+            cwd_col = "cwd" if "cwd" in s_cols else "NULL"
+            parent_col = "parent_session_id" if "parent_session_id" in s_cols else "NULL"
+            last_col = _first_col(s_cols, ("last_activity_at", "started_at")) or "NULL"
+            m_ts_col = _first_col(m_cols, ("timestamp", "created_at"))
+            active = "AND active = 1" if "active" in m_cols else ""
+            sql = f"SELECT id, {src_col}, {cwd_col}, {parent_col}, {last_col} FROM sessions"  # noqa: S608
+            for sid, source, cwd, parent, last_act in conn.execute(sql):
+                if (
+                    not isinstance(sid, str)
+                    or not sid
+                    or ctx.is_excluded("hermes", sid)
+                    or (isinstance(parent, str) and parent.strip())
+                ):
+                    continue
+                src_norm = str(source or "").strip().lower()
+                if src_norm in _NON_USER_MARKERS:
+                    continue
+                latest = _hermes_user_ts_on_day(conn, sid, m_ts_col, active, last_act, ctx)
+                if latest is None:
+                    continue
+                prov: Provenance = "user" if src_norm in _HERMES_INTERACTIVE_SOURCES else "unknown"
+                out.append(
+                    ctx.item(
+                        f"hermes:{sid}",
+                        db_path,
+                        "hermes",
+                        prov,
+                        latest,
+                        session_id=sid,
+                        table="sessions",
+                        cwd=cwd if isinstance(cwd, str) else None,
+                    )
+                )
+    except (OSError, sqlite3.Error):
+        return []
+    return out
+
+
+def _hermes_user_ts_on_day(
+    conn: sqlite3.Connection,
+    sid: str,
+    m_ts_col: str | None,
+    active: str,
+    last_act: object,
+    ctx: _ScanCtx,
+) -> datetime | None:
+    if m_ts_col is not None:
+        latest: datetime | None = None
+        sql = f"SELECT {m_ts_col} FROM messages WHERE session_id = ? AND role = 'user' {active}"  # noqa: S608
+        for (raw_ts,) in conn.execute(sql, (sid,)):
+            if (moment := ctx.on_day(_parse_ts(raw_ts))) is not None:
+                latest = _newer(latest, moment)
+        return latest
+    sql = f"SELECT 1 FROM messages WHERE session_id = ? AND role = 'user' {active} LIMIT 1"  # noqa: S608
+    return ctx.on_day(_parse_ts(last_act)) if conn.execute(sql, (sid,)).fetchone() else None
+
+
+def _scan_zcode_db(db_path: Path, ctx: _ScanCtx) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    try:
+        with closing(_open_sqlite_ro(db_path)) as conn:
+            tables = _existing_tables(conn)
+            if "session" not in tables or "message" not in tables:
+                return []
+            s_cols = _table_columns(conn, "session")
+            dir_col = "directory" if "directory" in s_cols else "NULL"
+            parent_col = "parent_id" if "parent_id" in s_cols else "NULL"
+            sessions = {
+                sid: (directory if isinstance(directory, str) and directory else None)
+                for sid, directory, parent in conn.execute(
+                    f"SELECT id, {dir_col}, {parent_col} FROM session"  # noqa: S608
+                )
+                if isinstance(sid, str)
+                and sid
+                and not (isinstance(parent, str) and parent.strip())
+                and not ctx.is_excluded("zcode", sid)
+            }
+            per_session: dict[str, tuple[bool, datetime]] = {}
+            for sid, time_created, data_raw in conn.execute(
+                "SELECT session_id, time_created, data FROM message"
+            ):
+                if not isinstance(sid, str) or sid not in sessions:
+                    continue
+                if (moment := ctx.on_day(_parse_ts(time_created))) is None:
+                    continue
+                data = parse_json_object(data_raw) if isinstance(data_raw, str) else None
+                if data is None:
+                    continue
+                origin = str(object_dict(data.get("semantics")).get("origin") or "").strip().lower()
+                role = str(data.get("role") or "").strip().lower()
+                if origin == "real_user":
+                    is_user = True
+                elif origin in _NON_USER_MARKERS or not (role == "user" and not origin):
+                    continue
+                else:
+                    is_user = False
+                prev = per_session.get(sid)
+                per_session[sid] = (
+                    (prev[0] or is_user, _newer(prev[1], moment)) if prev else (is_user, moment)
+                )
+            for sid, (has_user, latest) in per_session.items():
+                out.append(
+                    ctx.item(
+                        f"zcode:{sid}",
+                        db_path,
+                        "zcode",
+                        "user" if has_user else "unknown",
+                        latest,
+                        session_id=sid,
+                        table="session",
+                        cwd=sessions[sid],
+                    )
+                )
+    except (OSError, sqlite3.Error):
+        return []
+    return out

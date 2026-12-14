@@ -13,7 +13,6 @@ mod faults;
 mod hooks;
 pub(crate) use decision::decision_request;
 mod permissions;
-pub(crate) use permissions::sync_clean_permission;
 mod t3;
 pub(crate) use t3::t3_request;
 mod installed;

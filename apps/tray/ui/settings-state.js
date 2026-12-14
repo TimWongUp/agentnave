@@ -700,7 +700,7 @@
     // A broken file is repaired by writing the other settings back at their defaults.
     const repaired = limitError ? { history_retention_days: null, account_concurrency: {} } : {};
     await postSettings({ max_running: value, ...repaired },
-      (status) => L(`同时工作的员工上限保存失败（服务返回 ${status}），请稍后重试`, `Failed to save max concurrent employees (server returned ${status}); please try again`));
+      (status) => L(`同时执行的任务上限保存失败（服务返回 ${status}），请稍后重试`, `Failed to save max concurrent tasks (server returned ${status}); please try again`));
     limitDoc = { ...(limitDoc || {}), version: 1, max_running: value, ...repaired };
     limitError = null;
     limitRevision += 1;
@@ -789,7 +789,10 @@
     }
     if (tab === "voice") window.AgentNaveVoiceSettings?.load();
     if (tab === "scorer") window.AgentNaveScorerSettings?.load();
-    if (tab === "memory") window.AgentNaveMemorySettings?.load();
+    if (tab === "memory") {
+      window.AgentNaveMemorySettings?.load();
+      window.AgentNaveMemoryDream?.load();
+    }
     if (tab === "bots") window.AgentNaveBotsSettings?.load();
     if (tab === "about") S.loadStatus().then(S.checkIfStale);
     if (tab === "members") {

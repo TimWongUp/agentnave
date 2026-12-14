@@ -29,9 +29,9 @@ class BotSummary(BaseModel):
     id: str
     name: str | None = None
     description: str
-    provider: ProviderName
-    account: str
-    model: str
+    provider: ProviderName | None = None
+    account: str | None = None
+    model: str | None = None
     effort: str | None = None
 
     @classmethod
@@ -59,8 +59,11 @@ class MemberListPayload(MemberList):
 class SeatCandidatePayload(TypedDict):
     seat: str
     role: str
+    bot: NotRequired[str]
+    bot_name: NotRequired[str]
     provider: NotRequired[ProviderName]
     account: NotRequired[str]
+    account_kind: NotRequired[Literal["clean"]]
     difficulty: NotRequired[CustomSeatDifficulty]
     probability: NotRequired[float]
     native: NotRequired[bool]
@@ -69,13 +72,16 @@ class SeatCandidatePayload(TypedDict):
 class SeatRecommendationPayload(TypedDict):
     seat: str
     role: str
+    bot: NotRequired[str]
+    bot_name: NotRequired[str]
     provider: NotRequired[ProviderName]
     account: NotRequired[str]
+    account_kind: NotRequired[Literal["clean"]]
     difficulty: NotRequired[CustomSeatDifficulty]
     confidence: NotRequired[float]
     native: NotRequired[bool]  # the host's own CLI: dispatch with its built-in subagent
-    model: NotRequired[str]  # a native seat's saved model, for that subagent
-    effort: NotRequired[str]  # a native seat's saved effort, when set
+    model: NotRequired[str]  # a native seat's or specialist's saved model
+    effort: NotRequired[str]  # a native seat's or specialist's saved effort, when set
     decision_model_called: bool
     candidates: list[SeatCandidatePayload]  # the choice first, at most three
     note: NotRequired[str]
@@ -253,9 +259,18 @@ class InvocationListItem(TypedDict):
     error: NotRequired[InvocationErrorPayload]
 
 
+class UpdateBlockerPayload(TypedDict):
+    kind: str
+    count: int
+    summary: str
+    action: str
+
+
 class InvocationListPayload(TypedDict):
     invocations: list[InvocationListItem]
     restart_safe: bool
+    bots_version: int
+    blockers: NotRequired[list[UpdateBlockerPayload]]
 
 
 class GroupSeatPayload(TypedDict):

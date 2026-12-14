@@ -12,6 +12,23 @@
   } = S;
 
   let selectedMember = null; // "cli:<provider>"
+  let pendingCleanFocus = null; // provider whose isolated-environment section should be focused after render
+
+  function openClientEnvironment(provider = null) {
+    const cleanProviders = S.cleanProviders || [];
+    const target = (provider && cleanProviders.includes(provider))
+      ? provider
+      : cleanProviders.find((id) => S.detected?.[id]?.installed) || cleanProviders[0] || null;
+    if (target) {
+      selectedMember = `cli:${target}`;
+      pendingCleanFocus = target;
+    }
+    if (S.currentTab !== "members" && typeof S.setTab === "function") {
+      S.setTab("members");
+    }
+    if (location.hash !== "#members") location.hash = "members";
+    renderCards();
+  }
 
   function slotRows(provider, scene, split) {
     const current = slot(scene || "task", provider);
@@ -380,6 +397,9 @@
     const rows = el("div", { className: "detail-rows" },
       renderCliInstallations(provider),
       provider === "codex" ? renderCodexSource() : null,
+      // Sign-in and isolated environments come first: a client is usable only once they are set.
+      provider === "claude" ? S.renderClaudeAccountsSection?.() : null,
+      S.renderCleanAccountsSection?.(provider),
       splitRow,
       ...poolRows(provider),
       ...slotList,
@@ -387,8 +407,6 @@
       ...(provider === "deepseek" && enabled ? deepSeekRouteRows() : []),
       renderPermission(provider),
       renderConcurrency(provider),
-      provider === "claude" ? S.renderClaudeAccountsSection?.() : null,
-      S.renderCleanAccountsSection?.(provider),
       renderCliUpdateError(provider));
 
     const confirm = S.pendingDisable === provider
@@ -457,12 +475,12 @@
 
     if (items.length) {
       const listPane = el("div", { className: "members-list-pane" },
-        el("div", { className: "members-list-items", role: "listbox", "aria-label": L("员工列表", "Employees") },
+        el("div", { className: "members-list-items", role: "listbox", "aria-label": L("客户端列表", "Clients") },
           ...items.map((item) => renderListRow(item, item.key === selectedMember))));
 
       const detailContent = selectedItem
         ? renderCliDetail(selectedItem)
-        : el("div", { className: "detail-empty member-muted" }, L("暂无可用员工", "No employees available"));
+        : el("div", { className: "detail-empty member-muted" }, L("暂无可用客户端", "No clients available"));
 
       const detailPane = el("div", { className: "members-detail-pane" }, detailContent);
       cards.appendChild(el("div", { className: "members-split" }, listPane, detailPane));
@@ -472,7 +490,15 @@
 
     container.replaceChildren(cards);
     S.updateControls();
-    if (focusKey) {
+    if (pendingCleanFocus) {
+      const target = pendingCleanFocus;
+      pendingCleanFocus = null;
+      if (selectedItem?.provider === target) {
+        const cleanRow = container.querySelector?.('[data-kind="clean"]');
+        cleanRow?.scrollIntoView?.({ block: "nearest" });
+        cleanRow?.querySelector?.(".accounts-add-btn, .account-item-toggle")?.focus?.({ preventScroll: true });
+      }
+    } else if (focusKey) {
       const controls = [...container.querySelectorAll("[data-focus-key]")];
       const replacement = controls.find((control) => control.dataset.focusKey === focusKey)
         || (focusKey.endsWith("-disable") ? controls.find((control) => control.dataset.focusKey === `${focusKey.split("/")[0]}/both/model`) : null);
@@ -568,8 +594,8 @@
       errBanner.hidden = false;
       if (errTitle) {
         errTitle.textContent = S.documentLoadFailed
-          ? L("暂时无法读取员工配置", "Could not load employee settings")
-          : L("员工配置（members.json）有错误，暂时不能保存", "Employee config (members.json) has errors and cannot be saved");
+          ? L("暂时无法读取客户端配置", "Could not load client settings")
+          : L("客户端配置（members.json）有错误，暂时不能保存", "Client config (members.json) has errors and cannot be saved");
       }
       if (errDesc) {
         if (S.documentLoadFailed) {
@@ -709,7 +735,7 @@
 
   Object.assign(S, {
     slotRows, poolSummary, poolRows, poolConflicts, renderConcurrency, deepSeekRouteRows, renderCards, saveMembers,
-    renderErrorBanner, refreshDetection, probeWhenStale, loadMembers, refreshClaudeFlags
+    renderErrorBanner, refreshDetection, probeWhenStale, loadMembers, refreshClaudeFlags, openClientEnvironment
   });
   S.share({
     selectedMember: [() => selectedMember, (v) => { selectedMember = v; }],

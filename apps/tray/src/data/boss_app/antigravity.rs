@@ -148,11 +148,6 @@ pub(super) fn title_for_id(root: &Path, id: &str) -> Option<CliTitle> {
     non_empty_title(rows.get(id)?)
 }
 
-pub(super) fn cwd_for_id(root: &Path, id: &str) -> Option<PathBuf> {
-    let rows = summaries(root)?;
-    first_cwd(&rows.get(id)?.workspace_uris)
-}
-
 pub(super) fn find_by_key(roots: &[PathBuf], key: &str) -> Option<(String, PathBuf)> {
     for root in roots {
         if let Some(rows) = summaries(root) {

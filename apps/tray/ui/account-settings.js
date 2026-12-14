@@ -551,7 +551,7 @@
     if (addDialog) return;
     const step1Badge = el("span", { className: "account-wizard-step is-active" },
       el("span", { className: "account-wizard-num" }, "1"),
-      L("账号", "Account"));
+      cleanProvider ? L("环境", "Environment") : L("账号", "Account"));
     const step2Badge = el("span", { className: "account-wizard-step" },
       el("span", { className: "account-wizard-num" }, "2"),
       L("登录", "Sign in"));
@@ -603,15 +603,35 @@
     const extra = el("div", { className: "account-add-field" });
     // A clean account spends the quota of one account of its CLI: the default one unless chosen.
     const sharable = cleanProvider ? (S.accounts || []).filter((account) => account.provider === cleanProvider) : [];
+    const reuseNote = cleanProvider ? el("p", { className: "account-add-note account-reuse-note", hidden: true }) : null;
+    const syncReuseNote = (sharesValue = "") => {
+      if (!reuseNote || !cleanProvider) return;
+      const sameSource = (S.clean || []).filter((account) => account.provider === cleanProvider && (account.shares || "") === (sharesValue || ""));
+      if (!sameSource.length) {
+        reuseNote.hidden = true;
+        reuseNote.textContent = "";
+        return;
+      }
+      const names = sameSource.map((account) => account.label).join(L("、", ", "));
+      reuseNote.textContent = L(
+        `该原账号已有独立运行环境（${names}），多位专业员工可直接复用，无需重复添加。`,
+        `This origin account already has an isolated environment (${names}); multiple specialists can reuse it without adding another.`,
+      );
+      reuseNote.hidden = false;
+    };
     const sharesField = sharable.length ? el("div", { className: "account-add-field" },
       el("label", { htmlFor: "account-add-shares" }, L("共用额度的账号", "Shares quota with")),
       el("select", {
         id: "account-add-shares",
         dataset: { focusKey: `${cleanProvider}/accounts/shares` },
-        onChange: (event) => { if (addDialog) addDialog.shares = event.target.value; },
+        onChange: (event) => {
+          if (addDialog) addDialog.shares = event.target.value;
+          syncReuseNote(event.target.value);
+        },
       },
       el("option", { value: "", selected: true }, S.defaultLabels?.[cleanProvider] || L("默认账号", "Default account")),
       ...sharable.map((account) => el("option", { value: account.id }, account.label)))) : null;
+    syncReuseNote("");
     const agyNote = cleanProvider === "antigravity"
       ? el("p", { className: "account-add-note" }, L("只能登录和平时同一个 Google 账号", "Sign in with the same Google account you normally use"))
       : null;
@@ -622,7 +642,7 @@
         event.preventDefault();
         void createFromDialog();
       },
-    }, ...(cleanProvider ? [] : [modeControl]), nameField, ...[sharesField, agyNote].filter(Boolean));
+    }, ...(cleanProvider ? [] : [modeControl]), nameField, ...[sharesField, reuseNote, agyNote].filter(Boolean));
     const stepBody = el("div", { className: "account-wizard-body" }, form);
     const errorEl = el("p", { className: "member-error account-add-error", role: "status", hidden: true });
     const cancel = el("button", {
@@ -642,7 +662,7 @@
       "aria-labelledby": "account-add-title",
     },
     el("h2", { id: "account-add-title", className: "upd-title" },
-      cleanProvider ? L("添加干净账号", "Add clean account") : L("添加账号", "Add account")),
+      cleanProvider ? L("添加独立运行环境", "Add isolated environment") : L("添加账号", "Add account")),
     steps,
     stepBody,
     errorEl,
@@ -711,7 +731,7 @@
       disabled: busy || Boolean(S.accountsError),
       dataset: { focusKey: `${cleanProvider || PROVIDER}/accounts/${cleanProvider ? "add-clean" : "add"}` },
       onClick: () => openAddDialog(cleanProvider),
-    }, cleanProvider ? L("添加干净账号", "Add clean account") : L("添加账号", "Add account"));
+    }, cleanProvider ? L("添加独立运行环境", "Add isolated environment") : L("添加账号", "Add account"));
   }
 
   function renderAccountItem(account) {
@@ -768,6 +788,16 @@
         el("div", { className: "account-item-body" }, nameRow, statusRow));
     }
 
+    const isClean = (S.clean || []).some((item) => item.id === account.id);
+    const sharesLabel = isClean
+      ? ((account.shares && (S.accounts || []).find((a) => a.id === account.shares)?.label)
+        || S.defaultLabels?.[account.provider || PROVIDER]
+        || L("默认账号", "Default account"))
+      : null;
+    const sharesRow = sharesLabel ? el("div", { className: "account-field-row" },
+      el("span", { className: "account-field-label" }, L("共用额度", "Shares quota")),
+      el("div", { className: "account-field-control member-muted" }, sharesLabel)) : null;
+
     const removeBtn = el("button", {
       type: "button",
       className: "member-toggle account-action-remove",
@@ -778,6 +808,7 @@
 
     const body = el("div", { className: "account-item-body" },
       nameRow,
+      sharesRow,
       statusRow,
       removing?.id === account.id ? confirmRemoval(account) : null,
       el("div", { className: "account-item-actions" }, removeBtn));
@@ -862,13 +893,24 @@
     if (!(S.cleanProviders || []).includes(provider)) return null;
     dropStale();
     const cleans = (S.clean || []).filter((account) => account.provider === provider);
+    const bySource = new Map();
+    for (const account of cleans) {
+      const key = account.shares || "";
+      bySource.set(key, (bySource.get(key) || 0) + 1);
+    }
+    const hasAmbiguity = [...bySource.values()].some((count) => count > 1);
+    const ambiguityNote = hasAmbiguity ? el("p", { className: "account-add-note account-clean-warn" }, L(
+      "同源存在多个独立环境，派发前需在工位中明确指定。",
+      "Multiple isolated environments share one origin account; specify one explicitly in a seat before dispatching.",
+    )) : null;
     const defaultRow = provider === PROVIDER ? null : el("div", { className: "s-row claude-accounts-row", dataset: { kind: "default" } },
       el("span", { className: "s-label" }, L("默认账号", "Default account")),
       el("div", { className: "accounts-group" }, labelRow(defaultAccount(provider))));
     return [defaultRow, el("div", { className: "s-row claude-accounts-row", dataset: { kind: "clean" } },
-      el("span", { className: "s-label" }, L("干净账号", "Clean accounts")),
+      el("span", { className: "s-label" }, L("独立运行环境", "Isolated environments")),
       el("div", { className: "accounts-group" },
         cleans.length ? el("div", { className: "accounts-list" }, ...cleans.map(renderAccountItem)) : null,
+        ambiguityNote,
         el("div", { className: "accounts-group-actions" }, renderAddAccountButton(provider))))];
   }
 

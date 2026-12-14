@@ -48,7 +48,8 @@ jobs:
               ["git", "ls-files", "skills/agentnave-review"], text=True).split())
           required += sorted(review)
           required += ["skills/agentnave-handover/SKILL.md",
-                       "skills/agentnave-handover/references/sessions.md"]
+                       "skills/agentnave-handover/references/sessions.md",
+                       "skills/agentnave-dream/SKILL.md"]
           archive = subprocess.check_output(["git", "archive", "--format=tar", "HEAD", "--", *required])
           with tarfile.open(fileobj=io.BytesIO(archive)) as source:
               for name in required:
@@ -95,8 +96,14 @@ jobs:
               if tuple(map(int, version.split("."))) <= tuple(map(int, previous.split("."))):
                   raise SystemExit("A release version must increase")
               notes = Path(f"docs/releases/v{version}.md")
-              if not notes.is_file() or not notes.read_text().strip():
+              if not notes.is_file():
                   raise SystemExit(f"Missing release notes: {notes}")
+              body = re.sub(r"\A# .*\n", "", notes.read_text(encoding="utf-8"))
+              parts = re.split(r"^## 升级\s*$", body, maxsplit=1, flags=re.M)
+              if len(parts) < 2 or not parts[0].strip():
+                  raise SystemExit(
+                      f"Release notes need a '## 升级' separator and visible content before it: {notes}"
+                  )
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write(f"changed={str(changed).lower()}\ntag=v{version}\n")
           print(f"{previous} -> {version}; release required: {changed}")

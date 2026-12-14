@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "bots": [
+    {
+      "id": "editor",
+      "description": "v1 不允许配置 skills",
+      "provider": "claude",
+      "account": "claude-clean",
+      "model": "sonnet",
+      "skills": [
+        {
+          "root": "/Users/tim/skills-lib",
+          "path": "video/edit/SKILL.md"
+        }
+      ]
+    }
+  ]
+}

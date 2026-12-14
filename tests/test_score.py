@@ -2313,6 +2313,83 @@ def test_configured_memory_root_is_denied(tmp_path: Path) -> None:
     check("ok.png")
 
 
+def test_specialist_root_legacy_dirs_and_move_marker_are_denied(tmp_path: Path) -> None:
+    home_dir = tmp_path / "home"
+    ws = home_dir / "vault"
+    for name in ("team-bots", "old-editor", "switch-to"):
+        (ws / name).mkdir(parents=True)
+        (ws / name / "pic.png").write_bytes(PNG_BYTES)
+    (ws / "ok.png").write_bytes(PNG_BYTES)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    bots_json = data_dir / "bots.json"
+
+    def check(name: str) -> object:
+        return check_local_file(
+            name,
+            str(ws),
+            kind="image",
+            data_dir=data_dir,
+            max_bytes=1024 * 1024,
+            allowed_mimes=frozenset({"image/png"}),
+            source_name="gemini",
+            home_dir=home_dir,
+        )
+
+    # A chosen v3 root anywhere is denied, not only the default ~/.agentnave-bots.
+    bots_json.write_text(
+        json.dumps({"version": 3, "root": str(ws / "team-bots"), "bots": []}), encoding="utf-8"
+    )
+    check("ok.png")
+    with pytest.raises(ScorePathError):
+        check("team-bots/pic.png")
+    # A v1/v2 Bot's legacy home is denied too.
+    bots_json.write_text(
+        json.dumps(
+            {"version": 2, "bots": [{"id": "e", "description": "d", "dir": str(ws / "old-editor")}]}
+        ),
+        encoding="utf-8",
+    )
+    check("team-bots/pic.png")
+    with pytest.raises(ScorePathError):
+        check("old-editor/pic.png")
+    # While a root switch is in progress, both roots it names are denied.
+    marker = data_dir / "bots-migration.json"
+    marker.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "source_root": str(ws / "old-editor"),
+                "target_root": str(ws / "switch-to"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ScorePathError):
+        check("switch-to/pic.png")
+    # Anything that cannot be read as written refuses every local file, without leaking paths.
+    for broken in ("{not json", json.dumps({"version": 1})):
+        marker.write_text(broken, encoding="utf-8")
+        with pytest.raises(ScorePathError, match="refusing local file access"):
+            check("ok.png")
+    marker.unlink()
+    for broken in (
+        "{not json",
+        json.dumps({"version": 4, "root": str(ws), "bots": []}),
+        json.dumps({"version": 3, "bots": []}),
+    ):
+        bots_json.write_text(broken, encoding="utf-8")
+        with pytest.raises(ScorePathError, match="refusing local file access") as err:
+            check("ok.png")
+        assert str(data_dir) not in str(err.value)
+    bots_json.unlink()
+    bots_json.symlink_to(tmp_path / "elsewhere.json")
+    with pytest.raises(ScorePathError, match="refusing local file access"):
+        check("ok.png")
+    bots_json.unlink()
+    check("ok.png")
+
+
 @pytest.mark.asyncio
 async def test_score_rejects_bad_title_label_and_bare_number_levels(
     monkeypatch: pytest.MonkeyPatch,

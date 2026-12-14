@@ -28,11 +28,19 @@
 
 ### 👯 Private tasks and meetings
 
-Send one employee a task and the result goes back only to the boss, or bring 2–7 employees into a meeting: by default two parallel rounds, where everyone proposes on their own, then revises after reading all the answers, and the boss sums up. Add a serial round to finish in turns. With review on, the boss decides for each answer whether it is published or kept private; other seats never see a private answer. The `start_agent` tool handles private dispatch, and one call can carry up to eight tasks; when specialist Bots are configured in `bots.json`, the server also publishes `start_bot` on demand to dispatch them on clean accounts with their persona and their own memory, and they can look up the user's shared memory; Bots with a team roster can also dispatch one-way child tasks to listed Bots or non-T3 AgentNave seats via the controlled channel (up to 3 layers, with automatic parent wake-up once all children settle) and inspect the dispatch tree in the tray drawer.
+Send one employee a task and the result goes back only to the boss, or bring 2–7 employees into a meeting: by default two parallel rounds, where everyone proposes on their own, then revises after reading all the answers, and the boss sums up. Add a serial round to finish in turns. With review on, the boss decides for each answer whether it is published or kept private; other seats never see a private answer. The `start_agent` tool handles private dispatch, and one call can carry up to eight tasks; when specialists are configured under Settings → Specialists (`bots.json`), the server also publishes `start_bot` on demand: an employee's identity, persona and profile are not tied to a client, account or model, creating one only needs a name and a description, and it can bind `SKILL.md` references from existing skill libraries (verified before launch; missing or unreadable refs block). Specialist experience is scoped by project: switching projects carries only verified reusable methods (`methods.md`), project observations stay in that project (`projects/<key>/logs/`, shared across worktrees of the same Git repository), unknown projects are neither guessed nor written to, and legacy unscoped records stay read-only for lookup. In decision mode, a single decision matches both normal seats and specialists (non-T3 `start_agent` launches a matched specialist directly; T3 `recommend_seat` only recommends without starting and returns mutually exclusive per-item `target`, `start_bot`, or blocked results, never carrying local specialists or memory to remote machines; failures or blocks never fall back to normal seats). Without a decision model, the boss selects from specialist summaries and calls `start_bot`. At dispatch you can pass an existing seat (`seat`); the server starts the employee in the single matching clean environment, reusing the origin account's quota and concurrency limits, while a legacy bound employee keeps its saved choice when no seat is given. Whether the employee may read general memory read-only depends on whether the host that started it has memory enabled. A dispatched employee cannot dispatch further.
 
 ### 🏢 An office you can see
 
 Desks, the meeting room and every conversation at a glance, and the menu bar shows who is working at any time. Select “Show more” on a long message to open its full text. Characters follow the model family, or upload your own set. When a host exits, the tasks it started are cancelled and its meeting seats are marked absent for that round; if the service itself is killed before it can clean up, they show as interrupted the next time you open the app. Orphaned tasks never stay running forever.
+
+### 💬 Chat stays in the host; old records are read-only
+
+In versions after v1.19.1, you chat in your host. The tray no longer opens, resumes or hands over CLI chat terminals, and the Bot coaching terminal, the steward and its Bot proposals, sending messages in Bot direct or group rooms, team rosters and multi-level dispatch are gone. The account sign-in terminal stays.
+
+Still available: background employees through `start_bot` (with their existing persona and memory), dispatch through `start_agent`, history import on the Bot memory page, general-memory dreaming (manual or daily scheduled from the tray Memory page, off by default, optional `score` prefilter, verified on an isolated working copy for `[stated]` protection and concurrent edits before landing, with non-leaking journals under data root `dreams/`), ordinary meetings and cross-host workspace handover. Existing employees, legacy bindings and old folders are kept; a new employee no longer needs a client or account configured first.
+
+**Finding old records**: open an old room (including the steward chat) in the App's office to read its messages and proposal cards; old dispatch trees remain viewable too. These records are kept as they are and read-only: nothing can be sent in them and they no longer trigger dispatch, and old rooms are not removed by the history age limit. The steward's history and assets remain, but it cannot be dispatched. Native sessions from earlier embedded terminals still belong to each CLI; use that CLI's own resume to continue them.
 
 ### 🎧 An office you can hear
 
@@ -46,9 +54,13 @@ Claude runs interactively, so its sessions can be resumed in Claude Code. Permis
 
 Pick models for the easy and hard tiers of general exploration and execution in the App (a medium tier can be added), turn on specialists such as interface work, writing or web research as needed, and the boss dispatches by task type and difficulty. An optional image generation seat selects a CLI and its conversation model, which calls its own image service. You can also add a [review before merging](skills/agentnave-review/SKILL.md): how much review a change gets depends on its risk, reviewers read but never edit, and their conclusions are kept as a record.
 
+### 🧠 Memory and dreaming
+
+Open dreaming under Settings → Memory. It is off by default: pick one existing seat, let it run at the set time or press Dream now, and a missed day is caught up on the next start. Each run asks the service for a plan and then works through it one item at a time: one item for general memory and one per specialist project scope with new material, each in its own context and strictly serial; if one item's result is unknown, the run stops there with no queueing or retries. General memory is edited in a temporary copy, and the service checks the user's own words before writing it back; the tray keeps the change history, and undo means reversing that line in the history. Specialist experience is written only by the local service, the model only submits proposals, and observations that cannot be verified stay in the project log. Dream journals live under the data root `dreams/`, and preview builds neither run nor write.
+
 ### 📊 Batch scoring
 
-The boss can hand a batch of text or local images to the source you chose under Settings → Orchestration → Decision model with the `score` tool (local audio, video and PDF go to Gemini only, uploaded for scoring and deleted afterwards), or set a dedicated default source and extra allowed directories under Settings → Scorer: yes/no, single-choice and score checks, thresholds that sort each object into kept, dropped or needs review, and an optional top N. The tray's Scoring page shows each task read-only: a grid that fills in object by object, per-check bars for the open object, a histogram of the main score with a threshold slider (dragging only re-filters the page, nothing is scored again), and the top N; a scored video plays right on the page, with a seekable progress bar.
+The boss can hand a batch of text or local images to the source you chose under Settings → Orchestration & seats → Decision model with the `score` tool (local audio, video and PDF go to Gemini only, uploaded for scoring and deleted afterwards), or set a dedicated default source and extra allowed directories under Settings → Scorer: yes/no, single-choice and score checks, thresholds that sort each object into kept, dropped or needs review, and an optional top N. The tray's Scoring page shows each task read-only: a grid that fills in object by object, per-check bars for the open object, a histogram of the main score with a threshold slider (dragging only re-filters the page, nothing is scored again), and the top N; a scored video plays right on the page, with a seekable progress bar.
 
 ### 🤝 Continue in another chat
 
@@ -56,7 +68,7 @@ Tell the boss to hand this chat over, then say take over in a new chat. If quota
 
 ### 🧹 The App handles the chores
 
-On first launch the App installs the local service, and a four-step guide over the office walks you through connecting a boss, confirming employees and choosing how they work together; models follow each CLI’s own settings for now, and Settings → About opens the guide again. Connecting a host installs the Skills, and an employee has to be confirmed before it can be dispatched. CLIs with a new version update in one click, and missing ones come with the official install command. The App and the local service update inside the App, old workspaces and the isolated directories employees leave behind clear in one click, and history cleans up after the number of days you set.
+On first launch the App installs the local service, and a four-step guide over the office walks you through connecting a boss, confirming employees and choosing how they work together, with a direct link to create or manage specialists on the summary step; models follow each CLI’s own settings for now, and Settings → About opens the guide again. Connecting a host installs the Skills, and an employee has to be confirmed before it can be dispatched. CLIs with a new version update in one click, and missing ones come with the official install command. The App and the local service update inside the App (starting with v1.19.1, before replacing the service or App, new work is paused while in-flight tasks, approvals, queues, unread results, embedded terminals, and connected hosts are checked; unsettled or unverified hosts defer the update with wrap-up steps, and a failed App install after a service upgrade keeps new work paused across restarts until retried but does not restore interrupted tasks or unsaved output; this automatic check covers only tray updates and managed processes and connections under the active data root—manual installs, instances using a different `AGENTNAVE_DATA_DIR` or unmanaged processes must be wrapped up manually; upgrading from builds before v1.19.1, skipping versions, or force-quitting may still interrupt in-flight tasks and lose unsaved output; see [Upgrading from an older version](#upgrading-from-an-older-version)), old workspaces and the isolated directories employees leave behind clear in one click, and history cleans up after the number of days you set.
 
 ## 👀 Who can be the boss, who can be an employee
 
@@ -67,11 +79,11 @@ On first launch the App installs the local service, and a four-step guide over t
 
 A host never sends a single task to its own CLI, though its CLI can take a seat in a meeting.
 
-When both a desktop bundled and a standalone Codex CLI are detected, select the employee's CLI source on the Employees page. Automatic uses the bundled CLI first. If a selected installation is unavailable, dispatch fails instead of switching to the other one.
+When both a desktop bundled and a standalone Codex CLI are detected, select the employee's CLI source under Settings → Clients & environments. Automatic uses the bundled CLI first. If a selected installation is unavailable, dispatch fails instead of switching to the other one.
 
 Antigravity employees run over ACP with agy 1.5.1 or later. Full access is the default. Auto lets agy ask the boss for approval when needed, and both tiers relay native questions.
 
-The Claude Code, Codex and Antigravity details on the Employees page can add clean accounts: the App only makes a clean configuration folder, with no connection, rules or Skills (except that, while a Bot uses it, the App writes the memory block and write access to the memory root), which you sign in to once in the terminal it opens. A clean account spends the quota of the account you pick, and seats and meeting members can choose it, its name marked “· clean” (Antigravity is not offered on Windows, and signs in only with the Google account you normally use). The default accounts of these three CLIs can take a display name too, shown in the account lists, terminal titles and seat pickers.
+Under Settings → Clients & environments, the Claude Code, Codex and Antigravity details can add isolated environments (formerly clean accounts): the App only makes a clean configuration folder, with no connection, rules, Skills, general-memory block or write access to the memory root, which you sign in to once in the terminal it opens. A clean account spends the quota of the account you pick, multiple specialists can reuse the same environment without signing in again (registered does not mean signed in, and adding a duplicate for the same origin account warns you), and seats and meeting members can choose it, its name marked “· clean” (Antigravity is not offered on Windows, and signs in only with the Google account you normally use). The default accounts of these three CLIs can take a display name too, shown in the account lists, terminal titles and seat pickers. Any directory write access old versions added to a clean account has no per-entry ownership record: it is kept as-is with a warning and never revoked automatically.
 
 Grok Bot connects only on Linux, not through the macOS or Windows App, and its model and sessions can't be read back. See the [headless Linux host guide](docs/linux-headless.md) (in Chinese).
 
@@ -82,7 +94,7 @@ Grok Bot connects only on Linux, not through the macOS or Windows App, and its m
 </p>
 
 Characters follow the **model family**, not the CLI: run GPT through Codex CLI and the little dragon girl shows up. A model
-without a character of its own is covered by the Newcomer. On the App's Appearance page you can switch between CSS characters and video packs, or replace a model family's CSS character with your own set; see the [custom CSS characters guide](docs/custom-characters.md) (in Chinese).
+without a character of its own is covered by the Newcomer. Under Settings → Characters you can switch between CSS characters and video packs, or replace a model family's CSS character with your own set; see the [custom CSS characters guide](docs/custom-characters.md) (in Chinese).
 
 ## 🚀 Quick start
 
@@ -105,11 +117,13 @@ To build and switch to a merged commit locally, use the [macOS install and rollb
 
 ### Option 2: manual install (Linux, or without the App)
 
-The paired release is **`v1.19.0`**; install both the runtime and the Skill from that tag:
+The paired release is **`v1.19.1`**; install both the runtime and the Skill from that tag:
 
 ```bash
-uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.19.0"
+uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.19.1"
 ```
+
+v1.19.1 starts providing an update preflight. The first tray upgrade from v1.19.0 or an older build still runs the old updater, so finish in-flight work by hand first. Tray updates run the preflight automatically; manual installs, manual version skips, another data root and unmanaged processes are not covered and must be wrapped up by hand. A failure does not restore interrupted tasks or unsaved output. Reconnect MCP after upgrading. Upgrading from a version before v1.19.0 still requires the [v1.19.0 upgrade notes](docs/releases/v1.19.0.md). v1.19.1 keeps the old Bot, steward and room entries; before moving past it, see [Upgrading from an older version](#upgrading-from-an-older-version).
 
 Then follow the [installation guide](docs/installation.md) to register the MCP server, install the
 [agentnave-manager](skills/agentnave-manager/SKILL.md) (or [agentnave-meeting](skills/agentnave-meeting/SKILL.md) for the Meetings only preset) and [agentnave-handover](skills/agentnave-handover/SKILL.md) Skills and verify both. The guide is written for Agents, so you
@@ -119,6 +133,16 @@ the user through setup; config file details are in the [headless Linux host guid
 
 Task and meeting history lives in `~/.agentnave/` (or the directory set by `AGENTNAVE_DATA_DIR`). Each CLI's login,
 configuration and native sessions stay with that CLI.
+
+### Upgrading from an older version
+
+v1.19.1 is the transition release: it can still work through old rooms, and it checks for unsettled work before an update from the tray. To move to a later version, go in this order:
+
+1. **On v1.19.0 or older**: don't use the in-App update to jump straight to the latest version. Finish in-flight work by hand, then download and install the transition release from the [v1.19.1 release page](https://github.com/TimWongUp/agentnave/releases/tag/v1.19.1).
+2. **Wrap up in v1.19.1**: answer approvals and questions, collect results, let room turns and child tasks finish (or cancel them), drain queued messages, and close chat, coaching and sign-in terminals. If you want to create a Bot from a steward proposal card, do it now.
+3. **Upgrade**: update to the later version and reconnect MCP when prompted. The first time you save a specialist or relocate the specialist root in Memory settings, the App verifies that the local service and all connected hosts report `bots_version: 3`, then upgrades `bots.json` to v3 (with a required top-level `root`, defaulting to `~/.agentnave-bots`; it cannot overlap or nest with the general memory root, defaulting to `~/.agentnave-memory`). Older v1/v2 files remain readable without auto-upgrading, cannot write new project observations or run imports until upgraded, and older versions (including v1.19.1 and v1/v2-only builds) reject v3 writes. During an upgrade or root switch, `bots-migration.json` pauses specialist writes and new starts, and original folders are kept intact; if interrupted, restarting the tray verifies and recovers or rolls back the copied items. After moving to v3, do not treat the kept original folder as the latest copy when rolling back.
+
+Manual installs have no automatic check, so verify step 2 yourself. Skipping the transition release, installing over the App by hand or force-quitting may interrupt in-flight tasks and lose unsaved output. Later versions only show those tasks as interrupted, along with the history already saved: they don't write anything back, restore old calls or dispatch again on their own. Dispatch again if you need to continue.
 
 ## 🧭 Who decides what
 
