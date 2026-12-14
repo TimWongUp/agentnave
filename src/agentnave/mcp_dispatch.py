@@ -118,8 +118,8 @@ class StartTask(BaseModel):
         ForwardSpecs | None,
         Field(
             description=(
-                "Pass wait message_id as data: successful tasks or committed meeting entries "
-                "in your workspace or a claimed source. Combine with session_id."
+                "Pass wait message_id as data (succeeded tasks/committed entries in workspace "
+                "or claimed source); works with session_id."
             )
         ),
     ] = None
@@ -172,12 +172,10 @@ async def start_agent(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """Dispatch 1-8 tasks (`prompt`, abs `cwd`; top-level default).
-    Set `access` and `seat` (`auto` may pick a specialist; external model sees brief,
-    omit secrets) or `bot`. `session_id` resumes one non-bot.
-    Use `forward` for data, also on resume; prompt only new decisions and requirements.
-    `isolation: {}` or concurrent writes use worktrees. `wait=true` waits <=270s.
-    Advanced: `agentnave-manager`.
+    """Dispatch 1-8 tasks (`prompt`, abs `cwd`).
+    Set `access` + `seat` (`seat="auto"` may pick a specialist; no secrets) or `bot`.
+    `session_id` resumes one non-bot; `forward` passes data (also on resume), prompt only deltas.
+    `isolation: {}`/concurrent writes use worktrees. `wait=true` <=270s. More: `agentnave-manager`.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
