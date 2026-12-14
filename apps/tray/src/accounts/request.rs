@@ -266,7 +266,7 @@ fn remove(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
         return Response::error(500, &error);
     }
     if named {
-        crate::hosts::resync_after_unbind(ctx.root, ctx.hosts);
+        crate::hosts::resync_after_unbind(ctx.root, ctx.hosts, &account.id, &account.dir);
     }
     let deleted = delete.then(|| remove::delete(&account, &ctx.home));
     Response::json(&json!({
