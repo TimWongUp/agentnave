@@ -408,17 +408,36 @@ test("memory-dream shows only auto toggle, model controls, last change summary +
   assert.match(harness.byClass("dream-last")[0].textContent, /2026-12-13 · 通用记忆：work\.md \+2\/-0；视频制作师：新增方法 1 条/);
   assert.ok(harness.byClass("dream-note").some((n) => n.textContent.includes("服务不可用")));
 
-  // Records button opens the dreams folder via /app/memory/dream/open-records.
+  // Records button toggles an in-app recent-records panel (no folder open / no extra network call)
+  // showing time, trigger, outcome, and readable summaries without raw opaque scope IDs or paths.
   const recordsBtn = harness.byClass("dream-records-btn")[0];
-  assert.equal(recordsBtn.disabled, false);
-  await recordsBtn.listeners.click[0]();
-  assert.equal(harness.posts.at(-1).path, "/app/memory/dream/open-records");
+  assert.equal(recordsBtn.attrs["aria-expanded"], "false");
+  assert.equal(harness.byClass("dream-records-panel").length, 0);
+  recordsBtn.listeners.click[0]();
+  assert.equal(harness.posts.length, 0);
+  assert.equal(harness.byClass("dream-records-btn")[0].attrs["aria-expanded"], "true");
+  const panel = harness.byClass("dream-records-panel")[0];
+  assert.ok(panel);
+  const entries = harness.byClass("dream-record-entry");
+  assert.equal(entries.length, 2);
+  assert.match(entries[0].textContent, /自动 · 失败/);
+  assert.match(entries[0].textContent, /服务不可用/);
+  assert.match(entries[1].textContent, /自动 · 有变化/);
+  assert.match(entries[1].textContent, /通用记忆：work\.md \+2\/-0/);
+  assert.match(entries[1].textContent, /视频制作师：新增方法 1 条/);
+  assert.doesNotMatch(panel.textContent, /scope=p-/);
+  assert.doesNotMatch(panel.textContent, /\/Users\//);
 
-  // Manual "Organize now" button lives inside the Advanced fold.
+  // Clicking again collapses the records panel.
+  harness.byClass("dream-records-btn")[0].listeners.click[0]();
+  assert.equal(harness.byClass("dream-records-panel").length, 0);
+
+  // Manual "Organize now" button lives inside the Advanced fold without duplicate explanation text.
   const fold = harness.byClass("dream-advanced")[0];
   assert.ok(fold);
   assert.equal(fold.tagName, "DETAILS");
   assert.equal(fold.findAll((n) => n.className === "dream-run-btn").length, 1);
+  assert.doesNotMatch(fold.textContent, /手动触发一次/);
 });
 
 function createDreamHarness({ state, settings = {}, lang = "zh", onLoad = null }) {
@@ -1016,10 +1035,12 @@ test("memory-dream formats changed specialist summary in zh/en while showing raw
   const zh = createDreamHarness({ state: makeState(), lang: "zh" });
   await zh.context.window.AgentNaveMemoryDream.load();
   assert.equal(zh.byClass("dream-last")[0].textContent, "2026-12-14 · 视频：新增方法 1 条；运维：已恢复写入");
-  assert.ok(zh.byClass("dream-note").some((n) => n.textContent.includes(`failed: invalid_model_json (scope=${scope})`)));
+  assert.ok(zh.byClass("dream-note").some((n) => n.textContent.includes("failed: invalid_model_json")));
+  assert.ok(zh.byClass("dream-note").every((n) => !n.textContent.includes(`scope=${scope}`)));
 
   const en = createDreamHarness({ state: makeState(), lang: "en" });
   await en.context.window.AgentNaveMemoryDream.load();
   assert.equal(en.byClass("dream-last")[0].textContent, "2026-12-14 · 视频: 1 promoted; 运维: recovered commit");
-  assert.ok(en.byClass("dream-note").some((n) => n.textContent.includes(`failed: invalid_model_json (scope=${scope})`)));
+  assert.ok(en.byClass("dream-note").some((n) => n.textContent.includes("failed: invalid_model_json")));
+  assert.ok(en.byClass("dream-note").every((n) => !n.textContent.includes(`scope=${scope}`)));
 });

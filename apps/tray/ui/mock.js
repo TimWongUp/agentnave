@@ -1797,7 +1797,7 @@ All checks passed!
       return { saved: true, ...preferencesView() };
     }
     if (path === "/app/alerts/test") return { sent: true };
-    if (path === "/app/storage/open" || path === "/app/memory/dream/open-records") return { opened: true };
+    if (path === "/app/storage/open") return { opened: true };
     if (path === "/app/workspaces/handover") {
       mockHandovers.set(body.group, "pending");
       return { id: body.group, status: "waiting", message: "已标为待接手。在任意宿主开一个新聊天，请它接手这个 agent" };

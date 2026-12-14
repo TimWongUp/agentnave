@@ -384,24 +384,7 @@ fn run_now(app: &AppHandle, reader: &Reader) -> Response {
     Response::json(&state(app, &root))
 }
 
-fn open_records(root: &Path) -> Response {
-    let dir = root.join("dreams");
-    if !dir.exists() {
-        if crate::PREVIEW {
-            return Response::error(404, "还没有整理记录");
-        }
-        if let Err(error) = std::fs::create_dir_all(&dir) {
-            return Response::error(500, &format!("无法创建记录目录：{error}"));
-        }
-    }
-    match crate::storage::open_dir(&dir) {
-        Ok(()) => Response::json(&json!({"opened": true})),
-        Err(error) => Response::error(500, &error.to_string()),
-    }
-}
-
-/// `GET /app/memory/dream`, `POST /app/memory/dream/settings`, `POST /app/memory/dream/run`,
-/// and `POST /app/memory/dream/open-records`.
+/// `GET /app/memory/dream`, `POST /app/memory/dream/settings` and `POST /app/memory/dream/run`.
 pub(crate) fn request(
     app: &AppHandle,
     reader: &Reader,
@@ -421,7 +404,6 @@ pub(crate) fn request(
             save_settings(app, root, &payload)
         }),
         "/app/memory/dream/run" => response::action(method, action, || run_now(app, reader)),
-        "/app/memory/dream/open-records" => response::action(method, action, || open_records(root)),
         _ => Response::not_found(),
     }
 }

@@ -6,7 +6,11 @@
 .dream-note { font-size: 12px; line-height: 1.5; }
 .dream-note.is-bad { color: var(--bad); }
 .dream-last { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dream-advanced-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; }
+.dream-records-panel { padding-top: 4px; gap: 8px; }
+.dream-record-entry { display: flex; flex-direction: column; gap: 2px; font-size: 12px; line-height: 1.5; }
+.dream-record-meta { color: var(--muted); }
+.dream-record-line.is-bad { color: var(--bad); }
+.dream-advanced-row { padding-top: 8px; }
 @media (max-width: 720px) {
   .dream-model-picks { grid-template-columns: minmax(0, 1fr); }
 }

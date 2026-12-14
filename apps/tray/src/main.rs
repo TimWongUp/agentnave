@@ -154,7 +154,6 @@ fn preview_refuses(preview: bool, method: &str, path: &str) -> bool {
                         | "/app/update/check"
                         | "/app/rules/open"
                         | "/app/storage/open"
-                        | "/app/memory/dream/open-records"
                         | "/app/theme/system"
                         | "/app/theme/light"
                         | "/app/theme/dark"

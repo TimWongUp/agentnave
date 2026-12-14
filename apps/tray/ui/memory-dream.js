@@ -17,11 +17,14 @@
   let pollTimer = 0;
   let draft = null; // Pending { provider, account } while waiting for the user to pick a concrete model.
   let pendingRender = false;
+  let recordsOpen = false;
   let advancedOpen = false;
   let statusBox = null;
 
   const SPECIALIST_COMPLETED_RE = /^completed: promoted=(\d+) replaced=(\d+) retracted=(\d+) duplicates=(\d+) kept_in_log=(\d+) rejected=(\d+) \(scope=p-[0-9a-f]{24}\)$/;
   const SPECIALIST_RECOVERED_RE = /^completed: recovered_partial_commit \(scope=p-[0-9a-f]{24}\)$/;
+  const SCOPE_SUFFIX_RE = /\s*\(scope=p-[0-9a-f]{24}\)/g;
+  const ABS_PATH_RE = /(?:\/[A-Za-z0-9._-]+){2,}|[A-Za-z]:\\[^\s]+/g;
 
   function say(text, bad = false) {
     const notice = $("notice");
@@ -210,12 +213,11 @@
     }
   }
 
-  async function openRecords() {
-    if (busy) return;
-    try {
-      await post("/app/memory/dream/open-records", {});
-    } catch (err) {
-      say(err.message || L("无法打开整理记录", "Could not open records"), true);
+  function toggleRecords() {
+    recordsOpen = !recordsOpen;
+    if (statusBox && data) {
+      const disabled = busy || Boolean(data.error);
+      renderStatusSection(disabled, inspectTarget(schedule()));
     }
   }
 
@@ -390,6 +392,15 @@
     return rows;
   }
 
+  function sanitizeText(text) {
+    if (typeof text !== "string") return "";
+    return text
+      .replace(SCOPE_SUFFIX_RE, "")
+      .replace(ABS_PATH_RE, "")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+  }
+
   function isChangedItem(item) {
     if (!item || item.status !== "completed") return false;
     const raw = typeof item.summary === "string" ? item.summary : "";
@@ -397,8 +408,16 @@
     return true;
   }
 
-  function formatChangedItem(item) {
-    const name = item.bot == null ? L("通用记忆", "General memory") : (data.names?.[item.bot] || item.bot);
+  function isProblemItem(item) {
+    return Boolean(item && (item.status === "failed" || item.status === "conflict" || item.status === "unknown"));
+  }
+
+  function itemName(item) {
+    if (item.bot == null) return L("通用记忆", "General memory");
+    return data?.names?.[item.bot] || L("专业员工", "Specialist");
+  }
+
+  function formatItemDetail(item) {
     const raw = typeof item.summary === "string" ? item.summary.trim() : "";
     if (item.bot != null) {
       const m = raw.match(SPECIALIST_COMPLETED_RE);
@@ -408,14 +427,24 @@
         if (promoted) parts.push(L(`新增方法 ${promoted} 条`, `${promoted} promoted`));
         if (replaced) parts.push(L(`替换方法 ${replaced} 条`, `${replaced} replaced`));
         if (retracted) parts.push(L(`撤销方法 ${retracted} 条`, `${retracted} retracted`));
-        const detail = parts.length ? parts.join(L("，", ", ")) : L("已更新方法", "methods updated");
-        return `${name}${L("：", ": ")}${detail}`;
+        return parts.length ? parts.join(L("，", ", ")) : L("已更新方法", "methods updated");
       }
       if (SPECIALIST_RECOVERED_RE.test(raw)) {
-        return `${name}${L("：", ": ")}${L("已恢复写入", "recovered commit")}`;
+        return L("已恢复写入", "recovered commit");
       }
     }
-    return raw ? `${name}${L("：", ": ")}${raw}` : name;
+    const clean = sanitizeText(raw);
+    if (clean) return clean;
+    if (item.status === "failed") return L("整理失败", "failed");
+    if (item.status === "conflict") return L("有冲突", "conflict");
+    if (item.status === "unknown") return L("结果未知", "unknown");
+    return "";
+  }
+
+  function formatChangedItem(item) {
+    const name = itemName(item);
+    const detail = formatItemDetail(item);
+    return detail ? `${name}${L("：", ": ")}${detail}` : name;
   }
 
   function effectiveRun() {
@@ -430,13 +459,74 @@
   function lastProblem(last) {
     if (!last || data?.running || last.state === "running") return null;
     if (last.state === "interrupted") return L(`${last.day || ""} 整理中断，部分结果未知`, `${last.day || ""} interrupted; some results unknown`).trim();
-    if (last.error) return last.error;
-    const bad = Array.isArray(last.items)
-      ? last.items.find((it) => it.status === "failed" || it.status === "conflict" || it.status === "unknown")
-      : null;
+    if (last.error) return sanitizeText(last.error);
+    const bad = Array.isArray(last.items) ? last.items.find(isProblemItem) : null;
     if (!bad) return null;
-    const name = bad.bot == null ? L("通用记忆", "General memory") : (data.names?.[bad.bot] || bad.bot);
-    return bad.summary ? `${name}${L("：", ": ")}${bad.summary}` : `${name}${L("整理未完成", " failed")}`;
+    const name = itemName(bad);
+    const detail = formatItemDetail(bad);
+    return detail ? `${name}${L("：", ": ")}${detail}` : `${name}${L("整理未完成", " failed")}`;
+  }
+
+  function formatRecordTime(rec) {
+    const raw = rec?.finished_at || rec?.started_at;
+    if (typeof raw === "string" && raw) {
+      const dt = new Date(raw);
+      if (!Number.isNaN(dt.getTime())) {
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+      }
+    }
+    return rec?.day || "";
+  }
+
+  function recordOutcomeLabel(rec) {
+    if (!rec) return "";
+    if (rec.state === "running") return L("进行中", "Running");
+    if (rec.state === "interrupted") return L("中断", "Interrupted");
+    if (rec.error) return L("失败", "Failed");
+    const items = Array.isArray(rec.items) ? rec.items : [];
+    if (items.some(isProblemItem)) {
+      return items.some((i) => i.status === "conflict") ? L("有冲突", "Conflict") : L("失败", "Failed");
+    }
+    if (items.some(isChangedItem)) return L("有变化", "Updated");
+    return L("无变化", "No changes");
+  }
+
+  function recentRecords() {
+    const list = [];
+    const eff = effectiveRun();
+    const last = data?.last || null;
+    const same = last && eff && JSON.stringify(last) === JSON.stringify(eff);
+    if (last && !same) list.push(last);
+    if (eff) list.push(eff);
+    return list;
+  }
+
+  function recordsPanel() {
+    const records = recentRecords();
+    if (!records.length) {
+      return h("div.s-row.dream-records-panel", {},
+        h("span.s-muted.dream-note", {}, L("还没有整理记录", "No organization records yet")));
+    }
+    return h("div.s-row.is-stack.dream-records-panel", {},
+      ...records.map((rec) => {
+        const when = formatRecordTime(rec);
+        const trigger = rec.trigger === "manual" ? L("手动", "Manual") : L("自动", "Auto");
+        const outcome = recordOutcomeLabel(rec);
+        const meta = [when, trigger, outcome].filter(Boolean).join(" · ");
+        const lines = [];
+        if (rec.error) {
+          lines.push(h("div.dream-record-line.is-bad", {}, sanitizeText(rec.error)));
+        } else {
+          const items = (Array.isArray(rec.items) ? rec.items : []).filter((i) => isChangedItem(i) || isProblemItem(i));
+          for (const item of items) {
+            lines.push(h(`div.dream-record-line${isProblemItem(item) ? ".is-bad" : ""}`, {}, formatChangedItem(item)));
+          }
+        }
+        return h("div.dream-record-entry", {},
+          h("div.dream-record-meta", {}, meta),
+          ...lines);
+      }));
   }
 
   function summaryText() {
@@ -452,8 +542,11 @@
   function statusRows(disabled, target) {
     const running = Boolean(data?.running || data?.last?.state === "running");
     const text = summaryText();
-    const recordsBtn = h("button.dream-records-btn", { type: "button", disabled: busy }, L("记录", "Records"));
-    recordsBtn.addEventListener("click", () => void openRecords());
+    const recordsBtn = h("button.dream-records-btn", {
+      type: "button",
+      "aria-expanded": String(recordsOpen),
+    }, recordsOpen ? L("收起记录", "Hide records") : L("记录", "Records"));
+    recordsBtn.addEventListener("click", toggleRecords);
 
     const rows = [
       h("div.s-row", {},
@@ -467,6 +560,10 @@
         h("span.dream-note.is-bad", { role: "status", title: problem }, problem)));
     }
 
+    if (recordsOpen) {
+      rows.push(recordsPanel());
+    }
+
     const runBtn = h("button.dream-run-btn", {
       type: "button",
       disabled: disabled || running || Boolean(draft) || !target.runnable,
@@ -475,9 +572,7 @@
 
     const fold = h("details.s-fold.dream-advanced", {},
       h("summary", {}, L("高级", "Advanced")),
-      h("div.dream-advanced-row", {},
-        h("span.s-muted", {}, L("手动触发一次当前整理（跳过空闲等待）", "Run once now (skips idle wait)")),
-        runBtn));
+      h("div.dream-advanced-row", {}, runBtn));
     fold.open = advancedOpen;
     fold.addEventListener("toggle", () => { advancedOpen = fold.open; });
     rows.push(h("div.s-row.is-stack", {}, fold));
