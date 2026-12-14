@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts import prune_releases as prune  # noqa: E402
+
+
+def release(tag: str, identifier: object = None, **flags: object) -> dict[str, object]:
+    value: dict[str, object] = {"tag_name": tag, "draft": False, "prerelease": False, **flags}
+    value["id"] = identifier if identifier is not None else abs(hash(tag)) % 10**9 + 1
+    return value
+
+
+def tags(releases: list[Mapping[str, object]]) -> list[object]:
+    return [item["tag_name"] for item in releases]
+
+
+def test_keeps_everything_up_to_keep() -> None:
+    releases = [release(f"v1.{minor}.0") for minor in range(5)]
+    assert prune.select_releases_to_prune(releases) == []
+
+
+def test_prunes_oldest_by_semver_not_text() -> None:
+    releases = [release(f"v1.{minor}.0") for minor in range(1, 12)]
+    # Text order would put v1.9.0 above v1.10.0 and v1.11.0.
+    assert tags(prune.select_releases_to_prune(releases)) == [
+        "v1.6.0",
+        "v1.5.0",
+        "v1.4.0",
+        "v1.3.0",
+        "v1.2.0",
+        "v1.1.0",
+    ]
+
+
+def test_never_prunes_drafts_prereleases_other_tags_or_protected() -> None:
+    releases = [
+        *(release(f"v2.{minor}.0") for minor in range(5)),
+        release("v1.0.0"),
+        release("v1.1.0"),  # the current Latest, though past the newest five
+        release("v1.2.0"),  # this run's RELEASE_TAG
+        release("v0.9.0", draft=True),
+        release("v0.8.0", prerelease=True),
+        release("v0.7.0-rc.1"),
+        release("v01.2.3"),
+        release("nightly"),
+        release("v0.6.0", draft=None),
+    ]
+    pruned = prune.select_releases_to_prune(releases, protected_tags=("v1.1.0", "v1.2.0"))
+    # Protected tags past the cut keep their place; the five newest are untouched.
+    assert tags(pruned) == ["v1.0.0"]
+
+
+def test_duplicate_or_missing_ids_are_safe() -> None:
+    releases = [
+        *(release(f"v3.{minor}.0", minor + 100) for minor in range(5)),
+        release("v2.0.0", 7),
+        release("v2.0.0", 7),  # pages overlapping while releases change
+        {"tag_name": "v1.9.0", "draft": False, "prerelease": False},
+        release("v1.8.0", "12"),
+        release("v1.7.0", True),
+        release("v1.6.0", 9),
+    ]
+    pruned = prune.select_releases_to_prune(releases)
+    assert [(item["tag_name"], item["id"]) for item in pruned] == [("v2.0.0", 7), ("v1.6.0", 9)]
+
+
+def test_keep_must_be_positive() -> None:
+    with pytest.raises(ValueError):
+        prune.select_releases_to_prune([], keep=0)
+    with pytest.raises(SystemExit):
+        prune.main(["--repo", "o/r", "--keep", "0"])
+
+
+@pytest.fixture
+def github(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    """A fake `gh` with seven stable releases on two pages; deleting v1.1.0 fails."""
+    calls: list[tuple[str, ...]] = []
+    pages = [
+        [release(f"v1.{minor}.0", minor + 1) for minor in range(4)],
+        [release(f"v1.{minor}.0", minor + 1) for minor in range(4, 7)],
+    ]
+
+    def gh(*args: str) -> str:
+        calls.append(args)
+        if args[:2] == ("api", "--paginate"):
+            return "\n".join(json.dumps(page) for page in pages)
+        if args[:3] == ("api", "--method", "DELETE") and args[3].endswith("/releases/2"):
+            raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
+        return ""
+
+    monkeypatch.setattr(prune, "gh", gh)
+    return calls
+
+
+def test_cli_deletes_only_release_objects_and_continues_after_a_failure(
+    github: list[tuple[str, ...]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert prune.main(["--repo", "o/r", "--keep", "3", "--protect", "v1.2.0", "--best-effort"]) == 0
+    deletes = [call for call in github if "DELETE" in call]
+    # v1.3.0, v1.1.0 (fails) and v1.0.0; v1.2.0 is protected.
+    assert deletes == [
+        ("api", "--method", "DELETE", "repos/o/r/releases/4"),
+        ("api", "--method", "DELETE", "repos/o/r/releases/2"),
+        ("api", "--method", "DELETE", "repos/o/r/releases/1"),
+    ]
+    assert not any("git/refs" in part for call in github for part in call)
+    err = capsys.readouterr().err
+    assert "v1.1.0" in err and "HTTP 502" in err
+
+
+def test_cli_fails_on_errors_without_best_effort(github: list[tuple[str, ...]]) -> None:
+    assert prune.main(["--repo", "o/r", "--keep", "3"]) == 1
+    assert len([call for call in github if "DELETE" in call]) == 4
+
+
+def test_cli_dry_run_deletes_nothing(
+    github: list[tuple[str, ...]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert prune.main(["--repo", "o/r", "--dry-run"]) == 0
+    assert not any("DELETE" in call for call in github)
+    assert capsys.readouterr().out.splitlines() == [
+        "would delete release v1.1.0 (2)",
+        "would delete release v1.0.0 (1)",
+    ]
+
+
+def test_cli_listing_failure_is_a_warning_with_best_effort(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def gh(*args: str) -> str:
+        raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 500")
+
+    monkeypatch.setattr(prune, "gh", gh)
+    assert prune.main(["--repo", "o/r", "--best-effort"]) == 0
+    assert "HTTP 500" in capsys.readouterr().err
+    assert prune.main(["--repo", "o/r"]) == 1

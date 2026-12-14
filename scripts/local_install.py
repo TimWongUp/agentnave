@@ -40,6 +40,8 @@ ROOT = Path(__file__).resolve().parent.parent
 LIVE_FRESH = 10
 RECEIPT_FRESH = 20
 BACKUP_GRACE = 7 * 24 * 60 * 60
+# Backups kept in all, the active recovery point (rollback.json) included.
+KEEP_BACKUPS = 2
 SCHEMA_FILES = (
     "src/agentnave/db.py",
     "src/agentnave/schema.sql",
@@ -637,7 +639,20 @@ def install(layout: Layout, ref: str, dogfood: bool, dry_run: bool) -> None:
                     file=sys.stderr,
                 )
             prepare_switch(layout, candidate, build, schema)
+        tidy_after_install(layout)
     show_status(layout)
+
+
+def tidy_after_install(layout: Layout) -> None:
+    """Retire unused slots and surplus backups; the install already succeeded either way."""
+    try:
+        slots = collect_slots(layout, False)
+        backups = collect_backups(layout, False)
+    except (OSError, InstallError) as exc:
+        print(f"警告：安装已完成，但清理旧槽位或备份失败：{exc}", file=sys.stderr)
+        return
+    if slots or backups:
+        print(f"已清理旧槽位 {slots} 与旧备份 {backups}", file=sys.stderr)
 
 
 def prepare_switch(layout: Layout, candidate: Path, build: Build, schema: list[str]) -> None:
@@ -987,20 +1002,27 @@ def collect_backups(layout: Layout, dry_run: bool) -> list[str]:
     record = recovery(layout)
     protected = record["directory"] if record else None
     cutoff = time.time() - BACKUP_GRACE
-    removed: list[str] = []
-    for path in sorted(layout.control.glob("backup-*")):
+    candidates: list[tuple[float, str, Path]] = []
+    for path in layout.control.glob("backup-*"):
         if (
             path.name == protected
             or not BACKUP_NAME.fullmatch(path.name)
             or path.is_symlink()
             or not path.is_dir()
-            or path.stat().st_mtime > cutoff
         ):
+            continue
+        candidates.append((path.stat().st_mtime, path.name, path))
+    # Newest first; the name breaks mtime ties so the same backups always stay.
+    candidates.sort(reverse=True)
+    room = KEEP_BACKUPS - (1 if record else 0)
+    removed: list[str] = []
+    for index, (mtime, name, path) in enumerate(candidates):
+        if index < room and mtime > cutoff:
             continue
         if not dry_run:
             shutil.rmtree(path)
-        removed.append(path.name)
-    return removed
+        removed.append(name)
+    return sorted(removed)
 
 
 def show_status(layout: Layout) -> None:

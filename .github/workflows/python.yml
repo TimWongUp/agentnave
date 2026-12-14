@@ -470,3 +470,17 @@ jobs:
             echo "Latest was ${now:-none}: giving the mark to $top"
             gh release edit "$top" --latest
           fi
+      # After Latest is settled: keep the newest five stable releases (their git tags stay). A
+      # failure here only warns, since the new release is already out.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Keep the newest five releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.release-metadata.outputs.tag }}
+        run: |
+          latest=$(gh api "repos/$GH_REPO/releases/latest" -q .tag_name 2>/dev/null || true)
+          python3 scripts/prune_releases.py --repo "$GH_REPO" --keep 5 --best-effort \
+            --protect "$RELEASE_TAG" ${latest:+--protect "$latest"}

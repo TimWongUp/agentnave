@@ -509,6 +509,127 @@ def test_cleanup_removes_only_expired_unreferenced_backups(
     assert pinned.exists() and recent.exists()
 
 
+def backups_at(
+    layout: local.Layout,
+    monkeypatch: pytest.MonkeyPatch,
+    ages: dict[str, float],
+    pinned: str | None,
+) -> None:
+    """Create backup directories `ages` seconds old, with `pinned` as the rollback point."""
+    layout.control.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for name, age in ages.items():
+        (layout.control / name).mkdir()
+        os.utime(layout.control / name, (now - age, now - age))
+    record = {"directory": pinned} if pinned else None
+
+    def recovery(layout: local.Layout) -> dict[str, str] | None:
+        return record
+
+    monkeypatch.setattr(local, "recovery", recovery)
+
+
+def test_collect_backups_keeps_the_rollback_point_and_the_newest_other_backup(
+    example: tuple[local.Layout, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout, _, _ = example
+    day = 24 * 60 * 60
+    backups_at(
+        layout,
+        monkeypatch,
+        # The pinned point is the oldest and expired; the others are all within the grace.
+        {"backup-pinned": 30 * day, "backup-a": 3 * day, "backup-b": 2 * day, "backup-c": day},
+        "backup-pinned",
+    )
+    (layout.control / "unrelated").mkdir()
+    (layout.control / "backup-Upper").mkdir()
+    (layout.control / "backup-link").symlink_to(layout.control / "backup-a")
+    (layout.control / "backup-file").write_text("")
+    before = sorted(path.name for path in layout.control.iterdir())
+
+    assert local.collect_backups(layout, True) == ["backup-a", "backup-b"]
+    assert sorted(path.name for path in layout.control.iterdir()) == before
+    assert local.collect_backups(layout, False) == ["backup-a", "backup-b"]
+    assert sorted(path.name for path in layout.control.iterdir()) == sorted(
+        set(before) - {"backup-a", "backup-b"}
+    )
+    assert (layout.control / "backup-link").is_symlink()
+
+
+@pytest.mark.parametrize(
+    ("pinned", "ages", "removed"),
+    [
+        (None, {"backup-a": 60, "backup-b": 30}, []),
+        ("backup-a", {"backup-a": 60, "backup-b": 30}, []),
+        (None, {"backup-a": 90, "backup-b": 60, "backup-c": 30}, ["backup-a"]),
+        # Equal mtimes: the name decides, so the same backups always stay.
+        (None, {"backup-a": 60, "backup-b": 60, "backup-c": 60}, ["backup-a"]),
+        # Expired backups go even with room left.
+        (None, {"backup-a": local.BACKUP_GRACE + 60}, ["backup-a"]),
+    ],
+)
+def test_collect_backups_limit(
+    example: tuple[local.Layout, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    pinned: str | None,
+    ages: dict[str, float],
+    removed: list[str],
+) -> None:
+    layout, _, _ = example
+    monkeypatch.setattr(local.time, "time", lambda: 2_000_000_000.0)
+    backups_at(layout, monkeypatch, ages, pinned)
+    assert local.collect_backups(layout, False) == removed
+    assert sorted(path.name for path in layout.control.iterdir()) == sorted(
+        set(ages) - set(removed)
+    )
+
+
+def test_install_retires_unused_slots_and_surplus_backups(
+    example: tuple[local.Layout, str, str], desktop: list[Path]
+) -> None:
+    layout, one, two = example
+    local.install(layout, one, False, False)
+    first = local.recovery(layout)
+    local.install(layout, two, False, False)
+    second = local.recovery(layout)
+    assert first and second
+    # Two backups in all: the new rollback point and the one before it.
+    assert (layout.control / first["directory"]).is_dir()
+    assert (layout.service / f"1.17.0+t{one}").is_dir()  # the rollback target stays
+    three = commit(layout.repo, "release", "build three")
+    git(layout.repo, "update-ref", "refs/remotes/origin/main", three)
+    local.install(layout, three, False, False)
+    third = local.recovery(layout)
+    assert third and third["before_version"] == f"1.17.0+t{two}"
+    assert not (layout.service / f"1.17.0+t{one}").exists()
+    assert (layout.service / f"1.17.0+t{two}").is_dir()
+    assert sorted(path.name for path in layout.control.glob("backup-*")) == sorted(
+        [second["directory"], third["directory"]]
+    )
+
+
+def test_install_succeeds_when_cleanup_fails(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    layout, one, two = example
+    local.install(layout, one, False, False)
+
+    def broken(layout: local.Layout, dry_run: bool) -> list[str]:
+        raise OSError("disk hiccup")
+
+    monkeypatch.setattr(local, "collect_backups", broken)
+    capsys.readouterr()
+    local.install(layout, two, False, False)
+    captured = capsys.readouterr()
+    assert "disk hiccup" in captured.err
+    assert json.loads(captured.out)["active_version"] == f"1.17.0+t{two}"
+    record = local.recovery(layout)
+    assert record and record["phase"] == "installed"
+
+
 def test_rollback_launcher_guard_checks_named_accounts_project_and_old_app_without_launcher(
     example: tuple[local.Layout, str, str],
     desktop: list[Path],
@@ -733,6 +854,9 @@ def test_consecutive_trials_keep_the_formal_recovery_point(
         assert status["before_version"] == f"1.17.0+t{one}"
         assert status["target"]["dogfood"] == f"{ref}@{ref[:7]}"
         assert "db_versions" not in status
+    # Installing the second trial retired the first trial's slot; the formal one stays pinned.
+    assert not (layout.service / f"1.17.0+t{first}").exists()
+    assert (layout.service / f"1.17.0+t{one}").is_dir()
     assert sorted(layout.control.glob("backup-*")) == backups
     assert tree(backup) == saved
     monkeypatch.setattr(local.Layout, "from_env", staticmethod(lambda: layout))
@@ -742,7 +866,7 @@ def test_consecutive_trials_keep_the_formal_recovery_point(
     capsys.readouterr()
     assert local.main(["cleanup"]) == 0
     cleaned = json.loads(capsys.readouterr().out)
-    assert cleaned["removed"] == [f"1.17.0+t{first}"]
+    assert cleaned["removed"] == []
     assert backup.name not in cleaned["backups"]
     assert tree(backup) == saved
 
@@ -778,7 +902,9 @@ def test_trial_goes_straight_to_a_merged_build_and_rolls_back_to_the_old_formal(
     if schema:
         assert record["schema_changes"] == [local.SCHEMA_FILES[0]]
         point = layout.control / record["directory"]
-        assert sorted(layout.control.glob("backup-*")) == sorted([*backups, point])
+        # KEEP_BACKUPS: the new point plus the newest older backup, the one taken before the trials.
+        assert len(backups) == 2
+        assert sorted(layout.control.glob("backup-*")) == sorted([backup, point])
         assert (point / "AgentNave.app/Contents/build").read_text() == one
         assert {k: v[0] for k, v in tree(point / "control").items()} == {
             k.removeprefix("control/"): v[0] for k, v in saved.items() if k.startswith("control/")
