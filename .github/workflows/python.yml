@@ -440,8 +440,8 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: publish-release-${{ github.sha }}
-      cancel-in-progress: false
+      group: publish-release
+      queue: max
     steps:
       - name: Publish, Latest only when newest
         env:
@@ -470,3 +470,19 @@ jobs:
             echo "Latest was ${now:-none}: giving the mark to $top"
             gh release edit "$top" --latest
           fi
+      # After Latest is settled: keep the newest five stable releases (their git tags stay) plus
+      # the v1.19.1 transition release required by docs/installation.md for <= v1.19.0 upgrades.
+      # Failures here only warn, since the new release is already published.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Keep the newest five releases
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.release-metadata.outputs.tag }}
+        run: |
+          python3 scripts/prune_releases.py --repo "$GH_REPO" --keep 5 --best-effort \
+            --protect-latest --protect="$RELEASE_TAG" --protect=v1.19.1

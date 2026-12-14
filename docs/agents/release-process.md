@@ -6,6 +6,7 @@
 
 - 发版完成标准：版本 PR 经独立评审并合入 `origin/main` → `.github/workflows/python.yml` 全绿 → tag 与带全部安装包、`latest.json` 的 GitHub Release 已公开（用户明确缩小范围除外）。
 - 严禁手动建/移 tag 或绕过 CI 手动发布 Release。
+- 发版公开并复查 `Latest` 后，`.github/workflows/python.yml` 自动只保留最近 5 个稳定 GitHub Release 与过渡版 `v1.19.1`（更早的只删 Release，保留 git tag）。
 - 发版提交须与本机正式版（`/Applications/AgentNave.app`）代码一致（版本元数据除外）；严禁在 `--dogfood` 试跑版状态下发版。安装或发布前须亲自实机检查托盘与设置页无报错。
 
 ## 版本 PR 同步清单（单 PR 内同步）
