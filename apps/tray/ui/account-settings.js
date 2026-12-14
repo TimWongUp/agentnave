@@ -278,8 +278,9 @@
     const { dialog, session, id } = login;
     login = null;
     closeTerminal(session);
-    if (dialog.open) dialog.close();
-    dialog.remove();
+    const gone = () => { dialog.remove(); };
+    if (dialog.open && globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog, gone);
+    else { if (dialog.open) dialog.close(); gone(); }
     void readState(id, true);
   }
 
@@ -379,8 +380,8 @@
     if (session != null) {
       closeTerminal(session);
     }
-    if (dialog.open) dialog.close();
-    dialog.remove();
+    if (dialog.open && globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog, () => dialog.remove());
+    else { if (dialog.open) dialog.close(); dialog.remove(); }
     if (account) {
       void readState(account.id, true);
       window.dispatchEvent(new CustomEvent("agentnave:accounts-changed", { detail: { account } }));

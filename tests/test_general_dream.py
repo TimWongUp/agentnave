@@ -270,10 +270,85 @@ def test_completed_digest_is_skipped_and_journaled_once(data: Path, memory: Path
 def test_lost_marker_does_not_duplicate_the_journal(data: Path, memory: Path) -> None:
     finish(_plan(data, memory, [_source()]), now=WHEN)
     (data / "dreams" / f"general-{DAY}.json").unlink()
+    (data / "dreams" / "general-state.json").unlink()
     plan = _plan(data, memory, [_source()])
     assert plan.state == "ready"
     assert finish(plan, now=WHEN).status == "completed"
     assert journal_path(data, DAY).read_text(encoding="utf-8").count("<!-- dream-digest:") == 1
+
+
+def test_per_session_incremental_skips_unchanged_and_reruns_modified(
+    data: Path, memory: Path
+) -> None:
+    from agentnave.general_dream import unprocessed_sources
+
+    s_a1 = _source("claude:a@11111111")
+    s_b1 = _source("claude:b@22222222")
+    p1 = _plan(data, memory, [s_a1])
+    assert [s.id for s in p1.sources] == ["claude:a@11111111"]
+    assert finish(p1, now=WHEN).status == "completed"
+
+    # Unchanged session A is skipped; only new session B is passed to the model.
+    assert [s.id for s in unprocessed_sources(data, DAY, [s_a1, s_b1])] == ["claude:b@22222222"]
+    p2 = _plan(data, memory, [s_a1, s_b1])
+    assert p2.state == "ready"
+    assert [s.id for s in p2.sources] == ["claude:b@22222222"]
+    assert "claude:a@11111111" not in p2.prompt
+    assert "claude:b@22222222" in p2.prompt
+    # Failed run does NOT mark session B as processed.
+    assert finish(p2, outcome="failed", now=WHEN).status == "failed"
+
+    p3 = _plan(data, memory, [s_a1, s_b1])
+    assert p3.state == "ready"
+    assert [s.id for s in p3.sources] == ["claude:b@22222222"]
+    assert finish(p3, now=WHEN).status == "completed"
+
+    # Both unchanged -> no_new_sources (zero model calls).
+    assert unprocessed_sources(data, DAY, [s_a1, s_b1]) == ()
+    assert _plan(data, memory, [s_a1, s_b1]).state == "no_new_sources"
+
+    # New turn of session A (newer user timestamp) is processed incrementally without resending B.
+    s_a2 = {**_source("claude:a@33333333"), "time": f"{DAY}T15:00:00Z"}
+    p4 = _plan(data, memory, [s_a2, s_b1])
+    assert p4.state == "ready"
+    assert [s.id for s in p4.sources] == ["claude:a@33333333"]
+    assert finish(p4, now=WHEN).status == "completed"
+
+
+def test_legacy_batch_marker_compatibility_without_state_file(data: Path, memory: Path) -> None:
+    s1 = _source("claude:legacy@aaaaaaaa")
+    finish(_plan(data, memory, [s1]), now=WHEN)
+    # Simulate upgrading from an older version that only had general-<day>.json.
+    (data / "dreams" / "general-state.json").unlink()
+    assert _plan(data, memory, [s1]).state == "no_new_sources"
+
+
+def test_state_compat_with_old_file_size_revision_and_mtime_fallback(
+    data: Path, memory: Path
+) -> None:
+    # Existing general-state.json entry from pre-fix build (old st_size-hashed suffix).
+    old = _source("codex:sess-1@d95b38a5")
+    finish(_plan(data, memory, [old]), now=WHEN)
+
+    # Same user timestamp with new revision hash (without st_size) -> still treated as processed.
+    same_turn = {**_source("codex:sess-1@a1b2c3d4")}
+    assert _plan(data, memory, [same_turn]).state == "no_new_sources"
+
+    # New user timestamp -> must run!
+    next_turn = {**_source("codex:sess-1@e5f60718"), "time": f"{DAY}T12:00:00+08:00"}
+    assert _plan(data, memory, [next_turn]).state == "ready"
+
+    # mtime-fallback source changing revision within the same timestamp is NOT ignored.
+    mtime_old = {
+        **_source("grok:g1@11111111"),
+        "locator": '{"time_source":"mtime"}',
+    }
+    finish(_plan(data, memory, [mtime_old]), now=WHEN)
+    mtime_grown = {
+        **_source("grok:g1@22222222"),
+        "locator": '{"time_source":"mtime"}',
+    }
+    assert _plan(data, memory, [mtime_grown]).state == "ready"
 
 
 def test_failed_run_records_failure_and_reruns(data: Path, memory: Path) -> None:

@@ -660,7 +660,7 @@ test("a flight under way stands still with the pause and goes on after it; a fol
     AN: { isHidden: () => false }, ResizeObserver: class { observe() {} }, reduceMotion: { matches: false }, el: { floor: {} },
     window: { addEventListener: (name, fn) => { listeners[name] = fn; } },
     document: { documentElement: { classList: { contains: name => classes.has(name) } } },
-    Element: class { animate() {} }, getComputedStyle: () => ({}), setTimeout: fn => timers.push(fn), h: () => token,
+    Element: class { animate() {} }, getComputedStyle: () => ({}), setTimeout: fn => timers.push(fn), clearTimeout() {}, h: () => token,
     ART: { warp: (_fig, kind) => warps.push(kind) }, FOLD_MS: 1, WALK_MS: 1, HOLD_MS: 1,
   });
   const box = { left: 0, top: 0, width: 10, height: 10 };
@@ -3080,4 +3080,133 @@ test("a desk tells finished, result unknown and failed apart", () => {
   assert.equal(context.deskMood({ status: "unknown" }, ctx).mood, "idle");
   assert.equal(word({ status: "failed" }), "上次失败");
   assert.equal(word({ status: "idle", activities: [{ kind: "private", status: "running" }] }), "私聊处理中");
+});
+
+test("office retires legacy bot rooms on restart and recovers from legacy bot-room URLs", async () => {
+  const stateSrc = readFileSync(`${__dirname}/../chat-state.js`, "utf8");
+  const chatSrc = readFileSync(`${__dirname}/../chat.js`, "utf8");
+  const routingSlice = stateSrc.slice(
+    stateSrc.indexOf("// ---------------------------------------------------------------- routing"),
+    stateSrc.indexOf("window.addEventListener(\"popstate\""),
+  );
+  const refreshSlice = chatSrc.slice(
+    chatSrc.indexOf("async function refresh()"),
+    chatSrc.indexOf("for (const link of document.querySelectorAll"),
+  );
+
+  function boot({ pathname = "/chat/", search = "", hash = "", narrow = false, routes = {} } = {}) {
+    const requests = [];
+    const replaced = [];
+    const rendered = [];
+    const blanks = [];
+    const location = { pathname, search, hash };
+    const history = {
+      replaceState(_s, _t, url) {
+        replaced.push(url);
+        const parsed = new URL(url, "http://agentnave.localhost");
+        location.pathname = parsed.pathname;
+        location.search = parsed.search;
+        location.hash = parsed.hash;
+      },
+      pushState() {},
+    };
+    const context = vm.createContext({
+      AN: { providerHealth: { refresh() {} }, voice: { ingest() {} } },
+      URLSearchParams,
+      location,
+      history,
+      narrow: { matches: narrow },
+      el: { app: { dataset: {} }, banner: { hidden: true } },
+      document: { documentElement: { lang: "zh-CN" }, getElementById: () => null },
+      state: {
+        groupsData: [], projects: [], sidebar: null, selected: null, auto: true,
+        hashKey: null, focused: false, loaded: null, chat: null, ctx: null,
+        chatKey: null, listKey: null, ready: false, refreshing: false, again: false,
+        locate: null, wantIsolated: null, drawer: { kind: "all" }, convOpen: false,
+      },
+      ChatTerminal: {
+        refresh: async () => {},
+        pending: () => [],
+        follow: (id) => id,
+        pendingId: () => null,
+        displayState: () => null,
+        consumeOpen: () => false,
+      },
+      ART: { version: () => 1 },
+      href: (path) => path,
+      L: (zh) => zh,
+      setText() {},
+      tickOf: () => 1,
+      timeDriven: () => false,
+      renderList() {},
+      showBlank(kind) { blanks.push(kind); },
+      renderAll(chat) { rendered.push(chat.group); },
+      ingest() {},
+      applyHash() {},
+      setCollapsed() {},
+      queueMicrotask: (fn) => Promise.resolve().then(fn),
+      load: async (path) => {
+        requests.push(path);
+        const value = routes[path];
+        if (!value) throw Object.assign(new Error("404"), { status: 404 });
+        return typeof value === "function" ? value() : value;
+      },
+      loadOffice: async (selected) => {
+        const path = `/app/chats/${encodeURIComponent(selected)}`;
+        requests.push(path);
+        const value = routes[path];
+        if (!value) throw Object.assign(new Error("404"), { status: 404 });
+        return typeof value === "function" ? value() : value;
+      },
+      Date,
+    });
+    vm.runInContext(routingSlice, context);
+    vm.runInContext(refreshSlice, context);
+    return { context, requests, replaced, rendered, blanks, location };
+  }
+
+  const normalGroup = { group: "ws-normal", host: "claude", label: "Claude Code" };
+  const botRoomGroup = { group: "ws-bot-room", host: "bot-room", label: "Bot 房间" };
+  const normalChat = { group: "ws-normal", host: "claude", label: "Claude Code", desks: [], rooms: [], messages: [] };
+  const baseRoutes = {
+    "/app/chats": { groups: [botRoomGroup, normalGroup], projects: [], sidebar: null },
+    "/app/chats/ws-normal": normalChat,
+    "/app/chats/ws-bot-room": { group: "ws-bot-room", host: "bot-room", desks: [], rooms: [], messages: [] },
+    "/app/chats/ws-bot-room-old": { group: "ws-bot-room-old", host: "bot-room", desks: [], rooms: [], messages: [] },
+  };
+
+  // 1. Legacy ?botRoom=dm-steward#conv:old link on restart: strips param + hash, never fetches /app/bots, opens normal workspace.
+  const fromQuery = boot({ search: "?botRoom=dm-steward&mock=1", hash: "#conv:old", routes: baseRoutes });
+  fromQuery.context.sync();
+  await fromQuery.context.refresh();
+  assert.deepEqual(fromQuery.replaced, ["/chat/?mock=1"]);
+  assert.equal(fromQuery.context.state.hashKey, null);
+  assert.deepEqual(Array.from(fromQuery.context.state.groupsData, (g) => g.group), ["ws-normal"]);
+  assert.deepEqual(fromQuery.rendered, ["ws-normal"]);
+  assert.equal(fromQuery.requests.some((r) => r.startsWith("/app/bots") || r.includes("ws-bot-room")), false);
+
+  // 2. Legacy /chat/botroom-squad prefix URL on narrow screen: strips to /chat/ and stays on list view.
+  const fromPrefix = boot({ pathname: "/chat/botroom-squad", narrow: true, routes: baseRoutes });
+  fromPrefix.context.sync();
+  await fromPrefix.context.refresh();
+  assert.deepEqual(fromPrefix.replaced, ["/chat/"]);
+  assert.equal(fromPrefix.context.state.selected, null);
+  assert.equal(fromPrefix.context.el.app.dataset.view, "list");
+  assert.deepEqual(fromPrefix.rendered, []);
+
+  // 3. Direct legacy workspace URL present in /app/chats with host === "bot-room": never fetches its office, redirects to /chat/ and opens normal workspace.
+  const fromListedWs = boot({ pathname: "/chat/ws-bot-room", routes: baseRoutes });
+  fromListedWs.context.sync();
+  await fromListedWs.context.refresh();
+  assert.deepEqual(fromListedWs.replaced, ["/chat/"]);
+  assert.deepEqual(fromListedWs.rendered, ["ws-normal"]);
+  assert.equal(fromListedWs.requests.includes("/app/chats/ws-bot-room"), false);
+
+  // 4. Direct legacy workspace URL absent from /app/chats whose loadOffice returns host === "bot-room": refuses to render, resets to /chat/, and recovers to normal workspace.
+  const fromUnlistedWs = boot({ pathname: "/chat/ws-bot-room-old", routes: baseRoutes });
+  fromUnlistedWs.context.sync();
+  await fromUnlistedWs.context.refresh();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(fromUnlistedWs.replaced, ["/chat/"]);
+  assert.deepEqual(fromUnlistedWs.rendered, ["ws-normal"]);
 });

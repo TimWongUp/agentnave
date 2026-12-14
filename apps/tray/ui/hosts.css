@@ -19,11 +19,11 @@ button.sum-chip:hover:enabled { text-decoration: underline; }
 .host-head-act button { min-width: 96px; }
 .host-head-act .fine { font-size: 12px; color: var(--muted); text-align: right; }
 .host-readers { max-width: 104px; }
-.member-item-status.is-busy .member-status-dot { animation: an-pulse-dot 1.4s infinite var(--ease-inout); }
+.member-item-status.is-busy .member-status-dot { animation: an-pulse-dot 1.4s infinite var(--ease-loop); }
 .hc-status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .hc-status .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .hc-status.tone-run { color: var(--run); } .hc-status.tone-warn { color: var(--warn); } .hc-status.tone-bad { color: var(--bad); } .hc-status.tone-muted { color: var(--muted); }
-.hc-status.is-busy .dot { animation: an-pulse-dot 1.4s infinite var(--ease-inout); }
+.hc-status.is-busy .dot { animation: an-pulse-dot 1.4s infinite var(--ease-loop); }
 .host-row .host-text { min-width: 0; font-size: 13px; line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
 .host-row .host-text.dim { color: var(--muted); }
 .host-row .fine { font-size: 13px; color: var(--muted); }

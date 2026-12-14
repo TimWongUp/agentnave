@@ -913,8 +913,8 @@ async def wait(
             raise ToolError(str(exc)) from exc
     if wait_seconds == 1500 and not runtime.long_wait_enabled():
         raise ToolError(
-            "wait_seconds=1500 is only available in the Claude Code terminal interactive "
-            "session with background tasks enabled; use 0 or 270."
+            "wait_seconds=1500 is only available in sessions with background long waits enabled; "
+            "use 0 or 270."
         )
     request = wait_task_request()
     if request is not None and wait_seconds != 0:
@@ -946,7 +946,11 @@ async def finish_wait(
     await settle_follow_up(
         _conversations(ctx), payload, inbox=ids is None, manager_session_id=manager_session_id
     )
-    handles = {item["invocation_id"] for item in payload["updates"]} | set(payload["pending_ids"])
+    handles = (
+        {item["invocation_id"] for item in payload["updates"]}
+        | set(payload["pending_ids"])
+        | set(ids or ())
+    )
     if conflicts := await wait_conflicts(_conversations(ctx), handles):
         payload["file_conflicts"] = conflicts
     ctx.request_context.lifespan_context.refresh_inbox()

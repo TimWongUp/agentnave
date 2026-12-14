@@ -34,7 +34,13 @@ from agentnave.mcp_server import mcp
 from agentnave.native_prompts import NativePrompt
 from agentnave.transport import wait_delivery
 from agentnave.transport.wait_delivery import DEFAULT_WAIT_DELIVERY, budget_wait
-from agentnave.wait_guidance import TASK_ALREADY_WAITING, TASK_WAIT_AGAIN, TASK_WAIT_NEXT
+from agentnave.wait_guidance import (
+    TASK_ALREADY_WAITING,
+    TASK_FOREGROUND_WAIT_AGAIN,
+    TASK_FOREGROUND_WAIT_NEXT,
+    TASK_WAIT_AGAIN,
+    TASK_WAIT_NEXT,
+)
 from agentnave.wait_task_status import WaitScan, detect_language, status_message
 
 EXTENSION = "io.modelcontextprotocol/tasks"
@@ -915,3 +921,44 @@ async def test_cancelling_in_flight_tasks_get_does_not_drop_collected_result(
         payload = completed["result"]["structuredContent"]
         assert payload["updates"][0]["invocation_id"] == handle
         assert payload["updates"][0]["output"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_claude_disable_mcp_task_background_keeps_task_contract_with_foreground_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+    monkeypatch.setenv("DISABLE_MCP_TASK_BACKGROUND", "1")
+    tasks = _Tasks()
+    first, second = tmp_path / "first", tmp_path / "second"
+    async with _client(tasks) as client:
+        started = _data(
+            await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {"provider": "claude", "prompt": f"WAIT:{first}"},
+                        {"provider": "claude", "prompt": f"WAIT:{second}"},
+                    ],
+                    "cwd": str(tmp_path),
+                },
+            )
+        )
+        assert started["next"] == TASK_FOREGROUND_WAIT_NEXT
+        await client.call_tool("wait", {"seq": 1})
+        task_id = tasks.created[-1]["taskId"]
+        first.touch()
+        done = await _completed(client, task_id)
+        payload = done["result"]["structuredContent"]
+        assert payload["reason"] == "ready"
+        assert payload["all_finished"] is False
+        assert payload["next"] == f"{TASK_FOREGROUND_WAIT_AGAIN} Next wait: seq=2."
+        # Request-level cancel contract still works cleanly.
+        await client.call_tool("wait", {"seq": 2})
+        second_task_id = tasks.created[-1]["taskId"]
+        assert _strip(await _raw(client, "tasks/cancel", {"taskId": second_task_id})) == {}
+        assert (await _raw(client, "tasks/get", {"taskId": second_task_id}))[
+            "status"
+        ] == "cancelled"
+        second.touch()

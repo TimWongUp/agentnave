@@ -101,7 +101,6 @@ fn routes_serve_views_and_reject_everything_else() {
         "/chat/",
         "/chat/missing-group",
         "/chat/chat.js",
-        "/chat/chat-bot-rooms.js",
         "/chat/message-body.js",
         "/chat/office-settings.js",
         "/chat/chat-topics.js",
@@ -131,6 +130,7 @@ fn routes_serve_views_and_reject_everything_else() {
         reader.respond("/chat/").body,
         reader.respond("/chat/missing-group").body
     );
+    assert_eq!(reader.respond("/chat/chat-bot-rooms.js").status, 404);
     assert_eq!(
         reader.respond("/panel/common.js").body,
         reader.respond("/chat/common.js").body

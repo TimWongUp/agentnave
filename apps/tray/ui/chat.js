@@ -78,24 +78,50 @@ function setCollapsed(on) {
   el.app.removeAttribute("data-conv-peek");
   store(COLLAPSED_KEY, on ? "1" : null);
 }
-// An unfolded column slides in via interruptible WAAPI (zero forced reflow, safe when blurred).
+// An unfolded column slides in via interruptible WAAPI (zero forced reflow, safe when blurred). A fold
+// that is caught halfway turns around from where the panel is: the slide starts at its current place
+// and shortens by what is left of the way, and a fold over a slide in progress takes it over, so
+// nothing jumps back to a start.
 const panelSlides = new WeakMap();
-function slideIn(panel, offset = null) {
+function panelPose(panel) {
+  const cs = getComputedStyle(panel);
+  const m = cs.transform === "none" ? null : new DOMMatrixReadOnly(cs.transform);
+  return { x: m?.m41 ?? 0, opacity: Number(cs.opacity) };
+}
+function slideIn(panel, offset = null, open = true, atRest = false) {
   if (!panel || typeof panel.animate !== "function") return;
   const motion = globalThis.ANMotion;
   if (!motion?.visibleAndFocused?.()) return;
-  panelSlides.get(panel)?.cancel?.();
   const isRed = motion.reduced();
-  const fromX = offset ?? (panel.classList?.contains?.("conv") ? "100%" : "-100%");
-  const frames = isRed
-    ? [{ opacity: 0 }, { opacity: 1 }]
-    : [{ transform: `translate3d(${fromX}, 0, 0)`, opacity: 0.85 }, { transform: "translate3d(0, 0, 0)", opacity: 1 }];
-  const anim = panel.animate(frames, { duration: motion.ms("--dur-view", isRed ? 110 : 280), easing: isRed ? "linear" : motion.EASE_OUT });
+  const edge = offset ?? (panel.classList?.contains?.("conv") ? "100%" : "-100%");
+  const sign = String(edge).startsWith("-") ? -1 : 1;
+  const full = String(edge).endsWith("%") ? sign * panel.offsetWidth * (Math.abs(parseFloat(edge)) / 100) : parseFloat(edge);
+  const was = panelSlides.get(panel);
+  const pose = panelPose(panel);
+  // Halfway: some of the way travelled, not yet gone and not yet at rest.
+  const midway = pose.opacity > 0.02 && (pose.opacity < 0.98 || Math.abs(pose.x) > 1);
+  was?.cancel?.();
+  panelSlides.delete(panel);
+  const toward = (x, opacity) => ({ transform: `translate3d(${x}px, 0, 0)`, opacity });
+  let frames, left;
+  if (open) {
+    const from = midway ? pose : { x: full, opacity: isRed ? 0 : 0.85 };
+    left = Math.min(1, Math.abs(from.x) / (Math.abs(full) || 1) || 1);
+    frames = isRed ? [{ opacity: midway ? from.opacity : 0 }, { opacity: 1 }] : [toward(from.x, from.opacity), toward(0, 1)];
+  } else {
+    // Only a slide in progress needs taking over: a panel at rest folds by its stylesheet, unless it has none (atRest).
+    if (!midway && !atRest) return;
+    const at = midway ? pose : { x: 0, opacity: 1 };
+    left = 1 - Math.min(1, Math.abs(at.x) / (Math.abs(full) || 1));
+    frames = isRed ? [{ opacity: at.opacity }, { opacity: 0 }] : [toward(at.x, at.opacity), toward(full, 0)];
+  }
+  const base = open ? motion.ms("--dur-slide", isRed ? 110 : 280) : motion.ms("--dur-slide-out", isRed ? 90 : 220);
+  const anim = panel.animate(frames, { duration: Math.max(60, base * Math.max(0.25, left)), easing: isRed ? "linear" : motion.EASE_OUT });
   panelSlides.set(panel, anim);
 }
 el.convToggle.addEventListener("click", () => {
   setCollapsed(!state.convCollapsed);
-  if (!state.convCollapsed) slideIn(el.drawer);
+  slideIn(el.drawer, null, !state.convCollapsed);
   if (state.chat) renderAll(state.chat);
 });
 
@@ -116,7 +142,7 @@ function renderSideToggle() {
 }
 function toggleRailPeek(on) {
   setPeek("side", on);
-  if (on) slideIn(el.app.querySelector(".side"));
+  slideIn(el.app.querySelector(".side"), null, on);
   renderSideToggle();
 }
 el.sideToggle.addEventListener("click", () => {
@@ -125,7 +151,7 @@ el.sideToggle.addEventListener("click", () => {
   store(SIDE_COLLAPSED_KEY, state.sideCollapsed ? "1" : null);
   state.sidePeek = false;
   el.app.removeAttribute("data-side-peek");
-  if (!state.sideCollapsed) slideIn(el.app.querySelector(".side"));
+  slideIn(el.app.querySelector(".side"), null, !state.sideCollapsed);
   renderSideToggle();
 });
 renderSideToggle();
@@ -144,8 +170,6 @@ document.addEventListener("keydown", (e) => {
 sideColumn.addEventListener("click", (e) => {
   if (railMode() && state.sidePeek && e.target.closest?.(".gi")) toggleRailPeek(false);
 });
-// The conversation button belongs at the bar's right end, beside the theme switch.
-document.querySelector("header.bar .bar-end")?.append(el.convToggle);
 
 // A folded column slides over the office while the pointer is on its top-bar button or the window's
 // edge, and goes 300ms after the pointer and the focus have both left it. The saved fold is untouched.
@@ -377,8 +401,29 @@ function renderConv(c, ctx, forceMeasure = false) {
   const wasFolded = Boolean(el.drawer.classList?.contains?.("folded"));
   const wasVisible = Boolean(state.convVisible);
   state.convVisible = visible;
-  el.drawer.hidden = overlay.matches && !visible;
-  if (overlay.matches && wasHidden && !el.drawer.hidden) slideIn(el.drawer, "40px");
+  const leaving = overlay.matches && !visible && !wasHidden && !state.drawerLeaving && globalThis.ANMotion?.visibleAndFocused?.();
+  if (leaving) {
+    // The sliding conversation leaves the way it came, then goes out of the page; opened again on the way, it turns round.
+    state.drawerLeaving = true;
+    slideIn(el.drawer, "40px", false, true);
+    const run = panelSlides.get(el.drawer);
+    const gone = () => {
+      state.drawerLeaving = false;
+      el.drawer.style.pointerEvents = "";
+      if (overlay.matches && !state.convVisible) el.drawer.hidden = true;
+    };
+    if (run) {
+      el.drawer.style.pointerEvents = "none"; // the page behind takes clicks while it leaves
+      run.onfinish = gone;
+    } else gone();
+  } else if (!(overlay.matches && !visible && state.drawerLeaving)) {
+    el.drawer.hidden = overlay.matches && !visible;
+  }
+  if (overlay.matches && visible && (wasHidden || state.drawerLeaving)) {
+    state.drawerLeaving = false;
+    el.drawer.style.pointerEvents = "";
+    slideIn(el.drawer, "40px");
+  }
   const folded = !overlay.matches && state.convCollapsed;
   el.drawer.classList.toggle("folded", folded);
   // The fold button is in the top bar; the overlay has its own close button.
@@ -620,7 +665,7 @@ function renderTicker(c, ctx) {
   state.tickId = last.id;
   const { text } = eventText(last, ctx);
   el.tick.replaceChildren(h("time", {}, clock(last.time)), text);
-  globalThis.ANMotion?.reveal?.(el.tick, { dy: 4, duration: globalThis.ANMotion.ms("--dur-in", 180) });
+  globalThis.ANMotion?.reveal?.(el.tick, { dy: 4 });
   setAttr(el.tick, "title", `${fullTime(last.time)} ${text}`);
 }
 
@@ -782,14 +827,22 @@ async function refresh() {
     }
     el.banner.hidden = true;
     await ChatTerminal.refresh();
-    const bots = typeof ChatBotRooms !== "undefined" ? ChatBotRooms : null;
-    await bots?.refresh();
-    const groups = bots ? bots.agents(chats.groups) : chats.groups;
+    const allGroups = chats.groups || [];
+    const botRoomGroups = new Set(allGroups.filter((g) => g.host === "bot-room").map((g) => g.group));
+    const groups = allGroups.filter((g) => g.host !== "bot-room");
     state.projects = chats.projects || [];
     state.sidebar = typeof ChatGroups !== "undefined" && ChatGroups.normalizeSidebar
       ? ChatGroups.normalizeSidebar(chats.sidebar)
       : (chats.sidebar || null);
     state.groupsData = [...groups, ...ChatTerminal.pending()];
+    state.groupsLoaded = true;
+    if (state.selected && botRoomGroups.has(state.selected)) {
+      state.selected = null;
+      state.hashKey = null;
+      state.auto = !narrow.matches;
+      history.replaceState({}, "", href("/chat/"));
+      if (narrow.matches) el.app.dataset.view = "list";
+    }
     const followed = ChatTerminal.follow(state.selected);
     if (followed !== state.selected) {
       state.selected = followed;
@@ -802,7 +855,7 @@ async function refresh() {
     )
       state.selected = state.groupsData[0]?.group ?? null;
     if (!narrow.matches && state.selected) el.app.dataset.view = "chat";
-    const listKey = JSON.stringify([state.groupsData, state.projects, state.sidebar, state.selected, tickOf(), document.documentElement.lang, bots?.listKey()]);
+    const listKey = JSON.stringify([state.groupsData, state.projects, state.sidebar, state.selected, tickOf(), document.documentElement.lang]);
     if (listKey !== state.listKey) {
       state.listKey = listKey;
       renderList();
@@ -810,13 +863,6 @@ async function refresh() {
     if (typeof ChatGit !== "undefined") {
       ChatGit.observe?.(state.groupsData, ChatTerminal.all?.() || [], state.selected);
     }
-    const botRoom = bots?.roomIdOf(state.selected);
-    if (botRoom != null) {
-      await bots.show(botRoom);
-      state.ready = true;
-      return;
-    }
-    bots?.leave();
     if (!state.selected) {
       showBlank(groups.length ? "pick" : "nogroups");
       return;
@@ -832,6 +878,19 @@ async function refresh() {
       chat = await loadOffice(selected, focus);
       if (selected !== state.selected || hashKey !== state.hashKey) {
         state.again = true;
+        return;
+      }
+      if (chat.host === "bot-room") {
+        state.selected = narrow.matches ? null : (state.groupsData[0]?.group ?? null);
+        state.hashKey = null;
+        state.auto = !narrow.matches;
+        state.loaded = null;
+        state.chat = null;
+        state.chatKey = null;
+        el.app.dataset.view = !narrow.matches && state.selected ? "chat" : "list";
+        history.replaceState({}, "", href("/chat/"));
+        if (state.selected) state.again = true;
+        else showBlank(groups.length ? "pick" : "nogroups");
         return;
       }
     } catch (e) {

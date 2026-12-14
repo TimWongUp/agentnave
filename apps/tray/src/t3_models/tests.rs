@@ -85,6 +85,7 @@ fn whitelist_strips_private_auth_fields_and_filters_instances_models_and_options
                                 ]
                             },
                             {"id": "fastMode", "label": "Fast Mode", "type": "boolean"},
+                            {"id": "thinking", "label": "Thinking", "type": "boolean"},
                             {"id": "mode", "label": "Permission", "type": "select", "role": "reasoning", "options": [{"id": "bypass", "label": "Bypass"}]}
                         ]
                     }
@@ -92,7 +93,12 @@ fn whitelist_strips_private_auth_fields_and_filters_instances_models_and_options
                 {
                     "slug": "claude-old",
                     "name": "Claude Old",
-                    "isLegacy": true
+                    "isLegacy": true,
+                    "capabilities": {
+                        "optionDescriptors": [
+                            {"id": "thinking", "label": "Thinking", "type": "boolean"}
+                        ]
+                    }
                 }
             ]
         }),
@@ -133,6 +139,45 @@ fn whitelist_strips_private_auth_fields_and_filters_instances_models_and_options
                 {
                     "slug": "gemini-hidden",
                     "name": "Hidden Model"
+                }
+            ]
+        }),
+    );
+
+    // Pi instance using select `thinking` without role == "reasoning", plus forbidden `serviceTier`.
+    write_json(
+        &caches.join("pi.json"),
+        &json!({
+            "instanceId": "pi",
+            "driver": "pi",
+            "displayName": "Pi",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "checkedAt": "2026-11-24T09:45:00Z",
+            "models": [
+                {
+                    "slug": "google-ai-ultra/gemini-4-hydrogen",
+                    "name": "Gemini 4 Hydrogen",
+                    "capabilities": {
+                        "optionDescriptors": [
+                            {
+                                "id": "thinking",
+                                "label": "Thinking",
+                                "type": "select",
+                                "options": [
+                                    {"id": "low", "label": "Low"},
+                                    {"id": "xhigh", "label": "Extra High"}
+                                ]
+                            },
+                            {
+                                "id": "serviceTier",
+                                "label": "Speed",
+                                "type": "select",
+                                "options": [{"id": "fast", "label": "Fast"}]
+                            }
+                        ]
+                    }
                 }
             ]
         }),
@@ -203,7 +248,7 @@ fn whitelist_strips_private_auth_fields_and_filters_instances_models_and_options
 
     assert_eq!(out["detected"], true);
     let list = out["instances"].as_array().unwrap();
-    assert_eq!(list.len(), 4);
+    assert_eq!(list.len(), 5);
     let find = |id: &str| list.iter().find(|item| item["instance"] == id).unwrap();
 
     let claude = find("claudeAgent");
@@ -227,12 +272,28 @@ fn whitelist_strips_private_auth_fields_and_filters_instances_models_and_options
         })
     );
     assert_eq!(claude["models"][1]["legacy"], true);
+    assert!(claude["models"][1]["reasoning"].is_null());
 
     let agy = find("antigravity");
     assert_eq!(agy["available"], true);
     assert_eq!(agy["stale"], false);
     assert_eq!(agy["models"][0]["reasoning"]["id"], "thought_level");
     assert_eq!(agy["models"][1]["hidden"], true);
+
+    let pi = find("pi");
+    assert_eq!(pi["available"], true);
+    assert_eq!(pi["stale"], false);
+    assert_eq!(
+        pi["models"][0]["reasoning"],
+        json!({
+            "id": "thinking",
+            "label": "Thinking",
+            "options": [
+                {"value": "low", "label": "Low"},
+                {"value": "xhigh", "label": "Extra High"}
+            ]
+        })
+    );
 
     assert_eq!(find("grok")["available"], false);
     assert_eq!(find("grok")["stale"], false);

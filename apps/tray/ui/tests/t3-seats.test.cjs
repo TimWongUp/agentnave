@@ -958,18 +958,19 @@ test("picking the followed CLIs again goes back to following instead of saving a
   h.run('AN.settings.setBossMode(orchestration.bosses[2], "split")');
   assert.equal(chip("antigravity").attrs["aria-pressed"], "true");
 });
-test("a grok or pi saved in the boss choice before is dropped on load", async () => {
+test("a grok saved in the boss choice before is dropped on load while pi stays selectable", async () => {
   const h = makeHarness({
     t3State: { document: { ...SAVED_WORKER, enabled: true, bosses: ["codex", "grok", "pi"] }, error: null, t3: SAMPLE_T3 },
     orchestrationDoc: { version: 1, preset: "split" },
   });
   const group = (id, label) => `{ keys: ["${id}"], ids: ["${id}"], labels: ["${label}"], mark: "${id}" }`;
-  h.run(`orchestration.bosses = [${group("claude", "Claude Code")}, ${group("codex", "Codex")}, ${group("grok", "Grok")}];`);
+  h.run(`orchestration.bosses = [${group("claude", "Claude Code")}, ${group("codex", "Codex")}, ${group("grok", "Grok")}, ${group("pi", "Pi")}];`);
   h.run("bindAdvanced()");
   await h.t3((t) => t.load());
-  assert.deepEqual([...h.t3((t) => t.bosses())], ["codex"]);
+  assert.deepEqual([...h.t3((t) => t.bosses())], ["codex", "pi"]);
   assert.equal(h.t3((t) => t.changed()), false);
   assert.equal(h.find("t3/boss/grok"), null);
+  assert.equal(h.find("t3/boss/pi").attrs["aria-pressed"], "true");
 });
 
 test("a saved choice of grok alone stays an explicit empty choice, not following the orchestration page", async () => {

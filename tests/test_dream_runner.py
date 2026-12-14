@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import tomllib
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -44,8 +45,12 @@ def _always_installed(_self: object) -> bool:
     return True
 
 
+def _never_installed(_self: object) -> bool:
+    return False
+
+
 def _patch_sources(monkeypatch: pytest.MonkeyPatch, sources: list[dict[str, object]]) -> None:
-    def _fake_sources(_root: Path, _day: object) -> list[dict[str, object]]:
+    def _fake_sources(_root: Path, _day: object, **_kwargs: object) -> list[dict[str, object]]:
         return list(sources)
 
     monkeypatch.setattr(dream_mod, "dream_sources", _fake_sources)
@@ -68,6 +73,8 @@ def _install_fake_dream_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         "mode = mode_doc.get('mode', 'append_work')\n"
         "rec = {\n"
         "    'cwd': str(cwd),\n"
+        "    'argv': sys.argv[1:],\n"
+        "    'claude_config_dir': os.environ.get('CLAUDE_CONFIG_DIR'),\n"
         "    'prompt': prompt,\n"
         "    'mode': mode,\n"
         "    'tray_private_env': os.environ.get('AGENTNAVE_TRAY_PRIVATE_CLIENT'),\n"
@@ -226,16 +233,60 @@ def test_adapt_general_sources_distinguishes_same_day_new_turns(tmp_path: Path) 
 @pytest.mark.asyncio
 async def test_dream_plan_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _setup_dream_env(tmp_path, monkeypatch)
+    seen_calls: list[dict[str, object]] = []
+
+    def _capture_sources(
+        _root: Path,
+        _day: object,
+        *,
+        lookback_days: int = 0,
+        min_idle_seconds: int = 0,
+    ) -> list[dict[str, object]]:
+        seen_calls.append({"lookback_days": lookback_days, "min_idle_seconds": min_idle_seconds})
+        return []
+
+    monkeypatch.setattr(dream_mod, "dream_sources", _capture_sources)
 
     async with Client(mcp) as client:
+        # Empty sources -> empty plan (no general item scheduled, zero model calls).
         res = await client.call_tool("bot_memory_action", {"action": "dream_plan", "day": DAY})
         assert not res.is_error
-        assert _payload(res.structured_content) == {"items": [{"bot": None, "scope": "general"}]}
+        assert _payload(res.structured_content) == {"items": []}
+        assert seen_calls[-1] == {"lookback_days": 0, "min_idle_seconds": 0}
+
+        # With idle_minutes and lookback_days forwarded and one unprocessed source -> general item planned.
+        src_file = tmp_path / "plan-src.jsonl"
+        src_file.write_text("hello\n", encoding="utf-8")
+        _patch_sources(
+            monkeypatch,
+            [
+                {
+                    "id": "claude:plan-1",
+                    "path": str(src_file),
+                    "provider": "claude",
+                    "provenance": "user",
+                    "time": f"{DAY}T09:00:00+08:00",
+                }
+            ],
+        )
+        res_with_src = await client.call_tool(
+            "bot_memory_action",
+            {"action": "dream_plan", "day": DAY, "idle_minutes": 30, "lookback_days": 1},
+        )
+        assert not res_with_src.is_error
+        assert _payload(res_with_src.structured_content) == {
+            "items": [{"bot": None, "scope": "general"}]
+        }
 
         bad_day = await client.call_tool(
             "bot_memory_action", {"action": "dream_plan", "day": "2026-02-30"}
         )
         assert bad_day.is_error
+
+        bad_lookback = await client.call_tool(
+            "bot_memory_action", {"action": "dream_plan", "day": DAY, "lookback_days": 2}
+        )
+        assert bad_lookback.is_error
 
         monkeypatch.setenv("AGENTNAVE_PREVIEW", "1")
         preview_res = await client.call_tool(
@@ -318,7 +369,13 @@ async def test_dream_run_happy_path_duplicate_and_new_turn(
         assert inv_payload["restart_safe"] is True
         assert inv_payload.get("blockers", []) == []
 
-        # Repeating the same day with identical sources is skipped without calling the CLI again.
+        # Repeating the same day after assistant/tool output grows the JSONL file (same last user
+        # message timestamp) must NOT change revision or invoke the model again.
+        session_file.write_text(
+            '{"role":"user","text":"机密原文"}\n'
+            '{"role":"assistant","text":"长回复与工具日志，文件变大但没有新用户消息"}\n',
+            encoding="utf-8",
+        )
         dup = await client.call_tool(
             "bot_memory_action",
             {
@@ -786,6 +843,7 @@ async def test_specialist_dream_plan_run_retract_and_non_leaking_diary(
 ) -> None:
     data_dir, _mem_dir, trace_file, mode_file = _setup_dream_env(tmp_path, monkeypatch)
     bot, scope_key, fact_ids = _setup_v3_specialist(tmp_path, data_dir)
+    _patch_sources(monkeypatch, [])
 
     async with Client(mcp) as client:
         plan = _payload(
@@ -795,7 +853,6 @@ async def test_specialist_dream_plan_run_retract_and_non_leaking_diary(
         )
         assert plan == {
             "items": [
-                {"bot": None, "scope": "general"},
                 {"bot": "analyst", "scope": scope_key},
             ]
         }
@@ -1158,3 +1215,347 @@ async def test_dream_run_rejects_readonly_seat_upfront_and_releases_lock_on_sett
         )
         assert not ok_res.is_error
         assert _payload(ok_res.structured_content)["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_dream_run_direct_selection_without_seats_and_fake_cli_args(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir, mem_dir, trace_file, mode_file = _setup_dream_env(tmp_path, monkeypatch)
+    # Remove all seat files: direct dreaming must work with zero configured seats.
+    (data_dir / "decision-seats.json").unlink()
+    work_account_dir = tmp_path / "claude-work-home"
+    work_account_dir.mkdir()
+    (data_dir / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "work",
+                        "provider": "claude",
+                        "label": "Work Claude",
+                        "dir": str(work_account_dir),
+                        "managed": True,
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (data_dir / "members.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {
+                    "claude": {
+                        "models": {
+                            "claude-sonnet-4-5": {"efforts": ["low", "medium", "high"]},
+                            "claude-haiku-4-5": {"efforts": []},
+                        },
+                        "allowed_models": ["claude-sonnet-4-5", "claude-haiku-4-5"],
+                    }
+                },
+                "modes": {
+                    "task": {"claude": {"models": ["claude-sonnet-4-5", "claude-haiku-4-5"]}},
+                    "discussion": {},
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (data_dir / "permissions.json").write_text(
+        json.dumps({"version": 1, "clis": {"claude": "auto"}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    session_file = _make_session_file(
+        tmp_path, "direct.jsonl", '{"role":"user","text":"直选偏好"}\n'
+    )
+    _patch_sources(
+        monkeypatch,
+        [
+            {
+                "id": "claude:direct-1",
+                "path": str(session_file),
+                "provider": "claude",
+                "provenance": "user",
+                "time": "2026-12-14T10:00:00+08:00",
+            }
+        ],
+    )
+    bot, scope_key, fact_ids = _setup_v3_specialist(tmp_path, data_dir)
+
+    async with Client(mcp) as client:
+        # 1. General dream with direct provider + named account + model + effort (no seat).
+        gen_res = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": None,
+                "scope": "general",
+                "provider": "claude",
+                "account": "work",
+                "model": "claude-sonnet-4-5",
+                "effort": "high",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert not gen_res.is_error
+        assert _payload(gen_res.structured_content)["status"] == "completed"
+        assert "假数据项目进展" in (mem_dir / "work.md").read_text(encoding="utf-8")
+
+        traces = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
+        assert len(traces) == 1
+        argv = traces[0]["argv"]
+        assert "--model" in argv and argv[argv.index("--model") + 1] == "claude-sonnet-4-5"
+        assert "--effort" in argv and argv[argv.index("--effort") + 1] == "high"
+        assert "--permission-mode" in argv and argv[argv.index("--permission-mode") + 1] == "auto"
+        assert traces[0]["claude_config_dir"] == str(work_account_dir.resolve())
+
+        # 2. Specialist dream with direct provider + default account (None) + native default effort (None).
+        prepared = prepare_specialist_dream(bot, scope_key, day=DAY, data_root=data_dir)
+        assert prepared is not None
+        snap = prepared.snapshot
+        mode_file.write_text(
+            json.dumps(
+                {
+                    "mode": "specialist_json",
+                    "payload": {
+                        "bot": "analyst",
+                        "scope": scope_key,
+                        "expected_methods_sha": snap.methods_sha,
+                        "expected_logs_sha": snap.project_logs_sha,
+                        "proposals": [
+                            {
+                                "action": "promote",
+                                "text": "直选模型无工位也能稳定提炼员工经验并遵守只读建议协议",
+                                "sources": [
+                                    f"{scope_key}/{fact_ids[0]}",
+                                    f"{scope_key}/{fact_ids[1]}",
+                                ],
+                                "evidence": "test:direct-specialist",
+                                "applicability": "无工位配置下的所有仓库",
+                            }
+                        ],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        spec_res = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": "analyst",
+                "scope": scope_key,
+                "provider": "claude",
+                "account": None,
+                "model": "claude-sonnet-4-5",
+                "effort": None,
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert not spec_res.is_error
+        assert _payload(spec_res.structured_content)["status"] == "completed"
+        traces = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
+        assert len(traces) == 2
+        argv2 = traces[1]["argv"]
+        assert "--model" in argv2 and argv2[argv2.index("--model") + 1] == "claude-sonnet-4-5"
+        assert "--effort" not in argv2
+        assert traces[1]["claude_config_dir"] is None
+        assert len(bot_projects.read_methods(bot)[1]) == 1
+
+
+@pytest.mark.asyncio
+async def test_dream_run_direct_and_legacy_validation_no_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir, _mem_dir, trace_file, _mode_file = _setup_dream_env(tmp_path, monkeypatch)
+    (data_dir / "members.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {
+                    "claude": {
+                        "models": {
+                            "claude-sonnet-4-5": {"efforts": ["low", "medium", "high"]},
+                        },
+                        "allowed_models": ["claude-sonnet-4-5"],
+                    },
+                    "antigravity": {
+                        "models": {"gemini-3-pro": {"efforts": ["low", "medium"]}},
+                        "allowed_models": ["gemini-3-pro"],
+                    },
+                    "grok": {
+                        "models": {"grok-4": {"efforts": []}},
+                        "allowed_models": ["grok-4"],
+                    },
+                    "codex": {
+                        "models": {"gpt-5.4": {"efforts": ["medium", "high"]}},
+                        "allowed_models": ["gpt-5.4"],
+                    },
+                },
+                "modes": {
+                    "task": {
+                        "claude": {"models": ["claude-sonnet-4-5"]},
+                        "antigravity": {"models": ["gemini-3-pro"]},
+                        "grok": {"models": ["grok-4"]},
+                    },
+                    "discussion": {},
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    # Give legacy dream-seat a fallback and random_candidates=True to prove no fallback/randomization.
+    seats_path = data_dir / "decision-seats.json"
+    seats_doc = json.loads(seats_path.read_text(encoding="utf-8"))
+    seats_doc["random_candidates"] = True
+    seats_doc["seats"][0]["fallbacks"] = [{"provider": "grok", "model": "grok-4", "effort": ""}]
+    seats_path.write_text(json.dumps(seats_doc, ensure_ascii=False), encoding="utf-8")
+    _patch_sources(monkeypatch, [])
+
+    async with Client(mcp) as client:
+        # bot_memory_action stays hidden from public list_tools.
+        public_names = {tool.name for tool in (await client.list_tools()).tools}
+        assert "bot_memory_action" not in public_names
+
+        invalid_cases: list[dict[str, Any]] = [
+            {},  # no target at all
+            {"seat": "dream-seat", "provider": "claude"},  # mixed seat + provider
+            {"seat": "dream-seat", "model": "claude-sonnet-4-5"},  # mixed seat + model
+            {"seat": "dream-seat", "account": "work"},  # mixed seat + account
+            {"seat": "dream-seat", "effort": "low"},  # mixed seat + effort
+            {"provider": "claude"},  # missing model
+            {"model": "claude-sonnet-4-5"},  # missing provider
+            {"provider": "claude", "model": "*"},  # wildcard model
+            {"provider": "devin", "model": "devin-1"},  # retired provider
+            {"provider": "bogus", "model": "m1"},  # unknown provider
+            {"provider": "codex", "model": "gpt-5.4"},  # disabled in members.json
+            {"provider": "claude", "model": "claude-opus-4-6"},  # disallowed model
+            {"provider": "claude", "model": "claude-sonnet-4-5", "effort": "max"},  # bad effort
+            {"provider": "antigravity", "model": "gemini-3-pro", "effort": "high"},  # unsupported
+            {"provider": "claude", "account": "ghost", "model": "claude-sonnet-4-5"},  # missing acc
+            {"provider": "claude", "account": "default", "model": "claude-sonnet-4-5"},  # reserved
+            {"provider": "grok", "account": "work", "model": "grok-4"},  # no account support
+        ]
+        for extra in invalid_cases:
+            res = await client.call_tool(
+                "bot_memory_action",
+                {
+                    "action": "dream_run",
+                    "day": DAY,
+                    "bot": None,
+                    "scope": "general",
+                    "prefilter": False,
+                    "manager_session_id": "tray-dream",
+                    **extra,
+                },
+            )
+            assert res.is_error, f"Expected error for {extra!r}"
+
+        # Cooling-down primary target is rejected for both direct and legacy seat (no fallback!).
+        until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+        (data_dir / "provider-health.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "providers": {
+                        "claude": {
+                            "models": {"claude-sonnet-4-5": {"code": "quota", "until": until}}
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        direct_cool = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": None,
+                "scope": "general",
+                "provider": "claude",
+                "model": "claude-sonnet-4-5",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert direct_cool.is_error
+
+        legacy_cool = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": None,
+                "scope": "general",
+                "seat": "dream-seat",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert legacy_cool.is_error
+        (data_dir / "provider-health.json").unlink()
+
+        # Uninstalled CLI is rejected upfront.
+        monkeypatch.setattr(AdapterHooks, "is_installed", _never_installed)
+        uninstalled = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": None,
+                "scope": "general",
+                "provider": "claude",
+                "model": "claude-sonnet-4-5",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert uninstalled.is_error
+        monkeypatch.setattr(AdapterHooks, "is_installed", _always_installed)
+
+        # Preview and non-private channel guards still apply to valid direct selection.
+        monkeypatch.setenv("AGENTNAVE_PREVIEW", "1")
+        prev = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": None,
+                "scope": "general",
+                "provider": "claude",
+                "model": "claude-sonnet-4-5",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert prev.is_error
+        monkeypatch.delenv("AGENTNAVE_PREVIEW", raising=False)
+
+        monkeypatch.delenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", raising=False)
+        non_priv = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": None,
+                "scope": "general",
+                "provider": "claude",
+                "model": "claude-sonnet-4-5",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert non_priv.is_error
+        assert not trace_file.exists()

@@ -2362,6 +2362,30 @@ def test_t3_bosses_select_which_hosts_run_t3_orchestration(
     # Only the CLIs AgentNave recognises inside T3 can have T3 orchestration switched on.
     assert recognized == T3_BOSS_IDS
 
+    # T3 seat-pick records capture reasoning effort across effort, thinking, and thought_level IDs.
+    from agentnave import t3_seat_picks
+    from agentnave.t3_cache import InstanceModels
+    from agentnave.t3_seats import T3Candidate, T3Option
+
+    for option_id, expected in (
+        ("reasoningEffort", "high"),
+        ("thinking", "xhigh"),
+        ("thought_level", "medium"),
+    ):
+        cand = T3Candidate(
+            instance="pi",
+            model="google-ai-ultra/gemini-4-hydrogen",
+            options=[T3Option(id=option_id, value=expected)],
+        )
+        recorded = t3_seat_picks.seats(
+            [("worker-medium", "通用执行", "worker", [cand], [])],
+            "worker-medium",
+            [cand],
+            None,
+            lambda _c: InstanceModels(driver="pi", slugs=frozenset()),
+        )
+        assert recorded[0]["candidates"][0]["effort"] == expected
+
 
 def test_t3_cache_filtering_unknown_passthrough_path_safety_and_privacy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

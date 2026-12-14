@@ -1,6 +1,6 @@
 use super::run::{self, Backend, Job, Trigger};
-use super::store::{self, Schedule};
-use super::{CallFailure, due_day};
+use super::store::{self, Schedule, Target};
+use super::{AUTO_IDLE_MINUTES, CallFailure, auto_lookback_days};
 use crate::bots::BotRuntime;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::{Value, json};
@@ -16,62 +16,73 @@ fn day(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
 }
 
+fn seat_a() -> Target {
+    Target::Seat("seat-a".into())
+}
+
+fn direct(account: Option<&str>, effort: Option<&str>) -> Target {
+    Target::Direct {
+        provider: "claude".into(),
+        account: account.map(Into::into),
+        model: "opus".into(),
+        effort: effort.map(Into::into),
+    }
+}
+
 fn on(time: &str, since: &str) -> Schedule {
     Schedule {
         enabled: true,
         time: NaiveTime::parse_from_str(time, "%H:%M").unwrap(),
-        seat: Some("seat-a".into()),
+        target: Some(seat_a()),
         prefilter: false,
         since: Some(at(since)),
     }
 }
 
 #[test]
-fn only_the_latest_unrun_slot_since_the_schedule_took_effect_is_due() {
-    let schedule = on("23:30", "2026-12-01 10:00");
-    // Before today's time the slot is yesterday's; after it, today's.
-    assert_eq!(
-        due_day(at("2026-12-14 09:00"), &schedule, Some(day("2026-12-10"))),
-        Some(day("2026-12-13"))
-    );
-    assert_eq!(
-        due_day(at("2026-12-14 23:31"), &schedule, Some(day("2026-12-13"))),
-        Some(day("2026-12-14"))
-    );
-    assert_eq!(
-        due_day(at("2026-12-14 23:31"), &schedule, Some(day("2026-12-14"))),
-        None
-    );
-    // Turned on at 10:00 today: last night's slot is not a missed one.
-    let fresh = on("23:30", "2026-12-14 10:00");
-    assert_eq!(due_day(at("2026-12-14 11:00"), &fresh, None), None);
-    assert_eq!(
-        due_day(at("2026-12-14 23:30"), &fresh, None),
-        Some(day("2026-12-14"))
-    );
-    let off = Schedule {
-        enabled: false,
-        ..schedule
+fn auto_lookback_days_only_carries_yesterday_after_crossing_midnight() {
+    let same_day = on("23:30", "2026-12-14 10:00");
+    assert_eq!(auto_lookback_days(day("2026-12-14"), &same_day), 0);
+    assert_eq!(auto_lookback_days(day("2026-12-15"), &same_day), 1);
+
+    let no_since = Schedule {
+        since: None,
+        ..same_day
     };
-    assert_eq!(due_day(at("2026-12-14 23:31"), &off, None), None);
+    assert_eq!(auto_lookback_days(day("2026-12-15"), &no_since), 0);
 }
 
 #[test]
-fn settings_are_strict_and_moving_the_time_restarts_catch_up() {
+fn settings_are_strict_compatible_and_preserve_since_while_enabled() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     assert_eq!(store::read_schedule(root).unwrap(), Schedule::default());
     assert!(!Schedule::default().enabled && !Schedule::default().prefilter);
     for bad in [
-        json!({"version": 1, "enabled": true, "time": "23:30", "seat": null}),
+        json!({"version": 1, "enabled": true, "seat": null}),
         json!({"version": 1, "time": "7:30"}),
-        json!({"version": 1, "time": "23:30", "retry": true}),
-        json!({"version": 1, "time": "23:30", "seat": " a"}),
-        json!({"version": 2, "time": "23:30"}),
+        json!({"version": 1, "retry": true}),
+        json!({"version": 1, "seat": " a"}),
+        json!({"version": 2}),
     ] {
         assert!(store::validate(&bad).is_err(), "{bad}");
     }
-    let page = json!({"version": 1, "enabled": true, "time": "23:30", "seat": "seat-a", "prefilter": true});
+    // New minimal payload without `time` or `prefilter` is valid.
+    let minimal = store::validate(&json!({
+        "version": 1,
+        "enabled": true,
+        "provider": "claude",
+        "account": null,
+        "model": "opus",
+        "effort": null,
+    }))
+    .unwrap();
+    assert!(minimal.enabled);
+    assert!(!minimal.prefilter);
+
+    // Legacy payload with `time`, `prefilter`, `seat` remains compatible.
+    let page = json!({"version": 1, "enabled": true, "time": "23:30", "seat": "seat-a", "prefilter": true,
+        "provider": null, "account": null, "model": null, "effort": null});
     let first = store::validate(&page).unwrap();
     store::save_schedule(root, &first, at("2026-12-14 10:00")).unwrap();
     store::save_schedule(root, &first, at("2026-12-14 12:00")).unwrap();
@@ -79,13 +90,15 @@ fn settings_are_strict_and_moving_the_time_restarts_catch_up() {
     assert_eq!(saved.since, Some(at("2026-12-14 10:00")));
     assert!(saved.prefilter);
     assert_eq!(store::schedule_json(&saved), page);
-    let moved =
-        store::validate(&json!({"version": 1, "enabled": true, "time": "08:00", "seat": "seat-a"}))
-            .unwrap();
-    store::save_schedule(root, &moved, at("2026-12-14 12:00")).unwrap();
+
+    // Disabling clears `since`; re-enabling later records the new enable time.
+    let off = store::validate(&json!({"version": 1, "enabled": false, "seat": "seat-a"})).unwrap();
+    store::save_schedule(root, &off, at("2026-12-14 13:00")).unwrap();
+    assert_eq!(store::read_schedule(root).unwrap().since, None);
+    store::save_schedule(root, &first, at("2026-12-15 08:00")).unwrap();
     assert_eq!(
         store::read_schedule(root).unwrap().since,
-        Some(at("2026-12-14 12:00"))
+        Some(at("2026-12-15 08:00"))
     );
 }
 
@@ -93,7 +106,7 @@ struct Fake {
     replies: RefCell<VecDeque<Result<Value, CallFailure>>>,
     calls: RefCell<Vec<Value>>,
     blocked: Option<String>,
-    seat_missing: bool,
+    missing: Option<String>,
     waited: RefCell<usize>,
 }
 
@@ -103,7 +116,7 @@ impl Fake {
             replies: RefCell::new(replies.into()),
             calls: RefCell::new(Vec::new()),
             blocked: None,
-            seat_missing: false,
+            missing: None,
             waited: RefCell::new(0),
         }
     }
@@ -120,8 +133,8 @@ impl Backend for Fake {
     fn blocked(&self) -> Option<String> {
         self.blocked.clone()
     }
-    fn seat_missing(&self, _seat: &str) -> bool {
-        self.seat_missing
+    fn target_missing(&self, _target: &Target) -> Option<String> {
+        self.missing.clone()
     }
     fn wait_until_safe(&self) {
         *self.waited.borrow_mut() += 1;
@@ -131,14 +144,21 @@ impl Backend for Fake {
     }
 }
 
-fn job(root: &std::path::Path, consume: Option<NaiveDate>) -> Job<'_> {
+static SEAT_A: std::sync::LazyLock<Target> = std::sync::LazyLock::new(seat_a);
+
+fn job(root: &std::path::Path, idle_minutes: u32, lookback_days: u32) -> Job<'_> {
     Job {
         root,
         day: day("2026-12-14"),
-        seat: "seat-a",
+        target: &SEAT_A,
         prefilter: true,
-        trigger: Trigger::Auto,
-        consume,
+        trigger: if idle_minutes > 0 {
+            Trigger::Auto
+        } else {
+            Trigger::Manual
+        },
+        idle_minutes,
+        lookback_days,
     }
 }
 
@@ -164,26 +184,85 @@ fn a_run_asks_for_the_plan_then_runs_each_item_once_in_order() {
         Err(CallFailure::Rejected("范围已不存在".into())),
         Ok(json!({"status": "conflict", "summary": "档案已被改动"})),
     ]);
-    let record = run::run(&job(temp.path(), Some(day("2026-12-14"))), &fake);
+    let record = run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 1), &fake);
     assert_eq!(statuses(&record), ["completed", "failed", "conflict"]);
     assert_eq!(record["state"], "finished");
     assert_eq!(record["items"][1]["summary"], "范围已不存在");
     let calls = fake.calls.borrow();
     assert_eq!(
         calls[0],
-        json!({"action": "dream_plan", "day": "2026-12-14"})
+        json!({"action": "dream_plan", "day": "2026-12-14", "idle_minutes": 30, "lookback_days": 1})
     );
     assert_eq!(
         calls[2],
         json!({
             "action": "dream_run", "day": "2026-12-14", "bot": "video", "scope": "p-1",
             "seat": "seat-a", "prefilter": true, "manager_session_id": "tray-dream",
+            "idle_minutes": 30, "lookback_days": 1,
         })
     );
     assert_eq!(calls[1]["bot"], Value::Null);
     let runs = store::read_runs(temp.path()).unwrap();
     assert_eq!(runs["last"], record);
-    assert_eq!(store::auto_day(&runs), Some(day("2026-12-14")));
+    assert_eq!(runs["last_effective"], record);
+}
+
+#[test]
+fn empty_plan_and_no_change_runs_preserve_last_useful_result_while_errors_stay_visible() {
+    let temp = tempfile::tempdir().unwrap();
+    // 1. A real change sets both `last` and `last_effective`.
+    let fake_change = Fake::new(vec![
+        Ok(json!({"items": [{"bot": null, "scope": "general"}]})),
+        Ok(
+            json!({"status": "completed", "summary": "通用记忆 2026-12-14：1 个来源，work.md +2/-0。"}),
+        ),
+    ]);
+    let effective = run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 0), &fake_change);
+    let runs = store::read_runs(temp.path()).unwrap();
+    assert_eq!(runs["last"], effective);
+    assert_eq!(runs["last_effective"], effective);
+
+    // 2. An empty-plan background poll does NOT overwrite `last` or `last_effective`.
+    let fake_empty = Fake::new(vec![Ok(json!({"items": []}))]);
+    let empty_rec = run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 0), &fake_empty);
+    assert_eq!(empty_rec["items"].as_array().unwrap().len(), 0);
+    assert_eq!(fake_empty.calls.borrow().len(), 1);
+    let runs = store::read_runs(temp.path()).unwrap();
+    assert_eq!(runs["last"], effective);
+    assert_eq!(runs["last_effective"], effective);
+
+    // 3. A subsequent error stays visible in `last`, while `last_effective` is still preserved.
+    let fake_err = Fake::new(vec![Err(CallFailure::Rejected("服务不可用".into()))]);
+    let err_rec = run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 0), &fake_err);
+    assert!(err_rec["error"].as_str().unwrap().contains("服务不可用"));
+    let runs = store::read_runs(temp.path()).unwrap();
+    assert_eq!(runs["last"], err_rec);
+    assert_eq!(runs["last_effective"], effective);
+
+    // 4. An automatic empty-plan poll does NOT wipe out the prior error or overwrite `last_effective`.
+    let fake_auto_empty = Fake::new(vec![Ok(json!({"items": []}))]);
+    run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 0), &fake_auto_empty);
+    let runs = store::read_runs(temp.path()).unwrap();
+    assert_eq!(runs["last"], err_rec);
+    assert_eq!(runs["last_effective"], effective);
+
+    // 5. A manual run with empty plan records `last` (no new items) while keeping `last_effective`.
+    let fake_manual_empty = Fake::new(vec![Ok(json!({"items": []}))]);
+    let manual_empty = run::run(&job(temp.path(), 0, 0), &fake_manual_empty);
+    assert_eq!(manual_empty["trigger"], "manual");
+    let runs = store::read_runs(temp.path()).unwrap();
+    assert_eq!(runs["last"], manual_empty);
+    assert_eq!(runs["last_effective"], effective);
+
+    // 6. An auto run that actually executes items with no changes updates `last` while keeping `last_effective`.
+    let fake_auto_nochange = Fake::new(vec![
+        Ok(json!({"items": [{"bot": null, "scope": "general"}]})),
+        Ok(json!({"status": "completed", "summary": "通用记忆 2026-12-14：1 个来源，没有改动。"})),
+    ]);
+    let auto_nochange = run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 0), &fake_auto_nochange);
+    let runs = store::read_runs(temp.path()).unwrap();
+    assert_eq!(runs["last"], auto_nochange);
+    assert_eq!(runs["last_effective"], effective);
 }
 
 #[test]
@@ -193,16 +272,11 @@ fn an_unknown_outcome_is_never_counted_as_done_and_stops_the_rest() {
         Ok(json!({"items": [{"bot": null, "scope": "general"}, {"bot": "video", "scope": "p-1"}]})),
         Err(CallFailure::Unknown("本地服务调用超时（7200 秒）".into())),
     ]);
-    let record = run::run(&job(temp.path(), Some(day("2026-12-14"))), &fake);
+    let record = run::run(&job(temp.path(), 0, 0), &fake);
     assert_eq!(statuses(&record), ["unknown", "not_run"]);
     assert_eq!(fake.calls.borrow().len(), 2);
     // The service may still be finishing: the run keeps its slot until the service is safe.
     assert_eq!(*fake.waited.borrow(), 1);
-    // The plan was accepted, so the scheduled day is used up and not run again on its own.
-    assert_eq!(
-        store::auto_day(&store::read_runs(temp.path()).unwrap()),
-        Some(day("2026-12-14"))
-    );
     std::fs::remove_file(temp.path().join("dream-runs.json")).unwrap();
     // A status outside the protocol is unknown too.
     let fake = Fake::new(vec![
@@ -210,21 +284,16 @@ fn an_unknown_outcome_is_never_counted_as_done_and_stops_the_rest() {
         Ok(json!({"status": "started"})),
     ]);
     assert_eq!(
-        statuses(&run::run(&job(temp.path(), None), &fake)),
+        statuses(&run::run(&job(temp.path(), 0, 0), &fake)),
         ["unknown"]
-    );
-    assert_eq!(
-        store::auto_day(&store::read_runs(temp.path()).unwrap()),
-        None
     );
 }
 
 #[test]
-fn a_bad_plan_a_draining_update_or_a_missing_seat_runs_nothing_and_keeps_the_day_due() {
+fn a_bad_plan_a_draining_update_or_a_missing_seat_runs_nothing() {
     let temp = tempfile::tempdir().unwrap();
-    let today = Some(day("2026-12-14"));
     let fake = Fake::new(vec![Err(CallFailure::Rejected("计划被拒".into()))]);
-    let record = run::run(&job(temp.path(), today), &fake);
+    let record = run::run(&job(temp.path(), 0, 0), &fake);
     assert!(record["error"].as_str().unwrap().contains("计划被拒"));
     for plan in [
         json!({"items": [{"bot": "steward", "scope": "p"}]}),
@@ -234,7 +303,7 @@ fn a_bad_plan_a_draining_update_or_a_missing_seat_runs_nothing_and_keeps_the_day
         json!({}),
     ] {
         let fake = Fake::new(vec![Ok(plan.clone())]);
-        let record = run::run(&job(temp.path(), today), &fake);
+        let record = run::run(&job(temp.path(), 0, 0), &fake);
         assert!(
             record["error"].as_str().unwrap().contains("格式不对"),
             "{plan}"
@@ -244,20 +313,14 @@ fn a_bad_plan_a_draining_update_or_a_missing_seat_runs_nothing_and_keeps_the_day
     let mut fake = Fake::new(vec![]);
     fake.blocked = Some("更新进行中".into());
     assert_eq!(
-        run::run(&job(temp.path(), today), &fake)["error"],
+        run::run(&job(temp.path(), 0, 0), &fake)["error"],
         "更新进行中"
     );
     let mut fake = Fake::new(vec![]);
-    fake.seat_missing = true;
-    let record = run::run(&job(temp.path(), Some(day("2026-12-14"))), &fake);
+    fake.missing = Some("原先选的工位已不可用".into());
+    let record = run::run(&job(temp.path(), 0, 0), &fake);
     assert!(record["error"].as_str().unwrap().contains("工位"));
     assert!(fake.calls.borrow().is_empty());
-    // Without an accepted plan the day stays due; the scheduler tries it again only after
-    // the next tray start, not every minute.
-    assert_eq!(
-        store::auto_day(&store::read_runs(temp.path()).unwrap()),
-        None
-    );
     assert_eq!(*fake.waited.borrow(), 0);
 }
 
@@ -302,7 +365,6 @@ fn a_run_left_running_by_a_gone_tray_reads_as_interrupted_with_unknown_items() {
     let runs = store::read_runs(temp.path()).unwrap();
     assert_eq!(runs["last"]["state"], "interrupted");
     assert_eq!(statuses(&runs["last"]), ["completed", "unknown", "unknown"]);
-    assert_eq!(store::auto_day(&runs), Some(day("2026-12-13")));
 }
 
 #[test]
@@ -373,4 +435,471 @@ for line in sys.stdin:
         Err(CallFailure::Unknown(_))
     ));
     runtime.shutdown_now();
+}
+
+#[test]
+fn a_direct_pick_is_flat_strict_and_never_mixed_with_a_seat() {
+    let base = json!({"version": 1, "enabled": true, "time": "23:30"});
+    let with = |extra: Value| {
+        let mut doc = base.clone();
+        for (key, value) in extra.as_object().unwrap() {
+            doc[key] = value.clone();
+        }
+        doc
+    };
+    for bad in [
+        json!({"seat": "seat-a", "provider": "claude", "model": "opus"}),
+        json!({"seat": "seat-a", "effort": "high"}),
+        json!({"provider": "claude"}),
+        json!({"model": "opus"}),
+        json!({"effort": "high", "account": "work"}),
+        json!({"provider": "nope", "model": "m"}),
+        json!({"provider": "pi", "account": "work", "model": "m"}),
+        json!({"provider": "claude", "model": "opus", "account": "default"}),
+        json!({"provider": "claude", "model": " opus"}),
+        json!({"provider": "claude", "model": "opus", "effort": ""}),
+        json!({"provider": "claude", "model": "opus", "permission": "full"}),
+        json!({"provider": "claude", "model": "opus", "path": "/bin/claude"}),
+    ] {
+        assert!(store::validate(&with(bad.clone())).is_err(), "{bad}");
+    }
+    // Nothing picked: it may be saved off, never on.
+    assert!(store::validate(&with(json!({"enabled": false}))).is_ok());
+    assert!(store::validate(&with(json!({"provider": null, "seat": null}))).is_err());
+    let picked = store::validate(&with(
+        json!({"provider": "claude", "model": "opus", "seat": null}),
+    ))
+    .unwrap();
+    assert_eq!(picked.target, Some(direct(None, None)));
+    let full = store::validate(&with(
+        json!({"provider": "claude", "account": "work", "model": "opus", "effort": "high"}),
+    ))
+    .unwrap();
+    assert_eq!(full.target, Some(direct(Some("work"), Some("high"))));
+}
+
+#[test]
+fn a_legacy_seat_schedule_reads_as_before_and_picking_anew_drops_the_seat() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    // A file written before direct picks existed.
+    std::fs::write(
+        root.join("dream-schedule.json"),
+        r#"{"version":1,"enabled":true,"time":"23:30","seat":"seat-a","prefilter":false,"since":"2026-12-01T10:00:00"}"#,
+    )
+    .unwrap();
+    let legacy = store::read_schedule(root).unwrap();
+    assert_eq!(legacy.target, Some(seat_a()));
+    let shown = store::schedule_json(&legacy);
+    assert_eq!(shown["seat"], "seat-a");
+    assert_eq!(shown["provider"], Value::Null);
+    let page = json!({"version": 1, "enabled": true, "time": "23:30", "seat": null,
+        "provider": "claude", "account": null, "model": "opus", "effort": "high"});
+    let next = store::validate(&page).unwrap();
+    store::save_schedule(root, &next, at("2026-12-14 12:00")).unwrap();
+    let raw: Value =
+        serde_json::from_slice(&std::fs::read(root.join("dream-schedule.json")).unwrap()).unwrap();
+    assert!(raw.get("seat").is_none(), "{raw}");
+    assert_eq!(raw["provider"], "claude");
+    assert_eq!(raw["account"], Value::Null);
+    assert_eq!(raw["model"], "opus");
+    assert_eq!(raw["effort"], "high");
+    // Same time and still on: catch-up keeps its start.
+    assert_eq!(raw["since"], "2026-12-01T10:00:00");
+    assert_eq!(
+        store::read_schedule(root).unwrap().target,
+        Some(direct(None, Some("high")))
+    );
+    let mut get = page.clone();
+    get.as_object_mut().unwrap().remove("seat");
+    get["prefilter"] = json!(false);
+    assert_eq!(
+        store::schedule_json(&store::read_schedule(root).unwrap()),
+        get
+    );
+}
+
+#[test]
+fn the_page_cannot_pick_a_new_seat_and_a_kept_one_must_still_be_there_to_turn_on() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let schedule = |enabled, target| Schedule {
+        enabled,
+        target: Some(target),
+        ..Schedule::default()
+    };
+    let other = Target::Seat("seat-b".into());
+    assert!(
+        super::save_problem(root, Some(&seat_a()), &schedule(false, other.clone()))
+            .unwrap()
+            .contains("不能再选工位")
+    );
+    assert!(super::save_problem(root, None, &schedule(false, seat_a())).is_some());
+    // Kept as it was: other fields still save; turning it on needs the seat to exist.
+    assert_eq!(
+        super::save_problem(root, Some(&seat_a()), &schedule(false, seat_a())),
+        None
+    );
+    assert!(
+        super::save_problem(root, Some(&seat_a()), &schedule(true, seat_a()))
+            .unwrap()
+            .contains("工位已不可用")
+    );
+    // An unchanged direct pick stays turn-off-able without asking any CLI...
+    let pick = direct(Some("work"), None);
+    assert_eq!(
+        super::save_problem_with(root, Some(&pick), &schedule(false, pick.clone()), || {
+            panic!("turning off an unchanged direct pick must not probe CLIs")
+        }),
+        None
+    );
+    // ...but turning it ON (false -> true) re-checks account and model catalog, rejecting invalid picks.
+    assert!(
+        super::save_problem_with(root, Some(&pick), &schedule(true, pick.clone()), || {
+            panic!("missing account should reject before probing CLIs")
+        })
+        .unwrap()
+        .contains("账号 work")
+    );
+    let default_pick = direct(None, None);
+    assert!(
+        super::save_problem_with(
+            root,
+            Some(&default_pick),
+            &schedule(true, default_pick.clone()),
+            || json!({"claude": {"installed": false, "models": []}}),
+        )
+        .unwrap()
+        .contains("未安装")
+    );
+    // Repairing an invalid saved pick by choosing a valid direct target succeeds.
+    assert_eq!(
+        super::save_problem_with(
+            root,
+            Some(&pick),
+            &schedule(true, default_pick.clone()),
+            || json!({"claude": {"installed": true, "models": [{"id": "opus"}]}}),
+        ),
+        None
+    );
+    // A new pick naming an account this machine does not have is refused before any probe.
+    assert!(
+        super::save_problem(root, Some(&seat_a()), &schedule(true, pick.clone()))
+            .unwrap()
+            .contains("账号 work")
+    );
+    assert!(super::target_missing(root, &pick).is_some());
+    assert_eq!(super::target_missing(root, &direct(None, None)), None);
+}
+
+#[test]
+fn a_direct_pick_must_be_in_the_loaded_catalog() {
+    use super::catalog::model_problem;
+    let detected = json!({
+        "claude": {"installed": true, "efforts": ["low", "medium", "high"], "models": [
+            {"id": "opus", "label": "Opus"},
+            {"id": "haiku", "label": "Haiku", "efforts": []},
+        ]},
+        "codex": {"installed": true, "error": "探测失败", "models": [], "efforts": []},
+        "grok": {"installed": false, "models": [{"id": "g"}]},
+    });
+    let members = json!({
+        "version": 1,
+        "modes": {
+            "task": {
+                "claude": {"models": [], "overrides": {"haiku": {"effort": "max"}}},
+                "codex": {"models": []},
+            },
+            "discussion": {},
+        },
+        "clis": {
+            "codex": {"models": {"gpt": {"efforts": ["xhigh"]}}, "allowed_models": ["gpt"]},
+            "claude": {"models": {"opus": {"efforts": ["low", "medium"]}}},
+        }
+    });
+    let check =
+        |provider, model, effort| model_problem(provider, model, effort, &detected, Some(&members));
+    assert_eq!(check("claude", "opus", None), None);
+    assert_eq!(check("claude", "opus", Some("low")), None);
+    assert_eq!(check("claude", "opus", Some("medium")), None);
+    // Non-empty `clis.<p>.models.<m>.efforts` restricts allowed levels (matching `members.py`).
+    assert!(
+        check("claude", "opus", Some("high"))
+            .unwrap()
+            .contains("推理档")
+    );
+    assert!(
+        check("claude", "opus", Some("max"))
+            .unwrap()
+            .contains("推理档")
+    );
+    // A model's own empty list replaces its CLI's; scene overrides are ignored (`scenario=False`).
+    assert!(check("claude", "haiku", Some("high")).is_some());
+    assert!(check("claude", "haiku", Some("max")).is_some());
+    assert!(check("claude", "sonnet", None).unwrap().contains("模型"));
+    // Without a listing the configured models stand in, within the CLI's allowed pool.
+    assert_eq!(check("codex", "gpt", Some("xhigh")), None);
+    assert!(check("codex", "other", None).is_some());
+    assert!(check("grok", "g", None).unwrap().contains("未安装"));
+    assert!(check("pi", "m", None).is_some());
+
+    // Disabled CLI in `members.json` (absent from both `task` and `discussion`) is rejected.
+    let disabled_codex = json!({
+        "version": 1,
+        "modes": {"task": {"claude": {"models": []}}, "discussion": {}},
+        "clis": {"codex": {"models": {"gpt": {}}}},
+    });
+    assert!(
+        model_problem("codex", "gpt", None, &detected, Some(&disabled_codex))
+            .unwrap()
+            .contains("未在应用里启用")
+    );
+    // When `members.json` is absent or has no `modes`, any installed CLI is allowed (no seats needed).
+    assert_eq!(
+        model_problem("claude", "opus", Some("high"), &detected, None),
+        None
+    );
+
+    // Explicit `allowed_models` restricts the pool; explicit `null` lifts legacy scene lists.
+    let mut pool = members.clone();
+    pool["clis"]["claude"]["allowed_models"] = json!(["opus"]);
+    assert!(model_problem("claude", "haiku", None, &detected, Some(&pool)).is_some());
+
+    // Legacy `modes.task.<p>.models` restricts models when `clis.<p>.allowed_models` is omitted.
+    let legacy_pool = json!({
+        "version": 1,
+        "modes": {"task": {"claude": {"models": ["opus"]}}, "discussion": {}},
+        "clis": {"claude": {"models": {"opus": {}}}},
+    });
+    assert_eq!(
+        model_problem("claude", "opus", None, &detected, Some(&legacy_pool)),
+        None
+    );
+    assert!(
+        model_problem("claude", "haiku", None, &detected, Some(&legacy_pool))
+            .unwrap()
+            .contains("模型")
+    );
+    let mut lifted = legacy_pool.clone();
+    lifted["clis"]["claude"]["allowed_models"] = Value::Null;
+    assert_eq!(
+        model_problem("claude", "haiku", None, &detected, Some(&lifted)),
+        None
+    );
+
+    // Without a listing, a model only an older scene list names is offered too (when CLI is enabled).
+    let mut scenes = members.clone();
+    scenes["modes"]["task"]
+        .as_object_mut()
+        .unwrap()
+        .remove("codex");
+    scenes["modes"]["discussion"] = json!({"codex": {"models": ["old"]}});
+    scenes["clis"]["codex"]
+        .as_object_mut()
+        .unwrap()
+        .remove("allowed_models");
+    assert_eq!(
+        model_problem("codex", "old", None, &detected, Some(&scenes)),
+        None
+    );
+    assert!(
+        model_problem("codex", "gpt", None, &detected, Some(&scenes))
+            .unwrap()
+            .contains("模型")
+    );
+
+    // A Codex model saved under its other name matches the listing, the pool and its restricted levels.
+    let gateway = json!({"codex": {"installed": true, "efforts": ["low"], "models": [
+        {"id": "codex/gpt-9", "aliases": ["gpt-9"], "efforts": ["high"]},
+    ]}});
+    let aliased = json!({"version": 1, "modes": {}, "clis": {"codex": {
+        "models": {"gpt-9": {"efforts": ["xhigh"]}}, "allowed_models": ["gpt-9"]}}});
+    for name in ["gpt-9", "codex/gpt-9"] {
+        for level in [None, Some("xhigh")] {
+            assert_eq!(
+                model_problem("codex", name, level, &gateway, Some(&aliased)),
+                None,
+                "{name} {level:?}"
+            );
+        }
+        assert!(model_problem("codex", name, Some("high"), &gateway, Some(&aliased)).is_some());
+        assert!(model_problem("codex", name, Some("low"), &gateway, Some(&aliased)).is_some());
+    }
+    assert!(model_problem("codex", "codex/gpt-8", None, &gateway, Some(&aliased)).is_some());
+}
+
+#[test]
+fn manual_dream_success_resets_auto_failure_cooldown_while_failure_keeps_it() {
+    use std::time::Instant;
+    let mut poller = super::AutoPoller::new();
+    let now = Instant::now();
+    *poller.next_allowed.lock().unwrap() = now + super::FAILURE_COOLDOWN;
+
+    // A failed, conflicted or unknown manual run must NOT clear the cooldown.
+    for failed in [
+        json!({"state": "finished", "error": "服务不可用", "items": []}),
+        json!({"state": "finished", "error": null, "items": [{"status": "failed"}]}),
+        json!({"state": "finished", "error": null, "items": [{"status": "conflict"}]}),
+        json!({"state": "finished", "error": null, "items": [{"status": "unknown"}]}),
+        json!({"state": "interrupted", "error": null, "items": []}),
+    ] {
+        super::reset_failure_cooldown_if_ok(&failed);
+        poller.sync_gen(now);
+        assert!(*poller.next_allowed.lock().unwrap() > now, "{failed}");
+    }
+
+    // A successful manual run clears the failure cooldown immediately.
+    let ok = json!({
+        "state": "finished",
+        "error": null,
+        "items": [{"bot": null, "scope": "general", "status": "completed", "summary": "ok"}],
+    });
+    super::reset_failure_cooldown_if_ok(&ok);
+    poller.sync_gen(now);
+    assert_eq!(*poller.next_allowed.lock().unwrap(), now);
+}
+
+#[test]
+fn dream_run_carries_the_pick_flat_without_a_seat() {
+    let temp = tempfile::tempdir().unwrap();
+    let plan = || Ok(json!({"items": [{"bot": null, "scope": "general"}]}));
+    let done = || Ok(json!({"status": "completed", "summary": ""}));
+    for (target, expected) in [
+        (
+            direct(None, None),
+            json!({"provider": "claude", "model": "opus"}),
+        ),
+        (
+            direct(Some("work"), Some("high")),
+            json!({"provider": "claude", "account": "work", "model": "opus", "effort": "high"}),
+        ),
+    ] {
+        let fake = Fake::new(vec![plan(), done()]);
+        let job = Job {
+            target: &target,
+            ..job(temp.path(), 0, 0)
+        };
+        let record = run::run(&job, &fake);
+        let mut want = json!({"action": "dream_run", "day": "2026-12-14", "bot": null,
+            "scope": "general", "prefilter": true, "manager_session_id": "tray-dream"});
+        for (key, value) in expected.as_object().unwrap() {
+            want[key] = value.clone();
+        }
+        assert_eq!(fake.calls.borrow()[1], want);
+        assert!(record.get("seat").is_none());
+        assert_eq!(record["provider"], "claude");
+    }
+}
+
+#[test]
+fn background_dream_records_stay_hidden_from_office_and_manage_without_hurting_same_title_or_usage()
+{
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let dream_ms = crate::data::snapshot::dream_manager_session(None);
+    let user_ms = "s-11111111111111111111111111111111";
+
+    // 1. Background dream conversation (same structural shape as both legacy and new dream runs).
+    let dream_view = json!({
+        "version": 1,
+        "summary": {
+            "id": "conv-dream-1",
+            "title": "通用记忆整理 · 2026-12-14",
+            "mode": "task",
+            "host": null,
+            "manager_session": dream_ms,
+            "status": "succeeded",
+            "updated": "2026-12-14T10:00:00Z",
+        },
+        "director": {
+            "tasks": [{
+                "id": "t-dream-1",
+                "provider": "claude",
+                "model": "opus",
+                "role": "dream",
+                "status": "succeeded",
+                "prompt": "dream",
+            }]
+        }
+    });
+    crate::db::put(
+        root,
+        "conv-dream-1",
+        &json!({"kind": "task", "title": "通用记忆整理 · 2026-12-14", "created": "2026-12-14T10:00:00Z"}),
+        &dream_view,
+    );
+    // 2. Ordinary user task with the EXACT SAME title (must NOT be hidden!).
+    let user_view = json!({
+        "version": 1,
+        "summary": {
+            "id": "conv-user-1",
+            "title": "通用记忆整理 · 2026-12-14",
+            "mode": "task",
+            "host": "claude",
+            "manager_session": user_ms,
+            "status": "succeeded",
+            "updated": "2026-12-14T10:05:00Z",
+        },
+        "director": {
+            "tasks": [{
+                "id": "t-user-1",
+                "provider": "claude",
+                "model": "opus",
+                "role": "通用执行",
+                "status": "succeeded",
+                "prompt": "user task with same title",
+            }]
+        }
+    });
+    crate::db::put(
+        root,
+        "conv-user-1",
+        &json!({"kind": "task", "title": "通用记忆整理 · 2026-12-14", "created": "2026-12-14T10:05:00Z"}),
+        &user_view,
+    );
+    let conn = crate::db::write(root).unwrap().unwrap();
+    conn.execute(
+        "UPDATE conversations SET host = NULL, manager_session = ?1 WHERE id = 'conv-dream-1'",
+        [&dream_ms],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE conversations SET host = 'claude', manager_session = ?1 WHERE id = 'conv-user-1'",
+        [user_ms],
+    )
+    .unwrap();
+    drop(conn);
+
+    let reader = crate::data::Reader::new(root.to_path_buf());
+    // Office stage & chats hide conv-dream-1, keep conv-user-1.
+    let chats: Value = serde_json::from_slice(&reader.respond("/app/chats").body).unwrap();
+    let groups = chats["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["group"], user_ms);
+
+    let stage: Value = serde_json::from_slice(&reader.respond("/app/stage").body).unwrap();
+    let managers = stage["managers"].as_array().unwrap();
+    assert_eq!(managers.len(), 1);
+    assert_eq!(managers[0]["group"], user_ms);
+
+    assert_eq!(
+        reader.respond(&format!("/app/chats/{dream_ms}")).status,
+        404
+    );
+
+    // Ordinary session management list hides conv-dream-1, keeps conv-user-1.
+    let managed = crate::manage::list(root, reader.overview());
+    let managed_ids: Vec<&str> = managed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(managed_ids, ["conv-user-1"]);
+
+    // Raw record stays in SQLite and usage attribution still sees both conversations!
+    let (usage_snaps, _) = reader.usage_views();
+    let usage_ids: Vec<&str> = usage_snaps.iter().map(|s| s.item.id.as_str()).collect();
+    assert!(usage_ids.contains(&"conv-dream-1"));
+    assert!(usage_ids.contains(&"conv-user-1"));
 }

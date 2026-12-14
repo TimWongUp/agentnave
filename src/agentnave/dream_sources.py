@@ -22,7 +22,7 @@ import sys
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, tzinfo
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Literal, cast
 from urllib.parse import unquote
@@ -89,11 +89,14 @@ _CODEX_INJECTED_PREFIXES = (
 _UUID_RE = re.compile(
     r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
 )
+_DREAM_WORKDIR_PREFIXES = ("agentnave-dream-", "agentnave-sdream-")
+_DB_FILE_SUFFIXES = frozenset({".db", ".sqlite", ".sqlite3"})
 
 
 @dataclass(frozen=True)
 class _ScanCtx:
     day: date
+    start_day: date
     tz: tzinfo
     excluded_pairs: set[tuple[str, str]]
     t3_excluded_ids: set[str]
@@ -107,13 +110,14 @@ class _ScanCtx:
         )
 
     def on_day(self, moment: datetime | None) -> datetime | None:
-        return (
-            moment if moment is not None and moment.astimezone(self.tz).date() == self.day else None
-        )
+        if moment is None:
+            return None
+        local_day = moment.astimezone(self.tz).date()
+        return moment if self.start_day <= local_day <= self.day else None
 
     def mtime_before_day(self, path: Path) -> bool:
         mtime = _file_mtime(path)
-        return mtime is not None and mtime.astimezone(self.tz).date() < self.day
+        return mtime is not None and mtime.astimezone(self.tz).date() < self.start_day
 
     def item(
         self,
@@ -141,34 +145,61 @@ class _ScanCtx:
         return entry
 
 
-def dream_sources(root: Path, day: date) -> list[dict[str, object]]:
-    """Return the deduplicated, deterministically sorted daily session list for general dreaming.
+def dream_sources(
+    root: Path,
+    day: date,
+    *,
+    lookback_days: int = 0,
+    min_idle_seconds: int = 0,
+    now: datetime | None = None,
+) -> list[dict[str, object]]:
+    """Return the deduplicated, deterministically sorted session list for general dreaming.
 
     Args:
         root: AgentNave data root (containing ``agentnave.db``, ``accounts.json``, etc.).
-        day: Local calendar date to collect sessions for.
+        day: End local calendar date to collect sessions for.
+        lookback_days: Optional bounded lookback in calendar days (e.g. ``1`` covers yesterday
+            and today for cross-day unprocessed sources without scanning older history).
+        min_idle_seconds: When > 0, skip sessions whose last activity is more recent than
+            ``now - min_idle_seconds``. File-backed sessions use ``max(event_time, file_mtime)``;
+            database-backed sessions use ``event_time``.
+        now: Reference timestamp for ``min_idle_seconds`` (defaults to current local time).
     """
-    return _collect_dream_sources(root, day)
+    return _collect_dream_sources(
+        root,
+        day,
+        lookback_days=lookback_days,
+        min_idle_seconds=min_idle_seconds,
+        now=now,
+    )
 
 
 def _collect_dream_sources(
     root: Path,
     day: date,
     *,
+    lookback_days: int = 0,
+    min_idle_seconds: int = 0,
+    now: datetime | None = None,
     home: Path | None = None,
     env: Mapping[str, str] | None = None,
     tz: tzinfo | None = None,
     platform: str | None = None,
 ) -> list[dict[str, object]]:
+    if lookback_days < 0:
+        raise ValueError("lookback_days must be >= 0")
+    if min_idle_seconds < 0:
+        raise ValueError("min_idle_seconds must be >= 0")
     local_tz = tz if tz is not None else (datetime.now().astimezone().tzinfo or UTC)
     eff_home = home if home is not None else Path.home()
     eff_env = os.environ if env is None else env
     eff_platform = sys.platform if platform is None else platform
+    start_day = day - timedelta(days=lookback_days)
 
-    excluded_pairs, bot_rooms = _load_agn_db(root, day, local_tz)
+    excluded_pairs, bot_rooms = _load_agn_db(root, day, start_day, local_tz)
     t3_root = _resolve_t3_home(eff_home, eff_env)
-    t3_excluded_ids, t3_items = _scan_t3(t3_root, day, local_tz)
-    ctx = _ScanCtx(day, local_tz, excluded_pairs, t3_excluded_ids)
+    t3_excluded_ids, t3_items = _scan_t3(t3_root, day, start_day, local_tz)
+    ctx = _ScanCtx(day, start_day, local_tz, excluded_pairs, t3_excluded_ids)
 
     non_clean_accounts, clean_dirs = _load_accounts(root)
     t3_claude_homes, t3_codex_homes = _read_t3_instance_homes(t3_root, eff_home)
@@ -219,7 +250,34 @@ def _collect_dream_sources(
     zcode_db = _discover_zcode_db(eff_home) if home is not None else zcode_database()
     if zcode_db.is_file():
         collected.extend(_scan_zcode_db(zcode_db, ctx))
-    return _dedupe_and_sort(collected)
+    deduped = _dedupe_and_sort(collected)
+    deduped = [item for item in deduped if not _is_dream_workdir(item.get("cwd"))]
+    if min_idle_seconds > 0:
+        eff_now = now if now is not None else datetime.now(local_tz)
+        deduped = [item for item in deduped if _is_idle_source(item, eff_now, min_idle_seconds)]
+    return deduped
+
+
+def _is_dream_workdir(cwd: object) -> bool:
+    if not isinstance(cwd, str) or not cwd.strip():
+        return False
+    return any(part.startswith(_DREAM_WORKDIR_PREFIXES) for part in Path(cwd).parts)
+
+
+def _is_idle_source(item: Mapping[str, object], now: datetime, min_idle_seconds: int) -> bool:
+    """True when the session's last activity is at least `min_idle_seconds` before `now`."""
+    event_time = _parse_ts(item.get("time"))
+    if event_time is None:
+        return True
+    last_activity = event_time
+    raw_path = item.get("path")
+    if "table" not in item and isinstance(raw_path, str) and raw_path:
+        path = Path(raw_path)
+        if path.suffix.lower() not in _DB_FILE_SUFFIXES:
+            mtime = _file_mtime(path)
+            if mtime is not None and mtime > last_activity:
+                last_activity = mtime
+    return (now - last_activity).total_seconds() >= min_idle_seconds
 
 
 # ---------------------------------------------------------------------------
@@ -413,7 +471,7 @@ def _load_accounts(root: Path) -> tuple[dict[str, list[Path]], set[str]]:
 
 
 def _load_agn_db(
-    root: Path, day: date, local_tz: tzinfo
+    root: Path, day: date, start_day: date, local_tz: tzinfo
 ) -> tuple[set[tuple[str, str]], list[dict[str, object]]]:
     excluded: set[tuple[str, str]] = set()
     bot_rooms: list[dict[str, object]] = []
@@ -433,7 +491,7 @@ def _load_agn_db(
             if "rounds" in tables:
                 _collect_round_exclusions(conn, seat_providers, excluded)
             if "conversations" in tables and "entries" in tables:
-                bot_rooms = _collect_legacy_bot_rooms(conn, db_path, day, local_tz)
+                bot_rooms = _collect_legacy_bot_rooms(conn, db_path, day, start_day, local_tz)
     except (OSError, sqlite3.Error):
         return excluded, bot_rooms
     return excluded, bot_rooms
@@ -497,9 +555,9 @@ def _collect_round_exclusions(
 
 
 def _collect_legacy_bot_rooms(
-    conn: sqlite3.Connection, db_path: Path, day: date, local_tz: tzinfo
+    conn: sqlite3.Connection, db_path: Path, day: date, start_day: date, local_tz: tzinfo
 ) -> list[dict[str, object]]:
-    ctx = _ScanCtx(day, local_tz, set(), set())
+    ctx = _ScanCtx(day, start_day, local_tz, set(), set())
     out: list[dict[str, object]] = []
     for conv_id, cwd in conn.execute(
         "SELECT id, cwd FROM conversations WHERE kind = 'show' AND host = ?", (BOT_ROOM_HOST,)
@@ -566,7 +624,7 @@ def _read_t3_instance_homes(t3_root: Path, home: Path) -> tuple[list[Path], list
 
 
 def _scan_t3(
-    t3_root: Path, day: date, local_tz: tzinfo
+    t3_root: Path, day: date, start_day: date, local_tz: tzinfo
 ) -> tuple[set[str], list[dict[str, object]]]:
     excluded_ids: set[str] = set()
     db_path = next(
@@ -591,7 +649,7 @@ def _scan_t3(
             project_cwds = _load_t3_project_cwds(conn, tables)
             kept = _load_t3_threads(conn, thread_table, project_cwds, excluded_ids)
             items = (
-                _collect_t3_messages(conn, db_path, msg_table, kept, day, local_tz)
+                _collect_t3_messages(conn, db_path, msg_table, kept, day, start_day, local_tz)
                 if msg_table is not None
                 else []
             )
@@ -680,9 +738,10 @@ def _collect_t3_messages(
     msg_table: str,
     kept: dict[str, tuple[str | None, str | None, str | None]],
     day: date,
+    start_day: date,
     local_tz: tzinfo,
 ) -> list[dict[str, object]]:
-    ctx = _ScanCtx(day, local_tz, set(), set())
+    ctx = _ScanCtx(day, start_day, local_tz, set(), set())
     cols = _table_columns(conn, msg_table)
     tid_col = _first_col(cols, ("thread_id",))
     role_col = _first_col(cols, ("role",))
@@ -1078,7 +1137,13 @@ def _inspect_codex_file(path: Path, ctx: _ScanCtx) -> dict[str, object] | None:
         mtime = ctx.on_day(_file_mtime(path))
         if mtime is not None and not ctx.is_excluded("codex", session_id):
             return ctx.item(
-                f"codex:{session_id}", path, "codex", "unknown", mtime, session_id=session_id
+                f"codex:{session_id}",
+                path,
+                "codex",
+                "unknown",
+                mtime,
+                session_id=session_id,
+                time_source="mtime",
             )
         return None
     cwd, source_kind, latest = None, None, None
@@ -1234,7 +1299,7 @@ def _scan_buddy_projects(
     return out
 
 
-def _grok_day_ts(session_dir: Path, chat_path: Path, ctx: _ScanCtx) -> datetime | None:
+def _grok_day_ts(session_dir: Path, chat_path: Path, ctx: _ScanCtx) -> tuple[datetime | None, bool]:
     updates = session_dir / "updates.jsonl"
     if (
         updates.is_file()
@@ -1248,8 +1313,8 @@ def _grok_day_ts(session_dir: Path, chat_path: Path, ctx: _ScanCtx) -> datetime 
             ) is not None:
                 latest = _newer(latest, moment)
         if latest is not None:
-            return latest
-    return ctx.on_day(_file_mtime(chat_path))
+            return latest, False
+    return ctx.on_day(_file_mtime(chat_path)), True
 
 
 def _scan_grok_sessions(sessions_dir: Path, ctx: _ScanCtx) -> list[dict[str, object]]:
@@ -1266,7 +1331,8 @@ def _scan_grok_sessions(sessions_dir: Path, ctx: _ScanCtx) -> list[dict[str, obj
             "parent_session_id"
         ):
             continue
-        if (day_ts := _grok_day_ts(session_dir, chat_path, ctx)) is None:
+        day_ts, from_mtime = _grok_day_ts(session_dir, chat_path, ctx)
+        if day_ts is None:
             continue
         if (lines := _iter_jsonl(chat_path)) is None:
             continue
@@ -1286,6 +1352,7 @@ def _scan_grok_sessions(sessions_dir: Path, ctx: _ScanCtx) -> list[dict[str, obj
                     day_ts,
                     session_id=session_id,
                     cwd=cwd if isinstance(cwd, str) else None,
+                    time_source="mtime" if from_mtime else None,
                 )
             )
     return out
@@ -1371,6 +1438,7 @@ def _scan_deepseek_sessions(sessions_dir: Path, ctx: _ScanCtx) -> list[dict[str,
                         "unknown",
                         mtime,
                         session_id=session_id,
+                        time_source="mtime",
                     )
                 )
             continue

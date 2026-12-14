@@ -3,7 +3,7 @@
 - 状态：部分修订
 - 日期：2026-11-11
 - 「不把 `wait` 实现为 MCP task」由 [ADR-0131](0131-wait-as-mcp-task.md) 撤回：Claude Code 2.1.331 起桌面端与 VS Code 也支持 MCP Tasks，`wait` 在这些连接上以等待任务在后台等。
-- 长等待判据加上「未关闭后台任务」，由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订。
+- 长等待判据加上「未关闭后台任务」（含 `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS<=0`），并扩展到确认开启 `tools.wait.background="always"` 且 `timeoutSeconds` 足够的非 T3 交互 `agy` CLI，由 [ADR-0114](0114-tui-runtime-like-a-user.md)（含 2026-12-14 修订）修订。
 - 修订 [ADR-0077](0077-claude-long-wait.md) 的适用范围。
 
 ADR-0077 依据终端 CLI 的行为，把 1500 秒窗口给了所有 Claude Code 宿主。但 Claude Code 只在交互会话里把满两分钟的 MCP 调用转入后台。桌面 App 以 stream-json 启动，被当作非交互会话，默认不转后台，官方也不为它和 VS Code 提供 MCP tasks。结果是桌面 App 里的 `wait(1500)` 会在前台静默阻塞最长 25 分钟。

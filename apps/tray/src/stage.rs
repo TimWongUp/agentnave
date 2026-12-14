@@ -51,7 +51,6 @@ fn label(host: Option<&str>) -> &'static str {
         Some("opencode") => "OpenCode",
         Some("gemini") => "Gemini CLI",
         Some("hermes") => "Hermes",
-        Some("bot-room") => "Bot 房间",
         _ => "未知 boss",
     }
 }
@@ -475,6 +474,9 @@ pub(crate) fn stage_ids_of(
     let mut groups = BTreeMap::new();
     for index in order {
         let snapshot = &snapshots[index];
+        if crate::data::snapshot::is_hidden_from_office(snapshot) {
+            continue;
+        }
         let Some(id) = chat_group(&snapshot.item) else {
             continue;
         };
@@ -484,6 +486,9 @@ pub(crate) fn stage_ids_of(
             .add(snapshot, index);
     }
     for (id, handover) in handovers {
+        if crate::data::snapshot::is_retired_bot_room_host(handover.host.as_deref()) {
+            continue;
+        }
         if handover.title.is_some() && valid_id(id) && !groups.contains_key(id) {
             groups.insert(id.clone(), Group::only_boss(id.clone(), handover));
         }
@@ -695,6 +700,9 @@ fn unprojected_groups(
     });
     let mut groups = BTreeMap::new();
     for (index, snapshot) in snapshots.iter().enumerate() {
+        if crate::data::snapshot::is_hidden_from_office(snapshot) {
+            continue;
+        }
         let Some(id) = chat_group(&snapshot.item) else {
             continue;
         };
@@ -704,6 +712,9 @@ fn unprojected_groups(
             .add(snapshot, index);
     }
     for (id, handover) in handovers {
+        if crate::data::snapshot::is_retired_bot_room_host(handover.host.as_deref()) {
+            continue;
+        }
         if handover.title.is_some() && valid_id(id) && !groups.contains_key(id) {
             groups.insert(id.clone(), Group::only_boss(id.clone(), handover));
         }

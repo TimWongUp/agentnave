@@ -2,7 +2,8 @@
 // The desk laptop: a small 3D model seen from behind, in MacBook proportions. The base stays put and the
 // lid swings on its hinge, with the CLI mark printed on it at the desks. It is drawn only while it moves.
 (function () {
-  const W = 1563, D = 1103, T = 34, LID = 1060, LID_T = 18, R = 42, OPEN = 108, MOVE_MS = 360;
+  const W = 1563, D = 1103, T = 34, LID = 1060, LID_T = 18, R = 42, OPEN = 108;
+  const moveMs = () => globalThis.ANMotion?.ms?.("--dur-slide", 280) || 280; // the lid opens as long as a panel slides in
   const SCALE = 0.3, CX = 400, CY = 300, TOP = 120, VIEW_W = 800, VIEW_H = 600;
   // every desk is painted at the same 14° view, so seats and bosses share one camera; only the height differs
   const VIEW = { tilt: 14, depth: 11100 };
@@ -124,12 +125,12 @@
       if (!w) { run = null; return; }
       if (deg === null || globalThis.ANAppearance?.reducedMotion?.matches) { run = null; return draw(target); }
       if (run === target || (run === null && deg === target)) return;
-      const from = deg, start = performance.now();
+      const from = deg, start = performance.now(), span = moveMs();
       run = target;
       const step = (now) => {
         if (run !== target) return;
         if (globalThis.ANAppearance?.reducedMotion?.matches) { run = null; return draw(target); }
-        const t = Math.min(1, (now - start) / MOVE_MS);
+        const t = Math.min(1, (now - start) / span);
         const eased = 1 - Math.pow(1 - t, 3);
         draw(from + (target - from) * eased);
         if (t < 1) requestAnimationFrame(step);

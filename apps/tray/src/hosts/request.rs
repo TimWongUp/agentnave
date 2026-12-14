@@ -156,7 +156,7 @@ pub(crate) fn sync_orchestration(
     sync_orchestration_with_perms(root, hosts, also, &[])
 }
 
-fn sync_orchestration_with_perms(
+pub(super) fn sync_orchestration_with_perms(
     root: &Path,
     hosts: &crate::hosts::Hosts,
     also: &[std::path::PathBuf],

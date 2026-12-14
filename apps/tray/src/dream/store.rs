@@ -13,6 +13,7 @@ const SCHEDULE_FILE: &str = "dream-schedule.json";
 const RUNS_FILE: &str = "dream-runs.json";
 const DEFAULT_TIME: (u32, u32) = (23, 30);
 const SEAT_MAX: usize = 128;
+const NAME_MAX: usize = 128;
 
 static RUNS_LOCK: Mutex<()> = Mutex::new(());
 
@@ -20,11 +21,54 @@ fn runs_lock() -> MutexGuard<'static, ()> {
     RUNS_LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// What a dream runs on: the user's own pick of a local CLI, account, text model and level, or
+/// the seat an older schedule named, kept as it was until the user picks again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    Seat(String),
+    Direct {
+        provider: String,
+        /// None is the CLI's default account.
+        account: Option<String>,
+        model: String,
+        /// None follows the CLI's own default.
+        effort: Option<String>,
+    },
+}
+
+impl Target {
+    pub(crate) fn seat(&self) -> Option<&str> {
+        match self {
+            Self::Seat(seat) => Some(seat),
+            Self::Direct { .. } => None,
+        }
+    }
+
+    /// The flat fields a request, the saved file and a run record carry: `seat`, or
+    /// `provider`/`account`/`model`/`effort`, never both.
+    pub(crate) fn write_into(&self, doc: &mut Value) {
+        match self {
+            Self::Seat(seat) => doc["seat"] = json!(seat),
+            Self::Direct {
+                provider,
+                account,
+                model,
+                effort,
+            } => {
+                doc["provider"] = json!(provider);
+                doc["account"] = json!(account);
+                doc["model"] = json!(model);
+                doc["effort"] = json!(effort);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Schedule {
     pub enabled: bool,
     pub time: NaiveTime,
-    pub seat: Option<String>,
+    pub target: Option<Target>,
     pub prefilter: bool,
     /// When the current schedule took effect; slots before it are never caught up.
     pub since: Option<NaiveDateTime>,
@@ -35,7 +79,7 @@ impl Default for Schedule {
         Self {
             enabled: false,
             time: NaiveTime::from_hms_opt(DEFAULT_TIME.0, DEFAULT_TIME.1, 0).unwrap_or_default(),
-            seat: None,
+            target: None,
             prefilter: false,
             since: None,
         }
@@ -75,7 +119,64 @@ fn parse_seat(value: &Value) -> Result<Option<String>, String> {
     }
 }
 
-/// The page's document: `{version: 1, enabled, time: "HH:MM", seat, prefilter}`.
+/// An optional plain name: absent or null is none; otherwise a trimmed, non-empty string.
+fn parse_name(doc: &serde_json::Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+    match doc.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name))
+            if !name.is_empty()
+                && name.len() <= NAME_MAX
+                && name.trim() == name
+                && !name.chars().any(char::is_control) =>
+        {
+            Ok(Some(name.clone()))
+        }
+        Some(_) => Err(format!("{key} 必须是非空字符串或 null")),
+    }
+}
+
+/// The page's pick: a legacy `seat`, or `provider` + `model` with an optional `account` and
+/// `effort`; mixing them, or half a pick, is refused.
+fn parse_target(doc: &serde_json::Map<String, Value>) -> Result<Option<Target>, String> {
+    let seat = parse_seat(doc.get("seat").unwrap_or(&Value::Null))?;
+    let provider = parse_name(doc, "provider")?;
+    let account = parse_name(doc, "account")?;
+    let model = parse_name(doc, "model")?;
+    let effort = parse_name(doc, "effort")?;
+    let direct = provider.is_some() || account.is_some() || model.is_some() || effort.is_some();
+    if let Some(seat) = seat {
+        if direct {
+            return Err("直选客户端与模型时不能同时带工位 seat".into());
+        }
+        return Ok(Some(Target::Seat(seat)));
+    }
+    if !direct {
+        return Ok(None);
+    }
+    let (Some(provider), Some(model)) = (provider, model) else {
+        return Err("做梦要同时选好客户端 provider 和模型 model".into());
+    };
+    if !crate::providers::PROVIDERS.contains(&provider.as_str()) {
+        return Err(format!("不支持的客户端：{provider}"));
+    }
+    if let Some(account) = account.as_deref() {
+        if !crate::accounts::valid_id(account) {
+            return Err("account 必须是已登记账号的 id 或 null".into());
+        }
+        if !crate::accounts::takes_account(&provider) {
+            return Err(format!("{provider} 不支持指定账号"));
+        }
+    }
+    Ok(Some(Target::Direct {
+        provider,
+        account,
+        model,
+        effort,
+    }))
+}
+
+/// The page's document: `{version: 1, enabled, time: "HH:MM", prefilter}` with the pick as
+/// `provider`/`account`/`model`/`effort`, or the legacy `seat`.
 pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
     let Some(doc) = payload.as_object() else {
         return Err("做梦设置必须是 JSON 对象".into());
@@ -83,7 +184,15 @@ pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
     if let Some(key) = doc.keys().find(|k| {
         !matches!(
             k.as_str(),
-            "version" | "enabled" | "time" | "seat" | "prefilter"
+            "version"
+                | "enabled"
+                | "time"
+                | "seat"
+                | "prefilter"
+                | "provider"
+                | "account"
+                | "model"
+                | "effort"
         )
     }) {
         return Err(format!("未知字段 {key}"));
@@ -96,20 +205,22 @@ pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
         Some(Value::Bool(value)) => Ok(*value),
         Some(_) => Err(format!("{key} 必须是布尔值")),
     };
-    let time = doc
-        .get("time")
-        .and_then(Value::as_str)
-        .and_then(parse_time)
-        .ok_or("time 必须是 HH:MM")?;
-    let seat = parse_seat(doc.get("seat").unwrap_or(&Value::Null))?;
+    let time = match doc.get("time") {
+        None | Some(Value::Null) => {
+            NaiveTime::from_hms_opt(DEFAULT_TIME.0, DEFAULT_TIME.1, 0).unwrap_or_default()
+        }
+        Some(Value::String(text)) => parse_time(text).ok_or("time 必须是 HH:MM")?,
+        Some(_) => return Err("time 必须是 HH:MM".into()),
+    };
+    let target = parse_target(doc)?;
     let enabled = flag("enabled")?;
-    if enabled && seat.is_none() {
-        return Err("打开定时做梦前先选一个工位".into());
+    if enabled && target.is_none() {
+        return Err("打开自动整理前先选好客户端和模型".into());
     }
     Ok(Schedule {
         enabled,
         time,
-        seat,
+        target,
         prefilter: flag("prefilter")?,
         since: None,
     })
@@ -131,29 +242,35 @@ pub(crate) fn read_schedule(root: &Path) -> Result<Schedule, String> {
     Ok(schedule)
 }
 
+/// The saved and shown document. The pick's four fields are always there (null when unset);
+/// `seat` only while a legacy schedule still names one, so picking anew drops it.
 pub(crate) fn schedule_json(schedule: &Schedule) -> Value {
-    json!({
+    let mut doc = json!({
         "version": 1,
         "enabled": schedule.enabled,
         "time": schedule.time.format("%H:%M").to_string(),
-        "seat": schedule.seat,
         "prefilter": schedule.prefilter,
-    })
+        "provider": null,
+        "account": null,
+        "model": null,
+        "effort": null,
+    });
+    if let Some(target) = &schedule.target {
+        target.write_into(&mut doc);
+    }
+    doc
 }
 
-/// Save the page's choice. Turning the schedule on or moving its time starts a new `since`,
-/// so a slot that passed before the change is not run as a missed one.
+/// Save the page's choice. Turning auto-organize on records `since`, so the first day enabled
+/// never rescans sessions from before that date; changing the model while already enabled keeps
+/// the existing `since`.
 pub(crate) fn save_schedule(
     root: &Path,
     next: &Schedule,
     now: NaiveDateTime,
 ) -> Result<(), String> {
     let previous = read_schedule(root).unwrap_or_default();
-    let since = if next.enabled
-        && previous.enabled
-        && previous.time == next.time
-        && previous.since.is_some()
-    {
+    let since = if next.enabled && previous.enabled && previous.since.is_some() {
         previous.since
     } else if next.enabled {
         Some(now)
@@ -165,30 +282,102 @@ pub(crate) fn save_schedule(
     crate::data_files::write_atomic(root, SCHEDULE_FILE, &doc)
 }
 
-/// `{version: 1, auto_day, last}`: the last scheduled day already run, and the last run record.
+/// `{version: 1, auto_day, last, last_effective}`: the last visible run record and the last run
+/// that produced actual changes (preserved across no-change checks and transient errors).
 pub(crate) fn read_runs(root: &Path) -> Result<Value, String> {
-    Ok(read_json(root, RUNS_FILE)?
+    let mut runs = read_json(root, RUNS_FILE)?
         .filter(|doc| doc["version"] == 1)
-        .unwrap_or_else(|| json!({"version": 1, "auto_day": null, "last": null})))
+        .unwrap_or_else(
+            || json!({"version": 1, "auto_day": null, "last": null, "last_effective": null}),
+        );
+    if runs.get("last_effective").is_none() {
+        let promoted = if has_actual_change(&runs["last"]) {
+            runs["last"].clone()
+        } else {
+            Value::Null
+        };
+        runs["last_effective"] = promoted;
+    }
+    Ok(runs)
 }
 
-pub(crate) fn auto_day(runs: &Value) -> Option<NaiveDate> {
-    runs["auto_day"]
-        .as_str()
-        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+/// Whether a finished run record produced at least one actual memory/method change.
+pub(crate) fn has_actual_change(record: &Value) -> bool {
+    if record["state"] != "finished" || !record["error"].is_null() {
+        return false;
+    }
+    record["items"].as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item["status"] == "completed"
+                && !(item["bot"].is_null()
+                    && item["summary"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("没有改动"))
+        })
+    })
 }
 
-/// Replace the last run record; `consume` also marks that scheduled day as run.
+/// Whether a run record ended with an error, conflict, unknown item, or interruption.
+pub(crate) fn has_problem(record: &Value) -> bool {
+    if record["error"].is_string() || record["state"] == "interrupted" {
+        return true;
+    }
+    record["items"].as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            matches!(
+                item["status"].as_str(),
+                Some("failed" | "conflict" | "unknown")
+            )
+        })
+    })
+}
+
+/// Replace the in-progress or error `last` record without clobbering `last_effective`.
 pub(crate) fn write_last(
     root: &Path,
     last: &Value,
     consume: Option<NaiveDate>,
 ) -> Result<(), String> {
     let _lock = runs_lock();
-    let mut runs = read_runs(root).unwrap_or_else(|_| json!({"version": 1, "auto_day": null}));
+    let mut runs = read_runs(root).unwrap_or_else(
+        |_| json!({"version": 1, "auto_day": null, "last": null, "last_effective": null}),
+    );
     runs["last"] = last.clone();
+    if has_actual_change(last) {
+        runs["last_effective"] = last.clone();
+    }
     if let Some(day) = consume {
         runs["auto_day"] = json!(day.format("%Y-%m-%d").to_string());
+    }
+    crate::data_files::write_atomic(root, RUNS_FILE, &runs)
+}
+
+/// Record a finished run:
+/// - Actual changes update both `last` and `last_effective`.
+/// - Errors/conflicts/unknown items update `last` while preserving `last_effective`.
+/// - Clean automatic empty-plan polls do nothing (never wash away `last` or wipe an error).
+/// - Runs that actually executed (or manual runs, even with an empty plan) update `last`
+///   without overwriting `last_effective`, so the user can see the latest run had no changes.
+pub(crate) fn write_settled(root: &Path, settled: &Value) -> Result<(), String> {
+    let _lock = runs_lock();
+    let mut runs = read_runs(root).unwrap_or_else(
+        |_| json!({"version": 1, "auto_day": null, "last": null, "last_effective": null}),
+    );
+    if has_actual_change(settled) {
+        runs["last"] = settled.clone();
+        runs["last_effective"] = settled.clone();
+    } else if has_problem(settled) {
+        runs["last"] = settled.clone();
+    } else {
+        let is_auto_empty = settled["trigger"] == "auto"
+            && settled["items"]
+                .as_array()
+                .is_none_or(|items| items.is_empty());
+        if is_auto_empty {
+            return Ok(());
+        }
+        runs["last"] = settled.clone();
     }
     crate::data_files::write_atomic(root, RUNS_FILE, &runs)
 }

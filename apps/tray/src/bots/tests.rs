@@ -1255,7 +1255,11 @@ fn retired_steward_offer_team_and_room_writes_are_refused_and_change_nothing() {
         ),
         ("/app/bots/terminal", json!({"bot_id": "alpha"})),
     ] {
-        assert_eq!(post(&ctx, route, &body).status, 410, "{route}");
+        let resp = post(&ctx, route, &body);
+        assert_eq!(resp.status, 410, "{route}");
+        let msg = parse_body(&resp)["error"].as_str().unwrap_or("").to_owned();
+        assert!(msg.contains("历史记录仍保留在本地"), "{route}: {msg}");
+        assert!(!msg.contains("旧房间只能查看历史"), "{route}: {msg}");
     }
     let base =
         json!({"description": "x", "provider": "claude", "account": "a1", "model": "sonnet"});
@@ -1462,7 +1466,6 @@ fn every_segment_of_an_old_room_reads_through_the_office_routes_without_writing(
             "messages": [{"kind": "task", "speaker": "@host", "round": 1, "time": "2026-11-30T00:01:00Z", "text": "被删房间的旧话"}],
             "round": {"number": 1, "status": "finished", "seats": []}}),
     );
-    let db_before = fs::read(crate::db::path(&root)).unwrap();
     let rooms_before = fs::read(root.join("bot-rooms.json")).unwrap();
 
     let runtime = BotRuntime::default();
@@ -1490,77 +1493,105 @@ fn every_segment_of_an_old_room_reads_through_the_office_routes_without_writing(
     assert_eq!(gone["bots"], json!(["alpha", "beta"]));
     assert_eq!(gone["conversations"], json!(["seg-gone"]));
 
-    // Each segment reads through the office's own routes, by the workspace that owns it.
+    // Retired bot-room conversations stay archived on disk, in read-only `/app/bots`, and in
+    // usage views, while staying completely hidden from the tray panel, office, detail routes,
+    // and ordinary session management list (without harming normal specialist tasks).
+    let specialist_ws = "s-22222222222222222222222222222222";
+    crate::db::put(
+        &root,
+        "conv-specialist",
+        &json!({"kind": "task", "title": "专业员工任务", "created": "2026-12-10T03:00:00Z"}),
+        &json!({
+            "version": 1,
+            "summary": {
+                "id": "conv-specialist", "title": "专业员工任务", "mode": "task",
+                "status": "succeeded", "updated": "2026-12-10T03:00:00Z",
+                "host": "claude", "manager_session": specialist_ws,
+            },
+            "director": {"tasks": [{
+                "id": "t-spec", "provider": "claude", "model": "opus",
+                "bot": "lead", "role": "领队", "status": "succeeded", "prompt": "review",
+            }]}
+        }),
+    );
+    crate::db::write(&root)
+        .unwrap()
+        .unwrap()
+        .execute(
+            "UPDATE conversations SET host = 'claude', manager_session = ?1 WHERE id = 'conv-specialist'",
+            [specialist_ws],
+        )
+        .unwrap();
+    let db_after_seed = fs::read(crate::db::path(&root)).unwrap();
+
     let reader = crate::data::Reader::new(root.clone());
     let read = |path: &str| {
         let response = reader.respond(path);
         assert_eq!(response.status, 200, "{path}");
         serde_json::from_slice::<Value>(&response.body).unwrap()
     };
-    let groups = read("/app/chats");
+
+    // 1. Office list (/app/chats) and tray popover panel (/app/stage) hide bot-room, keep specialist.
+    let chats = read("/app/chats");
+    let groups = chats["groups"].as_array().unwrap();
+    assert!(groups.iter().any(|g| g["group"] == specialist_ws));
     assert!(
-        groups["groups"]
-            .as_array()
-            .unwrap()
+        !groups
             .iter()
-            .any(|group| group["group"] == OLD_WORKSPACE && group["host"] == "bot-room")
+            .any(|g| g["host"] == "bot-room" || g["label"] == "Bot 房间")
     );
-    let focus =
-        |conversation: &str| read(&format!("/app/chats/{OLD_WORKSPACE}/focus/{conversation}"));
-    let texts = |chat: &Value| {
-        chat["messages"]
-            .as_array()
-            .unwrap()
+
+    let stage = read("/app/stage");
+    let managers = stage["managers"].as_array().unwrap();
+    assert!(managers.iter().any(|m| m["group"] == specialist_ws));
+    assert!(
+        !managers
             .iter()
-            .map(|m| m["text"].as_str().unwrap_or_default().to_owned())
-            .collect::<Vec<_>>()
-    };
-    let first = focus("seg-1");
-    for said in ["第一段的问题", "领队答复", "已删成员的答复"] {
-        assert!(texts(&first).iter().any(|t| t == said), "{said}");
+            .any(|m| m["host"] == "bot-room" || m["label"] == "Bot 房间")
+    );
+
+    // 2. Direct legacy bot-room conversation focus routes all return 404.
+    for seg in ["seg-1", "seg-2", "seg-steward", "seg-gone"] {
+        assert_eq!(
+            reader
+                .respond(&format!("/app/chats/{OLD_WORKSPACE}/focus/{seg}"))
+                .status,
+            404,
+            "{seg} must not open"
+        );
     }
-    let tree: Vec<_> = first["delegations"]
+
+    // 3. Ordinary session management list hides all bot-room rows, keeps specialist.
+    let managed = crate::manage::list(&root, reader.overview());
+    let managed_ids: Vec<&str> = managed["items"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|node| node["invocation_id"].clone())
+        .map(|i| i["id"].as_str().unwrap())
         .collect();
-    assert_eq!(tree, [json!("seat-run"), json!("inv-kid")]);
+    assert!(managed_ids.contains(&"conv-specialist"));
+    for seg in ["seg-1", "seg-2", "seg-steward", "seg-gone"] {
+        assert!(
+            !managed_ids.contains(&seg),
+            "{seg} leaked into manage::list"
+        );
+    }
 
-    // A round cut off by the version change reads as interrupted, never as running or answered.
-    let second = focus("seg-2");
-    // The office shows one conversation's messages from its workspace, as the room drawer does.
-    let messages: Vec<_> = second["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|m| m["conversation"] == "seg-2")
-        .collect();
-    assert!(!messages.iter().any(|m| m["kind"] == "typing"));
-    assert!(!messages.iter().any(|m| m["kind"] == "reply"));
-    assert!(
-        messages
-            .iter()
-            .any(|m| m["status"] == "interrupted" && m["text"] == "已中断")
-    );
-    assert!(texts(&second).iter().any(|t| t == "重置后的问题"));
+    // 4. Usage views still see all raw records (including bot-room) for totals/billing.
+    let (usage_snaps, _) = reader.usage_views();
+    let usage_ids: Vec<&str> = usage_snaps.iter().map(|s| s.item.id.as_str()).collect();
+    for id in [
+        "seg-1",
+        "seg-2",
+        "seg-steward",
+        "seg-gone",
+        "conv-specialist",
+    ] {
+        assert!(usage_ids.contains(&id), "missing {id} in usage_views");
+    }
 
-    let steward = focus("seg-steward");
-    let card = steward["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["kind"] == "bot_offer")
-        .expect("the steward's offer card");
-    assert_eq!(card["bot_offer"], offer);
-    assert!(
-        texts(&focus("seg-gone"))
-            .iter()
-            .any(|t| t == "被删房间的旧话")
-    );
-
-    // Reading changed nothing.
-    assert_eq!(fs::read(crate::db::path(&root)).unwrap(), db_before);
+    // Reading changed nothing on disk.
+    assert_eq!(fs::read(crate::db::path(&root)).unwrap(), db_after_seed);
     assert_eq!(fs::read(root.join("bot-rooms.json")).unwrap(), rooms_before);
     assert_eq!(fs::read(&lock).unwrap(), b"old owner");
 }

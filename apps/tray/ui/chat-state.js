@@ -160,14 +160,33 @@ const state = {
 };
 
 // ---------------------------------------------------------------- routing
+function stripLegacyBotRoomUrl(params, key) {
+  params.delete(key);
+  const search = params.toString();
+  history.replaceState({}, "", `${location.pathname}${search ? `?${search}` : ""}`);
+}
 function groupFromLocation() {
   const params = new URLSearchParams(location.search);
-  if (typeof ChatBotRooms !== "undefined" && params.has("botRoom"))
-    return ChatBotRooms.PREFIX + params.get("botRoom");
-  if (params.has("group")) return params.get("group");
+  if (params.has("botRoom")) {
+    stripLegacyBotRoomUrl(params, "botRoom");
+    return null;
+  }
+  if (params.has("group")) {
+    const group = params.get("group");
+    if (group?.startsWith("botroom-")) {
+      stripLegacyBotRoomUrl(params, "group");
+      return null;
+    }
+    return group;
+  }
   const m = /^\/chat\/([^/]+)/.exec(location.pathname);
   try {
-    return m ? decodeURIComponent(m[1]) : null;
+    const group = m ? decodeURIComponent(m[1]) : null;
+    if (group?.startsWith("botroom-")) {
+      history.replaceState({}, "", href("/chat/"));
+      return null;
+    }
+    return group;
   } catch {
     return null;
   }
@@ -190,7 +209,7 @@ function go(path, replace) {
 }
 function sync() {
   const fromUrl = groupFromLocation();
-  state.hashKey = keyFromHash();
+  state.hashKey = fromUrl ? keyFromHash() : null;
   state.focused = false;
   if (fromUrl) {
     state.selected = fromUrl;
@@ -386,12 +405,12 @@ function renderList() {
     ? flatNodes(groups, { prefs, query })
     : groupedNodes(groups, { prefs, query });
   for (const id of state.moreNodes.keys()) if (!state.liveMore.has(id)) state.moreNodes.delete(id);
-  if (!nodes.length) {
+  // No "no agents yet" before the first load lands, or it flashes and then the list replaces it.
+  if (!nodes.length && state.groupsLoaded) {
     const filtered = Boolean(query.trim()) || prefs.filter === "active" || (prefs.hideEmpty && (groups.length || state.projects.length));
     nodes.push(h("div.gl-empty", {}, filtered ? L("无匹配项", "No matches") : L("还没有 agent", "No agents yet")));
   }
-  const rooms = typeof ChatBotRooms !== "undefined" ? ChatBotRooms.nodes(query) : [];
-  reconcile(el.list, [...rooms, ...nodes]);
+  reconcile(el.list, nodes);
   if (typeof ChatSidebar !== "undefined") {
     ChatSidebar.syncUI?.();
     ChatSidebar.syncActiveHighlight?.();

@@ -14,7 +14,7 @@ test("theme.css owns unified motion tokens and deduplicated keyframes across tra
     "--dur-press:", "--dur-hover:", "--dur-out:", "--dur-in:",
     "--dur-pop-out:", "--dur-pop:", "--dur-view-out:", "--dur-view:",
     "--dur-slide-out:", "--dur-slide:", "--shift-sm:", "--shift-md:",
-    "--scale-pop:", "--scale-card-press:", "--ease-out:", "--ease-in:", "--ease-inout:",
+    "--scale-pop:", "--scale-card-press:", "--ease-out:", "--ease-inout:", "--ease-loop:",
   ]) {
     assert.ok(theme.includes(token), `theme.css must define ${token}`);
   }
@@ -426,4 +426,126 @@ test("chat.css keeps .jump visibility inherited and hides .jump[hidden] in term-
   const chatCss = read("chat.css");
   assert.match(chatCss, /\.jump\s*\{[^}]*visibility:\s*inherit;/, ".jump must inherit visibility so .conv.folded hides it");
   assert.match(chatCss, /\.conv\.term-mode\s+:is\(\.tl,\s*\.jump,\s*\.voice-channel\)\s*\{\s*display:\s*none\s*!important;\s*\}/);
+});
+
+test("update dialog: reopening mid-exit keeps it open, and a check closed by the user cannot reopen it", async () => {
+  const anims = [];
+  const titles = [];
+  const nodes = [];
+  const mk = (sel, attrs, ...kids) => {
+    const node = {
+      sel, kids, style: {}, open: false, listeners: {},
+      addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+      emit(type) {
+        const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+        for (const fn of this.listeners[type] || []) fn(event);
+        return event;
+      },
+      showModal() { this.open = true; },
+      close() { this.open = false; this.emit("close"); },
+      replaceChildren(...xs) { this.kids = xs; },
+      querySelector: () => null,
+      animate(frames, opts) {
+        const run = { node, opts, cancelled: false, onfinish: null, cancel() { this.cancelled = true; } };
+        anims.push(run);
+        return run;
+      },
+    };
+    nodes.push(node);
+    return node;
+  };
+  const docEl = { dataset: {}, classList: { contains: () => false }, hasAttribute: () => false };
+  const pending = [];
+  const loads = [];
+  let holdLoad = false;
+  const context = vm.createContext({
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    location: { protocol: "http:", hostname: "localhost" },
+    document: { documentElement: docEl, hidden: false, addEventListener() {}, querySelectorAll: () => [], body: { append() {} } },
+    addEventListener() {},
+    dispatchEvent() {},
+    CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+    setTimeout,
+  });
+  context.window = context;
+  context.globalThis = context;
+  context.AN = {
+    h: (sel, attrs, ...kids) => { if (sel === "h2.upd-title") titles.push(kids[0]); return mk(sel, attrs, ...kids); },
+    L: (zh) => zh,
+    // A held status read resolves only when the test lets it go.
+    load: () => (holdLoad ? new Promise((resolve) => loads.push(resolve)) : Promise.resolve({ version: "1.0", update: { state: "none" }, service: null })),
+    post: () => new Promise((resolve) => pending.push(resolve)),
+  };
+  vm.runInContext(read("appearance.js"), context);
+  vm.runInContext(read("update-dialog.js"), context);
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const current = { version: "1.0", update: { state: "none" }, service: null };
+  const dialog = () => nodes.find((n) => n.sel === "dialog.upd");
+  const button = (label) => nodes.filter((n) => n.sel.startsWith("button") && n.kids[0] === label).at(-1);
+  const exit = () => anims.filter((a) => a.node === dialog() && a.opts.fill === "forwards").at(-1);
+  // The browser ends an exit that was not cancelled.
+  const endExit = (run) => { if (!run.cancelled) run.onfinish?.(); };
+
+  // The user closes the result, then asks again before the 150ms exit ends: the exit is dropped.
+  const first = context.AN.updateFlow();
+  await flush();
+  pending.shift()(current);
+  await first;
+  assert.equal(titles.at(-1), "已是最新版本");
+  button("好").emit("click");
+  const leaving = exit();
+  assert.ok(leaving && dialog().open, "the exit plays with the dialog still open");
+  const second = context.AN.updateFlow();
+  await flush();
+  assert.equal(leaving.cancelled, true, "reopening cancels the running exit");
+  endExit(leaving);
+  assert.equal(dialog().open, true, "the reopened dialog stays open");
+  assert.equal(titles.at(-1), "检查更新");
+  pending.shift()(current);
+  await second;
+  assert.equal(titles.at(-1), "已是最新版本");
+
+  // Reopened mid-exit while its status read is slower than the rest of the exit: the old exit's close
+  // must not cancel the new check, which goes on to show its answer.
+  button("好").emit("click");
+  const slowExit = exit();
+  holdLoad = true;
+  const slow = context.AN.updateFlow();
+  await flush();
+  endExit(slowExit);
+  assert.equal(dialog().open, false, "the old exit ended before the status read returned");
+  holdLoad = false;
+  loads.shift()({ version: "1.0", update: { state: "none" }, service: null });
+  await flush();
+  assert.equal(titles.at(-1), "检查更新");
+  assert.equal(dialog().open, true);
+  pending.shift()(current);
+  await slow;
+  assert.equal(titles.at(-1), "已是最新版本", "the reopened check is not left on 检查更新");
+
+  // The user closes a check still waiting for its answer (Escape, then the Cancel button): its late
+  // answer neither cancels the exit nor shows a result.
+  for (const dismiss of [() => dialog().emit("cancel"), () => button("取消").emit("click")]) {
+    button("好").emit("click");
+    endExit(exit());
+    assert.equal(dialog().open, false);
+    const flow = context.AN.updateFlow();
+    await flush();
+    assert.equal(dialog().open, true);
+    const shown = titles.length;
+    dismiss();
+    const closing = exit();
+    pending.shift()(current);
+    await flow;
+    assert.equal(closing.cancelled, false, "a late answer does not reopen the dialog");
+    assert.equal(titles.length, shown, "a late answer shows nothing");
+    endExit(closing);
+    assert.equal(dialog().open, false);
+    // Reopen for the next round.
+    const again = context.AN.updateFlow();
+    await flush();
+    pending.shift()(current);
+    await again;
+  }
 });

@@ -22,7 +22,14 @@ def _candidate(
     verdict: InstanceAvailability | None = None,
 ) -> seat_picks.PickCandidate:
     driver = listing.driver if listing is not None else None
-    effort = next((opt.value for opt in candidate.options if "effort" in opt.id.lower()), None)
+    effort = next(
+        (
+            opt.value
+            for opt in candidate.options
+            if any(token in opt.id.lower() for token in ("effort", "thinking", "thought"))
+        ),
+        None,
+    )
     return seat_picks.candidate(
         provider=DRIVER_PROVIDERS.get(driver, driver) if driver else None,
         instance=candidate.instance,

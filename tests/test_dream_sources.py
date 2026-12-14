@@ -669,3 +669,96 @@ def test_other_clients_hermes_zcode_deepseek_grok(tmp_path: Path) -> None:
     assert by_id["zcode:z-unk"]["provenance"] == "unknown"
     assert by_id["deepseek:session-u1"]["provenance"] == "user"
     assert by_id["grok:g-main"]["provenance"] == "user"
+
+
+def test_lookback_bounded_cross_day_idle_window_and_no_dream_feedback(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    root = tmp_path / "data"
+    root.mkdir()
+    proj = home / ".claude" / "projects" / "p"
+
+    # 2 days ago (Dec 12): must NEVER be included even with lookback_days=1.
+    _write_jsonl(
+        proj / "old.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "old",
+                "timestamp": "2026-12-12T10:00:00+08:00",
+                "message": {"role": "user", "content": "ancient"},
+            }
+        ],
+        mtime_dt=datetime(2026, 12, 12, 2, 0, tzinfo=UTC),
+    )
+    # Yesterday late night (Dec 13 23:50+08): included only when lookback_days=1.
+    _write_jsonl(
+        proj / "yday.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "yday",
+                "timestamp": "2026-12-13T23:50:00+08:00",
+                "message": {"role": "user", "content": "late night"},
+            }
+        ],
+        mtime_dt=datetime(2026, 12, 13, 15, 50, tzinfo=UTC),
+    )
+    # Today idle (Dec 14 09:00+08, mtime 09:05+08).
+    _write_jsonl(
+        proj / "idle.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "idle",
+                "timestamp": "2026-12-14T09:00:00+08:00",
+                "message": {"role": "user", "content": "done"},
+            }
+        ],
+        mtime_dt=datetime(2026, 12, 14, 1, 5, tzinfo=UTC),
+    )
+    # Today active by recent file mtime (event at 09:00+08, file written at 09:50+08).
+    _write_jsonl(
+        proj / "active-mtime.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "active-mtime",
+                "timestamp": "2026-12-14T09:00:00+08:00",
+                "message": {"role": "user", "content": "still streaming"},
+            }
+        ],
+        mtime_dt=datetime(2026, 12, 14, 1, 50, tzinfo=UTC),
+    )
+    # Dream staging workdir session must never feed back.
+    _write_jsonl(
+        proj / "dream-self.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "dream-self",
+                "cwd": "/tmp/agentnave-dream-abc123/memory",
+                "timestamp": "2026-12-14T08:00:00+08:00",
+                "message": {"role": "user", "content": "dream prompt"},
+            }
+        ],
+        mtime_dt=datetime(2026, 12, 14, 0, 5, tzinfo=UTC),
+    )
+
+    now = datetime(2026, 12, 14, 10, 0, tzinfo=TZ_PLUS8)
+    # Manual (lookback_days=0, min_idle_seconds=0): today only, includes active-mtime, excludes yday & old & dream-self.
+    manual = ds._collect_dream_sources(
+        root, DAY, lookback_days=0, min_idle_seconds=0, now=now, home=home, env={}, tz=TZ_PLUS8
+    )
+    assert [item["id"] for item in manual] == ["claude:active-mtime", "claude:idle"]
+
+    # Auto on same day as enable (lookback_days=0, min_idle_seconds=1800): skips active-mtime, no yday.
+    auto_same_day = ds._collect_dream_sources(
+        root, DAY, lookback_days=0, min_idle_seconds=1800, now=now, home=home, env={}, tz=TZ_PLUS8
+    )
+    assert [item["id"] for item in auto_same_day] == ["claude:idle"]
+
+    # Auto after crossing midnight (lookback_days=1, min_idle_seconds=1800): carries yday + today idle, never Dec 12.
+    auto_cross_day = ds._collect_dream_sources(
+        root, DAY, lookback_days=1, min_idle_seconds=1800, now=now, home=home, env={}, tz=TZ_PLUS8
+    )
+    assert [item["id"] for item in auto_cross_day] == ["claude:yday", "claude:idle"]

@@ -3,7 +3,9 @@
 // (/app/stage, /app/chats, /app/chats/<group>) plus the existing /app/status, driven by a
 // small time-based scenario so that tails change, members finish and a manager appears.
 //
-// Loaded only by preview.html?mock&scene=live|calm|review|failed|six|quiet|empty|error
+// Loaded only by preview.html?mock&scene=live|calm|review|failed|six|quiet|empty|error|worst
+// (worst: the longest names, titles and replies a real user produces, plus empty, one-desk and crowded
+// workspaces, as one dataset for stress-checking layouts; settings data gets the same treatment)
 // &update=available|installing|failed &service=older|upgrading|done|failed &at=<seconds into live>
 // &fail=download|service|app (the update stops at that step)
 // &restart (reset the scenario clock; it is shared between pages through localStorage).
@@ -22,8 +24,9 @@
 
   const mockHealth = q.has("health") ? { antigravity: { models: { "gemini-3.8-flash-high": { code: "quota", until: new Date(Date.now() + 3600000).toISOString() } } } } : {};
   // Named Claude accounts and clean accounts, shown with `?accounts`.
-  const mockAccounts = q.has("accounts") ? [
-    { id: "a1", provider: "claude", label: "工作", dir: "/Users/preview/.agentnave-accounts/claude/a1", managed: true },
+  const WORST = SCENE === "worst";
+  const mockAccounts = q.has("accounts") || WORST ? [
+    { id: "a1", provider: "claude", label: WORST ? "Northwind Industries Holdings 平台基础设施组的共享工作账号" : "工作", dir: "/Users/preview/.agentnave-accounts/claude/a1", managed: true },
     { id: "a2", provider: "claude", label: "个人 2", dir: "/Users/preview/.claude_personal", managed: false },
     { id: "a3", provider: "codex", label: "干净 Codex", dir: "/Users/preview/.agentnave-accounts/codex/a3", managed: true, kind: "clean" },
   ] : [];
@@ -37,14 +40,14 @@
   });
   // Folders the scan of the home folder finds, shown in the add dialog.
   const mockFoundDirs = [
-    { name: ".claude_work", dir: "/Users/preview/.claude_work", state: { logged_in: true, method: "claude.ai", email: "me@work.example", plan: "team", error: null } },
+    { name: ".claude_work", dir: "/Users/preview/.claude_work", state: { logged_in: true, method: "claude.ai", email: WORST ? "bartholomew.fitzgerald@northwind-industries-holdings.example.com" : "me@work.example", plan: "team", error: null } },
     { name: ".claude_trial", dir: "/Users/preview/.claude_trial", state: { logged_in: false, method: "none", email: null, plan: null, error: null } },
   ];
   const mockAccountStates = new Map([
     ["default", q.get("default") === "out"
       ? { logged_in: false, method: "none", email: null, plan: null, error: null }
-      : { logged_in: true, method: "claude.ai", email: "tim@example.com", plan: "max", error: null }],
-    ["a1", { logged_in: true, method: "claude.ai", email: "work@example.com", plan: "pro", error: null }],
+      : { logged_in: true, method: "claude.ai", email: WORST ? "bartholomew.fitzgerald@northwind-industries-holdings.example.com" : "tim@example.com", plan: "max", error: null }],
+    ["a1", { logged_in: true, method: "claude.ai", email: WORST ? "first.last+billing-notifications@sub.department.region.example.test" : "work@example.com", plan: "pro", error: null }],
     ["a2", { logged_in: false, method: "none", email: null, plan: null, error: null }],
   ]);
   const mockLoginAccounts = new Map();
@@ -109,7 +112,7 @@
       version: 1,
       clis: {
         codex: {
-          ...(q.has("unlisted") ? { allowed_models: ["gpt-6.1-sol", "gpt-5.4-turbo", "trae-cn/deepseek-v4.1-flash-max", "google/models/gemini-4-hydrogen"] } : {}),
+          ...((q.has("unlisted") || WORST) ? { allowed_models: ["gpt-6.1-sol", "gpt-5.4-turbo", "trae-cn/deepseek-v4.1-flash-max", "google/models/gemini-4-hydrogen"] } : {}),
           models: {
             "gpt-6.1-sol": {
               efforts: ["medium", "high", "xhigh"],
@@ -120,7 +123,7 @@
               notes: "多文件实现、需要跑测试的任务",
             },
             "gpt-5.4-turbo": {},
-            ...(q.has("unlisted") ? { "trae-cn/deepseek-v4.1-flash-max": {}, "google/models/gemini-4-hydrogen": {} } : {}),
+            ...((q.has("unlisted") || WORST) ? { "trae-cn/deepseek-v4.1-flash-max": {}, "google/models/gemini-4-hydrogen": {} } : {}),
           },
         },
         claude: {
@@ -185,6 +188,7 @@
         models: [
           { id: "claude-3-7-sonnet", label: "claude-3-7-sonnet", default: true },
           { id: "claude-3-5-haiku", label: "claude-3-5-haiku", default: false },
+          ...(WORST ? [{ id: "openrouter/anthropic/claude-sonnet-4.5-20250929:thinking-extended-context-1m", label: "openrouter/anthropic/claude-sonnet-4.5-20250929:thinking-extended-context-1m", default: false }] : []),
         ],
         native: { model: "claude-3-7-sonnet", effort: null },
         efforts: ["low", "medium", "high"],
@@ -594,6 +598,60 @@ All checks passed!
     });
   }
 
+  // The "worst" scene: realistic extremes in one dataset (long titles with and without spaces, a
+  // right-to-left title, emoji-first and one-letter names, very long model ids and roles, unbreakable
+  // paths and URLs, a count of exactly one, a boss that was never recorded, and a crowded workspace).
+  function worstGroups() {
+    const LONG_MODEL = "openrouter/anthropic/claude-sonnet-4.5-20250929:thinking-extended-context-1m";
+    const URL_LONG = "https://example.com/workspaces/acme/projects/q3-launch/docs/9f8e7d6c5b4a?tab=comments&filter=unresolved&sort=updated-desc";
+    const PATH_LONG = "/Users/aleksandra.wisniewska-kowalczyk/Code/northwind-industries-holdings/platform-infrastructure/services/billing-notifications/src/agentnave/relay_idle_swap_handler.py";
+    const BIG = "这是一段很长的回复。".repeat(80);
+    const crowded = ["claude", "codex", "grok", "antigravity", "codebuddy", "pi", "deepseek"];
+    const long = spec("claude", LONG_MODEL, {
+      role: "Senior Product Design Engineer, Platform Infrastructure", access: "write", start: -40, end: 120, pace: 3,
+      prompt: `请逐条核对 ${PATH_LONG} 里的换进程逻辑，并把差异整理成清单。\n第二行：${URL_LONG}`,
+      base: [`读取 ${PATH_LONG}`, `grep -rn "idle_since" ${PATH_LONG.replace(/\/[^/]+$/, "")} → 3 处引用`],
+      filler: (k) => `核对 ${URL_LONG} 第 ${k} 处`,
+      out: `## 结论\n\n${URL_LONG}\n\n${PATH_LONG}\n\n\`\`\`\n${"x".repeat(160)}\n\`\`\`\n\n${BIG}\n\n<script>alert(1)</script> &amp; **literal**`,
+    });
+    const emoji = spec("codex", "gpt-6.1-sol", { role: "🦊 实现者", start: -30, end: 90, pace: 3.5, prompt: "表情开头的角色名。", base: ["读取文件"], out: "完成。" });
+    const one = spec("grok", "grok-5", { role: "J", start: -20, end: -5, final: "failed", err: `Provider 进程 600 秒无输出，已超时：${PATH_LONG}`, prompt: "单字角色名。" });
+    const rtl = spec("antigravity", "gemini-3.5-pro", { role: "نور الهدى عبد الرحمن", start: -50, end: -10, out: "نتيجة المراجعة: لا توجد مشاكل.", prompt: "角色名为从右向左书写的文字。" });
+    const a = {
+      group: "s-aa000000000000000000000000000001", host: "claude", app: "claude-desktop", color: 0, live: true,
+      convs: [
+        { id: "20261101-0900-aaaaaa", title: "核对安装文档里所有命令是否与最新版本保持一致并逐条列出 Windows 与 macOS 两个平台上的差异以及需要在发版说明里单独提醒用户的地方", mode: "task", specs: [long] },
+        { id: "20261101-0901-aaaaab", title: "🦊 Fox 的第二条会话", mode: "task", specs: [emoji] },
+        { id: "20261101-0902-aaaaac", title: "نقاش حول تصميم الواجهة والحدود بين الصفحات", mode: "task", specs: [rtl] },
+        { id: "20261101-0903-aaaaad", title: "x", mode: "task", specs: [one] },
+      ],
+    };
+    // A meeting room with a very long title and eight seats.
+    const seats = crowded.concat(["claude"]).map((provider, i) => spec(provider, i === 7 ? LONG_MODEL : ["opus-5", "gpt-6.1-sol", "grok-5", "gemini-3.5-pro", "glm-5.1", null, "deepseek-v4"][i], {
+      role: ["产品经理", "实现者", "挑刺者", "设计师", "文档", "评审员", "资料员", "Senior Staff Engineer, Developer Productivity"][i], ordinal: i === 7 ? 2 : 0,
+      start: -60 - i, end: i % 3 === 0 ? null : -20 - i, pace: 3, base: ["读取上一轮结论"], out: `第 ${i + 1} 位的意见：${URL_LONG}`,
+    }));
+    const room = {
+      id: "20261101-1000-bbbbbb", title: "关于舞台面板命名、办公室页边界以及设置页分区方式的跨团队设计评审与取舍讨论（第三轮）", mode: "show",
+      topics: [{ at: -70, text: `请各自评价这个方案：${URL_LONG}`, to: keysOf(seats) }], specs: seats,
+    };
+    a.convs.push(room);
+    // A boss that was never recorded, an empty title, and whitespace around a title.
+    const lone = spec("codex", "gpt-6.1-sol", { start: -4000, end: -3900, out: "已完成。", prompt: "只有一位成员。" });
+    const b = { group: "c-bb000000000000000000000000000002", host: null, color: 7, live: false, convs: [{ id: "20261101-0700-cccccc", title: "", mode: "task", specs: [lone] }] };
+    const lone2 = spec("pi", null, { start: -5000, end: -4900, out: "已完成。", prompt: "标题为空白字符。" });
+    const c = { group: "s-cc000000000000000000000000000003", host: "pi", color: 4, live: true, convs: [{ id: "20261101-0701-dddddd", title: "   ", mode: "task", specs: [lone2] }] };
+    // A plain, long workspace name with no spaces, one project name that is itself long.
+    const lone3 = spec("claude", "opus-5", { start: -9000, end: -8900, out: "已完成。", prompt: "无空格长标题。" });
+    const d = { group: "s-dd000000000000000000000000000004", host: "claude", app: "claude-desktop", color: 2, live: true, convs: [{ id: "20261101-0702-eeeeee", title: "IMG_20250914_183022_HDR_portrait_edited_edited_final_v12_approved_by_legal_and_marketing.HEIC", mode: "task", specs: [lone3] }] };
+    const more = Array.from({ length: 16 }, (_, i) => {
+      const provider = crowded[i % crowded.length];
+      const sp = spec(provider, null, { start: -12000 - i * 700, end: -11900 - i * 700, out: "已完成。", prompt: `第 ${i + 1} 个旧会话。` });
+      return { group: `s-ee${String(i).padStart(30, "0")}`, host: provider === "pi" ? "pi" : "claude", app: provider === "pi" ? null : "claude-desktop", color: i % 8, live: false, convs: [{ id: `20261031-${String(i).padStart(4, "0")}-ffffff`, title: `第 ${i + 1} 个旧会话：${["整理发布说明", "核对迁移脚本", "补回归测试", "统计耗时"][i % 4]}`, mode: "task", specs: [sp] }] };
+    });
+    return [a, b, c, d, ...more];
+  }
+
   // ---- evaluation ----------------------------------------------------------------------
   function world() {
     const live = elapsed();
@@ -604,6 +662,7 @@ All checks passed!
       case "quiet": return { s: 900, shift: 10800, groups: [groupA(), groupB(0, true), groupC()] };
       case "empty": case "error": return { s: 0, shift: 0, groups: [] };
       case "six": return { s: live, shift: 0, groups: sixGroups() };
+      case "worst": return { s: live, shift: 0, groups: worstGroups() };
       default: {
         const groups = [groupA(), groupB(0, false), groupC()];
         if (live >= 30) groups.push(groupD(false));
@@ -897,7 +956,13 @@ All checks passed!
     { project_key: "/work/docs", project_label: "docs", project_path: "/work/docs" },
     { project_key: "/work/docs", project_label: "docs", project_path: "/work/docs" },
   ];
-  const placeOf = (g, w) => PLACES[w.groups.indexOf(g) % PLACES.length];
+  const WORST_PLACES = [
+    { project_key: "/work/northwind", project_label: "northwind-industries-holdings-platform-infrastructure-monorepo", project_path: "/Users/aleksandra.wisniewska-kowalczyk/Code/northwind-industries-holdings-platform-infrastructure-monorepo" },
+    { project_key: "other", project_label: null, project_path: null },
+    { project_key: "/work/a", project_label: "a", project_path: "/work/a" },
+    { project_key: "/work/northwind", project_label: "northwind-industries-holdings-platform-infrastructure-monorepo", project_path: "/Users/aleksandra.wisniewska-kowalczyk/Code/northwind-industries-holdings-platform-infrastructure-monorepo" },
+  ];
+  const placeOf = (g, w) => SCENE === "worst" ? WORST_PLACES[w.groups.indexOf(g) % WORST_PLACES.length] : PLACES[w.groups.indexOf(g) % PLACES.length];
 
   const mockHandovers = new Map();
   const mockProjects = [];
@@ -976,29 +1041,21 @@ All checks passed!
   }
 
   // ---------------------------------------------------------------- bots (ADR-0144)
-  // Kept in sessionStorage so a room made on the settings page is there when the office opens.
+  // Kept in sessionStorage so specialist edits persist across preview reloads.
   // &noclean drops the clean accounts; &preview refuses every bot write like a preview build.
   const BOT_STORE = "agentnave.mock.bots.v2";
-  const BOT_WORKSPACE = "s-b0700000000000000000000000000001";
-  const minutesAgo = (n) => new Date(Date.now() - n * 60000).toISOString();
   const seedBots = () => {
     const bot = (id, name, provider, account, model, persona, extra = {}) => ({
       id, name, description: persona, provider, account, model, effort: "high", dir: `/Users/preview/.agentnave-bots/${id}`,
       profile_limit_bytes: 4096, log_window_bytes: 4096, references: [], persona_filename: provider === "claude" ? "CLAUDE.md" : "AGENTS.md",
       persona_text: `# ${persona}\n`, dir_exists: true, ...extra,
     });
-    const message = (conversation, n, kind, seat, text, at) => ({ id: `${conversation}:entry:${n}`, conversation, kind, seat, text, time: minutesAgo(at) });
     return {
       bots: [
-        bot("reviewer", "老王", "claude", "c1", "claude-opus-5-5", "严格的代码评审员，只看真实缺陷"),
-        bot("coder", "小码", "codex", "a3", "gpt-6.1-sol", "动手快的实现者"),
+        bot("reviewer", WORST ? "Aleksandra Wiśniewska-Kowalczyk" : "老王", "claude", "c1", "claude-opus-5-5", WORST ? "严格的代码评审员，只看真实缺陷，不接受没有复现步骤的猜测，也不接受只改文案的整改，每条意见都要带文件名和行号并说明失败场景" : "严格的代码评审员，只看真实缺陷"),
+        bot("coder", WORST ? "J" : "小码", "codex", "a3", "gpt-6.1-sol", "动手快的实现者"),
         // From before ADR-0153: kept for its history and assets only.
         bot("steward", "总管", "claude", "c1", "claude-opus-5-5", "引导建 Bot 并转交任务"),
-      ],
-      rooms: [
-        { id: "dm-reviewer", kind: "direct", title: "老王", bots: ["reviewer"], lead_bot: null, cwd: null, conversation_id: "bot-conv-dm" },
-        { id: "squad", kind: "group", title: "发版小队", bots: ["reviewer", "coder", "tester"], lead_bot: "reviewer", cwd: "/work/app", conversation_id: "bot-conv-squad" },
-        { id: "dm-steward", kind: "direct", title: "总管", bots: ["steward"], lead_bot: null, cwd: null, conversation_id: "bot-conv-steward" },
       ],
       memory: {
         reviewer: {
@@ -1010,16 +1067,6 @@ All checks passed!
         },
         coder: { profile: "", facts: [] },
       },
-      messages: [
-        message("bot-conv-dm", 0, "prompt", null, "帮我看下今天的改动", 25),
-        message("bot-conv-dm", 1, "reply", "reviewer", "看过了。**没有阻断问题**，建议补一个失败路径的测试。", 23),
-        message("bot-conv-squad", 0, "prompt", null, "@all 这版能发吗？", 12),
-        message("bot-conv-squad", 1, "reply", "reviewer", "还差一处回归没验证。", 11),
-        message("bot-conv-squad", 2, "prompt", null, "@reviewer @coder 一起过一遍", 2),
-        message("bot-conv-squad", 3, "reply", "tester", "（已删除的成员）回归已补上。", 1),
-        message("bot-conv-steward", 0, "prompt", null, "帮我建一个写文档的 Bot", 40),
-        message("bot-conv-steward", 1, "reply", "steward", "已提出新建 Bot 提议，请在卡片里确认。", 39),
-      ],
     };
   };
   let mockBots = null;
@@ -1035,40 +1082,8 @@ All checks passed!
     ],
     models_by_provider: { claude: ["claude-opus-5-5", "claude-sonnet-5-5"], codex: ["gpt-6.1-sol", "gpt-5.4-turbo"], antigravity: ["gemini-4-argon-high"] },
     bots: mockBots.bots,
-    rooms: mockBots.rooms,
+    rooms: [],
   });
-
-  function botChats() {
-    return mockBots.rooms.filter((room) => room.conversation_id).map((room, index) => ({
-      group: `${BOT_WORKSPACE.slice(0, -2)}${String(index + 1).padStart(2, "0")}`, host: "bot-room", app: null, label: "Bot", color: 0, live: false,
-      status: "idle", updated: new Date().toISOString(), title: room.title, display_title: room.title, title_id: room.conversation_id,
-      conversations: 1, preview: "", desks_count: room.bots.length, rooms_count: 1, isolated_count: 0, project_key: "other", boss_key: "bot-room|Bot",
-    }));
-  }
-
-  function botChat(group) {
-    const row = botChats().find((g) => g.group === group);
-    if (!row) return null;
-    const room = mockBots.rooms.find((r) => r.conversation_id === row.title_id);
-    const conversation = room.conversation_id;
-    const desk = (id) => `seat:${conversation}:${id}`;
-    const who = (id) => {
-      // A member deleted since speaks under the id it had.
-      const bot = mockBots.bots.find((b) => b.id === id) || { provider: "claude", model: "claude-sonnet-5-5", name: id };
-      return { role: "member", provider: bot.provider, model: bot.model, identity: { provider: bot.provider, cli: AN.cliName(bot.provider), model: bot.model, model_short: bot.model, model_source: "requested", role: bot.name, numbered: false } };
-    };
-    const message = (m) => ({
-      id: m.id, conversation, kind: m.kind, time: m.time, text: m.text, thread: { kind: "room", id: conversation }, visibility: "public", to: [],
-      speaker: m.seat ? who(m.seat) : { role: "manager" }, ...(m.seat ? { desk: desk(m.seat), status: "succeeded" } : {}),
-    });
-    return {
-      ...row, project: null, conversations: [{ id: conversation, title: room.title, mode: "show", status: "idle" }], members: [],
-      desks: room.bots.map((id) => ({ key: desk(id), provider: who(id).provider, model: who(id).model, identity: who(id).identity })),
-      optimized: { count: 0 },
-      rooms: [{ id: conversation, title: room.title, status: "idle", seats: room.bots.map((id) => ({ seat: id, desk: desk(id), bot: id })) }],
-      messages: mockBots.messages.filter((m) => m.conversation === conversation).map(message), isolated: [],
-    };
-  }
 
   function botFetch(path) {
     const url = new URL(path, "http://mock");
@@ -1095,7 +1110,7 @@ All checks passed!
     const memory = () => memoryOf(body.bot);
     // The rooms, steward and tuning terminal are gone since ADR-0153, as in the App.
     const RETIRED = ["/app/bots/steward/toggle", "/app/bots/terminal", "/app/bots/rooms/runtime", "/app/bots/rooms/save", "/app/bots/rooms/delete", "/app/bots/rooms/send", "/app/bots/rooms/cancel", "/app/bots/rooms/answer-prompt"];
-    if (RETIRED.includes(path)) throw Object.assign(new Error("托盘内的 Bot 房间、总管与调教终端已移除：请回到宿主聊天窗口交代工作，旧房间只能查看历史"), { status: 410 });
+    if (RETIRED.includes(path)) throw Object.assign(new Error("托盘内的 Bot 房间、总管与调教终端已移除：请回到宿主聊天窗口交代工作，历史记录仍保留在本地"), { status: 410 });
     const result = (() => {
       if (path === "/app/bots/save") {
         const { original_id, ...fields } = body;
@@ -1316,10 +1331,10 @@ All checks passed!
     if (path === "/app/seat-picks") return seatPickFetch();
     if (SCENE === "error") throw Object.assign(new Error("500"), { status: 500 });
     if (path === "/app/stage") return stage();
-    if (path === "/app/chats") { const view = chats(); return { ...view, groups: [...view.groups, ...botChats()] }; }
+    if (path === "/app/chats") return chats();
     if (path === "/app/status") return status();
     const m = /^\/app\/chats\/([^/?#]+)(?:\/focus\/[^/?#]+)?$/.exec(path);
-    if (m) return botChat(decodeURIComponent(m[1])) || chat(decodeURIComponent(m[1]));
+    if (m) return chat(decodeURIComponent(m[1]));
     throw Object.assign(new Error("404"), { status: 404 });
   }
 
@@ -1662,16 +1677,33 @@ All checks passed!
       return { provider, models: (mockDecisionModels[provider] || []).map((id) => ({ id, name: id })) };
     }
     if (path === "/app/memory") return memoryView();
-    if (path === "/app/memory/dream") return {
-      schedule: { version: 1, enabled: true, time: "23:30", seat: "review-1", prefilter: false },
-      seats: [{ id: "review-1", label: "评审 (review-1)", provider: "claude", model: "claude-sonnet-5-5" }],
-      running: false,
-      error: null,
-      last: { day: "2026-12-13", trigger: "auto", state: "finished", error: null, items: [
-        { bot: null, scope: "general", status: "completed", summary: "改了 3 行，见梦境日记" },
-        { bot: "video", scope: "p-1", status: "skipped", summary: "没有新的可核实材料" },
-      ] },
-    };
+    if (path === "/app/memory/dream") {
+      const last = {
+        day: "2026-12-13",
+        trigger: "auto",
+        state: "finished",
+        error: null,
+        items: [
+          { bot: null, scope: "general", status: "completed", summary: "work.md +3/-0" },
+          { bot: "video", scope: "p-1", status: "skipped", summary: "没有新的可核实材料" },
+        ],
+      };
+      return {
+        schedule: {
+          version: 1,
+          enabled: false,
+          provider: "claude",
+          account: null,
+          model: "claude-3-7-sonnet",
+          effort: "medium",
+        },
+        seats: [],
+        running: false,
+        error: null,
+        last,
+        last_effective: last,
+      };
+    }
     if (path === "/app/memory/l0") return { root: mockMemory.root || "/Users/preview/.agentnave-memory", text: "# 身份\n- [stated] Tim，无机检测工程师\n\n# 偏好\n- [stated] 默认使用中文回复\n- [stated] 回复先给结论" };
     if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: { default_source: null, allowed_dirs: [] }, memory: structuredClone(mockMemory) } };
     if (path === "/app/preferences") return preferencesView();

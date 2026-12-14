@@ -254,6 +254,7 @@ fn poll(
     mut memory_watcher: memory::Watcher,
 ) {
     let mut memory_scanned = Instant::now();
+    let mut dream_poller = dream::AutoPoller::new();
     loop {
         thread::sleep(POLL);
         let overview = reader.overview();
@@ -265,6 +266,7 @@ fn poll(
             if memory_watcher.poll_if_changed() {
                 reader.sync_memory_rules();
             }
+            dream_poller.poll(&app, &reader, &overview);
         }
         if overview == shown {
             continue;
@@ -468,7 +470,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     });
     usage::start(reader.clone());
     isolated::cleanup::start(handle.clone(), reader.clone());
-    dream::start(handle.clone(), reader.clone());
+    dream::settle_interrupted(reader.root());
     alerts::start(handle.clone(), reader.clone());
     thread::spawn(move || poll(handle, reader, overview, memory_watcher));
     Ok(())

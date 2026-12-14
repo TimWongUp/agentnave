@@ -659,6 +659,7 @@ def test_dogfood_allows_unmerged_commit_with_schema_and_entry_guards(
         "build_id": f"t{trial}",
         "dogfood": f"{trial}@{trial[:7]}",
         "schema_changes": [],
+        "reuse_backup": None,
     }
     local.install(layout, trial, True, False)
     assert local.active_version(layout) == f"1.17.0+t{trial}"
@@ -678,3 +679,244 @@ def test_dogfood_allows_unmerged_commit_with_schema_and_entry_guards(
     missing_entry = git(layout.repo, "rev-parse", "HEAD")
     with pytest.raises(local.InstallError, match="尚未包含本机安装入口"):
         local.plan(layout, missing_entry, True)
+
+
+def tree(root: Path) -> dict[str, tuple[bytes, float]]:
+    return {
+        path.relative_to(root).as_posix(): (path.read_bytes(), path.stat().st_mtime)
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def formal_then_trial(
+    layout: local.Layout, formal: str
+) -> tuple[str, Path, dict[str, tuple[bytes, float]]]:
+    layout.data.mkdir(exist_ok=True)
+    with closing(sqlite3.connect(layout.data / "agentnave.db")) as db, db:
+        db.execute("CREATE TABLE sessions (id INTEGER)")
+        db.execute("INSERT INTO sessions VALUES (1)")
+    local.install(layout, formal, False, False)
+    trial = commit(layout.repo, "release", "first trial")
+    local.install(layout, trial, True, False)
+    record = local.recovery(layout)
+    assert record and record["before_version"] == f"1.17.0+t{formal}"
+    backup = layout.control / record["directory"]
+    return trial, backup, tree(backup)
+
+
+def test_consecutive_trials_keep_the_formal_recovery_point(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    layout, one, _ = example
+    first, backup, saved = formal_then_trial(layout, one)
+    launcher = layout.service / local.FIXED_LAUNCHER
+    record = json.loads(layout.journal.read_text())
+    del record["db_versions"]  # A record written by the previous installer.
+    local.write_json(layout.journal, record)
+    backups = sorted(layout.control.glob("backup-*"))
+    journal = layout.journal.read_bytes()
+
+    capsys.readouterr()
+    local.install(layout, one, True, True)  # Same commit as the formal build, as a trial.
+    assert json.loads(capsys.readouterr().out)["reuse_backup"] == backup.name
+    assert layout.journal.read_bytes() == journal
+    opened = len(desktop)
+    for ref in (one, commit(layout.repo, "release", "second trial")):
+        local.install(layout, ref, True, False)
+        assert len(desktop) == (opened := opened + 1)
+        status = local.recovery(layout)
+        assert status and status["directory"] == backup.name
+        assert status["before_version"] == f"1.17.0+t{one}"
+        assert status["target"]["dogfood"] == f"{ref}@{ref[:7]}"
+        assert "db_versions" not in status
+    assert sorted(layout.control.glob("backup-*")) == backups
+    assert tree(backup) == saved
+    monkeypatch.setattr(local.Layout, "from_env", staticmethod(lambda: layout))
+    expiration = time.time() - local.BACKUP_GRACE - 60
+    for path in backups:
+        os.utime(path, (expiration, expiration))
+    capsys.readouterr()
+    assert local.main(["cleanup"]) == 0
+    cleaned = json.loads(capsys.readouterr().out)
+    assert cleaned["removed"] == [f"1.17.0+t{first}"]
+    assert backup.name not in cleaned["backups"]
+    assert tree(backup) == saved
+
+    local.rollback(layout, False)
+    assert local.active_version(layout) == f"1.17.0+t{one}"
+    assert (layout.app / "Contents/build").read_text() == one
+    assert json.loads((layout.control / "current.json").read_text())["dogfood"] is None
+    assert not (layout.app_data / "dogfood.json").exists()
+    assert launcher.read_text() == (backup / "control/service" / local.FIXED_LAUNCHER).read_text()
+    assert not layout.journal.exists()
+
+
+@pytest.mark.parametrize("schema", [False, True])
+def test_trial_goes_straight_to_a_merged_build_and_rolls_back_to_the_old_formal(
+    example: tuple[local.Layout, str, str], desktop: list[Path], schema: bool
+) -> None:
+    layout, one, _ = example
+    _, backup, saved = formal_then_trial(layout, one)
+    with closing(sqlite3.connect(layout.data / "agentnave.db")) as db, db:
+        db.execute("INSERT INTO sessions VALUES (2)")  # Written during the trial.
+    name = local.SCHEMA_FILES[0] if schema else "release"
+    merged = commit(layout.repo, name, "merged build")
+    git(layout.repo, "update-ref", "refs/remotes/origin/main", merged)
+    backups = sorted(layout.control.glob("backup-*"))
+    opened = len(desktop)
+    local.install(layout, merged, False, False)
+    assert len(desktop) == opened + 1
+    record = local.recovery(layout)
+    assert record and record["target"]["dogfood"] is None
+    assert record["before_version"] == f"1.17.0+t{one}"
+    assert not (layout.app_data / "dogfood.json").exists()
+    assert tree(backup) == saved
+    if schema:
+        assert record["schema_changes"] == [local.SCHEMA_FILES[0]]
+        point = layout.control / record["directory"]
+        assert sorted(layout.control.glob("backup-*")) == sorted([*backups, point])
+        assert (point / "AgentNave.app/Contents/build").read_text() == one
+        assert {k: v[0] for k, v in tree(point / "control").items()} == {
+            k.removeprefix("control/"): v[0] for k, v in saved.items() if k.startswith("control/")
+        }
+        with closing(sqlite3.connect(point / "data/agentnave.db")) as db:
+            assert db.execute("SELECT id FROM sessions").fetchall() == [(1,), (2,)]
+        assert record.get("db_versions") == {"agentnave.db": 0}
+    else:
+        assert record["directory"] == backup.name
+        assert sorted(layout.control.glob("backup-*")) == backups
+    local.rollback(layout, False)
+    assert local.active_version(layout) == f"1.17.0+t{one}"
+    assert (layout.app / "Contents/build").read_text() == one
+    assert json.loads((layout.control / "current.json").read_text())["commit"] == one
+    assert not (layout.app_data / "dogfood.json").exists()
+    assert tree(backup) == saved
+
+
+@pytest.mark.parametrize("legacy_record", [False, True])
+def test_trial_to_formal_refresh_preserves_original_db_version_boundary_for_rollback(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    legacy_record: bool,
+) -> None:
+    layout, one, _ = example
+    layout.data.mkdir(exist_ok=True)
+    with closing(sqlite3.connect(layout.data / "agentnave.db")) as db, db:
+        db.execute("PRAGMA user_version = 1")
+    formal_then_trial(layout, one)
+    if legacy_record:
+        record = json.loads(layout.journal.read_text())
+        del record["db_versions"]
+        local.write_json(layout.journal, record)
+    # Simulate a trial (e.g. on an isolated rehearsal data root) raising SQLite user_version.
+    with closing(sqlite3.connect(layout.data / "agentnave.db")) as db, db:
+        db.execute("PRAGMA user_version = 2")
+    merged = commit(layout.repo, local.SCHEMA_FILES[0], "merged build with schema change")
+    git(layout.repo, "update-ref", "refs/remotes/origin/main", merged)
+
+    local.install(layout, merged, False, False)
+    record = local.recovery(layout)
+    assert record and record.get("db_versions") == {"agentnave.db": 1}
+    with pytest.raises(local.InstallError, match=r"数据库版本已升高.*agentnave\.db \(1 -> 2\)"):
+        local.rollback(layout, False)
+
+
+@pytest.mark.parametrize("damage", ["missing", "target", "formal-target"])
+def test_trial_marker_without_a_valid_recovery_record_stops_install(
+    example: tuple[local.Layout, str, str], desktop: list[Path], damage: str
+) -> None:
+    layout, one, two = example
+    formal_then_trial(layout, one)
+    record = json.loads(layout.journal.read_text())
+    if damage == "missing":
+        layout.journal.unlink()
+    elif damage == "target":
+        local.write_json(layout.journal, {**record, "target": {"started_at": "x"}})
+    else:
+        local.write_json(
+            layout.journal, {**record, "target": {**record["target"], "dogfood": None}}
+        )
+    backups = sorted(layout.control.glob("backup-*"))
+    files = tree(layout.app_data)
+    message = "损坏" if damage == "target" else "没有记录试跑前的恢复点"
+    for dogfood, dry_run in ((True, True), (False, True), (True, False), (False, False)):
+        with pytest.raises(local.InstallError, match=message):
+            local.install(layout, two, dogfood, dry_run)
+    assert sorted(layout.control.glob("backup-*")) == backups
+    assert tree(layout.app_data) == files
+
+
+def test_interrupted_trial_switch_keeps_the_formal_recovery_point(
+    example: tuple[local.Layout, str, str], desktop: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout, one, _ = example
+    first, backup, saved = formal_then_trial(layout, one)
+    second = commit(layout.repo, "release", "second trial")
+    journal = layout.journal.read_bytes()
+    real_write = local.write_json
+
+    def interrupted_publish(path: Path, value: object) -> None:
+        if path == layout.journal:
+            raise KeyboardInterrupt
+        real_write(path, value)
+
+    monkeypatch.setattr(local, "write_json", interrupted_publish)
+    opened = len(desktop)
+    with pytest.raises(KeyboardInterrupt):
+        local.install(layout, second, True, False)
+    monkeypatch.setattr(local, "write_json", real_write)
+    assert layout.journal.read_bytes() == journal
+    assert local.active_version(layout) == f"1.17.0+t{first}"
+    assert len(desktop) == opened  # The stub never stops a running App, so none reopens.
+    assert tree(backup) == saved
+
+    def interrupted_switch(staged: Path, installed: Path) -> None:
+        raise KeyboardInterrupt
+
+    real_switch = local.switch_bundle
+    monkeypatch.setattr(local, "switch_bundle", interrupted_switch)
+    with pytest.raises(KeyboardInterrupt):
+        local.install(layout, second, True, False)
+    record = local.recovery(layout)
+    assert record and record["phase"] == "switching" and record["directory"] == backup.name
+    with pytest.raises(local.InstallError, match="请先运行 rollback"):
+        local.plan(layout, second, True)
+    monkeypatch.setattr(local, "switch_bundle", real_switch)
+    local.rollback(layout, False)
+    assert local.active_version(layout) == f"1.17.0+t{one}"
+    assert (layout.app / "Contents/build").read_text() == one
+    assert tree(backup) == saved
+
+
+@pytest.mark.parametrize("damage", ["app", "current", "backup-db", "slot"])
+def test_unverified_trial_state_is_not_taken_as_a_recovery_point(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    tmp_path: Path,
+    damage: str,
+) -> None:
+    layout, one, two = example
+    first, backup, _ = formal_then_trial(layout, one)
+    if damage == "app":  # Replaced outside the installer by a formal build of the same commit.
+        local.shutil.rmtree(layout.app)
+        fake_bundle(tmp_path / "external", first, None).rename(layout.app)
+    elif damage == "current":
+        current = json.loads((layout.control / "current.json").read_text())
+        local.write_json(layout.control / "current.json", {**current, "dogfood": None})
+    elif damage == "backup-db":
+        with closing(sqlite3.connect(backup / "data/agentnave.db")) as db, db:
+            db.execute("PRAGMA user_version = 9")
+    else:
+        local.shutil.rmtree(layout.service / f"1.17.0+t{one}")
+    backups = sorted(layout.control.glob("backup-*"))
+    files = tree(layout.app_data)
+    message = "原服务槽位不完整" if damage == "slot" else "不一致"
+    for dry_run in (True, False):
+        with pytest.raises(local.InstallError, match=message):
+            local.install(layout, two, not dry_run, dry_run)
+    assert sorted(layout.control.glob("backup-*")) == backups
+    assert tree(layout.app_data) == files

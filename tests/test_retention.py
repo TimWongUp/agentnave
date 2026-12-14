@@ -20,6 +20,7 @@ from agentnave.locks import lock_file
 from agentnave.members import read_history_retention_days
 from agentnave.retention import GLOBAL_LOCK, Retention, cleanup
 from agentnave.store import Conversation
+from agentnave.update_guard import GUARD_FILENAME
 
 _NOW = datetime(2026, 11, 3, tzinfo=UTC).timestamp()
 _OLD = "2020-01-01T00:00:00+00:00"
@@ -784,3 +785,89 @@ def test_seat_picks_keep_a_week_of_day_files_whatever_the_history_retention(
     )
     cleanup(tmp_path, now=now)
     assert sorted(p.name for p in folder.iterdir()) == ["2026-12-05.jsonl", "notes.jsonl"]
+
+
+def _write_active_guard(root: Path, *, state: str = "draining") -> Path:
+    now_ms = time.time_ns() // 1_000_000
+    path = root / GUARD_FILENAME
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "state": state,
+                "target_version": "1.19.1",
+                "app_version": "1.19.1",
+                "pid": os.getpid(),
+                "started_ms": now_ms,
+                "updated_ms": now_ms,
+                "owner": "bots_format_upgrade",
+                "lease_id": "test-lease",
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.mark.asyncio
+async def test_active_guard_defers_first_pass_without_busy_and_resumes_after_clear(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture(tmp_path, "expired")
+    settings(tmp_path, 30)
+    guard_path = _write_active_guard(tmp_path)
+
+    assert cleanup(tmp_path, now=_NOW) == 0
+    assert remaining(tmp_path) == ["expired"]
+
+    ran = threading.Event()
+    calls: list[Path] = []
+    real_cleanup = cleanup
+
+    def tracked_cleanup(root: Path, **kwargs: object) -> int:
+        calls.append(root)
+        removed = real_cleanup(root, now=_NOW)
+        ran.set()
+        return removed
+
+    monkeypatch.setattr("agentnave.retention.cleanup", tracked_cleanup)
+    monkeypatch.setattr("agentnave.retention._GUARD_RETRY_INTERVAL", 0.02)
+    worker = Retention(tmp_path)
+    try:
+        await asyncio.sleep(0.08)
+        assert worker.restart_safe()
+        assert calls == []
+        assert remaining(tmp_path) == ["expired"]
+
+        guard_path.unlink()
+        assert await asyncio.to_thread(ran.wait, 2)
+        assert remaining(tmp_path) == []
+    finally:
+        await worker.close()
+    assert worker.restart_safe()
+
+
+@pytest.mark.asyncio
+async def test_inflight_cleanup_still_blocks_restart_safe_when_guard_appears(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_cleanup(root: Path, **_kwargs: object) -> int:
+        entered.set()
+        assert release.wait(5)
+        return 0
+
+    monkeypatch.setattr("agentnave.retention.cleanup", blocking_cleanup)
+    worker = Retention(tmp_path)
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert not worker.restart_safe()
+        _write_active_guard(tmp_path)
+        assert not worker.restart_safe()
+        release.set()
+    finally:
+        release.set()
+        await worker.close()
+    assert worker.restart_safe()

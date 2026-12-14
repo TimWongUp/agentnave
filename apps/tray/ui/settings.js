@@ -24,10 +24,12 @@
   let leaveDialog = null;
   function closeLeaveDialog() {
     if (!leaveDialog) return;
-    if (leaveDialog.open) leaveDialog.close?.();
-    leaveDialog.open = false;
-    leaveDialog.remove?.();
+    const dialog = leaveDialog;
     leaveDialog = null;
+    if (dialog.open && globalThis.ANMotion?.dialogClose) return globalThis.ANMotion.dialogClose(dialog, () => { dialog.open = false; dialog.remove?.(); });
+    if (dialog.open) dialog.close?.();
+    dialog.open = false;
+    dialog.remove?.();
   }
 
   function discardAllLeaveChanges() {

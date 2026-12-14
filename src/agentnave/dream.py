@@ -11,8 +11,9 @@ Design invariants:
 - Preview builds (`AGENTNAVE_PREVIEW`) refuse both planning and running and write nothing.
 - General dreaming edits an isolated temporary working copy; `[stated]` protection, page-shape
   rules, and concurrent user-edit checks all run before anything lands on the real memory root.
-- `run_dream_seat` is the shared synchronous seat execution channel reused by general dreaming and
-  future specialist dreaming without expanding ordinary `start_agent` dispatch.
+- `run_dream_target` is the shared synchronous execution channel reused by general and specialist
+  dreaming without expanding ordinary `start_agent` dispatch. It accepts either a direct
+  `(provider, account, model, effort)` target or a legacy local `seat` without fallback/randomization.
 """
 
 from __future__ import annotations
@@ -27,15 +28,17 @@ import stat
 import tempfile
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 
-from agentnave import decision_engine, provider_health, seat_fallbacks
+from agentnave import accounts, decision_engine, provider_health, quota_snapshot
 from agentnave.account_limits import AccountCapacityError
+from agentnave.adapters import get_adapter
 from agentnave.bot_roots import BotAssetsBlocked
 from agentnave.bot_seats import lookup_tray_seat_with_access
 from agentnave.bots import (
@@ -54,6 +57,7 @@ from agentnave.general_dream import (
     DreamPlan,
     Scorer,
     stated_conflicts,
+    unprocessed_sources,
 )
 from agentnave.general_dream import (
     finish as finish_general_dream,
@@ -63,8 +67,24 @@ from agentnave.general_dream import (
 )
 from agentnave.host import tray_private_client
 from agentnave.mcp_score import resolve_score_source
-from agentnave.members import MemberFileError, ReviewSeat, apply_seat, validate_provider_options
-from agentnave.models import InvocationRequest, InvocationResult
+from agentnave.members import (
+    MemberFileError,
+    PermissionFileError,
+    ProviderName,
+    ReviewSeat,
+    apply_member,
+    apply_seat,
+    orchestration_enabled,
+    read_members,
+    read_permissions,
+    validate_provider_options,
+)
+from agentnave.models import (
+    RETIRED_PROVIDERS,
+    InvocationRequest,
+    InvocationResult,
+    retired_provider_error,
+)
 from agentnave.specialist_dream import (
     append_specialist_diary,
     finish_specialist_dream,
@@ -73,7 +93,6 @@ from agentnave.specialist_dream import (
     reconcile_specialist_dream,
 )
 from agentnave.store import write_file
-from agentnave.task_start import apply_task_defaults
 from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
 if TYPE_CHECKING:
@@ -85,7 +104,20 @@ _MAX_EXCERPT_BYTES = 16_384
 _MAX_EXCERPT_CHARS = 4_000
 _DB_SUFFIXES = frozenset({".db", ".sqlite", ".sqlite3"})
 _CORE_SOURCE_KEYS = frozenset({"id", "path", "provider", "provenance", "time"})
+_VALID_PROVIDERS = frozenset(get_args(ProviderName.__value__))
 DREAM_ITEM_TIMEOUT_SECONDS = 2 * 60 * 60.0
+MAX_LOOKBACK_DAYS = 1
+MAX_IDLE_MINUTES = 24 * 60
+
+
+@dataclass(frozen=True, slots=True)
+class _DreamTarget:
+    provider: ProviderName
+    account: str | None
+    model: str
+    effort: str | None
+    seat_name: str | None = None
+    seat_choice: ReviewSeat | None = None
 
 
 class DreamTracker:
@@ -150,14 +182,28 @@ def load_dream_skill() -> str:
     raise ToolError("未找到内置的 agentnave-dream Skill 文件。")
 
 
-def _source_revision(raw_path: str, raw_time: str, locator: str | None, has_table: bool) -> str:
-    """Short revision fingerprint so new turns on the same day produce a distinct source id."""
+def _source_revision(
+    raw_path: str,
+    raw_time: str,
+    locator: str | None,
+    has_table: bool,
+    *,
+    use_file_size: bool = False,
+) -> str:
+    """Short revision fingerprint so new user turns produce a distinct source id.
+
+    Sources with a reliable user-message timestamp (`use_file_size=False`) hash `raw_time`
+    (plus DB locator when applicable) without file size, so assistant/tool output appended
+    after the last user message never triggers a redundant model run. Sources without a
+    reliable per-message timestamp (`use_file_size=True`, e.g. mtime-only fallback) still
+    include file size so changes are not silently missed.
+    """
     parts = [raw_time]
     suffix = Path(raw_path).suffix.lower()
     if has_table or suffix in _DB_SUFFIXES:
         if locator:
             parts.append(locator)
-    else:
+    elif use_file_size:
         try:
             info = os.stat(raw_path)
             if stat.S_ISREG(info.st_mode):
@@ -193,7 +239,10 @@ def adapt_general_sources(raw_sources: Sequence[Mapping[str, object]]) -> list[d
         if extras:
             encoded = json.dumps(extras, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             locator = encoded[:_MAX_LOCATOR_CHARS]
-        revision = _source_revision(path, moment, locator, "table" in extras)
+        use_file_size = not moment or extras.get("time_source") == "mtime"
+        revision = _source_revision(
+            path, moment, locator, "table" in extras, use_file_size=use_file_size
+        )
         source_id = _revisioned_source_id(base_id, revision)
         if source_id in seen:
             continue
@@ -378,25 +427,85 @@ def _land_validated_changes(memory_dir: Path, changed: Mapping[str, str]) -> Non
         write_file(target, text.encode("utf-8"))
 
 
-def _validate_dream_seat(
-    seat_name: str, *, access: Literal["read", "write"]
-) -> tuple[ReviewSeat, bool]:
+def _validate_dream_seat(seat_name: str, *, access: Literal["read", "write"]) -> ReviewSeat:
     """Validate that `seat_name` is a configured local non-image seat permitted for `access`."""
     try:
-        seat_cfg, _is_image, randomize, seat_access = lookup_tray_seat_with_access(seat_name)
+        seat_cfg, _is_image, _randomize, seat_access = lookup_tray_seat_with_access(seat_name)
     except (MemberFileError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
     if access == "write" and seat_access == "read":
         raise ToolError(
-            f"工位 {seat_name.strip()!r} 为只读工位（access='read'），不能用于需要写入工作副本的通用记忆做梦，请改选可写工位。"
+            f"工位 {seat_name.strip()!r} 为只读工位（access='read'），不能用于需要写入工作副本的通用记忆做梦，请改选可写工位或直选模型。"
         )
-    return seat_cfg, randomize
+    # Never randomize or fall back to secondary choices on a legacy dream seat.
+    return seat_cfg.alone()
+
+
+def _strip_optional(value: str | None, *, name: str, hint: str) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        raise ToolError(f"{name} 不能为空白；{hint}")
+    return cleaned
+
+
+def _resolve_dream_target(
+    *,
+    seat: str | None,
+    provider: str | None,
+    account: str | None,
+    model: str | None,
+    effort: str | None,
+    access: Literal["read", "write"],
+) -> _DreamTarget:
+    """Resolve and strictly validate either a direct model target or a legacy `seat` target."""
+    has_seat = seat is not None
+    has_direct = any(v is not None for v in (provider, account, model, effort))
+    if has_seat and has_direct:
+        raise ToolError("dream_run 不能同时指定 seat 与直选字段（provider/account/model/effort）。")
+    if not has_seat and not has_direct:
+        raise ToolError("dream_run 未指定执行目标：请直选本机客户端与模型，或提供存量 seat。")
+
+    if has_seat:
+        assert seat is not None
+        cleaned_seat = seat.strip()
+        if not cleaned_seat:
+            raise ToolError("seat 不能为空白。")
+        chosen = _validate_dream_seat(cleaned_seat, access=access)
+        return _DreamTarget(
+            provider=chosen.provider,
+            account=chosen.account,
+            model=chosen.model,
+            effort=(chosen.effort or "").strip() or None,
+            seat_name=cleaned_seat,
+            seat_choice=chosen,
+        )
+
+    cleaned_provider = (provider or "").strip().lower()
+    if not cleaned_provider:
+        raise ToolError("直选做梦必须指定已配置的本机客户端 provider。")
+    if cleaned_provider in RETIRED_PROVIDERS:
+        raise ToolError(str(retired_provider_error(cleaned_provider)))
+    if cleaned_provider not in _VALID_PROVIDERS:
+        raise ToolError(f"不支持的本机客户端 provider: {cleaned_provider!r}。")
+
+    cleaned_model = (model or "").strip()
+    if not cleaned_model or cleaned_model == "*":
+        raise ToolError("直选做梦必须指定具体文本模型 model（不能留空或使用 '*'）。")
+
+    return _DreamTarget(
+        provider=cast(ProviderName, cleaned_provider),
+        account=_strip_optional(account, name="account", hint="使用默认账号请传 null 或省略。"),
+        model=cleaned_model,
+        effort=_strip_optional(effort, name="effort", hint="沿用原生默认请传 null 或省略。"),
+    )
 
 
 def _build_dream_request(
     ctx: Context[Runtime],
     *,
-    seat_name: str,
+    target: _DreamTarget,
     prompt: str,
     cwd: Path,
     access: Literal["read", "write"],
@@ -408,50 +517,72 @@ def _build_dream_request(
     )
 
     conversations = _conversations(ctx)
-    seat_cfg, randomize = _validate_dream_seat(seat_name, access=access)
-
-    excluded = task_excluded_providers()
-    chosen, _fallback = seat_fallbacks.select(
-        seat_cfg, conversations.host, excluded, randomize=randomize
-    )
-    options, seat_applied = apply_seat(chosen, chosen.provider, {})
-    options, _applied = apply_task_defaults(
-        chosen.provider,
-        seat_name,
-        options,
-        seat_applied,
-        excluded,
-        conversations.host,
-        selected=chosen,
-        account=chosen.account,
-    )
+    if not get_adapter(target.provider).is_installed():
+        raise ToolError(f"客户端 {target.provider!r} 未安装或不可用，无法执行做梦。")
     try:
+        accounts.resolve(target.provider, target.account)
+        document = read_members()
+        permissions = read_permissions()
+    except (MemberFileError, PermissionFileError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
+
+    excluded = accounts.without_host_cli(
+        task_excluded_providers(), conversations.host, target.provider, target.account
+    )
+    if target.seat_choice is not None:
+        base_options, seat_applied = apply_seat(target.seat_choice, target.provider, {})
+        scenario = not orchestration_enabled(conversations.host)
+        seat_selected = True
+    else:
+        base_options = {"model": target.model}
+        if target.effort is not None:
+            base_options["effort"] = target.effort
+        seat_applied = []
+        scenario = False
+        seat_selected = False
+
+    try:
+        options, _applied = apply_member(
+            document,
+            "task",
+            target.provider,
+            base_options,
+            excluded,
+            permissions=permissions,
+            seat=frozenset(seat_applied),
+            scenario=scenario,
+            seat_selected=seat_selected,
+        )
         provider_health.check(
-            conversations.root, [(chosen.provider, chosen.account, chosen.model)], resume=False
+            conversations.root, [(target.provider, target.account, target.model)], resume=False
         )
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
+    if block := quota_snapshot.blocking(
+        conversations.root, target.provider, target.account, target.model
+    ):
+        raise ToolError(block.reason)
 
     request = InvocationRequest(
-        provider=chosen.provider,
+        provider=target.provider,
         prompt=prompt,
         cwd=cwd,
         session_id=None,
         provider_options=options,
         read_only=access == "read",
-        account=chosen.account,
+        account=target.account,
     )
     try:
         validate_provider_options(request)
     except ValueError as exc:
-        raise invocation_request_error(chosen.provider, exc) from exc
+        raise invocation_request_error(target.provider, exc) from exc
     return request
 
 
-async def run_dream_seat(
+async def run_dream_target(
     ctx: Context[Runtime],
     *,
-    seat_name: str,
+    target: _DreamTarget,
     prompt: str,
     cwd: Path,
     access: Literal["read", "write"],
@@ -459,16 +590,16 @@ async def run_dream_seat(
     manager_session_id: str | None,
     timeout_seconds: float | None = None,
 ) -> InvocationResult:
-    """Run one configured local seat once and wait synchronously until settled.
+    """Run one validated direct model target or legacy local seat once and wait until settled.
 
-    Shared execution channel for general and specialist dreaming. Uses the user's existing
-    local seat configuration and permission tier without expanding `start_agent`.
+    Shared execution channel for general and specialist dreaming. Uses the user's native per-CLI
+    permission tier without expanding `start_agent` or allowing caller-supplied permission overrides.
     """
     from agentnave.mcp_runtime import _conversations, _manager
 
     conversations = _conversations(ctx)
     manager = _manager(ctx)
-    request = _build_dream_request(ctx, seat_name=seat_name, prompt=prompt, cwd=cwd, access=access)
+    request = _build_dream_request(ctx, target=target, prompt=prompt, cwd=cwd, access=access)
     try:
         hold = await conversations.acquire_task_isolation(
             request,
@@ -489,12 +620,13 @@ async def run_dream_seat(
             manager_model=None,
             manager_session_id=manager_session_id,
             role="dream",
-            seat=seat_name.strip(),
+            seat=target.seat_name,
             access=access,
             isolation_requested=False,
             isolation_ref=None,
             hold=hold,
             keep_warm=False,
+            explicit_model=target.seat_name is None,
         )
     except BaseException:
         await conversations.give_back_isolation(hold)
@@ -522,7 +654,7 @@ async def _settle_general_work_copy(
         detail = (
             invocation.error.message
             if invocation.error is not None and invocation.error.message
-            else f"工位运行未完成（status={invocation.status}）"
+            else f"做梦运行未完成（status={invocation.status}）"
         )
         res = await asyncio.to_thread(
             finish_general_dream,
@@ -567,8 +699,10 @@ async def _run_general_dream(
     *,
     day: str,
     day_date: date,
-    seat: str,
+    target: _DreamTarget,
     prefilter: bool,
+    idle_minutes: int,
+    lookback_days: int,
     manager_session_id: str | None,
 ) -> dict[str, str]:
     from agentnave.mcp_runtime import _conversations
@@ -578,7 +712,13 @@ async def _run_general_dream(
     mem_dir = memory_root(data_dir)
     skill_text = load_dream_skill()
 
-    raw_sources = await asyncio.to_thread(dream_sources, data_dir, day_date)
+    raw_sources = await asyncio.to_thread(
+        dream_sources,
+        data_dir,
+        day_date,
+        lookback_days=lookback_days,
+        min_idle_seconds=idle_minutes * 60,
+    )
     sources = adapt_general_sources(raw_sources)
     excerpts = (
         await asyncio.to_thread(_extract_excerpts, sources) if (prefilter and sources) else {}
@@ -618,9 +758,9 @@ async def _run_general_dream(
 
         await asyncio.to_thread(_populate_work_copy, work_root, plan.baseline)
         try:
-            invocation = await run_dream_seat(
+            invocation = await run_dream_target(
                 ctx,
-                seat_name=seat,
+                target=target,
                 prompt=plan.prompt,
                 cwd=work_root,
                 access="write",
@@ -684,7 +824,7 @@ async def _run_specialist_dream(
     day: str,
     bot_id: str,
     scope: str,
-    seat: str,
+    target: _DreamTarget,
     manager_session_id: str | None,
 ) -> dict[str, str]:
     from agentnave.mcp_runtime import _conversations
@@ -728,9 +868,9 @@ async def _run_specialist_dream(
     try:
         work_dir = Path(tempfile.mkdtemp(prefix="agentnave-sdream-"))
         try:
-            invocation = await run_dream_seat(
+            invocation = await run_dream_target(
                 ctx,
-                seat_name=seat,
+                target=target,
                 prompt=prepared.prompt,
                 cwd=work_dir,
                 access="read",
@@ -743,7 +883,7 @@ async def _run_specialist_dream(
             detail = (
                 invocation.error.message
                 if invocation.error is not None and invocation.error.message
-                else f"工位运行未完成（status={invocation.status}）"
+                else f"做梦运行未完成（status={invocation.status}）"
             )
             return {"status": "failed", "summary": f"员工 {bot_id}（{scope}）：{detail}"}
 
@@ -761,6 +901,40 @@ async def _run_specialist_dream(
             shutil.rmtree(work_dir, ignore_errors=True)
 
 
+async def _handle_dream_plan(
+    data_root: Path,
+    day_str: str,
+    day_date: date,
+    *,
+    idle_minutes: int = 0,
+    lookback_days: int = 0,
+) -> dict[str, Any]:
+    items: list[dict[str, object]] = []
+    raw_sources = await asyncio.to_thread(
+        dream_sources,
+        data_root,
+        day_date,
+        lookback_days=lookback_days,
+        min_idle_seconds=idle_minutes * 60,
+    )
+    adapted = adapt_general_sources(raw_sources)
+    try:
+        pending_general = await asyncio.to_thread(unprocessed_sources, data_root, day_str, adapted)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    if pending_general:
+        items.append({"bot": None, "scope": GENERAL_SCOPE})
+    try:
+        specialist_items = await asyncio.to_thread(
+            plan_specialist_dreams, day=day_str, data_root=data_root
+        )
+    except (BotAssetsBlocked, MemberFileError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
+    for item in specialist_items:
+        items.append({"bot": item["bot"], "scope": item["scope"]})
+    return {"items": items}
+
+
 async def handle_dream_action(
     ctx: Context[Runtime],
     *,
@@ -769,7 +943,13 @@ async def handle_dream_action(
     bot: str | None,
     scope: str | None,
     seat: str | None,
+    provider: str | None = None,
+    account: str | None = None,
+    model: str | None = None,
+    effort: str | None = None,
     prefilter: bool,
+    idle_minutes: int = 0,
+    lookback_days: int = 0,
     manager_session_id: str | None,
 ) -> dict[str, Any]:
     """Dispatch tray-private `dream_plan` and `dream_run` actions."""
@@ -778,19 +958,20 @@ async def handle_dream_action(
     _require_tray_private()
     _refuse_preview()
     day_str, day_date = _parse_day(day)
+    if idle_minutes < 0 or idle_minutes > MAX_IDLE_MINUTES:
+        raise ToolError(f"idle_minutes 必须在 0 到 {MAX_IDLE_MINUTES} 之间。")
+    if lookback_days < 0 or lookback_days > MAX_LOOKBACK_DAYS:
+        raise ToolError(f"lookback_days 只能为 0 或 {MAX_LOOKBACK_DAYS}。")
     conversations = _conversations(ctx)
 
     if action == "dream_plan":
-        items: list[dict[str, object]] = [{"bot": None, "scope": GENERAL_SCOPE}]
-        try:
-            specialist_items = await asyncio.to_thread(
-                plan_specialist_dreams, day=day_str, data_root=conversations.root
-            )
-        except (BotAssetsBlocked, MemberFileError, ValueError) as exc:
-            raise ToolError(str(exc)) from exc
-        for item in specialist_items:
-            items.append({"bot": item["bot"], "scope": item["scope"]})
-        return {"items": items}
+        return await _handle_dream_plan(
+            conversations.root,
+            day_str,
+            day_date,
+            idle_minutes=idle_minutes,
+            lookback_days=lookback_days,
+        )
 
     try:
         ensure_new_work_allowed(conversations.root, action="执行记忆整理")
@@ -800,9 +981,6 @@ async def handle_dream_action(
     if not isinstance(scope, str) or not scope.strip():
         raise ToolError("dream_run requires a non-empty scope.")
     cleaned_scope = scope.strip()
-    if not isinstance(seat, str) or not seat.strip():
-        raise ToolError("dream_run requires a configured local seat id.")
-    cleaned_seat = seat.strip()
 
     cleaned_bot: str | None = None
     if bot is None:
@@ -815,8 +993,24 @@ async def handle_dream_action(
         if cleaned_bot == STEWARD_BOT_ID:
             raise ToolError("总管已退役，不能执行做梦。")
 
-    # Validate seat existence and access tier upfront before skipping or touching recovery state.
-    _validate_dream_seat(cleaned_seat, access="write" if cleaned_bot is None else "read")
+    # Validate target, permissions, account, model/effort, and health upfront before skipping
+    # or touching recovery state.
+    access: Literal["read", "write"] = "write" if cleaned_bot is None else "read"
+    target = _resolve_dream_target(
+        seat=seat,
+        provider=provider,
+        account=account,
+        model=model,
+        effort=effort,
+        access=access,
+    )
+    _build_dream_request(
+        ctx,
+        target=target,
+        prompt="Validate dream target",
+        cwd=conversations.root,
+        access=access,
+    )
 
     dreams = ctx.request_context.lifespan_context.dreams
     token = dreams.begin(day_str, cleaned_bot, cleaned_scope)
@@ -836,8 +1030,10 @@ async def handle_dream_action(
                 ctx,
                 day=day_str,
                 day_date=day_date,
-                seat=cleaned_seat,
+                target=target,
                 prefilter=prefilter,
+                idle_minutes=idle_minutes,
+                lookback_days=lookback_days,
                 manager_session_id=manager_session_id,
             )
         else:
@@ -846,7 +1042,7 @@ async def handle_dream_action(
                 day=day_str,
                 bot_id=cleaned_bot,
                 scope=cleaned_scope,
-                seat=cleaned_seat,
+                target=target,
                 manager_session_id=manager_session_id,
             )
         return cast(dict[str, Any], result)
