@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from agentnave import inbox_watch
-from agentnave.inbox_snapshot import InboxSnapshot, watch_lock_path
+from agentnave.inbox_snapshot import InboxSnapshot, prepare_watch_lock, watch_lock_path
 from agentnave.process_info import read_process_started
 
 
@@ -33,6 +33,8 @@ def _write_snapshot(
         encoding="utf-8",
     )
     os.replace(tmp, path)
+    for boss_key in bosses:
+        prepare_watch_lock(root, pid, boss_key)
     return path
 
 
@@ -314,6 +316,7 @@ def test_watch_readonly_inbox_mutex_without_writing_or_unlinking(tmp_path: Path)
     )
     inbox_dir = tmp_path / "inbox"
     lock_path = watch_lock_path(tmp_path, pid, boss)
+    assert prepare_watch_lock(tmp_path, pid, boss) == lock_path
     assert lock_path.is_file()
     lock_inode = lock_path.stat().st_ino
 
@@ -420,6 +423,8 @@ def test_watch_unavailable_on_denied_process_snapshot_or_missing_readonly_lock(
             }
         }
     )
+    lock_path = watch_lock_path(tmp_path, pid, boss)
+    assert prepare_watch_lock(tmp_path, pid, boss) == lock_path
 
     # Sandbox denying read_process_started (EPERM/EACCES) must return watch_unavailable, not all_done/service_gone.
     def deny_started(_pid: int) -> float:
@@ -431,17 +436,12 @@ def test_watch_unavailable_on_denied_process_snapshot_or_missing_readonly_lock(
     )
     monkeypatch.undo()
 
-    # Read-only inbox directory without a pre-created lock file fails closed to watch_unavailable.
-    lock_path = watch_lock_path(tmp_path, pid, boss)
+    # Missing lock file on POSIX fails closed to watch_unavailable without ever creating a file.
     lock_path.unlink()
-    inbox_dir = tmp_path / "inbox"
-    inbox_dir.chmod(0o555)
-    try:
-        assert inbox_watch.watch(tmp_path, pid, started, boss, timeout=0.1, interval=0.01) == (
-            "watch_unavailable"
-        )
-    finally:
-        inbox_dir.chmod(0o700)
+    assert inbox_watch.watch(tmp_path, pid, started, boss, timeout=0.1, interval=0.01) == (
+        "watch_unavailable"
+    )
+    assert not lock_path.exists()
 
     # Symlink at lock_path is rejected as watch_unavailable.
     target = tmp_path / "outside.lock"

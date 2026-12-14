@@ -192,37 +192,38 @@ def watch(
     readonly_fd: int | None = None
     writable_handle: IO[bytes] | None = None
 
-    lock_state, readonly_fd = _acquire_readonly_flock(lock_path)
-    if lock_state == "busy":
-        return "already_watching"
-    if lock_state == "unavailable":
-        return "watch_unavailable"
-    if lock_state == "missing":
-        # No server-created lock file: check liveness/snapshot first before attempting any
-        # legacy writable fallback, so a read-only sandbox never writes on all_done/service_gone.
-        svc = _service_status(pid, started_at)
-        if svc == "gone":
-            return "service_gone"
-        if svc == "unverifiable":
-            return "watch_unavailable"
-        snap_status, _snap_data = _read_snapshot(snapshot_path)
-        if snap_status == "denied":
-            return "watch_unavailable"
-        if snap_status == "missing":
-            recheck = _service_status(pid, started_at)
-            if recheck == "gone":
-                return "service_gone"
-            if recheck == "unverifiable":
-                return "watch_unavailable"
-            return "all_done"
+    if os.name == "nt":
+        # Preserve original Windows lock semantics.
         try:
             lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             if lock_path.is_symlink():
-                return "watch_unavailable"
+                return "already_watching"
             writable_handle = lock_file(lock_path, "already_watching")
         except ValueError:
             return "already_watching"
         except OSError:
+            return "watch_unavailable"
+    else:
+        # POSIX: strictly read-only lock on the server-prepared fixed file; never write/create.
+        lock_state, readonly_fd = _acquire_readonly_flock(lock_path)
+        if lock_state == "busy":
+            return "already_watching"
+        if lock_state == "unavailable":
+            return "watch_unavailable"
+        if lock_state == "missing":
+            svc = _service_status(pid, started_at)
+            if svc == "gone":
+                return "service_gone"
+            if svc == "unverifiable":
+                return "watch_unavailable"
+            snap_status, _snap_data = _read_snapshot(snapshot_path)
+            if snap_status == "missing":
+                recheck = _service_status(pid, started_at)
+                if recheck == "gone":
+                    return "service_gone"
+                if recheck == "unverifiable":
+                    return "watch_unavailable"
+                return "all_done"
             return "watch_unavailable"
 
     deadline = time.monotonic() + max(0.0, timeout)

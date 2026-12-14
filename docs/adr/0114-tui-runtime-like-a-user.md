@@ -22,7 +22,7 @@
 - 2026-12-04 修订：私聊派发入口按 [ADR-0117](0117-private-dispatch-without-skill.md) 合并；第 3 节非 T3 的交互 `agy` CLI 改用后台 MCP `wait`（托盘写入 `tools.wait.background: "always"`），不再运行 `inbox_watch` 加 `wait(0)`，T3 主线程与其余宿主不变。
 - 2026-12-14 修订（一）：第 3 节收件表与判据细化：① MCP Tasks 连接区分协议能力与宿主 UI／新轮唤醒，不再统一承诺 Claude 自动开新一轮（见 [ADR-0131](0131-wait-as-mcp-task.md)）；② Claude 交互终端 `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS<=0`（含 `0`）明确禁自动后台，不得走普通 1500 秒长等或承诺立即后台，`DISABLE_MCP_TASK_BACKGROUND=1` 对已接任务也可留前台；③ 受支持非 T3 交互 `agy` 须实查配置确认 `tools.wait.background="always"` 才走后台 `wait` 引导，且同时确认有效 `timeoutSeconds` 足够（`-1` 或 `>= 1620`）才复用 1500 秒长等窗口（`start_agent(wait=true)` 等前台调用与 `wait(0)` 不变），托盘为非 T3 非 Windows 且未显式关闭后台 `wait` 的 `antigravity` 配套默认 `timeoutSeconds: 1620`（不缩短更长值、不覆盖用户显式设置的 `> 360` 短超时或 `background` 选择）。
 - 2026-12-14 修订（二）：第 3 节沿现有 `inbox_watch` 自唤醒路径新增两处经本机实测确认的交互入口——CodeBuddy 交互 CLI（`>= 2.190.0`，`Bash(run_in_background=true)`）与 DeepSeek Harness macOS 桌面主入口（`>= 0.2.2-rc.1`，`bash(run_in_background=true)`，不调 `job_output`）；严格排除 T3、转接、非交互／一次性、子代理、禁后台／禁通知与不确定环境，指引只在工具确认成功挂后台后结束回合，否则走前台保底等待或立即收取，不改变任何权限设置。Hermes 经本机核实 `hermes chat --cli` 亦走共享 gateway（AGN 为 gateway 子进程，无法判别前端且未直连交互终端），暂不接入自唤醒分支，保留通用前台 `wait`。
-- 2026-12-14 修订（三）：第 3 节等待命令互斥改为真只读——服务发布快照时按 `(pid, boss_key)` 配套固定零字节锁文件（`inbox/.watch-<pid>-<token>.lock`，进程存活期内保持同一 inode、退出时由服务清理），`inbox_watch` 以 `O_RDONLY | O_NOFOLLOW` 打开并加 POSIX `flock(LOCK_EX | LOCK_NB)`，不在 `~/.agentnave/inbox` 新建、写入或删除文件；若沙箱拒绝加锁、读快照或查询服务进程启动时间（`EPERM`/`EACCES`），返回 `watch_unavailable`，指引 boss 退回普通阻塞 `wait`，不误判 `all_done` 或 `service_gone`。
+- 2026-12-14 修订（三）：第 3 节等待命令互斥改为真只读——仅在服务生成监听命令时按 `(pid, boss_key)` 尽力预建固定零字节锁文件（`inbox/.watch-<pid>-<token>.lock`，进程存活期内复用同一 inode，不增常驻内存状态，建锁失败不影响快照发布；空闲与服务退出时回收），POSIX 上 `inbox_watch` 只读打开并加 `flock(LOCK_EX | LOCK_NB)`，绝不在数据根或工作区新建、写入或删除文件；缺锁、权限拒绝或无法查询服务进程启动时间（`EPERM`/`EACCES`）时返回 `watch_unavailable`，指引 boss 退回普通阻塞 `wait`，不误判 `all_done` 或 `service_gone`；Windows 保持原语义。
 
 ## 背景
 
@@ -81,14 +81,14 @@ ADR-0113 之后 AgentNave 回到以 MCP 编排为主。用户提出四个问题�
 
 **等待命令**。不新增公开入口：服务包内的模块，回执 `next` 给出整条命令——当前服务自己的解释器加 `-I -m agentnave.<模块>`、数据根、服务实例标识（进程号加启动时间）与 opaque 的 boss 键，boss 原样运行。
 
-- 服务在快照里为每个 boss 记三个数：在途工作数、事件序号（有新事件就递增）、已交付序号（`wait` 交出就绪项时推进）。在途数大于 0 时保留快照文件；`start_agent`、`run_round`、`wait` 返回前同步刷新快照，不留异步窗口；同时为每个活跃 boss 配套创建固定零字节锁文件 `inbox/.watch-<pid>-<token>.lock`（服务存活期内保持同一 inode，服务退出时清理）。
-- 命令只读快照、按路径重读（发布方原子替换文件），并对服务配套的固定锁文件以只读方式（`O_RDONLY | O_NOFOLLOW`）加 POSIX `flock(LOCK_EX | LOCK_NB)`，不在数据根或工作区新建、写入、删除任何文件（仅在锁文件缺失且目录可写时兼容旧调用方），不建 MCP 连接、不收取。退出并打印一行不含正文的原因：
+- 服务在快照里为每个 boss 记三个数：在途工作数、事件序号（有新事件就递增）、已交付序号（`wait` 交出就绪项时推进）。在途数大于 0 时保留快照文件；`start_agent`、`run_round`、`wait` 返回前同步刷新快照，不留异步窗口；仅在服务生成监听命令时按 `(pid, boss_key)` 尽力准备固定零字节锁文件 `inbox/.watch-<pid>-<token>.lock`（复用同一 inode，建锁失败不阻塞快照；空闲与服务退出时回收）。
+- 命令只读快照、按路径重读（发布方原子替换文件），在 POSIX 上对固定锁文件以只读方式（`O_RDONLY | O_NOFOLLOW`）加 `flock(LOCK_EX | LOCK_NB)`，绝不在数据根或工作区新建、写入、删除任何文件（Windows 保留原锁语义），不建 MCP 连接、不收取。退出并打印一行不含正文的原因：
   - `ready`：事件序号大于已交付序号，且 boss 没有正在阻塞的 `wait`；未收的终态优先于在途数归零。
   - `all_done`：服务确认存活、在途数为 0 且没有未交付事件。
   - `service_gone`：服务实例不在了（进程已退出或启动时间不匹配／PID 重用）。
   - `expired`：窗口到期（初值 2 小时，只防孤儿进程）。
   - `already_watching`：同一 boss 已有实例在等（按固定锁文件互斥），后来的立即退出。
-  - `watch_unavailable`：沙箱拒绝加锁、读快照、查询服务进程启动时间（`EPERM`/`EACCES`），或只读环境下锁文件缺失无法保证互斥。
+  - `watch_unavailable`：POSIX 缺锁、沙箱拒绝加锁／读快照／查询服务进程启动时间（`EPERM`/`EACCES`）或锁路径异常，无法保证互斥。
 - boss 收到 `ready`、`expired` 就 `wait(0)`，仍有在途工作再照回执续等；`already_watching` 与 `all_done` 直接结束本轮；`watch_unavailable` 退回普通阻塞 `wait`；`service_gone` 回到当前连接核对。命令在前台立即返回时同样处理，不等后台唤醒。
 
 **App 内**。

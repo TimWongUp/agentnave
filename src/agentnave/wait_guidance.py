@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from agentnave.inbox_snapshot import prepare_watch_lock
 from agentnave.models import Host
 from agentnave.process_info import (
     read_process_argv,
@@ -692,6 +693,7 @@ def long_wait_enabled_for_host(
 
 def watch_command(root: Path, pid: int, started_at: float, boss_key: str) -> str:
     """Format the verbatim read-only inbox_watch command for this server instance."""
+    prepare_watch_lock(root, pid, boss_key)
     argv = [
         sys.executable,
         "-I",

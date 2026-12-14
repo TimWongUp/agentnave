@@ -27,6 +27,63 @@ def watch_lock_path(root: Path, pid: int, boss_key: str) -> Path:
     return root / "inbox" / f".watch-{pid}-{token}.lock"
 
 
+def prepare_watch_lock(root: Path, pid: int, boss_key: str) -> Path | None:
+    """Best-effort create the fixed 0-byte watch lock file when issuing a watch command.
+
+    Preserves the existing inode if already present and never raises on failure so
+    dispatch receipts and snapshot publishing are never blocked by optional watch locks.
+    """
+    if os.name == "nt":
+        return None
+    lock_path = watch_lock_path(root, pid, boss_key)
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        flags = os.O_CREAT | os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(lock_path, flags, 0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+        finally:
+            os.close(fd)
+        return lock_path
+    except OSError:
+        return None
+
+
+def cleanup_watch_locks(root: Path, pid: int, *, only_idle: bool = False) -> None:
+    """Reclaim this server's fixed watch lock files without maintaining extra in-memory state."""
+    inbox_dir = root / "inbox"
+    prefix = f".watch-{pid}-"
+    try:
+        entries = list(inbox_dir.iterdir())
+    except OSError:
+        return
+    for path in entries:
+        if not (path.name.startswith(prefix) and path.name.endswith(".lock")):
+            continue
+        if path.is_symlink():
+            continue
+        if only_idle and os.name != "nt":
+            import fcntl
+
+            try:
+                fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            except OSError:
+                continue
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    continue
+                with suppress(OSError):
+                    path.unlink(missing_ok=True)
+            finally:
+                os.close(fd)
+        else:
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+
+
 class InboxItem(TypedDict):
     key: str
     kind: str
@@ -60,21 +117,6 @@ class InboxSnapshot:
         self.pid = pid
         self.started_at = _default_started_at(pid) if started_at is None else float(started_at)
         self._last: dict[str, object] | None = None
-        self._watch_locks: set[Path] = set()
-
-    def _ensure_watch_lock(self, boss_key: str) -> None:
-        """Create the fixed 0-byte watch lock file once, preserving its inode while alive."""
-        lock_path = watch_lock_path(self.root, self.pid, boss_key)
-        if lock_path in self._watch_locks and lock_path.exists() and not lock_path.is_symlink():
-            return
-        flags = os.O_CREAT | os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(lock_path, flags, 0o600)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return
-        finally:
-            os.close(fd)
-        self._watch_locks.add(lock_path)
 
     def publish(self, bosses: dict[str, BossInbox]) -> None:
         live = {
@@ -92,12 +134,11 @@ class InboxSnapshot:
             return
         if not live:
             self.path.unlink(missing_ok=True)
+            cleanup_watch_locks(self.root, self.pid, only_idle=True)
             self._last = document
             return
         payload = json.dumps(document, ensure_ascii=False)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        for boss_key in live:
-            self._ensure_watch_lock(boss_key)
         fd, temporary = tempfile.mkstemp(prefix=f".{self.pid}.", dir=self.path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as out:
@@ -110,8 +151,5 @@ class InboxSnapshot:
 
     def close(self) -> None:
         self.path.unlink(missing_ok=True)
-        for lock_path in list(self._watch_locks):
-            with suppress(OSError):
-                lock_path.unlink(missing_ok=True)
-        self._watch_locks.clear()
+        cleanup_watch_locks(self.root, self.pid, only_idle=False)
         self._last = None
