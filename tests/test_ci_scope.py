@@ -39,25 +39,38 @@ def test_rename_is_delete_plus_add_and_copy_adds() -> None:
         ([("M", "apps/tray/ui/tests/bots.test.cjs")], (LINUX, "", "", "none")),
         ([("M", "apps/tray/src/main.rs")], (LINUX, CONTRACT, "", "all")),
         # Backend: the whole suite on Linux; platform code adds its tests elsewhere.
-        ([("M", "src/agentnave/t3.py")], (LINUX, "tests", "", "none")),
+        ([("M", "src/agentnave/members.py")], (LINUX, "tests", "", "none")),
         # One test file or a mapped script: only its tests.
-        ([("M", "tests/test_score.py")], (LINUX, "tests/test_score.py", "", "none")),
+        (
+            [("M", "tests/test_review_checks.py")],
+            (LINUX, "tests/test_review_checks.py", "", "none"),
+        ),
         ([("D", "tests/test_gone.py")], (LINUX, "", "", "none")),
+        # Review findings: macOS-only installer tests, Windows junction removal.
         (
             [("M", "scripts/local_install_data.py")],
-            (LINUX, "tests/test_local_install.py", "", "none"),
+            (ALL, "tests/test_local_install.py", "tests/test_local_install.py", "none"),
+        ),
+        (
+            [("M", "src/agentnave/retention.py")],
+            (ALL, "tests", "tests/test_retention.py", "none"),
         ),
         (
             [("M", "tests/test_locks.py")],
             (ALL, "tests/test_locks.py", "tests/test_locks.py", "none"),
         ),
+        (
+            [("M", "src/agentnave/wait_guidance.py")],
+            (ALL, "tests", "tests/test_wait_guidance.py tests/test_wait_tasks.py", "none"),
+        ),
+        ([("M", "src/agentnave/t3_env.py")], (LINUX, "tests", "", "none")),
         # Names that are not plain existing test files never reach the output.
         ([("A", "tests/test_new_file.py")], (LINUX, "tests", "", "none")),
         ([("A", "tests/test_$(id).py")], (LINUX, "tests", "", "none")),
         ([("M", "tests/fake_cli.py")], (LINUX, "tests", "", "none")),
         (
             [("M", "src/agentnave/locks.py")],
-            (ALL, "tests", "tests/test_locks.py", "all"),
+            (ALL, "tests", "tests/test_locks.py tests/test_retention.py", "all"),
         ),
         (
             [("M", "src/agentnave/claude_tui/terminal.py")],
@@ -105,6 +118,16 @@ def test_release_and_undecidable_diffs_run_everything() -> None:
         assert ci_scope.decide(changes, event, release=False)["platform_tests"] == "tests"
 
 
+def test_platform_code_without_its_own_tests_still_gets_platform_type_checks() -> None:
+    assert plan(("M", "src/agentnave/t3_env.py"))["platform_lint"] == "true"
+    assert plan(("M", "src/agentnave/members.py"))["platform_lint"] == "false"
+
+
+def test_content_security_policy_change_runs_the_node_tests_that_read_it() -> None:
+    assert plan(("M", "apps/tray/src/data.rs"))["node"] == "true"
+    assert plan(("M", "apps/tray/src/main.rs"))["node"] == "false"
+
+
 def test_main_push_keeps_builds_without_tests() -> None:
     result = plan(("M", "src/agentnave/locks.py"), event="push")
     assert (result["python_os"], result["linux_tests"], result["lint"]) == (ALL, "", "false")
@@ -115,7 +138,7 @@ def test_main_push_keeps_builds_without_tests() -> None:
 def test_mapped_files_exist() -> None:
     root = ci_scope.ROOT
     assert all((root / key).exists() for key in ci_scope.PLATFORM_CODE)
-    assert all((root / test).is_file() for test in ci_scope.PLATFORM_TESTS)
+    assert all((root / t).is_file() for tests in ci_scope.PLATFORM_CODE.values() for t in tests)
     assert all((root / test).is_file() for test in ci_scope.CONTRACT_TESTS)
     assert all((root / path).is_file() for path in ci_scope.SCRIPT_TESTS)
     assert all((root / t).is_file() for tests in ci_scope.SCRIPT_TESTS.values() for t in tests)

@@ -118,6 +118,7 @@ jobs:
       linux_tests: ${{ steps.scope.outputs.linux_tests }}
       platform_tests: ${{ steps.scope.outputs.platform_tests }}
       lint: ${{ steps.scope.outputs.lint }}
+      platform_lint: ${{ steps.scope.outputs.platform_lint }}
       package: ${{ steps.scope.outputs.package }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -158,14 +159,19 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --all-groups
       - name: Check formatting
-        if: needs.scope.outputs.lint == 'true'
+        if: runner.os == 'Linux' && needs.scope.outputs.lint == 'true'
         run: uv run ruff format --check .
       - name: Lint
-        if: needs.scope.outputs.lint == 'true'
+        if: runner.os == 'Linux' && needs.scope.outputs.lint == 'true'
         run: uv run ruff check .
       - name: Type check
-        if: needs.scope.outputs.lint == 'true'
+        if: runner.os == 'Linux' && needs.scope.outputs.lint == 'true'
         run: uv run pyright
+      - name: Type check as Windows and macOS
+        if: runner.os == 'Linux' && needs.scope.outputs.platform_lint == 'true'
+        run: |
+          uv run pyright --pythonplatform Windows
+          uv run pyright --pythonplatform Darwin
       - name: Test
         shell: bash
         env:
