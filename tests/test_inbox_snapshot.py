@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from agentnave.inbox_snapshot import BossInbox, InboxSnapshot
+from agentnave.inbox_snapshot import BossInbox, InboxSnapshot, watch_lock_path
 
 
 def test_snapshot_changes_only_when_state_changes(tmp_path: Path) -> None:
@@ -16,6 +16,9 @@ def test_snapshot_changes_only_when_state_changes(tmp_path: Path) -> None:
         }
     }
     snapshot.publish(bosses)
+    lock_path = watch_lock_path(tmp_path, 123, "s-boss")
+    assert lock_path.is_file()
+    lock_inode = lock_path.stat().st_ino
     before = snapshot.path.stat().st_mtime_ns
     document = json.loads(snapshot.path.read_text())
     assert document["started_at"] == 1700000000.5
@@ -28,12 +31,15 @@ def test_snapshot_changes_only_when_state_changes(tmp_path: Path) -> None:
     snapshot.publish(bosses)
     assert snapshot.path.exists()
     assert json.loads(snapshot.path.read_text())["bosses"]["s-boss"]["in_flight"] == 1
-    # Dropping in_flight to 0 with no waiting and no items removes the file.
+    # Dropping in_flight to 0 with no waiting and no items removes the snapshot but keeps the lock inode.
     bosses["s-boss"]["in_flight"] = 0
     snapshot.publish(bosses)
     assert not snapshot.path.exists()
+    assert lock_path.stat().st_ino == lock_inode
     bosses["s-boss"]["waiting"] = True
     snapshot.publish(bosses)
     assert snapshot.path.exists()
+    assert lock_path.stat().st_ino == lock_inode
     snapshot.close()
     assert not snapshot.path.exists()
+    assert not lock_path.exists()

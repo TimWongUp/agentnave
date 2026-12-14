@@ -712,7 +712,8 @@ _WATCH_OUTCOMES = (
     "On `ready` or `expired`, call inbox wait(wait_seconds=0) with the same "
     "manager_session_id to collect results and handle any follow_up (if work remains pending, "
     "follow its next; do not re-dispatch or start duplicate waits); on "
-    "`already_watching` or `all_done`, end this turn; on `service_gone`, an unexpected/non-zero "
+    "`already_watching` or `all_done`, end this turn; on `watch_unavailable`, fall back to a "
+    "blocking wait instead of ending your turn; on `service_gone`, an unexpected/non-zero "
     "exit, or if results were already collected when notified, check this connection with "
     "wait(wait_seconds=0) or list without re-dispatching."
 )

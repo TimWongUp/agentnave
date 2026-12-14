@@ -8,17 +8,17 @@ startup stays fast under ``-I``; never connects over MCP, receives results, or p
 from __future__ import annotations
 
 import argparse
-import hashlib
+import errno
 import json
 import os
-import re
 import signal
 import stat
 import sys
 import time
 from pathlib import Path
-from typing import Literal, cast
+from typing import IO, Literal, cast
 
+from agentnave.inbox_snapshot import watch_lock_path
 from agentnave.locks import lock_file, release_and_remove
 from agentnave.process_info import read_process_started
 
@@ -27,7 +27,6 @@ DEFAULT_POLL_INTERVAL_SECONDS = 0.25
 MAX_INBOX_BYTES = 1024 * 1024
 # Tolerate small Linux CLOCK_BOOTTIME / wall-clock drift while still rejecting PID reuse.
 STARTED_TOLERANCE_SECONDS = 1.0
-_SAFE_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 
 type WatchOutcome = Literal[
     "ready",
@@ -35,38 +34,46 @@ type WatchOutcome = Literal[
     "service_gone",
     "expired",
     "already_watching",
+    "watch_unavailable",
 ]
 
 
-def _lock_path(root: Path, boss_key: str) -> Path:
-    token = (
-        boss_key
-        if _SAFE_KEY.fullmatch(boss_key)
-        else hashlib.sha256(boss_key.encode("utf-8")).hexdigest()[:32]
-    )
-    return root / "inbox" / f".watch-{token}.lock"
+def _lock_path(root: Path, pid: int, boss_key: str) -> Path:
+    return watch_lock_path(root, pid, boss_key)
 
 
-def _service_alive(pid: int, expected_started: float) -> bool:
+def _service_status(pid: int, expected_started: float) -> Literal["alive", "gone", "unverifiable"]:
     if pid <= 0:
-        return False
+        return "gone"
     try:
         live_started = read_process_started(pid)
-    except (OSError, ValueError, IndexError):  # IndexError: truncated /proc/<pid>/stat
-        return False
-    return abs(live_started - expected_started) < STARTED_TOLERANCE_SECONDS
+    except PermissionError:
+        return "unverifiable"
+    except OSError as exc:
+        if exc.errno in (errno.EPERM, errno.EACCES):
+            return "unverifiable"
+        return "gone"
+    except (ValueError, IndexError):  # IndexError: truncated /proc/<pid>/stat
+        return "gone"
+    if abs(live_started - expected_started) < STARTED_TOLERANCE_SECONDS:
+        return "alive"
+    return "gone"
 
 
 def _read_snapshot(
     path: Path,
-) -> tuple[Literal["ok", "missing", "retry"], dict[str, object] | None]:
+) -> tuple[Literal["ok", "missing", "retry", "denied"], dict[str, object] | None]:
     """Re-open by path on every poll so atomic os.replace updates are observed immediately."""
     try:
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         fd = os.open(path, flags)
     except FileNotFoundError:
         return "missing", None
-    except OSError:
+    except PermissionError:
+        return "denied", None
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            return "denied", None
         return "retry", None
     try:
         with os.fdopen(fd, "rb") as stream:
@@ -79,6 +86,52 @@ def _read_snapshot(
     if not isinstance(raw, dict):
         return "retry", None
     return "ok", cast(dict[str, object], raw)
+
+
+def _acquire_readonly_flock(
+    lock_path: Path,
+) -> tuple[Literal["locked", "missing", "busy", "unavailable"], int | None]:
+    """Acquire an exclusive POSIX flock on a server-created lock file opened read-only.
+
+    Never creates, writes, or unlinks files so standard Workspace Write sandboxes work
+    without extra permissions.
+    """
+    if os.name == "nt":
+        return "missing", None
+    import fcntl
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(5):
+        try:
+            fd = os.open(lock_path, flags)
+        except FileNotFoundError:
+            return "missing", None
+        except OSError:
+            return "unavailable", None
+        verified = False
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                return "unavailable", None
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return "busy", None
+            except OSError as exc:
+                if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    return "busy", None
+                return "unavailable", None
+            try:
+                current = lock_path.stat()
+            except FileNotFoundError:
+                continue
+            if (info.st_dev, info.st_ino) == (current.st_dev, current.st_ino):
+                verified = True
+                return "locked", fd
+        finally:
+            if not verified:
+                os.close(fd)
+    return "unavailable", None
 
 
 def _int_field(mapping: dict[str, object], name: str) -> int:
@@ -134,39 +187,82 @@ def watch(
     interval: float = DEFAULT_POLL_INTERVAL_SECONDS,
 ) -> WatchOutcome:
     """Wait until the boss's inbox has a ready event, finishes, expires, or loses its server."""
-    lock_path = _lock_path(root, boss_key)
-    lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if lock_path.is_symlink():
-        return "already_watching"
-    try:
-        lock_handle = lock_file(lock_path, "already_watching")
-    except ValueError:
-        return "already_watching"
-
     snapshot_path = root / "inbox" / f"{pid}.json"
+    lock_path = _lock_path(root, pid, boss_key)
+    readonly_fd: int | None = None
+    writable_handle: IO[bytes] | None = None
+
+    lock_state, readonly_fd = _acquire_readonly_flock(lock_path)
+    if lock_state == "busy":
+        return "already_watching"
+    if lock_state == "unavailable":
+        return "watch_unavailable"
+    if lock_state == "missing":
+        # No server-created lock file: check liveness/snapshot first before attempting any
+        # legacy writable fallback, so a read-only sandbox never writes on all_done/service_gone.
+        svc = _service_status(pid, started_at)
+        if svc == "gone":
+            return "service_gone"
+        if svc == "unverifiable":
+            return "watch_unavailable"
+        snap_status, _snap_data = _read_snapshot(snapshot_path)
+        if snap_status == "denied":
+            return "watch_unavailable"
+        if snap_status == "missing":
+            recheck = _service_status(pid, started_at)
+            if recheck == "gone":
+                return "service_gone"
+            if recheck == "unverifiable":
+                return "watch_unavailable"
+            return "all_done"
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if lock_path.is_symlink():
+                return "watch_unavailable"
+            writable_handle = lock_file(lock_path, "already_watching")
+        except ValueError:
+            return "already_watching"
+        except OSError:
+            return "watch_unavailable"
+
     deadline = time.monotonic() + max(0.0, timeout)
     poll = max(0.01, interval)
     try:
         while True:
-            if not _service_alive(pid, started_at):
+            svc = _service_status(pid, started_at)
+            if svc == "gone":
                 return "service_gone"
+            if svc == "unverifiable":
+                return "watch_unavailable"
             status, data = _read_snapshot(snapshot_path)
+            if status == "denied":
+                return "watch_unavailable"
             if status == "missing":
-                if not _service_alive(pid, started_at):
+                recheck = _service_status(pid, started_at)
+                if recheck == "gone":
                     return "service_gone"
+                if recheck == "unverifiable":
+                    return "watch_unavailable"
                 return "all_done"
             if status == "ok" and data is not None:
                 outcome = _evaluate_snapshot(data, pid, started_at, boss_key)
                 if outcome is not None:
-                    if outcome == "all_done" and not _service_alive(pid, started_at):
-                        return "service_gone"
+                    if outcome == "all_done":
+                        recheck = _service_status(pid, started_at)
+                        if recheck == "gone":
+                            return "service_gone"
+                        if recheck == "unverifiable":
+                            return "watch_unavailable"
                     return outcome
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return "expired"
             time.sleep(min(poll, remaining))
     finally:
-        release_and_remove(lock_handle, lock_path)
+        if readonly_fd is not None:
+            os.close(readonly_fd)
+        if writable_handle is not None:
+            release_and_remove(writable_handle, lock_path)
 
 
 def _terminate(signum: int, _frame: object) -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
@@ -7,7 +8,10 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from agentnave import inbox_watch
+from agentnave.inbox_snapshot import InboxSnapshot, watch_lock_path
 from agentnave.process_info import read_process_started
 
 
@@ -240,7 +244,7 @@ def test_watch_already_watching_locks_per_boss_and_releases_on_exit(tmp_path: Pa
         text=True,
     )
     try:
-        lock_file_path = inbox_watch._lock_path(tmp_path, boss)  # pyright: ignore[reportPrivateUsage]
+        lock_file_path = inbox_watch._lock_path(tmp_path, pid, boss)  # pyright: ignore[reportPrivateUsage]
         deadline = time.monotonic() + 5.0
         while not lock_file_path.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -289,3 +293,162 @@ def test_watch_already_watching_locks_per_boss_and_releases_on_exit(tmp_path: Pa
     third = _run_watch(tmp_path, pid, started, boss)
     assert third.returncode == 0, third.stderr
     assert third.stdout == "all_done\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX read-only flock and directory permissions")
+def test_watch_readonly_inbox_mutex_without_writing_or_unlinking(tmp_path: Path) -> None:
+    pid = os.getpid()
+    started = read_process_started(pid)
+    boss = "s-boss-ro"
+    snapshot = InboxSnapshot(tmp_path, pid, started_at=started)
+    snapshot.publish(
+        {
+            boss: {
+                "waiting": False,
+                "in_flight": 1,
+                "event_seq": 0,
+                "delivered_seq": 0,
+                "items": [],
+            }
+        }
+    )
+    inbox_dir = tmp_path / "inbox"
+    lock_path = watch_lock_path(tmp_path, pid, boss)
+    assert lock_path.is_file()
+    lock_inode = lock_path.stat().st_ino
+
+    # Simulate a Workspace Write sandbox where ~/.agentnave/inbox is strictly read-only.
+    lock_path.chmod(0o444)
+    inbox_dir.chmod(0o555)
+    first: subprocess.Popen[str] | None = None
+    try:
+        first = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-m",
+                "agentnave.inbox_watch",
+                str(tmp_path),
+                str(pid),
+                f"{started:.6f}",
+                boss,
+                "--timeout",
+                "5",
+                "--interval",
+                "0.02",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        import fcntl
+
+        deadline = time.monotonic() + 5.0
+        locked = False
+        while time.monotonic() < deadline:
+            assert first.poll() is None, first.communicate()
+            probe_fd = os.open(lock_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                try:
+                    fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    locked = True
+                    break
+            finally:
+                os.close(probe_fd)
+            time.sleep(0.01)
+        assert locked
+
+        second = _run_watch(tmp_path, pid, started, boss, timeout=0.5, interval=0.01)
+        assert second.returncode == 0, second.stderr
+        assert second.stdout == "already_watching\n"
+
+        # Server (outside sandbox) publishes a ready event; watcher observes it read-only.
+        inbox_dir.chmod(0o700)
+        snapshot.publish(
+            {
+                boss: {
+                    "waiting": False,
+                    "in_flight": 0,
+                    "event_seq": 1,
+                    "delivered_seq": 0,
+                    "items": [
+                        {
+                            "key": "task_end:1",
+                            "kind": "task_end",
+                            "role": None,
+                            "status": "succeeded",
+                        }
+                    ],
+                }
+            }
+        )
+        inbox_dir.chmod(0o555)
+        stdout, stderr = first.communicate(timeout=5)
+        assert first.returncode == 0, stderr
+        assert stdout == "ready\n"
+        # Watcher never unlinked or replaced the server-owned fixed lock file.
+        assert lock_path.is_file()
+        assert lock_path.stat().st_ino == lock_inode
+    finally:
+        if first is not None and first.poll() is None:
+            first.terminate()
+            first.wait(timeout=5)
+        inbox_dir.chmod(0o700)
+        if lock_path.exists():
+            lock_path.chmod(0o600)
+        snapshot.close()
+    assert not lock_path.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission error semantics")
+def test_watch_unavailable_on_denied_process_snapshot_or_missing_readonly_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = os.getpid()
+    started = read_process_started(pid)
+    boss = "s-boss-denied"
+    snapshot = InboxSnapshot(tmp_path, pid, started_at=started)
+    snapshot.publish(
+        {
+            boss: {
+                "waiting": False,
+                "in_flight": 1,
+                "event_seq": 0,
+                "delivered_seq": 0,
+                "items": [],
+            }
+        }
+    )
+
+    # Sandbox denying read_process_started (EPERM/EACCES) must return watch_unavailable, not all_done/service_gone.
+    def deny_started(_pid: int) -> float:
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(inbox_watch, "read_process_started", deny_started)
+    assert inbox_watch.watch(tmp_path, pid, started, boss, timeout=0.1, interval=0.01) == (
+        "watch_unavailable"
+    )
+    monkeypatch.undo()
+
+    # Read-only inbox directory without a pre-created lock file fails closed to watch_unavailable.
+    lock_path = watch_lock_path(tmp_path, pid, boss)
+    lock_path.unlink()
+    inbox_dir = tmp_path / "inbox"
+    inbox_dir.chmod(0o555)
+    try:
+        assert inbox_watch.watch(tmp_path, pid, started, boss, timeout=0.1, interval=0.01) == (
+            "watch_unavailable"
+        )
+    finally:
+        inbox_dir.chmod(0o700)
+
+    # Symlink at lock_path is rejected as watch_unavailable.
+    target = tmp_path / "outside.lock"
+    target.write_text("", encoding="utf-8")
+    lock_path.symlink_to(target)
+    assert inbox_watch.watch(tmp_path, pid, started, boss, timeout=0.1, interval=0.01) == (
+        "watch_unavailable"
+    )
+    lock_path.unlink()
+    snapshot.close()
