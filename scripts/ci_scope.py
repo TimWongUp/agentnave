@@ -146,6 +146,10 @@ SCRIPT_TESTS = {
     "scripts/sync_skills.py": ("tests/test_skill_sync.py",),
     "scripts/real_suite.py": ("tests/test_contracts.py",),
 }
+# Tray files the Node UI tests read (the content security policy).
+NODE_READS = {"apps/tray/src/data.rs"}
+# Service files the tray's Rust tests load by path.
+TRAY_READS = {"src/agentnave/locks.py"}
 # Tests that exercise platform branches; a change to one runs it on macOS and Windows too.
 PLATFORM_TESTS = {test for tests in PLATFORM_CODE.values() for test in tests}
 # Removing or renaming any of these files must update this script, so it runs everything.
@@ -155,12 +159,10 @@ MAPPED = {
     *SCRIPT_TESTS,
     *(test for tests in SCRIPT_TESTS.values() for test in tests),
     *CONTRACT_TESTS,
+    *NODE_READS,
+    *TRAY_READS,
 }
 TEST_FILE = re.compile(r"tests/test_[a-z0-9_]+\.py")
-# Tray files the Node UI tests read (the content security policy).
-NODE_READS = {"apps/tray/src/data.rs"}
-# Service files the tray's Rust tests load by path.
-TRAY_READS = {"src/agentnave/locks.py"}
 
 
 @dataclass
@@ -237,7 +239,8 @@ def classify(status: str, path: str, plan: Plan) -> None:
         if path in TRAY_READS:
             plan.tray = "all"
     elif path in SCRIPT_TESTS:
-        plan.linux_tests.update(SCRIPT_TESTS[path])
+        # tests/test_ci_scope.py fails when the script gains an unmapped platform branch.
+        plan.linux_tests.update([*SCRIPT_TESTS[path], "tests/test_ci_scope.py"])
     elif TEST_FILE.fullmatch(path):
         if status != "D" and not (ROOT / path).is_file():
             plan.linux_all = True  # not in this checkout: run everything rather than guess

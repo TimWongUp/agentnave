@@ -46,10 +46,20 @@ def test_rename_is_delete_plus_add_and_copy_adds() -> None:
             (LINUX, "tests/test_review_checks.py", "", "none"),
         ),
         ([("D", "tests/test_gone.py")], (LINUX, "", "", "none")),
+        # A mapped script also runs the guard that every platform branch is mapped.
+        (
+            [("M", "scripts/review_checks.py")],
+            (LINUX, "tests/test_ci_scope.py tests/test_review_checks.py", "", "none"),
+        ),
         # Review findings: macOS-only installer tests, Windows junction removal.
         (
             [("M", "scripts/local_install_data.py")],
-            (ALL, "tests/test_local_install.py", "tests/test_local_install.py", "none"),
+            (
+                ALL,
+                "tests/test_ci_scope.py tests/test_local_install.py",
+                "tests/test_local_install.py",
+                "none",
+            ),
         ),
         (
             [("M", "src/agentnave/retention.py")],
@@ -154,6 +164,7 @@ def test_changing_a_mapped_platform_test_alone_runs_it_on_every_platform(test: s
         [("D", "tests/test_locks.py"), ("A", "tests/test_file_locks.py")],
         [("D", "scripts/dispatch_fixture.py")],
         [("D", "tests/test_members.py")],
+        [("D", "apps/tray/src/data.rs"), ("A", "apps/tray/src/csp.rs")],
     ],
 )
 def test_removing_a_mapped_file_runs_everything(changes: list[tuple[str, str]]) -> None:
@@ -179,3 +190,4 @@ def test_mapped_files_exist() -> None:
     assert all((root / test).is_file() for test in ci_scope.CONTRACT_TESTS)
     assert all((root / path).is_file() for path in ci_scope.SCRIPT_TESTS)
     assert all((root / t).is_file() for tests in ci_scope.SCRIPT_TESTS.values() for t in tests)
+    assert all((root / path).is_file() for path in ci_scope.NODE_READS | ci_scope.TRAY_READS)
