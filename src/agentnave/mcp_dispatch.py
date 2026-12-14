@@ -166,7 +166,9 @@ async def start_agent(
 ) -> Annotated[CallToolResult, dict[str, Any]]:
     """Start/resume 1-8 CLI subagents (`prompt` + abs `cwd`; top-level `cwd` defaults).
     Set `access` (`read`/`write`) and `seat` (`seat="auto"` may pick a specialist; briefs go
-    to an external model, omit secrets) or `bot`. Single task: `session_id` resumes non-bot;
+    to an external model, omit secrets) or `bot`. Single task: `session_id` resumes non-bot.
+    When resuming, give only new information, the next goal and acceptance criteria;
+    carry forward the original scope and constraints without repeating them.
     `isolation: {}` creates a worktree (concurrent writes auto-isolate). `wait=true` waits
     (<=270s). Advanced fields: `agentnave-manager`.
     """

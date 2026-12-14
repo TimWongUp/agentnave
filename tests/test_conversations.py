@@ -5979,14 +5979,18 @@ async def test_three_meeting_answers_share_the_wait_budget(
             seat_id = str(seat["seat_id"])
             assert seat["status"] == ("pending_review" if review else "succeeded")
             assert seat["session_id"] and _data(seat["identity"]).keys() == {"handle"}
-            assert "toc" not in seat and "progress_heads" not in seat
+            assert "progress_heads" not in seat
             if path := seat.get("attachment_path"):
                 assert Path(str(path)).parent == data_root / "attachments" / str(group["group_id"])
                 assert seat["conclusion"] == f"Seat {seat_id}"
                 assert seat["total_chars"] == len(answers[seat_id])
                 assert Path(str(path)).read_text(encoding="utf-8") == answers[seat_id]
+                assert seat["toc"] == [
+                    {"section_id": "s1", "heading": "Summary", "line_start": 1, "line_end": 3},
+                    {"section_id": "s2", "heading": "Evidence", "line_start": 4, "line_end": 5},
+                ]
             else:
-                assert seat["output"] == answers[seat_id]
+                assert seat["output"] == answers[seat_id] and "toc" not in seat
         repeated = _seats(await _wait(client, run["round_id"]))
         assert all(seat["output_returned"] is True and "output" not in seat for seat in repeated)
 

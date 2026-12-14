@@ -38,11 +38,14 @@ _CARD_LABELS = {
 }
 
 
-class Section(TypedDict):
+class SectionLocation(TypedDict):
     section_id: str
     heading: str
     line_start: int
     line_end: int
+
+
+class Section(SectionLocation):
     char_start: int
     char_end: int
     chars: int
@@ -178,6 +181,44 @@ def opening(text: str, limit: int) -> str:
     return sample[:space] if space >= 0 else sample
 
 
+def _card_label_value(line: str, label: str) -> str | None:
+    match = re.match(rf"(?:{label})\**\s*[:：]\s*(.*)", line.lstrip(" -*"), re.I)
+    return match[1].strip() if match and match[1].strip() else None
+
+
+def wait_summary(text: str) -> tuple[Literal["author", "derived"], str]:
+    """Extract a wait-only excerpt without changing the frozen index's card or source."""
+    lines = iter(text.splitlines())
+    first = next((line for line in lines if line.strip()), "")
+    heading = _HEAD.match(first)
+    author = bool(heading and _heading_title(heading).casefold() in _DELIVERY_HEADINGS)
+    depth = _heading_depth(first) if author else 0
+    body = [] if heading else [first]
+    marker = _FENCE.match(first)
+    fence = marker[1] if marker else None
+    for line in lines:
+        if not author and body and not line.strip():
+            break
+        marker = _FENCE.match(line)
+        if fence is not None:
+            if _closes_fence(marker, fence):
+                fence = None
+        elif marker:
+            fence = marker[1]
+        elif _HEAD.match(line) and (not author or _heading_depth(line) <= depth):
+            break
+        if body or line.strip():
+            body.append(line)
+    summary = "\n".join(body).strip()
+    if author and "\n" not in summary:
+        # Keep the existing conclusion value for a single labeled line.
+        summary = _card_label_value(summary, _CARD_LABELS["conclusion"]) or summary
+    limit = 1200
+    if len(summary) > limit:
+        summary = opening(summary, limit - 1).rstrip() + "…"
+    return ("author" if author else "derived"), summary
+
+
 def _boundaries(lines: list[str]) -> list[tuple[int, str]]:
     boundaries = [(0, "Opening")]
     size = 0
@@ -262,11 +303,9 @@ def _head(
     card: dict[str, str] = {}
     if author:
         for line in body.splitlines():
-            clean = line.lstrip(" -*")
             for key, label in _CARD_LABELS.items():
-                match = re.match(rf"(?:{label})\**\s*[:：]\s*(.*)", clean, re.I)
-                if match and match[1].strip():
-                    card[key] = opening(match[1].strip(), 600)
+                if value := _card_label_value(line, label):
+                    card[key] = opening(value, 600)
                     break
     else:
         for line in body.splitlines():

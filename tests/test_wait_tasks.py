@@ -28,7 +28,7 @@ from agentnave import mcp_runtime, mcp_wait_tasks, t3, wait_task_status
 from agentnave.adapters.base import AdapterHooks
 from agentnave.core import TASK_SEPARATOR
 from agentnave.host import Host
-from agentnave.mcp_payloads import WaitPayload
+from agentnave.mcp_payloads import FollowUpPayload, InvocationErrorPayload, WaitPayload
 from agentnave.mcp_projection import compact_json, without_empty_fields
 from agentnave.mcp_server import mcp
 from agentnave.native_prompts import NativePrompt
@@ -251,6 +251,10 @@ async def test_wait_becomes_a_task_and_collects_like_a_blocking_wait(
         assert payload["updates"][0]["invocation_id"] == started["invocation_id"]
         assert payload["updates"][0]["status"] == "succeeded"
         assert Path(payload["updates"][0]["attachment_path"]).read_text(encoding="utf-8") == body
+        assert payload["updates"][0]["toc"] == [
+            {"section_id": "s1", "heading": "Summary", "line_start": 1, "line_end": 3},
+            {"section_id": "s2", "heading": "Evidence", "line_start": 4, "line_end": 5},
+        ]
         assert done["result"]["isError"] is False
         assert len(done["result"]["content"][0]["text"].encode("utf-8")) <= 8000
         # Repeated polls answer the same result; the end was delivered once.
@@ -287,6 +291,7 @@ async def test_wait_fits_two_ready_tasks_and_reuses_the_markdown_attachment(
         assert attached["conclusion"] == "完成" and attached["total_chars"] == len(actual)
         path = Path(attached["attachment_path"])
         assert path.is_absolute() and path.read_bytes() == actual.encode("utf-8")
+        assert "toc" not in inline and len(attached["toc"]) == 2
         for index, update in enumerate((inline, attached)):
             assert update["identity"].keys() == {"handle"}
             assert update["session_id"] == f"sess-done-{index}"
@@ -296,7 +301,6 @@ async def test_wait_fits_two_ready_tasks_and_reuses_the_markdown_attachment(
                 "defaults_applied",
                 "elapsed_ms",
                 "progress_heads",
-                "toc",
                 "omitted_sections",
             }.isdisjoint(update)
 
@@ -320,6 +324,99 @@ async def test_wait_fits_two_ready_tasks_and_reuses_the_markdown_attachment(
             )
         )
         assert saved["items"][0]["text"] == actual
+
+
+@pytest.mark.asyncio
+async def test_wait_card_and_outline_project_line_ranges_from_the_original_attachment(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    body = (
+        "## 现象\n第一次启动较慢。\n\n同段其余细节。\n\n"
+        + "".join(f"## 证据 {number}\n{number} {'字' * 80}\n\n" for number in range(9))
+        + "## 最后\n原始结尾"
+    )
+    flag = tmp_path / "finished"
+    async with Client(mcp) as client:
+        handle = await _start(client, tmp_path, flag)
+        flag.write_text(f"RESULT:{body}", encoding="utf-8")
+        await runtimes[0].manager.wait(handle)
+        args = {"ids": [handle], "wait_seconds": 0}
+        inline = _data(await client.call_tool("wait", args))["updates"][0]
+        assert inline["output"] == body and "attachment_path" not in inline
+
+        for detail in ("card", "outline"):
+            payload = _data(await client.call_tool("wait", args | {"detail": detail}))
+            update = payload["updates"][0]
+            assert "output" not in update and "cursor" not in payload
+            if detail == "card":
+                assert update["summary_source"] == "derived"
+                assert update["conclusion"] == "第一次启动较慢。"
+            else:
+                assert "conclusion" not in update and "summary_source" not in update
+            saved = Path(update["attachment_path"]).read_bytes()
+            assert saved == body.encode("utf-8") and update["total_chars"] == len(body)
+            lines = saved.decode("utf-8").splitlines(keepends=True)
+            assert len(update["toc"]) == 8
+            section_texts = [body.split("## 证据 0", 1)[0]] + [
+                f"## 证据 {number}\n{number} {'字' * 80}\n\n" for number in range(7)
+            ]
+            start = 1
+            for number, (section, expected) in enumerate(
+                zip(update["toc"], section_texts, strict=True), 1
+            ):
+                end = start + len(expected.splitlines()) - 1
+                assert section == {
+                    "section_id": f"s{number}",
+                    "heading": expected.splitlines()[0].removeprefix("## "),
+                    "line_start": start,
+                    "line_end": end,
+                }
+                assert "".join(lines[start - 1 : end]) == expected
+                start = end + 1
+
+
+@pytest.mark.asyncio
+async def test_wait_drops_catalog_when_required_fields_fill_the_page(
+    runtimes: list[mcp_runtime.Runtime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def written(*_args: object) -> None:
+        return None
+
+    monkeypatch.setattr(wait_delivery, "_write", written)
+    async with Client(mcp):
+        ctx = cast(
+            Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=runtimes[0]))
+        )
+        summary = "已确认结果。\n\n### 风险\n还有一项待查。"
+        body = f"## Summary\n{summary}\n\n" + "".join(
+            f"## {number} {'证' * 100}\n{'字' * 400}\n\n" for number in range(8)
+        )
+        error: InvocationErrorPayload = {"code": "failed", "message": "x" * 7000}
+        follow_up: list[FollowUpPayload] = [{"id": "result", "kind": "task", "status": "failed"}]
+        payload: WaitPayload = {
+            "reason": "ready",
+            "pending_ids": [],
+            "all_finished": True,
+            "updates": [
+                {
+                    "invocation_id": "result",
+                    "status": "failed",
+                    "reason": "finished",
+                    "message_id": "saved:t:result",
+                    "output": body,
+                    "error": error,
+                },
+            ],
+            "rounds": [],
+            "follow_up": follow_up,
+        }
+        budget_wait(payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+        assert len(compact_json(without_empty_fields(payload)).encode("utf-8")) <= 8000
+        update = payload["updates"][0]
+        assert update.get("error") == error and payload.get("follow_up") == follow_up
+        assert Path(update.get("attachment_path", "")).name == "t-result.md"
+        assert update.get("total_chars") == len(body) and update.get("conclusion") == summary
+        assert "toc" not in update and "cursor" not in payload
 
 
 @pytest.mark.asyncio

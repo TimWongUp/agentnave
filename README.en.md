@@ -89,6 +89,8 @@ Grok Bot connects only on Linux, not through the macOS or Windows App, and its m
 
 Result delivery adapts to each verified host environment: connections that negotiate MCP Tasks run `wait` as a wait task (whether the host backgrounds it or opens a new turn depends on the host UI and environment); interactive Claude Code terminal sessions with auto-backgrounding enabled use the 1500s long wait window; non-T3 interactive Antigravity CLI reuses the 1500s background wait window when `tools.wait.background="always"` and a sufficient `timeoutSeconds` are verified; non-T3 Grok CLI, CodeBuddy interactive CLI, and macOS DeepSeek Harness desktop self-wake via the read-only `inbox_watch` background command after process-chain, version, and background checks pass, then collect results with `wait(0)`; other hosts or unverified environments (including disabled backgrounding, non-interactive runs, or Hermes via its shared gateway) fall back conservatively to foreground `wait`. For a batch, pass `gather=true` to `wait`: normal completions of some tasks no longer wake you, and it wakes once when everything has ended, a decision is needed, or something failed or got blocked. When a worker has written its reply but leaves a background task running for 6 minutes, you get one reminder with a preview of the written reply, so you can decide whether to keep waiting or cancel and settle.
 
+By default, `wait` returns full replies within its 8,000-byte response budget. Longer replies are saved as Markdown attachments, with a summary and section line ranges when space allows. The receipt marks derived summaries and omits the table of contents when it does not fit.
+
 ## 🎀 Meet the team
 
 <p align="center">
