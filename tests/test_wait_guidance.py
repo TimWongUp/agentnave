@@ -530,8 +530,8 @@ def test_codex_and_pi_and_other_hosts_foreground_wait(tmp_path: Path) -> None:
         assert token in wait_guidance.CODEX_WAIT_NEXT
         assert token in wait_guidance.CODEX_WAIT_AGAIN
 
-    # Pi and other hosts never use the watch command even if watch_supported is True.
-    for name in ("pi", "codebuddy", "deepseek", "zcode", None):
+    # Pi, Hermes, ZCode and unknown hosts never use the watch command even if watch_supported is True.
+    for name in ("pi", "hermes", "zcode", None):
         host = Host(name, "env") if name else Host()
         assert (
             wait_guidance.build_wait_guidance(
@@ -1048,3 +1048,313 @@ async def test_agy_long_wait_does_not_lengthen_start_agent_wait_true(
         tool_name="start_agent",
     )
     assert seen_windows == [mcp_runtime.WAIT_SECONDS]
+
+
+def test_codebuddy_probe_and_guidance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_claude_env(monkeypatch)
+    monkeypatch.delenv("DISABLE_BACKGROUND_TASKS", raising=False)
+    monkeypatch.delenv("AGENTNAVE_HOST_APP", raising=False)
+
+    def chain(
+        exe: str, argv: list[str], *, via_node: bool = False, platform: str = "darwin"
+    ) -> dict[str, Any]:
+        if via_node:
+            parents = {10: 20, 20: 30, 30: 1}
+            exes = {10: "/srv/agentnave-mcp", 20: "/opt/homebrew/bin/node", 30: "/bin/zsh"}
+            argvs = {10: ["agentnave-mcp"], 20: ["node", exe, *argv], 30: ["-zsh"]}
+        else:
+            parents = {10: 20, 20: 1}
+            exes = {10: "/srv/agentnave-mcp", 20: exe}
+            argvs = {10: ["agentnave-mcp"], 20: [exe, *argv]}
+
+        def _parent(pid: int) -> int:
+            return parents[pid]
+
+        def _exe(pid: int) -> str:
+            return exes[pid]
+
+        def _argv(pid: int) -> list[str]:
+            return argvs[pid]
+
+        return {
+            "parent_pid": 10,
+            "read_parent": _parent,
+            "read_executable": _exe,
+            "read_argv": _argv,
+            "platform": platform,
+        }
+
+    # Positive: direct codebuddy, cbc, and node-wrapped codebuddy >= 2.190.0.
+    assert wait_guidance.probe_watch_host_cli(
+        "codebuddy",
+        **chain("/usr/local/bin/codebuddy", ["--model", "sonnet"]),
+        read_version=lambda _exe: "codebuddy 2.190.0",
+    )
+    assert wait_guidance.probe_watch_host_cli(
+        "codebuddy",
+        **chain("/usr/local/bin/cbc", []),
+        read_version=lambda _exe: "2.190.1",
+    )
+    assert wait_guidance.probe_watch_host_cli(
+        "codebuddy",
+        **chain("/opt/homebrew/bin/codebuddy", [], via_node=True),
+        read_version=lambda _exe: "2.190.0",
+    )
+
+    # Reject old version, Windows, WorkBuddy.app, non-interactive flags/subcommands, env disables.
+    assert not wait_guidance.probe_watch_host_cli(
+        "codebuddy",
+        **chain("/usr/local/bin/codebuddy", []),
+        read_version=lambda _exe: "2.189.9",
+    )
+    assert not wait_guidance.probe_watch_host_cli(
+        "codebuddy",
+        **chain("/usr/local/bin/codebuddy", [], platform="win32"),
+        read_version=lambda _exe: "2.190.0",
+    )
+    assert not wait_guidance.probe_watch_host_cli(
+        "codebuddy",
+        **chain("/Applications/WorkBuddy.app/Contents/MacOS/codebuddy", []),
+        read_version=lambda _exe: "2.190.0",
+    )
+    for rejected_args in (
+        ["-p", "hi"],
+        ["--print"],
+        ["print"],
+        ["acp"],
+        ["serve"],
+        ["bg"],
+        ["sandbox"],
+        ["remote"],
+        ["--acp"],
+        ["--serve"],
+        ["--bg"],
+        ["--sandbox"],
+        ["--remote"],
+        ["mcp"],
+        ["agent"],
+    ):
+        assert not wait_guidance.probe_watch_host_cli(
+            "codebuddy",
+            **chain("/usr/local/bin/codebuddy", rejected_args),
+            read_version=lambda _exe: "2.190.0",
+        ), f"should reject {rejected_args}"
+
+    for var, val in (
+        ("DISABLE_BACKGROUND_TASKS", "1"),
+        ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
+        ("AGENTNAVE_HOST_APP", "workbuddy"),
+    ):
+        monkeypatch.setenv(var, val)
+        assert not wait_guidance.probe_watch_host_cli(
+            "codebuddy",
+            **chain("/usr/local/bin/codebuddy", []),
+            read_version=lambda _exe: "2.190.0",
+        )
+        monkeypatch.delenv(var, raising=False)
+
+    # Guidance wording & T3 exclusion.
+    cb = Host("codebuddy", "env")
+    text = wait_guidance.build_wait_guidance(
+        cb,
+        root=tmp_path,
+        pid=42,
+        started_at=1700000000.25,
+        boss_key="s-boss",
+        watch_supported=_watch_all,
+    )
+    assert "-I -m agentnave.inbox_watch" in text
+    assert "Bash with run_in_background=true" in text
+    assert "Only end your turn after Bash confirms" in text
+    assert "fall back to a blocking wait" in text
+    assert "only signals readiness" in text
+    assert "follow_up" in text
+    assert "wait(wait_seconds=0)" in text
+    for outcome in ("ready", "expired", "already_watching", "all_done", "service_gone"):
+        assert outcome in text
+    again_text = wait_guidance.build_wait_guidance(
+        cb,
+        root=tmp_path,
+        pid=42,
+        started_at=1700000000.25,
+        boss_key="s-boss",
+        again=True,
+        watch_supported=_watch_all,
+    )
+    assert again_text.startswith("Still pending:")
+    assert "Bash with run_in_background=true" in again_text
+
+    # T3 main/child excludes CodeBuddy inbox_watch.
+    assert (
+        wait_guidance.build_wait_guidance(
+            cb,
+            root=tmp_path,
+            pid=42,
+            started_at=1700000000.25,
+            boss_key="s-boss",
+            watch_supported=_watch_all,
+            t3_main=True,
+        )
+        == wait_guidance.WAIT_NEXT
+    )
+    assert (
+        wait_guidance.build_wait_guidance(
+            cb,
+            root=tmp_path,
+            pid=42,
+            started_at=1700000000.25,
+            boss_key="s-boss",
+            watch_supported=_watch_all,
+            t3_mode="child",
+        )
+        == wait_guidance.WAIT_NEXT
+    )
+
+
+def test_deepseek_desktop_probe_guidance_and_hermes_conservative(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import plistlib
+
+    dsh_home = tmp_path / "dsh-home"
+    desktop_profile = dsh_home / "profiles" / "desktop"
+    desktop_profile.mkdir(parents=True)
+    monkeypatch.setenv("DSH_HOME", str(dsh_home))
+
+    app_contents = tmp_path / "DeepSeek Harness.app" / "Contents"
+    exe_path = app_contents / "MacOS" / "DeepSeek Harness"
+    exe_path.parent.mkdir(parents=True)
+    exe_path.write_text("", encoding="utf-8")
+    (app_contents / "Info.plist").write_bytes(
+        plistlib.dumps({"CFBundleShortVersionString": "0.2.2-rc.1"})
+    )
+
+    desktop_argv = [
+        str(exe_path),
+        "--expose-internals",
+        str(
+            app_contents
+            / "Resources"
+            / "app.asar"
+            / "dsh"
+            / "node_modules"
+            / "@deepseek-ai"
+            / "dsh-desktop-host"
+            / "lib"
+            / "index.js"
+        ),
+        str(app_contents / "Resources" / "app.asar" / "dsh"),
+        str(desktop_profile),
+    ]
+
+    def dsh_chain(exe: str, argv: list[str], *, platform: str = "darwin") -> dict[str, Any]:
+        parents = {10: 20, 20: 1}
+        exes = {10: "/srv/agentnave-mcp", 20: exe}
+        argvs = {10: ["agentnave-mcp"], 20: argv}
+
+        def _parent(pid: int) -> int:
+            return parents[pid]
+
+        def _exe(pid: int) -> str:
+            return exes[pid]
+
+        def _argv(pid: int) -> list[str]:
+            return argvs[pid]
+
+        return {
+            "parent_pid": 10,
+            "read_parent": _parent,
+            "read_executable": _exe,
+            "read_argv": _argv,
+            "platform": platform,
+        }
+
+    # Positive: macOS DeepSeek Harness.app desktop host >= 0.2.2-rc.1 reads Info.plist directly.
+    assert wait_guidance.probe_watch_host_cli("deepseek", **dsh_chain(str(exe_path), desktop_argv))
+
+    # Reject non-macOS, old version, missing desktop markers, ACP/headless, disabled dsh-jobs.
+    assert not wait_guidance.probe_watch_host_cli(
+        "deepseek", **dsh_chain(str(exe_path), desktop_argv, platform="linux")
+    )
+    assert not wait_guidance.probe_watch_host_cli(
+        "deepseek", **dsh_chain(str(exe_path), desktop_argv, platform="win32")
+    )
+    assert not wait_guidance.probe_watch_host_cli(
+        "deepseek",
+        **dsh_chain(str(exe_path), desktop_argv),
+        read_version=lambda _exe: "0.2.1",
+    )
+    assert not wait_guidance.probe_watch_host_cli(
+        "deepseek",
+        **dsh_chain("/usr/local/bin/dsh", ["dsh", "--profile", "headless"]),
+    )
+    assert not wait_guidance.probe_watch_host_cli(
+        "deepseek",
+        **dsh_chain(str(exe_path), [*desktop_argv, "--acp"]),
+    )
+    assert not wait_guidance.probe_watch_host_cli(
+        "deepseek",
+        **dsh_chain(str(exe_path), [str(exe_path), "--expose-internals", str(desktop_profile)]),
+    )
+
+    patch_file = desktop_profile / "cordis.patch.yml"
+    patch_file.write_text("- remove: '@deepseek-ai/dsh-jobs'\n", encoding="utf-8")
+    assert not wait_guidance.probe_watch_host_cli(
+        "deepseek", **dsh_chain(str(exe_path), desktop_argv)
+    )
+    patch_file.write_text("- set:\n    completionDelivery: silent\n", encoding="utf-8")
+    assert not wait_guidance.probe_watch_host_cli(
+        "deepseek", **dsh_chain(str(exe_path), desktop_argv)
+    )
+    patch_file.write_text("- insert:\n    id: agentnave\n", encoding="utf-8")
+    assert wait_guidance.probe_watch_host_cli("deepseek", **dsh_chain(str(exe_path), desktop_argv))
+    patch_file.unlink()
+
+    # DeepSeek desktop guidance: bash(run_in_background=true), never job_output, T3 excluded.
+    dsh = Host("deepseek", "env")
+    text = wait_guidance.build_wait_guidance(
+        dsh,
+        root=tmp_path,
+        pid=42,
+        started_at=1700000000.25,
+        boss_key="s-boss",
+        watch_supported=_watch_all,
+    )
+    assert "-I -m agentnave.inbox_watch" in text
+    assert "bash with run_in_background=true" in text
+    assert "do not poll or call job_output" in text
+    assert "Only end your turn after bash confirms" in text
+    assert "fall back to a blocking wait" in text
+    assert "unexpected/non-zero exit" in text
+    assert "already collected when notified" in text
+    assert "without re-dispatching" in text
+    assert "follow_up" in text
+    assert "wait(wait_seconds=0)" in text
+    assert (
+        wait_guidance.build_wait_guidance(
+            dsh,
+            root=tmp_path,
+            pid=42,
+            started_at=1700000000.25,
+            boss_key="s-boss",
+            watch_supported=_watch_all,
+            t3_main=True,
+        )
+        == wait_guidance.WAIT_NEXT
+    )
+
+    # Hermes stays conservative (no self-wake watch branch; shared gateway cannot confirm frontend).
+    hermes = Host("hermes", "env")
+    assert "hermes" not in wait_guidance.WATCH_CLI_RULES
+    assert not wait_guidance.probe_watch_host_cli("hermes")
+    assert (
+        wait_guidance.build_wait_guidance(
+            hermes,
+            root=tmp_path,
+            pid=42,
+            started_at=1700000000.25,
+            boss_key="s-boss",
+            watch_supported=_watch_all,
+        )
+        == wait_guidance.WAIT_NEXT
+    )

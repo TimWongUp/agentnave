@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import plistlib
 import re
 import shlex
 import subprocess
@@ -132,7 +133,7 @@ BLOCKING_WAIT_AGAIN = frozenset(
     }
 )
 
-type WatchHostName = Literal["antigravity", "grok"]
+type WatchHostName = Literal["antigravity", "grok", "codebuddy", "deepseek"]
 
 VERSION_PROBE_TIMEOUT_SECONDS = 2.0
 
@@ -148,6 +149,7 @@ class WatchCliRule:
     non_interactive_subcommands: frozenset[str] = frozenset()
     reject_path_parts: frozenset[str] = frozenset()
     reject_argv_pairs: tuple[tuple[str, str], ...] = ()
+    allow_js_wrapper: bool = False
 
 
 WATCH_CLI_RULES: dict[str, WatchCliRule] = {
@@ -169,6 +171,79 @@ WATCH_CLI_RULES: dict[str, WatchCliRule] = {
         non_interactive_flags=frozenset({"-p", "--print", "--prompt", "--prompt-file"}),
         # T3 Code starts Grok as `grok agent ... stdio`: a non-interactive mode that cannot self-wake.
         non_interactive_subcommands=frozenset({"agent"}),
+    ),
+    "codebuddy": WatchCliRule(
+        host_name="codebuddy",
+        basename_pattern=re.compile(r"^(?:codebuddy|cbc)(?:-\d+(?:\.\d+)*)?\Z", re.IGNORECASE),
+        min_version=(2, 190, 0),
+        non_interactive_flags=frozenset(
+            {
+                "-p",
+                "--print",
+                "--prompt",
+                "--input-format",
+                "--output-format",
+                "--acp",
+                "--serve",
+                "--bg",
+                "--background",
+                "--sandbox",
+                "--remote",
+                "--sdk-url",
+                "--headless",
+                "--non-interactive",
+            }
+        ),
+        non_interactive_subcommands=frozenset(
+            {
+                "print",
+                "acp",
+                "serve",
+                "bg",
+                "sandbox",
+                "remote",
+                "mcp",
+                "agent",
+                "exec",
+                "run",
+                "daemon",
+                "gateway",
+                "bridge",
+                "relay",
+                "login",
+                "logout",
+                "config",
+                "update",
+                "doctor",
+                "install",
+                "uninstall",
+                "plugin",
+                "plugins",
+            }
+        ),
+        reject_path_parts=frozenset({"workbuddy.app"}),
+        allow_js_wrapper=True,
+    ),
+    "deepseek": WatchCliRule(
+        host_name="deepseek",
+        basename_pattern=re.compile(r"^deepseek harness\Z", re.IGNORECASE),
+        min_version=(0, 2, 2),
+        non_interactive_flags=frozenset(
+            {
+                "-p",
+                "--print",
+                "--prompt",
+                "--headless",
+                "--non-interactive",
+                "--acp",
+                "--serve",
+                "--input-format",
+                "--output-format",
+            }
+        ),
+        non_interactive_subcommands=frozenset(
+            {"acp", "headless", "serve", "daemon", "relay", "bridge"}
+        ),
     ),
 }
 
@@ -360,11 +435,77 @@ def _read_cli_version(executable: str) -> str | None:
     return completed.stdout or completed.stderr
 
 
+_JS_WRAPPER_NAMES = frozenset({"node", "bun", "deno"})
+_DSH_JOBS_OR_DELIVERY_RE = re.compile(r"\b(?:dsh-jobs|completionDelivery)\b", re.IGNORECASE)
+
+
+def _read_macos_app_bundle_version(executable: str) -> str | None:
+    """Read CFBundleShortVersionString from <App>.app/Contents/Info.plist without spawning GUI."""
+    path = Path(executable)
+    parts_lower = [part.lower() for part in path.parts]
+    try:
+        macos_index = parts_lower.index("macos")
+    except ValueError:
+        return None
+    if macos_index < 2 or parts_lower[macos_index - 1] != "contents":
+        return None
+    plist_path = Path(*path.parts[:macos_index]) / "Info.plist"
+    try:
+        data: object = plistlib.loads(plist_path.read_bytes())
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return None
+    if not isinstance(data, dict):
+        return None
+    plist_obj = cast(dict[str, Any], data)
+    version: object = plist_obj.get("CFBundleShortVersionString")
+    return version if isinstance(version, str) and version.strip() else None
+
+
+def _deepseek_jobs_notifications_enabled(
+    args: Sequence[str], env: Mapping[str, str] | None = None
+) -> bool:
+    """Conservatively verify DeepSeek Harness desktop has no patch altering dsh-jobs or
+    completionDelivery (fails closed on unreadable patch files or any unknown jobs patch)."""
+    source = os.environ if env is None else env
+    dsh_home_raw = source.get("DSH_HOME", "").strip()
+    if dsh_home_raw:
+        dsh_home = Path(dsh_home_raw).expanduser()
+    else:
+        home = source.get("HOME") or source.get("USERPROFILE")
+        dsh_home = (Path(home).expanduser() if home else Path.home()) / ".dsh"
+    candidates: list[Path] = [
+        dsh_home / "cordis.patch.yml",
+        dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+    ]
+    for arg in args:
+        normalized = arg.replace("\\", "/").rstrip("/")
+        if normalized.endswith("/profiles/desktop") or normalized == "profiles/desktop":
+            candidates.append(Path(arg) / "cordis.patch.yml")
+    seen: set[Path] = set()
+    for path in candidates:
+        try:
+            key = path.resolve()
+        except OSError:
+            key = path
+        if key in seen or not path.exists():
+            continue
+        seen.add(key)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return False
+        if _DSH_JOBS_OR_DELIVERY_RE.search(text):
+            return False
+    return True
+
+
 def _find_host_process(
     parent_pid: int,
     read_parent: Callable[[int], int],
     read_executable: Callable[[int], str],
     read_argv: Callable[[int], Sequence[str]],
+    *,
+    js_script_pattern: re.Pattern[str] | None = None,
 ) -> tuple[str, tuple[str, ...]] | None:
     """Walk up the parent chain, skipping relay/shell/runtime wrappers, to the host binary."""
     seen: set[int] = set()
@@ -377,12 +518,21 @@ def _find_host_process(
             executable = read_executable(pid)
         except (OSError, ValueError):
             executable = ""
-        if executable and not _is_wrapper_executable(executable):
-            try:
-                argv = tuple(read_argv(pid))
-            except (OSError, ValueError):
-                return None
-            return executable, argv
+        if executable:
+            name = Path(executable).name.lower()
+            if js_script_pattern is not None and name in _JS_WRAPPER_NAMES:
+                try:
+                    argv = tuple(read_argv(pid))
+                except (OSError, ValueError):
+                    return None
+                if len(argv) >= 2 and js_script_pattern.fullmatch(Path(argv[1]).name) is not None:
+                    return argv[1], argv[1:]
+            if not _is_wrapper_executable(executable):
+                try:
+                    argv = tuple(read_argv(pid))
+                except (OSError, ValueError):
+                    return None
+                return executable, argv
         try:
             pid = read_parent(pid)
         except (OSError, ValueError):
@@ -420,17 +570,18 @@ def probe_watch_host_cli(
     read_parent: Callable[[int], int] = read_process_parent,
     read_executable: Callable[[int], str] = read_process_executable,
     read_argv: Callable[[int], Sequence[str]] = read_process_argv,
-    read_version: Callable[[str], str | None] = _read_cli_version,
+    read_version: Callable[[str], str | None] | None = None,
     platform: str | None = None,
     allow_acp: bool = False,
 ) -> bool:
-    """Verify via parent executable path, argv, and `<exe> --version` that the calling host
-    is an interactive CLI version that self-wakes on background commands (ADR-0114).
+    """Verify via parent executable path, argv, and version that the calling host
+    is an interactive CLI / desktop host version that self-wakes on background commands (ADR-0114).
 
     `allow_acp` accepts the `acp` subcommand T3 Code starts Antigravity with (ADR-0121).
 
     Never short-circuited by AGENTNAVE_HOST; fails closed on Windows, unreadable ancestors,
-    GUI apps, non-interactive flags/subcommands, or unverified versions.
+    unverified GUI apps, non-interactive flags/subcommands, disabled backgrounding, or unverified
+    versions.
     """
     rule = WATCH_CLI_RULES.get(host_name)
     if rule is None:
@@ -438,17 +589,27 @@ def probe_watch_host_cli(
     effective_platform = sys.platform if platform is None else platform
     if effective_platform == "win32":
         return False
+    if host_name == "deepseek" and effective_platform != "darwin":
+        return False
+    if host_name == "codebuddy" and (
+        _env_truthy("DISABLE_BACKGROUND_TASKS")
+        or _env_truthy("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")
+        or os.environ.get("AGENTNAVE_HOST_APP", "").strip().lower() == "workbuddy"
+    ):
+        return False
     found = _find_host_process(
         os.getppid() if parent_pid is None else parent_pid,
         read_parent,
         read_executable,
         read_argv,
+        js_script_pattern=rule.basename_pattern if rule.allow_js_wrapper else None,
     )
     if found is None:
         return False
     executable, argv = found
     path = Path(executable)
-    if any(part.lower() in rule.reject_path_parts for part in path.parts):
+    parts_lower = [part.lower() for part in path.parts]
+    if any(part in rule.reject_path_parts for part in parts_lower):
         return False
     args = argv[1:]
     if _has_rejected_pair(args, rule.reject_argv_pairs):
@@ -462,7 +623,26 @@ def probe_watch_host_cli(
     )
     if _has_non_interactive_args(args, rule.non_interactive_flags, subcommands):
         return False
-    raw_version = read_version(executable)
+    if host_name == "deepseek":
+        if not (
+            "deepseek harness.app" in parts_lower
+            and "contents" in parts_lower
+            and "macos" in parts_lower
+        ):
+            return False
+        normalized_args = [arg.replace("\\", "/") for arg in args]
+        has_desktop_host = any("@deepseek-ai/dsh-desktop-host" in arg for arg in normalized_args)
+        has_desktop_profile = any("profiles/desktop" in arg for arg in normalized_args)
+        if not (has_desktop_host and has_desktop_profile):
+            return False
+        if not _deepseek_jobs_notifications_enabled(args):
+            return False
+    version_reader = (
+        read_version
+        if read_version is not None
+        else (_read_macos_app_bundle_version if host_name == "deepseek" else _read_cli_version)
+    )
+    raw_version = version_reader(executable)
     if not raw_version:
         return False
     version = _parse_version(raw_version)
@@ -528,10 +708,13 @@ def watch_command(root: Path, pid: int, started_at: float, boss_key: str) -> str
 
 
 _WATCH_OUTCOMES = (
+    "The watch command only signals readiness and never collects results. "
     "On `ready` or `expired`, call inbox wait(wait_seconds=0) with the same "
-    "manager_session_id (if work remains pending, follow its next); on "
-    "`already_watching` or `all_done`, end this turn; on `service_gone`, check this "
-    "connection with wait(wait_seconds=0) or list."
+    "manager_session_id to collect results and handle any follow_up (if work remains pending, "
+    "follow its next; do not re-dispatch or start duplicate waits); on "
+    "`already_watching` or `all_done`, end this turn; on `service_gone`, an unexpected/non-zero "
+    "exit, or if results were already collected when notified, check this connection with "
+    "wait(wait_seconds=0) or list without re-dispatching."
 )
 
 
@@ -541,6 +724,23 @@ def watch_guidance(command: str, *, cli: WatchHostName = "antigravity", again: b
             "run this command verbatim via run_terminal_command with block_until_ms: 0 so it "
             f"moves to the background immediately (do not call a blocking wait): {command}. "
             f"When it exits, handle its output immediately. {_WATCH_OUTCOMES}"
+        )
+    elif cli == "codebuddy":
+        body = (
+            "run this command verbatim via Bash with run_in_background=true (do not call a "
+            f"blocking wait): {command}. Only end your turn after Bash confirms it started in "
+            "the background. If it returns immediately in the foreground, handle its output right "
+            "away; if the tool is rejected, fails, or cannot run in the background, fall back to "
+            f"a blocking wait instead of ending your turn. {_WATCH_OUTCOMES}"
+        )
+    elif cli == "deepseek":
+        body = (
+            "run this command verbatim via bash with run_in_background=true (do not call a "
+            f"blocking wait, and do not poll or call job_output): {command}. Only end your turn "
+            "after bash confirms it started in the background. If it returns immediately in the "
+            "foreground, handle its output right away; if the tool is rejected, fails, or cannot "
+            f"run in the background, fall back to a blocking wait instead of ending your turn. "
+            f"{_WATCH_OUTCOMES}"
         )
     else:
         body = (
@@ -605,6 +805,7 @@ def build_wait_guidance(
     watch_supported: Callable[[str], bool] = watch_host_cli_supported,
     agy_config: Callable[[], AgyWaitConfig] = read_agy_wait_config,
     t3_main: bool = False,
+    t3_mode: str = "none",
     t3_watch_supported: Callable[[str], bool] = t3_watch_host_cli_supported,
     tasks: bool = False,
 ) -> str:
@@ -614,6 +815,7 @@ def build_wait_guidance(
         if host.name == "claude" and claude_task_background_disabled():
             return TASK_FOREGROUND_WAIT_AGAIN if again else TASK_FOREGROUND_WAIT_NEXT
         return TASK_WAIT_AGAIN if again else TASK_WAIT_NEXT
+    t3_active = t3_main or t3_mode != "none"
     # Antigravity self-wakes only on versions that background run_command; older ones wait.
     if (
         t3_main
@@ -630,10 +832,10 @@ def build_wait_guidance(
             return CLAUDE_LONG_WAIT_AGAIN if again else CLAUDE_LONG_WAIT_NEXT
         return WAIT_AGAIN if again else WAIT_NEXT
     if host.name == "antigravity":
-        if watch_supported("antigravity") and agy_config().background_always:
+        if not t3_active and watch_supported("antigravity") and agy_config().background_always:
             return AGY_WAIT_AGAIN if again else AGY_WAIT_NEXT
         return WAIT_AGAIN if again else WAIT_NEXT
-    if host.name in WATCH_CLI_RULES:
+    if not t3_active and host.name in WATCH_CLI_RULES:
         rule = WATCH_CLI_RULES[host.name]
         if boss_key is not None and watch_supported(host.name):
             cmd = watch_command(root, pid, started_at, boss_key)

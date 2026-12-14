@@ -87,6 +87,8 @@ Under Settings → Clients & environments, the Claude Code, Codex and Antigravit
 
 Grok Bot connects only on Linux, not through the macOS or Windows App, and its model and sessions can't be read back. See the [headless Linux host guide](docs/linux-headless.md) (in Chinese).
 
+Result delivery adapts to each verified host environment: connections that negotiate MCP Tasks run `wait` as a wait task (whether the host backgrounds it or opens a new turn depends on the host UI and environment); interactive Claude Code terminal sessions with auto-backgrounding enabled use the 1500s long wait window; non-T3 interactive Antigravity CLI reuses the 1500s background wait window when `tools.wait.background="always"` and a sufficient `timeoutSeconds` are verified; non-T3 Grok CLI, CodeBuddy interactive CLI, and macOS DeepSeek Harness desktop self-wake via the read-only `inbox_watch` background command after process-chain, version, and background checks pass, then collect results with `wait(0)`; other hosts or unverified environments (including disabled backgrounding, non-interactive runs, or Hermes via its shared gateway) fall back conservatively to foreground `wait`.
+
 ## 🎀 Meet the team
 
 <p align="center">

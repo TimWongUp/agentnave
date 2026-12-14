@@ -221,6 +221,7 @@ def wait_guidance(
     started_at = (
         ctx.request_context.lifespan_context.inbox_snapshot.started_at if ctx is not None else 0.0
     )
+    t3_mode = current_t3_mode(HOST)
     return build_wait_guidance(
         HOST,
         root=data_root(),
@@ -231,7 +232,8 @@ def wait_guidance(
         watch_supported=watch_host_cli_supported,
         agy_config=read_agy_wait_config,
         # The command's quoting is only known to survive POSIX shells (ADR-0121).
-        t3_main=current_t3_mode(HOST) == "main" and sys.platform != "win32",
+        t3_main=t3_mode == "main" and sys.platform != "win32",
+        t3_mode=t3_mode,
         tasks=wait_tasks_active(),
     )
 

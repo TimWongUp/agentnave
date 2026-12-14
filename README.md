@@ -87,6 +87,8 @@ Antigravity 员工通过 agy 1.5.1 或更新版本的 ACP 运行。默认为「�
 
 Grok Bot 只能在 Linux 上接入，不支持 macOS 和 Windows App，也看不到它的模型和会话记录，详见[无头 Linux 宿主指引](docs/linux-headless.md)。
 
+收件与唤醒按宿主可核实的运行环境自动选择：支持 MCP Tasks 的连接以等待任务运行（是否转后台或开新轮取决于宿主与环境）；Claude Code 交互终端未关闭自动后台时使用 1500 秒长等并在满阈值后转后台唤醒；非 T3 的交互 Antigravity CLI 在确认开启 `tools.wait.background="always"` 且 `timeoutSeconds` 足够时同样复用 1500 秒后台长等；非 T3 的 Grok CLI、CodeBuddy 交互 CLI 与 macOS DeepSeek Harness 桌面版在核对进程链、版本与后台能力后通过只读 `inbox_watch` 后台监听自唤醒，收到信号后用 `wait(0)` 收取结果；其余宿主或未核实环境（含禁后台、非交互或经共享 gateway 运行的 Hermes）保守走前台 `wait`。
+
 ## 🎀 员工图鉴
 
 <p align="center">
