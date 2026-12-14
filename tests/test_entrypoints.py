@@ -851,9 +851,11 @@ async def test_mcp_lists_lifecycle_and_discovery_tools_with_structured_contracts
     }
     assert mcp_server.WAIT_SECONDS == 270
     assert _payload(wait_properties["wait_seconds"])["enum"] == [0, 270, 1500]
-    description = str(wait_properties["wait_seconds"])
-    assert "1500s" in description and "Claude Code" in description
-    assert "terminal interactive session" in description
+    description = str(_payload(wait_properties["wait_seconds"])["description"])
+    assert "270s" in description
+    assert "background long waits" in description
+    assert "1500s" in description
+    assert "pass 270" in description
     assert tools["answer_prompt"].input_schema["required"] == [
         "invocation_id",
         "prompt_id",
