@@ -65,7 +65,9 @@ class WaitArguments:
     manager_session_id: str | None
     seq: int | None
     delivery: WaitDelivery = WaitDelivery()
-    gather: bool = False  # start_agent(wait=true): every handle ended, or one needs the boss
+    # wait(gather=true) and start_agent(wait=true): ready only when the whole batch ended, or
+    # something needs the boss or went wrong (ADR-0007 2026-12-14 revision).
+    gather: bool = False
 
 
 @dataclass
@@ -176,7 +178,7 @@ class WaitTask:
 
     def refresh(self) -> None:
         """Re-read readiness and the status line; never consumes anything."""
-        from agentnave.mcp_gather import gather_ready
+        from agentnave.wait_gather import gather_ready
 
         state = self.ctx.request_context.lifespan_context
         conversations = state.conversations
@@ -186,7 +188,9 @@ class WaitTask:
         )
         if arguments.gather:
             # Part of the batch ending is no handover yet: the line shows who still works.
-            found.ready = gather_ready(conversations, arguments.ids or [])
+            found.ready = gather_ready(
+                conversations, arguments.ids, arguments.manager_session_id, state.scores
+            )
         self.ready = found.ready
         message = status_message(found, ui_language())
         if message != self.status_message:
@@ -207,7 +211,7 @@ class WaitTask:
             self.release()
             token = _REQUEST.set(WaitTaskRequest("tasks/get"))  # guidance for a tasks host
             try:
-                if arguments.gather:
+                if self.receipt is not None:
                     payload = await mcp_gather.gather_wait(
                         arguments.ids or [], arguments.manager_session_id, self.ctx
                     )
@@ -218,6 +222,7 @@ class WaitTask:
                         arguments.wait_seconds,
                         arguments.manager_session_id,
                         self.ctx,
+                        gather=arguments.gather,
                     )
                 if payload["reason"] == "wait_elapsed" and not self.overdue():
                     self.ready = False

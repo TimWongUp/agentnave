@@ -13,6 +13,8 @@ packaging, files both the service and the tray read, Python module deletions and
   whole suite on Linux.
 - Tray UI: the Node UI tests, the tray's Rust checks on macOS and the Python contract tests.
 - Other tray files: Rust on macOS and Windows plus the Python contract tests.
+- Skills (`skills/`): the skill sync and Python contract tests, package check on Linux and the
+  tray's Rust checks on macOS (removing a skill file runs everything).
 - Docs and developer shell scripts: review checks only, which run for every change.
 - A push to `main` repeats no tests, which the pull request ran. It keeps the package build and
   install check on all three systems and, for service or tray changes, the Windows installer.
@@ -44,7 +46,6 @@ FULL_PATHS = (
     "src/agentnave/__init__.py",
     "tests/conftest.py",
     "tests/fixtures/",
-    "skills/",
 )
 DOC_FILES = {
     "AGENTS.md",
@@ -60,6 +61,7 @@ DOC_FILES = {
 }
 # Python tests that read tray files (Rust constants, UI mirrors, art).
 CONTRACT_TESTS = ("tests/test_architecture_invariants.py", "tests/test_members.py")
+SKILL_TESTS = (*CONTRACT_TESTS, "tests/test_skill_sync.py")
 # Code that branches per platform (`sys.platform`, `os.name`, `fcntl`, `msvcrt`, ...) and the
 # existing tests that exercise those branches: a changed key (a file or a directory prefix) runs
 # its tests on macOS and Windows. An empty tuple has no such test. Every Python change is also
@@ -158,7 +160,7 @@ MAPPED = {
     *PLATFORM_TESTS,
     *SCRIPT_TESTS,
     *(test for tests in SCRIPT_TESTS.values() for test in tests),
-    *CONTRACT_TESTS,
+    *SKILL_TESTS,
     *NODE_READS,
     *TRAY_READS,
 }
@@ -224,7 +226,7 @@ def changed_paths(event: str, base: str, head: str | None) -> list[tuple[str, st
 
 def classify(status: str, path: str, plan: Plan) -> None:
     plan.lint |= path.endswith(".py")
-    plan.installer |= path.startswith(("src/agentnave/", "apps/tray/"))
+    plan.installer |= path.startswith(("src/agentnave/", "apps/tray/", "skills/"))
     for key, tests in PLATFORM_CODE.items():
         if path == key or (key.endswith("/") and path.startswith(key)):
             plan.platform_tests.update(tests)
@@ -266,6 +268,12 @@ def classify(status: str, path: str, plan: Plan) -> None:
         plan.tray = "all"
         plan.node |= path in NODE_READS
         plan.linux_tests.update(CONTRACT_TESTS)
+    elif path.startswith("skills/"):
+        if status not in "AM":
+            plan.full = "skill file removed"
+        plan.package = True
+        plan.linux_tests.update(SKILL_TESTS)
+        plan.tray = "all" if plan.tray == "all" else "macos"
     else:
         plan.full = "unknown path"
 

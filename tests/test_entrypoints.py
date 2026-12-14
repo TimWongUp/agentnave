@@ -848,6 +848,7 @@ async def test_mcp_lists_lifecycle_and_discovery_tools_with_structured_contracts
         "detail",
         "max_output_chars",
         "cursor",
+        "gather",
     }
     assert mcp_server.WAIT_SECONDS == 270
     assert _payload(wait_properties["wait_seconds"])["enum"] == [0, 270, 1500]
@@ -5377,13 +5378,26 @@ async def test_start_agent_wait_gathers_every_task_or_returns_when_one_needs_the
         assert len(cast(TextContent, answer.content[0]).text.encode("utf-8")) <= 8000
         receipt = _payload(answer.structured_content)
         waited = _payload(receipt["wait"])
-        assert waited["all_finished"] is True and waited["pending_ids"] == []
         updates = cast(list[dict[str, Any]], waited["updates"])
         started = [item["invocation_id"] for item in cast(list[dict[str, Any]], receipt["results"])]
+        # The fake CLI answers every task with one native session, so concurrent ends may fail;
+        # a failed end wakes the gathering early and the rest arrive with the next waits.
+        if waited["all_finished"] is True:
+            assert waited["pending_ids"] == []
+            assert "next" not in receipt and "next" not in waited
+        else:
+            assert any(update["status"] in ("failed", "blocked") for update in updates)
+            pending: list[str] = list(cast(list[str], waited["pending_ids"]))
+            while pending:
+                more = _payload(
+                    (await client.call_tool("wait", {"ids": pending})).structured_content
+                )
+                arrived = cast(list[dict[str, Any]], more["updates"])
+                updates += arrived
+                received = {str(update["invocation_id"]) for update in arrived}
+                pending = [handle for handle in pending if handle not in received]
         assert sorted(update["invocation_id"] for update in updates) == sorted(started)
-        # The fake CLI answers every task with one native session, so concurrent ends may fail.
         assert all(update["status"] != "running" for update in updates)
-        assert "next" not in receipt and "next" not in waited
 
         # Not every task started: the call answers at once with what started and what not.
         receipt = _payload(

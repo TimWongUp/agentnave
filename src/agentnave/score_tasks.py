@@ -873,6 +873,14 @@ class ScoreManager:
             raise KeyError(score_id)
         return disk
 
+    def job_status(self, score_id: str) -> str:
+        """running, finished, cancelled, interrupted or error."""
+        if (job := self._jobs.get(score_id)) is not None:
+            return job.status
+        if (entry := self._finished.get(score_id)) is not None:
+            return entry.fallback["status"]
+        return self.payload(score_id)["status"]
+
     def mark_delivered(self, score_id: str) -> None:
         if self.is_finished(score_id):
             self._delivered.add(score_id)

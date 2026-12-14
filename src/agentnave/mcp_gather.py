@@ -1,30 +1,25 @@
 """start_agent(wait=true): wait for every task the call started, returning early when one of
-them needs the boss (a prompt, a worker ask or a blocker)."""
+them needs the boss (a prompt, a worker ask or a blocker) or ends failed or blocked
+(ADR-0007 2026-12-14 revision)."""
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import time
 from typing import TYPE_CHECKING, cast
 
 import anyio
 
 from agentnave import mcp_runtime as runtime
-from agentnave.inbox_events import task_events
 from agentnave.mcp_isolated import refresh_unreleased_count
 from agentnave.mcp_runtime import _conversations, _unreceived
 from agentnave.mcp_tasks import _receive, blocking_wait_keys, finish_wait, hold_blocking_wait
 from agentnave.mcp_wait_tasks import WaitArguments, start_wait_task, wait_task_request
 from agentnave.transport.wait_delivery import DEFAULT_WAIT_DELIVERY, budget_wait
-
-# Readiness is re-read on every inbox change, and at least this often.
-TICK_SECONDS = 5.0
+from agentnave.wait_gather import until_gather_ready
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver.context import Context
 
-    from agentnave.conversations import Conversations
     from agentnave.mcp_payloads import (
         BatchStartPayload,
         InvocationPayload,
@@ -41,24 +36,19 @@ async def until_gathered(
     ctx: Context[Runtime],
     window: float,
 ) -> None:
-    """Wait, consuming nothing, until gather_ready or the window ends (ADR-0084), so a call
-    cancelled meanwhile loses no result. The wait counts as the boss waiting on these handles."""
-    lifespan = ctx.request_context.lifespan_context
-    deadline = time.monotonic() + window
-    changed = asyncio.Event()
-    lifespan.inbox_watchers.add(changed)
+    """Wait, consuming nothing, until the batch is ready or the window ends (ADR-0084), so a
+    call cancelled meanwhile loses no result. The wait counts as the boss waiting on these
+    handles."""
     release = hold_blocking_wait(ctx, blocking_wait_keys(ctx, handles, manager_session_id))
     try:
-        while True:
-            changed.clear()
-            remaining = deadline - time.monotonic()
-            if gather_ready(lifespan.conversations, handles) or remaining <= 0:
-                return
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(changed.wait(), min(remaining, TICK_SECONDS))
+        await until_gather_ready(
+            ctx.request_context.lifespan_context,
+            handles,
+            manager_session_id,
+            time.monotonic() + window,
+        )
     finally:
         release()
-        lifespan.inbox_watchers.discard(changed)
 
 
 async def gather_wait(
@@ -69,7 +59,9 @@ async def gather_wait(
     updates: list[InvocationPayload] = []
     pending = list(handles)
     while pending:
-        found = await _receive(pending, True, None, manager_session_id, ctx, window=0.0)
+        found = await _receive(
+            pending, True, None, manager_session_id, ctx, window=0.0, gather=True
+        )
         if found["reason"] != "ready":
             if not updates:
                 return found  # nothing arrived: the running snapshots, as a wait returns them
@@ -86,21 +78,6 @@ async def gather_wait(
         "rounds": [],
     }
     return payload
-
-
-def gather_ready(conversations: Conversations, handles: list[str]) -> bool:
-    """Whether gather_wait would return now: every task ended, or a running one has a fresh
-    prompt, worker ask or blocker. Consumes nothing."""
-    manager = conversations.manager
-    status = {item.invocation_id: item.status for item in manager.list_invocations()}
-    ended = True
-    for handle in handles:
-        if status.get(handle) is not None or handle not in status:
-            continue
-        ended = False
-        if task_events(conversations, handle, None, None) or manager.has_unread_worker_asks(handle):
-            return True
-    return ended
 
 
 async def deliver_gathered(
@@ -127,7 +104,10 @@ async def deliver_gathered(
     )
     if watched is not None and pending - watched:
         receipt["next"] = runtime.wait_guidance(
-            again=True, ctx=ctx, boss_key=conversations.boss_key_of(manager_session_id)
+            again=True,
+            ctx=ctx,
+            boss_key=conversations.boss_key_of(manager_session_id),
+            gather=True,
         )
     elif pending:  # other background waits deliver the rest
         receipt["next"] = runtime.already_waiting_next()

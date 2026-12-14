@@ -174,6 +174,11 @@ class InvocationFields(DeliveryFields):
     output_age_ms: NotRequired[int]
     progress_heads: NotRequired[list[str]]
     progress_age_ms: NotRequired[int]
+    # A running task whose reply is written and that waits on background work (ADR-0114 §4).
+    only_background: NotRequired[bool]
+    background_tasks: NotRequired[list[str]]
+    background_waiting_ms: NotRequired[int]
+    background_reply: NotRequired[str]  # masked, bounded preview; include_output only
     session_id: NotRequired[str]
     message_id: NotRequired[str]  # terminal saved task, referencable by forward
     warnings: NotRequired[list[str]]

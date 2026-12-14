@@ -11,6 +11,7 @@
 - 补充：[ADR-0007](0007-wait-any-ready-subset.md)（任务结果与就绪子集等价，每项仍只交付一次、只消费写进回复的阻塞）、[ADR-0010](0010-launcher-relay-swaps-upgraded-server.md)（中继不变，`restart_safe` 计入租约有效的进行中等待任务）。
 - 2026-12-04 修订：`start_agent(wait=true)` 在本次任务全部启动后，把「等本次任务」也转为任务，等齐或有任务要 boss 处理时完成，派发回执随结果交付（第 1、2 节与取舍）；Claude Code 是否接受任务受它自己的远程开关控制，终端 Claude Code 的「分开派」与其他宿主相同，`start_agent(wait=false)` 后用 `wait` 收（背景、第 1 节与取舍）；派发后的等待任务收齐时，已有别的等待任务在跟的句柄不再引导 boss 调 `wait`（第 6 节）。
 - 2026-12-14 修订：明确区分「请求级 MCP Tasks 协议能力」与「宿主 UI 后台化／自动开新轮唤醒」两层边界。服务端继续按请求级能力协商（2026-07-28 + `io.modelcontextprotocol/tasks` + 非 T3）返回等待任务并保留续等、`already_waiting`、终态交付与 `tasks/cancel` 合同，但回执 `next` 与 `already_waiting` 不再对所有 Tasks 请求一律承诺「立即转后台且由 Claude Code 自动开新一轮」，改用条件化简短提示；在 Claude 环境显式关闭任务后台化（`DISABLE_MCP_TASK_BACKGROUND=1`、`CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1`、`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`、`CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS<=0`）时明确提示任务可能留在前台直至返回（第 6 节）。
+- 2026-12-14 修订：`wait(gather=true)` 的等待任务按整批等齐判断就绪（[ADR-0007](0007-wait-any-ready-subset.md) 2026-12-14 修订）；派发后的等待任务改用同一判据，任务或打分以异常失败终态结束也提前完成；收件箱事件补上未读组员提问（第 2 节）。
 - 补充见 [ADR-0149](0149-generic-decision-scorer.md)：`wait` 任务同步监视 `score` 打分任务句柄并在终态交付统计与结果路径。
 - 沿用：[ADR-0116](0116-progress-stall-reminder.md)（到限只提醒）、[ADR-0117](0117-private-dispatch-without-skill.md)（随宿主变化的用法写进回执）、[ADR-0121](0121-t3-code-orchestration.md)（T3 主线程的后台命令等收件箱）。
 
@@ -35,10 +36,11 @@ ADR-0082 否决把 `wait` 做成 MCP task，理由是 Claude Code 桌面端和 V
 ### 2. 懒收取：后台只判就绪，`tasks/get` 时才收
 
 - 建任务时登记为该 boss 的阻塞等待，`already_waiting` 与托盘角标的语义与普通阻塞等待相同。
-- 后台协程只按收件箱快照用的同一套事件（终态、待答弹框、阻塞含 `progress_stalled`、待审、席位丢失）判断范围内是否有就绪项，不消费任何东西。
+- 后台协程只按收件箱快照用的同一套事件（终态、待答弹框、组员提问、阻塞含 `progress_stalled`、待审、席位丢失）判断范围内是否有就绪项，不消费任何东西。
 - 收到 `tasks/get` 且已就绪时，先撤掉阻塞登记，再按阻塞等待的返回形状（不附运行中正文尾部，`next`、`follow_up`、`seq` 照常）收取；收取结果与同步 `wait` 一致，缓存为 `completed`，之后重复轮询返回同一份。收取时发现其实没有就绪项，就重新登记、保持 `working`。
 - 这样交付与 `tasks/get` 的应答是同一次：任务被取消、客户端不再轮询或进程退出时，结果都还留在收件箱里，下一次 `wait` 照常收到。
-- 派发后的等待任务换一种就绪判断：本次任务全部结束，或任一运行中的任务有待答弹框、组员提问或阻塞；只结束一部分时不收取。收取结果与同步的派发后先等同形状（派发回执带 `wait` 字段），整份按 8000 字节打包。
+- 派发后的等待任务与 `wait(gather=true)` 的等待任务换一种就绪判断（整批等齐）：范围内工作全部结束；或任一运行中的任务／轮次有待答弹框、组员提问、待审、阻塞或席位丢失；或任一任务以 `failed`／`blocked`、轮次以失败、打分以 `error` 结束。只正常结束一部分时不收取。派发后的等待任务收取结果与同步的派发后先等同形状（派发回执带 `wait` 字段），整份按 8000 字节打包；`wait(gather=true)` 的收取结果与同步 `wait(gather=true)` 一致。
+- 后台协程判断就绪用的事件包含未读的受控组员提问，组员提问能立即让等待任务就绪。
 
 ### 3. `tasks/cancel` 只取消等待
 

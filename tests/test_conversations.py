@@ -44,6 +44,7 @@ from agentnave.store import (
     TaskRecord,
 )
 from agentnave.task_start import check_session_account
+from agentnave.wait_guidance import GATHER_NOTE
 
 
 @pytest.fixture(autouse=True)
@@ -128,7 +129,11 @@ async def _wait(client: Client, round_id: object) -> dict[str, object]:
 
 async def _wait_task(client: Client, invocation_id: object) -> dict[str, object]:
     updates = (await _call(client, "wait", {"ids": [invocation_id]}))["updates"]
-    return _data(cast(list[object], updates)[0])
+    update = _data(cast(list[object], updates)[0])
+    if "output" not in update and "attachment_path" in update:
+        # A long echoed prompt is delivered as an attachment rather than inline.
+        update["output"] = Path(str(update["attachment_path"])).read_text(encoding="utf-8")
+    return update
 
 
 async def _cancel(client: Client, handle: object) -> dict[str, object]:
@@ -532,7 +537,7 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
         )
         assert (
             cast(dict[str, object], still_pending["wait"])["all_finished"] is True
-            and still_pending["next"] == mcp_runtime.WAIT_AGAIN
+            and still_pending["next"] == f"{mcp_runtime.WAIT_AGAIN} {GATHER_NOTE}"
         )
         cancelled = await _cancel(client, sleeping["invocation_id"])
         assert cancelled["status"] == "cancelled"

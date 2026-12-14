@@ -38,6 +38,11 @@ def test_rename_is_delete_plus_add_and_copy_adds() -> None:
         ([("D", "apps/tray/ui/chat-bot-rooms.js")], (LINUX, CONTRACT, "", "macos")),
         ([("M", "apps/tray/ui/tests/bots.test.cjs")], (LINUX, "", "", "none")),
         ([("M", "apps/tray/src/main.rs")], (LINUX, CONTRACT, "", "all")),
+        # Skills: sync and contract tests on Linux, plus macOS Rust embedding.
+        (
+            [("M", "skills/agentnave-manager/SKILL.md")],
+            (LINUX, f"{CONTRACT} tests/test_skill_sync.py", "", "macos"),
+        ),
         # Backend: the whole suite on Linux; platform code adds its tests elsewhere.
         ([("M", "src/agentnave/members.py")], (LINUX, "tests", "", "none")),
         # One test file or a mapped script: only its tests.
@@ -110,7 +115,7 @@ def test_pull_request_scope(changes: list[tuple[str, str]], expected: tuple[str,
         ("D", "src/agentnave/retention.py"),
         ("M", "src/agentnave/schema.sql"),
         ("M", ".github/workflows/tray.yml"),
-        ("M", "skills/agentnave-manager/SKILL.md"),
+        ("D", "skills/agentnave-manager/SKILL.md"),
         ("M", "pyproject.toml"),
         ("A", "newfile.txt"),
     ],
@@ -187,7 +192,7 @@ def test_mapped_files_exist() -> None:
     root = ci_scope.ROOT
     assert all((root / key).exists() for key in ci_scope.PLATFORM_CODE)
     assert all((root / t).is_file() for tests in ci_scope.PLATFORM_CODE.values() for t in tests)
-    assert all((root / test).is_file() for test in ci_scope.CONTRACT_TESTS)
+    assert all((root / test).is_file() for test in ci_scope.SKILL_TESTS)
     assert all((root / path).is_file() for path in ci_scope.SCRIPT_TESTS)
     assert all((root / t).is_file() for tests in ci_scope.SCRIPT_TESTS.values() for t in tests)
     assert all((root / path).is_file() for path in ci_scope.NODE_READS | ci_scope.TRAY_READS)

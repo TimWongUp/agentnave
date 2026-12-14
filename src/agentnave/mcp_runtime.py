@@ -124,6 +124,7 @@ from agentnave.wait_guidance import (
     WAIT_NEXT,
     WAIT_SECONDS,
     AgyWaitConfig,
+    blocking_wait_again,
     build_wait_guidance,
     claude_background_disabled,
     long_wait_enabled_for_host,
@@ -217,6 +218,7 @@ def wait_guidance(
     again: bool = False,
     ctx: Context[Runtime] | None = None,
     boss_key: str | None = None,
+    gather: bool = False,
 ) -> str:
     started_at = (
         ctx.request_context.lifespan_context.inbox_snapshot.started_at if ctx is not None else 0.0
@@ -235,6 +237,7 @@ def wait_guidance(
         t3_main=t3_mode == "main" and sys.platform != "win32",
         t3_mode=t3_mode,
         tasks=wait_tasks_active(),
+        gather=gather,
     )
 
 
@@ -387,7 +390,7 @@ class Runtime:
             return
         try:
             states = collect_inbox_state(
-                self.conversations, self._waiting_workspaces(), self.cancelling
+                self.conversations, self._waiting_workspaces(), self.cancelling, self.scores
             )
             bosses = (
                 self.inbox_tracker.mark_delivered(states, delivered_bosses, delivered_review_keys)
@@ -1099,6 +1102,7 @@ def update_payload(
         if include_running_output and heads and latest == heads[-1] and age is not None:
             response["output"] = latest
             response["output_age_ms"] = age
+    _add_background(response, manager, invocation_id, include_reply=include_progress)
     if isinstance(update, NativePrompt):
         others = manager.pending_prompts(invocation_id)
         response["prompts"] = [update.payload()] + [
@@ -1115,6 +1119,27 @@ def update_payload(
         if asks := _pending_worker_asks(conversations, invocation_id):
             response["worker_asks"] = asks
     return response
+
+
+def _add_background(
+    response: InvocationPayload,
+    manager: InvocationManager,
+    invocation_id: str,
+    *,
+    include_reply: bool,
+) -> None:
+    """Show that only background work remains, and the reply already written (ADR-0114 §4)."""
+    status = manager.background_status(invocation_id)
+    if status is None:
+        return
+    if status.only_background:
+        response["only_background"] = True
+    if status.task_ids:
+        response["background_tasks"] = list(status.task_ids)
+    if status.waiting_ms is not None:
+        response["background_waiting_ms"] = status.waiting_ms
+    if include_reply and status.reply_preview:
+        response["background_reply"] = status.reply_preview
 
 
 def _unknown_handle(handle: str) -> ToolError:
@@ -1389,6 +1414,7 @@ __all__ = [
     "AGY_WAIT_NEXT",
     "AGY_WAIT_AGAIN",
     "BLOCKING_WAIT_AGAIN",
+    "blocking_wait_again",
     "NATIVE_SEAT_NEXT",
     "native_seat_dispatch",
     "native_seat_guidance",

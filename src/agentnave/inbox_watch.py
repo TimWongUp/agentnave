@@ -1,7 +1,8 @@
 """Read-only inbox watcher for hosts that self-wake on background commands (ADR-0114).
 
 Launched verbatim by a boss via ``<python> -I -m agentnave.inbox_watch <data_root> <pid>
-<started_at> <boss_key>``. Imports only the standard library and lightweight helpers so
+<started_at> <boss_key> [--gather]``; ``--gather`` waits for the whole batch (ADR-0007
+2026-12-14 revision). Imports only the standard library and lightweight helpers so
 startup stays fast under ``-I``; never connects over MCP, receives results, or prints bodies.
 """
 
@@ -28,6 +29,9 @@ DEFAULT_POLL_INTERVAL_SECONDS = 0.25
 MAX_INBOX_BYTES = 1024 * 1024
 # Tolerate small Linux CLOCK_BOOTTIME / wall-clock drift while still rejecting PID reuse.
 STARTED_TOLERANCE_SECONDS = 1.0
+# With --gather, these undelivered items wake at once: a decision or something gone wrong.
+_ATTENTION_KINDS = frozenset({"prompt", "worker_ask", "blocked", "review", "seat_lost"})
+_FAILED_ENDS = frozenset({"failed", "blocked", "timed_out", "error"})
 
 type WatchOutcome = Literal[
     "ready",
@@ -142,8 +146,32 @@ def _int_field(mapping: dict[str, object], name: str) -> int:
     return value
 
 
+def _undelivered(items: object) -> list[dict[str, object]]:
+    if not isinstance(items, list):
+        return []
+    return [
+        cast(dict[str, object], item)
+        for item in cast(list[object], items)
+        if isinstance(item, dict) and cast(dict[str, object], item).get("delivered") is not True
+    ]
+
+
+def _gather_outcome(
+    items: object, in_flight: int, event_seq: int, delivered_seq: int
+) -> Literal["ready", "all_done"] | None:
+    """Wake for a decision or a failure at once; otherwise only once nothing is in flight."""
+    fresh = _undelivered(items)
+    if any(
+        item.get("kind") in _ATTENTION_KINDS or item.get("status") in _FAILED_ENDS for item in fresh
+    ):
+        return "ready"
+    if in_flight > 0:
+        return None
+    return "ready" if fresh or event_seq > delivered_seq else "all_done"
+
+
 def _evaluate_snapshot(
-    data: dict[str, object], pid: int, started_at: float, boss_key: str
+    data: dict[str, object], pid: int, started_at: float, boss_key: str, *, gather: bool = False
 ) -> Literal["ready", "all_done", "service_gone"] | None:
     if data.get("version") != 1 or data.get("pid") != pid:
         return "service_gone"
@@ -169,6 +197,8 @@ def _evaluate_snapshot(
     event_seq = _int_field(boss, "event_seq")
     delivered_seq = _int_field(boss, "delivered_seq")
     items = boss.get("items")
+    if gather:
+        return None if waiting else _gather_outcome(items, in_flight, event_seq, delivered_seq)
     has_items = isinstance(items, list) and len(cast(list[object], items)) > 0
     # Unreceived terminal/attention events take priority over in_flight reaching zero.
     if event_seq > delivered_seq and not waiting:
@@ -186,6 +216,7 @@ def watch(
     *,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     interval: float = DEFAULT_POLL_INTERVAL_SECONDS,
+    gather: bool = False,
 ) -> WatchOutcome:
     """Wait until the boss's inbox has a ready event, finishes, expires, or loses its server."""
     snapshot_path = root / "inbox" / f"{pid}.json"
@@ -258,7 +289,7 @@ def watch(
                     return "watch_unavailable"
                 return "all_done"
             if status == "ok" and data is not None:
-                outcome = _evaluate_snapshot(data, pid, started_at, boss_key)
+                outcome = _evaluate_snapshot(data, pid, started_at, boss_key, gather=gather)
                 if outcome is not None:
                     if outcome == "all_done":
                         recheck = _service_status(pid, started_at)
@@ -287,6 +318,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("boss_key")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS)
     parser.add_argument("--interval", type=float, default=DEFAULT_POLL_INTERVAL_SECONDS)
+    parser.add_argument("--gather", action="store_true")
     args = parser.parse_args(argv)
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _terminate)
@@ -297,6 +329,7 @@ def main(argv: list[str] | None = None) -> int:
         args.boss_key,
         timeout=args.timeout,
         interval=args.interval,
+        gather=args.gather,
     )
     sys.stdout.write(f"{outcome}\n")
     sys.stdout.flush()

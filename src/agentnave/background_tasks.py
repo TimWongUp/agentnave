@@ -10,7 +10,13 @@ from typing import cast
 from agentnave.models import InvocationError
 
 BACKGROUND_TASKS_PENDING = "background_tasks_pending"
-BACKGROUND_WAIT_REMINDER_SECONDS = 30.0 * 60.0
+BACKGROUND_WAIT_REMINDER_SECONDS = 6.0 * 60.0
+# Bounded preview of the reply already written, shown on running updates (ADR-0114 §4).
+REPLY_PREVIEW_CHARS = 1400
+_REPLY_PREVIEW_HEAD = 800
+_REPLY_PREVIEW_TAIL = 500
+# Placeholder key for a background wait reported without task ids.
+_ANONYMOUS = ""
 _MAX_TASK_IDS_IN_MESSAGE = 5
 _MAX_TASK_ID_CHARS = 64
 
@@ -19,7 +25,7 @@ _MAX_TASK_ID_CHARS = 64
 class BackgroundTasksState:
     """Normalized background-task waiting snapshot reported by a helper or runtime.
 
-    ``waiting`` drives the 30-minute reminder timer (reply already written while this
+    ``waiting`` drives the per-task reminder timer (reply already written while this
     turn's background work is still running). ``only_background`` marks that the main
     turn is idle and only background tasks remain, so ``cancel`` can settle directly
     with ``reply`` without sending keys to the terminal.
@@ -58,15 +64,29 @@ def _describe_tasks(task_ids: Sequence[str], count: int | None = None) -> str:
 
 
 def background_tasks_pending_error(
-    task_ids: Sequence[str] = (), *, count: int | None = None
+    task_ids: Sequence[str] = (),
+    *,
+    count: int | None = None,
+    threshold_seconds: float = BACKGROUND_WAIT_REMINDER_SECONDS,
 ) -> InvocationError:
     """Build the metadata-only execution_blocked error (never includes reply body)."""
     summary = _describe_tasks(task_ids, count=count)
+    minutes = max(1, round(threshold_seconds / 60))
     return InvocationError(
         BACKGROUND_TASKS_PENDING,
-        f"Reply already written, still waiting for {summary}. "
-        "Wait for them to finish, or cancel to settle with the reply already written.",
+        f"The main turn already wrote its reply and stopped; only {summary} still "
+        f"running after {minutes} minute(s). Check background_reply in this update: if the work "
+        "is done (for example a leftover polling script or a server left running), cancel to "
+        "settle as succeeded with the full reply already written and stop the leftover "
+        "processes; if it is really waiting on a long test or build, keep waiting.",
     )
+
+
+def reply_preview(reply: str) -> str:
+    """A bounded preview keeping the opening summary and the closing conclusion."""
+    if len(reply) <= REPLY_PREVIEW_CHARS:
+        return reply
+    return f"{reply[:_REPLY_PREVIEW_HEAD]}\n...\n{reply[-_REPLY_PREVIEW_TAIL:]}"
 
 
 def background_cancel_warning(task_ids: Sequence[str] = ()) -> str:
@@ -105,54 +125,73 @@ def parse_background_tasks_event(event: dict[str, object]) -> BackgroundTasksSta
 
 
 class BackgroundWaitTracker:
-    """Track when a run has been waiting on background tasks after writing a reply.
+    """Time each background task a run waits on after writing its reply (ADR-0114 §4).
 
-    Starts timing once ``waiting`` becomes True, resets only when the active background
-    task set changes (a task starts or finishes; intermediate Monitor events leave the
-    set unchanged and do not reset the timer), and fires at most once per invocation.
+    Every task id keeps the moment it was first seen waiting, so a steer or another sub-turn
+    briefly leaving the wait, or another task finishing, never restarts it; only ids missing
+    from a non-empty list are dropped. A wait without task ids uses one anonymous placeholder,
+    cleared when the wait ends. Each id is reminded at most once per turn.
     """
 
     def __init__(self) -> None:
         self.waiting: bool = False
-        self.waiting_since: float | None = None
         self.task_ids: tuple[str, ...] = ()
-        self._task_set: frozenset[str] = frozenset()
-        self.reminded: bool = False
+        self._task_since: dict[str, float] = {}
+        self._reminded_keys: set[str] = set()
+
+    def _active(self) -> tuple[str, ...]:
+        if not self.waiting:
+            return ()
+        return self.task_ids or (_ANONYMOUS,)
 
     def update(self, state: BackgroundTasksState, now: float | None = None) -> bool:
-        """Apply a new state snapshot; return True when the reminder deadline changed."""
+        """Apply a new state snapshot; return True when the reminder deadline may have changed."""
         current = time.monotonic() if now is None else now
         if not state.waiting:
-            changed = self.waiting or self.waiting_since is not None
+            changed = self.waiting
             self.waiting = False
-            self.waiting_since = None
             self.task_ids = ()
-            self._task_set = frozenset()
+            self._task_since.pop(_ANONYMOUS, None)
             return changed
-        new_set = frozenset(state.task_ids)
-        if not self.waiting:
-            self.waiting = True
-            self.waiting_since = current
-            self.task_ids = state.task_ids
-            self._task_set = new_set
-            return True
+        changed = not self.waiting
+        self.waiting = True
         self.task_ids = state.task_ids
-        if new_set != self._task_set:
-            self._task_set = new_set
-            self.waiting_since = current
-            return True
-        return False
+        if state.task_ids:
+            for key in [key for key in self._task_since if key not in state.task_ids]:
+                del self._task_since[key]
+                changed = True
+        for key in self._active():
+            if key not in self._task_since:
+                self._task_since[key] = current
+                changed = True
+        return changed
+
+    def waiting_since(self) -> float | None:
+        """When the oldest task still waited on started waiting."""
+        starts = [self._task_since[key] for key in self._active() if key in self._task_since]
+        return min(starts) if starts else None
 
     def remaining_seconds(self, threshold: float, now: float | None = None) -> float | None:
-        """Seconds until reminder fires, or None when not waiting or already reminded."""
-        if self.reminded or not self.waiting or self.waiting_since is None:
+        """Seconds until the next reminder is due, or None when no waited task is unreminded."""
+        starts = [
+            self._task_since[key]
+            for key in self._active()
+            if key not in self._reminded_keys and key in self._task_since
+        ]
+        if not starts:
             return None
         current = time.monotonic() if now is None else now
-        return max(0.0, self.waiting_since + threshold - current)
+        return max(0.0, min(starts) + threshold - current)
 
-    def fire(self) -> BackgroundTasksState | None:
-        """Mark the one-shot reminder as fired and return the current state, if still waiting."""
-        if self.reminded or not self.waiting:
+    def due(self) -> BackgroundTasksState | None:
+        """The tasks currently waited on, for a reminder; None when not waiting."""
+        if not self.waiting:
             return None
-        self.reminded = True
         return BackgroundTasksState(waiting=True, task_ids=self.task_ids)
+
+    def claim(self, task_ids: Sequence[str]) -> bool:
+        """Mark these tasks reminded; True when at least one had not been reminded yet."""
+        keys = set(task_ids) or {_ANONYMOUS}
+        fresh = keys - self._reminded_keys
+        self._reminded_keys |= keys
+        return bool(fresh)
