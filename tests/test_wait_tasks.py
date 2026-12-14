@@ -1013,6 +1013,19 @@ async def test_gather_wait_holds_normal_ends_until_the_batch_is_done(
             assert got["reason"] == "ready" and got["all_finished"] is True
             assert [u["status"] for u in got["updates"]] == ["succeeded", "succeeded"]
         assert _data(await client.call_tool("wait", {}))["reason"] == "nothing_pending"
+        # A task dispatched mid-wait joins an inbox gather wait and is collected with the batch.
+        mid_a, mid_b = tmp_path / "mid_a", tmp_path / "mid_b"
+        (first_mid,) = await _start_batch(client, tmp_path, mid_a)
+        call = asyncio.create_task(client.call_tool("wait", {"gather": True}))
+        await asyncio.sleep(0.05)
+        (second_mid,) = await _start_batch(client, tmp_path, mid_b)
+        mid_a.touch()
+        await _ended(runtime, first_mid)
+        assert not call.done()
+        mid_b.touch()
+        got = _data(await call)
+        assert {u["invocation_id"] for u in got["updates"]} == {first_mid, second_mid}
+        assert got["all_finished"] is True
         with pytest.raises(Exception, match="omit gather"):
             result = await client.call_tool("wait", {"cursor": "0" * 32, "gather": True})
             if result.is_error:
@@ -1104,12 +1117,23 @@ async def test_worker_asks_and_scores_wake_inbox_events_and_wait_tasks(
         conversations = runtime.conversations
         assert not wait_task_status.scan_wait(conversations, [handle], None).ready
         assert not gather_ready(conversations, [handle], None)
+        sidecar = conversations.collab.sidecar
+        await conversations.collab.register_worker_channel(
+            invocation_id=handle, workspace_id="ws", conversation_id="conv"
+        )
+        binding = sidecar._bindings[handle]  # pyright: ignore[reportPrivateUsage]
         record = runtime.manager._records[handle]  # pyright: ignore[reportPrivateUsage]
+        record.raise_worker_ask(WorkerAskNotice("ask-stale", "Old?", None, "now"))
+        assert not wait_task_status.scan_wait(conversations, [handle], None).ready
+        assert not gather_ready(conversations, [handle], None)
+        record.pending_worker_asks.clear()
+        binding.ask_ids.add("ask-1")
         record.raise_worker_ask(WorkerAskNotice("ask-1", "Which file?", None, "now"))
         assert wait_task_status.scan_wait(conversations, [handle], None).ready
         assert gather_ready(conversations, [handle], None)
         (state,) = collect_inbox_state(conversations, set(), set()).values()
         assert [item["kind"] for item in state.items] == ["worker_ask"]
+        binding.ask_ids.discard("ask-1")
         record.pending_worker_asks.clear()
 
         workspace = next(iter(conversations._bosses))  # pyright: ignore[reportPrivateUsage]

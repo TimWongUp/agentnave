@@ -1236,7 +1236,13 @@ async def _receive(
                 timeout = min(timeout, float(runtime.INBOX_WAIT_SLICE_SECONDS))
             if gathering:
                 state = ctx.request_context.lifespan_context
-                if not await until_gather_ready(state, ids, manager_session_id, deadline):
+                ready = await until_gather_ready(state, ids, manager_session_id, deadline)
+                if ids is None:
+                    invocation_ids, round_ids = conversations.inbox(manager_session_id)
+                    score_ids = scores.inbox(inbox_key)
+                    if not invocation_ids and not round_ids and not score_ids:
+                        return _nothing_pending_payload()
+                if not ready:
                     ready_invocations, ready_rounds, ready_scores = {}, {}, set[str]()
                     break
                 timeout = 0.0  # the batch is ready: collect everything ready right now
@@ -1264,6 +1270,7 @@ async def _receive(
                 ):
                     break
                 continue
+            had_ready = bool(ready_invocations or ready_rounds or ready_scores)
             for handle, update in ready_invocations.items():
                 if isinstance(update, InvocationResult):
                     await conversations.wait_settled(handle)
@@ -1287,7 +1294,7 @@ async def _receive(
                 ready_invocations
                 or ready_rounds
                 or ready_scores
-                or gathering  # a gather wake that found nothing to take ends, never spins
+                or (gathering and not had_ready)  # a gather wake that found nothing to take ends
                 or time.monotonic() >= deadline
             ):
                 break

@@ -212,9 +212,11 @@ def task_events(
         for prompt in manager.pending_prompts(handle)
         if not prompt.notified
     ]
+    sidecar = conversations.collab.sidecar
     items.extend(
         _item(f"worker_ask:{handle}:{ask_id}", "worker_ask", role, "worker_ask_pending")
         for ask_id in manager.unread_worker_ask_ids(handle)
+        if sidecar.accepts_ask_reply(handle, ask_id)
     )
     items.extend(
         _item(f"blocked:{handle}:{code}", "blocked", role, "execution_blocked")
