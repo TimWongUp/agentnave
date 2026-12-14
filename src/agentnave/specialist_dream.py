@@ -480,15 +480,37 @@ def _render_prompt(
         f"目标员工: {bot.id}\n目标范围: {scope}\n本地日期: {day}\n"
         f"expected_methods_sha: {methods_sha}\nexpected_logs_sha: {logs_sha}\n\n"
         "严格遵循 ADR-0153 混合学习规则：\n"
-        "1. 仅基于本范围材料建议，不得引用未提供来源或跨项目猜想。\n"
-        "2. promote 须同时满足：>=2 条不同可信来源（不同 `src:`）且至少 1 条来自本次新增；"
-        "可核实 `evidence`（前缀 verify:/test:/ci:/review:/check:/audit:/user:/multi-source:，禁止自称或单次成功）；"
-        "非空 `applicability`；无项目路径、仓库标识、私料、凭据或通用记忆标签。\n"
-        "3. 无法核实、仅一次成功或含私料的观察输出 `keep_in_log`，留在原项目日志。\n"
-        "4. 过时/冲突/撤销可输出 `retract`（附 `method_id`、来源、可核实 `evidence`、`reason`: "
-        "outdated|conflict|duplicate|retracted）或在 `promote` 填 `replaces_method_id`。\n"
-        '5. 只输出 JSON：{"bot":"<id>","scope":"<scope>","expected_methods_sha":"<sha>",'
-        '"expected_logs_sha":"<sha>","proposals":[...]}\n\n'
+        "1. 仅基于本范围材料判断，不得引用未提供来源或跨项目猜想；没有可迁移方法时全部保留在项目日志"
+        "（`keep_in_log` 或 `proposals: []`）是正常结果，切勿为了凑数机械提炼。\n"
+        "2. 项目日志保留与可迁移方法严格分开：项目专有事实、仅一次成功、无法核实或含私料的观察输出"
+        " `keep_in_log`，留在原项目日志；只有真正跨项目可复用的方法才输出 `promote` 写入 `methods.md`。\n"
+        f'3. 观察引用规范：每个动作的 `sources` 统一写成当前范围的引用数组 `["{scope}/<fact_id>"]`'
+        "（`<fact_id>` 取观察行首的 `f-xxxxxxxx`）；不要把 `[src:...]` 放进 `sources`，"
+        "也不要另建 `observation_ids`、`title`、`method` 等未定义字段。"
+        "观察行中的 `[src:...]` 仅用于判断来源是否可信且彼此独立"
+        "（以 `self:`/`model:`/`llm:`/`dream:`/`brief:`/`prompt:`/`relay:`/`unverified:` 开头的来源不可信）。\n"
+        "4. `evidence` 规范：必须是单个无空格的 ASCII 标识（仅含字母、数字、`:._-`，最长 128 字符），"
+        "以 `verify:`、`test:`、`ci:`、`review:`、`check:`、`audit:`、`user:` 或 `multi-source:` 开头且冒号后非空；"
+        "禁止使用自称或未核实词（`self`/`model`/`llm`/`assumed`/`inferred`/`single`/`once`/`unverified`/`guess`/`claim`）。\n"
+        "5. `promote` 判据：须同时满足：(a) `sources` 含 >=2 条本范围观察且对应 >=2 个不同可信 `[src:...]`，"
+        "其中至少 1 条来自「本次新增待处理观察」；(b) `evidence` 符合上述规范；"
+        "(c) `text` 与 `applicability` 均为非空单行，严禁包含绝对路径、项目目录/仓库标识、`p-...`、`f-...`、"
+        "凭据/私料或 `[stated]`/`[observed]` 标签。"
+        "仅当替换「现有已验证方法」中的某条方法时，才额外填 `replaces_method_id`（`m-xxxxxxxx`）；新增方法时省略。\n"
+        "6. `retract` 判据：仅在「现有已验证方法」过时、冲突或重复时使用；`method_id` 须存在于现有方法中，"
+        "`sources` 至少含 1 条来自「本次新增待处理观察」的可信观察，`evidence` 符合上述规范，"
+        "`reason` 只能取 `outdated`、`conflict`、`duplicate`、`retracted` 之一；"
+        "同一 `method_id` 在本批内不可同时替换与撤销。\n\n"
+        "只输出一个 JSON 对象（不要输出额外说明，字段名须严格匹配）：\n"
+        f'{{"bot":"{bot.id}","scope":"{scope}","expected_methods_sha":"{methods_sha}",'
+        f'"expected_logs_sha":"{logs_sha}","proposals":[...]}}\n\n'
+        "每种操作的最小可用结构（仅用这一种格式）：\n"
+        f'- keep_in_log: {{"action":"keep_in_log","sources":["{scope}/<fact_id>"],"reason":"<简短原因>"}}\n'
+        f'- promote: {{"action":"promote","text":"<单行可迁移方法>","applicability":"<单行适用条件>",'
+        f'"evidence":"verify:<ascii-id>","sources":["{scope}/<fact_id_1>","{scope}/<fact_id_2>"]}}'
+        '（替换旧方法时再加 `"replaces_method_id":"m-xxxxxxxx"`）\n'
+        f'- retract: {{"action":"retract","method_id":"m-xxxxxxxx","reason":"outdated",'
+        f'"evidence":"review:<ascii-id>","sources":["{scope}/<fact_id>"]}}\n\n'
         f"## 现有已验证方法 (methods.md)\n{fmt_m}\n\n"
         f"## 本次新增待处理观察 ({scope})\n{fmt_p}\n\n"
         f"## 同项目既有观察（仅用于交叉核实与去重）\n{fmt_h}\n"
