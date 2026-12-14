@@ -7,6 +7,7 @@
 - 推送边界由 [ADR-0104](0104-in-app-boss-push.md) 修订：App 内可推送的 boss 可由 App 提示收件，App 外保持原等待方式。
 - 修订：2026-11-03 补记，见文末「修订：工作区收件箱」。
 - 修订：2026-11-05 收紧无身份的收件箱调用，见文末。
+- 修订：2026-12-14 增加可选整批等齐 `gather`，并补上收件箱的组员提问与打分唤醒，见文末。
 - `wait_any`、`wait_agent` 与 `wait_round` 工具名由 [ADR-0024](0024-consolidated-tools-and-private-review.md) 取代：合并为 `wait`，就绪子集语义不变。
 - 轮次 `seat_lost` 就绪条件由 [ADR-0039](0039-retry-lost-seat-within-round.md) 补充
 - 服务主动终止情形与终态句柄保留七天的边界由 [ADR-0049](0049-service-initiated-termination.md) 补充
@@ -54,3 +55,17 @@ Manager 常并行启动多个 Invocation。只有 `wait_agent` 时，它要么�
 收件箱调用必须能从显式参数或既有宿主注入确定 boss 聊天身份；未知时在收取前报错，不再回退到当前服务的全部聊天。常驻宿主可能共用连接，无身份时静默收走别的聊天的结果，比要求调用方补传身份更难纠正。代价是原先依赖无身份全服务收件箱的调用需要补传身份。
 
 显式 `ids` 仍按句柄等待并可重读终态，不新增归属校验；身份已知但传错的情况仍由调用方负责。`wait_seconds=0` 与 `include_output=false` 都沿用现有收取语义，后者只省略正文，不是只读状态查询。
+
+## 修订（2026-12-14）：可选整批等齐（`gather`）
+
+boss 一次派出多个任务时，默认的「任一就绪即返回」会被逐个结束的正常结果反复叫醒，每次醒来只是收一条、再续等。`wait` 增加可选 `gather`（默认 `false`，语义完全不变）。`gather=true` 时（收件箱与显式 `ids` 都适用，覆盖同步与后台 `wait`、MCP 等待任务、`start_agent(wait=true)`／`start_bot(wait=true)` 的派发后先等，以及 `inbox_watch --gather`），唤醒条件统一为三类之一：
+
+1. **范围内工作全部结束**：收件箱没有在途的任务、会议轮次与打分任务；或显式 `ids` 全部到终态且没有待审。
+2. **需要决策**：范围内任一任务或轮次有待答弹框（`prompt_pending`）、组员提问（`worker_ask_pending`）或待审（`review_needed`）。
+3. **出现异常**：范围内任一运行中的任务或轮次有未读 `execution_blocked`（含 `progress_stalled`、`background_tasks_pending`）或 `seat_lost`；或任一任务以 `failed`／`blocked`、轮次以失败、打分以 `error` 结束。
+
+只有部分工作正常结束（任务 `succeeded`／`cancelled`、打分 `finished`）而仍有在途工作时，不提前唤醒、也不消费任何东西；醒来时一次收取此刻全部就绪项，8000 字节预算与每项只交付一次的合同不变。窗口到期时只返回仍在途项的运行快照，已正常结束的结果留给下一次收取。`wait_seconds=0` 仍是不阻塞的即查即收，`gather` 不改变它；`cursor` 续读不接受 `gather`。回执 `next` 在 `gather=true` 时提示下一次等待继续带 `gather=true`（`inbox_watch` 命令带 `--gather`），不退回逐个唤醒。
+
+同时补齐收件箱唤醒缺口：未读的受控组员提问进入收件箱事件，能立即唤醒 `inbox_watch` 与 MCP 等待任务；该 boss 未交付的打分任务计入在途数，结束后的打分作为终态事件，避免只剩打分时误报 `all_done`。快照文件结构对托盘向后兼容。
+
+代价是整批等齐时，早结束的正常结果要等到全部结束或出现决策／异常才送达；需要逐个尽快处理时不传 `gather` 即可。

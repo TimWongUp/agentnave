@@ -2291,15 +2291,33 @@ def test_background_wait_tracker_and_provider_health_exclusion() -> None:
     # Intermediate Monitor event keeps the same task set: timer does not reset.
     assert not tracker.update(BackgroundTasksState(True, False, ("mon-1",)), now=25.0)
     assert tracker.remaining_seconds(30.0, now=25.0) == 15.0
-    # A new task starting resets the timer.
+    # A new task starting keeps the older task's clock: the oldest one sets the deadline.
     assert tracker.update(BackgroundTasksState(True, True, ("mon-1", "sh-2"), "secret"), now=26.0)
-    assert tracker.remaining_seconds(30.0, now=26.0) == 30.0
-    # One task ending resets the timer while another remains.
-    assert tracker.update(BackgroundTasksState(True, True, ("sh-2",), "secret"), now=40.0)
-    assert tracker.remaining_seconds(30.0, now=40.0) == 30.0
-    fired = tracker.fire()
+    assert tracker.remaining_seconds(30.0, now=26.0) == 14.0
+    # A steer briefly leaves the wait; the same task coming back keeps its original start.
+    assert tracker.update(BackgroundTasksState(False), now=27.0)
+    assert tracker.remaining_seconds(30.0, now=27.0) is None
+    assert tracker.update(BackgroundTasksState(True, True, ("mon-1", "sh-2"), "secret"), now=28.0)
+    assert tracker.waiting_since() == 10.0
+    # mon-1 ending never restarts sh-2's clock.
+    assert tracker.update(BackgroundTasksState(True, True, ("sh-2",), "secret"), now=30.0)
+    assert tracker.remaining_seconds(30.0, now=30.0) == 26.0
+    assert tracker.waiting_since() == 26.0
+    fired = tracker.due()
     assert fired is not None and fired.task_ids == ("sh-2",)
-    assert tracker.fire() is None  # one-shot per invocation
+    assert tracker.claim(fired.task_ids)
+    assert not tracker.claim(("sh-2",))  # one reminder per task
+    assert tracker.remaining_seconds(30.0, now=60.0) is None
+    # A task new in this turn may be reminded once more after its own threshold.
+    assert tracker.update(BackgroundTasksState(True, True, ("sh-2", "sh-3"), "secret"), now=70.0)
+    assert tracker.remaining_seconds(30.0, now=80.0) == 20.0
+    assert tracker.claim(("sh-3",))
+    # Waits without task ids share one anonymous placeholder, dropped when the wait ends.
+    anon = BackgroundWaitTracker()
+    assert anon.update(BackgroundTasksState(True, True, (), "r"), now=0.0)
+    assert anon.update(BackgroundTasksState(False), now=5.0)
+    assert anon.update(BackgroundTasksState(True, True, (), "r"), now=8.0)
+    assert anon.remaining_seconds(30.0, now=8.0) == 30.0
 
     # Excluded from account health classification, without masking a later real quota error.
     assert (
@@ -2447,6 +2465,118 @@ async def test_background_reminder_and_cancel_when_only_background_remains(
         assert not manager.notify_background_tasks_pending(inv4, task_ids=("bg-1",))
         assert manager.unread_blockers(inv4) == []
         await asyncio.wait_for(cancel_task, 5.0)
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_running_update_shows_only_background_and_a_masked_reply_preview(
+    tmp_path: Path,
+) -> None:
+    from agentnave.background_tasks import BACKGROUND_TASKS_PENDING, REPLY_PREVIEW_CHARS
+    from agentnave.conversations import Conversations
+    from agentnave.mcp_runtime import update_payload
+
+    token = "sk-" + "a" * 24
+    reply = "## Summary\nDone " + token + "\n" + "x" * 3000 + "\nTAIL conclusion"
+    script = tmp_path / "bg_preview.py"
+    script.write_text(
+        "import json, time\n"
+        "print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': 'sid-p'}), "
+        "flush=True)\n"
+        "print(json.dumps({'type': 'agentnave_background_tasks', 'waiting': True, "
+        f"'only_background': True, 'task_ids': ['bg-1'], 'reply': {reply!r}, "
+        "'session_id': 'sid-p'}), flush=True)\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    adapter = ClaudeAdapter()
+    manager = InvocationManager()
+    manager.health_root = tmp_path
+    manager.background_wait_reminder_seconds = 0.3
+    conversations = Conversations(manager, tmp_path / "data")
+    try:
+        command = PreparedCommand(
+            (sys.executable, str(script)),
+            tmp_path,
+            capture_line=adapter.prepare(InvocationRequest("claude", "w", tmp_path)).capture_line,
+        )
+        handle = manager.start(InvocationRequest("claude", "work", tmp_path), prepared=command)
+        deadline = time.monotonic() + 5.0
+        while (status := manager.background_status(handle)) is None:
+            assert time.monotonic() < deadline
+            await asyncio.sleep(0.02)
+        assert status.only_background and status.task_ids == ("bg-1",)
+        assert status.waiting_ms is not None and status.waiting_ms >= 0
+        preview = status.reply_preview
+        assert preview is not None and len(preview) <= REPLY_PREVIEW_CHARS
+        assert preview.startswith("## Summary") and preview.endswith("TAIL conclusion")
+        assert "\n...\n" in preview and token not in preview
+
+        running = update_payload(manager, conversations, handle, None)
+        assert running.get("only_background") is True
+        assert running.get("background_tasks") == ["bg-1"]
+        assert running.get("background_reply") == preview
+        quiet = update_payload(manager, conversations, handle, None, include_progress=False)
+        assert quiet.get("only_background") is True and "background_reply" not in quiet
+
+        alert = await asyncio.wait_for(manager.wait_for_update(handle, 5.0), 5.0)
+        assert isinstance(alert, InvocationError) and alert.code == BACKGROUND_TASKS_PENDING
+        assert "background_reply" in alert.message and token not in alert.message
+        blocked = update_payload(manager, conversations, handle, alert)
+        assert blocked["reason"] == "execution_blocked"
+        assert blocked.get("background_reply") == preview
+
+        settled = await asyncio.wait_for(manager.cancel(handle), 5.0)
+        assert settled.status is InvocationStatus.SUCCEEDED
+        assert settled.output == reply  # the full, untruncated reply
+        assert manager.background_status(handle) is None
+    finally:
+        await manager.shutdown()
+        await conversations.close()
+
+
+@pytest.mark.asyncio
+async def test_background_reminder_repeats_only_for_a_new_task(tmp_path: Path) -> None:
+    from agentnave.background_tasks import BACKGROUND_TASKS_PENDING
+
+    gate = tmp_path / "gate"
+    script = tmp_path / "bg_two.py"
+    script.write_text(
+        "import json, sys, time\n"
+        "from pathlib import Path\n"
+        "def bg(waiting, ids):\n"
+        "    print(json.dumps({'type': 'agentnave_background_tasks', 'waiting': waiting, "
+        "'only_background': waiting, 'task_ids': ids, 'reply': 'r'}), flush=True)\n"
+        "bg(True, ['bg-1'])\n"
+        "while not Path(sys.argv[1]).exists():\n"
+        "    time.sleep(0.02)\n"
+        "bg(False, [])\n"  # a steer briefly leaves the wait
+        "bg(True, ['bg-1', 'bg-2'])\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    adapter = ClaudeAdapter()
+    manager = InvocationManager()
+    manager.health_root = tmp_path
+    manager.background_wait_reminder_seconds = 0.3
+    try:
+        command = PreparedCommand(
+            (sys.executable, str(script), str(gate)),
+            tmp_path,
+            capture_line=adapter.prepare(InvocationRequest("claude", "w", tmp_path)).capture_line,
+        )
+        handle = manager.start(InvocationRequest("claude", "work", tmp_path), prepared=command)
+        first = await asyncio.wait_for(manager.wait_for_update(handle, 5.0), 5.0)
+        assert isinstance(first, InvocationError) and first.code == BACKGROUND_TASKS_PENDING
+        assert "bg-1" in first.message
+        gate.touch()
+        second = await asyncio.wait_for(manager.wait_for_update(handle, 5.0), 5.0)
+        assert isinstance(second, InvocationError) and second.code == BACKGROUND_TASKS_PENDING
+        assert "bg-2" in second.message
+        # Both tasks are now reminded: nothing more arrives, and a bridge call is ignored.
+        assert await manager.wait_for_update(handle, 0.6) is None
+        assert not manager.notify_background_tasks_pending(handle, task_ids=("bg-1", "bg-2"))
     finally:
         await manager.shutdown()
 

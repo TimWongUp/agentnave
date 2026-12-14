@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -481,3 +482,111 @@ def test_watch_unavailable_on_denied_process_snapshot_or_missing_readonly_lock(
     )
     lock_path.unlink()
     snapshot.close()
+
+
+def test_gather_watch_waits_for_the_batch_but_wakes_on_decisions_and_failures(
+    tmp_path: Path,
+) -> None:
+    pid = os.getpid()
+    started = read_process_started(pid)
+    boss = "s-boss-gather"
+
+    def evaluate(items: list[Any], in_flight: int, **extra: object) -> object:
+        entry: dict[str, object] = {
+            "waiting": False,
+            "in_flight": in_flight,
+            "event_seq": len(items),
+            "delivered_seq": 0,
+            "items": items,
+            **extra,
+        }
+        data: dict[str, object] = {
+            "version": 1,
+            "pid": pid,
+            "started_at": started,
+            "bosses": {boss: entry},
+        }
+        return inbox_watch._evaluate_snapshot(data, pid, started, boss, gather=True)  # pyright: ignore[reportPrivateUsage]
+
+    ended = {"key": "task_end:a", "kind": "task_end", "status": "succeeded"}
+    # Part of the batch ending normally keeps waiting; without --gather it is ready at once.
+    assert evaluate([ended], 1) is None
+    data: dict[str, object] = {
+        "version": 1,
+        "pid": pid,
+        "started_at": started,
+        "bosses": {
+            boss: {
+                "waiting": False,
+                "in_flight": 1,
+                "event_seq": 1,
+                "delivered_seq": 0,
+                "items": [ended],
+            }
+        },
+    }
+    assert inbox_watch._evaluate_snapshot(data, pid, started, boss) == "ready"  # pyright: ignore[reportPrivateUsage]
+    # The last end of the batch wakes once; an empty batch is all done.
+    assert evaluate([ended], 0) == "ready"
+    assert evaluate([], 0) == "all_done"
+    # Decisions and failures wake while other work still runs.
+    for item in (
+        {"key": "prompt:b:1", "kind": "prompt", "status": "prompt_pending"},
+        {"key": "worker_ask:b:1", "kind": "worker_ask", "status": "worker_ask_pending"},
+        {"key": "blocked:b:progress_stalled", "kind": "blocked", "status": "execution_blocked"},
+        {"key": "review:r:a:a:1", "kind": "review", "status": "review_needed"},
+        {"key": "seat_lost:r:a:a:1", "kind": "seat_lost", "status": "failed"},
+        {"key": "task_end:c", "kind": "task_end", "status": "failed"},
+        {"key": "task_end:d", "kind": "task_end", "status": "blocked"},
+        {"key": "score_end:s", "kind": "score_end", "status": "error"},
+    ):
+        assert evaluate([ended, item], 2) == "ready", item
+    # A review already reported by wait does not wake again, and a running wait holds it.
+    delivered = {"key": "review:r:a:a:1", "kind": "review", "delivered": True}
+    assert evaluate([delivered], 1) is None
+    assert evaluate([{"key": "task_end:c", "status": "failed"}], 1, waiting=True) is None
+
+
+def test_gather_watch_command_line_flag(tmp_path: Path) -> None:
+    pid = os.getpid()
+    started = read_process_started(pid)
+    boss = "s-boss-gather-cli"
+    root = tmp_path / "root"
+    item = {"key": "task_end:a", "kind": "task_end", "status": "succeeded"}
+    _write_snapshot(
+        root,
+        pid,
+        started,
+        {
+            boss: {
+                "waiting": False,
+                "in_flight": 1,
+                "event_seq": 1,
+                "delivered_seq": 0,
+                "items": [item],
+            }
+        },
+    )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-m",
+            "agentnave.inbox_watch",
+            str(root),
+            str(pid),
+            f"{started:.6f}",
+            boss,
+            "--gather",
+            "--timeout",
+            "0.3",
+            "--interval",
+            "0.02",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.stdout.strip() == "expired"
+    assert _run_watch(root, pid, started, boss).stdout.strip() == "ready"

@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from agentnave.conversations import Conversations
 from agentnave.group import Round
 from agentnave.inbox_snapshot import BossInbox, InboxItem
 from agentnave.models import InvocationStatus
+
+if TYPE_CHECKING:
+    from agentnave.score_tasks import ScoreManager
 
 
 def _empty_items() -> list[InboxItem]:
@@ -119,7 +123,10 @@ class InboxTracker:
 
 
 def collect_inbox_state(
-    conversations: Conversations, waiting: set[str | None], cancelling: set[str]
+    conversations: Conversations,
+    waiting: set[str | None],
+    cancelling: set[str],
+    scores: ScoreManager | None = None,
 ) -> dict[str, BossInboxState]:
     states: dict[str, BossInboxState] = {}
     # Workspaces can be handed over, so their IDs are not necessarily the boss chat key.
@@ -157,15 +164,31 @@ def collect_inbox_state(
                 if not round_.finished and not (round_.cancelling and not round_.error):
                     entry.in_flight += 1
                 entry.items.extend(round_events(conversations, round_))
+        if scores is not None:
+            _add_scores(entry, scores, workspace)
     for entry in states.values():
         entry.items.sort(key=lambda item: item["key"])
     return states
 
 
+def _add_scores(entry: BossInboxState, scores: ScoreManager, workspace: str) -> None:
+    """Undelivered score jobs of this workspace: running ones are in flight, ended ones are
+    events, so a watch neither reports all_done nor misses the end while only scoring runs."""
+    for score_id in scores.inbox(workspace):
+        if scores.is_finished(score_id):
+            status = scores.job_status(score_id)
+            entry.items.append(_item(f"score_end:{score_id}", "score_end", None, status))
+        else:
+            entry.in_flight += 1
+
+
 def inbox_events(
-    conversations: Conversations, waiting: set[str | None], cancelling: set[str]
+    conversations: Conversations,
+    waiting: set[str | None],
+    cancelling: set[str],
+    scores: ScoreManager | None = None,
 ) -> dict[str, BossInbox]:
-    return InboxTracker().project(collect_inbox_state(conversations, waiting, cancelling))
+    return InboxTracker().project(collect_inbox_state(conversations, waiting, cancelling, scores))
 
 
 def _item(key: str, kind: str, role: str | None, status: str) -> InboxItem:
@@ -179,7 +202,8 @@ def review_event_key(round_id: str, seat_id: str, attempt: int) -> str:
 def task_events(
     conversations: Conversations, handle: str, role: str | None, status: InvocationStatus | None
 ) -> list[InboxItem]:
-    """Undelivered events of one task invocation: its end, or fresh prompts and blockers."""
+    """Undelivered events of one task invocation: its end, or fresh prompts, worker asks and
+    blockers."""
     manager = conversations.manager
     if status is not None:
         return [_item(f"task_end:{handle}", "task_end", role, status.value)]
@@ -188,6 +212,10 @@ def task_events(
         for prompt in manager.pending_prompts(handle)
         if not prompt.notified
     ]
+    items.extend(
+        _item(f"worker_ask:{handle}:{ask_id}", "worker_ask", role, "worker_ask_pending")
+        for ask_id in manager.unread_worker_ask_ids(handle)
+    )
     items.extend(
         _item(f"blocked:{handle}:{code}", "blocked", role, "execution_blocked")
         for code in manager.unread_blockers(handle)

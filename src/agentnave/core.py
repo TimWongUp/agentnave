@@ -30,6 +30,7 @@ from agentnave.background_tasks import (
     BackgroundWaitTracker,
     background_cancel_warning,
     background_tasks_pending_error,
+    reply_preview,
 )
 from agentnave.collab.sidecar import ENV_AUTH
 from agentnave.locks import lock_file, release_and_remove
@@ -124,6 +125,16 @@ def _doing(activity: ProviderActivity | None) -> str | None:
     if activity.kind == "retry":
         return "retrying"
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class BackgroundStatus:
+    """A running invocation's background wait as a running update shows it (ADR-0114 §4)."""
+
+    only_background: bool
+    task_ids: tuple[str, ...]
+    waiting_ms: int | None
+    reply_preview: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,7 +280,6 @@ class _InvocationRecord:
     background_wait_changed: asyncio.Event = field(default_factory=asyncio.Event)
     background_only: bool = False
     background_reply: str | None = None
-    background_reminder_sent: bool = False
     progress: ProgressTracker = field(default_factory=ProgressTracker)
     # A process whose turn ended with it still running, until the run's outcome decides
     # whether it is kept for the next resume (ADR-0120).
@@ -322,7 +332,6 @@ class _InvocationRecord:
         self.background_wait_changed = asyncio.Event()
         self.background_only = False
         self.background_reply = None
-        self.background_reminder_sent = False
         self.progress = ProgressTracker()
         self.prompts = PromptChannel()
         if keep_stdin_open:
@@ -658,23 +667,25 @@ async def _background_reminder_guard(
     threshold_seconds: float,
     notify: Callable[[BackgroundTasksState], bool],
 ) -> None:
-    """Emit one background_tasks_pending blocker once waiting exceeds threshold_seconds."""
-    while not record.background_wait.reminded and not record.background_reminder_sent:
+    """Emit background_tasks_pending whenever a waited task passes threshold_seconds unreminded.
+
+    Each reminder marks every task then waited on, so one task is reminded at most once; the
+    guard runs until the run stops (ADR-0114 §4).
+    """
+    while True:
+        tracker = record.background_wait  # a later turn of a kept process starts a new one
         record.background_wait_changed.clear()
-        remaining = record.background_wait.remaining_seconds(threshold_seconds)
+        remaining = tracker.remaining_seconds(threshold_seconds)
         if remaining is None:
             await record.background_wait_changed.wait()
             continue
-        if remaining <= 0:
-            if state := record.background_wait.fire():
-                notify(state)
-            return
-        try:
-            await asyncio.wait_for(record.background_wait_changed.wait(), timeout=remaining)
-        except TimeoutError:
-            if state := record.background_wait.fire():
-                notify(state)
-            return
+        if remaining > 0:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(record.background_wait_changed.wait(), timeout=remaining)
+            continue
+        if (state := tracker.due()) is not None:
+            notify(state)
+            tracker.claim(state.task_ids)  # never spin when the run no longer takes reminders
 
 
 @dataclass
@@ -898,7 +909,10 @@ SUBAGENT_INSTRUCTIONS = (
     "unmet requirements, unchecked scope, blockers, or additional permissions needed. "
     "For a long or multi-section reply, start with a brief `## Summary` (about 600 characters "
     "or less) covering the conclusion, changes and artifacts, unverified items, blockers and "
-    "decisions needed. Put detail in the following Markdown sections."
+    "decisions needed. Put detail in the following Markdown sections. "
+    "Background work tells you when it finishes, so don't write polling or sleep scripts to "
+    "watch another background task; before your final reply, stop any background commands or "
+    "watchers you started that are no longer needed."
 )
 QUESTIONS_ALLOWED_INSTRUCTIONS = "If anything is unclear or needs my decision, feel free to ask me."
 NO_QUESTIONS_INSTRUCTIONS = (
@@ -1373,19 +1387,45 @@ class InvocationManager:
         task_ids: Sequence[str] = (),
         count: int | None = None,
     ) -> bool:
-        """Queue the one-shot background_tasks_pending execution_blocked alert (ADR-0114).
+        """Queue a background_tasks_pending execution_blocked alert (ADR-0114 §4).
 
-        Raised by interactive helpers. Never feeds account health classification or cooldown,
-        never includes reply body, and leaves the invocation running so a terminal outcome
-        delivers directly if it arrives first.
+        At most once per background task id in a turn. Never feeds account health
+        classification or cooldown, never includes reply body, and leaves the invocation
+        running so a terminal outcome delivers directly if it arrives first.
         """
         record = self._records.get(invocation_id)
-        if record is None or record.background_reminder_sent or not record.accepts_reminders():
+        if record is None or not record.accepts_reminders():
             return False
-        record.background_reminder_sent = True
-        record.background_wait.reminded = True
-        record.raise_attention(background_tasks_pending_error(task_ids, count=count))
+        if not record.background_wait.claim(task_ids):
+            return False
+        record.raise_attention(
+            background_tasks_pending_error(
+                task_ids, count=count, threshold_seconds=self.background_wait_reminder_seconds
+            )
+        )
         return True
+
+    def background_status(self, invocation_id: str) -> BackgroundStatus | None:
+        """What a running invocation waits on in the background, or None when it waits on none.
+
+        The reply preview is present only when the main turn is idle with a reply written;
+        it is masked and bounded, while cancel still settles with the full reply.
+        """
+        record = self._records.get(invocation_id)
+        if record is None or not record.background_wait.waiting or not record.accepts_reminders():
+            return None
+        since = record.background_wait.waiting_since()
+        reply = record.background_reply if record.background_only else None
+        return BackgroundStatus(
+            only_background=record.background_only,
+            task_ids=record.background_wait.task_ids,
+            waiting_ms=None if since is None else max(0, round((time.monotonic() - since) * 1000)),
+            reply_preview=(
+                reply_preview(mask_secrets(mask_values(reply, record.private_secrets)))
+                if reply
+                else None
+            ),
+        )
 
     def notify_progress_stalled(self, invocation_id: str, quiet_seconds: float) -> bool:
         """Queue the one-shot progress_stalled execution_blocked alert (ADR-0116).
@@ -1499,6 +1539,11 @@ class InvocationManager:
     def has_unread_worker_asks(self, invocation_id: str) -> bool:
         record = self._records.get(invocation_id)
         return bool(record and record.pending_worker_asks)
+
+    def unread_worker_ask_ids(self, invocation_id: str) -> list[str]:
+        """Ids of controlled worker asks no wait has returned yet, oldest first."""
+        record = self._records.get(invocation_id)
+        return [notice.ask_id for notice in record.pending_worker_asks] if record else []
 
     def supports_steer(self, invocation_id: str) -> bool:
         return self._record(invocation_id).supports_steer

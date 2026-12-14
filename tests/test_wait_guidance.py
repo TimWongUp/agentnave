@@ -508,6 +508,26 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
     assert grok_again.startswith("Still pending:")
     assert "block_until_ms: 0" in grok_again
 
+    # A gather wait keeps gathering: the watch command carries --gather, tool waits the note.
+    grok_gather = wait_guidance.build_wait_guidance(
+        grok,
+        root=tmp_path,
+        pid=42,
+        started_at=1700000000.25,
+        boss_key="s-boss",
+        again=True,
+        watch_supported=_watch_all,
+        gather=True,
+    )
+    assert "s-boss --gather" in grok_gather
+    assert wait_guidance.GATHER_NOTE not in grok_gather
+    codex_gather = wait_guidance.build_wait_guidance(
+        Host("codex", "env"), root=tmp_path, pid=1, started_at=1.0, again=True, gather=True
+    )
+    assert codex_gather == f"{wait_guidance.CODEX_WAIT_AGAIN} {wait_guidance.GATHER_NOTE}"
+    assert wait_guidance.blocking_wait_again(codex_gather)
+    assert not wait_guidance.blocking_wait_again(wait_guidance.CODEX_WAIT_NEXT)
+
 
 def test_codex_and_pi_and_other_hosts_foreground_wait(tmp_path: Path) -> None:
     codex = Host("codex", "env")

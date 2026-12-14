@@ -134,6 +134,18 @@ BLOCKING_WAIT_AGAIN = frozenset(
     }
 )
 
+# Appended to blocking-wait guidance after a gather wait, so the next wait keeps gathering.
+GATHER_NOTE = (
+    "Pass gather=true on that wait too, so it returns only when all pending work has ended, "
+    "or something needs your decision or went wrong."
+)
+
+
+def blocking_wait_again(text: str) -> bool:
+    """Whether `text` asks for another blocking wait, with or without the gather note."""
+    return text.removesuffix(f" {GATHER_NOTE}") in BLOCKING_WAIT_AGAIN
+
+
 type WatchHostName = Literal["antigravity", "grok", "codebuddy", "deepseek"]
 
 VERSION_PROBE_TIMEOUT_SECONDS = 2.0
@@ -691,8 +703,11 @@ def long_wait_enabled_for_host(
     return False
 
 
-def watch_command(root: Path, pid: int, started_at: float, boss_key: str) -> str:
-    """Format the verbatim read-only inbox_watch command for this server instance."""
+def watch_command(
+    root: Path, pid: int, started_at: float, boss_key: str, *, gather: bool = False
+) -> str:
+    """Format the verbatim read-only inbox_watch command for this server instance; `gather`
+    keeps the watch waiting for the whole batch (ADR-0007 2026-12-14 revision)."""
     prepare_watch_lock(root, pid, boss_key)
     argv = [
         sys.executable,
@@ -704,6 +719,8 @@ def watch_command(root: Path, pid: int, started_at: float, boss_key: str) -> str
         f"{started_at:.6f}",
         boss_key,
     ]
+    if gather:
+        argv.append("--gather")
     if os.name == "nt":
         return subprocess.list2cmdline(argv)
     return shlex.join(argv)
@@ -811,6 +828,45 @@ def build_wait_guidance(
     t3_mode: str = "none",
     t3_watch_supported: Callable[[str], bool] = t3_watch_host_cli_supported,
     tasks: bool = False,
+    gather: bool = False,
+) -> str:
+    """Select receipt `next` text (see _host_wait_guidance); with `gather` the next wait keeps
+    waiting for the whole batch: the watch command carries --gather, a tool wait the note."""
+    text = _host_wait_guidance(
+        host,
+        root=root,
+        pid=pid,
+        started_at=started_at,
+        boss_key=boss_key,
+        again=again,
+        watch_supported=watch_supported,
+        agy_config=agy_config,
+        t3_main=t3_main,
+        t3_mode=t3_mode,
+        t3_watch_supported=t3_watch_supported,
+        tasks=tasks,
+        gather=gather,
+    )
+    if gather and "--gather" not in text:
+        return f"{text} {GATHER_NOTE}"
+    return text
+
+
+def _host_wait_guidance(
+    host: Host,
+    *,
+    root: Path,
+    pid: int,
+    started_at: float,
+    boss_key: str | None = None,
+    again: bool = False,
+    watch_supported: Callable[[str], bool] = watch_host_cli_supported,
+    agy_config: Callable[[], AgyWaitConfig] = read_agy_wait_config,
+    t3_main: bool = False,
+    t3_mode: str = "none",
+    t3_watch_supported: Callable[[str], bool] = t3_watch_host_cli_supported,
+    tasks: bool = False,
+    gather: bool = False,
 ) -> str:
     """Select receipt `next` text according to host self-wake capabilities (ADR-0114, ADR-0121);
     `tasks` marks a request that accepts MCP Tasks (ADR-0131)."""
@@ -826,7 +882,7 @@ def build_wait_guidance(
         and host.name in ("claude", "codex", "antigravity")
         and (host.name != "antigravity" or t3_watch_supported("antigravity"))
     ):
-        cmd = watch_command(root, pid, started_at, boss_key)
+        cmd = watch_command(root, pid, started_at, boss_key, gather=gather)
         return t3_watch_guidance(cmd, host_name=host.name, again=again)
     if host.name == "claude":
         if os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "cli":
@@ -841,7 +897,7 @@ def build_wait_guidance(
     if not t3_active and host.name in WATCH_CLI_RULES:
         rule = WATCH_CLI_RULES[host.name]
         if boss_key is not None and watch_supported(host.name):
-            cmd = watch_command(root, pid, started_at, boss_key)
+            cmd = watch_command(root, pid, started_at, boss_key, gather=gather)
             return watch_guidance(cmd, cli=rule.host_name, again=again)
         return WAIT_AGAIN if again else WAIT_NEXT
     if host.name == "codex":

@@ -32,6 +32,7 @@ _TERMINAL_FIELDS = (
     "progress_age_ms",
     "output_age_ms",
 )
+_PREVIEW = "background_reply"
 _PRIORITY = (
     "error",
     "prompts",
@@ -282,6 +283,10 @@ def _take_fields(rows: list[tuple[dict[str, object], dict[str, object]]]) -> lis
     for row, locator in rows:
         if row.get("status") == "running" and "output" in row:
             fields.append((row, locator, "output", row.pop("output")))
+    # Last and optional: a preview that does not fit is dropped, never paged (ADR-0114 §4).
+    fields.extend(
+        (row, locator, _PREVIEW, row.pop(_PREVIEW)) for row, locator in rows if _PREVIEW in row
+    )
     return fields
 
 
@@ -465,9 +470,14 @@ def budget_wait(
         for key, value in body.attachment.items()
     ]
     receipt.spill_required([*fields, *references])
+    previews = [field for field in fields if field[2] == _PREVIEW]
     for row, locator, key, value in fields:
-        receipt.deliver(row, locator, key, value)
+        if key != _PREVIEW:
+            receipt.deliver(row, locator, key, value)
     _place_bodies(receipt, bodies, conversations, delivery)
+    for row, _, key, value in previews:
+        if receipt.shown(row):
+            receipt.place(row, {key: value})
     if receipt.overflow:
         owner = _owner(conversations, manager_session_id)
         payload["cursor"] = runtime.transport_snapshots.put(

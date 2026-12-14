@@ -20,6 +20,7 @@ from agentnave.group import Round
 from agentnave.inbox_events import round_events, task_events
 from agentnave.models import InvocationStatus
 from agentnave.naming import MemberIdentity, cli_label
+from agentnave.wait_gather import wait_scope
 
 if TYPE_CHECKING:
     from agentnave.score_tasks import ScoreManager
@@ -55,23 +56,8 @@ def scan_wait(
     An empty inbox counts as ready: the wait would answer nothing_pending.
     """
     listings = {item.invocation_id: item for item in conversations.manager.list_invocations()}
-    score_ids: list[str] = []
-    if ids is None:
-        tasks, rounds = conversations.inbox(manager_session_id)
-        if scores is not None:
-            try:
-                key = conversations.inbox_key(manager_session_id)
-            except ValueError:
-                key = None
-            score_ids = scores.inbox(key)
-    else:
-        tasks = [handle for handle in ids if handle in listings]
-        score_ids = [
-            handle
-            for handle in ids
-            if handle not in listings and scores is not None and scores.known(handle)
-        ]
-        rounds = [handle for handle in ids if handle not in listings and handle not in score_ids]
+    scope = wait_scope(conversations, ids, manager_session_id, scores)
+    tasks, rounds, score_ids = scope.tasks, scope.rounds, scope.scores
     scan = WaitScan(ready=not tasks and not rounds and not score_ids)
     for handle in tasks:
         listing = listings[handle]

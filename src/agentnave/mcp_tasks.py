@@ -111,6 +111,7 @@ from agentnave.transport.wait_delivery import (
     mark_round_outputs,
     wait_page,
 )
+from agentnave.wait_gather import WaitScope, still_running, until_gather_ready
 
 
 @dataclass
@@ -879,6 +880,18 @@ async def wait(
             )
         ),
     ] = None,
+    gather: Annotated[
+        bool,
+        Field(
+            description=(
+                "true waits for the whole batch: return only when every handle in scope has "
+                "ended, one needs a decision (prompt_pending, worker_ask_pending, review_needed), "
+                "or one went wrong (execution_blocked, seat_lost, failed/blocked end, scoring "
+                "error); normal ends of part of the batch stay queued. wait_seconds=0 is "
+                "unchanged. Not with cursor."
+            )
+        ),
+    ] = False,
     *,
     ctx: Context[Runtime],
 ) -> WaitPayload:
@@ -907,6 +920,8 @@ async def wait(
     """
     delivery = WaitDelivery(detail, max_output_chars)
     if cursor is not None:
+        if gather:
+            raise ToolError("cursor only reads the rest of an earlier wait; omit gather.")
         try:
             return wait_page(ctx, manager_session_id, cursor, seq)
         except ValueError as exc:
@@ -920,15 +935,27 @@ async def wait(
     if request is not None and wait_seconds != 0:
         # A task-capable host waits in the background: scan once, and only if nothing is ready
         # yet hand it a wait task that collects on a later tasks/get (ADR-0131).
-        payload = await probe_wait(ids, include_output, wait_seconds, manager_session_id, ctx)
+        payload = await probe_wait(
+            ids, include_output, wait_seconds, manager_session_id, ctx, gather=gather
+        )
         if payload["reason"] == "wait_elapsed":
             request.task = start_wait_task(
                 ctx,
-                WaitArguments(ids, include_output, wait_seconds, manager_session_id, seq, delivery),
+                WaitArguments(
+                    ids,
+                    include_output,
+                    wait_seconds,
+                    manager_session_id,
+                    seq,
+                    delivery,
+                    gather=gather,
+                ),
             )
             return payload
     else:
-        payload = await _receive(ids, include_output, wait_seconds, manager_session_id, ctx)
+        payload = await _receive(
+            ids, include_output, wait_seconds, manager_session_id, ctx, gather=gather
+        )
     await finish_wait(payload, ids=ids, seq=seq, manager_session_id=manager_session_id, ctx=ctx)
     budget_wait(payload, delivery, manager_session_id, ctx)
     return payload
@@ -958,7 +985,7 @@ async def finish_wait(
         payload["seq"] = seq
         # Only blocking guidance asks for another wait; push, watch and already-waiting do not.
         next_step = payload.get("next")
-        if next_step in runtime.BLOCKING_WAIT_AGAIN:
+        if next_step is not None and runtime.blocking_wait_again(next_step):
             payload["next"] = f"{next_step} Next wait: seq={seq + 1}."
     return payload
 
@@ -969,10 +996,14 @@ async def probe_wait(
     wait_seconds: Literal[270, 1500] | None,
     manager_session_id: str | None,
     ctx: Context[Runtime],
+    *,
+    gather: bool = False,
 ) -> WaitPayload:
     """One non-blocking pass of a blocking wait: what it would return right now, consuming
     only what it returns."""
-    return await _receive(ids, include_output, wait_seconds, manager_session_id, ctx, window=0.0)
+    return await _receive(
+        ids, include_output, wait_seconds, manager_session_id, ctx, window=0.0, gather=gather
+    )
 
 
 def _already_waiting_payload(pending_ids: list[str]) -> WaitPayload:
@@ -1158,6 +1189,7 @@ async def _receive(
     ctx: Context[Runtime],
     *,
     window: float | None = None,
+    gather: bool = False,
 ) -> WaitPayload:
     manager = _manager(ctx)
     conversations = _conversations(ctx)
@@ -1190,6 +1222,7 @@ async def _receive(
             )
     resolved_window = _wait_window(wait_seconds, window)
     deadline = time.monotonic() + resolved_window
+    gathering = gather and wait_seconds != 0
     with _track_blocking_wait(
         ctx,
         blocking_inbox=blocking_inbox,
@@ -1201,6 +1234,12 @@ async def _receive(
             if blocking_inbox:
                 # Re-check the inbox periodically so tasks dispatched mid-wait are received here.
                 timeout = min(timeout, float(runtime.INBOX_WAIT_SLICE_SECONDS))
+            if gathering:
+                state = ctx.request_context.lifespan_context
+                if not await until_gather_ready(state, ids, manager_session_id, deadline):
+                    ready_invocations, ready_rounds, ready_scores = {}, {}, set[str]()
+                    break
+                timeout = 0.0  # the batch is ready: collect everything ready right now
             ready_invocations, ready_rounds, ready_scores = await _ready_all_handles(
                 manager,
                 conversations,
@@ -1244,12 +1283,24 @@ async def _receive(
                 if handle not in conversations.delivered_rounds
             }
             ready_scores = {handle for handle in ready_scores if not scores.delivered(handle)}
-            if ready_invocations or ready_rounds or ready_scores or time.monotonic() >= deadline:
+            if (
+                ready_invocations
+                or ready_rounds
+                or ready_scores
+                or gathering  # a gather wake that found nothing to take ends, never spins
+                or time.monotonic() >= deadline
+            ):
                 break
             invocation_ids, round_ids = conversations.inbox(manager_session_id)
             score_ids = scores.inbox(inbox_key)
             if not invocation_ids and not round_ids and not score_ids:
                 return _nothing_pending_payload()
+        if gathering and not (ready_invocations or ready_rounds or ready_scores):
+            # Mid-batch: show only what still works and leave every normal end queued.
+            running = still_running(
+                conversations, WaitScope(invocation_ids, round_ids, score_ids), scores
+            )
+            invocation_ids, round_ids, score_ids = running.tasks, running.rounds, running.scores
         wait_results = _WaitResults(
             invocation_ids, round_ids, score_ids, ready_invocations, ready_rounds, ready_scores
         )
@@ -1262,6 +1313,7 @@ async def _receive(
             wait_seconds,
             manager_session_id,
             ctx,
+            gather=gather,
         )
         if payload["reason"] == "ready":
             bosses = _delivered_bosses(conversations, manager_session_id, wait_results)
@@ -1403,6 +1455,8 @@ def _wait_payload(
     wait_seconds: Literal[0, 270, 1500] | None,
     manager_session_id: str | None,
     ctx: Context[Runtime],
+    *,
+    gather: bool = False,
 ) -> tuple[WaitPayload, set[str]]:
     scores = _scores(ctx)
     invocation_ids, round_ids, score_ids = (
@@ -1473,6 +1527,7 @@ def _wait_payload(
             update.pop("output_age_ms", None)
             update.pop("progress_heads", None)
             update.pop("progress_age_ms", None)
+            update.pop("background_reply", None)
     score_items = _score_wait_items(scores, score_ids, ready_scores, elapsed=elapsed)
     if any(item["reason"] == "finished" for item in score_items):
         elapsed = False
@@ -1493,6 +1548,7 @@ def _wait_payload(
             again=True,
             ctx=ctx,
             boss_key=_wait_boss_key(conversations, manager_session_id, pending_ids),
+            gather=gather,
         )
     mark_round_outputs(payload, round_objects)
     return payload, delivered_reviews
