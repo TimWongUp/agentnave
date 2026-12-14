@@ -638,26 +638,32 @@ def install(layout: Layout, ref: str, dogfood: bool, dry_run: bool) -> None:
                     "切换后若库版本升高或非临时数据发生变化，rollback 会拒绝回滚",
                     file=sys.stderr,
                 )
-            prepare_switch(layout, candidate, build, schema)
-        tidy_after_install(layout)
+            preserved = prepare_switch(layout, candidate, build, schema)
+        tidy_after_install(layout, preserved=preserved)
     show_status(layout)
 
 
-def tidy_after_install(layout: Layout) -> None:
+def tidy_after_install(layout: Layout, *, preserved: str | None = None) -> None:
     """Retire unused slots and surplus backups; the install already succeeded either way."""
+    extra = (preserved,) if preserved else ()
     try:
         slots = collect_slots(layout, False)
-        backups = collect_backups(layout, False)
-    except (OSError, InstallError) as exc:
+        backups = (
+            collect_backups(layout, False, extra_protected=extra)
+            if extra
+            else collect_backups(layout, False)
+        )
+    except Exception as exc:
         print(f"警告：安装已完成，但清理旧槽位或备份失败：{exc}", file=sys.stderr)
         return
     if slots or backups:
         print(f"已清理旧槽位 {slots} 与旧备份 {backups}", file=sys.stderr)
 
 
-def prepare_switch(layout: Layout, candidate: Path, build: Build, schema: list[str]) -> None:
+def prepare_switch(layout: Layout, candidate: Path, build: Build, schema: list[str]) -> str | None:
     backup: Path | None = None
     stopped = False
+    preserved: str | None = None
     try:
         stopped = stop_app(layout)
         refuse_live_work(layout)
@@ -674,6 +680,7 @@ def prepare_switch(layout: Layout, candidate: Path, build: Build, schema: list[s
             if changes and not build["dogfood"]:
                 # A merged build may migrate the data written during the trials. Snapshot it now so
                 # rollback keeps it and only judges changes made after this switch.
+                preserved = point["directory"]
                 backup = Path(tempfile.mkdtemp(prefix="backup-", dir=layout.control))
                 record = refresh_point(layout, record, backup)
             print(f"沿用试跑前的 App 与服务恢复点：{point['directory']}", file=sys.stderr)
@@ -705,6 +712,7 @@ def prepare_switch(layout: Layout, candidate: Path, build: Build, schema: list[s
     record["phase"] = "installed"
     write_json(layout.journal, record)
     open_app(layout)
+    return preserved
 
 
 def refresh_point(layout: Layout, record: Recovery, backup: Path) -> Recovery:
@@ -961,7 +969,16 @@ def check_current_data(record: Recovery, saved: Path, root: Path) -> None:
             )
 
 
+def _require_managed_dir(app_data: Path, directory: Path) -> None:
+    """Refuse to prune inside symlinked or external app-support directories."""
+    if app_data.is_symlink() or directory.is_symlink():
+        raise InstallError(f"清理目录不能为符号链接：{directory}")
+    if directory.exists() and not directory.resolve().is_relative_to(app_data.resolve()):
+        raise InstallError(f"清理目录超出应用支持目录范围：{directory}")
+
+
 def collect_slots(layout: Layout, dry_run: bool) -> list[str]:
+    _require_managed_dir(layout.app_data, layout.service)
     record = recovery(layout)
     if record and record["phase"] != "installed":
         raise InstallError("上次切换未完成，请先运行 rollback")
@@ -998,14 +1015,23 @@ def collect_slots(layout: Layout, dry_run: bool) -> list[str]:
     return removed
 
 
-def collect_backups(layout: Layout, dry_run: bool) -> list[str]:
+def collect_backups(
+    layout: Layout, dry_run: bool, *, extra_protected: Sequence[str] = ()
+) -> list[str]:
+    _require_managed_dir(layout.app_data, layout.control)
     record = recovery(layout)
     protected = record["directory"] if record else None
+    protected_names = ({protected} if protected else set()) | set(extra_protected)
+    kept_protected = sum(
+        1
+        for name in protected_names
+        if (layout.control / name).is_dir() and not (layout.control / name).is_symlink()
+    )
     cutoff = time.time() - BACKUP_GRACE
     candidates: list[tuple[float, str, Path]] = []
     for path in layout.control.glob("backup-*"):
         if (
-            path.name == protected
+            path.name in protected_names
             or not BACKUP_NAME.fullmatch(path.name)
             or path.is_symlink()
             or not path.is_dir()
@@ -1014,7 +1040,7 @@ def collect_backups(layout: Layout, dry_run: bool) -> list[str]:
         candidates.append((path.stat().st_mtime, path.name, path))
     # Newest first; the name breaks mtime ties so the same backups always stay.
     candidates.sort(reverse=True)
-    room = KEEP_BACKUPS - (1 if record else 0)
+    room = max(0, KEEP_BACKUPS - kept_protected)
     removed: list[str] = []
     for index, (mtime, name, path) in enumerate(candidates):
         if index < room and mtime > cutoff:

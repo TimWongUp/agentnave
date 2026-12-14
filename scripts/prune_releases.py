@@ -1,9 +1,4 @@
-"""Keep only the newest stable GitHub Releases. Run by the publish-release job.
-
-Only published stable `vMAJOR.MINOR.PATCH` releases are candidates; drafts, prereleases, other
-tags, the newest `--keep` versions and every `--protect` tag stay. Only the Release object is
-deleted (`DELETE repos/<repo>/releases/<id>`): its git tag always stays.
-"""
+"""Keep only the newest N published stable GitHub Releases; git tags are never deleted."""
 
 from __future__ import annotations
 
@@ -16,10 +11,11 @@ import sys
 from collections.abc import Iterable, Mapping, Sequence
 from typing import cast
 
-STABLE_TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+STABLE_TAG = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 
 
 def stable_version(release: Mapping[str, object]) -> tuple[int, int, int] | None:
+    """Semver tuple for a published stable release, or None when it must never be pruned."""
     tag = release.get("tag_name")
     if release.get("draft") is not False or release.get("prerelease") is not False:
         return None
@@ -85,6 +81,23 @@ def list_releases(repo: str) -> list[Mapping[str, object]]:
     return releases
 
 
+def latest_release_tag(repo: str) -> str:
+    """Fetch the current Latest release tag; raises if unavailable so pruning does not guess."""
+    output = gh("api", f"repos/{repo}/releases/latest")
+    data = json.loads(output)
+    if not isinstance(data, dict) or not isinstance(tag := data.get("tag_name"), str) or not tag:
+        raise ValueError("unexpected latest release payload")
+    return tag
+
+
+def get_release(repo: str, identifier: int) -> Mapping[str, object]:
+    output = gh("api", f"repos/{repo}/releases/{identifier}")
+    data = json.loads(output)
+    if not isinstance(data, dict):
+        raise ValueError("unexpected release payload")
+    return cast(Mapping[str, object], data)
+
+
 def _skip_space(text: str, position: int) -> int:
     while position < len(text) and text[position].isspace():
         position += 1
@@ -98,11 +111,36 @@ def positive(value: str) -> int:
     return number
 
 
+def _still_prunable(
+    repo: str,
+    identifier: int,
+    expected_tag: str,
+    protected: set[str],
+    *,
+    protect_latest: bool,
+) -> tuple[bool, str | None]:
+    """Re-verify a release right before DELETE so concurrent edits/Latest changes cannot be deleted."""
+    if protect_latest and latest_release_tag(repo) == expected_tag:
+        return False, "now marked Latest"
+    fresh = get_release(repo, identifier)
+    if stable_version(fresh) is None:
+        return False, "no longer a published stable release"
+    fresh_tag = fresh.get("tag_name")
+    if fresh_tag in protected or (protect_latest and latest_release_tag(repo) == fresh_tag):
+        return False, f"tag {fresh_tag!r} is protected"
+    return True, None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=os.environ.get("GH_REPO"), help="owner/name")
     parser.add_argument("--keep", type=positive, default=5)
     parser.add_argument("--protect", action="append", default=[], metavar="TAG")
+    parser.add_argument(
+        "--protect-latest",
+        action="store_true",
+        help="fetch repos/<repo>/releases/latest and abort pruning if it cannot be verified",
+    )
     parser.add_argument("--dry-run", action="store_true", help="only print what would be deleted")
     parser.add_argument(
         "--best-effort", action="store_true", help="warn on API failures and exit 0"
@@ -111,21 +149,38 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.repo:
         parser.error("--repo or GH_REPO is required")
     failed = 0 if args.best_effort else 1
+    protected = {tag for tag in args.protect if tag}
+    if args.protect_latest:
+        try:
+            protected.add(latest_release_tag(args.repo))
+        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+            print(
+                f"warning: could not verify Latest release, skipping prune: {_describe(exc)}",
+                file=sys.stderr,
+            )
+            return failed
     try:
         releases = list_releases(args.repo)
     except (OSError, subprocess.CalledProcessError, ValueError) as exc:
         print(f"warning: could not list releases: {_describe(exc)}", file=sys.stderr)
         return failed
-    protected = [tag for tag in args.protect if tag]
     errors = 0
     for release in select_releases_to_prune(releases, keep=args.keep, protected_tags=protected):
-        tag, identifier = release["tag_name"], release["id"]
+        tag = str(release["tag_name"])
+        identifier = release_id(release)
+        assert identifier is not None
         if args.dry_run:
             print(f"would delete release {tag} ({identifier})")
             continue
         try:
+            ok, reason = _still_prunable(
+                args.repo, identifier, tag, protected, protect_latest=args.protect_latest
+            )
+            if not ok:
+                print(f"skipped release {tag} ({identifier}): {reason}", file=sys.stderr)
+                continue
             gh("api", "--method", "DELETE", f"repos/{args.repo}/releases/{identifier}")
-        except (OSError, subprocess.CalledProcessError) as exc:
+        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
             errors += 1
             print(f"warning: could not delete release {tag}: {_describe(exc)}", file=sys.stderr)
             continue

@@ -1046,3 +1046,90 @@ def test_unverified_trial_state_is_not_taken_as_a_recovery_point(
             local.install(layout, two, not dry_run, dry_run)
     assert sorted(layout.control.glob("backup-*")) == backups
     assert tree(layout.app_data) == files
+
+
+def test_trial_to_formal_schema_refresh_keeps_expired_pre_trial_backup(
+    example: tuple[local.Layout, str, str], desktop: list[Path]
+) -> None:
+    layout, one, _ = example
+    _, pre_trial_backup, saved = formal_then_trial(layout, one)
+    expired = time.time() - local.BACKUP_GRACE - 120
+    os.utime(pre_trial_backup, (expired, expired))
+    merged = commit(layout.repo, local.SCHEMA_FILES[0], "merged with schema")
+    git(layout.repo, "update-ref", "refs/remotes/origin/main", merged)
+
+    local.install(layout, merged, False, False)
+    record = local.recovery(layout)
+    assert record is not None
+    refreshed = layout.control / record["directory"]
+    assert refreshed != pre_trial_backup and refreshed.is_dir()
+    assert pre_trial_backup.is_dir() and tree(pre_trial_backup) == saved
+
+
+def test_collect_backups_and_slots_refuse_symlinked_support_dirs(
+    example: tuple[local.Layout, str, str], tmp_path: Path
+) -> None:
+    layout, _, _ = example
+    layout.app_data.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside-backups"
+    outside.mkdir()
+    victim = outside / "backup-victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("do not delete")
+    layout.control.symlink_to(outside)
+
+    with pytest.raises(local.InstallError, match="符号链接"):
+        local.collect_backups(layout, False)
+    assert (victim / "keep.txt").read_text() == "do not delete"
+
+    outside_service = tmp_path / "outside-service"
+    outside_service.mkdir()
+    layout.service.symlink_to(outside_service)
+    with pytest.raises(local.InstallError, match="符号链接"):
+        local.collect_slots(layout, False)
+
+
+def test_collect_backups_missing_recovery_dir_still_keeps_two_recent_backups(
+    example: tuple[local.Layout, str, str],
+) -> None:
+    layout, _, _ = example
+    layout.control.mkdir(parents=True, exist_ok=True)
+    local.write_json(
+        layout.journal,
+        {
+            "directory": "backup-gone",
+            "phase": "installed",
+            "before_version": None,
+            "target": {
+                "commit": "a",
+                "install_version": "1.17.0+ta",
+                "dogfood": None,
+                "started_at": "now",
+            },
+            "had_app": False,
+            "data_root": str(layout.data),
+            "schema_changes": [],
+        },
+    )
+    now = time.time()
+    for name, age in (("backup-old", 90), ("backup-mid", 60), ("backup-new", 30)):
+        folder = layout.control / name
+        folder.mkdir()
+        os.utime(folder, (now - age, now - age))
+    assert local.collect_backups(layout, False) == ["backup-old"]
+    assert sorted(p.name for p in layout.control.glob("backup-*")) == ["backup-mid", "backup-new"]
+
+
+def test_tidy_after_install_swallows_unexpected_value_error(
+    example: tuple[local.Layout, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    layout, _, _ = example
+
+    def broken(_layout: local.Layout, _dry_run: bool) -> list[str]:
+        raise ValueError("unexpected")
+
+    monkeypatch.setattr(local, "collect_slots", broken)
+    local.tidy_after_install(layout)
+    assert "unexpected" in capsys.readouterr().err

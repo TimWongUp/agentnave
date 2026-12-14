@@ -88,12 +88,22 @@ def github(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
         [release(f"v1.{minor}.0", minor + 1) for minor in range(4)],
         [release(f"v1.{minor}.0", minor + 1) for minor in range(4, 7)],
     ]
+    by_id = {item["id"]: item for page in pages for item in page}
 
     def gh(*args: str) -> str:
         calls.append(args)
         if args[:2] == ("api", "--paginate"):
             return "\n".join(json.dumps(page) for page in pages)
-        if args[:3] == ("api", "--method", "DELETE") and args[3].endswith("/releases/2"):
+        if args == ("api", "repos/o/r/releases/latest"):
+            return json.dumps(by_id[7])
+        if len(args) == 2 and args[0] == "api" and args[1].startswith("repos/o/r/releases/"):
+            identifier = int(args[1].rsplit("/", 1)[1])
+            return json.dumps(by_id[identifier])
+        if (
+            len(args) == 4
+            and args[:3] == ("api", "--method", "DELETE")
+            and args[3].endswith("/releases/2")
+        ):
             raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
         return ""
 
@@ -143,3 +153,50 @@ def test_cli_listing_failure_is_a_warning_with_best_effort(
     assert prune.main(["--repo", "o/r", "--best-effort"]) == 0
     assert "HTTP 500" in capsys.readouterr().err
     assert prune.main(["--repo", "o/r"]) == 1
+
+
+def test_protect_latest_aborts_pruning_when_latest_lookup_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def gh(*args: str) -> str:
+        calls.append(args)
+        if args == ("api", "repos/o/r/releases/latest"):
+            raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 503")
+        raise AssertionError(f"unexpected gh call after latest lookup failed: {args}")
+
+    monkeypatch.setattr(prune, "gh", gh)
+    assert prune.main(["--repo", "o/r", "--protect-latest", "--best-effort"]) == 0
+    assert calls == [("api", "repos/o/r/releases/latest")]
+    assert "HTTP 503" in capsys.readouterr().err
+    assert prune.main(["--repo", "o/r", "--protect-latest"]) == 1
+
+
+def test_recheck_before_delete_skips_retagged_or_latest_release(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    items = [release(f"v1.{minor}.0", minor + 1) for minor in range(7)]
+    latest_tag = "v1.6.0"
+    deletes: list[str] = []
+
+    def gh(*args: str) -> str:
+        nonlocal latest_tag
+        if args[:2] == ("api", "--paginate"):
+            # Right after listing, v1.1.0 flips to Latest and v1.0.0 flips to prerelease.
+            latest_tag = "v1.1.0"
+            return json.dumps(items)
+        if args == ("api", "repos/o/r/releases/latest"):
+            return json.dumps({"tag_name": latest_tag})
+        if args == ("api", "repos/o/r/releases/1"):
+            return json.dumps(release("v1.0.0", 1, prerelease=True))
+        if args[:3] == ("api", "--method", "DELETE"):
+            deletes.append(args[3])
+            return ""
+        raise AssertionError(f"unexpected call: {args}")
+
+    monkeypatch.setattr(prune, "gh", gh)
+    assert prune.main(["--repo", "o/r", "--keep", "5", "--protect-latest", "--protect=-odd"]) == 0
+    assert deletes == []
+    err = capsys.readouterr().err
+    assert "v1.1.0" in err and "v1.0.0" in err
