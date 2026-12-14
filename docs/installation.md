@@ -34,16 +34,31 @@ scripts/install_local.sh cleanup
 ```
 
 `install --dogfood` shows the trial badge, disables online App updates for that build, and also
-accepts unmerged branches or commits for local dogfooding (use it for end-to-end trials of
-unmerged service and backend changes; `scripts/preview_tray.sh` is for tray frontend previews
-only). `status` reports the active service version, the trial marker and hosts that need to
+accepts unmerged branches or commits for local dogfooding (use it for end-to-end trials of any
+unmerged change, tray included; no separate preview build is needed). `status` reports the active service version, the trial marker and hosts that need to
 reconnect. `cleanup --dry-run` lists inactive build slots and expired, unreferenced backups
 eligible for removal.
 
+There are only two kinds of local install: a trial (`--dogfood`) and a formal build. To move to
+another build, run `install` directly whatever is installed now; no rollback or preview is needed
+first. Run a trial of an unmerged change from a checkout or worktree whose `scripts/` contains
+this installer. Use `rollback` only to deliberately return to the build that ran before the
+trials, or to recover from a failed switch.
+
 The installer keeps the previous App, service pointer and Studio data backup under the App's
-`local-install/` support directory. Rollback opens the saved App with the saved service and leaves
-current Studio data in place. If hosts still reference a fixed launcher created by a first
-install, remove or switch those registrations in the hosts before rolling back.
+`local-install/` support directory. Installing over a trial (another trial or a merged build) keeps
+the recovery point taken before the first trial instead of backing up the trial, after checking
+that the installed App, service and control files still match the recorded trial and that the
+saved backup is intact. When a merged build replaces a trial and schema files changed (or the
+baseline is unknown), the installer instead takes one new recovery point before the switch: the
+saved pre-trial App and control files with a fresh snapshot of current Studio data, so data written
+during the trial is kept and rollback only judges changes made after the switch. The earlier
+recovery point is left as it is. If the installed state does not match the record, or a trial
+marker exists without a valid recovery record, the installer stops without taking a new backup;
+restore the existing record from its backup before retrying. Rollback opens the saved
+App with the saved service and leaves current Studio data in place. If hosts still reference a
+fixed launcher created by a first install, remove or switch those registrations in the hosts
+before rolling back.
 
 A plain `install` of a merged commit may upgrade the default data root. The backup is taken
 before the switch, and the installer warns when schema files changed or the previous schema

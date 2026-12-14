@@ -12,7 +12,7 @@
 ## 验证、实机验收与交付
 
 - 校验门：Python 跑 `uv run ruff format --check .`、`uv run ruff check .`、`uv run pyright`、`uv run pytest`、`uv run python scripts/review_checks.py --base origin/main`；改动 `apps/tray` 另跑 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`（预览改动再跑 `AGENTNAVE_PREVIEW=1 CARGO_TARGET_DIR="$HOME/.cache/cargo-target-preview" cargo clippy --all-targets -- -D warnings`）。
-- macOS 本地界面验收跳过预览，不再用 `scripts/preview_tray.sh`：未合入的改动直接走 `scripts/install_local.sh install --ref <ref> --dogfood` 试跑，装前用同一命令加 `--dry-run` 确认无在途任务且 SQLite schema 未变（脚本自行备份正式态）。在真实托盘与设置页上把受影响操作走到结果，保存项重启核对；试用期间保留试跑版，试用结束按约定 `rollback`。交付正式版前同样须亲自实机检查运行中的托盘与设置页；合并/放弃 PR 后清 worktree。
+- macOS 本地界面验收不需要预览，不再用 `scripts/preview_tray.sh`：本机只有试跑版与正式版两种安装，未合入的改动直接 `scripts/install_local.sh install --ref <ref> --dogfood`，已合入的直接 `install --ref <ref>`；无论当前装的是哪种都直接 install，不必先 `rollback`（从试跑版再装时沿用首次试跑前的正式版恢复点）；试跑未合入改动须在包含新版安装脚本的工作树里执行。装前用同一命令加 `--dry-run` 确认无在途任务，试跑还须确认 SQLite schema 未变。在真实托盘与设置页上把受影响操作走到结果，保存项重启核对；只在主动退回试跑前的正式版或必要故障恢复时 `rollback`。交付正式版前同样须亲自实机检查运行中的托盘与设置页；合并/放弃 PR 后清 worktree。
 - 新增 Provider 须同时接员工与 boss，且取得当次授权后至少完成一次真实调用验收（平时测试一律用 fake executable，任何真实 CLI 调用须先获配额授权）。
 - 改动默认走独立 worktree、分支与 PR，不直提 `main`；合并前按 `agentnave-review` + `REVIEW.md` 完成独立评审（零席自验不算），涉及未测平台须等其 CI 到终态。
 - 发版须先读 `docs/agents/release-process.md`，只经 `.github/workflows/python.yml` 自动发布，不手动建/移 tag。
