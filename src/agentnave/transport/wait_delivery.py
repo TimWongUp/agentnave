@@ -12,7 +12,7 @@ from agentnave.mcp_payloads import WaitPayload
 from agentnave.mcp_projection import compact_json, without_empty_fields
 from agentnave.transport.attachments import result_path, write_result_attachment
 from agentnave.transport.packer import Detail
-from agentnave.transport.sections import index_message
+from agentnave.transport.sections import SectionLocation, index_message, wait_summary
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver.context import Context
@@ -304,7 +304,7 @@ def _write(conversations: Conversations, path: Path, text: str) -> None:
         write_result_attachment(path, text)
 
 
-def _attach(receipt: _Receipt, body: _Body, conversations: Conversations) -> str | None:
+def _attach(receipt: _Receipt, body: _Body, conversations: Conversations) -> bool:
     fields: dict[str, object] = body.attachment
     try:
         if body.path is None:
@@ -329,9 +329,23 @@ def _attach(receipt: _Receipt, body: _Body, conversations: Conversations) -> str
             }
     if not receipt.place(body.row, fields):
         receipt.overflow.append(body.locator | fields)
-    if "attachment_path" in fields:
-        return index_message(body.text).card.get("conclusion")
-    return None
+        return False
+    return "attachment_path" in fields and receipt.shown(body.row)
+
+
+def _attachment_toc(text: str) -> list[SectionLocation]:
+    sections = index_message(text).sections
+    if len(sections) < 2:
+        return []
+    return [
+        {
+            "section_id": section["section_id"],
+            "heading": section["heading"],
+            "line_start": section["line_start"],
+            "line_end": section["line_end"],
+        }
+        for section in sections[:8]
+    ]
 
 
 def _place_bodies(
@@ -359,10 +373,18 @@ def _place_bodies(
         if body.reserved:
             body.row.update(body.attachment)
         attached.append(body)
-    conclusions = [(body, _attach(receipt, body, conversations)) for body in attached]
-    for body, conclusion in conclusions:
-        if conclusion is not None:
-            receipt.deliver(body.row, body.locator, "conclusion", conclusion)
+    shown_attachments = [body for body in attached if _attach(receipt, body, conversations)]
+    if delivery.detail != "outline":
+        for body in shown_attachments:
+            source, conclusion = wait_summary(body.text)
+            if conclusion:
+                fields: dict[str, object] = {"conclusion": conclusion}
+                if source == "derived":
+                    fields["summary_source"] = source
+                receipt.place(body.row, fields)
+    for body in shown_attachments:
+        if toc := _attachment_toc(body.text):
+            receipt.place(body.row, {"toc": toc})
 
 
 def _fits_inline(envelope: object, bodies: list[_Body], delivery: WaitDelivery) -> bool:

@@ -34,7 +34,7 @@ from agentnave.transport.read_api import (
 )
 from agentnave.transport.references import check_version, extract, parse_reference
 from agentnave.transport.search import search_sources
-from agentnave.transport.sections import index_message
+from agentnave.transport.sections import index_message, wait_summary
 from agentnave.views import snapshot
 
 
@@ -65,6 +65,26 @@ def test_frozen_sections_cover_middle_and_never_split_fences() -> None:
     check_version(parse_reference(f"c:e:0#s2@{index.content_sha[:8]}"), index)
     with pytest.raises(ValueError, match="Version mismatch"):
         check_version(parse_reference("c:e:0@00000000"), index)
+
+
+def test_wait_summary_reads_the_whole_explicit_opening_section() -> None:
+    summary = (
+        "改动已完成。\n\n验证：12 项通过。\n\n### 剩余风险\n实机尚未验证。\n\n"
+        "```markdown\n## 围栏里的标题\n```\n\n#### 阻塞\n等测试账号。\n\n### 待决定\n何时上线？"
+    )
+    text = f"\n## Delivery Summary ##\n{summary}\n\n# Evidence\nraw"
+    assert wait_summary(text.replace("\n", "\r\n")) == ("author", summary)
+
+    source, truncated = wait_summary("## Summary\n" + "verified " * 200 + "\n## Evidence\nraw")
+    assert source == "author"
+    assert len(truncated) <= 1200 and truncated.endswith("verified…")
+
+
+def test_wait_summary_labels_a_regular_heading_as_derived() -> None:
+    body = "## 现象\n\n第一次启动较慢。\n日志有两行。\n\n第二段。\n\n## 证据\n" + "日志" * 400
+    assert wait_summary(body) == ("derived", "第一次启动较慢。\n日志有两行。")
+    assert wait_summary("第一段。\n\n## Summary\n后面的摘要。") == ("derived", "第一段。")
+    assert index_message(body).head_source == "author"  # Legacy compact-head classification.
 
 
 def test_v5_history_is_lazy_and_entry_rewrites_keep_matching_section_rows(tmp_path: Path) -> None:
@@ -358,7 +378,8 @@ def test_history_and_forward_authorization_ordering_and_error_priority(
         return f"{cid}:t:{task_id}"
 
     ref_b = _seed("conv-b", ws_main, "2026-01-01T00:00:00Z", "body-b")
-    ref_a = _seed("conv-a", ws_main, "2026-01-02T00:00:00Z", "body-a")
+    body = "## Summary\nConclusion: body-a\n\n### Risks\ndetail-below-the-legacy-card\n"
+    ref_a = _seed("conv-a", ws_main, "2026-01-02T00:00:00Z", body)
     ref_direct = _seed("conv-0", "ws-src", "2026-01-03T00:00:00Z", "body-direct")
     ref_hop2 = _seed("conv-hop2", "ws-hop2", "2026-01-04T00:00:00Z", "body-hop2")
     ref_other = _seed("conv-other", "ws-other", "2026-01-05T00:00:00Z", "body-other")
@@ -445,6 +466,9 @@ def test_history_and_forward_authorization_ordering_and_error_priority(
         ),
     )
     brief = forwarded_decision_brief(ctx, "do work", [ref_direct, ref_a], "ws-main")
-    assert "do work" in brief
+    assert "do work" in brief and "body-a" in brief
+    assert "detail-below-the-legacy-card" not in brief
+    frozen = db.message_index(ref_a, body)
+    assert frozen.head_source == "author" and frozen.card == {"conclusion": "body-a"}
     with pytest.raises(ToolError, match="is not in this manager workspace"):
         forwarded_decision_brief(ctx, "do work", [ref_hop2, "not-a-valid-ref"], "ws-main")

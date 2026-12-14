@@ -15,7 +15,7 @@ from agentnave.orchestration_roles import CustomSeatDifficulty, OrchestrationSta
 from agentnave.seat_fallbacks import SeatFallback
 from agentnave.store import Unavailable
 from agentnave.transport.artifacts import FileConflict
-from agentnave.transport.sections import Section
+from agentnave.transport.sections import Section, SectionLocation
 
 
 class ProviderDetails(BaseModel):
@@ -131,7 +131,7 @@ class DeliveryFields(TypedDict):
     content_sha: NotRequired[str]
     head_source: NotRequired[Literal["author", "derived"]]
     card: NotRequired[dict[str, str]]
-    toc: NotRequired[list[SectionReference]]
+    toc: NotRequired[list[SectionReference] | list[SectionLocation]]
     omitted_sections: NotRequired[list[str]]
     total_chars: NotRequired[int]
     total_lines: NotRequired[int]
@@ -141,6 +141,7 @@ class DeliveryFields(TypedDict):
 class WaitAttachmentFields(TypedDict):
     attachment_path: NotRequired[str]
     conclusion: NotRequired[str]
+    summary_source: NotRequired[Literal["derived"]]
     output_note: NotRequired[str]
 
 
