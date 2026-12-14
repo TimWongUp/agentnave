@@ -38,7 +38,7 @@ Desks, the meeting room and every conversation at a glance, and the menu bar sho
 
 ### 💬 Chat stays in the host; legacy data is kept locally
 
-From v1.20.0 on, you chat in your host. The tray no longer opens, resumes or hands over CLI chat terminals, and the Bot coaching terminal, the steward and its Bot proposals, all legacy Bot room UI paths in the office (including steward, room lists, search, old links and state restoration), team rosters and multi-level dispatch are removed, with no new UI entry opened. The account sign-in terminal stays.
+From v1.20.1 on, you chat in your host. The tray no longer opens, resumes or hands over CLI chat terminals, and the Bot coaching terminal, the steward and its Bot proposals, all legacy Bot room UI paths in the office (including steward, room lists, search, old links and state restoration), team rosters and multi-level dispatch are removed, with no new UI entry opened. The account sign-in terminal stays.
 
 Still available: ordinary office tasks, meetings and workspaces, background employees through `start_bot` (with their existing persona and memory), dispatch through `start_agent`, history import on the Memory page, memory dreaming (independently pick a configured local client, account, text model and optional reasoning effort under Settings → Memory; auto-organize is off by default and runs incrementally in the background when idle once enabled, with manual run tucked under Advanced; verified on an isolated working copy for `[stated]` protection and concurrent edits before landing, with non-leaking journals under data root `dreams/`), and cross-host workspace handover. Existing employees, legacy bindings and old folders are kept; a new employee no longer needs a client or account configured first.
 
@@ -123,13 +123,13 @@ To build and switch to a merged commit locally, use the [macOS install and rollb
 
 ### Option 2: manual install (Linux, or without the App)
 
-The paired release is **`v1.20.0`**; install both the runtime and the Skill from that tag:
+The paired release is **`v1.20.1`**; install both the runtime and the Skill from that tag:
 
 ```bash
-uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.20.0"
+uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.20.1"
 ```
 
-v1.19.1 starts providing an update preflight. The first tray upgrade from v1.19.0 or an older build still runs the old updater, so finish in-flight work by hand first. Tray updates run the preflight automatically; manual installs, manual version skips, another data root and unmanaged processes are not covered and must be wrapped up by hand. A failure does not restore interrupted tasks or unsaved output. Reconnect MCP after upgrading. Upgrading from a version before v1.19.0 still requires the [v1.19.0 upgrade notes](docs/releases/v1.19.0.md). v1.19.1 keeps the old Bot, steward and room entries; before moving to v1.20.0, see [Upgrading from an older version](#upgrading-from-an-older-version) and the [v1.20.0 release notes](docs/releases/v1.20.0.md).
+v1.19.1 starts providing an update preflight. The first tray upgrade from v1.19.0 or an older build still runs the old updater, so finish in-flight work by hand first. Tray updates run the preflight automatically; manual installs, manual version skips, another data root and unmanaged processes are not covered and must be wrapped up by hand. A failure does not restore interrupted tasks or unsaved output. Reconnect MCP after upgrading. Upgrading from a version before v1.19.0 still requires the [v1.19.0 upgrade notes](docs/releases/v1.19.0.md). v1.19.1 keeps the old Bot, steward and room entries; before moving to v1.20.1, see [Upgrading from an older version](#upgrading-from-an-older-version) and the [v1.20.1 release notes](docs/releases/v1.20.1.md).
 
 Then follow the [installation guide](docs/installation.md) to register the MCP server, install the
 [agentnave-manager](skills/agentnave-manager/SKILL.md) (or [agentnave-meeting](skills/agentnave-meeting/SKILL.md) for the Meetings only preset) and [agentnave-handover](skills/agentnave-handover/SKILL.md) Skills and verify both. The guide is written for Agents, so you
@@ -142,11 +142,11 @@ configuration and native sessions stay with that CLI.
 
 ### Upgrading from an older version
 
-v1.19.1 is the transition release: it can still work through old rooms, and it checks for unsettled work before an update from the tray. To move to v1.20.0, go in this order:
+v1.19.1 is the transition release: it can still work through old rooms, and it checks for unsettled work before an update from the tray. To move to v1.20.1, go in this order:
 
 1. **On v1.19.0 or older**: don't use the in-App update to jump straight to the latest version. Finish in-flight work by hand, then download and install the transition release from the [v1.19.1 release page](https://github.com/TimWongUp/agentnave/releases/tag/v1.19.1).
 2. **Wrap up in v1.19.1**: answer approvals and questions, collect results, let room turns and child tasks finish (or cancel them), drain queued messages, and close chat, coaching and sign-in terminals. If you want to create a Bot from a steward proposal card, do it now.
-3. **Upgrade**: update to v1.20.0 and reconnect MCP when prompted. The first time you save a specialist or relocate the specialist root in Memory settings, the App verifies that the local service and all connected hosts report `bots_version: 3`, then upgrades `bots.json` to v3 (with a required top-level `root`, defaulting to `~/.agentnave-bots`; it cannot overlap or nest with the general memory root, defaulting to `~/.agentnave-memory`). Older v1/v2 files remain readable without auto-upgrading, cannot write new project observations or run imports until upgraded, and older versions (including v1.19.1 and v1/v2-only builds) reject v3 writes. During an upgrade or root switch, `bots-migration.json` pauses specialist writes and new starts, and original folders are kept intact; if interrupted, restarting the tray verifies and recovers or rolls back the copied items. After moving to v3, do not treat the kept original folder as the latest copy when rolling back.
+3. **Upgrade**: update to v1.20.1 and reconnect MCP when prompted. The first time you save a specialist or relocate the specialist root in Memory settings, the App verifies that the local service and all connected hosts report `bots_version: 3`, then upgrades `bots.json` to v3 (with a required top-level `root`, defaulting to `~/.agentnave-bots`; it cannot overlap or nest with the general memory root, defaulting to `~/.agentnave-memory`). Older v1/v2 files remain readable without auto-upgrading, cannot write new project observations or run imports until upgraded, and older versions (including v1.19.1 and v1/v2-only builds) reject v3 writes. During an upgrade or root switch, `bots-migration.json` pauses specialist writes and new starts, and original folders are kept intact; if interrupted, restarting the tray verifies and recovers or rolls back the copied items. After moving to v3, do not treat the kept original folder as the latest copy when rolling back.
 
 Manual installs have no automatic check, so verify step 2 yourself. Skipping the transition release, installing over the App by hand or force-quitting may interrupt in-flight tasks and lose unsaved output. The upgraded version only shows those tasks as interrupted, along with the history already saved: they don't write anything back, restore old calls or dispatch again on their own. Dispatch again if you need to continue.
 

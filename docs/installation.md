@@ -15,7 +15,7 @@ model options, waiting, cancellation, and session continuation. Neither installs
 sets the calling Agent's planning, review, or retry workflow. Hosts without Skill support can
 use MCP alone, but must supply their own calling guidance.
 
-**Paired release:** `v1.20.0` contains the runtime source, `agentnave-manager` Skill and all nine
+**Paired release:** `v1.20.1` contains the runtime source, `agentnave-manager` Skill and all nine
 CLI reference files. Install both components from this tag.
 
 ## Local macOS builds
@@ -91,7 +91,7 @@ not inspect process ancestry to disable tools; host identification remains best-
 
 Current AgentNave source supports Windows, macOS, and Linux. Install `uv` and Git. Set
 `AGENTNAVE_RELEASE` to a chosen published tag that supports the target platform, and use the same
-value for the Skill in step 4. The paired release for this version is `v1.20.0`, which supports
+value for the Skill in step 4. The paired release for this version is `v1.20.1`, which supports
 Windows, macOS, and Linux.
 
 Inspect the current installation before running an install command:
@@ -698,9 +698,9 @@ Use this paired procedure for repair and rollback too. Host registrations retain
 launcher path. Recheck configuration and restart after changes. There is no cross-host
 transaction or automatic host configuration update.
 
-### Upgrading to v1.20.0
+### Upgrading to v1.20.1
 
-v1.20.0 removes chat from the tray: new, resumed and handed-over CLI chat
+v1.20.1 removes chat from the tray: new, resumed and handed-over CLI chat
 terminals, the Bot coaching terminal, the steward and its proposals, sending in Bot rooms, team
 rosters and multi-level dispatch. Account sign-in terminals, `start_bot`, `start_agent`, memory
 import, ordinary meetings and workspace handover stay. Old room history and the steward's assets
@@ -716,7 +716,7 @@ may interrupt tasks and lose unsaved output; later versions show only the interr
 saved history, and never write back, restore or re-dispatch those calls.
 
 After wrapping up, update in the App or replace it and reconnect every host. A manual
-installation reinstalls the runtime from `@v1.20.0`, replaces the full `agentnave-manager` and
+installation reinstalls the runtime from `@v1.20.1`, replaces the full `agentnave-manager` and
 `agentnave-review` Skill directories and reconnects MCP. `agentnave.db` stays at schema v6 and
 `mail.db` at v1.
 
@@ -726,7 +726,7 @@ but record no new experience; an installation without the App has no tray to per
 v1.19.1 and older cannot read a v3 file, and the original specialist folders kept after the
 upgrade are not up-to-date copies to restore on rollback.
 
-See the [v1.20.0 release notes](releases/v1.20.0.md) for the behavior changes.
+See the [v1.20.1 release notes](releases/v1.20.1.md) for the behavior changes.
 
 ### Upgrading to v1.19.1
 
@@ -753,7 +753,6 @@ Update or replace the App and reconnect hosts as prompted. This release keeps `a
 
 Upgrading from v1.17 or earlier still requires the applicable earlier upgrade instructions, including the `agentnave.db` v4-to-v6 migration in [v1.18.0](releases/v1.18.0.md), plus [v1.17.0](releases/v1.17.0.md), [v1.16.0](releases/v1.16.0.md), [v1.14.0](releases/v1.14.0.md) and [v1.13.0](releases/v1.13.0.md).
 
-See [v1.19.1 release notes](releases/v1.19.1.md). Earlier upgrade instructions remain in [v1.19.0](releases/v1.19.0.md).
 
 ## Uninstall
 
