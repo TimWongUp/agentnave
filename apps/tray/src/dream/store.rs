@@ -353,9 +353,12 @@ pub(crate) fn write_last(
     crate::data_files::write_atomic(root, RUNS_FILE, &runs)
 }
 
-/// Record a finished run: actual changes update both `last` and `last_effective`; errors/conflicts
-/// update `last` while preserving `last_effective`; clean no-change runs never overwrite a useful
-/// previous result (and restore `last` from `last_effective` if a prior error was resolved).
+/// Record a finished run:
+/// - Actual changes update both `last` and `last_effective`.
+/// - Errors/conflicts/unknown items update `last` while preserving `last_effective`.
+/// - Clean automatic empty-plan polls do nothing (never wash away `last` or wipe an error).
+/// - Runs that actually executed (or manual runs, even with an empty plan) update `last`
+///   without overwriting `last_effective`, so the user can see the latest run had no changes.
 pub(crate) fn write_settled(root: &Path, settled: &Value) -> Result<(), String> {
     let _lock = runs_lock();
     let mut runs = read_runs(root).unwrap_or_else(
@@ -367,20 +370,14 @@ pub(crate) fn write_settled(root: &Path, settled: &Value) -> Result<(), String> 
     } else if has_problem(settled) {
         runs["last"] = settled.clone();
     } else {
-        // Clean no-change run: preserve any useful previous result and clear stale errors.
-        let effective = runs["last_effective"].clone();
-        if !effective.is_null() {
-            if runs["last"] == effective {
-                return Ok(());
-            }
-            runs["last"] = effective;
-        } else if runs["last"].is_null() {
-            return Ok(());
-        } else if runs["last"]["state"] == "running" || has_problem(&runs["last"]) {
-            runs["last"] = Value::Null;
-        } else {
+        let is_auto_empty = settled["trigger"] == "auto"
+            && settled["items"]
+                .as_array()
+                .is_none_or(|items| items.is_empty());
+        if is_auto_empty {
             return Ok(());
         }
+        runs["last"] = settled.clone();
     }
     crate::data_files::write_atomic(root, RUNS_FILE, &runs)
 }

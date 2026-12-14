@@ -239,11 +239,29 @@ fn empty_plan_and_no_change_runs_preserve_last_useful_result_while_errors_stay_v
     assert_eq!(runs["last"], err_rec);
     assert_eq!(runs["last_effective"], effective);
 
-    // 4. Once the next check succeeds cleanly (even with empty plan), `last` restores `last_effective`.
-    let fake_recover = Fake::new(vec![Ok(json!({"items": []}))]);
-    run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 0), &fake_recover);
+    // 4. An automatic empty-plan poll does NOT wipe out the prior error or overwrite `last_effective`.
+    let fake_auto_empty = Fake::new(vec![Ok(json!({"items": []}))]);
+    run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 0), &fake_auto_empty);
     let runs = store::read_runs(temp.path()).unwrap();
-    assert_eq!(runs["last"], effective);
+    assert_eq!(runs["last"], err_rec);
+    assert_eq!(runs["last_effective"], effective);
+
+    // 5. A manual run with empty plan records `last` (no new items) while keeping `last_effective`.
+    let fake_manual_empty = Fake::new(vec![Ok(json!({"items": []}))]);
+    let manual_empty = run::run(&job(temp.path(), 0, 0), &fake_manual_empty);
+    assert_eq!(manual_empty["trigger"], "manual");
+    let runs = store::read_runs(temp.path()).unwrap();
+    assert_eq!(runs["last"], manual_empty);
+    assert_eq!(runs["last_effective"], effective);
+
+    // 6. An auto run that actually executes items with no changes updates `last` while keeping `last_effective`.
+    let fake_auto_nochange = Fake::new(vec![
+        Ok(json!({"items": [{"bot": null, "scope": "general"}]})),
+        Ok(json!({"status": "completed", "summary": "通用记忆 2026-12-14：1 个来源，没有改动。"})),
+    ]);
+    let auto_nochange = run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 0), &fake_auto_nochange);
+    let runs = store::read_runs(temp.path()).unwrap();
+    assert_eq!(runs["last"], auto_nochange);
     assert_eq!(runs["last_effective"], effective);
 }
 

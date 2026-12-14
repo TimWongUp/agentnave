@@ -418,15 +418,33 @@ test("memory-dream shows only auto toggle, model controls, last change summary +
   assert.equal(harness.byClass("dream-records-btn")[0].attrs["aria-expanded"], "true");
   const panel = harness.byClass("dream-records-panel")[0];
   assert.ok(panel);
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
   const entries = harness.byClass("dream-record-entry");
   assert.equal(entries.length, 2);
-  assert.match(entries[0].textContent, /自动 · 失败/);
-  assert.match(entries[0].textContent, /服务不可用/);
-  assert.match(entries[1].textContent, /自动 · 有变化/);
-  assert.match(entries[1].textContent, /通用记忆：work\.md \+2\/-0/);
-  assert.match(entries[1].textContent, /视频制作师：新增方法 1 条/);
-  assert.doesNotMatch(panel.textContent, /scope=p-/);
-  assert.doesNotMatch(panel.textContent, /\/Users\//);
+  assert.match(textOf(entries[0]), /自动 · 失败/);
+  assert.match(textOf(entries[0]), /服务不可用/);
+  assert.match(textOf(entries[1]), /自动 · 有变化/);
+  assert.match(textOf(entries[1]), /通用记忆：work\.md \+2\/-0/);
+  assert.match(textOf(entries[1]), /视频制作师：新增方法 1 条/);
+  assert.doesNotMatch(textOf(panel), /scope=p-/);
+  assert.doesNotMatch(textOf(panel), /\/Users\//);
+
+  // Manual empty-plan run shows "手动 · 无变化" in records while main row still keeps last_effective.
+  harness.setState({
+    schedule: { version: 1, enabled: false, seat: "seat-a" },
+    seats: [{ id: "seat-a", label: "工位 A" }],
+    running: false,
+    error: null,
+    names: { video: "视频制作师" },
+    last: { day: "2026-12-14", trigger: "manual", state: "finished", error: null, items: [] },
+    last_effective: effective,
+  });
+  await harness.context.window.AgentNaveMemoryDream.load();
+  assert.match(harness.byClass("dream-last")[0].textContent, /2026-12-13 · 通用记忆：work\.md \+2\/-0/);
+  const updatedEntries = harness.byClass("dream-record-entry");
+  assert.equal(updatedEntries.length, 2);
+  assert.match(textOf(updatedEntries[0]), /手动 · 无变化/);
+  assert.match(textOf(updatedEntries[0]), /没有新增需要整理的内容/);
 
   // Clicking again collapses the records panel.
   harness.byClass("dream-records-btn")[0].listeners.click[0]();
@@ -437,7 +455,7 @@ test("memory-dream shows only auto toggle, model controls, last change summary +
   assert.ok(fold);
   assert.equal(fold.tagName, "DETAILS");
   assert.equal(fold.findAll((n) => n.className === "dream-run-btn").length, 1);
-  assert.doesNotMatch(fold.textContent, /手动触发一次/);
+  assert.doesNotMatch(textOf(fold), /手动触发一次/);
 });
 
 function createDreamHarness({ state, settings = {}, lang = "zh", onLoad = null }) {

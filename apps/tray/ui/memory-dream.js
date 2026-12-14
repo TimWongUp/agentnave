@@ -518,9 +518,17 @@
         if (rec.error) {
           lines.push(h("div.dream-record-line.is-bad", {}, sanitizeText(rec.error)));
         } else {
-          const items = (Array.isArray(rec.items) ? rec.items : []).filter((i) => isChangedItem(i) || isProblemItem(i));
-          for (const item of items) {
-            lines.push(h(`div.dream-record-line${isProblemItem(item) ? ".is-bad" : ""}`, {}, formatChangedItem(item)));
+          const allItems = Array.isArray(rec.items) ? rec.items : [];
+          const items = allItems.filter((i) => isChangedItem(i) || isProblemItem(i));
+          if (items.length) {
+            for (const item of items) {
+              lines.push(h(`div.dream-record-line${isProblemItem(item) ? ".is-bad" : ""}`, {}, formatChangedItem(item)));
+            }
+          } else if (rec.state === "finished") {
+            const msg = allItems.length === 0
+              ? L("没有新增需要整理的内容", "No new sources to organize")
+              : L("本次整理无内容变化", "No changes in this run");
+            lines.push(h("div.dream-record-line.s-muted", {}, msg));
           }
         }
         return h("div.dream-record-entry", {},
