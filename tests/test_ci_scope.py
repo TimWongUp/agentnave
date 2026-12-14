@@ -137,6 +137,16 @@ def test_every_platform_branch_outside_full_paths_is_mapped() -> None:
     assert not unmapped
 
 
+@pytest.mark.parametrize("test", sorted(ci_scope.PLATFORM_TESTS))
+def test_changing_a_mapped_platform_test_alone_runs_it_on_every_platform(test: str) -> None:
+    result = plan(("M", test))
+    assert (result["python_os"], result["linux_tests"], result["platform_tests"]) == (
+        ALL,
+        test,
+        test,
+    )
+
+
 @pytest.mark.parametrize(
     "changes",
     [

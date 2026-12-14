@@ -146,10 +146,12 @@ SCRIPT_TESTS = {
     "scripts/sync_skills.py": ("tests/test_skill_sync.py",),
     "scripts/real_suite.py": ("tests/test_contracts.py",),
 }
+# Tests that exercise platform branches; a change to one runs it on macOS and Windows too.
+PLATFORM_TESTS = {test for tests in PLATFORM_CODE.values() for test in tests}
 # Removing or renaming any of these files must update this script, so it runs everything.
 MAPPED = {
     *PLATFORM_CODE,
-    *(test for tests in PLATFORM_CODE.values() for test in tests),
+    *PLATFORM_TESTS,
     *SCRIPT_TESTS,
     *(test for tests in SCRIPT_TESTS.values() for test in tests),
     *CONTRACT_TESTS,
@@ -241,7 +243,9 @@ def classify(status: str, path: str, plan: Plan) -> None:
             plan.linux_all = True  # not in this checkout: run everything rather than guess
         elif status != "D":
             plan.linux_tests.add(path)
-            if PLATFORM_MARK.search((ROOT / path).read_text(encoding="utf-8")):
+            if path in PLATFORM_TESTS or PLATFORM_MARK.search(
+                (ROOT / path).read_text(encoding="utf-8")
+            ):
                 plan.platform_tests.add(path)
     elif path.startswith(("scripts/", "tests/")) and path.endswith(".py"):
         if status not in "AM":
