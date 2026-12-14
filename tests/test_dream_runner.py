@@ -369,7 +369,13 @@ async def test_dream_run_happy_path_duplicate_and_new_turn(
         assert inv_payload["restart_safe"] is True
         assert inv_payload.get("blockers", []) == []
 
-        # Repeating the same day with identical sources is skipped without calling the CLI again.
+        # Repeating the same day after assistant/tool output grows the JSONL file (same last user
+        # message timestamp) must NOT change revision or invoke the model again.
+        session_file.write_text(
+            '{"role":"user","text":"机密原文"}\n'
+            '{"role":"assistant","text":"长回复与工具日志，文件变大但没有新用户消息"}\n',
+            encoding="utf-8",
+        )
         dup = await client.call_tool(
             "bot_memory_action",
             {

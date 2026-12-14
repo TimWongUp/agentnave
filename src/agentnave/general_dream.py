@@ -382,7 +382,17 @@ def _is_source_processed(state: _GeneralState, source: Source) -> bool:
     entry = state["processed"].get(_base_source_id(source.id))
     if entry is None:
         return False
-    return entry["source_id"] == source.id and entry["fingerprint"] == _source_fingerprint(source)
+    if entry["source_id"] == source.id and entry["fingerprint"] == _source_fingerprint(source):
+        return True
+    # Backward compatibility with pre-fix general-state.json entries whose revision suffix
+    # hashed file size: if the same revisioned session already completed at the exact same
+    # user-message timestamp (and is not an mtime-fallback source), treat it as processed.
+    return (
+        _REVISION_SUFFIX.match(entry["source_id"]) is not None
+        and _REVISION_SUFFIX.match(source.id) is not None
+        and entry["time"] == source.time
+        and '"time_source":"mtime"' not in (source.locator or "")
+    )
 
 
 def _filter_unprocessed(

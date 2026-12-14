@@ -182,14 +182,28 @@ def load_dream_skill() -> str:
     raise ToolError("未找到内置的 agentnave-dream Skill 文件。")
 
 
-def _source_revision(raw_path: str, raw_time: str, locator: str | None, has_table: bool) -> str:
-    """Short revision fingerprint so new turns on the same day produce a distinct source id."""
+def _source_revision(
+    raw_path: str,
+    raw_time: str,
+    locator: str | None,
+    has_table: bool,
+    *,
+    use_file_size: bool = False,
+) -> str:
+    """Short revision fingerprint so new user turns produce a distinct source id.
+
+    Sources with a reliable user-message timestamp (`use_file_size=False`) hash `raw_time`
+    (plus DB locator when applicable) without file size, so assistant/tool output appended
+    after the last user message never triggers a redundant model run. Sources without a
+    reliable per-message timestamp (`use_file_size=True`, e.g. mtime-only fallback) still
+    include file size so changes are not silently missed.
+    """
     parts = [raw_time]
     suffix = Path(raw_path).suffix.lower()
     if has_table or suffix in _DB_SUFFIXES:
         if locator:
             parts.append(locator)
-    else:
+    elif use_file_size:
         try:
             info = os.stat(raw_path)
             if stat.S_ISREG(info.st_mode):
@@ -225,7 +239,10 @@ def adapt_general_sources(raw_sources: Sequence[Mapping[str, object]]) -> list[d
         if extras:
             encoded = json.dumps(extras, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             locator = encoded[:_MAX_LOCATOR_CHARS]
-        revision = _source_revision(path, moment, locator, "table" in extras)
+        use_file_size = not moment or extras.get("time_source") == "mtime"
+        revision = _source_revision(
+            path, moment, locator, "table" in extras, use_file_size=use_file_size
+        )
         source_id = _revisioned_source_id(base_id, revision)
         if source_id in seen:
             continue

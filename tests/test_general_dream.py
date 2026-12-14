@@ -307,8 +307,8 @@ def test_per_session_incremental_skips_unchanged_and_reruns_modified(
     assert unprocessed_sources(data, DAY, [s_a1, s_b1]) == ()
     assert _plan(data, memory, [s_a1, s_b1]).state == "no_new_sources"
 
-    # New revision of session A is processed incrementally without resending B.
-    s_a2 = _source("claude:a@33333333")
+    # New turn of session A (newer user timestamp) is processed incrementally without resending B.
+    s_a2 = {**_source("claude:a@33333333"), "time": f"{DAY}T15:00:00Z"}
     p4 = _plan(data, memory, [s_a2, s_b1])
     assert p4.state == "ready"
     assert [s.id for s in p4.sources] == ["claude:a@33333333"]
@@ -321,6 +321,34 @@ def test_legacy_batch_marker_compatibility_without_state_file(data: Path, memory
     # Simulate upgrading from an older version that only had general-<day>.json.
     (data / "dreams" / "general-state.json").unlink()
     assert _plan(data, memory, [s1]).state == "no_new_sources"
+
+
+def test_state_compat_with_old_file_size_revision_and_mtime_fallback(
+    data: Path, memory: Path
+) -> None:
+    # Existing general-state.json entry from pre-fix build (old st_size-hashed suffix).
+    old = _source("codex:sess-1@d95b38a5")
+    finish(_plan(data, memory, [old]), now=WHEN)
+
+    # Same user timestamp with new revision hash (without st_size) -> still treated as processed.
+    same_turn = {**_source("codex:sess-1@a1b2c3d4")}
+    assert _plan(data, memory, [same_turn]).state == "no_new_sources"
+
+    # New user timestamp -> must run!
+    next_turn = {**_source("codex:sess-1@e5f60718"), "time": f"{DAY}T12:00:00+08:00"}
+    assert _plan(data, memory, [next_turn]).state == "ready"
+
+    # mtime-fallback source changing revision within the same timestamp is NOT ignored.
+    mtime_old = {
+        **_source("grok:g1@11111111"),
+        "locator": '{"time_source":"mtime"}',
+    }
+    finish(_plan(data, memory, [mtime_old]), now=WHEN)
+    mtime_grown = {
+        **_source("grok:g1@22222222"),
+        "locator": '{"time_source":"mtime"}',
+    }
+    assert _plan(data, memory, [mtime_grown]).state == "ready"
 
 
 def test_failed_run_records_failure_and_reruns(data: Path, memory: Path) -> None:

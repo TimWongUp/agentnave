@@ -1137,7 +1137,13 @@ def _inspect_codex_file(path: Path, ctx: _ScanCtx) -> dict[str, object] | None:
         mtime = ctx.on_day(_file_mtime(path))
         if mtime is not None and not ctx.is_excluded("codex", session_id):
             return ctx.item(
-                f"codex:{session_id}", path, "codex", "unknown", mtime, session_id=session_id
+                f"codex:{session_id}",
+                path,
+                "codex",
+                "unknown",
+                mtime,
+                session_id=session_id,
+                time_source="mtime",
             )
         return None
     cwd, source_kind, latest = None, None, None
@@ -1293,7 +1299,7 @@ def _scan_buddy_projects(
     return out
 
 
-def _grok_day_ts(session_dir: Path, chat_path: Path, ctx: _ScanCtx) -> datetime | None:
+def _grok_day_ts(session_dir: Path, chat_path: Path, ctx: _ScanCtx) -> tuple[datetime | None, bool]:
     updates = session_dir / "updates.jsonl"
     if (
         updates.is_file()
@@ -1307,8 +1313,8 @@ def _grok_day_ts(session_dir: Path, chat_path: Path, ctx: _ScanCtx) -> datetime 
             ) is not None:
                 latest = _newer(latest, moment)
         if latest is not None:
-            return latest
-    return ctx.on_day(_file_mtime(chat_path))
+            return latest, False
+    return ctx.on_day(_file_mtime(chat_path)), True
 
 
 def _scan_grok_sessions(sessions_dir: Path, ctx: _ScanCtx) -> list[dict[str, object]]:
@@ -1325,7 +1331,8 @@ def _scan_grok_sessions(sessions_dir: Path, ctx: _ScanCtx) -> list[dict[str, obj
             "parent_session_id"
         ):
             continue
-        if (day_ts := _grok_day_ts(session_dir, chat_path, ctx)) is None:
+        day_ts, from_mtime = _grok_day_ts(session_dir, chat_path, ctx)
+        if day_ts is None:
             continue
         if (lines := _iter_jsonl(chat_path)) is None:
             continue
@@ -1345,6 +1352,7 @@ def _scan_grok_sessions(sessions_dir: Path, ctx: _ScanCtx) -> list[dict[str, obj
                     day_ts,
                     session_id=session_id,
                     cwd=cwd if isinstance(cwd, str) else None,
+                    time_source="mtime" if from_mtime else None,
                 )
             )
     return out
@@ -1430,6 +1438,7 @@ def _scan_deepseek_sessions(sessions_dir: Path, ctx: _ScanCtx) -> list[dict[str,
                         "unknown",
                         mtime,
                         session_id=session_id,
+                        time_source="mtime",
                     )
                 )
             continue
