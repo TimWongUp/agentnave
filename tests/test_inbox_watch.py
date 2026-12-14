@@ -299,6 +299,8 @@ def test_watch_already_watching_locks_per_boss_and_releases_on_exit(tmp_path: Pa
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX read-only flock and directory permissions")
 def test_watch_readonly_inbox_mutex_without_writing_or_unlinking(tmp_path: Path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("POSIX read-only flock and directory permissions")
     pid = os.getpid()
     started = read_process_started(pid)
     boss = "s-boss-ro"

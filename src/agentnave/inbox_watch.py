@@ -15,8 +15,9 @@ import signal
 import stat
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import IO, Literal, cast
+from typing import Literal, cast
 
 from agentnave.inbox_snapshot import watch_lock_path
 from agentnave.locks import lock_file, release_and_remove
@@ -189,9 +190,7 @@ def watch(
     """Wait until the boss's inbox has a ready event, finishes, expires, or loses its server."""
     snapshot_path = root / "inbox" / f"{pid}.json"
     lock_path = _lock_path(root, pid, boss_key)
-    readonly_fd: int | None = None
-    writable_handle: IO[bytes] | None = None
-
+    release: Callable[[], None]
     if os.name == "nt":
         # Preserve original Windows lock semantics.
         try:
@@ -203,6 +202,11 @@ def watch(
             return "already_watching"
         except OSError:
             return "watch_unavailable"
+
+        def _release_windows() -> None:
+            release_and_remove(writable_handle, lock_path)
+
+        release = _release_windows
     else:
         # POSIX: strictly read-only lock on the server-prepared fixed file; never write/create.
         lock_state, readonly_fd = _acquire_readonly_flock(lock_path)
@@ -225,6 +229,14 @@ def watch(
                     return "watch_unavailable"
                 return "all_done"
             return "watch_unavailable"
+        if readonly_fd is None:
+            return "watch_unavailable"
+        fd = readonly_fd
+
+        def _release_posix() -> None:
+            os.close(fd)
+
+        release = _release_posix
 
     deadline = time.monotonic() + max(0.0, timeout)
     poll = max(0.01, interval)
@@ -260,10 +272,7 @@ def watch(
                 return "expired"
             time.sleep(min(poll, remaining))
     finally:
-        if readonly_fd is not None:
-            os.close(readonly_fd)
-        if writable_handle is not None:
-            release_and_remove(writable_handle, lock_path)
+        release()
 
 
 def _terminate(signum: int, _frame: object) -> None:
