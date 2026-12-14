@@ -4,17 +4,7 @@ on:
   push:
     branches:
       - main
-    paths:
-      - "apps/tray/**"
-      - "src/agentnave/**"
-      - "skills/**"
-      - ".github/workflows/tray.yml"
   pull_request:
-    paths:
-      - "apps/tray/**"
-      - "src/agentnave/**"
-      - "skills/**"
-      - ".github/workflows/tray.yml"
 
 permissions:
   contents: read
@@ -25,8 +15,43 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  scope:
+    name: Choose checks
+    runs-on: ubuntu-latest
+    outputs:
+      tray: ${{ steps.scope.outputs.tray }}
+      node: ${{ steps.scope.outputs.node }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Choose checks from the changed paths
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/ci_scope.py --event "$EVENT" --base "$BASE_SHA" --head "$HEAD_SHA"
+
+  ui:
+    name: Tray UI / Node
+    needs: scope
+    if: needs.scope.outputs.node == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Test
+        run: |
+          node --version
+          node --test apps/tray/ui/tests/*.test.cjs
+
   check:
     name: Tray / macos-latest
+    needs: scope
+    if: needs.scope.outputs.tray == 'macos' || needs.scope.outputs.tray == 'all'
     runs-on: macos-latest
     defaults:
       run:
@@ -54,6 +79,9 @@ jobs:
 
   windows:
     name: Tray / windows-latest
+    needs: scope
+    # On main the pull request already ran the checks: only the installer build remains.
+    if: needs.scope.outputs.tray == 'all' || needs.scope.outputs.tray == 'build'
     runs-on: windows-latest
     defaults:
       run:
@@ -68,14 +96,16 @@ jobs:
         with:
           workspaces: apps/tray
       - name: Lint
+        if: needs.scope.outputs.tray == 'all'
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Lint (preview)
+        if: needs.scope.outputs.tray == 'all'
         env:
           AGENTNAVE_PREVIEW: "1"
           CARGO_TARGET_DIR: target/preview
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.scope.outputs.tray == 'all' }}
         run: cargo test --locked
       # Pull requests stop at tests; main still proves the installer builds.
       - name: Build installer
