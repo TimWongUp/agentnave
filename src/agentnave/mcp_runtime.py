@@ -123,9 +123,11 @@ from agentnave.wait_guidance import (
     WAIT_AGAIN,
     WAIT_NEXT,
     WAIT_SECONDS,
+    AgyWaitConfig,
     build_wait_guidance,
     claude_background_disabled,
     long_wait_enabled_for_host,
+    read_agy_wait_config,
     watch_host_cli_supported,
 )
 
@@ -194,10 +196,15 @@ INBOX_WAIT_SLICE_SECONDS = 2.0
 
 
 def long_wait_enabled() -> bool:
-    """1500s waits only where Claude Code backgrounds long calls: its terminal session
-    with background tasks enabled (ADR-0082, ADR-0114).
+    """1500s waits only where the host reliably backgrounds long calls and allows the window
+    (ADR-0082, ADR-0114).
     """
-    return long_wait_enabled_for_host(HOST)
+    return long_wait_enabled_for_host(
+        HOST,
+        watch_supported=watch_host_cli_supported,
+        agy_config=read_agy_wait_config,
+        t3_mode=current_t3_mode(HOST),
+    )
 
 
 def t3_active_mode() -> T3OrchestrationMode | None:
@@ -214,6 +221,7 @@ def wait_guidance(
     started_at = (
         ctx.request_context.lifespan_context.inbox_snapshot.started_at if ctx is not None else 0.0
     )
+    t3_mode = current_t3_mode(HOST)
     return build_wait_guidance(
         HOST,
         root=data_root(),
@@ -222,8 +230,10 @@ def wait_guidance(
         boss_key=boss_key,
         again=again,
         watch_supported=watch_host_cli_supported,
+        agy_config=read_agy_wait_config,
         # The command's quoting is only known to survive POSIX shells (ADR-0121).
-        t3_main=current_t3_mode(HOST) == "main" and sys.platform != "win32",
+        t3_main=t3_mode == "main" and sys.platform != "win32",
+        t3_mode=t3_mode,
         tasks=wait_tasks_active(),
     )
 
@@ -693,6 +703,7 @@ class _Server(MCPServer[Runtime]):
                     HOST.name == "antigravity"
                     and current_t3_mode(HOST) == "none"
                     and watch_host_cli_supported("antigravity")
+                    and read_agy_wait_config().background_always
                 ):
                     wait_seconds = cast(dict[str, Any], schema["properties"]["wait_seconds"])
                     wait_seconds["description"] = (
@@ -813,6 +824,7 @@ def build_mcp_instructions(
     t3_mode: T3Mode = "none",
     t3_preset: T3OrchestrationMode | None = None,
     watch_supported: Callable[[str], bool] = watch_host_cli_supported,
+    agy_config: Callable[[], AgyWaitConfig] = read_agy_wait_config,
 ) -> str:
     """Host-specific facts that are unavailable from tool schemas and receipts."""
     text = session_id_instructions(host)
@@ -823,7 +835,12 @@ def build_mcp_instructions(
     if orchestration_enabled(host):
         # Hosts run a non-read-only tool's calls in turn, so a separate dispatch never waits
         # (ADR-0131).
-        if t3_mode == "none" and host.name == "antigravity" and watch_supported("antigravity"):
+        if (
+            t3_mode == "none"
+            and host.name == "antigravity"
+            and watch_supported("antigravity")
+            and agy_config().background_always
+        ):
             text += _AGY_SEPARATE_DISPATCH
         else:
             text += _SEPARATE_DISPATCH

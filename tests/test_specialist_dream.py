@@ -920,3 +920,115 @@ def test_specialist_line_diff_handles_duplicate_lines() -> None:
     added, removed = specialist_dream._line_diff("a\na\n", "a\n")  # pyright: ignore[reportPrivateUsage]
     assert added == []
     assert removed == ["a"]
+
+
+def test_prepare_prompt_matches_parser_contract_and_keeps_strict_validation(
+    tmp_path: Path,
+) -> None:
+    data_root, _, bots = _make_v3_env(tmp_path, ("designer",))
+    bot = bots["designer"]
+    scope = _seed_project(
+        bot,
+        "/repos/alpha/.git",
+        "/repos/alpha",
+        [
+            ("2026-12-13", "f-11111111", "task:t-1", "Verify JSON schema before publishing"),
+            ("2026-12-14", "f-22222222", "review:r-2", "Schema verification caught field mismatch"),
+        ],
+    )
+    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prepared is not None
+    prompt = prepared.prompt
+
+    # Prompt specifies exact top-level envelope and single canonical format per action.
+    assert (
+        f'{{"bot":"{bot.id}","scope":"{scope}",'
+        f'"expected_methods_sha":"{prepared.snapshot.methods_sha}",'
+        f'"expected_logs_sha":"{prepared.snapshot.project_logs_sha}","proposals":[...]}}'
+    ) in prompt
+    assert f'"sources":["{scope}/<fact_id>"]' in prompt
+    assert f'"sources":["{scope}/<fact_id_1>","{scope}/<fact_id_2>"]' in prompt
+    assert '{"scope":' not in prompt
+    assert '"action":"keep_in_log"' in prompt
+    assert '"action":"promote","text":"' in prompt
+    assert '"action":"retract","method_id":"m-xxxxxxxx"' in prompt
+    assert "不要把 `[src:...]` 放进 `sources`" in prompt
+    assert "切勿为了凑数机械提炼" in prompt
+    assert "项目日志保留与可迁移方法严格分开" in prompt
+
+    # Payloads following the prompt's minimal structures pass validation cleanly;
+    # the previously observed malformed promote shape remains strictly rejected.
+    result = finish_specialist_dream(
+        bot,
+        prepared,
+        _envelope(
+            prepared,
+            [
+                {
+                    "action": "promote",
+                    "title": "Schema check",
+                    "method": "Verify JSON schema before publishing",
+                    "applicability": "Structured tool outputs",
+                    "evidence": "multi-source:t1-r2",
+                    "sources": ["src:task:t-1", "src:review:r-2"],
+                    "observation_ids": ["f-11111111", "f-22222222"],
+                },
+                {
+                    "action": "promote",
+                    "text": "Validate structured JSON outputs against the parser schema before release.",
+                    "applicability": "Structured JSON tool outputs",
+                    "evidence": "multi-source:t1-r2",
+                    "sources": [f"{scope}/f-11111111", f"{scope}/f-22222222"],
+                },
+                {
+                    "action": "keep_in_log",
+                    "sources": [f"{scope}/f-11111111"],
+                    "reason": "project-specific context stays in log",
+                },
+            ],
+        ),
+        data_root=data_root,
+        now=NOW,
+    )
+    assert result.status == "completed"
+    assert result.promoted == 1
+    assert result.kept_in_log == 1
+    assert result.rejected == 1
+    assert result.rejected_reasons == ("invalid_source_format",)
+
+    # Retract minimal structure from prompt also round-trips cleanly.
+    methods_raw = (bot.local_dir() / "methods.md").read_text(encoding="utf-8")
+    m_match = _METHOD_RE.search(methods_raw)
+    assert m_match is not None
+    method_id = m_match[2]
+    log_path = bot.local_dir() / "projects" / scope / "logs" / "2026-12.md"
+    write_file(
+        log_path,
+        (
+            log_path.read_text(encoding="utf-8")
+            + "- [2026-12-15] [f-33333333] [src:review:r-3] Automated contract gate supersedes manual check\n"
+        ).encode("utf-8"),
+    )
+    prepared2 = prepare_specialist_dream(bot, scope, day="2026-12-15", data_root=data_root)
+    assert prepared2 is not None
+    result2 = finish_specialist_dream(
+        bot,
+        prepared2,
+        _envelope(
+            prepared2,
+            [
+                {
+                    "action": "retract",
+                    "method_id": method_id,
+                    "reason": "outdated",
+                    "evidence": "review:r-3",
+                    "sources": [f"{scope}/f-33333333"],
+                }
+            ],
+        ),
+        data_root=data_root,
+        now=NOW,
+    )
+    assert result2.status == "completed"
+    assert result2.retracted == 1
+    assert result2.rejected == 0

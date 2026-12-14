@@ -3,7 +3,7 @@
 - 状态：部分修订
 - 日期：2026-11-12
 - 由 [ADR-0131](0131-wait-as-mcp-task.md) 修订：支持 MCP Tasks 的连接上省略 `wait_seconds` 不再等 1500 秒，而是转为等待任务。
-- 长等待判据加上「未关闭后台任务」，由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订。
+- 长等待判据加上「未关闭后台任务」（含 `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS<=0`），并扩展到确认开启 `tools.wait.background="always"` 且 `timeoutSeconds` 足够的非 T3 交互 `agy` CLI（`start_agent(wait=true)` 与 `run_round` 仍保持 270 秒），由 [ADR-0114](0114-tui-runtime-like-a-user.md)（含 2026-12-14 修订）修订。
 - 修订 [ADR-0077](0077-claude-long-wait.md) 中「保留默认 270 秒，1500 秒须显式传入」一条；适用范围仍按 [ADR-0082](0082-claude-long-wait-terminal-only.md)。
 
 ADR-0077 让 1500 秒窗口只在显式传 `wait_seconds=1500` 时生效，省略仍是 270 秒。实际使用中 boss 常按工具说明和 Skill 正文省略该参数：两个各跑约 16 分钟的任务用了 5 次 `wait`，其中 3 次只是 270 秒窗口到期，每次都重新经过 Claude Code 的两分钟后台阈值并唤醒一轮模型。用哪个窗口取决于宿主能力，服务已经能判断，不该由 boss 逐次选择。

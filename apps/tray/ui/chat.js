@@ -827,15 +827,22 @@ async function refresh() {
     }
     el.banner.hidden = true;
     await ChatTerminal.refresh();
-    const bots = typeof ChatBotRooms !== "undefined" ? ChatBotRooms : null;
-    await bots?.refresh();
-    const groups = bots ? bots.agents(chats.groups) : chats.groups;
+    const allGroups = chats.groups || [];
+    const botRoomGroups = new Set(allGroups.filter((g) => g.host === "bot-room").map((g) => g.group));
+    const groups = allGroups.filter((g) => g.host !== "bot-room");
     state.projects = chats.projects || [];
     state.sidebar = typeof ChatGroups !== "undefined" && ChatGroups.normalizeSidebar
       ? ChatGroups.normalizeSidebar(chats.sidebar)
       : (chats.sidebar || null);
     state.groupsData = [...groups, ...ChatTerminal.pending()];
     state.groupsLoaded = true;
+    if (state.selected && botRoomGroups.has(state.selected)) {
+      state.selected = null;
+      state.hashKey = null;
+      state.auto = !narrow.matches;
+      history.replaceState({}, "", href("/chat/"));
+      if (narrow.matches) el.app.dataset.view = "list";
+    }
     const followed = ChatTerminal.follow(state.selected);
     if (followed !== state.selected) {
       state.selected = followed;
@@ -848,7 +855,7 @@ async function refresh() {
     )
       state.selected = state.groupsData[0]?.group ?? null;
     if (!narrow.matches && state.selected) el.app.dataset.view = "chat";
-    const listKey = JSON.stringify([state.groupsData, state.projects, state.sidebar, state.selected, tickOf(), document.documentElement.lang, bots?.listKey()]);
+    const listKey = JSON.stringify([state.groupsData, state.projects, state.sidebar, state.selected, tickOf(), document.documentElement.lang]);
     if (listKey !== state.listKey) {
       state.listKey = listKey;
       renderList();
@@ -856,13 +863,6 @@ async function refresh() {
     if (typeof ChatGit !== "undefined") {
       ChatGit.observe?.(state.groupsData, ChatTerminal.all?.() || [], state.selected);
     }
-    const botRoom = bots?.roomIdOf(state.selected);
-    if (botRoom != null) {
-      await bots.show(botRoom);
-      state.ready = true;
-      return;
-    }
-    bots?.leave();
     if (!state.selected) {
       showBlank(groups.length ? "pick" : "nogroups");
       return;
@@ -878,6 +878,19 @@ async function refresh() {
       chat = await loadOffice(selected, focus);
       if (selected !== state.selected || hashKey !== state.hashKey) {
         state.again = true;
+        return;
+      }
+      if (chat.host === "bot-room") {
+        state.selected = narrow.matches ? null : (state.groupsData[0]?.group ?? null);
+        state.hashKey = null;
+        state.auto = !narrow.matches;
+        state.loaded = null;
+        state.chat = null;
+        state.chatKey = null;
+        el.app.dataset.view = !narrow.matches && state.selected ? "chat" : "list";
+        history.replaceState({}, "", href("/chat/"));
+        if (state.selected) state.again = true;
+        else showBlank(groups.length ? "pick" : "nogroups");
         return;
       }
     } catch (e) {

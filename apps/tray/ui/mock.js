@@ -1041,29 +1041,21 @@ All checks passed!
   }
 
   // ---------------------------------------------------------------- bots (ADR-0144)
-  // Kept in sessionStorage so a room made on the settings page is there when the office opens.
+  // Kept in sessionStorage so specialist edits persist across preview reloads.
   // &noclean drops the clean accounts; &preview refuses every bot write like a preview build.
   const BOT_STORE = "agentnave.mock.bots.v2";
-  const BOT_WORKSPACE = "s-b0700000000000000000000000000001";
-  const minutesAgo = (n) => new Date(Date.now() - n * 60000).toISOString();
   const seedBots = () => {
     const bot = (id, name, provider, account, model, persona, extra = {}) => ({
       id, name, description: persona, provider, account, model, effort: "high", dir: `/Users/preview/.agentnave-bots/${id}`,
       profile_limit_bytes: 4096, log_window_bytes: 4096, references: [], persona_filename: provider === "claude" ? "CLAUDE.md" : "AGENTS.md",
       persona_text: `# ${persona}\n`, dir_exists: true, ...extra,
     });
-    const message = (conversation, n, kind, seat, text, at) => ({ id: `${conversation}:entry:${n}`, conversation, kind, seat, text, time: minutesAgo(at) });
     return {
       bots: [
         bot("reviewer", WORST ? "Aleksandra Wiśniewska-Kowalczyk" : "老王", "claude", "c1", "claude-opus-5-5", WORST ? "严格的代码评审员，只看真实缺陷，不接受没有复现步骤的猜测，也不接受只改文案的整改，每条意见都要带文件名和行号并说明失败场景" : "严格的代码评审员，只看真实缺陷"),
         bot("coder", WORST ? "J" : "小码", "codex", "a3", "gpt-6.1-sol", "动手快的实现者"),
         // From before ADR-0153: kept for its history and assets only.
         bot("steward", "总管", "claude", "c1", "claude-opus-5-5", "引导建 Bot 并转交任务"),
-      ],
-      rooms: [
-        { id: "dm-reviewer", kind: "direct", title: "老王", bots: ["reviewer"], lead_bot: null, cwd: null, conversation_id: "bot-conv-dm" },
-        { id: "squad", kind: "group", title: WORST ? "发版前最后一轮跨平台安装包与更新清单核对小队（macOS 与 Windows 同步）" : "发版小队", bots: ["reviewer", "coder", "tester"], lead_bot: "reviewer", cwd: "/work/app", conversation_id: "bot-conv-squad" },
-        { id: "dm-steward", kind: "direct", title: "总管", bots: ["steward"], lead_bot: null, cwd: null, conversation_id: "bot-conv-steward" },
       ],
       memory: {
         reviewer: {
@@ -1075,16 +1067,6 @@ All checks passed!
         },
         coder: { profile: "", facts: [] },
       },
-      messages: [
-        message("bot-conv-dm", 0, "prompt", null, "帮我看下今天的改动", 25),
-        message("bot-conv-dm", 1, "reply", "reviewer", "看过了。**没有阻断问题**，建议补一个失败路径的测试。", 23),
-        message("bot-conv-squad", 0, "prompt", null, "@all 这版能发吗？", 12),
-        message("bot-conv-squad", 1, "reply", "reviewer", "还差一处回归没验证。", 11),
-        message("bot-conv-squad", 2, "prompt", null, "@reviewer @coder 一起过一遍", 2),
-        message("bot-conv-squad", 3, "reply", "tester", "（已删除的成员）回归已补上。", 1),
-        message("bot-conv-steward", 0, "prompt", null, "帮我建一个写文档的 Bot", 40),
-        message("bot-conv-steward", 1, "reply", "steward", "已提出新建 Bot 提议，请在卡片里确认。", 39),
-      ],
     };
   };
   let mockBots = null;
@@ -1100,40 +1082,8 @@ All checks passed!
     ],
     models_by_provider: { claude: ["claude-opus-5-5", "claude-sonnet-5-5"], codex: ["gpt-6.1-sol", "gpt-5.4-turbo"], antigravity: ["gemini-4-argon-high"] },
     bots: mockBots.bots,
-    rooms: mockBots.rooms,
+    rooms: [],
   });
-
-  function botChats() {
-    return mockBots.rooms.filter((room) => room.conversation_id).map((room, index) => ({
-      group: `${BOT_WORKSPACE.slice(0, -2)}${String(index + 1).padStart(2, "0")}`, host: "bot-room", app: null, label: "Bot", color: 0, live: false,
-      status: "idle", updated: new Date().toISOString(), title: room.title, display_title: room.title, title_id: room.conversation_id,
-      conversations: 1, preview: "", desks_count: room.bots.length, rooms_count: 1, isolated_count: 0, project_key: "other", boss_key: "bot-room|Bot",
-    }));
-  }
-
-  function botChat(group) {
-    const row = botChats().find((g) => g.group === group);
-    if (!row) return null;
-    const room = mockBots.rooms.find((r) => r.conversation_id === row.title_id);
-    const conversation = room.conversation_id;
-    const desk = (id) => `seat:${conversation}:${id}`;
-    const who = (id) => {
-      // A member deleted since speaks under the id it had.
-      const bot = mockBots.bots.find((b) => b.id === id) || { provider: "claude", model: "claude-sonnet-5-5", name: id };
-      return { role: "member", provider: bot.provider, model: bot.model, identity: { provider: bot.provider, cli: AN.cliName(bot.provider), model: bot.model, model_short: bot.model, model_source: "requested", role: bot.name, numbered: false } };
-    };
-    const message = (m) => ({
-      id: m.id, conversation, kind: m.kind, time: m.time, text: m.text, thread: { kind: "room", id: conversation }, visibility: "public", to: [],
-      speaker: m.seat ? who(m.seat) : { role: "manager" }, ...(m.seat ? { desk: desk(m.seat), status: "succeeded" } : {}),
-    });
-    return {
-      ...row, project: null, conversations: [{ id: conversation, title: room.title, mode: "show", status: "idle" }], members: [],
-      desks: room.bots.map((id) => ({ key: desk(id), provider: who(id).provider, model: who(id).model, identity: who(id).identity })),
-      optimized: { count: 0 },
-      rooms: [{ id: conversation, title: room.title, status: "idle", seats: room.bots.map((id) => ({ seat: id, desk: desk(id), bot: id })) }],
-      messages: mockBots.messages.filter((m) => m.conversation === conversation).map(message), isolated: [],
-    };
-  }
 
   function botFetch(path) {
     const url = new URL(path, "http://mock");
@@ -1160,7 +1110,7 @@ All checks passed!
     const memory = () => memoryOf(body.bot);
     // The rooms, steward and tuning terminal are gone since ADR-0153, as in the App.
     const RETIRED = ["/app/bots/steward/toggle", "/app/bots/terminal", "/app/bots/rooms/runtime", "/app/bots/rooms/save", "/app/bots/rooms/delete", "/app/bots/rooms/send", "/app/bots/rooms/cancel", "/app/bots/rooms/answer-prompt"];
-    if (RETIRED.includes(path)) throw Object.assign(new Error("托盘内的 Bot 房间、总管与调教终端已移除：请回到宿主聊天窗口交代工作，旧房间只能查看历史"), { status: 410 });
+    if (RETIRED.includes(path)) throw Object.assign(new Error("托盘内的 Bot 房间、总管与调教终端已移除：请回到宿主聊天窗口交代工作，历史记录仍保留在本地"), { status: 410 });
     const result = (() => {
       if (path === "/app/bots/save") {
         const { original_id, ...fields } = body;
@@ -1381,10 +1331,10 @@ All checks passed!
     if (path === "/app/seat-picks") return seatPickFetch();
     if (SCENE === "error") throw Object.assign(new Error("500"), { status: 500 });
     if (path === "/app/stage") return stage();
-    if (path === "/app/chats") { const view = chats(); return { ...view, groups: [...view.groups, ...botChats()] }; }
+    if (path === "/app/chats") return chats();
     if (path === "/app/status") return status();
     const m = /^\/app\/chats\/([^/?#]+)(?:\/focus\/[^/?#]+)?$/.exec(path);
-    if (m) return botChat(decodeURIComponent(m[1])) || chat(decodeURIComponent(m[1]));
+    if (m) return chat(decodeURIComponent(m[1]));
     throw Object.assign(new Error("404"), { status: 404 });
   }
 
@@ -1727,16 +1677,33 @@ All checks passed!
       return { provider, models: (mockDecisionModels[provider] || []).map((id) => ({ id, name: id })) };
     }
     if (path === "/app/memory") return memoryView();
-    if (path === "/app/memory/dream") return {
-      schedule: { version: 1, enabled: true, time: "23:30", seat: "review-1", prefilter: false },
-      seats: [{ id: "review-1", label: "评审 (review-1)", provider: "claude", model: "claude-sonnet-5-5" }],
-      running: false,
-      error: null,
-      last: { day: "2026-12-13", trigger: "auto", state: "finished", error: null, items: [
-        { bot: null, scope: "general", status: "completed", summary: "改了 3 行，见梦境日记" },
-        { bot: "video", scope: "p-1", status: "skipped", summary: "没有新的可核实材料" },
-      ] },
-    };
+    if (path === "/app/memory/dream") {
+      const last = {
+        day: "2026-12-13",
+        trigger: "auto",
+        state: "finished",
+        error: null,
+        items: [
+          { bot: null, scope: "general", status: "completed", summary: "work.md +3/-0" },
+          { bot: "video", scope: "p-1", status: "skipped", summary: "没有新的可核实材料" },
+        ],
+      };
+      return {
+        schedule: {
+          version: 1,
+          enabled: false,
+          provider: "claude",
+          account: null,
+          model: "claude-3-7-sonnet",
+          effort: "medium",
+        },
+        seats: [],
+        running: false,
+        error: null,
+        last,
+        last_effective: last,
+      };
+    }
     if (path === "/app/memory/l0") return { root: mockMemory.root || "/Users/preview/.agentnave-memory", text: "# 身份\n- [stated] Tim，无机检测工程师\n\n# 偏好\n- [stated] 默认使用中文回复\n- [stated] 回复先给结论" };
     if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: { default_source: null, allowed_dirs: [] }, memory: structuredClone(mockMemory) } };
     if (path === "/app/preferences") return preferencesView();

@@ -99,13 +99,12 @@ function speakerName(m) {
   if (isUser(m)) return L("用户", "User");
   if (isBoss(m)) return "boss";
   if (isDelegator(m)) return s.label;
-  if (m.bot_name) return m.bot_name; // a bot room's member goes by its bot's name
   // A message signs with the name it was said under, not what its desk goes by now.
   return AN.deskName(s);
 }
 // The role leads the name and the CLI follows it, so several "默认模型" desks stay apart.
 function speakerRole(m) {
-  return isSender(m) || m.bot_name ? "" : m.speaker?.identity?.role || "";
+  return isSender(m) ? "" : m.speaker?.identity?.role || "";
 }
 function speakerSub(m) {
   const s = m.speaker || {};
@@ -634,9 +633,6 @@ function renderDelegationTree(rec, m, ctx) {
 }
 
 function renderMessageBody(rec, m, peer) {
-  if (m.kind === "bot_offer" && m.bot_offer && typeof ChatBotRooms !== "undefined" && ChatBotRooms.renderOfferCard?.(rec, m)) {
-    return;
-  }
   const id = rec.id;
   const open = state.expanded.has(id);
   const text = open ? cachedMessage(rec) ?? m.text : m.text;

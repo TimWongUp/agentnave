@@ -236,7 +236,7 @@ test("memory-settings shows memory_error while keeping controls fixable", async 
   assert.equal(notice.textContent, "已保存");
 });
 
-test("memory-settings renders conservative warnings for unowned legacy clean-account permissions", async () => {
+test("memory-settings folds unowned legacy clean-account permissions beside the folders", async () => {
   const root = h("div"), notice = h("div"), pane = h("section");
   const context = vm.createContext({
     AN: {
@@ -264,9 +264,20 @@ test("memory-settings renders conservative warnings for unowned legacy clean-acc
   vm.runInContext(readFileSync(`${__dirname}/../memory-settings.js`, "utf8"), context);
   await context.window.AgentNaveMemorySettings.load();
 
-  const warns = root.findAll((n) => n.className.includes("memory-legacy-perm"));
-  assert.equal(warns.length, 1);
-  assert.match(warns[0].children[0].textContent, /未自动撤销/);
+  const fold = () => root.findAll((n) => n.tagName === "DETAILS");
+  const warns = () => root.findAll((n) => n.className.split(" ").includes("memory-legacy-perm"));
+  assert.equal(root.findAll((n) => n.className.includes("is-warn")).length, 0);
+  assert.equal(fold().length, 1);
+  assert.equal(Boolean(fold()[0].open), false);
+  assert.match(fold()[0].children[0].textContent, /独立环境仍有目录访问权限/);
+  assert.equal(warns().length, 1);
+  assert.match(warns()[0].textContent, /\/a\/c1\/settings\.json.*未自动撤销/);
+
+  // A redraw (refocus, re-entry) keeps what the reader opened.
+  fold()[0].open = true;
+  fold()[0].listeners.toggle[0]();
+  await context.window.AgentNaveMemorySettings.load();
+  assert.equal(fold()[0].open, true);
 });
 
 test("memory-settings keeps general memory and specialist roots apart and switches specialists via the tray", async () => {
@@ -317,9 +328,16 @@ test("memory-settings keeps general memory and specialist roots apart and switch
   assert.equal(label("specialist-root-label"), "专业员工");
   assert.equal(code("memory-root-path"), "/Users/me/.agentnave-memory");
   assert.equal(code("specialist-root-path"), "/Users/me/.agentnave-bots");
-  // An old-format file says the tray completes the upgrade.
-  assert.equal(notes().length, 1);
-  assert.match(notes()[0].children[0].textContent, /托盘完成升级/);
+  // An old-format file raises no alert; one line beside the folder says what switching does.
+  const upgrade = () => root.findAll((n) => n.className.includes("specialist-upgrade-note"));
+  for (const bots_version of [1, 2]) {
+    state = { ...state, bots_version };
+    await context.window.AgentNaveMemorySettings.load();
+    assert.equal(notes().length, 0);
+    assert.equal(upgrade().length, 1);
+    assert.match(upgrade()[0].children[0].textContent, /旧版应用不能再写入员工经验/);
+  }
+  assert.equal(posts.length, 0);
 
   await button("specialist-relocate").listeners.click[0]();
   await new Promise(setImmediate);
@@ -328,6 +346,7 @@ test("memory-settings keeps general memory and specialist roots apart and switch
   assert.equal(code("specialist-root-path"), "/Volumes/disk/specialists");
   assert.equal(code("memory-root-path"), "/Users/me/.agentnave-memory");
   assert.equal(notes().length, 0);
+  assert.equal(upgrade().length, 0);
 
   // A refused switch keeps the shown root and reports why.
   switchErr = "员工根目录不能与通用记忆根相同或互相包含";
@@ -342,46 +361,845 @@ test("memory-settings keeps general memory and specialist roots apart and switch
   assert.equal(button("specialist-relocate").disabled, true);
   assert.equal(button("memory-relocate").disabled, false);
   assert.match(notes()[0].children[0].textContent, /未核验完成/);
+  assert.match(notes()[0].className, /is-warn/);
+
+  // A damaged file stays in plain sight too, without the upgrade line.
+  state = { ...state, bots_migration: null, bots_version: null, bots_error: "bots.json 损坏" };
+  await context.window.AgentNaveMemorySettings.load();
+  assert.match(notes()[0].children[0].textContent, /损坏/);
+  assert.equal(upgrade().length, 0);
 });
 
-test("memory-dream lists the last run by specialist display name, falling back to the id", async () => {
+test("memory-dream shows only auto toggle, model controls, last change summary + records entry, and manual run inside Advanced", async () => {
   const settingsHtml = readFileSync(`${__dirname}/../settings.html`, "utf8");
   assert.match(settingsHtml, /<script src="\.\/memory-dream\.js" defer><\/script>/);
 
-  const root = h("div"), notice = h("div"), pane = h("section");
-  const state = {
-    schedule: { version: 1, enabled: false, time: "23:30", seat: "seat-a", prefilter: false },
+  const scope = "p-0123456789abcdef01234567";
+  const effective = {
+    day: "2026-12-13", trigger: "auto", state: "finished", error: null,
+    items: [
+      { bot: null, scope: "general", status: "completed", summary: "work.md +2/-0" },
+      { bot: "video", scope, status: "completed", summary: `completed: promoted=1 replaced=0 retracted=0 duplicates=0 kept_in_log=1 rejected=0 (scope=${scope})` },
+      { bot: "nameless", scope: "p-2", status: "skipped", summary: "没有待整理的新观察" },
+    ],
+  };
+  const harness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: false, seat: "seat-a" },
+      seats: [{ id: "seat-a", label: "工位 A" }],
+      running: false,
+      error: null,
+      names: { video: "视频制作师" },
+      last: {
+        day: "2026-12-14", trigger: "auto", state: "finished", error: "服务不可用",
+        items: [],
+      },
+      last_effective: effective,
+    },
+  });
+  await harness.context.window.AgentNaveMemoryDream.load();
+
+  // No time input, no prefilter toggle, no per-item task-progress noise rows.
+  assert.equal(harness.byClass("dream-time").length, 0);
+  assert.equal(harness.byClass("dream-item").length, 0);
+  assert.equal(harness.toggles().length, 1);
+
+  // Last actual change summary stays intact (only changed items, using specialist display name) while error stays visible.
+  assert.match(harness.byClass("dream-last")[0].textContent, /2026-12-13 · 通用记忆：work\.md \+2\/-0；视频制作师：新增方法 1 条/);
+  assert.ok(harness.byClass("dream-note").some((n) => n.textContent.includes("服务不可用")));
+
+  // Records button toggles an in-app recent-records panel (no folder open / no extra network call)
+  // showing time, trigger, outcome, and readable summaries without raw opaque scope IDs or paths.
+  const recordsBtn = harness.byClass("dream-records-btn")[0];
+  assert.equal(recordsBtn.attrs["aria-expanded"], "false");
+  assert.equal(harness.byClass("dream-records-panel").length, 0);
+  recordsBtn.listeners.click[0]();
+  assert.equal(harness.posts.length, 0);
+  assert.equal(harness.byClass("dream-records-btn")[0].attrs["aria-expanded"], "true");
+  const panel = harness.byClass("dream-records-panel")[0];
+  assert.ok(panel);
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
+  const entries = harness.byClass("dream-record-entry");
+  assert.equal(entries.length, 2);
+  assert.match(textOf(entries[0]), /自动 · 失败/);
+  assert.match(textOf(entries[0]), /服务不可用/);
+  assert.match(textOf(entries[1]), /自动 · 有变化/);
+  assert.match(textOf(entries[1]), /通用记忆：work\.md \+2\/-0/);
+  assert.match(textOf(entries[1]), /视频制作师：新增方法 1 条/);
+  assert.doesNotMatch(textOf(panel), /scope=p-/);
+  assert.doesNotMatch(textOf(panel), /\/Users\//);
+
+  // Manual empty-plan run shows "手动 · 无变化" in records while main row still keeps last_effective.
+  harness.setState({
+    schedule: { version: 1, enabled: false, seat: "seat-a" },
     seats: [{ id: "seat-a", label: "工位 A" }],
     running: false,
     error: null,
     names: { video: "视频制作师" },
-    last: { day: "2026-12-13", trigger: "auto", state: "finished", error: null, items: [
-      { bot: null, scope: "general", status: "completed", summary: "改了 2 行" },
-      { bot: "video", scope: "p-1", status: "failed", summary: "范围已不存在" },
-      { bot: "nameless", scope: "p-2", status: "unknown", summary: "" },
-    ] },
+    last: { day: "2026-12-14", trigger: "manual", state: "finished", error: null, items: [] },
+    last_effective: effective,
+  });
+  await harness.context.window.AgentNaveMemoryDream.load();
+  assert.match(harness.byClass("dream-last")[0].textContent, /2026-12-13 · 通用记忆：work\.md \+2\/-0/);
+  const updatedEntries = harness.byClass("dream-record-entry");
+  assert.equal(updatedEntries.length, 2);
+  assert.match(textOf(updatedEntries[0]), /手动 · 无变化/);
+  assert.match(textOf(updatedEntries[0]), /没有新增需要整理的内容/);
+
+  // Clicking again collapses the records panel.
+  harness.byClass("dream-records-btn")[0].listeners.click[0]();
+  assert.equal(harness.byClass("dream-records-panel").length, 0);
+
+  // Manual "Organize now" button lives inside the Advanced fold without duplicate explanation text.
+  const fold = harness.byClass("dream-advanced")[0];
+  assert.ok(fold);
+  assert.equal(fold.tagName, "DETAILS");
+  assert.equal(fold.findAll((n) => n.className === "dream-run-btn").length, 1);
+  assert.doesNotMatch(textOf(fold), /手动触发一次/);
+});
+
+function createDreamHarness({ state, settings = {}, lang = "zh", onLoad = null }) {
+  const root = h("div"), notice = h("div"), pane = h("section");
+  root.contains = (target) => root.findAll((n) => n === target).length > 0;
+  const posts = [];
+  const winListeners = {};
+  const docListeners = {};
+  const timers = [];
+  let nextTimerId = 1;
+  let current = structuredClone(state);
+  const doc = {
+    hidden: false,
+    activeElement: null,
+    addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
+  };
+  const S = {
+    PROVIDERS: ["codex", "claude", "deepseek"],
+    PROVIDER_NAMES: { codex: "Codex", claude: "Claude Code", deepseek: "DeepSeek" },
+    SCENE_IDS: ["task", "discussion"],
+    incDocVersion() {},
+    detected: {},
+    currentDoc: { version: 1, clis: {}, modes: {} },
+    accounts: [],
+    clean: [],
+    defaultLabels: {},
+    accountsError: null,
+    share() {},
+    ...settings,
   };
   const context = vm.createContext({
     AN: {
       h,
       $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
-      L: (zh) => zh,
-      load: async (path) => (path === "/app/memory/dream" ? structuredClone(state) : {}),
-      post: async () => ({}),
+      L: (zh, en) => (lang === "en" ? en : zh),
+      modelName: (id) => id.replace(/^codex\//, ""),
+      settings: S,
+      load: async (path) => {
+        if (onLoad) return onLoad(path, () => structuredClone(current));
+        return path === "/app/memory/dream" ? structuredClone(current) : {};
+      },
+      post: async (path, body) => {
+        posts.push({ path, body: structuredClone(body) });
+        if (path === "/app/memory/dream/settings") {
+          current = { ...current, schedule: structuredClone(body) };
+          return structuredClone(current);
+        }
+        if (path === "/app/memory/dream/run") {
+          return structuredClone(current);
+        }
+        return {};
+      },
     },
-    document: { hidden: false, addEventListener() {} },
-    addEventListener() {},
-    setTimeout,
-    clearTimeout,
+    document: doc,
+    addEventListener(type, fn) { (winListeners[type] ||= []).push(fn); },
+    setTimeout(fn, delay) {
+      const id = nextTimerId++;
+      timers.push({ id, fn, delay });
+      return id;
+    },
+    clearTimeout(id) {
+      const idx = timers.findIndex((t) => t.id === id);
+      if (idx >= 0) timers.splice(idx, 1);
+    },
     window: {},
   });
-  vm.runInContext(readFileSync(`${__dirname}/../memory-dream.js`, "utf8"), context);
-  await context.window.AgentNaveMemoryDream.load();
+  vm.runInContext(readFileSync(`${__dirname}/../member-models.js`, "utf8"), context);
+  const src = readFileSync(`${__dirname}/../memory-dream.js`, "utf8");
+  assert.doesNotMatch(src, /innerHTML|insertAdjacentHTML|\.style\./);
+  vm.runInContext(src, context);
+  const byClass = (cls) => root.findAll((n) => typeof n.className === "string" && n.className.split(" ").includes(cls));
+  const selects = () => ({
+    cli: byClass("dream-cli")[0],
+    model: byClass("dream-model")[0],
+    effort: byClass("dream-effort")[0],
+  });
+  const dreamNowBtn = () => byClass("dream-run-btn")[0];
+  const recordsBtn = () => byClass("dream-records-btn")[0];
+  const toggles = () => root.findAll((n) => n.tagName === "INPUT" && n.attrs.type === "checkbox");
+  const note = () => byClass("dream-note")[0] || null;
+  const flush = () => new Promise(setImmediate);
+  const fireNextTimer = async () => {
+    const entry = timers.shift();
+    if (entry) {
+      entry.fn();
+      await flush();
+    }
+  };
+  return {
+    context, root, notice, pane, doc, posts, winListeners, docListeners, timers, byClass, selects,
+    dreamNowBtn, recordsBtn, toggles, note, flush, fireNextTimer, setState: (s) => { current = structuredClone(s); },
+  };
+}
 
-  const rows = root.findAll((n) => typeof n.className === "string" && n.className.split(" ").includes("dream-item"));
-  const names = rows.map((row) => row.findAll((n) => n.className === "dream-item-name")[0].textContent);
-  assert.deepEqual(names, ["通用记忆", "视频制作师", "nameless"]);
-  const badges = rows.map((row) => row.findAll((n) => n.className.startsWith("badge "))[0].textContent);
-  // A failure or an unknown outcome never reads as done.
-  assert.deepEqual(badges, ["已完成", "失败", "结果未知"]);
+test("memory-dream configures direct CLI/account/model/effort without any seats and preserves choices across refreshes", async () => {
+  const harness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: false, time: "23:30", seat: null, provider: null, account: null, model: null, effort: null, prefilter: false },
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+    },
+    settings: {
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["low", "medium", "high"] }, { id: "gpt-5.4-mini", efforts: [] }], native: { model: "gpt-5.4", effort: "medium" } },
+        claude: { installed: true, models: [{ id: "claude-sonnet-4-6", efforts: ["low", "high"] }], native: { model: "claude-sonnet-4-6" } },
+        deepseek: { installed: false, models: [] },
+      },
+      accounts: [{ id: "work", provider: "claude", label: "工作号" }],
+      clean: [{ id: "c1", provider: "claude", label: "独立号", kind: "clean" }],
+      defaultLabels: { claude: "个人号" },
+    },
+  });
+
+  await harness.context.window.AgentNaveMemoryDream.load();
+  // No seat picker exists; unset state disables Dream now and Daily toggle.
+  assert.equal(harness.byClass("dream-seat").length, 0);
+  assert.equal(harness.dreamNowBtn().disabled, true);
+  assert.equal(harness.toggles()[0].disabled, true);
+  assert.equal(harness.posts.length, 0);
+
+  // CLI menu lists installed providers & accounts (default + named + clean), not uninstalled ones.
+  const cliValues = harness.selects().cli.children.map((o) => o.attrs.value);
+  assert.deepEqual(cliValues, ["", "codex", "claude", "claude@work", "claude@c1"]);
+  assert.match(harness.selects().cli.children[2].textContent, /个人号/);
+  assert.match(harness.selects().cli.children[3].textContent, /工作号/);
+  assert.match(harness.selects().cli.children[4].textContent, /独立号 · 干净/);
+
+  // Pick claude@work -> enters pending draft without saving an unchosen model.
+  harness.selects().cli.value = "claude@work";
+  await harness.selects().cli.listeners.change[0]();
+  assert.equal(harness.posts.length, 0);
+  assert.equal(harness.selects().cli.value, "claude@work");
+  assert.equal(harness.selects().model.value, "");
+  assert.equal(harness.selects().model.disabled, false);
+  assert.equal(harness.selects().effort.disabled, true);
+  assert.equal(harness.dreamNowBtn().disabled, true);
+  assert.equal(harness.toggles()[0].disabled, true);
+  assert.match(harness.note().textContent, /选定具体模型后保存/);
+
+  // Refresh/polling while draft is pending preserves the draft.
+  await harness.context.window.AgentNaveMemoryDream.load();
+  assert.equal(harness.selects().cli.value, "claude@work");
+  assert.equal(harness.selects().model.value, "");
+  assert.equal(harness.posts.length, 0);
+
+  // Pick concrete model -> saves once atomically with seat: null and effort: null (native default).
+  harness.selects().model.value = "claude-sonnet-4-6";
+  await harness.selects().model.listeners.change[0]();
+  await harness.flush();
+  assert.deepEqual(harness.posts.at(-1), {
+    path: "/app/memory/dream/settings",
+    body: {
+      version: 1, enabled: false,
+      seat: null, provider: "claude", account: "work", model: "claude-sonnet-4-6", effort: null,
+    },
+  });
+  assert.equal(harness.note(), null);
+  assert.equal(harness.dreamNowBtn().disabled, false);
+  assert.equal(harness.toggles()[0].disabled, false);
+
+  // Pick explicit effort "high", then switch account on same CLI -> preserves model & effort.
+  harness.selects().effort.value = "high";
+  await harness.selects().effort.listeners.change[0]();
+  await harness.flush();
+  assert.equal(harness.posts.at(-1).body.effort, "high");
+
+  harness.selects().cli.value = "claude";
+  await harness.selects().cli.listeners.change[0]();
+  await harness.flush();
+  assert.deepEqual(harness.posts.at(-1).body, {
+    version: 1, enabled: false,
+    seat: null, provider: "claude", account: null, model: "claude-sonnet-4-6", effort: "high",
+  });
+
+  // Switch to codex -> enters pending draft without overwriting saved claude choice until a model is picked.
+  const postsBeforeSwitch = harness.posts.length;
+  harness.selects().cli.value = "codex";
+  await harness.selects().cli.listeners.change[0]();
+  assert.equal(harness.posts.length, postsBeforeSwitch);
+  assert.equal(harness.selects().model.value, "");
+  assert.equal(harness.dreamNowBtn().disabled, true);
+
+  // Pick gpt-5.4 -> saves codex + gpt-5.4 with effort: null (native default).
+  harness.selects().model.value = "gpt-5.4";
+  await harness.selects().model.listeners.change[0]();
+  await harness.flush();
+  assert.deepEqual(harness.posts.at(-1).body, {
+    version: 1, enabled: false,
+    seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null,
+  });
+  assert.match(harness.selects().effort.children[0].textContent, /原生默认（medium）/);
+
+  // Pick a model without effort levels -> effort select disabled and effort stays null.
+  harness.selects().model.value = "gpt-5.4-mini";
+  await harness.selects().model.listeners.change[0]();
+  await harness.flush();
+  assert.equal(harness.posts.at(-1).body.model, "gpt-5.4-mini");
+  assert.equal(harness.posts.at(-1).body.effort, null);
+  assert.equal(harness.selects().effort.disabled, true);
+
+  // Refresh / model-names / accounts-changed never mutate or post settings.
+  const postsBefore = harness.posts.length;
+  await harness.context.window.AgentNaveMemoryDream.load();
+  for (const fn of harness.winListeners["agentnave:model-names"] || []) fn();
+  for (const fn of harness.winListeners["agentnave:accounts-changed"] || []) fn();
+  assert.equal(harness.posts.length, postsBefore);
+  assert.equal(harness.selects().cli.value, "codex");
+  assert.equal(harness.selects().model.value, "gpt-5.4-mini");
+
+  // Clearing CLI resets direct fields and disables schedule.
+  harness.selects().cli.value = "";
+  await harness.selects().cli.listeners.change[0]();
+  await harness.flush();
+  assert.deepEqual(harness.posts.at(-1).body, {
+    version: 1, enabled: false,
+    seat: null, provider: null, account: null, model: null, effort: null,
+  });
+  assert.equal(harness.dreamNowBtn().disabled, true);
+});
+
+test("memory-dream keeps legacy seat readable without a seat picker and atomically removes seat on direct re-selection", async () => {
+  const harness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: true, seat: "seat-a" },
+      seats: [{ id: "seat-a", label: "工位 A", model: "gpt-5.4" }],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+    },
+    settings: {
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["medium", "high"] }] },
+      },
+    },
+  });
+
+  await harness.context.window.AgentNaveMemoryDream.load();
+  assert.equal(harness.byClass("dream-seat").length, 0);
+  assert.match(harness.note().textContent, /当前沿用旧工位：工位 A · gpt-5\.4/);
+  assert.equal(harness.dreamNowBtn().disabled, false);
+
+  // Toggling auto-organize off preserves legacy seat without mixing direct fields.
+  const autoToggle = harness.toggles()[0];
+  autoToggle.checked = false;
+  await autoToggle.listeners.change[0]();
+  await harness.flush();
+  assert.deepEqual(harness.posts.at(-1).body, {
+    version: 1, enabled: false,
+    seat: "seat-a", provider: null, account: null, model: null, effort: null,
+  });
+
+  // Picking codex alone does NOT overwrite legacy seat or start runs until concrete model is chosen.
+  const postsBeforeCli = harness.posts.length;
+  harness.selects().cli.value = "codex";
+  await harness.selects().cli.listeners.change[0]();
+  assert.equal(harness.posts.length, postsBeforeCli);
+  assert.equal(harness.dreamNowBtn().disabled, true);
+  assert.match(harness.note().textContent, /保持原旧工位/);
+
+  // Picking concrete model atomically removes legacy seat and saves.
+  harness.selects().model.value = "gpt-5.4";
+  await harness.selects().model.listeners.change[0]();
+  await harness.flush();
+  assert.deepEqual(harness.posts.at(-1).body, {
+    version: 1, enabled: false,
+    seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null,
+  });
+  assert.equal(harness.note(), null);
+});
+
+test("memory-dream warns on unavailable legacy seat or direct choice without silently replacing it", async () => {
+  // 1. Missing legacy seat
+  const legacyHarness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: true, time: "23:30", seat: "seat-gone", prefilter: false },
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+    },
+    settings: {
+      detected: { codex: { installed: true, models: [{ id: "gpt-5.4", efforts: [] }] } },
+    },
+  });
+  await legacyHarness.context.window.AgentNaveMemoryDream.load();
+  assert.equal(legacyHarness.posts.length, 0);
+  assert.match(legacyHarness.note().textContent, /seat-gone.*不可用/);
+  assert.equal(legacyHarness.dreamNowBtn().disabled, true);
+  // Daily toggle stays enabled so user can turn off an already-enabled schedule.
+  assert.equal(legacyHarness.toggles()[0].disabled, false);
+
+  // 2. Direct choice loaded before S.detected arrives -> no false error; after catalog arrives, flags removed account & unsupported effort.
+  const directHarness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: false, time: "23:30", seat: null, provider: "claude", account: "deleted-acc", model: "claude-sonnet-4-6", effort: "ultra", prefilter: false },
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+    },
+    settings: { detected: {} },
+  });
+  await directHarness.context.window.AgentNaveMemoryDream.load();
+  assert.equal(directHarness.note(), null);
+  assert.equal(directHarness.selects().cli.value, "claude@deleted-acc");
+  assert.equal(directHarness.selects().model.value, "claude-sonnet-4-6");
+  assert.equal(directHarness.selects().effort.value, "ultra");
+  assert.equal(directHarness.posts.length, 0);
+
+  // Catalog arrives -> shows unavailability warning without modifying saved values.
+  directHarness.context.AN.settings.detected = {
+    claude: { installed: true, models: [{ id: "claude-sonnet-4-6", efforts: ["low", "high"] }] },
+  };
+  directHarness.context.window.AgentNaveMemoryDream.render();
+  assert.equal(directHarness.posts.length, 0);
+  assert.match(directHarness.note().textContent, /deleted-acc.*已移除/);
+  assert.equal(directHarness.selects().cli.value, "claude@deleted-acc");
+  assert.equal(directHarness.selects().effort.value, "ultra");
+  assert.equal(directHarness.dreamNowBtn().disabled, true);
+  assert.equal(directHarness.toggles()[0].disabled, true);
+
+  // 3. Unsupported effort on valid CLI/model can be cleared back to native default.
+  directHarness.setState({
+    schedule: { version: 1, enabled: false, time: "23:30", seat: null, provider: "claude", account: null, model: "claude-sonnet-4-6", effort: "ultra", prefilter: false },
+    seats: [],
+    running: false,
+    error: null,
+    names: {},
+    last: null,
+  });
+  await directHarness.context.window.AgentNaveMemoryDream.load();
+  assert.match(directHarness.note().textContent, /推理档「ultra」不被当前模型支持/);
+  assert.equal(directHarness.dreamNowBtn().disabled, true);
+  directHarness.selects().effort.value = "";
+  await directHarness.selects().effort.listeners.change[0]();
+  await directHarness.flush();
+  assert.equal(directHarness.posts.at(-1).body.effort, null);
+  assert.equal(directHarness.note(), null);
+  assert.equal(directHarness.dreamNowBtn().disabled, false);
+});
+
+test("memory-dream aligns with catalog.rs alias matching, allows re-picking an expired model, and preserves drafts/notes across polling", async () => {
+  // 1. Alias model id (codex/gpt-5.4 when probe lists gpt-5.4 with alias) matches catalog.rs and member-models.js.
+  const aliasHarness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: false, time: "23:30", seat: null, provider: "codex", account: null, model: "codex/gpt-5.4", effort: "high", prefilter: false },
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+    },
+    settings: {
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-5.4", aliases: ["codex/gpt-5.4"], efforts: ["medium", "high"] }] },
+      },
+    },
+  });
+  await aliasHarness.context.window.AgentNaveMemoryDream.load();
+  assert.equal(aliasHarness.note(), null);
+  assert.equal(aliasHarness.dreamNowBtn().disabled, false);
+  assert.equal(aliasHarness.selects().model.value, "gpt-5.4");
+  assert.equal(aliasHarness.selects().effort.value, "high");
+
+  // 2. Expired/unlisted model is flagged, effort stays disabled, and re-picking a valid model recovers cleanly (keeping supported effort).
+  const expiredHarness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: false, time: "23:30", seat: null, provider: "codex", account: null, model: "gpt-old", effort: "high", prefilter: false },
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+    },
+    settings: {
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["medium", "high"] }] },
+      },
+    },
+  });
+  await expiredHarness.context.window.AgentNaveMemoryDream.load();
+  assert.match(expiredHarness.note().textContent, /当前不可用/);
+  assert.equal(expiredHarness.dreamNowBtn().disabled, true);
+  assert.equal(expiredHarness.selects().effort.disabled, true);
+  expiredHarness.selects().model.value = "gpt-5.4";
+  await expiredHarness.selects().model.listeners.change[0]();
+  await expiredHarness.flush();
+  assert.deepEqual(expiredHarness.posts.at(-1).body, {
+    version: 1, enabled: false,
+    seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: "high",
+  });
+  assert.equal(expiredHarness.note(), null);
+  assert.equal(expiredHarness.dreamNowBtn().disabled, false);
+
+  // 3. Polling while running preserves legacy note and keeps focused select intact.
+  const pollHarness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: true, seat: "seat-a" },
+      seats: [{ id: "seat-a", label: "工位 A", model: "gpt-5.4" }],
+      running: true,
+      error: null,
+      names: {},
+      last: { day: "2026-12-14", trigger: "manual", state: "running", error: null, items: [
+        { bot: null, scope: "general", status: "running", summary: "" },
+      ] },
+    },
+    settings: {
+      detected: { codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["medium"] }] } },
+    },
+  });
+  await pollHarness.context.window.AgentNaveMemoryDream.load();
+  const cliEl = pollHarness.selects().cli;
+  pollHarness.doc.activeElement = cliEl;
+
+  // Poll arrives with completed item while user has cli select focused: controls stay mounted, summary updates.
+  pollHarness.setState({
+    schedule: { version: 1, enabled: true, seat: "seat-a" },
+    seats: [{ id: "seat-a", label: "工位 A", model: "gpt-5.4" }],
+    running: false,
+    error: null,
+    names: {},
+    last: { day: "2026-12-14", trigger: "manual", state: "finished", error: null, items: [
+      { bot: null, scope: "general", status: "completed", summary: "work.md +1/-0" },
+    ] },
+  });
+  await pollHarness.fireNextTimer();
+  assert.equal(pollHarness.selects().cli, cliEl);
+  assert.match(pollHarness.note().textContent, /当前沿用旧工位：工位 A · gpt-5\.4/);
+  assert.match(pollHarness.byClass("dream-last")[0].textContent, /2026-12-14 · 通用记忆：work\.md \+1\/-0/);
+
+  // Blur triggers deferred full render, still preserving legacy note.
+  pollHarness.doc.activeElement = null;
+  cliEl.listeners.blur[0]();
+  assert.match(pollHarness.note().textContent, /当前沿用旧工位：工位 A · gpt-5\.4/);
+});
+
+test("memory-dream polls when visible with auto-organize enabled, avoids unchanged redraws and stale overwrites, and stops when hidden or disabled", async () => {
+  let holdNextLoad = null;
+  let loadCount = 0;
+  const baseSchedule = {
+    version: 1, enabled: false,
+    seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null,
+  };
+  const usefulLast = {
+    day: "2026-12-14", trigger: "manual", state: "finished", error: null,
+    items: [{ bot: null, scope: "general", status: "completed", summary: "work.md +1/-0" }],
+  };
+  const harness = createDreamHarness({
+    state: {
+      schedule: baseSchedule,
+      seats: [],
+      running: false,
+      error: null,
+      names: { designer: "设计师" },
+      last: usefulLast,
+      last_effective: usefulLast,
+    },
+    settings: {
+      detected: { codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["medium"] }] } },
+    },
+    onLoad: async (_path, snapshot) => {
+      loadCount += 1;
+      if (holdNextLoad) {
+        const snap = snapshot();
+        const waiter = holdNextLoad;
+        holdNextLoad = null;
+        return await waiter(snap);
+      }
+      return snapshot();
+    },
+  });
+
+  await harness.context.window.AgentNaveMemoryDream.load();
+  // Idle with auto-organize disabled: no polling timer armed.
+  assert.equal(harness.timers.length, 0);
+
+  // Enabling auto-organize arms polling immediately while visible.
+  harness.toggles()[0].checked = true;
+  await harness.toggles()[0].listeners.change[0]();
+  await harness.flush();
+  assert.equal(harness.timers.length, 1);
+
+  // Unchanged poll does NOT redraw controls or status DOM nodes.
+  const cliBefore = harness.selects().cli;
+  const lastBefore = harness.byClass("dream-last")[0];
+  await harness.fireNextTimer();
+  assert.equal(harness.selects().cli, cliBefore);
+  assert.equal(harness.byClass("dream-last")[0], lastBefore);
+  assert.equal(harness.timers.length, 1);
+
+  // Background run starts on server: next poll updates status & disables manual button while keeping controls mounted.
+  harness.setState({
+    schedule: { ...baseSchedule, enabled: true },
+    seats: [],
+    running: true,
+    error: null,
+    names: { designer: "设计师" },
+    last: {
+      day: "2026-12-14", trigger: "auto", state: "running", error: null,
+      items: [{ bot: "designer", scope: "p-0123456789abcdef01234567", status: "running", summary: "" }],
+    },
+    last_effective: usefulLast,
+  });
+  await harness.fireNextTimer();
+  assert.equal(harness.selects().cli, cliBefore);
+  assert.match(harness.byClass("dream-last")[0].textContent, /正在整理/);
+  assert.equal(harness.dreamNowBtn().disabled, true);
+  assert.equal(harness.timers.length, 1);
+
+  // Background run finishes with no changes: summary preserves last_effective and re-enables manual button.
+  harness.setState({
+    schedule: { ...baseSchedule, enabled: true },
+    seats: [],
+    running: false,
+    error: null,
+    names: { designer: "设计师" },
+    last: usefulLast,
+    last_effective: usefulLast,
+  });
+  await harness.fireNextTimer();
+  assert.equal(harness.dreamNowBtn().disabled, false);
+  assert.match(harness.byClass("dream-last")[0].textContent, /2026-12-14 · 通用记忆：work\.md \+1\/-0/);
+
+  // Stale in-flight poll response must NOT overwrite a newer save() result.
+  let resolveStale = null;
+  holdNextLoad = (snap) => new Promise((resolve) => { resolveStale = () => resolve(snap); });
+  const pendingTimer = harness.timers.shift();
+  pendingTimer.fn();
+  await harness.flush();
+  assert.equal(typeof resolveStale, "function");
+
+  // User turns off auto-organize while stale poll is still in flight.
+  harness.toggles()[0].checked = false;
+  await harness.toggles()[0].listeners.change[0]();
+  await harness.flush();
+  assert.equal(harness.toggles()[0].checked, false);
+  assert.equal(harness.timers.length, 0);
+
+  // Stale poll resolves with old enabled=true snapshot -> ignored, toggle stays off, no polling re-armed.
+  resolveStale();
+  await harness.flush();
+  assert.equal(harness.toggles()[0].checked, false);
+  assert.equal(harness.timers.length, 0);
+
+  // Re-enable auto-organize, then hide pane -> timer is cleared and no loads fire while hidden.
+  harness.toggles()[0].checked = true;
+  await harness.toggles()[0].listeners.change[0]();
+  await harness.flush();
+  assert.equal(harness.timers.length, 1);
+  const loadsBeforeHide = loadCount;
+  harness.pane.hidden = true;
+  for (const fn of harness.winListeners.hashchange || []) fn();
+  assert.equal(harness.timers.length, 0);
+  assert.equal(loadCount, loadsBeforeHide);
+});
+
+test("memory-dream formats changed specialist summary in zh/en while showing raw failures in error note", async () => {
+  const scope = "p-0123456789abcdef01234567";
+  const items = [
+    {
+      bot: "video",
+      scope,
+      status: "completed",
+      summary: `completed: promoted=1 replaced=0 retracted=0 duplicates=0 kept_in_log=1 rejected=0 (scope=${scope})`,
+    },
+    {
+      bot: "ops",
+      scope,
+      status: "completed",
+      summary: `completed: recovered_partial_commit (scope=${scope})`,
+    },
+    {
+      bot: "qa",
+      scope,
+      status: "failed",
+      summary: `failed: invalid_model_json (scope=${scope})`,
+    },
+  ];
+  const makeState = () => ({
+    schedule: { version: 1, enabled: false, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
+    seats: [],
+    running: false,
+    error: null,
+    names: { video: "视频", ops: "运维", qa: "测试" },
+    last: { day: "2026-12-14", trigger: "auto", state: "finished", error: null, items },
+    last_effective: { day: "2026-12-14", trigger: "auto", state: "finished", error: null, items: items.slice(0, 2) },
+  });
+
+  const zh = createDreamHarness({ state: makeState(), lang: "zh" });
+  await zh.context.window.AgentNaveMemoryDream.load();
+  assert.equal(zh.byClass("dream-last")[0].textContent, "2026-12-14 · 视频：新增方法 1 条；运维：已恢复写入");
+  assert.ok(zh.byClass("dream-note").some((n) => n.textContent.includes("failed: invalid_model_json")));
+  assert.ok(zh.byClass("dream-note").every((n) => !n.textContent.includes(`scope=${scope}`)));
+
+  const en = createDreamHarness({ state: makeState(), lang: "en" });
+  await en.context.window.AgentNaveMemoryDream.load();
+  assert.equal(en.byClass("dream-last")[0].textContent, "2026-12-14 · 视频: 1 promoted; 运维: recovered commit");
+  assert.ok(en.byClass("dream-note").some((n) => n.textContent.includes("failed: invalid_model_json")));
+  assert.ok(en.byClass("dream-note").every((n) => !n.textContent.includes(`scope=${scope}`)));
+});
+
+test("memory-dream formats general memory summary concisely without repeating title/date and preserves deletions or unknown text", async () => {
+  const makeGeneral = (summary) => ({
+    schedule: { version: 1, enabled: false, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
+    seats: [],
+    running: false,
+    error: null,
+    names: {},
+    last: { day: "2026-12-14", trigger: "manual", state: "finished", error: null, items: [{ bot: null, scope: "general", status: "completed", summary }] },
+    last_effective: { day: "2026-12-14", trigger: "manual", state: "finished", error: null, items: [{ bot: null, scope: "general", status: "completed", summary }] },
+  });
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
+
+  // 1. Standard addition: concise, never repeats "通用记忆" or date in main row or expanded record.
+  const h1 = createDreamHarness({ state: makeGeneral("通用记忆 2026-12-14：1 个来源，environment.md +1/-0。"), lang: "zh" });
+  await h1.context.window.AgentNaveMemoryDream.load();
+  assert.equal(h1.byClass("dream-last")[0].textContent, "2026-12-14 · 通用记忆：新增 1 条");
+  h1.byClass("dream-records-btn")[0].listeners.click[0]();
+  assert.match(textOf(h1.byClass("dream-record-entry")[0]), /通用记忆：新增 1 条/);
+  assert.doesNotMatch(textOf(h1.byClass("dream-record-entry")[0]), /通用记忆：通用记忆/);
+
+  // 2. Multiple pages with additions & deletions: sums lines (not pages) and preserves deletions in zh & en.
+  const h2zh = createDreamHarness({ state: makeGeneral("通用记忆 2026-12-14：2 个来源，work.md +2/-1；environment.md +1/-1。"), lang: "zh" });
+  await h2zh.context.window.AgentNaveMemoryDream.load();
+  assert.equal(h2zh.byClass("dream-last")[0].textContent, "2026-12-14 · 通用记忆：新增 3 条、删除 2 条");
+
+  const h2en = createDreamHarness({ state: makeGeneral("通用记忆 2026-12-14：2 个来源，work.md +2/-1；environment.md +1/-1。"), lang: "en" });
+  await h2en.context.window.AgentNaveMemoryDream.load();
+  assert.equal(h2en.byClass("dream-last")[0].textContent, "2026-12-14 · General memory: 3 added, 2 removed");
+
+  // 3. Unrecognized raw text displays safely without duplicating "通用记忆".
+  const h3 = createDreamHarness({ state: makeGeneral("通用记忆：自定义摘要说明"), lang: "zh" });
+  await h3.context.window.AgentNaveMemoryDream.load();
+  assert.equal(h3.byClass("dream-last")[0].textContent, "2026-12-14 · 通用记忆：自定义摘要说明");
+});
+
+test("memory-dream aligns with backend member_policy: filters disabled CLIs, legacy scene pools and narrowed efforts, while keeping broken picks turn-off-able and repairable", async () => {
+  const detected = {
+    claude: {
+      installed: true,
+      models: [
+        { id: "claude-sonnet-4-6", efforts: ["low", "medium", "high"] },
+        { id: "claude-haiku-4-5", efforts: ["low", "high"] },
+      ],
+    },
+    codex: {
+      installed: true,
+      models: [{ id: "gpt-5.4", efforts: ["medium", "high"] }],
+    },
+  };
+  const currentDoc = {
+    version: 1,
+    modes: {
+      task: { claude: { models: ["claude-sonnet-4-6"], overrides: {} } },
+      discussion: {},
+    },
+    clis: {
+      claude: {
+        models: {
+          "claude-sonnet-4-6": { efforts: ["low", "medium"] },
+        },
+      },
+      codex: { models: {} },
+    },
+  };
+
+  // 1. Saved pick on a disabled CLI (codex) with auto-organize ON: flagged, can still turn OFF and repair.
+  const disabledHarness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: true, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+    },
+    settings: { detected, currentDoc },
+  });
+  await disabledHarness.context.window.AgentNaveMemoryDream.load();
+  assert.match(disabledHarness.note().textContent, /未在应用里启用/);
+  assert.equal(disabledHarness.dreamNowBtn().disabled, true);
+  assert.equal(disabledHarness.selects().model.disabled, true);
+  // Already-enabled toggle stays enabled so user can turn it off.
+  assert.equal(disabledHarness.toggles()[0].disabled, false);
+  disabledHarness.toggles()[0].checked = false;
+  await disabledHarness.toggles()[0].listeners.change[0]();
+  await disabledHarness.flush();
+  assert.equal(disabledHarness.posts.at(-1).body.enabled, false);
+  // Once off, turning back on is blocked until repaired.
+  assert.equal(disabledHarness.toggles()[0].disabled, true);
+
+  // Repair by switching to enabled CLI (claude): legacy scene list limits models to claude-sonnet-4-6,
+  // and narrowed `clis.claude.models["claude-sonnet-4-6"].efforts` limits efforts to ["low", "medium"].
+  disabledHarness.selects().cli.value = "claude";
+  await disabledHarness.selects().cli.listeners.change[0]();
+  const modelValues = disabledHarness.selects().model.children.map((o) => o.attrs.value);
+  assert.deepEqual(modelValues, ["", "claude-sonnet-4-6"]);
+  disabledHarness.selects().model.value = "claude-sonnet-4-6";
+  await disabledHarness.selects().model.listeners.change[0]();
+  await disabledHarness.flush();
+  assert.equal(disabledHarness.note(), null);
+  assert.equal(disabledHarness.toggles()[0].disabled, false);
+  const effortValues = disabledHarness.selects().effort.children.map((o) => o.attrs.value);
+  assert.deepEqual(effortValues, ["", "low", "medium"]);
+
+  // 2. Saved pick with model outside legacy scene pool or effort outside narrowed subset is flagged.
+  const outOfPoolHarness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: false, seat: null, provider: "claude", account: null, model: "claude-haiku-4-5", effort: null },
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+    },
+    settings: { detected, currentDoc },
+  });
+  await outOfPoolHarness.context.window.AgentNaveMemoryDream.load();
+  assert.match(outOfPoolHarness.note().textContent, /不在该客户端的可用模型中/);
+  assert.equal(outOfPoolHarness.toggles()[0].disabled, true);
+  assert.equal(outOfPoolHarness.dreamNowBtn().disabled, true);
+
+  const narrowedEffortHarness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: false, seat: null, provider: "claude", account: null, model: "claude-sonnet-4-6", effort: "high" },
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+    },
+    settings: { detected, currentDoc },
+  });
+  await narrowedEffortHarness.context.window.AgentNaveMemoryDream.load();
+  assert.match(narrowedEffortHarness.note().textContent, /推理档「high」不被当前模型支持/);
+  assert.equal(narrowedEffortHarness.toggles()[0].disabled, true);
+  assert.equal(narrowedEffortHarness.dreamNowBtn().disabled, true);
+  // Disabled CLI (codex) is hidden from CLI options when not currently selected.
+  const offeredClis = narrowedEffortHarness.selects().cli.children.map((o) => o.attrs.value);
+  assert.deepEqual(offeredClis, ["", "claude"]);
 });

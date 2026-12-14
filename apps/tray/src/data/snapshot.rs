@@ -69,3 +69,65 @@ pub(crate) fn call_counts(snapshot: &Snapshot) -> (usize, usize) {
     }
     (running, review)
 }
+
+/// Deterministic `boss_key(host, "tray-dream")` matching Python's `native_sessions.boss_key`:
+/// `"s-" + sha256(json.dumps([host, "tray-dream"])).hexdigest()[:32]`.
+pub(crate) fn dream_manager_session(host: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let host_json = match host {
+        Some(h) => serde_json::to_string(h).unwrap_or_else(|_| "null".to_owned()),
+        None => "null".to_owned(),
+    };
+    let payload = format!("[{host_json}, \"tray-dream\"]");
+    let digest = Sha256::digest(payload.as_bytes());
+    let mut out = String::with_capacity(34);
+    out.push_str("s-");
+    for byte in &digest[..16] {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// Structural check for tray background memory-organization (dream) records, covering both new
+/// and legacy records without inspecting titles, without deleting raw rows, and without matching
+/// ordinary tasks that happen to share a title.
+pub(crate) fn is_background_dream_parts(
+    mode: &str,
+    host: Option<&str>,
+    manager_session: Option<&str>,
+    view: Option<&Value>,
+) -> bool {
+    if mode != "task" {
+        return false;
+    }
+    let Some(ms) = manager_session else {
+        return false;
+    };
+    if ms != dream_manager_session(host) {
+        return false;
+    }
+    match view.and_then(|v| v["director"]["tasks"].as_array()) {
+        Some(tasks) if !tasks.is_empty() => tasks
+            .iter()
+            .all(|task| task["role"].as_str() == Some("dream")),
+        _ => true,
+    }
+}
+
+pub(crate) fn is_background_dream(snapshot: &Snapshot) -> bool {
+    is_background_dream_parts(
+        &snapshot.item.mode,
+        snapshot.item.host.as_deref(),
+        snapshot.item.manager_session.as_deref(),
+        Some(&snapshot.view),
+    )
+}
+
+pub(crate) fn is_retired_bot_room_host(host: Option<&str>) -> bool {
+    host == Some("bot-room")
+}
+
+pub(crate) fn is_hidden_from_office(snapshot: &Snapshot) -> bool {
+    is_background_dream(snapshot) || is_retired_bot_room_host(snapshot.item.host.as_deref())
+}

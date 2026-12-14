@@ -547,9 +547,63 @@ def backup_switch(layout: Layout, backup: Path, build: Build, schema: list[str])
     }
 
 
+def reusable_point(layout: Layout) -> Recovery | None:
+    """The rollback point to keep when replacing a trial, or None to take a fresh backup."""
+    record = recovery(layout)
+    target = cast(dict[str, object], record["target"]) if record else {}
+    if record and not (
+        isinstance(target.get("commit"), str)
+        and isinstance(target.get("install_version"), str)
+        and isinstance(target.get("dogfood"), str | None)
+    ):
+        raise InstallError(
+            f"恢复记录的目标版本信息已损坏，无法确认现装的是哪一版，已停止安装：{layout.journal}"
+        )
+    if record is None or record["phase"] != "installed" or not target["dogfood"]:
+        marker = layout.app_data / "dogfood.json"
+        if (
+            marker.exists()
+            or marker.is_symlink()
+            or json_file(layout.control / "current.json").get("dogfood")
+        ):
+            # Backing up now would save a trial build as the build to roll back to.
+            raise InstallError(
+                "现装的是试跑版，但没有记录试跑前的恢复点，无法确认可退回的正式版，已停止安装。"
+                f"缺少有效的恢复记录 {layout.journal}；请检查试跑标记 {marker}、"
+                f"{layout.control / 'current.json'} 和 {layout.control} 下的 backup-* 备份，"
+                "并从原备份恢复既有记录后重试"
+            )
+        return None
+    backup = check_backup(layout, record)
+    if "db_versions" in record and db_versions(backup / "data") != record["db_versions"]:
+        raise InstallError(f"恢复备份中的数据库与记录不一致，已停止安装：{backup}")
+    info: object = None
+    with suppress(OSError, ValueError, subprocess.SubprocessError):
+        binary = layout.app / "Contents/MacOS/agentnave-tray"
+        info = json.loads(subprocess.check_output((binary, "--local-install-info"), timeout=30))
+    if (
+        active_version(layout) != target["install_version"]
+        or json_file(layout.control / "current.json") != target
+        or json_file(layout.app_data / "dogfood.json") != target
+        or not isinstance(info, dict)
+        or cast(dict[str, object], info).get("install_version") != target["install_version"]
+        or cast(dict[str, object], info).get("dogfood") != target["dogfood"]
+    ):
+        # Never take a backup of an unidentified state as the new rollback point.
+        raise InstallError(
+            "当前 App 或服务与试跑记录不一致（可能被外部替换），已停止安装。"
+            f"请核对后再运行 rollback，恢复备份位于 {backup}"
+        )
+    saved = json_file(backup / "control/local-install/current.json")
+    if saved.get("dogfood") or (backup / "control/dogfood.json").is_file():
+        print(f"注意：沿用的恢复点是旧安装器留下的试跑版：{backup}", file=sys.stderr)
+    return record
+
+
 def install(layout: Layout, ref: str, dogfood: bool, dry_run: bool) -> None:
     if dry_run:
         commit, schema = plan(layout, ref, dogfood)
+        point = reusable_point(layout)
         print(
             json.dumps(
                 {
@@ -557,6 +611,7 @@ def install(layout: Layout, ref: str, dogfood: bool, dry_run: bool) -> None:
                     "build_id": f"t{commit}",
                     "dogfood": f"{ref}@{commit[:7]}" if dogfood else None,
                     "schema_changes": schema,
+                    "reuse_backup": point["directory"] if point else None,
                 },
                 ensure_ascii=False,
             )
@@ -565,6 +620,7 @@ def install(layout: Layout, ref: str, dogfood: bool, dry_run: bool) -> None:
     refuse_tray_terminal()
     with transaction_lock(layout), tempfile.TemporaryDirectory() as workspace:
         commit, _ = plan(layout, ref, dogfood)
+        reusable_point(layout)  # Fail before the build; checked again after the App stops.
         label = f"{ref}@{commit[:7]}" if dogfood else None
         app = build_app(layout, commit, label, Path(workspace))
         build = build_info(app, commit, label)
@@ -585,18 +641,37 @@ def install(layout: Layout, ref: str, dogfood: bool, dry_run: bool) -> None:
 
 
 def prepare_switch(layout: Layout, candidate: Path, build: Build, schema: list[str]) -> None:
-    backup = Path(tempfile.mkdtemp(prefix="backup-", dir=layout.control))
+    backup: Path | None = None
     stopped = False
     try:
         stopped = stop_app(layout)
         refuse_live_work(layout)
-        record = backup_switch(layout, backup, build, schema)
+        if point := reusable_point(layout):
+            # Replacing a trial keeps the backup taken before the first trial, so rollback still
+            # returns to the build that ran before the trials. Its data and slots stay untouched.
+            changes = sorted({*point["schema_changes"], *schema})
+            record: Recovery = {
+                **point,
+                "phase": "switching",
+                "target": build,
+                "schema_changes": changes,
+            }
+            if changes and not build["dogfood"]:
+                # A merged build may migrate the data written during the trials. Snapshot it now so
+                # rollback keeps it and only judges changes made after this switch.
+                backup = Path(tempfile.mkdtemp(prefix="backup-", dir=layout.control))
+                record = refresh_point(layout, record, backup)
+            print(f"沿用试跑前的 App 与服务恢复点：{point['directory']}", file=sys.stderr)
+        else:
+            backup = Path(tempfile.mkdtemp(prefix="backup-", dir=layout.control))
+            record = backup_switch(layout, backup, build, schema)
         write_json(layout.journal, record)
     except BaseException:
         # An interrupt just after publication must leave the published recovery point intact.
         published = recovery(layout)
-        if not published or published["directory"] != backup.name:
-            shutil.rmtree(backup)
+        if not published or published["target"] != build:
+            if backup is not None:
+                shutil.rmtree(backup)
             if stopped:
                 open_app(layout)
         raise
@@ -615,6 +690,20 @@ def prepare_switch(layout: Layout, candidate: Path, build: Build, schema: list[s
     record["phase"] = "installed"
     write_json(layout.journal, record)
     open_app(layout)
+
+
+def refresh_point(layout: Layout, record: Recovery, backup: Path) -> Recovery:
+    """Copy the saved App and control files of a recovery point beside a fresh data snapshot."""
+    saved = layout.control / record["directory"]
+    if record["had_app"]:
+        copy_bundle(saved / "AgentNave.app", backup / "AgentNave.app")
+    if (saved / "control").is_dir():
+        shutil.copytree(saved / "control", backup / "control", symlinks=True)
+    snapshot_data(layout.data, backup / "data")
+    # Preserve the pre-trial build's schema compatibility boundary instead of replacing it with
+    # the newer data snapshot's user_version, which a trial build may already have raised.
+    baseline = record["db_versions"] if "db_versions" in record else db_versions(saved / "data")
+    return {**record, "directory": backup.name, "db_versions": baseline}
 
 
 def restore_control(layout: Layout, backup: Path) -> None:
@@ -808,6 +897,18 @@ def rollback_point(layout: Layout) -> tuple[Recovery, Path]:
     record = recovery(layout)
     if record is None:
         raise InstallError("没有可回滚的本机安装")
+    backup = check_backup(layout, record)
+    if (
+        record["phase"] == "installed"
+        and active_version(layout) != record["target"]["install_version"]
+    ):
+        raise InstallError(f"当前服务已被其他安装替换，备份位于 {backup}")
+    check_current_data(record, backup / "data", layout.data)
+    guard_first_launcher_removal(layout, backup)
+    return record, backup
+
+
+def check_backup(layout: Layout, record: Recovery) -> Path:
     check_data_root(layout, record)
     backup = layout.control / record["directory"]
     if not (backup / "data").is_dir() or (
@@ -821,14 +922,7 @@ def rollback_point(layout: Layout) -> tuple[Recovery, Path]:
         or not old_slot_ready(layout, saved.get("version"), saved.get("bin"))
     ):
         raise InstallError(f"原服务槽位不完整，无法恢复启动器、Python 环境或包元数据：{backup}")
-    if (
-        record["phase"] == "installed"
-        and active_version(layout) != record["target"]["install_version"]
-    ):
-        raise InstallError(f"当前服务已被其他安装替换，备份位于 {backup}")
-    check_current_data(record, backup / "data", layout.data)
-    guard_first_launcher_removal(layout, backup)
-    return record, backup
+    return backup
 
 
 def check_current_data(record: Recovery, saved: Path, root: Path) -> None:
@@ -836,7 +930,7 @@ def check_current_data(record: Recovery, saved: Path, root: Path) -> None:
         current = Path(directory) / "current"
         snapshot_data(root, current)
         # The old App and service cannot open a database a newer build has migrated.
-        before = record.get("db_versions") or db_versions(saved)
+        before = record["db_versions"] if "db_versions" in record else db_versions(saved)
         after = db_versions(current)
         if raised := [f"{n} ({v} -> {after[n]})" for n, v in before.items() if after.get(n, v) > v]:
             raise InstallError(

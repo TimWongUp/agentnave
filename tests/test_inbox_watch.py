@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
@@ -7,7 +8,10 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from agentnave import inbox_watch
+from agentnave.inbox_snapshot import InboxSnapshot, prepare_watch_lock, watch_lock_path
 from agentnave.process_info import read_process_started
 
 
@@ -29,7 +33,60 @@ def _write_snapshot(
         encoding="utf-8",
     )
     os.replace(tmp, path)
+    for boss_key in bosses:
+        prepare_watch_lock(root, pid, boss_key)
     return path
+
+
+def _wait_until_locked(
+    lock_path: Path,
+    proc: subprocess.Popen[str],
+    *,
+    timeout: float = 5.0,
+) -> None:
+    """Wait until `proc` actually holds the OS lock on `lock_path` (not just file creation)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        assert proc.poll() is None, proc.communicate()
+        if sys.platform == "win32":
+            import msvcrt
+
+            try:
+                with lock_path.open("r+b") as probe:
+                    # On Windows, inbox_watch writes b"0" before locking byte 0.
+                    if os.fstat(probe.fileno()).st_size > 0:
+                        probe.seek(0)
+                        try:
+                            msvcrt.locking(probe.fileno(), msvcrt.LK_NBLCK, 1)
+                        except OSError:
+                            return
+                        probe.seek(0)
+                        msvcrt.locking(probe.fileno(), msvcrt.LK_UNLCK, 1)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return
+        else:
+            import fcntl
+
+            try:
+                probe_fd = os.open(lock_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            except FileNotFoundError:
+                pass
+            else:
+                try:
+                    try:
+                        fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        return
+                    except OSError as exc:
+                        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                            return
+                        raise
+                finally:
+                    os.close(probe_fd)
+        time.sleep(0.01)
+    pytest.fail(f"watcher did not acquire lock within {timeout}s: {lock_path}")
 
 
 def _run_watch(
@@ -240,19 +297,11 @@ def test_watch_already_watching_locks_per_boss_and_releases_on_exit(tmp_path: Pa
         text=True,
     )
     try:
-        lock_file_path = inbox_watch._lock_path(tmp_path, boss)  # pyright: ignore[reportPrivateUsage]
-        deadline = time.monotonic() + 5.0
-        while not lock_file_path.exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        # Give the first watcher a moment to acquire the OS lock after creating the file.
-        second_out = ""
-        for _ in range(20):
-            second = _run_watch(tmp_path, pid, started, boss, timeout=0.05, interval=0.01)
-            if second.stdout == "already_watching\n":
-                second_out = second.stdout
-                break
-            time.sleep(0.02)
-        assert second_out == "already_watching\n"
+        lock_file_path = inbox_watch._lock_path(tmp_path, pid, boss)  # pyright: ignore[reportPrivateUsage]
+        _wait_until_locked(lock_file_path, first)
+        second = _run_watch(tmp_path, pid, started, boss, timeout=0.5, interval=0.01)
+        assert second.returncode == 0, second.stderr
+        assert second.stdout == "already_watching\n"
 
         # Finish the first watcher and verify a third watcher can now acquire the lock.
         _write_snapshot(
@@ -289,3 +338,146 @@ def test_watch_already_watching_locks_per_boss_and_releases_on_exit(tmp_path: Pa
     third = _run_watch(tmp_path, pid, started, boss)
     assert third.returncode == 0, third.stderr
     assert third.stdout == "all_done\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX read-only flock and directory permissions")
+def test_watch_readonly_inbox_mutex_without_writing_or_unlinking(tmp_path: Path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("POSIX read-only flock and directory permissions")
+    pid = os.getpid()
+    started = read_process_started(pid)
+    boss = "s-boss-ro"
+    snapshot = InboxSnapshot(tmp_path, pid, started_at=started)
+    snapshot.publish(
+        {
+            boss: {
+                "waiting": False,
+                "in_flight": 1,
+                "event_seq": 0,
+                "delivered_seq": 0,
+                "items": [],
+            }
+        }
+    )
+    inbox_dir = tmp_path / "inbox"
+    lock_path = watch_lock_path(tmp_path, pid, boss)
+    assert prepare_watch_lock(tmp_path, pid, boss) == lock_path
+    assert lock_path.is_file()
+    lock_inode = lock_path.stat().st_ino
+
+    # Simulate a Workspace Write sandbox where ~/.agentnave/inbox is strictly read-only.
+    lock_path.chmod(0o444)
+    inbox_dir.chmod(0o555)
+    first: subprocess.Popen[str] | None = None
+    try:
+        first = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-m",
+                "agentnave.inbox_watch",
+                str(tmp_path),
+                str(pid),
+                f"{started:.6f}",
+                boss,
+                "--timeout",
+                "5",
+                "--interval",
+                "0.02",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        _wait_until_locked(lock_path, first)
+
+        second = _run_watch(tmp_path, pid, started, boss, timeout=0.5, interval=0.01)
+        assert second.returncode == 0, second.stderr
+        assert second.stdout == "already_watching\n"
+
+        # Server (outside sandbox) publishes a ready event; watcher observes it read-only.
+        inbox_dir.chmod(0o700)
+        snapshot.publish(
+            {
+                boss: {
+                    "waiting": False,
+                    "in_flight": 0,
+                    "event_seq": 1,
+                    "delivered_seq": 0,
+                    "items": [
+                        {
+                            "key": "task_end:1",
+                            "kind": "task_end",
+                            "role": None,
+                            "status": "succeeded",
+                        }
+                    ],
+                }
+            }
+        )
+        inbox_dir.chmod(0o555)
+        stdout, stderr = first.communicate(timeout=5)
+        assert first.returncode == 0, stderr
+        assert stdout == "ready\n"
+        # Watcher never unlinked or replaced the server-owned fixed lock file.
+        assert lock_path.is_file()
+        assert lock_path.stat().st_ino == lock_inode
+    finally:
+        if first is not None and first.poll() is None:
+            first.terminate()
+            first.wait(timeout=5)
+        inbox_dir.chmod(0o700)
+        if lock_path.exists():
+            lock_path.chmod(0o600)
+        snapshot.close()
+    assert not lock_path.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission error semantics")
+def test_watch_unavailable_on_denied_process_snapshot_or_missing_readonly_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = os.getpid()
+    started = read_process_started(pid)
+    boss = "s-boss-denied"
+    snapshot = InboxSnapshot(tmp_path, pid, started_at=started)
+    snapshot.publish(
+        {
+            boss: {
+                "waiting": False,
+                "in_flight": 1,
+                "event_seq": 0,
+                "delivered_seq": 0,
+                "items": [],
+            }
+        }
+    )
+    lock_path = watch_lock_path(tmp_path, pid, boss)
+    assert prepare_watch_lock(tmp_path, pid, boss) == lock_path
+
+    # Sandbox denying read_process_started (EPERM/EACCES) must return watch_unavailable, not all_done/service_gone.
+    def deny_started(_pid: int) -> float:
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(inbox_watch, "read_process_started", deny_started)
+    assert inbox_watch.watch(tmp_path, pid, started, boss, timeout=0.1, interval=0.01) == (
+        "watch_unavailable"
+    )
+    monkeypatch.undo()
+
+    # Missing lock file on POSIX fails closed to watch_unavailable without ever creating a file.
+    lock_path.unlink()
+    assert inbox_watch.watch(tmp_path, pid, started, boss, timeout=0.1, interval=0.01) == (
+        "watch_unavailable"
+    )
+    assert not lock_path.exists()
+
+    # Symlink at lock_path is rejected as watch_unavailable.
+    target = tmp_path / "outside.lock"
+    target.write_text("", encoding="utf-8")
+    lock_path.symlink_to(target)
+    assert inbox_watch.watch(tmp_path, pid, started, boss, timeout=0.1, interval=0.01) == (
+        "watch_unavailable"
+    )
+    lock_path.unlink()
+    snapshot.close()

@@ -44,14 +44,12 @@
 .bot-row-actions .bot-relink-open { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 38%, transparent); }
 .bot-row-actions .bot-relink-open:hover:enabled { background: color-mix(in srgb, var(--warn) 12%, transparent); }
 
-/* Subordinate read-only archive (retired steward + old rooms) */
+/* Subordinate read-only archive */
 .bot-archive { margin-top: 8px; }
 .bot-archive-summary { padding: 4px 0; }
 .bot-archive-body { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
-.bot-archive-steward:empty, .bot-rooms:empty { display: none; }
-.bot-room-row .s-label b { font-weight: 600; }
-.bot-room-row .bot-room-members { font-size: 13px; color: var(--muted); }
-.bot-room-row .btn-group { gap: 4px; }
+.bot-archive-list:empty { display: none; }
+.bot-archive-row .s-label b { font-weight: 600; }
 
 /* Memory center */
 .bot-tabs { display: flex; flex-wrap: wrap; max-width: 100%; margin: 0 0 14px; }

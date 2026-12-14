@@ -33,10 +33,12 @@ from agentnave.members import read_history_retention_days
 from agentnave.score_tasks import SCORES_DIR, is_pid_alive
 from agentnave.seat_picks import SEAT_PICKS_DIR
 from agentnave.store import BOT_ROOM_HOST
+from agentnave.update_guard import read_active_guard
 
 _LOG = logging.getLogger(__name__)
 _CANDIDATE = Path(__file__).with_name("retention-candidate.sql").read_text(encoding="utf-8")
 _INTERVAL = 24 * 60 * 60
+_GUARD_RETRY_INTERVAL = 5.0
 SEAT_PICKS_KEEP_DAYS = 7
 GLOBAL_LOCK = "history-retention.lock"
 
@@ -439,6 +441,8 @@ def cleanup(
 
     Each workspace is atomic. Orphan resources expire even when history is kept forever.
     """
+    if read_active_guard(root) is not None:
+        return 0
     days = read_history_retention_days(root)
     has_db = (root / NAME).is_file()
     has_scores = (root / SCORES_DIR).is_dir() and contained_directory(root / SCORES_DIR)
@@ -535,6 +539,10 @@ class Retention:
 
     def _run(self) -> None:
         while not self._stop.is_set():
+            if read_active_guard(self.root) is not None:
+                if self._stop.wait(_GUARD_RETRY_INTERVAL):
+                    break
+                continue
             self._busy.set()
             try:
                 cleanup(self.root, stopped=self._stop.is_set)
