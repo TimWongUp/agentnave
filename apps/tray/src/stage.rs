@@ -475,6 +475,9 @@ pub(crate) fn stage_ids_of(
     let mut groups = BTreeMap::new();
     for index in order {
         let snapshot = &snapshots[index];
+        if crate::data::snapshot::is_background_dream(snapshot) {
+            continue;
+        }
         let Some(id) = chat_group(&snapshot.item) else {
             continue;
         };
@@ -695,6 +698,9 @@ fn unprojected_groups(
     });
     let mut groups = BTreeMap::new();
     for (index, snapshot) in snapshots.iter().enumerate() {
+        if crate::data::snapshot::is_background_dream(snapshot) {
+            continue;
+        }
         let Some(id) = chat_group(&snapshot.item) else {
             continue;
         };

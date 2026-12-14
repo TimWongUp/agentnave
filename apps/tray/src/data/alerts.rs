@@ -27,6 +27,9 @@ impl Reader {
             .collect();
         let mut seen = HashSet::new();
         for snapshot in &snapshots {
+            if super::snapshot::is_background_dream(snapshot) {
+                continue;
+            }
             let id = &snapshot.item.id;
             seen.insert(id.clone());
             if !cache

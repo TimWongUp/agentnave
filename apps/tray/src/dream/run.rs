@@ -53,9 +53,10 @@ pub(crate) struct Job<'a> {
     pub target: &'a Target,
     pub prefilter: bool,
     pub trigger: Trigger,
-    /// The scheduled day this run uses up once the service accepts the plan, so the scheduler
-    /// never runs it twice.
-    pub consume: Option<NaiveDate>,
+    /// Minimum session idle time in minutes (0 for manual runs; 30 for background auto runs).
+    pub idle_minutes: u32,
+    /// Cross-day lookback in calendar days (0 for manual / same-day auto; 1 only after midnight).
+    pub lookback_days: u32,
 }
 
 /// Check the plan against the protocol: the general item is `bot: null, scope: "general"`; a
@@ -100,6 +101,20 @@ fn record(job: &Job, started: &str, state: &str, error: Option<&str>, items: &[V
     record
 }
 
+fn plan_arguments(job: &Job, day: &str) -> Value {
+    let mut arguments = json!({
+        "action": "dream_plan",
+        "day": day,
+    });
+    if job.idle_minutes > 0 {
+        arguments["idle_minutes"] = json!(job.idle_minutes);
+    }
+    if job.lookback_days > 0 {
+        arguments["lookback_days"] = json!(job.lookback_days);
+    }
+    arguments
+}
+
 /// One `dream_run` request: the pick goes flat beside the other fields, the direct one without
 /// its unset `account`/`effort` and never with a seat.
 fn run_arguments(job: &Job, day: &str, bot: Option<&str>, scope: &str) -> Value {
@@ -111,6 +126,12 @@ fn run_arguments(job: &Job, day: &str, bot: Option<&str>, scope: &str) -> Value 
         "prefilter": job.prefilter,
         "manager_session_id": MANAGER_SESSION,
     });
+    if job.idle_minutes > 0 {
+        arguments["idle_minutes"] = json!(job.idle_minutes);
+    }
+    if job.lookback_days > 0 {
+        arguments["lookback_days"] = json!(job.lookback_days);
+    }
     job.target.write_into(&mut arguments);
     if let Some(fields) = arguments.as_object_mut() {
         fields.retain(|key, value| {
@@ -144,19 +165,19 @@ fn item_result(outcome: Result<Value, CallFailure>) -> (String, String, bool) {
     }
 }
 
-/// Run one day. The returned record is also what was saved last.
+/// Run one pass. Returns the settled record; clean no-change runs never overwrite a useful
+/// previous result in `dream-runs.json`.
 pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
     let started = backend.now();
     let mut items: Vec<Value> = Vec::new();
     let finish = |state: &str, error: Option<&str>, items: &[Value]| {
-        let mut last = record(job, &started, state, error, items);
-        last["finished_at"] = json!(backend.now());
-        if let Err(error) = store::write_last(job.root, &last, None) {
+        let mut settled = record(job, &started, state, error, items);
+        settled["finished_at"] = json!(backend.now());
+        if let Err(error) = store::write_settled(job.root, &settled) {
             eprintln!("无法记下做梦结果：{error}");
         }
-        last
+        settled
     };
-    save(job, &record(job, &started, "running", None, &items));
     if let Some(reason) = backend.target_missing(job.target) {
         return finish("finished", Some(&reason), &items);
     }
@@ -164,7 +185,7 @@ pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
         return finish("finished", Some(&reason), &items);
     }
     let day = job.day.format("%Y-%m-%d").to_string();
-    let plan = match backend.call(json!({"action": "dream_plan", "day": day}), PLAN_TIMEOUT) {
+    let plan = match backend.call(plan_arguments(job, &day), PLAN_TIMEOUT) {
         Ok(plan) => plan,
         Err(CallFailure::Rejected(error) | CallFailure::Unknown(error)) => {
             return finish(
@@ -184,19 +205,14 @@ pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
             );
         }
     };
+    if planned.is_empty() {
+        return finish("finished", None, &items);
+    }
     items = planned
         .iter()
         .map(|(bot, scope)| json!({"bot": bot, "scope": scope, "status": "pending", "summary": ""}))
         .collect();
-    // The scheduled day is used up only once the service accepted the plan: an interrupted run
-    // from here on shows as unknown and is not run again on its own.
-    if let Err(error) = store::write_last(
-        job.root,
-        &record(job, &started, "running", None, &items),
-        job.consume,
-    ) {
-        eprintln!("无法记下做梦开始：{error}");
-    }
+    save(job, &record(job, &started, "running", None, &items));
 
     let mut stop: Option<String> = None;
     for (index, (bot, scope)) in planned.iter().enumerate() {
@@ -221,9 +237,9 @@ pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
             stop = Some("上一项结果未知，本次不再继续".into());
         }
     }
-    let last = finish("finished", None, &items);
+    let settled = finish("finished", None, &items);
     if items.iter().any(|item| item["status"] == "unknown") {
         backend.wait_until_safe();
     }
-    last
+    settled
 }

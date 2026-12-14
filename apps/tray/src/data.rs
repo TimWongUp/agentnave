@@ -180,7 +180,8 @@ impl Reader {
     ) {
         let homes = self.boss_homes();
         let database = crate::db::read(&self.root);
-        let (_, snapshots) = self.scan_with(&database);
+        let (_, mut snapshots) = self.scan_with(&database);
+        snapshots.retain(|s| !snapshot::is_background_dream(s));
         let (handovers_vec, apps_vec, owner_map) = match &database {
             Ok(Some(connection)) => (
                 handovers(connection).unwrap_or_default(),
@@ -406,7 +407,8 @@ impl Reader {
     /// Stage and chat answers, reused while relevant snapshots and the reuse window are unchanged.
     fn route(&self, path: &str) -> Response {
         let database = crate::db::read(&self.root);
-        let (overview, snapshots) = self.scan_with(&database);
+        let (overview, mut snapshots) = self.scan_with(&database);
+        snapshots.retain(|s| !snapshot::is_background_dream(s));
         let window = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()

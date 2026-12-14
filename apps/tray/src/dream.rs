@@ -1,8 +1,9 @@
-//! Dreaming from the tray (ADR-0152 §5, ADR-0153 phase 5): at the user's daily time, or on
-//! request from the general-memory page, ask the service over the private STDIO channel for
-//! the day's plan (`bot_memory_action` `dream_plan`) and run its items one at a time
-//! (`dream_run`). The service checks and does the work; the tray only triggers, waits and
-//! shows what came back. Off until the user turns it on; a preview build never runs it.
+//! Background idle-triggered memory organization from the tray (ADR-0152 §5, ADR-0153):
+//! reuses the tray's periodic poll loop and state to trigger incremental memory organization
+//! when sessions are idle, or on manual request from the memory page's advanced section.
+//! The service checks and does the work over the private STDIO channel (`bot_memory_action`
+//! `dream_plan` / `dream_run`); the tray only triggers, waits and shows what came back. Off
+//! until the user turns it on; a preview build never runs it.
 
 mod catalog;
 mod run;
@@ -12,25 +13,35 @@ mod tests;
 
 use crate::bots::BotRuntime;
 use crate::data::Reader;
+use crate::data::snapshot::Overview;
 use crate::response::{self, Response};
-use chrono::{Local, NaiveDate, NaiveDateTime};
+use chrono::{Local, NaiveDate};
 use run::{Backend, Job, Trigger};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use store::{Schedule, Target};
 use tauri::{AppHandle, Manager};
 
-/// Let the tray settle before the first look, which is also the catch-up for a missed day.
+/// Let the tray settle before the first idle check.
 const FIRST_DELAY: Duration = Duration::from_secs(60);
-const TICK: Duration = Duration::from_secs(60);
+/// Low-frequency throttle between automatic background checks.
+const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
+/// Cooldown after a failed/rejected automatic check so failing targets are not repeatedly spawned.
+const FAILURE_COOLDOWN: Duration = Duration::from_secs(30 * 60);
+/// Sessions active within this window are skipped during automatic background organization.
+pub(crate) const AUTO_IDLE_MINUTES: u32 = 30;
 /// While the service may still be finishing an item the tray stopped waiting for, ask it this
 /// often whether it can restart, and give up protecting after `SAFE_WAIT_MAX` so nothing hangs.
 const SAFE_POLL: Duration = Duration::from_secs(30);
 const SAFE_WAIT_MAX: Duration = Duration::from_secs(60 * 60);
 const SAFE_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Bumped when dream settings change so a failure cooldown clears right away.
+static SETTINGS_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// How a long private call ended without a result.
 #[derive(Debug, PartialEq, Eq)]
@@ -189,82 +200,98 @@ fn save_problem(root: &Path, previous: Option<&Target>, next: &Schedule) -> Opti
     }
 }
 
-/// The scheduled day due now, if it has not run yet: today once its time has passed, else
-/// yesterday. Only the latest slot is ever caught up, and never one from before the schedule
-/// took effect.
-pub(crate) fn due_day(
-    now: NaiveDateTime,
-    schedule: &Schedule,
-    done: Option<NaiveDate>,
-) -> Option<NaiveDate> {
-    if !schedule.enabled || schedule.target.is_none() {
-        return None;
-    }
-    let day = if now.time() >= schedule.time {
-        now.date()
-    } else {
-        now.date().pred_opt()?
-    };
-    let slot = day.and_time(schedule.time);
-    if schedule.since.is_some_and(|since| slot < since) || done.is_some_and(|d| d >= day) {
-        return None;
-    }
-    Some(day)
+/// Cross-day lookback for automatic runs: 0 on the day auto-organize was enabled (never rescan
+/// sessions from before `since`), and 1 once auto-organize has stayed enabled across midnight.
+pub(crate) fn auto_lookback_days(today: NaiveDate, schedule: &Schedule) -> u32 {
+    u32::from(schedule.since.is_some_and(|since| since.date() < today))
 }
 
-/// Start the daily check. A preview build never dreams.
-pub(crate) fn start(app: AppHandle, reader: Arc<Reader>) {
+/// Mark any leftover `running` dream record from a previous tray process as interrupted.
+pub(crate) fn settle_interrupted(root: &Path) {
     if crate::PREVIEW {
         return;
     }
-    store::settle_interrupted(reader.root());
-    thread::spawn(move || {
-        thread::sleep(FIRST_DELAY);
-        // A scheduled day whose run did not get an accepted plan is not marked as run, and
-        // is tried again only after the next tray start, never every minute.
-        let mut tried = None;
-        loop {
-            tick(&app, &reader, &mut tried);
-            thread::sleep(TICK);
-        }
-    });
+    store::settle_interrupted(root);
 }
 
-fn tick(app: &AppHandle, reader: &Reader, tried: &mut Option<NaiveDate>) {
-    if reader.uninstalling() {
-        return;
+/// Low-frequency idle-triggered auto-organization poller driven by the tray's existing poll loop.
+pub(crate) struct AutoPoller {
+    next_allowed: Arc<Mutex<Instant>>,
+    seen_gen: u64,
+}
+
+impl AutoPoller {
+    pub(crate) fn new() -> Self {
+        Self {
+            next_allowed: Arc::new(Mutex::new(Instant::now() + FIRST_DELAY)),
+            seen_gen: SETTINGS_GEN.load(Ordering::Relaxed),
+        }
     }
-    let root = reader.root();
-    let (Ok(schedule), Ok(runs)) = (store::read_schedule(root), store::read_runs(root)) else {
-        return;
-    };
-    let Some(day) = due_day(
-        Local::now().naive_local(),
-        &schedule,
-        store::auto_day(&runs),
-    ) else {
-        return;
-    };
-    if *tried == Some(day) {
-        return;
+
+    pub(crate) fn poll(&mut self, app: &AppHandle, reader: &Reader, overview: &Overview) {
+        if crate::PREVIEW || reader.uninstalling() {
+            return;
+        }
+        let now = Instant::now();
+        let current_gen = SETTINGS_GEN.load(Ordering::Relaxed);
+        if current_gen != self.seen_gen {
+            self.seen_gen = current_gen;
+            *self.next_allowed.lock().unwrap_or_else(|p| p.into_inner()) = now;
+        }
+        {
+            let allowed = *self.next_allowed.lock().unwrap_or_else(|p| p.into_inner());
+            if now < allowed {
+                return;
+            }
+        }
+        // Skip while AgentNave has active tasks/reviews or cannot confirm idle state.
+        if overview.running > 0 || overview.review > 0 || overview.running_uncertain() {
+            return;
+        }
+        let root = reader.root();
+        let Ok(schedule) = store::read_schedule(root) else {
+            return;
+        };
+        if !schedule.enabled {
+            return;
+        }
+        let Some(target) = schedule.target.clone() else {
+            return;
+        };
+        if target_missing(root, &target).is_some()
+            || crate::update::new_work_blocked(app, root).is_some()
+        {
+            *self.next_allowed.lock().unwrap_or_else(|p| p.into_inner()) = now + FAILURE_COOLDOWN;
+            return;
+        }
+        let Some(hold) = app.state::<BotRuntime>().hold_dream() else {
+            return;
+        };
+        *self.next_allowed.lock().unwrap_or_else(|p| p.into_inner()) = now + AUTO_CHECK_INTERVAL;
+        let day = Local::now().naive_local().date();
+        let lookback_days = auto_lookback_days(day, &schedule);
+        let service = Service::new(app, reader);
+        let next_allowed = Arc::clone(&self.next_allowed);
+        thread::spawn(move || {
+            let _hold = hold;
+            let job = Job {
+                root: &service.root,
+                day,
+                target: &target,
+                prefilter: false,
+                trigger: Trigger::Auto,
+                idle_minutes: AUTO_IDLE_MINUTES,
+                lookback_days,
+            };
+            let settled = run::run(&job, &service);
+            let cooldown = if store::has_problem(&settled) {
+                FAILURE_COOLDOWN
+            } else {
+                AUTO_CHECK_INTERVAL
+            };
+            *next_allowed.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now() + cooldown;
+        });
     }
-    let Some(target) = schedule.target.as_ref() else {
-        return;
-    };
-    // A manual run holds the slot: look again next minute.
-    let Some(_hold) = app.state::<BotRuntime>().hold_dream() else {
-        return;
-    };
-    *tried = Some(day);
-    let job = Job {
-        root,
-        day,
-        target,
-        prefilter: schedule.prefilter,
-        trigger: Trigger::Auto,
-        consume: Some(day),
-    };
-    run::run(&job, &Service::new(app, reader));
 }
 
 fn state(app: &AppHandle, root: &Path) -> Value {
@@ -272,15 +299,16 @@ fn state(app: &AppHandle, root: &Path) -> Value {
         Ok(schedule) => (schedule, None),
         Err(error) => (Schedule::default(), Some(error)),
     };
-    let (last, runs_error) = match store::read_runs(root) {
-        Ok(runs) => (runs["last"].clone(), None),
-        Err(error) => (Value::Null, Some(error)),
+    let (last, last_effective, runs_error) = match store::read_runs(root) {
+        Ok(runs) => (runs["last"].clone(), runs["last_effective"].clone(), None),
+        Err(error) => (Value::Null, Value::Null, Some(error)),
     };
     json!({
         "schedule": store::schedule_json(&schedule),
         "seats": seats(root),
         "running": app.state::<BotRuntime>().dreaming(),
         "last": last,
+        "last_effective": last_effective,
         "names": names(root),
         "error": schedule_error.or(runs_error),
     })
@@ -312,7 +340,10 @@ fn save_settings(app: &AppHandle, root: &Path, payload: &Value) -> Response {
         return Response::error(400, &problem);
     }
     match store::save_schedule(root, &next, Local::now().naive_local()) {
-        Ok(()) => Response::json(&state(app, root)),
+        Ok(()) => {
+            SETTINGS_GEN.fetch_add(1, Ordering::Relaxed);
+            Response::json(&state(app, root))
+        }
         Err(error) => Response::error(500, &error),
     }
 }
@@ -327,18 +358,15 @@ fn run_now(app: &AppHandle, reader: &Reader) -> Response {
         Err(error) => return Response::error(409, &error),
     };
     let Some(target) = schedule.target.clone() else {
-        return Response::error(400, "先选好做梦用的客户端和模型");
+        return Response::error(400, "先选好整理记忆用的客户端和模型");
     };
     if let Some(problem) = target_missing(&root, &target) {
         return Response::error(400, &problem);
     }
     let Some(hold) = app.state::<BotRuntime>().hold_dream() else {
-        return Response::error(409, "做梦正在进行");
+        return Response::error(409, "记忆整理正在进行");
     };
-    let now = Local::now().naive_local();
-    let day = now.date();
-    // Run after today's scheduled time, a manual run stands in for it.
-    let consume = (schedule.enabled && now.time() >= schedule.time).then_some(day);
+    let day = Local::now().naive_local().date();
     let service = Service::new(app, reader);
     thread::spawn(move || {
         let _hold = hold;
@@ -346,16 +374,34 @@ fn run_now(app: &AppHandle, reader: &Reader) -> Response {
             root: &service.root,
             day,
             target: &target,
-            prefilter: schedule.prefilter,
+            prefilter: false,
             trigger: Trigger::Manual,
-            consume,
+            idle_minutes: 0,
+            lookback_days: 0,
         };
         run::run(&job, &service);
     });
     Response::json(&state(app, &root))
 }
 
-/// `GET /app/memory/dream`, `POST /app/memory/dream/settings` and `POST /app/memory/dream/run`.
+fn open_records(root: &Path) -> Response {
+    let dir = root.join("dreams");
+    if !dir.exists() {
+        if crate::PREVIEW {
+            return Response::error(404, "还没有整理记录");
+        }
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            return Response::error(500, &format!("无法创建记录目录：{error}"));
+        }
+    }
+    match crate::storage::open_dir(&dir) {
+        Ok(()) => Response::json(&json!({"opened": true})),
+        Err(error) => Response::error(500, &error.to_string()),
+    }
+}
+
+/// `GET /app/memory/dream`, `POST /app/memory/dream/settings`, `POST /app/memory/dream/run`,
+/// and `POST /app/memory/dream/open-records`.
 pub(crate) fn request(
     app: &AppHandle,
     reader: &Reader,
@@ -375,6 +421,7 @@ pub(crate) fn request(
             save_settings(app, root, &payload)
         }),
         "/app/memory/dream/run" => response::action(method, action, || run_now(app, reader)),
+        "/app/memory/dream/open-records" => response::action(method, action, || open_records(root)),
         _ => Response::not_found(),
     }
 }

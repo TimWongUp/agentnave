@@ -1,6 +1,6 @@
 use super::run::{self, Backend, Job, Trigger};
 use super::store::{self, Schedule, Target};
-use super::{CallFailure, due_day};
+use super::{AUTO_IDLE_MINUTES, CallFailure, auto_lookback_days};
 use crate::bots::BotRuntime;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::{Value, json};
@@ -40,50 +40,47 @@ fn on(time: &str, since: &str) -> Schedule {
 }
 
 #[test]
-fn only_the_latest_unrun_slot_since_the_schedule_took_effect_is_due() {
-    let schedule = on("23:30", "2026-12-01 10:00");
-    // Before today's time the slot is yesterday's; after it, today's.
-    assert_eq!(
-        due_day(at("2026-12-14 09:00"), &schedule, Some(day("2026-12-10"))),
-        Some(day("2026-12-13"))
-    );
-    assert_eq!(
-        due_day(at("2026-12-14 23:31"), &schedule, Some(day("2026-12-13"))),
-        Some(day("2026-12-14"))
-    );
-    assert_eq!(
-        due_day(at("2026-12-14 23:31"), &schedule, Some(day("2026-12-14"))),
-        None
-    );
-    // Turned on at 10:00 today: last night's slot is not a missed one.
-    let fresh = on("23:30", "2026-12-14 10:00");
-    assert_eq!(due_day(at("2026-12-14 11:00"), &fresh, None), None);
-    assert_eq!(
-        due_day(at("2026-12-14 23:30"), &fresh, None),
-        Some(day("2026-12-14"))
-    );
-    let off = Schedule {
-        enabled: false,
-        ..schedule
+fn auto_lookback_days_only_carries_yesterday_after_crossing_midnight() {
+    let same_day = on("23:30", "2026-12-14 10:00");
+    assert_eq!(auto_lookback_days(day("2026-12-14"), &same_day), 0);
+    assert_eq!(auto_lookback_days(day("2026-12-15"), &same_day), 1);
+
+    let no_since = Schedule {
+        since: None,
+        ..same_day
     };
-    assert_eq!(due_day(at("2026-12-14 23:31"), &off, None), None);
+    assert_eq!(auto_lookback_days(day("2026-12-15"), &no_since), 0);
 }
 
 #[test]
-fn settings_are_strict_and_moving_the_time_restarts_catch_up() {
+fn settings_are_strict_compatible_and_preserve_since_while_enabled() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     assert_eq!(store::read_schedule(root).unwrap(), Schedule::default());
     assert!(!Schedule::default().enabled && !Schedule::default().prefilter);
     for bad in [
-        json!({"version": 1, "enabled": true, "time": "23:30", "seat": null}),
+        json!({"version": 1, "enabled": true, "seat": null}),
         json!({"version": 1, "time": "7:30"}),
-        json!({"version": 1, "time": "23:30", "retry": true}),
-        json!({"version": 1, "time": "23:30", "seat": " a"}),
-        json!({"version": 2, "time": "23:30"}),
+        json!({"version": 1, "retry": true}),
+        json!({"version": 1, "seat": " a"}),
+        json!({"version": 2}),
     ] {
         assert!(store::validate(&bad).is_err(), "{bad}");
     }
+    // New minimal payload without `time` or `prefilter` is valid.
+    let minimal = store::validate(&json!({
+        "version": 1,
+        "enabled": true,
+        "provider": "claude",
+        "account": null,
+        "model": "opus",
+        "effort": null,
+    }))
+    .unwrap();
+    assert!(minimal.enabled);
+    assert!(!minimal.prefilter);
+
+    // Legacy payload with `time`, `prefilter`, `seat` remains compatible.
     let page = json!({"version": 1, "enabled": true, "time": "23:30", "seat": "seat-a", "prefilter": true,
         "provider": null, "account": null, "model": null, "effort": null});
     let first = store::validate(&page).unwrap();
@@ -93,13 +90,15 @@ fn settings_are_strict_and_moving_the_time_restarts_catch_up() {
     assert_eq!(saved.since, Some(at("2026-12-14 10:00")));
     assert!(saved.prefilter);
     assert_eq!(store::schedule_json(&saved), page);
-    let moved =
-        store::validate(&json!({"version": 1, "enabled": true, "time": "08:00", "seat": "seat-a"}))
-            .unwrap();
-    store::save_schedule(root, &moved, at("2026-12-14 12:00")).unwrap();
+
+    // Disabling clears `since`; re-enabling later records the new enable time.
+    let off = store::validate(&json!({"version": 1, "enabled": false, "seat": "seat-a"})).unwrap();
+    store::save_schedule(root, &off, at("2026-12-14 13:00")).unwrap();
+    assert_eq!(store::read_schedule(root).unwrap().since, None);
+    store::save_schedule(root, &first, at("2026-12-15 08:00")).unwrap();
     assert_eq!(
         store::read_schedule(root).unwrap().since,
-        Some(at("2026-12-14 12:00"))
+        Some(at("2026-12-15 08:00"))
     );
 }
 
@@ -147,14 +146,19 @@ impl Backend for Fake {
 
 static SEAT_A: std::sync::LazyLock<Target> = std::sync::LazyLock::new(seat_a);
 
-fn job(root: &std::path::Path, consume: Option<NaiveDate>) -> Job<'_> {
+fn job(root: &std::path::Path, idle_minutes: u32, lookback_days: u32) -> Job<'_> {
     Job {
         root,
         day: day("2026-12-14"),
         target: &SEAT_A,
         prefilter: true,
-        trigger: Trigger::Auto,
-        consume,
+        trigger: if idle_minutes > 0 {
+            Trigger::Auto
+        } else {
+            Trigger::Manual
+        },
+        idle_minutes,
+        lookback_days,
     }
 }
 
@@ -180,26 +184,67 @@ fn a_run_asks_for_the_plan_then_runs_each_item_once_in_order() {
         Err(CallFailure::Rejected("范围已不存在".into())),
         Ok(json!({"status": "conflict", "summary": "档案已被改动"})),
     ]);
-    let record = run::run(&job(temp.path(), Some(day("2026-12-14"))), &fake);
+    let record = run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 1), &fake);
     assert_eq!(statuses(&record), ["completed", "failed", "conflict"]);
     assert_eq!(record["state"], "finished");
     assert_eq!(record["items"][1]["summary"], "范围已不存在");
     let calls = fake.calls.borrow();
     assert_eq!(
         calls[0],
-        json!({"action": "dream_plan", "day": "2026-12-14"})
+        json!({"action": "dream_plan", "day": "2026-12-14", "idle_minutes": 30, "lookback_days": 1})
     );
     assert_eq!(
         calls[2],
         json!({
             "action": "dream_run", "day": "2026-12-14", "bot": "video", "scope": "p-1",
             "seat": "seat-a", "prefilter": true, "manager_session_id": "tray-dream",
+            "idle_minutes": 30, "lookback_days": 1,
         })
     );
     assert_eq!(calls[1]["bot"], Value::Null);
     let runs = store::read_runs(temp.path()).unwrap();
     assert_eq!(runs["last"], record);
-    assert_eq!(store::auto_day(&runs), Some(day("2026-12-14")));
+    assert_eq!(runs["last_effective"], record);
+}
+
+#[test]
+fn empty_plan_and_no_change_runs_preserve_last_useful_result_while_errors_stay_visible() {
+    let temp = tempfile::tempdir().unwrap();
+    // 1. A real change sets both `last` and `last_effective`.
+    let fake_change = Fake::new(vec![
+        Ok(json!({"items": [{"bot": null, "scope": "general"}]})),
+        Ok(
+            json!({"status": "completed", "summary": "通用记忆 2026-12-14：1 个来源，work.md +2/-0。"}),
+        ),
+    ]);
+    let effective = run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 0), &fake_change);
+    let runs = store::read_runs(temp.path()).unwrap();
+    assert_eq!(runs["last"], effective);
+    assert_eq!(runs["last_effective"], effective);
+
+    // 2. An empty-plan background poll does NOT overwrite `last` or `last_effective`.
+    let fake_empty = Fake::new(vec![Ok(json!({"items": []}))]);
+    let empty_rec = run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 0), &fake_empty);
+    assert_eq!(empty_rec["items"].as_array().unwrap().len(), 0);
+    assert_eq!(fake_empty.calls.borrow().len(), 1);
+    let runs = store::read_runs(temp.path()).unwrap();
+    assert_eq!(runs["last"], effective);
+    assert_eq!(runs["last_effective"], effective);
+
+    // 3. A subsequent error stays visible in `last`, while `last_effective` is still preserved.
+    let fake_err = Fake::new(vec![Err(CallFailure::Rejected("服务不可用".into()))]);
+    let err_rec = run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 0), &fake_err);
+    assert!(err_rec["error"].as_str().unwrap().contains("服务不可用"));
+    let runs = store::read_runs(temp.path()).unwrap();
+    assert_eq!(runs["last"], err_rec);
+    assert_eq!(runs["last_effective"], effective);
+
+    // 4. Once the next check succeeds cleanly (even with empty plan), `last` restores `last_effective`.
+    let fake_recover = Fake::new(vec![Ok(json!({"items": []}))]);
+    run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 0), &fake_recover);
+    let runs = store::read_runs(temp.path()).unwrap();
+    assert_eq!(runs["last"], effective);
+    assert_eq!(runs["last_effective"], effective);
 }
 
 #[test]
@@ -209,16 +254,11 @@ fn an_unknown_outcome_is_never_counted_as_done_and_stops_the_rest() {
         Ok(json!({"items": [{"bot": null, "scope": "general"}, {"bot": "video", "scope": "p-1"}]})),
         Err(CallFailure::Unknown("本地服务调用超时（7200 秒）".into())),
     ]);
-    let record = run::run(&job(temp.path(), Some(day("2026-12-14"))), &fake);
+    let record = run::run(&job(temp.path(), 0, 0), &fake);
     assert_eq!(statuses(&record), ["unknown", "not_run"]);
     assert_eq!(fake.calls.borrow().len(), 2);
     // The service may still be finishing: the run keeps its slot until the service is safe.
     assert_eq!(*fake.waited.borrow(), 1);
-    // The plan was accepted, so the scheduled day is used up and not run again on its own.
-    assert_eq!(
-        store::auto_day(&store::read_runs(temp.path()).unwrap()),
-        Some(day("2026-12-14"))
-    );
     std::fs::remove_file(temp.path().join("dream-runs.json")).unwrap();
     // A status outside the protocol is unknown too.
     let fake = Fake::new(vec![
@@ -226,21 +266,16 @@ fn an_unknown_outcome_is_never_counted_as_done_and_stops_the_rest() {
         Ok(json!({"status": "started"})),
     ]);
     assert_eq!(
-        statuses(&run::run(&job(temp.path(), None), &fake)),
+        statuses(&run::run(&job(temp.path(), 0, 0), &fake)),
         ["unknown"]
-    );
-    assert_eq!(
-        store::auto_day(&store::read_runs(temp.path()).unwrap()),
-        None
     );
 }
 
 #[test]
-fn a_bad_plan_a_draining_update_or_a_missing_seat_runs_nothing_and_keeps_the_day_due() {
+fn a_bad_plan_a_draining_update_or_a_missing_seat_runs_nothing() {
     let temp = tempfile::tempdir().unwrap();
-    let today = Some(day("2026-12-14"));
     let fake = Fake::new(vec![Err(CallFailure::Rejected("计划被拒".into()))]);
-    let record = run::run(&job(temp.path(), today), &fake);
+    let record = run::run(&job(temp.path(), 0, 0), &fake);
     assert!(record["error"].as_str().unwrap().contains("计划被拒"));
     for plan in [
         json!({"items": [{"bot": "steward", "scope": "p"}]}),
@@ -250,7 +285,7 @@ fn a_bad_plan_a_draining_update_or_a_missing_seat_runs_nothing_and_keeps_the_day
         json!({}),
     ] {
         let fake = Fake::new(vec![Ok(plan.clone())]);
-        let record = run::run(&job(temp.path(), today), &fake);
+        let record = run::run(&job(temp.path(), 0, 0), &fake);
         assert!(
             record["error"].as_str().unwrap().contains("格式不对"),
             "{plan}"
@@ -260,20 +295,14 @@ fn a_bad_plan_a_draining_update_or_a_missing_seat_runs_nothing_and_keeps_the_day
     let mut fake = Fake::new(vec![]);
     fake.blocked = Some("更新进行中".into());
     assert_eq!(
-        run::run(&job(temp.path(), today), &fake)["error"],
+        run::run(&job(temp.path(), 0, 0), &fake)["error"],
         "更新进行中"
     );
     let mut fake = Fake::new(vec![]);
     fake.missing = Some("原先选的工位已不可用".into());
-    let record = run::run(&job(temp.path(), Some(day("2026-12-14"))), &fake);
+    let record = run::run(&job(temp.path(), 0, 0), &fake);
     assert!(record["error"].as_str().unwrap().contains("工位"));
     assert!(fake.calls.borrow().is_empty());
-    // Without an accepted plan the day stays due; the scheduler tries it again only after
-    // the next tray start, not every minute.
-    assert_eq!(
-        store::auto_day(&store::read_runs(temp.path()).unwrap()),
-        None
-    );
     assert_eq!(*fake.waited.borrow(), 0);
 }
 
@@ -318,7 +347,6 @@ fn a_run_left_running_by_a_gone_tray_reads_as_interrupted_with_unknown_items() {
     let runs = store::read_runs(temp.path()).unwrap();
     assert_eq!(runs["last"]["state"], "interrupted");
     assert_eq!(statuses(&runs["last"]), ["completed", "unknown", "unknown"]);
-    assert_eq!(store::auto_day(&runs), Some(day("2026-12-13")));
 }
 
 #[test]
@@ -599,7 +627,7 @@ fn dream_run_carries_the_pick_flat_without_a_seat() {
         let fake = Fake::new(vec![plan(), done()]);
         let job = Job {
             target: &target,
-            ..job(temp.path(), None)
+            ..job(temp.path(), 0, 0)
         };
         let record = run::run(&job, &fake);
         let mut want = json!({"action": "dream_run", "day": "2026-12-14", "bot": null,
@@ -611,4 +639,117 @@ fn dream_run_carries_the_pick_flat_without_a_seat() {
         assert!(record.get("seat").is_none());
         assert_eq!(record["provider"], "claude");
     }
+}
+
+#[test]
+fn background_dream_records_stay_hidden_from_office_and_manage_without_hurting_same_title_or_usage()
+{
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let dream_ms = crate::data::snapshot::dream_manager_session(None);
+    let user_ms = "s-11111111111111111111111111111111";
+
+    // 1. Background dream conversation (same structural shape as both legacy and new dream runs).
+    let dream_view = json!({
+        "version": 1,
+        "summary": {
+            "id": "conv-dream-1",
+            "title": "通用记忆整理 · 2026-12-14",
+            "mode": "task",
+            "host": null,
+            "manager_session": dream_ms,
+            "status": "succeeded",
+            "updated": "2026-12-14T10:00:00Z",
+        },
+        "director": {
+            "tasks": [{
+                "id": "t-dream-1",
+                "provider": "claude",
+                "model": "opus",
+                "role": "dream",
+                "status": "succeeded",
+                "prompt": "dream",
+            }]
+        }
+    });
+    crate::db::put(
+        root,
+        "conv-dream-1",
+        &json!({"kind": "task", "title": "通用记忆整理 · 2026-12-14", "created": "2026-12-14T10:00:00Z"}),
+        &dream_view,
+    );
+    // 2. Ordinary user task with the EXACT SAME title (must NOT be hidden!).
+    let user_view = json!({
+        "version": 1,
+        "summary": {
+            "id": "conv-user-1",
+            "title": "通用记忆整理 · 2026-12-14",
+            "mode": "task",
+            "host": "claude",
+            "manager_session": user_ms,
+            "status": "succeeded",
+            "updated": "2026-12-14T10:05:00Z",
+        },
+        "director": {
+            "tasks": [{
+                "id": "t-user-1",
+                "provider": "claude",
+                "model": "opus",
+                "role": "通用执行",
+                "status": "succeeded",
+                "prompt": "user task with same title",
+            }]
+        }
+    });
+    crate::db::put(
+        root,
+        "conv-user-1",
+        &json!({"kind": "task", "title": "通用记忆整理 · 2026-12-14", "created": "2026-12-14T10:05:00Z"}),
+        &user_view,
+    );
+    let conn = crate::db::write(root).unwrap().unwrap();
+    conn.execute(
+        "UPDATE conversations SET host = NULL, manager_session = ?1 WHERE id = 'conv-dream-1'",
+        [&dream_ms],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE conversations SET host = 'claude', manager_session = ?1 WHERE id = 'conv-user-1'",
+        [user_ms],
+    )
+    .unwrap();
+    drop(conn);
+
+    let reader = crate::data::Reader::new(root.to_path_buf());
+    // Office stage & chats hide conv-dream-1, keep conv-user-1.
+    let chats: Value = serde_json::from_slice(&reader.respond("/app/chats").body).unwrap();
+    let groups = chats["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["group"], user_ms);
+
+    let stage: Value = serde_json::from_slice(&reader.respond("/app/stage").body).unwrap();
+    let managers = stage["managers"].as_array().unwrap();
+    assert_eq!(managers.len(), 1);
+    assert_eq!(managers[0]["group"], user_ms);
+
+    assert_eq!(
+        reader.respond(&format!("/app/chats/{dream_ms}")).status,
+        404
+    );
+
+    // Ordinary session management list hides conv-dream-1, keeps conv-user-1.
+    let managed = crate::manage::list(root, reader.overview());
+    let managed_ids: Vec<&str> = managed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(managed_ids, ["conv-user-1"]);
+
+    // Raw record stays in SQLite and usage attribution still sees both conversations!
+    let (usage_snaps, _) = reader.usage_views();
+    let usage_ids: Vec<&str> = usage_snaps.iter().map(|s| s.item.id.as_str()).collect();
+    assert!(usage_ids.contains(&"conv-dream-1"));
+    assert!(usage_ids.contains(&"conv-user-1"));
 }

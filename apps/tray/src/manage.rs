@@ -33,6 +33,9 @@ const ATTEMPTS: usize = 11;
 struct State {
     title: String,
     kind: String,
+    host: Option<String>,
+    manager_session: Option<String>,
+    view: Option<Value>,
     /// Any round still holds an answer waiting for review (RoundRecord.pending_review()).
     pending: bool,
     /// The status the last saved view showed; "running" left by a crashed writer included.
@@ -44,7 +47,7 @@ struct State {
 fn read_state(connection: &Connection, id: &str) -> Result<Option<State>, String> {
     let row = connection
         .query_row(
-            "SELECT title, kind, \
+            "SELECT title, kind, host, manager_session, \
              EXISTS (SELECT 1 FROM rounds, json_each(rounds.body, '$.seats') AS seat \
                      WHERE rounds.conversation_id = conversations.id \
                      AND json_extract(seat.value, '$.review') = 'pending'), \
@@ -56,24 +59,30 @@ fn read_state(connection: &Connection, id: &str) -> Result<Option<State>, String
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, bool>(2)?,
+                    row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, bool>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
                 ))
             },
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let Some((title, kind, pending, view, written_ms)) = row else {
+    let Some((title, kind, host, manager_session, pending, view_raw, written_ms)) = row else {
         return Ok(None);
     };
+    let view = view_raw.and_then(|body| serde_json::from_str::<Value>(&body).ok());
     let status = view
-        .and_then(|body| serde_json::from_str::<Value>(&body).ok())
+        .as_ref()
         .and_then(|view| view["summary"]["status"].as_str().map(str::to_owned))
         .unwrap_or_else(|| "idle".to_owned());
     Ok(Some(State {
         title,
         kind,
+        host,
+        manager_session,
+        view,
         pending,
         status,
         written_ms,
@@ -681,6 +690,14 @@ pub fn list(root: &Path, overview: Overview) -> Value {
                 continue;
             }
         };
+        if crate::data::snapshot::is_background_dream_parts(
+            &state.kind,
+            state.host.as_deref(),
+            state.manager_session.as_deref(),
+            state.view.as_ref(),
+        ) {
+            continue;
+        }
         let snapshot = overview.items.iter().find(|item| item.id == id);
         let status = if held && state.status == "running" {
             "interrupted"

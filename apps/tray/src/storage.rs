@@ -38,7 +38,7 @@ fn bytes(root: &Path) -> io::Result<u64> {
 
 pub fn request(root: &Path, method: &str, path: &str, action: Option<&str>) -> Response {
     if path == "/app/storage/open" {
-        return crate::response::action(method, action, || match open(root) {
+        return crate::response::action(method, action, || match open_dir(root) {
             Ok(()) => Response::json(&json!({"opened": true})),
             Err(error) => Response::error(500, &error.to_string()),
         });
@@ -74,7 +74,7 @@ pub fn request(root: &Path, method: &str, path: &str, action: Option<&str>) -> R
     Response::error(400, "缺少有效的存储路由或 days 参数")
 }
 
-fn open(root: &Path) -> io::Result<()> {
+pub(crate) fn open_dir(root: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     let launcher = "open";
     #[cfg(target_os = "windows")]
