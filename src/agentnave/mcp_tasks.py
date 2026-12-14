@@ -913,8 +913,8 @@ async def wait(
             raise ToolError(str(exc)) from exc
     if wait_seconds == 1500 and not runtime.long_wait_enabled():
         raise ToolError(
-            "wait_seconds=1500 is only available in the Claude Code terminal interactive "
-            "session with background tasks enabled; use 0 or 270."
+            "wait_seconds=1500 is only available in sessions with background long waits enabled; "
+            "use 0 or 270."
         )
     request = wait_task_request()
     if request is not None and wait_seconds != 0:

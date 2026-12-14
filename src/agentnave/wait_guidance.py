@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
 import shlex
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, cast
 
 from agentnave.models import Host
 from agentnave.process_info import (
@@ -22,9 +23,10 @@ from agentnave.process_info import (
 
 WAIT_SECONDS = 270
 LONG_WAIT_SECONDS = 1500
+AGY_LONG_WAIT_MIN_TIMEOUT_SECONDS = 1620
 LONG_WAIT_SENTENCE = (
-    "In the Claude Code terminal interactive session with background tasks enabled, omitting "
-    "waits up to 1500s (25 minutes) instead; pass 270 for the short window. "
+    "In sessions where background long waits are enabled, omitting waits up to 1500s "
+    "(25 minutes) instead; pass 270 for the short window. "
 )
 
 WAIT_NEXT = (
@@ -73,21 +75,35 @@ CLAUDE_SHORT_WAIT_AGAIN = (
     "before ending your turn; increment seq on each wait to distinguish repeated calls."
 )
 
-# Hosts that accept MCP Tasks: a blocking wait returns at once as a background task (ADR-0131).
+# Hosts that accept MCP Tasks: protocol capability only — whether the host UI backgrounds the
+# task or starts a new turn depends on the host and its environment (ADR-0131).
 TASK_WAIT_NEXT = (
     "Before ending your turn, call wait (omit ids and wait_seconds, same manager_session_id): "
-    "it becomes a background task at once, and Claude Code starts a new turn when results arrive."
+    "it runs as an MCP wait task; if your host backgrounds it, wait for the host to deliver "
+    "results, otherwise wait for it to return."
 )
 TASK_WAIT_AGAIN = (
     "Still pending: reply to any new user message first, and handle any prompt_pending or "
     "review_needed, then call wait again (omit ids and wait_seconds, same manager_session_id) "
-    "before ending your turn — it becomes a background task and Claude Code starts a new turn "
-    "when results arrive; increment seq on each wait to distinguish repeated calls."
+    "before ending your turn — it runs as an MCP wait task (if your host backgrounds it, wait "
+    "for delivery; otherwise wait for it to return); increment seq on each wait to distinguish "
+    "repeated calls."
+)
+TASK_FOREGROUND_WAIT_NEXT = (
+    "Backgrounding of MCP tasks is disabled in this environment: before ending your turn, call "
+    "wait (omit ids and wait_seconds, same manager_session_id); it runs as an MCP wait task and "
+    "may stay in the foreground until results arrive."
+)
+TASK_FOREGROUND_WAIT_AGAIN = (
+    "Still pending (task backgrounding disabled): reply to any new user message first, and handle "
+    "any prompt_pending or review_needed, then call wait again (omit ids and wait_seconds, same "
+    "manager_session_id) before ending your turn — it runs as an MCP wait task and may stay in "
+    "the foreground until results arrive; increment seq on each wait to distinguish repeated calls."
 )
 TASK_ALREADY_WAITING = (
-    "A background wait task for this chat is still running and delivers its results in a new "
-    "turn: end your turn instead of starting another blocking wait. To check progress or collect "
-    "ready results now, call wait(wait_seconds=0)."
+    "A wait task for this chat is already running and will deliver its results when ready: do not "
+    "start another blocking wait (end your turn if your host runs it in the background). To check "
+    "progress or collect ready results now, call wait(wait_seconds=0)."
 )
 
 # Non-T3 interactive agy CLI runs wait in the background via tools.wait.background="always"
@@ -111,6 +127,7 @@ BLOCKING_WAIT_AGAIN = frozenset(
         CLAUDE_LONG_WAIT_AGAIN,
         CLAUDE_SHORT_WAIT_AGAIN,
         TASK_WAIT_AGAIN,
+        TASK_FOREGROUND_WAIT_AGAIN,
         AGY_WAIT_AGAIN,
     }
 )
@@ -182,31 +199,135 @@ def _env_truthy(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in _TRUTHY_ENV
 
 
+def _claude_auto_background_ms() -> float | None:
+    raw = os.environ.get("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "").strip()
+    if not raw:
+        return None
+    try:
+        ms = float(raw)
+    except ValueError:
+        return None
+    return ms if math.isfinite(ms) else None
+
+
 def claude_background_disabled() -> bool:
     """True when Claude Code's environment disables automatic backgrounding of long MCP waits."""
     if _env_truthy("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS") or _env_truthy(
         "CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND"
     ):
         return True
-    raw = os.environ.get("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "").strip()
-    if raw:
+    ms = _claude_auto_background_ms()
+    return ms is not None and (ms <= 0 or ms > LONG_WAIT_SECONDS * 1000)
+
+
+def claude_task_background_disabled() -> bool:
+    """True when Claude Code's environment keeps accepted MCP tasks in the foreground."""
+    if (
+        _env_truthy("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")
+        or _env_truthy("DISABLE_MCP_TASK_BACKGROUND")
+        or _env_truthy("CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND")
+    ):
+        return True
+    ms = _claude_auto_background_ms()
+    return ms is not None and ms <= 0
+
+
+@dataclass(frozen=True)
+class AgyWaitConfig:
+    """Observed AgentNave MCP server wait settings in Antigravity's mcp_config.json."""
+
+    background_always: bool = False
+    long_timeout_ready: bool = False
+
+
+def _agy_timeout_sufficient(raw: object) -> bool:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return False
+    value = float(raw)
+    return math.isfinite(value) and (value == -1.0 or value >= AGY_LONG_WAIT_MIN_TIMEOUT_SECONDS)
+
+
+def _agy_mcp_config_paths(env: Mapping[str, str], cwd: Path | None) -> tuple[Path, ...]:
+    gemini_home = env.get("GEMINI_HOME", "").strip()
+    if gemini_home:
+        user_config = Path(gemini_home).expanduser() / "config" / "mcp_config.json"
+    else:
+        home = env.get("HOME") or env.get("USERPROFILE")
+        base = Path(home).expanduser() if home else Path.home()
+        user_config = base / ".gemini" / "config" / "mcp_config.json"
+    candidates = [user_config]
+    if cwd is not None:
+        candidates.append(cwd / ".agents" / "mcp_config.json")
+        candidates.append(cwd / ".gemini" / "mcp_config.json")
+    unique: list[Path] = []
+    seen: set[Path] = set()
+    for path in candidates:
         try:
-            ms = float(raw)
-        except ValueError:
-            return False
-        if math.isfinite(ms) and ms > LONG_WAIT_SECONDS * 1000:
-            return True
-    return False
+            key = path.resolve()
+        except OSError:
+            key = path
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return tuple(unique)
 
 
-def long_wait_enabled_for_host(host: Host) -> bool:
-    """1500s waits only where Claude Code backgrounds long calls: its terminal session
-    with background tasks enabled (ADR-0082, ADR-0114).
+def read_agy_wait_config(
+    env: Mapping[str, str] | None = None,
+    *,
+    cwd: Path | None = None,
+) -> AgyWaitConfig:
+    """Inspect Antigravity's mcp_config.json layers for AgentNave's wait settings.
+
+    Fails closed on missing, unreadable, or malformed config files.
     """
-    return (
-        host.name == "claude"
-        and os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "cli"
-        and not claude_background_disabled()
+    source = os.environ if env is None else env
+    if cwd is None:
+        try:
+            resolved_cwd: Path | None = Path.cwd()
+        except OSError:
+            resolved_cwd = None
+    else:
+        resolved_cwd = cwd
+    effective_entry: dict[str, Any] | None = None
+    for path in _agy_mcp_config_paths(source, resolved_cwd):
+        if not path.exists():
+            continue
+        try:
+            raw: object = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return AgyWaitConfig()
+        if not isinstance(raw, dict):
+            return AgyWaitConfig()
+        root_obj = cast(dict[str, Any], raw)
+        servers: object = root_obj.get("mcpServers")
+        if servers is None:
+            continue
+        if not isinstance(servers, dict):
+            return AgyWaitConfig()
+        servers_obj = cast(dict[str, Any], servers)
+        if "agentnave" in servers_obj:
+            entry_val: object = servers_obj["agentnave"]
+            effective_entry = (
+                cast(dict[str, Any], entry_val) if isinstance(entry_val, dict) else None
+            )
+    if effective_entry is None:
+        return AgyWaitConfig()
+    tools_val: object = effective_entry.get("tools")
+    tools_obj = cast(dict[str, Any], tools_val) if isinstance(tools_val, dict) else None
+    wait_val: object = tools_obj.get("wait") if tools_obj is not None else None
+    wait_obj = cast(dict[str, Any], wait_val) if isinstance(wait_val, dict) else None
+    background_always = wait_obj is not None and wait_obj.get("background") == "always"
+    if not background_always:
+        return AgyWaitConfig()
+    raw_timeout: object = (
+        wait_obj.get("timeoutSeconds")
+        if wait_obj is not None and "timeoutSeconds" in wait_obj
+        else effective_entry.get("timeoutSeconds")
+    )
+    return AgyWaitConfig(
+        background_always=True,
+        long_timeout_ready=_agy_timeout_sufficient(raw_timeout),
     )
 
 
@@ -366,6 +487,29 @@ def t3_watch_host_cli_supported(host_name: str) -> bool:
     return watch_host_cli_supported(host_name, allow_acp=True)
 
 
+def long_wait_enabled_for_host(
+    host: Host,
+    *,
+    watch_supported: Callable[[str], bool] = watch_host_cli_supported,
+    agy_config: Callable[[], AgyWaitConfig] = read_agy_wait_config,
+    t3_mode: str = "none",
+) -> bool:
+    """1500s waits only where the host reliably backgrounds long waits and allows the window:
+    - Claude Code terminal interactive session with auto-backgrounding enabled (ADR-0082, ADR-0114)
+    - Non-T3 interactive agy CLI with tools.wait.background="always" and sufficient timeoutSeconds
+      (ADR-0114)
+    """
+    if t3_mode != "none":
+        return False
+    if host.name == "claude":
+        return (
+            os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "cli" and not claude_background_disabled()
+        )
+    if host.name == "antigravity":
+        return watch_supported("antigravity") and agy_config().long_timeout_ready
+    return False
+
+
 def watch_command(root: Path, pid: int, started_at: float, boss_key: str) -> str:
     """Format the verbatim read-only inbox_watch command for this server instance."""
     argv = [
@@ -459,6 +603,7 @@ def build_wait_guidance(
     boss_key: str | None = None,
     again: bool = False,
     watch_supported: Callable[[str], bool] = watch_host_cli_supported,
+    agy_config: Callable[[], AgyWaitConfig] = read_agy_wait_config,
     t3_main: bool = False,
     t3_watch_supported: Callable[[str], bool] = t3_watch_host_cli_supported,
     tasks: bool = False,
@@ -466,6 +611,8 @@ def build_wait_guidance(
     """Select receipt `next` text according to host self-wake capabilities (ADR-0114, ADR-0121);
     `tasks` marks a request that accepts MCP Tasks (ADR-0131)."""
     if tasks:
+        if host.name == "claude" and claude_task_background_disabled():
+            return TASK_FOREGROUND_WAIT_AGAIN if again else TASK_FOREGROUND_WAIT_NEXT
         return TASK_WAIT_AGAIN if again else TASK_WAIT_NEXT
     # Antigravity self-wakes only on versions that background run_command; older ones wait.
     if (
@@ -483,7 +630,7 @@ def build_wait_guidance(
             return CLAUDE_LONG_WAIT_AGAIN if again else CLAUDE_LONG_WAIT_NEXT
         return WAIT_AGAIN if again else WAIT_NEXT
     if host.name == "antigravity":
-        if watch_supported("antigravity"):
+        if watch_supported("antigravity") and agy_config().background_always:
             return AGY_WAIT_AGAIN if again else AGY_WAIT_NEXT
         return WAIT_AGAIN if again else WAIT_NEXT
     if host.name in WATCH_CLI_RULES:

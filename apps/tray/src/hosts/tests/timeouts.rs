@@ -5,7 +5,11 @@ fn refresh_raises_existing_tool_timeouts_and_keeps_other_configurations() {
     for (id, key, minimum) in [
         ("codex", "tool_timeout_sec", 360),
         ("claude", "timeout", 1_620_000),
-        ("antigravity", "timeoutSeconds", 360),
+        (
+            "antigravity",
+            "timeoutSeconds",
+            if cfg!(windows) { 360 } else { 1620 },
+        ),
         ("pi", "timeout", 360),
         ("hermes", "timeout", 360),
         ("deepseek", "toolCallTimeoutMs", 360_000),
@@ -90,4 +94,57 @@ fn invalid_timeout_is_reported_without_rewriting_the_file() {
             .contains("timeout 必须为数字")
     );
     assert_eq!(fs::read_to_string(&h.config).unwrap(), text);
+}
+
+#[test]
+fn antigravity_timeout_upgrades_legacy_default_and_respects_user_choices() {
+    let (_temp, hosts) = fixture();
+    let agy = host(&hosts, "antigravity");
+    let expected_default = if cfg!(windows) { 360 } else { 1620 };
+
+    // Missing and legacy managed default (360) are paired with the long-wait timeout on non-Windows.
+    let mut missing = json!({"command": "agentnave-mcp"});
+    super::super::timeouts::ensure(&mut missing, &agy).unwrap();
+    assert_eq!(missing["timeoutSeconds"], expected_default);
+
+    let mut legacy = json!({"command": "agentnave-mcp", "timeoutSeconds": 360});
+    super::super::timeouts::ensure(&mut legacy, &agy).unwrap();
+    assert_eq!(legacy["timeoutSeconds"], expected_default);
+
+    // Explicit user short timeout (> 360), longer value, and -1 are preserved.
+    let mut user_short = json!({"command": "agentnave-mcp", "timeoutSeconds": 600});
+    super::super::timeouts::ensure(&mut user_short, &agy).unwrap();
+    assert_eq!(user_short["timeoutSeconds"], 600);
+
+    let mut user_long = json!({"command": "agentnave-mcp", "timeoutSeconds": 3600});
+    super::super::timeouts::ensure(&mut user_long, &agy).unwrap();
+    assert_eq!(user_long["timeoutSeconds"], 3600);
+
+    let mut unlimited = json!({"command": "agentnave-mcp", "timeoutSeconds": -1});
+    super::super::timeouts::ensure(&mut unlimited, &agy).unwrap();
+    assert_eq!(unlimited["timeoutSeconds"], -1);
+
+    // Explicit user opt-out of background wait keeps the conservative 360s floor without shortening.
+    let mut bg_off_legacy = json!({
+        "command": "agentnave-mcp",
+        "timeoutSeconds": 360,
+        "tools": {"wait": {"background": "off"}}
+    });
+    super::super::timeouts::ensure(&mut bg_off_legacy, &agy).unwrap();
+    assert_eq!(bg_off_legacy["timeoutSeconds"], 360);
+
+    let mut bg_off_missing = json!({
+        "command": "agentnave-mcp",
+        "tools": {"wait": {"background": "off"}}
+    });
+    super::super::timeouts::ensure(&mut bg_off_missing, &agy).unwrap();
+    assert_eq!(bg_off_missing["timeoutSeconds"], 360);
+
+    let mut bg_off_long = json!({
+        "command": "agentnave-mcp",
+        "timeoutSeconds": 2000,
+        "tools": {"wait": {"background": "off"}}
+    });
+    super::super::timeouts::ensure(&mut bg_off_long, &agy).unwrap();
+    assert_eq!(bg_off_long["timeoutSeconds"], 2000);
 }

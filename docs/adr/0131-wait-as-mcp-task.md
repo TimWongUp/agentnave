@@ -10,6 +10,7 @@
   - [ADR-0064](0064-dispatch-receipts-steer-to-wait.md)：回执 `next` 在任务连接上指向等待任务，派发与等待回执引导收取的原则不变。
 - 补充：[ADR-0007](0007-wait-any-ready-subset.md)（任务结果与就绪子集等价，每项仍只交付一次、只消费写进回复的阻塞）、[ADR-0010](0010-launcher-relay-swaps-upgraded-server.md)（中继不变，`restart_safe` 计入租约有效的进行中等待任务）。
 - 2026-12-04 修订：`start_agent(wait=true)` 在本次任务全部启动后，把「等本次任务」也转为任务，等齐或有任务要 boss 处理时完成，派发回执随结果交付（第 1、2 节与取舍）；Claude Code 是否接受任务受它自己的远程开关控制，终端 Claude Code 的「分开派」与其他宿主相同，`start_agent(wait=false)` 后用 `wait` 收（背景、第 1 节与取舍）；派发后的等待任务收齐时，已有别的等待任务在跟的句柄不再引导 boss 调 `wait`（第 6 节）。
+- 2026-12-14 修订：明确区分「请求级 MCP Tasks 协议能力」与「宿主 UI 后台化／自动开新轮唤醒」两层边界。服务端继续按请求级能力协商（2026-07-28 + `io.modelcontextprotocol/tasks` + 非 T3）返回等待任务并保留续等、`already_waiting`、终态交付与 `tasks/cancel` 合同，但回执 `next` 与 `already_waiting` 不再对所有 Tasks 请求一律承诺「立即转后台且由 Claude Code 自动开新一轮」，改用条件化简短提示；在 Claude 环境显式关闭任务后台化（`DISABLE_MCP_TASK_BACKGROUND=1`、`CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1`、`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`、`CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS<=0`）时明确提示任务可能留在前台直至返回（第 6 节）。
 - 补充见 [ADR-0149](0149-generic-decision-scorer.md)：`wait` 任务同步监视 `score` 打分任务句柄并在终态交付统计与结果路径。
 - 沿用：[ADR-0116](0116-progress-stall-reminder.md)（到限只提醒）、[ADR-0117](0117-private-dispatch-without-skill.md)（随宿主变化的用法写进回执）、[ADR-0121](0121-t3-code-orchestration.md)（T3 主线程的后台命令等收件箱）。
 
@@ -60,7 +61,7 @@ ADR-0082 否决把 `wait` 做成 MCP task，理由是 Claude Code 桌面端和 V
 
 ### 6. 回执与状态文字
 
-- 回执 `next` 按本次请求有无任务能力选择；任务的终态回执用建任务时记下的能力。任务连接上的 `next` 写明「调用 `wait`，它转为后台任务，结果到达时 Claude Code 开新一轮」，`already_waiting` 改为「后台等待任务仍在跑，结束本轮」。派发后的等待任务收齐时，其余未收的句柄若都有另一个进行中的等待任务在跟，`next` 同样是「结束本轮」，不再要求调用 `wait`。
+- 回执 `next` 按本次请求有无任务能力选择；任务的终态回执用建任务时记下的能力。任务连接上的 `next` 只陈述协议事实并给条件化简短提示（「调用 `wait`，它以 MCP 等待任务运行；若宿主将其转后台则等宿主送回结果，否则在前台等其返回」），不再假定宿主必为 Claude Code 或必自动开新一轮；当 Claude 环境显式关闭后台化（`DISABLE_MCP_TASK_BACKGROUND=1`、`CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1`、`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` 或 `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS<=0`）时，提示任务后台化已关闭、该等待任务可能留在前台直至返回。`already_waiting` 同样只陈述已有等待任务在跑、不要再开阻塞 `wait`（若宿主将其放后台则结束本轮），不承诺新轮唤醒。派发后的等待任务收齐时，其余未收的句柄若都有另一个进行中的等待任务在跟，`next` 同样使用 `already_waiting` 提示，不再要求调用 `wait`。
 - `statusMessage` 只用状态图标与服务自有的成员称呼（ADR-0062 的 `spoken_name`，模型未记录时用 CLI 名），不带任务标题、提示词或输出。优先级：已就绪 > 待答弹框 > 疑似卡住 > 开会与干活。语言按服务进程的 locale：依次看 `LC_ALL`、`LC_MESSAGES`、`LANG`（`C`／`POSIX` 视为未设），macOS 都未设时读系统首选语言，`zh` 开头用中文，其余用英文；进程内缓存一次，不读托盘的私有偏好文件。
 
 ### 7. 不做

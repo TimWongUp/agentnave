@@ -315,7 +315,7 @@ App 在接入与刷新已有用户级 AgentNave 条目时，将工具超时补�
 | --- | --- |
 | Codex（包括桌面与其他配置目录） | `tool_timeout_sec = 360` |
 | Claude Code／Claude 桌面 Code 页 | `timeout: 1620000`（毫秒，27 分钟） |
-| Antigravity | `timeoutSeconds: 360` |
+| Antigravity | `timeoutSeconds: 1620`（macOS/Linux 非 T3 且未显式关闭 `tools.wait.background` 时配套，升级旧默认 `360`，保留 `-1`、更长值与用户显式设置的 `> 360` 值；Windows、T3 及显式关闭后台 `wait` 仍为 `360`） |
 | Pi、Hermes | `timeout: 360`（秒） |
 | DeepSeek Harness | `toolCallTimeoutMs: 360000` |
 | ZCode | `timeoutMs: 360000` |

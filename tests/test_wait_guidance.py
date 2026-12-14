@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any, cast
@@ -18,9 +19,22 @@ def _clear_claude_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "CLAUDE_CODE_ENTRYPOINT",
         "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
         "CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND",
+        "DISABLE_MCP_TASK_BACKGROUND",
         "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS",
     ):
         monkeypatch.delenv(name, raising=False)
+
+
+def _agy_bg_long() -> wait_guidance.AgyWaitConfig:
+    return wait_guidance.AgyWaitConfig(background_always=True, long_timeout_ready=True)
+
+
+def _agy_bg_short() -> wait_guidance.AgyWaitConfig:
+    return wait_guidance.AgyWaitConfig(background_always=True, long_timeout_ready=False)
+
+
+def _agy_bg_off() -> wait_guidance.AgyWaitConfig:
+    return wait_guidance.AgyWaitConfig(background_always=False, long_timeout_ready=False)
 
 
 def _watch_none(_host: str) -> bool:
@@ -309,12 +323,14 @@ def test_claude_guidance_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         == wait_guidance.CLAUDE_LONG_WAIT_AGAIN
     )
 
-    # Boundary: 1500000ms is not > 1500000 so long wait stays enabled; 1500001 disables it.
+    # Boundary: 1500000ms is not > 1500000 so long wait stays enabled; 1500001 and <=0 disable it.
     monkeypatch.setenv("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "1500000")
     assert wait_guidance.long_wait_enabled_for_host(host)
     for var, value in (
         ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
         ("CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND", "true"),
+        ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
+        ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "-100"),
         ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "1500001"),
     ):
         _clear_claude_env(monkeypatch)
@@ -338,6 +354,56 @@ def test_claude_guidance_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         wait_guidance.build_wait_guidance(host, root=tmp_path, pid=1, started_at=10.0)
         == wait_guidance.WAIT_NEXT
     )
+
+    # T3 mode keeps Claude long wait disabled even with cli entrypoint.
+    _clear_claude_env(monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+    assert not wait_guidance.long_wait_enabled_for_host(host, t3_mode="main")
+    assert not wait_guidance.long_wait_enabled_for_host(host, t3_mode="child")
+
+
+def test_mcp_tasks_guidance_separates_protocol_from_host_wakeup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_claude_env(monkeypatch)
+    # Generic / non-Claude tasks host never promises Claude Code or an automatic new turn.
+    for host in (Host(), Host("codex", "env"), Host("claude", "env")):
+        next_text = wait_guidance.build_wait_guidance(
+            host, root=tmp_path, pid=1, started_at=10.0, tasks=True
+        )
+        again_text = wait_guidance.build_wait_guidance(
+            host, root=tmp_path, pid=1, started_at=10.0, again=True, tasks=True
+        )
+        assert next_text == wait_guidance.TASK_WAIT_NEXT
+        assert again_text == wait_guidance.TASK_WAIT_AGAIN
+        assert "Claude Code" not in next_text
+        assert "starts a new turn" not in next_text
+        assert "Claude Code" not in again_text
+        assert "starts a new turn" not in again_text
+    assert "new turn" not in wait_guidance.TASK_ALREADY_WAITING
+
+    # Claude with task backgrounding disabled gets a brief foreground-safe hint.
+    claude = Host("claude", "env")
+    for var, value in (
+        ("DISABLE_MCP_TASK_BACKGROUND", "1"),
+        ("CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND", "1"),
+        ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
+        ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
+    ):
+        _clear_claude_env(monkeypatch)
+        monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+        monkeypatch.setenv(var, value)
+        next_text = wait_guidance.build_wait_guidance(
+            claude, root=tmp_path, pid=1, started_at=10.0, tasks=True
+        )
+        again_text = wait_guidance.build_wait_guidance(
+            claude, root=tmp_path, pid=1, started_at=10.0, again=True, tasks=True
+        )
+        assert next_text == wait_guidance.TASK_FOREGROUND_WAIT_NEXT
+        assert again_text == wait_guidance.TASK_FOREGROUND_WAIT_AGAIN
+        assert again_text in wait_guidance.BLOCKING_WAIT_AGAIN
+        assert "foreground" in next_text
+        assert "new turn" not in next_text
 
 
 def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> None:
@@ -368,7 +434,7 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
         == wait_guidance.WAIT_NEXT
     )
 
-    # Non-T3 interactive agy uses native background wait instead of inbox_watch.
+    # Non-T3 interactive agy uses native background wait only when tools.wait.background="always".
     agy_text = wait_guidance.build_wait_guidance(
         agy,
         root=tmp_path,
@@ -376,6 +442,7 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
         started_at=1700000000.25,
         boss_key="s-boss",
         watch_supported=_watch_all,
+        agy_config=_agy_bg_long,
     )
     assert agy_text == wait_guidance.AGY_WAIT_NEXT
     assert "inbox_watch" not in agy_text
@@ -390,11 +457,26 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
         boss_key="s-boss",
         again=True,
         watch_supported=_watch_all,
+        agy_config=_agy_bg_short,
     )
     assert agy_again == wait_guidance.AGY_WAIT_AGAIN
     assert agy_again in wait_guidance.BLOCKING_WAIT_AGAIN
     assert "inbox_watch" not in agy_again
     assert "times out" in agy_again and "without re-dispatching" in agy_again
+
+    # When tools.wait.background is off or unverified, agy stays on conservative foreground wait.
+    assert (
+        wait_guidance.build_wait_guidance(
+            agy,
+            root=tmp_path,
+            pid=42,
+            started_at=1700000000.25,
+            boss_key="s-boss",
+            watch_supported=_watch_all,
+            agy_config=_agy_bg_off,
+        )
+        == wait_guidance.WAIT_NEXT
+    )
 
     # grok watch guidance: explicit run_terminal_command + block_until_ms: 0.
     grok_text = wait_guidance.build_wait_guidance(
@@ -492,7 +574,7 @@ async def test_mcp_wait_hides_1500_when_claude_disables_background_tasks(
         assert "1500" not in str(wait_seconds)
         rejected = await client.call_tool("wait", {"ids": ["missing"], "wait_seconds": 1500})
         assert rejected.is_error is True
-        assert "background tasks enabled" in str(rejected.content)
+        assert "background long waits enabled" in str(rejected.content)
 
 
 @pytest.mark.asyncio
@@ -671,10 +753,156 @@ def test_t3_main_wait_guidance_for_claude_and_codex_ignores_cli_probe(
         )
 
 
+def test_read_agy_wait_config_and_long_wait_eligibility(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    workspace = tmp_path / "repo"
+    workspace.mkdir(parents=True)
+    user_cfg = home / ".gemini" / "config" / "mcp_config.json"
+    env = {"HOME": str(home)}
+
+    # Missing config fails closed.
+    assert wait_guidance.read_agy_wait_config(env, cwd=workspace) == wait_guidance.AgyWaitConfig()
+
+    def write_json(path: Path, payload: object) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    # Background always + sufficient timeoutSeconds (1620 and -1) enables long wait.
+    write_json(
+        user_cfg,
+        {
+            "mcpServers": {
+                "agentnave": {
+                    "timeoutSeconds": 1620,
+                    "tools": {"wait": {"background": "always"}},
+                }
+            }
+        },
+    )
+    assert wait_guidance.read_agy_wait_config(env, cwd=workspace) == wait_guidance.AgyWaitConfig(
+        background_always=True, long_timeout_ready=True
+    )
+
+    write_json(
+        user_cfg,
+        {
+            "mcpServers": {
+                "agentnave": {
+                    "timeoutSeconds": -1,
+                    "tools": {"wait": {"background": "always"}},
+                }
+            }
+        },
+    )
+    assert wait_guidance.read_agy_wait_config(env, cwd=workspace) == wait_guidance.AgyWaitConfig(
+        background_always=True, long_timeout_ready=True
+    )
+
+    # Short timeoutSeconds (360, 600, or missing) keeps background_always=True but disables long wait.
+    for short_entry in (
+        {"timeoutSeconds": 360, "tools": {"wait": {"background": "always"}}},
+        {"timeoutSeconds": 600, "tools": {"wait": {"background": "always"}}},
+        {"tools": {"wait": {"background": "always"}}},
+        {
+            "timeoutSeconds": 1620,
+            "tools": {"wait": {"background": "always", "timeoutSeconds": 600}},
+        },
+    ):
+        write_json(user_cfg, {"mcpServers": {"agentnave": short_entry}})
+        assert wait_guidance.read_agy_wait_config(
+            env, cwd=workspace
+        ) == wait_guidance.AgyWaitConfig(background_always=True, long_timeout_ready=False)
+
+    # User-configured background="off" disables both background wait and long wait.
+    write_json(
+        user_cfg,
+        {
+            "mcpServers": {
+                "agentnave": {
+                    "timeoutSeconds": 1620,
+                    "tools": {"wait": {"background": "off"}},
+                }
+            }
+        },
+    )
+    assert wait_guidance.read_agy_wait_config(env, cwd=workspace) == wait_guidance.AgyWaitConfig()
+
+    # Project-level override takes precedence and malformed JSON fails closed.
+    write_json(
+        user_cfg,
+        {
+            "mcpServers": {
+                "agentnave": {
+                    "timeoutSeconds": 1620,
+                    "tools": {"wait": {"background": "always"}},
+                }
+            }
+        },
+    )
+    project_cfg = workspace / ".gemini" / "mcp_config.json"
+    write_json(
+        project_cfg,
+        {
+            "mcpServers": {
+                "agentnave": {
+                    "timeoutSeconds": 600,
+                    "tools": {"wait": {"background": "always"}},
+                }
+            }
+        },
+    )
+    assert wait_guidance.read_agy_wait_config(env, cwd=workspace) == wait_guidance.AgyWaitConfig(
+        background_always=True, long_timeout_ready=False
+    )
+    project_cfg.write_text("{not valid json", encoding="utf-8")
+    assert wait_guidance.read_agy_wait_config(env, cwd=workspace) == wait_guidance.AgyWaitConfig()
+    project_cfg.unlink()
+
+    # GEMINI_HOME overrides ~/.gemini.
+    custom_gemini = tmp_path / "custom-gemini"
+    write_json(
+        custom_gemini / "config" / "mcp_config.json",
+        {
+            "mcpServers": {
+                "agentnave": {
+                    "timeoutSeconds": 1800,
+                    "tools": {"wait": {"background": "always"}},
+                }
+            }
+        },
+    )
+    assert wait_guidance.read_agy_wait_config(
+        {"HOME": str(home), "GEMINI_HOME": str(custom_gemini)}, cwd=workspace
+    ) == wait_guidance.AgyWaitConfig(background_always=True, long_timeout_ready=True)
+
+    # Eligibility matrix for long_wait_enabled_for_host.
+    agy = Host("antigravity", "env")
+    assert wait_guidance.long_wait_enabled_for_host(
+        agy, watch_supported=_watch_all, agy_config=_agy_bg_long, t3_mode="none"
+    )
+    assert not wait_guidance.long_wait_enabled_for_host(
+        agy, watch_supported=_watch_all, agy_config=_agy_bg_short, t3_mode="none"
+    )
+    assert not wait_guidance.long_wait_enabled_for_host(
+        agy, watch_supported=_watch_all, agy_config=_agy_bg_off, t3_mode="none"
+    )
+    assert not wait_guidance.long_wait_enabled_for_host(
+        agy, watch_supported=_watch_none, agy_config=_agy_bg_long, t3_mode="none"
+    )
+    assert not wait_guidance.long_wait_enabled_for_host(
+        agy, watch_supported=_watch_all, agy_config=_agy_bg_long, t3_mode="main"
+    )
+    assert not wait_guidance.long_wait_enabled_for_host(
+        Host("codex", "env"), watch_supported=_watch_all, agy_config=_agy_bg_long, t3_mode="none"
+    )
+
+
 @pytest.mark.asyncio
 async def test_mcp_agy_wait_schema_and_instructions_reflect_background_wait(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from agentnave import mcp_tasks
+
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     (tmp_path / "orchestration.json").write_text('{"version":1,"preset":"split"}')
     agy = Host("antigravity", "env")
@@ -690,18 +918,30 @@ async def test_mcp_agy_wait_schema_and_instructions_reflect_background_wait(
 
     monkeypatch.setattr(mcp_runtime, "HOST", agy)
     monkeypatch.setattr(mcp_runtime, "watch_host_cli_supported", only_agy)
+    monkeypatch.setattr(mcp_runtime, "read_agy_wait_config", _agy_bg_long)
     monkeypatch.setattr(mcp_runtime, "current_t3_mode", mode_none)
 
-    inst = mcp_runtime.build_mcp_instructions(agy, watch_supported=only_agy)
+    inst = mcp_runtime.build_mcp_instructions(
+        agy, watch_supported=only_agy, agy_config=_agy_bg_long
+    )
     assert "end your turn" in inst
     assert "inbox_watch" not in inst
     assert "times out" not in inst
     assert "end your turn" not in mcp_runtime.build_mcp_instructions(
-        agy, t3_mode="main", watch_supported=only_agy
+        agy, t3_mode="main", watch_supported=only_agy, agy_config=_agy_bg_long
     )
     assert "end your turn" not in mcp_runtime.build_mcp_instructions(
-        agy, watch_supported=_watch_none
+        agy, watch_supported=_watch_none, agy_config=_agy_bg_long
     )
+    assert "end your turn" not in mcp_runtime.build_mcp_instructions(
+        agy, watch_supported=only_agy, agy_config=_agy_bg_off
+    )
+
+    # Verified background + sufficient timeout enables 1500s default wait while keeping 0 and 270.
+    assert mcp_runtime.long_wait_enabled() is True
+    assert mcp_tasks._wait_window(None, None) == 1500.0  # pyright: ignore[reportPrivateUsage]
+    assert mcp_tasks._wait_window(270, None) == 270.0  # pyright: ignore[reportPrivateUsage]
+    assert mcp_tasks._wait_window(0, None) == 0.0  # pyright: ignore[reportPrivateUsage]
 
     async with Client(mcp) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
@@ -711,11 +951,25 @@ async def test_mcp_agy_wait_schema_and_instructions_reflect_background_wait(
         )
         desc = str(wait_seconds["description"])
         assert "returns via notification" in desc
+        assert "1500s" in desc
         assert "times out" not in desc
         assert "inbox_watch" not in (tools["wait"].description or "")
 
-    # T3 mode does not add the non-T3 Antigravity background note.
-    monkeypatch.setattr(mcp_runtime, "current_t3_mode", mode_main)
+    # Short timeoutSeconds keeps background note, but restricts wait_seconds to [0, 270].
+    monkeypatch.setattr(mcp_runtime, "read_agy_wait_config", _agy_bg_short)
+    assert mcp_runtime.long_wait_enabled() is False
+    assert mcp_tasks._wait_window(None, None) == 270.0  # pyright: ignore[reportPrivateUsage]
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        wait_seconds = cast(
+            dict[str, object],
+            cast(dict[str, object], tools["wait"].input_schema["properties"])["wait_seconds"],
+        )
+        assert "returns via notification" in str(wait_seconds["description"])
+        assert "1500" not in str(wait_seconds)
+
+    # background="off" removes both 1500s and the background notification note.
+    monkeypatch.setattr(mcp_runtime, "read_agy_wait_config", _agy_bg_off)
     async with Client(mcp) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
         wait_seconds = cast(
@@ -723,3 +977,74 @@ async def test_mcp_agy_wait_schema_and_instructions_reflect_background_wait(
             cast(dict[str, object], tools["wait"].input_schema["properties"])["wait_seconds"],
         )
         assert "returns via notification" not in str(wait_seconds["description"])
+        assert "1500" not in str(wait_seconds)
+
+    # T3 mode does not add the non-T3 Antigravity background note or 1500s long wait.
+    monkeypatch.setattr(mcp_runtime, "read_agy_wait_config", _agy_bg_long)
+    monkeypatch.setattr(mcp_runtime, "current_t3_mode", mode_main)
+    assert mcp_runtime.long_wait_enabled() is False
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        wait_seconds = cast(
+            dict[str, object],
+            cast(dict[str, object], tools["wait"].input_schema["properties"])["wait_seconds"],
+        )
+        assert "returns via notification" not in str(wait_seconds["description"])
+        assert "1500" not in str(wait_seconds)
+
+
+@pytest.mark.asyncio
+async def test_agy_long_wait_does_not_lengthen_start_agent_wait_true(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave import mcp_gather
+
+    def only_agy(name: str) -> bool:
+        return name == "antigravity"
+
+    def mode_none(_host: Host) -> str:
+        return "none"
+
+    agy = Host("antigravity", "env")
+    monkeypatch.setattr(mcp_runtime, "HOST", agy)
+    monkeypatch.setattr(mcp_runtime, "watch_host_cli_supported", only_agy)
+    monkeypatch.setattr(mcp_runtime, "read_agy_wait_config", _agy_bg_long)
+    monkeypatch.setattr(mcp_runtime, "current_t3_mode", mode_none)
+    assert mcp_runtime.long_wait_enabled() is True
+
+    seen_windows: list[float] = []
+
+    async def fake_until_gathered(
+        handles: list[str],
+        manager_session_id: str | None,
+        ctx: Any,
+        window: float,
+    ) -> None:
+        seen_windows.append(window)
+
+    async def fake_gather_wait(
+        handles: list[str], manager_session_id: str | None, ctx: Any
+    ) -> dict[str, Any]:
+        return {
+            "reason": "wait_elapsed",
+            "pending_ids": handles,
+            "all_finished": False,
+            "updates": [],
+            "rounds": [],
+        }
+
+    async def fake_deliver_gathered(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(mcp_gather, "until_gathered", fake_until_gathered)
+    monkeypatch.setattr(mcp_gather, "gather_wait", fake_gather_wait)
+    monkeypatch.setattr(mcp_gather, "deliver_gathered", fake_deliver_gathered)
+
+    await mcp_gather.wait_for_handles(
+        cast(Any, object()),
+        cast(Any, {}),
+        ["inv-1"],
+        "s-boss",
+        tool_name="start_agent",
+    )
+    assert seen_windows == [mcp_runtime.WAIT_SECONDS]

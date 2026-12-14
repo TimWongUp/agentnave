@@ -1257,7 +1257,7 @@ async def test_long_wait_is_restricted_to_claude_host(monkeypatch: pytest.Monkey
             if host.name == "claude":
                 assert "Unknown or expired id" in str(result.content)
             else:
-                assert "only available in the Claude Code terminal interactive session" in str(
+                assert "only available in sessions with background long waits enabled" in str(
                     result.content
                 )
         # The desktop app inherits the Claude host name but cannot background long calls.
@@ -1269,7 +1269,7 @@ async def test_long_wait_is_restricted_to_claude_host(monkeypatch: pytest.Monkey
         assert "1500" not in str(wait_seconds)
         rejected = await client.call_tool("wait", {"ids": ["missing"], "wait_seconds": 1500})
         assert rejected.is_error is True
-        assert "only available in the Claude Code terminal interactive session" in str(
+        assert "only available in sessions with background long waits enabled" in str(
             rejected.content
         )
 

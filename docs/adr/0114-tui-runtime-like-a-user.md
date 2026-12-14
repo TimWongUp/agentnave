@@ -20,6 +20,7 @@
   - [ADR-0109](0109-in-app-derived-sessions.md) 第 1、3、5、6、7、8 节：派生入口的公布条件、派生说明措辞、一轮的结算与归属、续派忙的定义、`inbox/`／`push/` 新增字段。
 - 沿用：[ADR-0031](0031-prompt-only-orchestration.md)（单向编排靠派发说明约束）、[ADR-0018](0018-office-workspace-desks-and-meeting-rooms.md)（会议条目是数据）、[ADR-0028](0028-follow-cli-default-model.md)、[ADR-0032](0032-cli-permission-tiers.md)、[ADR-0049](0049-service-initiated-termination.md)（到限只提醒，不新增主动终止）、[ADR-0086](0086-windows-claude-interactive.md)、[ADR-0102](0102-agy-native-status.md)（提问仍受阻）、[ADR-0105](0105-codex-app-server-terminal-push.md)、[ADR-0113](0113-chat-desktop-split-out.md)。
 - 2026-12-04 修订：私聊派发入口按 [ADR-0117](0117-private-dispatch-without-skill.md) 合并；第 3 节非 T3 的交互 `agy` CLI 改用后台 MCP `wait`（托盘写入 `tools.wait.background: "always"`），不再运行 `inbox_watch` 加 `wait(0)`，T3 主线程与其余宿主不变。
+- 2026-12-14 修订：第 3 节收件表与判据细化：① MCP Tasks 连接区分协议能力与宿主 UI／新轮唤醒，不再统一承诺 Claude 自动开新一轮（见 [ADR-0131](0131-wait-as-mcp-task.md)）；② Claude 交互终端 `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS<=0`（含 `0`）明确禁自动后台，不得走普通 1500 秒长等或承诺立即后台，`DISABLE_MCP_TASK_BACKGROUND=1` 对已接任务也可留前台；③ 受支持非 T3 交互 `agy` 须实查配置确认 `tools.wait.background="always"` 才走后台 `wait` 引导，且同时确认有效 `timeoutSeconds` 足够（`-1` 或 `>= 1620`）才复用 1500 秒长等窗口（`start_agent(wait=true)` 等前台调用与 `wait(0)` 不变），托盘为非 T3 非 Windows 且未显式关闭后台 `wait` 的 `antigravity` 配套默认 `timeoutSeconds: 1620`（不缩短更长值、不覆盖用户显式设置的 `> 360` 短超时或 `background` 选择）。
 
 ## 背景
 
@@ -63,14 +64,14 @@ ADR-0113 之后 AgentNave 回到以 MCP 编排为主。用户提出四个问题�
 
 | boss 所在 | 收结果的方式 |
 |---|---|
-| 支持 MCP Tasks 的 Claude Code 连接（请求声明 `io.modelcontextprotocol/tasks`，T3 除外；终端、VS Code、桌面端本地会话） | `wait` 立即转为后台等待任务，结果到达时 Claude 自己开新一轮（[ADR-0131](0131-wait-as-mcp-task.md)） |
-| Claude 交互会话（入口 `cli`，未关闭后台任务；终端或 App 内终端） | `wait(1500)`（ADR-0084 默认值）：满两分钟转后台，子代理结束时 Claude 自己开新一轮 |
-| agy 交互 TUI（可信判据确认是已验收版本的 agy CLI，非 T3；终端或 App 内终端） | 托盘配置 `tools.wait.background: "always"`，boss 调 `wait` 后结束本轮，结果到达时 `agy` 带结果唤醒新一轮；超时通知时再调 `wait`，不重派 |
+| 支持 MCP Tasks 的连接（2026-07-28 且请求声明 `io.modelcontextprotocol/tasks`，T3 除外） | `wait` 以 MCP 等待任务运行（[ADR-0131](0131-wait-as-mcp-task.md)）；是否转后台或自动开新一轮取决于宿主 UI 与环境开关，回执使用条件化简短提示 |
+| Claude 交互会话（入口 `cli`，未关闭自动后台；终端或 App 内终端） | `wait(1500)`（ADR-0084 默认值）：满阈值后转后台，子代理结束时 Claude 自己开新一轮 |
+| agy 交互 TUI（可信判据确认是已验收版本的 agy CLI，非 T3，且配置确认 `tools.wait.background: "always"`；终端或 App 内终端） | boss 调 `wait` 后结束本轮，结果到达时 `agy` 带结果唤醒新一轮；超时通知时再调 `wait`，不重派。配置同时确认 `timeoutSeconds` 足够（`-1` 或 `>= 1620`）时省略 `wait_seconds` 复用 1500 秒长窗口；否则保持 270 秒 |
 | Codex（App 内终端，平台支持时） | 私有 app-server 结构化推送（ADR-0105） |
-| 其他情况：Claude 非 `cli` 或关了后台、Antigravity App、判不出版本的 agy、Codex 普通终端、Claude 桌面端、Codex App 等 | 前台 `wait`；Claude `cli` 关了后台时回执明确给 `wait_seconds=270` |
+| 其他情况：Claude 非 `cli` 或关了后台、Antigravity App、未开启 `tools.wait.background: "always"` 或判不出版本的 agy、Codex 普通终端、Claude 桌面端、Codex App 等 | 前台 `wait`（270 秒）；Claude `cli` 关了自动后台时回执明确给 `wait_seconds=270` |
 
-- **Claude 判据**：入口为 `cli`，且环境里没有关闭转后台的变量（`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`、`CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND`，或 `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` 大于 1500 秒）。
-- **agy 判据**：服务沿父进程链核对真实 `agy` 可执行路径、参数与版本，区分交互 `agy` CLI 与 Antigravity App／非交互模式；判不出就给前台 `wait`，不靠试错发现能力。托盘在 macOS 与 Linux 上为非 T3 的 agy 写入 `tools.wait.background: "always"`（保留用户已有值），与服务给交互 `agy` 的收件方式一致；`wait(wait_seconds=0)` 查进展同样以通知返回。版本下限沿用等待命令验收时的 1.5.14；不支持后台工具的旧版会在前台返回同一份结果，按回执照常续等；T3 主线程仍按 [ADR-0121](0121-t3-code-orchestration.md) 走 `inbox_watch`。
+- **Claude 判据**：入口为 `cli`、非 T3，且环境里没有关闭自动后台的变量（`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`、`CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND`，或 `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS <= 0` 或大于 1500 秒）。在 MCP Tasks 连接上，`DISABLE_MCP_TASK_BACKGROUND=1`、`CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1`、`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` 或 `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS <= 0` 均可使已接任务留在前台，回执按此给出条件化提示。
+- **agy 判据**：服务沿父进程链核对真实 `agy` 可执行路径、参数与版本，区分交互 `agy` CLI 与 Antigravity App／非交互模式，并只读核对 `mcp_config.json`（用户层与当前工作区项目层，损坏或缺失宁保守）中 `agentnave` 条目的 `tools.wait.background == "always"` 与有效 `timeoutSeconds`；判不出版本或未确认 `tools.wait.background == "always"` 时退回前台 `wait`（270 秒），已确认后台但 `timeoutSeconds` 不足（既非 `-1` 也小于 `1620`）时保持 270 秒窗口；确认后台开启且 `timeoutSeconds` 足够时复用 1500 秒长窗口（仅限 `wait`，`start_agent(wait=true)`、`run_round(wait=true)` 等前台先等仍为 270 秒，`wait(0)` 仍即查即收）。托盘在 macOS 与 Linux 上为非 T3 的 agy 写入 `tools.wait.background: "always"`（保留用户已有值），并在未显式关闭该项时将缺失、过短或旧受管默认 `360` 的 `timeoutSeconds` 配套到 `1620`（保留 `-1`、更长值与用户显式设置的 `> 360` 短超时）。版本下限沿用 1.5.14；T3 主线程仍按 [ADR-0121](0121-t3-code-orchestration.md) 走 `inbox_watch` 且保持保守超时（`360`）。
 
 **等待命令**。不新增公开入口：服务包内的模块，回执 `next` 给出整条命令——当前服务自己的解释器加 `-I -m agentnave.<模块>`、数据根、服务实例标识（进程号加启动时间）与 opaque 的 boss 键，boss 原样运行。
 
