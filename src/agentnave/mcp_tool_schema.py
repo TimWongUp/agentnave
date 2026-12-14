@@ -72,9 +72,10 @@ def compact_start_agent_schema(schema: dict[str, Any]) -> dict[str, Any]:
                 task_props = items_dict.get("properties")
                 if isinstance(task_props, dict):
                     tp = cast(dict[str, Any], task_props)
-                    if "forward" in tp:
+                    if isinstance(forward := tp.get("forward"), dict):
                         tp["forward"] = {
                             "type": "array",
+                            "description": cast(dict[str, Any], forward)["description"],
                             "items": {"anyOf": [{"type": "string"}, {"type": "object"}]},
                         }
                     if "isolation" in tp:

@@ -803,6 +803,21 @@ async def start_bot(
         str | None,
         Field(min_length=1, description="Resume an earlier native session of this same bot."),
     ] = None,
+    forward: Annotated[
+        ForwardSpecs | None,
+        Field(
+            description=(
+                "Pass wait message_id for successful tasks or committed meeting entries from "
+                "your workspace or a claimed source as data. Can combine with session_id."
+            )
+        ),
+    ] = None,
+    forward_mode: Annotated[
+        ForwardMode,
+        Field(
+            description="auto attaches oversized results; inline keeps text in prompt; attach uses files."
+        ),
+    ] = "auto",
     access: Annotated[
         Literal["read", "write"],
         Field(description="read (default) or write (auto-isolated on concurrent writes)."),
@@ -819,7 +834,8 @@ async def start_bot(
     seat to run on an existing local AGN seat's matching clean environment (required when the
     specialist has no legacy binding); optional provider/account/model/effort re-verify a
     recommend_seat choice verbatim without re-rolling. Set access='write' for file edits (read-only
-    seats reject access='write'; concurrent writes auto-isolate). Receive results, cancel, or
+    seats reject access='write'; concurrent writes auto-isolate). Use forward to pass task or
+    meeting results as data. Receive results, cancel, or
     answer native prompts with wait, cancel, and answer_prompt."""
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
@@ -849,6 +865,8 @@ async def start_bot(
         model=model,
         effort=effort,
         boss_bot=True,
+        forward=forward,
+        forward_mode=forward_mode,
     )
     if handle := payload.get("invocation_id"):
         if wait:

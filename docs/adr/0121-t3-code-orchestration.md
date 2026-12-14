@@ -6,6 +6,7 @@
 - 由 [ADR-0149](0149-generic-decision-scorer.md) 修订：T3 主线程可调用 `score`；T3 子线程在调用入口硬拒绝 `score`，工具列表与主线程保持一致。
 - 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：T3 主线程可以用 `start_bot` 派 bot，由 AgentNave 派发并写入历史；`start_agent` 仍隐藏。
 - 2026-12-08 修订：配置 Bot 后主、子线程同样发布 Bot 专用 `send_to_agent`。仅主线程可调用，且只限同工作区的活跃 `start_bot` 调用及其排队续接。子线程仍硬拒绝，`start_agent` 仍隐藏并拒绝。见 [ADR-0143](0143-layer2-controlled-collab-and-queue.md)。
+- 2026-12-14 修订：主线程可用 `start_bot` 转发结果。主、子线程公布相同的工具定义，调用权限仍在入口校验。见 [ADR-0153](0153-specialist-identity-and-execution.md)。
 - 内置终端条款中的派生会话由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉。
 - 第 3、4 节的 T3 评审角色清单与存储位置由 [ADR-0140](0140-review-slots-and-lens-decoupling.md) 取代为 `review-slots.json` 中的三槽位（`review-main`、`review-quick`、`review-verify`）。
 - 日期：2026-11-24

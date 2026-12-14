@@ -7,6 +7,7 @@
 - 沿用 [ADR-0028](0028-follow-cli-default-model.md)、[ADR-0032](0032-cli-permission-tiers.md)：不新增默认值和权限参数；[ADR-0043](0043-service-prompt-instructions.md)：给组员的非交互说明仍由服务附加；[ADR-0074](0074-app-seat-model-source-and-claude-family-aliases.md)：Claude 同系列映射的规则不变，只是把它写进回执；[ADR-0056](0056-claude-interactive-runtime.md) 的不保活和 [ADR-0114](0114-tui-runtime-like-a-user.md) 的宿主自唤醒也不变。
 - 「何时加载 Skill」同时写进规则块的条款由 [ADR-0122](0122-merge-split-and-parallel-presets.md) 修订。
 - 2026-12-04 修订：合并派发入口，精简发现和常规派发说明；多项派发对所有档位开放，服务说明写明本宿主怎样分开派与整批派，`manager_session_id` 字段描述写出本宿主的 ID 来源。
+- 2026-12-14 修订：在 `start_agent` 默认可见的工具描述和精简输入 schema 中恢复 `forward` 说明。用户可引用前序结果，并与 `session_id` 续接一起使用。
 
 ## 背景
 
