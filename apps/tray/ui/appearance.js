@@ -177,7 +177,9 @@ globalThis.ANMotion = (() => {
   // The way out mirrors dialogEnter: a short fade (and a small drop) over the dialog, then the real close.
   // Input stops at once; a dialog asked to close twice finishes once and runs every `after`; one shown again
   // mid-exit (dialogEnter) is kept. Without animation support or while the window is hidden it closes directly.
+  // While it plays the dialog is still `open`, so a caller reopening it asks dialogClosing first.
   const leaving = new WeakMap();
+  const dialogClosing = (dialog) => Boolean(dialog && leaving.has(dialog));
   function dialogClose(dialog, after) {
     if (!dialog) return;
     const open = leaving.get(dialog);
@@ -306,5 +308,5 @@ globalThis.ANMotion = (() => {
     for (const { thumb, force, snap } of entries) thumb.apply(snap, force);
   }
 
-  return { get EASE_OUT() { return easeOut(); }, get EASE_INOUT() { return easeInOut(); }, reduced, visibleAndFocused, ms, scrollBehavior, flipY, dialogEnter, dialogClose, reveal, attachThumb, syncThumbs };
+  return { get EASE_OUT() { return easeOut(); }, get EASE_INOUT() { return easeInOut(); }, reduced, visibleAndFocused, ms, scrollBehavior, flipY, dialogEnter, dialogClose, dialogClosing, reveal, attachThumb, syncThumbs };
 })();

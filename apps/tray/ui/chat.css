@@ -200,9 +200,23 @@ body:has(:is(.office-settings, .office-usage, .office-score):not([hidden])) .bar
 .floor-wrap { margin: 0; padding: 0; max-width: none; position: relative; container-type: inline-size; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: radial-gradient(circle, var(--floor-dot) 1.2px, transparent 1.4px) 0 0 / 20px 20px, var(--bg); }
 :root { --foot-h: 38px; /* the floor's ticker and the conversation's footer share one bottom line */ }
 .floor-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 14px 20px 4px; }
-.floor-head h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; flex: 0 1 auto; min-width: 0; }
+.floor-head h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; flex: 0 1 auto; min-width: min(7em, 40%); }
 .fh-sub { flex: 0 0.05 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+/* One row holds the pills at full size beside at least 7em of title; a narrower office puts the pills on a row of
+   their own, always there, so a late Git status never pushes the floor down. The back link (760px and under) needs more. */
 .fh-sum { flex: none; margin-left: auto; display: flex; justify-content: flex-end; gap: 8px; max-width: 100%; }
+@container (max-width: 580px) {
+  .floor-head { flex-wrap: wrap; row-gap: 4px; }
+  .floor-head h1 { min-width: 0; }
+  .fh-sum { flex: 1 0 100%; min-width: 0; min-height: 18px; margin-left: 0; justify-content: flex-start; }
+}
+@media (max-width: 760px) {
+  @container (max-width: 660px) {
+    .floor-head { flex-wrap: wrap; row-gap: 4px; }
+    .floor-head h1 { min-width: 0; }
+    .fh-sum { flex: 1 0 100%; min-width: 0; min-height: 18px; margin-left: 0; justify-content: flex-start; }
+  }
+}
 .back { display: none; flex: none; padding: 4px 2px; color: var(--accent); font-weight: 600; font-size: 13px; }
 .office { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; }
 /* Reserve the inner scrollers' width even at the overflow boundary. html's gutter does
@@ -1029,7 +1043,7 @@ button.pill { border: 0; font-family: inherit; cursor: pointer; }
 .gi-pr[data-tone="closed"] { color: var(--faint); background: color-mix(in srgb, var(--idle) 14%, transparent); }
 .gi-pr[data-tone="git"] { color: var(--muted); background: color-mix(in srgb, var(--idle) 12%, transparent); }
 .gi-pr-n { line-height: 1; }
-.fh-git { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 5px; min-width: 0; max-width: min(240px, 100%); padding: 0 9px; color: var(--muted); background: var(--card-hover); }
+.fh-git { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 5px; min-width: 0; max-width: 180px; padding: 0 9px; color: var(--muted); background: var(--card-hover); }
 .fh-git::before { display: none; }
 .fh-git[data-tone="bad"] { color: var(--bad); background: color-mix(in srgb, var(--bad) 15%, transparent); }
 .fh-git[data-tone="open"] { color: var(--run); background: color-mix(in srgb, var(--run) 15%, transparent); }

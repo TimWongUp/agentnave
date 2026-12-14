@@ -42,11 +42,12 @@
   function show(title, body, buttons) {
     if (!dialog) {
       dialog = h("dialog.upd");
-      dialog.addEventListener("cancel", (e) => { if (running) e.preventDefault(); });
-      dialog.addEventListener("close", () => { lastTitle = ""; if (checking) { checking.cancelled = true; checking = null; } });
+      dialog.addEventListener("cancel", (e) => { if (running) e.preventDefault(); else dropCheck(); });
+      dialog.addEventListener("close", () => { lastTitle = ""; dropCheck(); });
       document.body.append(dialog);
     }
-    const wasOpen = dialog.open;
+    // A dialog playing its exit is still open; showing it again keeps it and plays the entrance.
+    const wasOpen = dialog.open && !globalThis.ANMotion?.dialogClosing?.(dialog);
     const stageChanged = wasOpen && title !== lastTitle;
     lastTitle = title;
     const row = h("div.upd-row", {}, ...buttons.map(([label, run, primary]) => {
@@ -57,14 +58,21 @@
     const bodyEl = h("div.upd-body", {}, ...body);
     dialog.replaceChildren(h("h2.upd-title", {}, title), bodyEl, row);
     if (!wasOpen) {
-      dialog.showModal();
+      if (!dialog.open) dialog.showModal();
       globalThis.ANMotion?.dialogEnter?.(dialog);
     } else if (stageChanged) {
       globalThis.ANMotion?.reveal?.(bodyEl, { dy: 0, duration: "--dur-hover" });
     }
     dialog.querySelector(".primary")?.focus();
   }
-  const close = () => (globalThis.ANMotion?.dialogClose ? globalThis.ANMotion.dialogClose(dialog) : dialog?.close());
+  // The user closing the dialog drops its check at once, not when the exit ends, so a late answer cannot reopen it.
+  function dropCheck() {
+    if (checking) { checking.cancelled = true; checking = null; }
+  }
+  function close() {
+    dropCheck();
+    return globalThis.ANMotion?.dialogClose ? globalThis.ANMotion.dialogClose(dialog) : dialog?.close();
+  }
   const done = (status) => window.dispatchEvent(new CustomEvent("agentnave:status", { detail: status }));
 
   const STEPS = [

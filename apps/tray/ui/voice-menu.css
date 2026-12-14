@@ -88,4 +88,8 @@
 .voice-queue-status { display: none; }
 html[lang^="en"] .bar-voice { width: 144px; }
 html[lang^="en"] .listen-here { width: 156px; }
-@media (max-width: 600px) { .bar-voice { width: 64px; } }
+/* Narrow windows keep a fixed width that still fits the longest label (three CJK characters / "Not configured"). */
+@media (max-width: 600px) {
+  .bar-voice { width: 72px; }
+  html[lang^="en"] .bar-voice { width: 124px; }
+}
