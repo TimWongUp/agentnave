@@ -236,7 +236,7 @@ test("memory-settings shows memory_error while keeping controls fixable", async 
   assert.equal(notice.textContent, "已保存");
 });
 
-test("memory-settings renders conservative warnings for unowned legacy clean-account permissions", async () => {
+test("memory-settings folds unowned legacy clean-account permissions beside the folders", async () => {
   const root = h("div"), notice = h("div"), pane = h("section");
   const context = vm.createContext({
     AN: {
@@ -264,9 +264,20 @@ test("memory-settings renders conservative warnings for unowned legacy clean-acc
   vm.runInContext(readFileSync(`${__dirname}/../memory-settings.js`, "utf8"), context);
   await context.window.AgentNaveMemorySettings.load();
 
-  const warns = root.findAll((n) => n.className.includes("memory-legacy-perm"));
-  assert.equal(warns.length, 1);
-  assert.match(warns[0].children[0].textContent, /未自动撤销/);
+  const fold = () => root.findAll((n) => n.tagName === "DETAILS");
+  const warns = () => root.findAll((n) => n.className.split(" ").includes("memory-legacy-perm"));
+  assert.equal(root.findAll((n) => n.className.includes("is-warn")).length, 0);
+  assert.equal(fold().length, 1);
+  assert.equal(Boolean(fold()[0].open), false);
+  assert.match(fold()[0].children[0].textContent, /独立环境仍有目录访问权限/);
+  assert.equal(warns().length, 1);
+  assert.match(warns()[0].textContent, /\/a\/c1\/settings\.json.*未自动撤销/);
+
+  // A redraw (refocus, re-entry) keeps what the reader opened.
+  fold()[0].open = true;
+  fold()[0].listeners.toggle[0]();
+  await context.window.AgentNaveMemorySettings.load();
+  assert.equal(fold()[0].open, true);
 });
 
 test("memory-settings keeps general memory and specialist roots apart and switches specialists via the tray", async () => {
@@ -317,9 +328,16 @@ test("memory-settings keeps general memory and specialist roots apart and switch
   assert.equal(label("specialist-root-label"), "专业员工");
   assert.equal(code("memory-root-path"), "/Users/me/.agentnave-memory");
   assert.equal(code("specialist-root-path"), "/Users/me/.agentnave-bots");
-  // An old-format file says the tray completes the upgrade.
-  assert.equal(notes().length, 1);
-  assert.match(notes()[0].children[0].textContent, /托盘完成升级/);
+  // An old-format file raises no alert; one line beside the folder says what switching does.
+  const upgrade = () => root.findAll((n) => n.className.includes("specialist-upgrade-note"));
+  for (const bots_version of [1, 2]) {
+    state = { ...state, bots_version };
+    await context.window.AgentNaveMemorySettings.load();
+    assert.equal(notes().length, 0);
+    assert.equal(upgrade().length, 1);
+    assert.match(upgrade()[0].children[0].textContent, /旧版应用不能再写入员工经验/);
+  }
+  assert.equal(posts.length, 0);
 
   await button("specialist-relocate").listeners.click[0]();
   await new Promise(setImmediate);
@@ -328,6 +346,7 @@ test("memory-settings keeps general memory and specialist roots apart and switch
   assert.equal(code("specialist-root-path"), "/Volumes/disk/specialists");
   assert.equal(code("memory-root-path"), "/Users/me/.agentnave-memory");
   assert.equal(notes().length, 0);
+  assert.equal(upgrade().length, 0);
 
   // A refused switch keeps the shown root and reports why.
   switchErr = "员工根目录不能与通用记忆根相同或互相包含";
@@ -342,6 +361,13 @@ test("memory-settings keeps general memory and specialist roots apart and switch
   assert.equal(button("specialist-relocate").disabled, true);
   assert.equal(button("memory-relocate").disabled, false);
   assert.match(notes()[0].children[0].textContent, /未核验完成/);
+  assert.match(notes()[0].className, /is-warn/);
+
+  // A damaged file stays in plain sight too, without the upgrade line.
+  state = { ...state, bots_migration: null, bots_version: null, bots_error: "bots.json 损坏" };
+  await context.window.AgentNaveMemorySettings.load();
+  assert.match(notes()[0].children[0].textContent, /损坏/);
+  assert.equal(upgrade().length, 0);
 });
 
 test("memory-dream lists the last run by specialist display name, falling back to the id", async () => {

@@ -192,7 +192,9 @@ test("environment status flags same-source ambiguity and legacy unowned clean pe
   });
   assert.match(page.$(".bot-env-status").textContent, /已登记不代表已登录/);
   assert.match(page.$(".bot-env-status").textContent, /同源存在多个独立环境/);
-  assert.match(page.$(".bot-legacy-perm").textContent, /未自动撤销/);
+  // Residual permissions are listed once, under General memory; the specialists page stays quiet.
+  assert.equal(page.$(".bot-legacy-perm"), null);
+  assert.doesNotMatch(page.root.textContent, /未自动撤销/);
   assert.match(page.$('.bot-card[data-bot="solo"] .bot-meta').textContent, /独立身份/);
   assert.match(page.$('.bot-card[data-bot="legacy-gone"] .bot-meta').textContent, /原环境已移除/);
 });
@@ -465,6 +467,9 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
   });
   // Fresh install (no bots.json -> bots_version: 1, bots: []) must not warn about old format.
   assert.equal(page.$(".bot-upgrade-note"), null);
+  await page.click(".bot-new");
+  assert.equal(page.$("dialog .bot-upgrade-note"), null);
+  await page.click("dialog .upd-row button");
 
   // Wire installed clean-capable clients and direct jump hook (as in full Settings page).
   page.context.AN.settings.cleanProviders = ["claude", "codex"];
@@ -584,14 +589,25 @@ test("phase 6 specialist root upgrade notice and migration block do not duplicat
   });
   const page = await settings({ "/app/bots": () => state });
 
-  // Old format (< v3) shows one concise upgrade note while keeping controls usable.
-  assert.match(page.$(".bot-upgrade-note").textContent, /v2.*v3/);
+  // Old format (< v3) keeps the page quiet and controls usable, also after re-entering.
+  await page.api.load();
+  assert.equal(page.$(".bot-upgrade-note"), null);
   assert.equal(page.$(".bot-migration-alert"), null);
   assert.equal(page.$(".bot-new").disabled, false);
   assert.equal(page.$('.bot-card[data-bot="designer"] .bot-edit').disabled, false);
   assert.equal(page.$('.bot-card[data-bot="designer"] .bot-relink-open').disabled, false);
 
-  // Active migration replaces the upgrade note (no duplicate) and disables all write controls including memory profile/import.
+  // The forms that save, and so may upgrade, say it next to Save; deleting does not.
+  for (const opener of [".bot-new", '.bot-card[data-bot="designer"] .bot-edit']) {
+    await page.click(opener);
+    assert.match(page.$("dialog .bot-upgrade-note").textContent, /旧版应用不能再写入员工经验/);
+    await page.click("dialog .upd-row button");
+  }
+  await page.click('.bot-card[data-bot="designer"] .bot-delete');
+  assert.equal(page.$("dialog .bot-upgrade-note"), null);
+  await page.click("dialog .upd-row button");
+
+  // Active migration stays on the page and disables all write controls including memory profile/import.
   state = { ...state, bots_migration: "专业员工根目录正在迁移，暂不可修改" };
   await page.api.load();
   await page.click('[data-target="designer"]');
@@ -614,4 +630,19 @@ test("bot-env-prompt alert body resets flex-basis when .s-alert stacks verticall
     css,
     /@media\s*\(max-width:\s*600px\)\s*\{[^}]*\.bot-env-prompt\s*>\s*\.s-alert\s*>\s*\.s-alert-body\s*\{\s*flex:\s*0 1 auto;\s*\}/s,
   );
+});
+
+test("old-format and permission notices never stand on the specialists page, and v3 forms say nothing", async () => {
+  const legacy_clean_permissions = [{ account_id: "c1", message: "仍保留目录权限，未自动撤销。" }];
+  for (const [bots_version, bots] of [[1, [bot("steward", "总管")]], [1, [bot("reviewer", "老王")]], [2, [bot("reviewer", "老王")]], [3, [bot("steward", "总管")]]]) {
+    const page = await settings({ "/app/bots": botsView({ bots_version, bots, legacy_clean_permissions }) });
+    for (let visit = 0; visit < 2; visit += 1) {
+      assert.equal(page.root.querySelectorAll(".s-alert.is-warn").length, 0, `v${bots_version}`);
+      await page.api.load();
+    }
+    await page.click(".bot-new");
+    assert.equal(Boolean(page.$("dialog .bot-upgrade-note")), bots_version < 3, `v${bots_version}`);
+  }
+  const broken = await settings({ "/app/bots": botsView({ bots_error: "bots.json 损坏", bots: [] }) });
+  assert.match(broken.$(".s-alert.is-bad").textContent, /损坏/);
 });

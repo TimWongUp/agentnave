@@ -6,6 +6,7 @@
   let memoryData = null;
   let busy = false;
   let loadSeq = 0;
+  let permsOpen = false; // redraws replace the fold, so remember whether it was opened
 
   function say(text, bad = false) {
     const notice = $("notice");
@@ -147,18 +148,22 @@
     ];
   }
 
+  // A migration under way or a damaged file blocks writes, so it stays in plain sight.
   function renderSpecialistNotes() {
-    const notes = [];
     const blocked = memoryData?.bots_migration || memoryData?.bots_error;
-    if (typeof blocked === "string" && blocked) notes.push(blocked);
-    else if (Number.isInteger(memoryData?.bots_version) && memoryData.bots_version < 3) {
-      notes.push(L(
-        "专业员工配置仍是旧格式，旧版应用可继续使用；保存员工或更换目录时由托盘完成升级，之后旧版不能再写入员工经验",
-        "Specialist settings still use the old format, which older app versions can keep using. Saving a specialist or changing the folder upgrades it here in the tray; older versions can no longer write specialist experience afterwards.",
-      ));
-    }
-    return notes.map((text) =>
-      h("div.s-alert.is-warn.specialist-root-note", {}, h("div.s-alert-body", {}, text)));
+    return typeof blocked === "string" && blocked
+      ? [h("div.s-alert.is-warn.specialist-root-note", {}, h("div.s-alert-body", {}, blocked))]
+      : [];
+  }
+
+  // Switching the specialist folder upgrades a v1/v2 file: say so beside that button.
+  function renderUpgradeRow() {
+    const version = memoryData?.bots_version;
+    if (renderSpecialistNotes().length || !Number.isInteger(version) || version >= 3) return [];
+    return [h("div.s-row.specialist-upgrade-note", {}, h("span.s-muted", {}, L(
+      "更换专业员工目录后，旧版应用不能再写入员工经验。",
+      "After changing the specialists folder, older app versions can no longer write specialist experience.",
+    )))];
   }
 
   function renderBossRows(disabled) {
@@ -197,24 +202,27 @@
     });
   }
 
-  function renderLegacyCleanWarnings() {
+  function renderLegacyPermissions() {
     const warnings = Array.isArray(memoryData?.legacy_clean_permissions)
       ? memoryData.legacy_clean_permissions
       : [];
     if (!warnings.length) return [];
-    return warnings.map((item) =>
-      h("div.s-alert.is-warn.memory-legacy-perm", { "data-account": item.account_id },
-        h("div.s-alert-body", {}, item.message || "")));
+    const fold = h("details.s-fold", {},
+      h("summary", {}, L("独立环境仍有目录访问权限", "Isolated environments still have directory access")),
+      ...warnings.map((item) =>
+        h("p.s-muted.memory-legacy-perm", { "data-account": item.account_id }, item.message || "")));
+    fold.open = permsOpen;
+    fold.addEventListener("toggle", () => { permsOpen = fold.open; });
+    return [h("div.s-row.is-stack", {}, fold)];
   }
 
   function render() {
     if (!root || !memoryData) return;
     const disabled = busy || Boolean(memoryData.error);
     root.replaceChildren(
-      ...renderLegacyCleanWarnings(),
       ...renderSpecialistNotes(),
       h("div.s-group", {},
-        h("div.s-card", {}, ...renderRootRows(disabled)),
+        h("div.s-card", {}, ...renderRootRows(disabled), ...renderUpgradeRow(), ...renderLegacyPermissions()),
       ),
       h("div.s-group", {},
         h("h2.s-title", {}, L("接入的 boss", "Connected bosses")),

@@ -297,17 +297,7 @@
     const migration = isMigrationBlocked()
       ? [h("div.s-alert.is-warn.bot-migration-alert", {}, h("div.s-alert-body", {}, data.bots_migration))]
       : [];
-    const hasExistingBots = Array.isArray(data.bots) && data.bots.length > 0;
-    const upgradeNote = !data.bots_error && !migration.length && hasExistingBots && Number.isInteger(data.bots_version) && data.bots_version < 3
-      ? [h("div.s-alert.is-warn.bot-upgrade-note", {}, h("div.s-alert-body", {}, L(
-        `当前专业员工配置仍是旧格式（v${data.bots_version}）；保存员工或前往「通用记忆」更换目录时将由托盘自动升到 v3，之后旧版应用不能再写入员工经验。`,
-        `Specialist settings still use the old format (v${data.bots_version}). Saving a specialist or changing the folder under General memory upgrades to v3; older app versions can no longer write specialist experience afterwards.`,
-      )))]
-      : [];
-    const legacyPerms = (data.legacy_clean_permissions || []).map((item) =>
-      h("div.s-alert.is-warn.bot-legacy-perm", { "data-account": item.account_id },
-        h("div.s-alert-body", {}, item.message)));
-    view.alerts.replaceChildren(...errors, ...migration, ...upgradeNote, ...legacyPerms);
+    view.alerts.replaceChildren(...errors, ...migration);
     view.newBot.disabled = Boolean(data.bots_error || migration.length);
     renderEnvPrompt();
     renderEnvStatus();
@@ -434,7 +424,7 @@
     dialog.remove();
   }
 
-  function openDialog({ title, body, confirm, danger = false, submit }) {
+  function openDialog({ title, body, confirm, note, danger = false, submit }) {
     closeDialog();
     const error = h("p.upd-p.upd-error", { role: "alert", hidden: true });
     const cancel = button(L("取消", "Cancel"), closeDialog);
@@ -458,6 +448,7 @@
       h("h2.upd-title", {}, title),
       h("div.bot-form", {}, body),
       error,
+      note,
       h("div.upd-row", {}, cancel, ok));
     dialog.addEventListener("cancel", (event) => { event.preventDefault(); if (!busy) closeDialog(); });
     document.body.append(dialog);
@@ -737,6 +728,11 @@
         advancedSection,
       ],
       confirm: L("保存", "Save"),
+      // Saving a v1/v2 file upgrades it; a fresh install (no specialists yet) has nothing older to lose.
+      note: data.bots.length > 0 && data.bots_version < 3 && h("p.s-muted.bot-upgrade-note", {}, L(
+        "保存后，旧版应用不能再写入员工经验。",
+        "After saving, older app versions can no longer write specialist experience.",
+      )),
       submit: async () => {
         const body = {
           id: bot ? bot.id : id.value,
