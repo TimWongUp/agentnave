@@ -43,7 +43,8 @@
     if (!dialog) {
       dialog = h("dialog.upd");
       dialog.addEventListener("cancel", (e) => { if (running) e.preventDefault(); else dropCheck(); });
-      dialog.addEventListener("close", () => { lastTitle = ""; dropCheck(); });
+      // Not dropCheck here: the user's close already did, and an exit ending late must not cancel a check reopened meanwhile.
+      dialog.addEventListener("close", () => { lastTitle = ""; });
       document.body.append(dialog);
     }
     // A dialog playing its exit is still open; showing it again keeps it and plays the entrance.

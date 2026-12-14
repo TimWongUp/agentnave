@@ -456,6 +456,8 @@ test("update dialog: reopening mid-exit keeps it open, and a check closed by the
   };
   const docEl = { dataset: {}, classList: { contains: () => false }, hasAttribute: () => false };
   const pending = [];
+  const loads = [];
+  let holdLoad = false;
   const context = vm.createContext({
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
@@ -471,7 +473,8 @@ test("update dialog: reopening mid-exit keeps it open, and a check closed by the
   context.AN = {
     h: (sel, attrs, ...kids) => { if (sel === "h2.upd-title") titles.push(kids[0]); return mk(sel, attrs, ...kids); },
     L: (zh) => zh,
-    load: async () => ({ version: "1.0", update: { state: "none" }, service: null }),
+    // A held status read resolves only when the test lets it go.
+    load: () => (holdLoad ? new Promise((resolve) => loads.push(resolve)) : Promise.resolve({ version: "1.0", update: { state: "none" }, service: null })),
     post: () => new Promise((resolve) => pending.push(resolve)),
   };
   vm.runInContext(read("appearance.js"), context);
@@ -502,6 +505,24 @@ test("update dialog: reopening mid-exit keeps it open, and a check closed by the
   pending.shift()(current);
   await second;
   assert.equal(titles.at(-1), "已是最新版本");
+
+  // Reopened mid-exit while its status read is slower than the rest of the exit: the old exit's close
+  // must not cancel the new check, which goes on to show its answer.
+  button("好").emit("click");
+  const slowExit = exit();
+  holdLoad = true;
+  const slow = context.AN.updateFlow();
+  await flush();
+  endExit(slowExit);
+  assert.equal(dialog().open, false, "the old exit ended before the status read returned");
+  holdLoad = false;
+  loads.shift()({ version: "1.0", update: { state: "none" }, service: null });
+  await flush();
+  assert.equal(titles.at(-1), "检查更新");
+  assert.equal(dialog().open, true);
+  pending.shift()(current);
+  await slow;
+  assert.equal(titles.at(-1), "已是最新版本", "the reopened check is not left on 检查更新");
 
   // The user closes a check still waiting for its answer (Escape, then the Cancel button): its late
   // answer neither cancels the exit nor shows a result.
