@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts import ci_scope  # noqa: E402
+
+LINUX = '["ubuntu-latest"]'
+ALL = '["ubuntu-latest", "macos-latest", "windows-latest"]'
+CONTRACT = " ".join(ci_scope.CONTRACT_TESTS)
+
+
+def plan(*changes: tuple[str, str], event: str = "pull_request") -> dict[str, str]:
+    return ci_scope.decide(list(changes), event, release=False)
+
+
+def test_rename_is_delete_plus_add_and_copy_adds() -> None:
+    raw = "R087\0docs/a.md\0docs/b.md\0C100\0x.py\0y.py\0D\0gone.rs\0M\0kept.js\0"
+    assert ci_scope.parse_name_status(raw) == [
+        ("D", "docs/a.md"),
+        ("A", "docs/b.md"),
+        ("A", "y.py"),
+        ("D", "gone.rs"),
+        ("M", "kept.js"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        # Docs, renamed or deleted: review checks only.
+        ([("D", "docs/a.md"), ("A", "docs/b.md"), ("M", "README.md")], (LINUX, "", "", "none")),
+        # Pure UI: Node, macOS Rust and the Python contract tests.
+        ([("D", "apps/tray/ui/chat-bot-rooms.js")], (LINUX, CONTRACT, "", "macos")),
+        ([("M", "apps/tray/ui/tests/bots.test.cjs")], (LINUX, "", "", "none")),
+        ([("M", "apps/tray/src/main.rs")], (LINUX, CONTRACT, "", "all")),
+        # Backend: the whole suite on Linux; platform code adds its tests elsewhere.
+        ([("M", "src/agentnave/t3.py")], (LINUX, "tests", "", "none")),
+        # One test file or a mapped script: only its tests.
+        ([("M", "tests/test_score.py")], (LINUX, "tests/test_score.py", "", "none")),
+        ([("D", "tests/test_gone.py")], (LINUX, "", "", "none")),
+        (
+            [("M", "scripts/local_install_data.py")],
+            (LINUX, "tests/test_local_install.py", "", "none"),
+        ),
+        (
+            [("M", "tests/test_locks.py")],
+            (ALL, "tests/test_locks.py", "tests/test_locks.py", "none"),
+        ),
+        # Names that are not plain existing test files never reach the output.
+        ([("A", "tests/test_new_file.py")], (LINUX, "tests", "", "none")),
+        ([("A", "tests/test_$(id).py")], (LINUX, "tests", "", "none")),
+        ([("M", "tests/fake_cli.py")], (LINUX, "tests", "", "none")),
+        (
+            [("M", "src/agentnave/locks.py")],
+            (ALL, "tests", "tests/test_locks.py", "all"),
+        ),
+        (
+            [("M", "src/agentnave/claude_tui/terminal.py")],
+            (
+                ALL,
+                "tests",
+                "tests/test_claude_tui.py tests/test_windows_claude_terminal.py",
+                "none",
+            ),
+        ),
+    ],
+)
+def test_pull_request_scope(changes: list[tuple[str, str]], expected: tuple[str, ...]) -> None:
+    result = plan(*changes)
+    assert (
+        result["python_os"],
+        result["linux_tests"],
+        result["platform_tests"],
+        result["tray"],
+    ) == expected
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("D", "src/agentnave/retention.py"),
+        ("M", "src/agentnave/schema.sql"),
+        ("M", ".github/workflows/tray.yml"),
+        ("M", "skills/agentnave-manager/SKILL.md"),
+        ("M", "pyproject.toml"),
+        ("A", "newfile.txt"),
+    ],
+)
+def test_shared_ci_and_unknown_paths_run_everything(change: tuple[str, str]) -> None:
+    result = plan(change)
+    assert (result["python_os"], result["platform_tests"], result["tray"]) == (ALL, "tests", "all")
+    assert result["reason"].startswith("full:")
+
+
+def test_release_and_undecidable_diffs_run_everything() -> None:
+    assert ci_scope.decide([("M", "docs/a.md")], "push", release=True)["tray"] == "all"
+    for base, event in [("0" * 40, "push"), ("f" * 40, "push"), ("HEAD", "workflow_dispatch")]:
+        changes = ci_scope.changed_paths(event, base, "HEAD")
+        assert isinstance(changes, str)
+        assert ci_scope.decide(changes, event, release=False)["platform_tests"] == "tests"
+
+
+def test_main_push_keeps_builds_without_tests() -> None:
+    result = plan(("M", "src/agentnave/locks.py"), event="push")
+    assert (result["python_os"], result["linux_tests"], result["lint"]) == (ALL, "", "false")
+    assert (result["package"], result["tray"], result["node"]) == ("all", "build", "false")
+    assert plan(("M", "docs/a.md"), event="push")["tray"] == "none"
+
+
+def test_mapped_files_exist() -> None:
+    root = ci_scope.ROOT
+    assert all((root / key).exists() for key in ci_scope.PLATFORM_CODE)
+    assert all((root / test).is_file() for test in ci_scope.PLATFORM_TESTS)
+    assert all((root / test).is_file() for test in ci_scope.CONTRACT_TESTS)
+    assert all((root / path).is_file() for path in ci_scope.SCRIPT_TESTS)
+    assert all((root / t).is_file() for tests in ci_scope.SCRIPT_TESTS.values() for t in tests)

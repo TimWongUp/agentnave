@@ -11,7 +11,7 @@
 
 ## 验证、实机验收与交付
 
-- 校验门：Python 跑 `uv run ruff format --check .`、`uv run ruff check .`、`uv run pyright`、`uv run pytest`、`uv run python scripts/review_checks.py --base origin/main`；改动 `apps/tray` 另跑 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`（预览改动再跑 `AGENTNAVE_PREVIEW=1 CARGO_TARGET_DIR="$HOME/.cache/cargo-target-preview" cargo clippy --all-targets -- -D warnings`）。
+- 校验门按需跑：先用 `uv run python scripts/ci_scope.py --base origin/main` 看本次范围（CI 用同一脚本，规则只在那里维护，新增分平台逻辑登记到其 `PLATFORM_CODE`），只跑它选中的项；结果为 `full`（共享/跨端/CI/发版/未知路径）才全量。Python 项：`uv run ruff format --check .`、`uv run ruff check .`、`uv run pyright`、`uv run pytest <选中用例>`；`uv run python scripts/review_checks.py --base origin/main` 每次都跑。Rust 项（`apps/tray`）：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`（预览改动再跑 `AGENTNAVE_PREVIEW=1 CARGO_TARGET_DIR="$HOME/.cache/cargo-target-preview" cargo clippy --all-targets -- -D warnings`）。界面项：`node --test apps/tray/ui/tests/*.test.cjs`。
 - 界面预览（macOS）用 `scripts/preview_tray.sh`（仅用于前端/UI 验收，不改正式数据）；未合并后端真机试跑仅在用户明确要求且不改 SQLite schema 时走 `scripts/install_local.sh install --ref <ref> --dogfood`，事后 `rollback`。交付预览版或正式版前须亲自实机检查运行中的托盘与设置页；合并/放弃 PR 后先退出并删 `~/Applications` 对应预览版再清 worktree。
 - 新增 Provider 须同时接员工与 boss，且取得当次授权后至少完成一次真实调用验收（平时测试一律用 fake executable，任何真实 CLI 调用须先获配额授权）。
 - 改动默认走独立 worktree、分支与 PR，不直提 `main`；合并前按 `agentnave-review` + `REVIEW.md` 完成独立评审（零席自验不算），涉及未测平台须等其 CI 到终态。
