@@ -946,7 +946,11 @@ async def finish_wait(
     await settle_follow_up(
         _conversations(ctx), payload, inbox=ids is None, manager_session_id=manager_session_id
     )
-    handles = {item["invocation_id"] for item in payload["updates"]} | set(payload["pending_ids"])
+    handles = (
+        {item["invocation_id"] for item in payload["updates"]}
+        | set(payload["pending_ids"])
+        | set(ids or ())
+    )
     if conflicts := await wait_conflicts(_conversations(ctx), handles):
         payload["file_conflicts"] = conflicts
     ctx.request_context.lifespan_context.refresh_inbox()

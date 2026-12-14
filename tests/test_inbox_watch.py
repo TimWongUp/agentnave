@@ -38,6 +38,57 @@ def _write_snapshot(
     return path
 
 
+def _wait_until_locked(
+    lock_path: Path,
+    proc: subprocess.Popen[str],
+    *,
+    timeout: float = 5.0,
+) -> None:
+    """Wait until `proc` actually holds the OS lock on `lock_path` (not just file creation)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        assert proc.poll() is None, proc.communicate()
+        if sys.platform == "win32":
+            import msvcrt
+
+            try:
+                with lock_path.open("r+b") as probe:
+                    # On Windows, inbox_watch writes b"0" before locking byte 0.
+                    if os.fstat(probe.fileno()).st_size > 0:
+                        probe.seek(0)
+                        try:
+                            msvcrt.locking(probe.fileno(), msvcrt.LK_NBLCK, 1)
+                        except OSError:
+                            return
+                        probe.seek(0)
+                        msvcrt.locking(probe.fileno(), msvcrt.LK_UNLCK, 1)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return
+        else:
+            import fcntl
+
+            try:
+                probe_fd = os.open(lock_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            except FileNotFoundError:
+                pass
+            else:
+                try:
+                    try:
+                        fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        return
+                    except OSError as exc:
+                        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                            return
+                        raise
+                finally:
+                    os.close(probe_fd)
+        time.sleep(0.01)
+    pytest.fail(f"watcher did not acquire lock within {timeout}s: {lock_path}")
+
+
 def _run_watch(
     root: Path,
     pid: int,
@@ -247,18 +298,10 @@ def test_watch_already_watching_locks_per_boss_and_releases_on_exit(tmp_path: Pa
     )
     try:
         lock_file_path = inbox_watch._lock_path(tmp_path, pid, boss)  # pyright: ignore[reportPrivateUsage]
-        deadline = time.monotonic() + 5.0
-        while not lock_file_path.exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        # Give the first watcher a moment to acquire the OS lock after creating the file.
-        second_out = ""
-        for _ in range(20):
-            second = _run_watch(tmp_path, pid, started, boss, timeout=0.05, interval=0.01)
-            if second.stdout == "already_watching\n":
-                second_out = second.stdout
-                break
-            time.sleep(0.02)
-        assert second_out == "already_watching\n"
+        _wait_until_locked(lock_file_path, first)
+        second = _run_watch(tmp_path, pid, started, boss, timeout=0.5, interval=0.01)
+        assert second.returncode == 0, second.stderr
+        assert second.stdout == "already_watching\n"
 
         # Finish the first watcher and verify a third watcher can now acquire the lock.
         _write_snapshot(
@@ -346,23 +389,7 @@ def test_watch_readonly_inbox_mutex_without_writing_or_unlinking(tmp_path: Path)
             stderr=subprocess.PIPE,
             text=True,
         )
-        import fcntl
-
-        deadline = time.monotonic() + 5.0
-        locked = False
-        while time.monotonic() < deadline:
-            assert first.poll() is None, first.communicate()
-            probe_fd = os.open(lock_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            try:
-                try:
-                    fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    locked = True
-                    break
-            finally:
-                os.close(probe_fd)
-            time.sleep(0.01)
-        assert locked
+        _wait_until_locked(lock_path, first)
 
         second = _run_watch(tmp_path, pid, started, boss, timeout=0.5, interval=0.01)
         assert second.returncode == 0, second.stderr
