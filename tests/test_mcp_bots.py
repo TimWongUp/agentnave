@@ -18,9 +18,12 @@ from agentnave.bot_memory import list_log_facts
 from agentnave.bot_projects import Observation, read_project_observations, resolve_project
 from agentnave.bots import read_bots
 from agentnave.core import SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
+from agentnave.db import Database
 from agentnave.host import Host
 from agentnave.mcp_server import mcp
+from agentnave.native_sessions import boss_key
 from agentnave.retention import cleanup as cleanup_expired
+from agentnave.store import Conversation, EntryRecord
 from agentnave.t3 import reset_t3_mode_cache
 
 
@@ -63,6 +66,15 @@ def _install_bot_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         "    sys.exit(1)\n"
         "if 'SAY_PASS_IF_BETA' in task and beta:\n"
         "    reply = '[PASS]'\n"
+        "elif task.splitlines()[-1].startswith('FETCH_REFS '):\n"
+        "    responses = []\n"
+        "    for ref in task.splitlines()[-1].split()[1:]:\n"
+        "        proc = subprocess.run(\n"
+        "            [sys.executable, '-m', 'agentnave.collab.worker_cli', 'fetch-ref', ref],\n"
+        "            capture_output=True, encoding='utf-8', check=False,\n"
+        "        )\n"
+        "        responses.append(json.loads(proc.stdout))\n"
+        "    reply = json.dumps(responses)\n"
         "elif 'RECALL_IN_ROOM' in task:\n"
         "    proc = subprocess.run(\n"
         "        [sys.executable, '-m', 'agentnave.collab.worker_cli', 'recall-memory', '--query', 'uv'],\n"
@@ -309,6 +321,8 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
             "effort",
             "title",
             "session_id",
+            "forward",
+            "forward_mode",
             "access",
             "wait",
             "manager_session_id",
@@ -319,13 +333,22 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
         assert "alpha" in str(bot_schema["description"])
         assert "beta" in str(bot_schema["description"])
         assert "架构师" in str(bot_schema["description"])
+        assert "wait message_id" in props["forward"]["description"]
+        assert [branch["type"] for branch in props["forward"]["items"]["anyOf"]] == [
+            "string",
+            "object",
+        ]
+        assert props["forward_mode"]["enum"] == ["auto", "inline", "attach"]
+        assert props["forward_mode"]["default"] == "auto"
+        schema_bytes = len(json.dumps(schema, ensure_ascii=False, separators=(",", ":")).encode())
+        assert schema_bytes < 5000, schema_bytes
 
         members_res = await client.call_tool("list_members", {})
         members_data = _payload(members_res.structured_content)
         assert [item["id"] for item in members_data["bots"]] == ["alpha", "beta"]
 
     # T3 main vs child thread: identical list_tools projection, start_bot published, child refused.
-    _install_bot_fake_claude(tmp_path, monkeypatch)
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
     (data_dir / "t3-seats.json").write_text(
         json.dumps(
             {
@@ -399,9 +422,8 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
         done = await client.call_tool(
             "wait", {"ids": [invocation_id], "manager_session_id": "t3-main-1"}
         )
-        continuation_id = _payload(done.structured_content)["updates"][0]["queued_continuation"][
-            "next_invocation_id"
-        ]
+        update = _payload(done.structured_content)["updates"][0]
+        continuation_id = update["queued_continuation"]["next_invocation_id"]
         continued = await client.call_tool(
             "send_to_agent",
             {
@@ -414,19 +436,29 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
         await client.call_tool(
             "wait", {"ids": [continuation_id], "manager_session_id": "t3-main-1"}
         )
+        forward_args = {
+            "bot": "beta",
+            "prompt": "Use the result",
+            "cwd": str(work_dir),
+            "manager_session_id": "t3-main-1",
+            "forward": [update["message_id"]],
+            "wait": True,
+        }
+        forwarded = await client.call_tool("start_bot", forward_args)
+        assert not forwarded.is_error, forwarded.content
+        assert _payload(forwarded.structured_content)["wait"]["updates"][0]["status"] == "succeeded"
+        trace = json.loads(trace_file.read_text(encoding="utf-8").splitlines()[-1])
+        assert "OK:SLOW_WRITE t3 main dispatch" in trace["task"]
 
     monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:abc")
     reset_t3_mode_cache()
     async with Client(mcp) as client:
         child_tools = await client.list_tools()
-        assert [t.model_dump() for t in child_tools.tools] == [
-            t.model_dump() for t in main_tools.tools
+        assert [t.model_dump_json() for t in child_tools.tools] == [
+            t.model_dump_json() for t in main_tools.tools
         ]
         for refused_tool, args in (
-            (
-                "start_bot",
-                {"bot": "alpha", "prompt": "hi", "cwd": str(work_dir), "manager_session_id": "s"},
-            ),
+            ("start_bot", forward_args),
             (
                 "send_to_agent",
                 {
@@ -471,6 +503,128 @@ async def test_start_bot_requires_clean_account(
         )
         assert res.is_error
         assert "clean" in str(res.content).lower()
+
+
+@pytest.mark.asyncio
+async def test_start_bot_forward_checks_workspace_status_and_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_dir, _, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+    monkeypatch.delenv("AGENTNAVE_HOST_SESSION_ID", raising=False)
+    source_args = {"bot": "alpha", "cwd": str(work_dir), "manager_session_id": "source"}
+    receiving_args = {"bot": "beta", "cwd": str(work_dir), "manager_session_id": "receiver"}
+    entry = "meeting:e:0"
+    detail = "MEETING EVIDENCE"
+
+    async with Client(mcp) as client:
+
+        async def call(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+            result = await client.call_tool(tool, args)
+            assert not result.is_error, result.content
+            return _payload(result.structured_content)
+
+        async def reject(args: dict[str, Any], reason: str) -> None:
+            result = await client.call_tool("start_bot", {"prompt": "Use results", **args})
+            assert result.is_error and reason in str(result.content), result.content
+
+        done = await call("start_bot", {**source_args, "prompt": "SOURCE RESULT", "wait": True})
+        source_ref = done["wait"]["updates"][0]["message_id"]
+        failed = await call("start_bot", {**source_args, "prompt": "FAIL_NOW", "wait": True})
+        running = await call("start_bot", {**source_args, "prompt": "SLOW_WRITE source"})
+        database = Database(data_dir)
+        try:
+            state, _ = database.load(failed["conversation_id"])
+            failed_ref = f"{state.id}:t:{state.tasks[0].id}"
+            state, _ = database.load(running["conversation_id"])
+            running_ref = f"{state.id}:t:{state.tasks[0].id}"
+            database.save(
+                None,
+                Conversation(
+                    id="meeting",
+                    title="Results",
+                    kind="show",
+                    cwd=str(work_dir),
+                    manager_session=boss_key("claude", "source"),
+                    entries=[
+                        EntryRecord(
+                            round=0, kind="host", text=f"{detail}\n" + "尾" * 16000, time="now"
+                        )
+                    ],
+                ),
+                None,
+            )
+        finally:
+            database.close()
+        await reject({**source_args, "forward": [running_ref]}, "is still running")
+        await call("wait", {"ids": [running["invocation_id"]], "manager_session_id": "source"})
+        await reject({**source_args, "forward": [failed_ref]}, "not a succeeded task: failed")
+        await reject(
+            {"bot": "beta", "cwd": str(work_dir), "forward": [source_ref]}, "manager_session_id"
+        )
+        await reject({**receiving_args, "forward": [source_ref]}, "not in this manager workspace")
+        await reject(
+            {**receiving_args, "forward": [entry], "forward_mode": "invalid"}, "forward_mode"
+        )
+        await reject({**receiving_args, "forward": [{"message_id": entry, "extra": True}]}, "extra")
+
+        released = await call("handover", {"release": True, "manager_session_id": "source"})
+        await call(
+            "handover", {"workspace_id": released["workspace_id"], "manager_session_id": "receiver"}
+        )
+        inline = await call(
+            "start_bot",
+            {
+                **receiving_args,
+                "prompt": "Compare inline",
+                "forward": [source_ref, entry],
+                "forward_mode": "inline",
+                "wait": True,
+            },
+        )
+        inline_done = inline["wait"]["updates"][0]
+        inline_prompt = json.loads(trace_file.read_text(encoding="utf-8").splitlines()[-1])["task"]
+        assert "SOURCE RESULT" in inline_prompt
+        assert "Forwarded data attachment index:" not in inline_prompt
+        assert not (data_dir / "attachments" / inline["conversation_id"]).exists()
+
+        resume_args = {
+            "bot": "beta",
+            "session_id": inline_done["session_id"],
+            "manager_session_id": "receiver",
+            "wait": True,
+        }
+        auto = await call(
+            "start_bot", {**resume_args, "prompt": "Compare automatically", "forward": [entry]}
+        )
+        attachment_dir = data_dir / "attachments" / auto["conversation_id"]
+        (auto_index,) = attachment_dir.glob("*/INDEX.md")
+        auto_trace = json.loads(trace_file.read_text(encoding="utf-8").splitlines()[-1])
+        assert "--resume=sess-beta" in auto_trace["argv"]
+        assert str(auto_index) in auto_trace["task"]
+        assert any(
+            detail in file.read_text(encoding="utf-8") for file in auto_index.parent.glob("*.md")
+        )
+
+        sliced = await call(
+            "start_bot",
+            {
+                **resume_args,
+                "prompt": f"FETCH_REFS {entry}#L1 {entry} {source_ref}",
+                "forward": [{"message_id": entry, "line_range": [1, 1]}],
+                "forward_mode": "attach",
+            },
+        )
+        attach_trace = json.loads(trace_file.read_text(encoding="utf-8").splitlines()[-1])
+        (slice_index,) = set(attachment_dir.glob("*/INDEX.md")) - {auto_index}
+        assert str(slice_index) in attach_trace["task"]
+        assert "尾" not in "".join(
+            path.read_text(encoding="utf-8") for path in slice_index.parent.glob("*.md")
+        )
+        fetched, widened, unrelated = json.loads(sliced["wait"]["updates"][0]["output"])
+        assert fetched["ok"] is True and fetched["item"]["text"].strip() == detail
+        assert widened["code"] == unrelated["code"] == "ref_not_authorized"
+        assert list(work_dir.iterdir()) == []
 
 
 @pytest.mark.asyncio

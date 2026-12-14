@@ -114,7 +114,15 @@ class StartTask(BaseModel):
     conversation_id: str | None = None
     role: str | None = None
     isolation: IsolationInput | None = None
-    forward: ForwardSpecs | None = None
+    forward: Annotated[
+        ForwardSpecs | None,
+        Field(
+            description=(
+                "Pass wait message_id as data: successful tasks or committed meeting entries "
+                "in your workspace or a claimed source. Combine with session_id."
+            )
+        ),
+    ] = None
     forward_mode: ForwardMode = "auto"
     board_keys: Annotated[list[str] | None, Field(max_length=64)] = None
     authorized_refs: Annotated[list[str] | None, Field(max_length=32)] = None
@@ -164,13 +172,12 @@ async def start_agent(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """Start/resume 1-8 CLI subagents (`prompt` + abs `cwd`; top-level `cwd` defaults).
-    Set `access` (`read`/`write`) and `seat` (`seat="auto"` may pick a specialist; briefs go
-    to an external model, omit secrets) or `bot`. Single task: `session_id` resumes non-bot.
-    When resuming, give only new information, the next goal and acceptance criteria;
-    carry forward the original scope and constraints without repeating them.
-    `isolation: {}` creates a worktree (concurrent writes auto-isolate). `wait=true` waits
-    (<=270s). Advanced fields: `agentnave-manager`.
+    """Dispatch 1-8 tasks (`prompt`, abs `cwd`; top-level default).
+    Set `access` and `seat` (`auto` may pick a specialist; external model sees brief,
+    omit secrets) or `bot`. `session_id` resumes one non-bot.
+    Use `forward` for data, also on resume; prompt only new decisions and requirements.
+    `isolation: {}` or concurrent writes use worktrees. `wait=true` waits <=270s.
+    Advanced: `agentnave-manager`.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 

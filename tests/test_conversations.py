@@ -3961,8 +3961,7 @@ async def test_forward_ids_resolve_after_restart(tmp_path: Path, data_root: Path
                 "manager_session_id": "test-chat",
             },
         )
-        ready = await _call(client, "wait", {"ids": [target["invocation_id"]]})
-        update = cast(list[dict[str, object]], ready["updates"])[0]
+        update = await _wait_task(client, target["invocation_id"])
         assert update["status"] == "succeeded" and update["message_id"]
         prompt = cast(str, json.loads(str(update["output"]))["prompt"])
         assert task_id in prompt and answer_id in prompt

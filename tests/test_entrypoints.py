@@ -8501,8 +8501,13 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
         start_schema = start_tool.input_schema
         Draft202012Validator.check_schema(start_schema)
         task_props = _task_schema(start_schema)["properties"]
+        forward_description = task_props["forward"]["description"]
+        assert len(forward_description.encode()) <= 150
+        assert all(term in forward_description for term in ("wait", "message_id", "session_id"))
+        assert "`forward`" in (start_tool.description or "")
         assert task_props["forward"] == {
             "type": "array",
+            "description": forward_description,
             "items": {"anyOf": [{"type": "string"}, {"type": "object"}]},
         }
         assert task_props["isolation"] == {
