@@ -12,7 +12,7 @@
 ## 验证、实机验收与交付
 
 - 校验门：Python 跑 `uv run ruff format --check .`、`uv run ruff check .`、`uv run pyright`、`uv run pytest`、`uv run python scripts/review_checks.py --base origin/main`；改动 `apps/tray` 另跑 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`（预览改动再跑 `AGENTNAVE_PREVIEW=1 CARGO_TARGET_DIR="$HOME/.cache/cargo-target-preview" cargo clippy --all-targets -- -D warnings`）。
-- 界面预览（macOS）用 `scripts/preview_tray.sh`（仅用于前端/UI 验收，不改正式数据）；未合并后端真机试跑仅在用户明确要求且不改 SQLite schema 时走 `scripts/install_local.sh install --ref <ref> --dogfood`，事后 `rollback`。交付预览版或正式版前须亲自实机检查运行中的托盘与设置页；合并/放弃 PR 后先退出并删 `~/Applications` 对应预览版再清 worktree。
+- macOS 本地界面验收跳过预览，不再用 `scripts/preview_tray.sh`：未合入的改动直接走 `scripts/install_local.sh install --ref <ref> --dogfood` 试跑，装前先用 `status` 确认无在途切换或试跑记录（脚本自行备份正式态，并按默认数据根严拦 SQLite schema 变化）。在真实托盘与设置页上把受影响操作走到结果，保存项重启核对；试用期间保留试跑版，试用结束按约定 `rollback`。交付正式版前同样须亲自实机检查运行中的托盘与设置页；合并/放弃 PR 后清 worktree。
 - 新增 Provider 须同时接员工与 boss，且取得当次授权后至少完成一次真实调用验收（平时测试一律用 fake executable，任何真实 CLI 调用须先获配额授权）。
 - 改动默认走独立 worktree、分支与 PR，不直提 `main`；合并前按 `agentnave-review` + `REVIEW.md` 完成独立评审（零席自验不算），涉及未测平台须等其 CI 到终态。
 - 发版须先读 `docs/agents/release-process.md`，只经 `.github/workflows/python.yml` 自动发布，不手动建/移 tag。
