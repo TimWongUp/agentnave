@@ -625,17 +625,22 @@ def test_t3_mode_detection_rules_ancestors_platform_and_cache(
     assert t3.detect_t3_mode(agy, env={"T3CODE_THREAD_ID": "thread:delegated-task:x"}) == "child"
     assert t3.detect_t3_mode(agy, env={}) == "none"
 
-    # CodeBuddy (`--acp`) follows the Codex rule.
+    # CodeBuddy (`--acp`) and Pi follow the Codex rule.
     buddy = Host("codebuddy", "env")
     assert t3.detect_t3_mode(buddy, env={"T3CODE_THREAD_ID": "thread-1"}) == "main"
     assert t3.detect_t3_mode(buddy, env={"T3CODE_THREAD_ID": "thread:delegated-task:x"}) == "child"
     assert t3.detect_t3_mode(buddy, env={}) == "none"
 
+    pi = Host("pi", "env")
+    assert t3.detect_t3_mode(pi, env={"T3CODE_THREAD_ID": "thread-1"}) == "main"
+    assert t3.detect_t3_mode(pi, env={"T3CODE_THREAD_ID": "thread:delegated-task:x"}) == "child"
+    assert t3.detect_t3_mode(pi, env={}) == "none"
+
     # T3 built-in terminal (TERM_PROGRAM=t3code, case-insensitive) always returns "none"
     # regardless of T3CODE_THREAD_ID (main or child) and across all recognized hosts.
     for term_val in ("t3code", "T3Code", "  T3CODE  "):
         for thread_val in ("thread-main-1", "thread:delegated-task:child-1"):
-            for recognized_host in (claude, codex, agy, buddy):
+            for recognized_host in (claude, codex, agy, buddy, pi):
                 assert (
                     t3.detect_t3_mode(
                         recognized_host,
@@ -653,7 +658,7 @@ def test_t3_mode_detection_rules_ancestors_platform_and_cache(
                 )
 
     # Other hosts are not recognized; Grok's processes never carry T3CODE_THREAD_ID.
-    for other in ("grok", "pi", "deepseek", "zcode", None):
+    for other in ("grok", "deepseek", "zcode", None):
         assert (
             t3.detect_t3_mode(
                 Host(other, "env") if other else Host(),

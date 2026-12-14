@@ -200,7 +200,7 @@ fn extract_reasoning(model: &Map<String, Value>) -> Option<Value> {
         .filter(|desc| {
             matches!(
                 desc.get("id").and_then(Value::as_str),
-                Some("effort" | "reasoningEffort")
+                Some("effort" | "reasoningEffort" | "thinking")
             )
         })
         .find_map(|desc| descriptor_to_reasoning(desc))

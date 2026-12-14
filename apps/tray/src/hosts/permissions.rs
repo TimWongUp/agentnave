@@ -20,6 +20,67 @@ struct TargetEntry {
     path: PathBuf,
     host_id: String,
     enabled: bool,
+    cleanup_only: bool,
+}
+
+fn canonical_file_path(path: &Path) -> Option<PathBuf> {
+    let mut current = path.to_path_buf();
+    for _ in 0..16 {
+        if let Ok(real) = fs::canonicalize(&current) {
+            return Some(real);
+        }
+        if current.is_symlink() {
+            let target = fs::read_link(&current).ok()?;
+            current = if target.is_absolute() {
+                target
+            } else {
+                current.parent()?.join(target)
+            };
+            continue;
+        }
+        let parent = current.parent()?.canonicalize().ok()?;
+        return Some(parent.join(current.file_name()?));
+    }
+    None
+}
+
+/// An account whose settings file symlinks to another confirmed active account's non-symlink file
+/// (for example `~/.claude_personal/settings.json -> ~/.claude/settings.json`, matching
+/// `rules::share_linked`) shares that real file so it is written once and the link is neither
+/// replaced nor reported as blocked. Cleanup-only `also_targets` never act as merge destinations
+/// so unbinding an account cannot receive new permissions; links outside active safe targets stay
+/// untouched so `safe_path` still rejects them.
+fn share_linked_targets(mut targets: Vec<TargetEntry>, home: &Path) -> Vec<TargetEntry> {
+    let safe_real: Vec<(usize, PermKind, PathBuf)> = targets
+        .iter()
+        .enumerate()
+        .filter(|(_, target)| !target.cleanup_only && safe_path(&target.path, home).is_ok())
+        .filter_map(|(index, target)| {
+            Some((index, target.kind, canonical_file_path(&target.path)?))
+        })
+        .collect();
+    let mut merged = vec![false; targets.len()];
+    for (index, flag) in merged.iter_mut().enumerate() {
+        if safe_path(&targets[index].path, home).is_ok() {
+            continue;
+        }
+        let Some(real) = canonical_file_path(&targets[index].path) else {
+            continue;
+        };
+        let kind = targets[index].kind;
+        if let Some(&(dest, _, _)) = safe_real
+            .iter()
+            .find(|(_, other_kind, other_real)| *other_kind == kind && *other_real == real)
+        {
+            targets[dest].enabled |= targets[index].enabled;
+            *flag = true;
+        }
+    }
+    targets
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, target)| (!merged[index]).then_some(target))
+        .collect()
 }
 
 fn read_bytes(path: &Path, home: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -205,6 +266,7 @@ impl Hosts {
                     path,
                     host_id: host.id.to_owned(),
                     enabled,
+                    cleanup_only: false,
                 });
             }
         }
@@ -215,10 +277,12 @@ impl Hosts {
                     path: path.clone(),
                     host_id: host_id.clone(),
                     enabled: false,
+                    cleanup_only: true,
                 });
             }
         }
 
+        let targets = share_linked_targets(targets, &self.context.home);
         let mut failures = Vec::new();
         let mut owners = read_owners(&self.context.data);
         let mut owners_changed = false;

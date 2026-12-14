@@ -71,7 +71,7 @@ button.s-cell:hover { background: var(--card-hover); }
 .s-cell[data-v="unfinished"] { opacity: 0.45; }
 .s-cell.more { align-items: center; justify-content: center; color: var(--muted); font-size: 12px; }
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-art-paused="true"]) .s-cell[data-v="pending"] { animation: an-pulse-dot 1.4s infinite var(--ease-inout); }
+  :root:not([data-art-paused="true"]) .s-cell[data-v="pending"] { animation: an-pulse-dot 1.4s infinite var(--ease-loop); }
 }
 
 /* Ranking */

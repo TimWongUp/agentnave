@@ -980,10 +980,11 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
             ".gemini/config",
         ),
         app("codebuddy", "codebuddy", "CodeBuddy", ".codebuddy"),
+        app("pi", "pi", "Pi", ".pi/agent"),
         app("zcode", "zcode", "ZCode", ".zcode"),
     ];
-    // T3 orchestration on for the four CLIs AgentNave recognises in T3, not for Grok.
-    let t3 = json!({"bosses": ["claude", "codex", "antigravity", "codebuddy"]});
+    // T3 orchestration on for the five CLIs AgentNave recognises in T3, not for Grok.
+    let t3 = json!({"bosses": ["claude", "codex", "antigravity", "codebuddy", "pi"]});
     let boss_suffix = catalog::t3_suffix("split").unwrap();
     let decision_suffix = catalog::t3_suffix("decision").unwrap();
     let custom_suffix = catalog::t3_suffix("custom").unwrap();
@@ -1044,6 +1045,7 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     assert!(!h.join(".grok/AGENTS.md").exists());
     assert!(!h.join(".gemini/AGENTS.md").exists());
     assert!(!h.join(".codebuddy/CODEBUDDY.md").exists());
+    assert!(!h.join(".pi/agent/AGENTS.md").exists());
     assert!(!h.join(".zcode/AGENTS.md").exists());
 
     // 2. Meetings mode + T3 active: ordinary meetings block without any T3 heading or text.
@@ -1096,7 +1098,8 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
                 || path.starts_with(h.join(".agentnave-accounts/claude/a1"))
                 || is_codex
                 || path.starts_with(h.join(".gemini"))
-                || path.starts_with(h.join(".codebuddy"));
+                || path.starts_with(h.join(".codebuddy"))
+                || path.starts_with(h.join(".pi/agent"));
             let base = if is_t3_reader { &expected_t3 } else { &plain };
             let expected = apply_reader_clauses(base.clone(), is_codex);
             assert_eq!(text, &expected, "{mode} {path:?}");
@@ -1137,6 +1140,11 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     );
     assert!(
         std::fs::read_to_string(h.join(".codebuddy/CODEBUDDY.md"))
+            .unwrap()
+            .contains(boss_suffix.as_str())
+    );
+    assert!(
+        std::fs::read_to_string(h.join(".pi/agent/AGENTS.md"))
             .unwrap()
             .contains(boss_suffix.as_str())
     );

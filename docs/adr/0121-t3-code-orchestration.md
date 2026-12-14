@@ -26,6 +26,7 @@
   5. 明确不主动调用 `t3_worktree_handoff`（主线程留原地，需隔离的写任务或先查后改给子任务开 `isolation="worktree"`；非 git 仓库、依赖未提交改动、用户要求原地改，或已在目标任务 worktree 且单人写时用 `shared`）；写任务 `recommend_seat` 回执附中立收尾指引（按 `t3_thread_read` 核对路径与分支，合入后按用户规则或 T3 清理策略决定清理或保留，清理前须确认已合入且目录干净、不强制删除，未合入或有未提交改动一律保留并报路径，第 4、5 节）。
 - 2026-11-29 自身修订：T3 页的 boss 勾选只列第 1 节认得出的 Claude、Codex、Antigravity 和 CodeBuddy（第 2、5 节）。Grok、Pi 在 T3 里只作会议席位和 T3 子代理，不进勾选，规则块不再写「按 T3 自己的规则派」一节，T3 专用块也不再为它们生成；`t3-seats.json` 里已存的 `grok`、`pi` 读取时忽略，下次保存时去掉。11-25 修订里「认不出的 Grok、Pi 写另一节」作废。
 - 2026-11-29 自身修订：评审角色与生图工位一样始终按保存的顺位排候选，不参与同档候选随机，也不占同批避重的名额（第 4 节）；随机开关只作用于 T3 任务工位，与 [ADR-0093](0093-decision-seat-random-candidates.md) 排除评审工位一致。原第 4 节只排除生图工位，评审角色也被打乱，复核时可能换到另一个候选。
+- 2026-12-13 自身修订：核对 T3 Code `packages/provider-pi` 与 Pi 1.10.0 `@earendil-works/pi-mcp` 源码，T3 启动 Pi 时已注入 `T3CODE_THREAD_ID`（子线程以 `thread:delegated-task:` 开头），Pi 拉起 stdio MCP 时默认继承 `process.env`，且通过扩展直接暴露 `orchestrator_capabilities`、`delegate_task`、`task_status`。因此将 Pi 纳入第 1 节已识别宿主和第 2、5 节 `T3_BOSSES`（五家：Claude、Codex、Antigravity、CodeBuddy、Pi）；旧文件保留忽略列表只留 `grok`；Pi 共享 `~/.pi/agent/mcp.json`，T3 选中时切为直出 `recommend_seat`（与 CodeBuddy 同理）；第 3 节推理档补认 `select` 类型的 `thinking`（Pi 的思考档位字段，Claude 的布尔型 `thinking` 仍跳过）；第 6 节 Pi 在 T3 主线程与 CodeBuddy 同样保持阻塞 `wait`。11-29 修订中把 Pi 排除在 `T3_BOSSES` 外的部分作废。
 - 修订（仅在 T3 主线程且用户开启 T3 编排时）：
   - [ADR-0037](0037-app-writes-orchestration-rules.md)、[ADR-0041](0041-orchestration-mode-per-boss.md)、[ADR-0068](0068-rules-hold-authorization-skill-holds-method.md)、[ADR-0074](0074-app-seat-model-source-and-claude-family-aliases.md)：T3 编排的对象由 T3 页单独勾选，写什么跟该 boss 的编排档位；开启时勾选的 boss 在分工协作、决策模型、自定义三档的规则块多一节 T3 派法，通用页关闭的 boss 在开启 T3 并勾选时也写块，内容是 T3 专用块（第 2、5 节）。
   - [ADR-0087](0087-decision-model-recommends-seats.md)、[ADR-0089](0089-seat-fallback-order.md)、[ADR-0093](0093-decision-seat-random-candidates.md)：T3 主线程用单独的工位目录；选工位时当场定好候选顺序，由 boss 交给 T3 执行（第 3、4 节）。
@@ -64,17 +65,17 @@ T3 支持的提供方远多于 AgentNave（含 ACP Registry 里的 CodeBuddy 等
 1. **识别 T3**。每个聊天有自己的服务进程，启动时判断一次：
    - 若 `TERM_PROGRAM` 忽略大小写为 `t3code`（T3 内置终端），一律返回普通连接，不按 T3 主／子线程处理。
    - Claude：宿主是 Claude，`CLAUDE_CODE_ENTRYPOINT=t3-code` 且 `T3CODE_THREAD_ID` 非空，并且祖先进程里没有第二个 `claude`（嵌套 `claude -p` 会继承这两个变量）。Windows 不查祖先，接受罕见误判。
-   - Codex、Antigravity、CodeBuddy：宿主是 Codex、Antigravity 或 CodeBuddy 且 `T3CODE_THREAD_ID` 非空，不查祖先进程。Grok 不识别：它的进程（含它拉起的服务）都没有 `T3CODE_THREAD_ID`，分不清主线程和子线程。
+   - Codex、Antigravity、CodeBuddy、Pi：宿主是 Codex、Antigravity、CodeBuddy 或 Pi 且 `T3CODE_THREAD_ID` 非空，不查祖先进程。Grok 不识别：它的进程（含它拉起的服务）都没有 `T3CODE_THREAD_ID`，分不清主线程和子线程。
    - 线程 ID 以 `thread:delegated-task:` 开头是 T3 派出的子线程（子线程里嵌套的 `claude` 也是），其余是主线程。
    - 服务启动的 Provider 进程与托盘终端剥离 `T3CODE_` 开头的变量，避免误判。`T3CODE_HOME` 由服务自己读取后再剥离。
    - 其他宿主不识别。
 2. **T3 的写法跟随编排档位，对象单独勾选**。档位决定谁选工位、三个开关决定授权（[ADR-0122](0122-merge-split-and-parallel-presets.md)），T3 开关只决定在 T3 主线程里由谁执行：分工协作和自定义由 boss 选 T3 工位，决策模型由决策模型选；只开会档没有 T3 模式，在 T3 里和别处一样。不识别、开关没开、该 boss 没勾选、当前 boss 的档位没有 T3 模式或 T3 工位目录没有可用工位时，除第 6 节的后台等与同宿主 MCP 发现一致性外一切照旧。T3 内置终端、桌面端、命令行、派生会话都按普通连接处理。子线程在运行调用入口始终受第 4 节硬拒绝约束（不受开关影响），但其对外发布的 MCP 说明与工具定义按同一宿主的当前配置与主线程保持逐字节一致，防止共享 MCP 发现缓存的宿主（如 Antigravity）在主／子线程间互相覆写。
    - **勾选**：数据根 `t3-seats.json` 的可选字段 `bosses`，存 CLI 标识数组；没有这个字段时一直按通用页推导：模式不是关闭、且在支持列表里的 boss（同一 CLI 的多个账号只要有一个不是关闭就算勾选，服务端按同一规则判断，其余关闭的行在 T3 里按分工协作）。用户在 T3 页改过并保存后，只按存的写，两边各管各的，之后新接入的 boss 不自动勾选。
-   - **支持列表**是静态表，T3 与 AgentNave 都支持的 CLI：`claude`（T3 的 `claudeAgent`）、`codex`、`antigravity`、`codebuddy`（`acpRegistry_codebuddy_code` 实例），即第 1 节认得出的四家；Grok、Pi 在 T3 里分不清主线程和子线程，只作会议席位和 T3 子代理，不在列表里，旧文件里存的 `grok`、`pi` 读取时忽略。T3 的 cursor、opencode 等 AgentNave 没有对应 boss，Trae、WorkBuddy 等 T3 不支持的不出现在 T3 页，也不写任何 T3 内容。不用 T3 实际检测到的实例推导：缓存缺失或还没刷新时勾选会消失，已保存的选择也会跟着丢；T3 页本来就只在检测到 T3 时显示。
+   - **支持列表**是静态表，T3 与 AgentNave 都支持的 CLI：`claude`（T3 的 `claudeAgent`）、`codex`、`antigravity`、`codebuddy`（`acpRegistry_codebuddy_code` 实例）、`pi`，即第 1 节认得出的五家；Grok 在 T3 里分不清主线程和子线程，只作会议席位和 T3 子代理，不在列表里，旧文件里存的 `grok` 读取时忽略。T3 的 cursor、opencode 等 AgentNave 没有对应 boss，Trae、WorkBuddy 等 T3 不支持的不出现在 T3 页，也不写任何 T3 内容。不用 T3 实际检测到的实例推导：缓存缺失或还没刷新时勾选会消失，已保存的选择也会跟着丢；T3 页本来就只在检测到 T3 时显示。
    - **档位与勾选的组合**：勾选且档位是分工协作、决策模型或自定义，按档位写；勾选但该 boss 在通用页是关闭，写 T3 专用块（第 5 节），服务端按分工协作处理；勾选但档位是只开会，不加任何 T3 内容（只开会不通过 AgentNave 派单独任务，与 T3 派法冲突）；通用页开着、T3 没勾，在 T3 里就按通用规则走。
 3. **T3 工位目录单独一份**，数据根文件 `t3-seats.json`，App 写、服务读：开关、同档候选随机开关、任务工位、评审工位。任务工位的专业、说明、读写、难度沿用自定义工位的含义，各自保存，不引用现有卡片。
    - 候选只存 T3 账号实例 ID、T3 模型名和推理档；每个工位 1–4 个候选（还没选模型的工位可以保存，但不进候选；没有可用工位时不能打开开关），账号就是实例，同一 CLI 的两个账号是两个候选。
-   - 推理档只认 T3 标为推理的选项，以及 `effort`、`reasoningEffort`；不存权限、沙箱、模式类选项。没选推理档时明确传空列表。
+   - 推理档只认 T3 标为推理的 `select` 选项，以及 `select` 类型的 `effort`、`reasoningEffort`、`thinking`；不存权限、沙箱、模式类选项。没选推理档时明确传空列表。
    - 决策模型与密钥沿用现有设置，会议成员不变。
    - 不做宿主同类处理：工位的账号、模型和推理档是用户指定的设置，T3 的说明对这种情况用 `delegate_task`，选到 boss 自己的 CLI 或账号也一样。
    - 生图工位可按画风设多个，各有 1–4 个候选，存的仍是账号、对话模型和推理档；出图由该 CLI 用自带的生图工具或生图子代理完成。没有配好的生图工位时直接告诉用户，不拿其他可写工位顶替。
@@ -91,7 +92,7 @@ T3 支持的提供方远多于 AgentNave（含 ACP Registry 里的 CodeBuddy 等
    - T3 里的 Antigravity 在 `recommend_seat` 回执中放宽直调约束：若工具列表已露出 `delegate_task` 则直接调用，缺失（或直调明确报工具未启用且未建任务，用同一 `clientRequestId` 重试一次）时经 T3 的 `acp-mcp-call delegate_task -` 标准输入桥接调用（按当前平台仅输出对应写法：POSIX 默认 `<<'T3_JSON'` heredoc，Windows 用 PowerShell 管道）。
    - T3 子线程里，选工位、派发、开会和转交工具在调用入口硬拒绝，报错明确说明当前是 T3 派生子线程、只完成自己的任务。
 5. **规则与说明**。
-   - 开关打开且档位有 T3 模式时，App 在勾选的 Claude、Codex、Antigravity 和 CodeBuddy 各自规则块里把派法分成两节：共用条目只写一份，后面依次是「不在 T3 Code 里时这样派」（普通派法、固定工位行和生图行）和「在 T3 Code 里这样派」（见下，首条约定本机和远程入口，后续选位按档位）。自定义档只在用户正文后追加 T3 一节，不改正文、不给正文加标题。开关关着或其他档位不加任何标题。按「在不在 T3 Code 里」分节，不按有没有 `delegate_task` 工具：T3 的系统说明从首步就写明运行环境，工具可能晚加载。首次派发只靠这一节。
+   - 开关打开且档位有 T3 模式时，App 在勾选的 Claude、Codex、Antigravity、CodeBuddy 和 Pi 各自规则块里把派法分成两节：共用条目只写一份，后面依次是「不在 T3 Code 里时这样派」（普通派法、固定工位行和生图行）和「在 T3 Code 里这样派」（见下，首条约定本机和远程入口，后续选位按档位）。自定义档只在用户正文后追加 T3 一节，不改正文、不给正文加标题。开关关着或其他档位不加任何标题。按「在不在 T3 Code 里」分节，不按有没有 `delegate_task` 工具：T3 的系统说明从首步就写明运行环境，工具可能晚加载。首次派发只靠这一节。
    - 授权、谁来做、并行写入、开会、评审和验收都用该档正文，T3 只换派法。
    - 用户点名 CLI、T3 账号或模型时不选工位，按 T3 的模型列表直接派；只点名 CLI 时由 boss 选模型并说明，不保证是工位里存的那个。本机点名的模型遇额度／配额上限且有可用的工位备选时，boss 这时经 `recommend_seat` 取工位候选，自动换备选并明确告知用户；任务状态与写任务的限制同第 4 节。远端机器不适用工位（无工位备选），点名遇额度上限同样停下报告。用户明确禁止替换或没有可用备选时停下报告；因其他原因用不了时仍告诉用户，不换别的。
    - MCP 说明在所有已识别 T3 宿主的主线程与子线程之间保持逐字节一致：T3 编排生效时发布同一句宿主会话 ID 说明及一致的工具投影，Claude 的常驻入口是 `recommend_seat`。App 接入 T3 Antigravity profile 时预载该入口。未生效时两类连接共用附条件式子线程提示的说明。
@@ -99,14 +100,14 @@ T3 支持的提供方远多于 AgentNave（含 ACP Registry 里的 CodeBuddy 等
 
    T3 派法见 `src/agentnave/orchestration_rules.json`，不在此重复条文；本机与远程的选位边界见 [ADR-0138](0138-t3-seats-are-per-machine.md)。
 
-6. **后台等**。只要识别为 T3 主线程，不看 T3 编排是否打开，Claude、Codex 和 Antigravity 的会议和 AgentNave 派发都用后台命令等收件箱；Claude 与 Codex 在命令结束时由 T3 叫醒，Antigravity 用 `run_command` 把 `WaitMsBeforeAsync` 设成 500 让命令转后台，命令结束时 agy 自己唤醒，不调用 `t3_background_wait`；Antigravity 仍要求 `agy --version` 不低于 [ADR-0114](0114-tui-runtime-like-a-user.md) 的门槛，探测不通过时退回阻塞等待，探测只放行 T3 启动用的 `acp` 子命令；CodeBuddy 在 T3 主线程用阻塞 `wait`，因为它的后台命令结束后不会被唤醒（2026-11-25 实测）；`grok agent …` 模式按 [ADR-0114](0114-tui-runtime-like-a-user.md) 的非交互宿主处理，只能前台等，探测不放行，交互式 `grok` 不变；Windows 上命令的引号没有核实过能在 T3 用的终端里运行，等待不变；其他宿主在 T3 里没有识别，等待不变；提前返回（如卡住提醒）处理后要重新挂上。
+6. **后台等**。只要识别为 T3 主线程，不看 T3 编排是否打开，Claude、Codex 和 Antigravity 的会议和 AgentNave 派发都用后台命令等收件箱；Claude 与 Codex 在命令结束时由 T3 叫醒，Antigravity 用 `run_command` 把 `WaitMsBeforeAsync` 设成 500 让命令转后台，命令结束时 agy 自己唤醒，不调用 `t3_background_wait`；Antigravity 仍要求 `agy --version` 不低于 [ADR-0114](0114-tui-runtime-like-a-user.md) 的门槛，探测不通过时退回阻塞等待，探测只放行 T3 启动用的 `acp` 子命令；CodeBuddy 与 Pi 在 T3 主线程用阻塞 `wait`（CodeBuddy 2026-11-25 实测后台命令结束后不会唤醒，Pi 后台命令自唤醒未验证）；`grok agent …` 模式按 [ADR-0114](0114-tui-runtime-like-a-user.md) 的非交互宿主处理，只能前台等，探测不放行，交互式 `grok` 不变；Windows 上命令的引号没有核实过能在 T3 用的终端里运行，等待不变；其他宿主在 T3 里没有识别，等待不变；提前返回（如卡住提醒）处理后要重新挂上。
 7. **转交**。T3 内换账号、分叉、新线程用 T3 的；跨出或跨进 T3 用 AgentNave 转交；没说去哪就问。T3 里换账号后聊天 ID 会变，旧会议不能续开，第一版接受。
 8. **App 读 T3 的模型列表**。App 读 `T3CODE_HOME`（缺省 `~/.t3`）下的实例缓存和隐藏模型设置，只取列模型需要的字段，不读也不展示邮箱、账号和凭据；T3 已移除的实例可能残留缓存，已保存的候选读不到时保留并标出。通用探索、通用执行和生图工位始终列出、不能删除，没填的不保存；首次打开全部留空，不从其他工位带入，专业工位和自定义工位由用户添加。添加的备选由用户自己选账号和模型，没选完不能保存。没检测到 T3 时不显示这一块。档位和三个开关在页面顶部，普通与 T3 共用；「通用 / T3 Code」只切换工位，只开会档不显示（关闭档能用 T3 专用块，照常显示）。「写入的规则」显示实际写入的全文。T3 页顶部有自己的 boss 勾选，样式同通用页，只列支持列表里已接入的 CLI，没勾过时显示推导出的勾选；预览按所选档位和当前勾选，不展示 T3 专用块。
 
 ## 取舍
 
 - **T3 跟随档位而不是另设一套**：两套档位写进同一个规则文件会有两套互相冲突的授权。代价是只开会档在 T3 里没有 T3 派法；通用页关闭但要在 T3 里派发的 boss 靠勾选，见下一条。
-- **认不出的 CLI 不进勾选**：Grok、Pi 在 T3 里 AgentNave 分不清主线程和子线程，给它们单独写一节「按 T3 自己的规则派」只多一层文字约束，用户的定位是它们在 T3 里只当会议席位和 T3 子代理。代价是 Grok 默认也读 Claude 的规则文件，会看到「在 T3 Code 里这样派」一节；在 T3 里把它们开成顶层会话不在支持范围内，服务分辨不出，也不另加限定。
+- **认不出的 CLI 不进勾选**：Grok 在 T3 里 AgentNave 分不清主线程和子线程，给它单独写一节「按 T3 自己的规则派」只多一层文字约束，用户的定位是它在 T3 里只当会议席位和 T3 子代理。代价是 Grok 默认也读 Claude 的规则文件，会看到「在 T3 Code 里这样派」一节；在 T3 里把它开成顶层会话不在支持范围内，服务分辨不出，也不另加限定。
 - **勾选独立而不是跟通用页**：T3 里的派法和普通连接是两件事，用户可能只想在 T3 里用某个 boss 派发，或相反。代价是多一份要维护的选择，以及通用页关闭的 boss 要有自己的 T3 专用块和一句限定授权范围的话。
 - **静态支持列表而不是 T3 实例**：见第 2 节。代价是 T3 新增提供方时要手工补一行。
 - **另立目录而不是共用一份**：两套模型名、账号和提供方对不上，共用要做账号对应、模型换算和退回启动。代价是用户维护两份工位。

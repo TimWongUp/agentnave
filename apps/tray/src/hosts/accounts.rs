@@ -52,10 +52,21 @@ pub(crate) fn sync_account(
     })
 }
 
-/// Rewrites the rules once the account is gone, so no meeting seat in them still names it.
-pub(crate) fn resync_after_unbind(root: &Path, host_state: &Mutex<Option<Hosts>>) {
+/// Rewrites the rules and cleans memory permissions for the unbound account once it is gone, so
+/// no meeting seat still names it and no sibling symlink keeps permissions on its settings file.
+pub(crate) fn resync_after_unbind(
+    root: &Path,
+    host_state: &Mutex<Option<Hosts>>,
+    account: &str,
+    dir: &Path,
+) {
+    let also_perm = [(
+        super::permissions::PermKind::ClaudeSettings,
+        dir.join("settings.json"),
+        row_id(account),
+    )];
     let _ = locked(host_state, |hosts| {
-        let _ = super::sync_orchestration(root, hosts, &[]);
+        let _ = super::request::sync_orchestration_with_perms(root, hosts, &[], &also_perm);
         Ok(())
     });
 }

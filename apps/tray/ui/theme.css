@@ -99,9 +99,9 @@
   --shift-md: 6px;
   --scale-pop: 0.97;
   --scale-card-press: 0.985;
-  --ease-out: cubic-bezier(0.2, 0, 0, 1);
-  --ease-in: cubic-bezier(0.4, 0, 1, 1);
-  --ease-inout: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-inout: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-loop: cubic-bezier(0.4, 0, 0.2, 1); /* endless pulses and bobs: strong curves would make them lurch */
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -294,9 +294,10 @@
 }
 
 /* Cancel in-flight popover transitions when the native window hides so nothing resumes frozen later. */
-:root[data-window-hidden] :is(.side-popover, .ctx, .voice-menu, .git-pr-card, .u-pop, .toast, .jump) {
+:root[data-window-hidden] :is(.side-popover, .ctx, .voice-menu, .git-pr-card, .u-pop, .u-tip, .toast, .bot-toast, .banner, .jump, .side, .conv) {
   transition: none !important;
 }
+:root[data-window-hidden] .setting-tip::after { transition: none !important; }
 
 /* Reduced motion: zero displacement & scale, keep brief opacity crossfades for popovers/views,
    stop decorative loops, and slow activity spinners so loading states remain legible. */
@@ -322,6 +323,7 @@
 :root[data-motion="reduce"] .state.tone-run > .dot::after,
 :root[data-motion="reduce"] .blk.run .bs.run::after,
 :root[data-motion="reduce"] .cell.working .face::after,
+:root[data-motion="reduce"] .bot-member[data-stage="working"] .bot-stage,
 :root[data-motion="reduce"] .say .dots i,
 :root[data-motion="reduce"] .zz,
 :root[data-motion="reduce"] .typing i,
@@ -370,6 +372,7 @@
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .state.tone-run > .dot::after,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .blk.run .bs.run::after,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .cell.working .face::after,
+  :root:not([data-motion="reduce"]):not([data-motion="full"]) .bot-member[data-stage="working"] .bot-stage,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .say .dots i,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .zz,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .typing i,

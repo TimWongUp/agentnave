@@ -106,7 +106,7 @@ def detect_t3_mode(
             read_argv,
         ):
             return "none"
-    elif host.name not in ("codex", "antigravity", "codebuddy"):
+    elif host.name not in ("codex", "antigravity", "codebuddy", "pi"):
         return "none"
     return "child" if child else "main"
 
