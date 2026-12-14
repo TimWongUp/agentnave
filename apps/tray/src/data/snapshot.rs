@@ -123,3 +123,11 @@ pub(crate) fn is_background_dream(snapshot: &Snapshot) -> bool {
         Some(&snapshot.view),
     )
 }
+
+pub(crate) fn is_retired_bot_room_host(host: Option<&str>) -> bool {
+    host == Some("bot-room")
+}
+
+pub(crate) fn is_hidden_from_office(snapshot: &Snapshot) -> bool {
+    is_background_dream(snapshot) || is_retired_bot_room_host(snapshot.item.host.as_deref())
+}

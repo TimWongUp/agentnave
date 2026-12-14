@@ -695,7 +695,8 @@ pub fn list(root: &Path, overview: Overview) -> Value {
             state.host.as_deref(),
             state.manager_session.as_deref(),
             state.view.as_ref(),
-        ) {
+        ) || crate::data::snapshot::is_retired_bot_room_host(state.host.as_deref())
+        {
             continue;
         }
         let snapshot = overview.items.iter().find(|item| item.id == id);

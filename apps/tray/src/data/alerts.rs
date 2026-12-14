@@ -27,7 +27,7 @@ impl Reader {
             .collect();
         let mut seen = HashSet::new();
         for snapshot in &snapshots {
-            if super::snapshot::is_background_dream(snapshot) {
+            if super::snapshot::is_hidden_from_office(snapshot) {
                 continue;
             }
             let id = &snapshot.item.id;

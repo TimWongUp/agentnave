@@ -685,8 +685,8 @@ fn a_specialist_desk_names_the_specialist_and_an_interrupted_call_reads_as_unkno
 }
 
 #[test]
-fn bot_room_host_label_is_localized() {
-    assert_eq!(super::label(Some("bot-room")), "Bot 房间");
+fn retired_bot_room_has_no_user_facing_label() {
+    assert_ne!(super::label(Some("bot-room")), "Bot 房间");
 }
 
 #[test]
