@@ -3,6 +3,7 @@
 - 状态：部分修订
 - 日期：2026-12-01
 - 2026-12-08 修订：支持运行中及后台等待期的并发 `session/prompt` 实时引导（见 [ADR-0143](0143-layer2-controlled-collab-and-queue.md) 第 4 节），并过滤暖池轮间迟到控制帧；相关交棒与避坑做法参考 [T3 Code](https://github.com/pingdotgg/t3code)（MIT，commits `cfd24da4a7`、`e24f0c7154`、`479c0424b3`、`e389f8cbcc`）。
+- 2026-12-15 修订：退休派发选项 `agent`，不再向 `agy acp` 传递 `--agent`，旧会议续开时同样剔除。
 
 Google 已允许第三方驱动通过 ACP 或无界面模式调用原版 agy。仓库在 macOS 实测过 ACP 与交互会话可相互续接，两种方式共用额度。agy 1.5.21 的实测还确认了完整模型 ID、推理档、模式、原生表单、冷续接和后台唤醒更新。
 

@@ -15,7 +15,7 @@ model options, waiting, cancellation, and session continuation. Neither installs
 sets the calling Agent's planning, review, or retry workflow. Hosts without Skill support can
 use MCP alone, but must supply their own calling guidance.
 
-**Paired release:** `v1.20.1` contains the runtime source, `agentnave-manager` Skill and all nine
+**Paired release:** `v1.20.2` contains the runtime source, `agentnave-manager` Skill and all nine
 CLI reference files. Install both components from this tag.
 
 ## Local macOS builds
@@ -91,7 +91,7 @@ not inspect process ancestry to disable tools; host identification remains best-
 
 Current AgentNave source supports Windows, macOS, and Linux. Install `uv` and Git. Set
 `AGENTNAVE_RELEASE` to a chosen published tag that supports the target platform, and use the same
-value for the Skill in step 4. The paired release for this version is `v1.20.1`, which supports
+value for the Skill in step 4. The paired release for this version is `v1.20.2`, which supports
 Windows, macOS, and Linux.
 
 Inspect the current installation before running an install command:
@@ -697,6 +697,15 @@ Updating the runtime alone does not update the Skill.
 Use this paired procedure for repair and rollback too. Host registrations retain the stable
 launcher path. Recheck configuration and restart after changes. There is no cross-host
 transaction or automatic host configuration update.
+
+### Upgrading to v1.20.2
+
+v1.20.2 retires the `agent` option on Antigravity (`agy acp`), rejecting `--agent` on new
+dispatches and dropping it automatically when resuming saved meeting seats. From v1.20.1, update
+in the App or replace it and reconnect each host's MCP; a manual installation reinstalls the
+runtime from `@v1.20.2` and reconnects MCP. Skills and database schemas (`agentnave.db` v6,
+`mail.db` v1) are unchanged. From v1.19.1 or older, follow the v1.20.1 transition steps below
+first. See the [v1.20.2 release notes](releases/v1.20.2.md).
 
 ### Upgrading to v1.20.1
 

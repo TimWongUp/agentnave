@@ -191,12 +191,19 @@ class AntigravityAdapter(AdapterHooks):
 
     executable_name = "agy"
     options_description = (
-        "agent, mode, sandbox (boolean), dangerously_skip_permissions (boolean; true bypasses "
+        "mode, sandbox (boolean), dangerously_skip_permissions (boolean; true bypasses "
         "tool permission prompts; false lets agy review tools)"
     )
-    _options = frozenset({*TURN_OPTIONS, "agent", "sandbox", "dangerously_skip_permissions"})
+    _options = frozenset({*TURN_OPTIONS, "sandbox", "dangerously_skip_permissions"})
     retired_options = frozenset(
-        {"restricted_tools", "interactive", "print_timeout", "disable_slash_commands", "project"}
+        {
+            "restricted_tools",
+            "interactive",
+            "print_timeout",
+            "disable_slash_commands",
+            "project",
+            "agent",
+        }
     )
 
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
@@ -468,6 +475,4 @@ class AntigravityAdapter(AdapterHooks):
             args.append("--dangerously-skip-permissions")
         if "sandbox" in options:
             args.append(f"--sandbox={str(options['sandbox']).lower()}")
-        if "agent" in options:
-            args.extend(("--agent", str(options["agent"])))
         return tuple(args)

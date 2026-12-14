@@ -5802,6 +5802,7 @@ def test_isolated_seats_saved_before_adr_0136_run_on_with_the_permission_tier(
         "interactive": True,
         "print_timeout": 30,
         "project": "old-id",
+        "agent": "custom",
     }
     assert saved("antigravity", {**agy, **retired}) == agy
     assert saved("claude", {**kept, "interactive": True}) == kept
