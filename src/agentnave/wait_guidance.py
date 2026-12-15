@@ -726,24 +726,33 @@ def watch_command(
     return shlex.join(argv)
 
 
-_WATCH_OUTCOMES = (
-    "The watch command only signals readiness and never collects results. "
-    "On `ready` or `expired`, call inbox wait(wait_seconds=0) with the same "
-    "manager_session_id to collect results and handle any follow_up (if work remains pending, "
-    "follow its next; do not re-dispatch or start duplicate waits); on "
-    "`already_watching` or `all_done`, end this turn; on `watch_unavailable`, fall back to a "
-    "blocking wait instead of ending your turn; on `service_gone`, an unexpected/non-zero "
-    "exit, or if results were already collected when notified, check this connection with "
-    "wait(wait_seconds=0) or list without re-dispatching."
-)
+def _watch_outcomes(*, gather: bool = False) -> str:
+    collect = "wait(wait_seconds=0, gather=true)" if gather else "wait(wait_seconds=0)"
+    return (
+        "The watch command only signals readiness and never collects results. "
+        f"On `ready` or `expired`, call inbox {collect} with the same "
+        "manager_session_id to collect results and handle any follow_up (if work remains pending, "
+        "follow its next; do not re-dispatch or start duplicate waits); on "
+        "`already_watching` or `all_done`, end this turn; on `watch_unavailable`, fall back to a "
+        "blocking wait instead of ending your turn; on `service_gone`, an unexpected/non-zero "
+        "exit, or if results were already collected when notified, check this connection with "
+        "wait(wait_seconds=0) or list without re-dispatching."
+    )
 
 
-def watch_guidance(command: str, *, cli: WatchHostName = "antigravity", again: bool = False) -> str:
+def watch_guidance(
+    command: str,
+    *,
+    cli: WatchHostName = "antigravity",
+    again: bool = False,
+    gather: bool = False,
+) -> str:
+    outcomes = _watch_outcomes(gather=gather)
     if cli == "grok":
         body = (
             "run this command verbatim via run_terminal_command with block_until_ms: 0 so it "
             f"moves to the background immediately (do not call a blocking wait): {command}. "
-            f"When it exits, handle its output immediately. {_WATCH_OUTCOMES}"
+            f"When it exits, handle its output immediately. {outcomes}"
         )
     elif cli == "codebuddy":
         body = (
@@ -751,7 +760,7 @@ def watch_guidance(command: str, *, cli: WatchHostName = "antigravity", again: b
             f"blocking wait): {command}. Only end your turn after Bash confirms it started in "
             "the background. If it returns immediately in the foreground, handle its output right "
             "away; if the tool is rejected, fails, or cannot run in the background, fall back to "
-            f"a blocking wait instead of ending your turn. {_WATCH_OUTCOMES}"
+            f"a blocking wait instead of ending your turn. {outcomes}"
         )
     elif cli == "deepseek":
         body = (
@@ -760,13 +769,13 @@ def watch_guidance(command: str, *, cli: WatchHostName = "antigravity", again: b
             "after bash confirms it started in the background. If it returns immediately in the "
             "foreground, handle its output right away; if the tool is rejected, fails, or cannot "
             f"run in the background, fall back to a blocking wait instead of ending your turn. "
-            f"{_WATCH_OUTCOMES}"
+            f"{outcomes}"
         )
     else:
         body = (
             "run this command verbatim (it moves to the background automatically after 10s; do "
             f"not call a blocking wait): {command}. If it returns in the foreground within 10s, "
-            f"handle its output immediately without waiting for a background wake-up. {_WATCH_OUTCOMES}"
+            f"handle its output immediately without waiting for a background wake-up. {outcomes}"
         )
     if again:
         return (
@@ -777,10 +786,15 @@ def watch_guidance(command: str, *, cli: WatchHostName = "antigravity", again: b
 
 
 def t3_watch_guidance(
-    command: str, *, host_name: Literal["claude", "codex", "antigravity"], again: bool = False
+    command: str,
+    *,
+    host_name: Literal["claude", "codex", "antigravity"],
+    again: bool = False,
+    gather: bool = False,
 ) -> str:
     """Background inbox_watch guidance for Claude, Codex and Antigravity main threads in T3 Code
     (ADR-0121)."""
+    outcomes = _watch_outcomes(gather=gather)
     early_return = (
         "If it returns early (for example on a stall reminder, prompt_pending, or review_needed), "
         "handle that update and start the watch command again while work remains pending."
@@ -790,7 +804,7 @@ def t3_watch_guidance(
             "run this command verbatim with Bash (run_in_background=true, timeout=7200000; do not "
             f"call a blocking wait): {command}. Then call t3-code's t3_background_wait with its "
             "returned task ID and end your turn — T3 will wake you when the command exits. "
-            f"{early_return} {_WATCH_OUTCOMES}"
+            f"{early_return} {outcomes}"
         )
     elif host_name == "antigravity":
         body = (
@@ -798,13 +812,13 @@ def t3_watch_guidance(
             "the background immediately (do not call a blocking wait, poll, or call t3-code's "
             f"t3_background_wait): {command}. Then end your turn — Antigravity notifies you when "
             "the command exits. If it returns in the foreground within that time, handle its "
-            f"output immediately. {early_return} {_WATCH_OUTCOMES}"
+            f"output immediately. {early_return} {outcomes}"
         )
     else:
         body = (
             "run this command verbatim in a background terminal and end your turn without polling "
             f"(do not call a blocking wait): {command}. T3 will wake you when the command exits. "
-            f"{early_return} {_WATCH_OUTCOMES}"
+            f"{early_return} {outcomes}"
         )
     if again:
         return (
@@ -883,7 +897,7 @@ def _host_wait_guidance(
         and (host.name != "antigravity" or t3_watch_supported("antigravity"))
     ):
         cmd = watch_command(root, pid, started_at, boss_key, gather=gather)
-        return t3_watch_guidance(cmd, host_name=host.name, again=again)
+        return t3_watch_guidance(cmd, host_name=host.name, again=again, gather=gather)
     if host.name == "claude":
         if os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "cli":
             if claude_background_disabled():
@@ -898,7 +912,7 @@ def _host_wait_guidance(
         rule = WATCH_CLI_RULES[host.name]
         if boss_key is not None and watch_supported(host.name):
             cmd = watch_command(root, pid, started_at, boss_key, gather=gather)
-            return watch_guidance(cmd, cli=rule.host_name, again=again)
+            return watch_guidance(cmd, cli=rule.host_name, again=again, gather=gather)
         return WAIT_AGAIN if again else WAIT_NEXT
     if host.name == "codex":
         return CODEX_WAIT_AGAIN if again else CODEX_WAIT_NEXT

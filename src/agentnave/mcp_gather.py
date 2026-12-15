@@ -98,16 +98,19 @@ async def deliver_gathered(
     if unreceived := _unreceived(conversations, manager_session_id):
         receipt["unreceived"] = unreceived
     invocation_ids, round_ids = conversations.inbox(manager_session_id)
-    pending = {*waited["pending_ids"], *invocation_ids, *round_ids}
+    inbox_key = conversations.inbox_key(manager_session_id)
+    score_ids = ctx.request_context.lifespan_context.scores.inbox(inbox_key)
+    pending = {*waited["pending_ids"], *invocation_ids, *round_ids, *score_ids}
     watched = ctx.request_context.lifespan_context.wait_tasks.watched(
-        conversations.inbox_key(manager_session_id), conversations.inbox_key, besides=besides
+        inbox_key, conversations.inbox_key, besides=besides
     )
     if watched is not None and pending - watched:
+        batch_only = bool(waited["pending_ids"]) and pending <= set(waited["pending_ids"])
         receipt["next"] = runtime.wait_guidance(
             again=True,
             ctx=ctx,
             boss_key=conversations.boss_key_of(manager_session_id),
-            gather=True,
+            gather=batch_only,
         )
     elif pending:  # other background waits deliver the rest
         receipt["next"] = runtime.already_waiting_next()

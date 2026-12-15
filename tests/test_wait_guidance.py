@@ -507,8 +507,9 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
     )
     assert grok_again.startswith("Still pending:")
     assert "block_until_ms: 0" in grok_again
+    assert "call inbox wait(wait_seconds=0) with" in grok_again
 
-    # A gather wait keeps gathering: the watch command carries --gather, tool waits the note.
+    # A gather wait keeps gathering: the watch command carries --gather and collects with gather=true.
     grok_gather = wait_guidance.build_wait_guidance(
         grok,
         root=tmp_path,
@@ -520,6 +521,7 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
         gather=True,
     )
     assert "s-boss --gather" in grok_gather
+    assert "call inbox wait(wait_seconds=0, gather=true) with" in grok_gather
     assert wait_guidance.GATHER_NOTE not in grok_gather
     codex_gather = wait_guidance.build_wait_guidance(
         Host("codex", "env"), root=tmp_path, pid=1, started_at=1.0, again=True, gather=True

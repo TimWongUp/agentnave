@@ -6500,8 +6500,9 @@ def test_instructions_say_how_this_host_dispatches_separately(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
-    separate = "one start_agent with wait=false"
-    gather = "one start_agent with every task and wait=true"
+    separate = "start_agent(wait=false), then wait"
+    gather_default = "one start_agent(wait=true)"
+    gather_wait = "wait(gather=true)"
 
     def claude(entrypoint: str, **t3: Any) -> str:
         monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entrypoint)
@@ -6510,17 +6511,28 @@ def test_instructions_say_how_this_host_dispatches_separately(
     for mode, enabled in (("decision", True), ("split", True), ("meetings", False)):
         (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": mode}))
         codex = mcp_runtime.build_mcp_instructions(Host("codex", "env"))
+        agy_bg = mcp_runtime.build_mcp_instructions(
+            Host("antigravity", "env"),
+            watch_supported=lambda _name: True,
+            agy_config=lambda: mcp_runtime.AgyWaitConfig(background_always=True),
+        )
         # Claude Code runs start_agent calls in turn and only sometimes turns a wait into a
-        # task, so every Claude entry point dispatches separately like Codex.
+        # task, so every Claude entry point shares the default dispatch/wait guide with Codex.
         for entrypoint in ("cli", "claude-desktop", "claude-vscode", "sdk-cli"):
             other = claude(entrypoint)
-            assert (separate in other) is enabled and (gather in other) is enabled
-            assert other.count("start_agent") == (2 if enabled else 0)
-        assert (separate in codex) is enabled and (gather in codex) is enabled
+            assert (separate in other) is enabled
+            assert (gather_default in other) is enabled
+            assert (gather_wait in other) is enabled
+        assert (separate in codex) is enabled
+        assert (gather_default in codex) is enabled
+        assert (gather_wait in codex) is enabled
+        assert (separate in agy_bg) is enabled
+        assert (gather_wait in agy_bg) is enabled
+        assert gather_default not in agy_bg
         t3_main = claude("cli", t3_mode="main")
         assert (separate in t3_main) is enabled
         assert claude("cli", t3_mode="child") == t3_main
-        assert "分开派" not in claude("cli", t3_mode="main", t3_preset="decision")
+        assert "逐个收" not in claude("cli", t3_mode="main", t3_preset="decision")
 
 
 @pytest.mark.asyncio

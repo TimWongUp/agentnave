@@ -806,7 +806,8 @@ async def test_dispatch_wait_does_not_ask_for_a_wait_another_task_covers(
         second.touch()
         late = (await _completed(client, second_task))["result"]["structuredContent"]
         assert "next" not in late
-        # Without a task that covers it, the receipt still asks for a wait.
+        # Without a task that covers it, the receipt asks for a plain wait because this batch
+        # itself finished and only an unrelated task remains in the inbox (ADR-0007 2026-12-15).
         third, fourth = tmp_path / "third", tmp_path / "fourth"
         await client.call_tool("start_agent", _wait_args(tmp_path, third))
         await client.call_tool(
@@ -815,9 +816,59 @@ async def test_dispatch_wait_does_not_ask_for_a_wait_another_task_covers(
         )
         third.touch()
         alone = (await _completed(client, tasks.created[-1]["taskId"]))["result"]
-        # The receipt keeps the next wait gathering the batch.
-        assert alone["structuredContent"]["next"] == f"{TASK_WAIT_AGAIN} {GATHER_NOTE}"
+        assert alone["structuredContent"]["next"] == TASK_WAIT_AGAIN
         fourth.touch()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_wait_keeps_gather_only_when_pending_is_batch_only(
+    tmp_path: Path,
+) -> None:
+    tasks = _Tasks()
+    first, second = tmp_path / "first", tmp_path / "second"
+    async with _client(tasks) as client:
+        await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {"provider": "claude", "prompt": f"WAIT:{first}"},
+                    {"provider": "claude", "prompt": f"WAIT:{second}"},
+                ],
+                "cwd": str(tmp_path),
+                "wait": True,
+            },
+        )
+        first.write_text("FAIL")
+        batch_only = (await _completed(client, tasks.created[-1]["taskId"]))["result"]
+        assert batch_only["structuredContent"]["next"] == f"{TASK_WAIT_AGAIN} {GATHER_NOTE}"
+        second.touch()
+        await client.call_tool("wait", {})
+        await _completed(client, tasks.created[-1]["taskId"])
+
+        third, fourth, unrelated = tmp_path / "third", tmp_path / "fourth", tmp_path / "unrelated"
+        await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"provider": "claude", "prompt": f"WAIT:{unrelated}"}],
+                "cwd": str(tmp_path),
+            },
+        )
+        await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {"provider": "claude", "prompt": f"WAIT:{third}"},
+                    {"provider": "claude", "prompt": f"WAIT:{fourth}"},
+                ],
+                "cwd": str(tmp_path),
+                "wait": True,
+            },
+        )
+        third.write_text("FAIL")
+        mixed = (await _completed(client, tasks.created[-1]["taskId"]))["result"]
+        assert mixed["structuredContent"]["next"] == TASK_WAIT_AGAIN
+        fourth.touch()
+        unrelated.touch()
 
 
 @pytest.mark.asyncio

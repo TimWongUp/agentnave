@@ -808,16 +808,17 @@ class _Server(MCPServer[Runtime]):
         return result
 
 
-# How this host dispatches separately (分开派, the global rules' default) and gathered (整批派);
-# the rules say when to gather.
-_GATHER_DISPATCH = " Gather (整批派): one start_agent with every task and wait=true."
-_AGY_SEPARATE_DISPATCH = (
-    " Separate dispatch (分开派): one start_agent with wait=false, then wait and end your turn; "
-    "Antigravity wakes you with each ready result." + _GATHER_DISPATCH
+# How this host receives results as ready (逐个收) vs gathered (整批等齐);
+# the global rules say how to choose.
+_AGY_DISPATCH_GUIDE = (
+    " Receive as ready (逐个收): start_agent(wait=false), then wait and end your turn "
+    "(Antigravity runs wait in the background and wakes you as any is ready). "
+    "Gather batch (整批等齐): start_agent(wait=false), then wait(gather=true) and end your turn."
 )
-_SEPARATE_DISPATCH = (
-    " Separate dispatch (分开派): one start_agent with wait=false, then wait, which returns as any "
-    "is ready." + _GATHER_DISPATCH
+_DEFAULT_DISPATCH_GUIDE = (
+    " Receive as ready (逐个收): start_agent(wait=false), then wait (returns as any is ready). "
+    "Gather batch (整批等齐): one start_agent(wait=true) to wait for this batch right away "
+    "(<=270s), or start_agent(wait=false) then wait(gather=true) when dispatching in steps or working first."
 )
 
 
@@ -836,17 +837,18 @@ def build_mcp_instructions(
     if t3_mode in ("main", "child"):
         text = T3_INACTIVE_CHILD_NOTE + text
     if orchestration_enabled(host):
-        # Hosts run a non-read-only tool's calls in turn, so a separate dispatch never waits
-        # (ADR-0131).
+        # Hosts run a non-read-only tool's calls in turn, so receiving as ready never waits
+        # inline (ADR-0131); Antigravity only backgrounds `wait`, so gathering also uses
+        # wait(gather=true) there (ADR-0117 2026-12-15 revision).
         if (
             t3_mode == "none"
             and host.name == "antigravity"
             and watch_supported("antigravity")
             and agy_config().background_always
         ):
-            text += _AGY_SEPARATE_DISPATCH
+            text += _AGY_DISPATCH_GUIDE
         else:
-            text += _SEPARATE_DISPATCH
+            text += _DEFAULT_DISPATCH_GUIDE
     return text
 
 
