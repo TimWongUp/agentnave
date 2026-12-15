@@ -408,14 +408,17 @@ test("memory-dream shows only auto toggle, model controls, last change summary +
   assert.match(harness.byClass("dream-last")[0].textContent, /2026-12-13 · 通用记忆：work\.md \+2\/-0；视频制作师：新增方法 1 条/);
   assert.ok(harness.byClass("dream-note").some((n) => n.textContent.includes("服务不可用")));
 
-  // Records button toggles an in-app recent-records panel (no folder open / no extra network call)
-  // showing time, trigger, outcome, and readable summaries without raw opaque scope IDs or paths.
+  // The "All records" side of the view switch shows an in-app recent-records panel (no folder open /
+  // no extra network call) with time, trigger, outcome, and readable summaries without raw opaque
+  // scope IDs or paths.
   const recordsBtn = harness.byClass("dream-records-btn")[0];
-  assert.equal(recordsBtn.attrs["aria-expanded"], "false");
+  assert.equal(recordsBtn.attrs["aria-pressed"], "false");
+  assert.equal(harness.byClass("dream-view-recent")[0].attrs["aria-pressed"], "true");
   assert.equal(harness.byClass("dream-records-panel").length, 0);
   recordsBtn.listeners.click[0]();
   assert.equal(harness.posts.length, 0);
-  assert.equal(harness.byClass("dream-records-btn")[0].attrs["aria-expanded"], "true");
+  assert.equal(harness.byClass("dream-records-btn")[0].attrs["aria-pressed"], "true");
+  assert.equal(harness.byClass("dream-view-recent")[0].attrs["aria-pressed"], "false");
   const panel = harness.byClass("dream-records-panel")[0];
   assert.ok(panel);
   const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
@@ -446,8 +449,8 @@ test("memory-dream shows only auto toggle, model controls, last change summary +
   assert.match(textOf(updatedEntries[0]), /手动 · 无变化/);
   assert.match(textOf(updatedEntries[0]), /没有新增需要整理的内容/);
 
-  // Clicking again collapses the records panel.
-  harness.byClass("dream-records-btn")[0].listeners.click[0]();
+  // Switching back to "Recent" hides the records panel.
+  harness.byClass("dream-view-recent")[0].listeners.click[0]();
   assert.equal(harness.byClass("dream-records-panel").length, 0);
 
   // Manual "Organize now" button lives inside the Advanced fold without duplicate explanation text.
@@ -1346,8 +1349,20 @@ test("memory-dream renders structured runs timeline with filter, diffs, reject r
   assert.equal(byClass("dream-record-entry").length, 2);
   const filter = byClass("dream-filter")[0];
   assert.deepEqual(filter.children.map((o) => o.attrs.value), ["", "profile.md", "work.md", "__specialist__"]);
-  assert.ok(byClass("dream-diff-del").some((n) => n.textContent.includes("- - 旧项目 [2026-12-01]")));
-  assert.ok(byClass("dream-diff-add").some((n) => n.textContent.includes("+ - 新项目进展 [2026-12-14]")));
+  // Filter options read as section names; the filter sits in the header next to the view switch.
+  assert.deepEqual(filter.children.map((o) => o.textContent), ["全部", "个人档案", "工作", "专业员工"]);
+  assert.ok(byClass("dream-head-tools")[0].children.includes(filter));
+  // A replace reads as prose: old line struck through, new line plain, no diff markers or dates.
+  assert.ok(byClass("dream-text-old").some((n) => n.textContent === "旧项目"));
+  assert.ok(byClass("dream-text-new").some((n) => n.textContent === "新项目进展"));
+  assert.equal(byClass("dream-diff-del").length + byClass("dream-diff-add").length, 0);
+  const workTitle = byClass("dream-change-page").find((n) => n.attrs.title === "work.md");
+  assert.equal(workTitle.textContent, "工作");
+  // The specialist's methods page reads as a section name too, and run status is not repeated as text.
+  assert.ok(byClass("dream-change-page").some((n) => n.attrs.title === "methods.md" && n.textContent === "员工方法"));
+  assert.doesNotMatch(textOf(byClass("dream-records-panel")[0]), /已完成/);
+  // A rejected proposal is marked once and keeps its reason.
+  assert.ok(byClass("is-rejected").some((n) => n.textContent === "未采用"));
   assert.ok(byClass("dream-reject-reason").some((n) => n.textContent.includes("用户手写行")));
   assert.ok(byClass("dream-digest-line").some((n) => textOf(n).includes("讨论了新项目进度与偏好")));
 
@@ -1355,7 +1370,7 @@ test("memory-dream renders structured runs timeline with filter, diffs, reject r
   filter.value = "profile.md";
   filter.listeners.change[0]();
   assert.equal(byClass("dream-record-entry").length, 1);
-  assert.match(textOf(byClass("dream-record-entry")[0]), /profile\.md/);
+  assert.match(textOf(byClass("dream-record-entry")[0]), /个人档案/);
   assert.doesNotMatch(textOf(byClass("dream-record-entry")[0]), /视频制作师/);
 
   // Clicking "打开" calls /app/memory/dream/open with { page: "profile.md" }.
@@ -1480,8 +1495,13 @@ test("memory dream audit renders split items with moved lines and supports undo"
   assert.equal(byClass("dream-last")[0].textContent, "2026-12-15 · 通用记忆：拆页 1 次");
 
   byClass("dream-records-btn")[0].listeners.click[0]();
-  assert.ok(byClass("dream-split-summary").some((n) => n.textContent === "拆页搬迁：environment.md → environment/macos.md（2 条）"));
-  assert.ok(byClass("dream-split-line").some((n) => n.textContent.includes("主力机为 MacBook Pro")));
+  assert.ok(byClass("dream-change-page").some((n) => n.textContent === "环境" && n.attrs.title === "environment.md"));
+  assert.ok(byClass("dream-split-summary").some((n) => n.textContent === "拆出子页「环境 / macos」" && n.attrs.title === "environment/macos.md"));
+  const splitFold = byClass("dream-split-lines")[0];
+  assert.equal(splitFold.tagName, "DETAILS");
+  assert.equal(Boolean(splitFold.open), false);
+  assert.equal(splitFold.children[0].textContent, "搬迁的 2 条");
+  assert.deepEqual(byClass("dream-split-line").map((n) => n.textContent), ["主力机为 MacBook Pro", "本地工具使用 uv"]);
   assert.ok(byClass("dream-change-reason").some((n) => n.textContent.includes("按平台拆出 macOS 子页")));
 
   const filter = byClass("dream-filter")[0];
@@ -1648,17 +1668,52 @@ test("memory-dream shows 24h newly added memories with delete button, keeps unad
   assert.match(textOf(recentBox), /刚加的 24h 内记忆/);
   assert.doesNotMatch(textOf(recentBox), /超过 24h 的旧记忆/);
 
-  // Open records -> first run puts applied changes BEFORE collapsed digests fold with provider tag.
+  // Memories read as prose under their section name: no "+"/"-" diff markers, bullets, [stated] or dates.
+  const recentItem = recentBox.findAll((n) => (n.className || "").split(/\s+/).includes("dream-change-item"))[0];
+  const recentPage = recentItem.findAll((n) => n.className === "dream-change-page")[0];
+  assert.equal(recentPage.textContent, "生活");
+  assert.equal(recentPage.attrs.title, "life.md");
+  assert.ok(byClass("dream-text-new").some((n) => n.textContent === "刚加的 24h 内记忆"));
+  assert.ok(byClass("dream-text-new").some((n) => n.textContent === "60 天前的常驻页待采纳"));
+  for (const node of [...byClass("dream-text-new"), ...byClass("dream-text-old")]) {
+    assert.doesNotMatch(node.textContent, /^[+-]\s|\[stated\]|\[\d{4}-\d{2}-\d{2}\]/);
+  }
+  // Actions sit together on the right of each item, apart from the title.
+  const recentActions = recentItem.findAll((n) => n.className === "dream-item-actions")[0];
+  assert.deepEqual(recentActions.children.map((b) => b.textContent), ["打开", "删除"]);
+  const pendingActions = pendingBox.findAll((n) => n.className === "dream-item-actions")[0];
+  assert.deepEqual(pendingActions.children.map((b) => b.textContent), ["打开", "忽略", "采纳"]);
+
+  // Each memory appears exactly once in either view: "All records" replaces the recent sections.
+  const occurrences = (text) => byClass("dream-text-new").filter((n) => n.textContent === text).length;
+  assert.equal(occurrences("刚加的 24h 内记忆"), 1);
+  assert.equal(occurrences("60 天前的常驻页待采纳"), 1);
+  assert.equal(byClass("dream-records-panel").length, 0);
   byClass("dream-records-btn")[0].listeners.click[0]();
+  assert.equal(byClass("dream-recent-box").length, 0);
+  assert.equal(byClass("dream-pending-box").length, 0);
+  assert.equal(occurrences("刚加的 24h 内记忆"), 1);
+  assert.equal(occurrences("60 天前的常驻页待采纳"), 1);
+  assert.equal(occurrences("超过 24h 的旧记忆"), 1);
+  // The records view keeps every action: per-memory delete inside 24h, adopt/dismiss, and undo run.
+  assert.equal(byClass("dream-delete-btn").length, 1);
+  assert.equal(byClass("dream-adopt-btn").length, 1);
+  assert.equal(byClass("dream-dismiss-btn").length, 1);
+  assert.equal(byClass("dream-undo-btn").length, 2);
+
+  // First run puts applied changes BEFORE collapsed digests fold with provider tag.
   const firstEntry = byClass("dream-record-entry")[0];
   const childClasses = firstEntry.children.map((c) => c.className);
-  assert.ok(childClasses.indexOf("dream-changes") < childClasses.indexOf("dream-digests-fold"));
+  assert.ok(childClasses.includes("dream-list"));
+  assert.ok(childClasses.indexOf("dream-list") < childClasses.indexOf("dream-digests-fold"));
   const fold = byClass("dream-digests-fold")[0];
   assert.equal(Boolean(fold.open), false);
   assert.match(textOf(fold), /查看本次扫描的 1 个会话/);
   assert.match(textOf(fold), /Codex/);
 
-  // Click delete on the 24h recent memory -> sends applied_index=0 and removes it from 24h box.
+  // Back to "Recent": delete the 24h memory -> sends applied_index=0 and removes it from 24h box.
+  byClass("dream-view-recent")[0].listeners.click[0]();
+  assert.equal(byClass("dream-records-panel").length, 0);
   byClass("dream-delete-btn")[0].listeners.click[0]();
   await flush();
   assert.deepEqual(posts.at(-1), {
@@ -1675,5 +1730,46 @@ test("memory-dream shows 24h newly added memories with delete button, keeps unad
     body: { run_id: "run-old-stated", proposal_index: 0 },
   });
   assert.equal(byClass("dream-pending-box").length, 0);
+  byClass("dream-records-btn")[0].listeners.click[0]();
   assert.ok(byClass("is-dismissed").some((n) => n.textContent === "已忽略"));
+});
+
+test("memory-dream shows memory section names in English and strips line markup from replaced text", async () => {
+  const at = new Date(Date.now() - 3600 * 1000).toISOString();
+  const harness = createDreamHarness({
+    lang: "en",
+    state: {
+      schedule: { version: 1, enabled: false, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+      last_effective: null,
+      runs: [{
+        version: 1,
+        run_id: "run-en",
+        scope: "general",
+        bot: null,
+        day: at.slice(0, 10),
+        at,
+        status: "completed",
+        summary: "",
+        digests: [],
+        applied: [
+          { page: "people.md", action: "replace", old_text: "- [stated] Old line [2026-12-01]", new_text: "- [stated] New line [2026-12-15]", reason: "" },
+          { page: "environment/macos.md", action: "add", old_text: null, new_text: "* Uses uv [2026-12-15]", reason: "" },
+        ],
+        unapplied: [],
+        undone: false,
+      }],
+    },
+  });
+  await harness.context.window.AgentNaveMemoryDream.load();
+  const pages = harness.byClass("dream-change-page").map((n) => [n.textContent, n.attrs.title]);
+  assert.deepEqual(pages, [["People", "people.md"], ["Environment / macos", "environment/macos.md"]]);
+  assert.deepEqual(harness.byClass("dream-text-old").map((n) => n.textContent), ["Old line"]);
+  assert.deepEqual(harness.byClass("dream-text-new").map((n) => n.textContent), ["New line", "Uses uv"]);
+  assert.equal(harness.byClass("dream-section-label")[0].children[0].textContent, "Added in last 24h");
+  assert.equal(harness.byClass("dream-records-btn")[0].textContent, "All records");
 });

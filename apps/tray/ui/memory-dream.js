@@ -1,7 +1,9 @@
 "use strict";
 // Auto-organize memory block on the general-memory page: idle auto-organize toggle, direct
-// CLI/account/model/effort choice (or legacy seat display), last actual change summary with
-// records entry, and manual run tucked inside an Advanced fold.
+// CLI/account/model/effort choice (or legacy seat display), last actual change summary, and a
+// two-view activity area: "Recent" (pending proposals + memories added in the last 24h) or
+// "All records" (full timeline). Only one view renders at a time, so a memory never shows twice.
+// Manual run is tucked inside an Advanced fold.
 {
   const { h, $, L, load, post } = AN;
   const S = AN.settings ||= {};
@@ -347,12 +349,10 @@
     }
   }
 
-  function toggleRecords() {
-    recordsOpen = !recordsOpen;
-    if (statusBox && data) {
-      const disabled = busy || Boolean(data.error);
-      renderStatusSection(disabled, inspectTarget(schedule()));
-    }
+  function setRecordsOpen(open) {
+    if (recordsOpen === open) return;
+    recordsOpen = open;
+    rerenderStatus();
   }
 
   function toggle(checked, label, onChange, disabled) {
@@ -673,13 +673,39 @@
     return data?.names?.[run.bot] || run.bot || L("专业员工", "Specialist");
   }
 
-  function runStatusLabel(run) {
-    if (run.undone) return L("已撤销", "Undone");
-    if (run.status === "completed") return L("已完成", "Completed");
-    if (run.status === "skipped") return L("无变化", "No changes");
-    if (run.status === "conflict") return L("有冲突", "Conflict");
-    if (run.status === "failed") return L("失败", "Failed");
-    return run.status || "";
+  // Memory files shown by their section name; the file name stays in the tooltip.
+  const PAGE_NAMES = new Map([
+    ["profile", ["个人档案", "Profile"]],
+    ["preferences", ["偏好", "Preferences"]],
+    ["work", ["工作", "Work"]],
+    ["life", ["生活", "Life"]],
+    ["environment", ["环境", "Environment"]],
+    ["people", ["人物", "People"]],
+    ["taste", ["品味", "Taste"]],
+    ["methods", ["员工方法", "Methods"]],
+  ]);
+
+  function pageLabel(page) {
+    if (typeof page !== "string" || !page) return "";
+    const parts = page.replace(/\.md$/i, "").split("/").filter(Boolean);
+    return parts.map((part, i) => {
+      const known = i === 0 ? PAGE_NAMES.get(part) : null;
+      return known ? L(known[0], known[1]) : part;
+    }).join(" / ");
+  }
+
+  // A memory line reads as plain prose: no list bullet, no [stated] tag, no trailing [YYYY-MM-DD].
+  const LINE_BULLET_RE = /^[-*+]\s+/;
+  const STATED_TAG_RE = /^\[stated\]\s*/;
+  const LINE_DATE_RE = /\s*\[\d{4}-\d{2}-\d{2}\]$/;
+
+  function readableText(text) {
+    if (typeof text !== "string") return "";
+    return text
+      .split("\n")
+      .map((line) => line.trim().replace(LINE_BULLET_RE, "").replace(STATED_TAG_RE, "").replace(LINE_DATE_RE, "").trim())
+      .filter(Boolean)
+      .join("\n");
   }
 
   function formatAuditTime(run) {
@@ -800,12 +826,22 @@
       }
     }
     const opts = [["", L("全部", "All"), false]];
-    for (const page of [...pages].sort()) opts.push([page, page, false]);
+    for (const page of [...pages].sort()) opts.push([page, pageLabel(page), false]);
     if (hasSpecialist) opts.push(["__specialist__", L("专业员工", "Specialists"), false]);
     return opts;
   }
 
-  function renderDiffItem(
+  function actionButton(cls, label, disabled, onClick) {
+    const btn = h(`button.dream-act.${cls}`, { type: "button", disabled }, label);
+    btn.addEventListener("click", () => void onClick());
+    return btn;
+  }
+
+  const badge = (tone, text) => h(`span.dream-badge.${tone}`, {}, text);
+
+  // One memory change as a reader sees it: section name, time and state on the left, its
+  // actions on the right, then the memory itself as prose (a replaced line is struck through).
+  function renderChangeItem(
     run,
     item,
     {
@@ -817,19 +853,18 @@
       disabled = false,
     } = {},
   ) {
-    const headKids = [h("span.dream-change-page", {}, item.page || "")];
+    const titleKids = [h("span.dream-change-page", { title: item.page || null }, pageLabel(item.page))];
     if (showTime) {
       const when = formatShortTime(run);
-      if (when) headKids.push(h("span.dream-change-time", {}, when));
+      if (when) titleKids.push(h("span.dream-change-time", {}, when));
     }
+    const actions = [];
     if (run.bot == null && item.page) {
-      const openBtn = h("button.dream-open-btn", { type: "button", disabled: busy }, L("打开", "Open"));
-      openBtn.addEventListener("click", () => void openPage(item.page));
-      headKids.push(openBtn);
+      actions.push(actionButton("dream-open-btn", L("打开", "Open"), busy, () => openPage(item.page)));
     }
     if (!unapplied) {
       if (item.reverted === true) {
-        headKids.push(h("span.dream-badge.is-undone", {}, L("已删除", "Deleted")));
+        titleKids.push(badge("is-deleted", L("已删除", "Deleted")));
       } else if (
         canDelete
         && run.bot == null
@@ -837,65 +872,50 @@
         && appliedIndex >= 0
         && (item.action === "add" || item.action === "replace")
       ) {
-        const delBtn = h("button.dream-delete-btn", { type: "button", disabled }, L("删除", "Delete"));
-        delBtn.addEventListener("click", () => void undoRun(run.run_id, appliedIndex));
-        headKids.push(delBtn);
+        actions.push(actionButton("dream-delete-btn.is-danger", L("删除", "Delete"), disabled, () => undoRun(run.run_id, appliedIndex)));
       }
+    } else if (item.adopted === true) {
+      titleKids.push(badge("is-adopted", L("已采纳", "Adopted")));
+    } else if (item.dismissed === true) {
+      titleKids.push(badge("is-dismissed", L("已忽略", "Dismissed")));
+    } else if (item.adoptable === true && run.bot == null) {
+      actions.push(actionButton("dream-dismiss-btn", L("忽略", "Dismiss"), disabled, () => dismissProposal(run.run_id, proposalIndex)));
+      actions.push(actionButton("dream-adopt-btn.is-primary", L("采纳", "Adopt"), disabled, () => adoptProposal(run.run_id, proposalIndex)));
+    } else {
+      titleKids.push(badge("is-rejected", L("未采用", "Not applied")));
     }
-    if (unapplied) {
-      if (item.adopted === true) {
-        headKids.push(h("span.dream-badge.is-adopted", {}, L("已采纳", "Adopted")));
-      } else if (item.dismissed === true) {
-        headKids.push(h("span.dream-badge.is-dismissed", {}, L("已忽略", "Dismissed")));
-      } else if (item.adoptable === true && run.bot == null) {
-        const adoptBtn = h("button.dream-adopt-btn", { type: "button", disabled }, L("采纳", "Adopt"));
-        adoptBtn.addEventListener("click", () => void adoptProposal(run.run_id, proposalIndex));
-        headKids.push(adoptBtn);
-        const dismissBtn = h("button.dream-dismiss-btn", { type: "button", disabled }, L("忽略", "Dismiss"));
-        dismissBtn.addEventListener("click", () => void dismissProposal(run.run_id, proposalIndex));
-        headKids.push(dismissBtn);
-      }
-    }
-    const bodyKids = [h("div.dream-change-head", {}, ...headKids)];
+
+    const kids = [
+      h("div.dream-item-head", {},
+        h("div.dream-item-title", {}, ...titleKids),
+        actions.length ? h("div.dream-item-actions", {}, ...actions) : null),
+    ];
     if (item.action === "split") {
-      const moved = Array.isArray(item.moved_lines) ? item.moved_lines.filter((x) => typeof x === "string") : [];
-      const pageName = item.page || "";
-      const subName = item.subpage || "";
-      bodyKids.push(
-        h(
-          "div.dream-split-summary",
-          {},
-          L(`拆页搬迁：${pageName} → ${subName}（${moved.length} 条）`, `Split: ${pageName} → ${subName} (${moved.length} lines)`),
-        ),
-      );
+      const moved = (Array.isArray(item.moved_lines) ? item.moved_lines : []).map(readableText).filter(Boolean);
+      const sub = pageLabel(item.subpage);
+      kids.push(h("div.dream-split-summary", { title: item.subpage || null }, L(`拆出子页「${sub}」`, `Split into “${sub}”`)));
       if (moved.length) {
-        bodyKids.push(
+        kids.push(
           h(
             "details.dream-split-lines",
             {},
-            h("summary", {}, L(`查看搬迁行（${moved.length}）`, `Moved lines (${moved.length})`)),
-            ...moved.map((line) => h("div.dream-split-line", {}, line)),
+            h("summary", {}, L(`搬迁的 ${moved.length} 条`, `${moved.length} moved lines`)),
+            h("ul.dream-split-list", {}, ...moved.map((line) => h("li.dream-split-line", {}, line))),
           ),
         );
       }
     }
-    if (typeof item.old_text === "string" && item.old_text) {
-      bodyKids.push(h("div.dream-diff-del", {}, `- ${item.old_text}`));
-    }
-    if (typeof item.new_text === "string" && item.new_text) {
-      bodyKids.push(h("div.dream-diff-add", {}, `+ ${item.new_text}`));
-    }
+    const oldText = readableText(item.old_text);
+    if (oldText) kids.push(h("div.dream-text-old", {}, oldText));
+    const newText = readableText(item.new_text);
+    if (newText) kids.push(h("div.dream-text-new", {}, newText));
     const reason = sanitizeText(item.reason);
-    if (reason) {
-      bodyKids.push(h("div.dream-change-reason", {}, reason));
-    }
+    if (reason) kids.push(h("div.dream-change-reason", {}, reason));
     if (unapplied && item.adoptable !== true) {
       const reject = sanitizeText(item.reject_reason);
-      if (reject) {
-        bodyKids.push(h("div.dream-reject-reason", {}, reject));
-      }
+      if (reject) kids.push(h("div.dream-reject-reason", {}, reject));
     }
-    return h(`div.dream-change-item${unapplied ? ".is-unapplied" : ""}`, {}, ...bodyKids);
+    return h(`div.dream-change-item${unapplied ? ".is-unapplied" : ""}`, {}, ...kids);
   }
 
   function renderDigestFold(run, digests) {
@@ -935,73 +955,50 @@
     return fold;
   }
 
-  function spotlightRows(runs, disabled) {
-    const rows = [];
+  function feedSection(cls, label, items) {
+    return h(`section.dream-section.${cls}`, {},
+      h("div.dream-section-label", {}, h("span", {}, label), h("span.dream-count", {}, String(items.length))),
+      h("div.dream-list", {}, ...items));
+  }
+
+  // "Recent" view: what needs a look now. Pending proposals stay until adopted or dismissed;
+  // added memories leave after 24 hours. The full history lives only in the "All records" view.
+  function feedRows(runs, disabled) {
+    const sections = [];
     const pending = pendingProposals(runs);
     if (pending.length) {
-      rows.push(
-        h(
-          "div.s-row.is-stack.dream-spotlight.dream-pending-box",
-          {},
-          h("div.dream-section-label", {}, L("待采纳", "Pending adoption")),
-          h(
-            "div.dream-unapplied",
-            {},
-            ...pending.map(({ run, item, index }) =>
-              renderDiffItem(run, item, {
-                unapplied: true,
-                proposalIndex: index,
-                showTime: true,
-                disabled,
-              }),
-            ),
-          ),
-        ),
-      );
+      sections.push(feedSection("dream-pending-box", L("待采纳", "Pending"), pending.map(({ run, item, index }) =>
+        renderChangeItem(run, item, { unapplied: true, proposalIndex: index, showTime: true, disabled }))));
     }
     const recent = recentAddedMemories(runs);
     if (recent.length) {
-      rows.push(
-        h(
-          "div.s-row.is-stack.dream-spotlight.dream-recent-box",
-          {},
-          h("div.dream-section-label", {}, L("24 小时内新增", "Added in last 24h")),
-          h(
-            "div.dream-changes",
-            {},
-            ...recent.map(({ run, item, index }) =>
-              renderDiffItem(run, item, {
-                appliedIndex: index,
-                canDelete: true,
-                showTime: true,
-                disabled,
-              }),
-            ),
-          ),
-        ),
-      );
+      sections.push(feedSection("dream-recent-box", L("24 小时内新增", "Added in last 24h"), recent.map(({ run, item, index }) =>
+        renderChangeItem(run, item, { appliedIndex: index, canDelete: true, showTime: true, disabled }))));
     }
-    return rows;
+    return sections.length ? [h("div.s-row.is-stack.dream-feed", {}, ...sections)] : [];
   }
 
-  function auditRecordsPanel(runs, disabled) {
+  function rerenderStatus() {
+    if (statusBox && data) renderStatusSection(busy || Boolean(data.error), inspectTarget(schedule()));
+  }
+
+  function recordsFilterSelect(runs) {
     const options = filterOptionsFor(runs);
     if (!options.some(([val]) => val === recordsFilter)) recordsFilter = "";
-
-    const filterSelect = selectBox(
+    return selectBox(
       "dream-filter",
       L("按页或范围筛选", "Filter by page or scope"),
       recordsFilter,
       options,
       (val) => {
         recordsFilter = val;
-        if (statusBox && data) {
-          renderStatusSection(busy || Boolean(data.error), inspectTarget(schedule()));
-        }
+        rerenderStatus();
       },
       false,
     );
+  }
 
+  function auditRecordsPanel(runs, disabled) {
     const isPageFilter = Boolean(recordsFilter && recordsFilter !== "__specialist__");
     const matching = runs.filter((run) => {
       if (!recordsFilter) return true;
@@ -1013,25 +1010,8 @@
     });
 
     const entries = matching.map((run) => {
-      const when = formatAuditTime(run);
-      const scopeName = runScopeName(run);
-      const statusLabel = runStatusLabel(run);
-      const meta = [when, scopeName, statusLabel].filter(Boolean).join(" · ");
-
-      const headKids = [h("div.dream-record-meta", {}, meta)];
       const allApplied = Array.isArray(run.applied) ? run.applied : [];
-      const hasActiveApplied = allApplied.some((op) => op && op.reverted !== true);
-      if (run.undone) {
-        headKids.push(h("span.dream-badge.is-undone", {}, L("已撤销", "Undone")));
-      } else if (hasActiveApplied && run.run_id) {
-        const undoBtn = h("button.dream-undo-btn", { type: "button", disabled }, L("撤销本次", "Undo run"));
-        undoBtn.addEventListener("click", () => void undoRun(run.run_id));
-        headKids.push(undoBtn);
-      }
-
-      const kids = [h("div.dream-record-head", {}, ...headKids)];
       const withinRegret = isWithinRegretWindow(run);
-
       const shownApplied = allApplied
         .map((item, index) => ({ item, index }))
         .filter(({ item }) => !isPageFilter || item?.page === recordsFilter || item?.subpage === recordsFilter);
@@ -1039,51 +1019,43 @@
       const shownUnapplied = rawUnapplied
         .map((item, index) => ({ item, index }))
         .filter(({ item }) => !isPageFilter || item?.page === recordsFilter);
+      const digests = Array.isArray(run.digests) ? run.digests.filter((d) => typeof d?.summary === "string" && d.summary.trim()) : [];
+      const showDigests = digests.length > 0 && !isPageFilter;
+      const empty = !shownApplied.length && !shownUnapplied.length && !showDigests;
 
-      if (shownApplied.length) {
+      const titleKids = [h("span.dream-record-meta", {}, [formatAuditTime(run), runScopeName(run)].filter(Boolean).join(" · "))];
+      if (run.status === "conflict") titleKids.push(badge("is-conflict", L("有冲突", "Conflict")));
+      else if (run.status === "failed" && !empty) titleKids.push(badge("is-failed", L("失败", "Failed")));
+      let headAction = null;
+      if (run.undone) {
+        headAction = badge("is-undone", L("已撤销", "Undone"));
+      } else if (run.run_id && allApplied.some((op) => op && op.reverted !== true)) {
+        headAction = actionButton("dream-undo-btn", L("撤销本次", "Undo run"), disabled, () => undoRun(run.run_id));
+      }
+
+      const kids = [h("div.dream-record-head", {}, h("div.dream-record-title", {}, ...titleKids), headAction)];
+      if (shownApplied.length || shownUnapplied.length) {
         kids.push(
           h(
-            "div.dream-changes",
+            "div.dream-list",
             {},
             ...shownApplied.map(({ item, index }) =>
-              renderDiffItem(run, item, {
-                appliedIndex: index,
-                canDelete: withinRegret,
-                disabled,
-              }),
-            ),
-          ),
-        );
-      }
-      if (shownUnapplied.length) {
-        kids.push(
-          h(
-            "div.dream-unapplied",
-            {},
+              renderChangeItem(run, item, { appliedIndex: index, canDelete: withinRegret, disabled })),
             ...shownUnapplied.map(({ item, index }) =>
-              renderDiffItem(run, item, { unapplied: true, proposalIndex: index, disabled }),
-            ),
+              renderChangeItem(run, item, { unapplied: true, proposalIndex: index, disabled })),
           ),
         );
       }
-
-      const digests = Array.isArray(run.digests) ? run.digests.filter((d) => typeof d?.summary === "string" && d.summary.trim()) : [];
-      if (digests.length && !isPageFilter) {
-        kids.push(renderDigestFold(run, digests));
+      if (showDigests) kids.push(renderDigestFold(run, digests));
+      if (empty) {
+        const failed = run.status === "failed";
+        const msg = failed ? sanitizeText(run.summary) || L("整理失败", "Failed") : L("本次整理无内容变化", "No changes in this run");
+        kids.push(h(`div.dream-record-line${failed ? ".is-bad" : ".s-muted"}`, {}, msg));
       }
-
-      if (!shownApplied.length && !shownUnapplied.length && !digests.length) {
-        const msg = run.status === "failed"
-          ? sanitizeText(run.summary) || L("整理失败", "Failed")
-          : L("本次整理无内容变化", "No changes in this run");
-        kids.push(h(`div.dream-record-line${run.status === "failed" ? ".is-bad" : ".s-muted"}`, {}, msg));
-      }
-
-      return h("div.dream-record-entry", {}, ...kids);
+      return h(`div.dream-record-entry${run.undone ? ".is-reverted" : ""}`, {}, ...kids);
     });
 
     return h("div.s-row.is-stack.dream-records-panel", {},
-      h("div.dream-filter-row", {}, filterSelect),
       ...(entries.length
         ? entries
         : [h("span.s-muted.dream-note", {}, L("没有匹配的整理记录", "No matching records"))]));
@@ -1145,19 +1117,30 @@
     return detail ? `${eff.day} · ${detail}` : eff.day;
   }
 
+  function viewSwitch() {
+    const option = (cls, label, open) => {
+      const on = recordsOpen === open;
+      const btn = h(`button.segment-btn.${cls}${on ? ".active" : ""}`, { type: "button", "aria-pressed": String(on) }, label);
+      btn.addEventListener("click", () => setRecordsOpen(open));
+      return btn;
+    };
+    return h("div.segment-control.dream-view-switch", { role: "group", "aria-label": L("整理动态", "Organize activity") },
+      option("dream-view-recent", L("最近", "Recent"), false),
+      option("dream-records-btn", L("全部记录", "All records"), true));
+  }
+
   function statusRows(disabled, target) {
     const running = Boolean(data?.running || data?.last?.state === "running");
     const text = summaryText();
-    const recordsBtn = h("button.dream-records-btn", {
-      type: "button",
-      "aria-expanded": String(recordsOpen),
-    }, recordsOpen ? L("收起记录", "Hide records") : L("记录", "Records"));
-    recordsBtn.addEventListener("click", toggleRecords);
+    const runs = auditRuns();
+    const tools = [];
+    if (recordsOpen && runs.length) tools.push(recordsFilterSelect(runs));
+    tools.push(viewSwitch());
 
     const rows = [
-      h("div.s-row", {},
+      h("div.s-row.is-lead.dream-activity-head", {},
         h("span.s-label.dream-last", { title: text }, text),
-        recordsBtn),
+        h("div.dream-head-tools", {}, ...tools)),
     ];
 
     const problem = lastProblem(data?.last);
@@ -1166,11 +1149,7 @@
         h("span.dream-note.is-bad", { role: "status", title: problem }, problem)));
     }
 
-    rows.push(...spotlightRows(auditRuns(), disabled));
-
-    if (recordsOpen) {
-      rows.push(recordsPanel(disabled));
-    }
+    rows.push(...(recordsOpen ? [recordsPanel(disabled)] : feedRows(runs, disabled)));
 
     const runBtn = h("button.dream-run-btn", {
       type: "button",
