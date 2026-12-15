@@ -132,6 +132,9 @@ from agentnave.wait_guidance import (
     watch_host_cli_supported,
 )
 from agentnave.wait_guidance import (
+    uses_agy_background_wait as _uses_agy_background_wait,
+)
+from agentnave.wait_guidance import (
     uses_background_watch as _uses_background_watch,
 )
 
@@ -222,6 +225,16 @@ def uses_background_watch() -> bool:
         HOST,
         t3_active=current_t3_mode(HOST) != "none",
         watch_supported=watch_host_cli_supported,
+    )
+
+
+def uses_agy_background_wait() -> bool:
+    """Whether this connection backgrounds Antigravity MCP `wait` via config (ADR-0114)."""
+    return _uses_agy_background_wait(
+        HOST,
+        t3_active=current_t3_mode(HOST) != "none",
+        watch_supported=watch_host_cli_supported,
+        agy_config=read_agy_wait_config,
     )
 
 
@@ -859,11 +872,11 @@ def build_mcp_instructions(
         # Hosts run a non-read-only tool's calls in turn, so receiving as ready never waits
         # inline (ADR-0131); Antigravity only backgrounds `wait`, and verified watch hosts use
         # background `inbox_watch` commands (ADR-0114, ADR-0117 2026-12-15 revision).
-        if (
-            t3_mode == "none"
-            and host.name == "antigravity"
-            and watch_supported("antigravity")
-            and agy_config().background_always
+        if _uses_agy_background_wait(
+            host,
+            t3_active=t3_mode != "none",
+            watch_supported=watch_supported,
+            agy_config=agy_config,
         ):
             text += _AGY_DISPATCH_GUIDE
         elif _uses_background_watch(

@@ -175,7 +175,7 @@ async def start_agent(
     """Dispatch 1-8 tasks (`prompt`, abs `cwd`).
     Set `access` + `seat` (`seat="auto"` uses external model; no secrets) or `bot`.
     `session_id` resumes one non-bot; `forward` passes data (also on resume), prompt only deltas.
-    `isolation: {}`/concurrent writes isolate. `wait=true` gathers this batch (sync <=270s, or wait task/watch); or `wait=false` then `wait` / `wait(gather=true)`. More: `agentnave-manager`.
+    `isolation: {}`/concurrent writes isolate. `wait=true` gathers this batch (sync <=270s, or background wait/task/watch); or `wait=false` then `wait` / `wait(gather=true)`. More: `agentnave-manager`.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 

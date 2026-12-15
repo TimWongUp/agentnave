@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
+from xml.parsers.expat import ExpatError
 
 from agentnave.inbox_snapshot import prepare_watch_lock
 from agentnave.models import Host
@@ -21,11 +22,13 @@ from agentnave.process_info import (
     read_process_argv,
     read_process_executable,
     read_process_parent,
+    read_process_started,
 )
 
 WAIT_SECONDS = 270
 LONG_WAIT_SECONDS = 1500
 AGY_LONG_WAIT_MIN_TIMEOUT_SECONDS = 1620
+ANTIGRAVITY_DESKTOP_MIN_VERSION = (2, 40, 1)
 LONG_WAIT_SENTENCE = (
     "In sessions where background long waits are enabled, omitting waits up to 1500s "
     "(25 minutes) instead; pass 270 for the short window. "
@@ -360,14 +363,82 @@ def _agy_mcp_config_paths(env: Mapping[str, str], cwd: Path | None) -> tuple[Pat
     return tuple(unique)
 
 
+def _antigravity_host_process_state(
+    *,
+    parent_pid: int | None = None,
+    read_parent: Callable[[int], int] = read_process_parent,
+    read_executable: Callable[[int], str] = read_process_executable,
+    read_argv: Callable[[int], Sequence[str]] = read_process_argv,
+    read_started: Callable[[int], float] = read_process_started,
+) -> tuple[bool, float | None]:
+    """Return `(is_antigravity_host, started_at)`.
+
+    Returns `(False, None)` when the parent chain is not an Antigravity process (e.g. unit tests).
+    Returns `(True, None)` when an Antigravity host process is detected but its start time cannot
+    be read, so callers fail closed to 270s instead of bypassing the stale-config guard.
+    """
+    found = _find_host_process_with_pid(
+        os.getppid() if parent_pid is None else parent_pid,
+        read_parent,
+        read_executable,
+        read_argv,
+    )
+    if found is None:
+        return False, None
+    host_pid, executable, _argv = found
+    path = Path(executable)
+    parts_lower = [part.lower() for part in path.parts]
+    is_agy_cli = WATCH_CLI_RULES["antigravity"].basename_pattern.fullmatch(path.name) is not None
+    is_agy_app = len(parts_lower) >= 5 and parts_lower[-5:] == [
+        "antigravity.app",
+        "contents",
+        "resources",
+        "bin",
+        "language_server",
+    ]
+    if not (is_agy_cli or is_agy_app):
+        return False, None
+    try:
+        return True, read_started(host_pid)
+    except (OSError, ValueError):
+        return True, None
+
+
+def _higher_override_changed_after(higher_paths: Sequence[Path], started: float) -> bool:
+    """Detect whether a higher-precedence config file or its directory changed after host startup
+    (removing the `agentnave` entry, deleting `mcp_config.json`, or removing `.gemini`/`.agents`)."""
+    for path in higher_paths:
+        target: Path | None = None
+        if path.exists():
+            target = path
+        elif path.parent.exists():
+            target = path.parent
+        elif path.parent.parent.exists():
+            target = path.parent.parent
+        if target is None:
+            continue
+        try:
+            if target.stat().st_mtime > started:
+                return True
+        except OSError:
+            return True
+    return False
+
+
 def read_agy_wait_config(
     env: Mapping[str, str] | None = None,
     *,
     cwd: Path | None = None,
+    host_started_at: float | None = None,
+    host_state: Callable[[], tuple[bool, float | None]] | None = None,
 ) -> AgyWaitConfig:
     """Inspect Antigravity's mcp_config.json layers for AgentNave's wait settings.
 
-    Fails closed on missing, unreadable, or malformed config files.
+    Fails closed on missing, unreadable, or malformed config files. When the effective config file
+    was modified after the running Antigravity host process started (or a higher-precedence config
+    directory changed after startup, or the detected host's start time cannot be read),
+    `long_timeout_ready` falls back to False (270s) because Antigravity does not hot-reload
+    `timeoutSeconds` for an already connected MCP server (ADR-0114 2026-12-15 revision).
     """
     source = os.environ if env is None else env
     if cwd is None:
@@ -377,8 +448,10 @@ def read_agy_wait_config(
             resolved_cwd = None
     else:
         resolved_cwd = cwd
+    paths = _agy_mcp_config_paths(source, resolved_cwd)
     effective_entry: dict[str, Any] | None = None
-    for path in _agy_mcp_config_paths(source, resolved_cwd):
+    effective_index: int | None = None
+    for index, path in enumerate(paths):
         if not path.exists():
             continue
         try:
@@ -399,8 +472,10 @@ def read_agy_wait_config(
             effective_entry = (
                 cast(dict[str, Any], entry_val) if isinstance(entry_val, dict) else None
             )
-    if effective_entry is None:
+            effective_index = index
+    if effective_entry is None or effective_index is None:
         return AgyWaitConfig()
+    effective_path = paths[effective_index]
     tools_val: object = effective_entry.get("tools")
     tools_obj = cast(dict[str, Any], tools_val) if isinstance(tools_val, dict) else None
     wait_val: object = tools_obj.get("wait") if tools_obj is not None else None
@@ -413,9 +488,32 @@ def read_agy_wait_config(
         if wait_obj is not None and "timeoutSeconds" in wait_obj
         else effective_entry.get("timeoutSeconds")
     )
+    timeout_ok = _agy_timeout_sufficient(raw_timeout)
+    if timeout_ok:
+        if host_started_at is not None:
+            is_agy_host, started = True, host_started_at
+        elif host_state is not None:
+            is_agy_host, started = host_state()
+        elif env is None:
+            is_agy_host, started = _antigravity_host_process_state()
+        else:
+            is_agy_host, started = False, None
+        if is_agy_host:
+            if started is None:
+                timeout_ok = False
+            else:
+                try:
+                    config_mtime = effective_path.stat().st_mtime
+                except OSError:
+                    timeout_ok = False
+                else:
+                    if config_mtime > started or _higher_override_changed_after(
+                        paths[effective_index + 1 :], started
+                    ):
+                        timeout_ok = False
     return AgyWaitConfig(
         background_always=True,
-        long_timeout_ready=_agy_timeout_sufficient(raw_timeout),
+        long_timeout_ready=timeout_ok,
     )
 
 
@@ -452,20 +550,25 @@ _JS_WRAPPER_NAMES = frozenset({"node", "bun", "deno"})
 _DSH_JOBS_OR_DELIVERY_RE = re.compile(r"\b(?:dsh-jobs|completionDelivery)\b", re.IGNORECASE)
 
 
-def _read_macos_app_bundle_version(executable: str) -> str | None:
-    """Read CFBundleShortVersionString from <App>.app/Contents/Info.plist without spawning GUI."""
+def _macos_app_bundle_root(executable: str) -> Path | None:
+    """Return `<App>.app` root for an executable under `<App>.app/Contents/...`, or None."""
     path = Path(executable)
     parts_lower = [part.lower() for part in path.parts]
-    try:
-        macos_index = parts_lower.index("macos")
-    except ValueError:
+    for index in range(len(parts_lower) - 1, 0, -1):
+        if parts_lower[index] == "contents" and parts_lower[index - 1].endswith(".app"):
+            return Path(*path.parts[:index])
+    return None
+
+
+def _read_macos_app_bundle_version(executable: str) -> str | None:
+    """Read CFBundleShortVersionString from <App>.app/Contents/Info.plist without spawning GUI."""
+    bundle = _macos_app_bundle_root(executable)
+    if bundle is None:
         return None
-    if macos_index < 2 or parts_lower[macos_index - 1] != "contents":
-        return None
-    plist_path = Path(*path.parts[:macos_index]) / "Info.plist"
+    plist_path = bundle / "Contents" / "Info.plist"
     try:
         data: object = plistlib.loads(plist_path.read_bytes())
-    except (OSError, ValueError, plistlib.InvalidFileException):
+    except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
         return None
     if not isinstance(data, dict):
         return None
@@ -512,14 +615,14 @@ def _deepseek_jobs_notifications_enabled(
     return True
 
 
-def _find_host_process(
+def _find_host_process_with_pid(
     parent_pid: int,
     read_parent: Callable[[int], int],
     read_executable: Callable[[int], str],
     read_argv: Callable[[int], Sequence[str]],
     *,
     js_script_pattern: re.Pattern[str] | None = None,
-) -> tuple[str, tuple[str, ...]] | None:
+) -> tuple[int, str, tuple[str, ...]] | None:
     """Walk up the parent chain, skipping relay/shell/runtime wrappers, to the host binary."""
     seen: set[int] = set()
     pid = parent_pid
@@ -539,18 +642,73 @@ def _find_host_process(
                 except (OSError, ValueError):
                     return None
                 if len(argv) >= 2 and js_script_pattern.fullmatch(Path(argv[1]).name) is not None:
-                    return argv[1], argv[1:]
+                    return pid, argv[1], argv[1:]
             if not _is_wrapper_executable(executable):
                 try:
                     argv = tuple(read_argv(pid))
                 except (OSError, ValueError):
                     return None
-                return executable, argv
+                return pid, executable, argv
         try:
             pid = read_parent(pid)
         except (OSError, ValueError):
             break
     return None
+
+
+def _probe_antigravity_desktop_app(
+    *,
+    host_pid: int,
+    executable: str,
+    argv: Sequence[str],
+    read_parent: Callable[[int], int],
+    read_executable: Callable[[int], str],
+    read_version: Callable[[str], str | None] | None,
+    effective_platform: str,
+) -> bool:
+    """Verify macOS Antigravity.app >= 2.40.1 hub desktop process chain (ADR-0114 2026-12-15)."""
+    if effective_platform != "darwin":
+        return False
+    path = Path(executable)
+    parts_lower = [part.lower() for part in path.parts]
+    if len(parts_lower) < 5 or parts_lower[-5:] != [
+        "antigravity.app",
+        "contents",
+        "resources",
+        "bin",
+        "language_server",
+    ]:
+        return False
+    args = argv[1:]
+    if not _has_rejected_pair(args, (("--subclient_type", "hub"),)):
+        return False
+    bundle = _macos_app_bundle_root(executable)
+    if bundle is None:
+        return False
+    try:
+        app_pid = read_parent(host_pid)
+        if app_pid <= 1:
+            return False
+        app_exe = read_executable(app_pid)
+    except (OSError, ValueError):
+        return False
+    app_path = Path(app_exe)
+    app_parts = app_path.parts
+    bundle_parts = bundle.parts
+    if len(app_parts) != len(bundle_parts) + 3 or app_parts[: len(bundle_parts)] != bundle_parts:
+        return False
+    if [part.lower() for part in app_parts[len(bundle_parts) :]] != [
+        "contents",
+        "macos",
+        "antigravity",
+    ]:
+        return False
+    version_reader = _read_macos_app_bundle_version if read_version is None else read_version
+    raw_version = version_reader(app_exe)
+    if not raw_version:
+        return False
+    version = _parse_version(raw_version)
+    return version is not None and version >= ANTIGRAVITY_DESKTOP_MIN_VERSION
 
 
 def _has_rejected_pair(args: Sequence[str], pairs: tuple[tuple[str, str], ...]) -> bool:
@@ -610,7 +768,7 @@ def probe_watch_host_cli(
         or os.environ.get("AGENTNAVE_HOST_APP", "").strip().lower() == "workbuddy"
     ):
         return False
-    found = _find_host_process(
+    found = _find_host_process_with_pid(
         os.getppid() if parent_pid is None else parent_pid,
         read_parent,
         read_executable,
@@ -619,7 +777,21 @@ def probe_watch_host_cli(
     )
     if found is None:
         return False
-    executable, argv = found
+    host_pid, executable, argv = found
+    if (
+        host_name == "antigravity"
+        and not allow_acp
+        and _probe_antigravity_desktop_app(
+            host_pid=host_pid,
+            executable=executable,
+            argv=argv,
+            read_parent=read_parent,
+            read_executable=read_executable,
+            read_version=read_version,
+            effective_platform=effective_platform,
+        )
+    ):
+        return True
     path = Path(executable)
     parts_lower = [part.lower() for part in path.parts]
     if any(part in rule.reject_path_parts for part in parts_lower):
@@ -738,6 +910,22 @@ def uses_background_watch(
         and host.name != "antigravity"
         and host.name in WATCH_CLI_RULES
         and watch_supported(host.name)
+    )
+
+
+def uses_agy_background_wait(
+    host: Host,
+    *,
+    t3_active: bool = False,
+    watch_supported: Callable[[str], bool] = watch_host_cli_supported,
+    agy_config: Callable[[], AgyWaitConfig] = read_agy_wait_config,
+) -> bool:
+    """Whether this non-T3 Antigravity host backgrounds MCP `wait` via config (ADR-0114)."""
+    return (
+        not t3_active
+        and host.name == "antigravity"
+        and watch_supported("antigravity")
+        and agy_config().background_always
     )
 
 
@@ -924,7 +1112,12 @@ def _host_wait_guidance(
             return CLAUDE_LONG_WAIT_AGAIN if again else CLAUDE_LONG_WAIT_NEXT
         return WAIT_AGAIN if again else WAIT_NEXT
     if host.name == "antigravity":
-        if not t3_active and watch_supported("antigravity") and agy_config().background_always:
+        if uses_agy_background_wait(
+            host,
+            t3_active=t3_active,
+            watch_supported=watch_supported,
+            agy_config=agy_config,
+        ):
             return AGY_WAIT_AGAIN if again else AGY_WAIT_NEXT
         return WAIT_AGAIN if again else WAIT_NEXT
     if host.name is not None and uses_background_watch(
