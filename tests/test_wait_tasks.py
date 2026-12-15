@@ -806,7 +806,8 @@ async def test_dispatch_wait_does_not_ask_for_a_wait_another_task_covers(
         second.touch()
         late = (await _completed(client, second_task))["result"]["structuredContent"]
         assert "next" not in late
-        # Without a task that covers it, the receipt still asks for a wait.
+        # Without a task that covers it, the receipt asks for a plain wait because this batch
+        # itself finished and only an unrelated task remains in the inbox (ADR-0007 2026-12-15).
         third, fourth = tmp_path / "third", tmp_path / "fourth"
         await client.call_tool("start_agent", _wait_args(tmp_path, third))
         await client.call_tool(
@@ -815,9 +816,112 @@ async def test_dispatch_wait_does_not_ask_for_a_wait_another_task_covers(
         )
         third.touch()
         alone = (await _completed(client, tasks.created[-1]["taskId"]))["result"]
-        # The receipt keeps the next wait gathering the batch.
-        assert alone["structuredContent"]["next"] == f"{TASK_WAIT_AGAIN} {GATHER_NOTE}"
+        assert alone["structuredContent"]["next"] == TASK_WAIT_AGAIN
         fourth.touch()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_wait_keeps_gather_only_when_pending_is_batch_only(
+    tmp_path: Path,
+) -> None:
+    tasks = _Tasks()
+    first, second = tmp_path / "first", tmp_path / "second"
+    async with _client(tasks) as client:
+        await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {"provider": "claude", "prompt": f"WAIT:{first}"},
+                    {"provider": "claude", "prompt": f"WAIT:{second}"},
+                ],
+                "cwd": str(tmp_path),
+                "wait": True,
+            },
+        )
+        first.write_text("FAIL")
+        batch_only = (await _completed(client, tasks.created[-1]["taskId"]))["result"]
+        assert batch_only["structuredContent"]["next"] == f"{TASK_WAIT_AGAIN} {GATHER_NOTE}"
+        second.touch()
+        await client.call_tool("wait", {})
+        await _completed(client, tasks.created[-1]["taskId"])
+
+        third, fourth, unrelated = tmp_path / "third", tmp_path / "fourth", tmp_path / "unrelated"
+        await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"provider": "claude", "prompt": f"WAIT:{unrelated}"}],
+                "cwd": str(tmp_path),
+            },
+        )
+        await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {"provider": "claude", "prompt": f"WAIT:{third}"},
+                    {"provider": "claude", "prompt": f"WAIT:{fourth}"},
+                ],
+                "cwd": str(tmp_path),
+                "wait": True,
+            },
+        )
+        third.write_text("FAIL")
+        mixed = (await _completed(client, tasks.created[-1]["taskId"]))["result"]
+        assert mixed["structuredContent"]["next"] == TASK_WAIT_AGAIN
+        fourth.touch()
+        unrelated.touch()
+
+
+@pytest.mark.asyncio
+async def test_watch_host_start_agent_wait_true_returns_gather_watch_without_blocking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _grok_only(name: str) -> bool:
+        return name == "grok"
+
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("grok", "env"))
+    monkeypatch.setattr(mcp_runtime, "watch_host_cli_supported", _grok_only)
+    first, second, unrelated = tmp_path / "first", tmp_path / "second", tmp_path / "unrelated"
+    async with _client() as client:
+        # Pure batch on a verified watch host: returns immediately with `--gather` watch command.
+        batch = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {"provider": "claude", "prompt": f"WAIT:{first}"},
+                    {"provider": "claude", "prompt": f"WAIT:{second}"},
+                ],
+                "cwd": str(tmp_path),
+                "manager_session_id": "boss-watch",
+                "wait": True,
+            },
+        )
+        batch_data = batch.structured_content
+        assert batch_data is not None
+        assert "wait" not in batch_data
+        assert "--gather" in batch_data["next"]
+        assert "wait(wait_seconds=0, gather=true)" in batch_data["next"]
+        assert "fall back to a blocking wait(gather=true)" in batch_data["next"]
+
+        # Mixed inbox (first/second still running): next falls back to plain watch without --gather.
+        mixed = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"provider": "claude", "prompt": f"WAIT:{unrelated}"}],
+                "cwd": str(tmp_path),
+                "manager_session_id": "boss-watch",
+                "wait": True,
+            },
+        )
+        mixed_data = mixed.structured_content
+        assert mixed_data is not None
+        assert "wait" not in mixed_data
+        assert "agentnave.inbox_watch" in mixed_data["next"]
+        assert "--gather" not in mixed_data["next"]
+        assert "call inbox wait(wait_seconds=0) with" in mixed_data["next"]
+
+        first.touch()
+        second.touch()
+        unrelated.touch()
 
 
 @pytest.mark.asyncio

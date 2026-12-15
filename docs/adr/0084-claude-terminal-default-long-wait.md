@@ -10,7 +10,7 @@ ADR-0077 让 1500 秒窗口只在显式传 `wait_seconds=1500` 时生效，省�
 
 因此在 ADR-0082 认定的长等待会话（宿主是 Claude Code 且入口为 `cli`）里，`wait` 省略 `wait_seconds` 时等待 1500 秒；显式传 `270` 仍是 270 秒，`0` 不变。其他宿主，以及 Claude Code 桌面 App、VS Code、`-p`/SDK 和读不到入口的情况，省略时仍是 270 秒。
 
-`start_agent(wait=true)` 与 `run_round` 的派发后先等保持 270 秒：它们的用途是让短任务当场拿到结果，没拿到时回执仍指向 `wait`。
+`start_agent(wait=true)` 与 `run_round` 的派发后先等保持 270 秒：`start_agent(wait=true)` 用于一次派齐后即刻等齐本批（支持 MCP Tasks 时按 ADR-0131 转为等待任务），窗口到期或提前返回时由回执 `next` 指向 `wait`。
 
 考虑过的做法：
 - 默认不变，只在 `wait_elapsed` 回执里提示改传 1500。没有采用，因为仍依赖 boss 照做，而第一次等待已经按 270 秒过去了。

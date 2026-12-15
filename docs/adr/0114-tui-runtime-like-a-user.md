@@ -24,6 +24,7 @@
 - 2026-12-14 修订（二）：第 3 节沿现有 `inbox_watch` 自唤醒路径新增两处经本机实测确认的交互入口——CodeBuddy 交互 CLI（`>= 2.190.0`，`Bash(run_in_background=true)`）与 DeepSeek Harness macOS 桌面主入口（`>= 0.2.2-rc.1`，`bash(run_in_background=true)`，不调 `job_output`）；严格排除 T3、转接、非交互／一次性、子代理、禁后台／禁通知与不确定环境，指引只在工具确认成功挂后台后结束回合，否则走前台保底等待或立即收取，不改变任何权限设置。Hermes 经本机核实 `hermes chat --cli` 亦走共享 gateway（AGN 为 gateway 子进程，无法判别前端且未直连交互终端），暂不接入自唤醒分支，保留通用前台 `wait`。
 - 2026-12-14 修订（三）：第 3 节等待命令互斥改为真只读——仅在服务生成监听命令时按 `(pid, boss_key)` 尽力预建固定零字节锁文件（`inbox/.watch-<pid>-<token>.lock`，进程存活期内复用同一 inode，不增常驻内存状态，建锁失败不影响快照发布；空闲与服务退出时回收），POSIX 上 `inbox_watch` 只读打开并加 `flock(LOCK_EX | LOCK_NB)`，绝不在数据根或工作区新建、写入或删除文件；缺锁、权限拒绝或无法查询服务进程启动时间（`EPERM`/`EACCES`）时返回 `watch_unavailable`，指引 boss 退回普通阻塞 `wait`，不误判 `all_done` 或 `service_gone`；Windows 保持原语义。
 - 2026-12-14 修订（四）：第 4 节等待提醒改为按单个后台任务独立计时、阈值由 30 分钟缩短为 6 分钟（与 [ADR-0116](0116-progress-stall-reminder.md) 的无进展提醒对齐）：插话等短暂离开等待或其它后台任务结束都不清零仍挂着的任务的计时，同一任务只提醒一次，同轮新出现的任务挂满阈值可再提醒一次；仍按 [ADR-0049](0049-service-initiated-termination.md) 到限只提醒、不强杀。只剩后台任务时运行态回执透出 `only_background`、`background_tasks`、`background_waiting_ms` 与脱敏、有界的已写答复预览 `background_reply`；派发说明补一句：后台工作结束会自动通知，不要写轮询／睡眠脚本盯另一个后台任务，收尾前停掉自己启动且不再需要的后台命令。第 3 节 `inbox_watch` 增加可选 `--gather`（整批等齐，判据见 [ADR-0007](0007-wait-any-ready-subset.md) 2026-12-14 修订），收件箱快照补上未读组员提问与打分任务（在途计数与终态项），托盘读取的字段不变。
+- 2026-12-15 修订：第 3 节带 `--gather` 的 `inbox_watch` 回执在收件提示中改为引导调用 `wait(wait_seconds=0, gather=true)`，并将后台启动失败／`watch_unavailable` 的回退提示同步补齐为 `wait(gather=true)`（同时补齐 Grok 的后台启动失败回退提示）；非 T3 且核验通过的后台监听宿主（Grok CLI、CodeBuddy 交互 CLI、macOS DeepSeek 桌面版）上，`start_agent(wait=true)`／`start_bot(wait=true)` 不在前台阻塞 270 秒，直接返回派发回执并通过 `next` 给出后台监听命令（收件箱未交付项仅本批时带 `--gather`，混跑时回退普通监听；等待期间若插话新派任务，因共用单 boss 监听锁，并入本次全收件箱监听，不新增批次分组状态）。
 
 ## 背景
 
@@ -85,7 +86,7 @@ ADR-0113 之后 AgentNave 回到以 MCP 编排为主。用户提出四个问题�
 - 服务在快照里为每个 boss 记三个数：在途工作数（任务、会议轮次与打分任务）、事件序号（有新事件就递增，含未读组员提问与打分终态）、已交付序号（`wait` 交出就绪项时推进）。在途数大于 0 时保留快照文件；`start_agent`、`run_round`、`wait` 返回前同步刷新快照，不留异步窗口；仅在服务生成监听命令时按 `(pid, boss_key)` 尽力准备固定零字节锁文件 `inbox/.watch-<pid>-<token>.lock`（复用同一 inode，建锁失败不阻塞快照；空闲与服务退出时回收）。
 - 命令只读快照、按路径重读（发布方原子替换文件），在 POSIX 上对固定锁文件以只读方式（`O_RDONLY | O_NOFOLLOW`）加 `flock(LOCK_EX | LOCK_NB)`，绝不在数据根或工作区新建、写入、删除任何文件（Windows 保留原锁语义），不建 MCP 连接、不收取。退出并打印一行不含正文的原因：
   - `ready`：事件序号大于已交付序号，且 boss 没有正在阻塞的 `wait`；未收的终态优先于在途数归零。
-  - 带 `--gather` 时（`wait(gather=true)` 的回执给出）：未交付的待答弹框、组员提问、阻塞、待审、席位丢失或异常失败终态（任务 `failed`／`blocked`、轮次 `failed`、打分 `error`）立即 `ready`；只有正常终态时等在途数归零再 `ready`，没有未交付项则 `all_done`。
+  - 带 `--gather` 时（`wait(gather=true)` 与后台监听宿主上的 `start_agent(wait=true)`／`start_bot(wait=true)` 回执给出）：未交付的待答弹框、组员提问、阻塞、待审、席位丢失或异常失败终态（任务 `failed`／`blocked`、轮次 `failed`、打分 `error`）立即 `ready`；只有正常终态时等在途数归零再 `ready`，没有未交付项则 `all_done`。对应回执提示用 `wait(wait_seconds=0, gather=true)` 收件，确保提前唤醒后若仍有在途工作，下一条监听命令继续带 `--gather`；后台启动失败或 `watch_unavailable` 时回退到阻塞 `wait(gather=true)`。
   - `all_done`：服务确认存活、在途数为 0 且没有未交付事件。
   - `service_gone`：服务实例不在了（进程已退出或启动时间不匹配／PID 重用）。
   - `expired`：窗口到期（初值 2 小时，只防孤儿进程）。

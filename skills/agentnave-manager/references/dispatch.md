@@ -1,6 +1,6 @@
 # 派发参数
 
-`start_agent` 始终用 `tasks` 数组。每项在自己的 `cwd` 执行，省略时用调用共用的 `cwd`。`title`、`manager_session_id`、`manager_model` 和 `wait` 写在数组外。多项调用除续接外各项字段与单项相同，结果按原顺序逐项返回，决策模型档的选位见[决策模型档](decision.md)。`wait=true` 最多等 270 秒。
+`start_agent` 始终用 `tasks` 数组。每项在自己的 `cwd` 执行，省略时用调用共用的 `cwd`。`title`、`manager_session_id`、`manager_model` 和 `wait` 写在数组外。多项调用除续接外各项字段与单项相同，结果按原顺序逐项返回，决策模型档的选位见[决策模型档](decision.md)。`wait=true` 在全部任务启动后立即等齐本批（最多等 270 秒；支持 MCP Tasks 时按 ADR-0131 转为等待任务；已核实后台 `inbox_watch` 的非 T3 宿主不阻塞前台，直接返回派发回执并由 `next` 给出后台监听命令；有任一任务未启动时不等）；在仅对 `wait` 后台化的 Antigravity、先派后干别的或分次混派时，用 `wait=false` 后配 `wait(gather=true)`。
 
 - **指定组员**。`seat` 取 `list_members` 的工位或评审槽位，`role` 是展示标签。`role` 最多 40 个字符，不能有控制字符或换行。批内或单项传 `bot`（员工 `id` 或唯一显示名）时固定专业员工身份，不可与 `session_id`、`conversation_id`、`provider`、`account`、`provider_options` 或评审槽位同传；决策模型档省略 `seat` 或传 `seat="auto"` 时由服务为该员工选本机工位。点名 `provider`、`provider_options` 或 Claude 的命名 `account` 时，按[点名与冷却](models.md)查允许值。未点名的模型、推理档与权限沿用 App 设置。
 - **续接与归档**。单项用原生 `session_id` 续接，同一工作区的旧线程可继承目录和组员。重传本轮 `access`。未知会话需指定 `provider` 和 `cwd`。`conversation_id` 将新线程归入当前工作区的已有任务会话。

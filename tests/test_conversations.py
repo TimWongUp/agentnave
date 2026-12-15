@@ -44,7 +44,6 @@ from agentnave.store import (
     TaskRecord,
 )
 from agentnave.task_start import check_session_account
-from agentnave.wait_guidance import GATHER_NOTE
 
 
 @pytest.fixture(autouse=True)
@@ -529,7 +528,8 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
         assert (await _call(client, "wait", {"manager_session_id": "c"}))[
             "reason"
         ] == "nothing_pending"
-        # Same chat still has sleeping pending, so wait=True still steers back to wait.
+        # Same chat still has sleeping pending, so wait=True steers back to a plain wait
+        # (this batch already finished; ADR-0007 2026-12-15).
         still_pending = await _call(
             client,
             "start_agent",
@@ -537,7 +537,7 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
         )
         assert (
             cast(dict[str, object], still_pending["wait"])["all_finished"] is True
-            and still_pending["next"] == f"{mcp_runtime.WAIT_AGAIN} {GATHER_NOTE}"
+            and still_pending["next"] == mcp_runtime.WAIT_AGAIN
         )
         cancelled = await _cancel(client, sleeping["invocation_id"])
         assert cancelled["status"] == "cancelled"

@@ -98,16 +98,19 @@ async def deliver_gathered(
     if unreceived := _unreceived(conversations, manager_session_id):
         receipt["unreceived"] = unreceived
     invocation_ids, round_ids = conversations.inbox(manager_session_id)
-    pending = {*waited["pending_ids"], *invocation_ids, *round_ids}
+    inbox_key = conversations.inbox_key(manager_session_id)
+    score_ids = ctx.request_context.lifespan_context.scores.inbox(inbox_key)
+    pending = {*waited["pending_ids"], *invocation_ids, *round_ids, *score_ids}
     watched = ctx.request_context.lifespan_context.wait_tasks.watched(
-        conversations.inbox_key(manager_session_id), conversations.inbox_key, besides=besides
+        inbox_key, conversations.inbox_key, besides=besides
     )
     if watched is not None and pending - watched:
+        batch_only = bool(waited["pending_ids"]) and pending <= set(waited["pending_ids"])
         receipt["next"] = runtime.wait_guidance(
             again=True,
             ctx=ctx,
             boss_key=conversations.boss_key_of(manager_session_id),
-            gather=True,
+            gather=batch_only,
         )
     elif pending:  # other background waits deliver the rest
         receipt["next"] = runtime.already_waiting_next()
@@ -143,6 +146,26 @@ async def wait_for_handles(
         arguments = WaitArguments(handles, True, None, manager_session_id, None, gather=True)
         request.task = start_wait_task(ctx, arguments, receipt=dict(payload))
         return
+    if runtime.uses_background_watch():
+        conversations = _conversations(ctx)
+        boss_key = conversations.boss_key_of(manager_session_id)
+        if boss_key is not None:
+            # Verified watch hosts self-wake via background `inbox_watch`, so do not block
+            # foreground for 270s (ADR-0064 / ADR-0114 2026-12-15 revision).
+            ctx.request_context.lifespan_context.refresh_inbox()
+            if unreceived := _unreceived(conversations, manager_session_id):
+                payload["unreceived"] = unreceived
+            invocation_ids, round_ids = conversations.inbox(manager_session_id)
+            inbox_key = conversations.inbox_key(manager_session_id)
+            score_ids = ctx.request_context.lifespan_context.scores.inbox(inbox_key)
+            pending = {*handles, *invocation_ids, *round_ids, *score_ids}
+            batch_only = bool(handles) and pending <= set(handles)
+            payload["next"] = runtime.wait_guidance(
+                ctx=ctx,
+                boss_key=boss_key,
+                gather=batch_only,
+            )
+            return
     await until_gathered(handles, manager_session_id, ctx, runtime.WAIT_SECONDS)
     with anyio.CancelScope(shield=True):  # receiving consumes: finish it once begun
         waited = await gather_wait(handles, manager_session_id, ctx)

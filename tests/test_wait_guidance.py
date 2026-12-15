@@ -507,8 +507,11 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
     )
     assert grok_again.startswith("Still pending:")
     assert "block_until_ms: 0" in grok_again
+    assert "call inbox wait(wait_seconds=0) with" in grok_again
+    assert "fall back to a blocking wait instead of ending your turn." in grok_again
 
-    # A gather wait keeps gathering: the watch command carries --gather, tool waits the note.
+    # A gather wait keeps gathering: the watch command carries --gather, collects with
+    # gather=true, and falls back to blocking wait(gather=true) when backgrounding fails.
     grok_gather = wait_guidance.build_wait_guidance(
         grok,
         root=tmp_path,
@@ -520,7 +523,28 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
         gather=True,
     )
     assert "s-boss --gather" in grok_gather
+    assert "call inbox wait(wait_seconds=0, gather=true) with" in grok_gather
+    assert grok_gather.count("fall back to a blocking wait(gather=true)") == 2
     assert wait_guidance.GATHER_NOTE not in grok_gather
+    codebuddy_gather = wait_guidance.build_wait_guidance(
+        Host("codebuddy", "env"),
+        root=tmp_path,
+        pid=42,
+        started_at=1700000000.25,
+        boss_key="s-boss",
+        watch_supported=_watch_all,
+        gather=True,
+    )
+    assert codebuddy_gather.count("fall back to a blocking wait(gather=true)") == 2
+    assert wait_guidance.uses_background_watch(grok, watch_supported=_watch_all) is True
+    assert (
+        wait_guidance.uses_background_watch(grok, t3_active=True, watch_supported=_watch_all)
+        is False
+    )
+    assert (
+        wait_guidance.uses_background_watch(Host("antigravity", "env"), watch_supported=_watch_all)
+        is False
+    )
     codex_gather = wait_guidance.build_wait_guidance(
         Host("codex", "env"), root=tmp_path, pid=1, started_at=1.0, again=True, gather=True
     )
