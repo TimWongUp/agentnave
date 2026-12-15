@@ -399,6 +399,26 @@ def test_read_agy_wait_config_falls_back_when_modified_after_host_start(tmp_path
     assert removed_override == wait_guidance.AgyWaitConfig(
         background_always=True, long_timeout_ready=False
     )
+    # Keeping the workspace config file but removing its `agentnave` entry also fails closed.
+    ws_cfg.write_text(json.dumps({"mcpServers": {"other": {}}}), encoding="utf-8")
+    os.utime(ws_cfg, (started_before_delete + 10.0, started_before_delete + 10.0))
+    os.utime(ws_dir, (started_before_delete - 20.0, started_before_delete - 20.0))
+    stripped_entry = wait_guidance.read_agy_wait_config(
+        env, cwd=workspace, host_started_at=started_before_delete
+    )
+    assert stripped_entry == wait_guidance.AgyWaitConfig(
+        background_always=True, long_timeout_ready=False
+    )
+    # Deleting the entire `.gemini` override directory updates the workspace root mtime and fails closed.
+    ws_cfg.unlink()
+    ws_dir.rmdir()
+    os.utime(workspace, (started_before_delete + 10.0, started_before_delete + 10.0))
+    removed_dir = wait_guidance.read_agy_wait_config(
+        env, cwd=workspace, host_started_at=started_before_delete
+    )
+    assert removed_dir == wait_guidance.AgyWaitConfig(
+        background_always=True, long_timeout_ready=False
+    )
 
 
 def test_probe_watch_host_cli_grok_rules_and_versioned_binary() -> None:

@@ -404,17 +404,21 @@ def _antigravity_host_process_state(
         return True, None
 
 
-def _higher_override_dir_changed_after(higher_paths: Sequence[Path], started: float) -> bool:
-    """Detect whether a higher-precedence config directory changed after host startup (for example,
-    a workspace override `mcp_config.json` was removed after the host loaded it)."""
+def _higher_override_changed_after(higher_paths: Sequence[Path], started: float) -> bool:
+    """Detect whether a higher-precedence config file or its directory changed after host startup
+    (removing the `agentnave` entry, deleting `mcp_config.json`, or removing `.gemini`/`.agents`)."""
     for path in higher_paths:
+        target: Path | None = None
         if path.exists():
-            continue
-        parent = path.parent
-        if not parent.exists():
+            target = path
+        elif path.parent.exists():
+            target = path.parent
+        elif path.parent.parent.exists():
+            target = path.parent.parent
+        if target is None:
             continue
         try:
-            if parent.stat().st_mtime > started:
+            if target.stat().st_mtime > started:
                 return True
         except OSError:
             return True
@@ -503,7 +507,7 @@ def read_agy_wait_config(
                 except OSError:
                     timeout_ok = False
                 else:
-                    if config_mtime > started or _higher_override_dir_changed_after(
+                    if config_mtime > started or _higher_override_changed_after(
                         paths[effective_index + 1 :], started
                     ):
                         timeout_ok = False
