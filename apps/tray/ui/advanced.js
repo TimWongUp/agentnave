@@ -547,7 +547,7 @@
         el("span", { className: "s-label" }, file.readers.join(AN.L("、", ", "))),
         el("div", { className: "s-control" },
           el("code", { className: "s-value is-mono rule-file-path", title: file.path }, file.path),
-          state && el("span", { className: `rule-state ${state[0]}` }, state[1]),
+          state && el("span", { className: `rule-state ${state[0]}`, title: state[1] }, state[1]),
           ruleOpenError?.path === file.path && el("span", { className: "rule-state failed", title: ruleOpenError.message }, ruleOpenError.message),
           file.exists
             ? el("button", { type: "button", onClick: () => openRuleFile(file) }, AN.L("打开", "Open"))

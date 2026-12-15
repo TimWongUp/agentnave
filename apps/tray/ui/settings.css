@@ -332,7 +332,7 @@ dialog.account-login > h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650;
 .s-row.rule-file-row > .s-control { flex-wrap: nowrap; justify-content: space-between; gap: 10px; }
 .rule-file-path { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .s-row.rule-file-row > .s-control > :not(.rule-file-path) { flex: none; white-space: nowrap; }
-.s-row.rule-file-row .rule-state { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.s-row.rule-file-row > .s-control > .rule-state { flex: 0 1 auto; min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .rule-state { font-size: 12px; color: var(--muted); }
 .rule-state.written { color: var(--run); }
 .rule-state.failed { color: var(--warn); }
@@ -353,7 +353,7 @@ dialog.account-login > h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650;
   .account-detail-input { max-width: none; }
   .s-row.rule-file-row > .s-control { flex-wrap: wrap; gap: 6px 10px; }
   .rule-file-path { flex: 1 1 100%; }
-  .s-row.rule-file-row .rule-state { max-width: none; white-space: normal; }
+  .s-row.rule-file-row > .s-control > .rule-state { flex: 1 1 auto; min-width: 0; max-width: none; white-space: normal; overflow-wrap: anywhere; }
 }
 
 /* 角色形象: one card per model family. */

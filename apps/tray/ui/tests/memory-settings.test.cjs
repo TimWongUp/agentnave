@@ -244,6 +244,84 @@ test("memory-settings shows memory_error while keeping controls fixable", async 
   assert.equal(notice.textContent, "已保存");
 });
 
+test("memory-settings restores chip focus after busy disabled redraw cycle completes", async () => {
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const body = { tagName: "BODY" };
+  const doc = { hidden: false, body, activeElement: body, addEventListener() {} };
+  const focused = [];
+  root.contains = (node) => root.findAll((n) => n === node).length > 0;
+  root.querySelector = (selector) => {
+    const m = /^\[data-focus-key="(.+)"\]$/.exec(selector);
+    if (!m) return null;
+    const hit = root.findAll((n) => n.attrs["data-focus-key"] === m[1])[0] || null;
+    if (hit && !hit.focus) {
+      hit.focus = () => {
+        if (hit.disabled) return;
+        doc.activeElement = hit;
+        focused.push({ key: hit.attrs["data-focus-key"], disabled: hit.disabled });
+      };
+    }
+    return hit;
+  };
+
+  let resolvePost;
+  let state = {
+    root: "/Users/me/.agentnave-bots",
+    configured_root: null,
+    apps: { claude: true, codex: false },
+    bosses: [
+      { keys: ["claude"], labels: ["Claude Code"], ids: ["claude"], mark: "claude", enabled: true },
+      { keys: ["codex"], labels: ["Codex"], ids: ["codex"], mark: "codex", enabled: false },
+    ],
+    error: null,
+    memory_error: null,
+  };
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-settings" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      load: async () => structuredClone(state),
+      post: () => new Promise((resolve) => {
+        resolvePost = () => {
+          state = { ...state, apps: { claude: false, codex: false }, bosses: [{ ...state.bosses[0], enabled: false }, state.bosses[1]] };
+          resolve({ saved: true });
+        };
+      }),
+    },
+    document: doc,
+    addEventListener() {},
+    window: {},
+  });
+
+  vm.runInContext(readFileSync(`${__dirname}/../memory-settings.js`, "utf8"), context);
+  await context.window.AgentNaveMemorySettings.load();
+
+  const claudeChip = root.findAll((n) => n.attrs["data-focus-key"] === "boss/claude")[0];
+  doc.activeElement = claudeChip;
+  // Simulate browser dropping activeElement to body when replaceChildren removes/disables the focused chip.
+  const origReplace = root.replaceChildren.bind(root);
+  root.replaceChildren = (...kids) => {
+    origReplace(...kids);
+    if (doc.activeElement !== body && !root.contains(doc.activeElement)) doc.activeElement = body;
+  };
+
+  claudeChip.listeners.click[0]();
+  // During busy=true, rebuilt chip is disabled so focus cannot be acquired yet.
+  assert.equal(root.findAll((n) => n.attrs["data-focus-key"] === "boss/claude")[0].disabled, true);
+  assert.equal(doc.activeElement, body);
+  assert.equal(focused.length, 0);
+
+  resolvePost();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+
+  const rebuilt = root.findAll((n) => n.attrs["data-focus-key"] === "boss/claude")[0];
+  assert.equal(rebuilt.disabled, false);
+  assert.equal(doc.activeElement, rebuilt);
+  assert.deepEqual(focused, [{ key: "boss/claude", disabled: false }]);
+});
+
 test("memory-settings folds unowned legacy clean-account permissions beside the folders", async () => {
   const root = h("div"), notice = h("div"), pane = h("section");
   const context = vm.createContext({

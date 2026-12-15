@@ -609,9 +609,16 @@ test("settings layout wraps row segment controls and anchors label/title tooltip
 test("compact switch rows and rule-file-row styles keep controls aligned without CSP violations", () => {
   const layoutCss = readFileSync(`${__dirname}/../settings-layout.css`, "utf8");
   const settingsCss = readFileSync(`${__dirname}/../settings.css`, "utf8");
+  const advancedJs = readFileSync(`${__dirname}/../advanced.js`, "utf8");
   assert.match(layoutCss, /\.s-row\.is-compact\s*\{[^}]*min-height:\s*44px;/);
-  assert.match(settingsCss, /\.rule-file-row\s*\{[^}]*min-height:\s*40px;/);
+  assert.match(settingsCss, /\.s-row\.rule-file-row\s*\{[^}]*min-height:\s*40px;/);
   assert.match(settingsCss, /\.rule-file-path\s*\{[^}]*text-overflow:\s*ellipsis;\s*white-space:\s*nowrap;/);
+  assert.match(settingsCss, /\.s-row\.rule-file-row\s*>\s*\.s-control\s*>\s*\.rule-state\s*\{[^}]*flex:\s*0 1 auto;/);
+  assert.match(
+    settingsCss,
+    /@media\s*\(max-width:\s*600px\)[\s\S]*\.s-row\.rule-file-row\s*>\s*\.s-control\s*>\s*\.rule-state\s*\{[^}]*white-space:\s*normal;\s*overflow-wrap:\s*anywhere;/,
+  );
+  assert.match(advancedJs, /className:\s*`rule-state \$\{state\[0\]\}`,\s*title:\s*state\[1\]/);
   assert.match(settingsCss, /\.s-row\s*>\s*\.memory-root-control\s*\{\s*width:\s*100%;\s*\}/);
   assert.doesNotMatch(settingsCss, /\.memory-boss-(row|label)/);
 

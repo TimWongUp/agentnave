@@ -7,6 +7,7 @@
   let busy = false;
   let loadSeq = 0;
   let permsOpen = false; // redraws replace the fold, so remember whether it was opened
+  let pendingFocusKey = null; // survive busy=true disabled redraws so keyboard focus returns to the toggled chip
 
   function say(text, bad = false) {
     const notice = $("notice");
@@ -20,8 +21,10 @@
     return apps && typeof apps === "object" ? { ...apps } : {};
   }
 
-  async function saveApps(nextApps) {
+  async function saveApps(nextApps, focusKey = null) {
     if (busy || !memoryData || memoryData.error) return false;
+    const activeKey = typeof document !== "undefined" ? document.activeElement?.dataset?.focusKey : null;
+    pendingFocusKey = focusKey || activeKey || null;
     busy = true;
     render();
     try {
@@ -194,7 +197,7 @@
         for (const key of keys) {
           nextApps[key] = next;
         }
-        void saveApps(nextApps);
+        void saveApps(nextApps, focusKey);
       });
       return chip;
     });
@@ -217,7 +220,8 @@
 
   function render() {
     if (!root || !memoryData) return;
-    const focusKey = typeof document !== "undefined" ? document.activeElement?.dataset?.focusKey : null;
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    const focusKey = activeEl?.dataset?.focusKey || null;
     const disabled = busy || Boolean(memoryData.error);
     const bosses = Array.isArray(memoryData?.bosses) ? memoryData.bosses : [];
     const enabledCount = bosses.filter((boss) => Boolean(boss.enabled)).length;
@@ -236,10 +240,14 @@
         h("div.s-card", {}, ...renderBossRows(disabled)),
       ),
     );
-    if (focusKey && typeof root.querySelector === "function") {
+    const canRestorePending = !disabled && pendingFocusKey
+      && (!activeEl || activeEl === document?.body || root.contains?.(activeEl));
+    const restoreKey = focusKey || (canRestorePending ? pendingFocusKey : null);
+    if (!disabled) pendingFocusKey = null;
+    if (!disabled && restoreKey && typeof root.querySelector === "function") {
       const esc = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-        ? CSS.escape(focusKey)
-        : focusKey.replace(/["\\]/g, "\\$&");
+        ? CSS.escape(restoreKey)
+        : restoreKey.replace(/["\\]/g, "\\$&");
       root.querySelector(`[data-focus-key="${esc}"]`)?.focus({ preventScroll: true });
     }
   }
