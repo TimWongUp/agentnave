@@ -928,3 +928,47 @@ def test_split_on_demand_page_preserves_lines_ownership_and_supports_undo(
     owned_after = read_owned_lines(data)
     assert line_hash(dream_line) in owned_after.get("environment.md", set())
     assert "environment/macos.md" not in owned_after
+
+
+def test_landed_manifest_written_before_memory_file(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tray watcher may poll mid-run; manifest must exist BEFORE memory file is written."""
+    import agentnave.general_dream as gd
+
+    src = _session(
+        tmp_path,
+        "manifest-order",
+        [_event("user", "本机安装了新工具 Foo", "2026-12-14T10:00:00+08:00")],
+    )
+
+    observed_manifests: list[list[str]] = []
+    orig_write_file = gd.write_file
+
+    def spy_write_file(path: Path, content: bytes) -> None:
+        if path == memory / "work.md":
+            mdir = data / "dreams" / "landed-manifests"
+            observed_manifests.append(sorted(p.name for p in mdir.glob("*.json")))
+        orig_write_file(path, content)
+
+    monkeypatch.setattr(gd, "write_file", spy_write_file)
+
+    plan = _plan(data, memory, [_source(src)])
+    res = _run(
+        plan,
+        _reply(
+            ["新增工具 Foo"],
+            [
+                {
+                    "action": "add",
+                    "page": "work.md",
+                    "new_text": "- 本机安装了新工具 Foo [2026-12-14]",
+                    "stated": False,
+                    "refs": ["S1#1"],
+                    "reason": "新客观事实",
+                }
+            ],
+        ),
+    )
+    assert res.status == "completed"
+    assert observed_manifests == [[f"{res.run_id}.json"]]

@@ -542,6 +542,7 @@ class DreamPlan:
     alerts: list[str] = field(default_factory=lambda: [])
     deferred: int = 0
     failures: list[str] = field(default_factory=lambda: [])
+    manifest_seq: int = 0
 
     @property
     def ready(self) -> bool:
@@ -1130,10 +1131,33 @@ def _apply_ops(text: str, ops: Sequence[_Op]) -> tuple[str, list[str], list[str]
     return "\n".join(lines) + "\n", added, removed
 
 
+def _prewrite_manifest(plan: DreamPlan, changes: Sequence[Mapping[str, object]]) -> Path:
+    """Write the landed manifest BEFORE touching memory files so the tray watcher never races."""
+    seq = plan.manifest_seq + 1
+    manifest_id = plan.run_id if seq == 1 else f"{plan.run_id}-{seq}"
+    path = write_landed_manifest(
+        plan.data_root,
+        plan.run_id,
+        _iso(plan.started),
+        changes,
+        manifest_id=manifest_id,
+        by=f"dream:{plan.run_id}",
+    )
+    plan.manifest_seq = seq
+    return path
+
+
 def _land_page(plan: DreamPlan, page: str, before: str, ops: Sequence[_Op]) -> None:
     after, added, removed = _apply_ops(before, ops)
     target = resolve_within_dir(plan.memory_root, page)
-    write_file(target, after.encode("utf-8"))
+    manifest_path = _prewrite_manifest(plan, [{"file": page, "added": added, "removed": removed}])
+    try:
+        write_file(target, after.encode("utf-8"))
+    except BaseException:
+        with suppress(OSError):
+            manifest_path.unlink(missing_ok=True)
+        plan.manifest_seq = max(0, plan.manifest_seq - 1)
+        raise
     entry = plan.files.setdefault(page, {"before": text_sha(before), "after": ""})
     entry["after"] = text_sha(after)
     landed = plan.landed.setdefault(page, {"added": [], "removed": []})
@@ -1234,9 +1258,31 @@ def _land_split(plan: DreamPlan, op: _Op, snapshot: Mapping[str, str]) -> bool:
         page_before, op.split_lines, slug, description
     )
     sub_after, sub_added, created = _apply_split_to_subpage(sub_before, moved_lines, description)
-    sub_target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    write_file(sub_target, sub_after.encode("utf-8"))
-    write_file(page_target, page_after.encode("utf-8"))
+    page_removed_m = list(moved_lines)
+    page_added_m: list[str] = []
+    if prev_index_line is not None and prev_index_line != index_line:
+        page_removed_m.append(prev_index_line)
+    if prev_index_line != index_line:
+        page_added_m.append(index_line)
+    sub_added_m = (
+        [line for line in sub_after.splitlines() if line.strip()] if created else sub_added
+    )
+    manifest_path = _prewrite_manifest(
+        plan,
+        [
+            {"file": subpage, "added": sub_added_m, "removed": []},
+            {"file": op.page, "added": page_added_m, "removed": page_removed_m},
+        ],
+    )
+    try:
+        sub_target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_file(sub_target, sub_after.encode("utf-8"))
+        write_file(page_target, page_after.encode("utf-8"))
+    except BaseException:
+        with suppress(OSError):
+            manifest_path.unlink(missing_ok=True)
+        plan.manifest_seq = max(0, plan.manifest_seq - 1)
+        raise
 
     page_file = plan.files.setdefault(op.page, {"before": text_sha(page_before), "after": ""})
     page_file["after"] = text_sha(page_after)
@@ -1609,7 +1655,7 @@ def finish(
         write_owned_lines(plan.data_root, plan.owned)
         _write_state(plan.data_root, plan.store, when)
         write_run_record(plan.data_root, _run_record(plan, status, text, at))
-        if plan.landed:
+        if plan.landed and plan.manifest_seq == 0:
             write_landed_manifest(
                 plan.data_root,
                 plan.run_id,
@@ -1736,7 +1782,22 @@ def adopt_proposal(
                 del lines[idx]
 
         after = "\n".join(lines) + ("\n" if lines else "")
-        write_file(target, after.encode("utf-8"))
+        when = now if now is not None else datetime.now(UTC)
+        at = _iso(when)
+        manifest_path = write_landed_manifest(
+            data_root,
+            run_id,
+            at,
+            [{"file": page, "added": added, "removed": removed}],
+            manifest_id=f"adopt-{run_id}-{proposal_index}",
+            by=f"dream-adopt:{run_id}",
+        )
+        try:
+            write_file(target, after.encode("utf-8"))
+        except BaseException:
+            with suppress(OSError):
+                manifest_path.unlink(missing_ok=True)
+            raise
 
         owned = read_owned_lines(data_root)
         page_owned = owned.setdefault(page, set())
@@ -1748,16 +1809,6 @@ def adopt_proposal(
         prune_owned_lines(owned, _read_pages(root))
         write_owned_lines(data_root, owned)
 
-        when = now if now is not None else datetime.now(UTC)
-        at = _iso(when)
-        write_landed_manifest(
-            data_root,
-            run_id,
-            at,
-            [{"file": page, "added": added, "removed": removed}],
-            manifest_id=f"adopt-{run_id}-{proposal_index}",
-            by=f"dream-adopt:{run_id}",
-        )
         item["adopted"] = True
         item["adopted_at"] = at
         write_run_record(data_root, record)
@@ -1996,26 +2047,13 @@ def undo_run(
                         sub_owned.discard(h)
                         page_owned.add(h)
 
-        manifest_changes: list[dict[str, object]] = []
-        for page, restored, added, removed, should_delete in planned_writes:
-            target = resolve_within_dir(root, page)
-            if should_delete:
-                target.unlink(missing_ok=True)
-                with suppress(OSError):
-                    target.parent.rmdir()
-            else:
-                write_file(target, cast(str, restored).encode("utf-8"))
-            page_owned = owned.setdefault(page, set())
-            for line in removed:
-                page_owned.discard(line_hash(line))
-            manifest_changes.append({"file": page, "added": added, "removed": removed})
-
-        prune_owned_lines(owned, _read_pages(root))
-        write_owned_lines(data_root, owned)
-
+        manifest_changes: list[dict[str, object]] = [
+            {"file": page, "added": added, "removed": removed}
+            for page, _restored, added, removed, _should_delete in planned_writes
+        ]
         when = now if now is not None else datetime.now(UTC)
         at = _iso(when)
-        write_landed_manifest(
+        manifest_path = write_landed_manifest(
             data_root,
             run_id,
             at,
@@ -2023,6 +2061,26 @@ def undo_run(
             manifest_id=f"undo-{run_id}",
             by=f"dream-undo:{run_id}",
         )
+        try:
+            for page, restored, _added, removed, should_delete in planned_writes:
+                target = resolve_within_dir(root, page)
+                if should_delete:
+                    target.unlink(missing_ok=True)
+                    with suppress(OSError):
+                        target.parent.rmdir()
+                else:
+                    write_file(target, cast(str, restored).encode("utf-8"))
+                page_owned = owned.setdefault(page, set())
+                for line in removed:
+                    page_owned.discard(line_hash(line))
+        except BaseException:
+            with suppress(OSError):
+                manifest_path.unlink(missing_ok=True)
+            raise
+
+        prune_owned_lines(owned, _read_pages(root))
+        write_owned_lines(data_root, owned)
+
         record["undone"] = True
         record["undone_at"] = at
         write_run_record(data_root, record)
