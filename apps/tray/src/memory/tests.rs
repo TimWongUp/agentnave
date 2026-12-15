@@ -928,3 +928,62 @@ fn landed_manifests_attribute_dream_adopt_undo_precisely_without_deleting_manife
     assert!(!claimed.contains_key("old"));
     assert!(claimed.contains_key("fresh"));
 }
+
+#[test]
+fn multi_file_manifest_partial_poll_claims_only_observed_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let home = dir.path().join("home");
+    let root = dir.path().join("memory");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(root.join("environment")).unwrap();
+    write_file(&root.join("environment.md"), "# Env\n- moved\n");
+    write_file(
+        &data.join("settings.json"),
+        &serde_json::to_string(&json!({
+            "version": 1,
+            "memory": { "root": root.to_string_lossy() }
+        }))
+        .unwrap(),
+    );
+    sync_history_now(&data, &home);
+
+    let manifests_dir = data.join("dreams").join("landed-manifests");
+    fs::create_dir_all(&manifests_dir).unwrap();
+    write_file(
+        &manifests_dir.join("run-split.json"),
+        &serde_json::to_string(&json!({
+            "version": 1,
+            "manifest_id": "run-split",
+            "run_id": "run-split",
+            "by": "dream:run-split",
+            "at": crate::time_format::iso(history::now_us()),
+            "changes": [
+                { "file": "environment/macos.md", "added": ["- moved"], "removed": [] },
+                { "file": "environment.md", "added": ["- macos.md — Mac"], "removed": ["- moved"] },
+            ],
+        }))
+        .unwrap(),
+    );
+
+    // Poll 1: only subpage has landed on disk so far.
+    write_file(&root.join("environment/macos.md"), "- moved\n");
+    sync_history_now(&data, &home);
+
+    // Poll 2: parent page lands afterwards — must still be attributed to dream:run-split!
+    write_file(&root.join("environment.md"), "# Env\n- macos.md — Mac\n");
+    sync_history_now(&data, &home);
+
+    let log_path = data.join(history::HISTORY_DIR).join(history::GENERAL_LOG);
+    let entries: Vec<Value> = fs::read_to_string(&log_path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["by"], "dream:run-split");
+    assert_eq!(entries[0]["file"], "environment/macos.md");
+    assert_eq!(entries[1]["by"], "dream:run-split");
+    assert_eq!(entries[1]["file"], "environment.md");
+}

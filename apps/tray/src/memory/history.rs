@@ -374,6 +374,9 @@ pub(crate) fn load_unclaimed_manifests(
             else {
                 continue;
             };
+            if claimed.contains_key(&format!("{manifest_id}::{file}")) {
+                continue;
+            }
             let str_vec = |key: &str| {
                 ch.get(key)
                     .and_then(Value::as_array)
@@ -449,8 +452,13 @@ pub(crate) fn attribute_diffs(
                     added: matched_added,
                     removed: matched_removed,
                 });
+                let claim_key = if manifest.changes.len() > 1 {
+                    format!("{}::{file}", manifest.manifest_id)
+                } else {
+                    manifest.manifest_id.clone()
+                };
                 newly_claimed
-                    .entry(manifest.manifest_id.clone())
+                    .entry(claim_key)
                     .or_insert_with(|| manifest.at.clone().unwrap_or_else(|| now_iso.to_owned()));
             }
         }

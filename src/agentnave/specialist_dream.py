@@ -116,6 +116,7 @@ class _Method(TypedDict):
     evidence: str
     text: str
     section: NotRequired[str]
+    file: NotRequired[str]
 
 
 class _BotProjectsAPI(Protocol):
@@ -347,12 +348,23 @@ def _sha256(data: bytes | None) -> str:
     return hashlib.sha256(data or b"").hexdigest()
 
 
+def _frontmatter_end_index(lines: Sequence[str]) -> int:
+    """Return the first line index after leading YAML frontmatter (`--- ... ---`), or 0."""
+    if len(lines) >= 2 and lines[0].rstrip("\r").strip() == "---":
+        for idx in range(1, len(lines)):
+            if lines[idx].rstrip("\r").strip() == "---":
+                return idx + 1
+    return 0
+
+
 def _parse_method_refs(body: str) -> tuple[MethodRef, ...]:
     """Parse both legacy and natural Markdown methods with 0-based line indices and M01.. refs."""
     found: list[MethodRef] = []
     section = ""
-    for idx, raw_line in enumerate(body.splitlines()):
-        line = raw_line.rstrip("\r")
+    raw_lines = body.splitlines()
+    start_idx = _frontmatter_end_index(raw_lines)
+    for idx in range(start_idx, len(raw_lines)):
+        line = raw_lines[idx].rstrip("\r")
         if line.startswith("## "):
             section = line[3:].strip()
             continue
@@ -1347,8 +1359,15 @@ def _methods_subpage_problem(home: Path, subpage: object) -> str | None:
 
 
 def _validate_split(
-    item: dict[str, object], ctx: _ValidationCtx, home: Path, out: list[_SplitOp]
+    item: dict[str, object],
+    ctx: _ValidationCtx,
+    home: Path,
+    out: list[_SplitOp],
+    *,
+    allow_split: bool = True,
 ) -> str | None:
+    if not allow_split:
+        return "methods_not_oversized"
     subpage = item.get("subpage")
     if err := _methods_subpage_problem(home, subpage):
         return err
@@ -1397,6 +1416,7 @@ def _validate_proposals(
     projects: Sequence[_ProjectInfo],
     disk_methods: Sequence[MethodRef],
     home: Path | None = None,
+    allow_split: bool = True,
 ) -> tuple[
     list[_PromoteOp], list[_RetractOp], list[_SplitOp], int, list[str], list[dict[str, object]]
 ]:
@@ -1431,7 +1451,9 @@ def _validate_proposals(
                 rejected.append(err)
                 unapplied.append(_unapplied_entry(item, err, action="retract"))
         elif action == "split":
-            if err := _validate_split(item, ctx, home or Path("."), splits):
+            if err := _validate_split(
+                item, ctx, home or Path("."), splits, allow_split=allow_split
+            ):
                 rejected.append(err)
                 unapplied.append(_unapplied_entry(item, err, action="split"))
         else:
@@ -1707,59 +1729,78 @@ def _commit_methods_with_checkpoint(
     return _sha256(new_bytes)
 
 
-def _commit_split_subpages(
+def _write_split_subpages(
     *,
     bot: BotConfig,
-    scope: str,
-    day: str,
     home: Path,
-    data_root: Path,
-    deps: _Phase4Deps,
     splits: Sequence[_SplitOp],
     applied_records: list[dict[str, object]],
-    when: datetime,
-) -> list[dict[str, str | None]]:
-    """Write `methods/<slug>.md` subpages for validated split ops and return audit file entries."""
-    by_subpage: dict[str, list[_SplitOp]] = {}
-    for op in splits:
-        by_subpage.setdefault(op.subpage, []).append(op)
-    created_map: dict[str, bool] = {}
+) -> tuple[
+    list[dict[str, str | None]],
+    list[tuple[Path, bytes | None, bool]],
+    list[tuple[str, str, str]],
+]:
+    """Write `methods/<slug>.md` subpages BEFORE updating `methods.md` so a failure never loses
+    moved methods. Returns `(audit_file_entries, rollback_snapshots, history_diffs)`."""
+    by_subpage: dict[str, list[tuple[_SplitOp, dict[str, object] | None]]] = {}
+    split_recs = [rec for rec in applied_records if rec.get("action") == "split"]
+    for idx, op in enumerate(splits):
+        rec = split_recs[idx] if idx < len(split_recs) else None
+        by_subpage.setdefault(op.subpage, []).append((op, rec))
+
     file_entries: list[dict[str, str | None]] = []
-    by = f"dream:{day}:{scope}"
-    for subpage, sub_ops in by_subpage.items():
-        sub_path = resolve_within_dir(home, subpage)
-        old_bytes = _read_bytes(sub_path)
-        created = old_bytes is None
-        created_map[subpage] = created
-        old_text = (old_bytes or b"").decode("utf-8") if not created else ""
-        if created:
-            lines = ["---", f"description: {sub_ops[-1].description}", "---", ""]
-        else:
-            lines = old_text.splitlines()
-        existing = set(lines)
-        for op in sub_ops:
-            for ref in op.targets:
-                if ref.raw_line not in existing:
-                    lines.append(ref.raw_line)
-                    existing.add(ref.raw_line)
-        new_text = "\n".join(lines) + ("\n" if lines else "")
-        sub_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_file(sub_path, new_text.encode("utf-8"))
-        rel_file = PurePosixPath("bots", bot.id, subpage).as_posix()
-        deps.record_bot_change(
-            data_root, bot.id, by=by, file=rel_file, old=old_text, new=new_text, now=when
-        )
-        file_entries.append(
-            {
-                "file": subpage,
-                "before": None if created else text_sha(old_text),
-                "after": text_sha(new_text),
-            }
-        )
-    for rec in applied_records:
-        if rec.get("action") == "split" and isinstance(rec.get("subpage"), str):
-            rec["subpage_created"] = created_map.get(cast(str, rec["subpage"]), False)
-    return file_entries
+    backups: list[tuple[Path, bytes | None, bool]] = []
+    history_diffs: list[tuple[str, str, str]] = []
+    try:
+        for subpage, pairs in by_subpage.items():
+            sub_path = resolve_within_dir(home, subpage)
+            old_bytes = _read_bytes(sub_path)
+            created = old_bytes is None
+            old_text = (old_bytes or b"").decode("utf-8") if not created else ""
+            if created:
+                lines = ["---", f"description: {pairs[-1][0].description}", "---", ""]
+            else:
+                lines = old_text.splitlines()
+            existing = set(lines)
+            for op, rec in pairs:
+                added_for_op: list[str] = []
+                for ref in op.targets:
+                    if ref.raw_line not in existing:
+                        lines.append(ref.raw_line)
+                        existing.add(ref.raw_line)
+                        added_for_op.append(ref.raw_line)
+                if rec is not None:
+                    rec["subpage_created"] = created
+                    rec["added_to_subpage"] = added_for_op
+            new_text = "\n".join(lines) + ("\n" if lines else "")
+            sub_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_file(sub_path, new_text.encode("utf-8"))
+            backups.append((sub_path, old_bytes, created))
+            rel_file = PurePosixPath("bots", bot.id, subpage).as_posix()
+            history_diffs.append((rel_file, old_text, new_text))
+            file_entries.append(
+                {
+                    "file": subpage,
+                    "before": None if created else text_sha(old_text),
+                    "after": text_sha(new_text),
+                }
+            )
+    except BaseException:
+        _rollback_subpages(backups)
+        raise
+    return file_entries, backups, history_diffs
+
+
+def _rollback_subpages(backups: Sequence[tuple[Path, bytes | None, bool]]) -> None:
+    for sub_path, old_bytes, created in reversed(backups):
+        with suppress(OSError):
+            if created:
+                sub_path.unlink(missing_ok=True)
+                with suppress(OSError):
+                    sub_path.parent.rmdir()
+            elif old_bytes is not None:
+                sub_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                write_file(sub_path, old_bytes)
 
 
 def _validate_envelope(
@@ -1903,6 +1944,8 @@ def _apply_and_commit_locked(
     disk_methods = _parse_method_refs(old_text)
     projects = deps.projects.list_projects(bot)
     digests = _parse_digests(payload, scope=snap.scope, projects=projects)
+    has_methods_dir, _ = _methods_subpage_alerts(home)
+    allow_split = len(methods_bytes or b"") > DEFAULT_PROFILE_LIMIT_BYTES or has_methods_dir
     promotes, retracts, splits, kept_in_log, rejected, unapplied = _validate_proposals(
         raw_proposals,
         snapshot=snap,
@@ -1910,6 +1953,7 @@ def _apply_and_commit_locked(
         projects=projects,
         disk_methods=disk_methods,
         home=home,
+        allow_split=allow_split,
     )
     (
         new_text,
@@ -1930,35 +1974,42 @@ def _apply_and_commit_locked(
         {"file": METHODS_FILE, "before": text_sha(old_text), "after": text_sha(new_text)}
     ]
     if new_text != old_text:
-        final_sha = _commit_methods_with_checkpoint(
-            bot=bot,
-            scope=snap.scope,
-            day=snap.day,
-            run_id=run_id,
-            home=home,
-            data_root=root_data,
-            deps=deps,
-            state=state,
-            old_bytes=methods_bytes,
-            old_text=old_text,
-            new_text=new_text,
-            consume_facts=consume_facts,
-            when=when,
-            before_write_hook=fault_hook,
-        )
+        sub_backups: list[tuple[Path, bytes | None, bool]] = []
+        sub_history: list[tuple[str, str, str]] = []
         if splits:
-            audit_files.extend(
-                _commit_split_subpages(
-                    bot=bot,
-                    scope=snap.scope,
-                    day=snap.day,
-                    home=home,
-                    data_root=root_data,
-                    deps=deps,
-                    splits=splits,
-                    applied_records=applied_records,
-                    when=when,
-                )
+            sub_entries, sub_backups, sub_history = _write_split_subpages(
+                bot=bot,
+                home=home,
+                splits=splits,
+                applied_records=applied_records,
+            )
+            audit_files.extend(sub_entries)
+        try:
+            final_sha = _commit_methods_with_checkpoint(
+                bot=bot,
+                scope=snap.scope,
+                day=snap.day,
+                run_id=run_id,
+                home=home,
+                data_root=root_data,
+                deps=deps,
+                state=state,
+                old_bytes=methods_bytes,
+                old_text=old_text,
+                new_text=new_text,
+                consume_facts=consume_facts,
+                when=when,
+                before_write_hook=fault_hook,
+            )
+        except BaseException:
+            # Roll back subpages only if methods.md did NOT land on disk yet.
+            if sub_backups and _read_bytes(resolve_within_dir(home, METHODS_FILE)) == methods_bytes:
+                _rollback_subpages(sub_backups)
+            raise
+        by = f"dream:{snap.day}:{snap.scope}"
+        for rel_file, sub_old, sub_new in sub_history:
+            deps.record_bot_change(
+                root_data, bot.id, by=by, file=rel_file, old=sub_old, new=sub_new, now=when
             )
     else:
         _mark_consumed(state, snap.scope, consume_facts)
@@ -1975,6 +2026,28 @@ def _apply_and_commit_locked(
         consumed_ids=consumed_ids,
         new_methods_sha=final_sha,
     )
+    if len(new_text.encode("utf-8")) > DEFAULT_PROFILE_LIMIT_BYTES:
+        result = SpecialistDreamResult(
+            status=result.status,
+            summary=(
+                f"{result.summary} [warn:methods.md={len(new_text.encode('utf-8'))}B>"
+                f"{DEFAULT_PROFILE_LIMIT_BYTES}B]"
+            ),
+            bot_id=result.bot_id,
+            scope=result.scope,
+            day=result.day,
+            promoted=result.promoted,
+            retracted=result.retracted,
+            replaced=result.replaced,
+            duplicates=result.duplicates,
+            kept_in_log=result.kept_in_log,
+            rejected=result.rejected,
+            consumed_sources=result.consumed_sources,
+            recovered=result.recovered,
+            new_methods_sha=result.new_methods_sha,
+            rejected_reasons=result.rejected_reasons,
+            run_id=result.run_id,
+        )
     audit = _RunAudit(
         digests=digests,
         applied=applied_records,
@@ -2203,23 +2276,27 @@ def _revert_methods_ops(text: str, ops: Sequence[Mapping[str, object]]) -> str |
         new_text = op.get("new_text")
         if not isinstance(new_text, str):
             return None
-        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == new_text), None)
-        if idx is None:
+        hits = [i for i, line in enumerate(lines) if line == new_text]
+        if len(hits) != 1:
             return None
-        del lines[idx]
+        del lines[hits[0]]
 
     moved_replaces: list[tuple[int | None, str]] = []
     for op in reversed(replace_ops):
         old_text, new_text = op.get("old_text"), op.get("new_text")
         if not isinstance(old_text, str) or not isinstance(new_text, str):
             return None
-        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == new_text), None)
-        if idx is None:
-            return None
         prev = op.get("prev_line")
         prev_int = (
             prev if isinstance(prev, int) and not isinstance(prev, bool) and prev >= 1 else None
         )
+        if prev_int is not None and prev_int <= len(lines) and lines[prev_int - 1] == new_text:
+            idx = prev_int - 1
+        else:
+            hits = [i for i, line in enumerate(lines) if line == new_text]
+            if len(hits) != 1:
+                return None
+            idx = hits[0]
         if prev_int is None or idx == prev_int - 1:
             lines[idx] = old_text
         else:
@@ -2280,26 +2357,30 @@ def _revert_methods_ops(text: str, ops: Sequence[Mapping[str, object]]) -> str |
 
 
 def _revert_methods_subpage(text: str, op: Mapping[str, object]) -> tuple[str | None, bool] | None:
-    moved = op.get("moved_lines")
-    if not isinstance(moved, list) or not moved:
+    raw_to_remove = (
+        op.get("added_to_subpage") if "added_to_subpage" in op else op.get("moved_lines")
+    )
+    if not isinstance(raw_to_remove, list):
+        return None
+    if "added_to_subpage" not in op and not raw_to_remove:
         return None
     lines = text.splitlines()
-    for item in reversed(cast(list[object], moved)):
+    for item in reversed(cast(list[object], raw_to_remove)):
         if not isinstance(item, str):
             return None
-        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == item), None)
-        if idx is None:
+        hits = [i for i, line in enumerate(lines) if line == item]
+        if len(hits) != 1:
             return None
-        del lines[idx]
+        del lines[hits[0]]
     if op.get("subpage_created") is True:
-        body_start = 0
-        if len(lines) >= 3 and lines[0].strip() == "---":
-            end_fm = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
-            if end_fm is not None:
-                body_start = end_fm + 1
+        body_start = _frontmatter_end_index(lines)
         if not any(line.strip() for line in lines[body_start:]):
             return None, True
     return "\n".join(lines) + ("\n" if lines else ""), False
+
+
+class _SpecialistUndoConflict(Exception):
+    pass
 
 
 def undo_specialist_dream(
@@ -2328,14 +2409,17 @@ def undo_specialist_dream(
         return {"status": "conflict", "summary": "该次员工整理没有可撤销的改动。"}
 
     expected_files: dict[str, str] = {}
+    expected_before: dict[str, str | None] = {}
     for raw_file in cast(list[object], raw_files):
         if not isinstance(raw_file, dict):
             raise ValueError("运行记录 files 字段格式不对")
         entry = cast(dict[str, object], raw_file)
         rel_path, expected_after = entry.get("file"), entry.get("after")
+        before_sha = entry.get("before")
         if not isinstance(rel_path, str) or not isinstance(expected_after, str):
             raise ValueError("运行记录 files 字段缺少 file 或 after")
         expected_files[rel_path] = expected_after
+        expected_before[rel_path] = before_sha if isinstance(before_sha, str) else None
     if METHODS_FILE not in expected_files:
         raise ValueError("运行记录缺少 methods.md 版本摘要")
 
@@ -2379,8 +2463,15 @@ def undo_specialist_dream(
                     "status": "conflict",
                     "summary": "methods.md 的改动无法精确还原，已停止撤销。",
                 }
+            exp_methods_before = expected_before.get(METHODS_FILE)
+            if exp_methods_before is not None and text_sha(restored_methods) != exp_methods_before:
+                return {
+                    "status": "conflict",
+                    "summary": "methods.md 还原结果与做梦前版本不一致，已停止撤销。",
+                }
 
-            sub_plans: list[tuple[str, str, str | None, bool]] = []
+            sub_working: dict[str, str | None] = {}
+            sub_order: list[str] = []
             for op in reversed([o for o in ops if o.get("action") == "split"]):
                 subpage = op.get("subpage")
                 if not isinstance(subpage, str) or subpage not in current_texts:
@@ -2388,40 +2479,93 @@ def undo_specialist_dream(
                         "status": "conflict",
                         "summary": "拆页记录缺少子页版本摘要，已停止撤销。",
                     }
-                sub_reverted = _revert_methods_subpage(current_texts[subpage], op)
+                if subpage not in sub_working:
+                    sub_working[subpage] = current_texts[subpage]
+                    sub_order.append(subpage)
+                cur_sub = sub_working[subpage]
+                if cur_sub is None:
+                    return {
+                        "status": "conflict",
+                        "summary": f"{subpage} 的搬迁行无法精确还原，已停止撤销。",
+                    }
+                sub_reverted = _revert_methods_subpage(cur_sub, op)
                 if sub_reverted is None:
                     return {
                         "status": "conflict",
                         "summary": f"{subpage} 的搬迁行无法精确还原，已停止撤销。",
                     }
                 sub_restored, should_delete = sub_reverted
-                sub_plans.append((subpage, current_texts[subpage], sub_restored, should_delete))
+                sub_working[subpage] = None if should_delete else sub_restored
 
-            write_file(resolve_within_dir(home, METHODS_FILE), restored_methods.encode("utf-8"))
-            deps.record_bot_change(
-                data_root,
-                bot.id,
-                by=f"dream-undo:{run_id}",
-                file=PurePosixPath("bots", bot.id, METHODS_FILE).as_posix(),
-                old=current_texts[METHODS_FILE],
-                new=restored_methods,
-                now=when,
-            )
-            for subpage, sub_cur, sub_restored, should_delete in sub_plans:
-                sub_path = resolve_within_dir(home, subpage)
-                if should_delete:
-                    sub_path.unlink(missing_ok=True)
+            sub_plans: list[tuple[str, str, str | None, bool]] = []
+            for subpage in sub_order:
+                final_sub = sub_working[subpage]
+                should_delete = final_sub is None
+                exp_sub_before = expected_before.get(subpage)
+                if should_delete and exp_sub_before is not None:
+                    return {
+                        "status": "conflict",
+                        "summary": f"{subpage} 还原结果与做梦前版本不一致，已停止撤销。",
+                    }
+                if (
+                    not should_delete
+                    and exp_sub_before is not None
+                    and text_sha(cast(str, final_sub)) != exp_sub_before
+                ):
+                    return {
+                        "status": "conflict",
+                        "summary": f"{subpage} 还原结果与做梦前版本不一致，已停止撤销。",
+                    }
+                sub_plans.append((subpage, current_texts[subpage], final_sub, should_delete))
+
+            write_steps: list[tuple[str, str, str | None, bool, str]] = [
+                (
+                    METHODS_FILE,
+                    current_texts[METHODS_FILE],
+                    restored_methods,
+                    False,
+                    expected_files[METHODS_FILE],
+                ),
+                *[
+                    (subpage, sub_cur, sub_restored, should_delete, expected_files[subpage])
+                    for subpage, sub_cur, sub_restored, should_delete in sub_plans
+                ],
+            ]
+            written_backups: list[tuple[Path, bytes]] = []
+            try:
+                for rel_path, _cur, restored, should_delete, expected_after in write_steps:
+                    file_path = resolve_within_dir(home, rel_path)
+                    live_bytes = _read_bytes(file_path)
+                    live_text = (live_bytes or b"").decode("utf-8")
+                    if text_sha(live_text) != expected_after:
+                        raise _SpecialistUndoConflict(
+                            f"{rel_path} 在撤销期间已被修改，已中止并回滚本次撤销。"
+                        )
+                    if should_delete:
+                        file_path.unlink(missing_ok=True)
+                        with suppress(OSError):
+                            file_path.parent.rmdir()
+                    else:
+                        write_file(file_path, cast(str, restored).encode("utf-8"))
+                    if live_bytes is not None:
+                        written_backups.append((file_path, live_bytes))
+            except BaseException as exc:
+                for backup_path, backup_bytes in reversed(written_backups):
                     with suppress(OSError):
-                        sub_path.parent.rmdir()
-                else:
-                    write_file(sub_path, cast(str, sub_restored).encode("utf-8"))
+                        backup_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        write_file(backup_path, backup_bytes)
+                if isinstance(exc, _SpecialistUndoConflict):
+                    return {"status": "conflict", "summary": str(exc)}
+                raise
+
+            for rel_path, cur_text, restored, _should_delete, _exp in write_steps:
                 deps.record_bot_change(
                     data_root,
                     bot.id,
                     by=f"dream-undo:{run_id}",
-                    file=PurePosixPath("bots", bot.id, subpage).as_posix(),
-                    old=sub_cur,
-                    new=sub_restored or "",
+                    file=PurePosixPath("bots", bot.id, rel_path).as_posix(),
+                    old=cur_text,
+                    new=restored or "",
                     now=when,
                 )
             record["undone"] = True

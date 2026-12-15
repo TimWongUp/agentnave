@@ -27,7 +27,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Literal, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 from uuid import uuid4
 
 from agentnave.bot_memory import (
@@ -82,6 +82,7 @@ class Method(TypedDict):
     evidence: str
     text: str
     section: str
+    file: NotRequired[str]
 
 
 class ProjectInfo(TypedDict):
@@ -180,10 +181,17 @@ def _parse_observations(body: str, path: Path) -> list[Observation]:
     return found
 
 
-def _parse_methods(body: str) -> list[Method]:
+def _parse_methods(body: str, *, rel_file: str | None = None) -> list[Method]:
     found: list[Method] = []
     section = ""
-    for raw_line in body.splitlines():
+    raw_lines = body.splitlines()
+    start = 0
+    if len(raw_lines) >= 2 and raw_lines[0].rstrip("\r").strip() == "---":
+        for idx in range(1, len(raw_lines)):
+            if raw_lines[idx].rstrip("\r").strip() == "---":
+                start = idx + 1
+                break
+    for raw_line in raw_lines[start:]:
         line = raw_line.rstrip("\r")
         if line.startswith("## "):
             section = line[3:].strip()
@@ -194,16 +202,17 @@ def _parse_methods(body: str) -> list[Method]:
         if _METHOD_INDEX_LINE.match(line):
             continue
         if match := _METHOD.fullmatch(line):
-            found.append(
-                {
-                    "date": match[1],
-                    "method_id": match[2],
-                    "sources": match[3].split(","),
-                    "evidence": match[4],
-                    "text": match[5],
-                    "section": section,
-                }
-            )
+            entry: Method = {
+                "date": match[1],
+                "method_id": match[2],
+                "sources": match[3].split(","),
+                "evidence": match[4],
+                "text": match[5],
+                "section": section,
+            }
+            if rel_file is not None:
+                entry["file"] = rel_file
+            found.append(entry)
             continue
         if line.startswith("- "):
             content = line[2:].strip()
@@ -216,16 +225,17 @@ def _parse_methods(body: str) -> list[Method]:
                     continue
                 content = text_body
                 date_str = date_match[2]
-            found.append(
-                {
-                    "date": date_str,
-                    "method_id": "",
-                    "sources": [],
-                    "evidence": "",
-                    "text": content,
-                    "section": section,
-                }
-            )
+            entry = {
+                "date": date_str,
+                "method_id": "",
+                "sources": [],
+                "evidence": "",
+                "text": content,
+                "section": section,
+            }
+            if rel_file is not None:
+                entry["file"] = rel_file
+            found.append(entry)
     return found
 
 
@@ -272,13 +282,18 @@ def methods_fingerprint(bot: BotConfig) -> str:
 
 
 def read_methods(bot: BotConfig) -> tuple[str, list[Method]]:
-    """The cross-project methods and the fingerprint a later write must quote."""
+    """The cross-project methods (including one-level `methods/*.md`) and the `methods.md`
+    fingerprint a later write must quote."""
+    home = bot.local_dir()
     try:
-        path = resolve_within_dir(bot.local_dir(), METHODS_FILE)
+        path = resolve_within_dir(home, METHODS_FILE)
     except ValueError:
         return hashlib.sha256(b"").hexdigest(), []
     raw = _read(path) or b""
-    return hashlib.sha256(raw).hexdigest(), _parse_methods(raw.decode("utf-8", "ignore"))
+    methods = _parse_methods(raw.decode("utf-8", "ignore"))
+    for sub_path in _method_subpage_files(home):
+        methods.extend(_parse_methods(_text(sub_path), rel_file=f"methods/{sub_path.name}"))
+    return hashlib.sha256(raw).hexdigest(), methods
 
 
 def recent_project_text(bot: BotConfig, key: str, limit: int) -> str:
@@ -307,7 +322,8 @@ def _methods_index_lines(bot: BotConfig) -> list[str]:
 
 
 def methods_text(bot: BotConfig, limit: int) -> str:
-    _, methods = read_methods(bot)
+    _, all_methods = read_methods(bot)
+    methods = [item for item in all_methods if not item.get("file")]
     index_lines = _methods_index_lines(bot)
     index_block: list[str] = ["## 子页目录", *index_lines] if index_lines else []
     index_bytes = sum(len(row.encode("utf-8")) + 1 for row in index_block)

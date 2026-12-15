@@ -14,6 +14,7 @@ const RUNS_FILE: &str = "dream-runs.json";
 const DREAMS_DIR: &str = "dreams";
 const AUDIT_RUNS_DIR: &str = "runs";
 const MAX_AUDIT_RUNS: usize = 30;
+const RECENT_ADOPT_WINDOW_US: i64 = 24 * 60 * 60 * 1_000_000;
 const DEFAULT_TIME: (u32, u32) = (23, 30);
 const SEAT_MAX: usize = 128;
 const NAME_MAX: usize = 128;
@@ -437,11 +438,35 @@ fn has_pending_proposal(doc: &Value) -> bool {
     })
 }
 
+/// True when a general dream run holds an adopted, non-reverted resident-page proposal whose
+/// `adopted_at` is within the 24-hour regret window.
+fn has_recent_adopted(doc: &Value, now_us: i64) -> bool {
+    if !doc["bot"].is_null() {
+        return false;
+    }
+    let cutoff = now_us.saturating_sub(RECENT_ADOPT_WINDOW_US);
+    doc["unapplied"].as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item["adopted"] == true
+                && item["reverted"] != true
+                && item["adopted_at"]
+                    .as_str()
+                    .and_then(crate::time_format::timestamp)
+                    .is_some_and(|ts| ts >= cutoff)
+        })
+    })
+}
+
 /// Read-only scan of `<data_root>/dreams/runs/*.json` (ADR-0154 §6): plain files only, symlinks
 /// refused, malformed entries skipped, sorted newest-first by `at`, keeping the latest 30 runs
-/// plus any older run that still has an unadopted, undismissed resident-page proposal.
+/// plus any older run that still has an unadopted, undismissed resident-page proposal or an
+/// adopted proposal still within the 24-hour regret window.
 /// Only allowlisted audit fields are projected so no local absolute path ever leaks.
 pub(crate) fn read_audit_runs(root: &Path) -> Vec<Value> {
+    read_audit_runs_at(root, crate::memory::history::now_us())
+}
+
+pub(crate) fn read_audit_runs_at(root: &Path, now_us: i64) -> Vec<Value> {
     let dir = root.join(DREAMS_DIR).join(AUDIT_RUNS_DIR);
     if !crate::bots::store::plain_dir(&dir) {
         return Vec::new();
@@ -497,7 +522,7 @@ pub(crate) fn read_audit_runs(root: &Path) -> Vec<Value> {
     records.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     let mut out = Vec::new();
     for (idx, (_, _, val)) in records.into_iter().enumerate() {
-        if idx < MAX_AUDIT_RUNS || has_pending_proposal(&val) {
+        if idx < MAX_AUDIT_RUNS || has_pending_proposal(&val) || has_recent_adopted(&val, now_us) {
             out.push(val);
         }
     }

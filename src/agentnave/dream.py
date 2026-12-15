@@ -26,6 +26,8 @@ import os
 import shutil
 import tempfile
 import uuid
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -107,6 +109,18 @@ _VALID_PROVIDERS = frozenset(get_args(ProviderName.__value__))
 DREAM_ITEM_TIMEOUT_SECONDS = 2 * 60 * 60.0
 MAX_LOOKBACK_DAYS = 1
 MAX_IDLE_MINUTES = 24 * 60
+
+
+async def _run_shielded_thread[T](func: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    """Run `func` in a worker thread and always wait for it to finish even on cancellation,
+    so callers never release file/tracker locks while the worker is still writing."""
+    fut: asyncio.Future[T] = asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs))
+    try:
+        return await asyncio.shield(fut)
+    except asyncio.CancelledError:
+        with suppress(BaseException):
+            await fut
+        raise
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,7 +438,7 @@ async def _run_batches(
                 manager_session_id=manager_session_id,
             )
         except TimeoutError as exc:
-            await asyncio.to_thread(settle_batch, plan, index, None, error=str(exc))
+            await _run_shielded_thread(settle_batch, plan, index, None, error=str(exc))
             continue
         if invocation.status != "succeeded":
             detail = (
@@ -432,9 +446,9 @@ async def _run_batches(
                 if invocation.error is not None and invocation.error.message
                 else f"做梦运行未完成（status={invocation.status}）"
             )
-            await asyncio.to_thread(settle_batch, plan, index, None, error=detail)
+            await _run_shielded_thread(settle_batch, plan, index, None, error=detail)
             continue
-        await asyncio.to_thread(settle_batch, plan, index, invocation.output)
+        await _run_shielded_thread(settle_batch, plan, index, invocation.output)
 
 
 async def _run_general_dream(
@@ -461,8 +475,8 @@ async def _run_general_dream(
         lookback_days=lookback_days,
         min_idle_seconds=idle_minutes * 60,
     )
-    try:
-        plan = await asyncio.to_thread(
+    plan_fut: asyncio.Future[DreamPlan] = asyncio.ensure_future(
+        asyncio.to_thread(
             prepare_general_dream,
             data_root=data_dir,
             day=day,
@@ -471,27 +485,42 @@ async def _run_general_dream(
             window_start=default_window_start(day, lookback_days),
             skill=skill_text,
         )
+    )
+    try:
+        plan = await asyncio.shield(plan_fut)
+    except asyncio.CancelledError:
+        try:
+            acquired_plan = await plan_fut
+        except BaseException:
+            acquired_plan = None
+        if (
+            acquired_plan is not None
+            and acquired_plan.lock is not None
+            and not acquired_plan.lock.closed
+        ):
+            acquired_plan.lock.close()
+        raise
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
     if plan.state == "no_new_sources":
-        res = await asyncio.to_thread(finish_general_dream, plan)
+        res = await _run_shielded_thread(finish_general_dream, plan)
         return {"status": res.status, "summary": res.summary}
     if plan.state == "in_flight":
         return {"status": "conflict", "summary": plan.summary}
 
     work_dir: Path | None = None
     try:
-        await asyncio.to_thread(apply_pending_ops, plan)
+        await _run_shielded_thread(apply_pending_ops, plan)
         # An empty private cwd: the model reads nothing from disk, and discovery skips this
         # session later because of the `agentnave-dream-` prefix.
         work_dir = Path(tempfile.mkdtemp(prefix="agentnave-dream-"))
         await _run_batches(
             ctx, plan, target=target, work_dir=work_dir, manager_session_id=manager_session_id
         )
-        res = await asyncio.to_thread(finish_general_dream, plan)
+        res = await _run_shielded_thread(finish_general_dream, plan)
         return {"status": res.status, "summary": res.summary}
     except asyncio.CancelledError:
-        await asyncio.to_thread(
+        await _run_shielded_thread(
             finish_general_dream,
             plan,
             outcome="failed",
@@ -499,7 +528,7 @@ async def _run_general_dream(
         )
         raise
     except BaseException:
-        await asyncio.to_thread(
+        await _run_shielded_thread(
             finish_general_dream,
             plan,
             outcome="failed",
@@ -539,7 +568,7 @@ async def _run_specialist_dream(
     data_dir = _conversations(ctx).root
     bot_cfg = await asyncio.to_thread(_lookup_specialist_by_id, data_dir, bot_id)
     try:
-        reconciled = await asyncio.to_thread(
+        reconciled = await _run_shielded_thread(
             reconcile_specialist_dream, bot_cfg, scope, data_root=data_dir
         )
     except BotAssetsBlocked as exc:
@@ -552,7 +581,7 @@ async def _run_specialist_dream(
     if reconciled is not None:
         if reconciled.status == "conflict":
             return {"status": "conflict", "summary": reconciled.summary}
-        await asyncio.to_thread(append_specialist_diary, data_dir, day, reconciled)
+        await _run_shielded_thread(append_specialist_diary, data_dir, day, reconciled)
 
     try:
         prepared = await asyncio.to_thread(
@@ -595,7 +624,7 @@ async def _run_specialist_dream(
             return {"status": "failed", "summary": f"员工 {bot_id}（{scope}）：{detail}"}
 
         fresh_bot = await asyncio.to_thread(_lookup_specialist_by_id, data_dir, bot_id)
-        settled = await asyncio.to_thread(
+        settled = await _run_shielded_thread(
             finish_specialist_dream,
             fresh_bot,
             prepared,
@@ -794,7 +823,7 @@ async def handle_dream_adopt(
     if token is None:
         return {"status": "conflict", "summary": "该条采纳操作正在进行中，请稍后再试。"}
     try:
-        result = await asyncio.to_thread(
+        result = await _run_shielded_thread(
             adopt_general_proposal,
             data_root=conversations.root,
             memory_root=memory_root(conversations.root),
@@ -838,7 +867,7 @@ async def handle_dream_dismiss(
     if token is None:
         return {"status": "conflict", "summary": "该条忽略操作正在进行中，请稍后再试。"}
     try:
-        result = await asyncio.to_thread(
+        result = await _run_shielded_thread(
             dismiss_general_proposal,
             data_root=conversations.root,
             run_id=safe_id,
@@ -892,7 +921,7 @@ async def handle_dream_undo(
         return {"status": "conflict", "summary": "该次撤销操作正在进行中，请稍后再试。"}
     try:
         if bot_id is None:
-            result = await asyncio.to_thread(
+            result = await _run_shielded_thread(
                 undo_general_run,
                 data_root=conversations.root,
                 memory_root=memory_root(conversations.root),
@@ -901,7 +930,7 @@ async def handle_dream_undo(
                 proposal_index=proposal_index,
             )
         else:
-            result = await asyncio.to_thread(
+            result = await _run_shielded_thread(
                 undo_specialist_dream,
                 data_root=conversations.root,
                 run_id=safe_id,

@@ -1046,4 +1046,63 @@ fn read_audit_runs_retains_older_runs_with_pending_adoptable_proposals() {
     assert_eq!(runs.len(), 31);
     assert_eq!(runs[0]["run_id"], "run-35");
     assert_eq!(runs[30]["run_id"], "run-old-pending");
+
+    // V16 / M2: An older (>30) run whose resident-page proposal was adopted within 24h stays
+    // visible in the rolling memory list until the 24h regret window expires or it is reverted.
+    let now_us = crate::time_format::timestamp("2026-12-15T12:00:00Z").unwrap();
+    let recent_adopted = json!({
+        "version": 1,
+        "run_id": "run-old-recent-adopt",
+        "scope": "general",
+        "bot": null,
+        "day": "2026-10-02",
+        "at": "2026-10-02T00:00:00Z",
+        "status": "completed",
+        "applied": [],
+        "unapplied": [{
+            "page": "preferences.md",
+            "action": "add",
+            "new_text": "- [stated] 刚采纳进滚动记忆 [2026-10-02]",
+            "adoptable": true,
+            "adopted": true,
+            "adopted_at": "2026-12-15T06:00:00Z",
+        }],
+    });
+    let expired_adopted = json!({
+        "version": 1,
+        "run_id": "run-old-expired-adopt",
+        "scope": "general",
+        "bot": null,
+        "day": "2026-10-03",
+        "at": "2026-10-03T00:00:00Z",
+        "status": "completed",
+        "applied": [],
+        "unapplied": [{
+            "page": "preferences.md",
+            "action": "add",
+            "new_text": "- [stated] 已过24小时 [2026-10-03]",
+            "adoptable": true,
+            "adopted": true,
+            "adopted_at": "2026-12-13T00:00:00Z",
+        }],
+    });
+    std::fs::write(
+        runs_dir.join("run-old-recent-adopt.json"),
+        recent_adopted.to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        runs_dir.join("run-old-expired-adopt.json"),
+        expired_adopted.to_string(),
+    )
+    .unwrap();
+
+    let runs_at = store::read_audit_runs_at(temp.path(), now_us);
+    let ids: Vec<&str> = runs_at
+        .iter()
+        .filter_map(|r| r["run_id"].as_str())
+        .collect();
+    assert!(ids.contains(&"run-old-pending"));
+    assert!(ids.contains(&"run-old-recent-adopt"));
+    assert!(!ids.contains(&"run-old-expired-adopt"));
 }

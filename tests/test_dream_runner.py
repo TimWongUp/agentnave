@@ -1516,3 +1516,38 @@ async def test_bot_memory_action_dream_adopt_and_dream_undo_e2e_and_guards(
         assert not undone.is_error
         assert _payload(undone.structured_content)["status"] == "completed"
         assert (mem_dir / "work.md").read_text(encoding="utf-8") == before_work
+
+
+@pytest.mark.asyncio
+async def test_run_shielded_thread_waits_for_worker_on_cancellation() -> None:
+    """V4: cancelling a coroutine awaiting a shielded thread must not unwind (and release
+    caller locks) until the in-flight worker thread finishes."""
+    import threading
+
+    import agentnave.dream as dream_mod
+
+    run_shielded = dream_mod._run_shielded_thread  # pyright: ignore[reportPrivateUsage]
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def slow_writer() -> str:
+        entered.set()
+        release.wait(timeout=5.0)
+        finished.set()
+        return "done"
+
+    task = asyncio.create_task(run_shielded(slow_writer))
+    while not entered.is_set():
+        await asyncio.sleep(0.01)
+
+    task.cancel()
+    await asyncio.sleep(0.05)
+    # Must still be waiting for the worker thread to finish before propagating CancelledError.
+    assert not task.done()
+    assert not finished.is_set()
+
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert finished.is_set()

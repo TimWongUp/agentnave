@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import stat
 from collections.abc import Mapping, Sequence
@@ -32,6 +33,49 @@ MANIFESTS_DIR = "landed-manifests"
 LEDGER_VERSION = 1
 RUN_RETENTION_DAYS = 90
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$")
+_AUDIT_SECRET = re.compile(
+    r"(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}"
+    r"|Bearer\s+[A-Za-z0-9._-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
+)
+_AUDIT_PATH = re.compile(
+    r"(?:(?<![A-Za-z0-9_.:/-])/(?:Users|home|var|tmp|private|etc|opt|Library)/[^\s\"'`,;)>}\]]+"
+    r"|[A-Za-z]:\\[^\s\"'`,;)>}\]]+)"
+)
+
+
+def sanitize_audit_text(text: str) -> str:
+    """Redact potential secrets and local absolute paths from audit strings before writing."""
+    cleaned = _AUDIT_SECRET.sub("[redacted-secret]", text)
+    cleaned = _AUDIT_PATH.sub("[local-path]", cleaned)
+    return cleaned
+
+
+def _scrub_record(record: Mapping[str, object]) -> dict[str, object]:
+    out = dict(record)
+    if isinstance(summary := out.get("summary"), str):
+        out["summary"] = sanitize_audit_text(summary)
+    for list_key, fields in (
+        ("sources", ("reason",)),
+        ("digests", ("summary",)),
+        ("applied", ("reason",)),
+        ("unapplied", ("reason", "reject_reason")),
+    ):
+        raw_list = out.get(list_key)
+        if not isinstance(raw_list, list):
+            continue
+        cleaned_list: list[object] = []
+        for entry in cast(list[object], raw_list):
+            if not isinstance(entry, dict):
+                cleaned_list.append(entry)
+                continue
+            item = dict(cast(dict[str, object], entry))
+            for field in fields:
+                if isinstance(val := item.get(field), str):
+                    item[field] = sanitize_audit_text(val)
+            cleaned_list.append(item)
+        out[list_key] = cleaned_list
+    return out
+
 
 type OwnedLines = dict[str, set[str]]
 
@@ -133,13 +177,13 @@ def read_run_record(data_root: Path, run_id: str) -> dict[str, object]:
 
 
 def write_run_record(data_root: Path, record: Mapping[str, object]) -> Path:
-    """Write `runs/<run_id>.json`; the record must already be free of raw session paths."""
+    """Write `runs/<run_id>.json`, redacting local paths and secrets at the serialization boundary."""
     raw_id = record.get("run_id")
     if not isinstance(raw_id, str):
         raise ValueError("运行记录缺少 run_id")
     safe_id = validate_run_id(raw_id)
     path = _private_dir(data_root, RUNS_DIR) / f"{safe_id}.json"
-    _write_json(path, {"version": LEDGER_VERSION, **record})
+    _write_json(path, {"version": LEDGER_VERSION, **_scrub_record(record)})
     return path
 
 
@@ -172,8 +216,21 @@ def write_landed_manifest(
     return path
 
 
-def _has_pending_proposal(path: Path) -> bool:
-    """True when a run record still holds an unadopted, undismissed resident-page proposal."""
+def _is_pending_proposal_item(entry: object) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    item = cast(dict[str, object], entry)
+    return (
+        item.get("adoptable") is True
+        and item.get("adopted") is not True
+        and item.get("dismissed") is not True
+    )
+
+
+def _slim_expired_pending_record(path: Path, st: os.stat_result) -> bool:
+    """Keep only minimal pending-proposal payload past the 90-day retention window, stripping
+    expired sources/digests/applied/files while preserving proposal indices and original mtime.
+    Returns True if the file still holds pending proposals and must be kept."""
     try:
         raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError):
@@ -186,24 +243,36 @@ def _has_pending_proposal(path: Path) -> bool:
     unapplied = doc.get("unapplied")
     if not isinstance(unapplied, list):
         return False
-    for entry in cast(list[object], unapplied):
-        if not isinstance(entry, dict):
-            continue
-        item = cast(dict[str, object], entry)
-        if (
-            item.get("adoptable") is True
-            and item.get("adopted") is not True
-            and item.get("dismissed") is not True
-        ):
-            return True
-    return False
+    items = cast(list[object], unapplied)
+    if not any(_is_pending_proposal_item(entry) for entry in items):
+        return False
+    if doc.get("audit_pruned") is not True:
+        slim_unapplied: list[dict[str, object]] = [
+            cast(dict[str, object], entry)
+            if _is_pending_proposal_item(entry)
+            else {"adoptable": False, "expired": True}
+            for entry in items
+        ]
+        slim_doc: dict[str, object] = {
+            **doc,
+            "summary": "已超过 90 天保留期，仅保留待采纳的常驻页提议。",
+            "sources": [],
+            "digests": [],
+            "applied": [],
+            "files": [],
+            "unapplied": slim_unapplied,
+            "audit_pruned": True,
+        }
+        _write_json(path, slim_doc)
+        os.utime(path, (st.st_atime, st.st_mtime))
+    return True
 
 
 def prune_old_records(data_root: Path, now: datetime) -> None:
     """Remove run records and landed manifests older than the 90-day retention.
 
-    Run records that still hold an unadopted, undismissed resident-page proposal are kept so
-    pending user decisions never disappear silently.
+    Run records that still hold an unadopted, undismissed resident-page proposal are stripped of
+    expired audit data (sources/digests/applied/files) and kept only until the user decides.
     """
     cutoff = (now.astimezone(UTC) - timedelta(days=RUN_RETENTION_DAYS)).timestamp()
     base = resolve_within_dir(data_root, DREAMS_DIR)
@@ -213,9 +282,11 @@ def prune_old_records(data_root: Path, now: datetime) -> None:
             continue
         for entry in directory.glob("*.json"):
             try:
-                if entry.is_file() and entry.stat().st_mtime < cutoff:
-                    if name == RUNS_DIR and _has_pending_proposal(entry):
-                        continue
-                    entry.unlink()
+                if entry.is_file():
+                    st = entry.stat()
+                    if st.st_mtime < cutoff:
+                        if name == RUNS_DIR and _slim_expired_pending_record(entry, st):
+                            continue
+                        entry.unlink()
             except OSError:
                 continue

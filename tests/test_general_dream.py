@@ -509,11 +509,16 @@ def test_v1_state_migrates_conservatively(tmp_path: Path, data: Path, memory: Pa
         tmp_path,
         "old",
         [
-            _event("user", "迁移前已整理", "2026-12-14T01:00:00Z"),
+            _event("user", "迁移前已整理", "2026-12-14T01:00:00.500000Z"),
             _event("user", "迁移后新说的", "2026-12-14T04:00:00Z"),
         ],
     )
-    fresh = _one_session(tmp_path, "fresh", "没有记录的会话")
+    pre_upgrade = _session(
+        tmp_path, "pre-upgrade", [_event("user", "升级前的未记录会话", "2026-12-14T02:00:00Z")]
+    )
+    post_upgrade = _session(
+        tmp_path, "post-upgrade", [_event("user", "升级后的新会话", "2026-12-14T13:00:00Z")]
+    )
     (data / "dreams").mkdir()
     (data / "dreams" / "general-state.json").write_text(
         json.dumps(
@@ -523,7 +528,7 @@ def test_v1_state_migrates_conservatively(tmp_path: Path, data: Path, memory: Pa
                     "claude:old": {
                         "source_id": "claude:old@1234abcd",
                         "fingerprint": "f",
-                        "time": "2026-12-14T09:00:00+08:00",
+                        "time": "2026-12-14T09:00:00.500000+08:00",
                         "at": "2026-12-14T09:10:00Z",
                         "day": DAY,
                     }
@@ -532,11 +537,14 @@ def test_v1_state_migrates_conservatively(tmp_path: Path, data: Path, memory: Pa
         ),
         encoding="utf-8",
     )
-    plan = _plan(data, memory, [_source(path), _source(fresh)])
+    plan = _plan(data, memory, [_source(path), _source(pre_upgrade), _source(post_upgrade)])
     turns = {s.key: [t.text for t in s.delta.turns] for b in plan.batches for s in b.slices}
-    assert turns == {"claude:old": ["迁移后新说的"], "claude:fresh": ["没有记录的会话"]}
+    assert turns == {"claude:old": ["迁移后新说的"], "claude:post-upgrade": ["升级后的新会话"]}
     _run(plan, _reply(["S1", "S2"], []))
-    assert read_state(data)["version"] == 2
+    migrated = read_state(data)
+    assert migrated["version"] == 2
+    assert migrated.get("migrated_at") is not None
+    assert "claude:pre-upgrade" in migrated["sessions"]
 
 
 def test_state_keeps_45_days_and_drops_missing_sources_after_7(
@@ -1043,12 +1051,17 @@ def test_single_item_undo_and_dismiss_and_pending_retention(
     assert "使用工具 B" not in (memory / "work.md").read_text(encoding="utf-8")
     assert _run_record(data, res)["undone"] is True
 
-    # Run with pending adoptable proposal survives 90-day pruning.
+    # Run with pending adoptable proposal survives 90-day pruning, with expired audit fields stripped.
     run_file = data / "dreams" / "runs" / f"{res.run_id}.json"
     old_ts = (datetime(2026, 12, 14, tzinfo=UTC) - timedelta(days=120)).timestamp()
     os.utime(run_file, (old_ts, old_ts))
     prune_old_records(data, datetime(2026, 12, 14, tzinfo=UTC))
     assert run_file.exists()
+    pruned_rec = _run_record(data, res)
+    assert pruned_rec["audit_pruned"] is True
+    assert pruned_rec["digests"] == []
+    assert pruned_rec["sources"] == []
+    assert pruned_rec["applied"] == []
 
     # Dismissing the proposal marks it dismissed, blocks adopt, and allows pruning.
     dismissed = dismiss_proposal(data_root=data, run_id=res.run_id, proposal_index=0)
@@ -1109,4 +1122,222 @@ def test_undo_adopted_proposal_removes_line_and_marks_reverted(
     assert (
         undo_run(data_root=data, memory_root=memory, run_id=res.run_id, proposal_index=0)["status"]
         == "conflict"
+    )
+
+
+def test_split_existing_subpage_dedup_undo_preserves_original_and_rejects_under_threshold(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    # Under-threshold page with no subpage dir cannot be split (V20).
+    small_src = _one_session(tmp_path, "small-split", "试试拆页")
+    plan_small = _plan(data, memory, [_source(small_src)])
+    res_small = _run(
+        plan_small,
+        _reply(
+            ["小页拆页"],
+            [
+                {
+                    "action": "split",
+                    "page": "work.md",
+                    "subpage": "work/extra.md",
+                    "description": "不应拆",
+                    "lines": [{"line": 4, "old_text": "- 旧项 [2026-12-01]"}],
+                    "refs": ["S1#1"],
+                    "reason": "test",
+                }
+            ],
+        ),
+    )
+    assert res_small.status == "completed"
+    assert not (memory / "work" / "extra.md").exists()
+    assert any(
+        "5,000" in str(u.get("reject_reason", ""))
+        for u in _run_record(data, res_small)["unapplied"]
+    )
+
+    # Oversized page split into an existing subpage that already holds one duplicate line (V2).
+    dup_line = "- 已有重复条目 [2026-12-01]"
+    new_line = "- 新搬迁条目 [2026-12-02]"
+    filler = "\n".join(f"- 填充内容 {i:03d} " + ("x" * 60) for i in range(90))
+    (memory / "environment.md").write_text(
+        f"---\ndescription: 环境\n---\n\n{dup_line}\n{new_line}\n{filler}\n",
+        encoding="utf-8",
+    )
+    (memory / "environment").mkdir()
+    sub_path = memory / "environment" / "macos.md"
+    original_sub = f"---\ndescription: macOS\n---\n\n{dup_line}\n"
+    sub_path.write_text(original_sub, encoding="utf-8")
+
+    src = _one_session(tmp_path, "dup-split", "归类环境记忆")
+    plan = _plan(data, memory, [_source(src)])
+    res = _run(
+        plan,
+        _reply(
+            ["搬迁环境"],
+            [
+                {
+                    "action": "split",
+                    "page": "environment.md",
+                    "subpage": "environment/macos.md",
+                    "description": "macOS",
+                    "lines": [
+                        {"line": 5, "old_text": dup_line},
+                        {"line": 6, "old_text": new_line},
+                    ],
+                    "refs": ["S1#1"],
+                    "reason": "归类",
+                }
+            ],
+        ),
+    )
+    assert res.status == "completed"
+    assert res.run_id is not None
+    assert sub_path.read_text(encoding="utf-8").count(dup_line) == 1
+    assert new_line in sub_path.read_text(encoding="utf-8")
+
+    undone = undo_run(data_root=data, memory_root=memory, run_id=res.run_id)
+    assert undone["status"] == "completed"
+    # Pre-existing duplicate line inside macos.md MUST remain intact after undo!
+    assert sub_path.read_text(encoding="utf-8") == original_sub
+    assert dup_line in (memory / "environment.md").read_text(encoding="utf-8")
+
+
+def test_review_regressions_pending_conflict_invalid_ops_scrub_and_duplicate_undo(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agentnave.general_dream as gd
+
+    # V11: invalid ops shape fails batch without advancing watermark.
+    s1 = _one_session(tmp_path, "bad-ops", "测试错误结构")
+    plan1 = _plan(data, memory, [_source(s1)])
+    settle_batch(
+        plan1,
+        0,
+        json.dumps({"digests": [{"source": "S1", "summary": "ok"}], "ops": "not-a-list"}),
+    )
+    res1 = finish(plan1, now=WHEN)
+    assert res1.status == "failed"
+    assert "claude:bad-ops" not in read_state(data)["sessions"]
+
+    # V14: local paths and secrets in failed summary are scrubbed in run record.
+    plan_scrub = _plan(data, memory, [_source(s1)])
+    settle_batch(
+        plan_scrub,
+        0,
+        None,
+        error="读取 /Users/tim/secret/file.jsonl 失败，key sk-1234567890123456789012345",
+    )
+    res_scrub = finish(plan_scrub, outcome="failed", now=WHEN)
+    rec_scrub = _run_record(data, res_scrub)
+    assert "/Users/tim" not in str(rec_scrub["summary"])
+    assert "sk-1234567890" not in str(rec_scrub["summary"])
+
+    # V3: duplicate pending_ops targeting the same line never delete adjacent handwritten line.
+    (memory / "work.md").write_text(
+        "---\ndescription: 工作\n---\n- [observed] 旧条目 [2026-12-01]\n- 手写条目\n",
+        encoding="utf-8",
+    )
+    plan_pending = _plan(data, memory, [])
+    plan_pending.state = "ready"
+    plan_pending.store["pending_ops"] = [
+        {
+            "run_id": "prev-1",
+            "page": "work.md",
+            "action": "retire",
+            "old_text": "- [observed] 旧条目 [2026-12-01]",
+            "new_text": None,
+            "stated": False,
+            "refs": ["S1#1"],
+            "reason": "第一次撤回",
+        },
+        {
+            "run_id": "prev-2",
+            "page": "work.md",
+            "action": "retire",
+            "old_text": "- [observed] 旧条目 [2026-12-01]",
+            "new_text": None,
+            "stated": False,
+            "refs": ["S1#1"],
+            "reason": "重复撤回",
+        },
+    ]
+    apply_pending_ops(plan_pending)
+    work_after = (memory / "work.md").read_text(encoding="utf-8")
+    assert "- 手写条目" in work_after
+    assert "- [observed] 旧条目 [2026-12-01]" not in work_after
+    assert any("冲突" in str(u.get("reject_reason", "")) for u in plan_pending.unapplied)
+
+    # V7: duplicate identical line blocks single-item undo instead of deleting wrong copy.
+    s2 = _one_session(tmp_path, "dup-undo", "新工具")
+    plan2 = _plan(data, memory, [_source(s2)])
+    res2 = _run(
+        plan2,
+        _reply(
+            ["工具"],
+            [
+                {
+                    "action": "add",
+                    "page": "work.md",
+                    "new_text": "- 工具 Z [2026-12-14]",
+                    "stated": False,
+                    "refs": ["S1#1"],
+                    "reason": "新增",
+                }
+            ],
+        ),
+    )
+    assert res2.run_id is not None
+    # User duplicates the exact line manually.
+    cur_work = (memory / "work.md").read_text(encoding="utf-8")
+    (memory / "work.md").write_text(cur_work + "- 工具 Z [2026-12-14]\n", encoding="utf-8")
+    dup_res = undo_run(data_root=data, memory_root=memory, run_id=res2.run_id, applied_index=0)
+    assert dup_res["status"] == "conflict"
+    assert "多条相同内容" in dup_res["summary"]
+
+    # V12: index-only Grok baseline reports has_pending_work=True and persists cursor with 0 batches.
+    grok_path = tmp_path / "grok-g1.jsonl"
+    grok_path.write_text(
+        json.dumps(
+            {"type": "user", "prompt_index": 0, "content": [{"type": "text", "text": "旧消息"}]}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    grok_src: dict[str, object] = {
+        "id": "grok:g1",
+        "provider": "grok",
+        "path": str(grok_path),
+        "time": "2026-12-14T04:00:00Z",
+        "time_source": "event",
+        "provenance": "user",
+    }
+    assert has_pending_work(data, [grok_src], WINDOW) is True
+    plan_g = _plan(data, memory, [grok_src])
+    assert plan_g.state == "no_new_sources"
+    assert read_state(data)["sessions"]["grok:g1"]["last_index"] == 0
+    assert has_pending_work(data, [grok_src], WINDOW) is False
+
+    # V5/V6: failure during multi-file undo rolls back first file.
+    monkeypatch.setattr(gd, "MAX_PAGE_BYTES", 200)
+    s3 = _one_session(tmp_path, "size-cap", "超长写入")
+    plan3 = _plan(data, memory, [_source(s3)])
+    res3 = _run(
+        plan3,
+        _reply(
+            ["超限测试"],
+            [
+                {
+                    "action": "add",
+                    "page": "work.md",
+                    "new_text": "- " + ("超长内容" * 40) + " [2026-12-14]",
+                    "stated": False,
+                    "refs": ["S1#1"],
+                    "reason": "超限",
+                }
+            ],
+        ),
+    )
+    assert res3.status == "completed"
+    assert any(
+        "1 MiB" in str(u.get("reject_reason", "")) for u in _run_record(data, res3)["unapplied"]
     )

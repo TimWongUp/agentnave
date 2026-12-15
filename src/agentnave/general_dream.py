@@ -165,6 +165,7 @@ class _State(TypedDict):
     version: int
     sessions: dict[str, _Mark]
     pending_ops: list[PendingOp]
+    migrated_at: str | None
 
 
 def _refuse_preview() -> None:
@@ -174,6 +175,10 @@ def _refuse_preview() -> None:
 
 def _iso(when: datetime) -> str:
     return when.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _iso_precise(when: datetime) -> str:
+    return when.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def _parse_iso(value: object) -> datetime | None:
@@ -233,27 +238,30 @@ def _state_path(data_root: Path) -> Path:
 
 
 def _empty_state() -> _State:
-    return {"version": STATE_VERSION, "sessions": {}, "pending_ops": []}
+    return {"version": STATE_VERSION, "sessions": {}, "pending_ops": [], "migrated_at": None}
 
 
 def _str_or_none(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _migrate_v1(processed: dict[object, object]) -> _State:
-    """v1 only knew session versions: its user-message `time` becomes the initial watermark;
-    no hash, so only turns strictly after that time are new (conservative, never a re-read)."""
+def _migrate_v1(processed: dict[object, object], *, now: datetime | None = None) -> _State:
+    """v1 only knew session versions: its user-message `time` becomes the initial watermark with
+    full sub-second precision, and `migrated_at` becomes the conservative floor for unrecorded
+    sessions (ADR-0154 §1)."""
     state = _empty_state()
+    state["migrated_at"] = _iso_precise(now if now is not None else datetime.now(UTC))
     for key, val in processed.items():
-        entry = cast(dict[str, object], val) if isinstance(val, dict) else {}
+        entry = cast(dict[object, object], val) if isinstance(val, dict) else {}
         moment = _parse_iso(entry.get("time"))
         if not isinstance(key, str) or moment is None:
             continue
+        precise = _iso_precise(moment)
         state["sessions"][key] = {
-            "last_time": _iso(moment),
+            "last_time": precise,
             "last_hash": None,
             "last_index": None,
-            "last_activity": _iso(moment),
+            "last_activity": precise,
             "provider": key.split(":", 1)[0],
             "path": "",
             "missed": 0,
@@ -305,7 +313,7 @@ def _parse_pending(val: object) -> PendingOp | None:
     }
 
 
-def read_state(data_root: Path) -> _State:
+def read_state(data_root: Path, *, now: datetime | None = None) -> _State:
     """Read `general-state.json`, migrating v1 conservatively; a broken file is an error so the
     service never silently starts over and re-reads every session."""
     path = _state_path(data_root)
@@ -319,11 +327,12 @@ def read_state(data_root: Path) -> _State:
         raise ValueError(f"梦境增量状态格式不对：{path.name}")
     doc = cast(dict[str, object], raw)
     if doc.get("version") == 1 and isinstance(processed := doc.get("processed"), dict):
-        return _migrate_v1(cast(dict[object, object], processed))
+        return _migrate_v1(cast(dict[object, object], processed), now=now)
     sessions, pending = doc.get("sessions"), doc.get("pending_ops")
     if doc.get("version") != STATE_VERSION or not isinstance(sessions, dict):
         raise ValueError(f"梦境增量状态格式不对：{path.name}")
     state = _empty_state()
+    state["migrated_at"] = _str_or_none(doc.get("migrated_at"))
     for key, val in cast(dict[object, object], sessions).items():
         if isinstance(key, str) and (mark := _parse_mark(val)) is not None:
             state["sessions"][key] = mark
@@ -597,9 +606,12 @@ def _slice_sources(
     ready: list[tuple[Source, SessionDelta]] = []
     skipped: list[tuple[Source, str]] = []
     baselines: list[tuple[Source, SessionDelta]] = []
+    migrated_dt = _parse_iso(state.get("migrated_at"))
+    unrecorded_floor = max(window_start, migrated_dt) if migrated_dt is not None else window_start
     for source in sources:
         mark = state["sessions"].get(source.id)
-        delta = extract_session_delta(source.raw, _watermark(mark), window_start)
+        cutoff = unrecorded_floor if mark is None else window_start
+        delta = extract_session_delta(source.raw, _watermark(mark), cutoff)
         if delta.status == "unsliceable":
             skipped.append((source, delta.reason))
         elif delta.status == "ok":
@@ -610,15 +622,19 @@ def _slice_sources(
 
 
 def has_pending_work(
-    data_root: Path, sources: Sequence[Mapping[str, object]], window_start: datetime
+    data_root: Path,
+    sources: Sequence[Mapping[str, object]],
+    window_start: datetime,
+    *,
+    now: datetime | None = None,
 ) -> bool:
-    """Read-only: whether a general dream run would find a real delta or pending proposals."""
+    """Read-only: whether a general dream run would find a real delta, fresh baselines or pending proposals."""
     _refuse_preview()
-    state = read_state(data_root)
+    state = read_state(data_root, now=now)
     if state["pending_ops"]:
         return True
-    ready, _skipped, _baselines = _slice_sources(parse_sources(sources), state, window_start)
-    return bool(ready)
+    ready, _skipped, baselines = _slice_sources(parse_sources(sources), state, window_start)
+    return bool(ready or baselines)
 
 
 def _mark_for(source: Source, delta: SessionDelta, previous: _Mark | None) -> _Mark:
@@ -688,7 +704,7 @@ def prepare(
         started=when,
         skill=skill,
     )
-    if not parsed and not read_state(data_root)["pending_ops"]:
+    if not parsed and not read_state(data_root, now=when)["pending_ops"]:
         plan.summary = f"通用记忆 {day}：没有新的来源，不运行也不记日记。"
         return plan
     handle = _acquire(data_root)
@@ -697,7 +713,7 @@ def prepare(
         plan.summary = f"通用记忆 {day} 已经有梦境在运行，这次按冲突处理，不再启动。"
         return plan
     try:
-        state = read_state(data_root)
+        state = read_state(data_root, now=when)
         ready, skipped, baselines = _slice_sources(parsed, state, start)
         for source, delta in baselines:
             state["sessions"][source.id] = _mark_for(source, delta, None)
@@ -1025,6 +1041,14 @@ class _Checker:
             sub_err = _subpage_problem(Path("."), page, subpage)
         if sub_err is not None:
             return None, _record(op, adoptable=False, reject_reason=sub_err)
+        stem = page[: -len(".md")]
+        has_subpages = any(k.startswith(f"{stem}/") for k in self.pages)
+        if len(self.pages[page]) <= PAGE_LIMIT_CHARS and not has_subpages:
+            return None, _record(
+                op,
+                adoptable=False,
+                reject_reason="页面未超过 5,000 字符且尚未建立子页目录，暂不需要拆页",
+            )
         if not desc or "\n" in desc or "\r" in desc or len(desc) > _MAX_DESCRIPTION_CHARS:
             return None, _record(op, adoptable=False, reject_reason="子页 description 无效")
         if _leaks(desc):
@@ -1149,10 +1173,17 @@ def _prewrite_manifest(plan: DreamPlan, changes: Sequence[Mapping[str, object]])
 
 def _land_page(plan: DreamPlan, page: str, before: str, ops: Sequence[_Op]) -> None:
     after, added, removed = _apply_ops(before, ops)
+    encoded = after.encode("utf-8")
+    if len(encoded) > MAX_PAGE_BYTES:
+        for op in ops:
+            plan.unapplied.append(
+                _record(op, adoptable=False, reject_reason="写入后将超过单页 1 MiB 上限")
+            )
+        return
     target = resolve_within_dir(plan.memory_root, page)
     manifest_path = _prewrite_manifest(plan, [{"file": page, "added": added, "removed": removed}])
     try:
-        write_file(target, after.encode("utf-8"))
+        write_file(target, encoded)
     except BaseException:
         with suppress(OSError):
             manifest_path.unlink(missing_ok=True)
@@ -1238,7 +1269,7 @@ def _apply_split_to_subpage(
     return "\n".join(lines) + ("\n" if lines else ""), added, False
 
 
-def _land_split(plan: DreamPlan, op: _Op, snapshot: Mapping[str, str]) -> bool:
+def _land_split(plan: DreamPlan, op: _Op, snapshot: Mapping[str, str]) -> str | None:
     subpage = cast(str, op.subpage)
     description = cast(str, op.description)
     page_target = resolve_within_dir(plan.memory_root, op.page)
@@ -1246,18 +1277,22 @@ def _land_split(plan: DreamPlan, op: _Op, snapshot: Mapping[str, str]) -> bool:
     page_before = _read_page(page_target)
     sub_before = _read_page(sub_target) if sub_target.exists() else None
     if page_before is None or page_before != snapshot.get(op.page):
-        return False
+        return "页面在整理期间被修改，已跳过拆页"
     if subpage in snapshot:
         if sub_before is None or sub_before != snapshot[subpage]:
-            return False
+            return "页面在整理期间被修改，已跳过拆页"
     elif sub_target.exists():
-        return False
+        return "页面在整理期间被修改，已跳过拆页"
     slug = subpage.split("/", 1)[1][: -len(".md")]
     moved_lines = [text for _, text in op.split_lines]
     page_after, index_line, prev_index_line = _apply_split_to_page(
         page_before, op.split_lines, slug, description
     )
     sub_after, sub_added, created = _apply_split_to_subpage(sub_before, moved_lines, description)
+    page_bytes = page_after.encode("utf-8")
+    sub_bytes = sub_after.encode("utf-8")
+    if len(page_bytes) > MAX_PAGE_BYTES or len(sub_bytes) > MAX_PAGE_BYTES:
+        return "拆页后将超过单页 1 MiB 上限"
     page_removed_m = list(moved_lines)
     page_added_m: list[str] = []
     if prev_index_line is not None and prev_index_line != index_line:
@@ -1267,21 +1302,36 @@ def _land_split(plan: DreamPlan, op: _Op, snapshot: Mapping[str, str]) -> bool:
     sub_added_m = (
         [line for line in sub_after.splitlines() if line.strip()] if created else sub_added
     )
-    manifest_path = _prewrite_manifest(
-        plan,
-        [
-            {"file": subpage, "added": sub_added_m, "removed": []},
-            {"file": op.page, "added": page_added_m, "removed": page_removed_m},
-        ],
+    sub_before_bytes = sub_target.read_bytes() if not created and sub_target.is_file() else None
+    seq_before = plan.manifest_seq
+    sub_manifest = _prewrite_manifest(
+        plan, [{"file": subpage, "added": sub_added_m, "removed": []}]
     )
+    page_manifest: Path | None = None
+    sub_written = False
     try:
         sub_target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_file(sub_target, sub_after.encode("utf-8"))
-        write_file(page_target, page_after.encode("utf-8"))
+        write_file(sub_target, sub_bytes)
+        sub_written = True
+        page_manifest = _prewrite_manifest(
+            plan, [{"file": op.page, "added": page_added_m, "removed": page_removed_m}]
+        )
+        write_file(page_target, page_bytes)
     except BaseException:
+        if sub_written:
+            with suppress(OSError):
+                if created:
+                    sub_target.unlink(missing_ok=True)
+                    with suppress(OSError):
+                        sub_target.parent.rmdir()
+                elif sub_before_bytes is not None:
+                    write_file(sub_target, sub_before_bytes)
         with suppress(OSError):
-            manifest_path.unlink(missing_ok=True)
-        plan.manifest_seq = max(0, plan.manifest_seq - 1)
+            sub_manifest.unlink(missing_ok=True)
+        if page_manifest is not None:
+            with suppress(OSError):
+                page_manifest.unlink(missing_ok=True)
+        plan.manifest_seq = seq_before
         raise
 
     page_file = plan.files.setdefault(op.page, {"before": text_sha(page_before), "after": ""})
@@ -1316,9 +1366,10 @@ def _land_split(plan: DreamPlan, op: _Op, snapshot: Mapping[str, str]) -> bool:
             index_line=index_line,
             prev_index_line=prev_index_line,
             subpage_created=created,
+            added_to_subpage=list(sub_added),
         )
     )
-    return True
+    return None
 
 
 def _land(plan: DreamPlan, ops: Sequence[_Op], snapshot: Mapping[str, str]) -> None:
@@ -1339,10 +1390,8 @@ def _land(plan: DreamPlan, ops: Sequence[_Op], snapshot: Mapping[str, str]) -> N
             continue
         _land_page(plan, page, current, page_ops)
     for op in splits:
-        if not _land_split(plan, op, snapshot):
-            plan.unapplied.append(
-                _record(op, adoptable=False, reject_reason="页面在整理期间被修改，已跳过拆页")
-            )
+        if (reject_reason := _land_split(plan, op, snapshot)) is not None:
+            plan.unapplied.append(_record(op, adoptable=False, reject_reason=reject_reason))
 
 
 def _parse_reply(output: str) -> dict[str, object] | None:
@@ -1415,21 +1464,26 @@ def settle_batch(plan: DreamPlan, index: int, output: str | None, *, error: str 
     batch = plan.batches[index]
     batch.settled = True
     reply = _parse_reply(output) if output is not None else None
-    if reply is None:
-        reason = error or ("模型输出不是合法 JSON" if output is not None else "模型没有输出")
+    raw_digests = reply.get("digests") if reply is not None else None
+    raw_ops = reply.get("ops") if reply is not None else None
+    if reply is None or not isinstance(raw_digests, list) or not isinstance(raw_ops, list):
+        reason = error or (
+            "模型输出缺少合法的 digests/ops 数组"
+            if reply is not None
+            else ("模型输出不是合法 JSON" if output is not None else "模型没有输出")
+        )
         plan.failures.append(reason)
         _settle_sources(plan, batch, None, reason)
         _write_state(plan.data_root, plan.store, plan.started)
         return
     aliases = {piece.alias for piece in batch.slices}
     settled: set[str] = set()
-    raw_digests = reply.get("digests")
-    for item in cast(list[object], raw_digests) if isinstance(raw_digests, list) else []:
+    for item in cast(list[object], raw_digests):
         entry = cast(dict[str, object], item) if isinstance(item, dict) else {}
         alias, summary = entry.get("source"), entry.get("summary")
-        if isinstance(alias, str) and alias in aliases and alias not in settled:
+        text = summary.strip()[:MAX_DIGEST_CHARS] if isinstance(summary, str) else ""
+        if isinstance(alias, str) and alias in aliases and alias not in settled and text:
             settled.add(alias)
-            text = summary.strip()[:MAX_DIGEST_CHARS] if isinstance(summary, str) else ""
             plan.digests.append(
                 {"source": alias, "summary": "（摘要疑似含密钥，已丢弃）" if _leaks(text) else text}
             )
@@ -1442,8 +1496,7 @@ def settle_batch(plan: DreamPlan, index: int, output: str | None, *, error: str 
         memory_root=plan.memory_root,
     )
     accepted: list[_Op] = []
-    raw_ops = reply.get("ops")
-    for item in cast(list[object], raw_ops) if isinstance(raw_ops, list) else []:
+    for item in cast(list[object], raw_ops):
         op, rejected = checker.check(
             cast(dict[str, object], item) if isinstance(item, dict) else {}
         )
@@ -1491,8 +1544,23 @@ def apply_pending_ops(plan: DreamPlan) -> None:
         return
     pages = _read_pages(plan.memory_root)
     ready: list[_Op] = []
+    targeted: set[tuple[str, int]] = set()
+    added_contents: set[tuple[str, str]] = set()
     for item in pending:
         resolved = _resolve_pending(plan, item, pages)
+        if not isinstance(resolved, str):
+            if resolved.action == "add":
+                key = (resolved.page, _content(resolved.new_line or ""))
+                if key in added_contents:
+                    resolved = "与同批另一条待补写提议重复"
+                else:
+                    added_contents.add(key)
+            elif resolved.line is not None:
+                target_key = (resolved.page, resolved.line)
+                if target_key in targeted:
+                    resolved = "与同批另一条待补写提议冲突"
+                else:
+                    targeted.add(target_key)
         if isinstance(resolved, str):
             plan.unapplied.append(
                 {
@@ -1784,6 +1852,12 @@ def adopt_proposal(
                 del lines[idx]
 
         after = "\n".join(lines) + ("\n" if lines else "")
+        encoded = after.encode("utf-8")
+        if len(encoded) > MAX_PAGE_BYTES:
+            return {
+                "status": "conflict",
+                "summary": f"写入后 {page} 将超过单页 1 MiB 上限，未采纳。",
+            }
         when = now if now is not None else datetime.now(UTC)
         at = _iso(when)
         manifest_path = write_landed_manifest(
@@ -1795,7 +1869,7 @@ def adopt_proposal(
             by=f"dream-adopt:{run_id}",
         )
         try:
-            write_file(target, after.encode("utf-8"))
+            write_file(target, encoded)
         except BaseException:
             with suppress(OSError):
                 manifest_path.unlink(missing_ok=True)
@@ -1878,19 +1952,29 @@ def _revert_page_ops(
         new_text = op.get("new_text")
         if not isinstance(new_text, str):
             return None
-        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == new_text), None)
-        if idx is None:
+        hits = [i for i, line in enumerate(lines) if line == new_text]
+        if len(hits) != 1:
             return None
-        del lines[idx]
+        del lines[hits[0]]
         removed.append(new_text)
 
     for op in reversed(replace_ops):
         old_text, new_text = op.get("old_text"), op.get("new_text")
         if not isinstance(old_text, str) or not isinstance(new_text, str):
             return None
-        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == new_text), None)
-        if idx is None:
-            return None
+        prev = op.get("prev_line")
+        prev_idx = (
+            prev - 1
+            if isinstance(prev, int) and not isinstance(prev, bool) and 1 <= prev <= len(lines)
+            else None
+        )
+        if prev_idx is not None and lines[prev_idx] == new_text:
+            idx = prev_idx
+        else:
+            hits = [i for i, line in enumerate(lines) if line == new_text]
+            if len(hits) != 1:
+                return None
+            idx = hits[0]
         lines[idx] = old_text
         removed.append(new_text)
         added.append(old_text)
@@ -1957,18 +2041,22 @@ def _revert_page_ops(
 def _revert_subpage_split(
     sub_text: str, op: Mapping[str, object]
 ) -> tuple[str | None, list[str], bool] | None:
-    moved = op.get("moved_lines")
-    if not isinstance(moved, list) or not moved:
+    raw_to_remove = (
+        op.get("added_to_subpage") if "added_to_subpage" in op else op.get("moved_lines")
+    )
+    if not isinstance(raw_to_remove, list):
+        return None
+    if "added_to_subpage" not in op and not raw_to_remove:
         return None
     lines = sub_text.splitlines()
     removed: list[str] = []
-    for item in reversed(cast(list[object], moved)):
+    for item in reversed(cast(list[object], raw_to_remove)):
         if not isinstance(item, str):
             return None
-        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == item), None)
-        if idx is None:
+        hits = [i for i, line in enumerate(lines) if line == item]
+        if len(hits) != 1:
             return None
-        del lines[idx]
+        del lines[hits[0]]
         removed.append(item)
     removed.reverse()
     if op.get("subpage_created") is True:
@@ -1984,33 +2072,41 @@ def _plan_undo_writes(
     root: Path, raw_applied: list[object], raw_files: list[object]
 ) -> (
     tuple[
-        list[tuple[str, str | None, list[str], list[str], bool]],
+        list[tuple[str, str | None, list[str], list[str], bool, str]],
         list[tuple[str, str, list[str]]],
     ]
     | dict[str, str]
 ):
     current_pages: dict[str, str] = {}
+    expected_after_map: dict[str, str] = {}
+    expected_before_map: dict[str, str | None] = {}
     for raw_file in raw_files:
         if not isinstance(raw_file, dict):
             raise ValueError("运行记录 files 字段格式不对")
         entry = cast(dict[str, object], raw_file)
         page, expected_after = entry.get("file"), entry.get("after")
+        expected_before = entry.get("before")
         if not isinstance(page, str) or not isinstance(expected_after, str):
             raise ValueError("运行记录 files 字段缺少 file 或 after")
         current = _read_page(resolve_within_dir(root, page))
         if current is None or text_sha(current) != expected_after:
             return {"status": "conflict", "summary": f"{page} 在做梦后已被修改，已停止撤销。"}
         current_pages[page] = current
+        expected_after_map[page] = expected_after
+        expected_before_map[page] = expected_before if isinstance(expected_before, str) else None
 
     by_page: dict[str, list[dict[str, object]]] = {}
+    reverted_pages: set[str] = set()
     splits: list[dict[str, object]] = []
     for raw_op in raw_applied:
         if not isinstance(raw_op, dict):
             raise ValueError("运行记录 applied 字段格式不对")
         op = cast(dict[str, object], raw_op)
-        if op.get("reverted") is True:
-            continue
         page = op.get("page")
+        if op.get("reverted") is True:
+            if isinstance(page, str):
+                reverted_pages.add(page)
+            continue
         if not isinstance(page, str) or page not in current_pages:
             return {"status": "conflict", "summary": f"{page!r} 缺少文件版本记录，无法安全撤销。"}
         by_page.setdefault(page, []).append(op)
@@ -2025,26 +2121,79 @@ def _plan_undo_writes(
     if not by_page:
         return {"status": "conflict", "summary": "该次整理的改动均已撤销。"}
 
-    planned: list[tuple[str, str | None, list[str], list[str], bool]] = []
+    planned: list[tuple[str, str | None, list[str], list[str], bool, str]] = []
     for page, ops in by_page.items():
         reverted = _revert_page_ops(current_pages[page], ops)
         if reverted is None:
             return {"status": "conflict", "summary": f"{page} 的改动无法精确还原，已停止撤销。"}
         restored, added, removed = reverted
-        planned.append((page, restored, added, removed, False))
+        exp_before = expected_before_map.get(page)
+        if (
+            page not in reverted_pages
+            and exp_before is not None
+            and text_sha(restored) != exp_before
+        ):
+            return {
+                "status": "conflict",
+                "summary": f"{page} 还原结果与做梦前版本不一致，已停止撤销。",
+            }
+        planned.append((page, restored, added, removed, False, expected_after_map[page]))
 
+    sub_working: dict[str, str | None] = {}
+    sub_removed_acc: dict[str, list[str]] = {}
+    sub_order: list[str] = []
     split_moves: list[tuple[str, str, list[str]]] = []
     for op in reversed(splits):
         subpage = cast(str, op["subpage"])
-        sub_reverted = _revert_subpage_split(current_pages[subpage], op)
+        if subpage not in sub_working:
+            sub_working[subpage] = current_pages[subpage]
+            sub_removed_acc[subpage] = []
+            sub_order.append(subpage)
+        cur_sub = sub_working[subpage]
+        if cur_sub is None:
+            return {
+                "status": "conflict",
+                "summary": f"{subpage} 的搬迁行无法精确还原，已停止撤销。",
+            }
+        sub_reverted = _revert_subpage_split(cur_sub, op)
         if sub_reverted is None:
             return {
                 "status": "conflict",
                 "summary": f"{subpage} 的搬迁行无法精确还原，已停止撤销。",
             }
         sub_restored, sub_removed, should_delete = sub_reverted
-        planned.append((subpage, sub_restored, [], sub_removed, should_delete))
+        sub_working[subpage] = None if should_delete else sub_restored
+        sub_removed_acc[subpage].extend(sub_removed)
         split_moves.append((cast(str, op["page"]), subpage, sub_removed))
+
+    for subpage in sub_order:
+        final_sub = sub_working[subpage]
+        should_delete = final_sub is None
+        exp_before = expected_before_map.get(subpage)
+        if should_delete and exp_before is not None:
+            return {
+                "status": "conflict",
+                "summary": f"{subpage} 还原结果与做梦前版本不一致，已停止撤销。",
+            }
+        if (
+            not should_delete
+            and exp_before is not None
+            and text_sha(cast(str, final_sub)) != exp_before
+        ):
+            return {
+                "status": "conflict",
+                "summary": f"{subpage} 还原结果与做梦前版本不一致，已停止撤销。",
+            }
+        planned.append(
+            (
+                subpage,
+                final_sub,
+                [],
+                sub_removed_acc[subpage],
+                should_delete,
+                expected_after_map[subpage],
+            )
+        )
     return planned, split_moves
 
 
@@ -2086,12 +2235,18 @@ def _undo_single_applied(
         return {"status": "conflict", "summary": f"{page} 不存在或无法读取，无法删除。"}
     before_sha = text_sha(current)
     lines = current.splitlines()
-    idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == new_text), None)
-    if idx is None:
+    hits = [i for i, line in enumerate(lines) if line == new_text]
+    if not hits:
         return {
             "status": "conflict",
             "summary": f"{page} 中已找不到该条记忆，可能已被手动修改或删除。",
         }
+    if len(hits) > 1:
+        return {
+            "status": "conflict",
+            "summary": f"{page} 中存在多条相同内容，无法确定删除哪一条，已停止删除。",
+        }
+    idx = hits[0]
     added: list[str] = []
     removed: list[str] = [new_text]
     if action == "add":
@@ -2189,12 +2344,18 @@ def _undo_adopted_proposal(
     if current is None:
         return {"status": "conflict", "summary": f"{page} 不存在或无法读取，无法删除。"}
     lines = current.splitlines()
-    idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == new_text), None)
-    if idx is None:
+    hits = [i for i, line in enumerate(lines) if line == new_text]
+    if not hits:
         return {
             "status": "conflict",
             "summary": f"{page} 中已找不到该条记忆，可能已被手动修改或删除。",
         }
+    if len(hits) > 1:
+        return {
+            "status": "conflict",
+            "summary": f"{page} 中存在多条相同内容，无法确定删除哪一条，已停止删除。",
+        }
+    idx = hits[0]
     added: list[str] = []
     removed: list[str] = [new_text]
     if action == "add":
@@ -2237,6 +2398,10 @@ def _undo_adopted_proposal(
     item["reverted_at"] = at
     write_run_record(data_root, record)
     return {"status": "completed", "summary": f"已删除 {page} 中的该条记忆。"}
+
+
+class _UndoConflictError(Exception):
+    pass
 
 
 def undo_run(
@@ -2314,35 +2479,52 @@ def undo_run(
                         sub_owned.discard(h)
                         page_owned.add(h)
 
-        manifest_changes: list[dict[str, object]] = [
-            {"file": page, "added": added, "removed": removed}
-            for page, _restored, added, removed, _should_delete in planned_writes
-        ]
         when = now if now is not None else datetime.now(UTC)
         at = _iso(when)
-        manifest_path = write_landed_manifest(
-            data_root,
-            run_id,
-            at,
-            manifest_changes,
-            manifest_id=f"undo-{run_id}",
-            by=f"dream-undo:{run_id}",
-        )
+        written_backups: list[tuple[Path, bytes]] = []
+        created_manifests: list[Path] = []
+        multi = len(planned_writes) > 1
         try:
-            for page, restored, _added, removed, should_delete in planned_writes:
+            for idx, (page, restored, added, removed, should_delete, expected_after) in enumerate(
+                planned_writes, start=1
+            ):
                 target = resolve_within_dir(root, page)
+                live = _read_page(target)
+                if live is None or text_sha(live) != expected_after:
+                    raise _UndoConflictError(f"{page} 在撤销期间已被修改，已中止并回滚本次撤销。")
+                before_bytes = live.encode("utf-8")
+                if added or removed:
+                    manifest_id = f"undo-{run_id}-{idx}" if multi else f"undo-{run_id}"
+                    created_manifests.append(
+                        write_landed_manifest(
+                            data_root,
+                            run_id,
+                            at,
+                            [{"file": page, "added": added, "removed": removed}],
+                            manifest_id=manifest_id,
+                            by=f"dream-undo:{run_id}",
+                        )
+                    )
                 if should_delete:
                     target.unlink(missing_ok=True)
                     with suppress(OSError):
                         target.parent.rmdir()
                 else:
                     write_file(target, cast(str, restored).encode("utf-8"))
+                written_backups.append((target, before_bytes))
                 page_owned = owned.setdefault(page, set())
                 for line in removed:
                     page_owned.discard(line_hash(line))
-        except BaseException:
-            with suppress(OSError):
-                manifest_path.unlink(missing_ok=True)
+        except BaseException as exc:
+            for backup_target, backup_bytes in reversed(written_backups):
+                with suppress(OSError):
+                    backup_target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    write_file(backup_target, backup_bytes)
+            for manifest_path in created_manifests:
+                with suppress(OSError):
+                    manifest_path.unlink(missing_ok=True)
+            if isinstance(exc, _UndoConflictError):
+                return {"status": "conflict", "summary": str(exc)}
             raise
 
         prune_owned_lines(owned, _read_pages(root))
@@ -2353,7 +2535,7 @@ def undo_run(
         write_run_record(data_root, record)
         return {
             "status": "completed",
-            "summary": f"已撤销本次通用记忆整理（{len(manifest_changes)} 个文件）。",
+            "summary": f"已撤销本次通用记忆整理（{len(planned_writes)} 个文件）。",
         }
     finally:
         _release(handle)

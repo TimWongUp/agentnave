@@ -696,7 +696,13 @@ def _t3_v2_human_intervened(conn: sqlite3.Connection, tables: set[str]) -> set[s
         if payload is None or payload.get("scheduledTaskId"):
             continue
         created_by = str(payload.get("createdBy") or "").strip().lower()
-        if created_by in _USER_MARKERS:
+        text = payload.get("text")
+        if (
+            created_by in _USER_MARKERS
+            and isinstance(text, str)
+            and text.strip()
+            and not _is_t3_automated(text)
+        ):
             human_tids.add(tid)
     return human_tids
 
@@ -1887,6 +1893,7 @@ class Turn:
     hash: str
     index: int | None = None
     pasted: bool = False
+    trimmed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -2015,7 +2022,8 @@ def _make_turn(
             text = f"〔工具输出〕{text}"
     if not text:
         return None
-    return Turn(role, _cap(text, limit), moment, record_hash, index, pasted)
+    trimmed = role == "USER" and len(text) > limit
+    return Turn(role, _cap(text, limit), moment, record_hash, index, pasted, trimmed)
 
 
 def _blocks_text(content: object, kinds: frozenset[str]) -> str:
@@ -2104,6 +2112,12 @@ def _claude_turns(events: _Events) -> list[Turn]:
         kind = event.get("type")
         if kind not in ("user", "assistant") or _flag(
             event, "isMeta", "isSidechain", "isCompactSummary", "isSynthetic"
+        ):
+            continue
+        if kind == "user" and (
+            event.get("parent_tool_use_id") is not None
+            or str(event.get("origin") or event.get("source") or "").strip().lower()
+            in _NON_USER_MARKERS
         ):
             continue
         content = object_dict(event.get("message")).get("content")
@@ -2333,20 +2347,28 @@ def _t3_turns(db_path: Path, table: str, thread_id: str) -> list[Turn] | None:
             return None
         text_col = _first_col(cols, ("text", "content", "body", "message"))
         if text_col is not None:
+            creator_cols = [
+                c
+                for c in ("created_by", "creator", "author", "sender", "origin", "source", "kind")
+                if c in cols
+            ]
+            select_cols = ", ".join(["rowid", "role", text_col, ts_col, *creator_cols])
             sql = (
-                f"SELECT rowid, role, {text_col}, {ts_col} FROM {table} "  # noqa: S608
+                f"SELECT {select_cols} FROM {table} "  # noqa: S608
                 f"WHERE thread_id = ? ORDER BY {ts_col}, rowid"
             )
             rows = conn.execute(sql, (thread_id,)).fetchall()
             out: list[Turn] = []
-            for rowid, role, text, raw_ts in rows:
-                if (
-                    isinstance(role, str)
-                    and role.strip().lower() == "user"
-                    and isinstance(text, str)
-                    and _is_t3_automated(text)
-                ):
-                    continue
+            for row in rows:
+                rowid, role, text, raw_ts = row[0], row[1], row[2], row[3]
+                if isinstance(role, str) and role.strip().lower() == "user":
+                    creators = [
+                        str(v).strip().lower() for v in row[4:] if v is not None and str(v).strip()
+                    ]
+                    if any(val in _NON_USER_MARKERS for val in creators):
+                        continue
+                    if isinstance(text, str) and _is_t3_automated(text):
+                        continue
                 if (t := _row_turn(role, text, raw_ts, rowid)) is not None:
                     out.append(t)
             return out
@@ -2524,6 +2546,10 @@ def extract_session_delta(
         )
         return SessionDelta("unsliceable", reason=reason)
     turns, skipped = read
+    if skipped > 0:
+        return SessionDelta(
+            "unsliceable", reason="存在损坏或超限行，暂不推进水位", skipped_lines=skipped
+        )
     if not turns:
         return SessionDelta("empty", reason="没有可读消息", skipped_lines=skipped)
     cut = _locate_cut(turns, watermark, window_start)
@@ -2556,6 +2582,7 @@ def extract_session_delta(
         last_index=last.index,
         last_activity=last_activity,
         skipped_lines=skipped,
+        truncated=any(turn.trimmed for turn in new),
     )
 
 

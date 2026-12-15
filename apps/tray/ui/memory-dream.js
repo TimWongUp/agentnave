@@ -1050,7 +1050,7 @@
       const hidesPending = rawUnapplied.some((item) => isPendingProposal(run, item));
       const shownUnapplied = rawUnapplied
         .map((item, index) => ({ item, index }))
-        .filter(({ item }) => !isPendingProposal(run, item) && (!isPageFilter || item?.page === recordsFilter));
+        .filter(({ item }) => !isPendingProposal(run, item) && (!isPageFilter || onFilteredPage(item)));
       const digests = Array.isArray(run.digests) ? run.digests.filter((d) => typeof d?.summary === "string" && d.summary.trim()) : [];
       const showDigests = digests.length > 0 && !isPageFilter;
       const empty = !shownApplied.length && !shownUnapplied.length && !showDigests;

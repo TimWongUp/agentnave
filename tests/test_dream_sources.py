@@ -933,11 +933,43 @@ def test_delta_half_written_json_never_moves_past_last_complete_record(tmp_path:
     partial = json.dumps(_claude_event("user", "写到一半", "2026-12-14T02:01:00Z"))
     path.write_text(json.dumps(done) + "\n" + partial[:40], encoding="utf-8")
     delta = ds.extract_session_delta(_claude_source(path), None, WINDOW)
-    assert [t.text for t in delta.turns] == ["完整的一句"]
+    assert delta.status == "unsliceable"
     assert delta.skipped_lines == 1
+    assert delta.turns == ()
     path.write_text(json.dumps(done) + "\n" + partial + "\n", encoding="utf-8")
-    later = ds.extract_session_delta(_claude_source(path), _end(delta), WINDOW)
-    assert [t.text for t in later.turns] == ["写到一半"]
+    later = ds.extract_session_delta(_claude_source(path), None, WINDOW)
+    assert later.status == "ok"
+    assert [t.text for t in later.turns] == ["完整的一句", "写到一半"]
+
+
+def test_claude_mixed_session_strips_subagent_and_marks_long_user_truncated(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "mixed.jsonl"
+    long_msg = "我长期在杭州工作，" + ("a" * 4200) + "末尾重要事实"
+    _write_jsonl(
+        path,
+        [
+            _claude_event(
+                "user",
+                "子代理内部消息不应算原话",
+                "2026-12-14T02:00:00Z",
+                parent_tool_use_id="toolu_123",
+            ),
+            _claude_event(
+                "user",
+                "后台通知不应算原话",
+                "2026-12-14T02:01:00Z",
+                origin="automation",
+            ),
+            _claude_event("user", long_msg, "2026-12-14T02:02:00Z"),
+        ],
+    )
+    delta = ds.extract_session_delta(_claude_source(path), None, WINDOW)
+    assert delta.status == "ok"
+    assert len(delta.turns) == 1
+    assert delta.turns[0].text.startswith("我长期在杭州工作，")
+    assert delta.truncated is True
 
 
 def test_delta_strips_injected_shells_escapes_markers_and_marks_paste(tmp_path: Path) -> None:

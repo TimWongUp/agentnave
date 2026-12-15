@@ -1018,3 +1018,144 @@ def test_specialist_split_methods_and_safe_undo(tmp_path: Path) -> None:
     assert undone["status"] == "completed"
     assert methods_path.read_text(encoding="utf-8") == initial_methods
     assert not sub_path.exists()
+
+
+def test_specialist_split_rollback_on_methods_failure_and_subpage_read_methods_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M1/V1 + V2 + V20 + M6: subpages roll back if methods.md write fails, existing subpage
+    duplicate lines survive undo, under-threshold split is rejected, and Python read_methods
+    includes methods/*.md (skipping frontmatter) while methods_text injects only methods.md."""
+    import agentnave.specialist_dream as sd
+    from agentnave.specialist_dream import METHODS_FILE, undo_specialist_dream
+
+    data_root, _, bots = _make_v3_env(tmp_path)
+    bot = bots["designer"]
+    home = bot.local_dir()
+    scope = _seed_project(
+        bot,
+        "git:example.com/repo",
+        str(tmp_path / "repo"),
+        [("2026-12-15", "f-bbbbbbbb", "task:t-small", "观察")],
+    )
+    methods_path = home / METHODS_FILE
+    methods_path.write_text(
+        "# Cross-project methods\n- 短方法一条 [2026-12-15]\n", encoding="utf-8"
+    )
+    prep_small = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prep_small is not None
+    small_res = finish_specialist_dream(
+        bot,
+        prep_small,
+        _envelope(
+            prep_small,
+            proposals=[
+                {
+                    "action": "split",
+                    "subpage": "methods/small.md",
+                    "description": "不应拆",
+                    "targets": [{"target": "M01", "old_text": "短方法一条"}],
+                    "reason": "未超限",
+                }
+            ],
+        ),
+        data_root=data_root,
+        now=NOW,
+    )
+    assert "methods_not_oversized" in small_res.rejected_reasons
+    assert not (home / "methods" / "small.md").exists()
+
+    # Now make methods.md oversized and inject a failure before methods.md lands.
+    m1 = "- 已有重复方法用于测试撤销保留 [2026-12-14]"
+    m2 = "- 新增搬迁方法用于测试失败回滚 [2026-12-14]"
+    filler = "\n".join(f"- 占位方法 {i:03d} " + ("x" * 60) for i in range(70))
+    oversized = f"# Cross-project methods\n{m1}\n{m2}\n{filler}\n"
+    methods_path.write_text(oversized, encoding="utf-8")
+    _seed_project(
+        bot,
+        "git:example.com/repo",
+        str(tmp_path / "repo"),
+        [("2026-12-15", "f-cccccccc", "task:t-fail", "触发拆页")],
+    )
+    prep_fail = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prep_fail is not None
+
+    orig_commit = sd._commit_methods_with_checkpoint  # pyright: ignore[reportPrivateUsage]
+
+    def boom_commit(**kwargs: object) -> str:
+        raise ValueError("methods_changed_before_write")
+
+    monkeypatch.setattr(sd, "_commit_methods_with_checkpoint", boom_commit)
+    fail_res = finish_specialist_dream(
+        bot,
+        prep_fail,
+        _envelope(
+            prep_fail,
+            proposals=[
+                {
+                    "action": "split",
+                    "subpage": "methods/rollback.md",
+                    "description": "失败回滚测试",
+                    "targets": [{"target": "M01", "old_text": m1}],
+                    "reason": "超限拆页",
+                }
+            ],
+        ),
+        data_root=data_root,
+        now=NOW,
+    )
+    assert fail_res.status == "conflict"
+    assert not (home / "methods" / "rollback.md").exists()
+    assert methods_path.read_text(encoding="utf-8") == oversized
+
+    # Restore commit and split into an existing subpage that already contains m1 (V2 + M6).
+    monkeypatch.setattr(sd, "_commit_methods_with_checkpoint", orig_commit)
+    sub_dir = home / "methods"
+    sub_dir.mkdir(exist_ok=True)
+    sub_path = sub_dir / "existing.md"
+    orig_sub = f"---\ndescription: 已有子页\n---\n\n{m1}\n"
+    sub_path.write_text(orig_sub, encoding="utf-8")
+
+    ok_res = finish_specialist_dream(
+        bot,
+        prep_fail,
+        _envelope(
+            prep_fail,
+            proposals=[
+                {
+                    "action": "split",
+                    "subpage": "methods/existing.md",
+                    "description": "已有子页",
+                    "targets": [
+                        {"target": "M01", "old_text": m1},
+                        {"target": "M02", "old_text": m2},
+                    ],
+                    "reason": "归类到已有子页",
+                }
+            ],
+        ),
+        data_root=data_root,
+        now=NOW,
+    )
+    assert ok_res.status == "completed"
+    assert ok_res.run_id is not None
+
+    # M6: Python read_methods includes subpage items with `file` and skips frontmatter;
+    # methods_text does NOT inject subpage bodies.
+    from agentnave import bot_projects
+
+    _, all_methods = bot_projects.read_methods(bot)
+    sub_items = [m for m in all_methods if m.get("file") == "methods/existing.md"]
+    assert {m["text"] for m in sub_items} == {
+        "已有重复方法用于测试撤销保留",
+        "新增搬迁方法用于测试失败回滚",
+    }
+    injected = bot_projects.methods_text(bot, 4096)
+    assert "methods/existing.md — 已有子页" in injected
+    assert "新增搬迁方法用于测试失败回滚" not in injected
+
+    # Undo restores methods.md and preserves pre-existing m1 in methods/existing.md!
+    undone = undo_specialist_dream(data_root=data_root, run_id=ok_res.run_id, now=NOW)
+    assert undone["status"] == "completed"
+    assert methods_path.read_text(encoding="utf-8") == oversized
+    assert sub_path.read_text(encoding="utf-8") == orig_sub

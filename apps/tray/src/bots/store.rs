@@ -1674,10 +1674,11 @@ pub(crate) fn recall_local(
             let text = method["text"].as_str().unwrap_or_default();
             if hit(text) {
                 let date = method["date"].as_str().unwrap_or_default().to_owned();
-                matches.push((
-                    date.clone(),
-                    json!({ "scope": "method", "date": date, "text": text }),
-                ));
+                let mut item = json!({ "scope": "method", "date": date, "text": text });
+                if let Some(rel_file) = method["file"].as_str().filter(|s| !s.is_empty()) {
+                    item["file"] = json!(rel_file);
+                }
+                matches.push((date, item));
             }
         }
     }
@@ -1813,5 +1814,44 @@ mod tests {
         assert!(methods[0].get("file").is_none());
         assert_eq!(methods[1]["text"], "clippy 开全警告");
         assert_eq!(methods[1]["file"], "methods/rust.md");
+    }
+
+    #[test]
+    fn recall_local_preserves_subpage_file_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_root = dir.path().join("data");
+        let home = dir.path().join("home");
+        let bots_root = dir.path().join("bots");
+        let bot_dir = bots_root.join("coder");
+        let sub_dir = bot_dir.join("methods");
+        fs::create_dir_all(&data_root).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&sub_dir).unwrap();
+        fs::write(
+            data_root.join("bots.json"),
+            json!({
+                "version": 3,
+                "root": bots_root.to_string_lossy(),
+                "bots": [{"id": "coder", "name": "Coder", "description": "dev"}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            bot_dir.join(METHODS_FILE),
+            "- 核心总原则 [2026-12-15]\n\n## 子页目录\n- methods/rust.md — Rust\n",
+        )
+        .unwrap();
+        fs::write(
+            sub_dir.join("rust.md"),
+            "---\ndescription: Rust\n---\n\n- clippy 必开全警告 [2026-12-15]\n",
+        )
+        .unwrap();
+
+        let hits = recall_local(&data_root, &home, "coder", "clippy", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["scope"], "method");
+        assert_eq!(hits[0]["file"], "methods/rust.md");
+        assert_eq!(hits[0]["text"], "clippy 必开全警告");
     }
 }
