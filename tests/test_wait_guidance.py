@@ -204,6 +204,145 @@ def test_probe_watch_host_cli_agy_rules() -> None:
     )
 
 
+def test_probe_watch_host_cli_antigravity_desktop_app_rules(tmp_path: Path) -> None:
+    app_bundle = tmp_path / "Antigravity.app"
+    ls_exe = app_bundle / "Contents" / "Resources" / "bin" / "language_server"
+    app_exe = app_bundle / "Contents" / "MacOS" / "Antigravity"
+    plist_path = app_bundle / "Contents" / "Info.plist"
+    plist_path.parent.mkdir(parents=True, exist_ok=True)
+    plist_path.write_bytes(
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<plist version="1.0"><dict>'
+        b"<key>CFBundleShortVersionString</key><string>2.40.1</string>"
+        b"</dict></plist>"
+    )
+
+    parents = {30: 20, 20: 10, 10: 5, 5: 1}
+    exes = {
+        30: "/usr/bin/python3",
+        20: "/bin/zsh",
+        10: str(ls_exe),
+        5: str(app_exe),
+    }
+    argvs: dict[int, tuple[str, ...]] = {
+        30: ("python3", "-m", "agentnave"),
+        20: ("zsh", "-lc", "agentnave-mcp"),
+        10: (
+            str(ls_exe),
+            "--standalone",
+            "--override_ide_name",
+            "antigravity",
+            "--subclient_type",
+            "hub",
+        ),
+        5: (str(app_exe),),
+    }
+
+    def parent(pid: int) -> int:
+        return parents[pid]
+
+    def executable(pid: int) -> str:
+        return exes[pid]
+
+    def argv(pid: int) -> tuple[str, ...]:
+        return argvs[pid]
+
+    # Real Info.plist version >= 2.40.1 on macOS passes both `--subclient_type hub` forms.
+    assert wait_guidance.probe_watch_host_cli(
+        "antigravity",
+        parent_pid=30,
+        read_parent=parent,
+        read_executable=executable,
+        read_argv=argv,
+        platform="darwin",
+    )
+    argvs[10] = (str(ls_exe), "--standalone", "--subclient_type=hub")
+    assert wait_guidance.probe_watch_host_cli(
+        "antigravity",
+        parent_pid=30,
+        read_parent=parent,
+        read_executable=executable,
+        read_argv=argv,
+        platform="darwin",
+    )
+    # T3 ACP probe must not accept desktop App.
+    assert not wait_guidance.probe_watch_host_cli(
+        "antigravity",
+        parent_pid=30,
+        read_parent=parent,
+        read_executable=executable,
+        read_argv=argv,
+        platform="darwin",
+        allow_acp=True,
+    )
+    # Non-macOS fails closed.
+    assert not wait_guidance.probe_watch_host_cli(
+        "antigravity",
+        parent_pid=30,
+        read_parent=parent,
+        read_executable=executable,
+        read_argv=argv,
+        platform="linux",
+    )
+    # Missing `--subclient_type hub` fails closed.
+    argvs[10] = (str(ls_exe), "--standalone")
+    assert not wait_guidance.probe_watch_host_cli(
+        "antigravity",
+        parent_pid=30,
+        read_parent=parent,
+        read_executable=executable,
+        read_argv=argv,
+        platform="darwin",
+    )
+    argvs[10] = (str(ls_exe), "--standalone", "--subclient_type", "hub")
+    # Different parent App bundle fails closed.
+    exes[5] = "/Applications/Other.app/Contents/MacOS/Antigravity"
+    assert not wait_guidance.probe_watch_host_cli(
+        "antigravity",
+        parent_pid=30,
+        read_parent=parent,
+        read_executable=executable,
+        read_argv=argv,
+        platform="darwin",
+    )
+    exes[5] = str(app_exe)
+    # Older version < 2.40.1 fails closed.
+    assert not wait_guidance.probe_watch_host_cli(
+        "antigravity",
+        parent_pid=30,
+        read_parent=parent,
+        read_executable=executable,
+        read_argv=argv,
+        read_version=lambda _exe: "2.39.9",
+        platform="darwin",
+    )
+
+
+def test_read_agy_wait_config_falls_back_when_modified_after_host_start(tmp_path: Path) -> None:
+    cfg_dir = tmp_path / ".gemini" / "config"
+    cfg_dir.mkdir(parents=True)
+    cfg_file = cfg_dir / "mcp_config.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "agentnave": {
+                        "timeoutSeconds": 1620,
+                        "tools": {"wait": {"background": "always"}},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    mtime = cfg_file.stat().st_mtime
+    env = {"HOME": str(tmp_path)}
+    stale = wait_guidance.read_agy_wait_config(env, cwd=tmp_path, host_started_at=mtime - 10.0)
+    assert stale == wait_guidance.AgyWaitConfig(background_always=True, long_timeout_ready=False)
+    fresh = wait_guidance.read_agy_wait_config(env, cwd=tmp_path, host_started_at=mtime + 10.0)
+    assert fresh == wait_guidance.AgyWaitConfig(background_always=True, long_timeout_ready=True)
+
+
 def test_probe_watch_host_cli_grok_rules_and_versioned_binary() -> None:
     parents = {20: 10, 10: 1}
     # Symlink target on macOS/Linux resolves to versioned binary name `grok-1.0.92`.
@@ -1052,9 +1191,9 @@ async def test_agy_long_wait_does_not_lengthen_start_agent_wait_true(
     agy = Host("antigravity", "env")
     monkeypatch.setattr(mcp_runtime, "HOST", agy)
     monkeypatch.setattr(mcp_runtime, "watch_host_cli_supported", only_agy)
-    monkeypatch.setattr(mcp_runtime, "read_agy_wait_config", _agy_bg_long)
+    monkeypatch.setattr(mcp_runtime, "read_agy_wait_config", lambda: wait_guidance.AgyWaitConfig())
     monkeypatch.setattr(mcp_runtime, "current_t3_mode", mode_none)
-    assert mcp_runtime.long_wait_enabled() is True
+    assert mcp_runtime.uses_agy_background_wait() is False
 
     seen_windows: list[float] = []
 

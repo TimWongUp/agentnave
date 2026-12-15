@@ -925,6 +925,59 @@ async def test_watch_host_start_agent_wait_true_returns_gather_watch_without_blo
 
 
 @pytest.mark.asyncio
+async def test_agy_background_start_agent_wait_true_returns_without_blocking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.wait_guidance import AGY_WAIT_NEXT, AgyWaitConfig
+
+    def _agy_only(name: str) -> bool:
+        return name == "antigravity"
+
+    def _agy_bg() -> AgyWaitConfig:
+        return AgyWaitConfig(background_always=True, long_timeout_ready=True)
+
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("antigravity", "env"))
+    monkeypatch.setattr(mcp_runtime, "watch_host_cli_supported", _agy_only)
+    monkeypatch.setattr(mcp_runtime, "read_agy_wait_config", _agy_bg)
+    first, second, unrelated = tmp_path / "first", tmp_path / "second", tmp_path / "unrelated"
+    async with _client() as client:
+        batch = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {"provider": "claude", "prompt": f"WAIT:{first}"},
+                    {"provider": "claude", "prompt": f"WAIT:{second}"},
+                ],
+                "cwd": str(tmp_path),
+                "manager_session_id": "boss-agy",
+                "wait": True,
+            },
+        )
+        batch_data = batch.structured_content
+        assert batch_data is not None
+        assert "wait" not in batch_data
+        assert batch_data["next"] == f"{AGY_WAIT_NEXT} {GATHER_NOTE}"
+
+        mixed = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"provider": "claude", "prompt": f"WAIT:{unrelated}"}],
+                "cwd": str(tmp_path),
+                "manager_session_id": "boss-agy",
+                "wait": True,
+            },
+        )
+        mixed_data = mixed.structured_content
+        assert mixed_data is not None
+        assert "wait" not in mixed_data
+        assert mixed_data["next"] == AGY_WAIT_NEXT
+
+        first.touch()
+        second.touch()
+        unrelated.touch()
+
+
+@pytest.mark.asyncio
 async def test_cancelled_synchronous_gather_consumes_nothing(
     tmp_path: Path, runtimes: list[mcp_runtime.Runtime]
 ) -> None:

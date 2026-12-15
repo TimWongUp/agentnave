@@ -146,20 +146,27 @@ async def wait_for_handles(
         arguments = WaitArguments(handles, True, None, manager_session_id, None, gather=True)
         request.task = start_wait_task(ctx, arguments, receipt=dict(payload))
         return
-    if runtime.uses_background_watch():
+    background_watch = runtime.uses_background_watch()
+    agy_background = runtime.uses_agy_background_wait()
+    if background_watch or agy_background:
         conversations = _conversations(ctx)
         boss_key = conversations.boss_key_of(manager_session_id)
-        if boss_key is not None:
-            # Verified watch hosts self-wake via background `inbox_watch`, so do not block
-            # foreground for 270s (ADR-0064 / ADR-0114 2026-12-15 revision).
-            ctx.request_context.lifespan_context.refresh_inbox()
+        if boss_key is not None or agy_background:
+            # Verified watch hosts and background-wait Antigravity hosts self-wake in the
+            # background, so do not block foreground for 270s (ADR-0064 / ADR-0114 2026-12-15).
+            if background_watch:
+                ctx.request_context.lifespan_context.refresh_inbox()
             if unreceived := _unreceived(conversations, manager_session_id):
                 payload["unreceived"] = unreceived
-            invocation_ids, round_ids = conversations.inbox(manager_session_id)
-            inbox_key = conversations.inbox_key(manager_session_id)
-            score_ids = ctx.request_context.lifespan_context.scores.inbox(inbox_key)
-            pending = {*handles, *invocation_ids, *round_ids, *score_ids}
-            batch_only = bool(handles) and pending <= set(handles)
+            try:
+                invocation_ids, round_ids = conversations.inbox(manager_session_id)
+                inbox_key = conversations.inbox_key(manager_session_id)
+            except ValueError:
+                batch_only = True
+            else:
+                score_ids = ctx.request_context.lifespan_context.scores.inbox(inbox_key)
+                pending = {*handles, *invocation_ids, *round_ids, *score_ids}
+                batch_only = bool(handles) and pending <= set(handles)
             payload["next"] = runtime.wait_guidance(
                 ctx=ctx,
                 boss_key=boss_key,
