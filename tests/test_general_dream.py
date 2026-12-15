@@ -1468,3 +1468,127 @@ def test_round2_review_regressions_general_dream(tmp_path: Path, data: Path, mem
     rec2 = _run_record(data, res2)
     assert rec2["unapplied"][0] == {"adoptable": False, "expired": True}
     assert rec2["unapplied"][1]["new_text"] == "- [stated] 偏好二 [2026-12-14]"
+
+
+def test_round3_blocking_regressions_general_dream(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    # H4: applied lines containing local paths are NOT destructively scrubbed, so single-item undo
+    # never deletes an unrelated handwritten `[local-path]` line.
+    (memory / "work.md").write_text(
+        "---\ndescription: 工作\n---\n- 存放目录 [local-path] [2026-12-14]\n"
+        "- [observed] 旧目录 /tmp/old [2026-12-01]\n",
+        encoding="utf-8",
+    )
+    s1 = _one_session(tmp_path, "r3-h4", "更换目录")
+    plan1 = _plan(data, memory, [_source(s1)])
+    res1 = _run(
+        plan1,
+        _reply(
+            ["目录变更"],
+            [
+                {
+                    "action": "replace",
+                    "page": "work.md",
+                    "line": 5,
+                    "old_text": "- [observed] 旧目录 /tmp/old [2026-12-01]",
+                    "new_text": "- 新目录说明 [2026-12-14]",
+                    "stated": False,
+                    "refs": ["S1#1"],
+                    "reason": "更新目录",
+                }
+            ],
+        ),
+    )
+    assert res1.run_id is not None
+    undone_h4 = undo_run(data_root=data, memory_root=memory, run_id=res1.run_id)
+    assert undone_h4["status"] == "completed"
+    work_restored = (memory / "work.md").read_text(encoding="utf-8")
+    assert "- 存放目录 [local-path] [2026-12-14]" in work_restored
+    assert "- [observed] 旧目录 /tmp/old [2026-12-01]" in work_restored
+
+    # H2 + H5 + M3 (CRLF) + M4 (add+replace duplicate):
+    # - CRLF general page preserves CRLF after undo
+    # - add Z + replace A->Z rejects duplicate Z
+    # - split dedup with trailing spaces preserves handwritten ownership
+    # - secret-like subpage filename is rejected
+    crlf_env = (
+        "---\r\ndescription: 环境\r\n---\r\n\r\n"
+        "- [observed] 旧工具 A [2026-12-01]\r\n"
+        "- 工具 B [2026-12-02]\r\n"
+        + "\r\n".join(f"- 填充 {i:03d} " + ("a" * 60) for i in range(90))
+        + "\r\n"
+    )
+    (memory / "environment.md").write_bytes(crlf_env.encode("utf-8"))
+    (memory / "environment").mkdir(exist_ok=True)
+    sub = memory / "environment" / "tools.md"
+    sub.write_text("---\ndescription: 工具\n---\n\n- 工具 B [2026-12-02]  \n", encoding="utf-8")
+    write_owned_lines(data, {"environment.md": {line_hash("- 工具 B [2026-12-02]")}})
+
+    s2 = _one_session(tmp_path, "r3-mix", "工具整理")
+    plan2 = _plan(data, memory, [_source(s2)])
+    res2 = _run(
+        plan2,
+        _reply(
+            ["工具"],
+            [
+                {
+                    "action": "add",
+                    "page": "environment.md",
+                    "new_text": "- 工具 Z [2026-12-14]",
+                    "stated": False,
+                    "refs": ["S1#1"],
+                    "reason": "新增",
+                },
+                {
+                    "action": "replace",
+                    "page": "environment.md",
+                    "line": 5,
+                    "old_text": "- [observed] 旧工具 A [2026-12-01]",
+                    "new_text": "- 工具 Z [2026-12-14]",
+                    "stated": False,
+                    "refs": ["S1#1"],
+                    "reason": "重复替换应被拒",
+                },
+                {
+                    "action": "split",
+                    "page": "environment.md",
+                    "subpage": "environment/sk-12345678901234567890.md",
+                    "description": "密钥名应拒",
+                    "lines": [{"line": 6, "old_text": "- 工具 B [2026-12-02]"}],
+                    "refs": ["S1#1"],
+                    "reason": "H5",
+                },
+                {
+                    "action": "split",
+                    "page": "environment.md",
+                    "subpage": "environment/tools.md",
+                    "description": "工具",
+                    "lines": [{"line": 6, "old_text": "- 工具 B [2026-12-02]"}],
+                    "refs": ["S1#1"],
+                    "reason": "H2",
+                },
+            ],
+        ),
+    )
+    assert res2.run_id is not None
+    assert (memory / "environment.md").read_text(encoding="utf-8").count("工具 Z") == 1
+    assert line_hash("- 工具 B [2026-12-02]") not in read_owned_lines(data).get(
+        "environment/tools.md", set()
+    )
+    assert not (memory / "environment" / "sk-12345678901234567890.md").exists()
+    undone_crlf = undo_run(data_root=data, memory_root=memory, run_id=res2.run_id)
+    assert undone_crlf["status"] == "completed"
+    assert (memory / "environment.md").read_bytes() == crlf_env.encode("utf-8")
+
+    # M5: v1 state on empty poll reports has_pending_work=True so prepare persists migrated_at.
+    v1_data = tmp_path / "v1-data"
+    (v1_data / "dreams").mkdir(parents=True)
+    (v1_data / "dreams" / "general-state.json").write_text(
+        json.dumps({"version": 1, "processed": {}}), encoding="utf-8"
+    )
+    assert has_pending_work(v1_data, [], WINDOW, now=WHEN) is True
+    plan_v1 = _plan(v1_data, memory, [])
+    assert plan_v1.state == "no_new_sources"
+    assert read_state(v1_data)["version"] == 2
+    assert has_pending_work(v1_data, [], WINDOW, now=WHEN) is False

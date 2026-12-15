@@ -908,9 +908,6 @@ def _reconcile_locked(
                         new=sub_new,
                         now=now,
                     )
-    _mark_consumed(state, scope, consume_facts)
-    pending_commits.pop(scope, None)
-    _save_state(data_root, bot.id, state)
     consumed_ids = tuple(
         f"{fid}@{meta.get('source', '')}" for fid, meta in sorted(consume_facts.items())
     )
@@ -965,6 +962,9 @@ def _reconcile_locked(
         unapplied=[],
         files=recovered_files,
     )
+    _mark_consumed(state, scope, consume_facts)
+    pending_commits.pop(scope, None)
+    _save_state(data_root, bot.id, state)
     return True, result
 
 
@@ -1383,6 +1383,8 @@ def _methods_subpage_problem(home: Path, subpage: object) -> str | None:
         return "invalid_subpage_path"
     if not _SUBPAGE_SLUG.fullmatch(parts[1][: -len(".md")]):
         return "invalid_subpage_slug"
+    if sanitize_memory_text(subpage)[1]:
+        return "secret_detected"
     try:
         methods_dir = resolve_within_dir(home, "methods")
         target = resolve_within_dir(home, subpage)
@@ -1509,9 +1511,27 @@ def _format_method_text(text: str, applicability: str) -> str:
     return f"{text}（适用：{applicability}）"
 
 
-def _insert_under_section(lines: list[str], section: str, new_line_with_nl: str) -> bool:
+_MD_ATX_HEADING = re.compile(r"^\s{0,3}#{1,6}(?:[ \t]|$)")
+_MD_SETEXT_UNDERLINE = re.compile(r"^\s{0,3}(?:=+|-+)\s*$")
+
+
+def _is_heading_boundary(lines: Sequence[str], idx: int) -> bool:
+    stripped = lines[idx].rstrip("\r\n")
+    if _MD_ATX_HEADING.match(stripped):
+        return True
+    return (
+        idx + 1 < len(lines)
+        and bool(stripped.strip())
+        and not stripped.lstrip().startswith("-")
+        and bool(_MD_SETEXT_UNDERLINE.match(lines[idx + 1].rstrip("\r\n")))
+    )
+
+
+def _insert_under_section(
+    lines: list[str], section: str, new_line_with_nl: str
+) -> tuple[bool, bool]:
     """Insert a bullet under `## <section>`, creating the section at the end if absent.
-    Returns True if a new `## <section>` heading was created."""
+    Returns `(created_heading, inserted_blank_before_heading)`."""
     heading_idx: int | None = None
     for idx, row in enumerate(lines):
         stripped = row.rstrip("\r\n")
@@ -1521,15 +1541,16 @@ def _insert_under_section(lines: list[str], section: str, new_line_with_nl: str)
     if heading_idx is None:
         if lines and not lines[-1].endswith("\n"):
             lines[-1] += "\n"
+        added_blank = False
         if lines and lines[-1].strip():
             lines.append("\n")
+            added_blank = True
         lines.append(f"## {section}\n")
         lines.append(new_line_with_nl)
-        return True
+        return True, added_blank
     insert_at = heading_idx + 1
     while insert_at < len(lines):
-        stripped = lines[insert_at].rstrip("\r\n")
-        if stripped.startswith("## ") or stripped.startswith("# "):
+        if _is_heading_boundary(lines, insert_at):
             break
         insert_at += 1
     # Insert before trailing blank lines of the section.
@@ -1538,7 +1559,7 @@ def _insert_under_section(lines: list[str], section: str, new_line_with_nl: str)
     if insert_at > 0 and not lines[insert_at - 1].endswith("\n"):
         lines[insert_at - 1] += "\n"
     lines.insert(insert_at, new_line_with_nl)
-    return False
+    return False, False
 
 
 def _insert_unsectioned(lines: list[str], new_line_with_nl: str) -> None:
@@ -1562,7 +1583,7 @@ def _insert_unsectioned(lines: list[str], new_line_with_nl: str) -> None:
 
 def _upsert_methods_index(
     lines: list[str], subpage: str, description: str
-) -> tuple[str, str | None]:
+) -> tuple[str, str | None, bool]:
     index_line = f"- {subpage} — {description}\n"
     pattern = re.compile(rf"^\s*-\s+{re.escape(subpage)}(?:\s+—|\s*$)")
     heading_idx = next(
@@ -1571,17 +1592,17 @@ def _upsert_methods_index(
     )
     if heading_idx is not None:
         idx = heading_idx + 1
-        while idx < len(lines):
+        while idx < len(lines) and not _is_heading_boundary(lines, idx):
             stripped = lines[idx].rstrip("\r\n")
-            if stripped.startswith("## ") or stripped.startswith("# "):
-                break
             if pattern.match(stripped):
                 prev = stripped
                 lines[idx] = index_line
-                return index_line.rstrip("\n"), prev
+                return index_line.rstrip("\n"), prev, False
             idx += 1
-    _insert_under_section(lines, _SUBPAGE_HEADING.removeprefix("## "), index_line)
-    return index_line.rstrip("\n"), None
+    _created, added_blank = _insert_under_section(
+        lines, _SUBPAGE_HEADING.removeprefix("## "), index_line
+    )
+    return index_line.rstrip("\n"), None, added_blank
 
 
 def _apply_method_ops(
@@ -1690,26 +1711,32 @@ def _apply_method_ops(
 
     for section, bullet_nl, rec in to_insert:
         if section:
-            if _insert_under_section(lines, section, bullet_nl):
+            created_sec, added_blank = _insert_under_section(lines, section, bullet_nl)
+            if created_sec:
                 rec["created_section"] = section
+                if not added_blank:
+                    rec["created_section_blank"] = False
         else:
             _insert_unsectioned(lines, bullet_nl)
 
     for op in splits:
-        index_line, prev_index_line = _upsert_methods_index(lines, op.subpage, op.description)
-        applied_records.append(
-            {
-                "page": METHODS_FILE,
-                "action": "split",
-                "subpage": op.subpage,
-                "description": op.description,
-                "moved_lines": [ref.raw_line for ref in op.targets],
-                "prev_lines": [ref.line_index + 1 for ref in op.targets],
-                "index_line": index_line,
-                "prev_index_line": prev_index_line,
-                "reason": op.reason,
-            }
+        index_line, prev_index_line, index_blank = _upsert_methods_index(
+            lines, op.subpage, op.description
         )
+        split_rec: dict[str, object] = {
+            "page": METHODS_FILE,
+            "action": "split",
+            "subpage": op.subpage,
+            "description": op.description,
+            "moved_lines": [ref.raw_line for ref in op.targets],
+            "prev_lines": [ref.line_index + 1 for ref in op.targets],
+            "index_line": index_line,
+            "prev_index_line": prev_index_line,
+            "reason": op.reason,
+        }
+        if not index_blank:
+            split_rec["index_blank"] = False
+        applied_records.append(split_rec)
 
     return (
         "".join(lines),
@@ -1741,7 +1768,9 @@ def _commit_methods_with_checkpoint(
     applied_records: Sequence[Mapping[str, object]] = (),
     audit_files: Sequence[Mapping[str, object]] = (),
     sub_history: Sequence[tuple[str, str, str]] = (),
+    sub_verify: Sequence[tuple[Path, bytes]] = (),
     landed_flag: list[bool] | None = None,
+    clear_pending: bool = True,
 ) -> str:
     methods_path = resolve_within_dir(home, METHODS_FILE)
     rel_file = PurePosixPath("bots", bot.id, METHODS_FILE).as_posix()
@@ -1766,7 +1795,9 @@ def _commit_methods_with_checkpoint(
         "sub_history": [{"file": f, "old": o, "new": n} for f, o, n in sub_history],
     }
     _save_state(data_root, bot.id, state)
-    if _read_bytes(methods_path) != old_bytes:
+    if _read_bytes(methods_path) != old_bytes or any(
+        _read_bytes(p) != expected for p, expected in sub_verify
+    ):
         pending_commits.pop(scope, None)
         _save_state(data_root, bot.id, state)
         raise ValueError("methods_changed_before_write")
@@ -1784,9 +1815,10 @@ def _commit_methods_with_checkpoint(
         )
     if before_write_hook is not None:
         before_write_hook("after_history_write")
-    _mark_consumed(state, scope, consume_facts)
-    pending_commits.pop(scope, None)
-    _save_state(data_root, bot.id, state)
+    if clear_pending:
+        _mark_consumed(state, scope, consume_facts)
+        pending_commits.pop(scope, None)
+        _save_state(data_root, bot.id, state)
     return _sha256(new_bytes)
 
 
@@ -2049,6 +2081,7 @@ def _apply_and_commit_locked(
             )
             audit_files.extend(sub_entries)
         methods_landed: list[bool] = []
+        sub_verify = [(p, wb) for p, _ob, _cr, wb in sub_backups]
         try:
             final_sha = _commit_methods_with_checkpoint(
                 bot=bot,
@@ -2068,7 +2101,9 @@ def _apply_and_commit_locked(
                 applied_records=applied_records,
                 audit_files=audit_files,
                 sub_history=sub_history,
+                sub_verify=sub_verify,
                 landed_flag=methods_landed,
+                clear_pending=False,
             )
         except BaseException:
             if sub_backups and not methods_landed:
@@ -2083,16 +2118,67 @@ def _apply_and_commit_locked(
                 deps.record_bot_change(
                     root_data, bot.id, by=by, file=rel_file, old=sub_old, new=sub_new, now=when
                 )
-    else:
+        result = _build_outcome_result(
+            bot_id=bot.id,
+            scope=snap.scope,
+            day=snap.day,
+            run_id=run_id,
+            changed=True,
+            counts=(promoted, retracted, replaced, duplicates, kept_in_log),
+            rejected=rejected,
+            consumed_ids=consumed_ids,
+            new_methods_sha=final_sha,
+        )
+        if len(new_text.encode("utf-8")) > DEFAULT_PROFILE_LIMIT_BYTES:
+            result = SpecialistDreamResult(
+                status=result.status,
+                summary=(
+                    f"{result.summary} [warn:methods.md={len(new_text.encode('utf-8'))}B>"
+                    f"{DEFAULT_PROFILE_LIMIT_BYTES}B]"
+                ),
+                bot_id=result.bot_id,
+                scope=result.scope,
+                day=result.day,
+                promoted=result.promoted,
+                retracted=result.retracted,
+                replaced=result.replaced,
+                duplicates=result.duplicates,
+                kept_in_log=result.kept_in_log,
+                rejected=result.rejected,
+                consumed_sources=result.consumed_sources,
+                recovered=result.recovered,
+                new_methods_sha=result.new_methods_sha,
+                rejected_reasons=result.rejected_reasons,
+                run_id=result.run_id,
+            )
+        _write_specialist_run_record(
+            root_data,
+            run_id=result.run_id or run_id,
+            bot_id=bot.id,
+            scope=snap.scope,
+            day=snap.day,
+            when=when,
+            status=result.status,
+            summary=result.summary,
+            sources=result.consumed_sources or consumed_ids,
+            digests=digests,
+            applied=applied_records,
+            unapplied=all_unapplied,
+            files=audit_files,
+        )
         _mark_consumed(state, snap.scope, consume_facts)
+        cast(dict[str, object], state.setdefault("pending_commits", {})).pop(snap.scope, None)
         _save_state(root_data, bot.id, state)
-        final_sha = methods_sha
+        return result, None
+    _mark_consumed(state, snap.scope, consume_facts)
+    _save_state(root_data, bot.id, state)
+    final_sha = methods_sha
     result = _build_outcome_result(
         bot_id=bot.id,
         scope=snap.scope,
         day=snap.day,
         run_id=run_id,
-        changed=new_text != old_text,
+        changed=False,
         counts=(promoted, retracted, replaced, duplicates, kept_in_log),
         rejected=rejected,
         consumed_ids=consumed_ids,
@@ -2354,18 +2440,27 @@ def _match_before_sha(restored: str, expected_before: str) -> str | None:
     return None
 
 
-def _prune_empty_created_sections(lines: list[str], sections: Sequence[str]) -> None:
-    for section in sections:
+def _prune_empty_created_sections(lines: list[str], sections: Sequence[tuple[str, bool]]) -> None:
+    """Remove newly-created section headings that became empty, bottom-up, skipping blank
+    separator lines when checking for remaining content."""
+    located: list[tuple[int, bool]] = []
+    seen_headings: set[str] = set()
+    for section, added_blank in sections:
         heading = f"## {section.strip()}"
-        idx = next((i for i, row in enumerate(lines) if row.strip() == heading), None)
-        if idx is None:
+        if heading in seen_headings:
             continue
-        next_has_content = idx + 1 < len(lines) and not lines[idx + 1].lstrip().startswith(
-            ("# ", "## ")
+        seen_headings.add(heading)
+        idx = next((i for i, row in enumerate(lines) if row.strip() == heading), None)
+        if idx is not None:
+            located.append((idx, added_blank))
+    for idx, added_blank in sorted(located, key=lambda pair: -pair[0]):
+        next_non_blank = next((i for i in range(idx + 1, len(lines)) if lines[i].strip()), None)
+        next_has_content = next_non_blank is not None and not _is_heading_boundary(
+            lines, next_non_blank
         )
         if not next_has_content:
             del lines[idx]
-            if idx > 0 and not lines[idx - 1].strip():
+            if added_blank and idx > 0 and not lines[idx - 1].strip():
                 del lines[idx - 1]
 
 
@@ -2375,7 +2470,7 @@ def _revert_methods_ops(text: str, ops: Sequence[Mapping[str, object]]) -> str |
     replace_ops = [op for op in ops if op.get("action") == "replace"]
     retract_ops = [op for op in ops if op.get("action") == "retract"]
     split_ops = [op for op in ops if op.get("action") == "split"]
-    created_sections: list[str] = []
+    created_sections: list[tuple[str, bool]] = []
 
     for op in reversed(promote_ops):
         new_text = op.get("new_text")
@@ -2386,7 +2481,7 @@ def _revert_methods_ops(text: str, ops: Sequence[Mapping[str, object]]) -> str |
             return None
         del lines[hits[0]]
         if isinstance(sec := op.get("created_section"), str) and sec.strip():
-            created_sections.append(sec.strip())
+            created_sections.append((sec.strip(), op.get("created_section_blank") is not False))
 
     moved_replaces: list[tuple[int | None, str]] = []
     for op in reversed(replace_ops):
@@ -2409,11 +2504,8 @@ def _revert_methods_ops(text: str, ops: Sequence[Mapping[str, object]]) -> str |
         else:
             del lines[idx]
             if isinstance(sec := op.get("created_section"), str) and sec.strip():
-                created_sections.append(sec.strip())
+                created_sections.append((sec.strip(), op.get("created_section_blank") is not False))
             moved_replaces.append((prev_int, old_text))
-
-    if created_sections:
-        _prune_empty_created_sections(lines, created_sections)
 
     for op in reversed(split_ops):
         index_line = op.get("index_line")
@@ -2431,8 +2523,17 @@ def _revert_methods_ops(text: str, ops: Sequence[Mapping[str, object]]) -> str |
                 has_more = idx < len(lines) and lines[idx].lstrip().startswith("- ")
                 if not has_more:
                     del lines[idx - 1]
-                    if idx - 1 > 0 and not lines[idx - 2].strip() and idx - 1 == len(lines):
+                    should_drop_blank = op.get("index_blank") is not False
+                    if (
+                        should_drop_blank
+                        and idx - 1 > 0
+                        and not lines[idx - 2].strip()
+                        and idx - 1 == len(lines)
+                    ):
                         del lines[idx - 2]
+
+    if created_sections:
+        _prune_empty_created_sections(lines, created_sections)
 
     to_insert: list[tuple[int | None, str]] = list(moved_replaces)
     for op in retract_ops:

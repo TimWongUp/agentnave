@@ -64,9 +64,24 @@ def _scrub_record(record: Mapping[str, object]) -> dict[str, object]:
     out = dict(record)
     if isinstance(summary := out.get("summary"), str):
         out["summary"] = sanitize_audit_text(summary)
-    for key in ("sources", "digests", "applied", "unapplied"):
+    for key in ("sources", "digests", "unapplied"):
         if key in out:
             out[key] = _scrub_value(out[key])
+    raw_applied = out.get("applied")
+    if isinstance(raw_applied, list):
+        # Applied entries hold already-vetted exact lines needed for deterministic undo;
+        # scrub only free-text metadata fields so undo targets are never corrupted.
+        cleaned_applied: list[object] = []
+        for entry in cast(list[object], raw_applied):
+            if not isinstance(entry, dict):
+                cleaned_applied.append(entry)
+                continue
+            item = dict(cast(dict[str, object], entry))
+            for meta_key in ("reason", "description"):
+                if isinstance(val := item.get(meta_key), str):
+                    item[meta_key] = sanitize_audit_text(val)
+            cleaned_applied.append(item)
+        out["applied"] = cleaned_applied
     return out
 
 

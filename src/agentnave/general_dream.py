@@ -404,7 +404,8 @@ def _page_limit(relative: str) -> int:
 
 
 def _read_page(path: Path) -> str | None:
-    """Read a plain `.md` page; links, non-files and oversized files are skipped."""
+    """Read a plain `.md` page preserving exact line endings (LF/CRLF); links, non-files and
+    oversized files are skipped."""
     try:
         info = path.lstat()
     except OSError:
@@ -412,7 +413,7 @@ def _read_page(path: Path) -> str | None:
     if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_PAGE_BYTES:
         return None
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -640,8 +641,11 @@ def has_pending_work(
     *,
     now: datetime | None = None,
 ) -> bool:
-    """Read-only: whether a general dream run would find a real delta, fresh baselines or pending proposals."""
+    """Read-only: whether a general dream run would find a real delta, fresh baselines, pending
+    proposals, or an unpersisted v1->v2 state migration."""
     _refuse_preview()
+    if _state_is_v1(data_root):
+        return True
     state = read_state(data_root, now=now)
     if state["pending_ops"]:
         return True
@@ -943,6 +947,8 @@ def _subpage_problem(memory_root: Path, page: str, subpage: object) -> str | Non
         return "子页目录必须与原页同名"
     if not _SUBPAGE_SLUG.fullmatch(filename[: -len(".md")]):
         return "子页文件名仅允许小写字母、数字与连字符"
+    if _leaks(subpage):
+        return "子页路径疑似含敏感信息"
     try:
         parent = resolve_within_dir(memory_root, stem)
         target = resolve_within_dir(memory_root, subpage)
@@ -1028,6 +1034,16 @@ class _Checker:
             problem = self.target_problem(raw, op)
             if problem is not None:
                 return None, _record(op, adoptable=False, reject_reason=problem)
+            if action == "replace":
+                content = _content(cast(str, op.new_line))
+                other_existing = {
+                    _content(line)
+                    for idx, line in enumerate(self.pages[page].splitlines(), start=1)
+                    if idx != op.line
+                }
+                if content in other_existing or (page, content) in self.added:
+                    return None, _record(op, adoptable=False, reject_reason="已有相同内容")
+                self.added.add((page, content))
         if page in _L0_PAGES:
             return None, _record(op, adoptable=True, reject_reason="常驻页不自动写入，待用户采纳")
         return op, None
@@ -1261,9 +1277,24 @@ def _match_before_sha(restored: str, expected_before: str) -> str | None:
     return None
 
 
+_MD_ATX_HEADING = re.compile(r"^\s{0,3}#{1,6}(?:[ \t]|$)")
+_MD_SETEXT_UNDERLINE = re.compile(r"^\s{0,3}(?:=+|-+)\s*$")
+
+
+def _is_heading_boundary(lines: Sequence[str], idx: int) -> bool:
+    if _MD_ATX_HEADING.match(lines[idx]):
+        return True
+    return (
+        idx + 1 < len(lines)
+        and bool(lines[idx].strip())
+        and not lines[idx].lstrip().startswith("-")
+        and bool(_MD_SETEXT_UNDERLINE.match(lines[idx + 1]))
+    )
+
+
 def _upsert_subpage_index(
     lines: list[str], fm_lines: int, slug: str, description: str
-) -> tuple[str, str | None]:
+) -> tuple[str, str | None, bool]:
     index_line = f"- {slug}.md — {description}"
     pattern = re.compile(rf"^\s*-\s+{re.escape(slug)}\.md(?:\s+—|\s*$)")
     heading_idx = next(
@@ -1272,35 +1303,37 @@ def _upsert_subpage_index(
     )
     if heading_idx is not None:
         section_end = heading_idx + 1
-        while section_end < len(lines) and not lines[section_end].lstrip().startswith(
-            ("# ", "## ")
-        ):
+        while section_end < len(lines) and not _is_heading_boundary(lines, section_end):
             if pattern.match(lines[section_end]):
                 prev = lines[section_end]
                 lines[section_end] = index_line
-                return index_line, prev
+                return index_line, prev, False
             section_end += 1
         insert_at = section_end
         while insert_at > heading_idx + 1 and not lines[insert_at - 1].strip():
             insert_at -= 1
         lines.insert(insert_at, index_line)
-        return index_line, None
+        return index_line, None, False
+    added_blank = False
     if lines and lines[-1].strip():
         lines.append("")
+        added_blank = True
     lines.append(_SUBPAGE_HEADING)
     lines.append(index_line)
-    return index_line, None
+    return index_line, None, added_blank
 
 
 def _apply_split_to_page(
     before: str, split_lines: Sequence[tuple[int, str]], slug: str, description: str
-) -> tuple[str, str, str | None]:
+) -> tuple[str, str, str | None, bool]:
     lines = before.splitlines()
     fm_lines = _frontmatter_lines(before)
     for line_no, _ in sorted(split_lines, key=lambda pair: -pair[0]):
         del lines[line_no - 1]
-    index_line, prev_index_line = _upsert_subpage_index(lines, fm_lines, slug, description)
-    return "\n".join(lines) + "\n", index_line, prev_index_line
+    index_line, prev_index_line, added_blank = _upsert_subpage_index(
+        lines, fm_lines, slug, description
+    )
+    return "\n".join(lines) + "\n", index_line, prev_index_line, added_blank
 
 
 def _apply_split_to_subpage(
@@ -1310,8 +1343,13 @@ def _apply_split_to_subpage(
         lines = ["---", f"description: {description}", "---", "", *moved_lines]
         return "\n".join(lines) + "\n", list(moved_lines), True
     existing = before.splitlines()
-    existing_set = set(existing)
-    added = [line for line in moved_lines if line not in existing_set]
+    existing_hashes = {line_hash(line) for line in existing}
+    added: list[str] = []
+    for line in moved_lines:
+        h = line_hash(line)
+        if h not in existing_hashes:
+            added.append(line)
+            existing_hashes.add(h)
     lines = [*existing, *added]
     return "\n".join(lines) + ("\n" if lines else ""), added, False
 
@@ -1332,7 +1370,7 @@ def _land_split(plan: DreamPlan, op: _Op, snapshot: Mapping[str, str]) -> str | 
         return "页面在整理期间被修改，已跳过拆页"
     slug = subpage.split("/", 1)[1][: -len(".md")]
     moved_lines = [text for _, text in op.split_lines]
-    page_after, index_line, prev_index_line = _apply_split_to_page(
+    page_after, index_line, prev_index_line, index_blank = _apply_split_to_page(
         page_before, op.split_lines, slug, description
     )
     sub_after, sub_added, created = _apply_split_to_subpage(sub_before, moved_lines, description)
@@ -1374,12 +1412,14 @@ def _land_split(plan: DreamPlan, op: _Op, snapshot: Mapping[str, str]) -> str | 
         sub_target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_file(sub_target, sub_bytes)
         sub_written = True
-        if _read_page(page_target) != page_before:
-            _cleanup_sub_and_manifests()
-            return "页面在整理期间被修改，已跳过拆页"
         page_manifest = _prewrite_manifest(
             plan, [{"file": op.page, "added": page_added_m, "removed": page_removed_m}]
         )
+        if _read_page(page_target) != page_before or (
+            not sub_target.is_file() or sub_target.read_bytes() != sub_bytes
+        ):
+            _cleanup_sub_and_manifests()
+            return "页面在整理期间被修改，已跳过拆页"
         write_file(page_target, page_bytes)
     except BaseException:
         _cleanup_sub_and_manifests()
@@ -1418,6 +1458,7 @@ def _land_split(plan: DreamPlan, op: _Op, snapshot: Mapping[str, str]) -> str | 
             prev_lines=[ln for ln, _ in op.split_lines],
             index_line=index_line,
             prev_index_line=prev_index_line,
+            index_blank=index_blank,
             subpage_created=created,
             added_to_subpage=list(sub_added),
         )
@@ -1996,32 +2037,30 @@ def dismiss_proposal(
         _release(handle)
 
 
-def _revert_page_ops(
-    text: str, ops: Sequence[Mapping[str, object]]
-) -> tuple[str, list[str], list[str]] | None:
-    lines = text.splitlines()
-    added: list[str] = []
-    removed: list[str] = []
-
+def _revert_page_segment(
+    lines: list[str],
+    ops: Sequence[Mapping[str, object]],
+    added: list[str],
+    removed: list[str],
+) -> bool:
     add_ops = [op for op in ops if op.get("action") == "add"]
     replace_ops = [op for op in ops if op.get("action") == "replace"]
     retire_ops = [op for op in ops if op.get("action") == "retire"]
-    split_ops = [op for op in ops if op.get("action") == "split"]
 
     for op in reversed(add_ops):
         new_text = op.get("new_text")
         if not isinstance(new_text, str):
-            return None
+            return False
         hits = [i for i, line in enumerate(lines) if line == new_text]
         if len(hits) != 1:
-            return None
+            return False
         del lines[hits[0]]
         removed.append(new_text)
 
     for op in reversed(replace_ops):
         old_text, new_text = op.get("old_text"), op.get("new_text")
         if not isinstance(old_text, str) or not isinstance(new_text, str):
-            return None
+            return False
         prev = op.get("prev_line")
         prev_idx = (
             prev - 1
@@ -2033,56 +2072,17 @@ def _revert_page_ops(
         else:
             hits = [i for i, line in enumerate(lines) if line == new_text]
             if len(hits) != 1:
-                return None
+                return False
             idx = hits[0]
         lines[idx] = old_text
         removed.append(new_text)
         added.append(old_text)
 
-    for op in reversed(split_ops):
-        index_line = op.get("index_line")
-        prev_index_line = op.get("prev_index_line")
-        moved = op.get("moved_lines")
-        prevs = op.get("prev_lines")
-        if (
-            not isinstance(index_line, str)
-            or not isinstance(moved, list)
-            or not isinstance(prevs, list)
-            or len(cast(list[object], moved)) != len(cast(list[object], prevs))
-        ):
-            return None
-        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == index_line), None)
-        if idx is None:
-            return None
-        if isinstance(prev_index_line, str):
-            lines[idx] = prev_index_line
-            if prev_index_line != index_line:
-                removed.append(index_line)
-                added.append(prev_index_line)
-        else:
-            del lines[idx]
-            removed.append(index_line)
-            if idx > 0 and lines[idx - 1].strip() == _SUBPAGE_HEADING:
-                has_more = idx < len(lines) and lines[idx].lstrip().startswith("- ")
-                if not has_more:
-                    del lines[idx - 1]
-                    if idx - 1 > 0 and not lines[idx - 2].strip() and idx - 1 == len(lines):
-                        del lines[idx - 2]
-        split_rows: list[tuple[int, str]] = []
-        for line, prev in zip(cast(list[object], moved), cast(list[object], prevs), strict=True):
-            if not isinstance(line, str) or not isinstance(prev, int) or isinstance(prev, bool):
-                return None
-            split_rows.append((prev, line))
-        for prev_int, old_text in sorted(split_rows, key=lambda pair: pair[0]):
-            ins_idx = min(prev_int - 1, len(lines)) if prev_int >= 1 else len(lines)
-            lines.insert(ins_idx, old_text)
-            added.append(old_text)
-
     restore_rows: list[tuple[int | None, str]] = []
     for op in retire_ops:
         old_text = op.get("old_text")
         if not isinstance(old_text, str):
-            return None
+            return False
         prev = op.get("prev_line")
         prev_int = (
             prev if isinstance(prev, int) and not isinstance(prev, bool) and prev >= 1 else None
@@ -2094,6 +2094,87 @@ def _revert_page_ops(
         idx = min(prev_int - 1, len(lines)) if prev_int is not None else len(lines)
         lines.insert(idx, old_text)
         added.append(old_text)
+    return True
+
+
+def _revert_page_split(
+    lines: list[str],
+    op: Mapping[str, object],
+    added: list[str],
+    removed: list[str],
+) -> bool:
+    index_line = op.get("index_line")
+    prev_index_line = op.get("prev_index_line")
+    moved = op.get("moved_lines")
+    prevs = op.get("prev_lines")
+    if (
+        not isinstance(index_line, str)
+        or not isinstance(moved, list)
+        or not isinstance(prevs, list)
+        or len(cast(list[object], moved)) != len(cast(list[object], prevs))
+    ):
+        return False
+    idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == index_line), None)
+    if idx is None:
+        return False
+    if isinstance(prev_index_line, str):
+        lines[idx] = prev_index_line
+        if prev_index_line != index_line:
+            removed.append(index_line)
+            added.append(prev_index_line)
+    else:
+        del lines[idx]
+        removed.append(index_line)
+        if idx > 0 and lines[idx - 1].strip() == _SUBPAGE_HEADING:
+            has_more = idx < len(lines) and lines[idx].lstrip().startswith("- ")
+            if not has_more:
+                del lines[idx - 1]
+                should_drop_blank = op.get("index_blank") is not False
+                if (
+                    should_drop_blank
+                    and idx - 1 > 0
+                    and not lines[idx - 2].strip()
+                    and idx - 1 == len(lines)
+                ):
+                    del lines[idx - 2]
+    split_rows: list[tuple[int, str]] = []
+    for line, prev in zip(cast(list[object], moved), cast(list[object], prevs), strict=True):
+        if not isinstance(line, str) or not isinstance(prev, int) or isinstance(prev, bool):
+            return False
+        split_rows.append((prev, line))
+    for prev_int, old_text in sorted(split_rows, key=lambda pair: pair[0]):
+        ins_idx = min(prev_int - 1, len(lines)) if prev_int >= 1 else len(lines)
+        lines.insert(ins_idx, old_text)
+        added.append(old_text)
+    return True
+
+
+def _revert_page_ops(
+    text: str, ops: Sequence[Mapping[str, object]]
+) -> tuple[str, list[str], list[str]] | None:
+    """Revert ops in reverse chronological order across batches (split boundaries separate
+    batches so an earlier add/replace followed by a later split reverts cleanly)."""
+    lines = text.splitlines()
+    added: list[str] = []
+    removed: list[str] = []
+
+    segments: list[tuple[bool, list[Mapping[str, object]]]] = []
+    for op in ops:
+        if op.get("action") == "split":
+            segments.append((True, [op]))
+        elif segments and not segments[-1][0]:
+            segments[-1][1].append(op)
+        else:
+            segments.append((False, [op]))
+
+    for is_split, seg_ops in reversed(segments):
+        ok = (
+            _revert_page_split(lines, seg_ops[0], added, removed)
+            if is_split
+            else _revert_page_segment(lines, seg_ops, added, removed)
+        )
+        if not ok:
+            return None
 
     restored = "\n".join(lines) + ("\n" if lines else "")
     return restored, added, removed

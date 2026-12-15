@@ -246,6 +246,7 @@ def test_single_source_promotes_natural_markdown_and_writes_run_record(tmp_path:
             "reason": "单次真实任务已确认该检查能跨项目防止导出回归",
             "refs": [f"{scope_a}/f-aaaa1111"],
             "created_section": "导出与契约",
+            "created_section_blank": False,
         }
     ]
     assert rec["unapplied"] == []
@@ -1196,3 +1197,48 @@ def test_specialist_split_rollback_on_methods_failure_and_subpage_read_methods_p
     sec_undo = undo_specialist_dream(data_root=data_root, run_id=sec_res.run_id, now=NOW)
     assert sec_undo["status"] == "completed"
     assert methods_path.read_bytes() == crlf_methods.encode("utf-8")
+
+    # R3 Gemini + M3: same run creates a new section AND splits into a subpage -> undo cleans
+    # BOTH `## 子页目录` and the newly created section without false SHA conflict!
+    filler2 = "\n".join(f"- 扩展方法 {i:03d} " + ("b" * 60) for i in range(70))
+    combo_before = f"# Cross-project methods\n- 待拆方法 [2026-12-10]\n{filler2}\n\n"
+    methods_path.write_text(combo_before, encoding="utf-8")
+    _seed_project(
+        bot,
+        "git:example.com/repo",
+        str(tmp_path / "repo"),
+        [("2026-12-15", "f-eeeeeeee", "task:t-combo", "同次新建分组与拆页")],
+    )
+    prep_combo = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prep_combo is not None
+    combo_res = finish_specialist_dream(
+        bot,
+        prep_combo,
+        _envelope(
+            prep_combo,
+            proposals=[
+                {
+                    "action": "promote",
+                    "text": "拆页后也要校验新建空标题撤销",
+                    "section": "排障",
+                    "sources": [f"{scope}/f-eeeeeeee"],
+                    "reason": "新建分组与拆页并存场景",
+                },
+                {
+                    "action": "split",
+                    "subpage": "methods/combo.md",
+                    "description": "组合拆页",
+                    "targets": [{"target": "M01", "old_text": "- 待拆方法 [2026-12-10]"}],
+                    "reason": "超限拆页",
+                },
+            ],
+        ),
+        data_root=data_root,
+        now=NOW,
+    )
+    assert combo_res.status == "completed"
+    assert combo_res.run_id is not None
+    combo_undo = undo_specialist_dream(data_root=data_root, run_id=combo_res.run_id, now=NOW)
+    assert combo_undo["status"] == "completed"
+    assert methods_path.read_text(encoding="utf-8") == combo_before
+    assert not (home / "methods" / "combo.md").exists()
