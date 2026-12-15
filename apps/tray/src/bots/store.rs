@@ -502,9 +502,8 @@ fn valid_date(date: &str) -> bool {
             .all(|part| part.iter().all(u8::is_ascii_digit))
 }
 
-/// `- [YYYY-MM-DD] [m-xxxxxxxx] [from:<sources>] [evidence:<ref>] text`.
-fn parse_method_line(line: &str) -> Option<Value> {
-    let line = line.strip_suffix('\r').unwrap_or(line);
+/// Legacy format: `- [YYYY-MM-DD] [m-xxxxxxxx] [from:<sources>] [evidence:<ref>] text`.
+fn parse_legacy_method_line(line: &str) -> Option<Value> {
     let rest = line.strip_prefix("- [")?;
     let (date, rest) = rest.split_at_checked(10)?;
     let rest = rest.strip_prefix("] [m-")?;
@@ -528,13 +527,62 @@ fn parse_method_line(line: &str) -> Option<Value> {
     }))
 }
 
-/// The verified cross-project methods of a v3 home and the fingerprint a write must quote.
+/// Parse one method bullet in either legacy `[m-xxxxxxxx]` format or natural Markdown
+/// (`- text [YYYY-MM-DD]` / `- text`, ADR-0154 §3).
+fn parse_method_line(line: &str) -> Option<Value> {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if let Some(legacy) = parse_legacy_method_line(line) {
+        return Some(legacy);
+    }
+    let rest = line.strip_prefix("- ")?;
+    let body = rest.trim();
+    if body.is_empty() || body.contains('\n') {
+        return None;
+    }
+    let (text, date) = match body.strip_suffix(']').and_then(|s| s.rsplit_once(" [")) {
+        Some((before, maybe_date)) if valid_date(maybe_date) => {
+            let trimmed = before.trim_end();
+            if trimmed.is_empty() {
+                return None;
+            }
+            (trimmed, maybe_date)
+        }
+        _ => (body, ""),
+    };
+    Some(json!({
+        "date": date,
+        "method_id": "",
+        "sources": [],
+        "evidence": "",
+        "text": text,
+    }))
+}
+
+/// The cross-project methods of a v3 home (legacy and natural Markdown) and the file fingerprint.
 fn read_methods(target_dir: &Path) -> (String, Vec<Value>) {
     let raw = read_regular_bytes(target_dir, &[METHODS_FILE]).unwrap_or_default();
-    let methods = String::from_utf8_lossy(&raw)
-        .split('\n')
-        .filter_map(parse_method_line)
-        .collect();
+    let mut methods = Vec::new();
+    let mut current_section: Option<String> = None;
+    for raw_line in String::from_utf8_lossy(&raw).split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some(heading) = line.strip_prefix("## ") {
+            let title = heading.trim();
+            current_section = (!title.is_empty()).then(|| title.to_owned());
+            continue;
+        }
+        if line.starts_with("# ") {
+            current_section = None;
+            continue;
+        }
+        if let Some(mut item) = parse_method_line(line) {
+            if let Some(section) = &current_section
+                && let Some(obj) = item.as_object_mut()
+            {
+                obj.insert("section".to_owned(), json!(section));
+            }
+            methods.push(item);
+        }
+    }
     (sha256_hex(&raw), methods)
 }
 
@@ -1584,4 +1632,86 @@ pub(crate) fn recall_local(
         .take(capped)
         .map(|(_, val)| val)
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_method_line_supports_legacy_and_natural_markdown() {
+        let legacy = parse_method_line(
+            "- [2026-12-20] [m-1234abcd] [from:p-a/f-1] [evidence:pr-9] Use rustfmt before push",
+        )
+        .expect("legacy line parses");
+        assert_eq!(legacy["date"], "2026-12-20");
+        assert_eq!(legacy["method_id"], "m-1234abcd");
+        assert_eq!(legacy["sources"], json!(["p-a/f-1"]));
+        assert_eq!(legacy["evidence"], "pr-9");
+        assert_eq!(legacy["text"], "Use rustfmt before push");
+
+        let natural_dated =
+            parse_method_line("- 发布前先跑契约回归（适用：跨端协议仓库） [2026-12-15]")
+                .expect("natural dated line parses");
+        assert_eq!(natural_dated["date"], "2026-12-15");
+        assert_eq!(natural_dated["method_id"], "");
+        assert_eq!(natural_dated["sources"], json!([]));
+        assert_eq!(natural_dated["evidence"], "");
+        assert_eq!(
+            natural_dated["text"],
+            "发布前先跑契约回归（适用：跨端协议仓库）"
+        );
+
+        let natural_undated =
+            parse_method_line("- Always inspect lock ordering before refactoring")
+                .expect("natural undated line parses");
+        assert_eq!(natural_undated["date"], "");
+        assert_eq!(natural_undated["method_id"], "");
+        assert_eq!(
+            natural_undated["text"],
+            "Always inspect lock ordering before refactoring"
+        );
+
+        assert!(parse_method_line("-   ").is_none());
+        assert!(parse_method_line("## Section heading").is_none());
+        assert!(parse_method_line("plain paragraph").is_none());
+    }
+
+    #[test]
+    fn read_methods_parses_mixed_legacy_and_natural_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = concat!(
+            "# Cross-project methods\n",
+            "- [2026-12-10] [m-deadbeef] [from:p-a/f-1] [evidence:ci:1] Legacy check\n",
+            "\n",
+            "## 契约与测试\n",
+            "- 改跨进程合同先补双端夹具 [2026-12-15]\n",
+            "- 手写补充说明无日期\n",
+            "-   \n",
+            "## 排障\n",
+            "- [2026-12-11] [m-cafebabe] [from:p-b/f-2] [evidence:review:2] Legacy under section\n",
+        );
+        fs::write(dir.path().join(METHODS_FILE), body).unwrap();
+
+        let (sha, methods) = read_methods(dir.path());
+        assert_eq!(sha, sha256_hex(body.as_bytes()));
+        assert_eq!(methods.len(), 4);
+
+        assert_eq!(methods[0]["method_id"], "m-deadbeef");
+        assert_eq!(methods[0]["text"], "Legacy check");
+        assert!(methods[0].get("section").is_none());
+
+        assert_eq!(methods[1]["method_id"], "");
+        assert_eq!(methods[1]["date"], "2026-12-15");
+        assert_eq!(methods[1]["text"], "改跨进程合同先补双端夹具");
+        assert_eq!(methods[1]["section"], "契约与测试");
+
+        assert_eq!(methods[2]["date"], "");
+        assert_eq!(methods[2]["text"], "手写补充说明无日期");
+        assert_eq!(methods[2]["section"], "契约与测试");
+
+        assert_eq!(methods[3]["method_id"], "m-cafebabe");
+        assert_eq!(methods[3]["text"], "Legacy under section");
+        assert_eq!(methods[3]["section"], "排障");
+    }
 }

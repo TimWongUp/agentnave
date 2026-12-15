@@ -1,8 +1,8 @@
-"""Specialist hybrid-learning dream consolidation (ADR-0153, ADR-0152 §4–5).
+"""Specialist hybrid-learning dream consolidation (ADR-0153, ADR-0154 §3–4, §6).
 
 Server-side planning, snapshot/prompt preparation, strict verification, locked atomic commit,
-partial-write reconciliation, and non-leaking dream diary helpers for one specialist project
-scope `(bot, scope)`.
+partial-write reconciliation, structured run records, and non-leaking dream diary helpers for one
+specialist project scope `(bot, scope)`.
 
 Invariants:
 - Never calls models, schedules runs, or adds in-process volatile state (`restart_safe`).
@@ -10,9 +10,11 @@ Invariants:
 - Excludes retired `steward` and legacy non-v3 bots.
 - Never mutates general memory, user rules, Skills, or raw project logs.
 - Reuses Phase 4's lock order (`bot_assets_fence` -> `bot_dir_lock`) once per commit.
-- Enforces ADR-0153 hybrid learning: >= 2 distinct trusted origin sources, verifiable evidence
-  (no model self-claims or single-execution wins), applicability, no project-private paths or
-  credentials; shared diary records scope, source ids, and outcome counts only.
+- Enforces ADR-0154 specialist dreaming: >= 1 trusted observation from this specialist & project
+  (at least 1 from this round's new observations) may promote; natural-language `reason` replaces
+  ASCII evidence prefixes; format errors never consume observations; natural Markdown `methods.md`
+  written without rewriting untouched legacy lines; structured run records written to
+  `dreams/runs/<run_id>.json`.
 """
 
 from __future__ import annotations
@@ -28,12 +30,13 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
-from typing import Literal, Protocol, TypedDict, cast
+from typing import Literal, NotRequired, Protocol, TypedDict, cast
 from uuid import uuid4
 
 from agentnave import bot_memory
 from agentnave.bot_memory import bot_dir_lock, bot_memory_lock, sanitize_memory_text
 from agentnave.bots import STEWARD_BOT_ID, BotConfig, read_bots, resolve_within_dir
+from agentnave.dream_ledger import prune_old_records, text_sha, write_run_record
 from agentnave.members import data_root as app_data_root
 from agentnave.memory import HISTORY_DIR
 from agentnave.store import write_file
@@ -42,37 +45,26 @@ DREAMS_DIR = "dreams"
 SPECIALIST_STATE_DIR = "specialist-state"
 METHODS_FILE = "methods.md"
 DIARY_LOCK_KEY = "dreams-diary"
+MAX_DIGEST_CHARS = 300
 
 PROJECT_KEY = re.compile(r"p-[0-9a-f]{24}")
 _FACT_ID = re.compile(r"f-[0-9a-f]{8}")
 _METHOD_ID = re.compile(r"m-[0-9a-f]{8}")
+_TEMP_METHOD_REF = re.compile(r"M\d{2,}")
 _SOURCE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,127}")
 _DAY_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
-_METHOD_LINE = re.compile(
+_LEGACY_METHOD_LINE = re.compile(
     r"- \[(\d{4}-\d{2}-\d{2})\] \[(m-[0-9a-f]{8})\] \[from:([^\]\s]+)\] "
     r"\[evidence:([^\]\s]+)\] (.+)"
 )
+_TRAILING_DATE = re.compile(r"^(.*?)\s+\[(\d{4}-\d{2}-\d{2})\]$")
 _JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 _ABS_PATH_HINT = re.compile(
     r"(?:^|[\s\"'`(])(?:/(?:Users|home|var|tmp|private|opt|etc|Volumes)/[^\s\"'`)>]+|"
     r"[A-Za-z]:\\[^\s\"'`)>]+|\\\\[^\s\"'`)>]+|~/[^\s\"'`)>]+|file://[^\s\"'`)>]+)"
 )
 _GENERAL_MEMORY_TAG = re.compile(r"\[(?:stated|observed)\]", re.IGNORECASE)
-_SELF_CLAIM_TOKEN = re.compile(
-    r"(?:^|[:._-])(?:self|model|llm|assumed|inferred|single|once|unverified|guess|claim)(?:$|[:._-])",
-    re.IGNORECASE,
-)
 
-VERIFIABLE_EVIDENCE_PREFIXES: tuple[str, ...] = (
-    "verify:",
-    "test:",
-    "ci:",
-    "review:",
-    "check:",
-    "audit:",
-    "user:",
-    "multi-source:",
-)
 UNTRUSTED_ORIGIN_PREFIXES: tuple[str, ...] = (
     "self:",
     "model:",
@@ -83,7 +75,6 @@ UNTRUSTED_ORIGIN_PREFIXES: tuple[str, ...] = (
     "relay:",
     "unverified:",
 )
-_VALID_RETRACT_REASONS = frozenset({"outdated", "conflict", "duplicate", "retracted"})
 
 type DreamStatus = Literal["completed", "skipped", "failed", "conflict"]
 type _FenceFn = Callable[[Path, BotConfig | None], AbstractContextManager[None]]
@@ -114,6 +105,7 @@ class _Method(TypedDict):
     sources: list[str]
     evidence: str
     text: str
+    section: NotRequired[str]
 
 
 class _BotProjectsAPI(Protocol):
@@ -163,6 +155,19 @@ class DreamSourceRef:
 
 
 @dataclass(frozen=True, slots=True)
+class MethodRef:
+    """Immutable reference to one existing method line in `methods.md` for this round."""
+
+    ref: str
+    line_index: int
+    raw_line: str
+    text: str
+    date: str
+    section: str
+    method_id: str
+
+
+@dataclass(frozen=True, slots=True)
 class SpecialistDreamSnapshot:
     """Version and source snapshot sent to the model in `prepare_specialist_dream`."""
 
@@ -175,6 +180,7 @@ class SpecialistDreamSnapshot:
     pending_sources: tuple[DreamSourceRef, ...]
     known_sources: tuple[DreamSourceRef, ...]
     known_method_ids: tuple[str, ...]
+    known_methods: tuple[MethodRef, ...] = ()
     has_pending_recovery: bool = False
 
 
@@ -208,6 +214,7 @@ class SpecialistDreamResult:
     recovered: bool = False
     new_methods_sha: str | None = None
     rejected_reasons: tuple[str, ...] = ()
+    run_id: str | None = None
 
     def to_wire(self) -> dict[str, str]:
         return {"status": self.status, "summary": self.summary}
@@ -217,21 +224,35 @@ class SpecialistDreamResult:
 class _PromoteOp:
     text: str
     sources: tuple[tuple[str, str], ...]
-    evidence: str
+    reason: str
     applicability: str
-    replaces_method_id: str | None
+    section: str
+    target: MethodRef | None
 
 
 @dataclass(frozen=True, slots=True)
 class _RetractOp:
-    method_id: str
+    target: MethodRef
     sources: tuple[tuple[str, str], ...]
-    evidence: str
     reason: str
 
 
+@dataclass(frozen=True, slots=True)
+class _RunAudit:
+    digests: list[dict[str, str]]
+    applied: list[dict[str, object]]
+    unapplied: list[dict[str, object]]
+    files: list[dict[str, str]]
+
+
 def _status_result(
-    status: DreamStatus, reason: str, *, bot_id: str, scope: str, day: str
+    status: DreamStatus,
+    reason: str,
+    *,
+    bot_id: str,
+    scope: str,
+    day: str,
+    run_id: str | None = None,
 ) -> SpecialistDreamResult:
     return SpecialistDreamResult(
         status=status,
@@ -239,6 +260,7 @@ def _status_result(
         bot_id=bot_id,
         scope=scope,
         day=day,
+        run_id=run_id,
     )
 
 
@@ -288,6 +310,14 @@ def _now(now: datetime | None) -> datetime:
     return now if now is not None else datetime.now(UTC)
 
 
+def _iso(when: datetime) -> str:
+    return when.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _new_run_id(bot_id: str, day: str) -> str:
+    return f"specialist-{bot_id}-{day}-{uuid4().hex[:8]}"
+
+
 def _read_bytes(path: Path) -> bytes | None:
     try:
         return path.read_bytes() if path.is_file() else None
@@ -297,6 +327,56 @@ def _read_bytes(path: Path) -> bytes | None:
 
 def _sha256(data: bytes | None) -> str:
     return hashlib.sha256(data or b"").hexdigest()
+
+
+def _parse_method_refs(body: str) -> tuple[MethodRef, ...]:
+    """Parse both legacy and natural Markdown methods with 0-based line indices and M01.. refs."""
+    found: list[MethodRef] = []
+    section = ""
+    for idx, raw_line in enumerate(body.splitlines()):
+        line = raw_line.rstrip("\r")
+        if line.startswith("## "):
+            section = line[3:].strip()
+            continue
+        if line.startswith("# "):
+            section = ""
+            continue
+        if match := _LEGACY_METHOD_LINE.fullmatch(line):
+            found.append(
+                MethodRef(
+                    ref=f"M{len(found) + 1:02d}",
+                    line_index=idx,
+                    raw_line=line,
+                    text=match[5],
+                    date=match[1],
+                    section=section,
+                    method_id=match[2],
+                )
+            )
+            continue
+        if line.startswith("- "):
+            content = line[2:].strip()
+            if not content:
+                continue
+            date_str = ""
+            if date_match := _TRAILING_DATE.fullmatch(content):
+                text_body = date_match[1].strip()
+                if not text_body:
+                    continue
+                content = text_body
+                date_str = date_match[2]
+            found.append(
+                MethodRef(
+                    ref=f"M{len(found) + 1:02d}",
+                    line_index=idx,
+                    raw_line=line,
+                    text=content,
+                    date=date_str,
+                    section=section,
+                    method_id="",
+                )
+            )
+    return tuple(found)
 
 
 def _observation_sha(item: _Observation) -> str:
@@ -444,34 +524,33 @@ def plan_specialist_dreams(
     return items
 
 
+def _render_methods_block(methods: Sequence[MethodRef]) -> str:
+    if not methods:
+        return "(none)"
+    lines: list[str] = []
+    current_section = ""
+    for item in methods:
+        if item.section and item.section != current_section:
+            lines.append(f"### {item.section}")
+            current_section = item.section
+        suffix = f" [{item.date}]" if item.date else ""
+        lines.append(f"- [{item.ref}] {item.text}{suffix}")
+    return "\n".join(lines)
+
+
 def _render_prompt(
     bot: BotConfig,
     scope: str,
     day: str,
     methods_sha: str,
     logs_sha: str,
-    methods: Sequence[_Method],
+    methods: Sequence[MethodRef],
     pending_obs: Sequence[_Observation],
-    historical_obs: Sequence[_Observation],
 ) -> str:
-    fmt_m = (
-        "\n".join(
-            f"- [{m['method_id']}] [{m['date']}] [from:{','.join(m['sources'])}] "
-            f"[evidence:{m['evidence']}] {m['text']}"
-            for m in methods
-        )
-        or "(none)"
-    )
+    fmt_m = _render_methods_block(methods)
     fmt_p = (
         "\n".join(
             f"- [{o['fact_id']}] [{o['date']}] [src:{o['source']}] {o['text']}" for o in pending_obs
-        )
-        or "(none)"
-    )
-    fmt_h = (
-        "\n".join(
-            f"- [{o['fact_id']}] [{o['date']}] [src:{o['source']}] {o['text']}"
-            for o in historical_obs
         )
         or "(none)"
     )
@@ -479,41 +558,34 @@ def _render_prompt(
         "你是专业员工经验整理器（仅输出 JSON 建议，严禁直接修改任何文件、通用记忆、用户规则或 Skill）。\n"
         f"目标员工: {bot.id}\n目标范围: {scope}\n本地日期: {day}\n"
         f"expected_methods_sha: {methods_sha}\nexpected_logs_sha: {logs_sha}\n\n"
-        "严格遵循 ADR-0153 混合学习规则：\n"
-        "1. 仅基于本范围材料判断，不得引用未提供来源或跨项目猜想；没有可迁移方法时全部保留在项目日志"
-        "（`keep_in_log` 或 `proposals: []`）是正常结果，切勿为了凑数机械提炼。\n"
-        "2. 项目日志保留与可迁移方法严格分开：项目专有事实、仅一次成功、无法核实或含私料的观察输出"
-        " `keep_in_log`，留在原项目日志；只有真正跨项目可复用的方法才输出 `promote` 写入 `methods.md`。\n"
-        f'3. 观察引用规范：每个动作的 `sources` 统一写成当前范围的引用数组 `["{scope}/<fact_id>"]`'
-        "（`<fact_id>` 取观察行首的 `f-xxxxxxxx`）；不要把 `[src:...]` 放进 `sources`，"
-        "也不要另建 `observation_ids`、`title`、`method` 等未定义字段。"
-        "观察行中的 `[src:...]` 仅用于判断来源是否可信且彼此独立"
+        "整理规则（ADR-0154）：\n"
+        "1. 仅基于下方「本次新增待处理观察」判断，不得引用未提供来源或跨项目猜想；"
+        "没有可跨项目复用的方法时输出 `keep_in_log` 或 `proposals: []` 是正常结果，切勿为了凑数机械提炼。\n"
+        "2. 项目日志与跨项目方法分开：项目专有事实或含私料的观察输出 `keep_in_log`；"
+        "来自本员工、本项目真实可信任务（>=1 条即可）且可跨项目复用的方法可输出 `promote` 写入 `methods.md`。"
         "（以 `self:`/`model:`/`llm:`/`dream:`/`brief:`/`prompt:`/`relay:`/`unverified:` 开头的来源不可信）。\n"
-        "4. `evidence` 规范：必须是单个无空格的 ASCII 标识（仅含字母、数字、`:._-`，最长 128 字符），"
-        "以 `verify:`、`test:`、`ci:`、`review:`、`check:`、`audit:`、`user:` 或 `multi-source:` 开头且冒号后非空；"
-        "禁止使用自称或未核实词（`self`/`model`/`llm`/`assumed`/`inferred`/`single`/`once`/`unverified`/`guess`/`claim`）。\n"
-        "5. `promote` 判据：须同时满足：(a) `sources` 含 >=2 条本范围观察且对应 >=2 个不同可信 `[src:...]`，"
-        "其中至少 1 条来自「本次新增待处理观察」；(b) `evidence` 符合上述规范；"
-        "(c) `text` 与 `applicability` 均为非空单行，严禁包含绝对路径、项目目录/仓库标识、`p-...`、`f-...`、"
-        "凭据/私料或 `[stated]`/`[observed]` 标签。"
-        "仅当替换「现有已验证方法」中的某条方法时，才额外填 `replaces_method_id`（`m-xxxxxxxx`）；新增方法时省略。\n"
-        "6. `retract` 判据：仅在「现有已验证方法」过时、冲突或重复时使用；`method_id` 须存在于现有方法中，"
-        "`sources` 至少含 1 条来自「本次新增待处理观察」的可信观察，`evidence` 符合上述规范，"
-        "`reason` 只能取 `outdated`、`conflict`、`duplicate`、`retracted` 之一；"
-        "同一 `method_id` 在本批内不可同时替换与撤销。\n\n"
+        f'3. 观察引用：`sources` 统一写成当前范围的引用数组 `["{scope}/<fact_id>"]`'
+        "（`<fact_id>` 取观察行首的 `f-xxxxxxxx`），不要把 `[src:...]` 放进 `sources`。\n"
+        "4. 自然语言 `reason`：每条 `promote` / `retract` 须附一句自然语言 `reason` 说明依据与适用场景"
+        "（非空，严禁包含密钥、本机绝对路径、项目目录/仓库标识、`p-...`、`f-...` 或 `[stated]`/`[observed]` 标签）。\n"
+        "5. `promote` 写法：`text` 用自然短句写清跨项目方法（可附可选 `section` 分组标题与可选 `applicability` 适用条件）；"
+        "若替换「现有跨项目方法」中的某条，额外填 `target`（本轮临时编号如 `M01`）与 `old_text`（该条精确原文）。\n"
+        "6. `retract` 写法：仅在现有方法过时、冲突或重复时使用；填 `target`（如 `M01`）、`old_text`（精确原文）、"
+        "`reason` 与至少 1 条本次新增可信观察 `sources`；同一旧方法本轮最多操作一次。\n\n"
         "只输出一个 JSON 对象（不要输出额外说明，字段名须严格匹配）：\n"
         f'{{"bot":"{bot.id}","scope":"{scope}","expected_methods_sha":"{methods_sha}",'
-        f'"expected_logs_sha":"{logs_sha}","proposals":[...]}}\n\n'
-        "每种操作的最小可用结构（仅用这一种格式）：\n"
+        f'"expected_logs_sha":"{logs_sha}",'
+        f'"digests":[{{"source":"{scope}/<fact_id>","summary":"<一句简短摘要>"}}],'
+        '"proposals":[...]}\n\n'
+        "每种操作的最小可用结构：\n"
         f'- keep_in_log: {{"action":"keep_in_log","sources":["{scope}/<fact_id>"],"reason":"<简短原因>"}}\n'
-        f'- promote: {{"action":"promote","text":"<单行可迁移方法>","applicability":"<单行适用条件>",'
-        f'"evidence":"verify:<ascii-id>","sources":["{scope}/<fact_id_1>","{scope}/<fact_id_2>"]}}'
-        '（替换旧方法时再加 `"replaces_method_id":"m-xxxxxxxx"`）\n'
-        f'- retract: {{"action":"retract","method_id":"m-xxxxxxxx","reason":"outdated",'
-        f'"evidence":"review:<ascii-id>","sources":["{scope}/<fact_id>"]}}\n\n'
-        f"## 现有已验证方法 (methods.md)\n{fmt_m}\n\n"
-        f"## 本次新增待处理观察 ({scope})\n{fmt_p}\n\n"
-        f"## 同项目既有观察（仅用于交叉核实与去重）\n{fmt_h}\n"
+        f'- promote: {{"action":"promote","text":"<单行跨项目方法>","reason":"<自然语言依据与适用场景>",'
+        f'"sources":["{scope}/<fact_id>"]}}'
+        '（可选 `"section":"<分组>"`、`"applicability":"<适用条件>"`；替换旧方法时加 `"target":"M01","old_text":"<精确原文>"`）\n'
+        f'- retract: {{"action":"retract","target":"M01","old_text":"<精确原文>",'
+        f'"reason":"<自然语言撤回理由>","sources":["{scope}/<fact_id>"]}}\n\n'
+        f"## 现有跨项目方法 (methods.md)\n{fmt_m}\n\n"
+        f"## 本次新增待处理观察 ({scope})\n{fmt_p}\n"
     )
 
 
@@ -527,11 +599,13 @@ def prepare_specialist_dream(
         raise ValueError("Preview builds never run specialist dreaming")
     deps = _load_phase4()
     root_data = data_root if data_root is not None else app_data_root()
-    _ensure_eligible_bot(bot, root_data, deps)
+    home = _ensure_eligible_bot(bot, root_data, deps)
     if scope not in {item["key"] for item in deps.projects.list_projects(bot)}:
         raise ValueError(f"Unknown project scope {scope!r} for specialist {bot.id!r}")
 
-    methods_sha, methods = deps.projects.read_methods(bot)
+    methods_bytes = _read_bytes(resolve_within_dir(home, METHODS_FILE))
+    methods_sha = _sha256(methods_bytes)
+    method_refs = _parse_method_refs((methods_bytes or b"").decode("utf-8", "ignore"))
     observations = deps.projects.read_project_observations(bot, scope)
     logs_sha = _logs_fingerprint(observations)
     state_sha, state = _load_state(root_data, bot.id)
@@ -547,9 +621,8 @@ def prepare_specialist_dream(
         day,
         methods_sha,
         logs_sha,
-        methods,
+        method_refs,
         [obs for obs in observations if obs["fact_id"] in pending_ids],
-        [obs for obs in observations if obs["fact_id"] not in pending_ids],
     )
     snapshot = SpecialistDreamSnapshot(
         day=day,
@@ -560,7 +633,8 @@ def prepare_specialist_dream(
         state_sha=state_sha,
         pending_sources=pending_refs,
         known_sources=known_refs,
-        known_method_ids=tuple(item["method_id"] for item in methods),
+        known_method_ids=tuple(item.method_id or item.ref for item in method_refs),
+        known_methods=method_refs,
         has_pending_recovery=pending_commit is not None,
     )
     return PreparedSpecialistDream(bot.id, scope, day, prompt, snapshot)
@@ -631,6 +705,43 @@ def _mark_consumed(
         }
 
 
+def _write_specialist_run_record(
+    data_root: Path,
+    *,
+    run_id: str,
+    bot_id: str,
+    scope: str,
+    day: str,
+    when: datetime,
+    status: DreamStatus,
+    summary: str,
+    sources: Sequence[str],
+    digests: Sequence[Mapping[str, object]],
+    applied: Sequence[Mapping[str, object]],
+    unapplied: Sequence[Mapping[str, object]],
+    files: Sequence[Mapping[str, object]],
+) -> None:
+    if _is_preview():
+        return
+    record: dict[str, object] = {
+        "run_id": run_id,
+        "scope": scope,
+        "bot": bot_id,
+        "day": day,
+        "at": _iso(when),
+        "status": status,
+        "summary": summary,
+        "sources": list(sources),
+        "digests": [dict(item) for item in digests],
+        "applied": [dict(item) for item in applied],
+        "unapplied": [dict(item) for item in unapplied],
+        "files": [dict(item) for item in files],
+        "undone": False,
+    }
+    write_run_record(data_root, record)
+    prune_old_records(data_root, when)
+
+
 def _reconcile_locked(
     bot: BotConfig,
     scope: str,
@@ -688,7 +799,8 @@ def _reconcile_locked(
     consumed_ids = tuple(
         f"{fid}@{meta.get('source', '')}" for fid, meta in sorted(consume_facts.items())
     )
-    return True, SpecialistDreamResult(
+    run_id = str(pending.get("run_id") or _new_run_id(bot.id, day))
+    result = SpecialistDreamResult(
         status="completed",
         summary=f"completed: recovered_partial_commit (scope={scope})",
         bot_id=bot.id,
@@ -697,7 +809,30 @@ def _reconcile_locked(
         consumed_sources=consumed_ids,
         recovered=True,
         new_methods_sha=current_sha,
+        run_id=run_id,
     )
+    _write_specialist_run_record(
+        data_root,
+        run_id=run_id,
+        bot_id=bot.id,
+        scope=scope,
+        day=day,
+        when=now,
+        status=result.status,
+        summary=result.summary,
+        sources=consumed_ids,
+        digests=[],
+        applied=[],
+        unapplied=[],
+        files=[
+            {
+                "file": METHODS_FILE,
+                "before": str(pending.get("methods_before_sha", "")),
+                "after": current_sha,
+            }
+        ],
+    )
+    return True, result
 
 
 def reconcile_specialist_dream(
@@ -736,18 +871,6 @@ def _parse_model_payload(raw: str | Mapping[str, object]) -> dict[str, object]:
     return cast(dict[str, object], parsed)
 
 
-def _valid_evidence(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    token = value.strip()
-    folded = token.casefold()
-    if not _SOURCE_TOKEN.fullmatch(token):
-        return None
-    if not any(folded.startswith(p) and len(folded) > len(p) for p in VERIFIABLE_EVIDENCE_PREFIXES):
-        return None
-    return None if _SELF_CLAIM_TOKEN.search(folded) else token
-
-
 def _is_trusted_origin(source: str) -> bool:
     folded = source.casefold()
     return bool(_SOURCE_TOKEN.fullmatch(source)) and not any(
@@ -767,6 +890,164 @@ def _contains_project_leak(text: str, projects: Sequence[_ProjectInfo]) -> bool:
         or _FACT_ID.search(text)
         or _GENERAL_MEMORY_TAG.search(text)
     )
+
+
+def _check_safe_text(
+    raw: object, projects: Sequence[_ProjectInfo], *, empty_err: str
+) -> tuple[str | None, str | None]:
+    if not isinstance(raw, str):
+        return None, empty_err
+    cleaned, blocked = sanitize_memory_text(raw)
+    if blocked:
+        return None, "secret_detected"
+    line = _one_line(cleaned)
+    if not line:
+        return None, empty_err
+    if _contains_project_leak(line, projects):
+        return None, "project_leak_detected"
+    return line, None
+
+
+def _parse_digests(
+    payload: Mapping[str, object], *, scope: str, projects: Sequence[_ProjectInfo]
+) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    raw_digests = payload.get("digests")
+    if isinstance(raw_digests, list):
+        for entry in cast(list[object], raw_digests):
+            if isinstance(entry, dict):
+                typed = cast(dict[str, object], entry)
+                src = typed.get("source")
+                summary = typed.get("summary")
+                if not isinstance(summary, str):
+                    continue
+                src_str = src.strip() if isinstance(src, str) and src.strip() else scope
+            elif isinstance(entry, str):
+                src_str, summary = scope, entry
+            else:
+                continue
+            line, err = _check_safe_text(summary, projects, empty_err="empty_digest")
+            if err in ("secret_detected", "project_leak_detected"):
+                out.append(
+                    {"source": src_str, "summary": "（摘要疑似含敏感或项目私有信息，已丢弃）"}
+                )
+            elif line is not None:
+                out.append({"source": src_str, "summary": line[:MAX_DIGEST_CHARS]})
+        return out
+    raw_single = payload.get("digest")
+    if isinstance(raw_single, str) and raw_single.strip():
+        line, err = _check_safe_text(raw_single, projects, empty_err="empty_digest")
+        if err in ("secret_detected", "project_leak_detected"):
+            out.append({"source": scope, "summary": "（摘要疑似含敏感或项目私有信息，已丢弃）"})
+        elif line is not None:
+            out.append({"source": scope, "summary": line[:MAX_DIGEST_CHARS]})
+    return out
+
+
+def _check_optional_str(item: Mapping[str, object], keys: Sequence[str]) -> bool:
+    return all(
+        item.get(key) is None or isinstance(item.get(key), str) for key in keys if key in item
+    )
+
+
+def _check_sources_shape(raw_sources: object, *, required: bool) -> str | None:
+    if raw_sources is None:
+        return "missing_sources_field" if required else None
+    if not isinstance(raw_sources, list):
+        return "invalid_sources_type"
+    for entry in cast(list[object], raw_sources):
+        if isinstance(entry, str):
+            continue
+        if isinstance(entry, dict):
+            typed = cast(dict[str, object], entry)
+            if not isinstance(typed.get("scope"), str) or not isinstance(typed.get("fact_id"), str):
+                return "invalid_source_item_type"
+            continue
+        return "invalid_source_item_type"
+    return None
+
+
+def _check_proposals_format(raw_proposals: Sequence[object]) -> str | None:
+    """Reject structural/type errors before touching state so format errors never consume sources."""
+    for raw in raw_proposals:
+        if not isinstance(raw, dict):
+            return "invalid_proposal_shape"
+        item = cast(dict[str, object], raw)
+        action = item.get("action")
+        if not isinstance(action, str) or not action.strip():
+            return "invalid_action_type"
+        act = action.strip()
+        if act == "keep_in_log":
+            if err := _check_sources_shape(item.get("sources"), required=False):
+                return err
+            if not _check_optional_str(item, ("reason",)):
+                return "invalid_field_type"
+        elif act == "promote":
+            if not isinstance(item.get("text"), str):
+                return "invalid_text_type"
+            if err := _check_sources_shape(item.get("sources"), required=True):
+                return err
+            if not _check_optional_str(
+                item,
+                (
+                    "reason",
+                    "applicability",
+                    "section",
+                    "target",
+                    "replaces",
+                    "replaces_method_id",
+                    "old_text",
+                ),
+            ):
+                return "invalid_field_type"
+        elif act == "retract":
+            if err := _check_sources_shape(item.get("sources"), required=True):
+                return err
+            if not _check_optional_str(item, ("target", "method_id", "old_text", "reason")):
+                return "invalid_field_type"
+    return None
+
+
+def _raw_refs_list(raw_sources: object) -> list[str]:
+    if not isinstance(raw_sources, list):
+        return []
+    refs: list[str] = []
+    for entry in cast(list[object], raw_sources):
+        if isinstance(entry, str):
+            refs.append(entry)
+        elif isinstance(entry, dict):
+            typed = cast(dict[str, object], entry)
+            refs.append(f"{typed.get('scope', '')}/{typed.get('fact_id', '')}")
+    return refs
+
+
+def _safe_audit_text(value: object, *, redact: bool = False) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = _one_line(value)
+    if not cleaned:
+        return None
+    if redact:
+        return "[redacted:secret]"
+    sanitized, blocked = sanitize_memory_text(cleaned)
+    return "[redacted:secret]" if blocked else _one_line(sanitized)
+
+
+def _unapplied_entry(
+    item: Mapping[str, object], reject_reason: str, *, action: str | None = None
+) -> dict[str, object]:
+    redact = reject_reason == "secret_detected"
+    act = action or (str(item.get("action", "")).strip() or "unknown")
+    return {
+        "page": METHODS_FILE,
+        "action": act,
+        "old_text": _safe_audit_text(item.get("old_text"), redact=redact),
+        "new_text": _safe_audit_text(item.get("text"), redact=redact),
+        "reason": _safe_audit_text(item.get("reason"), redact=redact) or "",
+        "refs": _raw_refs_list(item.get("sources")),
+        "adoptable": False,
+        "reject_reason": reject_reason,
+    }
 
 
 def _parse_sources(
@@ -812,9 +1093,47 @@ class _ValidationCtx:
     pending_keys: set[tuple[str, str]]
     disk_by_key: Mapping[tuple[str, str], _Observation]
     projects: Sequence[_ProjectInfo]
-    snapshot_method_ids: set[str]
-    existing_method_ids: set[str]
-    touched_methods: set[str]
+    methods_by_ref: Mapping[str, MethodRef]
+    methods_by_legacy_id: Mapping[str, MethodRef]
+    disk_methods_by_line: Mapping[int, MethodRef]
+    touched_lines: set[int]
+
+
+def _matches_exact_method_text(old_text: str, entry: MethodRef) -> bool:
+    candidate = old_text.strip()
+    accepted = {entry.text.strip(), entry.raw_line.strip()}
+    if entry.date:
+        accepted.add(f"{entry.text} [{entry.date}]".strip())
+        accepted.add(f"- {entry.text} [{entry.date}]".strip())
+    return candidate in accepted
+
+
+def _resolve_target_method(
+    target_id: str, old_text: object, ctx: _ValidationCtx
+) -> tuple[MethodRef | None, str | None]:
+    token = target_id.strip()
+    entry: MethodRef | None = None
+    is_legacy = False
+    if _TEMP_METHOD_REF.fullmatch(token):
+        entry = ctx.methods_by_ref.get(token)
+    elif _METHOD_ID.fullmatch(token):
+        entry = ctx.methods_by_legacy_id.get(token)
+        is_legacy = True
+    else:
+        return None, "invalid_target_method"
+    if entry is None:
+        return None, "unknown_target_method"
+    disk_entry = ctx.disk_methods_by_line.get(entry.line_index)
+    if disk_entry is None or disk_entry.raw_line != entry.raw_line:
+        return None, "target_method_changed"
+    if isinstance(old_text, str) and old_text.strip():
+        if not _matches_exact_method_text(old_text, entry):
+            return None, "target_text_mismatch"
+    elif not is_legacy:
+        return None, "missing_old_text"
+    if entry.line_index in ctx.touched_lines:
+        return None, "conflicting_method_edit"
+    return entry, None
 
 
 def _validate_promote(
@@ -830,49 +1149,50 @@ def _validate_promote(
         return err
     if not any((s, fid) in ctx.pending_keys for s, fid, _ in sources):
         return "no_pending_source_cited"
-    if len(sources) < 2 or len({origin for _, _, origin in sources}) < 2:
-        return "insufficient_distinct_sources"
-    evidence = _valid_evidence(item.get("evidence"))
-    if evidence is None:
-        return "unverifiable_evidence"
-    applicability = item.get("applicability")
-    if not isinstance(applicability, str) or not _one_line(applicability):
-        return "missing_applicability"
-    cleaned_app, app_blocked = sanitize_memory_text(applicability)
-    if app_blocked:
-        return "secret_detected"
-    app_line = _one_line(cleaned_app)
-    if not app_line:
-        return "missing_applicability"
-    if _contains_project_leak(app_line, ctx.projects):
-        return "project_leak_detected"
-    raw_text = item.get("text")
-    if not isinstance(raw_text, str):
-        return "empty_method_text"
-    cleaned, blocked = sanitize_memory_text(raw_text)
-    if blocked:
-        return "secret_detected"
-    line = _one_line(cleaned)
-    if not line:
-        return "empty_method_text"
-    if _contains_project_leak(line, ctx.projects):
-        return "project_leak_detected"
-    replaces_raw = item.get("replaces_method_id")
-    replaces_id: str | None = None
-    if replaces_raw not in (None, ""):
-        if not isinstance(replaces_raw, str) or not _METHOD_ID.fullmatch(replaces_raw):
-            return "invalid_replaces_method_id"
-        if (
-            replaces_raw not in ctx.snapshot_method_ids
-            or replaces_raw not in ctx.existing_method_ids
-        ):
-            return "unknown_replaces_method_id"
-        if replaces_raw in ctx.touched_methods:
-            return "conflicting_method_edit"
-        ctx.touched_methods.add(replaces_raw)
-        replaces_id = replaces_raw
+
+    reason, err = _check_safe_text(item.get("reason"), ctx.projects, empty_err="missing_reason")
+    if err is not None or reason is None:
+        return err or "missing_reason"
+
+    line, err = _check_safe_text(item.get("text"), ctx.projects, empty_err="empty_method_text")
+    if err is not None or line is None:
+        return err or "empty_method_text"
+
+    app_line = ""
+    raw_app = item.get("applicability")
+    if isinstance(raw_app, str) and raw_app.strip():
+        checked_app, err = _check_safe_text(
+            raw_app, ctx.projects, empty_err="missing_applicability"
+        )
+        if err is not None:
+            return err
+        app_line = checked_app or ""
+
+    section_line = ""
+    raw_sec = item.get("section")
+    if isinstance(raw_sec, str) and raw_sec.strip():
+        checked_sec, err = _check_safe_text(raw_sec, ctx.projects, empty_err="empty_section")
+        if err is not None:
+            return err
+        section_line = (checked_sec or "").lstrip("#").strip()
+
+    target_raw = item.get("target") or item.get("replaces") or item.get("replaces_method_id")
+    target_ref: MethodRef | None = None
+    if isinstance(target_raw, str) and target_raw.strip():
+        target_ref, err = _resolve_target_method(target_raw, item.get("old_text"), ctx)
+        if err is not None or target_ref is None:
+            return err or "unknown_target_method"
+        ctx.touched_lines.add(target_ref.line_index)
+
     out.append(
-        _PromoteOp(line, tuple((s, f) for s, f, _ in sources), evidence, app_line, replaces_id)
+        _PromoteOp(
+            text=line,
+            sources=tuple((s, f) for s, f, _ in sources),
+            reason=reason,
+            applicability=app_line,
+            section=section_line,
+            target=target_ref,
+        )
     )
     return None
 
@@ -880,13 +1200,12 @@ def _validate_promote(
 def _validate_retract(
     item: dict[str, object], ctx: _ValidationCtx, out: list[_RetractOp]
 ) -> str | None:
-    method_id = item.get("method_id")
-    if not isinstance(method_id, str) or not _METHOD_ID.fullmatch(method_id):
-        return "invalid_method_id"
-    if method_id not in ctx.snapshot_method_ids or method_id not in ctx.existing_method_ids:
-        return "unknown_method_id"
-    if method_id in ctx.touched_methods:
-        return "conflicting_method_edit"
+    target_raw = item.get("target") or item.get("method_id")
+    if not isinstance(target_raw, str) or not target_raw.strip():
+        return "invalid_target_method"
+    target_ref, err = _resolve_target_method(target_raw, item.get("old_text"), ctx)
+    if err is not None or target_ref is None:
+        return err or "unknown_target_method"
     sources, err = _parse_sources(
         item.get("sources"),
         scope=ctx.snapshot.scope,
@@ -897,14 +1216,11 @@ def _validate_retract(
         return err
     if not any((s, fid) in ctx.pending_keys for s, fid, _ in sources):
         return "no_pending_source_cited"
-    evidence = _valid_evidence(item.get("evidence"))
-    if evidence is None:
-        return "unverifiable_evidence"
-    reason = str(item.get("reason", "")).strip().casefold()
-    if reason not in _VALID_RETRACT_REASONS:
-        return "invalid_retract_reason"
-    ctx.touched_methods.add(method_id)
-    out.append(_RetractOp(method_id, tuple((s, f) for s, f, _ in sources), evidence, reason))
+    reason, err = _check_safe_text(item.get("reason"), ctx.projects, empty_err="missing_reason")
+    if err is not None or reason is None:
+        return err or "missing_reason"
+    ctx.touched_lines.add(target_ref.line_index)
+    out.append(_RetractOp(target_ref, tuple((s, f) for s, f, _ in sources), reason))
     return None
 
 
@@ -914,26 +1230,25 @@ def _validate_proposals(
     snapshot: SpecialistDreamSnapshot,
     disk_obs: Sequence[_Observation],
     projects: Sequence[_ProjectInfo],
-    existing_method_ids: set[str],
-) -> tuple[list[_PromoteOp], list[_RetractOp], int, list[str]]:
+    disk_methods: Sequence[MethodRef],
+) -> tuple[list[_PromoteOp], list[_RetractOp], int, list[str], list[dict[str, object]]]:
     ctx = _ValidationCtx(
         snapshot=snapshot,
         known_by_key={(ref.scope, ref.fact_id): ref for ref in snapshot.known_sources},
         pending_keys={(ref.scope, ref.fact_id) for ref in snapshot.pending_sources},
         disk_by_key={(snapshot.scope, obs["fact_id"]): obs for obs in disk_obs},
         projects=projects,
-        snapshot_method_ids=set(snapshot.known_method_ids),
-        existing_method_ids=existing_method_ids,
-        touched_methods=set(),
+        methods_by_ref={m.ref: m for m in snapshot.known_methods},
+        methods_by_legacy_id={m.method_id: m for m in snapshot.known_methods if m.method_id},
+        disk_methods_by_line={m.line_index: m for m in disk_methods},
+        touched_lines=set(),
     )
     promotes: list[_PromoteOp] = []
     retracts: list[_RetractOp] = []
     kept_in_log = 0
     rejected: list[str] = []
+    unapplied: list[dict[str, object]] = []
     for raw in proposals:
-        if not isinstance(raw, dict):
-            rejected.append("invalid_proposal_shape")
-            continue
         item = cast(dict[str, object], raw)
         action = str(item.get("action", "")).strip()
         if action == "keep_in_log":
@@ -941,69 +1256,191 @@ def _validate_proposals(
         elif action == "promote":
             if err := _validate_promote(item, ctx, promotes):
                 rejected.append(err)
+                unapplied.append(_unapplied_entry(item, err, action="promote"))
         elif action == "retract":
             if err := _validate_retract(item, ctx, retracts):
                 rejected.append(err)
+                unapplied.append(_unapplied_entry(item, err, action="retract"))
         else:
             rejected.append("unsupported_action")
-    return promotes, retracts, kept_in_log, rejected
+            unapplied.append(_unapplied_entry(item, "unsupported_action", action=action))
+    return promotes, retracts, kept_in_log, rejected, unapplied
 
 
 def _format_method_text(text: str, applicability: str) -> str:
-    if applicability.casefold() in text.casefold():
+    if not applicability or applicability.casefold() in text.casefold():
         return text
     return f"{text}（适用：{applicability}）"
 
 
+def _insert_under_section(lines: list[str], section: str, new_line_with_nl: str) -> None:
+    """Insert a bullet under `## <section>`, creating the section at the end if absent."""
+    heading_idx: int | None = None
+    for idx, row in enumerate(lines):
+        stripped = row.rstrip("\r\n")
+        if stripped.startswith("## ") and stripped[3:].strip() == section:
+            heading_idx = idx
+            break
+    if heading_idx is None:
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += "\n"
+        if lines and lines[-1].strip():
+            lines.append("\n")
+        lines.append(f"## {section}\n")
+        lines.append(new_line_with_nl)
+        return
+    insert_at = heading_idx + 1
+    while insert_at < len(lines):
+        stripped = lines[insert_at].rstrip("\r\n")
+        if stripped.startswith("## ") or stripped.startswith("# "):
+            break
+        insert_at += 1
+    # Insert before trailing blank lines of the section.
+    while insert_at > heading_idx + 1 and not lines[insert_at - 1].strip():
+        insert_at -= 1
+    if insert_at > 0 and not lines[insert_at - 1].endswith("\n"):
+        lines[insert_at - 1] += "\n"
+    lines.insert(insert_at, new_line_with_nl)
+
+
+def _insert_unsectioned(lines: list[str], new_line_with_nl: str) -> None:
+    """Insert an unsectioned bullet without letting an existing `## ` heading capture it."""
+    first_section = next(
+        (idx for idx, row in enumerate(lines) if row.rstrip("\r\n").startswith("## ")),
+        None,
+    )
+    if first_section is None:
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += "\n"
+        lines.append(new_line_with_nl)
+        return
+    insert_at = first_section
+    while insert_at > 0 and not lines[insert_at - 1].strip():
+        insert_at -= 1
+    if insert_at > 0 and not lines[insert_at - 1].endswith("\n"):
+        lines[insert_at - 1] += "\n"
+    lines.insert(insert_at, new_line_with_nl)
+
+
 def _apply_method_ops(
-    old_text: str, promotes: Sequence[_PromoteOp], retracts: Sequence[_RetractOp], when: datetime
-) -> tuple[str, int, int, int, int]:
-    retract_ids = {op.method_id for op in retracts}
-    surviving_rows: list[tuple[str | None, str]] = []
-    retracted_count = 0
-    for row in old_text.splitlines(keepends=True):
-        match = _METHOD_LINE.fullmatch(row.rstrip("\r\n"))
-        if match and match[2] in retract_ids:
-            retracted_count += 1
-            continue
-        surviving_rows.append((match[2] if match else None, row))
+    old_text: str,
+    promotes: Sequence[_PromoteOp],
+    retracts: Sequence[_RetractOp],
+    when: datetime,
+) -> tuple[str, int, int, int, int, list[dict[str, object]], list[dict[str, object]]]:
+    """Apply validated promote/retract ops without rewriting untouched existing lines."""
+    parsed_refs = _parse_method_refs(old_text)
+    retract_lines = {op.target.line_index: op for op in retracts}
 
-    existing_by_id: dict[str, str] = {}
-    for mid, row in surviving_rows:
-        if mid is not None and (m := _METHOD_LINE.fullmatch(row.rstrip("\r\n"))):
-            existing_by_id[mid] = _one_line(m[5]).casefold()
+    existing_norms: dict[int, str] = {
+        ref.line_index: _one_line(ref.text).casefold()
+        for ref in parsed_refs
+        if ref.line_index not in retract_lines
+    }
 
-    replaced_ids: set[str] = set()
-    added_lines: list[str] = []
-    added_norms: set[str] = set()
-    promoted_count = replaced_count = duplicates_count = 0
-    for op in promotes:
-        full_text = _format_method_text(op.text, op.applicability)
-        norm = full_text.casefold()
-        other_existing = {
-            val for mid, val in existing_by_id.items() if mid != op.replaces_method_id
-        }
-        if norm in other_existing or norm in added_norms:
-            duplicates_count += 1
-            continue
-        added_norms.add(norm)
-        if op.replaces_method_id is not None and op.replaces_method_id in existing_by_id:
-            replaced_ids.add(op.replaces_method_id)
-            del existing_by_id[op.replaces_method_id]
-            replaced_count += 1
-        else:
-            promoted_count += 1
-        refs = ",".join(f"{s}/{f}" for s, f in op.sources)
-        added_lines.append(
-            f"- [{when.date().isoformat()}] [m-{uuid4().hex[:8]}] "
-            f"[from:{refs}] [evidence:{op.evidence}] {full_text}\n"
+    applied_records: list[dict[str, object]] = []
+    dup_unapplied: list[dict[str, object]] = []
+    for op in retracts:
+        applied_records.append(
+            {
+                "page": METHODS_FILE,
+                "action": "retract",
+                "old_text": op.target.raw_line,
+                "new_text": None,
+                "prev_line": op.target.line_index + 1,
+                "reason": op.reason,
+                "refs": [f"{s}/{f}" for s, f in op.sources],
+            }
         )
 
-    kept_rows = [row for mid, row in surviving_rows if mid not in replaced_ids]
-    new_text = "".join(kept_rows)
-    for line in added_lines:
-        new_text += ("\n" if new_text and not new_text.endswith("\n") else "") + line
-    return new_text, promoted_count, retracted_count, replaced_count, duplicates_count
+    retracted_count = len(retracts)
+    promoted_count = replaced_count = duplicates_count = 0
+    in_place_replacements: dict[int, str] = {}
+    removed_for_move: set[int] = set()
+    to_insert: list[tuple[str, str]] = []
+    added_norms: set[str] = set()
+    day_str = when.date().isoformat()
+
+    for op in promotes:
+        full_text = _format_method_text(op.text, op.applicability)
+        norm = _one_line(full_text).casefold()
+        target_line = op.target.line_index if op.target is not None else None
+        other_existing = {val for idx, val in existing_norms.items() if idx != target_line}
+        new_bullet = f"- {full_text} [{day_str}]"
+        if norm in other_existing or norm in added_norms:
+            duplicates_count += 1
+            dup_unapplied.append(
+                {
+                    "page": METHODS_FILE,
+                    "action": "replace" if op.target is not None else "promote",
+                    "old_text": op.target.raw_line if op.target is not None else None,
+                    "new_text": new_bullet,
+                    "reason": op.reason,
+                    "refs": [f"{s}/{f}" for s, f in op.sources],
+                    "adoptable": False,
+                    "reject_reason": "duplicate_method",
+                }
+            )
+            continue
+        added_norms.add(norm)
+        if op.target is not None:
+            existing_norms.pop(op.target.line_index, None)
+            replaced_count += 1
+            if not op.section or op.section == op.target.section:
+                in_place_replacements[op.target.line_index] = new_bullet + "\n"
+            else:
+                removed_for_move.add(op.target.line_index)
+                to_insert.append((op.section, new_bullet + "\n"))
+            applied_records.append(
+                {
+                    "page": METHODS_FILE,
+                    "action": "replace",
+                    "old_text": op.target.raw_line,
+                    "new_text": new_bullet,
+                    "prev_line": op.target.line_index + 1,
+                    "reason": op.reason,
+                    "refs": [f"{s}/{f}" for s, f in op.sources],
+                }
+            )
+        else:
+            promoted_count += 1
+            to_insert.append((op.section, new_bullet + "\n"))
+            applied_records.append(
+                {
+                    "page": METHODS_FILE,
+                    "action": "promote",
+                    "old_text": None,
+                    "new_text": new_bullet,
+                    "prev_line": None,
+                    "reason": op.reason,
+                    "refs": [f"{s}/{f}" for s, f in op.sources],
+                }
+            )
+
+    lines: list[str] = []
+    for idx, row in enumerate(old_text.splitlines(keepends=True)):
+        if idx in retract_lines or idx in removed_for_move:
+            continue
+        if idx in in_place_replacements:
+            lines.append(in_place_replacements[idx])
+        else:
+            lines.append(row)
+
+    for section, bullet_nl in to_insert:
+        if section:
+            _insert_under_section(lines, section, bullet_nl)
+        else:
+            _insert_unsectioned(lines, bullet_nl)
+
+    return (
+        "".join(lines),
+        promoted_count,
+        retracted_count,
+        replaced_count,
+        duplicates_count,
+        applied_records,
+        dup_unapplied,
+    )
 
 
 def _commit_methods_with_checkpoint(
@@ -1011,6 +1448,7 @@ def _commit_methods_with_checkpoint(
     bot: BotConfig,
     scope: str,
     day: str,
+    run_id: str,
     home: Path,
     data_root: Path,
     deps: _Phase4Deps,
@@ -1029,6 +1467,7 @@ def _commit_methods_with_checkpoint(
     new_bytes = new_text.encode("utf-8")
     pending_commits = cast(dict[str, object], state.setdefault("pending_commits", {}))
     pending_commits[scope] = {
+        "run_id": run_id,
         "day": day,
         "by": by,
         "file": rel_file,
@@ -1074,6 +1513,18 @@ def _validate_envelope(
         return "expected_methods_sha_mismatch"
     if payload.get("expected_logs_sha") != snapshot.project_logs_sha:
         return "expected_logs_sha_mismatch"
+    if (
+        "digests" in payload
+        and payload["digests"] is not None
+        and not isinstance(payload["digests"], list)
+    ):
+        return "invalid_digests_type"
+    if (
+        "digest" in payload
+        and payload["digest"] is not None
+        and not isinstance(payload["digest"], str)
+    ):
+        return "invalid_digest_type"
     raw_proposals = payload.get("proposals")
     return (
         cast(list[object], raw_proposals)
@@ -1087,6 +1538,7 @@ def _build_outcome_result(
     bot_id: str,
     scope: str,
     day: str,
+    run_id: str,
     changed: bool,
     counts: tuple[int, int, int, int, int],
     rejected: Sequence[str],
@@ -1103,7 +1555,7 @@ def _build_outcome_result(
         status: DreamStatus = "completed"
     else:
         summary = (
-            f"skipped: no_verified_changes duplicates={duplicates} "
+            f"skipped: no_changes duplicates={duplicates} "
             f"kept_in_log={kept_in_log} rejected={len(rejected)} (scope={scope})"
         )
         status = "skipped"
@@ -1122,6 +1574,7 @@ def _build_outcome_result(
         consumed_sources=consumed_ids,
         new_methods_sha=new_methods_sha,
         rejected_reasons=tuple(rejected),
+        run_id=run_id,
     )
 
 
@@ -1130,52 +1583,83 @@ def _apply_and_commit_locked(
     bot: BotConfig,
     home: Path,
     snap: SpecialistDreamSnapshot,
+    payload: Mapping[str, object],
     raw_proposals: Sequence[object],
+    run_id: str,
     root_data: Path,
     deps: _Phase4Deps,
     when: datetime,
     fault_hook: Callable[[str], None] | None,
-) -> SpecialistDreamResult:
+) -> tuple[SpecialistDreamResult, _RunAudit | None]:
     had_pending, recovered = _reconcile_locked(bot, snap.scope, home, root_data, deps, when)
     if recovered is not None:
-        return recovered
+        return recovered, None
     methods_bytes = _read_bytes(resolve_within_dir(home, METHODS_FILE))
     methods_sha = _sha256(methods_bytes)
-    _, existing_methods = deps.projects.read_methods(bot)
     disk_obs = deps.projects.read_project_observations(bot, snap.scope)
     state_sha, state = _load_state(root_data, bot.id)
     if methods_sha != snap.methods_sha or _logs_fingerprint(disk_obs) != snap.project_logs_sha:
-        return _status_result(
-            "conflict", "concurrent_modification", bot_id=bot.id, scope=snap.scope, day=snap.day
+        return (
+            _status_result(
+                "conflict",
+                "concurrent_modification",
+                bot_id=bot.id,
+                scope=snap.scope,
+                day=snap.day,
+                run_id=run_id,
+            ),
+            None,
         )
     if not had_pending and state_sha != snap.state_sha:
-        return _status_result(
-            "conflict", "concurrent_state_change", bot_id=bot.id, scope=snap.scope, day=snap.day
+        return (
+            _status_result(
+                "conflict",
+                "concurrent_state_change",
+                bot_id=bot.id,
+                scope=snap.scope,
+                day=snap.day,
+                run_id=run_id,
+            ),
+            None,
         )
     consumed = _consumed_map(state, snap.scope)
     still_pending = [
         ref for ref in snap.pending_sources if consumed.get(ref.fact_id, {}).get("sha") != ref.sha
     ]
     if not still_pending:
-        return SpecialistDreamResult(
-            status="skipped",
-            summary=f"skipped: no_pending_sources (scope={snap.scope})",
-            bot_id=bot.id,
-            scope=snap.scope,
-            day=snap.day,
-            new_methods_sha=methods_sha,
+        return (
+            SpecialistDreamResult(
+                status="skipped",
+                summary=f"skipped: no_pending_sources (scope={snap.scope})",
+                bot_id=bot.id,
+                scope=snap.scope,
+                day=snap.day,
+                new_methods_sha=methods_sha,
+                run_id=run_id,
+            ),
+            None,
         )
-    promotes, retracts, kept_in_log, rejected = _validate_proposals(
+    old_text = (methods_bytes or b"").decode("utf-8")
+    disk_methods = _parse_method_refs(old_text)
+    projects = deps.projects.list_projects(bot)
+    digests = _parse_digests(payload, scope=snap.scope, projects=projects)
+    promotes, retracts, kept_in_log, rejected, unapplied = _validate_proposals(
         raw_proposals,
         snapshot=snap,
         disk_obs=disk_obs,
-        projects=deps.projects.list_projects(bot),
-        existing_method_ids={item["method_id"] for item in existing_methods},
+        projects=projects,
+        disk_methods=disk_methods,
     )
-    old_text = (methods_bytes or b"").decode("utf-8")
-    new_text, promoted, retracted, replaced, duplicates = _apply_method_ops(
-        old_text, promotes, retracts, when
-    )
+    (
+        new_text,
+        promoted,
+        retracted,
+        replaced,
+        duplicates,
+        applied_records,
+        dup_unapplied,
+    ) = _apply_method_ops(old_text, promotes, retracts, when)
+    all_unapplied = [*unapplied, *dup_unapplied]
     consume_facts = {
         ref.fact_id: {"source": ref.source, "sha": ref.sha, "day": snap.day}
         for ref in still_pending
@@ -1186,6 +1670,7 @@ def _apply_and_commit_locked(
             bot=bot,
             scope=snap.scope,
             day=snap.day,
+            run_id=run_id,
             home=home,
             data_root=root_data,
             deps=deps,
@@ -1201,16 +1686,24 @@ def _apply_and_commit_locked(
         _mark_consumed(state, snap.scope, consume_facts)
         _save_state(root_data, bot.id, state)
         final_sha = methods_sha
-    return _build_outcome_result(
+    result = _build_outcome_result(
         bot_id=bot.id,
         scope=snap.scope,
         day=snap.day,
+        run_id=run_id,
         changed=new_text != old_text,
         counts=(promoted, retracted, replaced, duplicates, kept_in_log),
         rejected=rejected,
         consumed_ids=consumed_ids,
         new_methods_sha=final_sha,
     )
+    audit = _RunAudit(
+        digests=digests,
+        applied=applied_records,
+        unapplied=all_unapplied,
+        files=[{"file": METHODS_FILE, "before": text_sha(old_text), "after": text_sha(new_text)}],
+    )
+    return result, audit
 
 
 def finish_specialist_dream(
@@ -1241,6 +1734,9 @@ def finish_specialist_dream(
         )
     deps = _load_phase4()
     root_data = data_root if data_root is not None else app_data_root()
+    when = _now(now)
+    run_id = _new_run_id(bot.id, snap.day)
+    pending_source_ids = [f"{ref.fact_id}@{ref.source}" for ref in snap.pending_sources]
     try:
         home = _ensure_eligible_bot(bot, root_data, deps)
     except deps.roots.BotAssetsBlocked:
@@ -1254,24 +1750,100 @@ def finish_specialist_dream(
     try:
         payload = _parse_model_payload(model_output)
     except ValueError:
-        return _status_result(
-            "failed", "invalid_model_json", bot_id=bot.id, scope=snap.scope, day=snap.day
+        failed = _status_result(
+            "failed",
+            "invalid_model_json",
+            bot_id=bot.id,
+            scope=snap.scope,
+            day=snap.day,
+            run_id=run_id,
         )
+        _write_specialist_run_record(
+            root_data,
+            run_id=run_id,
+            bot_id=bot.id,
+            scope=snap.scope,
+            day=snap.day,
+            when=when,
+            status=failed.status,
+            summary=failed.summary,
+            sources=pending_source_ids,
+            digests=[],
+            applied=[],
+            unapplied=[],
+            files=[],
+        )
+        return failed
     raw_proposals = _validate_envelope(payload, snap)
     if isinstance(raw_proposals, str):
-        return _status_result(
-            "failed", raw_proposals, bot_id=bot.id, scope=snap.scope, day=snap.day
+        failed = _status_result(
+            "failed", raw_proposals, bot_id=bot.id, scope=snap.scope, day=snap.day, run_id=run_id
         )
+        _write_specialist_run_record(
+            root_data,
+            run_id=run_id,
+            bot_id=bot.id,
+            scope=snap.scope,
+            day=snap.day,
+            when=when,
+            status=failed.status,
+            summary=failed.summary,
+            sources=pending_source_ids,
+            digests=[],
+            applied=[],
+            unapplied=[],
+            files=[],
+        )
+        return failed
+    if fmt_err := _check_proposals_format(raw_proposals):
+        failed = _status_result(
+            "failed",
+            f"invalid_proposal_format:{fmt_err}",
+            bot_id=bot.id,
+            scope=snap.scope,
+            day=snap.day,
+            run_id=run_id,
+        )
+        _write_specialist_run_record(
+            root_data,
+            run_id=run_id,
+            bot_id=bot.id,
+            scope=snap.scope,
+            day=snap.day,
+            when=when,
+            status=failed.status,
+            summary=failed.summary,
+            sources=pending_source_ids,
+            digests=[],
+            applied=[],
+            unapplied=[
+                {
+                    "page": METHODS_FILE,
+                    "action": "format_check",
+                    "old_text": None,
+                    "new_text": None,
+                    "reason": "",
+                    "refs": [],
+                    "adoptable": False,
+                    "reject_reason": fmt_err,
+                }
+            ],
+            files=[],
+        )
+        return failed
+    audit: _RunAudit | None = None
     try:
         with deps.assets_fence(root_data, bot), bot_dir_lock(home, root_data):
-            result = _apply_and_commit_locked(
+            result, audit = _apply_and_commit_locked(
                 bot=bot,
                 home=home,
                 snap=snap,
+                payload=payload,
                 raw_proposals=raw_proposals,
+                run_id=run_id,
                 root_data=root_data,
                 deps=deps,
-                when=_now(now),
+                when=when,
                 fault_hook=_fault_hook,
             )
     except deps.roots.BotAssetsBlocked:
@@ -1287,6 +1859,22 @@ def finish_specialist_dream(
             raise
         result = _status_result(
             "conflict", "concurrent_modification", bot_id=bot.id, scope=snap.scope, day=snap.day
+        )
+    if audit is not None:
+        _write_specialist_run_record(
+            root_data,
+            run_id=result.run_id or run_id,
+            bot_id=bot.id,
+            scope=snap.scope,
+            day=snap.day,
+            when=when,
+            status=result.status,
+            summary=result.summary,
+            sources=result.consumed_sources or pending_source_ids,
+            digests=audit.digests,
+            applied=audit.applied,
+            unapplied=audit.unapplied,
+            files=audit.files,
         )
     if write_diary and result.status in ("completed", "skipped"):
         append_specialist_diary(root_data, snap.day, result)

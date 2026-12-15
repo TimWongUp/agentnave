@@ -868,7 +868,7 @@ def build_bot_context(
 ) -> str:
     """Persona and private memory materials, verified skill entry paths, optional host-authorized
     read-only general memory (profile.md and preferences.md), then the controlled channel command
-    written once (ADR-0153). Under bots.json v3 the private materials are the verified
+    written once (ADR-0153, ADR-0154). Under bots.json v3 the private materials are the
     cross-project methods plus recent observations of `project` only; legacy PROFILE.md and
     unscoped logs stay out of the context."""
     private = bot.local_dir()
@@ -879,7 +879,7 @@ def build_bot_context(
         materials: list[tuple[str, str]] = [
             persona,
             (
-                "verified_methods",
+                "methods",
                 methods_text(bot, bot.profile_limit_bytes or DEFAULT_PROFILE_LIMIT_BYTES),
             ),
             (
@@ -951,14 +951,14 @@ def build_bot_context(
         )
     elif project is not None:
         blocks.append(
-            "`verified_methods` 是已验证、可跨项目复用的方法；`project_experience` 只属于当前项目。"
+            "`methods` 是可跨项目复用的方法；`project_experience` 只属于当前项目。"
             "要记住本次工作观察时，在回复最开头单独起行写 `记忆：内容`；只在任务成功交付后记入"
             "当前项目并标注来源，不会自动成为跨项目方法。`记忆[忘记]：原内容或 fact_id` 删除本项目"
             "的旧观察。记成你在任务里观察到的，不要写成「用户说的」。没有要记的就不写。"
         )
     else:
         blocks.append(
-            "`verified_methods` 是已验证、可跨项目复用的方法。本次工作目录没有可核实的项目归属，"
+            "`methods` 是可跨项目复用的方法。本次工作目录没有可核实的项目归属，"
             "不会记录新的工作观察，也不要把其他项目的细节当作通用经验。"
         )
     if worker_command:

@@ -339,3 +339,79 @@ def test_one_lock_per_physical_directory(bot: BotConfig, tmp_path: Path) -> None
             bot_dir_lock(cased_lower, tmp_path, timeout=0.05),
         ):
             pass
+
+
+def test_mixed_methods_markdown_parsing_injection_and_recall(tmp_path: Path) -> None:
+    from agentnave.bot_projects import methods_text, read_methods
+    from agentnave.bots import build_bot_context, read_bots
+
+    data_root = tmp_path / "data"
+    bots_root = tmp_path / "bots-root"
+    data_root.mkdir()
+    (bots_root / "designer").mkdir(parents=True)
+    (data_root / "bots.json").write_text(
+        json.dumps(
+            {
+                "version": 3,
+                "root": str(bots_root),
+                "bots": [{"id": "designer", "description": "UI specialist"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    doc = read_bots(data_root)
+    assert doc is not None
+    v3_bot = doc.bots[0]
+    (v3_bot.local_dir() / "methods.md").write_text(
+        (
+            "# 跨项目方法\n"
+            "- [2026-12-10] [m-1234abcd] [from:p-a/f-1] [evidence:ci:1] 旧格式契约检查\n"
+            "\n"
+            "## 导出规范\n"
+            "- 导出图标前核对 viewBox 尺寸（适用：SVG 资产） [2026-12-15]\n"
+            "- 手写无日期检查要点\n"
+            "-   \n"
+        ),
+        encoding="utf-8",
+    )
+
+    _, methods = read_methods(v3_bot)
+    assert len(methods) == 3
+    assert methods[0]["method_id"] == "m-1234abcd"
+    assert methods[0]["date"] == "2026-12-10"
+    assert methods[0]["text"] == "旧格式契约检查"
+    assert methods[0]["section"] == ""
+
+    assert methods[1]["method_id"] == ""
+    assert methods[1]["date"] == "2026-12-15"
+    assert methods[1]["text"] == "导出图标前核对 viewBox 尺寸（适用：SVG 资产）"
+    assert methods[1]["section"] == "导出规范"
+
+    assert methods[2]["method_id"] == ""
+    assert methods[2]["date"] == ""
+    assert methods[2]["text"] == "手写无日期检查要点"
+    assert methods[2]["section"] == "导出规范"
+
+    rendered = methods_text(v3_bot, 4096)
+    assert "[m-1234abcd]" not in rendered
+    assert "- 旧格式契约检查 [2026-12-10]" in rendered
+    assert "## 导出规范" in rendered
+    assert "- 导出图标前核对 viewBox 尺寸（适用：SVG 资产） [2026-12-15]" in rendered
+    assert "- 手写无日期检查要点" in rendered
+
+    ctx = build_bot_context(v3_bot, project=None)
+    assert "<methods>" in ctx and "</methods>" in ctx
+    assert "<verified_methods>" not in ctx
+    assert "已验证" not in ctx
+    assert "跨项目复用" in ctx
+
+    recalled_new = recall_memories(v3_bot.local_dir(), None, "viewBox", scoped=True)
+    assert recalled_new == [
+        {
+            "scope": "method",
+            "date": "2026-12-15",
+            "text": "导出图标前核对 viewBox 尺寸（适用：SVG 资产）",
+        }
+    ]
+    recalled_old = recall_memories(v3_bot.local_dir(), None, "契约检查", scoped=True)
+    assert recalled_old == [{"scope": "method", "date": "2026-12-10", "text": "旧格式契约检查"}]

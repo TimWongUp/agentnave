@@ -718,7 +718,7 @@ async def test_specialist_dream_plan_run_retract_and_non_leaking_diary(
                                     f"{scope_key}/{fact_ids[0]}",
                                     f"{scope_key}/{fact_ids[1]}",
                                 ],
-                                "evidence": "test:contract-regression",
+                                "reason": "在跨端协议改动中多次防止字段漂移，适合跨仓库复用",
                                 "applicability": "涉及跨进程或跨语言共享协议的任何仓库",
                             }
                         ],
@@ -752,7 +752,7 @@ async def test_specialist_dream_plan_run_retract_and_non_leaking_diary(
         # Method landed, history recorded, and shared diary leaks no private text.
         _sha, methods = bot_projects.read_methods(bot)
         assert len(methods) == 1
-        method_id = methods[0]["method_id"]
+        method_text = methods[0]["text"]
         diary = (data_dir / "dreams" / f"{DAY}.md").read_text(encoding="utf-8")
         assert f"[specialist:analyst] [scope:{scope_key}]" in diary
         assert "黄金夹具" not in diary
@@ -808,10 +808,10 @@ async def test_specialist_dream_plan_run_retract_and_non_leaking_diary(
                         "proposals": [
                             {
                                 "action": "retract",
-                                "method_id": method_id,
+                                "target": "M01",
+                                "old_text": method_text,
                                 "sources": [f"{scope_key}/{third_id}"],
-                                "evidence": "review:superseded-by-ci",
-                                "reason": "outdated",
+                                "reason": "该规则已由自动校验替代，无需保留手工步骤",
                             }
                         ],
                     },
@@ -923,7 +923,7 @@ async def test_specialist_dream_stale_snapshot_reconcile_and_timeout(
                                 f"{scope_key}/{fact_ids[0]}",
                                 f"{scope_key}/{fact_ids[1]}",
                             ],
-                            "evidence": "test:recovery-check",
+                            "reason": "跨端仓库变更中可稳定防回归",
                             "applicability": "通用跨端仓库",
                         }
                     ],
@@ -1155,7 +1155,7 @@ async def test_dream_run_direct_selection_without_seats_and_fake_cli_args(
                                     f"{scope_key}/{fact_ids[0]}",
                                     f"{scope_key}/{fact_ids[1]}",
                                 ],
-                                "evidence": "test:direct-specialist",
+                                "reason": "无工位直选模型路径的通用经验提炼方法",
                                 "applicability": "无工位配置下的所有仓库",
                             }
                         ],

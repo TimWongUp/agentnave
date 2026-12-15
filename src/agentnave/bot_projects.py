@@ -3,8 +3,9 @@
 Layout inside a specialist home `<root>/<id>/`:
 
 - `PERSONA.md`: the user's persona, loaded for every task.
-- `methods.md`: methods verified as reusable across projects, the only experience a new project
-  gets. Lines: `- [YYYY-MM-DD] [m-xxxxxxxx] [from:<project>/<fact>,...] [evidence:<ref>] text`.
+- `methods.md`: reusable cross-project methods, the only experience a new project gets.
+  Supports natural Markdown (`## <section>` and `- text [YYYY-MM-DD]`) as well as legacy
+  lines (`- [YYYY-MM-DD] [m-xxxxxxxx] [from:<project>/<fact>,...] [evidence:<ref>] text`).
 - `projects/<key>/PROJECT.json`: the verifiable Git common-dir identity behind `<key>`.
 - `projects/<key>/logs/YYYY-MM.md`: work observations of that project only. Lines:
   `- [YYYY-MM-DD] [f-xxxxxxxx] [src:<source>] text`.
@@ -53,6 +54,7 @@ _METHOD = re.compile(
     r"- \[(\d{4}-\d{2}-\d{2})\] \[(m-[0-9a-f]{8})\] \[from:([^\]\s]+)\] "
     r"\[evidence:([^\]\s]+)\] (.+)"
 )
+_TRAILING_DATE = re.compile(r"^(.*?)\s+\[(\d{4}-\d{2}-\d{2})\]$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +80,7 @@ class Method(TypedDict):
     sources: list[str]
     evidence: str
     text: str
+    section: str
 
 
 class ProjectInfo(TypedDict):
@@ -178,8 +181,16 @@ def _parse_observations(body: str, path: Path) -> list[Observation]:
 
 def _parse_methods(body: str) -> list[Method]:
     found: list[Method] = []
-    for line in body.splitlines():
-        if match := _METHOD.fullmatch(line.rstrip("\r")):
+    section = ""
+    for raw_line in body.splitlines():
+        line = raw_line.rstrip("\r")
+        if line.startswith("## "):
+            section = line[3:].strip()
+            continue
+        if line.startswith("# "):
+            section = ""
+            continue
+        if match := _METHOD.fullmatch(line):
             found.append(
                 {
                     "date": match[1],
@@ -187,6 +198,29 @@ def _parse_methods(body: str) -> list[Method]:
                     "sources": match[3].split(","),
                     "evidence": match[4],
                     "text": match[5],
+                    "section": section,
+                }
+            )
+            continue
+        if line.startswith("- "):
+            content = line[2:].strip()
+            if not content:
+                continue
+            date_str = ""
+            if date_match := _TRAILING_DATE.fullmatch(content):
+                text_body = date_match[1].strip()
+                if not text_body:
+                    continue
+                content = text_body
+                date_str = date_match[2]
+            found.append(
+                {
+                    "date": date_str,
+                    "method_id": "",
+                    "sources": [],
+                    "evidence": "",
+                    "text": content,
+                    "section": section,
                 }
             )
     return found
@@ -235,7 +269,7 @@ def methods_fingerprint(bot: BotConfig) -> str:
 
 
 def read_methods(bot: BotConfig) -> tuple[str, list[Method]]:
-    """The verified cross-project methods and the fingerprint a later write must quote."""
+    """The cross-project methods and the fingerprint a later write must quote."""
     try:
         path = resolve_within_dir(bot.local_dir(), METHODS_FILE)
     except ValueError:
@@ -261,12 +295,22 @@ def methods_text(bot: BotConfig, limit: int) -> str:
     _, methods = read_methods(bot)
     lines: list[str] = []
     size = 0
+    current_section = ""
     for item in methods:
-        line = f"- [{item['date']}] [{item['method_id']}] {item['text']}"
-        size += len(line.encode("utf-8")) + 1
-        if size > limit:
+        section = item.get("section", "")
+        heading = f"## {section}" if section and section != current_section else None
+        suffix = f" [{item['date']}]" if item["date"] else ""
+        line = f"- {item['text']}{suffix}"
+        added_size = (
+            (len(heading.encode("utf-8")) + 1 if heading else 0) + len(line.encode("utf-8")) + 1
+        )
+        if size + added_size > limit:
             break
+        if heading is not None:
+            lines.append(heading)
+            current_section = section
         lines.append(line)
+        size += added_size
     return "\n".join(lines)
 
 
