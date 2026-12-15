@@ -981,7 +981,9 @@ async def bot_memory_action(
     if action == "dream_undo":
         from agentnave.dream import handle_dream_undo
 
-        return await handle_dream_undo(ctx, run_id=run_id, applied_index=applied_index)
+        return await handle_dream_undo(
+            ctx, run_id=run_id, applied_index=applied_index, proposal_index=proposal_index
+        )
     conversations = _conversations(ctx)
     root = conversations.root
     config = _memory_bot(bot, root)

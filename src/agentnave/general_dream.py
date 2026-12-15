@@ -2150,20 +2150,113 @@ def _undo_single_applied(
     return {"status": "completed", "summary": f"已删除 {page} 中的该条记忆。"}
 
 
+def _undo_adopted_proposal(
+    *,
+    data_root: Path,
+    root: Path,
+    record: dict[str, object],
+    run_id: str,
+    proposal_index: int,
+    now: datetime | None,
+) -> dict[str, str]:
+    if isinstance(proposal_index, bool) or proposal_index < 0:
+        raise ValueError("proposal_index 必须是非负整数")
+    raw_unapplied = record.get("unapplied")
+    if not isinstance(raw_unapplied, list):
+        raise ValueError(f"提议索引越界：{proposal_index}")
+    unapplied_list = cast(list[object], raw_unapplied)
+    if proposal_index >= len(unapplied_list):
+        raise ValueError(f"提议索引越界：{proposal_index}")
+    raw_item = unapplied_list[proposal_index]
+    if not isinstance(raw_item, dict):
+        raise ValueError("提议记录格式不对")
+    item = cast(dict[str, object], raw_item)
+    if item.get("adopted") is not True:
+        return {"status": "conflict", "summary": "该提议尚未采纳，无法删除。"}
+    if item.get("reverted") is True:
+        return {"status": "conflict", "summary": "该条已采纳记忆已经删除过了。"}
+    action = item.get("action")
+    page = item.get("page")
+    new_text = item.get("new_text")
+    if (
+        action not in ("add", "replace")
+        or not isinstance(page, str)
+        or not isinstance(new_text, str)
+    ):
+        raise ValueError("仅支持删除单条已采纳的新增或替换记忆")
+    target = resolve_within_dir(root, page)
+    current = _read_page(target)
+    if current is None:
+        return {"status": "conflict", "summary": f"{page} 不存在或无法读取，无法删除。"}
+    lines = current.splitlines()
+    idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == new_text), None)
+    if idx is None:
+        return {
+            "status": "conflict",
+            "summary": f"{page} 中已找不到该条记忆，可能已被手动修改或删除。",
+        }
+    added: list[str] = []
+    removed: list[str] = [new_text]
+    if action == "add":
+        del lines[idx]
+    else:
+        old_text = item.get("old_text")
+        if isinstance(old_text, str) and old_text:
+            lines[idx] = old_text
+            added.append(old_text)
+        else:
+            del lines[idx]
+    restored = "\n".join(lines) + ("\n" if lines else "")
+    when = now if now is not None else datetime.now(UTC)
+    at = _iso(when)
+    manifest_path = write_landed_manifest(
+        data_root,
+        run_id,
+        at,
+        [{"file": page, "added": added, "removed": removed}],
+        manifest_id=f"undo-adopt-{run_id}-{proposal_index}",
+        by=f"dream-undo:{run_id}",
+    )
+    try:
+        write_file(target, restored.encode("utf-8"))
+    except BaseException:
+        with suppress(OSError):
+            manifest_path.unlink(missing_ok=True)
+        raise
+
+    owned = read_owned_lines(data_root)
+    page_owned = owned.setdefault(page, set())
+    page_owned.discard(line_hash(new_text))
+    for line in added:
+        if not _STATED.match(line):
+            page_owned.add(line_hash(line))
+    prune_owned_lines(owned, _read_pages(root))
+    write_owned_lines(data_root, owned)
+
+    item["reverted"] = True
+    item["reverted_at"] = at
+    write_run_record(data_root, record)
+    return {"status": "completed", "summary": f"已删除 {page} 中的该条记忆。"}
+
+
 def undo_run(
     *,
     data_root: Path,
     memory_root: Path,
     run_id: str,
     applied_index: int | None = None,
+    proposal_index: int | None = None,
     now: datetime | None = None,
 ) -> dict[str, str]:
     """Safely undo applied changes of one general dream run without rolling back watermarks.
 
     When ``applied_index`` is given, removes/restores only that single applied memory entry;
+    when ``proposal_index`` is given, removes/restores that single adopted resident-page entry;
     otherwise reverts all remaining applied changes of the run.
     """
     _refuse_preview()
+    if applied_index is not None and proposal_index is not None:
+        raise ValueError("applied_index 与 proposal_index 不能同时指定")
     root = memory_root.absolute()
     ensure_safe_memory_root(root)
     handle = _acquire(data_root)
@@ -2173,6 +2266,15 @@ def undo_run(
         record = read_run_record(data_root, run_id)
         if record.get("scope") != GENERAL_SCOPE or record.get("bot") is not None:
             raise ValueError("该运行记录不是通用记忆整理记录")
+        if proposal_index is not None:
+            return _undo_adopted_proposal(
+                data_root=data_root,
+                root=root,
+                record=record,
+                run_id=run_id,
+                proposal_index=proposal_index,
+                now=now,
+            )
         if record.get("undone") is True:
             return {"status": "conflict", "summary": "该次整理已经撤销过了。"}
         if applied_index is not None:

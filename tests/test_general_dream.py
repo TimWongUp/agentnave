@@ -1063,3 +1063,50 @@ def test_single_item_undo_and_dismiss_and_pending_retention(
     os.utime(run_file, (old_ts, old_ts))
     prune_old_records(data, datetime(2026, 12, 14, tzinfo=UTC))
     assert not run_file.exists()
+
+
+def test_undo_adopted_proposal_removes_line_and_marks_reverted(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    from agentnave.general_dream import adopt_proposal
+
+    src = _session(
+        tmp_path,
+        "adopt-then-undo",
+        [_event("user", "以后默认用短句回复", "2026-12-14T10:00:00+08:00")],
+    )
+    plan = _plan(data, memory, [_source(src)])
+    res = _run(
+        plan,
+        _reply(
+            ["短句偏好"],
+            [
+                {
+                    "action": "add",
+                    "page": "preferences.md",
+                    "new_text": "- [stated] 以后默认用短句回复 [2026-12-14]",
+                    "stated": True,
+                    "refs": ["S1#1"],
+                    "reason": "用户明确偏好",
+                }
+            ],
+        ),
+    )
+    assert res.status == "completed"
+    assert res.run_id is not None
+
+    adopted = adopt_proposal(
+        data_root=data, memory_root=memory, run_id=res.run_id, proposal_index=0
+    )
+    assert adopted["status"] == "completed"
+    assert "以后默认用短句回复" in (memory / "preferences.md").read_text(encoding="utf-8")
+
+    # Delete the adopted memory within the 24h rolling window via proposal_index.
+    reverted = undo_run(data_root=data, memory_root=memory, run_id=res.run_id, proposal_index=0)
+    assert reverted["status"] == "completed"
+    assert "以后默认用短句回复" not in (memory / "preferences.md").read_text(encoding="utf-8")
+    assert _run_record(data, res)["unapplied"][0]["reverted"] is True
+    assert (
+        undo_run(data_root=data, memory_root=memory, run_id=res.run_id, proposal_index=0)["status"]
+        == "conflict"
+    )

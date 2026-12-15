@@ -647,6 +647,16 @@ fn undo_run(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
             None => return Response::error(400, "applied_index 必须是非负整数"),
         },
     };
+    let proposal_index = match payload.get("proposal_index") {
+        None | Some(Value::Null) => None,
+        Some(val) => match val.as_u64() {
+            Some(idx) => Some(idx),
+            None => return Response::error(400, "proposal_index 必须是非负整数"),
+        },
+    };
+    if applied_index.is_some() && proposal_index.is_some() {
+        return Response::error(400, "applied_index 与 proposal_index 不能同时指定");
+    }
     let root = reader.root();
     if let Some(reason) = crate::update::new_work_blocked(app, root) {
         return Response::error(409, &reason);
@@ -659,6 +669,9 @@ fn undo_run(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
     });
     if let Some(idx) = applied_index {
         args["applied_index"] = json!(idx);
+    }
+    if let Some(idx) = proposal_index {
+        args["proposal_index"] = json!(idx);
     }
     let result = app.state::<BotRuntime>().call_tool_waiting(
         root,

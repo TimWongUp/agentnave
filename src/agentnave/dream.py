@@ -856,6 +856,7 @@ async def handle_dream_undo(
     *,
     run_id: str | None,
     applied_index: int | None = None,
+    proposal_index: int | None = None,
 ) -> dict[str, Any]:
     """Dispatch tray-private `dream_undo` for one general or specialist dream run."""
     from agentnave.mcp_runtime import _conversations
@@ -869,8 +870,12 @@ async def handle_dream_undo(
         raise ToolError(str(exc)) from exc
     if not isinstance(run_id, str) or not run_id.strip():
         raise ToolError("dream_undo 需要非空的 run_id。")
+    if applied_index is not None and proposal_index is not None:
+        raise ToolError("dream_undo 不能同时指定 applied_index 和 proposal_index。")
     if applied_index is not None and (isinstance(applied_index, bool) or applied_index < 0):
         raise ToolError("dream_undo 的 applied_index 必须是非负整数。")
+    if proposal_index is not None and (isinstance(proposal_index, bool) or proposal_index < 0):
+        raise ToolError("dream_undo 的 proposal_index 必须是非负整数。")
     try:
         safe_id = validate_run_id(run_id.strip())
         record = await asyncio.to_thread(read_run_record, conversations.root, safe_id)
@@ -879,7 +884,7 @@ async def handle_dream_undo(
 
     bot_raw = record.get("bot")
     bot_id = bot_raw if isinstance(bot_raw, str) and bot_raw.strip() else None
-    if applied_index is not None and bot_id is not None:
+    if (applied_index is not None or proposal_index is not None) and bot_id is not None:
         raise ToolError("仅通用记忆整理支持按单条记忆删除。")
     dreams = ctx.request_context.lifespan_context.dreams
     token = dreams.begin("undo", bot_id, safe_id)
@@ -893,6 +898,7 @@ async def handle_dream_undo(
                 memory_root=memory_root(conversations.root),
                 run_id=safe_id,
                 applied_index=applied_index,
+                proposal_index=proposal_index,
             )
         else:
             result = await asyncio.to_thread(
