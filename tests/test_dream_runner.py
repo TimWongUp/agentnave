@@ -1,7 +1,9 @@
-"""End-to-end tests for general dreaming and the shared dream execution channel (ADR-0152, ADR-0153).
+"""End-to-end tests for general dreaming and the shared dream execution channel (ADR-0152,
+ADR-0153, ADR-0154).
 
-Runs through the real hidden MCP tool `bot_memory_action` with a fake CLI executable, isolated
-data/memory roots under `tmp_path`, and an injected fake scorer. Never touches real user data,
+Runs through the real hidden MCP tool `bot_memory_action` with a fake CLI executable and
+isolated data/memory roots under `tmp_path`. General dreaming is read-only: the fake CLI only
+prints a JSON proposal, and the service validates and lands it. Never touches real user data,
 real CLIs, or the network.
 """
 
@@ -26,9 +28,8 @@ from agentnave import bot_projects
 from agentnave import dream as dream_mod
 from agentnave.adapters.base import AdapterHooks
 from agentnave.bots import BotConfig, read_bots
-from agentnave.decision_model import Answers, DecisionError, YesNoAnswer
-from agentnave.dream import adapt_general_sources, load_dream_skill
-from agentnave.general_dream import journal_path
+from agentnave.dream import load_dream_skill
+from agentnave.general_dream import journal_path, read_state
 from agentnave.mcp_server import mcp
 from agentnave.specialist_dream import finish_specialist_dream, prepare_specialist_dream
 from agentnave.transport.sections import MemoryProposal
@@ -56,11 +57,28 @@ def _patch_sources(monkeypatch: pytest.MonkeyPatch, sources: list[dict[str, obje
     monkeypatch.setattr(dream_mod, "dream_sources", _fake_sources)
 
 
+def _general_reply(text: str = "假数据项目进展", page: str = "work.md") -> dict[str, object]:
+    return {
+        "digests": [{"source": "S1", "summary": "用户聊了项目进展"}],
+        "ops": [
+            {
+                "action": "add",
+                "page": page,
+                "new_text": text,
+                "stated": False,
+                "refs": ["S1#1"],
+                "reason": "会话里提到",
+            }
+        ],
+    }
+
+
 def _install_fake_dream_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
-    """Install a fake claude CLI that edits the staging cwd according to a control file."""
+    """Install a fake claude CLI that prints a reply chosen by a control file (never edits)."""
     trace_file = tmp_path / "dream-cli-trace.jsonl"
     mode_file = tmp_path / "dream-cli-mode.json"
     mode_file.write_text(json.dumps({"mode": "append_work"}), encoding="utf-8")
+    default_reply = json.dumps(_general_reply(), ensure_ascii=False)
 
     script = tmp_path / ("claude.py" if os.name == "nt" else "claude")
     script.write_text(
@@ -71,8 +89,10 @@ def _install_fake_dream_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         "cwd = Path.cwd()\n"
         f"mode_doc = json.loads(Path({str(mode_file)!r}).read_text(encoding='utf-8'))\n"
         "mode = mode_doc.get('mode', 'append_work')\n"
+        f"reply = {default_reply!r}\n"
         "rec = {\n"
         "    'cwd': str(cwd),\n"
+        "    'cwd_entries': sorted(p.name for p in cwd.iterdir()),\n"
         "    'argv': sys.argv[1:],\n"
         "    'claude_config_dir': os.environ.get('CLAUDE_CONFIG_DIR'),\n"
         "    'prompt': prompt,\n"
@@ -89,18 +109,13 @@ def _install_fake_dream_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         "    deadline = time.monotonic() + 10.0\n"
         "    while gate and not Path(gate).exists() and time.monotonic() < deadline:\n"
         "        time.sleep(0.02)\n"
-        "    p = cwd / 'work.md'\n"
-        "    p.write_text(p.read_text(encoding='utf-8') + '- [observed] 慢速完成 [2026-12-14]\\n', encoding='utf-8')\n"
+        "    reply = reply.replace('假数据项目进展', '慢速完成')\n"
         "elif mode == 'concurrent_user_edit':\n"
         "    real_file = Path(mode_doc['real_file'])\n"
-        "    real_file.write_text(real_file.read_text(encoding='utf-8') + '- [stated] 并发新增 [2026-12-14]\\n', encoding='utf-8')\n"
-        "    p = cwd / 'work.md'\n"
-        "    p.write_text(p.read_text(encoding='utf-8') + '- [observed] 模型改动 [2026-12-14]\\n', encoding='utf-8')\n"
-        "elif mode == 'delete_stated':\n"
-        "    p = cwd / 'preferences.md'\n"
-        "    p.write_text('---\\ndescription: 偏好\\n---\\n- [observed] 被模型替换 [2026-12-14]\\n', encoding='utf-8')\n"
-        "elif mode == 'create_top_level':\n"
-        "    (cwd / 'invented.md').write_text('- [observed] 非法新页 [2026-12-14]\\n', encoding='utf-8')\n"
+        "    real_file.write_text(real_file.read_text(encoding='utf-8') + '- 用户并发手写 [2026-12-14]\\n', encoding='utf-8')\n"
+        "    reply = reply.replace('假数据项目进展', '模型改动')\n"
+        "elif mode == 'json':\n"
+        "    reply = json.dumps(mode_doc['payload'], ensure_ascii=False)\n"
         "elif mode == 'fail':\n"
         "    print(json.dumps({'type': 'result', 'result': '模拟失败', 'session_id': 'sess-fail', 'num_turns': 1, 'is_error': True}))\n"
         "    sys.exit(1)\n"
@@ -110,10 +125,7 @@ def _install_fake_dream_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         "    sys.exit(0)\n"
         "elif mode == 'specialist_sleep':\n"
         "    time.sleep(5.0)\n"
-        "elif mode == 'append_work':\n"
-        "    p = cwd / 'work.md'\n"
-        "    p.write_text(p.read_text(encoding='utf-8') + '- [observed] 假数据项目进展 [2026-12-14]\\n', encoding='utf-8')\n"
-        "print(json.dumps({'type': 'result', 'result': '已完成整理。', 'session_id': 'sess-dream', 'num_turns': 1, 'is_error': False}))\n",
+        "print(json.dumps({'type': 'result', 'result': reply, 'session_id': 'sess-dream', 'num_turns': 1, 'is_error': False}))\n",
         encoding="utf-8",
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -183,51 +195,70 @@ def _setup_dream_env(
     return data_dir, mem_dir, trace_file, mode_file
 
 
-def _make_session_file(tmp_path: Path, name: str, text: str) -> Path:
+def _make_session_file(
+    tmp_path: Path, name: str, *texts: str, start: str = "2026-12-14T02:00:00Z"
+) -> Path:
+    """A Claude-format session with one user turn per text, one second apart."""
     path = tmp_path / "sessions" / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    _append_turns(path, *texts, start=start)
     return path
+
+
+def _append_turns(path: Path, *texts: str, start: str) -> None:
+    base = time.mktime(time.strptime(start, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+    with path.open("a", encoding="utf-8") as handle:
+        for offset, text in enumerate(texts):
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(base + offset))
+            event = {
+                "type": "user",
+                "timestamp": stamp,
+                "message": {"role": "user", "content": text},
+            }
+            handle.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+
+def _claude_source(path: Path, sid: str, provenance: str = "user") -> dict[str, object]:
+    return {
+        "id": f"claude:{sid}",
+        "path": str(path),
+        "provider": "claude",
+        "provenance": provenance,
+        "time": "2026-12-14T10:00:00+08:00",
+        "session_id": sid,
+    }
+
+
+def _general_args(**extra: object) -> dict[str, object]:
+    return {
+        "action": "dream_run",
+        "day": DAY,
+        "bot": None,
+        "scope": "general",
+        "seat": "dream-seat",
+        "prefilter": False,
+        "manager_session_id": "tray-dream",
+        **extra,
+    }
+
+
+def _traces(trace_file: Path) -> list[dict[str, Any]]:
+    if not trace_file.exists():
+        return []
+    return [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
 
 
 def test_dream_skill_is_packaged_and_readable() -> None:
     skill = load_dream_skill()
     assert "agentnave-dream" in skill
     assert "通用记忆" in skill
+    assert "path=" not in skill
 
     pyproject = tomllib.loads(
         (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
     )
     force_include = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
     assert force_include.get("skills/agentnave-dream") == "agentnave/skills/agentnave-dream"
-
-
-def test_adapt_general_sources_distinguishes_same_day_new_turns(tmp_path: Path) -> None:
-    session_file = _make_session_file(tmp_path, "s1.jsonl", '{"role":"user","text":"turn1"}\n')
-    raw1: list[dict[str, object]] = [
-        {
-            "id": "claude:abc",
-            "path": str(session_file),
-            "provider": "claude",
-            "provenance": "user",
-            "time": "2026-12-14T09:00:00+08:00",
-            "session_id": "abc",
-            "cwd": "/fake/project",
-        }
-    ]
-    first = adapt_general_sources(raw1)
-    assert len(first) == 1
-    assert first[0]["id"] == adapt_general_sources(raw1)[0]["id"]
-    assert "session_id" in str(first[0]["locator"])
-
-    # Adding a new turn on the same day changes the file size and/or timestamp -> new source id.
-    session_file.write_text(
-        '{"role":"user","text":"turn1"}\n{"role":"user","text":"turn2"}\n',
-        encoding="utf-8",
-    )
-    raw2: list[dict[str, object]] = [{**raw1[0], "time": "2026-12-14T15:30:00+08:00"}]
-    second = adapt_general_sources(raw2)
-    assert second[0]["id"] != first[0]["id"]
 
 
 @pytest.mark.asyncio
@@ -254,21 +285,9 @@ async def test_dream_plan_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyP
         assert _payload(res.structured_content) == {"items": []}
         assert seen_calls[-1] == {"lookback_days": 0, "min_idle_seconds": 0}
 
-        # With idle_minutes and lookback_days forwarded and one unprocessed source -> general item planned.
-        src_file = tmp_path / "plan-src.jsonl"
-        src_file.write_text("hello\n", encoding="utf-8")
-        _patch_sources(
-            monkeypatch,
-            [
-                {
-                    "id": "claude:plan-1",
-                    "path": str(src_file),
-                    "provider": "claude",
-                    "provenance": "user",
-                    "time": f"{DAY}T09:00:00+08:00",
-                }
-            ],
-        )
+        # A session with a real new user turn -> general item planned.
+        src_file = _make_session_file(tmp_path, "plan-src.jsonl", "hello")
+        _patch_sources(monkeypatch, [_claude_source(src_file, "plan-1")])
         res_with_src = await client.call_tool(
             "bot_memory_action",
             {"action": "dream_plan", "day": DAY, "idle_minutes": 30, "lookback_days": 1},
@@ -277,6 +296,15 @@ async def test_dream_plan_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyP
         assert _payload(res_with_src.structured_content) == {
             "items": [{"bot": None, "scope": "general"}]
         }
+
+        # A session whose file has no readable message is not real work.
+        noise = tmp_path / "sessions" / "noise.jsonl"
+        noise.write_text("not json\n", encoding="utf-8")
+        _patch_sources(monkeypatch, [_claude_source(noise, "noise")])
+        res_noise = await client.call_tool(
+            "bot_memory_action", {"action": "dream_plan", "day": DAY}
+        )
+        assert _payload(res_noise.structured_content) == {"items": []}
 
         bad_day = await client.call_tool(
             "bot_memory_action", {"action": "dream_plan", "day": "2026-02-30"}
@@ -303,116 +331,88 @@ async def test_dream_plan_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
-async def test_dream_run_happy_path_duplicate_and_new_turn(
+async def test_dream_run_read_only_happy_path_zero_increment_and_new_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    data_dir, mem_dir, trace_file, _mode_file = _setup_dream_env(tmp_path, monkeypatch)
-    session_file = _make_session_file(tmp_path, "chat.jsonl", '{"role":"user","text":"机密原文"}\n')
+    data_dir, mem_dir, trace_file, mode_file = _setup_dream_env(tmp_path, monkeypatch)
+    reply = _general_reply()
+    reply["digests"] = [
+        {"source": "S1", "summary": "用户聊了项目进展"},
+        {"source": "S2", "summary": "来源不明的任务，没有可记的"},
+    ]
+    mode_file.write_text(json.dumps({"mode": "json", "payload": reply}), encoding="utf-8")
+    session_file = _make_session_file(tmp_path, "chat.jsonl", "机密原文：项目推进到第一期")
+    unknown_file = _make_session_file(tmp_path, "other.jsonl", "脚本发来的任务")
     current_sources: list[dict[str, object]] = [
-        {
-            "id": "claude:sess-1",
-            "path": str(session_file),
-            "provider": "claude",
-            "provenance": "user",
-            "time": "2026-12-14T10:00:00+08:00",
-            "session_id": "sess-1",
-        },
-        {
-            "id": "codex:sess-unknown",
-            "path": str(session_file),
-            "provider": "codex",
-            "provenance": "unknown",
-            "time": "2026-12-14T10:05:00+08:00",
-        },
+        _claude_source(session_file, "sess-1"),
+        _claude_source(unknown_file, "sess-unknown", "unknown"),
     ]
     _patch_sources(monkeypatch, current_sources)
 
     async with Client(mcp) as client:
-        res = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "dream_run",
-                "day": DAY,
-                "bot": None,
-                "scope": "general",
-                "seat": "dream-seat",
-                "prefilter": False,
-                "manager_session_id": "tray-dream",
-            },
-        )
+        res = await client.call_tool("bot_memory_action", _general_args())
         assert not res.is_error
         payload = _payload(res.structured_content)
         assert payload["status"] == "completed"
+        assert payload["summary"].startswith(f"通用记忆 {DAY}：2 个来源，work.md +1/-0")
 
-        # Real memory root got the validated edit, while CLI only saw the isolated temp copy.
-        assert "假数据项目进展" in (mem_dir / "work.md").read_text(encoding="utf-8")
-        traces = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
+        # The service landed the validated proposal in natural style; the CLI only read text.
+        work = (mem_dir / "work.md").read_text(encoding="utf-8")
+        assert "- 假数据项目进展 [2026-12-14]\n" in work
+        traces = _traces(trace_file)
         assert len(traces) == 1
-        assert Path(traces[0]["cwd"]) != mem_dir
+        prompt = traces[0]["prompt"]
+        assert traces[0]["cwd_entries"] == []
         assert not Path(traces[0]["cwd"]).exists()  # cleaned up, zero residue
-        assert str(mem_dir) not in traces[0]["prompt"]
-        assert "本轮工作副本目录" in traces[0]["prompt"]
-        assert "定时任务提示词" in traces[0]["prompt"]
-        assert "provenance=unknown" in traces[0]["prompt"]
+        assert str(mem_dir) not in prompt
+        assert str(session_file) not in prompt and "path=" not in prompt
+        assert "[S1#1 USER" in prompt and "来源 unknown" in prompt
+        assert "work.md:L4  - [observed] 初始工作事实 [2026-12-01]" in prompt
         assert traces[0]["tray_private_env"] is None
 
-        # Journal exists under <data_root>/dreams/ and leaks no text.
-        jpath = journal_path(data_dir, DAY)
-        journal = jpath.read_text(encoding="utf-8")
+        # Journal and run record live under <data_root>/dreams/ and leak no session text.
+        journal = journal_path(data_dir, DAY).read_text(encoding="utf-8")
         assert "work.md +1/-0" in journal
-        assert "假数据项目进展" not in journal
-        assert "机密原文" not in journal
+        assert "假数据项目进展" not in journal and "机密原文" not in journal
+        runs = list((data_dir / "dreams" / "runs").glob("*.json"))
+        assert len(runs) == 1
+        assert str(session_file) not in runs[0].read_text(encoding="utf-8")
+        manifests = list((data_dir / "dreams" / "landed-manifests").glob("*.json"))
+        assert len(manifests) == 1
 
-        # Invocation is recorded and restart_safe is True after settlement.
-        inv = await client.call_tool("list_invocations", {})
-        inv_payload = _payload(inv.structured_content)
+        inv_payload = _payload((await client.call_tool("list_invocations", {})).structured_content)
         assert inv_payload["restart_safe"] is True
         assert inv_payload.get("blockers", []) == []
 
-        # Repeating the same day after assistant/tool output grows the JSONL file (same last user
-        # message timestamp) must NOT change revision or invoke the model again.
-        session_file.write_text(
-            '{"role":"user","text":"机密原文"}\n'
-            '{"role":"assistant","text":"长回复与工具日志，文件变大但没有新用户消息"}\n',
-            encoding="utf-8",
-        )
-        dup = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "dream_run",
-                "day": DAY,
-                "bot": None,
-                "scope": "general",
-                "seat": "dream-seat",
-                "prefilter": False,
-                "manager_session_id": "tray-dream",
-            },
-        )
-        assert not dup.is_error
+        # Assistant output appended after the watermark is not a new delta: zero model calls.
+        with session_file.open("a", encoding="utf-8") as handle:
+            handle.write(
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "timestamp": "2026-12-14T02:10:00Z",
+                        "message": {"role": "assistant", "content": "长回复，没有新用户消息"},
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+        dup = await client.call_tool("bot_memory_action", _general_args())
         assert _payload(dup.structured_content)["status"] == "skipped"
-        assert len(trace_file.read_text(encoding="utf-8").splitlines()) == 1
+        assert len(_traces(trace_file)) == 1
 
-        # New turn in the same session on the same day triggers a new run instead of skipping.
-        session_file.write_text(
-            '{"role":"user","text":"机密原文"}\n{"role":"user","text":"下午新轮次"}\n',
-            encoding="utf-8",
-        )
-        current_sources[0] = {**current_sources[0], "time": "2026-12-14T16:00:00+08:00"}
-        again = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "dream_run",
-                "day": DAY,
-                "bot": None,
-                "scope": "general",
-                "seat": "dream-seat",
-                "prefilter": False,
-                "manager_session_id": "tray-dream",
-            },
-        )
-        assert not again.is_error
+        # A new user turn feeds only that turn (plus one prior exchange as context).
+        _append_turns(session_file, "下午新轮次", start="2026-12-14T06:00:00Z")
+        again = await client.call_tool("bot_memory_action", _general_args())
         assert _payload(again.structured_content)["status"] == "completed"
-        assert len(trace_file.read_text(encoding="utf-8").splitlines()) == 2
+        traces = _traces(trace_file)
+        assert len(traces) == 2
+        second = traces[1]["prompt"]
+        block = second[second.rfind("<sessions>") :]
+        # The unconsumed assistant tail and the new user turn; the old turn is context only.
+        assert "[S1#1 AGENT" in block and "[S1#2 USER" in block and "下午新轮次" in block
+        assert "[CONTEXT USER]\n机密原文" in block and "[S1#3" not in block
+        assert "脚本发来的任务" not in second
 
 
 @pytest.mark.asyncio
@@ -421,18 +421,7 @@ async def test_dream_run_no_sources_skips(tmp_path: Path, monkeypatch: pytest.Mo
     _patch_sources(monkeypatch, [])
 
     async with Client(mcp) as client:
-        res = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "dream_run",
-                "day": DAY,
-                "bot": None,
-                "scope": "general",
-                "seat": "dream-seat",
-                "prefilter": False,
-                "manager_session_id": "tray-dream",
-            },
-        )
+        res = await client.call_tool("bot_memory_action", _general_args())
         assert not res.is_error
         assert _payload(res.structured_content)["status"] == "skipped"
         assert not trace_file.exists()
@@ -440,124 +429,86 @@ async def test_dream_run_no_sources_skips(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
-async def test_dream_run_blocks_stated_deletion_before_disk(
+async def test_dream_run_never_auto_writes_stated_resident_or_new_pages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data_dir, mem_dir, _trace_file, mode_file = _setup_dream_env(tmp_path, monkeypatch)
-    session_file = _make_session_file(tmp_path, "s.jsonl", '{"role":"user","text":"hi"}\n')
-    _patch_sources(
-        monkeypatch,
-        [
+    session_file = _make_session_file(tmp_path, "s.jsonl", "我其实更喜欢长回复")
+    _patch_sources(monkeypatch, [_claude_source(session_file, "s1")])
+    before = {p.name: p.read_text(encoding="utf-8") for p in mem_dir.glob("*.md")}
+    mode_file.write_text(
+        json.dumps(
             {
-                "id": "claude:s1",
-                "path": str(session_file),
-                "provider": "claude",
-                "provenance": "user",
-                "time": "2026-12-14T10:00:00+08:00",
-            }
-        ],
+                "mode": "json",
+                "payload": {
+                    "digests": [{"source": "S1", "summary": "用户改口"}],
+                    "ops": [
+                        {
+                            "action": "retire",
+                            "page": "preferences.md",
+                            "line": 4,
+                            "old_text": "- [stated] 必须保留的原话偏好 [2026-11-28]",
+                            "stated": True,
+                            "refs": ["S1#1"],
+                            "reason": "用户改口",
+                        },
+                        {
+                            "action": "add",
+                            "page": "invented.md",
+                            "new_text": "非法新页",
+                            "stated": False,
+                            "refs": ["S1#1"],
+                            "reason": "新页",
+                        },
+                    ],
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
     )
-    original_prefs = (mem_dir / "preferences.md").read_text(encoding="utf-8")
-    mode_file.write_text(json.dumps({"mode": "delete_stated"}), encoding="utf-8")
 
     async with Client(mcp) as client:
-        res = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "dream_run",
-                "day": DAY,
-                "bot": None,
-                "scope": "general",
-                "seat": "dream-seat",
-                "prefilter": False,
-                "manager_session_id": "tray-dream",
-            },
+        res = await client.call_tool("bot_memory_action", _general_args())
+        payload = _payload(res.structured_content)
+        assert payload["status"] == "completed"
+        assert "未采用 2 条（待采纳 1 条）" in payload["summary"]
+        assert {p.name: p.read_text(encoding="utf-8") for p in mem_dir.glob("*.md")} == before
+        assert not (mem_dir / "invented.md").exists()
+        record = json.loads(
+            next((data_dir / "dreams" / "runs").glob("*.json")).read_text(encoding="utf-8")
         )
-        assert not res.is_error
-        assert _payload(res.structured_content)["status"] == "conflict"
-        # Critical: the deleted [stated] line MUST remain intact on disk.
-        assert (mem_dir / "preferences.md").read_text(encoding="utf-8") == original_prefs
-        journal = journal_path(data_dir, DAY).read_text(encoding="utf-8")
-        assert "冲突：[stated] 行不见了：preferences.md" in journal
-        assert "必须保留的原话偏好" not in journal
-
-        # Because conflict is not marked completed, a retry with valid edits succeeds.
-        mode_file.write_text(json.dumps({"mode": "append_work"}), encoding="utf-8")
-        retry = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "dream_run",
-                "day": DAY,
-                "bot": None,
-                "scope": "general",
-                "seat": "dream-seat",
-                "prefilter": False,
-                "manager_session_id": "tray-dream",
-            },
-        )
-        assert not retry.is_error
-        assert _payload(retry.structured_content)["status"] == "completed"
+        assert [u["adoptable"] for u in record["unapplied"]] == [True, False]
 
 
 @pytest.mark.asyncio
-async def test_dream_run_preserves_concurrent_user_edit_and_rejects_new_top_level_page(
+async def test_dream_run_concurrent_edit_keeps_pending_ops_and_lands_without_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _data_dir, mem_dir, _trace_file, mode_file = _setup_dream_env(tmp_path, monkeypatch)
-    session_file = _make_session_file(tmp_path, "s.jsonl", '{"role":"user","text":"hi"}\n')
-    _patch_sources(
-        monkeypatch,
-        [
-            {
-                "id": "claude:s1",
-                "path": str(session_file),
-                "provider": "claude",
-                "provenance": "user",
-                "time": "2026-12-14T10:00:00+08:00",
-            }
-        ],
-    )
+    data_dir, mem_dir, trace_file, mode_file = _setup_dream_env(tmp_path, monkeypatch)
+    session_file = _make_session_file(tmp_path, "s.jsonl", "项目有进展")
+    _patch_sources(monkeypatch, [_claude_source(session_file, "s1")])
     mode_file.write_text(
         json.dumps({"mode": "concurrent_user_edit", "real_file": str(mem_dir / "work.md")}),
         encoding="utf-8",
     )
 
     async with Client(mcp) as client:
-        res = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "dream_run",
-                "day": DAY,
-                "bot": None,
-                "scope": "general",
-                "seat": "dream-seat",
-                "prefilter": False,
-                "manager_session_id": "tray-dream",
-            },
-        )
-        assert not res.is_error
+        res = await client.call_tool("bot_memory_action", _general_args())
         assert _payload(res.structured_content)["status"] == "conflict"
         work_text = (mem_dir / "work.md").read_text(encoding="utf-8")
-        assert "并发新增" in work_text
-        assert "模型改动" not in work_text
+        assert "用户并发手写" in work_text and "模型改动" not in work_text
+        assert len(read_state(data_dir)["pending_ops"]) == 1
 
-        # Illegal new top-level page is also rejected before landing.
-        mode_file.write_text(json.dumps({"mode": "create_top_level"}), encoding="utf-8")
-        res2 = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "dream_run",
-                "day": DAY,
-                "bot": None,
-                "scope": "general",
-                "seat": "dream-seat",
-                "prefilter": False,
-                "manager_session_id": "tray-dream",
-            },
-        )
-        assert not res2.is_error
-        assert _payload(res2.structured_content)["status"] == "conflict"
-        assert not (mem_dir / "invented.md").exists()
+        plan = await client.call_tool("bot_memory_action", {"action": "dream_plan", "day": DAY})
+        assert _payload(plan.structured_content) == {"items": [{"bot": None, "scope": "general"}]}
+
+        retry = await client.call_tool("bot_memory_action", _general_args())
+        assert _payload(retry.structured_content)["status"] == "completed"
+        work_text = (mem_dir / "work.md").read_text(encoding="utf-8")
+        assert "- 用户并发手写 [2026-12-14]\n" in work_text
+        assert "- 模型改动 [2026-12-14]\n" in work_text
+        assert len(_traces(trace_file)) == 1  # the pending proposal landed without the model
 
 
 @pytest.mark.asyncio
@@ -565,38 +516,17 @@ async def test_dream_run_failure_concurrency_restart_safe_and_cancel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data_dir, mem_dir, _trace_file, mode_file = _setup_dream_env(tmp_path, monkeypatch)
-    session_file = _make_session_file(tmp_path, "s.jsonl", '{"role":"user","text":"hi"}\n')
-    _patch_sources(
-        monkeypatch,
-        [
-            {
-                "id": "claude:s1",
-                "path": str(session_file),
-                "provider": "claude",
-                "provenance": "user",
-                "time": "2026-12-14T10:00:00+08:00",
-            }
-        ],
-    )
+    session_file = _make_session_file(tmp_path, "s.jsonl", "hi")
+    _patch_sources(monkeypatch, [_claude_source(session_file, "s1")])
 
     async with Client(mcp) as client:
-        # 1. Model failure records failed and does not touch memory root.
+        # 1. Model failure records failed, moves no watermark and does not touch memory root.
         mode_file.write_text(json.dumps({"mode": "fail"}), encoding="utf-8")
-        failed = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "dream_run",
-                "day": DAY,
-                "bot": None,
-                "scope": "general",
-                "seat": "dream-seat",
-                "prefilter": False,
-                "manager_session_id": "tray-dream",
-            },
-        )
+        failed = await client.call_tool("bot_memory_action", _general_args())
         assert not failed.is_error
         assert _payload(failed.structured_content)["status"] == "failed"
         assert not journal_path(data_dir, DAY).exists()
+        assert read_state(data_dir)["sessions"] == {}
 
         # 2. In-flight run blocks restart_safe and turns a concurrent call into conflict.
         started_file = tmp_path / "started.flag"
@@ -611,20 +541,7 @@ async def test_dream_run_failure_concurrency_restart_safe_and_cancel(
             ),
             encoding="utf-8",
         )
-        task1 = asyncio.create_task(
-            client.call_tool(
-                "bot_memory_action",
-                {
-                    "action": "dream_run",
-                    "day": DAY,
-                    "bot": None,
-                    "scope": "general",
-                    "seat": "dream-seat",
-                    "prefilter": False,
-                    "manager_session_id": "tray-dream",
-                },
-            )
-        )
+        task1 = asyncio.create_task(client.call_tool("bot_memory_action", _general_args()))
         for _ in range(100):
             if started_file.exists():
                 break
@@ -635,18 +552,7 @@ async def test_dream_run_failure_concurrency_restart_safe_and_cancel(
         assert inv_busy["restart_safe"] is False
         assert any(b["kind"] == "dream_run" for b in inv_busy["blockers"])
 
-        overlap = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "dream_run",
-                "day": DAY,
-                "bot": None,
-                "scope": "general",
-                "seat": "dream-seat",
-                "prefilter": False,
-                "manager_session_id": "tray-dream",
-            },
-        )
+        overlap = await client.call_tool("bot_memory_action", _general_args())
         assert not overlap.is_error
         assert _payload(overlap.structured_content)["status"] == "conflict"
 
@@ -664,74 +570,30 @@ async def test_dream_run_failure_concurrency_restart_safe_and_cancel(
             await asyncio.sleep(0.05)
         assert inv_after.get("restart_safe") is True
         assert "慢速完成" not in (mem_dir / "work.md").read_text(encoding="utf-8")
+        assert read_state(data_dir)["sessions"] == {}
 
 
 @pytest.mark.asyncio
-async def test_dream_run_prefilter_update_guard_and_scope_validation(
+async def test_dream_run_retired_prefilter_update_guard_and_scope_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data_dir, _mem_dir, trace_file, _mode_file = _setup_dream_env(tmp_path, monkeypatch)
     chatter = _make_session_file(tmp_path, "chatter.jsonl", "纯寒暄测试")
     useful = _make_session_file(tmp_path, "useful.jsonl", "用户明确表达偏好")
-    errored = _make_session_file(tmp_path, "errored.jsonl", "触发打分错误")
     _patch_sources(
         monkeypatch,
-        [
-            {
-                "id": "claude:drop",
-                "path": str(chatter),
-                "provider": "claude",
-                "provenance": "user",
-                "time": "2026-12-14T09:00:00+08:00",
-            },
-            {
-                "id": "claude:keep",
-                "path": str(useful),
-                "provider": "claude",
-                "provenance": "user",
-                "time": "2026-12-14T10:00:00+08:00",
-            },
-            {
-                "id": "claude:err",
-                "path": str(errored),
-                "provider": "claude",
-                "provenance": "user",
-                "time": "2026-12-14T11:00:00+08:00",
-            },
-        ],
+        [_claude_source(chatter, "drop"), _claude_source(useful, "keep")],
     )
-    seen_excerpts: list[str] = []
-
-    def fake_scorer(excerpt: str) -> Answers:
-        seen_excerpts.append(excerpt)
-        if "纯寒暄" in excerpt:
-            return {"worth": YesNoAnswer(probability=0.05)}
-        if "打分错误" in excerpt:
-            return {"worth": DecisionError("network", "offline")}
-        return {"worth": YesNoAnswer(probability=0.95)}
-
-    monkeypatch.setattr(dream_mod, "_build_prefilter_scorer", lambda: fake_scorer)
+    assert not hasattr(dream_mod, "_build_prefilter_scorer")
 
     async with Client(mcp) as client:
-        res = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "dream_run",
-                "day": DAY,
-                "bot": None,
-                "scope": "general",
-                "seat": "dream-seat",
-                "prefilter": True,
-                "manager_session_id": "tray-dream",
-            },
-        )
+        # prefilter=True is still accepted but no longer filters anything or calls a scorer.
+        res = await client.call_tool("bot_memory_action", _general_args(prefilter=True))
         assert not res.is_error
         assert _payload(res.structured_content)["status"] == "completed"
-        assert len(seen_excerpts) == 3
-        traces = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
-        assert "claude:drop" not in traces[0]["prompt"]
-        assert "claude:keep" in traces[0]["prompt"]
-        assert "claude:err" in traces[0]["prompt"]
+        traces = _traces(trace_file)
+        assert len(traces) == 1
+        assert "纯寒暄测试" in traces[0]["prompt"] and "用户明确表达偏好" in traces[0]["prompt"]
 
         # Rejects steward, blank bot, unknown specialist bot, bad general scope, and update drain.
         for bad_args in [
@@ -740,17 +602,7 @@ async def test_dream_run_prefilter_update_guard_and_scope_validation(
             {"bot": "unknown-bot", "scope": "p-123"},
             {"bot": None, "scope": "not-general"},
         ]:
-            bad = await client.call_tool(
-                "bot_memory_action",
-                {
-                    "action": "dream_run",
-                    "day": DAY,
-                    "seat": "dream-seat",
-                    "prefilter": False,
-                    "manager_session_id": "tray-dream",
-                    **bad_args,
-                },
-            )
+            bad = await client.call_tool("bot_memory_action", _general_args(**bad_args))
             assert bad.is_error
 
         now_ms = time.time_ns() // 1_000_000
@@ -768,18 +620,7 @@ async def test_dream_run_prefilter_update_guard_and_scope_validation(
             ),
             encoding="utf-8",
         )
-        drained = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "dream_run",
-                "day": DAY,
-                "bot": None,
-                "scope": "general",
-                "seat": "dream-seat",
-                "prefilter": False,
-                "manager_session_id": "tray-dream",
-            },
-        )
+        drained = await client.call_tool("bot_memory_action", _general_args())
         assert drained.is_error
 
 
@@ -877,7 +718,7 @@ async def test_specialist_dream_plan_run_retract_and_non_leaking_diary(
                                     f"{scope_key}/{fact_ids[0]}",
                                     f"{scope_key}/{fact_ids[1]}",
                                 ],
-                                "evidence": "test:contract-regression",
+                                "reason": "在跨端协议改动中多次防止字段漂移，适合跨仓库复用",
                                 "applicability": "涉及跨进程或跨语言共享协议的任何仓库",
                             }
                         ],
@@ -911,7 +752,7 @@ async def test_specialist_dream_plan_run_retract_and_non_leaking_diary(
         # Method landed, history recorded, and shared diary leaks no private text.
         _sha, methods = bot_projects.read_methods(bot)
         assert len(methods) == 1
-        method_id = methods[0]["method_id"]
+        method_text = methods[0]["text"]
         diary = (data_dir / "dreams" / f"{DAY}.md").read_text(encoding="utf-8")
         assert f"[specialist:analyst] [scope:{scope_key}]" in diary
         assert "黄金夹具" not in diary
@@ -967,10 +808,10 @@ async def test_specialist_dream_plan_run_retract_and_non_leaking_diary(
                         "proposals": [
                             {
                                 "action": "retract",
-                                "method_id": method_id,
+                                "target": "M01",
+                                "old_text": method_text,
                                 "sources": [f"{scope_key}/{third_id}"],
-                                "evidence": "review:superseded-by-ci",
-                                "reason": "outdated",
+                                "reason": "该规则已由自动校验替代，无需保留手工步骤",
                             }
                         ],
                     },
@@ -1082,7 +923,7 @@ async def test_specialist_dream_stale_snapshot_reconcile_and_timeout(
                                 f"{scope_key}/{fact_ids[0]}",
                                 f"{scope_key}/{fact_ids[1]}",
                             ],
-                            "evidence": "test:recovery-check",
+                            "reason": "跨端仓库变更中可稳定防回归",
                             "applicability": "通用跨端仓库",
                         }
                     ],
@@ -1137,7 +978,7 @@ async def test_dream_run_rejects_readonly_seat_upfront_and_releases_lock_on_sett
     _patch_sources(monkeypatch, [])
 
     async with Client(mcp) as client:
-        # Even with no sources, read-only seat & seat='auto' are rejected upfront for general dream.
+        # General dreaming is read-only now: a read-only seat is fine, seat='auto' is still rejected.
         ro_general = await client.call_tool(
             "bot_memory_action",
             {
@@ -1150,7 +991,8 @@ async def test_dream_run_rejects_readonly_seat_upfront_and_releases_lock_on_sett
                 "manager_session_id": "tray-dream",
             },
         )
-        assert ro_general.is_error
+        assert not ro_general.is_error
+        assert _payload(ro_general.structured_content)["status"] == "skipped"
 
         auto_general = await client.call_tool(
             "bot_memory_action",
@@ -1167,25 +1009,14 @@ async def test_dream_run_rejects_readonly_seat_upfront_and_releases_lock_on_sett
         assert auto_general.is_error
 
         # Settlement exception must not leak the general dream day lock.
-        session_file = _make_session_file(tmp_path, "s.jsonl", '{"role":"user","text":"hi"}\n')
-        _patch_sources(
-            monkeypatch,
-            [
-                {
-                    "id": "claude:s-lock",
-                    "path": str(session_file),
-                    "provider": "claude",
-                    "provenance": "user",
-                    "time": "2026-12-14T10:00:00+08:00",
-                }
-            ],
-        )
+        session_file = _make_session_file(tmp_path, "s.jsonl", "hi")
+        _patch_sources(monkeypatch, [_claude_source(session_file, "s-lock")])
 
-        async def _boom(*_args: object, **_kwargs: object) -> dict[str, str]:
+        async def _boom(*_args: object, **_kwargs: object) -> None:
             raise RuntimeError("boom during settle")
 
-        orig_settle = dream_mod._settle_general_work_copy  # pyright: ignore[reportPrivateUsage]
-        monkeypatch.setattr(dream_mod, "_settle_general_work_copy", _boom)
+        orig_run = dream_mod._run_batches  # pyright: ignore[reportPrivateUsage]
+        monkeypatch.setattr(dream_mod, "_run_batches", _boom)
         err_res = await client.call_tool(
             "bot_memory_action",
             {
@@ -1200,7 +1031,7 @@ async def test_dream_run_rejects_readonly_seat_upfront_and_releases_lock_on_sett
         )
         assert err_res.is_error
 
-        monkeypatch.setattr(dream_mod, "_settle_general_work_copy", orig_settle)
+        monkeypatch.setattr(dream_mod, "_run_batches", orig_run)
         ok_res = await client.call_tool(
             "bot_memory_action",
             {
@@ -1270,21 +1101,8 @@ async def test_dream_run_direct_selection_without_seats_and_fake_cli_args(
         json.dumps({"version": 1, "clis": {"claude": "auto"}}, ensure_ascii=False),
         encoding="utf-8",
     )
-    session_file = _make_session_file(
-        tmp_path, "direct.jsonl", '{"role":"user","text":"直选偏好"}\n'
-    )
-    _patch_sources(
-        monkeypatch,
-        [
-            {
-                "id": "claude:direct-1",
-                "path": str(session_file),
-                "provider": "claude",
-                "provenance": "user",
-                "time": "2026-12-14T10:00:00+08:00",
-            }
-        ],
-    )
+    session_file = _make_session_file(tmp_path, "direct.jsonl", "直选偏好")
+    _patch_sources(monkeypatch, [_claude_source(session_file, "direct-1")])
     bot, scope_key, fact_ids = _setup_v3_specialist(tmp_path, data_dir)
 
     async with Client(mcp) as client:
@@ -1337,7 +1155,7 @@ async def test_dream_run_direct_selection_without_seats_and_fake_cli_args(
                                     f"{scope_key}/{fact_ids[0]}",
                                     f"{scope_key}/{fact_ids[1]}",
                                 ],
-                                "evidence": "test:direct-specialist",
+                                "reason": "无工位直选模型路径的通用经验提炼方法",
                                 "applicability": "无工位配置下的所有仓库",
                             }
                         ],
@@ -1559,3 +1377,179 @@ async def test_dream_run_direct_and_legacy_validation_no_fallback(
         )
         assert non_priv.is_error
         assert not trace_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_bot_memory_action_dream_adopt_and_dream_undo_e2e_and_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hidden `bot_memory_action` supports tray-private `dream_adopt` and `dream_undo` and enforces
+    private channel, preview, and update_guard gates."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    mem_dir = tmp_path / "memory"
+    mem_dir.mkdir()
+    (mem_dir / "profile.md").write_text("# Profile\n", encoding="utf-8")
+    (mem_dir / "work.md").write_text("---\ndescription: 工作\n---\n", encoding="utf-8")
+    (data_dir / "settings.json").write_text(
+        json.dumps({"version": 1, "memory": {"root": str(mem_dir), "apps": {}}}),
+        encoding="utf-8",
+    )
+
+    # Seed a general dream run record with one applied op and one adoptable resident proposal.
+    from agentnave.dream_ledger import text_sha, write_run_record
+
+    before_work = (mem_dir / "work.md").read_text(encoding="utf-8")
+    added_work_line = "- 负责新项目 [2026-12-14]"
+    after_work = before_work + added_work_line + "\n"
+    (mem_dir / "work.md").write_text(after_work, encoding="utf-8")
+    run_id = "20261214T120000Z-abcd1234"
+    write_run_record(
+        data_dir,
+        {
+            "run_id": run_id,
+            "scope": "general",
+            "bot": None,
+            "day": DAY,
+            "at": "2026-12-14T12:00:00Z",
+            "status": "completed",
+            "summary": "work.md +1/-0",
+            "sources": [],
+            "digests": [{"source": "S1", "summary": "讨论了新项目"}],
+            "applied": [
+                {
+                    "page": "work.md",
+                    "action": "add",
+                    "old_text": None,
+                    "new_text": added_work_line,
+                    "prev_line": None,
+                    "reason": "项目进展",
+                    "refs": ["S1#1"],
+                    "stated": False,
+                }
+            ],
+            "unapplied": [
+                {
+                    "page": "profile.md",
+                    "action": "add",
+                    "old_text": None,
+                    "new_text": "- 喜欢简洁输出 [2026-12-14]",
+                    "reason": "表达习惯",
+                    "refs": ["S1#1"],
+                    "stated": False,
+                    "adoptable": True,
+                    "reject_reason": "常驻页不自动写入，待用户采纳",
+                }
+            ],
+            "files": [
+                {"file": "work.md", "before": text_sha(before_work), "after": text_sha(after_work)}
+            ],
+            "undone": False,
+        },
+    )
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    monkeypatch.delenv("AGENTNAVE_PREVIEW", raising=False)
+
+    async with Client(mcp) as client:
+        # 1. Non-tray-private caller is refused for both actions.
+        monkeypatch.delenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", raising=False)
+        for args in (
+            {"action": "dream_adopt", "run_id": run_id, "proposal_index": 0},
+            {"action": "dream_undo", "run_id": run_id},
+        ):
+            res = await client.call_tool("bot_memory_action", args)
+            assert res.is_error
+
+        monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+
+        # 2. Preview build is refused.
+        monkeypatch.setenv("AGENTNAVE_PREVIEW", "1")
+        for args in (
+            {"action": "dream_adopt", "run_id": run_id, "proposal_index": 0},
+            {"action": "dream_undo", "run_id": run_id},
+        ):
+            res = await client.call_tool("bot_memory_action", args)
+            assert res.is_error
+        monkeypatch.delenv("AGENTNAVE_PREVIEW", raising=False)
+
+        # 3. Update guard blocks both actions.
+        now_ms = time.time_ns() // 1_000_000
+        guard_path = data_dir / GUARD_FILENAME
+        guard_path.write_text(
+            json.dumps(
+                {
+                    "version": GUARD_VERSION,
+                    "state": "draining",
+                    "target_version": "1.20.0",
+                    "app_version": "1.19.1",
+                    "pid": os.getpid(),
+                    "started_ms": now_ms,
+                    "updated_ms": now_ms,
+                }
+            ),
+            encoding="utf-8",
+        )
+        for args in (
+            {"action": "dream_adopt", "run_id": run_id, "proposal_index": 0},
+            {"action": "dream_undo", "run_id": run_id},
+        ):
+            res = await client.call_tool("bot_memory_action", args)
+            assert res.is_error
+        guard_path.unlink()
+
+        # 4. dream_adopt succeeds and writes profile.md.
+        adopted = await client.call_tool(
+            "bot_memory_action",
+            {"action": "dream_adopt", "run_id": run_id, "proposal_index": 0},
+        )
+        assert not adopted.is_error
+        assert _payload(adopted.structured_content)["status"] == "completed"
+        assert "- 喜欢简洁输出 [2026-12-14]" in (mem_dir / "profile.md").read_text(encoding="utf-8")
+
+        # 5. dream_undo succeeds and restores work.md.
+        undone = await client.call_tool(
+            "bot_memory_action",
+            {"action": "dream_undo", "run_id": run_id},
+        )
+        assert not undone.is_error
+        assert _payload(undone.structured_content)["status"] == "completed"
+        assert (mem_dir / "work.md").read_text(encoding="utf-8") == before_work
+
+
+@pytest.mark.asyncio
+async def test_run_shielded_thread_waits_for_worker_on_cancellation() -> None:
+    """V4: cancelling a coroutine awaiting a shielded thread must not unwind (and release
+    caller locks) until the in-flight worker thread finishes."""
+    import threading
+
+    import agentnave.dream as dream_mod
+
+    run_shielded = dream_mod._run_shielded_thread  # pyright: ignore[reportPrivateUsage]
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def slow_writer() -> str:
+        entered.set()
+        release.wait(timeout=5.0)
+        finished.set()
+        return "done"
+
+    task = asyncio.create_task(run_shielded(slow_writer))
+    while not entered.is_set():
+        await asyncio.sleep(0.01)
+
+    task.cancel()
+    await asyncio.sleep(0.05)
+    # Second cancellation must STILL not unwind while worker is running (R2-4).
+    task.cancel()
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    assert not finished.is_set()
+
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert finished.is_set()

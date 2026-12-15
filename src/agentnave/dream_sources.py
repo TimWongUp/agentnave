@@ -11,6 +11,7 @@ and introduces no process-local volatile state.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import os
@@ -19,7 +20,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
@@ -78,6 +79,10 @@ _HERMES_INTERACTIVE_SOURCES = frozenset(
         "local",
     }
 )
+_T3_AUTOMATED_PREFIXES = (
+    "[T3 Code: scheduled task ",
+    "[T3 Code: the agent in T3 thread ",
+)
 _CODEX_INJECTED_PREFIXES = (
     "<environment_context>",
     "<INSTRUCTIONS>",
@@ -85,6 +90,7 @@ _CODEX_INJECTED_PREFIXES = (
     "<user_instructions>",
     "# AGENTS.md",
     "<!-- AGENTNAVE:",
+    *_T3_AUTOMATED_PREFIXES,
 )
 _UUID_RE = re.compile(
     r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
@@ -623,6 +629,10 @@ def _read_t3_instance_homes(t3_root: Path, home: Path) -> tuple[list[Path], list
     return claude_homes, codex_homes
 
 
+def _is_t3_automated(text: str) -> bool:
+    return text.lstrip().startswith(_T3_AUTOMATED_PREFIXES)
+
+
 def _scan_t3(
     t3_root: Path, day: date, start_day: date, local_tz: tzinfo
 ) -> tuple[set[str], list[dict[str, object]]]:
@@ -630,7 +640,12 @@ def _scan_t3(
     db_path = next(
         (
             p
-            for p in (t3_root / "userdata" / "state.sqlite", t3_root / "state.sqlite")
+            for p in (
+                t3_root / "userdata" / "statev2.sqlite",
+                t3_root / "statev2.sqlite",
+                t3_root / "userdata" / "state.sqlite",
+                t3_root / "state.sqlite",
+            )
             if p.is_file()
         ),
         None,
@@ -640,13 +655,18 @@ def _scan_t3(
     try:
         with closing(_open_sqlite_ro(db_path)) as conn:
             tables = _existing_tables(conn)
+            project_cwds = _load_t3_project_cwds(conn, tables)
+            if "orchestration_v2_projection_threads" in tables:
+                items = _scan_t3_v2(
+                    conn, db_path, tables, project_cwds, day, start_day, local_tz, excluded_ids
+                )
+                return excluded_ids, items
             thread_table = _first_col(tables, ("projection_threads", "threads"))
             msg_table = _first_col(
                 tables, ("projection_thread_messages", "thread_messages", "messages")
             )
             if thread_table is None:
                 return excluded_ids, []
-            project_cwds = _load_t3_project_cwds(conn, tables)
             kept = _load_t3_threads(conn, thread_table, project_cwds, excluded_ids)
             items = (
                 _collect_t3_messages(conn, db_path, msg_table, kept, day, start_day, local_tz)
@@ -656,6 +676,204 @@ def _scan_t3(
             return excluded_ids, items
     except (OSError, sqlite3.Error):
         return excluded_ids, []
+
+
+def _t3_v2_human_intervened(conn: sqlite3.Connection, tables: set[str]) -> set[str]:
+    """Thread IDs that contain at least one direct human user message in T3 v2."""
+    if "orchestration_v2_projection_messages" not in tables:
+        return set()
+    cols = _table_columns(conn, "orchestration_v2_projection_messages")
+    if "thread_id" not in cols or "role" not in cols or "payload_json" not in cols:
+        return set()
+    human_tids: set[str] = set()
+    for tid, payload_raw in conn.execute(
+        "SELECT thread_id, payload_json FROM orchestration_v2_projection_messages "
+        "WHERE lower(role) = 'user' AND payload_json IS NOT NULL"
+    ):
+        if not isinstance(tid, str) or not tid or not isinstance(payload_raw, str):
+            continue
+        payload = parse_json_object(payload_raw)
+        if payload is None or payload.get("scheduledTaskId"):
+            continue
+        created_by = str(payload.get("createdBy") or "").strip().lower()
+        text = payload.get("text")
+        if (
+            created_by in _USER_MARKERS
+            and isinstance(text, str)
+            and text.strip()
+            and not _is_t3_automated(text)
+        ):
+            human_tids.add(tid)
+    return human_tids
+
+
+def _t3_v2_native_exclusions(
+    conn: sqlite3.Connection,
+    tables: set[str],
+    excluded_tids: set[str],
+    subagent_provider_tids: set[str],
+    excluded_ids: set[str],
+) -> set[str]:
+    """Collect underlying native session IDs for excluded v2 threads; return threads with native IDs."""
+    threads_with_native: set[str] = set()
+    if "orchestration_v2_projection_provider_threads" in tables:
+        cols = _table_columns(conn, "orchestration_v2_projection_provider_threads")
+        if "thread_id" in cols and "payload_json" in cols:
+            pt_col = "provider_thread_id" if "provider_thread_id" in cols else "NULL"
+            for ptid, tid, payload_raw in conn.execute(
+                f"SELECT {pt_col}, thread_id, payload_json "  # noqa: S608
+                "FROM orchestration_v2_projection_provider_threads"
+            ):
+                if not isinstance(payload_raw, str):
+                    continue
+                payload = parse_json_object(payload_raw)
+                native_id = (
+                    object_dict(payload.get("nativeThreadRef")).get("nativeId") if payload else None
+                )
+                if isinstance(native_id, str) and native_id.strip():
+                    nid = native_id.strip()
+                    if isinstance(tid, str) and tid:
+                        threads_with_native.add(tid)
+                    if (isinstance(tid, str) and tid in excluded_tids) or (
+                        isinstance(ptid, str) and ptid in subagent_provider_tids
+                    ):
+                        excluded_ids.add(nid)
+    if "orchestration_v2_projection_run_attempts" in tables:
+        cols = _table_columns(conn, "orchestration_v2_projection_run_attempts")
+        if "thread_id" in cols and "payload_json" in cols:
+            for tid, payload_raw in conn.execute(
+                "SELECT thread_id, payload_json FROM orchestration_v2_projection_run_attempts"
+            ):
+                if (
+                    not isinstance(tid, str)
+                    or tid not in excluded_tids
+                    or not isinstance(payload_raw, str)
+                ):
+                    continue
+                payload = parse_json_object(payload_raw)
+                native_id = payload.get("nativeThreadId") if payload else None
+                if isinstance(native_id, str) and native_id.strip():
+                    excluded_ids.add(native_id.strip())
+    return threads_with_native
+
+
+def _scan_t3_v2(
+    conn: sqlite3.Connection,
+    db_path: Path,
+    tables: set[str],
+    project_cwds: dict[str, str],
+    day: date,
+    start_day: date,
+    local_tz: tzinfo,
+    excluded_ids: set[str],
+) -> list[dict[str, object]]:
+    scheduled_tids: set[str] = set()
+    if "scheduled_tasks" in tables and "thread_id" in _table_columns(conn, "scheduled_tasks"):
+        for (tid,) in conn.execute(
+            "SELECT thread_id FROM scheduled_tasks WHERE thread_id IS NOT NULL AND thread_id != ''"
+        ):
+            if isinstance(tid, str) and tid:
+                scheduled_tids.add(tid)
+
+    subagent_child_tids: set[str] = set()
+    subagent_provider_tids: set[str] = set()
+    if "orchestration_v2_projection_subagents" in tables:
+        sub_cols = _table_columns(conn, "orchestration_v2_projection_subagents")
+        child_expr = "child_thread_id" if "child_thread_id" in sub_cols else "NULL"
+        pt_expr = "provider_thread_id" if "provider_thread_id" in sub_cols else "NULL"
+        for child_tid, ptid in conn.execute(
+            f"SELECT {child_expr}, {pt_expr} FROM orchestration_v2_projection_subagents"  # noqa: S608
+        ):
+            if isinstance(child_tid, str) and child_tid:
+                subagent_child_tids.add(child_tid)
+            if isinstance(ptid, str) and ptid:
+                subagent_provider_tids.add(ptid)
+
+    human_intervened = _t3_v2_human_intervened(conn, tables)
+
+    cols = _table_columns(conn, "orchestration_v2_projection_threads")
+    if "thread_id" not in cols:
+        return []
+    proj_expr = "project_id" if "project_id" in cols else "NULL"
+    payload_expr = "payload_json" if "payload_json" in cols else "NULL"
+    excluded_tids: set[str] = set(subagent_child_tids)
+    kept: dict[str, tuple[str | None, str | None]] = {}
+    for tid, proj_id, payload_raw in conn.execute(
+        f"SELECT thread_id, {proj_expr}, {payload_expr} FROM orchestration_v2_projection_threads"  # noqa: S608
+    ):
+        if not isinstance(tid, str) or not tid:
+            continue
+        payload = parse_json_object(payload_raw) if isinstance(payload_raw, str) else {}
+        payload = payload or {}
+        created_by = str(payload.get("createdBy") or "").strip().lower()
+        parent_tid = payload.get("parentThreadId")
+        is_automated = (
+            tid.startswith(DELEGATED_THREAD_PREFIX)
+            or created_by in _NON_USER_MARKERS
+            or (isinstance(parent_tid, str) and bool(parent_tid.strip()))
+            or tid in scheduled_tids
+        )
+        if tid in subagent_child_tids or (is_automated and tid not in human_intervened):
+            excluded_tids.add(tid)
+            continue
+        cwd_val = payload.get("worktreePath")
+        cwd = cwd_val if isinstance(cwd_val, str) and cwd_val else None
+        if cwd is None and isinstance(proj_id, str):
+            cwd = project_cwds.get(proj_id)
+        kept[tid] = (created_by if created_by in _USER_MARKERS else None, cwd)
+
+    threads_with_native = _t3_v2_native_exclusions(
+        conn, tables, excluded_tids, subagent_provider_tids, excluded_ids
+    )
+    if "orchestration_v2_projection_messages" not in tables:
+        return []
+    msg_cols = _table_columns(conn, "orchestration_v2_projection_messages")
+    ts_col = _first_col(msg_cols, ("created_at", "timestamp", "updated_at"))
+    if (
+        ts_col is None
+        or "thread_id" not in msg_cols
+        or "role" not in msg_cols
+        or "payload_json" not in msg_cols
+    ):
+        return []
+
+    ctx = _ScanCtx(day, start_day, local_tz, set(), set())
+    per_thread: dict[str, tuple[bool, datetime]] = {}
+    for tid, raw_ts, payload_raw in conn.execute(
+        f"SELECT thread_id, {ts_col}, payload_json "  # noqa: S608
+        "FROM orchestration_v2_projection_messages WHERE lower(role) = 'user'"
+    ):
+        if not isinstance(tid, str) or tid not in kept or tid in threads_with_native:
+            continue
+        if (moment := ctx.on_day(_parse_ts(raw_ts))) is None:
+            continue
+        payload = parse_json_object(payload_raw) if isinstance(payload_raw, str) else None
+        if payload is None or payload.get("scheduledTaskId"):
+            continue
+        created_by = str(payload.get("createdBy") or "").strip().lower()
+        if created_by in _NON_USER_MARKERS:
+            continue
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip() or _is_t3_automated(text):
+            continue
+        is_user = created_by in _USER_MARKERS or (not created_by and kept[tid][0] in _USER_MARKERS)
+        prev = per_thread.get(tid)
+        per_thread[tid] = (
+            (prev[0] or is_user, _newer(prev[1], moment)) if prev else (is_user, moment)
+        )
+    return [
+        ctx.item(
+            f"t3:{tid}",
+            db_path,
+            "t3",
+            "user" if has_user else "unknown",
+            latest,
+            thread_id=tid,
+            table="orchestration_v2_projection_messages",
+            cwd=kept[tid][1],
+        )
+        for tid, (has_user, latest) in per_thread.items()
+    ]
 
 
 def _load_t3_project_cwds(conn: sqlite3.Connection, tables: set[str]) -> dict[str, str]:
@@ -1075,7 +1293,8 @@ def _inspect_claude_file(
         msg = object_dict(event.get("message"))
         if msg and msg.get("role") not in (None, "user"):
             continue
-        if _has_text_content(msg.get("content")):
+        user_text = _blocks_text(msg.get("content"), _TEXT_KINDS)
+        if user_text.strip() and not _is_t3_automated(user_text):
             latest = _newer(latest, moment)
     if latest is None or ctx.is_excluded(provider, session_id):
         return None
@@ -1173,6 +1392,7 @@ def _inspect_codex_file(path: Path, ctx: _ScanCtx) -> dict[str, object] | None:
             and (moment := ctx.on_day(_parse_ts(event.get("timestamp")))) is not None
             and isinstance(msg := payload.get("message"), str)
             and msg.strip()
+            and not _is_t3_automated(msg)
         ):
             latest = _newer(latest, moment)
     if latest is None or ctx.is_excluded("codex", session_id):
@@ -1617,3 +1837,816 @@ def _scan_zcode_db(db_path: Path, ctx: _ScanCtx) -> list[dict[str, object]]:
     except (OSError, sqlite3.Error):
         return []
     return out
+
+
+# ---------------------------------------------------------------------------
+# Message-level incremental slicing (ADR-0154 §1)
+# ---------------------------------------------------------------------------
+#
+# `extract_session_delta(source, watermark, window_start)` re-reads one discovered session and
+# returns only the turns after the logical watermark (UTC time + content hash of the last
+# processed record, or Grok `prompt_index`), plus at most one prior question/answer as
+# non-citable context. It never falls back to the whole session: an unreadable, undecompressable
+# or boundary-less source comes back `unsliceable` so the caller can report and skip it. Strictly
+# read-only, like the discovery above.
+
+type SliceStatus = Literal["ok", "empty", "unsliceable"]
+type TurnRole = Literal["USER", "AGENT"]
+
+_USER_TURN_CHARS = 4_000
+_AGENT_TURN_CHARS = 2_000
+_TOOL_TURN_CHARS = 300
+_CONTEXT_TURN_CHARS = 600
+_PASTE_CHARS = 300
+_INJECTED_BLOCK = re.compile(
+    r"<(SYSTEM_MESSAGE|system-reminder|environment_context|user_instructions|INSTRUCTIONS"
+    r"|permissions)\b[^>]*>.*?</\1>",
+    re.S,
+)
+_INJECTED_OPEN = re.compile(
+    r"<(SYSTEM_MESSAGE|system-reminder|environment_context|user_instructions|INSTRUCTIONS"
+    r"|permissions)\b[^>]*>",
+)
+_AGN_BLOCK = re.compile(r"<!-- AGENTNAVE:([A-Z_]+):START -->.*?<!-- AGENTNAVE:\1:END -->", re.S)
+_AGN_OPEN = re.compile(r"<!-- AGENTNAVE:[A-Z_]+:START -->")
+_PASTED = re.compile(r"<pasted_content\b[^>]*>(.*?)</pasted_content\b[^>]*>", re.S)
+_USER_REQUEST = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.S)
+_TAG_LIKE_LINE = re.compile(r"^(\[|<|===|---)")
+
+
+@dataclass(frozen=True, slots=True)
+class Watermark:
+    """Logical cursor of the last processed record of one session (never a byte offset)."""
+
+    time: str | None = None
+    hash: str | None = None
+    index: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    """One cleaned conversation turn; `pasted` means the user text was only pasted material."""
+
+    role: TurnRole
+    text: str
+    time: datetime | None
+    hash: str
+    index: int | None = None
+    pasted: bool = False
+    trimmed: bool = False
+    verified_user: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class SessionDelta:
+    """Turns after the watermark and the end cursor to advance to once they are settled.
+
+    `status` is `"ok"` (new user turns to dream), `"empty"` (nothing to dream; when the session
+    had no watermark yet `last_*` carries a baseline to record) or `"unsliceable"` (report and
+    skip, never retried as a full re-read).
+    """
+
+    status: SliceStatus
+    reason: str = ""
+    context: tuple[Turn, ...] = ()
+    turns: tuple[Turn, ...] = ()
+    last_time: str | None = None
+    last_hash: str | None = None
+    last_index: int | None = None
+    last_activity: str | None = None
+    skipped_lines: int = 0
+    truncated: bool = False
+
+    @property
+    def end(self) -> Watermark | None:
+        if self.last_hash is None and self.last_time is None and self.last_index is None:
+            return None
+        return Watermark(self.last_time, self.last_hash, self.last_index)
+
+    def limited(self, max_chars: int) -> SessionDelta:
+        """Keep whole leading turns within `max_chars` (at least one); the rest waits for the
+        next run because the end cursor moves to the last kept turn."""
+        kept: list[Turn] = []
+        used = 0
+        for turn in self.turns:
+            if kept and used + len(turn.text) > max_chars:
+                break
+            kept.append(turn)
+            used += len(turn.text)
+        if len(kept) == len(self.turns):
+            return self
+        last = kept[-1]
+        return SessionDelta(
+            status=self.status,
+            reason=self.reason,
+            context=self.context,
+            turns=tuple(kept),
+            last_time=_utc_iso(last.time),
+            last_hash=last.hash,
+            last_index=last.index,
+            last_activity=_utc_iso(last.time) or self.last_activity,
+            skipped_lines=self.skipped_lines,
+            truncated=True,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RefInfo:
+    """One citable block of a rendered slice."""
+
+    session: str
+    role: TurnRole
+    user_block: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedSession:
+    text: str
+    refs: dict[str, RefInfo]
+
+
+def _utc_iso(moment: datetime | None) -> str | None:
+    if moment is None:
+        return None
+    return moment.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _record_hash(obj: object) -> str:
+    raw = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _cap(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit].rstrip() + "…（截断）"
+
+
+def _escape_tag_lines(text: str) -> str:
+    return "\n".join(
+        " " + line if _TAG_LIKE_LINE.match(line) else line for line in text.splitlines()
+    )
+
+
+def _strip_injected(text: str) -> str:
+    cleaned = _AGN_BLOCK.sub("", _INJECTED_BLOCK.sub("", text))
+    for pattern in (_INJECTED_OPEN, _AGN_OPEN):
+        if (match := pattern.search(cleaned)) is not None:
+            cleaned = cleaned[: match.start()]
+    return cleaned.strip()
+
+
+def _clean_user_text(text: str) -> tuple[str, bool, bool]:
+    """Strip injected shells and mark pasted material; returns `(text, only_pasted, paste_trimmed)`."""
+    cleaned = _strip_injected(text)
+    own = _PASTED.sub("", cleaned).strip()
+    paste_trimmed = False
+
+    def _replace_paste(match: re.Match[str]) -> str:
+        nonlocal paste_trimmed
+        body = match[1].strip()
+        if len(body) > _PASTE_CHARS:
+            paste_trimmed = True
+        return f"\n〔粘贴内容，不是用户原话：{_cap(body, _PASTE_CHARS)}〕\n"
+
+    marked = _PASTED.sub(_replace_paste, cleaned).strip()
+    return marked, not own and bool(marked), paste_trimmed
+
+
+def _make_turn(
+    role: TurnRole,
+    raw_text: str,
+    moment: datetime | None,
+    record_hash: str,
+    *,
+    index: int | None = None,
+    tool: bool = False,
+    verified_user: bool = True,
+) -> Turn | None:
+    if role == "USER":
+        text, pasted, paste_trimmed = _clean_user_text(raw_text)
+        limit = _USER_TURN_CHARS
+    else:
+        text, pasted, paste_trimmed = _strip_injected(raw_text), False, False
+        limit = _TOOL_TURN_CHARS if tool else _AGENT_TURN_CHARS
+        if tool and text:
+            text = f"〔工具输出〕{text}"
+    if not text:
+        return None
+    trimmed = role == "USER" and (len(text) > limit or paste_trimmed)
+    return Turn(role, _cap(text, limit), moment, record_hash, index, pasted, trimmed, verified_user)
+
+
+def _blocks_text(content: object, kinds: frozenset[str]) -> str:
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for block in cast(list[object], content):
+        item = object_dict(block)
+        if item.get("type") in kinds and isinstance(text := item.get("text"), str):
+            parts.append(text)
+    return "\n".join(parts)
+
+
+_TEXT_KINDS = frozenset({"text", "input_text", "output_text"})
+
+
+def _tool_result_text(content: object) -> str:
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for block in cast(list[object], content):
+        item = object_dict(block)
+        if item.get("type") != "tool_result":
+            continue
+        inner = item.get("content")
+        parts.append(inner if isinstance(inner, str) else _blocks_text(inner, _TEXT_KINDS))
+    return "\n".join(part for part in parts if part.strip())
+
+
+def _any_text(data: Mapping[str, object]) -> str:
+    for key in ("text", "content", "message", "parts"):
+        value = data.get(key)
+        text = _blocks_text(value, _TEXT_KINDS)
+        if text.strip():
+            return text
+    return ""
+
+
+type _Events = list[tuple[dict[str, object], str]]
+
+
+def _read_events(path: Path) -> tuple[_Events, int] | None:
+    """Parse JSONL records with their hashes; half-written or oversized lines are skipped and
+    counted, so a slice ends at the last record that parsed completely."""
+    events: _Events = []
+    skipped = 0
+
+    def take(raw_line: bytes) -> None:
+        nonlocal skipped
+        if not raw_line.strip():
+            return
+        if len(raw_line) > _MAX_LINE_BYTES:
+            skipped += 1
+            return
+        obj = parse_json_object(raw_line.decode("utf-8", "replace"))
+        if obj is None:
+            skipped += 1
+            return
+        events.append((obj, _record_hash(obj)))
+
+    if path.suffix in {".zst", ".zstd"}:
+        data = _decompress_zstd(path)
+        if data is None:
+            return None
+        for raw_line in data.split(b"\n"):
+            take(raw_line)
+        return events, skipped
+    try:
+        with path.open("rb") as handle:
+            for raw_line in handle:
+                take(raw_line)
+    except OSError:
+        return None
+    return events, skipped
+
+
+def _flag(event: Mapping[str, object], *keys: str) -> bool:
+    return any(event.get(key) is True for key in keys)
+
+
+def _claude_turns(events: _Events) -> list[Turn]:
+    turns: list[Turn] = []
+    for event, digest in events:
+        kind = event.get("type")
+        if kind not in ("user", "assistant") or _flag(
+            event, "isMeta", "isSidechain", "isCompactSummary", "isSynthetic"
+        ):
+            continue
+        if kind == "user" and (
+            event.get("parent_tool_use_id") is not None
+            or str(event.get("origin") or event.get("source") or "").strip().lower()
+            in _NON_USER_MARKERS
+        ):
+            continue
+        msg = object_dict(event.get("message"))
+        if kind == "user" and msg.get("role") not in (None, "user"):
+            continue
+        content = msg.get("content")
+        moment = _parse_ts(event.get("timestamp"))
+        turn: Turn | None
+        if kind == "user":
+            raw_user = _blocks_text(content, _TEXT_KINDS)
+            turn = (
+                None if _is_t3_automated(raw_user) else _make_turn("USER", raw_user, moment, digest)
+            )
+            if turn is None and not _is_t3_automated(raw_user):
+                tool = _tool_result_text(content)
+                turn = _make_turn("AGENT", tool, moment, digest, tool=True)
+        else:
+            turn = _make_turn("AGENT", _blocks_text(content, _TEXT_KINDS), moment, digest)
+        if turn is not None:
+            turns.append(turn)
+    return turns
+
+
+def _codex_user_text(content: object) -> str:
+    if isinstance(content, str):
+        return "" if content.strip().startswith(_CODEX_INJECTED_PREFIXES) else content
+    parts: list[str] = []
+    if isinstance(content, list):
+        for block in cast(list[object], content):
+            item = object_dict(block)
+            text = item.get("text")
+            if (
+                item.get("type") in _TEXT_KINDS
+                and isinstance(text, str)
+                and not text.strip().startswith(_CODEX_INJECTED_PREFIXES)
+            ):
+                parts.append(text)
+    return "\n".join(parts)
+
+
+def _codex_turns(events: _Events) -> list[Turn]:
+    turns: list[Turn] = []
+    fallback: list[Turn] = []
+    for event, digest in events:
+        payload = object_dict(event.get("payload"))
+        moment = _parse_ts(event.get("timestamp"))
+        kind, ptype = event.get("type"), payload.get("type")
+        turn: Turn | None = None
+        if kind == "response_item" and ptype == "message":
+            role = payload.get("role")
+            if role == "user":
+                turn = _make_turn("USER", _codex_user_text(payload.get("content")), moment, digest)
+            elif role == "assistant":
+                text = _blocks_text(payload.get("content"), _TEXT_KINDS)
+                turn = _make_turn("AGENT", text, moment, digest)
+        elif kind == "response_item" and ptype == "function_call_output":
+            output = payload.get("output")
+            text = output if isinstance(output, str) else _any_text(object_dict(output))
+            turn = _make_turn("AGENT", text, moment, digest, tool=True)
+        elif kind == "event_msg" and ptype in ("user_message", "agent_message"):
+            msg = payload.get("message")
+            if isinstance(msg, str):
+                who: TurnRole = "USER" if ptype == "user_message" else "AGENT"
+                if who == "USER" and _is_t3_automated(msg):
+                    continue
+                if (alt := _make_turn(who, msg, moment, digest)) is not None:
+                    fallback.append(alt)
+        if turn is not None:
+            turns.append(turn)
+    return turns if any(t.role == "USER" for t in turns) else fallback
+
+
+def _agy_turns(events: _Events) -> list[Turn]:
+    turns: list[Turn] = []
+    for event, digest in events:
+        kind = str(event.get("type") or "")
+        content = event.get("content")
+        if not isinstance(content, str):
+            continue
+        moment = _parse_ts(event.get("created_at") or event.get("timestamp"))
+        turn: Turn | None = None
+        if kind == "USER_INPUT":
+            match = _USER_REQUEST.search(content)
+            turn = _make_turn("USER", match[1] if match else content, moment, digest)
+        elif kind.endswith("_RESPONSE") or kind in ("ASSISTANT", "MODEL"):
+            turn = _make_turn("AGENT", content, moment, digest)
+        if turn is not None:
+            turns.append(turn)
+    return turns
+
+
+def _deepseek_turns(events: _Events) -> list[Turn]:
+    turns: list[Turn] = []
+    for event, digest in events:
+        kind = str(event.get("type") or "")
+        data = object_dict(event.get("data"))
+        moment = _parse_ts(event.get("time"))
+        turn: Turn | None = None
+        if kind == "user/message":
+            src = str(object_dict(data.get("source")).get("kind") or "").strip().lower()
+            if src not in _NON_USER_MARKERS:
+                turn = _make_turn("USER", _any_text(data), moment, digest)
+        elif kind.startswith("assistant"):
+            turn = _make_turn("AGENT", _any_text(data), moment, digest)
+        if turn is not None:
+            turns.append(turn)
+    return turns
+
+
+def _buddy_turns(events: _Events) -> list[Turn]:
+    turns: list[Turn] = []
+    for event, digest in events:
+        if event.get("type") != "message" or _flag(event, "isMeta", "isSidechain"):
+            continue
+        role = event.get("role")
+        moment = _parse_ts(event.get("timestamp"))
+        text = _blocks_text(event.get("content"), _TEXT_KINDS)
+        turn = (
+            _make_turn("USER", text, moment, digest)
+            if role == "user"
+            else _make_turn("AGENT", text, moment, digest)
+            if role == "assistant"
+            else None
+        )
+        if turn is not None:
+            turns.append(turn)
+    return turns
+
+
+def _pi_turns(events: _Events) -> list[Turn]:
+    turns: list[Turn] = []
+    for event, digest in events:
+        if event.get("type") != "message":
+            continue
+        msg = object_dict(event.get("message"))
+        role = msg.get("role")
+        moment = _parse_ts(event.get("timestamp"))
+        text = _blocks_text(msg.get("content"), _TEXT_KINDS)
+        turn = (
+            _make_turn("USER", text, moment, digest)
+            if role == "user"
+            else _make_turn("AGENT", text, moment, digest)
+            if role == "assistant"
+            else None
+        )
+        if turn is not None:
+            turns.append(turn)
+    return turns
+
+
+def _grok_turns(events: _Events) -> list[Turn]:
+    turns: list[Turn] = []
+    current: int | None = None
+    for event, digest in events:
+        raw_index = event.get("prompt_index")
+        if isinstance(raw_index, int) and not isinstance(raw_index, bool):
+            current = raw_index
+        kind = event.get("type")
+        moment = _parse_ts(event.get("timestamp") or event.get("created_at"))
+        text = _blocks_text(event.get("content"), _TEXT_KINDS)
+        turn = (
+            _make_turn("USER", text, moment, digest, index=current)
+            if kind == "user"
+            else _make_turn("AGENT", text, moment, digest, index=current)
+            if kind == "assistant"
+            else None
+        )
+        if turn is not None:
+            turns.append(turn)
+    return turns
+
+
+def _row_turn(
+    role_raw: object,
+    text: object,
+    ts: object,
+    key: object,
+    *,
+    verified_user: bool = True,
+) -> Turn | None:
+    if not isinstance(text, str):
+        return None
+    role = str(role_raw or "").strip().lower()
+    moment = _parse_ts(ts)
+    digest = _record_hash([key, role, ts, text])
+    if role == "user":
+        return _make_turn("USER", text, moment, digest, verified_user=verified_user)
+    if role in ("assistant", "agent", "model"):
+        return _make_turn("AGENT", text, moment, digest)
+    return None
+
+
+def _hermes_turns(db_path: Path, session_id: str) -> list[Turn] | None:
+    with closing(_open_sqlite_ro(db_path)) as conn:
+        cols = _table_columns(conn, "messages")
+        text_col = _first_col(cols, ("content", "text", "body"))
+        ts_col = _first_col(cols, ("timestamp", "created_at")) or "NULL"
+        if text_col is None or "role" not in cols:
+            return None
+        active = "AND active = 1" if "active" in cols else ""
+        sql = (
+            f"SELECT rowid, role, {text_col}, {ts_col} FROM messages "  # noqa: S608
+            f"WHERE session_id = ? {active} ORDER BY rowid"
+        )
+        rows = conn.execute(sql, (session_id,)).fetchall()
+    return [t for row in rows if (t := _row_turn(row[1], row[2], row[3], row[0])) is not None]
+
+
+def _zcode_turns(db_path: Path, session_id: str) -> list[Turn] | None:
+    with closing(_open_sqlite_ro(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT rowid, time_created, data FROM message WHERE session_id = ? "
+            "ORDER BY time_created, rowid",
+            (session_id,),
+        ).fetchall()
+    turns: list[Turn] = []
+    for rowid, created, data_raw in rows:
+        data = parse_json_object(data_raw) if isinstance(data_raw, str) else None
+        if data is None:
+            continue
+        origin = str(object_dict(data.get("semantics")).get("origin") or "").strip().lower()
+        role = str(data.get("role") or "").strip().lower()
+        if role == "user" and origin in _NON_USER_MARKERS:
+            continue
+        if (turn := _row_turn(role, _any_text(data), created, rowid)) is not None:
+            turns.append(turn)
+    return turns
+
+
+def _t3_turns(db_path: Path, table: str, thread_id: str) -> list[Turn] | None:
+    with closing(_open_sqlite_ro(db_path)) as conn:
+        if table not in _existing_tables(conn):
+            return None
+        cols = _table_columns(conn, table)
+        ts_col = _first_col(cols, ("created_at", "timestamp", "updated_at"))
+        if ts_col is None or "thread_id" not in cols or "role" not in cols:
+            return None
+        text_col = _first_col(cols, ("text", "content", "body", "message"))
+        if text_col is not None:
+            creator_cols = [
+                c
+                for c in ("created_by", "creator", "author", "sender", "origin", "source", "kind")
+                if c in cols
+            ]
+            select_cols = ", ".join(["rowid", "role", text_col, ts_col, *creator_cols])
+            sql = (
+                f"SELECT {select_cols} FROM {table} "  # noqa: S608
+                f"WHERE thread_id = ? ORDER BY {ts_col}, rowid"
+            )
+            rows = conn.execute(sql, (thread_id,)).fetchall()
+            out: list[Turn] = []
+            for row in rows:
+                rowid, role, text, raw_ts = row[0], row[1], row[2], row[3]
+                verified_user = True
+                if isinstance(role, str) and role.strip().lower() == "user":
+                    creators = [
+                        str(v).strip().lower() for v in row[4:] if v is not None and str(v).strip()
+                    ]
+                    if any(val in _NON_USER_MARKERS for val in creators):
+                        continue
+                    if isinstance(text, str) and _is_t3_automated(text):
+                        continue
+                    verified_user = any(val in _USER_MARKERS for val in creators)
+                if (
+                    t := _row_turn(role, text, raw_ts, rowid, verified_user=verified_user)
+                ) is not None:
+                    out.append(t)
+            return out
+        if "payload_json" not in cols:
+            return None
+        sql = (
+            f"SELECT rowid, role, payload_json, {ts_col} FROM {table} "  # noqa: S608
+            f"WHERE thread_id = ? ORDER BY {ts_col}, rowid"
+        )
+        rows = conn.execute(sql, (thread_id,)).fetchall()
+    turns: list[Turn] = []
+    for rowid, role, payload_raw, raw_ts in rows:
+        payload = parse_json_object(payload_raw) if isinstance(payload_raw, str) else None
+        if payload is None:
+            continue
+        role_str = str(role or "").strip().lower()
+        verified_user = True
+        if role_str == "user":
+            if payload.get("scheduledTaskId"):
+                continue
+            created_by = str(payload.get("createdBy") or "").strip().lower()
+            if created_by in _NON_USER_MARKERS:
+                continue
+            verified_user = created_by in _USER_MARKERS
+        text = payload.get("text")
+        if role_str == "user" and isinstance(text, str) and _is_t3_automated(text):
+            continue
+        if (t := _row_turn(role, text, raw_ts, rowid, verified_user=verified_user)) is not None:
+            turns.append(t)
+    return turns
+
+
+def _bot_room_turns(db_path: Path, conversation_id: str) -> list[Turn] | None:
+    with closing(_open_sqlite_ro(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT position, body FROM entries WHERE conversation_id = ? ORDER BY position ASC",
+            (conversation_id,),
+        ).fetchall()
+    turns: list[Turn] = []
+    for position, body_raw in rows:
+        entry = parse_json_object(body_raw) if isinstance(body_raw, str) else None
+        if entry is None or entry.get("forward_id") is not None:
+            continue
+        kind = entry.get("kind")
+        role = (
+            "user"
+            if kind == "task" and entry.get("seat") is None
+            else "assistant"
+            if kind == "answer"
+            else ""
+        )
+        turn = _row_turn(role, entry.get("text"), entry.get("time"), position)
+        if turn is not None:
+            turns.append(turn)
+    return turns
+
+
+_JSONL_READERS: dict[str, Callable[[_Events], list[Turn]]] = {
+    "claude": _claude_turns,
+    "claude-desktop": _claude_turns,
+    "codex": _codex_turns,
+    "antigravity": _agy_turns,
+    "deepseek": _deepseek_turns,
+    "codebuddy": _buddy_turns,
+    "workbuddy": _buddy_turns,
+    "pi": _pi_turns,
+    "grok": _grok_turns,
+}
+
+
+def _read_turns(source: Mapping[str, object]) -> tuple[list[Turn], int] | None:
+    provider = str(source.get("provider") or "")
+    raw_path = source.get("path")
+    if not isinstance(raw_path, str) or not raw_path:
+        return None
+    path = Path(raw_path)
+    if (reader := _JSONL_READERS.get(provider)) is not None:
+        parsed = _read_events(path)
+        return None if parsed is None else (reader(parsed[0]), parsed[1])
+    key_name = {
+        "hermes": "session_id",
+        "zcode": "session_id",
+        "t3": "thread_id",
+        "bot-room": "conversation_id",
+    }.get(provider)
+    key = source.get(key_name) if key_name else None
+    if not isinstance(key, str) or not key or not path.is_file():
+        return None
+    try:
+        if provider == "hermes":
+            turns = _hermes_turns(path, key)
+        elif provider == "zcode":
+            turns = _zcode_turns(path, key)
+        elif provider == "t3":
+            table = source.get("table")
+            turns = _t3_turns(path, table, key) if isinstance(table, str) else None
+        else:
+            turns = _bot_room_turns(path, key)
+    except (OSError, sqlite3.Error):
+        return None
+    return None if turns is None else (turns, 0)
+
+
+def _effective_times(turns: Sequence[Turn]) -> list[datetime | None]:
+    out: list[datetime | None] = []
+    current: datetime | None = None
+    for turn in turns:
+        current = turn.time or current
+        out.append(current)
+    return out
+
+
+def _locate_cut(
+    turns: Sequence[Turn], watermark: Watermark | None, window_start: datetime
+) -> int | None:
+    """Index of the first new turn; `None` when the boundary cannot be proven."""
+    times = _effective_times(turns)
+    if watermark is not None:
+        if watermark.index is not None and any(t.index is not None for t in turns):
+            return next(
+                (
+                    i
+                    for i, t in enumerate(turns)
+                    if t.index is not None and t.index > watermark.index
+                ),
+                len(turns),
+            )
+        if watermark.hash is not None:
+            hits = [i for i, t in enumerate(turns) if t.hash == watermark.hash]
+            if hits:
+                return hits[-1] + 1
+        mark = _parse_ts(watermark.time)
+        if mark is None:
+            return None
+        if all(moment is None for moment in times):
+            # v1-migrated index-only session (e.g. Grok): conservatively anchor at current end
+            # so `last_index` is established without re-reading pre-migration turns.
+            if (
+                watermark.index is None
+                and watermark.hash is None
+                and any(t.index is not None for t in turns)
+            ):
+                return len(turns)
+            return None
+        return next(
+            (i for i, m in enumerate(times) if m is not None and m > mark),
+            len(turns),
+        )
+    if all(moment is None for moment in times):
+        return len(turns)
+    return next(
+        (i for i, m in enumerate(times) if m is not None and m >= window_start),
+        len(turns),
+    )
+
+
+def _prior_exchange(turns: Sequence[Turn], cut: int) -> tuple[Turn, ...]:
+    """The last user question before the watermark and the first answer to it."""
+    users = [i for i in range(cut) if turns[i].role == "USER"]
+    if not users:
+        return ()
+    question = turns[users[-1]]
+    answer = next((turns[j] for j in range(users[-1] + 1, cut) if turns[j].role == "AGENT"), None)
+    picked = (question,) if answer is None else (question, answer)
+    return tuple(
+        Turn(t.role, _cap(t.text, _CONTEXT_TURN_CHARS), t.time, t.hash, t.index, t.pasted)
+        for t in picked
+    )
+
+
+def extract_session_delta(
+    source: Mapping[str, object], watermark: Watermark | None, window_start: datetime
+) -> SessionDelta:
+    """Slice the turns after `watermark` (or from `window_start` when there is none).
+
+    Args:
+        source: One item from `dream_sources()` (provider, path and locator fields).
+        watermark: The session's last processed cursor, or `None` for a first sighting.
+        window_start: Discovery window start; the cut for sessions without a watermark.
+    """
+    read = _read_turns(source)
+    if read is None:
+        reason = (
+            "只有文件修改时间兜底，无法证明增量边界"
+            if source.get("time_source") == "mtime"
+            else "会话无法读取或解压"
+        )
+        return SessionDelta("unsliceable", reason=reason)
+    turns, skipped = read
+    if skipped > 0:
+        return SessionDelta(
+            "unsliceable", reason="存在损坏或超限行，暂不推进水位", skipped_lines=skipped
+        )
+    if not turns:
+        return SessionDelta("empty", reason="没有可读消息", skipped_lines=skipped)
+    cut = _locate_cut(turns, watermark, window_start)
+    if cut is None:
+        return SessionDelta(
+            "unsliceable", reason="水位锚点丢失且缺少逐条时间", skipped_lines=skipped
+        )
+    last = turns[-1]
+    last_time = _utc_iso(last.time) or (watermark.time if watermark else None)
+    last_activity = _utc_iso(_effective_times(turns)[-1])
+    new = turns[cut:]
+    if not any(turn.role == "USER" for turn in new):
+        if watermark is None or (watermark.index is None and last.index is not None):
+            return SessionDelta(
+                "empty",
+                reason="首次登记水位，不回看旧消息",
+                last_time=last_time,
+                last_hash=last.hash,
+                last_index=last.index,
+                last_activity=last_activity,
+                skipped_lines=skipped,
+            )
+        return SessionDelta("empty", reason="水位后没有新的用户消息", skipped_lines=skipped)
+    return SessionDelta(
+        "ok",
+        context=_prior_exchange(turns, cut),
+        turns=tuple(new),
+        last_time=last_time,
+        last_hash=last.hash,
+        last_index=last.index,
+        last_activity=last_activity,
+        skipped_lines=skipped,
+        truncated=any(turn.trimmed for turn in new),
+    )
+
+
+def render_session_delta(
+    alias: str, delta: SessionDelta, *, provider: str, provenance: Provenance
+) -> RenderedSession:
+    """Render one slice as plain text with its own numbering space.
+
+    Context turns sit in a `CONTEXT` block that cannot be cited; new turns are numbered
+    `<alias>#1`, `<alias>#2`, ... Lines in message bodies that look like markers are escaped with
+    one leading space. Raw session paths are never rendered.
+    """
+    lines = [
+        f"=== 会话 {alias}（客户端 {provider}，来源 {provenance}，新增 {len(delta.turns)} 条）==="
+    ]
+    if delta.context:
+        lines.append("--- CONTEXT（水位前最近一问一答，只供理解，不可引用）---")
+        for turn in delta.context:
+            lines += [f"[CONTEXT {turn.role}]", _escape_tag_lines(turn.text)]
+        lines.append("--- 新增 ---")
+    refs: dict[str, RefInfo] = {}
+    for number, turn in enumerate(delta.turns, start=1):
+        ref = f"{alias}#{number}"
+        iso = _utc_iso(turn.time)
+        stamp = f" {iso[:16]}Z" if iso is not None else ""
+        note = "（仅粘贴内容）" if turn.pasted else ""
+        lines += [f"[{ref} {turn.role}{stamp}]{note}", _escape_tag_lines(turn.text)]
+        refs[ref] = RefInfo(
+            alias, turn.role, turn.role == "USER" and not turn.pasted and turn.verified_user
+        )
+    lines.append(f"=== {alias} 结束 ===")
+    return RenderedSession("\n".join(lines), refs)

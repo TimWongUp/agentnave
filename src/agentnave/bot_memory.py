@@ -594,10 +594,12 @@ def _recall_scoped(
         ensure_safe_memory_root(base)
     except (OSError, ValueError):
         return
-    for scope, date, item_id, text in recall_scoped(base, project, words):
+    for scope, date, item_id, text, rel_file in recall_scoped(base, project, words):
         item: RecalledMemory = {"scope": scope, "date": date, "text": text}
         if item_id.startswith("f-"):
             item["fact_id"] = item_id
+        if rel_file:
+            item["file"] = rel_file
         yield item
 
 

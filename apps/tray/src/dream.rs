@@ -39,6 +39,7 @@ pub(crate) const AUTO_IDLE_MINUTES: u32 = 30;
 const SAFE_POLL: Duration = Duration::from_secs(30);
 const SAFE_WAIT_MAX: Duration = Duration::from_secs(60 * 60);
 const SAFE_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+const ACTION_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Bumped when dream settings change or a manual run succeeds so a failure cooldown clears right away.
 static SETTINGS_GEN: AtomicU64 = AtomicU64::new(0);
@@ -332,6 +333,7 @@ fn state(app: &AppHandle, root: &Path) -> Value {
         "running": app.state::<BotRuntime>().dreaming(),
         "last": last,
         "last_effective": last_effective,
+        "runs": store::read_audit_runs(root),
         "names": names(root),
         "error": schedule_error.or(runs_error),
     })
@@ -408,7 +410,294 @@ fn run_now(app: &AppHandle, reader: &Reader) -> Response {
     Response::json(&state(app, &root))
 }
 
-/// `GET /app/memory/dream`, `POST /app/memory/dream/settings` and `POST /app/memory/dream/run`.
+/// Validate a relative `.md` page inside `memory_root`, refusing `..`, absolute paths,
+/// hidden segments, symlinks/junctions, and missing files.
+pub(crate) fn resolve_memory_page(memory_root: &Path, page: &str) -> Result<PathBuf, String> {
+    let trimmed = page.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.contains('\\')
+        || trimmed.chars().any(char::is_control)
+        || !trimmed.ends_with(".md")
+    {
+        return Err("页面路径不合法".into());
+    }
+    if !crate::bots::store::plain_dir(memory_root) {
+        return Err("记忆目录不存在".into());
+    }
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts.is_empty()
+        || parts
+            .iter()
+            .any(|seg| seg.is_empty() || *seg == "." || *seg == ".." || seg.starts_with('.'))
+    {
+        return Err("页面路径不合法".into());
+    }
+    let mut current = memory_root.to_path_buf();
+    for (idx, seg) in parts.iter().enumerate() {
+        current = current.join(seg);
+        let is_last = idx + 1 == parts.len();
+        if is_last {
+            if !crate::bots::store::plain_file(&current) {
+                return Err(format!("未找到记忆页：{trimmed}"));
+            }
+        } else if !crate::bots::store::plain_dir(&current) {
+            return Err(format!("未找到记忆页：{trimmed}"));
+        }
+    }
+    let canon_root =
+        std::fs::canonicalize(memory_root).map_err(|_| "无法解析记忆目录".to_owned())?;
+    let canon_target =
+        std::fs::canonicalize(&current).map_err(|_| format!("未找到记忆页：{trimmed}"))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err("页面路径超出记忆目录".into());
+    }
+    Ok(canon_target)
+}
+
+/// Whether `dir` or any ancestor contains an `.obsidian` directory.
+pub(crate) fn has_obsidian_vault(dir: &Path) -> bool {
+    dir.ancestors()
+        .any(|ancestor| crate::bots::store::plain_dir(&ancestor.join(".obsidian")))
+}
+
+fn percent_encode_uri(text: &str) -> String {
+    text.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+/// Build an `obsidian://open?path=<encoded>` URL for an absolute path.
+pub(crate) fn obsidian_open_url(path: &Path) -> String {
+    format!(
+        "obsidian://open?path={}",
+        percent_encode_uri(&path.to_string_lossy())
+    )
+}
+
+fn launch_target(target: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut cmd = std::process::Command::new("open");
+        cmd.arg(target);
+        cmd
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "start", "", target]);
+        cmd
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut command = {
+        let mut cmd = std::process::Command::new("xdg-open");
+        cmd.arg(target);
+        cmd
+    };
+    command
+        .current_dir(crate::temp_dir::usable())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::temp_dir::apply_to_command(&mut command);
+    command.spawn().map_err(|_| "无法打开目标页面".to_owned())?;
+    Ok(())
+}
+
+fn open_page(root: &Path, payload: &Value) -> Response {
+    if crate::PREVIEW {
+        return Response::error(403, "预览版只读：请在正式版里操作");
+    }
+    let Some(page) = payload.get("page").and_then(Value::as_str) else {
+        return Response::error(400, "缺少 page 参数");
+    };
+    let home = dirs::home_dir().unwrap_or_default();
+    let memory_root = crate::memory::effective_root(root, &home);
+    let target = match resolve_memory_page(&memory_root, page) {
+        Ok(target) => target,
+        Err(error) => return Response::error(400, &error),
+    };
+    let canon_root = std::fs::canonicalize(&memory_root).unwrap_or(memory_root);
+    let is_obsidian = has_obsidian_vault(&canon_root);
+    let launch_arg = if is_obsidian {
+        obsidian_open_url(&target)
+    } else {
+        target.to_string_lossy().into_owned()
+    };
+    match launch_target(&launch_arg) {
+        Ok(()) => Response::json(&json!({"ok": true, "obsidian": is_obsidian})),
+        Err(error) => Response::error(500, &error),
+    }
+}
+
+fn adopt_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
+    if crate::PREVIEW {
+        return Response::error(403, "预览版只读：请在正式版里保存改动");
+    }
+    let Some(run_id) = payload
+        .get("run_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Response::error(400, "缺少有效的 run_id");
+    };
+    let Some(proposal_index) = payload.get("proposal_index").and_then(Value::as_u64) else {
+        return Response::error(400, "缺少有效的 proposal_index");
+    };
+    let root = reader.root();
+    if let Some(reason) = crate::update::new_work_blocked(app, root) {
+        return Response::error(409, &reason);
+    }
+    let app_data = app.path().app_data_dir().ok();
+    let tool_dirs = reader.tool_dirs();
+    let result = app.state::<BotRuntime>().call_tool_waiting(
+        root,
+        app_data.as_deref(),
+        tool_dirs.as_ref(),
+        "bot_memory_action",
+        json!({
+            "action": "dream_adopt",
+            "run_id": run_id,
+            "proposal_index": proposal_index,
+        }),
+        ACTION_CALL_TIMEOUT,
+    );
+    match result {
+        Ok(res) => {
+            let home = dirs::home_dir().unwrap_or_default();
+            crate::memory::sync_history_now(root, &home);
+            let mut out = state(app, root);
+            out["result"] = res;
+            Response::json(&out)
+        }
+        Err(CallFailure::Rejected(error) | CallFailure::Unknown(error)) => {
+            Response::error(409, &error)
+        }
+    }
+}
+
+fn dismiss_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
+    if crate::PREVIEW {
+        return Response::error(403, "预览版只读：请在正式版里保存改动");
+    }
+    let Some(run_id) = payload
+        .get("run_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Response::error(400, "缺少有效的 run_id");
+    };
+    let Some(proposal_index) = payload.get("proposal_index").and_then(Value::as_u64) else {
+        return Response::error(400, "缺少有效的 proposal_index");
+    };
+    let root = reader.root();
+    if let Some(reason) = crate::update::new_work_blocked(app, root) {
+        return Response::error(409, &reason);
+    }
+    let app_data = app.path().app_data_dir().ok();
+    let tool_dirs = reader.tool_dirs();
+    let result = app.state::<BotRuntime>().call_tool_waiting(
+        root,
+        app_data.as_deref(),
+        tool_dirs.as_ref(),
+        "bot_memory_action",
+        json!({
+            "action": "dream_dismiss",
+            "run_id": run_id,
+            "proposal_index": proposal_index,
+        }),
+        ACTION_CALL_TIMEOUT,
+    );
+    match result {
+        Ok(res) => {
+            let mut out = state(app, root);
+            out["result"] = res;
+            Response::json(&out)
+        }
+        Err(CallFailure::Rejected(error) | CallFailure::Unknown(error)) => {
+            Response::error(409, &error)
+        }
+    }
+}
+
+fn undo_run(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
+    if crate::PREVIEW {
+        return Response::error(403, "预览版只读：请在正式版里保存改动");
+    }
+    let Some(run_id) = payload
+        .get("run_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Response::error(400, "缺少有效的 run_id");
+    };
+    let applied_index = match payload.get("applied_index") {
+        None | Some(Value::Null) => None,
+        Some(val) => match val.as_u64() {
+            Some(idx) => Some(idx),
+            None => return Response::error(400, "applied_index 必须是非负整数"),
+        },
+    };
+    let proposal_index = match payload.get("proposal_index") {
+        None | Some(Value::Null) => None,
+        Some(val) => match val.as_u64() {
+            Some(idx) => Some(idx),
+            None => return Response::error(400, "proposal_index 必须是非负整数"),
+        },
+    };
+    if applied_index.is_some() && proposal_index.is_some() {
+        return Response::error(400, "applied_index 与 proposal_index 不能同时指定");
+    }
+    let root = reader.root();
+    if let Some(reason) = crate::update::new_work_blocked(app, root) {
+        return Response::error(409, &reason);
+    }
+    let app_data = app.path().app_data_dir().ok();
+    let tool_dirs = reader.tool_dirs();
+    let mut args = json!({
+        "action": "dream_undo",
+        "run_id": run_id,
+    });
+    if let Some(idx) = applied_index {
+        args["applied_index"] = json!(idx);
+    }
+    if let Some(idx) = proposal_index {
+        args["proposal_index"] = json!(idx);
+    }
+    let result = app.state::<BotRuntime>().call_tool_waiting(
+        root,
+        app_data.as_deref(),
+        tool_dirs.as_ref(),
+        "bot_memory_action",
+        args,
+        ACTION_CALL_TIMEOUT,
+    );
+    match result {
+        Ok(res) => {
+            let home = dirs::home_dir().unwrap_or_default();
+            crate::memory::sync_history_now(root, &home);
+            let mut out = state(app, root);
+            out["result"] = res;
+            Response::json(&out)
+        }
+        Err(CallFailure::Rejected(error) | CallFailure::Unknown(error)) => {
+            Response::error(409, &error)
+        }
+    }
+}
+
+/// `GET /app/memory/dream`, `GET /app/memory/dream/runs`, `POST /app/memory/dream/settings`,
+/// `POST /app/memory/dream/run`, `POST /app/memory/dream/adopt`, `POST /app/memory/dream/dismiss`,
+/// `POST /app/memory/dream/undo`, and `POST /app/memory/dream/open`.
 pub(crate) fn request(
     app: &AppHandle,
     reader: &Reader,
@@ -421,6 +710,10 @@ pub(crate) fn request(
     match path {
         "/app/memory/dream" if method == "GET" => Response::json(&state(app, root)),
         "/app/memory/dream" => Response::error(405, "此路由只接受 GET"),
+        "/app/memory/dream/runs" if method == "GET" => {
+            Response::json(&json!({"runs": store::read_audit_runs(root)}))
+        }
+        "/app/memory/dream/runs" => Response::error(405, "此路由只接受 GET"),
         "/app/memory/dream/settings" => response::post(method, action, body, |payload| {
             if crate::PREVIEW {
                 return Response::error(403, "预览版只读：请在正式版里保存改动");
@@ -428,6 +721,18 @@ pub(crate) fn request(
             save_settings(app, root, &payload)
         }),
         "/app/memory/dream/run" => response::action(method, action, || run_now(app, reader)),
+        "/app/memory/dream/adopt" => response::post(method, action, body, |payload| {
+            adopt_proposal(app, reader, &payload)
+        }),
+        "/app/memory/dream/dismiss" => response::post(method, action, body, |payload| {
+            dismiss_proposal(app, reader, &payload)
+        }),
+        "/app/memory/dream/undo" => response::post(method, action, body, |payload| {
+            undo_run(app, reader, &payload)
+        }),
+        "/app/memory/dream/open" => {
+            response::post(method, action, body, |payload| open_page(root, &payload))
+        }
         _ => Response::not_found(),
     }
 }

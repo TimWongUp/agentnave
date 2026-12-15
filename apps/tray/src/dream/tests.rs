@@ -903,3 +903,206 @@ fn background_dream_records_stay_hidden_from_office_and_manage_without_hurting_s
     assert!(usage_ids.contains(&"conv-dream-1"));
     assert!(usage_ids.contains(&"conv-user-1"));
 }
+
+#[test]
+fn read_audit_runs_sorts_newest_first_caps_at_30_skips_bad_and_symlinks_and_strips_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let runs_dir = temp.path().join("dreams").join("runs");
+    std::fs::create_dir_all(&runs_dir).unwrap();
+
+    for idx in 0..35u32 {
+        let day = format!("2026-12-{:02}", (idx % 28) + 1);
+        let at = format!("2026-12-14T{:02}:{:02}:00Z", idx / 60, idx % 60);
+        let rec = json!({
+            "version": 1,
+            "run_id": format!("run-{idx:02}"),
+            "scope": "general",
+            "bot": null,
+            "day": day,
+            "at": at,
+            "status": "completed",
+            "summary": "ok",
+            "digests": [],
+            "applied": [],
+            "unapplied": [],
+            "files": [],
+            "undone": false,
+            "path": "/Users/secret/should-never-leak.jsonl",
+        });
+        std::fs::write(
+            runs_dir.join(format!("run-{idx:02}.json")),
+            serde_json::to_vec(&rec).unwrap(),
+        )
+        .unwrap();
+    }
+    std::fs::write(runs_dir.join("corrupt.json"), "{bad").unwrap();
+    std::fs::write(runs_dir.join("missing-at.json"), r#"{"run_id":"x"}"#).unwrap();
+    #[cfg(unix)]
+    {
+        let outside = temp.path().join("outside.json");
+        std::fs::write(
+            &outside,
+            r#"{"run_id":"linked","at":"2099-01-01T00:00:00Z","scope":"general"}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, runs_dir.join("linked.json")).unwrap();
+    }
+
+    let runs = store::read_audit_runs(temp.path());
+    assert_eq!(runs.len(), 30);
+    assert_eq!(runs[0]["run_id"], "run-34");
+    assert_eq!(runs[29]["run_id"], "run-05");
+    assert!(runs.iter().all(|r| r.get("path").is_none()));
+    assert!(runs.iter().all(|r| r["run_id"] != "linked"));
+}
+
+#[test]
+fn resolve_memory_page_and_obsidian_detection_enforce_boundaries() {
+    let temp = tempfile::tempdir().unwrap();
+    let vault = temp.path().join("Vault");
+    let mem_root = vault.join("agents-memory");
+    std::fs::create_dir_all(mem_root.join("work")).unwrap();
+    std::fs::write(mem_root.join("work.md"), "# Work\n").unwrap();
+    std::fs::write(mem_root.join("work/sub.md"), "# Sub\n").unwrap();
+    std::fs::write(mem_root.join("notes.txt"), "txt").unwrap();
+    std::fs::write(mem_root.join(".hidden.md"), "hidden").unwrap();
+
+    assert!(super::resolve_memory_page(&mem_root, "work.md").is_ok());
+    assert!(super::resolve_memory_page(&mem_root, "work/sub.md").is_ok());
+    for bad in [
+        "",
+        "../outside.md",
+        "/etc/passwd",
+        "work.txt",
+        ".hidden.md",
+        "missing.md",
+        "work\\sub.md",
+    ] {
+        assert!(super::resolve_memory_page(&mem_root, bad).is_err(), "{bad}");
+    }
+    #[cfg(unix)]
+    {
+        let outside = temp.path().join("outside.md");
+        std::fs::write(&outside, "secret").unwrap();
+        std::os::unix::fs::symlink(&outside, mem_root.join("escape.md")).unwrap();
+        assert!(super::resolve_memory_page(&mem_root, "escape.md").is_err());
+    }
+
+    assert!(!super::has_obsidian_vault(&mem_root));
+    std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+    assert!(super::has_obsidian_vault(&mem_root));
+
+    let url = super::obsidian_open_url(&mem_root.join("work.md"));
+    assert!(url.starts_with("obsidian://open?path="));
+    assert!(url.contains("work.md"));
+    assert!(!url.contains(' '));
+}
+
+#[test]
+fn read_audit_runs_retains_older_runs_with_pending_adoptable_proposals() {
+    let temp = tempfile::tempdir().unwrap();
+    let runs_dir = temp.path().join("dreams").join("runs");
+    std::fs::create_dir_all(&runs_dir).unwrap();
+
+    // Write 35 newer runs plus 1 older run that still has an unadopted proposal.
+    for i in 1..=35 {
+        let doc = json!({
+            "version": 1,
+            "run_id": format!("run-{i:02}"),
+            "scope": "general",
+            "bot": null,
+            "day": "2026-12-15",
+            "at": format!("2026-12-15T00:{:02}:00Z", i),
+            "status": "completed",
+            "applied": [],
+            "unapplied": [],
+        });
+        std::fs::write(runs_dir.join(format!("run-{i:02}.json")), doc.to_string()).unwrap();
+    }
+    let pending_old = json!({
+        "version": 1,
+        "run_id": "run-old-pending",
+        "scope": "general",
+        "bot": null,
+        "day": "2026-10-01",
+        "at": "2026-10-01T00:00:00Z",
+        "status": "completed",
+        "applied": [],
+        "unapplied": [{
+            "page": "preferences.md",
+            "action": "add",
+            "new_text": "- [stated] 一直显示直到采纳 [2026-10-01]",
+            "adoptable": true,
+            "adopted": false,
+        }],
+    });
+    std::fs::write(
+        runs_dir.join("run-old-pending.json"),
+        pending_old.to_string(),
+    )
+    .unwrap();
+
+    let runs = store::read_audit_runs(temp.path());
+    assert_eq!(runs.len(), 31);
+    assert_eq!(runs[0]["run_id"], "run-35");
+    assert_eq!(runs[30]["run_id"], "run-old-pending");
+
+    // V16 / M2: An older (>30) run whose resident-page proposal was adopted within 24h stays
+    // visible in the rolling memory list until the 24h regret window expires or it is reverted.
+    let now_us = crate::time_format::timestamp("2026-12-15T12:00:00Z").unwrap();
+    let recent_adopted = json!({
+        "version": 1,
+        "run_id": "run-old-recent-adopt",
+        "scope": "general",
+        "bot": null,
+        "day": "2026-10-02",
+        "at": "2026-10-02T00:00:00Z",
+        "status": "completed",
+        "applied": [],
+        "unapplied": [{
+            "page": "preferences.md",
+            "action": "add",
+            "new_text": "- [stated] 刚采纳进滚动记忆 [2026-10-02]",
+            "adoptable": true,
+            "adopted": true,
+            "adopted_at": "2026-12-15T06:00:00Z",
+        }],
+    });
+    let expired_adopted = json!({
+        "version": 1,
+        "run_id": "run-old-expired-adopt",
+        "scope": "general",
+        "bot": null,
+        "day": "2026-10-03",
+        "at": "2026-10-03T00:00:00Z",
+        "status": "completed",
+        "applied": [],
+        "unapplied": [{
+            "page": "preferences.md",
+            "action": "add",
+            "new_text": "- [stated] 已过24小时 [2026-10-03]",
+            "adoptable": true,
+            "adopted": true,
+            "adopted_at": "2026-12-13T00:00:00Z",
+        }],
+    });
+    std::fs::write(
+        runs_dir.join("run-old-recent-adopt.json"),
+        recent_adopted.to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        runs_dir.join("run-old-expired-adopt.json"),
+        expired_adopted.to_string(),
+    )
+    .unwrap();
+
+    let runs_at = store::read_audit_runs_at(temp.path(), now_us);
+    let ids: Vec<&str> = runs_at
+        .iter()
+        .filter_map(|r| r["run_id"].as_str())
+        .collect();
+    assert!(ids.contains(&"run-old-pending"));
+    assert!(ids.contains(&"run-old-recent-adopt"));
+    assert!(!ids.contains(&"run-old-expired-adopt"));
+}

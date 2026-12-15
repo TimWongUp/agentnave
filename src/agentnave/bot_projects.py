@@ -3,8 +3,9 @@
 Layout inside a specialist home `<root>/<id>/`:
 
 - `PERSONA.md`: the user's persona, loaded for every task.
-- `methods.md`: methods verified as reusable across projects, the only experience a new project
-  gets. Lines: `- [YYYY-MM-DD] [m-xxxxxxxx] [from:<project>/<fact>,...] [evidence:<ref>] text`.
+- `methods.md`: reusable cross-project methods, the only experience a new project gets.
+  Supports natural Markdown (`## <section>` and `- text [YYYY-MM-DD]`) as well as legacy
+  lines (`- [YYYY-MM-DD] [m-xxxxxxxx] [from:<project>/<fact>,...] [evidence:<ref>] text`).
 - `projects/<key>/PROJECT.json`: the verifiable Git common-dir identity behind `<key>`.
 - `projects/<key>/logs/YYYY-MM.md`: work observations of that project only. Lines:
   `- [YYYY-MM-DD] [f-xxxxxxxx] [src:<source>] text`.
@@ -26,7 +27,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Literal, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 from uuid import uuid4
 
 from agentnave.bot_memory import (
@@ -53,6 +54,8 @@ _METHOD = re.compile(
     r"- \[(\d{4}-\d{2}-\d{2})\] \[(m-[0-9a-f]{8})\] \[from:([^\]\s]+)\] "
     r"\[evidence:([^\]\s]+)\] (.+)"
 )
+_TRAILING_DATE = re.compile(r"^(.*?)\s+\[(\d{4}-\d{2}-\d{2})\]$")
+_METHOD_INDEX_LINE = re.compile(r"^\s*-\s+(methods/[a-z0-9][a-z0-9-]{0,63}\.md(?:\s+—|\s*$).*)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +81,8 @@ class Method(TypedDict):
     sources: list[str]
     evidence: str
     text: str
+    section: str
+    file: NotRequired[str]
 
 
 class ProjectInfo(TypedDict):
@@ -176,19 +181,61 @@ def _parse_observations(body: str, path: Path) -> list[Observation]:
     return found
 
 
-def _parse_methods(body: str) -> list[Method]:
+def _parse_methods(body: str, *, rel_file: str | None = None) -> list[Method]:
     found: list[Method] = []
-    for line in body.splitlines():
-        if match := _METHOD.fullmatch(line.rstrip("\r")):
-            found.append(
-                {
-                    "date": match[1],
-                    "method_id": match[2],
-                    "sources": match[3].split(","),
-                    "evidence": match[4],
-                    "text": match[5],
-                }
-            )
+    section = ""
+    raw_lines = body.splitlines()
+    start = 0
+    if len(raw_lines) >= 2 and raw_lines[0].rstrip("\r").strip() == "---":
+        for idx in range(1, len(raw_lines)):
+            if raw_lines[idx].rstrip("\r").strip() == "---":
+                start = idx + 1
+                break
+    for raw_line in raw_lines[start:]:
+        line = raw_line.rstrip("\r")
+        if line.startswith("## "):
+            section = line[3:].strip()
+            continue
+        if line.startswith("# "):
+            section = ""
+            continue
+        if _METHOD_INDEX_LINE.match(line):
+            continue
+        if match := _METHOD.fullmatch(line):
+            entry: Method = {
+                "date": match[1],
+                "method_id": match[2],
+                "sources": match[3].split(","),
+                "evidence": match[4],
+                "text": match[5],
+                "section": section,
+            }
+            if rel_file is not None:
+                entry["file"] = rel_file
+            found.append(entry)
+            continue
+        if line.startswith("- "):
+            content = line[2:].strip()
+            if not content:
+                continue
+            date_str = ""
+            if date_match := _TRAILING_DATE.fullmatch(content):
+                text_body = date_match[1].strip()
+                if not text_body:
+                    continue
+                content = text_body
+                date_str = date_match[2]
+            entry = {
+                "date": date_str,
+                "method_id": "",
+                "sources": [],
+                "evidence": "",
+                "text": content,
+                "section": section,
+            }
+            if rel_file is not None:
+                entry["file"] = rel_file
+            found.append(entry)
     return found
 
 
@@ -235,13 +282,18 @@ def methods_fingerprint(bot: BotConfig) -> str:
 
 
 def read_methods(bot: BotConfig) -> tuple[str, list[Method]]:
-    """The verified cross-project methods and the fingerprint a later write must quote."""
+    """The cross-project methods (including one-level `methods/*.md`) and the `methods.md`
+    fingerprint a later write must quote."""
+    home = bot.local_dir()
     try:
-        path = resolve_within_dir(bot.local_dir(), METHODS_FILE)
+        path = resolve_within_dir(home, METHODS_FILE)
     except ValueError:
         return hashlib.sha256(b"").hexdigest(), []
     raw = _read(path) or b""
-    return hashlib.sha256(raw).hexdigest(), _parse_methods(raw.decode("utf-8", "ignore"))
+    methods = _parse_methods(raw.decode("utf-8", "ignore"))
+    for sub_path in _method_subpage_files(home):
+        methods.extend(_parse_methods(_text(sub_path), rel_file=f"methods/{sub_path.name}"))
+    return hashlib.sha256(raw).hexdigest(), methods
 
 
 def recent_project_text(bot: BotConfig, key: str, limit: int) -> str:
@@ -257,16 +309,54 @@ def recent_project_text(bot: BotConfig, key: str, limit: int) -> str:
     return "\n".join(reversed(lines))
 
 
+def _methods_index_lines(bot: BotConfig) -> list[str]:
+    try:
+        raw = _text(resolve_within_dir(bot.local_dir(), METHODS_FILE))
+    except (OSError, ValueError):
+        return []
+    return [
+        f"- {match[1].strip()}"
+        for line in raw.splitlines()
+        if (match := _METHOD_INDEX_LINE.match(line.rstrip("\r")))
+    ]
+
+
 def methods_text(bot: BotConfig, limit: int) -> str:
-    _, methods = read_methods(bot)
+    _, all_methods = read_methods(bot)
+    methods = [item for item in all_methods if not item.get("file")]
+    index_lines = _methods_index_lines(bot)
+    index_block: list[str] = ["## 子页目录", *index_lines] if index_lines else []
+    index_bytes = sum(len(row.encode("utf-8")) + 1 for row in index_block)
+
     lines: list[str] = []
     size = 0
+    current_section = ""
+    principle_budget = max(0, limit - index_bytes)
     for item in methods:
-        line = f"- [{item['date']}] [{item['method_id']}] {item['text']}"
-        size += len(line.encode("utf-8")) + 1
-        if size > limit:
+        section = item.get("section", "")
+        heading = f"## {section}" if section and section != current_section else None
+        suffix = f" [{item['date']}]" if item["date"] else ""
+        line = f"- {item['text']}{suffix}"
+        added_size = (
+            (len(heading.encode("utf-8")) + 1 if heading else 0) + len(line.encode("utf-8")) + 1
+        )
+        if size + added_size > principle_budget:
             break
+        if heading is not None:
+            lines.append(heading)
+            current_section = section
         lines.append(line)
+        size += added_size
+
+    if index_block and size + index_bytes <= limit:
+        lines.extend(index_block)
+    elif index_lines:
+        for row in index_block:
+            row_bytes = len(row.encode("utf-8")) + 1
+            if size + row_bytes > limit:
+                break
+            lines.append(row)
+            size += row_bytes
     return "\n".join(lines)
 
 
@@ -497,25 +587,52 @@ def retract_method(
 type RecallScope = Literal["method", "project", "legacy"]
 
 
+def _method_subpage_files(home: Path) -> list[Path]:
+    try:
+        methods_dir = resolve_within_dir(home, "methods")
+    except ValueError:
+        return []
+    if methods_dir.is_symlink() or methods_dir.is_junction() or not methods_dir.is_dir():
+        return []
+    try:
+        entries = sorted(methods_dir.iterdir())
+    except OSError:
+        return []
+    return [
+        entry
+        for entry in entries
+        if entry.name.endswith(".md")
+        and not entry.name.startswith(".")
+        and not entry.is_symlink()
+        and entry.is_file()
+    ]
+
+
 def recall_scoped(
     home: Path, project: str | None, words: list[str]
-) -> list[tuple[RecallScope, str, str, str]]:
-    """(scope, date, id, text) for matching methods, this project's observations, and legacy
-    unscoped log facts; another project's observations never match."""
+) -> list[tuple[RecallScope, str, str, str, str]]:
+    """(scope, date, id, text, file) for matching methods (including one-level `methods/*.md`),
+    this project's observations, and legacy unscoped log facts."""
     from agentnave.bot_memory import list_log_facts
 
     def hit(text: str) -> bool:
         folded = text.casefold()
         return all(word in folded for word in words)
 
-    found: list[tuple[RecallScope, str, str, str]] = []
+    found: list[tuple[RecallScope, str, str, str, str]] = []
     try:
         methods = _parse_methods(_text(resolve_within_dir(home, METHODS_FILE)))
     except (OSError, ValueError):
         methods = []
     found.extend(
-        ("method", m["date"], m["method_id"], m["text"]) for m in methods if hit(m["text"])
+        ("method", m["date"], m["method_id"], m["text"], "") for m in methods if hit(m["text"])
     )
+    for sub_path in _method_subpage_files(home):
+        for m in _parse_methods(_text(sub_path)):
+            if hit(m["text"]):
+                found.append(
+                    ("method", m["date"], m["method_id"], m["text"], f"methods/{sub_path.name}")
+                )
     if project is not None:
         try:
             paths = _project_logs(home, project)
@@ -526,10 +643,12 @@ def recall_scoped(
                 continue
             for item in _parse_observations(_text(path), path):
                 if hit(item["text"]):
-                    found.append(("project", item["date"], item["fact_id"], item["text"]))
+                    found.append(("project", item["date"], item["fact_id"], item["text"], ""))
     try:
         legacy = list_log_facts(home)
     except (OSError, ValueError):
         legacy = []
-    found.extend(("legacy", f["date"], f["fact_id"], f["text"]) for f in legacy if hit(f["text"]))
+    found.extend(
+        ("legacy", f["date"], f["fact_id"], f["text"], "") for f in legacy if hit(f["text"])
+    )
     return found

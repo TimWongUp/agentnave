@@ -482,8 +482,30 @@ fn read_log_facts(target_dir: &Path) -> Vec<Value> {
 
 /// bots.json v3 layout inside a home, as the service reads it (`bot_projects.py`).
 const METHODS_FILE: &str = "methods.md";
+const METHODS_SUBDIR: &str = "methods";
 const PROJECTS_DIR: &str = "projects";
 const PROJECT_FILE: &str = "PROJECT.json";
+
+fn is_method_index_line(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("- methods/") else {
+        return false;
+    };
+    let Some(dot_md) = rest.find(".md") else {
+        return false;
+    };
+    let slug = &rest[..dot_md];
+    if slug.is_empty()
+        || slug.len() > 64
+        || !slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        || slug.starts_with('-')
+    {
+        return false;
+    }
+    let after = &rest[dot_md + 3..];
+    after.is_empty() || after.starts_with(" —")
+}
 
 fn hex_run(text: &str, len: usize) -> bool {
     text.len() == len
@@ -502,9 +524,8 @@ fn valid_date(date: &str) -> bool {
             .all(|part| part.iter().all(u8::is_ascii_digit))
 }
 
-/// `- [YYYY-MM-DD] [m-xxxxxxxx] [from:<sources>] [evidence:<ref>] text`.
-fn parse_method_line(line: &str) -> Option<Value> {
-    let line = line.strip_suffix('\r').unwrap_or(line);
+/// Legacy format: `- [YYYY-MM-DD] [m-xxxxxxxx] [from:<sources>] [evidence:<ref>] text`.
+fn parse_legacy_method_line(line: &str) -> Option<Value> {
     let rest = line.strip_prefix("- [")?;
     let (date, rest) = rest.split_at_checked(10)?;
     let rest = rest.strip_prefix("] [m-")?;
@@ -528,13 +549,107 @@ fn parse_method_line(line: &str) -> Option<Value> {
     }))
 }
 
-/// The verified cross-project methods of a v3 home and the fingerprint a write must quote.
+/// Parse one method bullet in either legacy `[m-xxxxxxxx]` format or natural Markdown
+/// (`- text [YYYY-MM-DD]` / `- text`, ADR-0154 §3).
+fn parse_method_line(line: &str) -> Option<Value> {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if let Some(legacy) = parse_legacy_method_line(line) {
+        return Some(legacy);
+    }
+    let rest = line.strip_prefix("- ")?;
+    let body = rest.trim();
+    if body.is_empty() || body.contains('\n') {
+        return None;
+    }
+    let (text, date) = match body.strip_suffix(']').and_then(|s| s.rsplit_once(" [")) {
+        Some((before, maybe_date)) if valid_date(maybe_date) => {
+            let trimmed = before.trim_end();
+            if trimmed.is_empty() {
+                return None;
+            }
+            (trimmed, maybe_date)
+        }
+        _ => (body, ""),
+    };
+    Some(json!({
+        "date": date,
+        "method_id": "",
+        "sources": [],
+        "evidence": "",
+        "text": text,
+    }))
+}
+
+fn parse_methods_body(body: &str, file: Option<&str>, methods: &mut Vec<Value>) {
+    let mut current_section: Option<String> = None;
+    let mut lines = body.split('\n').peekable();
+    if lines.peek().is_some_and(|l| l.trim() == "---") {
+        lines.next();
+        for l in lines.by_ref() {
+            if l.trim() == "---" {
+                break;
+            }
+        }
+    }
+    for raw_line in lines {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some(heading) = line.strip_prefix("## ") {
+            let title = heading.trim();
+            current_section = (!title.is_empty()).then(|| title.to_owned());
+            continue;
+        }
+        if line.starts_with("# ") {
+            current_section = None;
+            continue;
+        }
+        if is_method_index_line(line) {
+            continue;
+        }
+        if let Some(mut item) = parse_method_line(line) {
+            if let Some(obj) = item.as_object_mut() {
+                if let Some(section) = &current_section {
+                    obj.insert("section".to_owned(), json!(section));
+                }
+                if let Some(rel) = file {
+                    obj.insert("file".to_owned(), json!(rel));
+                }
+            }
+            methods.push(item);
+        }
+    }
+}
+
+/// The cross-project methods of a v3 home (legacy, natural Markdown, and one-level `methods/*.md`)
+/// and the `methods.md` file fingerprint.
 fn read_methods(target_dir: &Path) -> (String, Vec<Value>) {
     let raw = read_regular_bytes(target_dir, &[METHODS_FILE]).unwrap_or_default();
-    let methods = String::from_utf8_lossy(&raw)
-        .split('\n')
-        .filter_map(parse_method_line)
-        .collect();
+    let mut methods = Vec::new();
+    parse_methods_body(&String::from_utf8_lossy(&raw), None, &mut methods);
+
+    if let Ok(sub_dir) = resolve_within_dir(target_dir, &[METHODS_SUBDIR])
+        && let Ok(meta) = fs::symlink_metadata(&sub_dir)
+        && meta.file_type().is_dir()
+        && let Ok(entries) = fs::read_dir(&sub_dir)
+    {
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                if name.starts_with('.') || !name.ends_with(".md") {
+                    return None;
+                }
+                let ftype = e.file_type().ok()?;
+                (!ftype.is_symlink() && ftype.is_file()).then_some(name)
+            })
+            .collect();
+        names.sort();
+        for name in names {
+            if let Some(sub_raw) = read_regular_bytes(target_dir, &[METHODS_SUBDIR, &name]) {
+                let rel = format!("{METHODS_SUBDIR}/{name}");
+                parse_methods_body(&String::from_utf8_lossy(&sub_raw), Some(&rel), &mut methods);
+            }
+        }
+    }
     (sha256_hex(&raw), methods)
 }
 
@@ -1559,10 +1674,11 @@ pub(crate) fn recall_local(
             let text = method["text"].as_str().unwrap_or_default();
             if hit(text) {
                 let date = method["date"].as_str().unwrap_or_default().to_owned();
-                matches.push((
-                    date.clone(),
-                    json!({ "scope": "method", "date": date, "text": text }),
-                ));
+                let mut item = json!({ "scope": "method", "date": date, "text": text });
+                if let Some(rel_file) = method["file"].as_str().filter(|s| !s.is_empty()) {
+                    item["file"] = json!(rel_file);
+                }
+                matches.push((date, item));
             }
         }
     }
@@ -1584,4 +1700,158 @@ pub(crate) fn recall_local(
         .take(capped)
         .map(|(_, val)| val)
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_method_line_supports_legacy_and_natural_markdown() {
+        let legacy = parse_method_line(
+            "- [2026-12-20] [m-1234abcd] [from:p-a/f-1] [evidence:pr-9] Use rustfmt before push",
+        )
+        .expect("legacy line parses");
+        assert_eq!(legacy["date"], "2026-12-20");
+        assert_eq!(legacy["method_id"], "m-1234abcd");
+        assert_eq!(legacy["sources"], json!(["p-a/f-1"]));
+        assert_eq!(legacy["evidence"], "pr-9");
+        assert_eq!(legacy["text"], "Use rustfmt before push");
+
+        let natural_dated =
+            parse_method_line("- 发布前先跑契约回归（适用：跨端协议仓库） [2026-12-15]")
+                .expect("natural dated line parses");
+        assert_eq!(natural_dated["date"], "2026-12-15");
+        assert_eq!(natural_dated["method_id"], "");
+        assert_eq!(natural_dated["sources"], json!([]));
+        assert_eq!(natural_dated["evidence"], "");
+        assert_eq!(
+            natural_dated["text"],
+            "发布前先跑契约回归（适用：跨端协议仓库）"
+        );
+
+        let natural_undated =
+            parse_method_line("- Always inspect lock ordering before refactoring")
+                .expect("natural undated line parses");
+        assert_eq!(natural_undated["date"], "");
+        assert_eq!(natural_undated["method_id"], "");
+        assert_eq!(
+            natural_undated["text"],
+            "Always inspect lock ordering before refactoring"
+        );
+
+        assert!(parse_method_line("-   ").is_none());
+        assert!(parse_method_line("## Section heading").is_none());
+        assert!(parse_method_line("plain paragraph").is_none());
+    }
+
+    #[test]
+    fn read_methods_parses_mixed_legacy_and_natural_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = concat!(
+            "# Cross-project methods\n",
+            "- [2026-12-10] [m-deadbeef] [from:p-a/f-1] [evidence:ci:1] Legacy check\n",
+            "\n",
+            "## 契约与测试\n",
+            "- 改跨进程合同先补双端夹具 [2026-12-15]\n",
+            "- 手写补充说明无日期\n",
+            "-   \n",
+            "## 排障\n",
+            "- [2026-12-11] [m-cafebabe] [from:p-b/f-2] [evidence:review:2] Legacy under section\n",
+        );
+        fs::write(dir.path().join(METHODS_FILE), body).unwrap();
+
+        let (sha, methods) = read_methods(dir.path());
+        assert_eq!(sha, sha256_hex(body.as_bytes()));
+        assert_eq!(methods.len(), 4);
+
+        assert_eq!(methods[0]["method_id"], "m-deadbeef");
+        assert_eq!(methods[0]["text"], "Legacy check");
+        assert!(methods[0].get("section").is_none());
+
+        assert_eq!(methods[1]["method_id"], "");
+        assert_eq!(methods[1]["date"], "2026-12-15");
+        assert_eq!(methods[1]["text"], "改跨进程合同先补双端夹具");
+        assert_eq!(methods[1]["section"], "契约与测试");
+
+        assert_eq!(methods[2]["date"], "");
+        assert_eq!(methods[2]["text"], "手写补充说明无日期");
+        assert_eq!(methods[2]["section"], "契约与测试");
+
+        assert_eq!(methods[3]["method_id"], "m-cafebabe");
+        assert_eq!(methods[3]["text"], "Legacy under section");
+        assert_eq!(methods[3]["section"], "排障");
+    }
+
+    #[test]
+    fn read_methods_includes_one_level_subpages_and_skips_index_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let main_body = concat!(
+            "# Cross-project methods\n",
+            "- 核心总原则先测再改 [2026-12-15]\n",
+            "\n",
+            "## 子页目录\n",
+            "- methods/rust.md — Rust 构建与排障\n",
+        );
+        fs::write(dir.path().join(METHODS_FILE), main_body).unwrap();
+        let sub_dir = dir.path().join("methods");
+        fs::create_dir_all(&sub_dir).unwrap();
+        fs::write(
+            sub_dir.join("rust.md"),
+            "---\ndescription: Rust 构建与排障\n---\n\n- clippy 开全警告 [2026-12-15]\n",
+        )
+        .unwrap();
+        fs::write(
+            sub_dir.join(".hidden.md"),
+            "- should be ignored [2026-12-15]\n",
+        )
+        .unwrap();
+
+        let (sha, methods) = read_methods(dir.path());
+        assert_eq!(sha, sha256_hex(main_body.as_bytes()));
+        assert_eq!(methods.len(), 2);
+        assert_eq!(methods[0]["text"], "核心总原则先测再改");
+        assert!(methods[0].get("file").is_none());
+        assert_eq!(methods[1]["text"], "clippy 开全警告");
+        assert_eq!(methods[1]["file"], "methods/rust.md");
+    }
+
+    #[test]
+    fn recall_local_preserves_subpage_file_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_root = dir.path().join("data");
+        let home = dir.path().join("home");
+        let bots_root = dir.path().join("bots");
+        let bot_dir = bots_root.join("coder");
+        let sub_dir = bot_dir.join("methods");
+        fs::create_dir_all(&data_root).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&sub_dir).unwrap();
+        fs::write(
+            data_root.join("bots.json"),
+            json!({
+                "version": 3,
+                "root": bots_root.to_string_lossy(),
+                "bots": [{"id": "coder", "name": "Coder", "description": "dev"}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            bot_dir.join(METHODS_FILE),
+            "- 核心总原则 [2026-12-15]\n\n## 子页目录\n- methods/rust.md — Rust\n",
+        )
+        .unwrap();
+        fs::write(
+            sub_dir.join("rust.md"),
+            "---\ndescription: Rust\n---\n\n- clippy 必开全警告 [2026-12-15]\n",
+        )
+        .unwrap();
+
+        let hits = recall_local(&data_root, &home, "coder", "clippy", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["scope"], "method");
+        assert_eq!(hits[0]["file"], "methods/rust.md");
+        assert_eq!(hits[0]["text"], "clippy 必开全警告");
+    }
 }

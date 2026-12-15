@@ -723,3 +723,80 @@ def test_start_agent_top_level_params_documented_in_dispatch_reference() -> None
         "Published start_agent top-level parameter(s) missing from "
         f"skills/agentnave-manager/references/dispatch.md: {missing}"
     )
+
+
+def test_dreams_run_the_model_read_only() -> None:
+    """Every dream (general and specialist) calls `run_dream_target` with `access="read"`
+    (ADR-0154 §2): the service validates and lands proposals; the model never writes."""
+    tree = ast.parse((SRC / "dream.py").read_text(encoding="utf-8"))
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "run_dream_target"
+    ]
+    assert len(calls) >= 2, "expected general and specialist dream calls to run_dream_target"
+    for call in calls:
+        access = next((kw.value for kw in call.keywords if kw.arg == "access"), None)
+        assert isinstance(access, ast.Constant) and access.value == "read", (
+            f"dream.py:{call.lineno} must call run_dream_target with access='read'"
+        )
+
+
+def test_general_dream_prompt_never_exposes_raw_session_paths(tmp_path: Path) -> None:
+    """The general dream prompt is built from service-cut plain text and never names a raw
+    session path (ADR-0154 §1): no `path=` in the prompt builders, none in a built prompt."""
+    for module in ("general_dream.py", "dream_sources.py"):
+        tree = ast.parse((SRC / module).read_text(encoding="utf-8"))
+        leaks = [
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "path=" in node.value
+        ]
+        assert not leaks, f"{module} string constants mention 'path=' at lines {leaks}"
+
+    from datetime import UTC, datetime
+
+    from agentnave.general_dream import build_batch_prompt, finish, prepare
+
+    session = tmp_path / "secret-session-dir" / "s1.jsonl"
+    session.parent.mkdir()
+    session.write_text(
+        json.dumps(
+            {
+                "type": "user",
+                "timestamp": "2026-12-14T02:00:00Z",
+                "message": {"role": "user", "content": "记住我用 Mac"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    (memory / "environment.md").write_text("- 用 Linux\n", encoding="utf-8")
+    plan = prepare(
+        data_root=tmp_path / "data",
+        day="2026-12-14",
+        memory_root=memory,
+        sources=[
+            {
+                "id": "claude:s1",
+                "path": str(session),
+                "provider": "claude",
+                "provenance": "user",
+                "time": "2026-12-14T10:00:00+08:00",
+            }
+        ],
+        window_start=datetime(2026, 12, 13, tzinfo=UTC),
+    )
+    try:
+        prompt = build_batch_prompt(plan, 0)
+        assert "path=" not in prompt
+        assert str(session) not in prompt and "secret-session-dir" not in prompt
+        assert str(memory) not in prompt
+    finally:
+        finish(plan)

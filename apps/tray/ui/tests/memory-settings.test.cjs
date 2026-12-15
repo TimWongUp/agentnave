@@ -408,14 +408,17 @@ test("memory-dream shows only auto toggle, model controls, last change summary +
   assert.match(harness.byClass("dream-last")[0].textContent, /2026-12-13 · 通用记忆：work\.md \+2\/-0；视频制作师：新增方法 1 条/);
   assert.ok(harness.byClass("dream-note").some((n) => n.textContent.includes("服务不可用")));
 
-  // Records button toggles an in-app recent-records panel (no folder open / no extra network call)
-  // showing time, trigger, outcome, and readable summaries without raw opaque scope IDs or paths.
+  // The "All records" side of the view switch shows an in-app recent-records panel (no folder open /
+  // no extra network call) with time, trigger, outcome, and readable summaries without raw opaque
+  // scope IDs or paths.
   const recordsBtn = harness.byClass("dream-records-btn")[0];
-  assert.equal(recordsBtn.attrs["aria-expanded"], "false");
+  assert.equal(recordsBtn.attrs["aria-pressed"], "false");
+  assert.equal(harness.byClass("dream-view-recent")[0].attrs["aria-pressed"], "true");
   assert.equal(harness.byClass("dream-records-panel").length, 0);
   recordsBtn.listeners.click[0]();
   assert.equal(harness.posts.length, 0);
-  assert.equal(harness.byClass("dream-records-btn")[0].attrs["aria-expanded"], "true");
+  assert.equal(harness.byClass("dream-records-btn")[0].attrs["aria-pressed"], "true");
+  assert.equal(harness.byClass("dream-view-recent")[0].attrs["aria-pressed"], "false");
   const panel = harness.byClass("dream-records-panel")[0];
   assert.ok(panel);
   const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
@@ -446,8 +449,8 @@ test("memory-dream shows only auto toggle, model controls, last change summary +
   assert.match(textOf(updatedEntries[0]), /手动 · 无变化/);
   assert.match(textOf(updatedEntries[0]), /没有新增需要整理的内容/);
 
-  // Clicking again collapses the records panel.
-  harness.byClass("dream-records-btn")[0].listeners.click[0]();
+  // Switching back to "Recent" hides the records panel.
+  harness.byClass("dream-view-recent")[0].listeners.click[0]();
   assert.equal(harness.byClass("dream-records-panel").length, 0);
 
   // Manual "Organize now" button lives inside the Advanced fold without duplicate explanation text.
@@ -1202,4 +1205,740 @@ test("memory-dream aligns with backend member_policy: filters disabled CLIs, leg
   // Disabled CLI (codex) is hidden from CLI options when not currently selected.
   const offeredClis = narrowedEffortHarness.selects().cli.children.map((o) => o.attrs.value);
   assert.deepEqual(offeredClis, ["", "claude"]);
+});
+
+test("memory-dream renders structured runs timeline with filter, diffs, reject reasons, adopt, undo, and open", async () => {
+  const runs = [
+    {
+      version: 1,
+      run_id: "20261214T120000Z-aaaa1111",
+      scope: "general",
+      bot: null,
+      day: "2026-12-14",
+      at: "2026-12-14T12:00:00Z",
+      status: "completed",
+      summary: "work.md +1/-1",
+      digests: [{ source: "S1", summary: "讨论了新项目进度与偏好" }],
+      applied: [
+        {
+          page: "work.md",
+          action: "replace",
+          old_text: "- 旧项目 [2026-12-01]",
+          new_text: "- 新项目进展 [2026-12-14]",
+          reason: "项目已切换",
+        },
+      ],
+      unapplied: [
+        {
+          page: "profile.md",
+          action: "add",
+          old_text: null,
+          new_text: "- 偏好短句 [2026-12-14]",
+          reason: "用户习惯",
+          adoptable: true,
+          reject_reason: "常驻页不自动写入，待用户采纳",
+        },
+        {
+          page: "work.md",
+          action: "retire",
+          old_text: "- 手写内容",
+          new_text: null,
+          reason: "尝试清理",
+          adoptable: false,
+          reject_reason: "用户手写行，做梦不改",
+        },
+      ],
+      undone: false,
+    },
+    {
+      version: 1,
+      run_id: "specialist-video-2026-12-13-bbbb2222",
+      scope: "p-0123456789abcdef01234567",
+      bot: "video",
+      day: "2026-12-13",
+      at: "2026-12-13T10:00:00Z",
+      status: "completed",
+      summary: "completed: promoted=1",
+      digests: [{ source: "p-0123456789abcdef01234567/f-11111111", summary: "总结剪辑节奏" }],
+      applied: [
+        {
+          page: "methods.md",
+          action: "promote",
+          old_text: null,
+          new_text: "- 开头三秒直接给结论 [2026-12-13]",
+          reason: "跨项目适用",
+        },
+      ],
+      unapplied: [],
+      undone: false,
+    },
+  ];
+
+  const baseState = {
+    schedule: { version: 1, enabled: false, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
+    seats: [],
+    running: false,
+    error: null,
+    names: { video: "视频制作师" },
+    last: null,
+    last_effective: null,
+    runs,
+  };
+
+  const posts = [];
+  const root = h("div"), notice = h("div"), pane = h("section");
+  root.contains = (target) => root.findAll((n) => n === target).length > 0;
+  let current = structuredClone(baseState);
+
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      modelName: (id) => id,
+      settings: {
+        PROVIDERS: ["codex"],
+        PROVIDER_NAMES: { codex: "Codex" },
+        SCENE_IDS: ["task", "discussion"],
+        incDocVersion() {},
+        detected: { codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["medium"] }] } },
+        currentDoc: { version: 1, clis: {}, modes: {} },
+        accounts: [],
+        clean: [],
+        defaultLabels: {},
+        accountsError: null,
+        share() {},
+      },
+      load: async () => structuredClone(current),
+      post: async (path, body) => {
+        posts.push({ path, body: structuredClone(body) });
+        if (path === "/app/memory/dream/adopt") {
+          current.runs[0].unapplied[body.proposal_index].adopted = true;
+          return { ...structuredClone(current), result: { status: "completed", summary: "已采纳提议并写入 profile.md。" } };
+        }
+        if (path === "/app/memory/dream/undo") {
+          const hit = current.runs.find((r) => r.run_id === body.run_id);
+          if (hit) hit.undone = true;
+          return { ...structuredClone(current), result: { status: "completed", summary: "已撤销本次整理。" } };
+        }
+        if (path === "/app/memory/dream/open") {
+          return { ok: true, obsidian: true };
+        }
+        return structuredClone(current);
+      },
+    },
+    document: { hidden: false, activeElement: null, addEventListener() {} },
+    addEventListener() {},
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../member-models.js`, "utf8"), context);
+  vm.runInContext(readFileSync(`${__dirname}/../memory-dream.js`, "utf8"), context);
+  await context.window.AgentNaveMemoryDream.load();
+
+  const byClass = (cls) => root.findAll((n) => typeof n.className === "string" && n.className.split(" ").includes(cls));
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
+  const flush = () => new Promise(setImmediate);
+
+  // Main summary uses structured runs.
+  assert.equal(byClass("dream-last")[0].textContent, "2026-12-14 · 通用记忆：新增 1 条、删除 1 条");
+
+  // Expand records -> shows filter, digests, red/green diffs, reasons, reject reasons, adopt/undo/open buttons.
+  byClass("dream-records-btn")[0].listeners.click[0]();
+  assert.equal(byClass("dream-record-entry").length, 2);
+  const filter = byClass("dream-filter")[0];
+  assert.deepEqual(filter.children.map((o) => o.attrs.value), ["", "profile.md", "work.md", "__specialist__"]);
+  // Filter options read as section names; the filter sits in the header next to the view switch.
+  assert.deepEqual(filter.children.map((o) => o.textContent), ["全部", "个人档案", "工作", "专业员工"]);
+  assert.ok(byClass("dream-head-tools")[0].children.includes(filter));
+  // A replace reads as prose: old line struck through, new line plain, no diff markers or dates.
+  assert.ok(byClass("dream-text-old").some((n) => n.textContent === "旧项目"));
+  assert.ok(byClass("dream-text-new").some((n) => n.textContent === "新项目进展"));
+  assert.equal(byClass("dream-diff-del").length + byClass("dream-diff-add").length, 0);
+  const workTitle = byClass("dream-change-page").find((n) => n.attrs.title === "work.md");
+  assert.equal(workTitle.textContent, "工作");
+  // The specialist's methods page reads as a section name too, and run status is not repeated as text.
+  assert.ok(byClass("dream-change-page").some((n) => n.attrs.title === "methods.md" && n.textContent === "员工方法"));
+  assert.doesNotMatch(textOf(byClass("dream-records-panel")[0]), /已完成/);
+  // A rejected proposal is marked once and keeps its reason.
+  assert.ok(byClass("is-rejected").some((n) => n.textContent === "未采用"));
+  assert.ok(byClass("dream-reject-reason").some((n) => n.textContent.includes("用户手写行")));
+  assert.ok(byClass("dream-digest-line").some((n) => textOf(n).includes("讨论了新项目进度与偏好")));
+
+  // The pending profile.md proposal shows once, in its own card above the whole block; the
+  // timeline skips it, so filtering by profile.md finds nothing yet.
+  const pendingBox = byClass("dream-pending-box")[0];
+  assert.ok(pendingBox);
+  assert.equal(root.children[1].children[0], pendingBox);
+  assert.ok(root.children[2].className.split(" ").includes("s-card"));
+  assert.match(textOf(pendingBox), /偏好短句/);
+  assert.doesNotMatch(textOf(byClass("dream-records-panel")[0]), /偏好短句/);
+  filter.value = "profile.md";
+  filter.listeners.change[0]();
+  assert.equal(byClass("dream-record-entry").length, 0);
+
+  // Clicking "打开" in the pending card calls /app/memory/dream/open with { page: "profile.md" }.
+  pendingBox.findAll((n) => (n.className || "").split(" ").includes("dream-open-btn"))[0].listeners.click[0]();
+  await flush();
+  assert.deepEqual(posts.at(-1), { path: "/app/memory/dream/open", body: { page: "profile.md" } });
+
+  // Clicking "采纳" calls /app/memory/dream/adopt with original proposal_index=0; the pending card
+  // goes away and the adopted proposal joins its run in the timeline as 已采纳.
+  byClass("dream-adopt-btn")[0].listeners.click[0]();
+  await flush();
+  assert.deepEqual(posts.at(-1), {
+    path: "/app/memory/dream/adopt",
+    body: { run_id: "20261214T120000Z-aaaa1111", proposal_index: 0 },
+  });
+  assert.equal(byClass("dream-adopt-btn").length, 0);
+  assert.equal(byClass("dream-pending-box").length, 0);
+  assert.equal(byClass("dream-record-entry").length, 1);
+  assert.match(textOf(byClass("dream-record-entry")[0]), /个人档案/);
+  assert.doesNotMatch(textOf(byClass("dream-record-entry")[0]), /视频制作师/);
+  assert.ok(byClass("is-adopted").some((n) => n.textContent === "已采纳"));
+  assert.equal(notice.textContent, "已采纳提议并写入 profile.md。");
+
+  // Switch filter to "__specialist__" -> shows only specialist run.
+  byClass("dream-filter")[0].value = "__specialist__";
+  byClass("dream-filter")[0].listeners.change[0]();
+  assert.equal(byClass("dream-record-entry").length, 1);
+  assert.match(textOf(byClass("dream-record-entry")[0]), /视频制作师/);
+
+  // Switch filter back to "" and click "撤销本次" on the first run -> calls /app/memory/dream/undo and marks 已撤销.
+  byClass("dream-filter")[0].value = "";
+  byClass("dream-filter")[0].listeners.change[0]();
+  byClass("dream-undo-btn")[0].listeners.click[0]();
+  await flush();
+  assert.deepEqual(posts.at(-1), {
+    path: "/app/memory/dream/undo",
+    body: { run_id: "20261214T120000Z-aaaa1111" },
+  });
+  assert.ok(byClass("is-undone").some((n) => n.textContent === "已撤销"));
+  // Main summary now moves to the next non-undone effective run (specialist).
+  assert.equal(byClass("dream-last")[0].textContent, "2026-12-13 · 视频制作师：新增方法 1 条");
+});
+
+test("memory dream audit renders split items with moved lines and supports undo", async () => {
+  const runs = [
+    {
+      version: 1,
+      run_id: "20261215T090000Z-split111",
+      scope: "general",
+      bot: null,
+      day: "2026-12-15",
+      at: "2026-12-15T09:00:00Z",
+      status: "completed",
+      summary: "通用记忆拆页",
+      digests: [],
+      applied: [
+        {
+          action: "split",
+          page: "environment.md",
+          subpage: "environment/macos.md",
+          moved_lines: [
+            "- [stated] 主力机为 MacBook Pro [2026-11-28]",
+            "- 本地工具使用 uv [2026-12-15]",
+          ],
+          reason: "环境页超过 5000 字符，按平台拆出 macOS 子页",
+        },
+      ],
+      unapplied: [],
+      undone: false,
+    },
+  ];
+  let current = {
+    schedule: { version: 1, enabled: false, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
+    seats: [],
+    running: false,
+    error: null,
+    names: {},
+    last: null,
+    last_effective: null,
+    runs,
+  };
+  const posts = [];
+  const root = h("div"), notice = h("div"), pane = h("section");
+  root.contains = (target) => root.findAll((n) => n === target).length > 0;
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      modelName: (id) => id,
+      settings: {
+        PROVIDERS: ["codex"],
+        PROVIDER_NAMES: { codex: "Codex" },
+        SCENE_IDS: ["task", "discussion"],
+        incDocVersion() {},
+        detected: { codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["medium"] }] } },
+        currentDoc: { version: 1, clis: {}, modes: {} },
+        accounts: [],
+        clean: [],
+        defaultLabels: {},
+        accountsError: null,
+        share() {},
+      },
+      load: async () => structuredClone(current),
+      post: async (path, body) => {
+        posts.push({ path, body: structuredClone(body) });
+        if (path === "/app/memory/dream/undo") {
+          current.runs[0].undone = true;
+          return { ...structuredClone(current), result: { status: "completed", summary: "已撤销本次整理。" } };
+        }
+        return structuredClone(current);
+      },
+    },
+    document: { hidden: false, activeElement: null, addEventListener() {} },
+    addEventListener() {},
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../member-models.js`, "utf8"), context);
+  vm.runInContext(readFileSync(`${__dirname}/../memory-dream.js`, "utf8"), context);
+  await context.window.AgentNaveMemoryDream.load();
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await flush();
+
+  const byClass = (cls) => root.findAll((el) => (el.className || "").split(/\s+/).includes(cls));
+  assert.equal(byClass("dream-last")[0].textContent, "2026-12-15 · 通用记忆：拆页 1 次");
+
+  byClass("dream-records-btn")[0].listeners.click[0]();
+  assert.ok(byClass("dream-change-page").some((n) => n.textContent === "环境" && n.attrs.title === "environment.md"));
+  assert.ok(byClass("dream-split-summary").some((n) => n.textContent === "拆出子页「环境 / macos」" && n.attrs.title === "environment/macos.md"));
+  const splitFold = byClass("dream-split-lines")[0];
+  assert.equal(splitFold.tagName, "DETAILS");
+  assert.equal(Boolean(splitFold.open), false);
+  assert.equal(splitFold.children[0].textContent, "搬迁的 2 条");
+  assert.deepEqual(byClass("dream-split-line").map((n) => n.textContent), ["主力机为 MacBook Pro", "本地工具使用 uv"]);
+  assert.ok(byClass("dream-change-reason").some((n) => n.textContent.includes("按平台拆出 macOS 子页")));
+
+  const filter = byClass("dream-filter")[0];
+  filter.value = "environment/macos.md";
+  filter.listeners.change[0]();
+  assert.equal(byClass("dream-record-entry").length, 1);
+
+  byClass("dream-undo-btn")[0].listeners.click[0]();
+  await flush();
+  assert.deepEqual(posts.at(-1), { path: "/app/memory/dream/undo", body: { run_id: "20261215T090000Z-split111" } });
+  assert.ok(byClass("is-undone").some((n) => n.textContent === "已撤销"));
+});
+
+test("memory-dream shows 24h newly added memories with delete button, keeps unadopted resident proposals indefinitely, and collapses digests at bottom of records", async () => {
+  const now = Date.now();
+  const twoHoursAgo = new Date(now - 2 * 3600 * 1000).toISOString();
+  const thirtyHoursAgo = new Date(now - 30 * 3600 * 1000).toISOString();
+  const sixtyDaysAgo = new Date(now - 60 * 24 * 3600 * 1000).toISOString();
+
+  let current = {
+    schedule: { version: 1, enabled: false, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
+    seats: [],
+    running: false,
+    error: null,
+    names: {},
+    last: null,
+    last_effective: null,
+    runs: [
+      {
+        version: 1,
+        run_id: "run-recent",
+        scope: "general",
+        bot: null,
+        day: twoHoursAgo.slice(0, 10),
+        at: twoHoursAgo,
+        status: "completed",
+        summary: "life.md +1/-0",
+        sources: [{ alias: "S1", provider: "codex" }],
+        digests: [{ source: "S1", summary: "最近会话摘要" }],
+        applied: [
+          {
+            page: "life.md",
+            action: "add",
+            old_text: null,
+            new_text: "- 刚加的 24h 内记忆 [2026-12-15]",
+            reason: "测试 24h 反悔期",
+          },
+        ],
+        unapplied: [],
+        undone: false,
+      },
+      {
+        version: 1,
+        run_id: "run-expired",
+        scope: "general",
+        bot: null,
+        day: thirtyHoursAgo.slice(0, 10),
+        at: thirtyHoursAgo,
+        status: "completed",
+        summary: "work.md +1/-0",
+        sources: [],
+        digests: [],
+        applied: [
+          {
+            page: "work.md",
+            action: "add",
+            old_text: null,
+            new_text: "- 超过 24h 的旧记忆 [2026-12-14]",
+            reason: "已过反悔期",
+          },
+        ],
+        unapplied: [],
+        undone: false,
+      },
+      {
+        version: 1,
+        run_id: "run-old-stated",
+        scope: "general",
+        bot: null,
+        day: sixtyDaysAgo.slice(0, 10),
+        at: sixtyDaysAgo,
+        status: "completed",
+        summary: "preferences.md pending",
+        sources: [],
+        digests: [],
+        applied: [],
+        unapplied: [
+          {
+            page: "preferences.md",
+            action: "add",
+            old_text: null,
+            new_text: "- [stated] 60 天前的常驻页待采纳 [2026-10-16]",
+            reason: "常驻页一直显示直到采纳或忽略",
+            adoptable: true,
+            reject_reason: "常驻页不自动写入，待用户采纳",
+          },
+        ],
+        undone: false,
+      },
+    ],
+  };
+
+  const posts = [];
+  const root = h("div"), notice = h("div"), pane = h("section");
+  root.contains = (target) => root.findAll((n) => n === target).length > 0;
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      modelName: (id) => id,
+      settings: {
+        PROVIDERS: ["codex"],
+        PROVIDER_NAMES: { codex: "Codex" },
+        SCENE_IDS: ["task", "discussion"],
+        incDocVersion() {},
+        detected: { codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["medium"] }] } },
+        currentDoc: { version: 1, clis: {}, modes: {} },
+        accounts: [],
+        clean: [],
+        defaultLabels: {},
+        accountsError: null,
+        share() {},
+      },
+      load: async () => structuredClone(current),
+      post: async (path, body) => {
+        posts.push({ path, body: structuredClone(body) });
+        if (path === "/app/memory/dream/undo" && body.applied_index != null) {
+          const hit = current.runs.find((r) => r.run_id === body.run_id);
+          if (hit) {
+            hit.applied[body.applied_index].reverted = true;
+            if (hit.applied.every((op) => op.reverted)) hit.undone = true;
+          }
+          return { ...structuredClone(current), result: { status: "completed", summary: "已删除 life.md 中的该条记忆。" } };
+        }
+        if (path === "/app/memory/dream/dismiss") {
+          const hit = current.runs.find((r) => r.run_id === body.run_id);
+          if (hit) hit.unapplied[body.proposal_index].dismissed = true;
+          return { ...structuredClone(current), result: { status: "completed", summary: "已忽略该条提议。" } };
+        }
+        return structuredClone(current);
+      },
+    },
+    document: { hidden: false, activeElement: null, addEventListener() {} },
+    addEventListener() {},
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../member-models.js`, "utf8"), context);
+  vm.runInContext(readFileSync(`${__dirname}/../memory-dream.js`, "utf8"), context);
+  await context.window.AgentNaveMemoryDream.load();
+
+  const byClass = (cls) => root.findAll((el) => (el.className || "").split(/\s+/).includes(cls));
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
+  const flush = () => new Promise(setImmediate);
+
+  // Without opening records: pending 60-day-old proposal AND 24h recent memory are both shown; 30h-old memory is NOT.
+  const pendingBox = byClass("dream-pending-box")[0];
+  const recentBox = byClass("dream-recent-box")[0];
+  assert.ok(pendingBox);
+  assert.ok(recentBox);
+  assert.match(textOf(pendingBox), /60 天前的常驻页待采纳/);
+  assert.match(textOf(recentBox), /刚加的 24h 内记忆/);
+  assert.doesNotMatch(textOf(recentBox), /超过 24h 的旧记忆/);
+
+  // Memories read as prose under their section name: no "+"/"-" diff markers, bullets, [stated] or dates.
+  const recentItem = recentBox.findAll((n) => (n.className || "").split(/\s+/).includes("dream-change-item"))[0];
+  const recentPage = recentItem.findAll((n) => n.className === "dream-change-page")[0];
+  assert.equal(recentPage.textContent, "生活");
+  assert.equal(recentPage.attrs.title, "life.md");
+  assert.ok(byClass("dream-text-new").some((n) => n.textContent === "刚加的 24h 内记忆"));
+  assert.ok(byClass("dream-text-new").some((n) => n.textContent === "60 天前的常驻页待采纳"));
+  for (const node of [...byClass("dream-text-new"), ...byClass("dream-text-old")]) {
+    assert.doesNotMatch(node.textContent, /^[+-]\s|\[stated\]|\[\d{4}-\d{2}-\d{2}\]/);
+  }
+  // Actions sit together on the right of each item, apart from the title.
+  const recentActions = recentItem.findAll((n) => n.className === "dream-item-actions")[0];
+  assert.deepEqual(recentActions.children.map((b) => b.textContent), ["打开", "删除"]);
+  const pendingActions = pendingBox.findAll((n) => n.className === "dream-item-actions")[0];
+  assert.deepEqual(pendingActions.children.map((b) => b.textContent), ["打开", "忽略", "采纳"]);
+
+  // Each memory appears exactly once in either view: "All records" replaces the 24h list, and the
+  // pending card on top stays while the timeline skips its proposal.
+  const occurrences = (text) => byClass("dream-text-new").filter((n) => n.textContent === text).length;
+  assert.equal(occurrences("刚加的 24h 内记忆"), 1);
+  assert.equal(occurrences("60 天前的常驻页待采纳"), 1);
+  assert.equal(byClass("dream-records-panel").length, 0);
+  byClass("dream-records-btn")[0].listeners.click[0]();
+  assert.equal(byClass("dream-recent-box").length, 0);
+  assert.equal(byClass("dream-pending-box").length, 1);
+  assert.equal(occurrences("刚加的 24h 内记忆"), 1);
+  assert.equal(occurrences("60 天前的常驻页待采纳"), 1);
+  assert.equal(occurrences("超过 24h 的旧记忆"), 1);
+  // The records view keeps every action: per-memory delete inside 24h, adopt/dismiss, and undo run.
+  assert.equal(byClass("dream-delete-btn").length, 1);
+  assert.equal(byClass("dream-adopt-btn").length, 1);
+  assert.equal(byClass("dream-dismiss-btn").length, 1);
+  assert.equal(byClass("dream-undo-btn").length, 2);
+
+  // First run puts applied changes BEFORE collapsed digests fold with provider tag.
+  const firstEntry = byClass("dream-record-entry")[0];
+  const childClasses = firstEntry.children.map((c) => c.className);
+  assert.ok(childClasses.includes("dream-list"));
+  assert.ok(childClasses.indexOf("dream-list") < childClasses.indexOf("dream-digests-fold"));
+  const fold = byClass("dream-digests-fold")[0];
+  assert.equal(Boolean(fold.open), false);
+  assert.match(textOf(fold), /查看本次扫描的 1 个会话/);
+  assert.match(textOf(fold), /Codex/);
+
+  // Back to "Recent": delete the 24h memory -> sends applied_index=0 and removes it from 24h box.
+  byClass("dream-view-recent")[0].listeners.click[0]();
+  assert.equal(byClass("dream-records-panel").length, 0);
+  byClass("dream-delete-btn")[0].listeners.click[0]();
+  await flush();
+  assert.deepEqual(posts.at(-1), {
+    path: "/app/memory/dream/undo",
+    body: { run_id: "run-recent", applied_index: 0 },
+  });
+  assert.equal(byClass("dream-recent-box").length, 0);
+
+  // Click dismiss on the 60-day-old pending proposal -> sends /app/memory/dream/dismiss and clears pending box.
+  byClass("dream-dismiss-btn")[0].listeners.click[0]();
+  await flush();
+  assert.deepEqual(posts.at(-1), {
+    path: "/app/memory/dream/dismiss",
+    body: { run_id: "run-old-stated", proposal_index: 0 },
+  });
+  assert.equal(byClass("dream-pending-box").length, 0);
+  byClass("dream-records-btn")[0].listeners.click[0]();
+  assert.ok(byClass("is-dismissed").some((n) => n.textContent === "已忽略"));
+});
+
+test("memory-dream shows memory section names in English and strips line markup from replaced text", async () => {
+  const at = new Date(Date.now() - 3600 * 1000).toISOString();
+  const harness = createDreamHarness({
+    lang: "en",
+    state: {
+      schedule: { version: 1, enabled: false, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+      last_effective: null,
+      runs: [{
+        version: 1,
+        run_id: "run-en",
+        scope: "general",
+        bot: null,
+        day: at.slice(0, 10),
+        at,
+        status: "completed",
+        summary: "",
+        digests: [],
+        applied: [
+          { page: "people.md", action: "replace", old_text: "- [stated] Old line [2026-12-01]", new_text: "- [stated] New line [2026-12-15]", reason: "" },
+          { page: "environment/macos.md", action: "add", old_text: null, new_text: "* Uses uv [2026-12-15]", reason: "" },
+        ],
+        unapplied: [],
+        undone: false,
+      }],
+    },
+  });
+  await harness.context.window.AgentNaveMemoryDream.load();
+  const pages = harness.byClass("dream-change-page").map((n) => [n.textContent, n.attrs.title]);
+  assert.deepEqual(pages, [["People", "people.md"], ["Environment / macos", "environment/macos.md"]]);
+  assert.deepEqual(harness.byClass("dream-text-old").map((n) => n.textContent), ["Old line"]);
+  assert.deepEqual(harness.byClass("dream-text-new").map((n) => n.textContent), ["New line", "Uses uv"]);
+  assert.equal(harness.byClass("dream-section-label")[0].children[0].textContent, "Last 24h");
+  assert.equal(harness.byClass("dream-records-btn")[0].textContent, "All records");
+});
+
+test("memory-dream pins pending proposals above the block, moves an adopted one into the 24h list, and deletes it by proposal_index", async () => {
+  const now = Date.now();
+  const oneHourAgo = new Date(now - 3600 * 1000).toISOString();
+  const threeDaysAgo = new Date(now - 72 * 3600 * 1000).toISOString();
+  const posts = [];
+  let current = {
+    schedule: { version: 1, enabled: false, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
+    seats: [],
+    running: false,
+    error: null,
+    names: {},
+    last: { day: "2026-12-15", trigger: "auto", state: "finished", error: "服务不可用", items: [] },
+    last_effective: null,
+    runs: [
+      {
+        version: 1,
+        run_id: "run-now",
+        scope: "general",
+        bot: null,
+        day: oneHourAgo.slice(0, 10),
+        at: oneHourAgo,
+        status: "completed",
+        summary: "",
+        digests: [],
+        applied: [{ page: "life.md", action: "add", old_text: null, new_text: "- 一小时前写入 [2026-12-15]", reason: "自动写入" }],
+        unapplied: [],
+        undone: false,
+      },
+      {
+        version: 1,
+        run_id: "run-old",
+        scope: "general",
+        bot: null,
+        day: threeDaysAgo.slice(0, 10),
+        at: threeDaysAgo,
+        status: "completed",
+        summary: "",
+        digests: [],
+        applied: [],
+        unapplied: [
+          {
+            page: "preferences.md",
+            action: "add",
+            old_text: null,
+            new_text: "- [stated] 三天前提议的偏好 [2026-12-12]",
+            reason: "用户原话",
+            adoptable: true,
+            reject_reason: "常驻页不自动写入，待用户采纳",
+          },
+        ],
+        undone: false,
+      },
+    ],
+  };
+  const root = h("div"), notice = h("div"), pane = h("section");
+  root.contains = (target) => root.findAll((n) => n === target).length > 0;
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      modelName: (id) => id,
+      settings: {
+        PROVIDERS: ["codex"],
+        PROVIDER_NAMES: { codex: "Codex" },
+        SCENE_IDS: ["task", "discussion"],
+        incDocVersion() {},
+        detected: { codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["medium"] }] } },
+        currentDoc: { version: 1, clis: {}, modes: {} },
+        accounts: [],
+        clean: [],
+        defaultLabels: {},
+        accountsError: null,
+        share() {},
+      },
+      load: async () => structuredClone(current),
+      post: async (path, body) => {
+        posts.push({ path, body: structuredClone(body) });
+        const hit = current.runs.find((r) => r.run_id === body.run_id);
+        if (path === "/app/memory/dream/adopt") {
+          Object.assign(hit.unapplied[body.proposal_index], { adopted: true, adopted_at: new Date().toISOString() });
+          return { ...structuredClone(current), result: { status: "completed", summary: "已采纳" } };
+        }
+        if (path === "/app/memory/dream/undo" && body.proposal_index != null) {
+          hit.unapplied[body.proposal_index].reverted = true;
+          return { ...structuredClone(current), result: { status: "completed", summary: "已删除该条已采纳记忆。" } };
+        }
+        return structuredClone(current);
+      },
+    },
+    document: { hidden: false, activeElement: null, addEventListener() {} },
+    addEventListener() {},
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../member-models.js`, "utf8"), context);
+  vm.runInContext(readFileSync(`${__dirname}/../memory-dream.js`, "utf8"), context);
+  await context.window.AgentNaveMemoryDream.load();
+
+  const byClass = (cls) => root.findAll((el) => (el.className || "").split(/\s+/).includes(cls));
+  const within = (node, cls) => node.findAll((el) => (el.className || "").split(/\s+/).includes(cls));
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
+  const flush = () => new Promise(setImmediate);
+
+  // ① The pending card sits right under the block title, above the toggle/model card; the error
+  // note lives inside that card, below the pending card, as a full-width row of its own.
+  const [title, slot, card] = root.children;
+  assert.equal(title.textContent, "自动整理");
+  const pendingBox = byClass("dream-pending-box")[0];
+  assert.equal(slot.children[0], pendingBox);
+  assert.match(textOf(pendingBox), /三天前提议的偏好/);
+  assert.ok(card.className.split(" ").includes("s-card"));
+  assert.equal(within(pendingBox, "dream-note").length, 0);
+  const noteRow = within(card, "dream-note-row").find((row) => textOf(row).includes("服务不可用"));
+  assert.ok(noteRow);
+  assert.ok(within(card, "switch-input").length === 1);
+
+  const recentBox = () => byClass("dream-recent-box")[0];
+  const label = recentBox().findAll((n) => n.className === "dream-section-label")[0];
+  assert.equal(label.children[0].textContent, "24 小时滚动记忆");
+  assert.doesNotMatch(textOf(recentBox()), /三天前提议的偏好/);
+  // Reasons are one light line that keeps the full text in its tooltip.
+  const reasonLine = within(recentBox(), "dream-change-reason")[0];
+  assert.equal(reasonLine.attrs.title, "自动写入");
+
+  // ② Adopting removes the card at once and puts the memory at the top of the 24h list (newest first).
+  within(pendingBox, "dream-adopt-btn")[0].listeners.click[0]();
+  await flush();
+  assert.deepEqual(posts.at(-1), { path: "/app/memory/dream/adopt", body: { run_id: "run-old", proposal_index: 0 } });
+  assert.equal(byClass("dream-pending-box").length, 0);
+  assert.equal(root.children[1].children.length, 0);
+  const rollingTexts = within(recentBox(), "dream-text-new").map((n) => n.textContent);
+  assert.deepEqual(rollingTexts, ["三天前提议的偏好", "一小时前写入"]);
+  assert.equal(within(recentBox(), "dream-count")[0].textContent, "2");
+  const adoptedItem = within(recentBox(), "dream-change-item")[0];
+  assert.ok(within(adoptedItem, "is-adopted").length === 1);
+
+  // In "All records" the adopted memory shows once with 已采纳 and its own delete.
+  byClass("dream-records-btn")[0].listeners.click[0]();
+  assert.equal(byClass("dream-text-new").filter((n) => n.textContent === "三天前提议的偏好").length, 1);
+  assert.equal(byClass("dream-delete-btn").length, 2);
+  byClass("dream-view-recent")[0].listeners.click[0]();
+
+  // ③ Deleting the adopted memory sends { run_id, proposal_index } and drops it from the 24h list.
+  within(adoptedItem, "dream-delete-btn")[0].listeners.click[0]();
+  await flush();
+  assert.deepEqual(posts.at(-1), { path: "/app/memory/dream/undo", body: { run_id: "run-old", proposal_index: 0 } });
+  assert.equal(notice.textContent, "已删除该条已采纳记忆。");
+  assert.deepEqual(within(recentBox(), "dream-text-new").map((n) => n.textContent), ["一小时前写入"]);
+
+  // The timeline marks it 已删除 and offers no delete for it any more.
+  byClass("dream-records-btn")[0].listeners.click[0]();
+  const oldEntry = byClass("dream-record-entry").find((e) => textOf(e).includes("三天前提议的偏好"));
+  assert.ok(within(oldEntry, "is-deleted").some((n) => n.textContent === "已删除"));
+  assert.equal(within(oldEntry, "dream-delete-btn").length, 0);
 });
