@@ -1550,6 +1550,23 @@ def test_round3_blocking_regressions_general_dream(
                     "refs": ["S1#1"],
                     "reason": "重复替换应被拒",
                 },
+            ],
+        ),
+    )
+    assert res2.run_id is not None
+    assert (memory / "environment.md").read_text(encoding="utf-8").count("工具 Z") == 1
+    undone_crlf = undo_run(data_root=data, memory_root=memory, run_id=res2.run_id)
+    assert undone_crlf["status"] == "completed"
+    assert (memory / "environment.md").read_bytes() == crlf_env.encode("utf-8")
+
+    # Separate run for H2 + H5 so split actually lands against unmodified snapshot!
+    s3 = _one_session(tmp_path, "r3-split-h2", "拆页去重与密钥文件名")
+    plan3 = _plan(data, memory, [_source(s3)])
+    res3 = _run(
+        plan3,
+        _reply(
+            ["工具拆页"],
+            [
                 {
                     "action": "split",
                     "page": "environment.md",
@@ -1571,14 +1588,19 @@ def test_round3_blocking_regressions_general_dream(
             ],
         ),
     )
-    assert res2.run_id is not None
-    assert (memory / "environment.md").read_text(encoding="utf-8").count("工具 Z") == 1
+    assert res3.run_id is not None
+    rec3 = _run_record(data, res3)
+    assert any(
+        op.get("action") == "split" and op.get("subpage") == "environment/tools.md"
+        for op in rec3["applied"]
+    )
+    assert "- 工具 B [2026-12-02]" not in (memory / "environment.md").read_text(encoding="utf-8")
     assert line_hash("- 工具 B [2026-12-02]") not in read_owned_lines(data).get(
         "environment/tools.md", set()
     )
     assert not (memory / "environment" / "sk-12345678901234567890.md").exists()
-    undone_crlf = undo_run(data_root=data, memory_root=memory, run_id=res2.run_id)
-    assert undone_crlf["status"] == "completed"
+    undone_split = undo_run(data_root=data, memory_root=memory, run_id=res3.run_id)
+    assert undone_split["status"] == "completed"
     assert (memory / "environment.md").read_bytes() == crlf_env.encode("utf-8")
 
     # M5: v1 state on empty poll reports has_pending_work=True so prepare persists migrated_at.

@@ -1260,6 +1260,10 @@ def _manifest_line_diff(before: str, after: str) -> tuple[list[str], list[str]]:
     return added, removed
 
 
+def _matches_expected_sha(text: str, expected: str) -> bool:
+    return text_sha(text) == expected or text_sha(text.replace("\r\n", "\n")) == expected
+
+
 def _match_before_sha(restored: str, expected_before: str) -> str | None:
     """Match restored LF text against `expected_before`, preserving original CRLF or missing
     trailing newline if that was the exact pre-dream file content."""
@@ -2231,7 +2235,7 @@ def _plan_undo_writes(
         if not isinstance(page, str) or not isinstance(expected_after, str):
             raise ValueError("运行记录 files 字段缺少 file 或 after")
         current = _read_page(resolve_within_dir(root, page))
-        if current is None or text_sha(current) != expected_after:
+        if current is None or not _matches_expected_sha(current, expected_after):
             return {"status": "conflict", "summary": f"{page} 在做梦后已被修改，已停止撤销。"}
         current_pages[page] = current
         expected_after_map[page] = expected_after
@@ -2641,7 +2645,7 @@ def undo_run(
             ):
                 target = resolve_within_dir(root, page)
                 live = _read_page(target)
-                if live is None or text_sha(live) != expected_after:
+                if live is None or not _matches_expected_sha(live, expected_after):
                     raise _UndoConflictError(f"{page} 在撤销期间已被修改，已中止并回滚本次撤销。")
                 before_bytes = live.encode("utf-8")
                 written_bytes: bytes | None = (
