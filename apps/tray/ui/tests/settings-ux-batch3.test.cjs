@@ -615,7 +615,7 @@ test("compact switch rows and rule-file-row styles keep controls aligned without
   assert.match(settingsCss, /\.s-row\s*>\s*\.memory-root-control\s*\{\s*width:\s*100%;\s*\}/);
   assert.doesNotMatch(settingsCss, /\.memory-boss-(row|label)/);
 
-  // isolated-cleanup-settings uses .s-row.is-lead.is-compact for pure switch rows.
+  // isolated-cleanup-settings mixes switches with the idle segment row, so switches compact without breaking column alignment.
   const cleanupRoot = h("div"), notice = h("div");
   const cleanupCtx = vm.createContext({
     AN: {
@@ -634,9 +634,9 @@ test("compact switch rows and rule-file-row styles keep controls aligned without
   vm.runInContext(cleanupSrc, cleanupCtx);
   return cleanupCtx.window.AgentNaveIsolatedCleanupSettings.load().then(() => {
     assert.equal(cleanupRoot.children.length, 4);
-    assert.equal(cleanupRoot.children[0].className, "s-row is-lead is-compact");
-    assert.equal(cleanupRoot.children[1].className, "s-row is-lead is-compact");
+    assert.equal(cleanupRoot.children[0].className, "s-row is-compact");
+    assert.equal(cleanupRoot.children[1].className, "s-row is-compact");
     assert.equal(cleanupRoot.children[2].className, "s-row");
-    assert.equal(cleanupRoot.children[3].className, "s-row is-lead is-compact");
+    assert.equal(cleanupRoot.children[3].className, "s-row is-compact");
   });
 });
