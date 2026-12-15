@@ -482,8 +482,30 @@ fn read_log_facts(target_dir: &Path) -> Vec<Value> {
 
 /// bots.json v3 layout inside a home, as the service reads it (`bot_projects.py`).
 const METHODS_FILE: &str = "methods.md";
+const METHODS_SUBDIR: &str = "methods";
 const PROJECTS_DIR: &str = "projects";
 const PROJECT_FILE: &str = "PROJECT.json";
+
+fn is_method_index_line(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("- methods/") else {
+        return false;
+    };
+    let Some(dot_md) = rest.find(".md") else {
+        return false;
+    };
+    let slug = &rest[..dot_md];
+    if slug.is_empty()
+        || slug.len() > 64
+        || !slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        || slug.starts_with('-')
+    {
+        return false;
+    }
+    let after = &rest[dot_md + 3..];
+    after.is_empty() || after.starts_with(" —")
+}
 
 fn hex_run(text: &str, len: usize) -> bool {
     text.len() == len
@@ -558,12 +580,18 @@ fn parse_method_line(line: &str) -> Option<Value> {
     }))
 }
 
-/// The cross-project methods of a v3 home (legacy and natural Markdown) and the file fingerprint.
-fn read_methods(target_dir: &Path) -> (String, Vec<Value>) {
-    let raw = read_regular_bytes(target_dir, &[METHODS_FILE]).unwrap_or_default();
-    let mut methods = Vec::new();
+fn parse_methods_body(body: &str, file: Option<&str>, methods: &mut Vec<Value>) {
     let mut current_section: Option<String> = None;
-    for raw_line in String::from_utf8_lossy(&raw).split('\n') {
+    let mut lines = body.split('\n').peekable();
+    if lines.peek().is_some_and(|l| l.trim() == "---") {
+        lines.next();
+        for l in lines.by_ref() {
+            if l.trim() == "---" {
+                break;
+            }
+        }
+    }
+    for raw_line in lines {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         if let Some(heading) = line.strip_prefix("## ") {
             let title = heading.trim();
@@ -574,13 +602,52 @@ fn read_methods(target_dir: &Path) -> (String, Vec<Value>) {
             current_section = None;
             continue;
         }
+        if is_method_index_line(line) {
+            continue;
+        }
         if let Some(mut item) = parse_method_line(line) {
-            if let Some(section) = &current_section
-                && let Some(obj) = item.as_object_mut()
-            {
-                obj.insert("section".to_owned(), json!(section));
+            if let Some(obj) = item.as_object_mut() {
+                if let Some(section) = &current_section {
+                    obj.insert("section".to_owned(), json!(section));
+                }
+                if let Some(rel) = file {
+                    obj.insert("file".to_owned(), json!(rel));
+                }
             }
             methods.push(item);
+        }
+    }
+}
+
+/// The cross-project methods of a v3 home (legacy, natural Markdown, and one-level `methods/*.md`)
+/// and the `methods.md` file fingerprint.
+fn read_methods(target_dir: &Path) -> (String, Vec<Value>) {
+    let raw = read_regular_bytes(target_dir, &[METHODS_FILE]).unwrap_or_default();
+    let mut methods = Vec::new();
+    parse_methods_body(&String::from_utf8_lossy(&raw), None, &mut methods);
+
+    if let Ok(sub_dir) = resolve_within_dir(target_dir, &[METHODS_SUBDIR])
+        && let Ok(meta) = fs::symlink_metadata(&sub_dir)
+        && meta.file_type().is_dir()
+        && let Ok(entries) = fs::read_dir(&sub_dir)
+    {
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                if name.starts_with('.') || !name.ends_with(".md") {
+                    return None;
+                }
+                let ftype = e.file_type().ok()?;
+                (!ftype.is_symlink() && ftype.is_file()).then_some(name)
+            })
+            .collect();
+        names.sort();
+        for name in names {
+            if let Some(sub_raw) = read_regular_bytes(target_dir, &[METHODS_SUBDIR, &name]) {
+                let rel = format!("{METHODS_SUBDIR}/{name}");
+                parse_methods_body(&String::from_utf8_lossy(&sub_raw), Some(&rel), &mut methods);
+            }
         }
     }
     (sha256_hex(&raw), methods)
@@ -1713,5 +1780,38 @@ mod tests {
         assert_eq!(methods[3]["method_id"], "m-cafebabe");
         assert_eq!(methods[3]["text"], "Legacy under section");
         assert_eq!(methods[3]["section"], "排障");
+    }
+
+    #[test]
+    fn read_methods_includes_one_level_subpages_and_skips_index_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let main_body = concat!(
+            "# Cross-project methods\n",
+            "- 核心总原则先测再改 [2026-12-15]\n",
+            "\n",
+            "## 子页目录\n",
+            "- methods/rust.md — Rust 构建与排障\n",
+        );
+        fs::write(dir.path().join(METHODS_FILE), main_body).unwrap();
+        let sub_dir = dir.path().join("methods");
+        fs::create_dir_all(&sub_dir).unwrap();
+        fs::write(
+            sub_dir.join("rust.md"),
+            "---\ndescription: Rust 构建与排障\n---\n\n- clippy 开全警告 [2026-12-15]\n",
+        )
+        .unwrap();
+        fs::write(
+            sub_dir.join(".hidden.md"),
+            "- should be ignored [2026-12-15]\n",
+        )
+        .unwrap();
+
+        let (sha, methods) = read_methods(dir.path());
+        assert_eq!(sha, sha256_hex(main_body.as_bytes()));
+        assert_eq!(methods.len(), 2);
+        assert_eq!(methods[0]["text"], "核心总原则先测再改");
+        assert!(methods[0].get("file").is_none());
+        assert_eq!(methods[1]["text"], "clippy 开全警告");
+        assert_eq!(methods[1]["file"], "methods/rust.md");
     }
 }

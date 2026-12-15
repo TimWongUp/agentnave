@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agentnave.dream_ledger import line_hash, read_owned_lines
+from agentnave.dream_ledger import line_hash, read_owned_lines, write_owned_lines
 from agentnave.general_dream import (
     DreamPlan,
     DreamResult,
@@ -26,6 +26,7 @@ from agentnave.general_dream import (
     prepare,
     read_state,
     settle_batch,
+    undo_run,
 )
 
 DAY = "2026-12-14"
@@ -797,3 +798,133 @@ def test_undo_general_run_reverts_changes_without_rolling_back_watermark_and_det
     # Second undo is rejected as conflict.
     again = undo_run(data_root=data, memory_root=memory, run_id=result.run_id)
     assert again["status"] == "conflict"
+
+
+def test_split_on_demand_page_preserves_lines_ownership_and_supports_undo(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    env_path = memory / "environment.md"
+    stated_line = "- [stated] 主力开发机为 MacBook Pro [2026-11-28]"
+    hand_line = "- 手写备注：外接 4K 显示器"
+    dream_line = "- 本地包管理器使用 uv [2026-12-10]"
+    filler = "\n".join(f"- 额外环境条目 {i}：{'x' * 120}" for i in range(45))
+    initial_env = (
+        "---\ndescription: 设备与工具环境\n---\n\n"
+        f"{stated_line}\n{hand_line}\n{dream_line}\n{filler}\n"
+    )
+    env_path.write_text(initial_env, encoding="utf-8")
+    write_owned_lines(data, {"environment.md": {line_hash(dream_line)}})
+
+    s1 = _one_session(tmp_path, text="我把 macOS 相关配置整理到子页")
+    plan = _plan(data, memory, [_source(s1)])
+    prompt = build_batch_prompt(plan, 0)
+    assert "environment.md" in prompt
+    assert "split" in prompt
+
+    # Rejects: splitting profile.md, invalid slug, nested subpage, mismatched line.
+    bad_ops: list[dict[str, object]] = [
+        {
+            "action": "split",
+            "page": "profile.md",
+            "subpage": "profile/sub.md",
+            "description": "不可拆常驻页",
+            "lines": [{"line": 4, "old_text": "x"}],
+            "refs": ["S1#1"],
+            "reason": "test",
+        },
+        {
+            "action": "split",
+            "page": "environment.md",
+            "subpage": "environment/BadSlug.md",
+            "description": "非法 slug",
+            "lines": [{"line": 5, "old_text": stated_line}],
+            "refs": ["S1#1"],
+            "reason": "test",
+        },
+        {
+            "action": "split",
+            "page": "environment.md",
+            "subpage": "environment/a/b.md",
+            "description": "禁止二级子目录",
+            "lines": [{"line": 5, "old_text": stated_line}],
+            "refs": ["S1#1"],
+            "reason": "test",
+        },
+    ]
+    good_split: dict[str, object] = {
+        "action": "split",
+        "page": "environment.md",
+        "subpage": "environment/macos.md",
+        "description": "macOS 设备与工具环境",
+        "lines": [
+            {"line": 5, "old_text": stated_line},
+            {"line": 6, "old_text": hand_line},
+            {"line": 7, "old_text": dream_line},
+        ],
+        "refs": ["S1#1"],
+        "reason": "环境页超过 5000 字符，按平台拆出 macOS 子页",
+    }
+    result = _run(plan, _reply(["用户整理环境子页"], [*bad_ops, good_split]))
+    assert result.status == "completed"
+    assert result.run_id is not None
+
+    sub_path = memory / "environment" / "macos.md"
+    assert sub_path.is_file()
+    sub_text = sub_path.read_text(encoding="utf-8")
+    assert "description: macOS 设备与工具环境" in sub_text
+    assert stated_line in sub_text
+    assert hand_line in sub_text
+    assert dream_line in sub_text
+
+    new_env = env_path.read_text(encoding="utf-8")
+    assert "description: 设备与工具环境" in new_env
+    assert "- macos.md — macOS 设备与工具环境" in new_env
+    assert stated_line not in new_env
+    assert hand_line not in new_env
+    assert dream_line not in new_env
+
+    # Ownership: only dream_line hash migrated; hand_line stays user-owned.
+    owned = read_owned_lines(data)
+    assert line_hash(dream_line) in owned.get("environment/macos.md", set())
+    assert line_hash(hand_line) not in owned.get("environment/macos.md", set())
+    assert line_hash(dream_line) not in owned.get("environment.md", set())
+
+    rec = _run_record(data, result)
+    assert len(rec["unapplied"]) == 3
+    assert any(op["action"] == "split" and op["subpage_created"] is True for op in rec["applied"])
+    files_map = {f["file"]: f for f in rec["files"]}
+    assert files_map["environment/macos.md"]["before"] is None
+    assert isinstance(files_map["environment/macos.md"]["after"], str)
+
+    # Cannot split a subpage further (strictly 1 level).
+    s2 = _one_session(tmp_path, name="s2", text="再拆一层")
+    plan2 = _plan(data, memory, [_source(s2)])
+    res2 = _run(
+        plan2,
+        _reply(
+            ["尝试拆子页"],
+            [
+                {
+                    "action": "split",
+                    "page": "environment/macos.md",
+                    "subpage": "environment/macos/hw.md",
+                    "description": "三层",
+                    "lines": [{"line": 5, "old_text": stated_line}],
+                    "refs": ["S1#1"],
+                    "reason": "test",
+                }
+            ],
+        ),
+    )
+    assert (
+        _run_record(data, res2)["unapplied"][0]["reject_reason"] == "只允许拆分第一层非常驻按需页"
+    )
+
+    # Undo restores environment.md, removes created subpage, and restores owned-lines.json.
+    undone = undo_run(data_root=data, memory_root=memory, run_id=result.run_id)
+    assert undone["status"] == "completed"
+    assert env_path.read_text(encoding="utf-8") == initial_env
+    assert not sub_path.exists()
+    owned_after = read_owned_lines(data)
+    assert line_hash(dream_line) in owned_after.get("environment.md", set())
+    assert "environment/macos.md" not in owned_after

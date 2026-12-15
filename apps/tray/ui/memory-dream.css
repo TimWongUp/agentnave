@@ -23,6 +23,10 @@
 .dream-change-page { font-weight: 500; }
 .dream-diff-del { color: var(--bad); font-family: var(--mono, monospace); overflow-wrap: anywhere; }
 .dream-diff-add { color: var(--ok, #16a34a); font-family: var(--mono, monospace); overflow-wrap: anywhere; }
+.dream-split-summary { font-weight: 500; }
+.dream-split-lines { margin-top: 2px; }
+.dream-split-lines > summary { cursor: pointer; color: var(--muted); }
+.dream-split-line { font-family: var(--mono, monospace); overflow-wrap: anywhere; padding-left: 8px; }
 .dream-change-reason { color: var(--muted); }
 .dream-reject-reason { color: var(--bad); }
 .dream-badge { font-size: 11px; padding: 1px 6px; border-radius: 4px; color: var(--muted); border: 1px solid var(--border); }

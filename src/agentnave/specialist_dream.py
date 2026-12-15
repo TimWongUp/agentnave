@@ -26,7 +26,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
@@ -35,7 +35,13 @@ from uuid import uuid4
 
 from agentnave import bot_memory
 from agentnave.bot_memory import bot_dir_lock, bot_memory_lock, sanitize_memory_text
-from agentnave.bots import STEWARD_BOT_ID, BotConfig, read_bots, resolve_within_dir
+from agentnave.bots import (
+    DEFAULT_PROFILE_LIMIT_BYTES,
+    STEWARD_BOT_ID,
+    BotConfig,
+    read_bots,
+    resolve_within_dir,
+)
 from agentnave.dream_ledger import prune_old_records, read_run_record, text_sha, write_run_record
 from agentnave.members import data_root as app_data_root
 from agentnave.memory import HISTORY_DIR
@@ -58,6 +64,10 @@ _LEGACY_METHOD_LINE = re.compile(
     r"\[evidence:([^\]\s]+)\] (.+)"
 )
 _TRAILING_DATE = re.compile(r"^(.*?)\s+\[(\d{4}-\d{2}-\d{2})\]$")
+_SUBPAGE_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_METHOD_INDEX_LINE = re.compile(r"^\s*-\s+methods/[a-z0-9][a-z0-9-]{0,63}\.md(?:\s+—|\s*$)")
+_SUBPAGE_HEADING = "## 子页目录"
+_MAX_DESCRIPTION_CHARS = 200
 _JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 _ABS_PATH_HINT = re.compile(
     r"(?:^|[\s\"'`(])(?:/(?:Users|home|var|tmp|private|opt|etc|Volumes)/[^\s\"'`)>]+|"
@@ -238,11 +248,19 @@ class _RetractOp:
 
 
 @dataclass(frozen=True, slots=True)
+class _SplitOp:
+    subpage: str
+    description: str
+    targets: tuple[MethodRef, ...]
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
 class _RunAudit:
     digests: list[dict[str, str]]
     applied: list[dict[str, object]]
     unapplied: list[dict[str, object]]
-    files: list[dict[str, str]]
+    files: list[dict[str, str | None]]
 
 
 def _status_result(
@@ -340,6 +358,8 @@ def _parse_method_refs(body: str) -> tuple[MethodRef, ...]:
             continue
         if line.startswith("# "):
             section = ""
+            continue
+        if _METHOD_INDEX_LINE.match(line):
             continue
         if match := _LEGACY_METHOD_LINE.fullmatch(line):
             found.append(
@@ -538,6 +558,34 @@ def _render_methods_block(methods: Sequence[MethodRef]) -> str:
     return "\n".join(lines)
 
 
+def _methods_subpage_alerts(home: Path) -> tuple[bool, list[str]]:
+    """Return `(has_methods_dir, oversized_subpage_alerts)` for one-level `methods/*.md`."""
+    try:
+        methods_dir = resolve_within_dir(home, "methods")
+    except ValueError:
+        return False, []
+    if methods_dir.is_symlink() or methods_dir.is_junction() or not methods_dir.is_dir():
+        return False, []
+    alerts: list[str] = []
+    has_files = False
+    try:
+        entries = sorted(methods_dir.iterdir())
+    except OSError:
+        return True, []
+    for entry in entries:
+        if entry.name.startswith(".") or entry.is_symlink() or not entry.is_file():
+            continue
+        if not entry.name.endswith(".md"):
+            continue
+        has_files = True
+        data = _read_bytes(entry)
+        if data is not None and len(data) > DEFAULT_PROFILE_LIMIT_BYTES:
+            alerts.append(
+                f"子页 methods/{entry.name} 共 {len(data)} 字节，超过 {DEFAULT_PROFILE_LIMIT_BYTES}，建议请用户压缩（不可继续拆页）。"
+            )
+    return has_files, alerts
+
+
 def _render_prompt(
     bot: BotConfig,
     scope: str,
@@ -546,6 +594,10 @@ def _render_prompt(
     logs_sha: str,
     methods: Sequence[MethodRef],
     pending_obs: Sequence[_Observation],
+    *,
+    methods_oversized: bool = False,
+    has_methods_dir: bool = False,
+    subpage_alerts: Sequence[str] = (),
 ) -> str:
     fmt_m = _render_methods_block(methods)
     fmt_p = (
@@ -554,6 +606,27 @@ def _render_prompt(
         )
         or "(none)"
     )
+    split_rule = ""
+    split_shape = ""
+    if methods_oversized or has_methods_dir:
+        split_rule = (
+            "7. `split` 拆页：`methods.md` 已超过 4096 字节（或已启用 `methods/` 子页），"
+            "可用 `split` 把若干已有方法原样搬迁到 `methods/<slug>.md` 一层子页并在 `methods.md` "
+            "维护目录索引（严格只拆一层，绝不拆子页）。\n"
+        )
+        split_shape = (
+            '- split: {"action":"split","subpage":"methods/<slug>.md","description":"<主题说明>",'
+            '"targets":[{"target":"M01","old_text":"<精确原文>"}],"reason":"<自然语言拆页理由>"}\n'
+        )
+    alerts_block = ""
+    if methods_oversized or subpage_alerts:
+        lines: list[str] = []
+        if methods_oversized:
+            lines.append(
+                "- methods.md 已超过 4096 字节上限，建议用 `split` 归类到 `methods/<slug>.md`。"
+            )
+        lines.extend(f"- {a}" for a in subpage_alerts)
+        alerts_block = "\n## 长度提醒\n" + "\n".join(lines) + "\n"
     return (
         "你是专业员工经验整理器（仅输出 JSON 建议，严禁直接修改任何文件、通用记忆、用户规则或 Skill）。\n"
         f"目标员工: {bot.id}\n目标范围: {scope}\n本地日期: {day}\n"
@@ -571,7 +644,8 @@ def _render_prompt(
         "5. `promote` 写法：`text` 用自然短句写清跨项目方法（可附可选 `section` 分组标题与可选 `applicability` 适用条件）；"
         "若替换「现有跨项目方法」中的某条，额外填 `target`（本轮临时编号如 `M01`）与 `old_text`（该条精确原文）。\n"
         "6. `retract` 写法：仅在现有方法过时、冲突或重复时使用；填 `target`（如 `M01`）、`old_text`（精确原文）、"
-        "`reason` 与至少 1 条本次新增可信观察 `sources`；同一旧方法本轮最多操作一次。\n\n"
+        "`reason` 与至少 1 条本次新增可信观察 `sources`；同一旧方法本轮最多操作一次。\n"
+        f"{split_rule}\n"
         "只输出一个 JSON 对象（不要输出额外说明，字段名须严格匹配）：\n"
         f'{{"bot":"{bot.id}","scope":"{scope}","expected_methods_sha":"{methods_sha}",'
         f'"expected_logs_sha":"{logs_sha}",'
@@ -583,7 +657,9 @@ def _render_prompt(
         f'"sources":["{scope}/<fact_id>"]}}'
         '（可选 `"section":"<分组>"`、`"applicability":"<适用条件>"`；替换旧方法时加 `"target":"M01","old_text":"<精确原文>"`）\n'
         f'- retract: {{"action":"retract","target":"M01","old_text":"<精确原文>",'
-        f'"reason":"<自然语言撤回理由>","sources":["{scope}/<fact_id>"]}}\n\n'
+        f'"reason":"<自然语言撤回理由>","sources":["{scope}/<fact_id>"]}}\n'
+        f"{split_shape}"
+        f"{alerts_block}\n"
         f"## 现有跨项目方法 (methods.md)\n{fmt_m}\n\n"
         f"## 本次新增待处理观察 ({scope})\n{fmt_p}\n"
     )
@@ -615,6 +691,7 @@ def prepare_specialist_dream(
         return None
 
     pending_ids = {ref.fact_id for ref in pending_refs}
+    has_methods_dir, subpage_alerts = _methods_subpage_alerts(home)
     prompt = _render_prompt(
         bot,
         scope,
@@ -623,6 +700,9 @@ def prepare_specialist_dream(
         logs_sha,
         method_refs,
         [obs for obs in observations if obs["fact_id"] in pending_ids],
+        methods_oversized=len(methods_bytes or b"") > DEFAULT_PROFILE_LIMIT_BYTES,
+        has_methods_dir=has_methods_dir,
+        subpage_alerts=subpage_alerts,
     )
     snapshot = SpecialistDreamSnapshot(
         day=day,
@@ -1005,6 +1085,24 @@ def _check_proposals_format(raw_proposals: Sequence[object]) -> str | None:
                 return err
             if not _check_optional_str(item, ("target", "method_id", "old_text", "reason")):
                 return "invalid_field_type"
+        elif act == "split":
+            if not isinstance(item.get("subpage"), str) or not isinstance(
+                item.get("description"), str
+            ):
+                return "invalid_field_type"
+            if err := _check_sources_shape(item.get("sources"), required=False):
+                return err
+            if not _check_optional_str(item, ("reason",)):
+                return "invalid_field_type"
+            raw_targets = item.get("targets")
+            if not isinstance(raw_targets, list) or not raw_targets:
+                return "invalid_targets_type"
+            for t in cast(list[object], raw_targets):
+                if not isinstance(t, dict):
+                    return "invalid_targets_type"
+                td = cast(dict[str, object], t)
+                if not isinstance(td.get("target"), str) or not isinstance(td.get("old_text"), str):
+                    return "invalid_targets_type"
     return None
 
 
@@ -1224,6 +1322,73 @@ def _validate_retract(
     return None
 
 
+def _methods_subpage_problem(home: Path, subpage: object) -> str | None:
+    if not isinstance(subpage, str) or "\\" in subpage or ".." in subpage:
+        return "invalid_subpage_path"
+    parts = subpage.split("/")
+    if len(parts) != 2 or parts[0] != "methods" or not parts[1].endswith(".md"):
+        return "invalid_subpage_path"
+    if not _SUBPAGE_SLUG.fullmatch(parts[1][: -len(".md")]):
+        return "invalid_subpage_slug"
+    try:
+        methods_dir = resolve_within_dir(home, "methods")
+        target = resolve_within_dir(home, subpage)
+    except ValueError:
+        return "invalid_subpage_path"
+    if methods_dir.is_symlink() or methods_dir.is_junction():
+        return "invalid_subpage_path"
+    if methods_dir.exists() and not methods_dir.is_dir():
+        return "invalid_subpage_path"
+    if target.is_symlink():
+        return "invalid_subpage_path"
+    if target.exists() and not target.is_file():
+        return "invalid_subpage_path"
+    return None
+
+
+def _validate_split(
+    item: dict[str, object], ctx: _ValidationCtx, home: Path, out: list[_SplitOp]
+) -> str | None:
+    subpage = item.get("subpage")
+    if err := _methods_subpage_problem(home, subpage):
+        return err
+    raw_desc = item.get("description")
+    if not isinstance(raw_desc, str) or "\n" in raw_desc or "\r" in raw_desc:
+        return "invalid_description"
+    desc, err = _check_safe_text(raw_desc, ctx.projects, empty_err="missing_description")
+    if err is not None or desc is None:
+        return err or "missing_description"
+    if len(desc) > _MAX_DESCRIPTION_CHARS:
+        return "description_too_long"
+    reason, err = _check_safe_text(item.get("reason"), ctx.projects, empty_err="missing_reason")
+    if err is not None or reason is None:
+        return err or "missing_reason"
+    raw_targets = item.get("targets")
+    if not isinstance(raw_targets, list) or not raw_targets:
+        return "missing_split_targets"
+    resolved: list[MethodRef] = []
+    seen_lines: set[int] = set()
+    for entry in cast(list[object], raw_targets):
+        if not isinstance(entry, dict):
+            return "invalid_targets_type"
+        td = cast(dict[str, object], entry)
+        t_id, old_text = td.get("target"), td.get("old_text")
+        if not isinstance(t_id, str) or not isinstance(old_text, str) or not old_text.strip():
+            return "invalid_target_method"
+        ref, err = _resolve_target_method(t_id, old_text, ctx)
+        if err is not None or ref is None:
+            return err or "unknown_target_method"
+        if ref.line_index in seen_lines:
+            return "conflicting_method_edit"
+        seen_lines.add(ref.line_index)
+        resolved.append(ref)
+    for ref in resolved:
+        ctx.touched_lines.add(ref.line_index)
+    resolved.sort(key=lambda r: r.line_index)
+    out.append(_SplitOp(cast(str, subpage), desc, tuple(resolved), reason))
+    return None
+
+
 def _validate_proposals(
     proposals: Sequence[object],
     *,
@@ -1231,7 +1396,10 @@ def _validate_proposals(
     disk_obs: Sequence[_Observation],
     projects: Sequence[_ProjectInfo],
     disk_methods: Sequence[MethodRef],
-) -> tuple[list[_PromoteOp], list[_RetractOp], int, list[str], list[dict[str, object]]]:
+    home: Path | None = None,
+) -> tuple[
+    list[_PromoteOp], list[_RetractOp], list[_SplitOp], int, list[str], list[dict[str, object]]
+]:
     ctx = _ValidationCtx(
         snapshot=snapshot,
         known_by_key={(ref.scope, ref.fact_id): ref for ref in snapshot.known_sources},
@@ -1245,6 +1413,7 @@ def _validate_proposals(
     )
     promotes: list[_PromoteOp] = []
     retracts: list[_RetractOp] = []
+    splits: list[_SplitOp] = []
     kept_in_log = 0
     rejected: list[str] = []
     unapplied: list[dict[str, object]] = []
@@ -1261,10 +1430,14 @@ def _validate_proposals(
             if err := _validate_retract(item, ctx, retracts):
                 rejected.append(err)
                 unapplied.append(_unapplied_entry(item, err, action="retract"))
+        elif action == "split":
+            if err := _validate_split(item, ctx, home or Path("."), splits):
+                rejected.append(err)
+                unapplied.append(_unapplied_entry(item, err, action="split"))
         else:
             rejected.append("unsupported_action")
             unapplied.append(_unapplied_entry(item, "unsupported_action", action=action))
-    return promotes, retracts, kept_in_log, rejected, unapplied
+    return promotes, retracts, splits, kept_in_log, rejected, unapplied
 
 
 def _format_method_text(text: str, applicability: str) -> str:
@@ -1322,20 +1495,36 @@ def _insert_unsectioned(lines: list[str], new_line_with_nl: str) -> None:
     lines.insert(insert_at, new_line_with_nl)
 
 
+def _upsert_methods_index(
+    lines: list[str], subpage: str, description: str
+) -> tuple[str, str | None]:
+    index_line = f"- {subpage} — {description}\n"
+    pattern = re.compile(rf"^\s*-\s+{re.escape(subpage)}(?:\s+—|\s*$)")
+    for idx, row in enumerate(lines):
+        if pattern.match(row.rstrip("\r\n")):
+            prev = row.rstrip("\r\n")
+            lines[idx] = index_line
+            return index_line.rstrip("\n"), prev
+    _insert_under_section(lines, _SUBPAGE_HEADING.removeprefix("## "), index_line)
+    return index_line.rstrip("\n"), None
+
+
 def _apply_method_ops(
     old_text: str,
     promotes: Sequence[_PromoteOp],
     retracts: Sequence[_RetractOp],
     when: datetime,
+    splits: Sequence[_SplitOp] = (),
 ) -> tuple[str, int, int, int, int, list[dict[str, object]], list[dict[str, object]]]:
-    """Apply validated promote/retract ops without rewriting untouched existing lines."""
+    """Apply validated promote/retract/split ops without rewriting untouched existing lines."""
     parsed_refs = _parse_method_refs(old_text)
     retract_lines = {op.target.line_index: op for op in retracts}
+    split_lines = {ref.line_index for op in splits for ref in op.targets}
 
     existing_norms: dict[int, str] = {
         ref.line_index: _one_line(ref.text).casefold()
         for ref in parsed_refs
-        if ref.line_index not in retract_lines
+        if ref.line_index not in retract_lines and ref.line_index not in split_lines
     }
 
     applied_records: list[dict[str, object]] = []
@@ -1356,7 +1545,7 @@ def _apply_method_ops(
     retracted_count = len(retracts)
     promoted_count = replaced_count = duplicates_count = 0
     in_place_replacements: dict[int, str] = {}
-    removed_for_move: set[int] = set()
+    removed_for_move: set[int] = set(split_lines)
     to_insert: list[tuple[str, str]] = []
     added_norms: set[str] = set()
     day_str = when.date().isoformat()
@@ -1432,6 +1621,22 @@ def _apply_method_ops(
         else:
             _insert_unsectioned(lines, bullet_nl)
 
+    for op in splits:
+        index_line, prev_index_line = _upsert_methods_index(lines, op.subpage, op.description)
+        applied_records.append(
+            {
+                "page": METHODS_FILE,
+                "action": "split",
+                "subpage": op.subpage,
+                "description": op.description,
+                "moved_lines": [ref.raw_line for ref in op.targets],
+                "prev_lines": [ref.line_index + 1 for ref in op.targets],
+                "index_line": index_line,
+                "prev_index_line": prev_index_line,
+                "reason": op.reason,
+            }
+        )
+
     return (
         "".join(lines),
         promoted_count,
@@ -1500,6 +1705,61 @@ def _commit_methods_with_checkpoint(
     pending_commits.pop(scope, None)
     _save_state(data_root, bot.id, state)
     return _sha256(new_bytes)
+
+
+def _commit_split_subpages(
+    *,
+    bot: BotConfig,
+    scope: str,
+    day: str,
+    home: Path,
+    data_root: Path,
+    deps: _Phase4Deps,
+    splits: Sequence[_SplitOp],
+    applied_records: list[dict[str, object]],
+    when: datetime,
+) -> list[dict[str, str | None]]:
+    """Write `methods/<slug>.md` subpages for validated split ops and return audit file entries."""
+    by_subpage: dict[str, list[_SplitOp]] = {}
+    for op in splits:
+        by_subpage.setdefault(op.subpage, []).append(op)
+    created_map: dict[str, bool] = {}
+    file_entries: list[dict[str, str | None]] = []
+    by = f"dream:{day}:{scope}"
+    for subpage, sub_ops in by_subpage.items():
+        sub_path = resolve_within_dir(home, subpage)
+        old_bytes = _read_bytes(sub_path)
+        created = old_bytes is None
+        created_map[subpage] = created
+        old_text = (old_bytes or b"").decode("utf-8") if not created else ""
+        if created:
+            lines = ["---", f"description: {sub_ops[-1].description}", "---", ""]
+        else:
+            lines = old_text.splitlines()
+        existing = set(lines)
+        for op in sub_ops:
+            for ref in op.targets:
+                if ref.raw_line not in existing:
+                    lines.append(ref.raw_line)
+                    existing.add(ref.raw_line)
+        new_text = "\n".join(lines) + ("\n" if lines else "")
+        sub_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_file(sub_path, new_text.encode("utf-8"))
+        rel_file = PurePosixPath("bots", bot.id, subpage).as_posix()
+        deps.record_bot_change(
+            data_root, bot.id, by=by, file=rel_file, old=old_text, new=new_text, now=when
+        )
+        file_entries.append(
+            {
+                "file": subpage,
+                "before": None if created else text_sha(old_text),
+                "after": text_sha(new_text),
+            }
+        )
+    for rec in applied_records:
+        if rec.get("action") == "split" and isinstance(rec.get("subpage"), str):
+            rec["subpage_created"] = created_map.get(cast(str, rec["subpage"]), False)
+    return file_entries
 
 
 def _validate_envelope(
@@ -1643,12 +1903,13 @@ def _apply_and_commit_locked(
     disk_methods = _parse_method_refs(old_text)
     projects = deps.projects.list_projects(bot)
     digests = _parse_digests(payload, scope=snap.scope, projects=projects)
-    promotes, retracts, kept_in_log, rejected, unapplied = _validate_proposals(
+    promotes, retracts, splits, kept_in_log, rejected, unapplied = _validate_proposals(
         raw_proposals,
         snapshot=snap,
         disk_obs=disk_obs,
         projects=projects,
         disk_methods=disk_methods,
+        home=home,
     )
     (
         new_text,
@@ -1658,13 +1919,16 @@ def _apply_and_commit_locked(
         duplicates,
         applied_records,
         dup_unapplied,
-    ) = _apply_method_ops(old_text, promotes, retracts, when)
+    ) = _apply_method_ops(old_text, promotes, retracts, when, splits=splits)
     all_unapplied = [*unapplied, *dup_unapplied]
     consume_facts = {
         ref.fact_id: {"source": ref.source, "sha": ref.sha, "day": snap.day}
         for ref in still_pending
     }
     consumed_ids = tuple(f"{ref.fact_id}@{ref.source}" for ref in still_pending)
+    audit_files: list[dict[str, str | None]] = [
+        {"file": METHODS_FILE, "before": text_sha(old_text), "after": text_sha(new_text)}
+    ]
     if new_text != old_text:
         final_sha = _commit_methods_with_checkpoint(
             bot=bot,
@@ -1682,6 +1946,20 @@ def _apply_and_commit_locked(
             when=when,
             before_write_hook=fault_hook,
         )
+        if splits:
+            audit_files.extend(
+                _commit_split_subpages(
+                    bot=bot,
+                    scope=snap.scope,
+                    day=snap.day,
+                    home=home,
+                    data_root=root_data,
+                    deps=deps,
+                    splits=splits,
+                    applied_records=applied_records,
+                    when=when,
+                )
+            )
     else:
         _mark_consumed(state, snap.scope, consume_facts)
         _save_state(root_data, bot.id, state)
@@ -1701,7 +1979,7 @@ def _apply_and_commit_locked(
         digests=digests,
         applied=applied_records,
         unapplied=all_unapplied,
-        files=[{"file": METHODS_FILE, "before": text_sha(old_text), "after": text_sha(new_text)}],
+        files=audit_files,
     )
     return result, audit
 
@@ -1919,6 +2197,7 @@ def _revert_methods_ops(text: str, ops: Sequence[Mapping[str, object]]) -> str |
     promote_ops = [op for op in ops if op.get("action") == "promote"]
     replace_ops = [op for op in ops if op.get("action") == "replace"]
     retract_ops = [op for op in ops if op.get("action") == "retract"]
+    split_ops = [op for op in ops if op.get("action") == "split"]
 
     for op in reversed(promote_ops):
         new_text = op.get("new_text")
@@ -1947,6 +2226,25 @@ def _revert_methods_ops(text: str, ops: Sequence[Mapping[str, object]]) -> str |
             del lines[idx]
             moved_replaces.append((prev_int, old_text))
 
+    for op in reversed(split_ops):
+        index_line = op.get("index_line")
+        prev_index_line = op.get("prev_index_line")
+        if not isinstance(index_line, str):
+            return None
+        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == index_line), None)
+        if idx is None:
+            return None
+        if isinstance(prev_index_line, str):
+            lines[idx] = prev_index_line
+        else:
+            del lines[idx]
+            if idx > 0 and lines[idx - 1].strip() == _SUBPAGE_HEADING:
+                has_more = idx < len(lines) and lines[idx].lstrip().startswith("- ")
+                if not has_more:
+                    del lines[idx - 1]
+                    if idx - 1 > 0 and not lines[idx - 2].strip() and idx - 1 == len(lines):
+                        del lines[idx - 2]
+
     to_insert: list[tuple[int | None, str]] = list(moved_replaces)
     for op in retract_ops:
         old_text = op.get("old_text")
@@ -1957,6 +2255,21 @@ def _revert_methods_ops(text: str, ops: Sequence[Mapping[str, object]]) -> str |
             prev if isinstance(prev, int) and not isinstance(prev, bool) and prev >= 1 else None
         )
         to_insert.append((prev_int, old_text))
+    for op in split_ops:
+        moved = op.get("moved_lines")
+        prevs = op.get("prev_lines")
+        moved_list = cast(list[object], moved)
+        prevs_list = cast(list[object], prevs)
+        if (
+            not isinstance(moved, list)
+            or not isinstance(prevs, list)
+            or len(moved_list) != len(prevs_list)
+        ):
+            return None
+        for line, prev in zip(moved_list, prevs_list, strict=True):
+            if not isinstance(line, str) or not isinstance(prev, int) or isinstance(prev, bool):
+                return None
+            to_insert.append((prev, line))
 
     to_insert.sort(key=lambda pair: (0, pair[0]) if pair[0] is not None else (1, 0))
     for prev_int, old_text in to_insert:
@@ -1966,13 +2279,36 @@ def _revert_methods_ops(text: str, ops: Sequence[Mapping[str, object]]) -> str |
     return "\n".join(lines) + ("\n" if lines else "")
 
 
+def _revert_methods_subpage(text: str, op: Mapping[str, object]) -> tuple[str | None, bool] | None:
+    moved = op.get("moved_lines")
+    if not isinstance(moved, list) or not moved:
+        return None
+    lines = text.splitlines()
+    for item in reversed(cast(list[object], moved)):
+        if not isinstance(item, str):
+            return None
+        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == item), None)
+        if idx is None:
+            return None
+        del lines[idx]
+    if op.get("subpage_created") is True:
+        body_start = 0
+        if len(lines) >= 3 and lines[0].strip() == "---":
+            end_fm = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+            if end_fm is not None:
+                body_start = end_fm + 1
+        if not any(line.strip() for line in lines[body_start:]):
+            return None, True
+    return "\n".join(lines) + ("\n" if lines else ""), False
+
+
 def undo_specialist_dream(
     *,
     data_root: Path,
     run_id: str,
     now: datetime | None = None,
 ) -> dict[str, str]:
-    """Safely undo one specialist dream run's `methods.md` edits without un-consuming observations."""
+    """Safely undo one specialist dream run's `methods.md` and subpage edits without un-consuming observations."""
     if _is_preview():
         raise ValueError("Preview builds never undo specialist dreaming")
     record = read_run_record(data_root, run_id)
@@ -1990,12 +2326,17 @@ def undo_specialist_dream(
         or not raw_files
     ):
         return {"status": "conflict", "summary": "该次员工整理没有可撤销的改动。"}
-    first_file = cast(list[object], raw_files)[0]
-    if not isinstance(first_file, dict):
-        raise ValueError("运行记录 files 字段格式不对")
-    file_entry = cast(dict[str, object], first_file)
-    expected_after = file_entry.get("after")
-    if file_entry.get("file") != METHODS_FILE or not isinstance(expected_after, str):
+
+    expected_files: dict[str, str] = {}
+    for raw_file in cast(list[object], raw_files):
+        if not isinstance(raw_file, dict):
+            raise ValueError("运行记录 files 字段格式不对")
+        entry = cast(dict[str, object], raw_file)
+        rel_path, expected_after = entry.get("file"), entry.get("after")
+        if not isinstance(rel_path, str) or not isinstance(expected_after, str):
+            raise ValueError("运行记录 files 字段缺少 file 或 after")
+        expected_files[rel_path] = expected_after
+    if METHODS_FILE not in expected_files:
         raise ValueError("运行记录缺少 methods.md 版本摘要")
 
     doc = read_bots(data_root)
@@ -2008,14 +2349,23 @@ def undo_specialist_dream(
     try:
         home = _ensure_eligible_bot(bot, data_root, deps)
         with deps.assets_fence(data_root, bot), bot_dir_lock(home, data_root):
-            methods_path = resolve_within_dir(home, METHODS_FILE)
-            current_bytes = _read_bytes(methods_path)
-            current_text = (current_bytes or b"").decode("utf-8")
-            if text_sha(current_text) != expected_after:
-                return {
-                    "status": "conflict",
-                    "summary": "methods.md 在做梦后已被修改，已停止撤销。",
-                }
+            current_texts: dict[str, str] = {}
+            for rel_path, expected_after in expected_files.items():
+                if (
+                    rel_path != METHODS_FILE
+                    and _methods_subpage_problem(home, rel_path) is not None
+                ):
+                    raise ValueError(f"运行记录包含非法路径：{rel_path}")
+                file_path = resolve_within_dir(home, rel_path)
+                cur_bytes = _read_bytes(file_path)
+                cur_text = (cur_bytes or b"").decode("utf-8")
+                if text_sha(cur_text) != expected_after:
+                    return {
+                        "status": "conflict",
+                        "summary": f"{rel_path} 在做梦后已被修改，已停止撤销。",
+                    }
+                current_texts[rel_path] = cur_text
+
             ops = [
                 cast(dict[str, object], item)
                 for item in cast(list[object], raw_applied)
@@ -2023,23 +2373,57 @@ def undo_specialist_dream(
             ]
             if len(ops) != len(cast(list[object], raw_applied)):
                 raise ValueError("运行记录 applied 字段格式不对")
-            restored = _revert_methods_ops(current_text, ops)
-            if restored is None:
+            restored_methods = _revert_methods_ops(current_texts[METHODS_FILE], ops)
+            if restored_methods is None:
                 return {
                     "status": "conflict",
                     "summary": "methods.md 的改动无法精确还原，已停止撤销。",
                 }
-            write_file(methods_path, restored.encode("utf-8"))
-            rel_file = PurePosixPath("bots", bot.id, METHODS_FILE).as_posix()
+
+            sub_plans: list[tuple[str, str, str | None, bool]] = []
+            for op in reversed([o for o in ops if o.get("action") == "split"]):
+                subpage = op.get("subpage")
+                if not isinstance(subpage, str) or subpage not in current_texts:
+                    return {
+                        "status": "conflict",
+                        "summary": "拆页记录缺少子页版本摘要，已停止撤销。",
+                    }
+                sub_reverted = _revert_methods_subpage(current_texts[subpage], op)
+                if sub_reverted is None:
+                    return {
+                        "status": "conflict",
+                        "summary": f"{subpage} 的搬迁行无法精确还原，已停止撤销。",
+                    }
+                sub_restored, should_delete = sub_reverted
+                sub_plans.append((subpage, current_texts[subpage], sub_restored, should_delete))
+
+            write_file(resolve_within_dir(home, METHODS_FILE), restored_methods.encode("utf-8"))
             deps.record_bot_change(
                 data_root,
                 bot.id,
                 by=f"dream-undo:{run_id}",
-                file=rel_file,
-                old=current_text,
-                new=restored,
+                file=PurePosixPath("bots", bot.id, METHODS_FILE).as_posix(),
+                old=current_texts[METHODS_FILE],
+                new=restored_methods,
                 now=when,
             )
+            for subpage, sub_cur, sub_restored, should_delete in sub_plans:
+                sub_path = resolve_within_dir(home, subpage)
+                if should_delete:
+                    sub_path.unlink(missing_ok=True)
+                    with suppress(OSError):
+                        sub_path.parent.rmdir()
+                else:
+                    write_file(sub_path, cast(str, sub_restored).encode("utf-8"))
+                deps.record_bot_change(
+                    data_root,
+                    bot.id,
+                    by=f"dream-undo:{run_id}",
+                    file=PurePosixPath("bots", bot.id, subpage).as_posix(),
+                    old=sub_cur,
+                    new=sub_restored or "",
+                    now=when,
+                )
             record["undone"] = True
             record["undone_at"] = _iso(when)
             write_run_record(data_root, record)

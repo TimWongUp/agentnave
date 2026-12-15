@@ -672,28 +672,34 @@
     if (run.bot == null) {
       let added = 0;
       let removed = 0;
+      let splits = 0;
       for (const op of applied) {
         if (op.action === "add") added += 1;
         else if (op.action === "retire") removed += 1;
         else if (op.action === "replace") { added += 1; removed += 1; }
+        else if (op.action === "split") splits += 1;
       }
-      if (added > 0 && removed > 0) return L(`新增 ${added} 条、删除 ${removed} 条`, `${added} added, ${removed} removed`);
-      if (added > 0) return L(`新增 ${added} 条`, `${added} added`);
-      if (removed > 0) return L(`删除 ${removed} 条`, `${removed} removed`);
-      return L("已更新", "updated");
+      const parts = [];
+      if (added > 0) parts.push(L(`新增 ${added} 条`, `${added} added`));
+      if (removed > 0) parts.push(L(`删除 ${removed} 条`, `${removed} removed`));
+      if (splits > 0) parts.push(L(`拆页 ${splits} 次`, `${splits} split`));
+      return parts.length ? parts.join(L("、", ", ")) : L("已更新", "updated");
     }
     let promoted = 0;
     let replaced = 0;
     let retracted = 0;
+    let splits = 0;
     for (const op of applied) {
       if (op.action === "promote") promoted += 1;
       else if (op.action === "replace") replaced += 1;
       else if (op.action === "retract") retracted += 1;
+      else if (op.action === "split") splits += 1;
     }
     const parts = [];
     if (promoted) parts.push(L(`新增方法 ${promoted} 条`, `${promoted} promoted`));
     if (replaced) parts.push(L(`替换方法 ${replaced} 条`, `${replaced} replaced`));
     if (retracted) parts.push(L(`撤销方法 ${retracted} 条`, `${retracted} retracted`));
+    if (splits) parts.push(L(`拆页 ${splits} 次`, `${splits} split`));
     return parts.length ? parts.join(L("，", ", ")) : L("已更新方法", "methods updated");
   }
 
@@ -709,6 +715,7 @@
         if (!Array.isArray(list)) continue;
         for (const item of list) {
           if (typeof item?.page === "string" && item.page) pages.add(item.page);
+          if (typeof item?.subpage === "string" && item.subpage) pages.add(item.subpage);
         }
       }
     }
@@ -735,6 +742,28 @@
       }
     }
     const bodyKids = [h("div.dream-change-head", {}, ...headKids)];
+    if (item.action === "split") {
+      const moved = Array.isArray(item.moved_lines) ? item.moved_lines.filter((x) => typeof x === "string") : [];
+      const pageName = item.page || "";
+      const subName = item.subpage || "";
+      bodyKids.push(
+        h(
+          "div.dream-split-summary",
+          {},
+          L(`拆页搬迁：${pageName} → ${subName}（${moved.length} 条）`, `Split: ${pageName} → ${subName} (${moved.length} lines)`),
+        ),
+      );
+      if (moved.length) {
+        bodyKids.push(
+          h(
+            "details.dream-split-lines",
+            {},
+            h("summary", {}, L(`查看搬迁行（${moved.length}）`, `Moved lines (${moved.length})`)),
+            ...moved.map((line) => h("div.dream-split-line", {}, line)),
+          ),
+        );
+      }
+    }
     if (typeof item.old_text === "string" && item.old_text) {
       bodyKids.push(h("div.dream-diff-del", {}, `- ${item.old_text}`));
     }
@@ -777,8 +806,8 @@
       if (!recordsFilter) return true;
       if (recordsFilter === "__specialist__") return run.bot != null;
       if (run.bot != null) return false;
-      const inApplied = Array.isArray(run.applied) && run.applied.some((i) => i?.page === recordsFilter);
-      const inUnapplied = Array.isArray(run.unapplied) && run.unapplied.some((i) => i?.page === recordsFilter);
+      const inApplied = Array.isArray(run.applied) && run.applied.some((i) => i?.page === recordsFilter || i?.subpage === recordsFilter);
+      const inUnapplied = Array.isArray(run.unapplied) && run.unapplied.some((i) => i?.page === recordsFilter || i?.subpage === recordsFilter);
       return inApplied || inUnapplied;
     });
 

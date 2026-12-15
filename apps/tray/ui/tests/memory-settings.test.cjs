@@ -1393,3 +1393,104 @@ test("memory-dream renders structured runs timeline with filter, diffs, reject r
   // Main summary now moves to the next non-undone effective run (specialist).
   assert.equal(byClass("dream-last")[0].textContent, "2026-12-13 · 视频制作师：新增方法 1 条");
 });
+
+test("memory dream audit renders split items with moved lines and supports undo", async () => {
+  const runs = [
+    {
+      version: 1,
+      run_id: "20261215T090000Z-split111",
+      scope: "general",
+      bot: null,
+      day: "2026-12-15",
+      at: "2026-12-15T09:00:00Z",
+      status: "completed",
+      summary: "通用记忆拆页",
+      digests: [],
+      applied: [
+        {
+          action: "split",
+          page: "environment.md",
+          subpage: "environment/macos.md",
+          moved_lines: [
+            "- [stated] 主力机为 MacBook Pro [2026-11-28]",
+            "- 本地工具使用 uv [2026-12-15]",
+          ],
+          reason: "环境页超过 5000 字符，按平台拆出 macOS 子页",
+        },
+      ],
+      unapplied: [],
+      undone: false,
+    },
+  ];
+  let current = {
+    schedule: { version: 1, enabled: false, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
+    seats: [],
+    running: false,
+    error: null,
+    names: {},
+    last: null,
+    last_effective: null,
+    runs,
+  };
+  const posts = [];
+  const root = h("div"), notice = h("div"), pane = h("section");
+  root.contains = (target) => root.findAll((n) => n === target).length > 0;
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      modelName: (id) => id,
+      settings: {
+        PROVIDERS: ["codex"],
+        PROVIDER_NAMES: { codex: "Codex" },
+        SCENE_IDS: ["task", "discussion"],
+        incDocVersion() {},
+        detected: { codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["medium"] }] } },
+        currentDoc: { version: 1, clis: {}, modes: {} },
+        accounts: [],
+        clean: [],
+        defaultLabels: {},
+        accountsError: null,
+        share() {},
+      },
+      load: async () => structuredClone(current),
+      post: async (path, body) => {
+        posts.push({ path, body: structuredClone(body) });
+        if (path === "/app/memory/dream/undo") {
+          current.runs[0].undone = true;
+          return { ...structuredClone(current), result: { status: "completed", summary: "已撤销本次整理。" } };
+        }
+        return structuredClone(current);
+      },
+    },
+    document: { hidden: false, activeElement: null, addEventListener() {} },
+    addEventListener() {},
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../member-models.js`, "utf8"), context);
+  vm.runInContext(readFileSync(`${__dirname}/../memory-dream.js`, "utf8"), context);
+  await context.window.AgentNaveMemoryDream.load();
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await flush();
+
+  const byClass = (cls) => root.findAll((el) => (el.className || "").split(/\s+/).includes(cls));
+  assert.equal(byClass("dream-last")[0].textContent, "2026-12-15 · 通用记忆：拆页 1 次");
+
+  byClass("dream-records-btn")[0].listeners.click[0]();
+  assert.ok(byClass("dream-split-summary").some((n) => n.textContent === "拆页搬迁：environment.md → environment/macos.md（2 条）"));
+  assert.ok(byClass("dream-split-line").some((n) => n.textContent.includes("主力机为 MacBook Pro")));
+  assert.ok(byClass("dream-change-reason").some((n) => n.textContent.includes("按平台拆出 macOS 子页")));
+
+  const filter = byClass("dream-filter")[0];
+  filter.value = "environment/macos.md";
+  filter.listeners.change[0]();
+  assert.equal(byClass("dream-record-entry").length, 1);
+
+  byClass("dream-undo-btn")[0].listeners.click[0]();
+  await flush();
+  assert.deepEqual(posts.at(-1), { path: "/app/memory/dream/undo", body: { run_id: "20261215T090000Z-split111" } });
+  assert.ok(byClass("is-undone").some((n) => n.textContent === "已撤销"));
+});

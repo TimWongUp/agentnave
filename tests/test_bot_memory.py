@@ -415,3 +415,46 @@ def test_mixed_methods_markdown_parsing_injection_and_recall(tmp_path: Path) -> 
     ]
     recalled_old = recall_memories(v3_bot.local_dir(), None, "契约检查", scoped=True)
     assert recalled_old == [{"scope": "method", "date": "2026-12-10", "text": "旧格式契约检查"}]
+
+
+def test_methods_text_preserves_index_and_recall_scans_one_level_subpages(tmp_path: Path) -> None:
+    from agentnave.bot_projects import methods_text
+
+    bot_home = tmp_path / "bot-sub"
+    bot = BotConfig(id="bot-sub", name="SubBot", description="sub", dir=str(bot_home))
+    home = bot.local_dir()
+    home.mkdir(parents=True)
+    long_principles = "\n".join(f"- 核心原则 {i}: {'p' * 80} [2026-12-15]" for i in range(20))
+    (home / "methods.md").write_text(
+        f"# Cross-project methods\n{long_principles}\n\n## 子页目录\n- methods/rust.md — Rust 排障\n",
+        encoding="utf-8",
+    )
+    sub_dir = home / "methods"
+    sub_dir.mkdir()
+    (sub_dir / "rust.md").write_text(
+        "---\ndescription: Rust 排障\n---\n\n- clippy 开全警告检查 [2026-12-15]\n",
+        encoding="utf-8",
+    )
+    (sub_dir / ".hidden.md").write_text("- clippy 隐藏文件应跳过 [2026-12-15]\n", encoding="utf-8")
+    nested = sub_dir / "nested"
+    nested.mkdir()
+    (nested / "deep.md").write_text("- clippy 三层嵌套应跳过 [2026-12-15]\n", encoding="utf-8")
+
+    # methods_text keeps directory index even when methods.md exceeds limit.
+    injected = methods_text(bot, 400)
+    assert len(injected.encode("utf-8")) <= 400
+    assert "## 子页目录" in injected
+    assert "- methods/rust.md — Rust 排障" in injected
+
+    # recall_memories scans methods/*.md one level and annotates file.
+    recalled = recall_memories(home, None, "clippy", scoped=True)
+    assert recalled == [
+        {
+            "scope": "method",
+            "date": "2026-12-15",
+            "text": "clippy 开全警告检查",
+            "file": "methods/rust.md",
+        }
+    ]
+    # Directory index line is not returned as a method.
+    assert recall_memories(home, None, "Rust 排障", scoped=True) == []

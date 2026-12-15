@@ -935,3 +935,86 @@ def test_undo_specialist_dream_reverts_methods_keeps_consumed_observations_and_d
     monkeypatch.setenv("AGENTNAVE_PREVIEW", "1")
     with pytest.raises(ValueError, match="Preview"):
         undo_specialist_dream(data_root=data_root, run_id=done.run_id, now=NOW)
+
+
+def test_specialist_split_methods_and_safe_undo(tmp_path: Path) -> None:
+    from agentnave.specialist_dream import METHODS_FILE, undo_specialist_dream
+
+    data_root, _, bots = _make_v3_env(tmp_path)
+    bot = bots["designer"]
+    home = bot.local_dir()
+    scope = _seed_project(
+        bot,
+        "git:example.com/repo",
+        str(tmp_path / "repo"),
+        [("2026-12-15", "f-aaaaaaaa", "task:t-1", "Split oversized methods")],
+    )
+    m1 = "- Run fast lint checks before slow tests [2026-12-10]"
+    m2 = "- Keep cross-process fixtures in sync [2026-12-11]"
+    filler = "\n".join(f"- Extra principle {i}: {'y' * 120}" for i in range(40))
+    initial_methods = f"# Cross-project methods\n{m1}\n{m2}\n{filler}\n"
+    methods_path = home / METHODS_FILE
+    write_file(methods_path, initial_methods.encode("utf-8"))
+
+    prep = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prep is not None
+    assert "methods/<slug>.md" in prep.prompt
+    assert "4096" in prep.prompt
+
+    # Invalid subpage paths (nested / wrong dir) are rejected, valid split lands.
+    payload = _envelope(
+        prep,
+        digests=[{"source": f"{scope}/f-aaaaaaaa", "summary": "拆分超限方法"}],
+        proposals=[
+            {
+                "action": "split",
+                "subpage": "methods/a/b.md",
+                "description": "非法三层",
+                "targets": [{"target": "M01", "old_text": m1}],
+                "reason": "测试越界",
+            },
+            {
+                "action": "split",
+                "subpage": "methods/testing.md",
+                "description": "测试与契约校验方法",
+                "targets": [
+                    {"target": "M01", "old_text": m1},
+                    {"target": "M02", "old_text": m2},
+                ],
+                "reason": "methods.md 超过 4096 字节，归类测试相关方法",
+            },
+        ],
+    )
+    done = finish_specialist_dream(bot, prep, json.dumps(payload), data_root=data_root, now=NOW)
+    assert done.status == "completed"
+    assert done.rejected == 1
+    assert done.run_id is not None
+
+    sub_path = home / "methods" / "testing.md"
+    assert sub_path.is_file()
+    sub_text = sub_path.read_text(encoding="utf-8")
+    assert "description: 测试与契约校验方法" in sub_text
+    assert m1 in sub_text and m2 in sub_text
+
+    new_methods = methods_path.read_text(encoding="utf-8")
+    assert "- methods/testing.md — 测试与契约校验方法" in new_methods
+    assert m1 not in new_methods and m2 not in new_methods
+
+    from typing import cast
+
+    run_rec = _read_run_record(data_root, done.run_id)
+    files_map = {str(f["file"]): f for f in cast(list[dict[str, object]], run_rec["files"])}
+    assert files_map["methods/testing.md"]["before"] is None
+
+    # Mutating subpage blocks undo with conflict.
+    write_file(sub_path, (sub_text + "- Extra hand line\n").encode("utf-8"))
+    conflict = undo_specialist_dream(data_root=data_root, run_id=done.run_id, now=NOW)
+    assert conflict["status"] == "conflict"
+    assert "methods/testing.md" in conflict["summary"]
+
+    # Restore subpage -> undo succeeds and deletes created subpage.
+    write_file(sub_path, sub_text.encode("utf-8"))
+    undone = undo_specialist_dream(data_root=data_root, run_id=done.run_id, now=NOW)
+    assert undone["status"] == "completed"
+    assert methods_path.read_text(encoding="utf-8") == initial_methods
+    assert not sub_path.exists()

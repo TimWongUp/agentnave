@@ -43,6 +43,7 @@ import re
 import stat
 import uuid
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -92,7 +93,7 @@ MAX_DIGEST_CHARS = 300
 type Provenance = Literal["user", "unknown"]
 type PlanState = Literal["ready", "no_new_sources", "in_flight"]
 type RunStatus = Literal["completed", "skipped", "failed", "conflict"]
-type Action = Literal["add", "replace", "retire"]
+type Action = Literal["add", "replace", "retire", "split"]
 
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _FRONTMATTER = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.S)
@@ -109,6 +110,9 @@ _SECRET = re.compile(
 )
 _LOCAL_PATH = re.compile(r"(?:^|[\s(（'\"`])(?:/Users/|/home/|[A-Za-z]:\\)")
 _L0_PAGES = frozenset({"profile.md", "preferences.md"})
+_SUBPAGE_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_SUBPAGE_HEADING = "## 子页目录"
+_MAX_DESCRIPTION_CHARS = 200
 _MAX_TIME_CHARS = 64
 _MAX_ID_CHARS = 128
 _MAX_PATH_CHARS = 2048
@@ -532,7 +536,7 @@ class DreamPlan:
     digests: list[dict[str, object]] = field(default_factory=lambda: [])
     applied: list[dict[str, object]] = field(default_factory=lambda: [])
     unapplied: list[dict[str, object]] = field(default_factory=lambda: [])
-    files: dict[str, dict[str, str]] = field(default_factory=lambda: {})
+    files: dict[str, dict[str, str | None]] = field(default_factory=lambda: {})
     landed: dict[str, dict[str, list[str]]] = field(default_factory=lambda: {})
     source_records: list[dict[str, object]] = field(default_factory=lambda: [])
     alerts: list[str] = field(default_factory=lambda: [])
@@ -737,7 +741,7 @@ def _numbered_pages(pages: Mapping[str, str]) -> str:
 
 _OUTPUT_SHAPE = (
     '{"digests": [{"source": "S1", "summary": "1～2 句人话：这段新增聊了什么"}], '
-    '"ops": [{"action": "add | replace | retire", "page": "work.md", "line": 12, '
+    '"ops": [{"action": "add | replace | retire | split", "page": "work.md", "line": 12, '
     '"old_text": "该行原文（replace/retire 必填）", '
     '"new_text": "一句自然短句，不带日期和标签（add/replace 必填）", '
     '"stated": false, "refs": ["S1#1"], "reason": "为什么这样改"}]}'
@@ -779,7 +783,17 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
         "</memory>",
     ]
     if alerts:
-        parts += ["", "## 页面超限提醒（只提醒，不拆页）", *[f"- {alert}" for alert in alerts]]
+        splittable = [
+            p.path
+            for p in page_sizes(plan.memory_root)
+            if p.oversized and not p.subpage and p.path not in _L0_PAGES
+        ]
+        parts += ["", "## 页面超限提醒", *[f"- {alert}" for alert in alerts]]
+        if splittable:
+            parts.append(
+                f"- 以下第一层按需页已超限，可用 `split` 搬迁到一层子页：{', '.join(splittable)}；"
+                "常驻页与子页不可再拆。"
+            )
     parts += [
         "",
         f"## 本轮会话增量（共 {len(batch.slices)} 个）",
@@ -803,6 +817,10 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
         _OUTPUT_SHAPE,
         "- 每个会话都要在 digests 里给一条摘要，没有值得记的也要写；没有修改时 ops 为空数组。",
         "- add 只能加到已有页，不新建页；replace/retire 必须给出本轮行号和该行原文。",
+        '- split 仅用于第一层非常驻按需页拆出一层子页：{"action": "split", '
+        '"page": "environment.md", "subpage": "environment/macos.md", '
+        '"description": "子页一句话说明", "lines": [{"line": 12, "old_text": "该行原文"}], '
+        '"refs": ["S1#1"], "reason": "拆页理由"}；必须一字不改原样搬迁（含 [stated] 与手写行），严格只拆一层。',
     ]
     batch.prompt = "\n".join(parts)
     return batch.prompt
@@ -823,6 +841,9 @@ class _Op:
     stated: bool
     refs: list[str]
     reason: str
+    subpage: str | None = None
+    description: str | None = None
+    split_lines: list[tuple[int, str]] = field(default_factory=lambda: list[tuple[int, str]]())
 
 
 def _content(text: str) -> str:
@@ -840,7 +861,7 @@ def _leaks(text: str) -> bool:
 
 
 def _record(op: _Op, **extra: object) -> dict[str, object]:
-    return {
+    base: dict[str, object] = {
         "page": op.page,
         "action": op.action,
         "old_text": op.old_text,
@@ -848,8 +869,13 @@ def _record(op: _Op, **extra: object) -> dict[str, object]:
         "reason": op.reason,
         "refs": list(op.refs),
         "stated": op.stated,
-        **extra,
     }
+    if op.action == "split":
+        base["subpage"] = op.subpage
+        base["description"] = op.description
+        base["moved_lines"] = [text for _, text in op.split_lines]
+    base.update(extra)
+    return base
 
 
 def _raw_record(raw: Mapping[str, object], reject: str) -> dict[str, object]:
@@ -872,6 +898,35 @@ def _raw_record(raw: Mapping[str, object], reject: str) -> dict[str, object]:
     }
 
 
+def _subpage_problem(memory_root: Path, page: str, subpage: object) -> str | None:
+    if page in _L0_PAGES or "/" in page or not page.endswith(".md"):
+        return "只允许拆分第一层非常驻按需页"
+    if not isinstance(subpage, str) or "\\" in subpage or ".." in subpage:
+        return "子页路径非法"
+    parts = subpage.split("/")
+    if len(parts) != 2 or not parts[1].endswith(".md"):
+        return "子页必须严格为 <页名>/<slug>.md 一层路径"
+    stem, filename = parts[0], parts[1]
+    if stem != page[: -len(".md")]:
+        return "子页目录必须与原页同名"
+    if not _SUBPAGE_SLUG.fullmatch(filename[: -len(".md")]):
+        return "子页文件名仅允许小写字母、数字与连字符"
+    try:
+        parent = resolve_within_dir(memory_root, stem)
+        target = resolve_within_dir(memory_root, subpage)
+    except ValueError:
+        return "子页路径越界"
+    if parent.is_symlink() or parent.is_junction():
+        return "子页目录不能是符号链接"
+    if parent.exists() and not parent.is_dir():
+        return "子页同名路径不是目录"
+    if target.is_symlink():
+        return "子页不能是符号链接"
+    if target.exists() and _read_page(target) is None:
+        return "现有子页不可读或超过大小上限"
+    return None
+
+
 @dataclass(slots=True)
 class _Checker:
     day: str
@@ -879,6 +934,7 @@ class _Checker:
     refs: Mapping[str, RefInfo]
     provenance: Mapping[str, Provenance]
     owned: OwnedLines
+    memory_root: Path | None = None
     targeted: set[tuple[str, int]] = field(default_factory=lambda: set[tuple[str, int]]())
     added: set[tuple[str, str]] = field(default_factory=lambda: set[tuple[str, str]]())
 
@@ -908,14 +964,16 @@ class _Checker:
         )
         reason_raw = raw.get("reason")
         reason = reason_raw.strip()[:MAX_REASON_CHARS] if isinstance(reason_raw, str) else ""
-        if action not in ("add", "replace", "retire"):
+        if action not in ("add", "replace", "retire", "split"):
             return None, _raw_record(raw, "未知动作")
         if not isinstance(page, str) or page not in self.pages:
             return None, _raw_record(raw, "页面不存在（做梦不新建页）")
-        if (problem := self.refs_problem(refs, stated)) is not None:
+        if (problem := self.refs_problem(refs, stated and action != "split")) is not None:
             return None, _raw_record(raw, problem)
         if _leaks(reason):
             return None, _raw_record(raw, "理由疑似含密钥或本机路径")
+        if action == "split":
+            return self._check_split(raw, page, refs, reason)
         op = _Op(action, page, None, None, None, stated, refs, reason)
         if action in ("add", "replace"):
             new_raw = raw.get("new_text")
@@ -940,6 +998,72 @@ class _Checker:
                 return None, _record(op, adoptable=False, reject_reason=problem)
         if page in _L0_PAGES:
             return None, _record(op, adoptable=True, reject_reason="常驻页不自动写入，待用户采纳")
+        return op, None
+
+    def _check_split(
+        self, raw: Mapping[str, object], page: str, refs: list[str], reason: str
+    ) -> tuple[_Op | None, dict[str, object] | None]:
+        subpage = raw.get("subpage")
+        desc_raw = raw.get("description")
+        desc = desc_raw.strip() if isinstance(desc_raw, str) else ""
+        op = _Op(
+            "split",
+            page,
+            None,
+            None,
+            None,
+            False,
+            refs,
+            reason,
+            subpage=subpage if isinstance(subpage, str) else None,
+            description=desc or None,
+        )
+        if self.memory_root is not None:
+            sub_err = _subpage_problem(self.memory_root, page, subpage)
+        else:
+            sub_err = _subpage_problem(Path("."), page, subpage)
+        if sub_err is not None:
+            return None, _record(op, adoptable=False, reject_reason=sub_err)
+        if not desc or "\n" in desc or "\r" in desc or len(desc) > _MAX_DESCRIPTION_CHARS:
+            return None, _record(op, adoptable=False, reject_reason="子页 description 无效")
+        if _leaks(desc):
+            return None, _record(
+                op, adoptable=False, reject_reason="子页 description 疑似含敏感信息"
+            )
+        raw_lines = raw.get("lines")
+        if not isinstance(raw_lines, list) or not raw_lines:
+            return None, _record(op, adoptable=False, reject_reason="拆页缺少搬迁行列表")
+        page_text = self.pages[page]
+        page_lines = page_text.splitlines()
+        fm_lines = _frontmatter_lines(page_text)
+        picked: list[tuple[int, str]] = []
+        seen_lines: set[int] = set()
+        for entry in cast(list[object], raw_lines):
+            if not isinstance(entry, dict):
+                return None, _record(op, adoptable=False, reject_reason="拆页条目格式不对")
+            item = cast(dict[str, object], entry)
+            line_no, old = item.get("line"), item.get("old_text")
+            if (
+                not isinstance(line_no, int)
+                or isinstance(line_no, bool)
+                or not 1 <= line_no <= len(page_lines)
+            ):
+                return None, _record(op, adoptable=False, reject_reason="拆页行号无效")
+            if line_no <= fm_lines:
+                return None, _record(op, adoptable=False, reject_reason="不能搬迁 frontmatter")
+            if (
+                not isinstance(old, str)
+                or not old.strip()
+                or page_lines[line_no - 1].strip() != old.strip()
+            ):
+                return None, _record(op, adoptable=False, reject_reason="拆页行号与原文不符")
+            if line_no in seen_lines or (page, line_no) in self.targeted:
+                return None, _record(op, adoptable=False, reject_reason="同一行重复操作")
+            seen_lines.add(line_no)
+            picked.append((line_no, page_lines[line_no - 1]))
+        for line_no, _ in picked:
+            self.targeted.add((page, line_no))
+        op.split_lines = sorted(picked, key=lambda pair: pair[0])
         return op, None
 
     def target_problem(self, raw: Mapping[str, object], op: _Op) -> str | None:
@@ -1037,12 +1161,130 @@ def _pending_of(plan: DreamPlan, op: _Op) -> PendingOp:
     }
 
 
+def _upsert_subpage_index(
+    lines: list[str], fm_lines: int, slug: str, description: str
+) -> tuple[str, str | None]:
+    index_line = f"- {slug}.md — {description}"
+    pattern = re.compile(rf"^\s*-\s+{re.escape(slug)}\.md(?:\s+—|\s*$)")
+    for idx in range(fm_lines, len(lines)):
+        if pattern.match(lines[idx]):
+            prev = lines[idx]
+            lines[idx] = index_line
+            return index_line, prev
+    heading_idx = next(
+        (idx for idx in range(fm_lines, len(lines)) if lines[idx].strip() == _SUBPAGE_HEADING),
+        None,
+    )
+    if heading_idx is not None:
+        insert_at = heading_idx + 1
+        while insert_at < len(lines) and not lines[insert_at].lstrip().startswith(("# ", "## ")):
+            insert_at += 1
+        while insert_at > heading_idx + 1 and not lines[insert_at - 1].strip():
+            insert_at -= 1
+        lines.insert(insert_at, index_line)
+        return index_line, None
+    if lines and lines[-1].strip():
+        lines.append("")
+    lines.append(_SUBPAGE_HEADING)
+    lines.append(index_line)
+    return index_line, None
+
+
+def _apply_split_to_page(
+    before: str, split_lines: Sequence[tuple[int, str]], slug: str, description: str
+) -> tuple[str, str, str | None]:
+    lines = before.splitlines()
+    fm_lines = _frontmatter_lines(before)
+    for line_no, _ in sorted(split_lines, key=lambda pair: -pair[0]):
+        del lines[line_no - 1]
+    index_line, prev_index_line = _upsert_subpage_index(lines, fm_lines, slug, description)
+    return "\n".join(lines) + "\n", index_line, prev_index_line
+
+
+def _apply_split_to_subpage(
+    before: str | None, moved_lines: Sequence[str], description: str
+) -> tuple[str, list[str], bool]:
+    if before is None:
+        lines = ["---", f"description: {description}", "---", "", *moved_lines]
+        return "\n".join(lines) + "\n", list(moved_lines), True
+    existing = before.splitlines()
+    existing_set = set(existing)
+    added = [line for line in moved_lines if line not in existing_set]
+    lines = [*existing, *added]
+    return "\n".join(lines) + ("\n" if lines else ""), added, False
+
+
+def _land_split(plan: DreamPlan, op: _Op, snapshot: Mapping[str, str]) -> bool:
+    subpage = cast(str, op.subpage)
+    description = cast(str, op.description)
+    page_target = resolve_within_dir(plan.memory_root, op.page)
+    sub_target = resolve_within_dir(plan.memory_root, subpage)
+    page_before = _read_page(page_target)
+    sub_before = _read_page(sub_target) if sub_target.exists() else None
+    if page_before is None or page_before != snapshot.get(op.page):
+        return False
+    if subpage in snapshot:
+        if sub_before is None or sub_before != snapshot[subpage]:
+            return False
+    elif sub_target.exists():
+        return False
+    slug = subpage.split("/", 1)[1][: -len(".md")]
+    moved_lines = [text for _, text in op.split_lines]
+    page_after, index_line, prev_index_line = _apply_split_to_page(
+        page_before, op.split_lines, slug, description
+    )
+    sub_after, sub_added, created = _apply_split_to_subpage(sub_before, moved_lines, description)
+    sub_target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_file(sub_target, sub_after.encode("utf-8"))
+    write_file(page_target, page_after.encode("utf-8"))
+
+    page_file = plan.files.setdefault(op.page, {"before": text_sha(page_before), "after": ""})
+    page_file["after"] = text_sha(page_after)
+    sub_file = plan.files.setdefault(
+        subpage, {"before": None if created else text_sha(sub_before or ""), "after": ""}
+    )
+    sub_file["after"] = text_sha(sub_after)
+
+    page_landed = plan.landed.setdefault(op.page, {"added": [], "removed": []})
+    page_landed["removed"] += moved_lines
+    if prev_index_line is not None and prev_index_line != index_line:
+        page_landed["removed"].append(prev_index_line)
+    if prev_index_line != index_line:
+        page_landed["added"].append(index_line)
+
+    sub_landed = plan.landed.setdefault(subpage, {"added": [], "removed": []})
+    sub_landed["added"] += sub_added
+
+    page_owned = plan.owned.setdefault(op.page, set())
+    sub_owned = plan.owned.setdefault(subpage, set())
+    for line in moved_lines:
+        h = line_hash(line)
+        if h in page_owned:
+            page_owned.discard(h)
+            sub_owned.add(h)
+
+    plan.applied.append(
+        _record(
+            op,
+            prev_lines=[ln for ln, _ in op.split_lines],
+            index_line=index_line,
+            prev_index_line=prev_index_line,
+            subpage_created=created,
+        )
+    )
+    return True
+
+
 def _land(plan: DreamPlan, ops: Sequence[_Op], snapshot: Mapping[str, str]) -> None:
     """Land validated ops page by page; a page changed since the snapshot keeps its ops as
     pending proposals for the next run instead of being overwritten."""
     by_page: dict[str, list[_Op]] = {}
+    splits: list[_Op] = []
     for op in ops:
-        by_page.setdefault(op.page, []).append(op)
+        if op.action == "split":
+            splits.append(op)
+        else:
+            by_page.setdefault(op.page, []).append(op)
     for page, page_ops in by_page.items():
         current = _read_page(resolve_within_dir(plan.memory_root, page))
         if current is None or current != snapshot.get(page):
@@ -1050,6 +1292,11 @@ def _land(plan: DreamPlan, ops: Sequence[_Op], snapshot: Mapping[str, str]) -> N
             plan.deferred += len(page_ops)
             continue
         _land_page(plan, page, current, page_ops)
+    for op in splits:
+        if not _land_split(plan, op, snapshot):
+            plan.unapplied.append(
+                _record(op, adoptable=False, reject_reason="页面在整理期间被修改，已跳过拆页")
+            )
 
 
 def _parse_reply(output: str) -> dict[str, object] | None:
@@ -1146,6 +1393,7 @@ def settle_batch(plan: DreamPlan, index: int, output: str | None, *, error: str 
         refs=batch.refs,
         provenance={piece.alias: piece.source.provenance for piece in batch.slices},
         owned=plan.owned,
+        memory_root=plan.memory_root,
     )
     accepted: list[_Op] = []
     raw_ops = reply.get("ops")
@@ -1528,6 +1776,7 @@ def _revert_page_ops(
     add_ops = [op for op in ops if op.get("action") == "add"]
     replace_ops = [op for op in ops if op.get("action") == "replace"]
     retire_ops = [op for op in ops if op.get("action") == "retire"]
+    split_ops = [op for op in ops if op.get("action") == "split"]
 
     for op in reversed(add_ops):
         new_text = op.get("new_text")
@@ -1550,26 +1799,153 @@ def _revert_page_ops(
         removed.append(new_text)
         added.append(old_text)
 
-    def _retire_key(op: Mapping[str, object]) -> tuple[int, int]:
-        prev = op.get("prev_line")
-        if isinstance(prev, int) and not isinstance(prev, bool) and prev >= 1:
-            return (0, prev)
-        return (1, 0)
+    for op in reversed(split_ops):
+        index_line = op.get("index_line")
+        prev_index_line = op.get("prev_index_line")
+        if not isinstance(index_line, str):
+            return None
+        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == index_line), None)
+        if idx is None:
+            return None
+        if isinstance(prev_index_line, str):
+            lines[idx] = prev_index_line
+            if prev_index_line != index_line:
+                removed.append(index_line)
+                added.append(prev_index_line)
+        else:
+            del lines[idx]
+            removed.append(index_line)
+            if idx > 0 and lines[idx - 1].strip() == _SUBPAGE_HEADING:
+                has_more = idx < len(lines) and lines[idx].lstrip().startswith("- ")
+                if not has_more:
+                    del lines[idx - 1]
+                    if idx - 1 > 0 and not lines[idx - 2].strip() and idx - 1 == len(lines):
+                        del lines[idx - 2]
 
-    for op in sorted(retire_ops, key=_retire_key):
+    restore_rows: list[tuple[int | None, str]] = []
+    for op in retire_ops:
         old_text = op.get("old_text")
         if not isinstance(old_text, str):
             return None
         prev = op.get("prev_line")
-        if isinstance(prev, int) and not isinstance(prev, bool) and prev >= 1:
-            idx = min(prev - 1, len(lines))
-        else:
-            idx = len(lines)
+        prev_int = (
+            prev if isinstance(prev, int) and not isinstance(prev, bool) and prev >= 1 else None
+        )
+        restore_rows.append((prev_int, old_text))
+    for op in split_ops:
+        moved = op.get("moved_lines")
+        prevs = op.get("prev_lines")
+        moved_list = cast(list[object], moved)
+        prevs_list = cast(list[object], prevs)
+        if (
+            not isinstance(moved, list)
+            or not isinstance(prevs, list)
+            or len(moved_list) != len(prevs_list)
+        ):
+            return None
+        for line, prev in zip(moved_list, prevs_list, strict=True):
+            if not isinstance(line, str) or not isinstance(prev, int) or isinstance(prev, bool):
+                return None
+            restore_rows.append((prev, line))
+
+    restore_rows.sort(key=lambda pair: (0, pair[0]) if pair[0] is not None else (1, 0))
+    for prev_int, old_text in restore_rows:
+        idx = min(prev_int - 1, len(lines)) if prev_int is not None else len(lines)
         lines.insert(idx, old_text)
         added.append(old_text)
 
     restored = "\n".join(lines) + ("\n" if lines else "")
     return restored, added, removed
+
+
+def _revert_subpage_split(
+    sub_text: str, op: Mapping[str, object]
+) -> tuple[str | None, list[str], bool] | None:
+    moved = op.get("moved_lines")
+    if not isinstance(moved, list) or not moved:
+        return None
+    lines = sub_text.splitlines()
+    removed: list[str] = []
+    for item in reversed(cast(list[object], moved)):
+        if not isinstance(item, str):
+            return None
+        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == item), None)
+        if idx is None:
+            return None
+        del lines[idx]
+        removed.append(item)
+    removed.reverse()
+    if op.get("subpage_created") is True:
+        fm = _frontmatter_lines("\n".join(lines) + ("\n" if lines else ""))
+        has_body = any(line.strip() for line in lines[fm:])
+        if not has_body:
+            return None, removed, True
+    restored = "\n".join(lines) + ("\n" if lines else "")
+    return restored, removed, False
+
+
+def _plan_undo_writes(
+    root: Path, raw_applied: list[object], raw_files: list[object]
+) -> (
+    tuple[
+        list[tuple[str, str | None, list[str], list[str], bool]],
+        list[tuple[str, str, list[str]]],
+    ]
+    | dict[str, str]
+):
+    current_pages: dict[str, str] = {}
+    for raw_file in raw_files:
+        if not isinstance(raw_file, dict):
+            raise ValueError("运行记录 files 字段格式不对")
+        entry = cast(dict[str, object], raw_file)
+        page, expected_after = entry.get("file"), entry.get("after")
+        if not isinstance(page, str) or not isinstance(expected_after, str):
+            raise ValueError("运行记录 files 字段缺少 file 或 after")
+        current = _read_page(resolve_within_dir(root, page))
+        if current is None or text_sha(current) != expected_after:
+            return {"status": "conflict", "summary": f"{page} 在做梦后已被修改，已停止撤销。"}
+        current_pages[page] = current
+
+    by_page: dict[str, list[dict[str, object]]] = {}
+    splits: list[dict[str, object]] = []
+    for raw_op in raw_applied:
+        if not isinstance(raw_op, dict):
+            raise ValueError("运行记录 applied 字段格式不对")
+        op = cast(dict[str, object], raw_op)
+        page = op.get("page")
+        if not isinstance(page, str) or page not in current_pages:
+            return {"status": "conflict", "summary": f"{page!r} 缺少文件版本记录，无法安全撤销。"}
+        by_page.setdefault(page, []).append(op)
+        if op.get("action") == "split":
+            subpage = op.get("subpage")
+            if not isinstance(subpage, str) or subpage not in current_pages:
+                return {
+                    "status": "conflict",
+                    "summary": f"{subpage!r} 缺少文件版本记录，无法安全撤销。",
+                }
+            splits.append(op)
+
+    planned: list[tuple[str, str | None, list[str], list[str], bool]] = []
+    for page, ops in by_page.items():
+        reverted = _revert_page_ops(current_pages[page], ops)
+        if reverted is None:
+            return {"status": "conflict", "summary": f"{page} 的改动无法精确还原，已停止撤销。"}
+        restored, added, removed = reverted
+        planned.append((page, restored, added, removed, False))
+
+    split_moves: list[tuple[str, str, list[str]]] = []
+    for op in reversed(splits):
+        subpage = cast(str, op["subpage"])
+        sub_reverted = _revert_subpage_split(current_pages[subpage], op)
+        if sub_reverted is None:
+            return {
+                "status": "conflict",
+                "summary": f"{subpage} 的搬迁行无法精确还原，已停止撤销。",
+            }
+        sub_restored, sub_removed, should_delete = sub_reverted
+        planned.append((subpage, sub_restored, [], sub_removed, should_delete))
+        split_moves.append((cast(str, op["page"]), subpage, sub_removed))
+    return planned, split_moves
 
 
 def undo_run(
@@ -1602,51 +1978,33 @@ def undo_run(
         ):
             return {"status": "conflict", "summary": "该次整理没有可撤销的改动。"}
 
-        current_pages: dict[str, str] = {}
-        for raw_file in cast(list[object], raw_files):
-            if not isinstance(raw_file, dict):
-                raise ValueError("运行记录 files 字段格式不对")
-            entry = cast(dict[str, object], raw_file)
-            page = entry.get("file")
-            expected_after = entry.get("after")
-            if not isinstance(page, str) or not isinstance(expected_after, str):
-                raise ValueError("运行记录 files 字段缺少 file 或 after")
-            current = _read_page(resolve_within_dir(root, page))
-            if current is None or text_sha(current) != expected_after:
-                return {
-                    "status": "conflict",
-                    "summary": f"{page} 在做梦后已被修改，已停止撤销。",
-                }
-            current_pages[page] = current
-
-        by_page: dict[str, list[dict[str, object]]] = {}
-        for raw_op in cast(list[object], raw_applied):
-            if not isinstance(raw_op, dict):
-                raise ValueError("运行记录 applied 字段格式不对")
-            op = cast(dict[str, object], raw_op)
-            page = op.get("page")
-            if not isinstance(page, str) or page not in current_pages:
-                return {
-                    "status": "conflict",
-                    "summary": f"{page!r} 缺少文件版本记录，无法安全撤销。",
-                }
-            by_page.setdefault(page, []).append(op)
-
-        planned_writes: list[tuple[str, str, list[str], list[str]]] = []
-        for page, ops in by_page.items():
-            reverted = _revert_page_ops(current_pages[page], ops)
-            if reverted is None:
-                return {
-                    "status": "conflict",
-                    "summary": f"{page} 的改动无法精确还原，已停止撤销。",
-                }
-            restored, added, removed = reverted
-            planned_writes.append((page, restored, added, removed))
+        plan_or_err = _plan_undo_writes(
+            root, cast(list[object], raw_applied), cast(list[object], raw_files)
+        )
+        if isinstance(plan_or_err, dict):
+            return plan_or_err
+        planned_writes, split_moves = plan_or_err
 
         owned = read_owned_lines(data_root)
+        for page, subpage, moved in split_moves:
+            sub_owned = owned.get(subpage)
+            if sub_owned:
+                page_owned = owned.setdefault(page, set())
+                for line in moved:
+                    h = line_hash(line)
+                    if h in sub_owned:
+                        sub_owned.discard(h)
+                        page_owned.add(h)
+
         manifest_changes: list[dict[str, object]] = []
-        for page, restored, added, removed in planned_writes:
-            write_file(resolve_within_dir(root, page), restored.encode("utf-8"))
+        for page, restored, added, removed, should_delete in planned_writes:
+            target = resolve_within_dir(root, page)
+            if should_delete:
+                target.unlink(missing_ok=True)
+                with suppress(OSError):
+                    target.parent.rmdir()
+            else:
+                write_file(target, cast(str, restored).encode("utf-8"))
             page_owned = owned.setdefault(page, set())
             for line in removed:
                 page_owned.discard(line_hash(line))

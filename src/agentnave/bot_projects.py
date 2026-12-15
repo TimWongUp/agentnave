@@ -55,6 +55,7 @@ _METHOD = re.compile(
     r"\[evidence:([^\]\s]+)\] (.+)"
 )
 _TRAILING_DATE = re.compile(r"^(.*?)\s+\[(\d{4}-\d{2}-\d{2})\]$")
+_METHOD_INDEX_LINE = re.compile(r"^\s*-\s+(methods/[a-z0-9][a-z0-9-]{0,63}\.md(?:\s+—|\s*$).*)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,6 +191,8 @@ def _parse_methods(body: str) -> list[Method]:
         if line.startswith("# "):
             section = ""
             continue
+        if _METHOD_INDEX_LINE.match(line):
+            continue
         if match := _METHOD.fullmatch(line):
             found.append(
                 {
@@ -291,11 +294,28 @@ def recent_project_text(bot: BotConfig, key: str, limit: int) -> str:
     return "\n".join(reversed(lines))
 
 
+def _methods_index_lines(bot: BotConfig) -> list[str]:
+    try:
+        raw = _text(resolve_within_dir(bot.local_dir(), METHODS_FILE))
+    except (OSError, ValueError):
+        return []
+    return [
+        f"- {match[1].strip()}"
+        for line in raw.splitlines()
+        if (match := _METHOD_INDEX_LINE.match(line.rstrip("\r")))
+    ]
+
+
 def methods_text(bot: BotConfig, limit: int) -> str:
     _, methods = read_methods(bot)
+    index_lines = _methods_index_lines(bot)
+    index_block: list[str] = ["## 子页目录", *index_lines] if index_lines else []
+    index_bytes = sum(len(row.encode("utf-8")) + 1 for row in index_block)
+
     lines: list[str] = []
     size = 0
     current_section = ""
+    principle_budget = max(0, limit - index_bytes)
     for item in methods:
         section = item.get("section", "")
         heading = f"## {section}" if section and section != current_section else None
@@ -304,13 +324,23 @@ def methods_text(bot: BotConfig, limit: int) -> str:
         added_size = (
             (len(heading.encode("utf-8")) + 1 if heading else 0) + len(line.encode("utf-8")) + 1
         )
-        if size + added_size > limit:
+        if size + added_size > principle_budget:
             break
         if heading is not None:
             lines.append(heading)
             current_section = section
         lines.append(line)
         size += added_size
+
+    if index_block and size + index_bytes <= limit:
+        lines.extend(index_block)
+    elif index_lines:
+        for row in index_block:
+            row_bytes = len(row.encode("utf-8")) + 1
+            if size + row_bytes > limit:
+                break
+            lines.append(row)
+            size += row_bytes
     return "\n".join(lines)
 
 
@@ -541,25 +571,52 @@ def retract_method(
 type RecallScope = Literal["method", "project", "legacy"]
 
 
+def _method_subpage_files(home: Path) -> list[Path]:
+    try:
+        methods_dir = resolve_within_dir(home, "methods")
+    except ValueError:
+        return []
+    if methods_dir.is_symlink() or methods_dir.is_junction() or not methods_dir.is_dir():
+        return []
+    try:
+        entries = sorted(methods_dir.iterdir())
+    except OSError:
+        return []
+    return [
+        entry
+        for entry in entries
+        if entry.name.endswith(".md")
+        and not entry.name.startswith(".")
+        and not entry.is_symlink()
+        and entry.is_file()
+    ]
+
+
 def recall_scoped(
     home: Path, project: str | None, words: list[str]
-) -> list[tuple[RecallScope, str, str, str]]:
-    """(scope, date, id, text) for matching methods, this project's observations, and legacy
-    unscoped log facts; another project's observations never match."""
+) -> list[tuple[RecallScope, str, str, str, str]]:
+    """(scope, date, id, text, file) for matching methods (including one-level `methods/*.md`),
+    this project's observations, and legacy unscoped log facts."""
     from agentnave.bot_memory import list_log_facts
 
     def hit(text: str) -> bool:
         folded = text.casefold()
         return all(word in folded for word in words)
 
-    found: list[tuple[RecallScope, str, str, str]] = []
+    found: list[tuple[RecallScope, str, str, str, str]] = []
     try:
         methods = _parse_methods(_text(resolve_within_dir(home, METHODS_FILE)))
     except (OSError, ValueError):
         methods = []
     found.extend(
-        ("method", m["date"], m["method_id"], m["text"]) for m in methods if hit(m["text"])
+        ("method", m["date"], m["method_id"], m["text"], "") for m in methods if hit(m["text"])
     )
+    for sub_path in _method_subpage_files(home):
+        for m in _parse_methods(_text(sub_path)):
+            if hit(m["text"]):
+                found.append(
+                    ("method", m["date"], m["method_id"], m["text"], f"methods/{sub_path.name}")
+                )
     if project is not None:
         try:
             paths = _project_logs(home, project)
@@ -570,10 +627,12 @@ def recall_scoped(
                 continue
             for item in _parse_observations(_text(path), path):
                 if hit(item["text"]):
-                    found.append(("project", item["date"], item["fact_id"], item["text"]))
+                    found.append(("project", item["date"], item["fact_id"], item["text"], ""))
     try:
         legacy = list_log_facts(home)
     except (OSError, ValueError):
         legacy = []
-    found.extend(("legacy", f["date"], f["fact_id"], f["text"]) for f in legacy if hit(f["text"]))
+    found.extend(
+        ("legacy", f["date"], f["fact_id"], f["text"], "") for f in legacy if hit(f["text"])
+    )
     return found
