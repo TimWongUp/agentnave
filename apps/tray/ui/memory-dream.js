@@ -8,6 +8,7 @@
   const root = $("memory-dream");
   const POLL_MS = 3000;
   const IDLE_POLL_MS = 5000;
+  const REGRET_WINDOW_MS = 24 * 60 * 60 * 1000;
 
   let data = null;
   let lastDataJson = "";
@@ -21,6 +22,7 @@
   let recordsFilter = "";
   let advancedOpen = false;
   let statusBox = null;
+  const openDigests = new Set();
 
   const SPECIALIST_COMPLETED_RE = /^completed: promoted=(\d+) replaced=(\d+) retracted=(\d+) duplicates=(\d+) kept_in_log=(\d+) rejected=(\d+) \(scope=p-[0-9a-f]{24}\)$/;
   const SPECIALIST_RECOVERED_RE = /^completed: recovered_partial_commit \(scope=p-[0-9a-f]{24}\)$/;
@@ -288,21 +290,46 @@
     }
   }
 
-  async function undoRun(runId) {
+  async function dismissProposal(runId, proposalIndex) {
     if (busy || !data) return;
     busy = true;
     stateVersion += 1;
     clearTimeout(pollTimer);
     render();
     try {
-      const next = await post("/app/memory/dream/undo", { run_id: runId });
+      const next = await post("/app/memory/dream/dismiss", { run_id: runId, proposal_index: proposalIndex });
       const res = next?.result;
       data = next;
       lastDataJson = JSON.stringify(data);
-      const msg = sanitizeText(res?.summary) || L("已撤销", "Undone");
+      const msg = sanitizeText(res?.summary) || L("已忽略", "Dismissed");
       say(msg, res?.status === "conflict");
     } catch (err) {
-      say(err.message || L("撤销失败", "Failed to undo"), true);
+      say(err.message || L("忽略失败", "Failed to dismiss"), true);
+    } finally {
+      busy = false;
+      pendingRender = false;
+      render();
+      watch();
+    }
+  }
+
+  async function undoRun(runId, appliedIndex = null) {
+    if (busy || !data) return;
+    busy = true;
+    stateVersion += 1;
+    clearTimeout(pollTimer);
+    render();
+    try {
+      const payload = appliedIndex == null ? { run_id: runId } : { run_id: runId, applied_index: appliedIndex };
+      const next = await post("/app/memory/dream/undo", payload);
+      const res = next?.result;
+      data = next;
+      lastDataJson = JSON.stringify(data);
+      const fallback = appliedIndex == null ? L("已撤销", "Undone") : L("已删除", "Deleted");
+      const msg = sanitizeText(res?.summary) || fallback;
+      say(msg, res?.status === "conflict");
+    } catch (err) {
+      say(err.message || (appliedIndex == null ? L("撤销失败", "Failed to undo") : L("删除失败", "Failed to delete")), true);
     } finally {
       busy = false;
       pendingRender = false;
@@ -666,8 +693,61 @@
     return run?.day || "";
   }
 
-  function summarizeAppliedRun(run) {
+  function isWithinRegretWindow(run, nowMs = Date.now()) {
+    if (!run || run.bot != null || run.undone) return false;
+    if (typeof run.at !== "string" || !run.at) return false;
+    const atMs = Date.parse(run.at);
+    if (Number.isNaN(atMs)) return false;
+    const age = nowMs - atMs;
+    return age >= -60_000 && age <= REGRET_WINDOW_MS;
+  }
+
+  function formatShortTime(run) {
+    const full = formatAuditTime(run);
+    return full.length >= 16 ? full.slice(5, 16) : full;
+  }
+
+  function activeAppliedOf(run) {
     const applied = Array.isArray(run?.applied) ? run.applied : [];
+    return applied.filter((op) => op && op.reverted !== true);
+  }
+
+  function pendingProposals(runs) {
+    const items = [];
+    for (const run of runs) {
+      if (!run || run.bot != null || !run.run_id) continue;
+      const list = Array.isArray(run.unapplied) ? run.unapplied : [];
+      list.forEach((item, index) => {
+        if (item?.adoptable === true && item.adopted !== true && item.dismissed !== true) {
+          items.push({ run, item, index });
+        }
+      });
+    }
+    return items;
+  }
+
+  function recentAddedMemories(runs, nowMs = Date.now()) {
+    const items = [];
+    for (const run of runs) {
+      if (!isWithinRegretWindow(run, nowMs) || !run.run_id) continue;
+      const list = Array.isArray(run.applied) ? run.applied : [];
+      list.forEach((item, index) => {
+        if (
+          item
+          && item.reverted !== true
+          && (item.action === "add" || item.action === "replace")
+          && typeof item.new_text === "string"
+          && item.new_text.trim()
+        ) {
+          items.push({ run, item, index });
+        }
+      });
+    }
+    return items;
+  }
+
+  function summarizeAppliedRun(run) {
+    const applied = activeAppliedOf(run);
     if (!applied.length) return L("无变化", "no changes");
     if (run.bot == null) {
       let added = 0;
@@ -725,20 +805,55 @@
     return opts;
   }
 
-  function renderDiffItem(run, item, { unapplied = false, proposalIndex = -1, disabled = false } = {}) {
+  function renderDiffItem(
+    run,
+    item,
+    {
+      unapplied = false,
+      proposalIndex = -1,
+      appliedIndex = -1,
+      canDelete = false,
+      showTime = false,
+      disabled = false,
+    } = {},
+  ) {
     const headKids = [h("span.dream-change-page", {}, item.page || "")];
+    if (showTime) {
+      const when = formatShortTime(run);
+      if (when) headKids.push(h("span.dream-change-time", {}, when));
+    }
     if (run.bot == null && item.page) {
       const openBtn = h("button.dream-open-btn", { type: "button", disabled: busy }, L("打开", "Open"));
       openBtn.addEventListener("click", () => void openPage(item.page));
       headKids.push(openBtn);
     }
+    if (!unapplied) {
+      if (item.reverted === true) {
+        headKids.push(h("span.dream-badge.is-undone", {}, L("已删除", "Deleted")));
+      } else if (
+        canDelete
+        && run.bot == null
+        && run.run_id
+        && appliedIndex >= 0
+        && (item.action === "add" || item.action === "replace")
+      ) {
+        const delBtn = h("button.dream-delete-btn", { type: "button", disabled }, L("删除", "Delete"));
+        delBtn.addEventListener("click", () => void undoRun(run.run_id, appliedIndex));
+        headKids.push(delBtn);
+      }
+    }
     if (unapplied) {
       if (item.adopted === true) {
         headKids.push(h("span.dream-badge.is-adopted", {}, L("已采纳", "Adopted")));
+      } else if (item.dismissed === true) {
+        headKids.push(h("span.dream-badge.is-dismissed", {}, L("已忽略", "Dismissed")));
       } else if (item.adoptable === true && run.bot == null) {
         const adoptBtn = h("button.dream-adopt-btn", { type: "button", disabled }, L("采纳", "Adopt"));
         adoptBtn.addEventListener("click", () => void adoptProposal(run.run_id, proposalIndex));
         headKids.push(adoptBtn);
+        const dismissBtn = h("button.dream-dismiss-btn", { type: "button", disabled }, L("忽略", "Dismiss"));
+        dismissBtn.addEventListener("click", () => void dismissProposal(run.run_id, proposalIndex));
+        headKids.push(dismissBtn);
       }
     }
     const bodyKids = [h("div.dream-change-head", {}, ...headKids)];
@@ -774,13 +889,99 @@
     if (reason) {
       bodyKids.push(h("div.dream-change-reason", {}, reason));
     }
-    if (unapplied) {
+    if (unapplied && item.adoptable !== true) {
       const reject = sanitizeText(item.reject_reason);
       if (reject) {
         bodyKids.push(h("div.dream-reject-reason", {}, reject));
       }
     }
     return h(`div.dream-change-item${unapplied ? ".is-unapplied" : ""}`, {}, ...bodyKids);
+  }
+
+  function renderDigestFold(run, digests) {
+    const providerByAlias = new Map();
+    if (Array.isArray(run?.sources)) {
+      for (const src of run.sources) {
+        if (typeof src?.alias === "string" && src.alias && typeof src?.provider === "string" && src.provider) {
+          providerByAlias.set(src.alias, providerName(src.provider));
+        }
+      }
+    }
+    const fold = h(
+      "details.dream-digests-fold",
+      {},
+      h("summary", {}, L(`查看本次扫描的 ${digests.length} 个会话`, `View ${digests.length} scanned sessions`)),
+      h(
+        "div.dream-digests",
+        {},
+        ...digests.map((d) => {
+          const prov = typeof d?.source === "string" ? providerByAlias.get(d.source) : null;
+          const text = sanitizeText(d.summary);
+          return h(
+            "div.dream-digest-line",
+            {},
+            ...(prov ? [h("span.dream-digest-src", {}, prov)] : []),
+            h("span", {}, text),
+          );
+        }),
+      ),
+    );
+    if (run?.run_id && openDigests.has(run.run_id)) fold.open = true;
+    fold.addEventListener("toggle", () => {
+      if (!run?.run_id) return;
+      if (fold.open) openDigests.add(run.run_id);
+      else openDigests.delete(run.run_id);
+    });
+    return fold;
+  }
+
+  function spotlightRows(runs, disabled) {
+    const rows = [];
+    const pending = pendingProposals(runs);
+    if (pending.length) {
+      rows.push(
+        h(
+          "div.s-row.is-stack.dream-spotlight.dream-pending-box",
+          {},
+          h("div.dream-section-label", {}, L("待采纳", "Pending adoption")),
+          h(
+            "div.dream-unapplied",
+            {},
+            ...pending.map(({ run, item, index }) =>
+              renderDiffItem(run, item, {
+                unapplied: true,
+                proposalIndex: index,
+                showTime: true,
+                disabled,
+              }),
+            ),
+          ),
+        ),
+      );
+    }
+    const recent = recentAddedMemories(runs);
+    if (recent.length) {
+      rows.push(
+        h(
+          "div.s-row.is-stack.dream-spotlight.dream-recent-box",
+          {},
+          h("div.dream-section-label", {}, L("24 小时内新增", "Added in last 24h")),
+          h(
+            "div.dream-changes",
+            {},
+            ...recent.map(({ run, item, index }) =>
+              renderDiffItem(run, item, {
+                appliedIndex: index,
+                canDelete: true,
+                showTime: true,
+                disabled,
+              }),
+            ),
+          ),
+        ),
+      );
+    }
+    return rows;
   }
 
   function auditRecordsPanel(runs, disabled) {
@@ -819,33 +1020,58 @@
 
       const headKids = [h("div.dream-record-meta", {}, meta)];
       const allApplied = Array.isArray(run.applied) ? run.applied : [];
+      const hasActiveApplied = allApplied.some((op) => op && op.reverted !== true);
       if (run.undone) {
         headKids.push(h("span.dream-badge.is-undone", {}, L("已撤销", "Undone")));
-      } else if (allApplied.length > 0 && run.run_id) {
+      } else if (hasActiveApplied && run.run_id) {
         const undoBtn = h("button.dream-undo-btn", { type: "button", disabled }, L("撤销本次", "Undo run"));
         undoBtn.addEventListener("click", () => void undoRun(run.run_id));
         headKids.push(undoBtn);
       }
 
       const kids = [h("div.dream-record-head", {}, ...headKids)];
+      const withinRegret = isWithinRegretWindow(run);
 
-      const digests = Array.isArray(run.digests) ? run.digests.filter((d) => typeof d?.summary === "string" && d.summary.trim()) : [];
-      if (digests.length && !isPageFilter) {
-        kids.push(h("div.dream-digests", {}, ...digests.map((d) => h("div.dream-digest-line", {}, sanitizeText(d.summary)))));
-      }
-
-      const shownApplied = isPageFilter ? allApplied.filter((i) => i?.page === recordsFilter) : allApplied;
+      const shownApplied = allApplied
+        .map((item, index) => ({ item, index }))
+        .filter(({ item }) => !isPageFilter || item?.page === recordsFilter || item?.subpage === recordsFilter);
       const rawUnapplied = Array.isArray(run.unapplied) ? run.unapplied : [];
       const shownUnapplied = rawUnapplied
         .map((item, index) => ({ item, index }))
         .filter(({ item }) => !isPageFilter || item?.page === recordsFilter);
 
       if (shownApplied.length) {
-        kids.push(h("div.dream-changes", {}, ...shownApplied.map((item) => renderDiffItem(run, item, { disabled }))));
+        kids.push(
+          h(
+            "div.dream-changes",
+            {},
+            ...shownApplied.map(({ item, index }) =>
+              renderDiffItem(run, item, {
+                appliedIndex: index,
+                canDelete: withinRegret,
+                disabled,
+              }),
+            ),
+          ),
+        );
       }
       if (shownUnapplied.length) {
-        kids.push(h("div.dream-unapplied", {}, ...shownUnapplied.map(({ item, index }) => renderDiffItem(run, item, { unapplied: true, proposalIndex: index, disabled }))));
+        kids.push(
+          h(
+            "div.dream-unapplied",
+            {},
+            ...shownUnapplied.map(({ item, index }) =>
+              renderDiffItem(run, item, { unapplied: true, proposalIndex: index, disabled }),
+            ),
+          ),
+        );
       }
+
+      const digests = Array.isArray(run.digests) ? run.digests.filter((d) => typeof d?.summary === "string" && d.summary.trim()) : [];
+      if (digests.length && !isPageFilter) {
+        kids.push(renderDigestFold(run, digests));
+      }
+
       if (!shownApplied.length && !shownUnapplied.length && !digests.length) {
         const msg = run.status === "failed"
           ? sanitizeText(run.summary) || L("整理失败", "Failed")
@@ -905,7 +1131,7 @@
     if (running) return L("正在整理…", "Organizing…");
     const runs = auditRuns();
     if (runs.length) {
-      const latestEffective = runs.find((r) => !r.undone && Array.isArray(r.applied) && r.applied.length > 0);
+      const latestEffective = runs.find((r) => !r.undone && activeAppliedOf(r).length > 0);
       if (latestEffective) {
         const day = latestEffective.day || formatAuditTime(latestEffective).slice(0, 10);
         const detail = `${runScopeName(latestEffective)}${L("：", ": ")}${summarizeAppliedRun(latestEffective)}`;
@@ -939,6 +1165,8 @@
       rows.push(h("div.s-row.dream-note-row", {},
         h("span.dream-note.is-bad", { role: "status", title: problem }, problem)));
     }
+
+    rows.push(...spotlightRows(auditRuns(), disabled));
 
     if (recordsOpen) {
       rows.push(recordsPanel(disabled));

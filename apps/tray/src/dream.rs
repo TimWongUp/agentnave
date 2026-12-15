@@ -583,7 +583,7 @@ fn adopt_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Response
     }
 }
 
-fn undo_run(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
+fn dismiss_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
     if crate::PREVIEW {
         return Response::error(403, "预览版只读：请在正式版里保存改动");
     }
@@ -594,6 +594,9 @@ fn undo_run(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
         .filter(|s| !s.is_empty())
     else {
         return Response::error(400, "缺少有效的 run_id");
+    };
+    let Some(proposal_index) = payload.get("proposal_index").and_then(Value::as_u64) else {
+        return Response::error(400, "缺少有效的 proposal_index");
     };
     let root = reader.root();
     if let Some(reason) = crate::update::new_work_blocked(app, root) {
@@ -607,9 +610,62 @@ fn undo_run(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
         tool_dirs.as_ref(),
         "bot_memory_action",
         json!({
-            "action": "dream_undo",
+            "action": "dream_dismiss",
             "run_id": run_id,
+            "proposal_index": proposal_index,
         }),
+        ACTION_CALL_TIMEOUT,
+    );
+    match result {
+        Ok(res) => {
+            let mut out = state(app, root);
+            out["result"] = res;
+            Response::json(&out)
+        }
+        Err(CallFailure::Rejected(error) | CallFailure::Unknown(error)) => {
+            Response::error(409, &error)
+        }
+    }
+}
+
+fn undo_run(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
+    if crate::PREVIEW {
+        return Response::error(403, "预览版只读：请在正式版里保存改动");
+    }
+    let Some(run_id) = payload
+        .get("run_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Response::error(400, "缺少有效的 run_id");
+    };
+    let applied_index = match payload.get("applied_index") {
+        None | Some(Value::Null) => None,
+        Some(val) => match val.as_u64() {
+            Some(idx) => Some(idx),
+            None => return Response::error(400, "applied_index 必须是非负整数"),
+        },
+    };
+    let root = reader.root();
+    if let Some(reason) = crate::update::new_work_blocked(app, root) {
+        return Response::error(409, &reason);
+    }
+    let app_data = app.path().app_data_dir().ok();
+    let tool_dirs = reader.tool_dirs();
+    let mut args = json!({
+        "action": "dream_undo",
+        "run_id": run_id,
+    });
+    if let Some(idx) = applied_index {
+        args["applied_index"] = json!(idx);
+    }
+    let result = app.state::<BotRuntime>().call_tool_waiting(
+        root,
+        app_data.as_deref(),
+        tool_dirs.as_ref(),
+        "bot_memory_action",
+        args,
         ACTION_CALL_TIMEOUT,
     );
     match result {
@@ -627,8 +683,8 @@ fn undo_run(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
 }
 
 /// `GET /app/memory/dream`, `GET /app/memory/dream/runs`, `POST /app/memory/dream/settings`,
-/// `POST /app/memory/dream/run`, `POST /app/memory/dream/adopt`, `POST /app/memory/dream/undo`,
-/// and `POST /app/memory/dream/open`.
+/// `POST /app/memory/dream/run`, `POST /app/memory/dream/adopt`, `POST /app/memory/dream/dismiss`,
+/// `POST /app/memory/dream/undo`, and `POST /app/memory/dream/open`.
 pub(crate) fn request(
     app: &AppHandle,
     reader: &Reader,
@@ -654,6 +710,9 @@ pub(crate) fn request(
         "/app/memory/dream/run" => response::action(method, action, || run_now(app, reader)),
         "/app/memory/dream/adopt" => response::post(method, action, body, |payload| {
             adopt_proposal(app, reader, &payload)
+        }),
+        "/app/memory/dream/dismiss" => response::post(method, action, body, |payload| {
+            dismiss_proposal(app, reader, &payload)
         }),
         "/app/memory/dream/undo" => response::post(method, action, body, |payload| {
             undo_run(app, reader, &payload)

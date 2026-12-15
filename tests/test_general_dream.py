@@ -972,3 +972,94 @@ def test_landed_manifest_written_before_memory_file(
     )
     assert res.status == "completed"
     assert observed_manifests == [[f"{res.run_id}.json"]]
+
+
+def test_single_item_undo_and_dismiss_and_pending_retention(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    import os
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave.dream_ledger import prune_old_records
+    from agentnave.general_dream import adopt_proposal, dismiss_proposal
+
+    src = _session(
+        tmp_path,
+        "single-undo",
+        [
+            _event("user", "我用工具 A、工具 B，且以后改用简短回复", "2026-12-14T10:00:00+08:00"),
+        ],
+    )
+    plan = _plan(data, memory, [_source(src)])
+    res = _run(
+        plan,
+        _reply(
+            ["工具与回复偏好"],
+            [
+                {
+                    "action": "add",
+                    "page": "work.md",
+                    "new_text": "- 使用工具 A [2026-12-14]",
+                    "stated": False,
+                    "refs": ["S1#1"],
+                    "reason": "工具 A",
+                },
+                {
+                    "action": "add",
+                    "page": "work.md",
+                    "new_text": "- 使用工具 B [2026-12-14]",
+                    "stated": False,
+                    "refs": ["S1#1"],
+                    "reason": "工具 B",
+                },
+                {
+                    "action": "add",
+                    "page": "preferences.md",
+                    "new_text": "- [stated] 以后改用简短回复 [2026-12-14]",
+                    "stated": True,
+                    "refs": ["S1#1"],
+                    "reason": "用户明确偏好",
+                },
+            ],
+        ),
+    )
+    assert res.status == "completed"
+    assert res.run_id is not None
+
+    # Delete only the first applied item; second remains intact and whole-run undo still works.
+    del_one = undo_run(data_root=data, memory_root=memory, run_id=res.run_id, applied_index=0)
+    assert del_one["status"] == "completed"
+    work_text = (memory / "work.md").read_text(encoding="utf-8")
+    assert "使用工具 A" not in work_text
+    assert "使用工具 B" in work_text
+    rec = _run_record(data, res)
+    assert rec["applied"][0]["reverted"] is True
+    assert rec["applied"][1].get("reverted") is not True
+    assert rec["undone"] is False
+
+    # Deleting the last remaining item marks the whole run undone.
+    del_two = undo_run(data_root=data, memory_root=memory, run_id=res.run_id, applied_index=1)
+    assert del_two["status"] == "completed"
+    assert "使用工具 B" not in (memory / "work.md").read_text(encoding="utf-8")
+    assert _run_record(data, res)["undone"] is True
+
+    # Run with pending adoptable proposal survives 90-day pruning.
+    run_file = data / "dreams" / "runs" / f"{res.run_id}.json"
+    old_ts = (datetime(2026, 12, 14, tzinfo=UTC) - timedelta(days=120)).timestamp()
+    os.utime(run_file, (old_ts, old_ts))
+    prune_old_records(data, datetime(2026, 12, 14, tzinfo=UTC))
+    assert run_file.exists()
+
+    # Dismissing the proposal marks it dismissed, blocks adopt, and allows pruning.
+    dismissed = dismiss_proposal(data_root=data, run_id=res.run_id, proposal_index=0)
+    assert dismissed["status"] == "completed"
+    assert _run_record(data, res)["unapplied"][0]["dismissed"] is True
+    assert (
+        adopt_proposal(data_root=data, memory_root=memory, run_id=res.run_id, proposal_index=0)[
+            "status"
+        ]
+        == "conflict"
+    )
+    os.utime(run_file, (old_ts, old_ts))
+    prune_old_records(data, datetime(2026, 12, 14, tzinfo=UTC))
+    assert not run_file.exists()

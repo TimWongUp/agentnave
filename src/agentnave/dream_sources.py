@@ -79,6 +79,10 @@ _HERMES_INTERACTIVE_SOURCES = frozenset(
         "local",
     }
 )
+_T3_AUTOMATED_PREFIXES = (
+    "[T3 Code: scheduled task ",
+    "[T3 Code: the agent in T3 thread ",
+)
 _CODEX_INJECTED_PREFIXES = (
     "<environment_context>",
     "<INSTRUCTIONS>",
@@ -86,6 +90,7 @@ _CODEX_INJECTED_PREFIXES = (
     "<user_instructions>",
     "# AGENTS.md",
     "<!-- AGENTNAVE:",
+    *_T3_AUTOMATED_PREFIXES,
 )
 _UUID_RE = re.compile(
     r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
@@ -624,6 +629,10 @@ def _read_t3_instance_homes(t3_root: Path, home: Path) -> tuple[list[Path], list
     return claude_homes, codex_homes
 
 
+def _is_t3_automated(text: str) -> bool:
+    return text.lstrip().startswith(_T3_AUTOMATED_PREFIXES)
+
+
 def _scan_t3(
     t3_root: Path, day: date, start_day: date, local_tz: tzinfo
 ) -> tuple[set[str], list[dict[str, object]]]:
@@ -631,7 +640,12 @@ def _scan_t3(
     db_path = next(
         (
             p
-            for p in (t3_root / "userdata" / "state.sqlite", t3_root / "state.sqlite")
+            for p in (
+                t3_root / "userdata" / "statev2.sqlite",
+                t3_root / "statev2.sqlite",
+                t3_root / "userdata" / "state.sqlite",
+                t3_root / "state.sqlite",
+            )
             if p.is_file()
         ),
         None,
@@ -641,13 +655,18 @@ def _scan_t3(
     try:
         with closing(_open_sqlite_ro(db_path)) as conn:
             tables = _existing_tables(conn)
+            project_cwds = _load_t3_project_cwds(conn, tables)
+            if "orchestration_v2_projection_threads" in tables:
+                items = _scan_t3_v2(
+                    conn, db_path, tables, project_cwds, day, start_day, local_tz, excluded_ids
+                )
+                return excluded_ids, items
             thread_table = _first_col(tables, ("projection_threads", "threads"))
             msg_table = _first_col(
                 tables, ("projection_thread_messages", "thread_messages", "messages")
             )
             if thread_table is None:
                 return excluded_ids, []
-            project_cwds = _load_t3_project_cwds(conn, tables)
             kept = _load_t3_threads(conn, thread_table, project_cwds, excluded_ids)
             items = (
                 _collect_t3_messages(conn, db_path, msg_table, kept, day, start_day, local_tz)
@@ -657,6 +676,198 @@ def _scan_t3(
             return excluded_ids, items
     except (OSError, sqlite3.Error):
         return excluded_ids, []
+
+
+def _t3_v2_human_intervened(conn: sqlite3.Connection, tables: set[str]) -> set[str]:
+    """Thread IDs that contain at least one direct human user message in T3 v2."""
+    if "orchestration_v2_projection_messages" not in tables:
+        return set()
+    cols = _table_columns(conn, "orchestration_v2_projection_messages")
+    if "thread_id" not in cols or "role" not in cols or "payload_json" not in cols:
+        return set()
+    human_tids: set[str] = set()
+    for tid, payload_raw in conn.execute(
+        "SELECT thread_id, payload_json FROM orchestration_v2_projection_messages "
+        "WHERE lower(role) = 'user' AND payload_json IS NOT NULL"
+    ):
+        if not isinstance(tid, str) or not tid or not isinstance(payload_raw, str):
+            continue
+        payload = parse_json_object(payload_raw)
+        if payload is None or payload.get("scheduledTaskId"):
+            continue
+        created_by = str(payload.get("createdBy") or "").strip().lower()
+        if created_by in _USER_MARKERS:
+            human_tids.add(tid)
+    return human_tids
+
+
+def _t3_v2_native_exclusions(
+    conn: sqlite3.Connection,
+    tables: set[str],
+    excluded_tids: set[str],
+    subagent_provider_tids: set[str],
+    excluded_ids: set[str],
+) -> set[str]:
+    """Collect underlying native session IDs for excluded v2 threads; return threads with native IDs."""
+    threads_with_native: set[str] = set()
+    if "orchestration_v2_projection_provider_threads" in tables:
+        cols = _table_columns(conn, "orchestration_v2_projection_provider_threads")
+        if "thread_id" in cols and "payload_json" in cols:
+            pt_col = "provider_thread_id" if "provider_thread_id" in cols else "NULL"
+            for ptid, tid, payload_raw in conn.execute(
+                f"SELECT {pt_col}, thread_id, payload_json "  # noqa: S608
+                "FROM orchestration_v2_projection_provider_threads"
+            ):
+                if not isinstance(payload_raw, str):
+                    continue
+                payload = parse_json_object(payload_raw)
+                native_id = (
+                    object_dict(payload.get("nativeThreadRef")).get("nativeId") if payload else None
+                )
+                if isinstance(native_id, str) and native_id.strip():
+                    nid = native_id.strip()
+                    if isinstance(tid, str) and tid:
+                        threads_with_native.add(tid)
+                    if (isinstance(tid, str) and tid in excluded_tids) or (
+                        isinstance(ptid, str) and ptid in subagent_provider_tids
+                    ):
+                        excluded_ids.add(nid)
+    if "orchestration_v2_projection_run_attempts" in tables:
+        cols = _table_columns(conn, "orchestration_v2_projection_run_attempts")
+        if "thread_id" in cols and "payload_json" in cols:
+            for tid, payload_raw in conn.execute(
+                "SELECT thread_id, payload_json FROM orchestration_v2_projection_run_attempts"
+            ):
+                if (
+                    not isinstance(tid, str)
+                    or tid not in excluded_tids
+                    or not isinstance(payload_raw, str)
+                ):
+                    continue
+                payload = parse_json_object(payload_raw)
+                native_id = payload.get("nativeThreadId") if payload else None
+                if isinstance(native_id, str) and native_id.strip():
+                    excluded_ids.add(native_id.strip())
+    return threads_with_native
+
+
+def _scan_t3_v2(
+    conn: sqlite3.Connection,
+    db_path: Path,
+    tables: set[str],
+    project_cwds: dict[str, str],
+    day: date,
+    start_day: date,
+    local_tz: tzinfo,
+    excluded_ids: set[str],
+) -> list[dict[str, object]]:
+    scheduled_tids: set[str] = set()
+    if "scheduled_tasks" in tables and "thread_id" in _table_columns(conn, "scheduled_tasks"):
+        for (tid,) in conn.execute(
+            "SELECT thread_id FROM scheduled_tasks WHERE thread_id IS NOT NULL AND thread_id != ''"
+        ):
+            if isinstance(tid, str) and tid:
+                scheduled_tids.add(tid)
+
+    subagent_child_tids: set[str] = set()
+    subagent_provider_tids: set[str] = set()
+    if "orchestration_v2_projection_subagents" in tables:
+        sub_cols = _table_columns(conn, "orchestration_v2_projection_subagents")
+        child_expr = "child_thread_id" if "child_thread_id" in sub_cols else "NULL"
+        pt_expr = "provider_thread_id" if "provider_thread_id" in sub_cols else "NULL"
+        for child_tid, ptid in conn.execute(
+            f"SELECT {child_expr}, {pt_expr} FROM orchestration_v2_projection_subagents"  # noqa: S608
+        ):
+            if isinstance(child_tid, str) and child_tid:
+                subagent_child_tids.add(child_tid)
+            if isinstance(ptid, str) and ptid:
+                subagent_provider_tids.add(ptid)
+
+    human_intervened = _t3_v2_human_intervened(conn, tables)
+
+    cols = _table_columns(conn, "orchestration_v2_projection_threads")
+    if "thread_id" not in cols:
+        return []
+    proj_expr = "project_id" if "project_id" in cols else "NULL"
+    payload_expr = "payload_json" if "payload_json" in cols else "NULL"
+    excluded_tids: set[str] = set(subagent_child_tids)
+    kept: dict[str, tuple[str | None, str | None]] = {}
+    for tid, proj_id, payload_raw in conn.execute(
+        f"SELECT thread_id, {proj_expr}, {payload_expr} FROM orchestration_v2_projection_threads"  # noqa: S608
+    ):
+        if not isinstance(tid, str) or not tid:
+            continue
+        payload = parse_json_object(payload_raw) if isinstance(payload_raw, str) else {}
+        payload = payload or {}
+        created_by = str(payload.get("createdBy") or "").strip().lower()
+        parent_tid = payload.get("parentThreadId")
+        is_automated = (
+            tid.startswith(DELEGATED_THREAD_PREFIX)
+            or created_by in _NON_USER_MARKERS
+            or (isinstance(parent_tid, str) and bool(parent_tid.strip()))
+            or tid in scheduled_tids
+        )
+        if tid in subagent_child_tids or (is_automated and tid not in human_intervened):
+            excluded_tids.add(tid)
+            continue
+        cwd_val = payload.get("worktreePath")
+        cwd = cwd_val if isinstance(cwd_val, str) and cwd_val else None
+        if cwd is None and isinstance(proj_id, str):
+            cwd = project_cwds.get(proj_id)
+        kept[tid] = (created_by if created_by in _USER_MARKERS else None, cwd)
+
+    threads_with_native = _t3_v2_native_exclusions(
+        conn, tables, excluded_tids, subagent_provider_tids, excluded_ids
+    )
+    if "orchestration_v2_projection_messages" not in tables:
+        return []
+    msg_cols = _table_columns(conn, "orchestration_v2_projection_messages")
+    ts_col = _first_col(msg_cols, ("created_at", "timestamp", "updated_at"))
+    if (
+        ts_col is None
+        or "thread_id" not in msg_cols
+        or "role" not in msg_cols
+        or "payload_json" not in msg_cols
+    ):
+        return []
+
+    ctx = _ScanCtx(day, start_day, local_tz, set(), set())
+    per_thread: dict[str, tuple[bool, datetime]] = {}
+    for tid, raw_ts, payload_raw in conn.execute(
+        f"SELECT thread_id, {ts_col}, payload_json "  # noqa: S608
+        "FROM orchestration_v2_projection_messages WHERE lower(role) = 'user'"
+    ):
+        if not isinstance(tid, str) or tid not in kept or tid in threads_with_native:
+            continue
+        if (moment := ctx.on_day(_parse_ts(raw_ts))) is None:
+            continue
+        payload = parse_json_object(payload_raw) if isinstance(payload_raw, str) else None
+        if payload is None or payload.get("scheduledTaskId"):
+            continue
+        created_by = str(payload.get("createdBy") or "").strip().lower()
+        if created_by in _NON_USER_MARKERS:
+            continue
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip() or _is_t3_automated(text):
+            continue
+        is_user = created_by in _USER_MARKERS or (not created_by and kept[tid][0] in _USER_MARKERS)
+        prev = per_thread.get(tid)
+        per_thread[tid] = (
+            (prev[0] or is_user, _newer(prev[1], moment)) if prev else (is_user, moment)
+        )
+    return [
+        ctx.item(
+            f"t3:{tid}",
+            db_path,
+            "t3",
+            "user" if has_user else "unknown",
+            latest,
+            thread_id=tid,
+            table="orchestration_v2_projection_messages",
+            cwd=kept[tid][1],
+        )
+        for tid, (has_user, latest) in per_thread.items()
+    ]
 
 
 def _load_t3_project_cwds(conn: sqlite3.Connection, tables: set[str]) -> dict[str, str]:
@@ -1076,7 +1287,8 @@ def _inspect_claude_file(
         msg = object_dict(event.get("message"))
         if msg and msg.get("role") not in (None, "user"):
             continue
-        if _has_text_content(msg.get("content")):
+        user_text = _blocks_text(msg.get("content"), _TEXT_KINDS)
+        if user_text.strip() and not _is_t3_automated(user_text):
             latest = _newer(latest, moment)
     if latest is None or ctx.is_excluded(provider, session_id):
         return None
@@ -1174,6 +1386,7 @@ def _inspect_codex_file(path: Path, ctx: _ScanCtx) -> dict[str, object] | None:
             and (moment := ctx.on_day(_parse_ts(event.get("timestamp")))) is not None
             and isinstance(msg := payload.get("message"), str)
             and msg.strip()
+            and not _is_t3_automated(msg)
         ):
             latest = _newer(latest, moment)
     if latest is None or ctx.is_excluded("codex", session_id):
@@ -1897,8 +2110,11 @@ def _claude_turns(events: _Events) -> list[Turn]:
         moment = _parse_ts(event.get("timestamp"))
         turn: Turn | None
         if kind == "user":
-            turn = _make_turn("USER", _blocks_text(content, _TEXT_KINDS), moment, digest)
-            if turn is None:
+            raw_user = _blocks_text(content, _TEXT_KINDS)
+            turn = (
+                None if _is_t3_automated(raw_user) else _make_turn("USER", raw_user, moment, digest)
+            )
+            if turn is None and not _is_t3_automated(raw_user):
                 tool = _tool_result_text(content)
                 turn = _make_turn("AGENT", tool, moment, digest, tool=True)
         else:
@@ -1948,6 +2164,8 @@ def _codex_turns(events: _Events) -> list[Turn]:
             msg = payload.get("message")
             if isinstance(msg, str):
                 who: TurnRole = "USER" if ptype == "user_message" else "AGENT"
+                if who == "USER" and _is_t3_automated(msg):
+                    continue
                 if (alt := _make_turn(who, msg, moment, digest)) is not None:
                     fallback.append(alt)
         if turn is not None:
@@ -2110,16 +2328,53 @@ def _t3_turns(db_path: Path, table: str, thread_id: str) -> list[Turn] | None:
         if table not in _existing_tables(conn):
             return None
         cols = _table_columns(conn, table)
-        text_col = _first_col(cols, ("text", "content", "body", "message"))
         ts_col = _first_col(cols, ("created_at", "timestamp", "updated_at"))
-        if text_col is None or ts_col is None or "thread_id" not in cols or "role" not in cols:
+        if ts_col is None or "thread_id" not in cols or "role" not in cols:
+            return None
+        text_col = _first_col(cols, ("text", "content", "body", "message"))
+        if text_col is not None:
+            sql = (
+                f"SELECT rowid, role, {text_col}, {ts_col} FROM {table} "  # noqa: S608
+                f"WHERE thread_id = ? ORDER BY {ts_col}, rowid"
+            )
+            rows = conn.execute(sql, (thread_id,)).fetchall()
+            out: list[Turn] = []
+            for rowid, role, text, raw_ts in rows:
+                if (
+                    isinstance(role, str)
+                    and role.strip().lower() == "user"
+                    and isinstance(text, str)
+                    and _is_t3_automated(text)
+                ):
+                    continue
+                if (t := _row_turn(role, text, raw_ts, rowid)) is not None:
+                    out.append(t)
+            return out
+        if "payload_json" not in cols:
             return None
         sql = (
-            f"SELECT rowid, role, {text_col}, {ts_col} FROM {table} "  # noqa: S608
+            f"SELECT rowid, role, payload_json, {ts_col} FROM {table} "  # noqa: S608
             f"WHERE thread_id = ? ORDER BY {ts_col}, rowid"
         )
         rows = conn.execute(sql, (thread_id,)).fetchall()
-    return [t for row in rows if (t := _row_turn(row[1], row[2], row[3], row[0])) is not None]
+    turns: list[Turn] = []
+    for rowid, role, payload_raw, raw_ts in rows:
+        payload = parse_json_object(payload_raw) if isinstance(payload_raw, str) else None
+        if payload is None:
+            continue
+        role_str = str(role or "").strip().lower()
+        if role_str == "user":
+            if payload.get("scheduledTaskId"):
+                continue
+            created_by = str(payload.get("createdBy") or "").strip().lower()
+            if created_by in _NON_USER_MARKERS:
+                continue
+        text = payload.get("text")
+        if role_str == "user" and isinstance(text, str) and _is_t3_automated(text):
+            continue
+        if (t := _row_turn(role, text, raw_ts, rowid)) is not None:
+            turns.append(t)
+    return turns
 
 
 def _bot_room_turns(db_path: Path, conversation_id: str) -> list[Turn] | None:

@@ -1719,6 +1719,8 @@ def adopt_proposal(
             raise ValueError("该提议不是可采纳的常驻页提议")
         if item.get("adopted") is True:
             return {"status": "conflict", "summary": "该提议已经采纳过了。"}
+        if item.get("dismissed") is True:
+            return {"status": "conflict", "summary": "该提议已忽略。"}
         page = item.get("page")
         action = item.get("action")
         if not isinstance(page, str) or page not in _L0_PAGES:
@@ -1813,6 +1815,49 @@ def adopt_proposal(
         item["adopted_at"] = at
         write_run_record(data_root, record)
         return {"status": "completed", "summary": f"已采纳提议并写入 {page}。"}
+    finally:
+        _release(handle)
+
+
+def dismiss_proposal(
+    *,
+    data_root: Path,
+    run_id: str,
+    proposal_index: int,
+    now: datetime | None = None,
+) -> dict[str, str]:
+    """Dismiss one unapplied resident-page proposal so it no longer stays pending."""
+    _refuse_preview()
+    if isinstance(proposal_index, bool) or proposal_index < 0:
+        raise ValueError("proposal_index 必须是非负整数")
+    handle = _acquire(data_root)
+    if handle is None:
+        return {"status": "conflict", "summary": "通用记忆正在整理，请稍后再试。"}
+    try:
+        record = read_run_record(data_root, run_id)
+        if record.get("scope") != GENERAL_SCOPE or record.get("bot") is not None:
+            raise ValueError("该运行记录不是通用记忆整理记录")
+        raw_unapplied = record.get("unapplied")
+        if not isinstance(raw_unapplied, list):
+            raise ValueError(f"提议索引越界：{proposal_index}")
+        unapplied_list = cast(list[object], raw_unapplied)
+        if proposal_index >= len(unapplied_list):
+            raise ValueError(f"提议索引越界：{proposal_index}")
+        raw_item = unapplied_list[proposal_index]
+        if not isinstance(raw_item, dict):
+            raise ValueError("提议记录格式不对")
+        item = cast(dict[str, object], raw_item)
+        if item.get("adoptable") is not True:
+            raise ValueError("该提议不是可采纳的常驻页提议")
+        if item.get("adopted") is True:
+            return {"status": "conflict", "summary": "该提议已经采纳过了。"}
+        if item.get("dismissed") is True:
+            return {"status": "conflict", "summary": "该提议已经忽略过了。"}
+        when = now if now is not None else datetime.now(UTC)
+        item["dismissed"] = True
+        item["dismissed_at"] = _iso(when)
+        write_run_record(data_root, record)
+        return {"status": "completed", "summary": "已忽略该条提议。"}
     finally:
         _release(handle)
 
@@ -1963,6 +2008,8 @@ def _plan_undo_writes(
         if not isinstance(raw_op, dict):
             raise ValueError("运行记录 applied 字段格式不对")
         op = cast(dict[str, object], raw_op)
+        if op.get("reverted") is True:
+            continue
         page = op.get("page")
         if not isinstance(page, str) or page not in current_pages:
             return {"status": "conflict", "summary": f"{page!r} 缺少文件版本记录，无法安全撤销。"}
@@ -1975,6 +2022,8 @@ def _plan_undo_writes(
                     "summary": f"{subpage!r} 缺少文件版本记录，无法安全撤销。",
                 }
             splits.append(op)
+    if not by_page:
+        return {"status": "conflict", "summary": "该次整理的改动均已撤销。"}
 
     planned: list[tuple[str, str | None, list[str], list[str], bool]] = []
     for page, ops in by_page.items():
@@ -1999,14 +2048,121 @@ def _plan_undo_writes(
     return planned, split_moves
 
 
+def _undo_single_applied(
+    *,
+    data_root: Path,
+    root: Path,
+    record: dict[str, object],
+    run_id: str,
+    applied_index: int,
+    now: datetime | None,
+) -> dict[str, str]:
+    if isinstance(applied_index, bool) or applied_index < 0:
+        raise ValueError("applied_index 必须是非负整数")
+    raw_applied = record.get("applied")
+    if not isinstance(raw_applied, list):
+        raise ValueError(f"改动索引越界：{applied_index}")
+    applied_list = cast(list[object], raw_applied)
+    if applied_index >= len(applied_list):
+        raise ValueError(f"改动索引越界：{applied_index}")
+    raw_op = applied_list[applied_index]
+    if not isinstance(raw_op, dict):
+        raise ValueError("改动记录格式不对")
+    op = cast(dict[str, object], raw_op)
+    if op.get("reverted") is True:
+        return {"status": "conflict", "summary": "该条记忆已经删除过了。"}
+    action = op.get("action")
+    page = op.get("page")
+    new_text = op.get("new_text")
+    if (
+        action not in ("add", "replace")
+        or not isinstance(page, str)
+        or not isinstance(new_text, str)
+    ):
+        raise ValueError("仅支持删除单条新增或替换的记忆")
+    target = resolve_within_dir(root, page)
+    current = _read_page(target)
+    if current is None:
+        return {"status": "conflict", "summary": f"{page} 不存在或无法读取，无法删除。"}
+    before_sha = text_sha(current)
+    lines = current.splitlines()
+    idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == new_text), None)
+    if idx is None:
+        return {
+            "status": "conflict",
+            "summary": f"{page} 中已找不到该条记忆，可能已被手动修改或删除。",
+        }
+    added: list[str] = []
+    removed: list[str] = [new_text]
+    if action == "add":
+        del lines[idx]
+    else:
+        old_text = op.get("old_text")
+        if isinstance(old_text, str) and old_text:
+            lines[idx] = old_text
+            added.append(old_text)
+        else:
+            del lines[idx]
+    restored = "\n".join(lines) + ("\n" if lines else "")
+    after_sha = text_sha(restored)
+    when = now if now is not None else datetime.now(UTC)
+    at = _iso(when)
+    manifest_path = write_landed_manifest(
+        data_root,
+        run_id,
+        at,
+        [{"file": page, "added": added, "removed": removed}],
+        manifest_id=f"undo-{run_id}-{applied_index}",
+        by=f"dream-undo:{run_id}",
+    )
+    try:
+        write_file(target, restored.encode("utf-8"))
+    except BaseException:
+        with suppress(OSError):
+            manifest_path.unlink(missing_ok=True)
+        raise
+
+    owned = read_owned_lines(data_root)
+    page_owned = owned.setdefault(page, set())
+    page_owned.discard(line_hash(new_text))
+    for line in added:
+        if not _STATED.match(line):
+            page_owned.add(line_hash(line))
+    prune_owned_lines(owned, _read_pages(root))
+    write_owned_lines(data_root, owned)
+
+    op["reverted"] = True
+    op["reverted_at"] = at
+    raw_files = record.get("files")
+    if isinstance(raw_files, list):
+        for raw_file in cast(list[object], raw_files):
+            if isinstance(raw_file, dict):
+                entry = cast(dict[str, object], raw_file)
+                if entry.get("file") == page and entry.get("after") == before_sha:
+                    entry["after"] = after_sha
+    if all(
+        isinstance(x, dict) and cast(dict[str, object], x).get("reverted") is True
+        for x in applied_list
+    ):
+        record["undone"] = True
+        record["undone_at"] = at
+    write_run_record(data_root, record)
+    return {"status": "completed", "summary": f"已删除 {page} 中的该条记忆。"}
+
+
 def undo_run(
     *,
     data_root: Path,
     memory_root: Path,
     run_id: str,
+    applied_index: int | None = None,
     now: datetime | None = None,
 ) -> dict[str, str]:
-    """Safely undo all applied changes of one general dream run without rolling back watermarks."""
+    """Safely undo applied changes of one general dream run without rolling back watermarks.
+
+    When ``applied_index`` is given, removes/restores only that single applied memory entry;
+    otherwise reverts all remaining applied changes of the run.
+    """
     _refuse_preview()
     root = memory_root.absolute()
     ensure_safe_memory_root(root)
@@ -2019,6 +2175,15 @@ def undo_run(
             raise ValueError("该运行记录不是通用记忆整理记录")
         if record.get("undone") is True:
             return {"status": "conflict", "summary": "该次整理已经撤销过了。"}
+        if applied_index is not None:
+            return _undo_single_applied(
+                data_root=data_root,
+                root=root,
+                record=record,
+                run_id=run_id,
+                applied_index=applied_index,
+                now=now,
+            )
         raw_applied = record.get("applied")
         raw_files = record.get("files")
         if (

@@ -172,8 +172,39 @@ def write_landed_manifest(
     return path
 
 
+def _has_pending_proposal(path: Path) -> bool:
+    """True when a run record still holds an unadopted, undismissed resident-page proposal."""
+    try:
+        raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(raw, dict):
+        return False
+    doc = cast(dict[str, object], raw)
+    if doc.get("bot") is not None:
+        return False
+    unapplied = doc.get("unapplied")
+    if not isinstance(unapplied, list):
+        return False
+    for entry in cast(list[object], unapplied):
+        if not isinstance(entry, dict):
+            continue
+        item = cast(dict[str, object], entry)
+        if (
+            item.get("adoptable") is True
+            and item.get("adopted") is not True
+            and item.get("dismissed") is not True
+        ):
+            return True
+    return False
+
+
 def prune_old_records(data_root: Path, now: datetime) -> None:
-    """Remove run records and landed manifests older than the 90-day retention."""
+    """Remove run records and landed manifests older than the 90-day retention.
+
+    Run records that still hold an unadopted, undismissed resident-page proposal are kept so
+    pending user decisions never disappear silently.
+    """
     cutoff = (now.astimezone(UTC) - timedelta(days=RUN_RETENTION_DAYS)).timestamp()
     base = resolve_within_dir(data_root, DREAMS_DIR)
     for name in (RUNS_DIR, MANIFESTS_DIR):
@@ -183,6 +214,8 @@ def prune_old_records(data_root: Path, now: datetime) -> None:
         for entry in directory.glob("*.json"):
             try:
                 if entry.is_file() and entry.stat().st_mtime < cutoff:
+                    if name == RUNS_DIR and _has_pending_proposal(entry):
+                        continue
                     entry.unlink()
             except OSError:
                 continue

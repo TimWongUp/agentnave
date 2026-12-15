@@ -997,3 +997,53 @@ fn resolve_memory_page_and_obsidian_detection_enforce_boundaries() {
     assert!(url.contains("work.md"));
     assert!(!url.contains(' '));
 }
+
+#[test]
+fn read_audit_runs_retains_older_runs_with_pending_adoptable_proposals() {
+    let temp = tempfile::tempdir().unwrap();
+    let runs_dir = temp.path().join("dreams").join("runs");
+    std::fs::create_dir_all(&runs_dir).unwrap();
+
+    // Write 35 newer runs plus 1 older run that still has an unadopted proposal.
+    for i in 1..=35 {
+        let doc = json!({
+            "version": 1,
+            "run_id": format!("run-{i:02}"),
+            "scope": "general",
+            "bot": null,
+            "day": "2026-12-15",
+            "at": format!("2026-12-15T00:{:02}:00Z", i),
+            "status": "completed",
+            "applied": [],
+            "unapplied": [],
+        });
+        std::fs::write(runs_dir.join(format!("run-{i:02}.json")), doc.to_string()).unwrap();
+    }
+    let pending_old = json!({
+        "version": 1,
+        "run_id": "run-old-pending",
+        "scope": "general",
+        "bot": null,
+        "day": "2026-10-01",
+        "at": "2026-10-01T00:00:00Z",
+        "status": "completed",
+        "applied": [],
+        "unapplied": [{
+            "page": "preferences.md",
+            "action": "add",
+            "new_text": "- [stated] 一直显示直到采纳 [2026-10-01]",
+            "adoptable": true,
+            "adopted": false,
+        }],
+    });
+    std::fs::write(
+        runs_dir.join("run-old-pending.json"),
+        pending_old.to_string(),
+    )
+    .unwrap();
+
+    let runs = store::read_audit_runs(temp.path());
+    assert_eq!(runs.len(), 31);
+    assert_eq!(runs[0]["run_id"], "run-35");
+    assert_eq!(runs[30]["run_id"], "run-old-pending");
+}

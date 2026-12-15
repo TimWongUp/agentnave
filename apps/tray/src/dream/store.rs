@@ -425,8 +425,21 @@ pub(crate) fn settle_interrupted(root: &Path) {
     }
 }
 
+/// True when a general dream run still holds an unadopted, undismissed resident-page proposal.
+fn has_pending_proposal(doc: &Value) -> bool {
+    if !doc["bot"].is_null() {
+        return false;
+    }
+    doc["unapplied"].as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item["adoptable"] == true && item["adopted"] != true && item["dismissed"] != true
+        })
+    })
+}
+
 /// Read-only scan of `<data_root>/dreams/runs/*.json` (ADR-0154 §6): plain files only, symlinks
-/// refused, malformed entries skipped, sorted newest-first by `at`, capped at 30 entries.
+/// refused, malformed entries skipped, sorted newest-first by `at`, keeping the latest 30 runs
+/// plus any older run that still has an unadopted, undismissed resident-page proposal.
 /// Only allowlisted audit fields are projected so no local absolute path ever leaks.
 pub(crate) fn read_audit_runs(root: &Path) -> Vec<Value> {
     let dir = root.join(DREAMS_DIR).join(AUDIT_RUNS_DIR);
@@ -482,6 +495,11 @@ pub(crate) fn read_audit_runs(root: &Path) -> Vec<Value> {
         records.push((at, run_id, Value::Object(projected)));
     }
     records.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    records.truncate(MAX_AUDIT_RUNS);
-    records.into_iter().map(|(_, _, val)| val).collect()
+    let mut out = Vec::new();
+    for (idx, (_, _, val)) in records.into_iter().enumerate() {
+        if idx < MAX_AUDIT_RUNS || has_pending_proposal(&val) {
+            out.push(val);
+        }
+    }
+    out
 }

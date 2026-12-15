@@ -1066,3 +1066,161 @@ def test_delta_limited_keeps_whole_leading_turns_and_moves_end(tmp_path: Path) -
     assert len(small.turns) == 2 and small.truncated
     rest = ds.extract_session_delta(_claude_source(path), _end(small), WINDOW)
     assert [t.text for t in rest.turns] == ["c" * 50]
+
+
+def test_t3_statev2_excludes_delegated_and_scheduled_but_keeps_human_intervention(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "data"
+    root.mkdir()
+    home = tmp_path / "home"
+    t3_db = home / ".t3" / "userdata" / "statev2.sqlite"
+    t3_db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(t3_db)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE projection_projects (project_id TEXT, workspace_root TEXT);
+            CREATE TABLE scheduled_tasks (task_id TEXT, thread_id TEXT);
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT, project_id TEXT, payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_provider_threads (
+                provider_thread_id TEXT, thread_id TEXT, payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_run_attempts (
+                attempt_id TEXT, thread_id TEXT, payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_subagents (
+                subagent_id TEXT, child_thread_id TEXT, provider_thread_id TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_messages (
+                message_id TEXT, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT
+            );
+            """
+        )
+        conn.execute("INSERT INTO projection_projects VALUES ('p1', ?)", (str(home / "proj"),))
+        conn.execute("INSERT INTO scheduled_tasks VALUES ('st1', 't-sched-fixed')")
+        conn.executemany(
+            "INSERT INTO orchestration_v2_projection_threads VALUES (?, 'p1', ?)",
+            [
+                ("thread:delegated-task:pure-child", json.dumps({"createdBy": "agent"})),
+                ("t-cron-new", json.dumps({"createdBy": "agent", "creationSource": "mcp"})),
+                ("t-sched-fixed", json.dumps({"createdBy": "user"})),
+                ("thread:delegated-task:intervened", json.dumps({"createdBy": "agent"})),
+                ("t-user-native", json.dumps({"createdBy": "user"})),
+                ("t-user-t3only", json.dumps({"createdBy": "user"})),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?)",
+            [
+                (
+                    "pt1",
+                    "thread:delegated-task:pure-child",
+                    json.dumps({"nativeThreadRef": {"nativeId": "codex-pure-child"}}),
+                ),
+                (
+                    "pt2",
+                    "t-cron-new",
+                    json.dumps({"nativeThreadRef": {"nativeId": "codex-cron"}}),
+                ),
+                (
+                    "pt3",
+                    "thread:delegated-task:intervened",
+                    json.dumps({"nativeThreadRef": {"nativeId": "claude-intervened"}}),
+                ),
+                (
+                    "pt4",
+                    "t-user-native",
+                    json.dumps({"nativeThreadRef": {"nativeId": "codex-user"}}),
+                ),
+            ],
+        )
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_run_attempts VALUES ('a1', 't-sched-fixed', ?)",
+            (json.dumps({"nativeThreadId": "codex-sched-fixed"}),),
+        )
+        conn.executemany(
+            "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?, ?)",
+            [
+                (
+                    "m1",
+                    "thread:delegated-task:intervened",
+                    "2026-12-14T02:00:00Z",
+                    json.dumps({"createdBy": "agent", "text": "delegated brief"}),
+                ),
+                (
+                    "m2",
+                    "thread:delegated-task:intervened",
+                    "2026-12-14T02:05:00Z",
+                    json.dumps({"createdBy": "user", "text": "小改动只跑定向测试"}),
+                ),
+                (
+                    "m3",
+                    "t-user-t3only",
+                    "2026-12-14T03:00:00Z",
+                    json.dumps({"createdBy": "user", "text": "纯 T3 会话"}),
+                ),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    codex_dir = home / ".codex" / "sessions" / "2026" / "12" / "14"
+    for sid, msg in [
+        (
+            "codex-pure-child",
+            '[T3 Code: the agent in T3 thread "x" sent this message, not the user.]\nrun',
+        ),
+        (
+            "codex-cron",
+            '[T3 Code: scheduled task "st" sent this prompt, not the user typing in this chat.]\nrun',
+        ),
+        ("codex-sched-fixed", "scheduled run"),
+        ("codex-user", "正常用户对话"),
+    ]:
+        _write_jsonl(
+            codex_dir / f"rollout-2026-12-14T10-00-00-{sid}.jsonl",
+            [
+                {"type": "session_meta", "payload": {"id": sid, "source": "cli"}},
+                {
+                    "type": "response_item",
+                    "timestamp": "2026-12-14T02:00:00Z",
+                    "payload": {"type": "message", "role": "user", "content": msg},
+                },
+            ],
+        )
+
+    claude_path = home / ".claude" / "projects" / "p" / "claude-intervened.jsonl"
+    _write_jsonl(
+        claude_path,
+        [
+            {
+                "type": "user",
+                "sessionId": "claude-intervened",
+                "timestamp": "2026-12-14T02:00:00Z",
+                "message": {
+                    "role": "user",
+                    "content": '[T3 Code: the agent in T3 thread "x" sent this message, not the user.]\nauto',
+                },
+            },
+            {
+                "type": "user",
+                "sessionId": "claude-intervened",
+                "timestamp": "2026-12-14T02:05:00Z",
+                "message": {"role": "user", "content": "小改动只跑定向测试"},
+            },
+        ],
+    )
+
+    items = ds._collect_dream_sources(root, date(2026, 12, 14), home=home, env={}, tz=UTC)
+    by_id = {str(item["id"]): item for item in items}
+    assert set(by_id) == {"codex:codex-user", "claude:claude-intervened", "t3:t-user-t3only"}
+
+    # The automated prompt inside the human-intervened Claude session is stripped on delta slicing.
+    delta = ds.extract_session_delta(by_id["claude:claude-intervened"], None, WINDOW)
+    assert [(t.role, t.text) for t in delta.turns] == [("USER", "小改动只跑定向测试")]
+    t3_delta = ds.extract_session_delta(by_id["t3:t-user-t3only"], None, WINDOW)
+    assert [(t.role, t.text) for t in t3_delta.turns] == [("USER", "纯 T3 会话")]
