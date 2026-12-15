@@ -306,6 +306,19 @@ def test_probe_watch_host_cli_antigravity_desktop_app_rules(tmp_path: Path) -> N
         platform="darwin",
     )
     exes[5] = str(app_exe)
+    # Different case in parent directory prefix must not match as the same bundle.
+    case_parent = tmp_path.parent / tmp_path.name.upper()
+    if case_parent != tmp_path:
+        exes[5] = str(case_parent / "Antigravity.app" / "Contents" / "MacOS" / "Antigravity")
+        assert not wait_guidance.probe_watch_host_cli(
+            "antigravity",
+            parent_pid=30,
+            read_parent=parent,
+            read_executable=executable,
+            read_argv=argv,
+            platform="darwin",
+        )
+        exes[5] = str(app_exe)
     # Older version < 2.40.1 fails closed.
     assert not wait_guidance.probe_watch_host_cli(
         "antigravity",
@@ -314,6 +327,16 @@ def test_probe_watch_host_cli_antigravity_desktop_app_rules(tmp_path: Path) -> N
         read_executable=executable,
         read_argv=argv,
         read_version=lambda _exe: "2.39.9",
+        platform="darwin",
+    )
+    # Truncated XML Info.plist must fail closed instead of raising ExpatError.
+    plist_path.write_bytes(b'<?xml version="1.0"?><plist><dict><key>CFBundleShortVersionString')
+    assert not wait_guidance.probe_watch_host_cli(
+        "antigravity",
+        parent_pid=30,
+        read_parent=parent,
+        read_executable=executable,
+        read_argv=argv,
         platform="darwin",
     )
 
@@ -341,6 +364,41 @@ def test_read_agy_wait_config_falls_back_when_modified_after_host_start(tmp_path
     assert stale == wait_guidance.AgyWaitConfig(background_always=True, long_timeout_ready=False)
     fresh = wait_guidance.read_agy_wait_config(env, cwd=tmp_path, host_started_at=mtime + 10.0)
     assert fresh == wait_guidance.AgyWaitConfig(background_always=True, long_timeout_ready=True)
+    # Detected Antigravity host whose start time cannot be read must fail closed to 270s.
+    unreadable_start = wait_guidance.read_agy_wait_config(
+        env, cwd=tmp_path, host_state=lambda: (True, None)
+    )
+    assert unreadable_start == wait_guidance.AgyWaitConfig(
+        background_always=True, long_timeout_ready=False
+    )
+    # Removing a higher-precedence workspace override updates its directory mtime and fails closed.
+    workspace = tmp_path / "workspace"
+    ws_dir = workspace / ".gemini"
+    ws_dir.mkdir(parents=True)
+    ws_cfg = ws_dir / "mcp_config.json"
+    ws_cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "agentnave": {
+                        "timeoutSeconds": 360,
+                        "tools": {"wait": {"background": "always"}},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    started_before_delete = ws_dir.stat().st_mtime - 5.0
+    ws_cfg.unlink()
+    os.utime(ws_dir, (started_before_delete + 10.0, started_before_delete + 10.0))
+    os.utime(cfg_file, (started_before_delete - 20.0, started_before_delete - 20.0))
+    removed_override = wait_guidance.read_agy_wait_config(
+        env, cwd=workspace, host_started_at=started_before_delete
+    )
+    assert removed_override == wait_guidance.AgyWaitConfig(
+        background_always=True, long_timeout_ready=False
+    )
 
 
 def test_probe_watch_host_cli_grok_rules_and_versioned_binary() -> None:

@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
+from xml.parsers.expat import ExpatError
 
 from agentnave.inbox_snapshot import prepare_watch_lock
 from agentnave.models import Host
@@ -362,16 +363,20 @@ def _agy_mcp_config_paths(env: Mapping[str, str], cwd: Path | None) -> tuple[Pat
     return tuple(unique)
 
 
-def _antigravity_host_started_at(
+def _antigravity_host_process_state(
     *,
     parent_pid: int | None = None,
     read_parent: Callable[[int], int] = read_process_parent,
     read_executable: Callable[[int], str] = read_process_executable,
     read_argv: Callable[[int], Sequence[str]] = read_process_argv,
     read_started: Callable[[int], float] = read_process_started,
-) -> float | None:
-    """Return the verified Antigravity host process start time (Unix seconds), or None when the
-    parent chain is not an Antigravity process (e.g. unit tests)."""
+) -> tuple[bool, float | None]:
+    """Return `(is_antigravity_host, started_at)`.
+
+    Returns `(False, None)` when the parent chain is not an Antigravity process (e.g. unit tests).
+    Returns `(True, None)` when an Antigravity host process is detected but its start time cannot
+    be read, so callers fail closed to 270s instead of bypassing the stale-config guard.
+    """
     found = _find_host_process_with_pid(
         os.getppid() if parent_pid is None else parent_pid,
         read_parent,
@@ -379,7 +384,7 @@ def _antigravity_host_started_at(
         read_argv,
     )
     if found is None:
-        return None
+        return False, None
     host_pid, executable, _argv = found
     path = Path(executable)
     parts_lower = [part.lower() for part in path.parts]
@@ -392,11 +397,28 @@ def _antigravity_host_started_at(
         "language_server",
     ]
     if not (is_agy_cli or is_agy_app):
-        return None
+        return False, None
     try:
-        return read_started(host_pid)
+        return True, read_started(host_pid)
     except (OSError, ValueError):
-        return None
+        return True, None
+
+
+def _higher_override_dir_changed_after(higher_paths: Sequence[Path], started: float) -> bool:
+    """Detect whether a higher-precedence config directory changed after host startup (for example,
+    a workspace override `mcp_config.json` was removed after the host loaded it)."""
+    for path in higher_paths:
+        if path.exists():
+            continue
+        parent = path.parent
+        if not parent.exists():
+            continue
+        try:
+            if parent.stat().st_mtime > started:
+                return True
+        except OSError:
+            return True
+    return False
 
 
 def read_agy_wait_config(
@@ -404,13 +426,15 @@ def read_agy_wait_config(
     *,
     cwd: Path | None = None,
     host_started_at: float | None = None,
+    host_state: Callable[[], tuple[bool, float | None]] | None = None,
 ) -> AgyWaitConfig:
     """Inspect Antigravity's mcp_config.json layers for AgentNave's wait settings.
 
     Fails closed on missing, unreadable, or malformed config files. When the effective config file
-    was modified after the running Antigravity host process started, `long_timeout_ready` falls
-    back to False (270s) because Antigravity does not hot-reload `timeoutSeconds` for an already
-    connected MCP server (ADR-0114 2026-12-15 revision).
+    was modified after the running Antigravity host process started (or a higher-precedence config
+    directory changed after startup, or the detected host's start time cannot be read),
+    `long_timeout_ready` falls back to False (270s) because Antigravity does not hot-reload
+    `timeoutSeconds` for an already connected MCP server (ADR-0114 2026-12-15 revision).
     """
     source = os.environ if env is None else env
     if cwd is None:
@@ -420,9 +444,10 @@ def read_agy_wait_config(
             resolved_cwd = None
     else:
         resolved_cwd = cwd
+    paths = _agy_mcp_config_paths(source, resolved_cwd)
     effective_entry: dict[str, Any] | None = None
-    effective_path: Path | None = None
-    for path in _agy_mcp_config_paths(source, resolved_cwd):
+    effective_index: int | None = None
+    for index, path in enumerate(paths):
         if not path.exists():
             continue
         try:
@@ -443,9 +468,10 @@ def read_agy_wait_config(
             effective_entry = (
                 cast(dict[str, Any], entry_val) if isinstance(entry_val, dict) else None
             )
-            effective_path = path
-    if effective_entry is None or effective_path is None:
+            effective_index = index
+    if effective_entry is None or effective_index is None:
         return AgyWaitConfig()
+    effective_path = paths[effective_index]
     tools_val: object = effective_entry.get("tools")
     tools_obj = cast(dict[str, Any], tools_val) if isinstance(tools_val, dict) else None
     wait_val: object = tools_obj.get("wait") if tools_obj is not None else None
@@ -460,19 +486,27 @@ def read_agy_wait_config(
     )
     timeout_ok = _agy_timeout_sufficient(raw_timeout)
     if timeout_ok:
-        started = (
-            (_antigravity_host_started_at() if env is None else None)
-            if host_started_at is None
-            else host_started_at
-        )
-        if started is not None:
-            try:
-                config_mtime = effective_path.stat().st_mtime
-            except OSError:
+        if host_started_at is not None:
+            is_agy_host, started = True, host_started_at
+        elif host_state is not None:
+            is_agy_host, started = host_state()
+        elif env is None:
+            is_agy_host, started = _antigravity_host_process_state()
+        else:
+            is_agy_host, started = False, None
+        if is_agy_host:
+            if started is None:
                 timeout_ok = False
             else:
-                if config_mtime > started:
+                try:
+                    config_mtime = effective_path.stat().st_mtime
+                except OSError:
                     timeout_ok = False
+                else:
+                    if config_mtime > started or _higher_override_dir_changed_after(
+                        paths[effective_index + 1 :], started
+                    ):
+                        timeout_ok = False
     return AgyWaitConfig(
         background_always=True,
         long_timeout_ready=timeout_ok,
@@ -530,7 +564,7 @@ def _read_macos_app_bundle_version(executable: str) -> str | None:
     plist_path = bundle / "Contents" / "Info.plist"
     try:
         data: object = plistlib.loads(plist_path.read_bytes())
-    except (OSError, ValueError, plistlib.InvalidFileException):
+    except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
         return None
     if not isinstance(data, dict):
         return None
@@ -654,8 +688,16 @@ def _probe_antigravity_desktop_app(
         app_exe = read_executable(app_pid)
     except (OSError, ValueError):
         return False
-    expected_app = bundle / "Contents" / "MacOS" / "Antigravity"
-    if [p.lower() for p in Path(app_exe).parts] != [p.lower() for p in expected_app.parts]:
+    app_path = Path(app_exe)
+    app_parts = app_path.parts
+    bundle_parts = bundle.parts
+    if len(app_parts) != len(bundle_parts) + 3 or app_parts[: len(bundle_parts)] != bundle_parts:
+        return False
+    if [part.lower() for part in app_parts[len(bundle_parts) :]] != [
+        "contents",
+        "macos",
+        "antigravity",
+    ]:
         return False
     version_reader = _read_macos_app_bundle_version if read_version is None else read_version
     raw_version = version_reader(app_exe)
