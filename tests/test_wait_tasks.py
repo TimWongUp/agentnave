@@ -872,6 +872,59 @@ async def test_dispatch_wait_keeps_gather_only_when_pending_is_batch_only(
 
 
 @pytest.mark.asyncio
+async def test_watch_host_start_agent_wait_true_returns_gather_watch_without_blocking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _grok_only(name: str) -> bool:
+        return name == "grok"
+
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("grok", "env"))
+    monkeypatch.setattr(mcp_runtime, "watch_host_cli_supported", _grok_only)
+    first, second, unrelated = tmp_path / "first", tmp_path / "second", tmp_path / "unrelated"
+    async with _client() as client:
+        # Pure batch on a verified watch host: returns immediately with `--gather` watch command.
+        batch = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {"provider": "claude", "prompt": f"WAIT:{first}"},
+                    {"provider": "claude", "prompt": f"WAIT:{second}"},
+                ],
+                "cwd": str(tmp_path),
+                "manager_session_id": "boss-watch",
+                "wait": True,
+            },
+        )
+        batch_data = batch.structured_content
+        assert batch_data is not None
+        assert "wait" not in batch_data
+        assert "--gather" in batch_data["next"]
+        assert "wait(wait_seconds=0, gather=true)" in batch_data["next"]
+        assert "fall back to a blocking wait(gather=true)" in batch_data["next"]
+
+        # Mixed inbox (first/second still running): next falls back to plain watch without --gather.
+        mixed = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"provider": "claude", "prompt": f"WAIT:{unrelated}"}],
+                "cwd": str(tmp_path),
+                "manager_session_id": "boss-watch",
+                "wait": True,
+            },
+        )
+        mixed_data = mixed.structured_content
+        assert mixed_data is not None
+        assert "wait" not in mixed_data
+        assert "agentnave.inbox_watch" in mixed_data["next"]
+        assert "--gather" not in mixed_data["next"]
+        assert "call inbox wait(wait_seconds=0) with" in mixed_data["next"]
+
+        first.touch()
+        second.touch()
+        unrelated.touch()
+
+
+@pytest.mark.asyncio
 async def test_cancelled_synchronous_gather_consumes_nothing(
     tmp_path: Path, runtimes: list[mcp_runtime.Runtime]
 ) -> None:

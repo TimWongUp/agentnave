@@ -89,7 +89,7 @@ Antigravity 员工通过 agy 1.5.1 或更新版本的 ACP 运行。默认为「�
 
 Grok Bot 只能在 Linux 上接入，不支持 macOS 和 Windows App，也看不到它的模型和会话记录，详见[无头 Linux 宿主指引](docs/linux-headless.md)。
 
-收件与唤醒按宿主可核实的运行环境自动选择：支持 MCP Tasks 的连接以等待任务运行（是否转后台或开新轮取决于宿主与环境）；Claude Code 交互终端未关闭自动后台时使用 1500 秒长等并在满阈值后转后台唤醒；非 T3 的交互 Antigravity CLI 在确认开启 `tools.wait.background="always"` 且 `timeoutSeconds` 足够时同样复用 1500 秒后台长等；非 T3 的 Grok CLI、CodeBuddy 交互 CLI 与 macOS DeepSeek Harness 桌面版在核对进程链、版本与后台能力后通过只读 `inbox_watch` 后台监听自唤醒，收到信号后用 `wait(0)` 收取结果；其余宿主或未核实环境（含禁后台、非交互或经共享 gateway 运行的 Hermes）保守走前台 `wait`。需要整批等齐时（如多路探索或对比汇总），可一次 `start_agent(wait=true)` 立即等齐本批（Claude Code／Codex 等宿主可少走一轮）或在 `wait=false` 后给 `wait` 传 `gather=true`（仅对 `wait` 后台化的 Antigravity 及先派后等、分次混派场景适用）：部分任务正常结束不打扰，全部结束、需要决策或出现失败与阻塞时才唤醒一次收齐；耗时差异大的执行任务或混跑时继续用普通 `wait` 逐个收。员工写完答复却留着后台任务挂满 6 分钟时会提醒一次，并附上已写答复预览，方便判断是继续等还是直接取消收尾。
+收件与唤醒按宿主可核实的运行环境自动选择：支持 MCP Tasks 的连接以等待任务运行（是否转后台或开新轮取决于宿主与环境）；Claude Code 交互终端未关闭自动后台时使用 1500 秒长等并在满阈值后转后台唤醒；非 T3 的交互 Antigravity CLI 在确认开启 `tools.wait.background="always"` 且 `timeoutSeconds` 足够时同样复用 1500 秒后台长等；非 T3 的 Grok CLI、CodeBuddy 交互 CLI 与 macOS DeepSeek Harness 桌面版在核对进程链、版本与后台能力后通过只读 `inbox_watch` 后台监听自唤醒，收到信号后用 `wait(0)` 收取结果；其余宿主或未核实环境（含禁后台、非交互或经共享 gateway 运行的 Hermes）保守走前台 `wait`。需要整批等齐时（如多路探索或对比汇总），可一次 `start_agent(wait=true)` 立即等齐本批（Claude Code／Codex 等宿主可少走一轮；上述后台监听宿主则直接返回派发回执并给出 `--gather` 监听命令，不卡前台）或在 `wait=false` 后给 `wait` 传 `gather=true`（仅对 `wait` 后台化的 Antigravity 及先派后等、分次混派场景适用）：部分任务正常结束不打扰，全部结束、需要决策或出现失败与阻塞时才唤醒一次收齐；耗时差异大的执行任务或混跑时继续用普通 `wait` 逐个收。员工写完答复却留着后台任务挂满 6 分钟时会提醒一次，并附上已写答复预览，方便判断是继续等还是直接取消收尾。
 
 `wait` 默认在整份回执的 8000 字节预算内返回全文。放不下的答复会写入 Markdown 附件，回执附上摘要和章节行号供查阅。自动摘录会标明来源，章节目录放不下时省略。
 

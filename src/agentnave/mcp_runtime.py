@@ -131,6 +131,9 @@ from agentnave.wait_guidance import (
     read_agy_wait_config,
     watch_host_cli_supported,
 )
+from agentnave.wait_guidance import (
+    uses_background_watch as _uses_background_watch,
+)
 
 type ManagerModel = Annotated[str | None, Field(min_length=1, max_length=200)]
 
@@ -211,6 +214,15 @@ def long_wait_enabled() -> bool:
 def t3_active_mode() -> T3OrchestrationMode | None:
     """Active T3 orchestration mode for this connection, or None."""
     return _t3_active_mode(HOST)
+
+
+def uses_background_watch() -> bool:
+    """Whether this connection uses a non-T3 background `inbox_watch` command (ADR-0114)."""
+    return _uses_background_watch(
+        HOST,
+        t3_active=current_t3_mode(HOST) != "none",
+        watch_supported=watch_host_cli_supported,
+    )
 
 
 def wait_guidance(
@@ -815,6 +827,12 @@ _AGY_DISPATCH_GUIDE = (
     "(Antigravity runs wait in the background and wakes you as any is ready). "
     "Gather batch (整批等齐): start_agent(wait=false), then wait(gather=true) and end your turn."
 )
+_WATCH_DISPATCH_GUIDE = (
+    " Receive as ready (逐个收): start_agent(wait=false), then follow receipt `next` to run "
+    "the background watch command and end your turn (do not call a blocking wait first). "
+    "Gather batch (整批等齐): one start_agent(wait=true) to get the `--gather` background watch "
+    "command right away, or start_agent(wait=false) then wait(gather=true) when dispatching in steps."
+)
 _DEFAULT_DISPATCH_GUIDE = (
     " Receive as ready (逐个收): start_agent(wait=false), then wait (returns as any is ready). "
     "Gather batch (整批等齐): one start_agent(wait=true) to wait for this batch right away "
@@ -838,8 +856,8 @@ def build_mcp_instructions(
         text = T3_INACTIVE_CHILD_NOTE + text
     if orchestration_enabled(host):
         # Hosts run a non-read-only tool's calls in turn, so receiving as ready never waits
-        # inline (ADR-0131); Antigravity only backgrounds `wait`, so gathering also uses
-        # wait(gather=true) there (ADR-0117 2026-12-15 revision).
+        # inline (ADR-0131); Antigravity only backgrounds `wait`, and verified watch hosts use
+        # background `inbox_watch` commands (ADR-0114, ADR-0117 2026-12-15 revision).
         if (
             t3_mode == "none"
             and host.name == "antigravity"
@@ -847,6 +865,10 @@ def build_mcp_instructions(
             and agy_config().background_always
         ):
             text += _AGY_DISPATCH_GUIDE
+        elif _uses_background_watch(
+            host, t3_active=t3_mode != "none", watch_supported=watch_supported
+        ):
+            text += _WATCH_DISPATCH_GUIDE
         else:
             text += _DEFAULT_DISPATCH_GUIDE
     return text

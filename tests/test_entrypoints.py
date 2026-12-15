@@ -6516,6 +6516,14 @@ def test_instructions_say_how_this_host_dispatches_separately(
             watch_supported=lambda _name: True,
             agy_config=lambda: mcp_runtime.AgyWaitConfig(background_always=True),
         )
+        grok_watch = mcp_runtime.build_mcp_instructions(
+            Host("grok", "env"),
+            watch_supported=lambda name: name == "grok",
+        )
+        grok_sync = mcp_runtime.build_mcp_instructions(
+            Host("grok", "env"),
+            watch_supported=lambda _name: False,
+        )
         # Claude Code runs start_agent calls in turn and only sometimes turns a wait into a
         # task, so every Claude entry point shares the default dispatch/wait guide with Codex.
         for entrypoint in ("cli", "claude-desktop", "claude-vscode", "sdk-cli"):
@@ -6529,6 +6537,9 @@ def test_instructions_say_how_this_host_dispatches_separately(
         assert (separate in agy_bg) is enabled
         assert (gather_wait in agy_bg) is enabled
         assert gather_default not in agy_bg
+        assert ("background watch command" in grok_watch) is enabled
+        assert ("--gather" in grok_watch) is enabled
+        assert (separate in grok_sync) is enabled and (gather_default in grok_sync) is enabled
         t3_main = claude("cli", t3_mode="main")
         assert (separate in t3_main) is enabled
         assert claude("cli", t3_mode="child") == t3_main

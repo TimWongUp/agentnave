@@ -8,7 +8,7 @@
 - 「何时加载 Skill」同时写进规则块的条款由 [ADR-0122](0122-merge-split-and-parallel-presets.md) 修订。
 - 2026-12-04 修订：合并派发入口，精简发现和常规派发说明；多项派发对所有档位开放，服务说明写明本宿主怎样分开派与整批派，`manager_session_id` 字段描述写出本宿主的 ID 来源。
 - 2026-12-14 修订：在 `start_agent` 默认可见的工具描述和精简输入 schema 中恢复 `forward` 说明。用户可引用前序结果，并与 `session_id` 续接一起使用。
-- 2026-12-15 修订：服务说明与 `start_agent` 工具描述解耦派发与收取方式——区分逐个收（`wait`）与整批等齐（`wait(gather=true)`／`start_agent(wait=true)`），并按宿主后台化机制差异推荐整批等齐路径（开启 `tools.wait.background="always"` 的 Antigravity 主推 `wait=false` + `wait(gather=true)`，Claude Code／Codex 等一次派齐直接等主推 `start_agent(wait=true)`、先派后等或分次混派用 `wait(gather=true)`）。
+- 2026-12-15 修订：服务说明与 `start_agent` 工具描述解耦派发与收取方式——区分逐个收（`wait`）与整批等齐（`wait(gather=true)`／`start_agent(wait=true)`），并按宿主后台化机制差异推荐路径：开启 `tools.wait.background="always"` 的 Antigravity 主推 `wait=false` + `wait`／`wait(gather=true)`；已核实后台 `inbox_watch` 的非 T3 宿主（Grok CLI、CodeBuddy 交互 CLI、macOS DeepSeek 桌面版）引导照回执挂后台监听（整批等齐直接 `start_agent(wait=true)` 获取 `--gather` 监听命令）；Claude Code／Codex 等其他宿主一次派齐直接等主推 `start_agent(wait=true)`、先派后等或分次混派用 `wait(gather=true)`。
 
 ## 背景
 
@@ -22,7 +22,7 @@ AgentNave 不拥有 boss 会话，没法往宿主的系统提示里写东西，�
 ## 决定
 
 1. **何时加载 Skill**。普通私聊（派一个或几个任务、续接、收结果、验收）按工具描述和回执 `next` 来做，不必先读 Skill。只有以下场景才加载 `agentnave-manager`：开会、评审、转交、多个可写任务并行、流水线类方法、回执报错或返回 `not_started`。例外场景由 Skill 的触发描述和需要处理的回执指引。
-2. **服务说明给出每个聊天应读取的宿主会话 ID**。Codex 在首次搜索 AgentNave 工具的同一轮读取。`manager_session_id` 的字段描述也写出本宿主的 ID 来源，因为 Antigravity 不把服务说明放进模型上下文。启用派发时再用一句话写明本宿主怎样逐个收（`start_agent(wait=false)` 派出后用 `wait` 收，Antigravity 另写结束本轮等叫醒）与怎样整批等齐（开启 `tools.wait.background="always"` 的 Antigravity 用 `start_agent(wait=false)` 后 `wait(gather=true)` 并结束本轮；其他宿主一次派齐直接等用 `start_agent(wait=true)`，先派后等或分次混派用 `wait(gather=true)`）。授权、选位和何时等齐的判断标准归全局规则。
+2. **服务说明给出每个聊天应读取的宿主会话 ID**。Codex 在首次搜索 AgentNave 工具的同一轮读取。`manager_session_id` 的字段描述也写出本宿主的 ID 来源，因为 Antigravity 不把服务说明放进模型上下文。启用派发时再用一句话写明本宿主怎样逐个收与整批等齐（开启 `tools.wait.background="always"` 的 Antigravity 用 `start_agent(wait=false)` 后 `wait`／`wait(gather=true)` 并结束本轮；已核实后台 `inbox_watch` 的非 T3 宿主用 `start_agent(wait=false)` 按回执挂后台监听或 `start_agent(wait=true)` 直接拿到 `--gather` 监听命令；其他宿主逐个收用 `start_agent(wait=false)` + `wait`，一次派齐直接等用 `start_agent(wait=true)`，先派后等或分次混派用 `wait(gather=true)`）。授权、选位和何时等齐的判断标准归全局规则。
 3. **私聊统一走 `start_agent` 的任务数组**。单项启动或续接，多项在所有档位逐项启动，决策模型档里由决策模型选位的项合成一次请求。新任务省略标题时取简报首行，仍按 48 列截短。工具描述写用途和参数，低频参数的用法放进 Skill。公开输入 schema 省去冗余结构。结果继续返回结构化内容，工具发现省去结果 schema。
 4. **派发入口用宿主原生机制加载**。Claude 在启用派发编排时标记入口常驻，Antigravity、CodeBuddy 和 Pi 由 App 写宿主配置。Codex 用宿主的工具搜索。常规单项派发所读的服务说明、工具描述、回执指引及简报附言合计低于 2,000 字符。
 5. **随 boss 宿主变化的用法放进回执**：

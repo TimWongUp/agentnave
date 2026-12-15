@@ -7,13 +7,13 @@
 - 推送边界由 [ADR-0104](0104-in-app-boss-push.md) 修订：App 内可推送的 boss 可由 App 提示收件，App 外保持原等待方式。
 - 修订 ADR-0007：等待仍由 boss 主动发起，派发调用可以顺带等一次。
 - 2026-12-04 修订：`start_agent(wait=true)` 改为等齐本次的全部任务，有任务要 boss 处理时提前返回；支持 MCP Tasks 的 Claude Code 上转为后台任务（[ADR-0131](0131-wait-as-mcp-task.md)）。
-- 2026-12-15 修订：`start_agent(wait=true)` 定位为「一次派齐且派完即等齐本批」的快捷方式，与 `start_agent(wait=false)` + `wait(gather=true)` 解耦；本批已收齐或仍有本批之外在途工作时，回执 `next` 回退普通等待，不扩大等待范围（见 [ADR-0007](0007-wait-any-ready-subset.md) 2026-12-15 修订）。
+- 2026-12-15 修订：`start_agent(wait=true)` 定位为「一次派齐且派完即等齐本批」的快捷方式，与 `start_agent(wait=false)` + `wait(gather=true)` 解耦；在已核实后台 `inbox_watch` 能力的非 T3 宿主（Grok CLI、CodeBuddy 交互 CLI、macOS DeepSeek 桌面版）上，`start_agent(wait=true)`／`start_bot(wait=true)` 不在前台同步等 270 秒，直接返回派发回执并由 `next` 给出后台监听命令（仅收件箱剩余工作全属本批时带 `--gather`）；本批已收齐或仍有本批之外在途工作时，回执 `next` 回退普通等待，不扩大等待范围（见 [ADR-0007](0007-wait-any-ready-subset.md) 2026-12-15 修订）。
 
 结束结果只能由 `wait` 收取（ADR-0007），boss 漏掉 `wait` 就会在任务还在跑时结束回合。真实使用中多个模型出现过这种情况：派发回执只写 `running`，模型把它当成会自动回报的后台任务；`unreceived` 只附在下一次派发回执上，模型不再调用时没有机会出现。同类应用（Paseo、t3code、Cindy、Lody）托管 boss 会话，能在子任务结束后把结果注入 boss 并唤醒它；AgentNave 挂在用户自己的宿主上，没有这条通道，各宿主的推送能力也不一致，所以不依赖推送。
 
 派发回执在仍有待收结果时带 `next`，写明结束回合前先 `wait`；`wait` 返回时若仍有待收句柄，同样带 `next` 要求再次等待。这是模型做决定时一定会读到的位置，比只写在 Skill 中可靠。
 
-`start_agent` 和 `run_round` 提供可选的 `wait`：为真时派发后最多等 270 秒，并在回执的 `wait` 字段返回结果。`run_round` 的收取语义与单独调用 `wait` 相同；`start_agent` 等到本次任务全部结束才返回，中途有任务提问或受阻时提前返回，有任务没启动时不等。它默认关闭，派发仍立即返回；适合一次派齐且派完立即等齐本批（在 Claude Code、Codex 等宿主可省去额外一次 `wait` 调用与工具搜索，支持 MCP Tasks 时按 ADR-0131 转为等待任务），而在仅对 `wait` 启用后台化的 Antigravity 宿主、以及需要「先派出去、boss 继续处理其他工作或分次派发后再等齐」的场景，改用 `start_agent(wait=false)` 配 `wait(gather=true)`；逐个尽快处理或混跑时用 `start_agent(wait=false)` 配普通 `wait`。
+`start_agent` 和 `run_round` 提供可选的 `wait`：为真时派发后最多等 270 秒，并在回执的 `wait` 字段返回结果。`run_round` 的收取语义与单独调用 `wait` 相同；`start_agent` 等到本次任务全部结束才返回，中途有任务提问或受阻时提前返回，有任务没启动时不等（在已核实后台 `inbox_watch` 能力的非 T3 宿主上不阻塞前台，直接返回派发回执并在 `next` 中给出带 `--gather` 或普通监听命令）。它默认关闭，派发仍立即返回；适合一次派齐且派完立即等齐本批（在 Claude Code、Codex 等宿主可省去额外一次 `wait` 调用与工具搜索，支持 MCP Tasks 时按 ADR-0131 转为等待任务），而在仅对 `wait` 启用后台化的 Antigravity 宿主、以及需要「先派出去、boss 继续处理其他工作或分次派发后再等齐」的场景，改用 `start_agent(wait=false)` 配 `wait(gather=true)`；逐个尽快处理或混跑时用 `start_agent(wait=false)` 配普通 `wait`。
 
 App 写入宿主全局规则的编排段落加入同样的收取要求（ADR-0037），让每轮都可见；自定义规则不改写。
 
