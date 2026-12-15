@@ -1203,3 +1203,193 @@ test("memory-dream aligns with backend member_policy: filters disabled CLIs, leg
   const offeredClis = narrowedEffortHarness.selects().cli.children.map((o) => o.attrs.value);
   assert.deepEqual(offeredClis, ["", "claude"]);
 });
+
+test("memory-dream renders structured runs timeline with filter, diffs, reject reasons, adopt, undo, and open", async () => {
+  const runs = [
+    {
+      version: 1,
+      run_id: "20261214T120000Z-aaaa1111",
+      scope: "general",
+      bot: null,
+      day: "2026-12-14",
+      at: "2026-12-14T12:00:00Z",
+      status: "completed",
+      summary: "work.md +1/-1",
+      digests: [{ source: "S1", summary: "讨论了新项目进度与偏好" }],
+      applied: [
+        {
+          page: "work.md",
+          action: "replace",
+          old_text: "- 旧项目 [2026-12-01]",
+          new_text: "- 新项目进展 [2026-12-14]",
+          reason: "项目已切换",
+        },
+      ],
+      unapplied: [
+        {
+          page: "profile.md",
+          action: "add",
+          old_text: null,
+          new_text: "- 偏好短句 [2026-12-14]",
+          reason: "用户习惯",
+          adoptable: true,
+          reject_reason: "常驻页不自动写入，待用户采纳",
+        },
+        {
+          page: "work.md",
+          action: "retire",
+          old_text: "- 手写内容",
+          new_text: null,
+          reason: "尝试清理",
+          adoptable: false,
+          reject_reason: "用户手写行，做梦不改",
+        },
+      ],
+      undone: false,
+    },
+    {
+      version: 1,
+      run_id: "specialist-video-2026-12-13-bbbb2222",
+      scope: "p-0123456789abcdef01234567",
+      bot: "video",
+      day: "2026-12-13",
+      at: "2026-12-13T10:00:00Z",
+      status: "completed",
+      summary: "completed: promoted=1",
+      digests: [{ source: "p-0123456789abcdef01234567/f-11111111", summary: "总结剪辑节奏" }],
+      applied: [
+        {
+          page: "methods.md",
+          action: "promote",
+          old_text: null,
+          new_text: "- 开头三秒直接给结论 [2026-12-13]",
+          reason: "跨项目适用",
+        },
+      ],
+      unapplied: [],
+      undone: false,
+    },
+  ];
+
+  const baseState = {
+    schedule: { version: 1, enabled: false, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
+    seats: [],
+    running: false,
+    error: null,
+    names: { video: "视频制作师" },
+    last: null,
+    last_effective: null,
+    runs,
+  };
+
+  const posts = [];
+  const root = h("div"), notice = h("div"), pane = h("section");
+  root.contains = (target) => root.findAll((n) => n === target).length > 0;
+  let current = structuredClone(baseState);
+
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      modelName: (id) => id,
+      settings: {
+        PROVIDERS: ["codex"],
+        PROVIDER_NAMES: { codex: "Codex" },
+        SCENE_IDS: ["task", "discussion"],
+        incDocVersion() {},
+        detected: { codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["medium"] }] } },
+        currentDoc: { version: 1, clis: {}, modes: {} },
+        accounts: [],
+        clean: [],
+        defaultLabels: {},
+        accountsError: null,
+        share() {},
+      },
+      load: async () => structuredClone(current),
+      post: async (path, body) => {
+        posts.push({ path, body: structuredClone(body) });
+        if (path === "/app/memory/dream/adopt") {
+          current.runs[0].unapplied[body.proposal_index].adopted = true;
+          return { ...structuredClone(current), result: { status: "completed", summary: "已采纳提议并写入 profile.md。" } };
+        }
+        if (path === "/app/memory/dream/undo") {
+          const hit = current.runs.find((r) => r.run_id === body.run_id);
+          if (hit) hit.undone = true;
+          return { ...structuredClone(current), result: { status: "completed", summary: "已撤销本次整理。" } };
+        }
+        if (path === "/app/memory/dream/open") {
+          return { ok: true, obsidian: true };
+        }
+        return structuredClone(current);
+      },
+    },
+    document: { hidden: false, activeElement: null, addEventListener() {} },
+    addEventListener() {},
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../member-models.js`, "utf8"), context);
+  vm.runInContext(readFileSync(`${__dirname}/../memory-dream.js`, "utf8"), context);
+  await context.window.AgentNaveMemoryDream.load();
+
+  const byClass = (cls) => root.findAll((n) => typeof n.className === "string" && n.className.split(" ").includes(cls));
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
+  const flush = () => new Promise(setImmediate);
+
+  // Main summary uses structured runs.
+  assert.equal(byClass("dream-last")[0].textContent, "2026-12-14 · 通用记忆：新增 1 条、删除 1 条");
+
+  // Expand records -> shows filter, digests, red/green diffs, reasons, reject reasons, adopt/undo/open buttons.
+  byClass("dream-records-btn")[0].listeners.click[0]();
+  assert.equal(byClass("dream-record-entry").length, 2);
+  const filter = byClass("dream-filter")[0];
+  assert.deepEqual(filter.children.map((o) => o.attrs.value), ["", "profile.md", "work.md", "__specialist__"]);
+  assert.ok(byClass("dream-diff-del").some((n) => n.textContent.includes("- - 旧项目 [2026-12-01]")));
+  assert.ok(byClass("dream-diff-add").some((n) => n.textContent.includes("+ - 新项目进展 [2026-12-14]")));
+  assert.ok(byClass("dream-reject-reason").some((n) => n.textContent.includes("用户手写行")));
+  assert.ok(byClass("dream-digest-line").some((n) => n.textContent.includes("讨论了新项目进度与偏好")));
+
+  // Filter by general page "profile.md" -> shows only general run with profile.md proposal.
+  filter.value = "profile.md";
+  filter.listeners.change[0]();
+  assert.equal(byClass("dream-record-entry").length, 1);
+  assert.match(textOf(byClass("dream-record-entry")[0]), /profile\.md/);
+  assert.doesNotMatch(textOf(byClass("dream-record-entry")[0]), /视频制作师/);
+
+  // Clicking "打开" calls /app/memory/dream/open with { page: "profile.md" }.
+  byClass("dream-open-btn")[0].listeners.click[0]();
+  await flush();
+  assert.deepEqual(posts.at(-1), { path: "/app/memory/dream/open", body: { page: "profile.md" } });
+
+  // Clicking "采纳" calls /app/memory/dream/adopt with original proposal_index=0 and updates badge to 已采纳.
+  byClass("dream-adopt-btn")[0].listeners.click[0]();
+  await flush();
+  assert.deepEqual(posts.at(-1), {
+    path: "/app/memory/dream/adopt",
+    body: { run_id: "20261214T120000Z-aaaa1111", proposal_index: 0 },
+  });
+  assert.equal(byClass("dream-adopt-btn").length, 0);
+  assert.ok(byClass("is-adopted").some((n) => n.textContent === "已采纳"));
+  assert.equal(notice.textContent, "已采纳提议并写入 profile.md。");
+
+  // Switch filter to "__specialist__" -> shows only specialist run.
+  byClass("dream-filter")[0].value = "__specialist__";
+  byClass("dream-filter")[0].listeners.change[0]();
+  assert.equal(byClass("dream-record-entry").length, 1);
+  assert.match(textOf(byClass("dream-record-entry")[0]), /视频制作师/);
+
+  // Switch filter back to "" and click "撤销本次" on the first run -> calls /app/memory/dream/undo and marks 已撤销.
+  byClass("dream-filter")[0].value = "";
+  byClass("dream-filter")[0].listeners.change[0]();
+  byClass("dream-undo-btn")[0].listeners.click[0]();
+  await flush();
+  assert.deepEqual(posts.at(-1), {
+    path: "/app/memory/dream/undo",
+    body: { run_id: "20261214T120000Z-aaaa1111" },
+  });
+  assert.ok(byClass("is-undone").some((n) => n.textContent === "已撤销"));
+  // Main summary now moves to the next non-undone effective run (specialist).
+  assert.equal(byClass("dream-last")[0].textContent, "2026-12-13 · 视频制作师：新增方法 1 条");
+});

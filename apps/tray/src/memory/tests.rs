@@ -811,3 +811,120 @@ fn clean_accounts_carry_memory_block_and_write_access_only_while_a_bot_uses_them
     );
     assert_eq!(claude_warn["includes_memory_root"], true);
 }
+
+#[test]
+fn landed_manifests_attribute_dream_adopt_undo_precisely_without_deleting_manifests() {
+    assert_eq!(history::MAX_TRACKED_BYTES, 1024 * 1024);
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let home = base.join("home");
+    let root = home.join(".agentnave-memory");
+    write_file(
+        &root.join("work.md"),
+        "---\ndescription: 工作\n---\n- 旧项 [2026-12-01]\n",
+    );
+    write_file(&root.join("profile.md"), "# Profile\n");
+
+    let mut watcher = Watcher::new(&data, &home);
+    watcher.startup_sync();
+
+    let manifests_dir = data.join("dreams").join("landed-manifests");
+    let dream_manifest = manifests_dir.join("run-1.json");
+    write_file(
+        &dream_manifest,
+        &serde_json::to_string(&json!({
+            "version": 1,
+            "manifest_id": "run-1",
+            "run_id": "run-1",
+            "by": "dream:run-1",
+            "at": crate::time_format::iso(history::now_us()),
+            "changes": [{
+                "file": "work.md",
+                "added": ["- 新项目 [2026-12-14]"],
+                "removed": ["- 旧项 [2026-12-01]"],
+            }],
+        }))
+        .unwrap(),
+    );
+    // Malformed JSON and symlinked manifests must be safely ignored.
+    write_file(&manifests_dir.join("broken.json"), "{not-json");
+    #[cfg(unix)]
+    {
+        let outside = base.join("outside.json");
+        write_file(
+            &outside,
+            r#"{"run_id":"evil","changes":[{"file":"work.md","added":["- 用户手写行"],"removed":[]}]}"#,
+        );
+        std::os::unix::fs::symlink(&outside, manifests_dir.join("evil.json")).unwrap();
+    }
+
+    // Both dream and user modified work.md before the next poll.
+    write_file(
+        &root.join("work.md"),
+        "---\ndescription: 工作\n---\n- 新项目 [2026-12-14]\n- 用户手写行\n",
+    );
+    assert!(watcher.poll_if_changed());
+
+    // The tray must never delete files under dreams/.
+    assert!(dream_manifest.exists());
+
+    let log_path = data.join(history::HISTORY_DIR).join(history::GENERAL_LOG);
+    let entries: Vec<Value> = fs::read_to_string(&log_path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["by"], "dream:run-1");
+    assert_eq!(entries[0]["added"], json!(["- 新项目 [2026-12-14]"]));
+    assert_eq!(entries[0]["removed"], json!(["- 旧项 [2026-12-01]"]));
+    assert_eq!(entries[1]["by"], "file-change");
+    assert_eq!(entries[1]["added"], json!(["- 用户手写行"]));
+    assert_eq!(entries[1]["removed"], json!([]));
+
+    let baseline = history::load_baseline(&data).unwrap();
+    assert!(baseline.claimed_manifests.contains_key("run-1"));
+
+    // Subsequent adopt + undo via sync_history_now attribute as dream-adopt and dream-undo.
+    let adopt_manifest = manifests_dir.join("adopt-run-1-0.json");
+    write_file(
+        &adopt_manifest,
+        &serde_json::to_string(&json!({
+            "version": 1,
+            "manifest_id": "adopt-run-1-0",
+            "run_id": "run-1",
+            "by": "dream-adopt:run-1",
+            "at": crate::time_format::iso(history::now_us()),
+            "changes": [{
+                "file": "profile.md",
+                "added": ["- 喜欢简洁 [2026-12-14]"],
+                "removed": [],
+            }],
+        }))
+        .unwrap(),
+    );
+    write_file(
+        &root.join("profile.md"),
+        "# Profile\n- 喜欢简洁 [2026-12-14]\n",
+    );
+    sync_history_now(&data, &home);
+    assert!(adopt_manifest.exists());
+
+    let entries: Vec<Value> = fs::read_to_string(&log_path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(entries.last().unwrap()["by"], "dream-adopt:run-1");
+
+    // Claimed manifests older than 90 days are pruned.
+    let mut claimed = std::collections::BTreeMap::new();
+    let now = history::now_us();
+    claimed.insert("old".to_owned(), "2020-01-01T00:00:00Z".to_owned());
+    claimed.insert("fresh".to_owned(), crate::time_format::iso(now));
+    history::prune_claimed_manifests(&mut claimed, now);
+    assert!(!claimed.contains_key("old"));
+    assert!(claimed.contains_key("fresh"));
+}

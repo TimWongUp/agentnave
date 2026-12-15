@@ -45,6 +45,7 @@ from agentnave.bots import (
     memory_root,
     read_bots,
 )
+from agentnave.dream_ledger import read_run_record, validate_run_id
 from agentnave.dream_sources import dream_sources
 from agentnave.general_dream import (
     GENERAL_SCOPE,
@@ -56,10 +57,16 @@ from agentnave.general_dream import (
     settle_batch,
 )
 from agentnave.general_dream import (
+    adopt_proposal as adopt_general_proposal,
+)
+from agentnave.general_dream import (
     finish as finish_general_dream,
 )
 from agentnave.general_dream import (
     prepare as prepare_general_dream,
+)
+from agentnave.general_dream import (
+    undo_run as undo_general_run,
 )
 from agentnave.host import tray_private_client
 from agentnave.members import (
@@ -86,6 +93,7 @@ from agentnave.specialist_dream import (
     plan_specialist_dreams,
     prepare_specialist_dream,
     reconcile_specialist_dream,
+    undo_specialist_dream,
 )
 from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
@@ -141,7 +149,7 @@ def _refuse_preview() -> None:
 
 def _require_tray_private() -> None:
     if not tray_private_client():
-        raise ToolError("dream_plan / dream_run 仅限托盘私有通道调用。")
+        raise ToolError("dream_plan / dream_run / dream_adopt / dream_undo 仅限托盘私有通道调用。")
 
 
 def _parse_day(day: str | None) -> tuple[str, date]:
@@ -749,3 +757,97 @@ async def handle_dream_action(
         return cast(dict[str, Any], result)
     finally:
         dreams.end(day_str, cleaned_bot, cleaned_scope, token)
+
+
+async def handle_dream_adopt(
+    ctx: Context[Runtime],
+    *,
+    run_id: str | None,
+    proposal_index: int | None,
+) -> dict[str, Any]:
+    """Dispatch tray-private `dream_adopt` to land one adoptable resident-page proposal."""
+    from agentnave.mcp_runtime import _conversations
+
+    _require_tray_private()
+    _refuse_preview()
+    conversations = _conversations(ctx)
+    try:
+        ensure_new_work_allowed(conversations.root, action="采纳常驻页记忆提议")
+    except UpdateGuardError as exc:
+        raise ToolError(str(exc)) from exc
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise ToolError("dream_adopt 需要非空的 run_id。")
+    try:
+        safe_id = validate_run_id(run_id.strip())
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    if proposal_index is None or isinstance(proposal_index, bool) or proposal_index < 0:
+        raise ToolError("dream_adopt 需要非负整数 proposal_index。")
+
+    dreams = ctx.request_context.lifespan_context.dreams
+    token = dreams.begin("adopt", None, safe_id)
+    if token is None:
+        return {"status": "conflict", "summary": "该条采纳操作正在进行中，请稍后再试。"}
+    try:
+        result = await asyncio.to_thread(
+            adopt_general_proposal,
+            data_root=conversations.root,
+            memory_root=memory_root(conversations.root),
+            run_id=safe_id,
+            proposal_index=proposal_index,
+        )
+        return cast(dict[str, Any], result)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    finally:
+        dreams.end("adopt", None, safe_id, token)
+
+
+async def handle_dream_undo(
+    ctx: Context[Runtime],
+    *,
+    run_id: str | None,
+) -> dict[str, Any]:
+    """Dispatch tray-private `dream_undo` for one general or specialist dream run."""
+    from agentnave.mcp_runtime import _conversations
+
+    _require_tray_private()
+    _refuse_preview()
+    conversations = _conversations(ctx)
+    try:
+        ensure_new_work_allowed(conversations.root, action="撤销记忆整理")
+    except UpdateGuardError as exc:
+        raise ToolError(str(exc)) from exc
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise ToolError("dream_undo 需要非空的 run_id。")
+    try:
+        safe_id = validate_run_id(run_id.strip())
+        record = await asyncio.to_thread(read_run_record, conversations.root, safe_id)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+    bot_raw = record.get("bot")
+    bot_id = bot_raw if isinstance(bot_raw, str) and bot_raw.strip() else None
+    dreams = ctx.request_context.lifespan_context.dreams
+    token = dreams.begin("undo", bot_id, safe_id)
+    if token is None:
+        return {"status": "conflict", "summary": "该次撤销操作正在进行中，请稍后再试。"}
+    try:
+        if bot_id is None:
+            result = await asyncio.to_thread(
+                undo_general_run,
+                data_root=conversations.root,
+                memory_root=memory_root(conversations.root),
+                run_id=safe_id,
+            )
+        else:
+            result = await asyncio.to_thread(
+                undo_specialist_dream,
+                data_root=conversations.root,
+                run_id=safe_id,
+            )
+        return cast(dict[str, Any], result)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    finally:
+        dreams.end("undo", bot_id, safe_id, token)

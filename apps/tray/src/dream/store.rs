@@ -11,9 +11,29 @@ use std::sync::{Mutex, MutexGuard};
 
 const SCHEDULE_FILE: &str = "dream-schedule.json";
 const RUNS_FILE: &str = "dream-runs.json";
+const DREAMS_DIR: &str = "dreams";
+const AUDIT_RUNS_DIR: &str = "runs";
+const MAX_AUDIT_RUNS: usize = 30;
 const DEFAULT_TIME: (u32, u32) = (23, 30);
 const SEAT_MAX: usize = 128;
 const NAME_MAX: usize = 128;
+const AUDIT_RUN_KEYS: [&str; 15] = [
+    "version",
+    "run_id",
+    "scope",
+    "bot",
+    "day",
+    "at",
+    "status",
+    "summary",
+    "sources",
+    "digests",
+    "applied",
+    "unapplied",
+    "files",
+    "undone",
+    "undone_at",
+];
 
 static RUNS_LOCK: Mutex<()> = Mutex::new(());
 
@@ -403,4 +423,65 @@ pub(crate) fn settle_interrupted(root: &Path) {
     if let Err(error) = crate::data_files::write_atomic(root, RUNS_FILE, &runs) {
         eprintln!("无法记下中断的做梦：{error}");
     }
+}
+
+/// Read-only scan of `<data_root>/dreams/runs/*.json` (ADR-0154 §6): plain files only, symlinks
+/// refused, malformed entries skipped, sorted newest-first by `at`, capped at 30 entries.
+/// Only allowlisted audit fields are projected so no local absolute path ever leaks.
+pub(crate) fn read_audit_runs(root: &Path) -> Vec<Value> {
+    let dir = root.join(DREAMS_DIR).join(AUDIT_RUNS_DIR);
+    if !crate::bots::store::plain_dir(&dir) {
+        return Vec::new();
+    }
+    let Ok(read_dir) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut records: Vec<(String, String, Value)> = Vec::new();
+    for item in read_dir.flatten() {
+        let Ok(meta) = item.metadata() else {
+            continue;
+        };
+        if !crate::bots::store::plain_entry(&meta) || !meta.is_file() {
+            continue;
+        }
+        let path = item.path();
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(Value::Object(raw)) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let Some(run_id) = raw
+            .get("run_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(ToOwned::to_owned)
+        else {
+            continue;
+        };
+        let Some(at) = raw
+            .get("at")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(ToOwned::to_owned)
+        else {
+            continue;
+        };
+        let mut projected = serde_json::Map::new();
+        for key in AUDIT_RUN_KEYS {
+            if let Some(val) = raw.get(key) {
+                projected.insert(key.to_owned(), val.clone());
+            }
+        }
+        records.push((at, run_id, Value::Object(projected)));
+    }
+    records.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    records.truncate(MAX_AUDIT_RUNS);
+    records.into_iter().map(|(_, _, val)| val).collect()
 }

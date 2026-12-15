@@ -819,7 +819,8 @@ class _Server(MCPServer[Runtime]):
             and result.structured_content is not None
             and not (
                 name == "bot_memory_action"
-                and arguments.get("action") in ("dream_plan", "dream_run")
+                and arguments.get("action")
+                in ("dream_plan", "dream_run", "dream_adopt", "dream_undo")
             )
         ):
             projected = without_empty_fields(result.structured_content)

@@ -197,6 +197,7 @@ pub(crate) fn sync_after_settings_save(
                 &Baseline {
                     root: new_root.display().to_string(),
                     files: contents,
+                    claimed_manifests: BTreeMap::new(),
                 },
             );
         }
@@ -308,38 +309,58 @@ impl Watcher {
         !unchanged
     }
 
-    /// Diff `root` against the persisted baseline and append the changes to `general.jsonl`. The
-    /// baseline only advances once the append succeeded, so a failed write is retried next poll.
+    /// Diff `root` against the persisted baseline and append attributed changes to `general.jsonl`.
+    /// The baseline only advances once the append succeeded, so a failed write is retried next poll.
     fn record_history(&mut self, root: &Path) {
-        let (contents, oversized) = history::read_contents(root);
-        let root_str = root.display().to_string();
-        if let Some(mut base) = history::load_baseline(&self.data_root)
-            && base.root == root_str
-        {
-            // A page that grew past the size cap is not reported as removed.
-            base.files.retain(|rel, _| !oversized.contains(rel));
-            let diffs = history::diff_file_maps(&base.files, &contents);
-            if diffs.is_empty() {
-                self.history_pending = false;
-                return;
-            }
-            if let Err(error) =
-                history::append_and_prune(&self.data_root, &diffs, history::now_us())
-            {
-                eprintln!("无法记录记忆改动历史：{error}");
-                self.history_pending = true;
-                return;
-            }
-        }
-        self.history_pending = false;
-        if let Err(error) = history::save_baseline(
-            &self.data_root,
-            &Baseline {
-                root: root_str,
-                files: contents,
-            },
-        ) {
-            eprintln!("无法更新记忆基线：{error}");
-        }
+        self.history_pending = !record_history_locked(&self.data_root, root);
     }
+}
+
+/// Immediately diff the active memory root against the baseline under `sync_lock()`, attributing
+/// landed manifests (`dream:`, `dream-adopt:`, `dream-undo:`) into `general.jsonl`.
+pub(crate) fn sync_history_now(data_root: &Path, home: &Path) {
+    if crate::PREVIEW {
+        return;
+    }
+    let _guard = sync_lock();
+    let root = effective_root(data_root, home);
+    let _ = record_history_locked(data_root, &root);
+}
+
+fn record_history_locked(data_root: &Path, root: &Path) -> bool {
+    let (contents, oversized) = history::read_contents(root);
+    let root_str = root.display().to_string();
+    let now = history::now_us();
+    let mut claimed = BTreeMap::new();
+    if let Some(mut base) = history::load_baseline(data_root)
+        && base.root == root_str
+    {
+        // A page that grew past the size cap is not reported as removed.
+        base.files.retain(|rel, _| !oversized.contains(rel));
+        let diffs = history::diff_file_maps(&base.files, &contents);
+        if diffs.is_empty() {
+            return true;
+        }
+        let manifests = history::load_unclaimed_manifests(data_root, &base.claimed_manifests);
+        let now_iso = crate::time_format::iso(now);
+        let (entries, newly_claimed) = history::attribute_diffs(&diffs, &manifests, &now_iso);
+        if let Err(error) = history::append_entries_and_prune(data_root, &entries, now) {
+            eprintln!("无法记录记忆改动历史：{error}");
+            return false;
+        }
+        claimed = base.claimed_manifests;
+        claimed.extend(newly_claimed);
+        history::prune_claimed_manifests(&mut claimed, now);
+    }
+    if let Err(error) = history::save_baseline(
+        data_root,
+        &Baseline {
+            root: root_str,
+            files: contents,
+            claimed_manifests: claimed,
+        },
+    ) {
+        eprintln!("无法更新记忆基线：{error}");
+    }
+    true
 }

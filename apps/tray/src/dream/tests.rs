@@ -903,3 +903,97 @@ fn background_dream_records_stay_hidden_from_office_and_manage_without_hurting_s
     assert!(usage_ids.contains(&"conv-dream-1"));
     assert!(usage_ids.contains(&"conv-user-1"));
 }
+
+#[test]
+fn read_audit_runs_sorts_newest_first_caps_at_30_skips_bad_and_symlinks_and_strips_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let runs_dir = temp.path().join("dreams").join("runs");
+    std::fs::create_dir_all(&runs_dir).unwrap();
+
+    for idx in 0..35u32 {
+        let day = format!("2026-12-{:02}", (idx % 28) + 1);
+        let at = format!("2026-12-14T{:02}:{:02}:00Z", idx / 60, idx % 60);
+        let rec = json!({
+            "version": 1,
+            "run_id": format!("run-{idx:02}"),
+            "scope": "general",
+            "bot": null,
+            "day": day,
+            "at": at,
+            "status": "completed",
+            "summary": "ok",
+            "digests": [],
+            "applied": [],
+            "unapplied": [],
+            "files": [],
+            "undone": false,
+            "path": "/Users/secret/should-never-leak.jsonl",
+        });
+        std::fs::write(
+            runs_dir.join(format!("run-{idx:02}.json")),
+            serde_json::to_vec(&rec).unwrap(),
+        )
+        .unwrap();
+    }
+    std::fs::write(runs_dir.join("corrupt.json"), "{bad").unwrap();
+    std::fs::write(runs_dir.join("missing-at.json"), r#"{"run_id":"x"}"#).unwrap();
+    #[cfg(unix)]
+    {
+        let outside = temp.path().join("outside.json");
+        std::fs::write(
+            &outside,
+            r#"{"run_id":"linked","at":"2099-01-01T00:00:00Z","scope":"general"}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, runs_dir.join("linked.json")).unwrap();
+    }
+
+    let runs = store::read_audit_runs(temp.path());
+    assert_eq!(runs.len(), 30);
+    assert_eq!(runs[0]["run_id"], "run-34");
+    assert_eq!(runs[29]["run_id"], "run-05");
+    assert!(runs.iter().all(|r| r.get("path").is_none()));
+    assert!(runs.iter().all(|r| r["run_id"] != "linked"));
+}
+
+#[test]
+fn resolve_memory_page_and_obsidian_detection_enforce_boundaries() {
+    let temp = tempfile::tempdir().unwrap();
+    let vault = temp.path().join("Vault");
+    let mem_root = vault.join("agents-memory");
+    std::fs::create_dir_all(mem_root.join("work")).unwrap();
+    std::fs::write(mem_root.join("work.md"), "# Work\n").unwrap();
+    std::fs::write(mem_root.join("work/sub.md"), "# Sub\n").unwrap();
+    std::fs::write(mem_root.join("notes.txt"), "txt").unwrap();
+    std::fs::write(mem_root.join(".hidden.md"), "hidden").unwrap();
+
+    assert!(super::resolve_memory_page(&mem_root, "work.md").is_ok());
+    assert!(super::resolve_memory_page(&mem_root, "work/sub.md").is_ok());
+    for bad in [
+        "",
+        "../outside.md",
+        "/etc/passwd",
+        "work.txt",
+        ".hidden.md",
+        "missing.md",
+        "work\\sub.md",
+    ] {
+        assert!(super::resolve_memory_page(&mem_root, bad).is_err(), "{bad}");
+    }
+    #[cfg(unix)]
+    {
+        let outside = temp.path().join("outside.md");
+        std::fs::write(&outside, "secret").unwrap();
+        std::os::unix::fs::symlink(&outside, mem_root.join("escape.md")).unwrap();
+        assert!(super::resolve_memory_page(&mem_root, "escape.md").is_err());
+    }
+
+    assert!(!super::has_obsidian_vault(&mem_root));
+    std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+    assert!(super::has_obsidian_vault(&mem_root));
+
+    let url = super::obsidian_open_url(&mem_root.join("work.md"));
+    assert!(url.starts_with("obsidian://open?path="));
+    assert!(url.contains("work.md"));
+    assert!(!url.contains(' '));
+}

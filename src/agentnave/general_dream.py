@@ -56,6 +56,7 @@ from agentnave.dream_ledger import (
     prune_old_records,
     prune_owned_lines,
     read_owned_lines,
+    read_run_record,
     text_sha,
     write_landed_manifest,
     write_owned_lines,
@@ -1382,3 +1383,294 @@ def finish(
         )
     finally:
         _release(plan.lock)
+
+
+# ---------------------------------------------------------------------------
+# Resident-page adoption and safe per-run undo (ADR-0154 §2, §6)
+# ---------------------------------------------------------------------------
+
+
+def adopt_proposal(
+    *,
+    data_root: Path,
+    memory_root: Path,
+    run_id: str,
+    proposal_index: int,
+    now: datetime | None = None,
+) -> dict[str, str]:
+    """Adopt one unapplied resident-page proposal from `runs/<run_id>.json` under `.general.lock`."""
+    _refuse_preview()
+    if isinstance(proposal_index, bool) or proposal_index < 0:
+        raise ValueError("proposal_index 必须是非负整数")
+    root = memory_root.absolute()
+    ensure_safe_memory_root(root)
+    handle = _acquire(data_root)
+    if handle is None:
+        return {"status": "conflict", "summary": "通用记忆正在整理，请稍后再试。"}
+    try:
+        record = read_run_record(data_root, run_id)
+        if record.get("scope") != GENERAL_SCOPE or record.get("bot") is not None:
+            raise ValueError("该运行记录不是通用记忆整理记录")
+        raw_unapplied = record.get("unapplied")
+        if not isinstance(raw_unapplied, list):
+            raise ValueError(f"提议索引越界：{proposal_index}")
+        unapplied_list = cast(list[object], raw_unapplied)
+        if proposal_index >= len(unapplied_list):
+            raise ValueError(f"提议索引越界：{proposal_index}")
+        raw_item = unapplied_list[proposal_index]
+        if not isinstance(raw_item, dict):
+            raise ValueError("提议记录格式不对")
+        item = cast(dict[str, object], raw_item)
+        if item.get("adoptable") is not True:
+            raise ValueError("该提议不是可采纳的常驻页提议")
+        if item.get("adopted") is True:
+            return {"status": "conflict", "summary": "该提议已经采纳过了。"}
+        page = item.get("page")
+        action = item.get("action")
+        if not isinstance(page, str) or page not in _L0_PAGES:
+            raise ValueError("仅支持采纳常驻页（profile.md / preferences.md）提议")
+        if action not in ("add", "replace", "retire"):
+            raise ValueError(f"不支持的提议动作：{action!r}")
+
+        target = resolve_within_dir(root, page)
+        current = _read_page(target)
+        if current is None:
+            return {"status": "conflict", "summary": f"常驻页 {page} 不存在或无法读取。"}
+        lines = current.splitlines()
+        added: list[str] = []
+        removed: list[str] = []
+
+        if action == "add":
+            new_text = item.get("new_text")
+            if (
+                not isinstance(new_text, str)
+                or not new_text.strip()
+                or "\n" in new_text
+                or _leaks(new_text)
+            ):
+                raise ValueError("提议内容无效或含敏感信息")
+            existing = {_content(line) for line in lines}
+            if _content(new_text) in existing:
+                return {"status": "conflict", "summary": f"{page} 已有相同内容，无需重复采纳。"}
+            lines.append(new_text)
+            added.append(new_text)
+        else:
+            old_text = item.get("old_text")
+            if not isinstance(old_text, str) or not old_text.strip():
+                raise ValueError("提议缺少原行内容")
+            hits = [idx for idx, line in enumerate(lines) if line == old_text]
+            if len(hits) != 1:
+                return {
+                    "status": "conflict",
+                    "summary": f"{page} 的目标行已变化或不唯一，无法安全采纳。",
+                }
+            idx = hits[0]
+            if idx + 1 <= _frontmatter_lines(current):
+                return {"status": "conflict", "summary": f"不能修改 {page} 的 frontmatter。"}
+            if _STATED.match(old_text) and item.get("stated") is not True:
+                return {
+                    "status": "conflict",
+                    "summary": f"{page} 目标行受 [stated] 保护，缺少用户原话依据。",
+                }
+            removed.append(old_text)
+            if action == "replace":
+                new_text = item.get("new_text")
+                if (
+                    not isinstance(new_text, str)
+                    or not new_text.strip()
+                    or "\n" in new_text
+                    or _leaks(new_text)
+                ):
+                    raise ValueError("提议内容无效或含敏感信息")
+                lines[idx] = new_text
+                added.append(new_text)
+            else:
+                del lines[idx]
+
+        after = "\n".join(lines) + ("\n" if lines else "")
+        write_file(target, after.encode("utf-8"))
+
+        owned = read_owned_lines(data_root)
+        page_owned = owned.setdefault(page, set())
+        for line in removed:
+            page_owned.discard(line_hash(line))
+        for line in added:
+            if not _STATED.match(line):
+                page_owned.add(line_hash(line))
+        prune_owned_lines(owned, _read_pages(root))
+        write_owned_lines(data_root, owned)
+
+        when = now if now is not None else datetime.now(UTC)
+        at = _iso(when)
+        write_landed_manifest(
+            data_root,
+            run_id,
+            at,
+            [{"file": page, "added": added, "removed": removed}],
+            manifest_id=f"adopt-{run_id}-{proposal_index}",
+            by=f"dream-adopt:{run_id}",
+        )
+        item["adopted"] = True
+        item["adopted_at"] = at
+        write_run_record(data_root, record)
+        return {"status": "completed", "summary": f"已采纳提议并写入 {page}。"}
+    finally:
+        _release(handle)
+
+
+def _revert_page_ops(
+    text: str, ops: Sequence[Mapping[str, object]]
+) -> tuple[str, list[str], list[str]] | None:
+    lines = text.splitlines()
+    added: list[str] = []
+    removed: list[str] = []
+
+    add_ops = [op for op in ops if op.get("action") == "add"]
+    replace_ops = [op for op in ops if op.get("action") == "replace"]
+    retire_ops = [op for op in ops if op.get("action") == "retire"]
+
+    for op in reversed(add_ops):
+        new_text = op.get("new_text")
+        if not isinstance(new_text, str):
+            return None
+        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == new_text), None)
+        if idx is None:
+            return None
+        del lines[idx]
+        removed.append(new_text)
+
+    for op in reversed(replace_ops):
+        old_text, new_text = op.get("old_text"), op.get("new_text")
+        if not isinstance(old_text, str) or not isinstance(new_text, str):
+            return None
+        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == new_text), None)
+        if idx is None:
+            return None
+        lines[idx] = old_text
+        removed.append(new_text)
+        added.append(old_text)
+
+    def _retire_key(op: Mapping[str, object]) -> tuple[int, int]:
+        prev = op.get("prev_line")
+        if isinstance(prev, int) and not isinstance(prev, bool) and prev >= 1:
+            return (0, prev)
+        return (1, 0)
+
+    for op in sorted(retire_ops, key=_retire_key):
+        old_text = op.get("old_text")
+        if not isinstance(old_text, str):
+            return None
+        prev = op.get("prev_line")
+        if isinstance(prev, int) and not isinstance(prev, bool) and prev >= 1:
+            idx = min(prev - 1, len(lines))
+        else:
+            idx = len(lines)
+        lines.insert(idx, old_text)
+        added.append(old_text)
+
+    restored = "\n".join(lines) + ("\n" if lines else "")
+    return restored, added, removed
+
+
+def undo_run(
+    *,
+    data_root: Path,
+    memory_root: Path,
+    run_id: str,
+    now: datetime | None = None,
+) -> dict[str, str]:
+    """Safely undo all applied changes of one general dream run without rolling back watermarks."""
+    _refuse_preview()
+    root = memory_root.absolute()
+    ensure_safe_memory_root(root)
+    handle = _acquire(data_root)
+    if handle is None:
+        return {"status": "conflict", "summary": "通用记忆正在整理，请稍后再试。"}
+    try:
+        record = read_run_record(data_root, run_id)
+        if record.get("scope") != GENERAL_SCOPE or record.get("bot") is not None:
+            raise ValueError("该运行记录不是通用记忆整理记录")
+        if record.get("undone") is True:
+            return {"status": "conflict", "summary": "该次整理已经撤销过了。"}
+        raw_applied = record.get("applied")
+        raw_files = record.get("files")
+        if (
+            not isinstance(raw_applied, list)
+            or not raw_applied
+            or not isinstance(raw_files, list)
+            or not raw_files
+        ):
+            return {"status": "conflict", "summary": "该次整理没有可撤销的改动。"}
+
+        current_pages: dict[str, str] = {}
+        for raw_file in cast(list[object], raw_files):
+            if not isinstance(raw_file, dict):
+                raise ValueError("运行记录 files 字段格式不对")
+            entry = cast(dict[str, object], raw_file)
+            page = entry.get("file")
+            expected_after = entry.get("after")
+            if not isinstance(page, str) or not isinstance(expected_after, str):
+                raise ValueError("运行记录 files 字段缺少 file 或 after")
+            current = _read_page(resolve_within_dir(root, page))
+            if current is None or text_sha(current) != expected_after:
+                return {
+                    "status": "conflict",
+                    "summary": f"{page} 在做梦后已被修改，已停止撤销。",
+                }
+            current_pages[page] = current
+
+        by_page: dict[str, list[dict[str, object]]] = {}
+        for raw_op in cast(list[object], raw_applied):
+            if not isinstance(raw_op, dict):
+                raise ValueError("运行记录 applied 字段格式不对")
+            op = cast(dict[str, object], raw_op)
+            page = op.get("page")
+            if not isinstance(page, str) or page not in current_pages:
+                return {
+                    "status": "conflict",
+                    "summary": f"{page!r} 缺少文件版本记录，无法安全撤销。",
+                }
+            by_page.setdefault(page, []).append(op)
+
+        planned_writes: list[tuple[str, str, list[str], list[str]]] = []
+        for page, ops in by_page.items():
+            reverted = _revert_page_ops(current_pages[page], ops)
+            if reverted is None:
+                return {
+                    "status": "conflict",
+                    "summary": f"{page} 的改动无法精确还原，已停止撤销。",
+                }
+            restored, added, removed = reverted
+            planned_writes.append((page, restored, added, removed))
+
+        owned = read_owned_lines(data_root)
+        manifest_changes: list[dict[str, object]] = []
+        for page, restored, added, removed in planned_writes:
+            write_file(resolve_within_dir(root, page), restored.encode("utf-8"))
+            page_owned = owned.setdefault(page, set())
+            for line in removed:
+                page_owned.discard(line_hash(line))
+            manifest_changes.append({"file": page, "added": added, "removed": removed})
+
+        prune_owned_lines(owned, _read_pages(root))
+        write_owned_lines(data_root, owned)
+
+        when = now if now is not None else datetime.now(UTC)
+        at = _iso(when)
+        write_landed_manifest(
+            data_root,
+            run_id,
+            at,
+            manifest_changes,
+            manifest_id=f"undo-{run_id}",
+            by=f"dream-undo:{run_id}",
+        )
+        record["undone"] = True
+        record["undone_at"] = at
+        write_run_record(data_root, record)
+        return {
+            "status": "completed",
+            "summary": f"已撤销本次通用记忆整理（{len(manifest_changes)} 个文件）。",
+        }
+    finally:
+        _release(handle)

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import stat
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -29,8 +31,16 @@ RUNS_DIR = "runs"
 MANIFESTS_DIR = "landed-manifests"
 LEDGER_VERSION = 1
 RUN_RETENTION_DAYS = 90
+_SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$")
 
 type OwnedLines = dict[str, set[str]]
+
+
+def validate_run_id(run_id: str) -> str:
+    """Reject empty, oversized or path-escaping run/manifest identifiers."""
+    if not _SAFE_ID.fullmatch(run_id) or ".." in run_id:
+        raise ValueError(f"非法的 run_id：{run_id!r}")
+    return run_id
 
 
 def dreams_dir(data_root: Path) -> Path:
@@ -101,20 +111,63 @@ def write_owned_lines(data_root: Path, owned: OwnedLines) -> None:
     _write_json(dreams_dir(data_root) / OWNED_LINES_FILE, doc)
 
 
+def read_run_record(data_root: Path, run_id: str) -> dict[str, object]:
+    """Read `runs/<run_id>.json`, refusing symlinks and malformed records."""
+    safe_id = validate_run_id(run_id)
+    path = resolve_within_dir(data_root, DREAMS_DIR, RUNS_DIR, f"{safe_id}.json")
+    try:
+        info = path.lstat()
+    except FileNotFoundError as exc:
+        raise ValueError(f"未找到梦境运行记录：{safe_id}") from exc
+    except OSError as exc:
+        raise ValueError(f"无法读取梦境运行记录：{safe_id}") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"梦境运行记录不是普通文件：{safe_id}")
+    try:
+        raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"梦境运行记录损坏：{safe_id}") from exc
+    if not isinstance(raw, dict):
+        raise ValueError(f"梦境运行记录格式不对：{safe_id}")
+    return cast(dict[str, object], raw)
+
+
 def write_run_record(data_root: Path, record: Mapping[str, object]) -> Path:
     """Write `runs/<run_id>.json`; the record must already be free of raw session paths."""
-    path = _private_dir(data_root, RUNS_DIR) / f"{record['run_id']}.json"
+    raw_id = record.get("run_id")
+    if not isinstance(raw_id, str):
+        raise ValueError("运行记录缺少 run_id")
+    safe_id = validate_run_id(raw_id)
+    path = _private_dir(data_root, RUNS_DIR) / f"{safe_id}.json"
     _write_json(path, {"version": LEDGER_VERSION, **record})
     return path
 
 
 def write_landed_manifest(
-    data_root: Path, run_id: str, at: str, changes: Sequence[Mapping[str, object]]
+    data_root: Path,
+    run_id: str,
+    at: str,
+    changes: Sequence[Mapping[str, object]],
+    *,
+    manifest_id: str | None = None,
+    by: str | None = None,
 ) -> Path:
-    """Write `landed-manifests/<run_id>.json` listing the lines this run really landed."""
-    path = _private_dir(data_root, MANIFESTS_DIR) / f"{run_id}.json"
+    """Write `landed-manifests/<manifest_id>.json` listing the lines landed by a dream, adopt, or
+    undo operation so the tray can attribute them precisely."""
+    safe_run_id = validate_run_id(run_id)
+    safe_manifest_id = validate_run_id(manifest_id or safe_run_id)
+    actor = by if isinstance(by, str) and by.strip() else f"dream:{safe_run_id}"
+    path = _private_dir(data_root, MANIFESTS_DIR) / f"{safe_manifest_id}.json"
     _write_json(
-        path, {"version": LEDGER_VERSION, "run_id": run_id, "at": at, "changes": list(changes)}
+        path,
+        {
+            "version": LEDGER_VERSION,
+            "manifest_id": safe_manifest_id,
+            "run_id": safe_run_id,
+            "by": actor,
+            "at": at,
+            "changes": list(changes),
+        },
     )
     return path
 

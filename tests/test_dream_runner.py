@@ -1377,3 +1377,142 @@ async def test_dream_run_direct_and_legacy_validation_no_fallback(
         )
         assert non_priv.is_error
         assert not trace_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_bot_memory_action_dream_adopt_and_dream_undo_e2e_and_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hidden `bot_memory_action` supports tray-private `dream_adopt` and `dream_undo` and enforces
+    private channel, preview, and update_guard gates."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    mem_dir = tmp_path / "memory"
+    mem_dir.mkdir()
+    (mem_dir / "profile.md").write_text("# Profile\n", encoding="utf-8")
+    (mem_dir / "work.md").write_text("---\ndescription: 工作\n---\n", encoding="utf-8")
+    (data_dir / "settings.json").write_text(
+        json.dumps({"version": 1, "memory": {"root": str(mem_dir), "apps": {}}}),
+        encoding="utf-8",
+    )
+
+    # Seed a general dream run record with one applied op and one adoptable resident proposal.
+    from agentnave.dream_ledger import text_sha, write_run_record
+
+    before_work = (mem_dir / "work.md").read_text(encoding="utf-8")
+    added_work_line = "- 负责新项目 [2026-12-14]"
+    after_work = before_work + added_work_line + "\n"
+    (mem_dir / "work.md").write_text(after_work, encoding="utf-8")
+    run_id = "20261214T120000Z-abcd1234"
+    write_run_record(
+        data_dir,
+        {
+            "run_id": run_id,
+            "scope": "general",
+            "bot": None,
+            "day": DAY,
+            "at": "2026-12-14T12:00:00Z",
+            "status": "completed",
+            "summary": "work.md +1/-0",
+            "sources": [],
+            "digests": [{"source": "S1", "summary": "讨论了新项目"}],
+            "applied": [
+                {
+                    "page": "work.md",
+                    "action": "add",
+                    "old_text": None,
+                    "new_text": added_work_line,
+                    "prev_line": None,
+                    "reason": "项目进展",
+                    "refs": ["S1#1"],
+                    "stated": False,
+                }
+            ],
+            "unapplied": [
+                {
+                    "page": "profile.md",
+                    "action": "add",
+                    "old_text": None,
+                    "new_text": "- 喜欢简洁输出 [2026-12-14]",
+                    "reason": "表达习惯",
+                    "refs": ["S1#1"],
+                    "stated": False,
+                    "adoptable": True,
+                    "reject_reason": "常驻页不自动写入，待用户采纳",
+                }
+            ],
+            "files": [
+                {"file": "work.md", "before": text_sha(before_work), "after": text_sha(after_work)}
+            ],
+            "undone": False,
+        },
+    )
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    monkeypatch.delenv("AGENTNAVE_PREVIEW", raising=False)
+
+    async with Client(mcp) as client:
+        # 1. Non-tray-private caller is refused for both actions.
+        monkeypatch.delenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", raising=False)
+        for args in (
+            {"action": "dream_adopt", "run_id": run_id, "proposal_index": 0},
+            {"action": "dream_undo", "run_id": run_id},
+        ):
+            res = await client.call_tool("bot_memory_action", args)
+            assert res.is_error
+
+        monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+
+        # 2. Preview build is refused.
+        monkeypatch.setenv("AGENTNAVE_PREVIEW", "1")
+        for args in (
+            {"action": "dream_adopt", "run_id": run_id, "proposal_index": 0},
+            {"action": "dream_undo", "run_id": run_id},
+        ):
+            res = await client.call_tool("bot_memory_action", args)
+            assert res.is_error
+        monkeypatch.delenv("AGENTNAVE_PREVIEW", raising=False)
+
+        # 3. Update guard blocks both actions.
+        now_ms = time.time_ns() // 1_000_000
+        guard_path = data_dir / GUARD_FILENAME
+        guard_path.write_text(
+            json.dumps(
+                {
+                    "version": GUARD_VERSION,
+                    "state": "draining",
+                    "target_version": "1.20.0",
+                    "app_version": "1.19.1",
+                    "pid": os.getpid(),
+                    "started_ms": now_ms,
+                    "updated_ms": now_ms,
+                }
+            ),
+            encoding="utf-8",
+        )
+        for args in (
+            {"action": "dream_adopt", "run_id": run_id, "proposal_index": 0},
+            {"action": "dream_undo", "run_id": run_id},
+        ):
+            res = await client.call_tool("bot_memory_action", args)
+            assert res.is_error
+        guard_path.unlink()
+
+        # 4. dream_adopt succeeds and writes profile.md.
+        adopted = await client.call_tool(
+            "bot_memory_action",
+            {"action": "dream_adopt", "run_id": run_id, "proposal_index": 0},
+        )
+        assert not adopted.is_error
+        assert _payload(adopted.structured_content)["status"] == "completed"
+        assert "- 喜欢简洁输出 [2026-12-14]" in (mem_dir / "profile.md").read_text(encoding="utf-8")
+
+        # 5. dream_undo succeeds and restores work.md.
+        undone = await client.call_tool(
+            "bot_memory_action",
+            {"action": "dream_undo", "run_id": run_id},
+        )
+        assert not undone.is_error
+        assert _payload(undone.structured_content)["status"] == "completed"
+        assert (mem_dir / "work.md").read_text(encoding="utf-8") == before_work

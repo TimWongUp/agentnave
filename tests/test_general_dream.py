@@ -471,7 +471,9 @@ def test_run_record_manifest_and_journal_shapes(tmp_path: Path, data: Path, memo
     )
     assert manifest == {
         "version": 1,
+        "manifest_id": result.run_id,
         "run_id": result.run_id,
+        "by": f"dream:{result.run_id}",
         "at": record["at"],
         "changes": [
             {"file": "environment.md", "added": ["- 换了 ThinkPad [2026-12-14]"], "removed": []}
@@ -646,3 +648,152 @@ def test_duplicate_adds_in_one_reply_land_once(tmp_path: Path, data: Path, memor
     assert env.count("换了 ThinkPad") == 1 and env.count("用 MacBook") == 1
     reasons = [u["reject_reason"] for u in _run_record(data, result)["unapplied"]]
     assert reasons == ["已有相同内容", "已有相同内容"]
+
+
+def test_adopt_proposal_writes_resident_page_updates_owned_and_records_manifest(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.dream_ledger import line_hash, read_owned_lines
+    from agentnave.general_dream import adopt_proposal
+
+    path = _one_session(tmp_path)
+    result = _run(
+        _plan(data, memory, [_source(path)]),
+        _reply(
+            ["S1"],
+            [
+                _add("preferences.md", "回答尽量用短句", ["S1#1"], stated=False),
+                _add("profile.md", "喜欢喝美式咖啡", ["S1#1"], stated=True),
+            ],
+        ),
+    )
+    assert result.run_id is not None
+    # Resident pages were not auto-written.
+    assert "回答尽量用短句" not in (memory / "preferences.md").read_text(encoding="utf-8")
+    assert "喜欢喝美式咖啡" not in (memory / "profile.md").read_text(encoding="utf-8")
+
+    # Adopt non-stated proposal -> writes file, adds to owned-lines, writes dream-adopt manifest.
+    res0 = adopt_proposal(
+        data_root=data, memory_root=memory, run_id=result.run_id, proposal_index=0
+    )
+    assert res0["status"] == "completed"
+    pref_text = (memory / "preferences.md").read_text(encoding="utf-8")
+    assert "- 回答尽量用短句 [2026-12-14]" in pref_text
+    owned = read_owned_lines(data)
+    assert line_hash("- 回答尽量用短句 [2026-12-14]") in owned.get("preferences.md", set())
+    manifest = json.loads(
+        (data / "dreams" / "landed-manifests" / f"adopt-{result.run_id}-0.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert manifest["by"] == f"dream-adopt:{result.run_id}"
+    assert manifest["changes"] == [
+        {"file": "preferences.md", "added": ["- 回答尽量用短句 [2026-12-14]"], "removed": []}
+    ]
+    rec = _run_record(data, result)
+    assert rec["unapplied"][0]["adopted"] is True
+    assert isinstance(rec["unapplied"][0]["adopted_at"], str)
+
+    # Re-adopting the same proposal returns conflict.
+    dup = adopt_proposal(data_root=data, memory_root=memory, run_id=result.run_id, proposal_index=0)
+    assert dup["status"] == "conflict"
+
+    # Adopting a [stated] proposal does NOT add it to owned-lines.
+    res1 = adopt_proposal(
+        data_root=data, memory_root=memory, run_id=result.run_id, proposal_index=1
+    )
+    assert res1["status"] == "completed"
+    prof_text = (memory / "profile.md").read_text(encoding="utf-8")
+    assert "- [stated] 喜欢喝美式咖啡 [2026-12-14]" in prof_text
+    assert line_hash("- [stated] 喜欢喝美式咖啡 [2026-12-14]") not in read_owned_lines(data).get(
+        "profile.md", set()
+    )
+
+    # Preview mode refuses adoption.
+    monkeypatch.setenv("AGENTNAVE_PREVIEW", "1")
+    with pytest.raises(ValueError, match="预览版"):
+        adopt_proposal(data_root=data, memory_root=memory, run_id=result.run_id, proposal_index=0)
+
+
+def test_undo_general_run_reverts_changes_without_rolling_back_watermark_and_detects_conflict(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    from agentnave.dream_ledger import line_hash, read_owned_lines
+    from agentnave.general_dream import read_state, undo_run
+
+    env_path = memory / "environment.md"
+    before_env = env_path.read_text(encoding="utf-8")
+    # Seed a dream-owned line to test replace + retire + add undo in one run.
+    env_path.write_text(
+        before_env + "- [observed] 旧主机 [2026-12-10]\n- [observed] 旧耳机 [2026-12-10]\n",
+        encoding="utf-8",
+    )
+    baseline_env = env_path.read_text(encoding="utf-8")
+    lines = baseline_env.splitlines()
+    host_line = next(i for i, line in enumerate(lines, start=1) if "旧主机" in line)
+    ear_line = next(i for i, line in enumerate(lines, start=1) if "旧耳机" in line)
+
+    path = _one_session(tmp_path)
+    result = _run(
+        _plan(data, memory, [_source(path)]),
+        _reply(
+            ["S1"],
+            [
+                {
+                    "action": "replace",
+                    "page": "environment.md",
+                    "line": host_line,
+                    "old_text": lines[host_line - 1],
+                    "new_text": "换了新主机",
+                    "stated": False,
+                    "refs": ["S1#1"],
+                    "reason": "升级设备",
+                },
+                {
+                    "action": "retire",
+                    "page": "environment.md",
+                    "line": ear_line,
+                    "old_text": lines[ear_line - 1],
+                    "stated": False,
+                    "refs": ["S1#1"],
+                    "reason": "不再使用",
+                },
+                _add("environment.md", "新增键盘", ["S1#1"]),
+            ],
+        ),
+    )
+    assert result.run_id is not None
+    state_before_undo = read_state(data)
+    assert state_before_undo["sessions"]
+
+    # Mutate file -> undo stops with conflict and touches nothing.
+    mutated = env_path.read_text(encoding="utf-8") + "- 用户手写行\n"
+    env_path.write_text(mutated, encoding="utf-8")
+    conflict = undo_run(data_root=data, memory_root=memory, run_id=result.run_id)
+    assert conflict["status"] == "conflict"
+    assert "environment.md" in conflict["summary"]
+    assert env_path.read_text(encoding="utf-8") == mutated
+    assert _run_record(data, result)["undone"] is False
+
+    # Restore post-dream content -> undo succeeds cleanly and preserves watermark!
+    env_path.write_text(mutated.replace("- 用户手写行\n", ""), encoding="utf-8")
+    undone = undo_run(data_root=data, memory_root=memory, run_id=result.run_id)
+    assert undone["status"] == "completed"
+    assert env_path.read_text(encoding="utf-8") == baseline_env
+    assert read_state(data) == state_before_undo
+    assert line_hash("- 新增键盘 [2026-12-14]") not in read_owned_lines(data).get(
+        "environment.md", set()
+    )
+    manifest = json.loads(
+        (data / "dreams" / "landed-manifests" / f"undo-{result.run_id}.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert manifest["by"] == f"dream-undo:{result.run_id}"
+    rec = _run_record(data, result)
+    assert rec["undone"] is True
+    assert isinstance(rec["undone_at"], str)
+
+    # Second undo is rejected as conflict.
+    again = undo_run(data_root=data, memory_root=memory, run_id=result.run_id)
+    assert again["status"] == "conflict"

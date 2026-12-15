@@ -916,7 +916,14 @@ def _memory_overview(config: BotConfig, data_root: Path) -> dict[str, Any]:
 
 async def bot_memory_action(
     action: Literal[
-        "overview", "recall", "save_profile", "start_import", "dream_plan", "dream_run"
+        "overview",
+        "recall",
+        "save_profile",
+        "start_import",
+        "dream_plan",
+        "dream_run",
+        "dream_adopt",
+        "dream_undo",
     ],
     bot: str | None = None,
     seat: Annotated[str | None, Field(min_length=1, max_length=128)] = None,
@@ -935,6 +942,8 @@ async def bot_memory_action(
     prefilter: bool = False,
     idle_minutes: Annotated[int, Field(ge=0, le=1440)] = 0,
     lookback_days: Annotated[int, Field(ge=0, le=1)] = 0,
+    run_id: Annotated[str | None, Field(min_length=1, max_length=160)] = None,
+    proposal_index: Annotated[int | None, Field(ge=0, le=10000)] = None,
     manager_session_id: ManagerSessionId = None,
     *,
     ctx: Context[Runtime],
@@ -959,6 +968,14 @@ async def bot_memory_action(
             lookback_days=lookback_days,
             manager_session_id=manager_session_id,
         )
+    if action == "dream_adopt":
+        from agentnave.dream import handle_dream_adopt
+
+        return await handle_dream_adopt(ctx, run_id=run_id, proposal_index=proposal_index)
+    if action == "dream_undo":
+        from agentnave.dream import handle_dream_undo
+
+        return await handle_dream_undo(ctx, run_id=run_id)
     conversations = _conversations(ctx)
     root = conversations.root
     config = _memory_bot(bot, root)

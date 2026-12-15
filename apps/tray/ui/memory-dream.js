@@ -18,6 +18,7 @@
   let draft = null; // Pending { provider, account } while waiting for the user to pick a concrete model.
   let pendingRender = false;
   let recordsOpen = false;
+  let recordsFilter = "";
   let advancedOpen = false;
   let statusBox = null;
 
@@ -261,6 +262,61 @@
       pendingRender = false;
       render();
       watch();
+    }
+  }
+
+  async function adoptProposal(runId, proposalIndex) {
+    if (busy || !data) return;
+    busy = true;
+    stateVersion += 1;
+    clearTimeout(pollTimer);
+    render();
+    try {
+      const next = await post("/app/memory/dream/adopt", { run_id: runId, proposal_index: proposalIndex });
+      const res = next?.result;
+      data = next;
+      lastDataJson = JSON.stringify(data);
+      const msg = sanitizeText(res?.summary) || L("已采纳", "Adopted");
+      say(msg, res?.status === "conflict");
+    } catch (err) {
+      say(err.message || L("采纳失败", "Failed to adopt"), true);
+    } finally {
+      busy = false;
+      pendingRender = false;
+      render();
+      watch();
+    }
+  }
+
+  async function undoRun(runId) {
+    if (busy || !data) return;
+    busy = true;
+    stateVersion += 1;
+    clearTimeout(pollTimer);
+    render();
+    try {
+      const next = await post("/app/memory/dream/undo", { run_id: runId });
+      const res = next?.result;
+      data = next;
+      lastDataJson = JSON.stringify(data);
+      const msg = sanitizeText(res?.summary) || L("已撤销", "Undone");
+      say(msg, res?.status === "conflict");
+    } catch (err) {
+      say(err.message || L("撤销失败", "Failed to undo"), true);
+    } finally {
+      busy = false;
+      pendingRender = false;
+      render();
+      watch();
+    }
+  }
+
+  async function openPage(page) {
+    if (!page) return;
+    try {
+      await post("/app/memory/dream/open", { page });
+    } catch (err) {
+      say(err.message || L("无法打开页面", "Could not open page"), true);
     }
   }
 
@@ -581,7 +637,206 @@
     return list;
   }
 
-  function recordsPanel() {
+  function auditRuns() {
+    return Array.isArray(data?.runs) ? data.runs : [];
+  }
+
+  function runScopeName(run) {
+    if (run.bot == null) return L("通用记忆", "General memory");
+    return data?.names?.[run.bot] || run.bot || L("专业员工", "Specialist");
+  }
+
+  function runStatusLabel(run) {
+    if (run.undone) return L("已撤销", "Undone");
+    if (run.status === "completed") return L("已完成", "Completed");
+    if (run.status === "skipped") return L("无变化", "No changes");
+    if (run.status === "conflict") return L("有冲突", "Conflict");
+    if (run.status === "failed") return L("失败", "Failed");
+    return run.status || "";
+  }
+
+  function formatAuditTime(run) {
+    if (typeof run?.at === "string" && run.at) {
+      const dt = new Date(run.at);
+      if (!Number.isNaN(dt.getTime())) {
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+      }
+    }
+    return run?.day || "";
+  }
+
+  function summarizeAppliedRun(run) {
+    const applied = Array.isArray(run?.applied) ? run.applied : [];
+    if (!applied.length) return L("无变化", "no changes");
+    if (run.bot == null) {
+      let added = 0;
+      let removed = 0;
+      for (const op of applied) {
+        if (op.action === "add") added += 1;
+        else if (op.action === "retire") removed += 1;
+        else if (op.action === "replace") { added += 1; removed += 1; }
+      }
+      if (added > 0 && removed > 0) return L(`新增 ${added} 条、删除 ${removed} 条`, `${added} added, ${removed} removed`);
+      if (added > 0) return L(`新增 ${added} 条`, `${added} added`);
+      if (removed > 0) return L(`删除 ${removed} 条`, `${removed} removed`);
+      return L("已更新", "updated");
+    }
+    let promoted = 0;
+    let replaced = 0;
+    let retracted = 0;
+    for (const op of applied) {
+      if (op.action === "promote") promoted += 1;
+      else if (op.action === "replace") replaced += 1;
+      else if (op.action === "retract") retracted += 1;
+    }
+    const parts = [];
+    if (promoted) parts.push(L(`新增方法 ${promoted} 条`, `${promoted} promoted`));
+    if (replaced) parts.push(L(`替换方法 ${replaced} 条`, `${replaced} replaced`));
+    if (retracted) parts.push(L(`撤销方法 ${retracted} 条`, `${retracted} retracted`));
+    return parts.length ? parts.join(L("，", ", ")) : L("已更新方法", "methods updated");
+  }
+
+  function filterOptionsFor(runs) {
+    const pages = new Set();
+    let hasSpecialist = false;
+    for (const run of runs) {
+      if (run.bot != null) {
+        hasSpecialist = true;
+        continue;
+      }
+      for (const list of [run.applied, run.unapplied]) {
+        if (!Array.isArray(list)) continue;
+        for (const item of list) {
+          if (typeof item?.page === "string" && item.page) pages.add(item.page);
+        }
+      }
+    }
+    const opts = [["", L("全部", "All"), false]];
+    for (const page of [...pages].sort()) opts.push([page, page, false]);
+    if (hasSpecialist) opts.push(["__specialist__", L("专业员工", "Specialists"), false]);
+    return opts;
+  }
+
+  function renderDiffItem(run, item, { unapplied = false, proposalIndex = -1, disabled = false } = {}) {
+    const headKids = [h("span.dream-change-page", {}, item.page || "")];
+    if (run.bot == null && item.page) {
+      const openBtn = h("button.dream-open-btn", { type: "button", disabled: busy }, L("打开", "Open"));
+      openBtn.addEventListener("click", () => void openPage(item.page));
+      headKids.push(openBtn);
+    }
+    if (unapplied) {
+      if (item.adopted === true) {
+        headKids.push(h("span.dream-badge.is-adopted", {}, L("已采纳", "Adopted")));
+      } else if (item.adoptable === true && run.bot == null) {
+        const adoptBtn = h("button.dream-adopt-btn", { type: "button", disabled }, L("采纳", "Adopt"));
+        adoptBtn.addEventListener("click", () => void adoptProposal(run.run_id, proposalIndex));
+        headKids.push(adoptBtn);
+      }
+    }
+    const bodyKids = [h("div.dream-change-head", {}, ...headKids)];
+    if (typeof item.old_text === "string" && item.old_text) {
+      bodyKids.push(h("div.dream-diff-del", {}, `- ${item.old_text}`));
+    }
+    if (typeof item.new_text === "string" && item.new_text) {
+      bodyKids.push(h("div.dream-diff-add", {}, `+ ${item.new_text}`));
+    }
+    const reason = sanitizeText(item.reason);
+    if (reason) {
+      bodyKids.push(h("div.dream-change-reason", {}, reason));
+    }
+    if (unapplied) {
+      const reject = sanitizeText(item.reject_reason);
+      if (reject) {
+        bodyKids.push(h("div.dream-reject-reason", {}, reject));
+      }
+    }
+    return h(`div.dream-change-item${unapplied ? ".is-unapplied" : ""}`, {}, ...bodyKids);
+  }
+
+  function auditRecordsPanel(runs, disabled) {
+    const options = filterOptionsFor(runs);
+    if (!options.some(([val]) => val === recordsFilter)) recordsFilter = "";
+
+    const filterSelect = selectBox(
+      "dream-filter",
+      L("按页或范围筛选", "Filter by page or scope"),
+      recordsFilter,
+      options,
+      (val) => {
+        recordsFilter = val;
+        if (statusBox && data) {
+          renderStatusSection(busy || Boolean(data.error), inspectTarget(schedule()));
+        }
+      },
+      false,
+    );
+
+    const isPageFilter = Boolean(recordsFilter && recordsFilter !== "__specialist__");
+    const matching = runs.filter((run) => {
+      if (!recordsFilter) return true;
+      if (recordsFilter === "__specialist__") return run.bot != null;
+      if (run.bot != null) return false;
+      const inApplied = Array.isArray(run.applied) && run.applied.some((i) => i?.page === recordsFilter);
+      const inUnapplied = Array.isArray(run.unapplied) && run.unapplied.some((i) => i?.page === recordsFilter);
+      return inApplied || inUnapplied;
+    });
+
+    const entries = matching.map((run) => {
+      const when = formatAuditTime(run);
+      const scopeName = runScopeName(run);
+      const statusLabel = runStatusLabel(run);
+      const meta = [when, scopeName, statusLabel].filter(Boolean).join(" · ");
+
+      const headKids = [h("div.dream-record-meta", {}, meta)];
+      const allApplied = Array.isArray(run.applied) ? run.applied : [];
+      if (run.undone) {
+        headKids.push(h("span.dream-badge.is-undone", {}, L("已撤销", "Undone")));
+      } else if (allApplied.length > 0 && run.run_id) {
+        const undoBtn = h("button.dream-undo-btn", { type: "button", disabled }, L("撤销本次", "Undo run"));
+        undoBtn.addEventListener("click", () => void undoRun(run.run_id));
+        headKids.push(undoBtn);
+      }
+
+      const kids = [h("div.dream-record-head", {}, ...headKids)];
+
+      const digests = Array.isArray(run.digests) ? run.digests.filter((d) => typeof d?.summary === "string" && d.summary.trim()) : [];
+      if (digests.length && !isPageFilter) {
+        kids.push(h("div.dream-digests", {}, ...digests.map((d) => h("div.dream-digest-line", {}, sanitizeText(d.summary)))));
+      }
+
+      const shownApplied = isPageFilter ? allApplied.filter((i) => i?.page === recordsFilter) : allApplied;
+      const rawUnapplied = Array.isArray(run.unapplied) ? run.unapplied : [];
+      const shownUnapplied = rawUnapplied
+        .map((item, index) => ({ item, index }))
+        .filter(({ item }) => !isPageFilter || item?.page === recordsFilter);
+
+      if (shownApplied.length) {
+        kids.push(h("div.dream-changes", {}, ...shownApplied.map((item) => renderDiffItem(run, item, { disabled }))));
+      }
+      if (shownUnapplied.length) {
+        kids.push(h("div.dream-unapplied", {}, ...shownUnapplied.map(({ item, index }) => renderDiffItem(run, item, { unapplied: true, proposalIndex: index, disabled }))));
+      }
+      if (!shownApplied.length && !shownUnapplied.length && !digests.length) {
+        const msg = run.status === "failed"
+          ? sanitizeText(run.summary) || L("整理失败", "Failed")
+          : L("本次整理无内容变化", "No changes in this run");
+        kids.push(h(`div.dream-record-line${run.status === "failed" ? ".is-bad" : ".s-muted"}`, {}, msg));
+      }
+
+      return h("div.dream-record-entry", {}, ...kids);
+    });
+
+    return h("div.s-row.is-stack.dream-records-panel", {},
+      h("div.dream-filter-row", {}, filterSelect),
+      ...(entries.length
+        ? entries
+        : [h("span.s-muted.dream-note", {}, L("没有匹配的整理记录", "No matching records"))]));
+  }
+
+  function recordsPanel(disabled) {
+    const runs = auditRuns();
+    if (runs.length) return auditRecordsPanel(runs, disabled);
     const records = recentRecords();
     if (!records.length) {
       return h("div.s-row.dream-records-panel", {},
@@ -619,6 +874,15 @@
   function summaryText() {
     const running = Boolean(data?.running || data?.last?.state === "running");
     if (running) return L("正在整理…", "Organizing…");
+    const runs = auditRuns();
+    if (runs.length) {
+      const latestEffective = runs.find((r) => !r.undone && Array.isArray(r.applied) && r.applied.length > 0);
+      if (latestEffective) {
+        const day = latestEffective.day || formatAuditTime(latestEffective).slice(0, 10);
+        const detail = `${runScopeName(latestEffective)}${L("：", ": ")}${summarizeAppliedRun(latestEffective)}`;
+        return day ? `${day} · ${detail}` : detail;
+      }
+    }
     const eff = effectiveRun();
     if (!eff) return L("暂无整理变化", "No changes yet");
     const changed = (Array.isArray(eff.items) ? eff.items : []).filter(isChangedItem);
@@ -648,7 +912,7 @@
     }
 
     if (recordsOpen) {
-      rows.push(recordsPanel());
+      rows.push(recordsPanel(disabled));
     }
 
     const runBtn = h("button.dream-run-btn", {

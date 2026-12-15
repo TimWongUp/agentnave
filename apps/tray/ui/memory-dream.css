@@ -8,10 +8,26 @@
 .s-row:has(> .dream-last) { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
 .s-row:has(> .dream-last) > .dream-records-btn { grid-column: 2; justify-self: end; white-space: nowrap; }
 .dream-last { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.dream-records-panel { padding-top: 4px; gap: 8px; }
-.dream-record-entry { display: flex; flex-direction: column; gap: 2px; font-size: 12px; line-height: 1.5; }
+.dream-records-panel { padding-top: 4px; gap: 10px; }
+.dream-filter-row { display: flex; justify-content: flex-end; }
+.dream-filter { font-size: 12px; max-width: 220px; }
+.dream-record-entry { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; line-height: 1.5; }
+.dream-record-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .dream-record-meta { color: var(--muted); }
 .dream-record-line.is-bad { color: var(--bad); }
+.dream-digests { display: flex; flex-direction: column; gap: 2px; color: var(--muted); }
+.dream-changes, .dream-unapplied { display: flex; flex-direction: column; gap: 6px; }
+.dream-change-item { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 6px; background: var(--surface-subtle, rgba(128, 128, 128, 0.06)); }
+.dream-change-item.is-unapplied { opacity: 0.92; }
+.dream-change-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dream-change-page { font-weight: 500; }
+.dream-diff-del { color: var(--bad); font-family: var(--mono, monospace); overflow-wrap: anywhere; }
+.dream-diff-add { color: var(--ok, #16a34a); font-family: var(--mono, monospace); overflow-wrap: anywhere; }
+.dream-change-reason { color: var(--muted); }
+.dream-reject-reason { color: var(--bad); }
+.dream-badge { font-size: 11px; padding: 1px 6px; border-radius: 4px; color: var(--muted); border: 1px solid var(--border); }
+.dream-badge.is-adopted { color: var(--ok, #16a34a); border-color: currentColor; }
+.dream-open-btn, .dream-adopt-btn, .dream-undo-btn { font-size: 11px; padding: 2px 8px; }
 .dream-advanced-row { padding-top: 8px; }
 @media (max-width: 720px) {
   .dream-model-picks { grid-template-columns: minmax(0, 1fr); }

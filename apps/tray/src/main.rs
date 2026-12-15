@@ -113,6 +113,8 @@ fn update_blocks_new_work(method: &str, path: &str) -> bool {
             "/app/bots/memory/import"
                 | "/app/bots/memory/save-profile"
                 | "/app/memory/dream/run"
+                | "/app/memory/dream/adopt"
+                | "/app/memory/dream/undo"
                 | "/app/accounts/login"
         )
 }
@@ -658,6 +660,9 @@ mod tests {
             ("POST", "/app/memory/relocate"),
             ("POST", "/app/memory/dream/settings"),
             ("POST", "/app/memory/dream/run"),
+            ("POST", "/app/memory/dream/adopt"),
+            ("POST", "/app/memory/dream/undo"),
+            ("POST", "/app/memory/dream/open"),
             ("POST", "/app/characters/gpt"),
             ("POST", "/app/service/install"),
             ("POST", "/app/update/apply"),
@@ -776,6 +781,8 @@ mod tests {
         for blocked in [
             "/app/bots/memory/import",
             "/app/memory/dream/run",
+            "/app/memory/dream/adopt",
+            "/app/memory/dream/undo",
             "/app/accounts/login",
         ] {
             assert!(update_blocks_new_work("POST", blocked), "{blocked}");

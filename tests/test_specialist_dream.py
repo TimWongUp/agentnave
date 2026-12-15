@@ -851,3 +851,87 @@ def test_specialist_line_diff_handles_duplicate_lines() -> None:
     added, removed = specialist_dream._line_diff("a\na\n", "a\n")  # pyright: ignore[reportPrivateUsage]
     assert added == []
     assert removed == ["a"]
+
+
+def test_undo_specialist_dream_reverts_methods_keeps_consumed_observations_and_detects_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.specialist_dream import undo_specialist_dream
+
+    data_root, _, bots = _make_v3_env(tmp_path, ("designer",))
+    bot = bots["designer"]
+    methods_path = bot.local_dir() / "methods.md"
+    initial_methods = (
+        "# Methods\n- Old spacing rule [2026-12-01]\n- Outdated grid rule [2026-12-02]\n"
+    )
+    write_file(methods_path, initial_methods.encode("utf-8"))
+    scope = _seed_project(
+        bot,
+        "/repos/alpha/.git",
+        "/repos/alpha",
+        [("2026-12-13", "f-11111111", "task:t-1", "Prefer 8px grid and drop legacy rule")],
+    )
+    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prepared is not None
+    done = finish_specialist_dream(
+        bot,
+        prepared,
+        _envelope(
+            prepared,
+            [
+                {
+                    "action": "promote",
+                    "target": "M01",
+                    "old_text": "Old spacing rule",
+                    "text": "Use 8px spacing tokens consistently.",
+                    "sources": [f"{scope}/f-11111111"],
+                    "reason": "Verified across layouts",
+                },
+                {
+                    "action": "retract",
+                    "target": "M02",
+                    "old_text": "Outdated grid rule",
+                    "sources": [f"{scope}/f-11111111"],
+                    "reason": "Superseded",
+                },
+                {
+                    "action": "promote",
+                    "text": "Keep icon stroke widths uniform.",
+                    "sources": [f"{scope}/f-11111111"],
+                    "reason": "Reusable visual check",
+                },
+            ],
+        ),
+        data_root=data_root,
+        now=NOW,
+    )
+    assert done.status == "completed"
+    assert done.run_id is not None
+    assert list_pending_scopes(bot, data_root=data_root) == []
+
+    # Mutating methods.md after dream causes conflict and leaves file untouched.
+    after_dream = methods_path.read_text(encoding="utf-8")
+    write_file(methods_path, (after_dream + "- Manual tweak\n").encode("utf-8"))
+    conflict = undo_specialist_dream(data_root=data_root, run_id=done.run_id, now=NOW)
+    assert conflict["status"] == "conflict"
+    assert "Manual tweak" in methods_path.read_text(encoding="utf-8")
+
+    # Restore exact post-dream file -> undo reverts cleanly, logs dream-undo, keeps consumed state.
+    write_file(methods_path, after_dream.encode("utf-8"))
+    undone = undo_specialist_dream(data_root=data_root, run_id=done.run_id, now=NOW)
+    assert undone["status"] == "completed"
+    assert methods_path.read_text(encoding="utf-8") == initial_methods
+    assert list_pending_scopes(bot, data_root=data_root) == []
+
+    history = _read_history(data_root, bot.id)
+    assert any(entry.get("by") == f"dream-undo:{done.run_id}" for entry in history)
+    run_rec = json.loads(
+        (data_root / DREAMS_DIR / RUNS_DIR / f"{done.run_id}.json").read_text(encoding="utf-8")
+    )
+    assert run_rec["undone"] is True
+    assert isinstance(run_rec["undone_at"], str)
+
+    # Preview mode refuses undo.
+    monkeypatch.setenv("AGENTNAVE_PREVIEW", "1")
+    with pytest.raises(ValueError, match="Preview"):
+        undo_specialist_dream(data_root=data_root, run_id=done.run_id, now=NOW)

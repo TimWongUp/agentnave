@@ -36,7 +36,7 @@ from uuid import uuid4
 from agentnave import bot_memory
 from agentnave.bot_memory import bot_dir_lock, bot_memory_lock, sanitize_memory_text
 from agentnave.bots import STEWARD_BOT_ID, BotConfig, read_bots, resolve_within_dir
-from agentnave.dream_ledger import prune_old_records, text_sha, write_run_record
+from agentnave.dream_ledger import prune_old_records, read_run_record, text_sha, write_run_record
 from agentnave.members import data_root as app_data_root
 from agentnave.memory import HISTORY_DIR
 from agentnave.store import write_file
@@ -1912,3 +1912,139 @@ def append_specialist_diary(
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_file(path, updated.encode("utf-8"))
     return path
+
+
+def _revert_methods_ops(text: str, ops: Sequence[Mapping[str, object]]) -> str | None:
+    lines = text.splitlines()
+    promote_ops = [op for op in ops if op.get("action") == "promote"]
+    replace_ops = [op for op in ops if op.get("action") == "replace"]
+    retract_ops = [op for op in ops if op.get("action") == "retract"]
+
+    for op in reversed(promote_ops):
+        new_text = op.get("new_text")
+        if not isinstance(new_text, str):
+            return None
+        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == new_text), None)
+        if idx is None:
+            return None
+        del lines[idx]
+
+    moved_replaces: list[tuple[int | None, str]] = []
+    for op in reversed(replace_ops):
+        old_text, new_text = op.get("old_text"), op.get("new_text")
+        if not isinstance(old_text, str) or not isinstance(new_text, str):
+            return None
+        idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == new_text), None)
+        if idx is None:
+            return None
+        prev = op.get("prev_line")
+        prev_int = (
+            prev if isinstance(prev, int) and not isinstance(prev, bool) and prev >= 1 else None
+        )
+        if prev_int is None or idx == prev_int - 1:
+            lines[idx] = old_text
+        else:
+            del lines[idx]
+            moved_replaces.append((prev_int, old_text))
+
+    to_insert: list[tuple[int | None, str]] = list(moved_replaces)
+    for op in retract_ops:
+        old_text = op.get("old_text")
+        if not isinstance(old_text, str):
+            return None
+        prev = op.get("prev_line")
+        prev_int = (
+            prev if isinstance(prev, int) and not isinstance(prev, bool) and prev >= 1 else None
+        )
+        to_insert.append((prev_int, old_text))
+
+    to_insert.sort(key=lambda pair: (0, pair[0]) if pair[0] is not None else (1, 0))
+    for prev_int, old_text in to_insert:
+        idx = min(prev_int - 1, len(lines)) if prev_int is not None else len(lines)
+        lines.insert(idx, old_text)
+
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def undo_specialist_dream(
+    *,
+    data_root: Path,
+    run_id: str,
+    now: datetime | None = None,
+) -> dict[str, str]:
+    """Safely undo one specialist dream run's `methods.md` edits without un-consuming observations."""
+    if _is_preview():
+        raise ValueError("Preview builds never undo specialist dreaming")
+    record = read_run_record(data_root, run_id)
+    bot_id = record.get("bot")
+    if not isinstance(bot_id, str) or not bot_id.strip():
+        raise ValueError("该运行记录不是专业员工整理记录")
+    if record.get("undone") is True:
+        return {"status": "conflict", "summary": "该次员工整理已经撤销过了。"}
+    raw_applied = record.get("applied")
+    raw_files = record.get("files")
+    if (
+        not isinstance(raw_applied, list)
+        or not raw_applied
+        or not isinstance(raw_files, list)
+        or not raw_files
+    ):
+        return {"status": "conflict", "summary": "该次员工整理没有可撤销的改动。"}
+    first_file = cast(list[object], raw_files)[0]
+    if not isinstance(first_file, dict):
+        raise ValueError("运行记录 files 字段格式不对")
+    file_entry = cast(dict[str, object], first_file)
+    expected_after = file_entry.get("after")
+    if file_entry.get("file") != METHODS_FILE or not isinstance(expected_after, str):
+        raise ValueError("运行记录缺少 methods.md 版本摘要")
+
+    doc = read_bots(data_root)
+    bot = next((b for b in (doc.bots if doc is not None else ()) if b.id == bot_id), None)
+    if bot is None:
+        raise ValueError(f"未找到专业员工：{bot_id}")
+
+    deps = _load_phase4()
+    when = _now(now)
+    try:
+        home = _ensure_eligible_bot(bot, data_root, deps)
+        with deps.assets_fence(data_root, bot), bot_dir_lock(home, data_root):
+            methods_path = resolve_within_dir(home, METHODS_FILE)
+            current_bytes = _read_bytes(methods_path)
+            current_text = (current_bytes or b"").decode("utf-8")
+            if text_sha(current_text) != expected_after:
+                return {
+                    "status": "conflict",
+                    "summary": "methods.md 在做梦后已被修改，已停止撤销。",
+                }
+            ops = [
+                cast(dict[str, object], item)
+                for item in cast(list[object], raw_applied)
+                if isinstance(item, dict)
+            ]
+            if len(ops) != len(cast(list[object], raw_applied)):
+                raise ValueError("运行记录 applied 字段格式不对")
+            restored = _revert_methods_ops(current_text, ops)
+            if restored is None:
+                return {
+                    "status": "conflict",
+                    "summary": "methods.md 的改动无法精确还原，已停止撤销。",
+                }
+            write_file(methods_path, restored.encode("utf-8"))
+            rel_file = PurePosixPath("bots", bot.id, METHODS_FILE).as_posix()
+            deps.record_bot_change(
+                data_root,
+                bot.id,
+                by=f"dream-undo:{run_id}",
+                file=rel_file,
+                old=current_text,
+                new=restored,
+                now=when,
+            )
+            record["undone"] = True
+            record["undone_at"] = _iso(when)
+            write_run_record(data_root, record)
+    except deps.roots.BotAssetsBlocked as exc:
+        return {"status": "conflict", "summary": str(exc)}
+    except TimeoutError:
+        return {"status": "conflict", "summary": f"员工 {bot.id} 目录锁超时，未撤销。"}
+    return {"status": "completed", "summary": f"已撤销员工 {bot.name or bot.id} 的本次整理。"}
