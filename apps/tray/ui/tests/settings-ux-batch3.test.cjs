@@ -605,3 +605,38 @@ test("settings layout wraps row segment controls and anchors label/title tooltip
   );
   assert.match(settingsCss, /body\.settings-page\s*\{\s*overflow-x:\s*clip;\s*\}/, "keeps sticky bars working");
 });
+
+test("compact switch rows and rule-file-row styles keep controls aligned without CSP violations", () => {
+  const layoutCss = readFileSync(`${__dirname}/../settings-layout.css`, "utf8");
+  const settingsCss = readFileSync(`${__dirname}/../settings.css`, "utf8");
+  assert.match(layoutCss, /\.s-row\.is-compact\s*\{[^}]*min-height:\s*44px;/);
+  assert.match(settingsCss, /\.rule-file-row\s*\{[^}]*min-height:\s*40px;/);
+  assert.match(settingsCss, /\.rule-file-path\s*\{[^}]*text-overflow:\s*ellipsis;\s*white-space:\s*nowrap;/);
+  assert.match(settingsCss, /\.s-row\s*>\s*\.memory-root-control\s*\{\s*width:\s*100%;\s*\}/);
+  assert.doesNotMatch(settingsCss, /\.memory-boss-(row|label)/);
+
+  // isolated-cleanup-settings uses .s-row.is-lead.is-compact for pure switch rows.
+  const cleanupRoot = h("div"), notice = h("div");
+  const cleanupCtx = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "isolated-cleanup-settings" ? cleanupRoot : id === "notice" ? notice : null),
+      L: (zh) => zh,
+      load: async () => ({ preferences: { isolated_cleanup: { merged: true, unchanged: false, idle_days: 14, workspace_deleted: false } } }),
+      post: async () => ({}),
+    },
+    document: { hidden: false, addEventListener() {} },
+    addEventListener() {},
+    window: {},
+  });
+  const cleanupSrc = readFileSync(`${__dirname}/../isolated-cleanup-settings.js`, "utf8");
+  assert.doesNotMatch(cleanupSrc, /innerHTML|insertAdjacentHTML|\.style\./);
+  vm.runInContext(cleanupSrc, cleanupCtx);
+  return cleanupCtx.window.AgentNaveIsolatedCleanupSettings.load().then(() => {
+    assert.equal(cleanupRoot.children.length, 4);
+    assert.equal(cleanupRoot.children[0].className, "s-row is-lead is-compact");
+    assert.equal(cleanupRoot.children[1].className, "s-row is-lead is-compact");
+    assert.equal(cleanupRoot.children[2].className, "s-row");
+    assert.equal(cleanupRoot.children[3].className, "s-row is-lead is-compact");
+  });
+});

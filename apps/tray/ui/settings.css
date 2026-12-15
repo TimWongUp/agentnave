@@ -328,6 +328,11 @@ dialog.account-login > h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650;
 .member-option-id { overflow-wrap: anywhere; }
 .member-picker-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 .member-picker-actions button { font: inherit; }
+.s-row.rule-file-row { min-height: 40px; padding-top: 8px; padding-bottom: 8px; }
+.s-row.rule-file-row > .s-control { flex-wrap: nowrap; justify-content: space-between; gap: 10px; }
+.rule-file-path { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s-row.rule-file-row > .s-control > :not(.rule-file-path) { flex: none; white-space: nowrap; }
+.s-row.rule-file-row .rule-state { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .rule-state { font-size: 12px; color: var(--muted); }
 .rule-state.written { color: var(--run); }
 .rule-state.failed { color: var(--warn); }
@@ -346,6 +351,9 @@ dialog.account-login > h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650;
   .account-field-row { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .account-detail-status { flex-wrap: wrap; }
   .account-detail-input { max-width: none; }
+  .s-row.rule-file-row > .s-control { flex-wrap: wrap; gap: 6px 10px; }
+  .rule-file-path { flex: 1 1 100%; }
+  .s-row.rule-file-row .rule-state { max-width: none; white-space: normal; }
 }
 
 /* 角色形象: one card per model family. */
@@ -364,10 +372,9 @@ dialog.account-login > h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650;
 .scorer-dir-remove { width: 100%; min-width: 0; }
 .scorer-dir-actions { display: flex; align-items: center; }
 
-/* 记忆: root path display with relocate action and host toggles. */
-.memory-root-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; min-width: 0; }
+/* 记忆: root path display with relocate action. */
+.s-row > .memory-root-control { width: 100%; }
+.memory-root-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; min-width: 0; }
 .memory-root-path { min-width: 0; overflow-wrap: anywhere; }
 .memory-legacy-perm { margin: 0 0 6px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
-.s-label.memory-boss-label { flex-wrap: nowrap; gap: 8px; }
-.s-label.memory-boss-label > span { min-width: 0; }
 

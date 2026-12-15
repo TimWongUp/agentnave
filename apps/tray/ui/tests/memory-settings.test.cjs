@@ -138,22 +138,27 @@ test("memory-settings renders root path, picker relocate flow, and grouped boss 
   vm.runInContext(src, context);
   await context.window.AgentNaveMemorySettings.load();
 
-  // No free-text inputs; only checkbox toggles + relocate button.
-  assert.equal(root.findAll((n) => n.tagName === "INPUT" && n.attrs.type !== "checkbox").length, 0);
+  // No free-text inputs; only boss chip buttons + relocate buttons.
+  assert.equal(root.findAll((n) => n.tagName === "INPUT").length, 0);
   const code = root.findAll((n) => n.tagName === "CODE" && n.attrs.id === "memory-root-path")[0];
   assert.equal(code.textContent, "/Users/me/.agentnave-bots");
 
-  // One toggle per boss group; Claude Code + Grok share a single switch.
-  const toggles = root.findAll((n) => n.tagName === "INPUT" && n.attrs.type === "checkbox");
-  assert.equal(toggles.length, 3);
-  assert.equal(toggles[0].attrs["aria-label"], "Claude Code、Grok");
-  assert.equal(toggles[0].checked, true);
-  assert.equal(toggles[2].attrs["aria-label"], "ZCode");
-  assert.equal(toggles[2].checked, false);
+  // Bosses render as .skill-chip buttons inside .s-row.is-stack > .skill-chips with count in .s-title-aside.
+  const aside = () => root.findAll((n) => n.className.split(/\s+/).includes("s-title-aside"))[0];
+  assert.equal(aside().textContent, "已开启 2 / 3");
+  assert.equal(root.findAll((n) => n.className.split(/\s+/).includes("skill-chips")).length, 1);
 
-  // Toggling shared Claude+Grok switch saves both keys via POST /app/settings.
-  toggles[0].checked = false;
-  await toggles[0].listeners.change[0]();
+  const chips = () => root.findAll((n) => n.tagName === "BUTTON" && n.className.split(/\s+/).includes("skill-chip"));
+  assert.equal(chips().length, 3);
+  assert.equal(chips()[0].attrs.type, "button");
+  assert.equal(chips()[0].attrs["aria-pressed"], "true");
+  assert.equal(chips()[0].attrs["data-focus-key"], "boss/claude");
+  assert.match(chips()[0].textContent, /Claude Code、Grok/);
+  assert.equal(chips()[2].attrs["aria-pressed"], "false");
+  assert.match(chips()[2].textContent, /ZCode/);
+
+  // Clicking shared Claude+Grok chip saves both keys via POST /app/settings and updates count + aria-pressed.
+  await chips()[0].listeners.click[0]();
   await new Promise(setImmediate);
   assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), {
     path: "/app/settings",
@@ -165,6 +170,8 @@ test("memory-settings renders root path, picker relocate flow, and grouped boss 
       },
     },
   });
+  assert.equal(chips()[0].attrs["aria-pressed"], "false");
+  assert.equal(aside().textContent, "已开启 1 / 3");
   assert.equal(notice.textContent, "已保存");
 
   // Relocate invokes picker then /app/memory/relocate and updates displayed path.
@@ -227,12 +234,13 @@ test("memory-settings shows memory_error while keeping controls fixable", async 
 
   assert.match(notice.textContent, /memory\.apps/);
   assert.equal(notice.className.split(/\s+/).includes("error"), true);
-  const toggle = root.findAll((n) => n.tagName === "INPUT" && n.attrs.type === "checkbox")[0];
-  assert.equal(toggle.disabled, false);
-  toggle.checked = false;
-  await toggle.listeners.change[0]();
+  const chip = root.findAll((n) => n.tagName === "BUTTON" && n.className.split(/\s+/).includes("skill-chip"))[0];
+  assert.equal(chip.disabled, false);
+  assert.equal(chip.attrs["aria-pressed"], "true");
+  await chip.listeners.click[0]();
   await new Promise(setImmediate);
   assert.equal(posts[0].path, "/app/settings");
+  assert.equal(posts[0].body.memory.apps.codex, false);
   assert.equal(notice.textContent, "已保存");
 });
 

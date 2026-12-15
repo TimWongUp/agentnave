@@ -543,12 +543,12 @@
       const state = !file.target ? null
         : file.current ? ["written", AN.L("已写入", "Written")]
           : file.blocked ? ["failed", AN.L("经过符号链接（软链接），无法写入", "Goes through a symlink; cannot write")] : ["failed", AN.L("未写入", "Not written")];
-      return el("div", { className: "s-row" },
+      return el("div", { className: "s-row rule-file-row" },
         el("span", { className: "s-label" }, file.readers.join(AN.L("、", ", "))),
         el("div", { className: "s-control" },
-          el("code", { className: "s-value is-mono" }, file.path),
+          el("code", { className: "s-value is-mono rule-file-path", title: file.path }, file.path),
           state && el("span", { className: `rule-state ${state[0]}` }, state[1]),
-          ruleOpenError?.path === file.path && el("span", { className: "rule-state failed" }, ruleOpenError.message),
+          ruleOpenError?.path === file.path && el("span", { className: "rule-state failed", title: ruleOpenError.message }, ruleOpenError.message),
           file.exists
             ? el("button", { type: "button", onClick: () => openRuleFile(file) }, AN.L("打开", "Open"))
             : el("span", { className: "s-muted" }, AN.L("未找到", "Not found"))));

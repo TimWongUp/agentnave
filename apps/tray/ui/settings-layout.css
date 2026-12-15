@@ -46,6 +46,7 @@ html { overflow-y: scroll; }
 .s-row > :not(.s-label) { grid-column: 2; justify-self: start; min-width: 0; max-width: 100%; }
 .s-row.is-lead { grid-template-columns: minmax(0, 1fr) auto; }
 .s-row.is-lead > :not(.s-label) { grid-column: 2; justify-self: end; }
+.s-row.is-compact { min-height: 44px; padding-top: 10px; padding-bottom: 10px; }
 .s-row.is-stack { grid-template-columns: minmax(0, 1fr); }
 .s-row.is-stack > * { grid-column: 1; justify-self: stretch; }
 .s-row.is-sub > .s-label { padding-left: 18px; font-size: 13px; color: var(--muted); }

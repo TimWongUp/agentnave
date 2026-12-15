@@ -175,31 +175,30 @@
         ),
       ];
     }
-    return bosses.map((boss) => {
+    const chips = bosses.map((boss, index) => {
       const labels = Array.isArray(boss.labels) ? boss.labels : [];
       const keys = Array.isArray(boss.keys) ? boss.keys : [];
       const labelText = labels.join(L("、", ", "));
       const tile = AN.hostTile ? AN.hostTile(boss.mark, labels[0] || "") : null;
-      const input = h("input.switch-input", {
-        type: "checkbox",
-        checked: Boolean(boss.enabled),
+      const enabled = Boolean(boss.enabled);
+      const focusKey = `boss/${keys[0] || index}`;
+      const chip = h(tile ? "button.skill-chip" : "button.skill-chip.no-tile", {
+        type: "button",
+        "aria-pressed": String(enabled),
         disabled,
-        "aria-label": labelText,
-      });
-      input.checked = Boolean(boss.enabled);
-      input.addEventListener("change", () => {
+        "data-focus-key": focusKey,
+      }, tile, labelText);
+      chip.addEventListener("click", () => {
         const nextApps = currentApps();
-        const checked = Boolean(input.checked);
+        const next = !enabled;
         for (const key of keys) {
-          nextApps[key] = checked;
+          nextApps[key] = next;
         }
         void saveApps(nextApps);
       });
-      return h("div.s-row.memory-boss-row", {},
-        h("span.s-label.memory-boss-label", {}, tile, h("span", {}, labelText)),
-        input,
-      );
+      return chip;
     });
+    return [h("div.s-row.is-stack", {}, h("div.skill-chips", {}, ...chips))];
   }
 
   function renderLegacyPermissions() {
@@ -218,17 +217,31 @@
 
   function render() {
     if (!root || !memoryData) return;
+    const focusKey = typeof document !== "undefined" ? document.activeElement?.dataset?.focusKey : null;
     const disabled = busy || Boolean(memoryData.error);
+    const bosses = Array.isArray(memoryData?.bosses) ? memoryData.bosses : [];
+    const enabledCount = bosses.filter((boss) => Boolean(boss.enabled)).length;
     root.replaceChildren(
       ...renderSpecialistNotes(),
       h("div.s-group", {},
         h("div.s-card", {}, ...renderRootRows(disabled), ...renderUpgradeRow(), ...renderLegacyPermissions()),
       ),
       h("div.s-group", {},
-        h("h2.s-title", {}, L("接入的 boss", "Connected bosses")),
+        h("h2.s-title", {},
+          L("接入的 boss", "Connected bosses"),
+          bosses.length
+            ? h("span.s-title-aside", {}, L(`已开启 ${enabledCount} / ${bosses.length}`, `${enabledCount} / ${bosses.length} on`))
+            : null,
+        ),
         h("div.s-card", {}, ...renderBossRows(disabled)),
       ),
     );
+    if (focusKey && typeof root.querySelector === "function") {
+      const esc = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(focusKey)
+        : focusKey.replace(/["\\]/g, "\\$&");
+      root.querySelector(`[data-focus-key="${esc}"]`)?.focus({ preventScroll: true });
+    }
   }
 
   async function refresh() {

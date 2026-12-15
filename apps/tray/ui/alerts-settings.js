@@ -163,7 +163,7 @@
             [30, L("超过 30 分钟", "Over 30 min")],
           ], false),
         ),
-        h("div.s-row", {},
+        h("div.s-row.is-lead.is-compact", {},
           h("span.s-label", {}, problemsLabel),
           problemsSwitch,
         ),
