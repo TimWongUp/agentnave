@@ -830,13 +830,14 @@ _AGY_DISPATCH_GUIDE = (
 _WATCH_DISPATCH_GUIDE = (
     " Receive as ready (逐个收): start_agent(wait=false), then follow receipt `next` to run "
     "the background watch command and end your turn (do not call a blocking wait first). "
-    "Gather batch (整批等齐): one start_agent(wait=true) to get the `--gather` background watch "
-    "command right away, or start_agent(wait=false) then wait(gather=true) when dispatching in steps."
+    "Gather batch (整批等齐): one start_agent(wait=true) to get the background watch command "
+    "right away (--gather when only this batch is pending), or start_agent(wait=false) then "
+    "wait(gather=true) when dispatching in steps."
 )
 _DEFAULT_DISPATCH_GUIDE = (
     " Receive as ready (逐个收): start_agent(wait=false), then wait (returns as any is ready). "
-    "Gather batch (整批等齐): one start_agent(wait=true) to wait for this batch right away "
-    "(<=270s), or start_agent(wait=false) then wait(gather=true) when dispatching in steps or working first."
+    "Gather batch (整批等齐): one start_agent(wait=true) to wait for this batch right away, "
+    "or start_agent(wait=false) then wait(gather=true) when dispatching in steps or working first."
 )
 
 

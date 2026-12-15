@@ -7,7 +7,7 @@
 - 推送边界由 [ADR-0104](0104-in-app-boss-push.md) 修订：App 内可推送的 boss 可由 App 提示收件，App 外保持原等待方式。
 - 修订 ADR-0007：等待仍由 boss 主动发起，派发调用可以顺带等一次。
 - 2026-12-04 修订：`start_agent(wait=true)` 改为等齐本次的全部任务，有任务要 boss 处理时提前返回；支持 MCP Tasks 的 Claude Code 上转为后台任务（[ADR-0131](0131-wait-as-mcp-task.md)）。
-- 2026-12-15 修订：`start_agent(wait=true)` 定位为「一次派齐且派完即等齐本批」的快捷方式，与 `start_agent(wait=false)` + `wait(gather=true)` 解耦；在已核实后台 `inbox_watch` 能力的非 T3 宿主（Grok CLI、CodeBuddy 交互 CLI、macOS DeepSeek 桌面版）上，`start_agent(wait=true)`／`start_bot(wait=true)` 不在前台同步等 270 秒，直接返回派发回执并由 `next` 给出后台监听命令（仅收件箱剩余工作全属本批时带 `--gather`）；本批已收齐或仍有本批之外在途工作时，回执 `next` 回退普通等待，不扩大等待范围（见 [ADR-0007](0007-wait-any-ready-subset.md) 2026-12-15 修订）。
+- 2026-12-15 修订：`start_agent(wait=true)` 定位为「一次派齐且派完即等齐本批」的快捷方式，与 `start_agent(wait=false)` + `wait(gather=true)` 解耦；在已核实后台 `inbox_watch` 能力的非 T3 宿主（Grok CLI、CodeBuddy 交互 CLI、macOS DeepSeek 桌面版）上，`start_agent(wait=true)`／`start_bot(wait=true)` 不在前台同步等 270 秒，直接返回派发回执并由 `next` 给出后台监听命令（仅收件箱剩余未交付项全属本批时带 `--gather`；取舍为复用全收件箱单锁监听，若等待期间用户插话新派任务，会并入本次监听直至全部正常结束或遇决策／异常，与 `wait(gather=true)` 一致）；本批已收齐或仍有本批之外未交付工作时，回执 `next` 回退普通等待，不扩大等待范围（见 [ADR-0007](0007-wait-any-ready-subset.md) 2026-12-15 修订）。
 
 结束结果只能由 `wait` 收取（ADR-0007），boss 漏掉 `wait` 就会在任务还在跑时结束回合。真实使用中多个模型出现过这种情况：派发回执只写 `running`，模型把它当成会自动回报的后台任务；`unreceived` 只附在下一次派发回执上，模型不再调用时没有机会出现。同类应用（Paseo、t3code、Cindy、Lody）托管 boss 会话，能在子任务结束后把结果注入 boss 并唤醒它；AgentNave 挂在用户自己的宿主上，没有这条通道，各宿主的推送能力也不一致，所以不依赖推送。
 
