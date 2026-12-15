@@ -1543,7 +1543,9 @@ async def test_run_shielded_thread_waits_for_worker_on_cancellation() -> None:
 
     task.cancel()
     await asyncio.sleep(0.05)
-    # Must still be waiting for the worker thread to finish before propagating CancelledError.
+    # Second cancellation must STILL not unwind while worker is running (R2-4).
+    task.cancel()
+    await asyncio.sleep(0.05)
     assert not task.done()
     assert not finished.is_set()
 

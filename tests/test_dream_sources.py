@@ -971,6 +971,29 @@ def test_claude_mixed_session_strips_subagent_and_marks_long_user_truncated(
     assert delta.turns[0].text.startswith("我长期在杭州工作，")
     assert delta.truncated is True
 
+    # R2-6 & R2-16: Claude message.role mismatch is skipped, and long <pasted_content> marks truncated=True.
+    path2 = tmp_path / "mixed2.jsonl"
+    _write_jsonl(
+        path2,
+        [
+            {
+                "type": "user",
+                "timestamp": "2026-12-14T02:00:00Z",
+                "message": {"role": "assistant", "content": "伪装的助手消息"},
+            },
+            _claude_event(
+                "user",
+                f"请看日志 <pasted_content>{'logline ' * 80}</pasted_content>",
+                "2026-12-14T02:01:00Z",
+            ),
+        ],
+    )
+    delta2 = ds.extract_session_delta(_claude_source(path2), None, WINDOW)
+    assert delta2.status == "ok"
+    assert len(delta2.turns) == 1
+    assert "伪装的助手消息" not in delta2.turns[0].text
+    assert delta2.truncated is True
+
 
 def test_delta_strips_injected_shells_escapes_markers_and_marks_paste(tmp_path: Path) -> None:
     path = tmp_path / "noisy.jsonl"

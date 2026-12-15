@@ -112,15 +112,20 @@ MAX_IDLE_MINUTES = 24 * 60
 
 
 async def _run_shielded_thread[T](func: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-    """Run `func` in a worker thread and always wait for it to finish even on cancellation,
-    so callers never release file/tracker locks while the worker is still writing."""
+    """Run `func` in a worker thread and always wait for it to finish even under repeated
+    cancellations, so callers never release file/tracker locks while the worker is still writing."""
     fut: asyncio.Future[T] = asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs))
-    try:
-        return await asyncio.shield(fut)
-    except asyncio.CancelledError:
+    cancelled = False
+    while not fut.done():
+        try:
+            await asyncio.shield(fut)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
         with suppress(BaseException):
-            await fut
-        raise
+            fut.result()
+        raise asyncio.CancelledError
+    return fut.result()
 
 
 @dataclass(frozen=True, slots=True)
@@ -486,20 +491,25 @@ async def _run_general_dream(
             skill=skill_text,
         )
     )
-    try:
-        plan = await asyncio.shield(plan_fut)
-    except asyncio.CancelledError:
+    cancelled = False
+    while not plan_fut.done():
         try:
-            acquired_plan = await plan_fut
-        except BaseException:
-            acquired_plan = None
+            await asyncio.shield(plan_fut)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        acquired_plan: DreamPlan | None = None
+        with suppress(BaseException):
+            acquired_plan = plan_fut.result()
         if (
             acquired_plan is not None
             and acquired_plan.lock is not None
             and not acquired_plan.lock.closed
         ):
             acquired_plan.lock.close()
-        raise
+        raise asyncio.CancelledError
+    try:
+        plan = plan_fut.result()
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
     if plan.state == "no_new_sources":
@@ -509,6 +519,7 @@ async def _run_general_dream(
         return {"status": "conflict", "summary": plan.summary}
 
     work_dir: Path | None = None
+    finish_started = False
     try:
         await _run_shielded_thread(apply_pending_ops, plan)
         # An empty private cwd: the model reads nothing from disk, and discovery skips this
@@ -517,23 +528,26 @@ async def _run_general_dream(
         await _run_batches(
             ctx, plan, target=target, work_dir=work_dir, manager_session_id=manager_session_id
         )
+        finish_started = True
         res = await _run_shielded_thread(finish_general_dream, plan)
         return {"status": res.status, "summary": res.summary}
     except asyncio.CancelledError:
-        await _run_shielded_thread(
-            finish_general_dream,
-            plan,
-            outcome="failed",
-            summary=f"通用记忆 {day}：做梦被中断，未完成的会话不推进水位。",
-        )
+        if not finish_started:
+            await _run_shielded_thread(
+                finish_general_dream,
+                plan,
+                outcome="failed",
+                summary=f"通用记忆 {day}：做梦被中断，未完成的会话不推进水位。",
+            )
         raise
     except BaseException:
-        await _run_shielded_thread(
-            finish_general_dream,
-            plan,
-            outcome="failed",
-            summary=f"通用记忆 {day}：执行异常，未完成的会话不推进水位。",
-        )
+        if not finish_started:
+            await _run_shielded_thread(
+                finish_general_dream,
+                plan,
+                outcome="failed",
+                summary=f"通用记忆 {day}：执行异常，未完成的会话不推进水位。",
+            )
         raise
     finally:
         if plan.lock is not None and not plan.lock.closed:

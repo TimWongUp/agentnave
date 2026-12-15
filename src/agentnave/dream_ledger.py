@@ -50,30 +50,23 @@ def sanitize_audit_text(text: str) -> str:
     return cleaned
 
 
+def _scrub_value(value: object) -> object:
+    if isinstance(value, str):
+        return sanitize_audit_text(value)
+    if isinstance(value, list):
+        return [_scrub_value(item) for item in cast(list[object], value)]
+    if isinstance(value, dict):
+        return {str(k): _scrub_value(v) for k, v in cast(dict[object, object], value).items()}
+    return value
+
+
 def _scrub_record(record: Mapping[str, object]) -> dict[str, object]:
     out = dict(record)
     if isinstance(summary := out.get("summary"), str):
         out["summary"] = sanitize_audit_text(summary)
-    for list_key, fields in (
-        ("sources", ("reason",)),
-        ("digests", ("summary",)),
-        ("applied", ("reason",)),
-        ("unapplied", ("reason", "reject_reason")),
-    ):
-        raw_list = out.get(list_key)
-        if not isinstance(raw_list, list):
-            continue
-        cleaned_list: list[object] = []
-        for entry in cast(list[object], raw_list):
-            if not isinstance(entry, dict):
-                cleaned_list.append(entry)
-                continue
-            item = dict(cast(dict[str, object], entry))
-            for field in fields:
-                if isinstance(val := item.get(field), str):
-                    item[field] = sanitize_audit_text(val)
-            cleaned_list.append(item)
-        out[list_key] = cleaned_list
+    for key in ("sources", "digests", "applied", "unapplied"):
+        if key in out:
+            out[key] = _scrub_value(out[key])
     return out
 
 
@@ -216,6 +209,16 @@ def write_landed_manifest(
     return path
 
 
+def _parse_utc_iso(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
 def _is_pending_proposal_item(entry: object) -> bool:
     if not isinstance(entry, dict):
         return False
@@ -227,29 +230,62 @@ def _is_pending_proposal_item(entry: object) -> bool:
     )
 
 
-def _slim_expired_pending_record(path: Path, st: os.stat_result) -> bool:
-    """Keep only minimal pending-proposal payload past the 90-day retention window, stripping
-    expired sources/digests/applied/files while preserving proposal indices and original mtime.
-    Returns True if the file still holds pending proposals and must be kept."""
+def _is_recent_adopted_item(entry: object, now: datetime) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    item = cast(dict[str, object], entry)
+    if item.get("adopted") is not True or item.get("reverted") is True:
+        return False
+    adopted_at = _parse_utc_iso(item.get("adopted_at"))
+    if adopted_at is None:
+        return False
+    return adopted_at >= now.astimezone(UTC) - timedelta(hours=24)
+
+
+def _is_expired_tombstone(entry: object) -> bool:
+    return (
+        isinstance(entry, dict)
+        and cast(dict[str, object], entry).get("expired") is True
+        and len(cast(dict[str, object], entry)) <= 2
+    )
+
+
+def _handle_run_retention(
+    path: Path, st: os.stat_result, now: datetime, cutoff_dt: datetime
+) -> bool:
+    """Return True if `path` should be kept (possibly after slimming expired fields), or False if
+    it is past the 90-day retention window with no pending/recent-adopted items and should be deleted."""
+    mtime_expired = st.st_mtime < cutoff_dt.timestamp()
     try:
         raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError):
-        return False
+        return not mtime_expired
     if not isinstance(raw, dict):
-        return False
+        return not mtime_expired
     doc = cast(dict[str, object], raw)
+    at_dt = _parse_utc_iso(doc.get("at"))
+    expired = mtime_expired or (at_dt is not None and at_dt < cutoff_dt)
+    if not expired:
+        return True
     if doc.get("bot") is not None:
         return False
     unapplied = doc.get("unapplied")
     if not isinstance(unapplied, list):
         return False
     items = cast(list[object], unapplied)
-    if not any(_is_pending_proposal_item(entry) for entry in items):
+
+    def _keep_item(e: object) -> bool:
+        return _is_pending_proposal_item(e) or _is_recent_adopted_item(e, now)
+
+    if not any(_keep_item(entry) for entry in items):
         return False
-    if doc.get("audit_pruned") is not True:
+    needs_slim = doc.get("audit_pruned") is not True or any(
+        not _keep_item(entry) and not _is_expired_tombstone(entry) for entry in items
+    )
+    if needs_slim:
         slim_unapplied: list[dict[str, object]] = [
             cast(dict[str, object], entry)
-            if _is_pending_proposal_item(entry)
+            if _keep_item(entry)
             else {"adoptable": False, "expired": True}
             for entry in items
         ]
@@ -271,10 +307,12 @@ def _slim_expired_pending_record(path: Path, st: os.stat_result) -> bool:
 def prune_old_records(data_root: Path, now: datetime) -> None:
     """Remove run records and landed manifests older than the 90-day retention.
 
-    Run records that still hold an unadopted, undismissed resident-page proposal are stripped of
-    expired audit data (sources/digests/applied/files) and kept only until the user decides.
+    Run records that still hold an unadopted, undismissed resident-page proposal (or an adopted
+    proposal within the 24-hour regret window) are stripped of expired audit data and kept only
+    until the user decides and the regret window passes.
     """
-    cutoff = (now.astimezone(UTC) - timedelta(days=RUN_RETENTION_DAYS)).timestamp()
+    cutoff_dt = now.astimezone(UTC) - timedelta(days=RUN_RETENTION_DAYS)
+    cutoff = cutoff_dt.timestamp()
     base = resolve_within_dir(data_root, DREAMS_DIR)
     for name in (RUNS_DIR, MANIFESTS_DIR):
         directory = base / name
@@ -282,11 +320,13 @@ def prune_old_records(data_root: Path, now: datetime) -> None:
             continue
         for entry in directory.glob("*.json"):
             try:
-                if entry.is_file():
-                    st = entry.stat()
-                    if st.st_mtime < cutoff:
-                        if name == RUNS_DIR and _slim_expired_pending_record(entry, st):
-                            continue
+                if not entry.is_file():
+                    continue
+                st = entry.stat()
+                if name == RUNS_DIR:
+                    if not _handle_run_retention(entry, st, now, cutoff_dt):
                         entry.unlink()
+                elif st.st_mtime < cutoff:
+                    entry.unlink()
             except OSError:
                 continue

@@ -245,6 +245,7 @@ def test_single_source_promotes_natural_markdown_and_writes_run_record(tmp_path:
             "prev_line": None,
             "reason": "单次真实任务已确认该检查能跨项目防止导出回归",
             "refs": [f"{scope_a}/f-aaaa1111"],
+            "created_section": "导出与契约",
         }
     ]
     assert rec["unapplied"] == []
@@ -1159,3 +1160,39 @@ def test_specialist_split_rollback_on_methods_failure_and_subpage_read_methods_p
     assert undone["status"] == "completed"
     assert methods_path.read_text(encoding="utf-8") == oversized
     assert sub_path.read_text(encoding="utf-8") == orig_sub
+
+    # R2-10: Promoting into a brand-new section on a CRLF file undoes cleanly back to exact CRLF bytes!
+    crlf_methods = "# Cross-project methods\r\n- 原有方法 [2026-12-10]\r\n"
+    methods_path.write_bytes(crlf_methods.encode("utf-8"))
+    _seed_project(
+        bot,
+        "git:example.com/repo",
+        str(tmp_path / "repo"),
+        [("2026-12-15", "f-dddddddd", "task:t-sec", "新建分组测试")],
+    )
+    prep_sec = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prep_sec is not None
+    sec_res = finish_specialist_dream(
+        bot,
+        prep_sec,
+        _envelope(
+            prep_sec,
+            proposals=[
+                {
+                    "action": "promote",
+                    "text": "跨平台测试要验证 CRLF 换行兼容",
+                    "section": "跨平台",
+                    "sources": [f"{scope}/f-dddddddd"],
+                    "reason": "真实复现的换行符边界经验",
+                }
+            ],
+        ),
+        data_root=data_root,
+        now=NOW,
+    )
+    assert sec_res.status == "completed"
+    assert sec_res.run_id is not None
+    assert "## 跨平台" in methods_path.read_text(encoding="utf-8")
+    sec_undo = undo_specialist_dream(data_root=data_root, run_id=sec_res.run_id, now=NOW)
+    assert sec_undo["status"] == "completed"
+    assert methods_path.read_bytes() == crlf_methods.encode("utf-8")

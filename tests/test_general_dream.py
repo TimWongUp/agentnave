@@ -1341,3 +1341,130 @@ def test_review_regressions_pending_conflict_invalid_ops_scrub_and_duplicate_und
     assert any(
         "1 MiB" in str(u.get("reject_reason", "")) for u in _run_record(data, res3)["unapplied"]
     )
+
+
+def test_round2_review_regressions_general_dream(tmp_path: Path, data: Path, memory: Path) -> None:
+    from agentnave.dream_ledger import prune_old_records
+    from agentnave.general_dream import dismiss_proposal
+
+    # R2-2 & R2-3: split dedup never transfers ownership of pre-existing handwritten line in subpage,
+    # and split index upsert never overwrites ordinary handwritten prose outside `## 子页目录`.
+    dup_line = "- 已有共享内容 [2026-12-01]"
+    hand_prose = "- macos.md — 这是正文手写笔记，不是目录索引"
+    filler = "\n".join(f"- 填充行 {i:03d} " + ("z" * 60) for i in range(90))
+    env_text = f"---\ndescription: 环境\n---\n\n{hand_prose}\n{dup_line}\n{filler}"  # no trailing \n (R2-10)
+    (memory / "environment.md").write_text(env_text, encoding="utf-8")
+    (memory / "environment").mkdir()
+    sub_path = memory / "environment" / "macos.md"
+    sub_path.write_text(f"---\ndescription: macOS\n---\n\n{dup_line}\n", encoding="utf-8")
+    write_owned_lines(data, {"environment.md": {line_hash(dup_line)}})
+
+    s1 = _one_session(tmp_path, "r2-split", "整理环境")
+    plan1 = _plan(data, memory, [_source(s1)])
+    res1 = _run(
+        plan1,
+        _reply(
+            ["拆分环境"],
+            [
+                {
+                    "action": "split",
+                    "page": "environment.md",
+                    "subpage": "environment/macos.md",
+                    "description": "macOS 环境",
+                    "lines": [{"line": 6, "old_text": dup_line}],
+                    "refs": ["S1#1"],
+                    "reason": "归类",
+                },
+                # R2-5: secret inside unapplied description must be scrubbed in run record.
+                {
+                    "action": "split",
+                    "page": "environment.md",
+                    "subpage": "environment/bad.md",
+                    "description": "含密钥 sk-1234567890123456789012345 说明",
+                    "lines": [{"line": 7, "old_text": filler.splitlines()[0]}],
+                    "refs": ["S1#1"],
+                    "reason": "测试脱敏",
+                },
+            ],
+        ),
+    )
+    assert res1.status == "completed"
+    assert res1.run_id is not None
+    assert hand_prose in (memory / "environment.md").read_text(encoding="utf-8")
+    assert line_hash(dup_line) not in read_owned_lines(data).get("environment/macos.md", set())
+    rec1_raw = (data / "dreams" / "runs" / f"{res1.run_id}.json").read_text(encoding="utf-8")
+    assert "sk-1234567890123456789012345" not in rec1_raw
+
+    # Undo succeeds even when original file had no trailing newline (R2-10), and manifest includes `## 子页目录` (R2-15).
+    undone1 = undo_run(data_root=data, memory_root=memory, run_id=res1.run_id)
+    assert undone1["status"] == "completed"
+    assert (memory / "environment.md").read_text(encoding="utf-8") == env_text
+
+    # R2-11: pending replace A->Z + add Z in same batch rejects duplicate Z.
+    (memory / "work.md").write_text(
+        "---\ndescription: 工作\n---\n- [observed] 旧条目 A [2026-12-01]\n", encoding="utf-8"
+    )
+    plan_dup = _plan(data, memory, [])
+    plan_dup.state = "ready"
+    plan_dup.store["pending_ops"] = [
+        {
+            "run_id": "p1",
+            "page": "work.md",
+            "action": "replace",
+            "old_text": "- [observed] 旧条目 A [2026-12-01]",
+            "new_text": "- 新条目 Z [2026-12-14]",
+            "stated": False,
+            "refs": ["S1#1"],
+            "reason": "替换",
+        },
+        {
+            "run_id": "p2",
+            "page": "work.md",
+            "action": "add",
+            "old_text": None,
+            "new_text": "- 新条目 Z [2026-12-14]",
+            "stated": False,
+            "refs": ["S1#1"],
+            "reason": "重复新增",
+        },
+    ]
+    apply_pending_ops(plan_dup)
+    assert (memory / "work.md").read_text(encoding="utf-8").count("新条目 Z") == 1
+
+    # R2-14: second prune after dismissing one of two pending proposals strips the dismissed one.
+    s2 = _one_session(tmp_path, "r2-prune", "两条偏好")
+    plan2 = _plan(data, memory, [_source(s2)])
+    res2 = _run(
+        plan2,
+        _reply(
+            ["偏好"],
+            [
+                {
+                    "action": "add",
+                    "page": "preferences.md",
+                    "new_text": "- [stated] 偏好一 [2026-12-14]",
+                    "stated": True,
+                    "refs": ["S1#1"],
+                    "reason": "一",
+                },
+                {
+                    "action": "add",
+                    "page": "preferences.md",
+                    "new_text": "- [stated] 偏好二 [2026-12-14]",
+                    "stated": True,
+                    "refs": ["S1#1"],
+                    "reason": "二",
+                },
+            ],
+        ),
+    )
+    assert res2.run_id is not None
+    run_file = data / "dreams" / "runs" / f"{res2.run_id}.json"
+    old_ts = (WHEN - timedelta(days=120)).timestamp()
+    os.utime(run_file, (old_ts, old_ts))
+    prune_old_records(data, WHEN + timedelta(days=120))
+    dismiss_proposal(data_root=data, run_id=res2.run_id, proposal_index=0)
+    prune_old_records(data, WHEN + timedelta(days=121))
+    rec2 = _run_record(data, res2)
+    assert rec2["unapplied"][0] == {"adoptable": False, "expired": True}
+    assert rec2["unapplied"][1]["new_text"] == "- [stated] 偏好二 [2026-12-14]"

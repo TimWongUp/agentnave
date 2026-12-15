@@ -1894,6 +1894,7 @@ class Turn:
     index: int | None = None
     pasted: bool = False
     trimmed: bool = False
+    verified_user: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -1993,14 +1994,21 @@ def _strip_injected(text: str) -> str:
     return cleaned.strip()
 
 
-def _clean_user_text(text: str) -> tuple[str, bool]:
-    """Strip injected shells and mark pasted material; returns `(text, only_pasted)`."""
+def _clean_user_text(text: str) -> tuple[str, bool, bool]:
+    """Strip injected shells and mark pasted material; returns `(text, only_pasted, paste_trimmed)`."""
     cleaned = _strip_injected(text)
     own = _PASTED.sub("", cleaned).strip()
-    marked = _PASTED.sub(
-        lambda m: f"\n〔粘贴内容，不是用户原话：{_cap(m[1].strip(), _PASTE_CHARS)}〕\n", cleaned
-    ).strip()
-    return marked, not own and bool(marked)
+    paste_trimmed = False
+
+    def _replace_paste(match: re.Match[str]) -> str:
+        nonlocal paste_trimmed
+        body = match[1].strip()
+        if len(body) > _PASTE_CHARS:
+            paste_trimmed = True
+        return f"\n〔粘贴内容，不是用户原话：{_cap(body, _PASTE_CHARS)}〕\n"
+
+    marked = _PASTED.sub(_replace_paste, cleaned).strip()
+    return marked, not own and bool(marked), paste_trimmed
 
 
 def _make_turn(
@@ -2011,19 +2019,20 @@ def _make_turn(
     *,
     index: int | None = None,
     tool: bool = False,
+    verified_user: bool = True,
 ) -> Turn | None:
     if role == "USER":
-        text, pasted = _clean_user_text(raw_text)
+        text, pasted, paste_trimmed = _clean_user_text(raw_text)
         limit = _USER_TURN_CHARS
     else:
-        text, pasted = _strip_injected(raw_text), False
+        text, pasted, paste_trimmed = _strip_injected(raw_text), False, False
         limit = _TOOL_TURN_CHARS if tool else _AGENT_TURN_CHARS
         if tool and text:
             text = f"〔工具输出〕{text}"
     if not text:
         return None
-    trimmed = role == "USER" and len(text) > limit
-    return Turn(role, _cap(text, limit), moment, record_hash, index, pasted, trimmed)
+    trimmed = role == "USER" and (len(text) > limit or paste_trimmed)
+    return Turn(role, _cap(text, limit), moment, record_hash, index, pasted, trimmed, verified_user)
 
 
 def _blocks_text(content: object, kinds: frozenset[str]) -> str:
@@ -2120,7 +2129,10 @@ def _claude_turns(events: _Events) -> list[Turn]:
             in _NON_USER_MARKERS
         ):
             continue
-        content = object_dict(event.get("message")).get("content")
+        msg = object_dict(event.get("message"))
+        if kind == "user" and msg.get("role") not in (None, "user"):
+            continue
+        content = msg.get("content")
         moment = _parse_ts(event.get("timestamp"))
         turn: Turn | None
         if kind == "user":
@@ -2287,14 +2299,21 @@ def _grok_turns(events: _Events) -> list[Turn]:
     return turns
 
 
-def _row_turn(role_raw: object, text: object, ts: object, key: object) -> Turn | None:
+def _row_turn(
+    role_raw: object,
+    text: object,
+    ts: object,
+    key: object,
+    *,
+    verified_user: bool = True,
+) -> Turn | None:
     if not isinstance(text, str):
         return None
     role = str(role_raw or "").strip().lower()
     moment = _parse_ts(ts)
     digest = _record_hash([key, role, ts, text])
     if role == "user":
-        return _make_turn("USER", text, moment, digest)
+        return _make_turn("USER", text, moment, digest, verified_user=verified_user)
     if role in ("assistant", "agent", "model"):
         return _make_turn("AGENT", text, moment, digest)
     return None
@@ -2361,6 +2380,7 @@ def _t3_turns(db_path: Path, table: str, thread_id: str) -> list[Turn] | None:
             out: list[Turn] = []
             for row in rows:
                 rowid, role, text, raw_ts = row[0], row[1], row[2], row[3]
+                verified_user = True
                 if isinstance(role, str) and role.strip().lower() == "user":
                     creators = [
                         str(v).strip().lower() for v in row[4:] if v is not None and str(v).strip()
@@ -2369,7 +2389,10 @@ def _t3_turns(db_path: Path, table: str, thread_id: str) -> list[Turn] | None:
                         continue
                     if isinstance(text, str) and _is_t3_automated(text):
                         continue
-                if (t := _row_turn(role, text, raw_ts, rowid)) is not None:
+                    verified_user = any(val in _USER_MARKERS for val in creators)
+                if (
+                    t := _row_turn(role, text, raw_ts, rowid, verified_user=verified_user)
+                ) is not None:
                     out.append(t)
             return out
         if "payload_json" not in cols:
@@ -2385,16 +2408,18 @@ def _t3_turns(db_path: Path, table: str, thread_id: str) -> list[Turn] | None:
         if payload is None:
             continue
         role_str = str(role or "").strip().lower()
+        verified_user = True
         if role_str == "user":
             if payload.get("scheduledTaskId"):
                 continue
             created_by = str(payload.get("createdBy") or "").strip().lower()
             if created_by in _NON_USER_MARKERS:
                 continue
+            verified_user = created_by in _USER_MARKERS
         text = payload.get("text")
         if role_str == "user" and isinstance(text, str) and _is_t3_automated(text):
             continue
-        if (t := _row_turn(role, text, raw_ts, rowid)) is not None:
+        if (t := _row_turn(role, text, raw_ts, rowid, verified_user=verified_user)) is not None:
             turns.append(t)
     return turns
 
@@ -2499,7 +2524,17 @@ def _locate_cut(
             if hits:
                 return hits[-1] + 1
         mark = _parse_ts(watermark.time)
-        if mark is None or all(moment is None for moment in times):
+        if mark is None:
+            return None
+        if all(moment is None for moment in times):
+            # v1-migrated index-only session (e.g. Grok): conservatively anchor at current end
+            # so `last_index` is established without re-reading pre-migration turns.
+            if (
+                watermark.index is None
+                and watermark.hash is None
+                and any(t.index is not None for t in turns)
+            ):
+                return len(turns)
             return None
         return next(
             (i for i, m in enumerate(times) if m is not None and m > mark),
@@ -2562,7 +2597,7 @@ def extract_session_delta(
     last_activity = _utc_iso(_effective_times(turns)[-1])
     new = turns[cut:]
     if not any(turn.role == "USER" for turn in new):
-        if watermark is None:
+        if watermark is None or (watermark.index is None and last.index is not None):
             return SessionDelta(
                 "empty",
                 reason="首次登记水位，不回看旧消息",
@@ -2610,6 +2645,8 @@ def render_session_delta(
         stamp = f" {iso[:16]}Z" if iso is not None else ""
         note = "（仅粘贴内容）" if turn.pasted else ""
         lines += [f"[{ref} {turn.role}{stamp}]{note}", _escape_tag_lines(turn.text)]
-        refs[ref] = RefInfo(alias, turn.role, turn.role == "USER" and not turn.pasted)
+        refs[ref] = RefInfo(
+            alias, turn.role, turn.role == "USER" and not turn.pasted and turn.verified_user
+        )
     lines.append(f"=== {alias} 结束 ===")
     return RenderedSession("\n".join(lines), refs)
