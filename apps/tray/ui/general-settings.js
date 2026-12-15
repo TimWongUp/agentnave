@@ -184,7 +184,10 @@
     let rec = rows.get(item.key);
     if (!rec) {
       const labelEl = h("span.s-label", {}, label);
-      rec = { row: h("div.s-row", {}, labelEl), labelEl, label, control: null, input: null, buttons: [], thumb: null, choicesKey: "" };
+      const rowSpec = item.kind === "switch"
+        ? (item.group === "motion" ? "div.s-row.is-lead.is-compact" : "div.s-row.is-compact")
+        : "div.s-row";
+      rec = { row: h(rowSpec, {}, labelEl), labelEl, label, control: null, input: null, buttons: [], thumb: null, choicesKey: "" };
       rows.set(item.key, rec);
     } else if (rec.label !== label) {
       rec.label = label;

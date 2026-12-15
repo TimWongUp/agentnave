@@ -138,22 +138,27 @@ test("memory-settings renders root path, picker relocate flow, and grouped boss 
   vm.runInContext(src, context);
   await context.window.AgentNaveMemorySettings.load();
 
-  // No free-text inputs; only checkbox toggles + relocate button.
-  assert.equal(root.findAll((n) => n.tagName === "INPUT" && n.attrs.type !== "checkbox").length, 0);
+  // No free-text inputs; only boss chip buttons + relocate buttons.
+  assert.equal(root.findAll((n) => n.tagName === "INPUT").length, 0);
   const code = root.findAll((n) => n.tagName === "CODE" && n.attrs.id === "memory-root-path")[0];
   assert.equal(code.textContent, "/Users/me/.agentnave-bots");
 
-  // One toggle per boss group; Claude Code + Grok share a single switch.
-  const toggles = root.findAll((n) => n.tagName === "INPUT" && n.attrs.type === "checkbox");
-  assert.equal(toggles.length, 3);
-  assert.equal(toggles[0].attrs["aria-label"], "Claude Code、Grok");
-  assert.equal(toggles[0].checked, true);
-  assert.equal(toggles[2].attrs["aria-label"], "ZCode");
-  assert.equal(toggles[2].checked, false);
+  // Bosses render as .skill-chip buttons inside .s-row.is-stack > .skill-chips with count in .s-title-aside.
+  const aside = () => root.findAll((n) => n.className.split(/\s+/).includes("s-title-aside"))[0];
+  assert.equal(aside().textContent, "已开启 2 / 3");
+  assert.equal(root.findAll((n) => n.className.split(/\s+/).includes("skill-chips")).length, 1);
 
-  // Toggling shared Claude+Grok switch saves both keys via POST /app/settings.
-  toggles[0].checked = false;
-  await toggles[0].listeners.change[0]();
+  const chips = () => root.findAll((n) => n.tagName === "BUTTON" && n.className.split(/\s+/).includes("skill-chip"));
+  assert.equal(chips().length, 3);
+  assert.equal(chips()[0].attrs.type, "button");
+  assert.equal(chips()[0].attrs["aria-pressed"], "true");
+  assert.equal(chips()[0].attrs["data-focus-key"], "boss/claude");
+  assert.match(chips()[0].textContent, /Claude Code、Grok/);
+  assert.equal(chips()[2].attrs["aria-pressed"], "false");
+  assert.match(chips()[2].textContent, /ZCode/);
+
+  // Clicking shared Claude+Grok chip saves both keys via POST /app/settings and updates count + aria-pressed.
+  await chips()[0].listeners.click[0]();
   await new Promise(setImmediate);
   assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), {
     path: "/app/settings",
@@ -165,6 +170,8 @@ test("memory-settings renders root path, picker relocate flow, and grouped boss 
       },
     },
   });
+  assert.equal(chips()[0].attrs["aria-pressed"], "false");
+  assert.equal(aside().textContent, "已开启 1 / 3");
   assert.equal(notice.textContent, "已保存");
 
   // Relocate invokes picker then /app/memory/relocate and updates displayed path.
@@ -227,13 +234,92 @@ test("memory-settings shows memory_error while keeping controls fixable", async 
 
   assert.match(notice.textContent, /memory\.apps/);
   assert.equal(notice.className.split(/\s+/).includes("error"), true);
-  const toggle = root.findAll((n) => n.tagName === "INPUT" && n.attrs.type === "checkbox")[0];
-  assert.equal(toggle.disabled, false);
-  toggle.checked = false;
-  await toggle.listeners.change[0]();
+  const chip = root.findAll((n) => n.tagName === "BUTTON" && n.className.split(/\s+/).includes("skill-chip"))[0];
+  assert.equal(chip.disabled, false);
+  assert.equal(chip.attrs["aria-pressed"], "true");
+  await chip.listeners.click[0]();
   await new Promise(setImmediate);
   assert.equal(posts[0].path, "/app/settings");
+  assert.equal(posts[0].body.memory.apps.codex, false);
   assert.equal(notice.textContent, "已保存");
+});
+
+test("memory-settings restores chip focus after busy disabled redraw cycle completes", async () => {
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const body = { tagName: "BODY" };
+  const doc = { hidden: false, body, activeElement: body, addEventListener() {} };
+  const focused = [];
+  root.contains = (node) => root.findAll((n) => n === node).length > 0;
+  root.querySelector = (selector) => {
+    const m = /^\[data-focus-key="(.+)"\]$/.exec(selector);
+    if (!m) return null;
+    const hit = root.findAll((n) => n.attrs["data-focus-key"] === m[1])[0] || null;
+    if (hit && !hit.focus) {
+      hit.focus = () => {
+        if (hit.disabled) return;
+        doc.activeElement = hit;
+        focused.push({ key: hit.attrs["data-focus-key"], disabled: hit.disabled });
+      };
+    }
+    return hit;
+  };
+
+  let resolvePost;
+  let state = {
+    root: "/Users/me/.agentnave-bots",
+    configured_root: null,
+    apps: { claude: true, codex: false },
+    bosses: [
+      { keys: ["claude"], labels: ["Claude Code"], ids: ["claude"], mark: "claude", enabled: true },
+      { keys: ["codex"], labels: ["Codex"], ids: ["codex"], mark: "codex", enabled: false },
+    ],
+    error: null,
+    memory_error: null,
+  };
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-settings" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      load: async () => structuredClone(state),
+      post: () => new Promise((resolve) => {
+        resolvePost = () => {
+          state = { ...state, apps: { claude: false, codex: false }, bosses: [{ ...state.bosses[0], enabled: false }, state.bosses[1]] };
+          resolve({ saved: true });
+        };
+      }),
+    },
+    document: doc,
+    addEventListener() {},
+    window: {},
+  });
+
+  vm.runInContext(readFileSync(`${__dirname}/../memory-settings.js`, "utf8"), context);
+  await context.window.AgentNaveMemorySettings.load();
+
+  const claudeChip = root.findAll((n) => n.attrs["data-focus-key"] === "boss/claude")[0];
+  doc.activeElement = claudeChip;
+  // Simulate browser dropping activeElement to body when replaceChildren removes/disables the focused chip.
+  const origReplace = root.replaceChildren.bind(root);
+  root.replaceChildren = (...kids) => {
+    origReplace(...kids);
+    if (doc.activeElement !== body && !root.contains(doc.activeElement)) doc.activeElement = body;
+  };
+
+  claudeChip.listeners.click[0]();
+  // During busy=true, rebuilt chip is disabled so focus cannot be acquired yet.
+  assert.equal(root.findAll((n) => n.attrs["data-focus-key"] === "boss/claude")[0].disabled, true);
+  assert.equal(doc.activeElement, body);
+  assert.equal(focused.length, 0);
+
+  resolvePost();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+
+  const rebuilt = root.findAll((n) => n.attrs["data-focus-key"] === "boss/claude")[0];
+  assert.equal(rebuilt.disabled, false);
+  assert.equal(doc.activeElement, rebuilt);
+  assert.deepEqual(focused, [{ key: "boss/claude", disabled: false }]);
 });
 
 test("memory-settings folds unowned legacy clean-account permissions beside the folders", async () => {

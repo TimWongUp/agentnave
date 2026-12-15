@@ -1151,3 +1151,24 @@ test("collapsed general decision seat rows surface status badges when a CLI is d
   assert.ok(serialized.includes(`decision/${cid}/status`));
   assert.ok(serialized.includes("不可用"));
 });
+
+test("renderRuleFiles uses compact .rule-file-row with path title tooltip", () => {
+  const h = makeHarness();
+  h.run(`
+    orchestration.files = [
+      { readers: ["Claude Code"], path: "/Users/me/.claude/CLAUDE.md", exists: true, target: "split", current: true, blocked: false },
+      { readers: ["Codex"], path: "/Users/me/.codex/AGENTS.md", exists: false, target: "split", current: false, blocked: false }
+    ];
+    AN.settings.renderRuleFiles();
+  `);
+  const list = h.run('document.getElementById("rule-files")');
+  assert.equal(list.children.length, 2);
+  const [first, second] = list.children;
+  assert.equal(first.className, "s-row rule-file-row");
+  assert.equal(second.className, "s-row rule-file-row");
+  const code0 = first.children[1].children[0];
+  assert.equal(code0.className, "s-value is-mono rule-file-path");
+  assert.equal(code0.attrs.title, "/Users/me/.claude/CLAUDE.md");
+  assert.equal(first.children[1].children.at(-1).children[0], "打开");
+  assert.equal(second.children[1].children.at(-1).children[0], "未找到");
+});

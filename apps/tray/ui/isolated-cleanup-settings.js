@@ -46,7 +46,7 @@
       "aria-label": label,
     });
     toggle.addEventListener("change", () => void save(key, toggle.checked));
-    return h("div.s-row", {}, h("span.s-label", {}, label), toggle);
+    return h("div.s-row.is-compact", {}, h("span.s-label", {}, label), toggle);
   }
 
   function idleRow() {
