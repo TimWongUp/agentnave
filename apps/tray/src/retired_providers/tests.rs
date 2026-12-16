@@ -46,13 +46,13 @@ fn files_naming_a_retired_cli_read_without_it() {
         ]}})
     );
 
-    let mut decision = json!({"seats": [
+    let mut table = json!({"seats": [
         {"id": "a", "provider": "devin", "model": "swe", "fallbacks": [claude]},
         {"id": "b", "provider": "devin", "model": "swe"},
     ]});
-    super::decision_seats(&mut decision);
+    super::seats(&mut table);
     assert_eq!(
-        decision,
+        table,
         json!({"seats": [{"id": "a", "provider": "claude", "model": "opus", "fallbacks": []}]})
     );
 

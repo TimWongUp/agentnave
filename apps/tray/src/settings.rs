@@ -82,7 +82,7 @@ fn scorer_settings(value: Option<&Value>) -> Result<Value, String> {
         .ok_or_else(|| "scorer 必须为 JSON 对象".to_string())?;
     let default_source = match object.get("default_source") {
         None | Some(Value::Null) => Value::Null,
-        Some(Value::String(source)) if crate::decision_seats::has_source(source) => {
+        Some(Value::String(source)) if crate::decision_model::has_source(source) => {
             json!(source)
         }
         Some(_) => return Err("scorer.default_source 必须为 null 或在用的决策来源名".into()),

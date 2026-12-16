@@ -247,10 +247,45 @@ pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
     })
 }
 
+/// Drop the seat an older schedule names, with auto-organize, which needs a pick: the seat table is
+/// a new user's after the update (ADR-0155). Returns whether anything changed.
+fn drop_seat(doc: &mut Value) -> bool {
+    let Some(fields) = doc.as_object_mut() else {
+        return false;
+    };
+    if fields.get("seat").is_none_or(Value::is_null) {
+        return false;
+    }
+    fields.remove("seat");
+    fields.insert("enabled".into(), json!(false));
+    fields.insert("since".into(), Value::Null);
+    true
+}
+
+/// The first run of the seat table resets the dream's seat to a new user's (none); a direct pick
+/// of a CLI and model stays. A damaged file is left for the memory page to report.
+pub(crate) fn forget_seat(root: &Path) -> Result<(), String> {
+    let Ok(Some(mut doc)) = read_json(root, SCHEDULE_FILE) else {
+        return Ok(());
+    };
+    if drop_seat(&mut doc) {
+        crate::data_files::write_atomic(root, SCHEDULE_FILE, &doc)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn read_schedule(root: &Path) -> Result<Schedule, String> {
-    let Some(doc) = read_json(root, SCHEDULE_FILE)? else {
+    read_schedule_as(root, crate::PREVIEW)
+}
+
+pub(crate) fn read_schedule_as(root: &Path, preview: bool) -> Result<Schedule, String> {
+    let Some(mut doc) = read_json(root, SCHEDULE_FILE)? else {
         return Ok(Schedule::default());
     };
+    // A preview build reads what the first run of the seat table would write.
+    if preview && !crate::seats::exists(root) {
+        drop_seat(&mut doc);
+    }
     let mut page = doc.clone();
     if let Some(obj) = page.as_object_mut() {
         obj.remove("since");

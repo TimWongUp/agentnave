@@ -348,11 +348,29 @@ fn validate_options_object<'a>(
 }
 
 /// Migrate legacy `parallel` preset and `parallel_options` in memory into `split` + `split_options`.
-/// Only `preset` and `apps` decide which modes were in use; `effective_apps` is renamed only.
+/// Only `preset` and `apps` decide which modes were in use; `effective_apps` is renamed only. The
+/// retired `decision` mode reads as `split`: the decision model now picks seats for every mode that
+/// dispatches when seats.json says so (ADR-0155), and its own switches are gone.
 pub fn normalize_orchestration(document: &mut Value) -> Result<(), String> {
     let Some(top) = document.as_object_mut() else {
         return Ok(());
     };
+    if top.get("preset").and_then(Value::as_str) == Some("decision") {
+        top.insert("preset".into(), json!("split"));
+    }
+    for key in ["apps", "effective_apps"] {
+        for mode in top
+            .get_mut(key)
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .flat_map(|apps| apps.values_mut())
+        {
+            if mode == "decision" {
+                *mode = json!("split");
+            }
+        }
+    }
+    top.remove("decision_options");
     let parallel_meetings = match top.get("parallel_options") {
         None => true,
         Some(options) => validate_options_object(options, &["meetings"], "parallel_options")?
@@ -413,7 +431,7 @@ pub fn normalize_orchestration(document: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// orchestration.json: `{"version": 1, "preset": "off" | "meetings" | "split" | "decision" | "custom",
+/// orchestration.json: `{"version": 1, "preset": "off" | "meetings" | "split" | "custom",
 /// "custom": text, "apps": {row: mode}, "effective_apps": {row: mode},
 /// "host_cli": {row: "subagent" | "launch" | "skip"} (a row left out uses its host default), "enabled_roles": [group],
 /// group: {"easy" | "medium" | "hard": seat} (medium optional), "image_generation": seat,
@@ -422,6 +440,8 @@ pub fn normalize_orchestration(document: &mut Value) -> Result<(), String> {
 /// keys of their own so servers that predate them ignore them rather than reject the file. The App
 /// writes the chosen rules into the boss apps' global rules and
 /// `effective_apps`, every connected row's mode as its group applies it, for the server.
+/// The seat fields (`enabled_roles`, the groups, `image_generation`) are an older App's: this one
+/// keeps them as they are and takes its seats from seats.json (ADR-0155).
 pub fn validate_orchestration(document: &Value) -> Result<(), String> {
     let top = object(document, ORCHESTRATION_FILE)?;
     let groups = crate::orchestration_roles::groups();
@@ -437,7 +457,6 @@ pub fn validate_orchestration(document: &Value) -> Result<(), String> {
         "meeting",
         "meetings_options",
         "split_options",
-        "decision_options",
         "lead_only",
     ];
     fields.extend(&groups);
@@ -495,7 +514,6 @@ pub fn validate_orchestration(document: &Value) -> Result<(), String> {
     for (key, allowed) in [
         ("meetings_options", &["meetings"][..]),
         ("split_options", &["parallel_writes", "meetings"]),
-        ("decision_options", &["parallel_writes", "meetings"]),
     ] {
         if let Some(options) = top.get(key) {
             validate_options_object(options, allowed, key)?;
@@ -592,6 +610,10 @@ fn validate_meeting_fallbacks(fields: &Map<String, Value>, what: &str) -> Result
 
 /// The saved orchestration settings, or "off" with no seats when none was written yet.
 pub fn read_orchestration(root: &Path) -> Result<Value, String> {
+    read_orchestration_as(root, crate::PREVIEW)
+}
+
+pub(crate) fn read_orchestration_as(root: &Path, preview: bool) -> Result<Value, String> {
     let content = match fs::read(root.join(ORCHESTRATION_FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -601,6 +623,10 @@ pub fn read_orchestration(root: &Path) -> Result<Value, String> {
     };
     let mut document = serde_json::from_slice(&content)
         .map_err(|error| format!("{ORCHESTRATION_FILE} 损坏：{error}"))?;
+    // A preview build that finds this version never ran here reads what its first run would write.
+    if preview && !crate::seats::exists(root) {
+        crate::seats::migrate_orchestration(&mut document);
+    }
     crate::retired_providers::orchestration(&mut document);
     normalize_orchestration(&mut document)
         .and_then(|()| validate_orchestration(&document))

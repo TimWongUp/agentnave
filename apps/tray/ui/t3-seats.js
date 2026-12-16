@@ -1,7 +1,9 @@
 "use strict";
 {
   // Settings -> 编排 -> T3 Code (ADR-0121): the bosses T3 orchestration is on for, the T3 dispatch
-  // switch (following the active orchestration preset), random-candidates switch and T3 task seat cards. The T3 review roles sit on Settings ->
+  // switch (following the active orchestration preset) and T3 task seat cards. Who picks a seat and
+  // random picks within a tier follow the seat table's switches (ADR-0155); a random_candidates the
+  // file was saved with is kept as it is. The T3 review roles sit on Settings ->
   // 评审规则. All saved to t3-seats.json from the shared save bar; never writes T3 Code's own files.
 
   const S = AN.settings ||= {};
@@ -924,13 +926,6 @@
             type: "checkbox", id: "t3-enabled", className: "switch-input",
             dataset: { focusKey: "t3/enabled" }, checked: state.enabled, disabled: !canEnable,
             onChange: (e) => mutate((next) => { next.enabled = e.target.checked; }),
-          })),
-        el("div", { className: "s-row" },
-          el("label", { className: "s-label", htmlFor: "t3-random" }, L("同档候选随机选", "Pick randomly among a tier’s candidates")),
-          el("input", {
-            type: "checkbox", id: "t3-random", className: "switch-input",
-            dataset: { focusKey: "t3/random" }, checked: state.random_candidates,
-            onChange: (e) => mutate((next) => { next.random_candidates = e.target.checked; }),
           }))));
     const invalidSet = problemCids(state.cards);
     const seatRows = S.renderSeatRows(

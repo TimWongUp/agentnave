@@ -146,14 +146,49 @@ fn assemble_steps(
     out
 }
 
+/// Who picks the seats (ADR-0155): `decision` hands `seat="auto"` to the decision model, anything
+/// else is the boss picking by name.
+pub(super) fn picker(document: &Value) -> &'static str {
+    if document["picker"] == "decision" {
+        "decision"
+    } else {
+        "boss"
+    }
+}
+
+/// The assembly a mode's text follows: the split body ends in the sentence of whoever picks the
+/// seats, kept under `order.decision` for the decision model.
+fn order_key<'a>(document: &Value, mode: &'a str) -> &'a str {
+    if mode == "split" && picker(document) == "decision" {
+        "decision"
+    } else {
+        mode
+    }
+}
+
+/// The T3 sections of a mode by whoever picks the seats; None for a mode without them.
+pub(super) fn t3_key(document: &Value, mode: &str) -> Option<&'static str> {
+    let decision = picker(document) == "decision";
+    match mode {
+        "split" | "custom" if decision => Some("decision"),
+        "split" => Some("split"),
+        "custom" => Some("custom"),
+        _ => None,
+    }
+}
+
 pub(super) fn preset_text(document: &Value, mode: &str) -> Option<String> {
-    let steps = catalog()["order"].get(mode)?.as_array()?;
+    let steps = catalog()["order"]
+        .get(order_key(document, mode))?
+        .as_array()?;
     Some(assemble_steps(document, steps, true, false))
 }
 
 /// A preset's text with its dispatch split into "outside T3 Code" and the T3 sections in `suffix`.
 pub(super) fn preset_text_for_t3(document: &Value, mode: &str, suffix: &str) -> Option<String> {
-    let steps = catalog()["order"].get(mode)?.as_array()?;
+    let steps = catalog()["order"]
+        .get(order_key(document, mode))?
+        .as_array()?;
     let mut text = assemble_steps(document, steps, true, true);
     text.push_str(suffix);
     Some(text)
@@ -161,8 +196,51 @@ pub(super) fn preset_text_for_t3(document: &Value, mode: &str, suffix: &str) -> 
 
 /// The T3 sections a file gets in `mode` when a selected CLI reads it; None for the modes without a
 /// T3 mode or a file no selected CLI reads.
-pub(super) fn t3_additions(mode: &str, selected_reader: bool) -> Option<String> {
-    selected_reader.then(|| t3_suffix(mode)).flatten()
+pub(super) fn t3_additions(document: &Value, mode: &str, selected_reader: bool) -> Option<String> {
+    selected_reader
+        .then(|| t3_suffix(t3_key(document, mode)?))
+        .flatten()
+}
+
+/// The sentence a custom text gets for whoever picks the seats: our generated dispatch and T3
+/// sentences of the other picker are swapped for this one's; anything else stays as written.
+fn first_line(name: &str) -> &'static str {
+    section(name)
+        .trim_start_matches('\n')
+        .lines()
+        .next()
+        .unwrap_or_else(|| panic!("{name} line"))
+}
+
+/// The sentences that differ by picker, boss's and the decision model's in pairs: the dispatch
+/// sentence, then the T3 one.
+fn picker_pairs() -> [(&'static str, &'static str); 2] {
+    [
+        (
+            first_line("dispatch_split"),
+            first_line("dispatch_decision"),
+        ),
+        (first_line("t3_pick_boss"), first_line("t3_pick_decision")),
+    ]
+}
+
+/// The same pairs for the page, which swaps them in the custom text as it is typed.
+fn picker_lines() -> Value {
+    let pairs = picker_pairs();
+    json!({"boss": pairs.map(|(boss, _)| boss), "decision": pairs.map(|(_, decision)| decision)})
+}
+
+pub(super) fn swap_picker(text: &str, picker: &str) -> String {
+    let mut text = text.to_owned();
+    for (boss, decision) in picker_pairs() {
+        let (old, new) = if picker == "decision" {
+            (boss, decision)
+        } else {
+            (decision, boss)
+        };
+        text = text.replace(old, new);
+    }
+    text
 }
 
 /// The provider names of the CLIs T3 orchestration is on for, in `T3_BOSSES` order.
@@ -179,6 +257,11 @@ fn t3_reader_names(readers: &[&str]) -> String {
 /// The block of a boss that is on in T3 Code but off outside it: the shared rules limited to the
 /// selected `readers` in T3 Code, then the T3 sections.
 pub(super) fn t3_only_text(document: &Value, readers: &[&str]) -> String {
+    let dispatch = if picker(document) == "decision" {
+        "dispatch_decision"
+    } else {
+        "dispatch"
+    };
     let only = &catalog()["t3_only"];
     let steps_of = |key: &str| -> Vec<Value> {
         only[key]
@@ -197,7 +280,7 @@ pub(super) fn t3_only_text(document: &Value, readers: &[&str]) -> String {
                 .replace("{names}", &t3_reader_names(readers)),
         );
     }
-    for step in steps_of("dispatch") {
+    for step in steps_of(dispatch) {
         text.push_str(section(step.as_str().expect("t3_only step string")));
     }
     text
@@ -253,7 +336,8 @@ pub(super) fn presets_payload(document: &Value) -> Value {
         .collect();
     json!({"meetings": super::text_of(document, "meetings"),
         "split": super::text_of(document, "split"),
-        "decision": super::text_of(document, "decision"),
+        "picker": picker(document),
+        "picker_lines": picker_lines(),
         "meeting": meeting_line(document),
         "meetings_parts": {"head": section("meetings_only_head"), "tail": section("meetings_only_tail"), "meetings_asked": section("meetings_when_asked"), "meetings_own": section("meetings_on_tradeoffs")},
         "meeting_parts": {"default_count": default_count, "separator": str_at(md, "separator"),

@@ -1,0 +1,201 @@
+//! decision-model.json and decision-keys.json (ADR-0123, ADR-0149, ADR-0155): the decision model's
+//! platform, model and address, and each platform's API key. The settings page sets the model up
+//! front, whoever picks the seats; the scorer and memory classification use it too. Only the App
+//! writes these files; the Python service reads them on every call. The checks here mirror the
+//! service's, so a file this module writes is one the service accepts.
+//!
+//! The older decision-seats.json is read once, when the App first runs this version, to copy its
+//! decision model here; it is never written (ADR-0155 §6).
+
+mod keys;
+mod models;
+
+use crate::data_files::write_atomic;
+use crate::orchestration_roles::object;
+use serde_json::{Map, Value, json};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::Path;
+
+pub(crate) use keys::{key_previews, keys_state, no_keys, save_key};
+use models::{Address, Model, Source, source};
+pub(crate) use models::{fetch_models, has_source, providers};
+
+pub(crate) const FILE: &str = "decision-model.json";
+/// The file an older App kept the decision model in, with the seats it recommended from.
+pub(crate) const LEGACY_FILE: &str = "decision-seats.json";
+/// The fields this file holds besides `version`; the older file held the same three.
+pub(crate) const FIELDS: [&str; 3] = ["decision_provider", "decision_model", "decision_base_url"];
+
+/// The address of a source that takes one, as it is saved; the checks are those of the summary
+/// service's custom address.
+fn normalize_address(address: &str) -> Result<String, String> {
+    let address = address.trim();
+    if address.chars().count() > 512 {
+        return Err("决策模型 API 地址过长".into());
+    }
+    crate::endpoint::normalize_endpoint(address, "决策模型 API")
+}
+
+/// The source the file names, the default one while it names none.
+fn source_of(top: &Map<String, Value>) -> Result<&'static Source, String> {
+    let id = match top.get("decision_provider") {
+        None => models::DEFAULT_SOURCE,
+        Some(Value::String(id)) => id,
+        Some(_) => return Err("决策来源必须为字符串".into()),
+    };
+    source(id).ok_or_else(|| "决策来源不受支持".into())
+}
+
+fn validate_source(top: &Map<String, Value>) -> Result<(), String> {
+    let source = source_of(top)?;
+    let address = match top.get("decision_base_url") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(address)) => address.as_str(),
+        Some(_) => return Err("decision_base_url 必须为字符串".into()),
+    };
+    match source.address {
+        Address::None if !address.trim().is_empty() => {
+            return Err(format!("{} 不使用自定义 API 地址", source.id));
+        }
+        Address::Required => drop(normalize_address(address)?),
+        _ => {}
+    }
+    let model = match top.get("decision_model") {
+        None => None,
+        Some(Value::String(model)) => Some(model.trim()),
+        Some(_) => return Err("决策模型必须为字符串".into()),
+    };
+    match (&source.model, model) {
+        (Model::Fixed(fixed), Some(model)) if model != *fixed => Err("决策模型不受支持".into()),
+        (Model::Free, None) => Err("请填写决策模型".into()),
+        (_, Some(model)) if !models::valid_model_id(model) => {
+            Err("决策模型需为 1 到 200 个可见 ASCII 字符".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// decision-model.json: `{"version": 1, "decision_provider"?: "gemini" | "openai" | "typesafe" |
+/// "openrouter" | "custom" | "perplexity", "decision_model"?, "decision_base_url"?: only for
+/// "custom"}`.
+pub fn validate(document: &Value) -> Result<(), String> {
+    let top = object(document, FILE)?;
+    if let Some(key) = top
+        .keys()
+        .find(|key| key.as_str() != "version" && !FIELDS.contains(&key.as_str()))
+    {
+        return Err(format!("{FILE} 含未知字段 {key}"));
+    }
+    if document["version"].as_u64() != Some(1) {
+        return Err(format!("{FILE} 的 version 必须为 1"));
+    }
+    validate_source(top)
+}
+
+/// The document as the page sends it, made ready to save: the source's own model named when the
+/// page names none, the address as the service reads it, and the default source left implicit.
+pub fn normalize(document: &mut Value) {
+    // Anything but an object is left as it is, for `validate` to refuse.
+    let Some(top) = document.as_object_mut() else {
+        return;
+    };
+    // A source that is not one is left for `validate` too.
+    let Ok(source) = source_of(top) else {
+        return;
+    };
+    if let Some(model) = top.get("decision_model").and_then(Value::as_str) {
+        top.insert("decision_model".into(), json!(model.trim()));
+    }
+    if let Some(default) = source.default_model() {
+        top.entry("decision_model").or_insert(json!(default));
+    }
+    if source.id == models::DEFAULT_SOURCE {
+        top.remove("decision_provider");
+        if top
+            .get("decision_base_url")
+            .and_then(Value::as_str)
+            .is_some_and(|address| address.trim().is_empty())
+        {
+            top.remove("decision_base_url");
+        }
+    } else if let Some(address) = top.get("decision_base_url").and_then(Value::as_str) {
+        // The address as it is saved when it is a good one; a bad one is left for `validate`.
+        match normalize_address(address) {
+            Ok(address) => top.insert("decision_base_url".into(), json!(address)),
+            Err(_) if address.trim().is_empty() => top.remove("decision_base_url"),
+            Err(_) => None,
+        };
+    }
+}
+
+/// A source the service no longer offers reads with its name only, which the page shows as no
+/// source chosen; saving it is still refused (ADR-0149). Returns its name.
+fn take_retired(document: &mut Value) -> Option<String> {
+    let top = document.as_object_mut()?;
+    let id = top.get("decision_provider")?.as_str()?.to_owned();
+    crate::retired_providers::RETIRED_DECISION_SOURCES
+        .contains(&id.as_str())
+        .then(|| {
+            for field in FIELDS {
+                top.remove(field);
+            }
+            id
+        })
+}
+
+fn read_file(root: &Path) -> Result<Option<Value>, String> {
+    let content = match fs::read(root.join(FILE)) {
+        Ok(content) => content,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
+    };
+    let mut document =
+        serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
+    let retired = take_retired(&mut document);
+    validate(&document).map_err(|error| format!("{FILE} 格式错误：{error}"))?;
+    if let Some(id) = retired {
+        document["decision_provider"] = json!(id);
+    }
+    Ok(Some(document))
+}
+
+/// None while no decision model is set up. A preview build that finds this version never ran
+/// here reads what the first run would copy, without writing it.
+pub fn read(root: &Path) -> Result<Option<Value>, String> {
+    read_as(root, crate::PREVIEW)
+}
+
+pub(crate) fn read_as(root: &Path, preview: bool) -> Result<Option<Value>, String> {
+    let document = read_file(root)?;
+    if document.is_none() && preview && !crate::seats::exists(root) {
+        return Ok(legacy(root));
+    }
+    Ok(document)
+}
+
+pub fn save(root: &Path, document: &Value) -> Result<(), String> {
+    validate(document)?;
+    write_atomic(root, FILE, document)
+}
+
+/// The decision model decision-seats.json names, as decision-model.json would hold it; None when
+/// that file is missing, unreadable, names none, or names one this version would refuse (a
+/// removed source among them).
+pub(crate) fn legacy(root: &Path) -> Option<Value> {
+    let content = fs::read(root.join(LEGACY_FILE)).ok()?;
+    let old: Value = serde_json::from_slice(&content).ok()?;
+    let old = old.as_object()?;
+    let mut document = json!({"version": 1});
+    let mut named = false;
+    for field in FIELDS {
+        if let Some(value) = old.get(field).filter(|value| !value.is_null()) {
+            document[field] = value.clone();
+            named = true;
+        }
+    }
+    (named && validate(&document).is_ok()).then_some(document)
+}
+
+#[cfg(test)]
+mod tests;

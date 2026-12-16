@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const PRESETS: [&str; 5] = ["off", "meetings", "split", "decision", "custom"];
+pub const PRESETS: [&str; 4] = ["off", "meetings", "split", "custom"];
 const START: &str = "<!-- AGENTNAVE:START -->";
 const END: &str = "<!-- AGENTNAVE:END -->";
 pub const MEMORY_START: &str = "<!-- AGENTNAVE:MEMORY:START -->";
@@ -47,9 +47,12 @@ fn mode_of<'a>(document: &'a Value, group: &[&App]) -> &'a str {
 }
 
 /// The saved Custom text with our retired generated sentences in their current wording, as the
-/// settings page shows and edits it, so what it shows is what the rules files get.
-pub fn migrate_custom(document: &mut Value) {
-    let migrated = document["custom"].as_str().map(roles::migrate_legacy);
+/// settings page shows and edits it, so what it shows is what the rules files get: the dispatch
+/// sentence is the one of `picker`, whoever picks the seats.
+pub fn migrate_custom(document: &mut Value, picker: &str) {
+    let migrated = document["custom"]
+        .as_str()
+        .map(|text| catalog::swap_picker(&roles::migrate_legacy(text), picker));
     if let Some(text) = migrated {
         document["custom"] = text.into();
     }
@@ -70,7 +73,8 @@ fn text_of(document: &Value, mode: &str) -> Option<String> {
     let image = catalog::section("image_generation");
     let image_line = image.trim_start_matches('\n');
     // Strip our generated line (including migrated legacy wording) if copied into custom before clearing.
-    let without_image: String = roles::migrate_legacy(&text)
+    let migrated = catalog::swap_picker(&roles::migrate_legacy(&text), catalog::picker(document));
+    let without_image: String = migrated
         .split_inclusive('\n')
         .filter(|line| line.trim_end_matches(['\r', '\n']) != image_line)
         .collect();
@@ -340,6 +344,12 @@ pub(super) fn selects_t3(boss: &str, document: &Value, t3: &Value) -> bool {
     }
 }
 
+/// The orchestration settings as the rules state them: the seats and the picker of seats.json in
+/// place of orchestration.json's own seat fields, and the meeting seats of registered accounts.
+pub(crate) fn rules_document(document: &Value, data: &Path) -> Value {
+    with_registered_meeting_accounts(&crate::seats::with_seats(document, data), data)
+}
+
 /// The orchestration settings as the rules state them: any meeting choice whose account is no
 /// longer registered is skipped; remaining fallbacks promote into primary, or the seat is left to boss.
 pub(crate) fn with_registered_meeting_accounts(document: &Value, data: &Path) -> Value {
@@ -450,7 +460,7 @@ fn wanted(
                     readers.push(app.id);
                 }
             }
-            let text = match catalog::t3_additions(mode, !readers.is_empty()) {
+            let text = match catalog::t3_additions(&scoped, mode, !readers.is_empty()) {
                 Some(suffix) => match catalog::preset_text_for_t3(&scoped, mode, &suffix) {
                     Some(text) => (!text.is_empty()).then_some(text),
                     None => text_of(&scoped, mode).map(|text| append_custom_t3(text, &suffix)),
@@ -488,9 +498,9 @@ fn apply_reader_clauses(text: String, codex_reader: bool) -> String {
 
 fn append_custom_t3(mut text: String, suffix: &str) -> String {
     // A complete copied preset already has a T3 section after migration.
-    if ["split", "decision"]
+    if ["split", "decision", "custom"]
         .iter()
-        .any(|mode| catalog::t3_suffix(mode).is_some_and(|known| text.contains(known.trim())))
+        .any(|key| catalog::t3_suffix(key).is_some_and(|known| text.contains(known.trim())))
     {
         return text;
     }
@@ -973,3 +983,17 @@ pub fn open(apps: &[App], home: &Path, path: &str) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests;
+
+/// What tests elsewhere check the rules files for.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    /// The first line of a generated section: the sentence a picker's dispatch starts with.
+    pub(crate) fn dispatch_line(name: &str) -> String {
+        super::catalog::section(name)
+            .trim_start_matches('\n')
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+}

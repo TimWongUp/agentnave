@@ -254,7 +254,8 @@
         checks: "\n- （示例）评审与验收。",
         meetings_asked: "\n- 只在用户要求时开会。", meetings_own: "\n- boss 可以主动开会。", tail: "\n- （示例）按固定工位派发。",
       },
-      decision: "## AgentNave 编排偏好\n\n- （示例）决策模型的规则",
+      picker: "boss",
+      picker_lines: { boss: ["- （示例）按固定工位派发。", "- （示例）T3 里按工位派发。"], decision: ["- （示例）由决策模型选工位。", "- （示例）T3 里由决策模型选工位。"] },
       decision_parts: {
         base: "## AgentNave 编排偏好\n\n- （示例）决策模型的规则", parallel_writes_asked: "\n- 并行写入须用户本人指明。", parallel_writes_own: "\n- 并行写入由 boss 判断。",
         checks: "\n- （示例）评审与验收。",
@@ -1518,7 +1519,8 @@ All checks passed!
     return chars.length >= 16 ? `${chars.slice(0, 4).join("")}…${chars.slice(-4).join("")}` : chars.length >= 8 ? `••••${chars.slice(-4).join("")}` : chars.length ? "••••" : "";
   };
   const mockDecision = {
-    document: null, error: null, key_set: false, key_error: null,
+    document: { version: 1, picker: "boss", random_candidates: false, enabled_roles: ["explorer", "worker", "worker_frontend"], seats: [] },
+    error: null, model: null, model_error: null, key_set: false, key_error: null,
     keys: { gemini: false, openai: false, typesafe: false, openrouter: false, perplexity: false, custom: false },
     key_previews: {},
     providers: [
@@ -1669,7 +1671,7 @@ All checks passed!
     if (path === "/app/provider-health") return { providers: structuredClone(mockHealth), accounts: Object.fromEntries(mockAccounts.map((a) => [a.id, a.label])) };
     if (path.split("?")[0] === "/settings/members") return structuredClone(mockMembersData);
     if (path === "/app/orchestration") return structuredClone(mockOrchestration);
-    if (path === "/app/decision-seats") return { ...structuredClone(mockDecision), key_set: mockDecision.keys[mockDecision.document?.decision_provider || "gemini"] === true };
+    if (path === "/app/seats") return { ...structuredClone(mockDecision), key_set: mockDecision.keys[mockDecision.model?.decision_provider || "gemini"] === true };
     if (path === "/app/t3-seats") return { document: null, error: null, t3: { detected: false, instances: [] } };
     if (path === "/app/review-slots") return structuredClone(mockReviewSlots);
     if (path.split("?")[0] === "/app/decision-models") {
@@ -1807,7 +1809,11 @@ All checks passed!
     if (path === "/app/review") { mockMembersData.review = structuredClone(body); return { saved: true }; }
     if (path === "/app/review-slots") { mockReviewSlots.document = structuredClone(body); return { saved: true }; }
     if (path === "/app/permissions") { mockMembersData.permissions = structuredClone(body); return { saved: true }; }
-    if (path === "/app/decision-seats") { mockDecision.document = structuredClone(body); return { saved: true }; }
+    if (path === "/app/seats") {
+      if (body.seats) mockDecision.document = structuredClone(body.seats);
+      if (body.model) mockDecision.model = structuredClone(body.model);
+      return { saved: true, failures: [], files: structuredClone(mockOrchestration.files || []), bosses: structuredClone(mockOrchestration.bosses || []) };
+    }
     if (path === "/app/decision-key") {
       const provider = body.provider || "gemini";
       mockDecision.keys[provider] = Boolean(body.key);

@@ -868,14 +868,33 @@ fn seat_option(id: &str, label: Option<&str>, seat: &Value) -> Value {
     })
 }
 
+/// A seat table entry's name: a group card's group name and difficulty, a custom card's role.
+fn seat_label(seat: &Value) -> Option<String> {
+    let role = seat["role"].as_str()?;
+    let kind = seat["kind"].as_str().unwrap_or_default();
+    if crate::orchestration_roles::group_access(kind).is_none() {
+        return Some(role.to_owned());
+    }
+    let name = crate::orchestration_roles::catalog()
+        .as_array()?
+        .iter()
+        .find(|entry| entry["group"] == kind)
+        .and_then(|entry| entry["name_zh"].as_str())
+        .unwrap_or(role);
+    Some(match seat["difficulty"].as_str() {
+        Some(difficulty) => format!("{name} · {difficulty}"),
+        None => name.to_owned(),
+    })
+}
+
 /// Configured local AGN seats that can run a specialist memory import (non-image, non-auto,
 /// with at least one clean-environment-capable provider in primary or fallbacks).
 ///
-/// Lookup order matches `tray_private_client()` strictly:
-/// `decision-seats.json` -> `orchestration.json` -> `review-slots.json` (with legacy `review.json`
-/// fallback), using each file's existing compatible reader & normalizer (legacy `parallel`,
-/// retired providers, etc.). First source wins on identical IDs — never falls through to a later
-/// source when an earlier source claims the same ID with an ineligible seat.
+/// Lookup order matches `tray_private_client()` strictly: the seats `seats.json` offers (custom
+/// cards and the groups turned on; ADR-0155) -> `review-slots.json` (with legacy `review.json`
+/// fallback), using each file's existing compatible reader & normalizer (retired providers, etc.).
+/// First source wins on identical IDs — never falls through to a later source when an earlier
+/// source claims the same ID with an ineligible seat.
 pub(crate) fn collect_import_seats(root: &Path) -> Vec<Value> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -893,48 +912,12 @@ pub(crate) fn collect_import_seats(root: &Path) -> Vec<Value> {
         }
     };
 
-    if let Ok(Some(doc)) = crate::decision_seats::read(root)
-        && let Some(seats) = doc["seats"].as_array()
-    {
-        for seat in seats {
+    if let Ok(doc) = crate::seats::read(root) {
+        for seat in crate::seats::offered(&doc) {
             let is_image = seat["kind"].as_str() == Some(crate::orchestration_roles::IMAGE_KIND);
             if let Some(id) = seat["id"].as_str() {
-                consider(id, seat["role"].as_str(), seat, is_image);
-            }
-        }
-    }
-
-    if let Ok(doc) = crate::members::read_orchestration(root)
-        && let Some(catalog) = crate::orchestration_roles::catalog().as_array()
-    {
-        let enabled: Option<std::collections::HashSet<&str>> = doc
-            .get("enabled_roles")
-            .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_str).collect());
-        for role in catalog {
-            let Some(group) = role["group"].as_str() else {
-                continue;
-            };
-            let is_enabled = match &enabled {
-                Some(set) => set.contains(group),
-                None => role["legacy_enabled"].as_bool().unwrap_or(false),
-            };
-            if !is_enabled {
-                continue;
-            }
-            let Some(prefix) = role["seat_prefix"].as_str() else {
-                continue;
-            };
-            let Some(group_seats) = doc.get(group).and_then(Value::as_object) else {
-                continue;
-            };
-            let group_name = role["name_zh"].as_str().unwrap_or(group);
-            for diff in crate::orchestration_roles::DIFFICULTIES {
-                if let Some(seat) = group_seats.get(diff) {
-                    let id = format!("{prefix}-{diff}");
-                    let label = format!("{group_name} · {diff}");
-                    consider(&id, Some(&label), seat, false);
-                }
+                let label = seat_label(seat);
+                consider(id, label.as_deref(), seat, is_image);
             }
         }
     }

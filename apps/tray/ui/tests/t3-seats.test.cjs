@@ -153,8 +153,8 @@ function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, r
         }),
       };
     }
-    if (url === "/app/decision-seats" && !options.method) {
-      return { ok: true, json: async () => structuredClone(decisionState || { document: null, error: null, key_set: false, key_error: null }) };
+    if (url === "/app/seats" && !options.method) {
+      return { ok: true, json: async () => structuredClone(decisionState || { document: { version: 1 }, error: null, model: null, key_set: false, key_error: null }) };
     }
     return { ok: true, json: async () => ({ saved: true, files: [], bosses: [] }) };
   };
@@ -199,7 +199,7 @@ function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, r
     run(readFileSync(`${__dirname}/../${file}`, "utf8"));
     if (context.AN.settings) mirrorSettings(context);
   };
-  for (const file of ["provider-health.js", "settings-state.js", "member-models.js", "seat-rows.js", "advanced.js", "decision-seats.js", "t3-seats-image.js", "t3-seats.js"]) {
+  for (const file of ["provider-health.js", "settings-state.js", "member-models.js", "seat-rows.js", "advanced.js", "seats.js", "t3-seats-image.js", "t3-seats.js"]) {
     load(file);
   }
   run(`
@@ -295,10 +295,12 @@ test("opens blank the first time: the general and image seats with nothing set, 
     reviewSeats: { "review-main": { provider: "codex", model: "gpt-6.2-astra" } },
   });
   h.run("bindAdvanced()");
-  await h.run("window.AgentNaveDecisionSeats.load()");
+  await h.run("window.AgentNaveSeats.load()");
   await h.t3((t) => t.load());
   assert.equal(h.t3((t) => t.changed()), false);
   assert.deepEqual(h.doc(), { version: 1, enabled: false, random_candidates: false, seats: [], review: {} });
+  // The T3 page has no random switch of its own: the seat table's applies.
+  assert.equal(h.find("t3/random"), null);
   assert.equal(h.seatRows().length, 3);
   assert.ok(["通用探索", "通用执行", "生图工位"].every((name) => h.rowNamed(name)));
   assert.equal(h.ownRows().length, 0, "fixed seats cannot be deleted");
@@ -323,19 +325,21 @@ test("opens blank the first time: the general and image seats with nothing set, 
   assert.equal(h.t3((t) => t.changed()), false);
 });
 
-test("the decision source shared with T3 comes back as saved and does not make T3 or the page dirty", async () => {
-  const written = { version: 1, decision_provider: "openrouter", decision_model: "liquid/d1.2", seats: [] };
+test("the decision model and the seat table come back as saved and do not make T3 or the page dirty", async () => {
+  const table = { version: 1, picker: "decision", random_candidates: true, enabled_roles: ["explorer"], seats: [] };
+  const model = { version: 1, decision_provider: "openrouter", decision_model: "liquid/d1.2" };
   const h = makeHarness({
     t3State: { document: null, error: null, t3: SAMPLE_T3 },
-    decisionState: { document: written, error: null, key_set: false, keys: { gemini: false }, key_error: null, providers: [
+    decisionState: { document: table, model, error: null, key_set: false, keys: { gemini: false }, key_error: null, providers: [
       { id: "gemini", name_zh: "Google Gemini", name_en: "Google Gemini", key: "required", fixed_model: false, default_model: "gemini-decision-2", models: ["gemini-decision-2", "gemini-decision-1"], catalog: false, custom_url: false },
       { id: "openrouter", name_zh: "OpenRouter", name_en: "OpenRouter", key: "required", fixed_model: false, default_model: "liquid/d1.2-ultra", models: [], catalog: true, custom_url: false },
     ] },
   });
-  await h.run("window.AgentNaveDecisionSeats.load()");
+  await h.run("window.AgentNaveSeats.load()");
   await h.t3((t) => t.load());
-  assert.deepEqual(JSON.parse(h.run("JSON.stringify(window.AgentNaveDecisionSeats.document())")), written);
-  assert.equal(h.run("window.AgentNaveDecisionSeats.changed()"), false);
+  assert.deepEqual(JSON.parse(h.run("JSON.stringify(window.AgentNaveSeats.document())")), table);
+  assert.deepEqual(JSON.parse(h.run("JSON.stringify(window.AgentNaveSeats.modelDocument())")), model);
+  assert.equal(h.run("window.AgentNaveSeats.changed()"), false);
   assert.equal(h.t3((t) => t.changed()), false);
 });
 
@@ -586,6 +590,7 @@ test("saves and discards via the shared orchestration save bar, updates rule fil
     orchestrationDoc: { version: 1, preset: "split" },
   });
   h.run("bindAdvanced()");
+  await h.run("window.AgentNaveSeats.load()");
   await h.t3((t) => t.load());
   // No separate rule fold inside T3 section; unified orchestration-text-fold shows mode full text.
   const hasT3RuleFold = () => h.section().children.some((c) => c.children?.[1]?.className === "s-card is-pre");
@@ -603,12 +608,14 @@ test("saves and discards via the shared orchestration save bar, updates rule fil
   assert.equal(hasT3RuleFold(), false);
   assert.equal(h.run('$("orchestration-text").textContent'), "split-rule\n- T3-BOSS");
 
-  // Decision mode uses decision T3 suffix; custom seeds editor without T3 suffix and shows T3 suffix in fold.
-  h.run('viewMode("decision")');
-  assert.equal(h.run('$("orchestration-text").textContent'), "decision-rule\n- T3-DECISION");
+  // T3 follows who picks the seats: the decision model's T3 sentence in split work and custom text.
+  h.run('window.AgentNaveSeats.setPicker("decision")');
+  assert.equal(h.run('$("orchestration-text").textContent'), "split-rule\n- T3-DECISION");
   h.run('viewMode("custom")');
-  assert.equal(h.run('$("custom-text").value'), "decision-rule");
+  assert.equal(h.run('$("custom-text").value'), "split-rule");
   assert.equal(h.run('$("orchestration-text-fold").hidden'), false);
+  assert.equal(h.run('$("orchestration-text").textContent'), "- T3-DECISION");
+  h.run('window.AgentNaveSeats.setPicker("boss")');
   assert.equal(h.run('$("orchestration-text").textContent'), "- T3-BOSS");
 
   // Meetings and off never append T3 text.
@@ -626,15 +633,15 @@ test("saves and discards via the shared orchestration save bar, updates rule fil
   h.run('viewMode("split")');
   assert.equal(h.run('$("orchestration-text").textContent'), "split-rule");
 
-  // Toggle enabled + random on and save.
+  // Toggle enabled on and save; the T3 file keeps its own random_candidates as saved.
   h.find("t3/enabled").listeners.change({ target: { checked: true } });
-  h.find("t3/random").listeners.change({ target: { checked: true } });
+  assert.equal(h.find("t3/random"), null);
   await h.run('$("advanced-save").listeners.click()');
 
   const postCall = h.calls.find((c) => c.url === "/app/t3-seats" && c.method === "POST");
   assert.ok(postCall);
   assert.equal(postCall.body.enabled, true);
-  assert.equal(postCall.body.random_candidates, true);
+  assert.equal(postCall.body.random_candidates, false);
   assert.equal(h.t3((t) => t.changed()), false);
   assert.equal(h.run('$("advanced-feedback").textContent'), "设置已保存");
   assert.equal(h.run("orchestration.files[0].current"), true);
@@ -1129,26 +1136,25 @@ test("collapsed T3 seat rows surface bad and partial candidate health badges, di
   assert.equal(h.find(`t3/${customCid}/status`), null);
 });
 
-test("collapsed general decision seat rows surface status badges when a CLI is disabled or model is unlisted", async () => {
-  const decisionDoc = {
+test("collapsed custom seat rows surface status badges when a CLI is disabled or model is unlisted", async () => {
+  const table = {
     version: 1,
-    source: { provider: "deepseek", model: "deepseek-chat" },
     seats: [
-      { id: "s1", kind: "worker", role: "通用执行", description: "改代码", access: "write", difficulty: "easy", provider: "codex", model: "missing-model" },
+      { id: "s-1", kind: "custom", role: "迁移", description: "改代码", access: "write", difficulty: "easy", provider: "codex", model: "missing-model" },
     ],
   };
   const h = makeHarness({
     t3State: { document: null, error: null, t3: { detected: false, instances: [] } },
-    decisionState: { document: decisionDoc, error: null, key_set: true, key_error: null },
+    decisionState: { document: table, error: null, key_set: true, key_error: null },
   });
   h.run('AN.settings.detected.codex = { ok: true, models: ["gpt-6.2-sol"] };');
-  await h.run("window.AgentNaveDecisionSeats.load()");
-  const panel = h.run("window.AgentNaveDecisionSeats.panel()");
-  const rows = panel.children.flatMap((g) => (g.className?.includes("decision-seat-list") ? g.children[0].children : []));
+  await h.run("window.AgentNaveSeats.load()");
+  const section = h.run("window.AgentNaveSeats.customSection()");
+  const rows = section.children.find((child) => child?.className?.includes("seat-rows-card")).children;
   assert.equal(rows.length, 1);
   const cid = rows[0].dataset.cid;
   const serialized = JSON.stringify(rows[0]);
-  assert.ok(serialized.includes(`decision/${cid}/status`));
+  assert.ok(serialized.includes(`seats/${cid}/status`));
   assert.ok(serialized.includes("不可用"));
 });
 

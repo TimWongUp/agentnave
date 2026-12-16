@@ -506,7 +506,7 @@ impl Hosts {
         } else {
             self.connected_rule_apps()
         };
-        let document = crate::rules::with_registered_meeting_accounts(document, &self.context.data);
+        let document = crate::rules::rules_document(document, &self.context.data);
         let (saved_apps, l0) = if self.uninstalling {
             (json!({}), None)
         } else {

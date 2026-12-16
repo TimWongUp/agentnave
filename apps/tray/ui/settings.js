@@ -36,7 +36,7 @@
     S.dirty = false;
     S.discardMembersDraft?.();
     window.AgentNaveVoiceSettings?.discardDrafts?.();
-    window.AgentNaveDecisionSeats?.discardKeyDraft?.();
+    window.AgentNaveSeats?.discardKeyDraft?.();
     window.AgentNaveBotsSettings?.discardDrafts?.();
     discardAdvanced();
   }
@@ -102,7 +102,7 @@
     // The confirmation sits in the save bar of the page holding the edits when advanced changes exist.
     if (S.advancedChanges().length > 0) {
       const tab = ["orchestration", "advanced"].includes(S.currentTab) ? S.currentTab
-        : (S.orchestrationChanged() || window.AgentNaveDecisionSeats?.changed() || window.AgentNaveT3Seats?.seatsChanged()) ? "orchestration" : "advanced";
+        : (S.orchestrationChanged() || window.AgentNaveSeats?.changed() || window.AgentNaveT3Seats?.seatsChanged()) ? "orchestration" : "advanced";
       if (S.currentTab !== tab) {
         setTab(tab);
         history.replaceState(null, "", `#${tab}`);

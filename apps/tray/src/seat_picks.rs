@@ -43,16 +43,10 @@ pub(crate) fn request(reader: &Reader, method: &str, path: &str) -> Response {
     Response::json(&value)
 }
 
-/// Whether any boss dispatches by the decision model: the default preset or one boss's own mode is
-/// `decision`. The menu bar panel shows the decision model's strip only then (ADR-0150 §5).
+/// Whether the decision model picks the seats (seats.json `picker`): the menu bar panel shows the
+/// decision model's strip only then (ADR-0150 §5, ADR-0155 §7).
 fn decision_mode(root: &Path) -> bool {
-    let Ok(document) = crate::members::read_orchestration(root) else {
-        return false;
-    };
-    document["preset"] == "decision"
-        || document["apps"]
-            .as_object()
-            .is_some_and(|apps| apps.values().any(|mode| mode == "decision"))
+    crate::seats::decision_picks(root)
 }
 
 /// What the day files look like: their names, sizes and change times. Lines are only appended,

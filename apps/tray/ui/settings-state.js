@@ -755,7 +755,7 @@
 
   const unsaved = () => dirty || S.advancedChanges().length > 0
     || Boolean(window.AgentNaveVoiceSettings?.hasDrafts?.())
-    || Boolean(window.AgentNaveDecisionSeats?.hasKeyDraft?.())
+    || Boolean(window.AgentNaveSeats?.hasKeyDraft?.())
     || Boolean(window.AgentNaveBotsSettings?.hasDrafts?.());
 
   // Switch tabs

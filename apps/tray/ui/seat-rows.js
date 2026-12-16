@@ -54,7 +54,7 @@
     const isOrchT3 = showOrch && orchestrationScope() === "t3";
     const isRevT3 = show && orchestrationScope() === "t3";
 
-    const orchGeneralDirty = Boolean(S.orchestrationChanged?.() || window.AgentNaveDecisionSeats?.changed?.());
+    const orchGeneralDirty = Boolean(S.orchestrationChanged?.() || window.AgentNaveSeats?.changed?.());
     const orchT3Dirty = Boolean(window.AgentNaveT3Seats?.seatsChanged?.());
     renderScopeBox($("orchestration-scope"), "orchestration", orchGeneralDirty, orchT3Dirty, showOrch);
     const orchGeneral = $("orchestration-general");

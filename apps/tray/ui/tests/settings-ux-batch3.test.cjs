@@ -446,7 +446,7 @@ test("scorer-settings renders default source (only configured keys) and allowed 
       L: (zh) => zh,
       load: async (path) => {
         if (path === "/app/settings") return { settings: { version: 1, scorer: { ...scorer, allowed_dirs: [...scorer.allowed_dirs] } }, error: null };
-        if (path === "/app/decision-seats") return { providers, keys: { ...keys } };
+        if (path === "/app/seats") return { providers, keys: { ...keys } };
         return {};
       },
       post: async (path, body) => {
@@ -536,7 +536,7 @@ test("scorer-settings shows scorer_error when only scorer is broken and remains 
           error: null,
           scorer_error: "settings.json 格式错误：scorer.default_source 必须为 null 或在用的决策来源名",
         };
-        if (path === "/app/decision-seats") return {
+        if (path === "/app/seats") return {
           providers: [{ id: "gemini", name_zh: "Google Gemini", name_en: "Google Gemini" }],
           keys: { gemini: true },
         };
