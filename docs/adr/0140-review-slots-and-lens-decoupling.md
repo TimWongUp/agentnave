@@ -9,6 +9,7 @@
   - [ADR-0121](0121-t3-code-orchestration.md) 第 3、4 节中 T3 评审角色存于 `t3-seats.json.review` 并按 9 个固定角色名匹配的条款（T3 评审槽位改存 `review-slots.json`，由 `recommend_seat(seat="review-*")` 统一解析，仍不参与随机抽选）。
 - 沿用：[ADR-0089](0089-seat-fallback-order.md) 的有序备选顺位、[ADR-0093](0093-decision-seat-random-candidates.md) 排除评审工位随机抽选、[ADR-0117](0117-private-dispatch-without-skill.md) 将派发与回执细则归还工具描述与回执、[ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 的可证伪假设与按项收口、[ADR-0138](0138-t3-seats-are-per-machine.md) 的 T3 工位按本机生效边界。
 - 2026-12-04 修订：按 [ADR-0117](0117-private-dispatch-without-skill.md) 更新派发参数位置。
+- 2026-12-16 修订：第 3 节按当前配置判断，主动清空主审与首次未配置同样处理。服务不追踪配置历史。
 
 ## 背景
 
@@ -48,7 +49,7 @@ ADR-0030 在 App、服务与 Skill 多端硬编码了 8 个（后增至 9 个）
 ### 3. 继承边界与两端一致的降级底线
 
 - 仅**未配置**的 `review-quick` 与 `review-verify` 继承 `review-main`；**已显式配置**的槽位当其全部候选冷却或不可用时，不静默回退到其他槽位或替换模型，而是报告不可用原因、可靠恢复时间及推荐替代并停下交用户确认。
-- 当 `review-main` **从未配置过**时，服务返回明确区分于「已配置但不可用」的未配置状态，允许 Skill 按既有规则从本机可用组员或 T3 模型列表自动选一个尽量异构于作者的模型并在记录中注明 `来源：自动`；一旦 `review-main` 已配置但候选全不可用，同样停下报阻塞交用户确认。
+- 服务明确返回 `not_configured` 表明 `review-main` 当前未配置时，允许 Skill 从本机可用组员或 T3 模型列表自动选择，优先与实现者不同系列的模型，记录注明 `来源：自动`。配置损坏或已配置但候选全部不可用时，停止并报告阻塞，交用户确认。
 - 统一非 T3 与 T3 的独立评审底线：快审及以上深度缺少任何可用独立评审工位时一律报阻塞，撤掉 `t3.md` 允许 boss 自评过关的例外条款。
 
 ### 4. 托盘界面与观测
