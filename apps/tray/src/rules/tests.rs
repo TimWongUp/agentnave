@@ -151,9 +151,22 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
     let meetings_tail = catalog::section("meetings_only_tail");
     let split_meetings_asked = catalog::section("meetings_when_asked");
     assert!(text.contains(lead_asked) && !text.contains(lead_always));
+    let core = &catalog::catalog()["switches"]["boss_core"];
+    let (core_asked, core_always) = (
+        core["when_false"].as_str().unwrap(),
+        core["when_true"].as_str().unwrap(),
+    );
+    assert!(text.contains(core_asked) && !text.contains(core_always));
     for mode in ["split", "decision"] {
         let lead = text_of(&json!({"preset": mode, "lead_only": true}), mode).unwrap();
         assert!(lead.contains(lead_always) && !lead.contains(lead_asked));
+        // 主干保守 swaps the "who does it" line in place and leaves the lead-only line alone.
+        let core = text_of(&json!({"preset": mode, "boss_core": true}), mode).unwrap();
+        assert!(core.contains(core_always) && !core.contains(core_asked));
+        assert_eq!(
+            core.replace(core_always, core_asked),
+            text_of(&json!({"preset": mode}), mode).unwrap()
+        );
     }
     let meetings_only_doc = json!({
         "preset": "meetings",
@@ -794,10 +807,19 @@ fn custom_copies_learn_that_no_worktree_means_serial_writes() {
             .collect::<Vec<_>>(),
         ["decision", "meetings", "split"]
     );
-    let lead = &rules["switches"]["lead_only"];
-    assert!(lead["replaces_in"].as_array().unwrap().iter().all(|name| {
-        catalog::section(name.as_str().unwrap()).contains(lead["when_false"].as_str().unwrap())
-    }));
+    for switch in ["lead_only", "boss_core"] {
+        let switch = &rules["switches"][switch];
+        assert!(
+            switch["replaces_in"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|name| {
+                    catalog::section(name.as_str().unwrap())
+                        .contains(switch["when_false"].as_str().unwrap())
+                })
+        );
+    }
     // The shared tray display names and rule defaults must not drift.
     let page = include_str!("../../ui/provider-health.js");
     let (_, rest) = page.split_once("const PROVIDER_NAMES = {").expect("table");
@@ -1066,7 +1088,7 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
         assert!(suffix.contains("不主动调 `t3_worktree_handoff`"));
     }
     let decision = text_of(&json!({"preset": "split", "picker": "decision"}), "split").unwrap();
-    assert!(decision.contains("`access`（`read` 或 `write`）"));
+    assert!(decision.contains("`auto` 时传 `access`，命中直派"));
     assert!(!decision.contains("seat='auto' needs access"));
     assert!(catalog::t3_suffix("off").is_none());
     assert!(catalog::t3_suffix("meetings").is_none());
@@ -1415,14 +1437,20 @@ fn rules_linked_to_another_row_of_the_app_are_written_and_listed_once() {
     }
 }
 
+/// The "who does it" switches, at most one of them on.
+const WHO_DOES_IT: [Option<&str>; 3] = [None, Some("lead_only"), Some("boss_core")];
+
 #[test]
 fn every_line_a_rule_refers_to_is_in_each_switch_combination() {
     for preset in ["split", "decision"] {
-        for (parallel_writes, meetings, lead_only) in
-            (0..8).map(|n| (n & 1 == 1, n & 2 == 2, n & 4 == 4))
+        for (parallel_writes, meetings, who) in
+            (0..12).map(|n| (n & 1 == 1, n & 2 == 2, WHO_DOES_IT[n / 4]))
         {
-            let document = json!({"preset": preset, "enabled_roles": [], "lead_only": lead_only,
+            let mut document = json!({"preset": preset, "enabled_roles": [],
                 format!("{preset}_options"): {"parallel_writes": parallel_writes, "meetings": meetings}});
+            if let Some(key) = who {
+                document[key] = json!(true);
+            }
             let texts = [
                 text_of(&document, preset).unwrap(),
                 catalog::t3_only_text(&document, &["codex"]),
@@ -1440,7 +1468,7 @@ fn every_line_a_rule_refers_to_is_in_each_switch_combination() {
                         text.lines()
                             .any(|line| line.starts_with(&format!("- {name}："))
                                 || line.starts_with(&format!("- {name}（"))),
-                        "{preset} {parallel_writes} {meetings} {lead_only}: no line labelled {name}"
+                        "{preset} {parallel_writes} {meetings} {who:?}: no line labelled {name}"
                     );
                 }
             }
@@ -1501,15 +1529,14 @@ fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
     // Both pickers, with the boss's group lines left to the role-line budget below.
     let preset = "split";
     for picker in ["boss", "decision"] {
-        for (parallel_writes, meet_switch, lead_only) in
-            (0..8).map(|n| (n & 1 == 1, n & 2 == 2, n & 4 == 4))
+        for (parallel_writes, meet_switch, who) in
+            (0..12).map(|n| (n & 1 == 1, n & 2 == 2, WHO_DOES_IT[n / 4]))
         {
             for meeting in &meetings {
                 let mut document = json!({
                     "preset": preset,
                     "picker": picker,
                     "enabled_roles": [],
-                    "lead_only": lead_only,
                     "image_generation": image,
                     "split_options": {
                         "parallel_writes": parallel_writes,
@@ -1519,7 +1546,10 @@ fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
                 if let Some(meeting) = meeting {
                     document["meeting"] = meeting.clone();
                 }
-                let plain = text_of(&document, preset).unwrap();
+                if let Some(key) = who {
+                    document[key] = json!(true);
+                }
+                let plain = apply_reader_clauses(text_of(&document, preset).unwrap(), true);
                 assert!(
                     plain.len() <= RULE_BLOCK_BYTE_LIMIT,
                     "{picker} plain len {} > {RULE_BLOCK_BYTE_LIMIT}",
@@ -1527,12 +1557,14 @@ fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
                 );
                 let suffix = catalog::t3_additions(&document, preset, true).unwrap();
                 let with_t3 = catalog::preset_text_for_t3(&document, preset, &suffix).unwrap();
+                let with_t3 = apply_reader_clauses(with_t3, true);
                 assert!(
                     with_t3.len() <= RULE_BLOCK_BYTE_LIMIT,
                     "{picker} +t3 len {} > {RULE_BLOCK_BYTE_LIMIT}",
                     with_t3.len()
                 );
-                let t3_only = catalog::t3_only_text(&document, &T3_BOSSES);
+                let t3_only =
+                    apply_reader_clauses(catalog::t3_only_text(&document, &T3_BOSSES), true);
                 assert!(
                     t3_only.len() <= RULE_BLOCK_BYTE_LIMIT,
                     "{picker} t3_only len {} > {RULE_BLOCK_BYTE_LIMIT}",
@@ -1689,6 +1721,29 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
         .join("\n")
     );
     assert_eq!(roles::migrate_legacy(&migrated_phase3), migrated_phase3);
+
+    // Lines trimmed to keep the block within its byte budget migrate to the current wording.
+    let pre_trim = [
+        "- 决策模型一次匹配工位与专业员工：单项 `seat` 用 `auto` 时传 `access`（`read` 或 `write`），命中直派；点名员工走 `start_bot`（不增权、缺失或重名报）。点名与指定范围优先；失败或阻塞不回落，选错或无匹配再改选、自做或报，不静默换模型或顶替生图。",
+        "- 选位工具没列出时先加载或稍等，仍不可用就报告，不跳过选位或自行完成。",
+    ]
+    .join("\n");
+    let migrated_trim = roles::migrate_legacy(&pre_trim);
+    assert_eq!(
+        migrated_trim,
+        [
+            catalog::section("dispatch_decision")
+                .lines()
+                .find(|line| line.contains("`seat` 用 `auto`"))
+                .unwrap(),
+            catalog::section("t3_tail")
+                .lines()
+                .find(|line| line.starts_with("- 选位工具"))
+                .unwrap(),
+        ]
+        .join("\n")
+    );
+    assert_eq!(roles::migrate_legacy(&migrated_trim), migrated_trim);
 }
 
 #[test]

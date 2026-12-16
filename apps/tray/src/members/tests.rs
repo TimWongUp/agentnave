@@ -504,6 +504,18 @@ fn a_saved_decision_mode_reads_as_split_work_and_its_switches_are_dropped() {
     ] {
         assert!(validate_orchestration(&with(bad.clone())).is_err(), "{bad}");
     }
+    // The two "who does it" switches are booleans, and opposite: at most one is on.
+    let top = |fields: Value| {
+        let mut document = json!({"version": 1, "preset": "split"});
+        document
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        validate_orchestration(&document)
+    };
+    assert!(top(json!({"boss_core": true, "lead_only": false})).is_ok());
+    assert!(top(json!({"boss_core": "yes"})).is_err());
+    assert!(top(json!({"boss_core": true, "lead_only": true})).is_err());
     // The decision model is no mode any more: this version never saves it...
     for document in [
         json!({"version": 1, "preset": "decision"}),
