@@ -136,7 +136,10 @@
     };
   };
   const tableDirty = () => Boolean(saved) && tableChanged();
-  const modelDirty = () => Boolean(saved && !saved.model_error) && sourceChanged();
+  // The older file still names a decision model the service will not swap for the default: what
+  // the page shows has to be saved, even unchanged.
+  const modelNeeded = () => Boolean(saved?.model_needed);
+  const modelDirty = () => Boolean(saved && !saved.model_error) && (sourceChanged() || modelNeeded());
 
   // Ids of the user's own seats are random and never those of a group, the image seat or auto.
   const takenIds = () => new Set(table().cards.flatMap((card) => Object.values(card.seats).map((seat) => seat.id)));
@@ -273,7 +276,7 @@
   const modelProblem = () => (modelDirty() ? sourceProblem() : null);
 
   const modelConfigured = () => {
-    if (!saved || saved.model_error) return false;
+    if (!saved || saved.model_error || modelNeeded()) return false;
     const current = savedSource();
     if (!offered(current.provider)) return false;
     const meta = sourceMeta(current.provider);
@@ -361,7 +364,7 @@
     const body = { model: fileModel() };
     const data = await post("/app/seats", body);
     loadSeq++;
-    saved = { ...saved, model: body.model, model_error: null };
+    saved = { ...saved, model: body.model, model_error: null, model_needed: false };
     sourceDraft = null;
     providerDrafts.clear();
     manualModel = false;

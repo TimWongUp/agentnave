@@ -59,8 +59,10 @@ pub(super) fn state(root: &Path, preview: bool) -> Response {
         (keys, key_error, decision_model::key_previews(root))
     };
     let current = model["decision_provider"].as_str().unwrap_or("gemini");
+    let model_needed =
+        model.is_null() && model_error.is_null() && decision_model::legacy_names_one(root);
     Response::json(&json!({"document": table, "error": error,
-        "model": model, "model_error": model_error,
+        "model": model, "model_error": model_error, "model_needed": model_needed,
         "key_set": keys[current] == true, "keys": keys, "key_error": key_error,
         "key_previews": key_previews, "providers": decision_model::providers()}))
 }

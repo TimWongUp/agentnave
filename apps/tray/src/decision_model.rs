@@ -179,6 +179,20 @@ pub fn save(root: &Path, document: &Value) -> Result<(), String> {
     write_atomic(root, FILE, document)
 }
 
+/// Whether decision-seats.json still names a decision model, or cannot be read to tell. With no
+/// decision-model.json the service then refuses its default source (ADR-0155 §6), so the page
+/// offers to save even the default.
+pub(crate) fn legacy_names_one(root: &Path) -> bool {
+    match fs::read(root.join(LEGACY_FILE)) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_or(true, |old| {
+            FIELDS
+                .iter()
+                .any(|field| old.get(field).is_some_and(|value| !value.is_null()))
+        }),
+        Err(error) => error.kind() != ErrorKind::NotFound,
+    }
+}
+
 /// The decision model decision-seats.json names, as decision-model.json would hold it; None when
 /// that file is missing, unreadable, names none, or names one this version would refuse (a
 /// removed source among them).

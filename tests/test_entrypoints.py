@@ -4774,7 +4774,7 @@ async def test_a_removed_decision_source_is_refused_and_never_falls_back_to_gemi
         result = await client.call_tool("recommend_seat", {"task": "x", "access": "write"})
         text = str(result.content)
         assert result.is_error and "config_error" in text and "removed" in text, text
-        assert "Settings → Orchestration → Decision model" in text
+        assert "Settings → Decision model" in text
         # The seats themselves stay in the catalog.
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         assert "a" in _payload(_payload(listed["orchestration"])["custom_seats"])

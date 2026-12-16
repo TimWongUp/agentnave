@@ -111,6 +111,23 @@ fn the_older_files_decision_model_is_copied_only_when_it_names_a_good_one() {
     assert!(read(dir.path()).unwrap().is_none());
 }
 
+#[test]
+fn an_older_file_that_names_a_decision_model_or_cannot_be_read_still_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(LEGACY_FILE);
+    assert!(!legacy_names_one(dir.path()));
+    for (content, names) in [
+        (r#"{"version": 1, "seats": []}"#, false),
+        (r#"{"version": 1, "decision_provider": null}"#, false),
+        ("[1]", false),
+        (r#"{"version": 1, "decision_provider": "ollama"}"#, true),
+        ("{broken", true),
+    ] {
+        fs::write(&path, content).unwrap();
+        assert_eq!(legacy_names_one(dir.path()), names, "{content}");
+    }
+}
+
 fn with_source(fields: Value) -> Value {
     let mut file = document();
     for (key, value) in fields.as_object().unwrap() {

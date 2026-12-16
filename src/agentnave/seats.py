@@ -51,8 +51,9 @@ def read_decision_model() -> DecisionModelFile | None:
     if document is None and _legacy_names_decision_model():
         raise DecisionModelFileError(
             "decision-model.json is missing while the older decision-seats.json still names a "
-            "decision model this version could not carry over; choose the decision model again "
-            f"on the AgentNave App's Decision model page, or create {data_root() / 'decision-model.json'}."
+            "decision model or cannot be read; the default source is not used in its place. "
+            "Save the decision model in Settings → Decision model, "
+            f"or create {data_root() / 'decision-model.json'}."
         )
     return document
 

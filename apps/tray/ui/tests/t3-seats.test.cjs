@@ -343,6 +343,11 @@ test("opens blank the first time: matches AgentNave four-section layout, group s
   assert.equal(h.find("t3/worker_frontend/hard/c0/instance"), null);
   assert.equal(h.t3((t) => t.changed()), false);
 
+  // Turning a saved group off and on again brings its candidates back.
+  h.find("t3/worker/enabled").listeners.change({ target: { checked: false } });
+  h.find("t3/worker/enabled").listeners.change({ target: { checked: true } });
+  assert.equal(h.t3((t) => t.changed()), false);
+
   // Turning off an already-saved group drops its card and saves an empty seat list that stays off on reload.
   h.find("t3/worker/enabled").listeners.change({ target: { checked: false } });
   assert.equal(h.t3((t) => t.problem()), null);

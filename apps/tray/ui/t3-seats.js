@@ -333,12 +333,20 @@
     mutate((state) => { state.cards = state.cards.filter((card) => card.cid !== cid); });
   }
 
+  // A group turned off keeps its card here until the page reloads, so turning it back on brings
+  // its candidates back, as a group on the AgentNave side keeps its models.
+  const parked = new Map();
   function setGroupEnabled(kind, on) {
     if (on) {
-      addCard(kind);
+      const card = parked.get(kind);
+      parked.delete(kind);
+      if (card && !shownState().cards.some((one) => one.kind === kind)) mutate((state) => { state.cards.push(card); });
+      else addCard(kind);
       return;
     }
-    mutate((state) => { state.cards = state.cards.filter((card) => card.kind !== kind); });
+    const card = shownState().cards.find((one) => one.kind === kind);
+    if (card) parked.set(kind, structuredClone(card));
+    mutate((state) => { state.cards = state.cards.filter((one) => one.kind !== kind); });
   }
 
   function editCard(cid, patch, rerender = true) {
@@ -524,6 +532,7 @@
 
   function discard() {
     expanded.clear();
+    parked.clear();
     draft = null;
     reviewDraft = null;
     render();

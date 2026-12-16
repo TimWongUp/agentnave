@@ -3397,6 +3397,20 @@ test("group seats take fixed ids, a group turned off keeps its models, and custo
   assert.deepEqual(saved.seats.find((seat) => seat.id === "worker-writing-hard"), { id: "worker-writing-hard", kind: "worker_writing", role: "写作", description: ROLE_TABLE.find((role) => role.group === "worker_writing").scope_zh, access: "write", difficulty: "hard", provider: "codex", model: "chat-model" });
 });
 
+test("a decision model the older file still names must be saved again, even as the default", async () => {
+  const blocked = tableEditor({ version: 1, picker: "decision" }, { keys: { gemini: true } });
+  blocked.seats.loaded.model_needed = true;
+  await blocked.app.run("loadOrchestration()");
+  const decision = (code) => blocked.app.run(`(${code})(window.AgentNaveDecision)`);
+  assert.equal(decision((d) => d.changed()), true, "the default shown has to be saved");
+  assert.equal(decision((d) => d.configured()), false);
+  assert.ok(blocked.at("seats/configure-decision"), "the picker points to the page");
+  await decision((d) => d.save());
+  assert.deepEqual(blocked.seats.posts.at(-1), { model: { version: 1, decision_model: "gemini-decision-2" } });
+  assert.equal(decision((d) => d.changed()), false);
+  assert.equal(decision((d) => d.configured()), true);
+});
+
 test("the hint shows once a decision model has a key while the boss picks, and once put away never again", async () => {
   const shown = (editor) => JSON.stringify(editor.app.run('$("seats-front")')).includes("决策模型已配置好");
   const noKey = tableEditor({ version: 1 });
