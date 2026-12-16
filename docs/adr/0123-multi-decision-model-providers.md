@@ -4,7 +4,7 @@
 - 日期：2026-11-25
 - 由 [ADR-0149](0149-generic-decision-scorer.md) 修订：新增 Perplexity 云端来源；移除 `ollama` 来源（用户的决定），仍写着它的老配置照常读取工位，决策调用以 `config_error` 拒绝并提示重新选择，不改用别的来源；三套协议扩到是/否、单选、打分三种题型；各来源的题数上限与模态集中在一张能力表，超过题数上限时拆分；超时可按调用传入，默认仍 20 秒。
 - 2026-12-11 修订：`typesafe` 默认模型由 `jev-latest` 改为固定版本 `jev-1.14.0`，避免 `latest` 别名升级到新模型后打分阈值漂移（与 Perplexity 默认 `pplx-decider-v1.3` 同一做法）；已显式保存 `jev-latest` 的既有配置照常读取和使用，不改写；托盘推荐列表改为 `jev-1.14.0` 在前、`jev-latest` 在后。
-- 2026-12-16 修订：`gemini` 由固定模型改为可选模型，默认 `gemini-decision-2`（用户的决定：默认用最新），设置页推荐 `gemini-decision-2` 在前、`gemini-decision-1` 在后，也接受其他模型 ID。两者请求格式与价格相同，但 Decision 2 的是/否概率覆盖 0–1、置信度可到 1.0，Google 说明阈值需重新校准；已显式保存 `gemini-decision-1` 的配置照常读取和使用，不改写，只有未写模型的配置随默认换到 Decision 2。
+- 2026-12-16 修订：`gemini` 由固定模型改为可选模型，默认 `gemini-decision-2`（用户的决定：默认用最新），设置页推荐 `gemini-decision-2` 在前、`gemini-decision-1` 在后，也接受其他模型 ID。两者请求格式与价格相同，但 Decision 2 的是/否概率覆盖 0–1、置信度可到 1.0，Google 说明阈值需重新校准；已显式保存 `gemini-decision-1` 的配置照常读取和使用，不改写，只有未写模型的配置随默认换到 Decision 2；`score` 显式指定 `gemini` 来源而决策目录用别的来源时（这条路径不带模型）同样用 Decision 2。旧版托盘与服务只认 Decision 1，会整份拒读写着 Decision 2 的 `decision-seats.json`，退回旧版前须先在新版设置页切回 Decision 1。
 - 修订 [ADR-0087](0087-decision-model-recommends-seats.md) 中「先只接 Gemini Decision 1」与单一 Gemini 密钥／外发说明的条款。
 - 修订 [ADR-0044](0044-meeting-voice-cloud-and-key-input.md) 中「密钥不回传页面」的条款：细化为不回传密钥原文，允许返回脱敏预览字符。
 - 修订 [ADR-0029](0029-settings-without-free-text.md) 的不手填约束：允许在「决策模型」档填写各平台密钥、`ollama`／`custom` 地址（`ollama` 已由 ADR-0149 移除）与可变平台的模型 ID（与 [ADR-0044](0044-meeting-voice-cloud-and-key-input.md) 口语摘要口径一致）。
