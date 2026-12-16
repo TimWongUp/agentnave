@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from functools import cache
 from pathlib import Path
-from typing import Annotated, Any, Literal, cast, get_args
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -49,7 +49,7 @@ type ProviderName = Literal[
 ]
 # A fixed group's medium seat is optional; only a bound one is published.
 type Difficulty = Literal["easy", "medium", "hard"]
-type CustomSeatDifficulty = Literal["easy", "medium", "hard"]
+type CustomSeatDifficulty = Difficulty
 type OrchestrationPreset = Literal["off", "meetings", "split", "parallel", "decision", "custom"]
 type OrchestrationGroup = Literal[
     "explorer",
@@ -177,7 +177,7 @@ CUSTOM_KIND = "custom"
 IMAGE_KIND = "image"
 
 
-# What decision-seats.json text may not hold, by code point, listed one by one so that the App
+# What seats.json text may not hold, by code point, listed one by one so that the App
 # (decision_seats.rs) checks the very same table and no Unicode category table decides: control
 # characters, white space but the ordinary space, invisible format characters, private use and
 # surrogates.
@@ -276,7 +276,7 @@ def validate_seat_cards(seats: Sequence[SeatMetadata]) -> None:
 
 
 class CustomSeat(SeatMetadata):
-    """One seat of the user's own catalog in decision-seats.json (ADR-0087).
+    """One seat of the user's own catalog in seats.json (ADR-0087).
 
     The identifier is both the `seat` value and the decision candidate id. One card of the App is
     the seats sharing a kind and a role, one per difficulty.
@@ -309,21 +309,17 @@ class CustomSeat(SeatMetadata):
 _DECISION_MODEL_MAX_LENGTH = 200
 
 
-class DecisionSeatsFile(BaseModel):
-    """App-owned custom seat catalog; a boss uses it while its orchestration mode is decision."""
+type Picker = Literal["boss", "decision"]
 
-    model_config = ConfigDict(extra="ignore", strict=True)
 
+class DecisionModelFile(StrictModel):
     version: int = Field(ge=1, le=1)
     decision_provider: DecisionProvider | RetiredDecisionProvider = DEFAULT_DECISION_PROVIDER
     decision_model: str = ""
     decision_base_url: str | None = None
-    random_candidates: bool = False
-    # Two to 255 candidates is what the decision model accepts.
-    seats: list[CustomSeat] = Field(default_factory=list[CustomSeat], max_length=255)
 
     @model_validator(mode="after")
-    def validate_decision_target(self) -> DecisionSeatsFile:
+    def validate_decision_target(self) -> DecisionModelFile:
         provider = self.decision_provider
         if is_retired_decision_provider(provider):
             # Read so the seats stay usable; decision calls refuse it (decision_config).
@@ -363,16 +359,58 @@ class DecisionSeatsFile(BaseModel):
             raise ValueError(f"decision_base_url is required for decision_provider={provider!r}")
         return self
 
+
+class SeatsFile(StrictModel):
+    """Shared task catalog, independent of each host's orchestration preset (ADR-0155)."""
+
+    version: int = Field(ge=1, le=1)
+    picker: Picker = "boss"
+    random_candidates: bool = False
+    enabled_roles: list[OrchestrationGroup] = Field(
+        default_factory=lambda: [role.group for role in role_catalog() if role.legacy_enabled]
+    )
+    seats: list[CustomSeat] = Field(default_factory=list[CustomSeat], max_length=255)
+
+    @field_validator("enabled_roles")
+    @classmethod
+    def unique_enabled_roles(cls, roles: list[OrchestrationGroup]) -> list[OrchestrationGroup]:
+        if len(roles) != len(set(roles)):
+            raise ValueError("enabled_roles must not contain duplicate groups")
+        return roles
+
     @field_validator("seats")
     @classmethod
-    def unique_ids(cls, seats: list[CustomSeat]) -> list[CustomSeat]:
+    def validate_cards(cls, seats: list[CustomSeat]) -> list[CustomSeat]:
         validate_seat_cards(seats)
-        reserved = sorted(
-            {seat.id for seat in seats} & {*get_args(OrchestrationRole.__value__), AUTO_SEAT}
-        )
-        if reserved:
-            raise ValueError(f"seat id {reserved[0]!r} is reserved")
+        prefixes = {role.group: role.seat_prefix for role in role_catalog()}
+        for seat in seats:
+            if seat.kind == CUSTOM_KIND:
+                if seat.id in (AUTO_SEAT, "image-generator") or seat_role(seat.id):
+                    raise ValueError(f"seat id {seat.id!r} is reserved")
+            elif seat.kind == IMAGE_KIND:
+                if seat.id != "image-generator":
+                    raise ValueError("image seat id must be image-generator")
+            elif seat.id != f"{prefixes[seat.kind]}-{seat.difficulty}":
+                raise ValueError(f"seat id {seat.id!r} does not match group and difficulty")
         return seats
+
+    def visible(self, host: Host | None = None) -> dict[str, CustomSeat]:
+        """Hide disabled groups and images limited to the boss's own account."""
+        from agentnave import accounts
+
+        return {
+            seat.id: seat
+            for seat in self.seats
+            if seat.kind in (*self.enabled_roles, CUSTOM_KIND, IMAGE_KIND)
+            and (
+                seat.kind != IMAGE_KIND
+                or host is None
+                or any(
+                    not accounts.is_host_account(host, c.provider, c.account)
+                    for c in [seat, *seat.fallbacks]
+                )
+            )
+        }
 
 
 class MeetingSeatChoice(StrictModel):
@@ -420,8 +458,12 @@ class MeetingFileConfig(StrictModel):
         return self
 
 
+def dispatch_enabled(mode: OrchestrationPreset | None) -> bool:
+    return mode not in (None, "off", "meetings")
+
+
 class OrchestrationFile(BaseModel):
-    """App-owned rule modes and saved task seats; only enabled hosts use seats."""
+    """App-owned rule modes, host CLI policies and meetings."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -430,51 +472,7 @@ class OrchestrationFile(BaseModel):
     apps: dict[str, OrchestrationPreset] = {}
     effective_apps: dict[str, OrchestrationPreset] | None = None
     host_cli: dict[str, Literal["subagent", "launch", "skip"]] = {}
-    explorer: dict[Difficulty, ReviewSeat] = {}
-    worker: dict[Difficulty, ReviewSeat] = {}
-    # A key of its own, which servers that predate it ignore instead of rejecting the file.
-    worker_frontend: dict[Difficulty, ReviewSeat] = {}
-    worker_writing: dict[Difficulty, ReviewSeat] = {}
-    explorer_web: dict[Difficulty, ReviewSeat] = {}
-    explorer_social: dict[Difficulty, ReviewSeat] = {}
-    worker_documents: dict[Difficulty, ReviewSeat] = {}
-    enabled_roles: list[OrchestrationGroup] | None = None
-    image_generation: ReviewSeat | None = None
     meeting: MeetingFileConfig | None = None
-
-    @field_validator("enabled_roles")
-    @classmethod
-    def unique_enabled_roles(
-        cls, roles: list[OrchestrationGroup] | None
-    ) -> list[OrchestrationGroup] | None:
-        if roles is not None and len(roles) != len(set(roles)):
-            raise ValueError("enabled_roles must not contain duplicate groups")
-        return roles
-
-    def image_seat(self, host: Host) -> ReviewSeat | None:
-        """The optional image CLI is advertised when at least one choice is not the host's account."""
-        from agentnave import accounts
-
-        seat = self.image_generation
-        return (
-            seat
-            if seat is not None
-            and any(
-                not accounts.is_host_account(host, choice.provider, choice.account)
-                for choice in [seat, *seat.fallbacks]
-            )
-            else None
-        )
-
-    def group_enabled(self, group: OrchestrationGroup) -> bool:
-        if self.enabled_roles is not None:
-            return group in self.enabled_roles
-        return any(role.group == group and role.legacy_enabled for role in role_catalog())
-
-    def group_seats(self, group: OrchestrationGroup) -> dict[Difficulty, ReviewSeat]:
-        if not self.group_enabled(group):
-            return {}
-        return cast(dict[Difficulty, ReviewSeat], getattr(self, group))
 
     def mode(self, host: Host) -> OrchestrationPreset | None:
         """The host's orchestration mode; None for a connection that cannot name its row."""
@@ -484,14 +482,16 @@ class OrchestrationFile(BaseModel):
             # config repair failed. Reconnect rather than borrow the default row's mode.
             if host.app_id is None:
                 return None
-            return self.effective_apps.get(key, "off")
-        return self.apps.get(key, self.preset)
+            mode = self.effective_apps.get(key, "off")
+        else:
+            mode = self.apps.get(key, self.preset)
+        return "split" if mode == "decision" else mode
 
     def enabled(self, host: Host) -> bool:
-        return self.mode(host) not in (None, "off", "meetings")
+        return dispatch_enabled(self.mode(host))
 
     def meeting_active(self, host: Host) -> bool:
-        return self.mode(host) in ("meetings", "split", "parallel", "decision")
+        return self.mode(host) in ("meetings", "split", "parallel")
 
     def host_cli_mode(self, host: Host) -> Literal["subagent", "launch", "skip"]:
         from agentnave.host_choice import default_host_cli_mode
@@ -501,10 +501,6 @@ class OrchestrationFile(BaseModel):
             # Without a row identity or a reliable app-to-provider map, preserve old behavior.
             return "subagent"
         return self.host_cli.get(host.app_id or host.name or "", default)
-
-    def decision(self, host: Host) -> bool:
-        """Whether the host takes the user's own seat catalog instead of the fixed groups."""
-        return self.mode(host) == "decision"
 
 
 class SeatReplacement(StrictModel):
@@ -657,6 +653,7 @@ type T3ReviewCandidates = Annotated[list[T3Candidate], Field(max_length=4)]
 
 
 class CustomSeatStatus(ReviewSeatStatus):
+    id: str
     kind: str
     role: str
     description: str
@@ -665,20 +662,27 @@ class CustomSeatStatus(ReviewSeatStatus):
 
 
 class OrchestrationStatus(StrictModel):
+    picker: Picker = "boss"
     enabled: bool = False
-    explorer: dict[Difficulty, ReviewSeatStatus] = {}
-    worker: dict[Difficulty, ReviewSeatStatus] = {}
-    worker_frontend: dict[Difficulty, ReviewSeatStatus] = {}
-    worker_writing: dict[Difficulty, ReviewSeatStatus] = {}
-    explorer_web: dict[Difficulty, ReviewSeatStatus] = {}
-    explorer_social: dict[Difficulty, ReviewSeatStatus] = {}
-    worker_documents: dict[Difficulty, ReviewSeatStatus] = {}
-    image_generation: ReviewSeatStatus | None = None
-    # The user's own catalog by seat id; it replaces the groups above while it is effective.
+    explorer: dict[Difficulty, CustomSeatStatus] = {}
+    worker: dict[Difficulty, CustomSeatStatus] = {}
+    worker_frontend: dict[Difficulty, CustomSeatStatus] = {}
+    worker_writing: dict[Difficulty, CustomSeatStatus] = {}
+    explorer_web: dict[Difficulty, CustomSeatStatus] = {}
+    explorer_social: dict[Difficulty, CustomSeatStatus] = {}
+    worker_documents: dict[Difficulty, CustomSeatStatus] = {}
+    image_generation: CustomSeatStatus | None = None
     custom_seats: dict[str, CustomSeatStatus] = {}
     # What each visible group covers, for bosses that never see the App's rules block. Plain
     # string keys keep hidden group names out of the published schema.
     scopes: dict[str, str] = {}
+
+    def candidates(self) -> dict[str, CustomSeatStatus]:
+        cards = dict(self.custom_seats)
+        for role in role_catalog():
+            group: dict[Difficulty, CustomSeatStatus] = getattr(self, role.group)
+            cards.update((card.id, card) for card in group.values())
+        return cards
 
     @model_serializer(mode="wrap")
     def visible_groups(self, handler: SerializerFunctionWrapHandler):

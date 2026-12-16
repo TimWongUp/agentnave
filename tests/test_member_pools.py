@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import write_group_seats
 from dispatch_args import dispatch_args
 from mcp import Client
 
@@ -124,7 +125,7 @@ def test_orchestration_hides_task_catalogue_and_resolves_seats_from_clis(
         "explorer": {"easy": {"provider": "pi", "model": "shared"}},
     }
     role_path = tmp_path / "orchestration.json"
-    role_path.write_text(json.dumps(roles))
+    write_group_seats(role_path, roles)
     (tmp_path / "review.json").write_text(
         json.dumps({"version": 1, "seats": {"correctness-reviewer": roles["worker"]["easy"]}})
     )
@@ -171,7 +172,7 @@ def test_orchestration_hides_task_catalogue_and_resolves_seats_from_clis(
     # Turning orchestration off or to meetings-only restores ordinary candidates and scenario overrides.
     for preset in ("off", "meetings"):
         roles["preset"] = preset
-        role_path.write_text(json.dumps(roles))
+        write_group_seats(role_path, roles)
         restored = list_members(frozenset(), host)
         assert not restored.orchestration.enabled
         assert any(
@@ -224,7 +225,7 @@ async def test_seats_and_meetings_reject_the_cli_pool_without_rebinding(
         "worker_writing": {"hard": binding},
         "image_generation": binding,
     }
-    (tmp_path / "orchestration.json").write_text(json.dumps(roles))
+    write_group_seats(tmp_path / "orchestration.json", roles)
     (tmp_path / "review.json").write_text(
         json.dumps({"version": 1, "seats": {"correctness-reviewer": binding}})
     )
@@ -270,7 +271,9 @@ async def test_seats_and_meetings_reject_the_cli_pool_without_rebinding(
                 },
             )
             assert result.is_error and "not allowed in CLI" in str(result.content)
-    assert json.loads((tmp_path / "orchestration.json").read_text()) == roles
+    assert [c["model"] for c in json.loads((tmp_path / "seats.json").read_text())["seats"]] == [
+        "old"
+    ] * 3
     assert read_members() is not None
 
     # Without a new CLI pool, hiding task defaults does not remove legacy model boundaries.
@@ -332,7 +335,7 @@ async def test_custom_seats_follow_the_cli_pool_without_rebinding(
     ]
     document = {"version": 1, "seats": seats}
     (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "decision"}))
-    (tmp_path / "decision-seats.json").write_text(json.dumps(document))
+    (tmp_path / "seats.json").write_text(json.dumps(document))
     listed = list_members(frozenset(), Host("claude", "env", "claude")).orchestration.custom_seats
     assert listed["inside"].available is None
     assert listed["outside"].available is False
@@ -342,4 +345,4 @@ async def test_custom_seats_follow_the_cli_pool_without_rebinding(
             "start_agent", {"tasks": [{"prompt": "test", "seat": "outside"}], "cwd": str(tmp_path)}
         )
         assert result.is_error and "not allowed in CLI" in str(result.content)
-    assert json.loads((tmp_path / "decision-seats.json").read_text()) == document
+    assert json.loads((tmp_path / "seats.json").read_text()) == document

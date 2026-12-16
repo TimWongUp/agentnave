@@ -247,12 +247,12 @@ def _select_fallback(
     configured = role_seat(seat_name, runtime.HOST)
     if not configured:
         return None, None
-    from agentnave.decision_seats import custom_seat
     from agentnave.seat_fallbacks import (
         select_with_group_fallback,
         specialist_fallback_seat,
         unavailable_review_message,
     )
+    from agentnave.seats import custom_seat
 
     if is_review_slot(seat_name) and cwd is not None:
         slot = cast(ReviewSlot, seat_name)

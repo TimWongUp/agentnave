@@ -1,7 +1,7 @@
 """The decision engine: one client per configured source, with its key rules and its published
 request limits (ADR-0149).
 
-The source and model come from decision-seats.json, the keys from decision-keys.json. A request
+The source and model come from decision-model.json, the keys from decision-keys.json. A request
 with more questions than the source accepts is split into requests of the same input, merged
 back by key; any failed part fails the whole call. Callers such as seat recommendation build
 their own requests and map DecisionError codes to their own.
@@ -37,20 +37,20 @@ from agentnave.decision_systemone import (
     SystemOneDecisionClient,
     resolve_systemone_endpoint,
 )
-from agentnave.orchestration_roles import DecisionSeatsFile
+from agentnave.orchestration_roles import DecisionModelFile
 
 
 @dataclass(frozen=True)
 class DecisionModelConfig:
-    """Resolved decision provider, model, and optional base URL from decision-seats.json."""
+    """Resolved decision provider, model, and optional base URL from decision-model.json."""
 
     provider: DecisionProvider = DEFAULT_DECISION_PROVIDER
     model: str = GEMINI_MODEL
     base_url: str | None = None
 
 
-def decision_config(document: DecisionSeatsFile | None) -> DecisionModelConfig:
-    """Extract DecisionModelConfig from a validated DecisionSeatsFile (or defaults when missing).
+def decision_config(document: DecisionModelFile | None) -> DecisionModelConfig:
+    """Extract DecisionModelConfig from a validated DecisionModelFile (or defaults when missing).
 
     A source the service no longer offers raises config_error, never a fallback to another."""
     if document is None:

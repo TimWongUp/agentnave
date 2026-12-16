@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Literal, cast
 
 from agentnave import accounts, provider_health
 from agentnave.adapters import get_adapter
-from agentnave.decision_seats import custom_seat, random_candidates_enabled
 from agentnave.host import Host
 from agentnave.host_choice import host_cli_mode
 from agentnave.isolated import other_active_leases, shares_cwd_tree
@@ -46,6 +45,7 @@ from agentnave.review_slots import (
     resolve_review_slot_name,
 )
 from agentnave.seat_fallbacks import IMAGE_HOST_CLI_REASON
+from agentnave.seats import custom_seat, safe_seats
 from agentnave.store import Record, TaskRecord
 
 if TYPE_CHECKING:
@@ -287,7 +287,7 @@ def is_image_seat(name: str | None, custom: CustomSeat | None) -> bool:
 
 def uses_random_candidates(seat_name: str | None, host: Host) -> bool:
     """Whether ADR-0093 equal-weight candidate selection applies to this seat."""
-    if not random_candidates_enabled(host):
+    if not safe_seats().random_candidates:
         return False
     custom = custom_seat((seat_name or "").strip(), host)
     return custom is not None and not is_image_seat(seat_name, custom)
@@ -397,7 +397,10 @@ class StartArguments:
         resolved_name, legacy_alias = resolve_requested_seat(self.seat, self.role)
         if resolved_name is not None and not is_review_slot(resolved_name):
             validate_task_seat(
-                resolved_name, host, inherited="seat (session_id history)" in self.defaults
+                resolved_name,
+                host,
+                inherited="seat (session_id history)" in self.defaults,
+                previous_seat=self.resumed_task.seat if self.resumed_task else None,
             )
         if legacy_alias is not None:
             assert resolved_name is not None

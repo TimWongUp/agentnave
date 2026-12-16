@@ -77,7 +77,7 @@ async def recommend_seat(
     ] = None,
     manager_session_id: ManagerSessionId = None,
 ) -> SeatRecommendationPayload:
-    """Recommend an available decision-model seat or specialist for the task without starting
+    """Recommend an available task seat or specialist for the task without starting
     anything. Returns the selected seat/specialist and alternatives.
     """
     found = await recommend_or_raise(task, access, bot=bot)

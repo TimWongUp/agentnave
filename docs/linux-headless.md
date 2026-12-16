@@ -114,45 +114,50 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 
 校验规则（`MemberFile.references`）：`models`、`overrides` 和 `default` 里的模型必须先在 `clis.<cli>.models` 里声明。ProviderName 只能取 `antigravity|claude|codebuddy|codex|deepseek|grok|pi|zcode`。
 
-### 3.2 orchestration.json：通用与专项工位（`members.py` `OrchestrationFile`；App 端 `apps/tray/src/members.rs` `validate_orchestration`；ADR-0037/0041/0065/0068/0069/0073/0083）
+### 3.2 编排、工位和决策模型（ADR-0155）
 
-```jsonc
+无头安装在数据根分别写下面三个文件。升级后重新配置工位，旧 `decision-seats.json` 和 `orchestration.json` 中的工位字段不会被读取。要保留旧决策来源，只把版本和三个 `decision_*` 字段复制到 `decision-model.json`。密钥仍放在 `decision-keys.json`。
+
+**orchestration.json** 选择宿主模式，可选 `off`、`meetings`、`split`、`custom`。旧 `parallel` 和 `decision` 按 `split` 处理。可省略会议设置。
+
+```json
+{"version":1,"preset":"split","meeting":{"count":3,"seats":[{"provider":"codex"},null]}}
+```
+
+**seats.json** 决定谁挑工位。默认 `picker=boss`，按 ID 点名。改用 `decision` 后才可传 `seat="auto"` 和 `access`，服务可能把任务简报发送给所选来源。两种选法都能点名。缺少该文件时没有已配工位。
+
+```json
 {
   "version": 1,
-  "preset": "split",               // off | meetings | split | parallel | decision | custom；不是 off 和 meetings 才启用工位
-  "meeting": {                      // 可选：开会默认人数（2–6）与席位（留空填 null，服务忽略）
-    "count": 3,
-    "seats": [{"provider": "codex"}, null]
-  },
-  "enabled_roles": ["explorer", "worker", "worker_frontend", "explorer_web"], // 可选：开启的角色，不写时只开通用探索、通用执行和界面制作
-  "explorer": {                     // 通用探索（只读）
-    "easy": {"provider": "pi",       "model": "opencode-go/deepseek-v4.1-flash"},
-    "hard": {"provider": "deepseek", "model": "deepseek-flash"}
-  },
-  "worker": {                       // 通用执行（可写）
-    "easy": {"provider": "pi",        "model": "opencode-go/deepseek-v4.1-flash"},
-    "hard": {"provider": "codebuddy", "model": "deepseek-v4-pro"}
-  },
-  "worker_frontend": {              // 专项：界面制作；两档可以写同一个模型
-    "easy": {"provider": "antigravity", "model": "gemini-4-argon-medium"},
-    "hard": {"provider": "antigravity", "model": "gemini-4-argon-medium"}
-  },
-  "explorer_web": {                 // 专项：网页调研；没设的一档不提供，boss 改选同难度通用探索
-    "hard": {"provider": "deepseek", "model": "deepseek-flash"}
-  }
+  "picker": "boss",
+  "random_candidates": false,
+  "enabled_roles": ["explorer", "worker", "worker_frontend"],
+  "seats": [
+    {"id":"explorer-easy","kind":"explorer","role":"通用探索","description":"查资料和代码","access":"read","difficulty":"easy","provider":"pi","model":"opencode-go/deepseek-v4.1-flash"},
+    {"id":"worker-hard","kind":"worker","role":"通用执行","description":"改代码和文件","access":"write","difficulty":"hard","provider":"codebuddy","model":"deepseek-v4-pro"},
+    {"id":"s-42","kind":"custom","role":"Rust","description":"修改 Rust 代码","access":"write","difficulty":"hard","provider":"codex","model":"gpt-6.3-astra"}
+  ]
 }
 ```
 
+- 分组卡片的 ID 用目录前缀加难度，例如 `worker-frontend-easy`。自建工位用唯一 ID，避开分组 ID、`auto`、生图和评审名称。生图固定用 `kind=image`、`id=image-generator`、`access=write`，省略难度，派发时直接点名。
+- `enabled_roles` 省略时开启通用探索、通用执行和界面制作。`random_candidates` 默认关闭，开启后两种选法与 T3 都在同档可用候选中随机挑选，生图和评审仍按顺位。
 - 工位（`ReviewSeat`）必须有 `provider`、非空的 `model`，`effort` 可选。工位不能写“默认模型”，要填 CLI 实际的模型 ID。
 - 工位可写 `fallbacks`，最多 3 项，每项含 `provider`、`model` 和可选 `effort`；新线程启动前主选不可用时按顺位尝试，显式指定 CLI 或模型、续接及启动后失败不切换。配额硬阻断按 CLI 声明的额度组冷却，无法对应时按模型或 CLI 冷却。
-- `decision` 档使用数据根的 `decision-seats.json` 和 `decision-keys.json`，派发用 `seat="auto"` 并传 `access`；prompt 会发送给所选决策来源。工位目录及调用方式见 [`references/decision.md`](../skills/agentnave-manager/references/decision.md)，无 App 时需自行配置；文件结构与校验见 `src/agentnave/orchestration_roles.py` 的 `DecisionSeatsFile`、`src/agentnave/decision_sources.py` 与 [ADR-0123](adr/0123-multi-decision-model-providers.md)、[ADR-0149](adr/0149-generic-decision-scorer.md)：
-  - `decision-seats.json`（`version: 1`）：新增可选字段 `decision_provider`（`gemini`｜`openai`｜`typesafe`｜`openrouter`｜`custom`｜`perplexity`，缺省 `gemini`；已移除的 `ollama` 仍可读取、工位照常可用，但所有决策调用以 `config_error` 拒绝并提示重新选择来源；其他值判为坏文件）与 `decision_base_url`（仅 `custom` 允许且必填；只允许 `https://` 或本机回环地址 `localhost`/`127.0.0.1`/`::1` 上的 `http://`，禁止 userinfo、query 与 fragment，长度不超过 512）。`decision_model` 按来源校验：`gemini` 缺省 `gemini-decision-2`（已保存的 `gemini-decision-1` 照常读取），`openai` 缺省且仅允许 `gpt-6-luna`，`typesafe` 缺省 `jev-1.14.0`（固定版本；已保存的 `jev-latest` 照常读取），`openrouter` 缺省 `liquid/d1.2-ultra`，`perplexity` 缺省 `pplx-decider-v1.3`，`custom` 必填 1–200 位可见 ASCII 模型名。
-  - `decision-keys.json`（`{"version": 1, "keys": {"<provider>": "<key>"}}`）：`gemini`、`openai`、`typesafe`、`openrouter`、`perplexity` 必填对应密钥；`custom` 密钥可选（读取 `keys.custom`，缺失时无认证请求，文件损坏仍报 `config_error`）。
+
+**decision-model.json** 供选位和打分共用。即使由 boss 点名，也可以配置。示例使用默认来源与模型。
+
+```json
+{"version":1,"decision_provider":"gemini","decision_model":"gemini-decision-2"}
+```
+
+- `decision-model.json` 除版本外只接受 `decision_model`、 `decision_provider`（`gemini`｜`openai`｜`typesafe`｜`openrouter`｜`custom`｜`perplexity`，缺省 `gemini`；已移除的 `ollama` 仍可读取、工位照常可用，但所有决策调用以 `config_error` 拒绝并提示重新选择来源；其他值判为坏文件）与 `decision_base_url`（仅 `custom` 允许且必填；只允许 `https://` 或本机回环地址 `localhost`/`127.0.0.1`/`::1` 上的 `http://`，禁止 userinfo、query 与 fragment，长度不超过 512）。`decision_model` 按来源校验：`gemini` 缺省 `gemini-decision-2`（已保存的 `gemini-decision-1` 照常读取），`openai` 缺省且仅允许 `gpt-6-luna`，`typesafe` 缺省 `jev-1.14.0`（固定版本；已保存的 `jev-latest` 照常读取），`openrouter` 缺省 `liquid/d1.2-ultra`，`perplexity` 缺省 `pplx-decider-v1.3`，`custom` 必填 1–200 位可见 ASCII 模型名。
+- `decision-keys.json`（`{"version": 1, "keys": {"<provider>": "<key>"}}`）：`gemini`、`openai`、`typesafe`、`openrouter`、`perplexity` 必填对应密钥；`custom` 密钥可选（读取 `keys.custom`，缺失时无认证请求，文件损坏仍报 `config_error`）。
 - **无头宿主不要写 `apps` 和 `effective_apps`**：`enabled()` 用 `host.app_id or host.name` 作 key。bot 两者都为空，`apps` 里找不到就回落到 `preset`；但只要文件里有 `effective_apps`，没有 `app_id` 的连接就一律视为关闭（ADR-0041）。
 - 角色键：通用组 `explorer`、`worker`；专项组 `worker_frontend`（界面制作）、`worker_writing`（写作）、`explorer_web`（网页调研）、`explorer_social`（社交平台调研）、`worker_documents`（办公文件制作）。每个角色管什么写在 `src/agentnave/orchestration_roles.json` 的 `scope_zh`，`list_members.orchestration.scopes` 会列出开启角色的范围。`worker_code`、`worker_data` 已删除，写了会被 App 拒绝。
 - 每个分组可另写可选的 `medium`，结构同 `easy`/`hard`，派发用连字符形式的工位前缀加 `-medium`（如 `worker-medium`、`worker-frontend-medium`）；没写的分组不提供中等档，派发 `-medium` 会报错。
-- 专项只提供自己绑定的档，不沿用通用工位；App 里「区分难度」关闭时，两档存的是同一个模型。
-- 各档规则文字与拼装顺序随 Python 包发在 `agentnave/orchestration_rules.json`（用 `"$(uv tool dir)/agentnave/bin/python" -c 'from pathlib import Path; import agentnave; print(Path(agentnave.__file__).with_name("orchestration_rules.json"))'` 查看路径；角色目录数据在同目录 `orchestration_roles.json`）。有 App 时由 App 按其中的 `order.<档位>` 把正文写进宿主的全局规则文件；bot 宿主没有这一步：非只开会档安装 `agentnave-manager` 后，没有规则块时的默认行为见该 skill 的 [`references/headless.md`](../skills/agentnave-manager/references/headless.md)；只开会档安装 `agentnave-meeting`，它没有这个参考文件，须按下述方法手写规则。要用决策模型档、并行写入由 boss 判断、有分歧时主动开会、`lead_only`（boss 只负责编排）、「只开会」（`meetings`，对服务算 `orchestration.enabled=false`）或 `meeting`（`count` 为 2–6，`seats` 可选且长度不超过 `count`，每席为 `{"provider": ...}` 或 `null`，模型与档位由服务按开会场景的员工设置补上）默认席位时，须经用户确认后，按 `orchestration_rules.json` 的 `order.<档位>` 从 `sections`、`switches`、`meeting_defaults`、`enabled_roles` 拼出对应文字放进 bot 的指令入口；`orchestration.json` 里的开关字段和 `meeting` 只供 App 生成规则块，bot 不读这些字段，只按指令入口里的文字执行。旧配置里的 `preset: "parallel"` 服务仍可读，行为等同 `split`。只开会档的「boss 可主动开会」默认关闭，升级后不再主动开会；要恢复，在 `orchestration.json` 设 `"meetings_options": {"meetings": true}`，并按 `order.meetings` 将对应的开启文字写入 bot 指令入口。
+- 没有卡片的档位视为未配置。已配置专项所有顺位都不可用时，服务只退到同难度通用工位并返回 `seat_fallback`。自建卡片只读退到探索，可写退到执行。停用分组不能点名。
+- 各档规则文字与拼装顺序随 Python 包发在 `agentnave/orchestration_rules.json`（用 `"$(uv tool dir)/agentnave/bin/python" -c 'from pathlib import Path; import agentnave; print(Path(agentnave.__file__).with_name("orchestration_rules.json"))'` 查看路径；角色目录数据在同目录 `orchestration_roles.json`）。有 App 时由 App 按其中的 `order.<档位>` 把正文写进宿主的全局规则文件；bot 宿主没有这一步：非只开会档安装 `agentnave-manager` 后，没有规则块时的默认行为见该 skill 的 [`references/headless.md`](../skills/agentnave-manager/references/headless.md)；只开会档安装 `agentnave-meeting`，它没有这个参考文件，须按下述方法手写规则。要让决策模型选位、并行写入由 boss 判断、有分歧时主动开会、`lead_only`（boss 只负责编排）、「只开会」（`meetings`，对服务算 `orchestration.enabled=false`）或 `meeting`（`count` 为 2–6，`seats` 可选且长度不超过 `count`，每席为 `{"provider": ...}` 或 `null`，模型与档位由服务按开会场景的员工设置补上）默认席位时，须经用户确认后，按 `orchestration_rules.json` 的 `order.<档位>` 从 `sections`、`switches`、`meeting_defaults`、`enabled_roles` 拼出对应文字放进 bot 的指令入口；`orchestration.json` 里的开关字段和 `meeting` 只供 App 生成规则块，bot 不读这些字段，只按指令入口里的文字执行。旧配置里的 `preset: "parallel"` 服务仍可读，行为等同 `split`。只开会档的「boss 可主动开会」默认关闭，升级后不再主动开会；要恢复，在 `orchestration.json` 设 `"meetings_options": {"meetings": true}`，并按 `order.meetings` 将对应的开启文字写入 bot 指令入口。
 - 派发：`start_agent(tasks=[{"seat": "explorer-easy", "role": "具体职责", "prompt": ...}], cwd=...)`，不传 `provider`、`access` 和模型，由服务补齐（Explorer 自动 `access=read`）。
 
 ### 3.3 review-slots.json：agentnave-review 评审槽位（ADR-0140）
@@ -219,7 +224,7 @@ OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-mana
 调用 `list_members`（不带参数），检查：
 
 - `configured: true`，`members` 里有 pi、codebuddy、deepseek
-- 分工档下 `orchestration.enabled: true`，开启的角色和工位都在，`orchestration.scopes` 列出它们的范围；只开会档为 `false`，决策档检查自建工位目录
+- 分工档下 `orchestration.enabled: true`，开启的角色和工位都在，`orchestration.scopes` 列出它们的范围；只开会档为 `false`。核对 `orchestration.picker` 和 `orchestration.custom_seats`
 - `review` 返回三个评审槽位且已写入的槽位 `configured: true`，`permissions` 符合预期
 - 各 `*_error` 字段为空
 
@@ -329,7 +334,7 @@ rm -rf "$TMP"
 （已经有本地仓库的话，也可以用 `git -C <repo> archive v1.20.3 skills/ | tar -x -C "$TMP"` 导出，或者直接从 §4 的 uv 安装目录复制。）
 
 ### 6.6 编排
-只用默认的分工协作时，不需要另写宿主规则：按 §3.2 写好 `orchestration.json`（`preset` 设为 `split`，且不写 `apps` 和 `effective_apps`），再装上 `agentnave-manager`（§6.5），bot 在看不到规则块时会按 `agentnave-manager` 的 [`references/headless.md`](../skills/agentnave-manager/references/headless.md) 执行，从 `list_members.orchestration` 选工位传 `seat`。要用决策模型、只开会、并行写入由 boss 判断、主动开会、`lead_only` 或开会默认席位时，在用户确认后按 `orchestration_rules.json` 的 `order` 拼出规则文字放进 bot 的指令入口（§3.2）。
+只用默认的分工协作时，不需要另写宿主规则：按 §3.2 写好 `seats.json` 和 `orchestration.json`（`preset` 设为 `split`，且不写 `apps` 和 `effective_apps`），再装上 `agentnave-manager`（§6.5），bot 在看不到规则块时会按 `agentnave-manager` 的 [`references/headless.md`](../skills/agentnave-manager/references/headless.md) 执行，从 `list_members.orchestration` 选工位传 `seat`。要用决策模型、只开会、并行写入由 boss 判断、主动开会、`lead_only` 或开会默认席位时，在用户确认后按 `orchestration_rules.json` 的 `order` 拼出规则文字放进 bot 的指令入口（§3.2）。
 
 ### 6.7 一个连接里完成 start 和 wait
 - 派出的 CLI 只在它所属的 MCP 连接里存活（§0、§8.6）。
@@ -375,8 +380,8 @@ mv members.json.tmp members.json                             # 3) 原子替换
 | 员工、各模式白名单、默认模型 | `members.json`：`clis.<cli>.models`、`modes.{task,discussion}.<cli>.{models,default,overrides}`、`defaults` | `members.py` 的 `MemberFile`；`apps/tray/src/members.rs` | `list_members.members`/`restricted` | 不需要 |
 | 某个模型的默认档位和参数 | `members.json`：`clis.<cli>.models.<m>.{efforts,effort,options,notes}` | `MemberConfig`（`options` 里不能放 model/effort） | `list_members` 的组员 `options`/`effort` | 不需要 |
 | 每个 CLI 的权限档位 | `permissions.json`：`clis.<cli>` = `auto`/`full` | `PermissionFile`、`PERMISSION_TIERS` | `list_members.permissions`（auto 本身就是全权限的 CLI 会显示为 full） | 不需要 |
-| 编排档位（关闭/只开会/分工协作/决策模型/自定义） | `orchestration.json`：`preset`（旧值 `parallel` 仍可读、等同 `split`）、`custom`（自定义正文）、`split_options`（分工协作的 `parallel_writes` 与 `meetings` 开关，默认都关）、`decision_options`（决策模型档的 `parallel_writes` 与 `meetings` 开关，默认都关）、`meetings_options.meetings`（只开会档下 boss 可主动开会，默认关）、`lead_only`（分工协作与决策模型共用，默认关；打开后 boss 自己做的那块单块工作也派出）、`meeting`（开会默认人数与席位）、`apps`/`effective_apps` | `OrchestrationFile`；`orchestration_rules.json`；`members.rs` 的 `validate_orchestration`；ADR-0041/0073/0083/0122/0133 | `list_members.orchestration.enabled`（`off` 与 `meetings` 为 `false`） | 不需要；**不要写 `apps` 和 `effective_apps`**（§3.2）；开关、`meeting` 和 `meetings` 正文只影响 App 写出的规则块，无头宿主按 `orchestration_rules.json` 与 `references/headless.md`（§3.2）写指令入口 |
-| 通用与专项工位、角色开关 | `orchestration.json`：`explorer`、`worker` 与五个专项键的 `.{easy,hard}`，可选 `.medium` → `{provider,model,effort?,fallbacks?}`；`enabled_roles` | `ReviewSeat`；`orchestration_roles.json` | `list_members.orchestration`（含 `scopes`） | 不需要 |
+| 编排档位（关闭/只开会/分工协作/自定义） | `orchestration.json`：`preset`（旧值 `parallel` 仍可读、等同 `split`）、`custom`（自定义正文）、`split_options`（分工协作的 `parallel_writes` 与 `meetings` 开关，默认都关）、`meetings_options.meetings`（只开会档下 boss 可主动开会，默认关）、`lead_only`（默认关；打开后 boss 自己做的那块单块工作也派出）、`meeting`（开会默认人数与席位）、`apps`/`effective_apps` | `OrchestrationFile`；`orchestration_rules.json`；`members.rs` 的 `validate_orchestration`；ADR-0041/0073/0083/0122/0133 | `list_members.orchestration.enabled`（`off` 与 `meetings` 为 `false`） | 不需要；**不要写 `apps` 和 `effective_apps`**（§3.2）；开关、`meeting` 和 `meetings` 正文只影响 App 写出的规则块，无头宿主按 `orchestration_rules.json` 与 `references/headless.md`（§3.2）写指令入口 |
+| 工位与选位 | `seats.json`、`decision-model.json`、`decision-keys.json`（§3.2） | `SeatsFile`、`DecisionModelFile` | `list_members.orchestration` | 不需要 |
 | 评审槽位（评审设置） | `review-slots.json`：`local` 下的三个槽位（§3.3） | `review_seats.json`（槽位定义）；ADR-0140 | `list_members.review`/`review_error` | 不需要 |
 | 评审门（是否启用 agentnave-review） | **没有对应的服务配置文件**。App 会把这个 skill 按宿主开关（`ui/skills.js`，`/app/hosts/skill`），bot 这边就是装或卸 skill 目录（§6.5） | `apps/tray/src/hosts.rs` | 看 bot 的 skill 列表 | bot 下次读 skill 时生效 |
 | 同时运行上限（默认 8） | `settings.json`：`max_running`，1–32 | `settings.rs`；`members.py` 的 `read_max_running`；`conversations.py` 在每次启动前读取 | 超出时报 `CapacityError`；`version`、`max_running` 或 `account_concurrency` 非法时派发报 `SettingsFileError` 并给出文件路径。`list_members` 不显示这个值 | 不需要 |
@@ -403,8 +408,9 @@ jq -n --argjson old "$(cat settings.json 2>/dev/null || echo '{}')" '$old + {ver
 换掉 `worker-hard` 工位：
 ```bash
 mkdir -p "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}"
-cd "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}"; cp -a orchestration.json orchestration.json.bak.$(date +%m%d%H%M)
-jq '.worker.hard = {"provider":"pi","model":"opencode-go/deepseek-v4.1-flash"}' orchestration.json > o.tmp && mv o.tmp orchestration.json
+cd "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" || exit 1
+cp -a seats.json seats.json.bak.$(date +%m%d%H%M)
+jq -e 'if any(.seats[]; .id == "worker-hard") then (.seats[] | select(.id == "worker-hard")) |= (del(.account,.effort) + {"provider":"pi","model":"opencode-go/deepseek-v4.1-flash"}) else error("worker-hard 未配置") end' seats.json > s.tmp && mv s.tmp seats.json
 ```
 
 暂停一个 CLI（从白名单里去掉）：

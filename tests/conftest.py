@@ -452,3 +452,50 @@ def check_mcp_reply_contract(monkeypatch: pytest.MonkeyPatch) -> None:
         return result
 
     monkeypatch.setattr(server, "call_tool", checked_call)
+
+
+def write_group_seats(path: Path, config: dict[str, Any]) -> None:
+    """Write test bindings by group and difficulty, with the host settings in a separate file."""
+    from agentnave.orchestration_roles import role_catalog
+
+    host = config.copy()
+    cards: list[dict[str, Any]] = []
+    catalog: dict[str, Any] = {"version": 1, "seats": cards}
+    if (enabled := host.pop("enabled_roles", None)) is not None:
+        catalog["enabled_roles"] = enabled
+    for group in role_catalog():
+        for difficulty, choice in host.pop(group.group, {}).items():
+            cards.append(
+                dict(
+                    id=f"{group.seat_prefix}-{difficulty}",
+                    kind=group.group,
+                    role=group.name_zh,
+                    description=group.scope_zh,
+                    access=group.access,
+                    difficulty=difficulty,
+                    **choice,
+                )
+            )
+    if image := host.pop("image_generation", None):
+        cards.append(
+            dict(
+                id="image-generator",
+                kind="image",
+                role="生图",
+                description="生成图片",
+                access="write",
+                **image,
+            )
+        )
+    path.write_text(json.dumps(host))
+    path.with_name("seats.json").write_text(json.dumps(catalog))
+
+
+@pytest.fixture
+def t3_main_parent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These simulated T3 threads have no enclosing Claude CLI, regardless of the test runner."""
+
+    def no_second_claude(*_args: object) -> bool:
+        return False
+
+    monkeypatch.setattr("agentnave.t3._has_second_claude_ancestor", no_second_claude)

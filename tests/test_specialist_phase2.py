@@ -334,7 +334,7 @@ def test_clean_environment_matching_ambiguity_missing_and_skip_before_map(
         ),
         encoding="utf-8",
     )
-    (data / "decision-seats.json").write_text(
+    (data / "seats.json").write_text(
         json.dumps(
             {
                 "version": 1,
@@ -522,7 +522,7 @@ async def test_phase2_mcp_e2e_seats_shared_env_memory_auth_and_import(
         ),
         encoding="utf-8",
     )
-    (data_dir / "decision-seats.json").write_text(
+    (data_dir / "seats.json").write_text(
         json.dumps(
             {
                 "version": 1,
@@ -846,7 +846,7 @@ def test_t3_main_exemption_and_named_host_explicit_clean_shares_none(
         ),
         encoding="utf-8",
     )
-    (data / "decision-seats.json").write_text(
+    (data / "seats.json").write_text(
         json.dumps(
             {
                 "version": 1,
@@ -991,7 +991,7 @@ async def test_legacy_bound_bot_cross_provider_resume_and_queued_continuation_ti
         json.dumps({"version": 1, "preset": "decision", "apps": {"codex": "decision"}}),
         encoding="utf-8",
     )
-    (data_dir / "decision-seats.json").write_text(
+    (data_dir / "seats.json").write_text(
         json.dumps(
             {
                 "version": 1,
@@ -1153,12 +1153,25 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
         ),
         encoding="utf-8",
     )
-    # decision-seats.json defines `custom-codex` (codex), `custom-claude` (claude), and `img-seat`.
-    (data_dir / "decision-seats.json").write_text(
+    # seats.json defines `custom-codex` (codex), `custom-claude` (claude), and `image-generator`.
+    (data_dir / "seats.json").write_text(
         json.dumps(
             {
                 "version": 1,
                 "seats": [
+                    *[
+                        {
+                            "id": f"worker-{level}",
+                            "kind": "worker",
+                            "role": "通用执行",
+                            "description": "写代码",
+                            "access": "write",
+                            "difficulty": level,
+                            "provider": "claude",
+                            "model": "sonnet",
+                        }
+                        for level in ("easy", "hard")
+                    ],
                     {
                         "id": "custom-codex",
                         "role": "自定义 Codex",
@@ -1180,7 +1193,7 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
                         "model": "sonnet",
                     },
                     {
-                        "id": "img-seat",
+                        "id": "image-generator",
                         "role": "生图",
                         "description": "图片生成",
                         "kind": "image",
@@ -1194,7 +1207,7 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
         encoding="utf-8",
     )
     # Legacy orchestration.json WITHOUT effective_apps (uses old preset="parallel"):
-    # defines `worker-hard` (claude) and `worker-easy` (claude).
+    # Old task bindings are ignored even with the legacy preset.
     (data_dir / "orchestration.json").write_text(
         json.dumps(
             {
@@ -1226,7 +1239,7 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
 
     async with Client(mcp) as client:
         # 1) Legacy preset="parallel" without effective_apps: tray import still resolves
-        #    decision-seats (`custom-claude`), orchestration (`worker-easy`), and legacy review.json (`review-main`).
+        #    custom and group cards in seats.json, and legacy review.json (`review-main`).
         for seat_id, expected_provider in (
             ("custom-claude", "claude"),
             ("worker-easy", "claude"),
@@ -1248,7 +1261,7 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
             _assert_wait_succeeded(data)
             assert data["provider"] == expected_provider
 
-        # 2) Legacy preset="decision" without effective_apps: tray import still resolves orchestration (`worker-easy`).
+        # 2) Legacy preset="decision" without effective_apps: tray import still resolves the group card.
         (data_dir / "orchestration.json").write_text(
             json.dumps(
                 {
@@ -1277,7 +1290,7 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
         assert res_orch.is_error is False
         _assert_wait_succeeded(_payload(res_orch.structured_content))
 
-        # 3) Custom codex seat resolves cleanly in decision-seats -> orchestration -> review-slots order.
+        # 3) Resolve a custom Codex seat from the same catalog.
         res_codex = await client.call_tool(
             "bot_memory_action",
             {
@@ -1300,7 +1313,7 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
             {
                 "action": "start_import",
                 "bot": "video",
-                "seat": "img-seat",
+                "seat": "image-generator",
                 "raw_text": "- [2026-12-01] 导入测试",
                 "manager_session_id": "tray-img",
             },
@@ -1341,22 +1354,22 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
         assert res_no_implicit.is_error is True
         assert "no clean codex environment" in str(res_no_implicit.content).lower()
 
-        # 6) Public start_bot authorization is unchanged: in decision mode, orchestration fixed seat
-        #    `worker-easy` is still refused for public callers.
+        # Both public and tray clients now resolve the group card in seats.json.
         monkeypatch.delenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", raising=False)
         monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env", "codex"))
-        pub_refused = await client.call_tool(
+        public = await client.call_tool(
             "start_bot",
             {
                 "bot": "video",
                 "seat": "worker-easy",
-                "prompt": "public call in decision mode",
+                "prompt": "public call with legacy preset",
+                "wait": True,
                 "cwd": str(work_dir),
                 "manager_session_id": "boss-public",
             },
         )
-        assert pub_refused.is_error is True
-        assert "decision-seats.json" in str(pub_refused.content)
+        assert not public.is_error, public.content
+        _assert_wait_succeeded(_payload(public.structured_content))
 
 
 def test_local_seat_cli_only_validation_consistent_for_tray_import_and_non_orchestrated_hosts(
@@ -1442,7 +1455,7 @@ def test_local_seat_cli_only_validation_consistent_for_tray_import_and_non_orche
         ),
         encoding="utf-8",
     )
-    (data_dir / "decision-seats.json").write_text(
+    (data_dir / "seats.json").write_text(
         json.dumps(
             {
                 "version": 1,

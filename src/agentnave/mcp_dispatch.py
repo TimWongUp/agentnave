@@ -53,7 +53,7 @@ from agentnave.members import (
     OrchestrationRole,
     ProviderName,
     SettingsFileError,
-    orchestration_decision,
+    decision_picker,
     orchestration_enabled,
 )
 from agentnave.models import ACCOUNT_ID, InvocationRequest, ProviderOption
@@ -71,20 +71,16 @@ MAX_TASKS = 8
 
 
 def _own_seat(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
-    """While the user's own seats are effective, any identifier reaches the seat checks of
-    start_agent, which name unknown ones; review slots and legacy review aliases also pass
-    directly; otherwise the published enum decides alone.
-
-    Effective decision seats are listed by list_members.
-    """
+    """Custom IDs are listed by list_members and validated at dispatch."""
     if isinstance(value, str):
         stripped = value.strip()
-        if is_review_slot(stripped) or is_legacy_review_role(stripped):
-            return stripped
-        if orchestration_decision(runtime.HOST):
-            if not 1 <= len(value) <= 128:
-                raise ValueError("seat must be a seat identifier from list_members")
-            return value
+        if stripped == AUTO_SEAT and not decision_picker(runtime.HOST):
+            raise ValueError(
+                "seat='auto' requires picker=decision and active dispatch; with picker=boss name a seat from list_members"
+            )
+        if not 1 <= len(stripped) <= 128:
+            raise ValueError("seat must be a seat identifier from list_members")
+        return stripped
     return handler(value)
 
 
@@ -173,7 +169,7 @@ async def start_agent(
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
     """Dispatch 1-8 tasks (`prompt`, abs `cwd`).
-    Set `access` + `seat` (`seat="auto"` uses external model; no secrets) or `bot`.
+    Set `access` + `seat` (picker=decision: `seat="auto"` uses external model; no secrets) or `bot`.
     `session_id` resumes one non-bot; `forward` passes data (also on resume), prompt only deltas.
     `isolation: {}`/concurrent writes isolate. `wait=true` gathers this batch (sync <=270s, or background wait/task/watch); or `wait=false` then `wait` / `wait(gather=true)`. More: `agentnave-manager`.
     """
@@ -318,9 +314,7 @@ async def _start_one(
             raise ToolError(problem)
         _check_capacity(ctx, 1)
         if requested == AUTO_SEAT or (
-            requested is None
-            and config.legacy_binding() is None
-            and orchestration_decision(runtime.HOST)
+            requested is None and config.legacy_binding() is None and decision_picker(runtime.HOST)
         ):
             access = check_auto_seat(task.access, task.provider, where, session_id)
             recommendation = await choose_auto_seat(
@@ -428,7 +422,7 @@ def _check_batch_tasks(tasks: list[StartTask], cwd: str | None, decision: bool, 
                 raise _unusable(index, "seat='auto' cannot be combined with provider")
         elif one.bot is not None:
             if cast(str | None, one.seat) == AUTO_SEAT:
-                raise _unusable(index, "seat='auto' requires decision mode")
+                raise _unusable(index, "seat='auto' requires picker=decision")
         elif one.seat is None and one.provider is None:
             raise _unusable(index, "pass provider, or seat")
 
@@ -500,7 +494,7 @@ async def _recommended(
 async def _start_batch(
     ctx: Context[Runtime], tasks: list[StartTask], dispatch: Dispatch
 ) -> BatchStartPayload:
-    decision = orchestration_decision(runtime.HOST)
+    decision = decision_picker(runtime.HOST)
     root = _conversations(ctx).root
     _check_capacity(ctx, len(tasks))
     _check_batch_tasks(tasks, dispatch.cwd, decision, root)

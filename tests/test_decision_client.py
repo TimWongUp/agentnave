@@ -148,7 +148,7 @@ def test_request_and_response_follow_the_documented_formats(endpoint: _Endpoint)
     assert endpoint.requests[-1][2]["model"] == "gemini-decision-1"
 
 
-def test_seat_requests_stay_byte_identical_for_every_original_source() -> None:
+def test_seat_requests_only_change_the_specialty_instruction() -> None:
     """The seat questions each original source is sent, as recorded before ADR-0149."""
     from agentnave import decision_openai, decision_systemone
 
@@ -169,9 +169,15 @@ def test_seat_requests_stay_byte_identical_for_every_original_source() -> None:
                 decision_systemone.build_request(model, single),
                 decision_systemone.build_request(model, batch),
             ]
-        assert [json.dumps(one) for one in built] == [expected["single"], expected["batch"]], (
-            provider
+        # ADR-0155 adds one selection rule to the original wire samples.
+        old = "offered, take the lower of the two."
+        new = old + (
+            " Choose a specialty only when the task clearly fits its stated responsibilities."
+            " Otherwise choose the general seat at the same difficulty."
         )
+        assert [json.dumps(one) for one in built] == [
+            expected[key].replace(old, new) for key in ("single", "batch")
+        ], provider
 
 
 def test_several_tasks_go_in_one_request_with_one_question_each(endpoint: _Endpoint) -> None:
@@ -877,17 +883,17 @@ def test_perplexity_uses_the_decisions_api(
     from agentnave.decision_engine import DecisionModelConfig, client_for_config
     from agentnave.decision_sources import DECISION_DEFAULT_MODELS
     from agentnave.decision_systemone import PERPLEXITY_ENDPOINT, SystemOneDecisionClient
-    from agentnave.orchestration_roles import DecisionSeatsFile
+    from agentnave.orchestration_roles import DecisionModelFile
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     assert PERPLEXITY_ENDPOINT == "https://api.perplexity.ai/v1/decisions"
     assert DECISION_DEFAULT_MODELS["perplexity"] == "pplx-decider-v1.3"
 
     # The file: Perplexity takes no address.
-    hosted = DecisionSeatsFile.model_validate({"version": 1, "decision_provider": "perplexity"})
+    hosted = DecisionModelFile.model_validate({"version": 1, "decision_provider": "perplexity"})
     assert (hosted.decision_model, hosted.decision_base_url) == ("pplx-decider-v1.3", None)
     with pytest.raises(ValueError):
-        DecisionSeatsFile.model_validate(
+        DecisionModelFile.model_validate(
             {
                 "version": 1,
                 "decision_provider": "perplexity",

@@ -32,7 +32,6 @@ from agentnave.bots import (
 )
 from agentnave.core import READ_ONLY_INSTRUCTIONS
 from agentnave.decision_model import MAX_OPTIONS, DecisionError
-from agentnave.decision_seats import DecisionSeatsFileError, read_decision_seats
 from agentnave.host import Host, HostName
 from agentnave.mcp_payloads import BotSummary
 from agentnave.members import MemberFileError, ReviewRole, ReviewSlot, data_root
@@ -47,6 +46,7 @@ from agentnave.review_slots import (
     resolve_t3_slots,
     review_slot_definition,
 )
+from agentnave.seats import DecisionModelFileError, read_decision_model, read_seats
 from agentnave.t3_cache import (
     InstanceAvailability,
     InstanceModels,
@@ -191,7 +191,7 @@ class T3RecommendTask(BaseModel):
                 "T3 seat name from the catalog returned by recommend_seat(): fixed role name "
                 "(e.g. worker-easy), custom seat id, or review slot "
                 "(review-main, review-quick, review-verify); or a local AGN seat id when bot is "
-                "set. Required in split/custom modes when bot is omitted; optional in decision mode."
+                "set. Required with picker=boss when bot is omitted; optional with picker=decision."
             ),
         ),
     ] = None
@@ -301,6 +301,7 @@ class T3RecommendItemPayload(TypedDict):
 
 class T3RecommendSeatPayload(TypedDict):
     results: NotRequired[list[T3RecommendItemPayload]]
+    picker: NotRequired[str]
     mode: NotRequired[T3OrchestrationMode]
     random_candidates: NotRequired[bool]
     seats: NotRequired[dict[str, T3SeatStatus]]
@@ -413,8 +414,8 @@ class _DecisionFailed(Exception):
 
 def _decision_config() -> seat_recommendation.DecisionModelConfig:
     try:
-        doc = read_decision_seats()
-    except DecisionSeatsFileError as exc:
+        doc = read_decision_model()
+    except DecisionModelFileError as exc:
         raise seat_recommendation.RecommendationError("config_error", str(exc)) from exc
     try:
         return seat_recommendation.decision_config(doc)
@@ -503,7 +504,6 @@ def _t3_review_slots_or_empty(doc: T3SeatsFile) -> dict[ReviewSlot, T3SlotConfig
 def _seat_required_error(
     missing: Sequence[T3RecommendTask],
     doc: T3SeatsFile,
-    mode: T3OrchestrationMode,
     t3_slots: Mapping[ReviewSlot, T3SlotConfig],
 ) -> ToolError:
     needed_kinds = list(dict.fromkeys((item.access, item.may_implement) for item in missing))
@@ -527,7 +527,7 @@ def _seat_required_error(
             label = f"access={access}"
         buckets.append(f"{label}: {'; '.join(entries) if entries else 'none'}")
     return ToolError(
-        f"seat_required: In {mode} mode, pass explicit seat on every item (the decision model is "
+        f"seat_required: With picker=boss, pass explicit seat on every item (the decision model is "
         f"not used). Available T3 seats — {' | '.join(buckets)}."
     )
 
@@ -889,12 +889,12 @@ def _resolve_explicit_specialist(
     *,
     host_obj: Host,
     excluded: frozenset[str],
-    mode: T3OrchestrationMode,
+    decision: bool,
     t3_seat_names: Mapping[str, T3Seat],
 ) -> tuple[_Outcome | None, dict[str, _JointOption] | None]:
     """Resolve a T3RecommendTask with explicit item.bot.
 
-    Returns (outcome, None) when resolved directly, or (None, joint_options) when decision mode
+    Returns (outcome, None) when resolved directly, or (None, joint_options) when the decision model
     should choose among >= 2 usable local AGN seats for this fixed specialist.
     """
     assert item.bot is not None
@@ -992,12 +992,12 @@ def _resolve_explicit_specialist(
             ),
             None,
         )
-    if mode != "decision":
+    if not decision:
         seat_ids = ", ".join(
             opt.seat_option.seat_id for opt in spec_opts.values() if opt.seat_option is not None
         )
         raise ToolError(
-            f"seat_required: In {mode} mode, pass an explicit local AGN seat for specialist "
+            f"seat_required: With picker=boss, pass an explicit local AGN seat for specialist "
             f"{bot.id!r}. Available local AGN seats: {seat_ids}."
         )
     if len(spec_opts) > MAX_OPTIONS:
@@ -1273,7 +1273,6 @@ async def recommend_t3_seats(
     tasks: Sequence[T3RecommendTask],
     doc: T3SeatsFile,
     *,
-    mode: T3OrchestrationMode = "decision",
     probe_instance: Callable[[str, str], InstanceAvailability] | None = None,
     read_models: Callable[[str], InstanceModels | None] | None = None,
     rng: random.Random | None = None,
@@ -1290,6 +1289,8 @@ async def recommend_t3_seats(
             )
     effective_host = _effective_host(host, host_obj)
     try:
+        catalog = read_seats()
+        decision = catalog.picker == "decision"
         discoverable_bots = list_discoverable_bots()
     except ValueError as exc:
         raise ToolError(f"config_error: {exc}") from None
@@ -1302,10 +1303,14 @@ async def recommend_t3_seats(
             t3_slots_cache = _t3_review_slots(doc)
         return t3_slots_cache
 
-    if mode != "decision":
-        missing = [item for item in tasks if item.seat is None and item.bot is None]
+    if not decision:
+        missing = [
+            item
+            for item in tasks
+            if (item.seat is None and item.bot is None) or item.seat == "auto"
+        ]
         if missing:
-            raise _seat_required_error(missing, doc, mode, _t3_review_slots_or_empty(doc))
+            raise _seat_required_error(missing, doc, _t3_review_slots_or_empty(doc))
     listings: dict[str, InstanceModels | None] = {}
     reader = instance_models if read_models is None else read_models
 
@@ -1337,7 +1342,7 @@ async def recommend_t3_seats(
                 item,
                 host_obj=effective_host,
                 excluded=excluded,
-                mode=mode,
+                decision=decision,
                 t3_seat_names={**seats_by_name, **seats_by_id},
             )
             considered[index] = ()
@@ -1449,7 +1454,7 @@ async def recommend_t3_seats(
             item,
             outcome,
             target_model=target_model,
-            randomize=doc.random_candidates,
+            randomize=catalog.random_candidates,
             used_first=used_first,
             rng=effective_rng,
         )
@@ -1616,6 +1621,10 @@ def catalog_t3_seats(
     probe_instance: Callable[[str, str], InstanceAvailability] | None = None,
 ) -> T3RecommendSeatPayload:
     """Return configured T3 task seats, review roles, and public specialist summaries."""
+    try:
+        catalog = read_seats()
+    except MemberFileError as exc:
+        raise ToolError(f"config_error: {exc}") from None
     cache: dict[tuple[str, str], InstanceAvailability] = {}
     base_probe = probe_for() if probe_instance is None else probe_instance
 
@@ -1674,7 +1683,8 @@ def catalog_t3_seats(
     ]
     payload: T3RecommendSeatPayload = {
         "mode": mode,
-        "random_candidates": doc.random_candidates,
+        "picker": catalog.picker,
+        "random_candidates": catalog.random_candidates,
         "seats": seat_statuses,
         "review": review_statuses,
         "next": T3_CATALOG_NEXT,

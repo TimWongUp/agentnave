@@ -7,7 +7,7 @@ import sys
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, cast, get_args
+from typing import Literal, cast
 
 from agentnave import account_limits, accounts, provider_health, quota_snapshot
 from agentnave.account_limits import full_reason
@@ -18,33 +18,20 @@ from agentnave.bots import (
     _read_config,  # pyright: ignore[reportPrivateUsage]
     verify_clean_account,
 )
-from agentnave.decision_seats import (
-    decision_seats_for,
-    random_candidates_enabled,
-    read_decision_seats,
-)
 from agentnave.host import Host
 from agentnave.host_choice import host_cli_mode
 from agentnave.members import (
     MemberFileError,
     _member_modes,  # pyright: ignore[reportPrivateUsage]
-    _read_app_file,  # pyright: ignore[reportPrivateUsage]
     check_cli_model,
     data_root,
-    orchestration_decision,
     orchestration_enabled,
     read_members,
-    role_seat,
 )
 from agentnave.orchestration_roles import (
     IMAGE_KIND,
     CustomSeatDifficulty,
-    Difficulty,
-    OrchestrationFile,
-    OrchestrationRole,
     ReviewSeat,
-    role_catalog,
-    seat_role,
 )
 from agentnave.review_slots import (
     not_configured_message,
@@ -55,12 +42,13 @@ from agentnave.seat_fallbacks import (
     IMAGE_HOST_CLI_REASON,
     ORDERED_FALLBACK_NOTE,
     RANDOM_CANDIDATE_NOTE,
-    SPECIALIST_FALLBACK_NOTE,
     SeatFallback,
     SkippedChoice,
     choose_index,
+    group_fallback_receipt,
     specialist_fallback_seat,
 )
+from agentnave.seats import read_seats
 from agentnave.t3 import current_t3_mode
 
 type CleanProvider = Literal["claude", "codex", "antigravity"]
@@ -132,12 +120,7 @@ def _read_accounts_doc(root: Path) -> AccountsFile | None:
 def lookup_tray_seat_with_access(
     seat_name: str,
 ) -> tuple[ReviewSeat, bool, bool, Literal["read", "write"]]:
-    """Resolve an explicit local seat for tray-private actions with its configured access tier.
-
-    Follows the tray UI's exact source order and deduplication:
-    1) decision-seats.json, 2) orchestration.json, 3) review-slots.json / legacy review.json.
-    Never falls through on a same-ID hit to implicitly re-select a different source.
-    """
+    """Resolve a local, non-image seat for tray-private memory actions."""
     cleaned = seat_name.strip()
     if not cleaned:
         raise ValueError("seat must not be blank")
@@ -148,55 +131,28 @@ def lookup_tray_seat_with_access(
     if cleaned == "image-generator":
         raise ValueError(f"Seat {cleaned!r} is an image seat and cannot run memory actions.")
 
-    first_error: MemberFileError | None = None
+    return _local_seat(cleaned, None)
 
-    try:
-        decision_doc = read_decision_seats()
-    except MemberFileError as exc:
-        first_error = exc
-        decision_doc = None
-    if decision_doc is not None:
-        for custom_item in decision_doc.seats:
-            if custom_item.id == cleaned:
-                if custom_item.kind == IMAGE_KIND:
-                    raise ValueError(
-                        f"Seat {cleaned!r} is an image seat and cannot run memory actions."
-                    )
-                return (
-                    custom_item.review_seat(),
-                    False,
-                    decision_doc.random_candidates,
-                    custom_item.access,
-                )
 
-    if cleaned in get_args(OrchestrationRole.__value__):
-        try:
-            roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
-        except MemberFileError as exc:
-            if first_error is None:
-                first_error = exc
-            roles = None
-        if roles is not None:
-            definition = seat_role(cleaned)
-            if definition is not None and roles.group_enabled(definition.group):
-                diff = cast(Difficulty, cleaned.rsplit("-", 1)[1])
-                if (fixed := roles.group_seats(definition.group).get(diff)) is not None:
-                    return fixed, False, False, definition.access
-
+def _local_seat(
+    cleaned: str, host: Host | None
+) -> tuple[ReviewSeat, bool, bool, Literal["read", "write"]]:
     if resolved := resolve_review_slot_name(cleaned):
         canonical, _legacy = resolved
         slot_cfg = resolve_local_slots()[canonical]
         if slot_cfg.seat is None:
             raise MemberFileError(not_configured_message(canonical))
         return slot_cfg.seat, False, False, "read"
-
-    if first_error is not None:
-        raise first_error
-    raise MemberFileError(
-        f"Seat {cleaned!r} is not configured in local AgentNave seat settings "
-        "(decision-seats.json, orchestration.json, or review-slots.json); "
-        "configure a local AGN seat in the AgentNave App."
-    )
+    catalog = read_seats()
+    card = catalog.visible(host).get(cleaned)
+    if card is None:
+        if any(seat.id == cleaned for seat in catalog.seats):
+            raise MemberFileError(f"Seat {cleaned!r} is disabled or unavailable for this host.")
+        raise MemberFileError(
+            f"Seat {cleaned!r} does not exist in seats.json; choose a configured local seat."
+        )
+    image = card.kind == IMAGE_KIND
+    return card.review_seat(), image, catalog.random_candidates and not image, card.access
 
 
 def _lookup_tray_import_seat(seat_name: str) -> tuple[ReviewSeat, bool, bool]:
@@ -223,82 +179,7 @@ def _lookup_seat_for_bot(
         raise ValueError(
             "seat='auto' is not supported by start_bot; pass a specific configured seat id from list_members."
         )
-    is_t3_main = current_t3_mode(host) == "main"
-    if orchestration_decision(host):
-        if is_t3_main:
-            # T3 main threads exempt same-host image seats (ADR-0153); let _match_clean_environment filter.
-            decision_doc = read_decision_seats()
-            custom = {s.id: s for s in decision_doc.seats} if decision_doc is not None else {}
-        else:
-            custom = decision_seats_for(host) or {}
-        if cleaned in custom:
-            found = custom[cleaned]
-            return (
-                found.review_seat(),
-                found.kind == IMAGE_KIND,
-                random_candidates_enabled(host),
-                found.access,
-            )
-        if resolved := resolve_review_slot_name(cleaned):
-            canonical, _legacy = resolved
-            slot_cfg = resolve_local_slots()[canonical]
-            if slot_cfg.seat is None:
-                raise MemberFileError(not_configured_message(canonical))
-            return slot_cfg.seat, False, False, "read"
-        raise MemberFileError(
-            f"Seat {cleaned!r} is not configured in decision-seats.json or review-slots.json; "
-            "choose a seat from list_members."
-        )
-    if orchestration_enabled(host):
-        if is_t3_main and cleaned == "image-generator":
-            roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
-            if roles is not None and roles.image_generation is not None:
-                return roles.image_generation, True, False, "write"
-        found_seat = role_seat(cleaned, host, required=True)
-        assert found_seat is not None
-        if cleaned == "image-generator":
-            return found_seat, True, False, "write"
-        definition = seat_role(cleaned)
-        seat_access: Literal["read", "write"] = (
-            definition.access if definition is not None else "read"
-        )
-        return found_seat, False, False, seat_access
-
-    # T3 main or orchestration-off hosts can still invoke specialists on local AGN seats.
-    if resolved := resolve_review_slot_name(cleaned):
-        canonical, _legacy = resolved
-        slot_cfg = resolve_local_slots()[canonical]
-        if slot_cfg.seat is None:
-            raise MemberFileError(not_configured_message(canonical))
-        return slot_cfg.seat, False, False, "read"
-    decision_doc = read_decision_seats()
-    if decision_doc is not None:
-        for custom_item in decision_doc.seats:
-            if custom_item.id == cleaned:
-                return (
-                    custom_item.review_seat(),
-                    custom_item.kind == IMAGE_KIND,
-                    decision_doc.random_candidates,
-                    custom_item.access,
-                )
-    if cleaned in get_args(OrchestrationRole.__value__):
-        roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
-        if roles is not None:
-            if cleaned == "image-generator":
-                img = roles.image_generation if is_t3_main else roles.image_seat(host)
-                if img is not None:
-                    return img, True, False, "write"
-            else:
-                definition = seat_role(cleaned)
-                if definition is not None and roles.group_enabled(definition.group):
-                    diff = cast(Difficulty, cleaned.rsplit("-", 1)[1])
-                    if (fixed := roles.group_seats(definition.group).get(diff)) is not None:
-                        return fixed, False, False, definition.access
-    raise MemberFileError(
-        f"Seat {cleaned!r} is not configured in local AgentNave seat settings "
-        "(orchestration.json, decision-seats.json, or review-slots.json); "
-        "configure a local AGN seat in the AgentNave App."
-    )
+    return _local_seat(cleaned, None if current_t3_mode(host) == "main" else host)
 
 
 def _match_clean_environment(
@@ -572,19 +453,14 @@ def resolve_bot_seat_target(
                 excluded,
                 root=root,
                 is_image=False,
-                randomize=False,
+                randomize=randomize,
                 in_use=in_use,
                 randrange=randrange,
             )
-            skipped = [*skipped, *fb_skipped]
             if fb_picked is not None:
                 picked = fb_picked
-                receipt = SeatFallback(
-                    position=len(skipped),
-                    fallback_seat=fallback_name,
-                    skipped=skipped,
-                    note=SPECIALIST_FALLBACK_NOTE,
-                )
+                receipt = group_fallback_receipt(fallback_name, skipped, fb_skipped, _fb_receipt)
+            skipped = [*skipped, *fb_skipped]
     if picked is None:
         raise ValueError(_format_unavailable_seat(seat_name, skipped))
     choice, clean_acc = picked
@@ -650,144 +526,6 @@ def _check_specialist_choice_runtime(
     return None
 
 
-def _collect_local_specialist_seat_defs(
-    host: Host,
-    *,
-    access: Literal["read", "write"],
-    staged: bool,
-) -> list[
-    tuple[
-        str,
-        str,
-        str,
-        str,
-        Literal["read", "write"],
-        CustomSeatDifficulty | None,
-        ReviewSeat,
-        bool,
-        bool,
-    ]
-]:
-    """Collect configured local AGN task seats matching (access, staged).
-
-    Returns tuples of (seat_id, role, description, kind, seat_access, difficulty, review_seat,
-    is_image, randomize). In T3 main thread (even when orchestration.json is 'off'), falls back
-    to decision-seats.json or orchestration.json without requiring normal auto-dispatch.
-    """
-    wanted: Literal["read", "write"] = "write" if staged else access
-    entries: list[
-        tuple[
-            str,
-            str,
-            str,
-            str,
-            Literal["read", "write"],
-            CustomSeatDifficulty | None,
-            ReviewSeat,
-            bool,
-            bool,
-        ]
-    ] = []
-
-    def _add_custom_seats(seats: Collection[object], *, randomize: bool) -> None:
-        from agentnave.orchestration_roles import CustomSeat
-
-        for raw in seats:
-            seat = cast(CustomSeat, raw)
-            if seat.access != wanted:
-                continue
-            if staged and seat.kind == IMAGE_KIND:
-                continue
-            entries.append(
-                (
-                    seat.id,
-                    seat.role,
-                    seat.description,
-                    seat.kind,
-                    seat.access,
-                    seat.difficulty,
-                    seat.review_seat(),
-                    seat.kind == IMAGE_KIND,
-                    randomize,
-                )
-            )
-
-    is_t3_main = current_t3_mode(host) == "main"
-
-    def _add_orchestration_seats(
-        roles: OrchestrationFile, *, skip_ids: Collection[str] = ()
-    ) -> None:
-        skipped_set = set(skip_ids)
-        for role_def in role_catalog():
-            if not roles.group_enabled(role_def.group):
-                continue
-            if role_def.access != wanted:
-                continue
-            group_seats = roles.group_seats(role_def.group)
-            for diff, seat in group_seats.items():
-                seat_id = f"{role_def.seat_prefix}-{diff}"
-                if seat_id in skipped_set:
-                    continue
-                entries.append(
-                    (
-                        seat_id,
-                        role_def.name_zh,
-                        role_def.scope_zh,
-                        role_def.group,
-                        role_def.access,
-                        diff,
-                        seat,
-                        False,
-                        False,
-                    )
-                )
-        if wanted == "write" and not staged and "image-generator" not in skipped_set:
-            img = roles.image_generation if is_t3_main else roles.image_seat(host)
-            if img is not None:
-                entries.append(
-                    (
-                        "image-generator",
-                        "Image generator",
-                        "Image generation",
-                        IMAGE_KIND,
-                        "write",
-                        None,
-                        img,
-                        True,
-                        False,
-                    )
-                )
-
-    if orchestration_decision(host):
-        if is_t3_main:
-            decision_doc = read_decision_seats()
-            raw_seats = decision_doc.seats if decision_doc is not None else ()
-            _add_custom_seats(raw_seats, randomize=random_candidates_enabled(host))
-        else:
-            custom = decision_seats_for(host) or {}
-            _add_custom_seats(custom.values(), randomize=random_candidates_enabled(host))
-        return entries
-
-    if orchestration_enabled(host):
-        roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
-        if roles is not None:
-            _add_orchestration_seats(roles)
-        return entries
-
-    # T3 main, meetings-only, or orchestration-off hosts: read configured local AGN seats
-    # directly in the same decision-seats -> orchestration lookup order, deduplicating by seat id
-    # so discovery matches _lookup_seat_for_bot (ADR-0153).
-    seen_ids: set[str] = set()
-    decision_doc = read_decision_seats()
-    if decision_doc is not None and decision_doc.seats:
-        seen_ids.update(seat.id for seat in decision_doc.seats)
-        _add_custom_seats(decision_doc.seats, randomize=decision_doc.random_candidates)
-    roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
-    if roles is not None:
-        _add_orchestration_seats(roles, skip_ids=seen_ids)
-    return entries
-
-
 def list_specialist_local_seats(
     host: Host,
     excluded: frozenset[str],
@@ -803,27 +541,23 @@ def list_specialist_local_seats(
     Returns (usable_options, unavailable_options) in configured order.
     """
     effective_root = data_root() if root is None else root
-    defs = _collect_local_specialist_seat_defs(host, access=access, staged=staged)
+    wanted = "write" if staged else access
+    catalog = read_seats()
     usable: list[SpecialistSeatOption] = []
     unavailable: list[SpecialistSeatOption] = []
-    for (
-        seat_id,
-        role,
-        description,
-        kind,
-        seat_access,
-        difficulty,
-        seat_cfg,
-        is_image,
-        randomize,
-    ) in defs:
+    for card in catalog.visible().values():
+        if card.access != wanted or card.kind == IMAGE_KIND:
+            continue
+        seat_id = card.id
+        seat_cfg = card.review_seat()
+        randomize = catalog.random_candidates
         in_use = (in_use_by_seat or {}).get(seat_id, ())
         picked, receipt, skipped = _evaluate_specialist_choices(
             seat_cfg,
             host,
             excluded,
             root=effective_root,
-            is_image=is_image,
+            is_image=False,
             randomize=randomize,
             in_use=in_use,
             randrange=randrange,
@@ -838,19 +572,16 @@ def list_specialist_local_seats(
                     excluded,
                     root=effective_root,
                     is_image=False,
-                    randomize=False,
+                    randomize=randomize,
                     in_use=in_use,
                     randrange=randrange,
                 )
-                skipped = [*skipped, *fb_skipped]
                 if fb_picked is not None:
                     picked = fb_picked
-                    receipt = SeatFallback(
-                        position=len(skipped),
-                        fallback_seat=fallback_name,
-                        skipped=skipped,
-                        note=SPECIALIST_FALLBACK_NOTE,
+                    receipt = group_fallback_receipt(
+                        fallback_name, skipped, fb_skipped, _fb_receipt
                     )
+                skipped = [*skipped, *fb_skipped]
         if picked is not None:
             choice, clean_acc = picked
             target = SpecialistTarget(
@@ -864,11 +595,11 @@ def list_specialist_local_seats(
             usable.append(
                 SpecialistSeatOption(
                     seat_id=seat_id,
-                    role=role,
-                    description=description,
-                    kind=kind,
-                    access=seat_access,
-                    difficulty=difficulty,
+                    role=card.role,
+                    description=card.description,
+                    kind=card.kind,
+                    access=card.access,
+                    difficulty=card.difficulty,
                     target=target,
                     skipped=tuple(skipped),
                 )
@@ -877,11 +608,11 @@ def list_specialist_local_seats(
             unavailable.append(
                 SpecialistSeatOption(
                     seat_id=seat_id,
-                    role=role,
-                    description=description,
-                    kind=kind,
-                    access=seat_access,
-                    difficulty=difficulty,
+                    role=card.role,
+                    description=card.description,
+                    kind=card.kind,
+                    access=card.access,
+                    difficulty=card.difficulty,
                     target=None,
                     skipped=tuple(skipped),
                     reason=_format_unavailable_seat(seat_id, skipped),
@@ -1048,7 +779,7 @@ def verify_bot_pinned_target(
             raise ValueError(reason or f"Legacy binding for specialist {bot.id!r} is unavailable.")
         return target
 
-    seat_cfg, is_image, _randomize, seat_access = _lookup_seat_for_bot(seat, host)
+    seat_cfg, is_image, randomize, seat_access = _lookup_seat_for_bot(seat, host)
     _check_seat_access(seat.strip(), seat_access, is_image, access)
     accounts_doc = _read_accounts_doc(root)
     is_t3_main = current_t3_mode(host) == "main"
@@ -1116,7 +847,7 @@ def verify_bot_pinned_target(
                 excluded,
                 root=root,
                 is_image=is_image,
-                randomize=False,
+                randomize=randomize,
             )
             if picked is None and group_fb is not None:
                 fallback_name, fallback_seat = group_fb
@@ -1126,17 +857,14 @@ def verify_bot_pinned_target(
                     excluded,
                     root=root,
                     is_image=False,
-                    randomize=False,
+                    randomize=randomize,
                 )
-                skipped = [*skipped, *fb_skipped]
                 if fb_picked is not None:
                     picked = fb_picked
-                    receipt = SeatFallback(
-                        position=len(skipped),
-                        fallback_seat=fallback_name,
-                        skipped=skipped,
-                        note=SPECIALIST_FALLBACK_NOTE,
+                    receipt = group_fallback_receipt(
+                        fallback_name, skipped, fb_skipped, _fb_receipt
                     )
+                skipped = [*skipped, *fb_skipped]
             if picked is not None:
                 fb_choice, fb_clean = picked
                 return SpecialistTarget(
