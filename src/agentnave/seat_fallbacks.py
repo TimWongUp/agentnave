@@ -99,11 +99,19 @@ def statuses[Role: str](
         choices = [c.alone() for c in [seat, *seat.fallbacks]]
         items = [
             single_review_status(
-                {role: choice}, mode, excluded, host, installed, document, health, full
+                {role: choice},
+                mode,
+                excluded,
+                host,
+                installed,
+                document,
+                health,
+                full,
+                image_roles=image_roles,
             )[role]
             for choice in choices
         ]
-        if role == "image-generator" or role in image_roles:
+        if role in image_roles:
             for choice, item in zip(choices, items, strict=True):
                 if accounts.is_host_account(host, choice.provider, choice.account):
                     item.available = False

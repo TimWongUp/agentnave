@@ -663,12 +663,14 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
             "start_agent",
             {"tasks": [{"prompt": "ok", "seat": "image-generator"}], "cwd": str(tmp_path)},
         )
-        assert missing.is_error and "not configured" in str(missing.content)
+        assert missing.is_error and "does not exist in seats.json" in str(missing.content)
 
         document["image_generation"] = seat
         write_group_seats(path, document)
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
-        assert _payload(listed["orchestration"])["image_generation"] == {
+        assert _payload(_payload(listed["orchestration"])["image_generation"])[
+            "image-generator"
+        ] == {
             **seat,
             "fallbacks": [],
             "id": "image-generator",
@@ -3896,7 +3898,7 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         assert set(_payload(status["custom_seats"])) == {"write-a", "write-b", "read-d", "s-24df5a"}
         assert status["picker"] == "decision"
         assert "worker_writing" not in status
-        comic = _payload(status["image_generation"])
+        comic = _payload(_payload(status["image_generation"])["image-generator"])
         assert comic["kind"] == "image" and comic["access"] == "write"
         assert "difficulty" not in comic
 
@@ -5621,7 +5623,8 @@ async def test_image_fallback_skips_host_cli_and_hides_all_native(
     write_group_seats(path, {"version": 1, "preset": "split", "image_generation": image})
     async with Client(mcp) as client:
         listing = _payload((await client.call_tool("list_members", {})).structured_content)
-        status = _payload(_payload(listing["orchestration"])["image_generation"])
+        images = _payload(_payload(listing["orchestration"])["image_generation"])
+        status = _payload(images["image-generator"])
         assert status["provider"] == "claude" and status["fallback_position"] == 1
         fallback_status = cast(list[dict[str, object]], status["fallbacks"])
         assert fallback_status[1]["available"] is False
@@ -5791,6 +5794,55 @@ async def test_native_review_role_receipt_names_the_seat_model_and_effort(
 
 
 @pytest.mark.asyncio
+async def test_an_added_image_card_dispatches_by_its_own_id_and_never_borrows_another_seat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset({"codex"}))
+
+    def image(seat_id: str, role: str, provider: str, **extra: object) -> dict[str, object]:
+        seat = _own_seat(seat_id, provider, "write", kind="image", role=role, **extra)
+        del seat["difficulty"]
+        return seat
+
+    worker = _own_seat("worker-medium", "claude", "write", kind="worker", role="通用执行")
+    anime = image(
+        "s-anime1", "二次元", "codex", fallbacks=[{"provider": "claude", "model": "draw-model"}]
+    )
+    seats = [worker, image("image-generator", "写实", "claude"), anime]
+    _write_own_seats(seats, picker="boss")
+    async with Client(mcp) as client:
+        start = {t.name: t for t in (await client.list_tools()).tools}["start_agent"].input_schema
+        # A random image id is published like a custom card's: the seat is a free string.
+        assert _seat_enums(start) in ([], [_REVIEW_SLOTS])
+        listing = _payload((await client.call_tool("list_members", {})).structured_content)
+        images = _payload(_payload(listing["orchestration"])["image_generation"])
+        assert {key: _payload(value)["role"] for key, value in images.items()} == {
+            "image-generator": "写实",
+            "s-anime1": "二次元",
+        }
+        started = await _start_and_wait(client, cwd=str(tmp_path), seat="s-anime1")
+        assert started["model"] == "draw-model" and started["access"] == "write"
+        assert "host's own CLI" in str(started["seat_fallback"])
+        # Only the host's own CLI left: the card is not offered, and nothing stands in for it.
+        anime.pop("fallbacks")
+        _write_own_seats(seats, picker="boss")
+        refused = await client.call_tool(
+            "start_agent", {"tasks": [{"prompt": "ok", "seat": "s-anime1"}], "cwd": str(tmp_path)}
+        )
+        assert refused.is_error and "worker-medium" not in str(refused.content)
+        explicit = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"prompt": "ok", "seat": "s-anime1", "provider": "codex"}],
+                "cwd": str(tmp_path),
+            },
+        )
+        assert explicit.is_error and "host's own CLI" in str(explicit.content)
+
+
+@pytest.mark.asyncio
 async def test_decision_image_fallback_skips_host_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5808,7 +5860,8 @@ async def test_decision_image_fallback_skips_host_cli(
     _write_own_seats([image])
     async with Client(mcp) as client:
         listing = _payload((await client.call_tool("list_members", {})).structured_content)
-        seat = _payload(_payload(listing["orchestration"])["image_generation"])
+        images = _payload(_payload(listing["orchestration"])["image_generation"])
+        seat = _payload(images["image-generator"])
         assert seat["provider"] == "claude" and seat["fallback_position"] == 1
         started = await _start_and_wait(client, cwd=str(tmp_path), seat="image-generator")
         assert started["model"] == "draw-model" and "host's own CLI" in str(

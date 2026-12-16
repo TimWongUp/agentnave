@@ -68,7 +68,7 @@
       "model": "deepseek-v4.1-flash"
     },
     {
-      "id": "s-777777",
+      "id": "worker-easy",
       "kind": "image",
       "role": "生图",
       "description": "生成图片。",

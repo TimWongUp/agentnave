@@ -42,6 +42,9 @@ const LEGACY_SUCCEEDED_VERIFY_PREV: &str = "- `succeeded` 不等于完成：boss
 const LEGACY_PARALLEL_WRITES_WHEN_ASKED: &str = "- 并行写入：只读任务可自行决定并行。同时有两个及以上可写任务（含 boss 自己改文件）算并行写入，须用户本人对当前任务指明，同意 boss 的建议也算；前提是互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。";
 const LEGACY_PARALLEL_WRITES_BY_BOSS: &str = "- 并行写入：只读任务可自行决定并行。同时有两个及以上可写任务（含 boss 自己改文件）算并行写入，由 boss 在计划确认后决定；前提是互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。";
 const LEGACY_IMAGE_GENERATION: &str = "- 生成图片派生图工位，`seat` 用 `image-generator`，prompt 写清图像需求和产物路径，由它的对话模型自行调用生图服务。";
+/// The image line while there was one image seat, `image-generator`.
+const LEGACY_IMAGE_GENERATION_ONE_SEAT: &str =
+    "- 生成图片派 `image-generator` 工位，prompt 写清需求和产物路径。";
 const LEGACY_DISPATCH_DECISION_LINE1: &str = "- 用 AgentNave 派发，`seat` 用 `auto` 并传 `access`，由决策模型选工位；允许同时执行的独立任务用 `start_agents` 一次交出。用户点名 CLI 时也通过 AgentNave，不在终端直接运行。明显选错或选不出时从 `list_members` 目录改选并说明，再不行就自己完成或报告；不静默换模型，没有生图工位不拿别的顶替。";
 const LEGACY_DISPATCH_SPLIT_LINE1: &str = "- 用 AgentNave 派发，用户点名 CLI 时也一样，不在终端直接运行。按任务类型和难度选下列工位；同难度专项优先，没有或不可用时用同难度的通用工位，再不行就自己完成或报告；不跨难度、不静默换模型。";
 const LEGACY_DISPATCH_DECISION_CURRENT: &str = "- 用 AgentNave 派发，`seat` 用 `auto` 并传 `access`；用户点名 CLI 也走 AgentNave，不在终端直接运行。明显选错或选不出时改选并说明，再不行自己做或报告；不静默换模型，没有生图工位不拿别的顶替。";
@@ -297,6 +300,10 @@ fn migrate_current_generation(mut text: String) -> String {
         ),
         (
             LEGACY_IMAGE_GENERATION,
+            super::catalog::section("image_generation").trim_start(),
+        ),
+        (
+            LEGACY_IMAGE_GENERATION_ONE_SEAT,
             super::catalog::section("image_generation").trim_start(),
         ),
         (LEGACY_DISPATCH_DECISION_LINE1, decision),

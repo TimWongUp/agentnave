@@ -81,7 +81,14 @@ from agentnave.models import (
 )
 from agentnave.naming import MemberIdentity
 from agentnave.native_prompts import NativePrompt
-from agentnave.orchestration_roles import MeetingSeatChoice, dispatch_enabled, seat_role
+from agentnave.orchestration_roles import (
+    CUSTOM_KIND,
+    IMAGE_KIND,
+    IMAGE_SEAT_ID,
+    MeetingSeatChoice,
+    dispatch_enabled,
+    seat_role,
+)
 from agentnave.read_snapshot import scoped
 from agentnave.retention import Retention
 from agentnave.score_tasks import ScoreManager
@@ -568,7 +575,7 @@ def _filter_role_schema(
                 or definition.group in groups
                 and (not value.endswith("-medium") or definition.group in medium)
             )
-            and (value != "image-generator" or image_enabled)
+            and (value != IMAGE_SEAT_ID or image_enabled)
         ]
         if filtered:
             schema["enum"] = filtered
@@ -696,9 +703,13 @@ class _Server(MCPServer[Runtime]):
         cards = catalog.visible(HOST) if enabled else {}
         groups = frozenset(catalog.enabled_roles) if enabled else frozenset[str]()
         medium = frozenset(card.kind for card in cards.values() if card.difficulty == "medium")
-        image_enabled = "image-generator" in cards
+        image_enabled = IMAGE_SEAT_ID in cards
         decision = enabled and catalog.picker == "decision"
-        custom = any(card.kind == "custom" for card in cards.values())
+        # An image card added after `image-generator` has a random id, as a custom card has.
+        custom = any(
+            card.kind == CUSTOM_KIND or (card.kind == IMAGE_KIND and card.id != IMAGE_SEAT_ID)
+            for card in cards.values()
+        )
         meetings_only = t3_doc is None and mode == "meetings"
         t3_bot_only = t3_doc is not None
         dispatch_entry = (

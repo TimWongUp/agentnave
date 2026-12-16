@@ -251,11 +251,10 @@ async def test_seats_and_meetings_reject_the_cli_pool_without_rebinding(
         json.dumps({"version": 1, "seats": {"correctness-reviewer": binding}})
     )
     listed = list_members(frozenset(), Host("claude", "env"))
-    assert listed.orchestration.image_generation is not None
     for status in (
         listed.orchestration.worker["easy"],
         listed.orchestration.custom_seats["s-abc"],
-        listed.orchestration.image_generation,
+        listed.orchestration.image_generation["image-generator"],
         listed.review["review-main"],
     ):
         assert status.model == "old" and status.available is False
@@ -266,7 +265,7 @@ async def test_seats_and_meetings_reject_the_cli_pool_without_rebinding(
     native_specialist = list_members(frozenset({"pi"}), Host("pi", "env")).orchestration
     assert native_specialist.custom_seats["s-abc"].native
     assert native_specialist.custom_seats["s-abc"].available is False
-    assert native_specialist.image_generation is None
+    assert native_specialist.image_generation == {}
     async with Client(mcp) as client:
         for selector in (
             {"seat": "worker-easy"},

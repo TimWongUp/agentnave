@@ -252,7 +252,6 @@ def _select_fallback(
         specialist_fallback_seat,
         unavailable_review_message,
     )
-    from agentnave.seats import custom_seat
 
     if is_review_slot(seat_name) and cwd is not None:
         slot = cast(ReviewSlot, seat_name)
@@ -267,7 +266,6 @@ def _select_fallback(
             raise ValueError(problem)
     if not configured.fallbacks and specialist_fallback_seat(seat_name, runtime.HOST) is None:
         return None, None
-    custom = custom_seat(seat_name or "", runtime.HOST)
     randomize = uses_random_candidates(seat_name, runtime.HOST)
     in_use = (
         conversations.running_seat_models(seat_name)
@@ -279,7 +277,7 @@ def _select_fallback(
         configured,
         runtime.HOST,
         runtime.task_excluded_providers(),
-        image=is_image_seat(seat_name, custom),
+        image=is_image_seat(seat_name),
         randomize=randomize,
         in_use=in_use,
     )

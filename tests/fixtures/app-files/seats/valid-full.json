@@ -76,6 +76,15 @@
       "provider": "codex",
       "model": "gpt-6.1-terra",
       "effort": "medium"
+    },
+    {
+      "id": "s-777777",
+      "kind": "image",
+      "role": "二次元",
+      "description": "日系动画画风。",
+      "access": "write",
+      "provider": "grok",
+      "model": "grok-imagine"
     }
   ]
 }

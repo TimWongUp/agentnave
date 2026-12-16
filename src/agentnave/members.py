@@ -698,13 +698,14 @@ def validate_task_seat(
     catalog = _catalog().read_seats()
     definition = seat_role(name)
     card = catalog.visible(host).get(name)
-    if (not definition and not card and name != "image-generator") or (
+    image = name in catalog.image_ids()
+    if (not definition and not card and not image) or (
         name == previous_seat and card is None and not any(s.id == name for s in catalog.seats)
     ):
         raise MemberFileError(
             f"Task seat {name!r} does not exist in seats.json; choose a seat from list_members."
         )
-    if name == "image-generator":
+    if image:
         return
     roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
     if (
@@ -806,7 +807,7 @@ def role_seat(role: str | None, host: Host, *, required: bool = False) -> Review
         if not role:
             return None
         if required:
-            if role == "image-generator" and not orchestration_enabled(host):
+            if not orchestration_enabled(host) and role in _catalog().read_seats().image_ids():
                 raise MemberFileError(
                     f"{role} seat is not enabled for this host in orchestration.json"
                 )
@@ -1334,8 +1335,11 @@ def single_review_status[Role: str](
     document: MemberFile | None,
     active_health: dict[provider_health.Key, provider_health.Health],
     full: Mapping[tuple[str, str | None], int] | None = None,
+    *,
+    image_roles: frozenset[str] = frozenset(),
 ) -> dict[Role, ReviewSeatStatus]:
-    """full: the accounts at their concurrency limit, as account_limits.full_accounts gives."""
+    """full: the accounts at their concurrency limit, as account_limits.full_accounts gives;
+    image_roles: the roles that are image cards."""
     from agentnave.account_limits import full_reason
 
     task = mode.members
@@ -1411,7 +1415,7 @@ def single_review_status[Role: str](
                 excluded=excluded,
                 unhealthy=active_health,
                 full=full,
-                image=role == "image-generator",
+                image=role in image_roles,
             )
         ]
         alternatives: list[ProviderName] = list(
@@ -1440,7 +1444,7 @@ def single_review_status[Role: str](
                     registered=registered,
                     unhealthy=active_health,
                     full=full,
-                    image=role == "image-generator",
+                    image=role in image_roles,
                 )
             ),
         )

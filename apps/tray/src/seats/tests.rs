@@ -159,14 +159,28 @@ fn each_kind_of_card_keeps_to_its_own_ids() {
         custom("s-1", "迁移", "easy"),
         custom("s-1", "别的", "hard")
     ]));
-    // The image card is the one seat `image-generator`, writable and without a difficulty.
+    // Image cards are writable and without a difficulty; the first keeps `image-generator`, added
+    // ones take random ids, never a group's, `auto` or a review role's, and each has its own name.
     assert!(ok(vec![image()]));
     let mut null_level = image();
     null_level["difficulty"] = Value::Null;
     assert!(ok(vec![null_level]));
     let mut other = image();
     other["id"] = json!("s-image");
-    assert!(!ok(vec![other]));
+    other["role"] = json!("二次元");
+    assert!(ok(vec![image(), other.clone()]));
+    assert!(ok(vec![other.clone()]), "no image-generator is needed");
+    let mut same_name = other.clone();
+    same_name["role"] = json!("生图");
+    assert!(!ok(vec![image(), same_name]));
+    let mut same_id = other.clone();
+    same_id["id"] = json!(IMAGE_ID);
+    assert!(!ok(vec![image(), same_id]));
+    for id in ["auto", "worker-hard", "explorer-easy", "review-main"] {
+        let mut taken = other.clone();
+        taken["id"] = json!(id);
+        assert!(!ok(vec![taken]), "{id}");
+    }
     let mut read_only = image();
     read_only["access"] = json!("read");
     assert!(!ok(vec![read_only]));
@@ -303,7 +317,19 @@ fn the_rules_see_this_tables_groups_image_and_picker_instead_of_orchestrations()
     assert_eq!(view["picker"], "decision");
     assert!(view.get("worker_writing").is_none());
     assert_eq!(view["explorer"]["medium"]["id"], "explorer-medium");
-    assert_eq!(view["image_generation"]["id"], IMAGE_ID);
+    assert_eq!(view["image_generation"][0]["id"], IMAGE_ID);
+    // Every image card is there, in file order.
+    let mut second = image();
+    second["id"] = json!("s-2");
+    second["role"] = json!("二次元");
+    file["seats"].as_array_mut().unwrap().push(second);
+    let ids: Vec<_> = rules_view(&orchestration, &file)["image_generation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|seat| seat["id"].clone())
+        .collect();
+    assert_eq!(ids, [json!(IMAGE_ID), json!("s-2")]);
     // Custom cards never reach the rules; the rest of orchestration.json is as it was.
     assert!(!view.to_string().contains("s-1"));
     for key in ["preset", "custom", "meeting", "version"] {

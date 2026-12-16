@@ -204,7 +204,7 @@ fn the_rules_follow_whoever_picks_the_seats_once_the_table_is_saved() {
     assert!(decided.contains(&decision_line), "{decided}");
     assert!(!decided.contains(&boss_line));
     assert!(!decided.contains("`worker-easy/-hard`"));
-    assert!(!decided.contains("image-generator"));
+    assert!(!decided.contains("生图工位"));
     // Back to the boss: the groups turned on, the image line; a custom card never shows.
     picked["picker"] = json!("boss");
     assert_eq!(post(&reader, "/app/seats", &json!({"seats": picked})), 200);
@@ -212,7 +212,7 @@ fn the_rules_follow_whoever_picks_the_seats_once_the_table_is_saved() {
     assert!(boss.contains(&boss_line), "{boss}");
     assert!(boss.contains("`worker-easy/-hard`"));
     assert!(!boss.contains("worker-frontend"));
-    assert!(boss.contains("`image-generator`"));
+    assert!(boss.contains(crate::rules::tests_support::image_line()));
     assert!(!boss.contains("s-1a2b3c"));
     // The orchestration page's presets follow the table too.
     let (_, state) = get(&reader, "/app/orchestration");

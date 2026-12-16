@@ -140,7 +140,7 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 }
 ```
 
-- 分组卡片的 ID 用目录前缀加难度，例如 `worker-frontend-easy`。自建工位用唯一 ID，避开分组 ID、`auto`、生图和评审名称。生图固定用 `kind=image`、`id=image-generator`、`access=write`，省略难度，派发时直接点名。
+- 分组卡片的 ID 用目录前缀加难度，例如 `worker-frontend-easy`。自建工位用唯一 ID，避开分组 ID、`auto`、生图和评审名称。生图卡用 `kind=image`、`access=write`，省略难度，可以有多张、名称各不相同：最早那张的 ID 是 `image-generator`，后加的用随机 ID（避开分组 ID、`auto` 和评审名称），派发时按 ID 点名。
 - `enabled_roles` 省略时开启通用探索、通用执行和界面制作。`random_candidates` 默认关闭，开启后两种选法与 T3 都在同档可用候选中随机挑选，生图和评审仍按顺位。
 - 工位（`ReviewSeat`）必须有 `provider`、非空的 `model`，`effort` 可选。工位不能写“默认模型”，要填 CLI 实际的模型 ID。
 - 工位可写 `fallbacks`，最多 3 项，每项含 `provider`、`model` 和可选 `effort`；新线程启动前主选不可用时按顺位尝试，显式指定 CLI 或模型、续接及启动后失败不切换。配额硬阻断按 CLI 声明的额度组冷却，无法对应时按模型或 CLI 冷却。

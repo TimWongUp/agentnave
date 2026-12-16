@@ -1,5 +1,8 @@
 use super::*;
 
+/// The image line's own words, to tell whether the rules carry it.
+const IMAGE_LINE: &str = "生图工位按 `list_members`";
+
 #[test]
 fn one_row_per_file_names_every_app_that_reads_it() {
     let home = tempfile::tempdir().unwrap();
@@ -156,7 +159,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
         "preset": "meetings",
         "lead_only": true,
         "enabled_roles": ["explorer", "worker"],
-        "image_generation": {"provider": "codex", "model": "chat"}
+        "image_generation": [{"provider": "codex", "model": "chat"}]
     });
     let plain_meetings = format!("{meetings_head}{split_meetings_asked}{meetings_tail}");
     let parts = &presets(&meetings_only_doc)["meetings_parts"];
@@ -181,7 +184,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
     assert_eq!(presets(&meetings_only_doc)["meeting"], Value::Null);
     assert!(!meetings_only.contains("explorer-easy"));
     assert!(!meetings_only.contains("worker-writing-easy"));
-    assert!(!meetings_only.contains("image-generator"));
+    assert!(!meetings_only.contains(IMAGE_LINE));
     assert!(!meetings_only.contains(lead_asked) && !meetings_only.contains(lead_always));
     for mode in ["meetings", "split", "decision"] {
         assert!(
@@ -524,44 +527,38 @@ fn role_switches_remove_generated_seats_without_losing_bindings_or_custom_text()
     assert!(custom.contains("再不行 boss 评审"));
     assert!(custom.contains("用户自写要求：保留引用来源。"));
     assert_eq!(document["explorer"]["easy"]["model"], "haiku");
-    document["image_generation"] = json!({"provider":"codex","model":"chat"});
-    assert!(
-        text_of(&document, "custom")
-            .unwrap()
-            .contains("image-generator")
-    );
+    document["image_generation"] = json!([{"provider":"codex","model":"chat"}]);
+    assert!(text_of(&document, "custom").unwrap().contains(IMAGE_LINE));
 }
 
 #[test]
 fn image_rules_follow_the_optional_seat_and_clear_copied_custom_text() {
     let mut document = json!({"preset": "split"});
-    assert!(
-        !text_of(&document, "split")
-            .unwrap()
-            .contains("image-generator")
-    );
-    document["image_generation"] = json!({"provider": "codex", "model": "chat"});
+    assert!(!text_of(&document, "split").unwrap().contains(IMAGE_LINE));
+    document["image_generation"] = json!([{"provider": "codex", "model": "chat"}]);
     let generated = text_of(&document, "split").unwrap();
-    assert_eq!(generated.matches("image-generator").count(), 1);
+    assert_eq!(generated.matches(IMAGE_LINE).count(), 1);
     document["custom"] = json!(generated);
     assert_eq!(
         text_of(&document, "custom")
             .unwrap()
-            .matches("image-generator")
+            .matches(IMAGE_LINE)
             .count(),
         1
     );
+    // The line naming the one fixed image seat, copied into custom text, becomes today's.
+    document["custom"] =
+        json!("用户正文\n- 生成图片派 `image-generator` 工位，prompt 写清需求和产物路径。");
+    let migrated = text_of(&document, "custom").unwrap();
+    assert_eq!(migrated.matches(IMAGE_LINE).count(), 1, "{migrated}");
+    assert!(!migrated.contains("image-generator"));
     document["image_generation"] = Value::Null;
-    assert!(
-        !text_of(&document, "custom")
-            .unwrap()
-            .contains("image-generator")
-    );
+    assert!(!text_of(&document, "custom").unwrap().contains(IMAGE_LINE));
     assert!(
         !presets(&document)["split"]
             .as_str()
             .unwrap()
-            .contains("image-generator")
+            .contains(IMAGE_LINE)
     );
     assert!(text_of(&document, "off").is_none());
 }
@@ -583,34 +580,57 @@ fn image_rule_is_hidden_from_its_own_cli_and_shared_readers() {
         app("workbuddy", ".workbuddy"),
     ];
     let mut document =
-        json!({"preset": "split", "image_generation": {"provider": "codex", "model": "chat"}});
+        json!({"preset": "split", "image_generation": [{"provider": "codex", "model": "chat"}]});
     let rows = wanted(&apps, h, &document, None);
     for (path, text) in &rows {
         assert_eq!(
-            text.contains("image-generator"),
+            text.contains(IMAGE_LINE),
             !path.starts_with(h.join(".codex"))
         );
     }
-    document["image_generation"]["provider"] = json!("claude");
+    document["image_generation"][0]["provider"] = json!("claude");
     let rows = wanted(&apps, h, &document, None);
     assert!(
         rows.iter()
             .find(|(p, _)| p.starts_with(h.join(".claude")))
-            .is_some_and(|(_, text)| !text.contains("image-generator"))
+            .is_some_and(|(_, text)| !text.contains(IMAGE_LINE))
     );
     assert!(
         rows.iter()
             .find(|(p, _)| p.starts_with(h.join(".codex")))
             .unwrap()
             .1
-            .contains("image-generator")
+            .contains(IMAGE_LINE)
     );
-    document["image_generation"]["provider"] = json!("codebuddy");
+    document["image_generation"][0]["provider"] = json!("codebuddy");
     assert!(
         wanted(&apps, h, &document, None)
             .iter()
             .find(|(p, _)| p.starts_with(h.join(".workbuddy")))
-            .is_some_and(|(_, text)| !text.contains("image-generator"))
+            .is_some_and(|(_, text)| !text.contains(IMAGE_LINE))
+    );
+    // Several image cards: the line is hidden only from a CLI that is every card's own.
+    document["image_generation"] = json!([
+        {"provider": "codex", "model": "chat"},
+        {"provider": "claude", "model": "chat"},
+    ]);
+    let rows = wanted(&apps, h, &document, None);
+    for dir in [".codex", ".claude"] {
+        assert!(
+            rows.iter()
+                .find(|(p, _)| p.starts_with(h.join(dir)))
+                .unwrap()
+                .1
+                .contains(IMAGE_LINE),
+            "{dir}"
+        );
+    }
+    document["image_generation"][1]["provider"] = json!("codex");
+    assert!(
+        wanted(&apps, h, &document, None)
+            .iter()
+            .find(|(p, _)| p.starts_with(h.join(".codex")))
+            .is_some_and(|(_, text)| !text.contains(IMAGE_LINE))
     );
 }
 
@@ -693,13 +713,13 @@ fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
             .find(|(p, _)| p.starts_with(h.join(dir)))
             .unwrap()
             .1
-            .contains("image-generator")
+            .contains(IMAGE_LINE)
     };
 
     // Named account a1: hidden from claude@a1, visible to default claude and claude@a2.
     let doc = json!({
         "preset": "split",
-        "image_generation": {"provider": "claude", "account": "a1", "model": "chat"}
+        "image_generation": [{"provider": "claude", "account": "a1", "model": "chat"}]
     });
     let rows = wanted(&apps, h, &doc, None);
     assert!(has_image(&rows, ".claude"));
@@ -709,7 +729,7 @@ fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
     // Default account (no account): hidden from default claude and every named claude account.
     let default_doc = json!({
         "preset": "split",
-        "image_generation": {"provider": "claude", "model": "chat"}
+        "image_generation": [{"provider": "claude", "model": "chat"}]
     });
     let rows = wanted(&apps, h, &default_doc, None);
     assert!(!has_image(&rows, ".claude"));
@@ -719,11 +739,11 @@ fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
     // Primary default + fallback a1: visible to default claude and claude@a2, hidden from claude@a1.
     let fallback_doc = json!({
         "preset": "split",
-        "image_generation": {
+        "image_generation": [{
             "provider": "claude",
             "model": "chat",
             "fallbacks": [{"provider": "claude", "account": "a1", "model": "chat"}]
-        }
+        }]
     });
     let rows = wanted(&apps, h, &fallback_doc, None);
     assert!(has_image(&rows, ".claude"));
@@ -804,7 +824,7 @@ fn split_and_decision_share_body_and_switches_with_distinct_dispatch_tails() {
         lead["when_false"].as_str().unwrap(),
         lead["when_true"].as_str().unwrap(),
     );
-    let image = json!({"provider": "claude", "model": "m"});
+    let image = json!([{"provider": "claude", "model": "m"}]);
     let image_line = section("image_generation");
     let doc = |mode: &str| {
         json!({"preset": mode, "enabled_roles": [], "image_generation": image,
@@ -1477,7 +1497,7 @@ fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
             json!({"count": 3, "seats": [{"provider": "codex"}, {"provider": "claude"}, {"provider": "grok"}]}),
         ),
     ];
-    let image = json!({"provider": "codex", "model": "chat"});
+    let image = json!([{"provider": "codex", "model": "chat"}]);
     // Both pickers, with the boss's group lines left to the role-line budget below.
     let preset = "split";
     for picker in ["boss", "decision"] {

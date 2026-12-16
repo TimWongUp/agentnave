@@ -4,8 +4,9 @@
 //! module writes is one the service accepts.
 //!
 //! A card is a kind, a role and one seat per difficulty: a group of the role catalog has the fixed
-//! ids `{seat_prefix}-{difficulty}`, a card of the user's own (`custom`) random ids, and the image
-//! card the one seat `image-generator` without a difficulty. A turned-off group keeps its seats.
+//! ids `{seat_prefix}-{difficulty}`, a card of the user's own (`custom`) random ids, and an image
+//! card one seat without a difficulty: the first keeps `image-generator`, added ones take random
+//! ids. A turned-off group keeps its seats.
 //!
 //! When the App first runs this version it writes the file for a new user and resets the other
 //! settings that go with it (`prepare`); the older decision-seats.json and the seat fields of
@@ -23,7 +24,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 pub(crate) const FILE: &str = "seats.json";
-/// The id of the one image card's seat.
+/// The id the first image card keeps; image cards added later take random ids.
 pub(crate) const IMAGE_ID: &str = "image-generator";
 /// `boss` names a seat itself; `decision` leaves `seat="auto"` to the decision model.
 pub(crate) const PICKERS: [&str; 2] = ["boss", "decision"];
@@ -57,8 +58,8 @@ fn prefix_of(kind: &str) -> Option<&'static str> {
         .and_then(|role| role["seat_prefix"].as_str())
 }
 
-/// Whether an id names a group seat, the image seat, `auto` or a review role: a card of the user's
-/// own may not take one.
+/// Whether an id names a group seat, `image-generator`, `auto` or a review role: a card of the
+/// user's own may not take one, and an image card only `image-generator`.
 pub(crate) fn reserved(id: &str) -> bool {
     let fixed = roles::catalog()
         .as_array()
@@ -86,8 +87,8 @@ fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
     let id = text("id").unwrap_or_default();
     let kind = text("kind").unwrap_or_default();
     match kind {
-        IMAGE_KIND if id != IMAGE_ID => {
-            return Err(format!("{what} 是生图工位，标识必须为 {IMAGE_ID}"));
+        IMAGE_KIND if id != IMAGE_ID && reserved(id) => {
+            return Err(format!("{what} 的标识与分组工位或评审角色重名"));
         }
         CUSTOM_KIND if reserved(id) => {
             return Err(format!("{what} 的标识与分组工位、生图工位或评审角色重名"));
@@ -255,8 +256,8 @@ pub fn offered(document: &Value) -> Vec<&Value> {
 }
 
 /// The orchestration settings as the rules see them: the seat fields of orchestration.json (left
-/// for an older App) give way to this table's groups, image seat and picker. A table that cannot
-/// be read is a new user's.
+/// for an older App) give way to this table's groups, image seats (`image_generation`, a list kept
+/// only while there is one) and picker. A table that cannot be read is a new user's.
 pub(crate) fn rules_view(orchestration: &Value, seats: &Value) -> Value {
     let mut document = orchestration.clone();
     let Some(top) = document.as_object_mut() else {
@@ -271,11 +272,19 @@ pub(crate) fn rules_view(orchestration: &Value, seats: &Value) -> Value {
         json!(roles::enabled_groups(seats).unwrap_or_default()),
     );
     top.insert("picker".into(), json!(picker(seats)));
+    let images: Vec<Value> = seats["seats"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|seat| seat["kind"] == IMAGE_KIND)
+        .cloned()
+        .collect();
+    if !images.is_empty() {
+        top.insert("image_generation".into(), json!(images));
+    }
     for seat in seats["seats"].as_array().into_iter().flatten() {
         let kind = seat["kind"].as_str().unwrap_or_default();
-        if kind == IMAGE_KIND {
-            top.insert("image_generation".into(), seat.clone());
-        } else if roles::group_access(kind).is_some()
+        if roles::group_access(kind).is_some()
             && let Some(difficulty) = seat["difficulty"].as_str()
         {
             let group = top

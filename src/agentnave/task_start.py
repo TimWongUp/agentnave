@@ -34,7 +34,7 @@ from agentnave.models import (
     ProviderOption,
     retired_provider_error,
 )
-from agentnave.orchestration_roles import IMAGE_KIND, CustomSeat, ReviewSeat, seat_role
+from agentnave.orchestration_roles import IMAGE_KIND, ReviewSeat, seat_role
 from agentnave.review_slots import (
     inheritance_note,
     is_legacy_review_role,
@@ -279,10 +279,9 @@ def review_role(role: str | None) -> str:
     return ""
 
 
-def is_image_seat(name: str | None, custom: CustomSeat | None) -> bool:
-    return (name or "").strip() == "image-generator" or (
-        custom is not None and custom.kind == IMAGE_KIND
-    )
+def is_image_seat(name: str | None) -> bool:
+    """Whether the name is an image card of seats.json, visible to this host or not."""
+    return (name or "").strip() in safe_seats().image_ids()
 
 
 def uses_random_candidates(seat_name: str | None, host: Host) -> bool:
@@ -290,16 +289,14 @@ def uses_random_candidates(seat_name: str | None, host: Host) -> bool:
     if not safe_seats().random_candidates:
         return False
     custom = custom_seat((seat_name or "").strip(), host)
-    return custom is not None and not is_image_seat(seat_name, custom)
+    return custom is not None and custom.kind != IMAGE_KIND
 
 
 def role_access(role: str | None) -> Literal["read", "write"] | None:
-    """Explorers and reviewers read; Workers and the image generator write."""
+    """Explorers and reviewers read; Workers write."""
     name = (role or "").strip()
     if definition := seat_role(name):
         return definition.access
-    if name == "image-generator":
-        return "write"
     return "read" if is_review_slot(name) or is_legacy_review_role(name) else None
 
 
@@ -441,13 +438,14 @@ class StartArguments:
                     self.defaults.append(f"account ({name.strip()} seat)")
         custom = custom_seat(name, host)
         # The seat's access is only a default: a declared one stands, even when it differs.
-        implied = custom.access if custom is not None else role_access(name)
+        image = is_image_seat(name)
+        implied = custom.access if custom is not None else "write" if image else role_access(name)
         if implied is not None and self.access is None:
             self.access = implied
             self.defaults.append(f"access ({name} seat)")
         accounts.check_choice(self.provider, self.account)
         own = accounts.is_host_account(host, self.provider, self.account)
-        if is_image_seat(name, custom) and own:
+        if image and own:
             raise ValueError(IMAGE_HOST_CLI_REASON)
         choice = host_cli_mode(host)
         if seat is not None and own and choice == "subagent":

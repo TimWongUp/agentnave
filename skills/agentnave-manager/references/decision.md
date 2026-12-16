@@ -12,7 +12,7 @@
 | 先调查、之后可能在同一线程转入实现 | `start_agent` 的单个 `tasks` 项填 `seat="auto"`、`access="read"`、带 `isolation`；简报只写调查这一步。服务在执行类（可写）工位里选，任务仍按只读记录，回执 `recommendation.note` 说明原因；后续按主文件「先计划／调查后实现」 |
 | 接着同一线程干活 | 传 `session_id`，不传 `seat`，沿用原工位 |
 | 想先看选谁再定 | `recommend_seat`，`task` 直接传打算派发的 prompt（点名员工可附 `bot`），只返回选择、不启动；普通项按返回的 `seat` 派发，员工项将返回的 `bot`/`seat`/`provider`/`account`/`model`/`effort` 原样交给 `start_bot` 复核启动（开启同档候选随机选时，`native`、`model`、`effort` 只是按首个可用顺位的预测，以启动回执为准） |
-| 生成图片 | 查 `list_members.orchestration.image_generation`，配置后点名 `seat="image-generator"` 并写清画风与产物路径。没有生图工位时报告缺项 |
+| 生成图片 | `seat="auto"`、`access="write"`，决策模型按各生图卡的名称与职责挑一张；要自己挑时查 `list_members.orchestration.image_generation`（按 ID 列出全部生图卡），点名该卡 ID 并写清画风与产物路径。没有生图工位时报告缺项 |
 
 可写项的自动隔离见[派发参数](dispatch.md)；声明 `access="read"` 且带 `isolation` 的项在执行类工位里选，不带 `isolation` 的只读项在只读工位里选。只读任务成功且完全无改动时服务自动释放，见[多任务编排](workflows.md)；保留下来的目录由 boss 验收合入后用 `isolated_dirs` 释放。
 

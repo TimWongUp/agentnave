@@ -151,6 +151,9 @@ AUTO_SEAT = "auto"
 CUSTOM_KIND = "custom"
 # The kind of an image generation seat: write access, no difficulty, one card per seat.
 IMAGE_KIND = "image"
+# The first image card's id, kept so older rules, resumed tasks and dream settings still find it;
+# image cards added later take random ids like custom cards (ADR-0155 §3).
+IMAGE_SEAT_ID = "image-generator"
 
 
 # What seats.json text may not hold, by code point, listed one by one so that the App
@@ -360,15 +363,17 @@ class SeatsFile(StrictModel):
         validate_seat_cards(seats)
         prefixes = {role.group: role.seat_prefix for role in role_catalog()}
         for seat in seats:
-            if seat.kind == CUSTOM_KIND:
-                if seat.id in (AUTO_SEAT, "image-generator") or seat_role(seat.id):
+            if seat.kind in (CUSTOM_KIND, IMAGE_KIND):
+                taken = seat.id == AUTO_SEAT or seat_role(seat.id) is not None
+                if taken or (seat.kind == CUSTOM_KIND and seat.id == IMAGE_SEAT_ID):
                     raise ValueError(f"seat id {seat.id!r} is reserved")
-            elif seat.kind == IMAGE_KIND:
-                if seat.id != "image-generator":
-                    raise ValueError("image seat id must be image-generator")
             elif seat.id != f"{prefixes[seat.kind]}-{seat.difficulty}":
                 raise ValueError(f"seat id {seat.id!r} does not match group and difficulty")
         return seats
+
+    def image_ids(self) -> frozenset[str]:
+        """The ids of every image card, visible to a host or not."""
+        return frozenset(seat.id for seat in self.seats if seat.kind == IMAGE_KIND)
 
     def visible(self, host: Host | None = None) -> dict[str, CustomSeat]:
         """Hide disabled groups and images limited to the boss's own account."""
@@ -642,7 +647,8 @@ class OrchestrationStatus(StrictModel):
     enabled: bool = False
     explorer: dict[Difficulty, CustomSeatStatus] = {}
     worker: dict[Difficulty, CustomSeatStatus] = {}
-    image_generation: CustomSeatStatus | None = None
+    # Every visible image card by id; `image-generator` is only the first card's id.
+    image_generation: dict[str, CustomSeatStatus] = {}
     custom_seats: dict[str, CustomSeatStatus] = {}
     # What each visible group covers, for bosses that never see the App's rules block. Plain
     # string keys keep hidden group names out of the published schema.
@@ -653,8 +659,7 @@ class OrchestrationStatus(StrictModel):
         for role in role_catalog():
             group: dict[Difficulty, CustomSeatStatus] = getattr(self, role.group)
             cards.update((card.id, card) for card in group.values())
-        if self.image_generation is not None:
-            cards[self.image_generation.id] = self.image_generation
+        cards.update(self.image_generation)
         return cards
 
     @model_serializer(mode="wrap")
@@ -665,4 +670,6 @@ class OrchestrationStatus(StrictModel):
                 result.pop(role.group, None)
         if "custom_seats" not in self.model_fields_set:
             result.pop("custom_seats", None)
+        if not self.image_generation:
+            result.pop("image_generation", None)
         return result

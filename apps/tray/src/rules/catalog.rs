@@ -20,6 +20,14 @@ fn str_at(node: &'static Value, key: &str) -> &'static str {
         .unwrap_or_else(|| panic!("missing string {key} in orchestration_rules.json"))
 }
 
+/// Whether the rules view holds an image card (`image_generation`: the image seats, see
+/// `seats::rules_view`); however many there are, the rules carry one image line.
+pub(super) fn has_image(document: &Value) -> bool {
+    document["image_generation"]
+        .as_array()
+        .is_some_and(|seats| !seats.is_empty())
+}
+
 pub(super) fn section(name: &str) -> &'static str {
     str_at(&catalog()["sections"], name)
 }
@@ -118,7 +126,7 @@ fn assemble_steps(
             }
             "enabled_roles" => out.push_str(&super::roles::enabled_lines(document)),
             "image_generation" => {
-                if document["image_generation"].is_object() {
+                if has_image(document) {
                     out.push_str(section("image_generation"));
                 }
             }

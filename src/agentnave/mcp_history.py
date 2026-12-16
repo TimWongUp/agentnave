@@ -267,7 +267,7 @@ async def list_members(
     permitted status and supported options. Missing modes means all modes; [] means none.
     A default account can be omitted. any_model allows a concrete unlisted model.
     With dispatch enabled, orchestration lists the picker, group and custom seat IDs, duties,
-    access, difficulty and image seat. See review for slots and meeting for meeting seats. An unavailable seat
+    access, difficulty and image seats. See review for slots and meeting for meeting seats. An unavailable seat
     can include a reason and replacement. Check the dispatch receipt for the actual candidate.
     """
     try:

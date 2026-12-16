@@ -79,7 +79,7 @@ fn text_of(document: &Value, mode: &str) -> Option<String> {
         .filter(|line| line.trim_end_matches(['\r', '\n']) != image_line)
         .collect();
     let mut text = roles::apply(document, without_image);
-    if document["image_generation"].is_object() {
+    if catalog::has_image(document) {
         if text.is_empty() {
             text.push_str(image_line);
         } else {
@@ -413,18 +413,26 @@ fn is_own_image_choice(app: &App, choice: &Value) -> bool {
     }
 }
 
-fn image_seat_is_own_for(app: &App, seat: &Value) -> bool {
-    if !seat.is_object() {
+/// Whether every choice of every image seat is the app's own CLI and account, which cannot
+/// generate images for it: the app is then given no image line.
+fn image_seats_are_own_for(app: &App, document: &Value) -> bool {
+    if !catalog::has_image(document) {
         return false;
     }
-    let fallbacks = seat
-        .get("fallbacks")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    std::iter::once(seat)
-        .chain(fallbacks.iter())
-        .all(|choice| is_own_image_choice(app, choice))
+    document["image_generation"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .all(|seat| {
+            let fallbacks = seat
+                .get("fallbacks")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            std::iter::once(seat)
+                .chain(fallbacks.iter())
+                .all(|choice| is_own_image_choice(app, choice))
+        })
 }
 
 /// The text each file that carries the block should hold. `t3` is the T3 Code settings while T3
@@ -446,8 +454,7 @@ fn wanted(
             let mut scoped = document.clone();
             // A shared rules file cannot give one of its readers a rule it must not see.
             let own_reader = group.iter().any(|app| {
-                image_seat_is_own_for(app, &document["image_generation"])
-                    && would_read(app, home).contains(&path)
+                image_seats_are_own_for(app, document) && would_read(app, home).contains(&path)
             });
             if own_reader {
                 scoped["image_generation"] = Value::Null;
@@ -995,5 +1002,10 @@ pub(crate) mod tests_support {
             .next()
             .unwrap()
             .to_owned()
+    }
+
+    /// The image line, which the rules carry once however many image cards there are.
+    pub(crate) fn image_line() -> &'static str {
+        super::catalog::section("image_generation").trim_start_matches('\n')
     }
 }

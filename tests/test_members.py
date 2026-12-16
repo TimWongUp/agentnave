@@ -25,7 +25,6 @@ from agentnave.members import (
     ProviderName,
     ReviewFile,
     ReviewSeat,
-    ReviewSeatStatus,
     SettingsFileError,
     _read_app_file,  # pyright: ignore[reportPrivateUsage]
     apply_member,
@@ -277,7 +276,7 @@ def test_disabled_orchestration_hides_seats_and_does_not_apply_defaults(
         assert status.enabled is enabled
         assert bool(status.explorer) is enabled
         assert bool(status.worker) is enabled
-        assert (status.image_generation is not None) is (enabled and host.provider != "claude")
+        assert bool(status.image_generation) is (enabled and host.provider != "claude")
         assert (role_seat("explorer-easy", host) is not None) is enabled
         assert (role_seat("worker-hard", host) is not None) is enabled
         assert (role_seat("s-ui", host) is not None) is enabled
@@ -349,9 +348,10 @@ def test_interface_seat_never_borrows_the_worker_seat(
     assert role_seat("worker-frontend-hard", host) is None
     assert cast(ReviewSeat, role_seat("s-ui", host)).model == "interface"
     assert role_seat("worker-easy", host) is None
-    assert status.image_generation is None
+    assert status.image_generation == {}
     assert role_seat("image-generator", host) is None
-    with pytest.raises(MemberFileError, match="not configured"):
+    # `image-generator` is a seat only while the table holds it.
+    with pytest.raises(MemberFileError, match="does not exist in seats.json"):
         role_seat("image-generator", host, required=True)
     # Old seat fields cannot invalidate the host preset.
     assert OrchestrationFile.model_validate(
@@ -1152,7 +1152,7 @@ def test_missing_clis_mark_members_and_seats_without_replacing_native_seats(
         result.orchestration.explorer["easy"],
         result.orchestration.worker["hard"],
         result.orchestration.custom_seats["s-ui"],
-        cast(ReviewSeatStatus, result.orchestration.image_generation),
+        result.orchestration.image_generation["image-generator"],
     ]
     for seat in unavailable:
         assert seat.available is False and seat.reason == "CLI is not installed"
@@ -1171,8 +1171,7 @@ def test_missing_clis_mark_members_and_seats_without_replacing_native_seats(
     refreshed = list_members(frozenset(), Host())
     assert all(member.error is None for member in refreshed.members)
     assert all(seat.available is None for seat in refreshed.review.values())
-    assert refreshed.orchestration.image_generation is not None
-    assert refreshed.orchestration.image_generation.available is None
+    assert refreshed.orchestration.image_generation["image-generator"].available is None
     assert calls == dict.fromkeys(providers, 1)
 
 
@@ -1352,12 +1351,12 @@ def test_cooling_clis_disable_seats_and_filter_replacements(
     result = list_members(frozenset(), host)
     assert result.orchestration.worker["easy"].available is False
     assert result.orchestration.worker["hard"].available is None
-    image = result.orchestration.image_generation
-    assert image is not None and image.available is False and image.replacement is None
+    image = result.orchestration.image_generation["image-generator"]
+    assert image.available is False and image.replacement is None
     assert all(m.modes == ["discussion"] for m in result.members)
     provider_health.clear(tmp_path, "pi")
-    image = list_members(frozenset(), host).orchestration.image_generation
-    assert image is not None and image.replacement is not None
+    image = list_members(frozenset(), host).orchestration.image_generation["image-generator"]
+    assert image.replacement is not None
     assert image.replacement.provider == "pi"
     assert image.replacement.provider_options == {"model": "shared"}
 
@@ -1415,6 +1414,7 @@ def test_custom_seats_share_the_catalog_for_each_dispatch_mode(
         _custom_seat("write-cooling", "pi", "write"),
         _custom_seat("read-native", "codex", "read", difficulty="easy"),
         _image_seat("image-generator", "grok", "漫画风格"),
+        _image_seat("s-anime", "grok", "二次元"),
     ]
     _write_seats(tmp_path, seats)
     for mode in ("split", "parallel", "custom", "decision"):
@@ -1431,8 +1431,10 @@ def test_custom_seats_share_the_catalog_for_each_dispatch_mode(
     dumped = status.model_dump()
     assert "explorer" in dumped and "worker" in dumped and dumped["scopes"]
     assert list(status.custom_seats) == ["write-hard", "write-cooling", "read-native"]
-    drawing = status.image_generation
-    assert drawing is not None
+    # Every image card is listed by id, the added one as the first.
+    assert list(status.image_generation) == ["image-generator", "s-anime"]
+    assert status.image_generation["s-anime"].role == "二次元"
+    drawing = status.image_generation["image-generator"]
     assert (drawing.kind, drawing.role, drawing.access, drawing.difficulty) == (
         "image",
         "漫画风格",
@@ -1617,14 +1619,26 @@ def test_a_card_is_the_seats_of_one_kind_and_role_one_per_difficulty() -> None:
     assert file(seat("a", description="x" * 200)).seats[0].description == "x" * 200
 
 
-def test_image_seat_is_unique_write_only_and_has_no_difficulty() -> None:
+def test_image_seats_are_write_only_without_difficulty_and_named_apart() -> None:
     def file(*seats: dict[str, Any]) -> SeatsFile:
         return SeatsFile.model_validate({"version": 1, "seats": list(seats)})
 
     comic = _image_seat("image-generator", "grok", "漫画风格")
     assert file(comic).seats[0].difficulty is None
-    with pytest.raises(ValidationError, match="image-generator"):
-        file(comic | {"id": "again"})
+    # Added image cards take random ids, each card its own name; `image-generator` is not needed.
+    anime = _image_seat("s-1a2b3c", "grok", "二次元")
+    assert file(comic, anime).image_ids() == {"image-generator", "s-1a2b3c"}
+    assert file(anime).image_ids() == {"s-1a2b3c"}
+    with pytest.raises(ValidationError, match="one seat per difficulty"):
+        file(comic, anime | {"role": "漫画风格"})
+    with pytest.raises(ValidationError, match="unique"):
+        file(comic, anime | {"id": "image-generator"})
+    for taken in ("auto", "worker-hard", "explorer-easy"):
+        with pytest.raises(ValidationError, match="reserved"):
+            file(anime | {"id": taken})
+    # A custom card still may not take the image card's kept id.
+    with pytest.raises(ValidationError, match="reserved"):
+        file(_custom_seat("image-generator", "grok", "write"))
     with pytest.raises(ValidationError, match="no difficulty"):
         file(comic | {"difficulty": "easy"})
     with pytest.raises(ValidationError, match="no difficulty"):

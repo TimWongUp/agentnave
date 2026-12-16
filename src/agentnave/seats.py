@@ -147,6 +147,6 @@ def catalog_status(
         picker=catalog.picker,
         scopes=scopes,
         custom_seats={k: v for k, v in cards.items() if v.kind == CUSTOM_KIND},
-        image_generation=cards.get("image-generator"),
+        image_generation={k: v for k, v in cards.items() if v.kind == IMAGE_KIND},
         **groups,
     )

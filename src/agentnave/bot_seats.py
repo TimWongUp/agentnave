@@ -128,7 +128,7 @@ def lookup_tray_seat_with_access(
         raise ValueError(
             "seat='auto' is not supported here; pass a specific configured local seat id."
         )
-    if cleaned == "image-generator":
+    if cleaned in read_seats().image_ids():
         raise ValueError(f"Seat {cleaned!r} is an image seat and cannot run memory actions.")
 
     return _local_seat(cleaned, None)
