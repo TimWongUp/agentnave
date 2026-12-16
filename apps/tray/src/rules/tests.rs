@@ -546,6 +546,17 @@ fn role_switches_remove_generated_seats_without_losing_bindings_or_custom_text()
 }
 
 #[test]
+fn custom_rules_upgrade_the_v117_review_line_once() {
+    let old = "- 本偏好不决定何时评审，用户要求或其规则要求时才评审。评审时有 agentnave-review Skill 就按它定级、选工位；没有时选择当前可见的只读工位，不可用时由 boss 自行评审。不交给实现者，尽量换模型。";
+    let mut document = json!({"preset":"custom","custom":format!("{old}\n{old} 用户补充")});
+    let upgraded = text_of(&document, "custom").unwrap();
+    assert!(upgraded.lines().next().unwrap().contains("不得自行放行"));
+    assert!(upgraded.contains(&format!("{old} 用户补充")));
+    document["custom"] = json!(upgraded);
+    assert_eq!(text_of(&document, "custom").unwrap(), upgraded);
+}
+
+#[test]
 fn generated_review_requires_independence_and_only_migrates_exact_legacy_lines() {
     let old = "- 用户或其规则要求时才评审，按 agentnave-review Skill，不交给实现者；没有该 Skill 派只读工位并尽量换模型，再不行 boss 评审；boss 自己实现的不自评，告诉用户。不为每次实现另派复核。";
     let document = json!({});

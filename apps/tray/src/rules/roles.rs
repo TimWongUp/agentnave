@@ -36,6 +36,7 @@ const LEGACY_BRIEF_PREV: &str = "- 首次派发的简报写给刚进门的同事
 const LEGACY_INVESTIGATION_STOP_PREV: &str = "- 调查、调研和评审另写何时停：答到什么就回报、在哪些范围和证据来源里找；评审按工位约定的全部范围收口，单个假设查完只结束该项。";
 const LEGACY_LEAD_ONLY_ON_PREV: &str = "- boss 只负责编排（已开启）：「谁来做」一条里 boss 自己做的那块也派出，boss 只拆分、写简报、验收和合入；读到能写出简报为止，调查、实现和写作全部派出。";
 const LEGACY_LEAD_ONLY_OFF_PREV: &str = "- boss 只负责编排：用户对某个任务这样说时，这个任务读到能写出简报为止，调查、实现和写作全部派出。";
+const LEGACY_REVIEW_READ_ONLY: &str = "- 本偏好不决定何时评审，用户要求或其规则要求时才评审。评审时有 agentnave-review Skill 就按它定级、选工位；没有时选择当前可见的只读工位，不可用时由 boss 自行评审。不交给实现者，尽量换模型。";
 const LEGACY_SHARED_REVIEW_NO_EXEMPT: &str = "- 用户或其规则要求时才评审，按 agentnave-review Skill，不交给实现者，尽量换模型；没有这个 Skill 就选只读工位，再不行由 boss 评审。不为每次实现另派复核。";
 const LEGACY_SHARED_REVIEW_FALLBACK: &str = "- 用户或其规则要求时才评审，按 agentnave-review Skill，不交给实现者；没有该 Skill 派只读工位并尽量换模型，再不行 boss 评审；boss 自己实现的不自评，告诉用户。不为每次实现另派复核。";
 const LEGACY_SHARED_REVIEW_PREV: &str = "- 用户或其规则要求时才评审，按 agentnave-review Skill，不交给实现者，尽量换模型；没有这个 Skill 就选只读工位，再不行由 boss 评审，但 boss 自己实现的改动不由 boss 评审，这时告诉用户。不为每次实现另派复核。";
@@ -457,6 +458,7 @@ pub(super) fn migrate_legacy(text: &str) -> String {
             if matches!(
                 body,
                 LEGACY_REVIEW
+                    | LEGACY_REVIEW_READ_ONLY
                     | LEGACY_SHARED_REVIEW_NO_EXEMPT
                     | LEGACY_SHARED_REVIEW_PREV
                     | LEGACY_SHARED_REVIEW_FALLBACK
