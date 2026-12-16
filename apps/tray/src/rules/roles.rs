@@ -36,7 +36,9 @@ const LEGACY_BRIEF_PREV: &str = "- 首次派发的简报写给刚进门的同事
 const LEGACY_INVESTIGATION_STOP_PREV: &str = "- 调查、调研和评审另写何时停：答到什么就回报、在哪些范围和证据来源里找；评审按工位约定的全部范围收口，单个假设查完只结束该项。";
 const LEGACY_LEAD_ONLY_ON_PREV: &str = "- boss 只负责编排（已开启）：「谁来做」一条里 boss 自己做的那块也派出，boss 只拆分、写简报、验收和合入；读到能写出简报为止，调查、实现和写作全部派出。";
 const LEGACY_LEAD_ONLY_OFF_PREV: &str = "- boss 只负责编排：用户对某个任务这样说时，这个任务读到能写出简报为止，调查、实现和写作全部派出。";
+const LEGACY_REVIEW_READ_ONLY: &str = "- 本偏好不决定何时评审，用户要求或其规则要求时才评审。评审时有 agentnave-review Skill 就按它定级、选工位；没有时选择当前可见的只读工位，不可用时由 boss 自行评审。不交给实现者，尽量换模型。";
 const LEGACY_SHARED_REVIEW_NO_EXEMPT: &str = "- 用户或其规则要求时才评审，按 agentnave-review Skill，不交给实现者，尽量换模型；没有这个 Skill 就选只读工位，再不行由 boss 评审。不为每次实现另派复核。";
+const LEGACY_SHARED_REVIEW_FALLBACK: &str = "- 用户或其规则要求时才评审，按 agentnave-review Skill，不交给实现者；没有该 Skill 派只读工位并尽量换模型，再不行 boss 评审；boss 自己实现的不自评，告诉用户。不为每次实现另派复核。";
 const LEGACY_SHARED_REVIEW_PREV: &str = "- 用户或其规则要求时才评审，按 agentnave-review Skill，不交给实现者，尽量换模型；没有这个 Skill 就选只读工位，再不行由 boss 评审，但 boss 自己实现的改动不由 boss 评审，这时告诉用户。不为每次实现另派复核。";
 const LEGACY_SUCCEEDED_VERIFY_PREV: &str = "- `succeeded` 不等于完成：boss 核对结论与产物，隔离目录的改动核对后合入当前任务分支，最后统一验收；高风险改动针对具体出错方式补做检查。";
 const LEGACY_PARALLEL_WRITES_WHEN_ASKED: &str = "- 并行写入：只读任务可自行决定并行。同时有两个及以上可写任务（含 boss 自己改文件）算并行写入，须用户本人对当前任务指明，同意 boss 的建议也算；前提是互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。";
@@ -92,7 +94,6 @@ const LEGACY_T3_TAIL_MODEL_NO_FALLBACK: &str = "- 用户点名 CLI、T3 账号�
 const LEGACY_T3_TAIL_MEETING: &str = "- 开会仍用 AgentNave 并按会议回执收件，`list_members` 只用来选会议成员；其余等待、隔离和收件按 T3，不主动调用 `t3_worktree_handoff`（需隔离的写任务或先查后改给子任务开 `isolation:\"worktree\"`；非 git 仓库、依赖未提交改动、要求原地改，或已在目标任务 worktree 且单人写时用 `shared`）。";
 const LEGACY_ROLE_LINE: &str = "- {name_zh}（{access_zh}）：{scope_zh}简单用 `{seat_prefix}-easy`，困难用 `{seat_prefix}-hard`。";
 const LEGACY_ROLE_LINE_MEDIUM: &str = "- {name_zh}（{access_zh}）：{scope_zh}简单用 `{seat_prefix}-easy`，中等用 `{seat_prefix}-medium`，困难用 `{seat_prefix}-hard`。";
-const LEGACY_BOSS_REVIEW: &str = "再不行由 boss 评审。不为每次实现另派复核。";
 /// The long "orchestration only" sentence, for its off state, before ADR-0122.
 const LEGACY_LEAD_ONLY_OFF_VERBOSE: &str = "用户对当前任务说明 boss 只负责编排时，boss 读到能写出简报为止，调查、实现和写作全部派出，自己只拆分、写简报、验收、合入和收尾。";
 /// Whole switch lines as generated before they carried the label other lines refer to them by;
@@ -237,10 +238,6 @@ fn migrate_current_generation(mut text: String) -> String {
         .lines()
         .find(|line| line.starts_with("- App 保存的工位模型"))
         .expect("dispatch model instruction");
-    let review = shared_checks
-        .lines()
-        .find(|line| line.contains("再不行 boss 评审"))
-        .expect("shared review instruction");
     let wait_verify = shared_checks
         .lines()
         .find(|line| line.starts_with("- boss 核对子任务"))
@@ -292,8 +289,6 @@ fn migrate_current_generation(mut text: String) -> String {
         (LEGACY_BRIEF_PREV, &brief_line),
         (&format!("\n{LEGACY_INVESTIGATION_STOP_PREV}"), ""),
         (LEGACY_INVESTIGATION_STOP_PREV, ""),
-        (LEGACY_SHARED_REVIEW_NO_EXEMPT, review),
-        (LEGACY_SHARED_REVIEW_PREV, review),
         (LEGACY_SUCCEEDED_VERIFY_PREV, wait_verify),
         (
             LEGACY_PARALLEL_WRITES_WHEN_ASKED,
@@ -375,10 +370,6 @@ pub(super) fn migrate_legacy(text: &str) -> String {
         .lines()
         .find(|line| line.contains("同难度优先自定义"))
         .expect("split dispatch instruction");
-    let review = shared_checks
-        .lines()
-        .find(|line| line.contains("再不行 boss 评审"))
-        .expect("shared review instruction");
     let wait_verify = shared_checks
         .lines()
         .find(|line| line.starts_with("- boss 核对子任务"))
@@ -437,19 +428,11 @@ pub(super) fn migrate_legacy(text: &str) -> String {
             "互不依赖的写入步骤各用独立的隔离目录并行派给多个可写工位",
         )
         .replace("每次最多等十分钟", "每次最多等 270 秒")
-        .replace(LEGACY_REVIEW, review)
         .replace(LEGACY_WAIT_VERIFY, wait_verify)
         .replace(LEGACY_MEETINGS_WAIT, meetings_wait)
         .replace(LEGACY_AUTH_LOAD, CURRENT_AUTH);
     let text = migrate_current_generation(text);
-    let text = text.replace(
-        LEGACY_BOSS_REVIEW,
-        review
-            .split_once("再不行 boss 评审")
-            .map(|(_, rest)| format!("再不行 boss 评审{rest}"))
-            .expect("boss review clause")
-            .as_str(),
-    );
+    let review = section_line("shared_checks", "- 用户或规则要求时");
     let t3_entry = super::catalog::section("t3_entry").trim_start();
     let entry_lines = [section_line("shared", "- 派活前"), t3_entry];
     let mut seen = [false; 2];
@@ -472,6 +455,16 @@ pub(super) fn migrate_legacy(text: &str) -> String {
                 return None;
             }
             let ending = &line[body.len()..];
+            if matches!(
+                body,
+                LEGACY_REVIEW
+                    | LEGACY_REVIEW_READ_ONLY
+                    | LEGACY_SHARED_REVIEW_NO_EXEMPT
+                    | LEGACY_SHARED_REVIEW_PREV
+                    | LEGACY_SHARED_REVIEW_FALLBACK
+            ) {
+                return Some(format!("{review}{ending}"));
+            }
             let (body, rewritten) =
                 if body == LEGACY_T3_ENTRY_PREV || body == LEGACY_T3_ENTRY_TARGET_ONLY {
                     (t3_entry, Some(format!("{t3_entry}{ending}")))
