@@ -96,7 +96,7 @@
     modes: {},
   };
   let detected = {};
-  let currentTab = "members"; // "general" | "hosts" | "members" | "bots" | "memory" | "orchestration" | "avatars" | "voice" | "storage" | "advanced" | "about"
+  let currentTab = "members"; // "general" | "hosts" | "members" | "bots" | "decision" | "memory" | "orchestration" | "avatars" | "voice" | "storage" | "advanced" | "about"
   let dirty = false;
   let savedSnapshot = ""; // The document as last loaded or saved; dirty compares against it.
   let savedVersion = 0;
@@ -754,7 +754,9 @@
     (reason) => L(`单账号并发上限保存失败：${reason}`, `Failed to save per-account concurrency: ${reason}`));
 
   const unsaved = () => dirty || S.advancedChanges().length > 0
+    || Boolean(window.AgentNaveDecision?.changed?.())
     || Boolean(window.AgentNaveVoiceSettings?.hasDrafts?.())
+    || Boolean(window.AgentNaveDecision?.hasKeyDraft?.())
     || Boolean(window.AgentNaveSeats?.hasKeyDraft?.())
     || Boolean(window.AgentNaveBotsSettings?.hasDrafts?.());
 
@@ -770,7 +772,7 @@
     const hadTab = Boolean(currentTab);
     currentTab = tab;
     window.AgentNavePaneLoader?.show(tab);
-    for (const id of ["general", "hosts", "members", "bots", "memory", "orchestration", "scorer", "avatars", "voice", "storage", "advanced", "about"]) {
+    for (const id of ["general", "hosts", "members", "bots", "decision", "memory", "orchestration", "scorer", "avatars", "voice", "storage", "advanced", "about"]) {
       if (tab === id) $("nav-" + id).setAttribute("aria-current", "page");
       else $("nav-" + id).removeAttribute("aria-current");
       $("pane-" + id).hidden = tab !== id;
@@ -785,6 +787,7 @@
     }
     if (tab === "voice") window.AgentNaveVoiceSettings?.load();
     if (tab === "scorer") window.AgentNaveScorerSettings?.load();
+    if (tab === "decision") window.AgentNaveDecision?.load();
     if (tab === "memory") {
       window.AgentNaveMemorySettings?.load();
       window.AgentNaveMemoryDream?.load();

@@ -68,6 +68,7 @@
     <a draggable="false" id="nav-hosts" href="#hosts" data-en="Main assistant">主助手<span id="hosts-badge" class="badge-dot" hidden></span></a>
     <a draggable="false" id="nav-bots" href="#bots" data-en="Specialists">专业员工</a>
     <a draggable="false" id="nav-members" href="#members" data-en="Clients & environments">客户端与环境</a>
+    <a draggable="false" id="nav-decision" href="#decision" data-en="Decision model">决策模型<span id="decision-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
     <a draggable="false" id="nav-memory" href="#memory" data-en="General memory">通用记忆</a>
   </div>
   <div class="subnav-set" role="group" aria-labelledby="nav-set-work">
@@ -121,6 +122,24 @@
 
   <section id="pane-bots" class="tab-pane" hidden aria-labelledby="nav-bots">
     <div id="bots-settings"></div>
+  </section>
+
+  <section id="pane-decision" class="tab-pane" hidden aria-labelledby="nav-decision">
+    <header class="s-head"><h1 class="s-head-title" data-en="Decision model">决策模型</h1><span class="s-save-mode" data-en="Applies after saving">保存后生效</span></header>
+    <div id="decision-settings"></div>
+    <aside id="decision-bar" class="s-bar">
+      <div id="decision-leave-confirm" class="disable-confirm leave-confirm" role="alertdialog" aria-label="离开设置页" data-en-label="Leave settings" hidden></div>
+      <div class="s-bar-body">
+        <div class="s-bar-info">
+          <span id="decision-dirty" class="dirty-label"></span>
+          <span id="decision-feedback" class="save-feedback"></span>
+        </div>
+        <div class="s-bar-actions">
+          <button id="decision-discard" type="button" disabled data-en="Discard changes">放弃修改</button>
+          <button id="decision-save" class="primary" type="button" disabled data-en="Save settings">保存设置</button>
+        </div>
+      </div>
+    </aside>
   </section>
 
   <section id="pane-memory" class="tab-pane" hidden aria-labelledby="nav-memory">

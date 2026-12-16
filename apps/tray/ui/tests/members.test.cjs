@@ -1508,7 +1508,7 @@ function decisionEditor(preset, loaded, catalogError = null, catalog = () => ({ 
       ],
       document: { version: 1, preset: "${preset}" } };
   `);
-  const decision = (code) => app.run(`(${code})(window.AgentNaveSeats)`);
+  const decision = (code) => app.run(`(${code})(window.AgentNaveDecision)`);
   app.run(`orchestration.presets = {
     split: "split", image_generation: "|image", lead: { asked: "LEAD-ASKED", always: "LEAD-ALWAYS" },
     split_parts: { base: "BASE|LEAD-ASKED|", parallel_writes_asked: "PW-ASKED|", parallel_writes_own: "PW-OWN|",
@@ -1537,7 +1537,7 @@ const asSeats = (answer) => {
 };
 const KEYS_OFF = { gemini: false, openai: false, typesafe: false, openrouter: false, perplexity: false, custom: false };
 const PLATFORM_FILE = (document = null, keys = {}) => ({ document, error: null, key_set: Boolean(keys[document?.decision_provider || "gemini"]), keys: { ...KEYS_OFF, ...keys }, key_error: null, providers: PLATFORMS });
-const frontCard = (app) => app.run('$("seats-front")').children[0].children[0];
+const frontCard = (app) => app.run('$("decision-settings")').children[0].children[0];
 const topRows = (app) => Array.from(frontCard(app).children).filter(Boolean);
 const topRow = (app, text) => topRows(app).find((row) => JSON.stringify(row).includes(text));
 const findKey = (node, key) => {
@@ -1549,9 +1549,9 @@ const findKey = (node, key) => {
   }
   return null;
 };
-const control = (app, key) => findKey({ children: [app.run('$("seats-front")'), ...roleChildren(app)] }, key);
+const control = (app, key) => findKey({ children: [app.run('$("decision-settings")'), app.run('$("seats-front")'), ...roleChildren(app)] }, key);
 const settle = () => new Promise((resolve) => setImmediate(resolve));
-const decisionFile = (app) => JSON.parse(app.run("JSON.stringify(window.AgentNaveSeats.modelDocument())"));
+const decisionFile = (app) => JSON.parse(app.run("JSON.stringify(window.AgentNaveDecision.modelDocument())"));
 
 const boss = (app) => app.run("AN.settings.orchestration.bosses[0]");
 
@@ -1604,8 +1604,8 @@ test("the key goes out once and the page afterwards only knows that one is set",
 test("the default platform is Gemini with its newest model, and what is saved for it leaves the platform implicit", async () => {
   const { app, calls, decision } = decisionEditor("split", PLATFORM_FILE());
   await decision((d) => d.load());
-  // Picture, platform, model, key, switch: no address row, and nothing asked of any platform.
-  assert.equal(topRows(app).length, 5);
+  // Platform, model, key: no address row, and nothing asked of any platform.
+  assert.equal(topRows(app).length, 3);
   assert.match(JSON.stringify(topRow(app, "决策平台")), /Google Gemini/);
   const offered = () => JSON.parse(JSON.stringify(control(app, "decision/model").children.filter((child) => child && child.tagName === "optgroup").flatMap((group) => group.children)));
   assert.deepEqual(offered().map((option) => option.attrs.value), ["gemini-decision-2", "gemini-decision-1"]);
@@ -1700,14 +1700,14 @@ test("going back to Gemini saves its own model whatever the saved platform was",
 test("the model list is asked for only when the page is open, on choosing, after a key and on refresh, never by drawing the page", async () => {
   const { app, calls, decision } = decisionEditor("split", PLATFORM_FILE({ version: 1, decision_provider: "typesafe", decision_model: "jev-latest" }, { typesafe: true }), null, () => ({ models: [{ id: "jev-latest", name: "jev-latest" }] }));
   const asked = () => calls.filter((call) => call.url.startsWith("/app/decision-models")).length;
-  // Loading while another settings tab is active, and drawing the page in any mode, asks nothing.
-  app.run('$("pane-orchestration").hidden = true;');
+  // Loading while another settings tab is active (orchestration included), and drawing orchestration in any mode, asks nothing.
+  app.run('$("pane-decision").hidden = true; $("pane-orchestration").hidden = false;');
   await decision((d) => d.load());
   app.run('viewMode("meetings"); viewMode("split");');
   await settle();
   assert.equal(asked(), 0, "another settings tab");
-  // Opening the orchestration tab asks once, whatever mode it shows: the decision model is up front.
-  app.run('$("pane-orchestration").hidden = false; window.AgentNaveSeats.viewed();');
+  // Opening the decision model tab asks once.
+  app.run('$("pane-decision").hidden = false; window.AgentNaveDecision.viewed();');
   await settle();
   assert.equal(asked(), 1, "once the page is open");
   // Choosing a custom endpoint, a half-typed address and any number of redraws ask nothing.
@@ -1804,7 +1804,7 @@ test("switching platforms keeps unsaved custom model draft, and delayed TypeSafe
   }, seats);
   app.run(`orchestration = { error: null, files: [], bosses: [{ keys: ["codex"], ids: ["codex"], labels: ["Codex"], mark: "codex" }], roles: [{ group: "explorer", seat_prefix: "explorer", name_zh: "通用探索", scope_zh: "读代码", access: "read", legacy_enabled: true }], document: { version: 1, preset: "split" } };`);
   app.run('orchestration.presets = { split: "split" }; viewMode("split");');
-  const decision = (code) => app.run(`(${code})(window.AgentNaveSeats)`);
+  const decision = (code) => app.run(`(${code})(window.AgentNaveDecision)`);
   await decision((d) => d.load());
   // Editing Custom, glancing at OpenAI, and coming back keeps the typed draft and dirty flag.
   control(app, "decision/model-id").listeners.input({ target: { value: "new-m" } });
@@ -1847,7 +1847,7 @@ test("out-of-order GET /app/seats replies never roll back saved state or clear i
   const app = advancedEditor(async () => ({ ok: true, json: async () => ({ models: [] }) }), seats);
   app.run(`orchestration = { error: null, files: [], bosses: [{ keys: ["codex"], ids: ["codex"], labels: ["Codex"], mark: "codex" }], roles: [{ group: "explorer", seat_prefix: "explorer", name_zh: "通用探索", scope_zh: "读代码", access: "read", legacy_enabled: true }], document: { version: 1, preset: "split" } };`);
   app.run('orchestration.presets = { split: "split" }; viewMode("split");');
-  const decision = (code) => app.run(`(${code})(window.AgentNaveSeats)`);
+  const decision = (code) => app.run(`(${code})(window.AgentNaveDecision)`);
   const docA = { version: 1, decision_model: "gemini-decision-1" };
   const docB = { version: 1, decision_model: "gemini-decision-2" };
   const loadA = decision((d) => d.load());
@@ -3157,11 +3157,12 @@ function tableEditor(table, { preset = "split", custom, model = null, keys = {},
     updateControls = () => { renderAdvancedBar(); }; bindAdvanced();`);
   const front = () => findKey.bind(null);
   const at = (key) => findKey({ children: [app.run('$("seats-front")'), ...app.run('$("orchestration-roles")').children] }, key);
+  const decisionAt = (key) => findKey(app.run('$("decision-settings")'), key);
   const S = (code) => {
     const value = app.run(`(${code})(window.AgentNaveSeats)`);
     return value && typeof value === "object" ? JSON.parse(JSON.stringify(value)) : value;
   };
-  return { app, state, seats, at, S, front };
+  return { app, state, seats, at, decisionAt, S, front };
 }
 
 test("both shared samples of seats.json read as saved, and a valid one goes back as it was", async () => {
@@ -3181,22 +3182,120 @@ test("both shared samples of seats.json read as saved, and a valid one goes back
   assert.equal(empty.S((s) => s.changed()), false);
 });
 
-test("the front shows the decision model, who picks and the random switch in every mode, and the decision mode is gone", async () => {
+test("the front shows only who picks and the random switch in every mode, while the decision model lives on its own page", async () => {
   const html = readFileSync(`${__dirname}/../settings.html`, "utf8");
   assert.ok(!html.includes('data-preset="decision"'));
   assert.ok(html.indexOf('id="seats-front"') < html.indexOf('id="orchestration-presets"'));
-  const { app, at } = tableEditor({ version: 1 });
+  const { app, at, decisionAt } = tableEditor({ version: 1 });
   await app.run("loadOrchestration()");
   // A table without errors adds nothing after the front card, not even a stray "null".
   assert.equal(app.run('$("seats-front")').children.length, 1);
   for (const mode of ["off", "meetings", "split", "custom"]) {
     app.run(`viewMode("${mode}")`);
-    for (const key of ["decision/provider", "decision/model", "decision/key", "seats/picker/boss", "seats/picker/decision", "seats/random"]) {
+    for (const key of ["seats/picker/boss", "seats/picker/decision", "seats/random"]) {
       assert.ok(at(key), `${mode}: ${key}`);
     }
+    for (const key of ["decision/provider", "decision/model", "decision/model-id", "decision/address", "decision/key"]) {
+      assert.equal(at(key), null, `${mode}: orchestration front excludes ${key}`);
+    }
+  }
+  for (const key of ["decision/provider", "decision/model", "decision/key"]) {
+    assert.ok(decisionAt(key), `decision page includes ${key}`);
+  }
+  for (const key of ["seats/picker/boss", "seats/picker/decision", "seats/random"]) {
+    assert.equal(decisionAt(key), null, `decision page excludes ${key}`);
   }
   assert.equal(at("seats/picker/boss").attrs["aria-checked"], "true");
   assert.ok(!JSON.stringify(app.run('$("orchestration-effect")').attrs).includes("决策模型"));
+});
+
+test("picking decision model when unconfigured shows a Configure link to #decision without blocking, and hides it once configured", async () => {
+  const unconfigured = tableEditor({ version: 1 });
+  await unconfigured.app.run("loadOrchestration()");
+  assert.equal(unconfigured.at("seats/configure-decision"), null, "hidden while boss picks");
+  unconfigured.at("seats/picker/decision").listeners.click();
+  assert.equal(unconfigured.S((s) => s.picker()), "decision", "selection is not blocked");
+  const link = unconfigured.at("seats/configure-decision");
+  assert.ok(link, "shown when decision model picks and key is missing");
+  assert.equal(link.attrs.href, "#decision");
+  assert.equal(link.children[0], "去配置");
+  let openedTab = null;
+  unconfigured.app.run("AN.settings.setTab = (tab) => { window.__openedTab = tab; };");
+  link.listeners.click();
+  openedTab = unconfigured.app.run("window.__openedTab");
+  assert.equal(openedTab, "decision", "clicking Configure jumps to the decision model tab");
+  // English label is Configure.
+  unconfigured.app.run("AN.L = (_zh, en) => en; renderOrchestration();");
+  assert.equal(unconfigured.at("seats/configure-decision").children[0], "Configure");
+
+  // Configured key hides the link; custom endpoint with optional key and valid URL/model also counts as configured.
+  const configured = tableEditor({ version: 1, picker: "decision" }, { keys: { gemini: true } });
+  await configured.app.run("loadOrchestration()");
+  assert.equal(configured.at("seats/configure-decision"), null, "hidden when configured");
+
+  const customSaved = tableEditor({ version: 1, picker: "decision" }, {
+    model: { version: 1, decision_provider: "custom", decision_model: "local-decider", decision_base_url: "http://127.0.0.1:11434/v1" },
+  });
+  await customSaved.app.run("loadOrchestration()");
+  assert.equal(customSaved.at("seats/configure-decision"), null, "saved custom endpoint with optional key is configured");
+});
+
+test("decision model and orchestration save bars keep independent dirty states, saves, and discards", async () => {
+  const { app, state, seats, at, decisionAt, S } = tableEditor({ version: 1 });
+  await app.run("loadOrchestration()");
+  const D = (code) => app.run(`(${code})(window.AgentNaveDecision)`);
+
+  // Editing decision model marks only #decision-bar and #decision-badge, leaving orchestration clean.
+  decisionAt("decision/provider").listeners.change({ target: { value: "openai" } });
+  assert.equal(D((d) => d.changed()), true);
+  assert.equal(S((s) => s.changed()), false);
+  assert.equal(app.run('$("decision-badge").hidden'), false);
+  assert.equal(app.run('$("decision-dirty").textContent'), "未保存：决策模型");
+  assert.equal(app.run('$("decision-save").disabled'), false);
+  assert.equal(app.run('$("advanced-badge").hidden'), true);
+  assert.equal(app.run('$("advanced-dirty").textContent'), "");
+  assert.equal(app.run('$("advanced-save").disabled'), true);
+
+  // Editing orchestration seats while decision model is dirty marks orchestration without mixing writes.
+  at("seats/random").listeners.change({ target: { checked: true } });
+  assert.equal(S((s) => s.changed()), true);
+  assert.equal(app.run('$("advanced-badge").hidden'), false);
+  assert.equal(app.run('$("advanced-dirty").textContent'), "未保存：工位");
+
+  // Saving on orchestration writes seats.json alone and leaves decision-model draft dirty.
+  await app.run('$("advanced-save").listeners.click()');
+  assert.deepEqual(seats.posts.at(-1), {
+    seats: { version: 1, picker: "boss", random_candidates: true, enabled_roles: ["explorer", "worker", "worker_frontend"], seats: [] },
+  });
+  assert.deepEqual(state.posts, []);
+  assert.equal(S((s) => s.changed()), false);
+  assert.equal(app.run('$("advanced-badge").hidden'), true);
+  assert.equal(D((d) => d.changed()), true);
+  assert.equal(app.run('$("decision-badge").hidden'), false);
+
+  // Now edit orchestration again, then save on decision model page: writes decision-model.json alone and keeps orchestration dirty.
+  at("seats/picker/decision").listeners.click();
+  assert.equal(S((s) => s.changed()), true);
+  await app.run('$("decision-save").listeners.click()');
+  assert.deepEqual(seats.posts.at(-1), {
+    model: { version: 1, decision_provider: "openai", decision_model: "gpt-6-luna" },
+  });
+  assert.equal(app.run('$("decision-feedback").textContent'), "设置已保存");
+  assert.equal(D((d) => d.changed()), false);
+  assert.equal(app.run('$("decision-badge").hidden'), true);
+  assert.equal(S((s) => s.changed()), true);
+  assert.equal(app.run('$("advanced-badge").hidden'), false);
+
+  // Discarding on one page does not discard the other page's draft.
+  decisionAt("decision/provider").listeners.change({ target: { value: "gemini" } });
+  assert.equal(D((d) => d.changed()), true);
+  app.run('$("advanced-discard").listeners.click()');
+  assert.equal(S((s) => s.changed()), false);
+  assert.equal(D((d) => d.changed()), true, "orchestration discard keeps decision model draft");
+  at("seats/picker/decision").listeners.click();
+  app.run('$("decision-discard").listeners.click()');
+  assert.equal(D((d) => d.changed()), false);
+  assert.equal(S((s) => s.changed()), true, "decision discard keeps orchestration draft");
 });
 
 test("who picks decides the rules preview, and saving writes the table alone", async () => {
