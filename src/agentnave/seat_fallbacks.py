@@ -12,6 +12,7 @@ from agentnave.host import Host
 from agentnave.host_choice import native_seat_dispatch
 from agentnave.models import ProviderOption
 from agentnave.orchestration_roles import (
+    CUSTOM_KIND,
     FallbackStatus,
     MeetingFallbackStatus,
     MeetingFileConfig,
@@ -21,8 +22,6 @@ from agentnave.orchestration_roles import (
     ProviderName,
     ReviewSeat,
     ReviewSeatStatus,
-    role_catalog,
-    seat_role,
 )
 
 if TYPE_CHECKING:
@@ -64,26 +63,21 @@ def choose_index(count: int) -> int:
 
 
 def specialist_fallback_seat(seat_name: str | None, host: Host) -> tuple[str, ReviewSeat] | None:
-    """Same-difficulty general seat for an enabled specialist seat (ADR-0151 §2); never crosses
-    difficulty tiers and never resurrects a disabled specialist group."""
-    from agentnave.members import role_seat, visible_role_groups
+    """A custom seat can fall back only to an enabled general seat of the same difficulty."""
+    from agentnave.review_slots import resolve_review_slot_name
+    from agentnave.seats import read_seats
 
-    name = (seat_name or "").strip()
-    role_def = seat_role(name)
-    if role_def is None or role_def.fallback_group is None:
+    if not seat_name or resolve_review_slot_name(seat_name):
         return None
-    visible = visible_role_groups(host)
-    if role_def.group not in visible or role_def.fallback_group not in visible:
+    cards = read_seats().visible(host)
+    card = cards.get(seat_name.strip())
+    if card is None or card.kind != CUSTOM_KIND or card.difficulty is None:
         return None
-    fallback_role = next(
-        (role for role in role_catalog() if role.group == role_def.fallback_group), None
+    group = "explorer" if card.access == "read" else "worker"
+    fallback = next(
+        (s for s in cards.values() if s.kind == group and s.difficulty == card.difficulty), None
     )
-    if fallback_role is None:
-        return None
-    difficulty = name.rpartition("-")[2]
-    fallback_name = f"{fallback_role.seat_prefix}-{difficulty}"
-    fallback_seat = role_seat(fallback_name, host)
-    return (fallback_name, fallback_seat) if fallback_seat is not None else None
+    return (fallback.id, fallback.review_seat()) if fallback else None
 
 
 def statuses[Role: str](
@@ -105,11 +99,19 @@ def statuses[Role: str](
         choices = [c.alone() for c in [seat, *seat.fallbacks]]
         items = [
             single_review_status(
-                {role: choice}, mode, excluded, host, installed, document, health, full
+                {role: choice},
+                mode,
+                excluded,
+                host,
+                installed,
+                document,
+                health,
+                full,
+                image_roles=image_roles,
             )[role]
             for choice in choices
         ]
-        if role == "image-generator" or role in image_roles:
+        if role in image_roles:
             for choice, item in zip(choices, items, strict=True):
                 if accounts.is_host_account(host, choice.provider, choice.account):
                     item.available = False
@@ -280,17 +282,30 @@ def select_with_group_fallback(
         host,
         excluded,
         image=False,
-        randomize=False,
+        randomize=randomize,
+        in_use=in_use,
+        randrange=randrange,
     )
     if fb_chosen is None:
         return None, None
-    all_skipped = [*skipped, *fb_skipped]
-    return fb_chosen, SeatFallback(
-        position=len(all_skipped),
-        fallback_seat=fallback_name,
-        skipped=all_skipped,
+    return fb_chosen, group_fallback_receipt(fallback_name, skipped, fb_skipped, _fb_receipt)
+
+
+def group_fallback_receipt(
+    name: str,
+    skipped: list[SkippedChoice],
+    fallback_skipped: list[SkippedChoice],
+    receipt: SeatFallback | None,
+) -> SeatFallback:
+    result = SeatFallback(
+        position=len(skipped) + (receipt["position"] if receipt else 0),
+        fallback_seat=name,
+        skipped=[*skipped, *fallback_skipped],
         note=SPECIALIST_FALLBACK_NOTE,
     )
+    if receipt and receipt.get("random"):
+        result["random"] = True
+    return result
 
 
 def _earliest_health_reset(

@@ -26,7 +26,6 @@ from agentnave.decision_model import (
     DecisionError,
     DecisionRequest,
 )
-from agentnave.decision_seats import effective_decision_seats
 from agentnave.host import Host
 from agentnave.members import MemberFileError, SettingsFileError, data_root, list_members
 from agentnave.orchestration_roles import (
@@ -38,6 +37,7 @@ from agentnave.orchestration_roles import (
     SeatMetadata,
 )
 from agentnave.read_snapshot import scoped
+from agentnave.seats import read_decision_model
 from agentnave.transport.sections import opening
 
 # What the decision model reads of a task: all of it up to this many characters, otherwise
@@ -205,7 +205,8 @@ INSTRUCTIONS = (
     "themselves a reason to choose hard. A specialty may not offer every "
     "difficulty: when the fitting one is missing, take the closest difficulty of the same "
     "specialty rather than another specialty; when the missing one lies between two that are "
-    "offered, take the lower of the two."
+    "offered, take the lower of the two. Choose a specialty only when the task clearly fits "
+    "its stated responsibilities. Otherwise choose the general seat at the same difficulty."
 )
 
 SPECIALIST_INSTRUCTIONS = (
@@ -386,15 +387,17 @@ def _describe_option(option: _DecisionOption, *, has_specialists: bool) -> str:
 
 def _catalog(host: Host, excluded: frozenset[str]) -> _Catalog:
     try:
-        # A broken decision-seats.json raises here, which is not "off".
-        document = effective_decision_seats(host)
-        if document is None:
+        members = list_members(excluded, host)
+        if members.orchestration_error:
+            raise MemberFileError(members.orchestration_error)
+        status = members.orchestration
+        if not status.enabled or status.picker != "decision":
             raise RecommendationError(
                 "not_enabled",
-                "Seat recommendation is not enabled for this boss; choose a seat from "
-                "list_members yourself.",
+                "Seat recommendation is not enabled for this boss; choose a seat from list_members yourself.",
             )
-        seats = list_members(excluded, host).orchestration.custom_seats
+        seats = status.candidates()
+        document = read_decision_model()
         bots = tuple(list_discoverable_bots())
     except (MemberFileError, SettingsFileError, OSError, ValueError) as exc:
         raise RecommendationError("config_error", str(exc)) from exc

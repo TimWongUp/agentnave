@@ -106,6 +106,25 @@ test("each optgroup keeps its heading and the keys move over options only", () =
   assert.deepEqual(select.events, ["input", "change"]);
 });
 
+test("a box whose chosen item is a hidden face starts on the first usable item", () => {
+  const app = page();
+  // The "+" box: its hidden first option is the face, the rest add a card.
+  const add = app.select([option("+", { hidden: true }), option("Blank"), option("Writing")]);
+  app.open(add);
+  const menu = app.menuIn(app.body);
+  assert.equal(highlighted(add, menu), "Blank");
+  app.key(add, "ArrowUp");
+  assert.equal(highlighted(add, menu), "Blank", "nothing usable sits above it");
+  app.key(add, "ArrowDown");
+  app.key(add, "Enter");
+  assert.equal(add.selectedIndex, 2);
+  assert.deepEqual(add.events, ["input", "change"]);
+  // An ordinary box still starts on what it holds.
+  const plain = app.select([option("one"), option("two")], { selectedIndex: 1 });
+  app.open(plain);
+  assert.equal(highlighted(plain, app.menuIn(app.body)), "two");
+});
+
 test("the open list is tied to its box with stable ids that are removed on close", () => {
   const app = page();
   const first = app.select([option("one"), option("two")], { selectedIndex: 1 });

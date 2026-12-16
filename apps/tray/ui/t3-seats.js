@@ -1,8 +1,11 @@
 "use strict";
 {
   // Settings -> 编排 -> T3 Code (ADR-0121): the bosses T3 orchestration is on for, the T3 dispatch
-  // switch (following the active orchestration preset), random-candidates switch and T3 task seat cards. The T3 review roles sit on Settings ->
-  // 评审规则. All saved to t3-seats.json from the shared save bar; never writes T3 Code's own files.
+  // switch (following the active orchestration preset) and T3 task seats laid out in the same three
+  // sections as AgentNave seats (通用 -> 自定义 -> 生图). Who picks a seat and random picks
+  // within a tier follow the seat table's switches (ADR-0155); a random_candidates the file was
+  // saved with is kept as it is. The T3 review roles sit on Settings -> 评审规则. All saved to
+  // t3-seats.json from the shared save bar; never writes T3 Code's own files.
 
   const S = AN.settings ||= {};
   const { $, el, sameJson } = S;
@@ -16,6 +19,7 @@
   const MAX_SEATS = 255;
   const MAX_CANDIDATES = 4;
   const ROLE_MAX = 40;
+  const DESCRIPTION_MAX = 200;
   // The CLIs T3 orchestration can be on for: supported by both and recognised inside T3 Code
   // (mirrors T3_BOSSES in rules.rs). A saved grok from before is dropped on load.
   const T3_BOSSES = ["claude", "codex", "antigravity", "codebuddy", "pi"];
@@ -26,11 +30,9 @@
   let reviewDraft = null; // Edited T3 review slots (saved in review-slots.json); null while identical to S.t3ReviewSeats.
   let cardCount = 0;
   let rowCount = 0;
-  const expanded = new Set(); // Expanded card cids, kept in memory across re-renders.
+  const expanded = new Set(); // Expanded custom card IDs and fixed groups, kept in memory.
 
   const catalogEntry = (kind) => S.roleCatalog().find((entry) => entry.group === kind);
-  // The image seats are the rows of the one image card; the other cards hold one seat per level.
-  const seatsOfCard = (card) => (card.kind === IMAGE ? card.rows : Object.values(card.seats));
   const reviewSlots = () => S.reviewSlots?.() || S.reviewSlotsMeta || [];
   const levelsOf = () => DIFFICULTIES.map(([difficulty]) => difficulty);
   const accessOf = (card) => catalogEntry(card.kind)?.access || card.access;
@@ -49,16 +51,21 @@
   const cloneSeat = (seat) => ({
     id: seat.id,
     candidates: (seat.candidates || []).map(cloneCandidate),
-    ...(seat.description ? { description: seat.description } : {}),
   });
-  const cloneCard = (card) => (card.kind === IMAGE
-    ? { ...card, rows: card.rows.map((row) => ({ ...row, candidates: (row.candidates || []).map(cloneCandidate) })) }
-    : { ...card, seats: Object.fromEntries(Object.entries(card.seats).map(([lvl, seat]) => [lvl, cloneSeat(seat)])) });
+  const cloneCard = (card) => ({
+    ...card,
+    seats: Object.fromEntries(Object.entries(card.seats).map(([lvl, seat]) => [lvl, cloneSeat(seat)])),
+  });
+  const cloneImageRow = (row) => ({
+    ...row,
+    candidates: (row.candidates || []).map(cloneCandidate),
+  });
   const cloneState = (state) => ({
     enabled: state.enabled,
     random_candidates: state.random_candidates,
     bosses: state.bosses ? [...state.bosses] : null,
     cards: state.cards.map(cloneCard),
+    images: state.images.map(cloneImageRow),
   });
   const cloneReviewMap = (map) => Object.fromEntries(
     Object.entries(map || {})
@@ -74,19 +81,14 @@
     return id;
   }
 
-  function toCards(seats) {
+  function fromDocument(doc) {
     const cards = [];
-    for (const seat of seats || []) {
+    const images = [];
+    for (const seat of doc?.seats || []) {
       if (seat.kind === IMAGE) {
-        let card = cards.find((one) => one.kind === IMAGE);
-        if (!card) {
-          card = newCard(IMAGE);
-          cards.push(card);
-        }
-        card.rows.push({
+        images.push({
           rid: `t3r${++rowCount}`,
           role: seat.role,
-          loadedRole: seat.role.trim(),
           description: seat.description,
           id: seat.id,
           candidates: (seat.candidates || []).map(cloneCandidate),
@@ -100,9 +102,8 @@
           cid: `t3c${++cardCount}`,
           kind: seat.kind,
           role: seat.role,
-          loadedRole: seat.role.trim(),
           access: seat.access,
-          description: seat.description,
+          description: seat.description || "",
           seats: {},
         };
         cards.push(card);
@@ -110,63 +111,60 @@
       card.seats[seat.difficulty] = {
         id: seat.id,
         candidates: (seat.candidates || []).map(cloneCandidate),
-        ...(seat.kind === CUSTOM && seat.description ? { description: seat.description } : {}),
       };
     }
-    return cards;
-  }
-
-  // The general seats and the image card are always listed, blank until set; the rest the user adds.
-  const FIXED_KINDS = () => [...S.roleCatalog().filter((entry) => !entry.fallback_group).map((entry) => entry.group), IMAGE];
-  const isFixed = (card) => FIXED_KINDS().includes(card.kind);
-  function withFixedCards(cards) {
-    const fixed = FIXED_KINDS().map((kind) => cards.find((card) => card.kind === kind) || newCard(kind));
-    return [...fixed, ...cards.filter((card) => !isFixed(card))];
-  }
-
-  function fromDocument(doc) {
-    const cards = withFixedCards(toCards(doc?.seats || []));
     return {
       enabled: doc?.enabled === true,
       random_candidates: doc?.random_candidates === true,
       // null: follows the orchestration page until the user picks.
       bosses: Array.isArray(doc?.bosses) ? doc.bosses.filter((id) => T3_BOSSES.includes(id)) : null,
       cards,
+      images,
     };
   }
 
-  function toSeats(cards) {
-    return cards.flatMap((card) => {
-      if (card.kind === IMAGE) {
-        // The file keeps their order; the specialty's description stays while the specialty does.
-        return card.rows.map((row) => {
-          const role = row.role.trim();
-          return {
-            id: row.id,
-            kind: IMAGE,
-            role,
-            description: role === row.loadedRole ? row.description || role : role,
-            access: "write",
-            candidates: (row.candidates || []).map(cloneCandidate),
-          };
-        });
-      }
-      return levelsOf().filter((level) => Object.hasOwn(card.seats, level)).map((level) => {
+  function toSeats(state) {
+    if (!state) return [];
+    const catalogOrder = S.roleCatalog().map((entry) => entry.group);
+    const groupRank = (kind) => {
+      const idx = catalogOrder.indexOf(kind);
+      return idx >= 0 ? idx : catalogOrder.length;
+    };
+    const orderedCards = [
+      ...(state.cards || []).filter((card) => card.kind !== CUSTOM).sort((a, b) => groupRank(a.kind) - groupRank(b.kind)),
+      ...(state.cards || []).filter((card) => card.kind === CUSTOM),
+    ];
+    const cardSeats = orderedCards.flatMap((card) => levelsOf()
+      .filter((level) => Object.hasOwn(card.seats, level))
+      .map((level) => {
         const seat = card.seats[level];
         const role = card.role.trim();
         const group = catalogEntry(card.kind);
-        const kept = card.kind === CUSTOM && role === card.loadedRole ? seat.description || card.description : "";
+        const description = card.kind === CUSTOM
+          ? (card.description || "").trim() || role
+          : (group?.scope_zh || card.description || role);
         return {
           id: seat.id,
           kind: card.kind,
           role,
-          description: group?.scope_zh || (card.kind === CUSTOM ? kept || role : card.description || role),
+          description,
           access: accessOf(card),
           difficulty: level,
           candidates: (seat.candidates || []).map(cloneCandidate),
         };
-      });
+      }));
+    const imageSeats = (state.images || []).map((row) => {
+      const role = row.role.trim();
+      return {
+        id: row.id,
+        kind: IMAGE,
+        role,
+        description: row.description.trim() || role,
+        access: "write",
+        candidates: (row.candidates || []).map(cloneCandidate),
+      };
     });
+    return [...cardSeats, ...imageSeats];
   }
 
   function toDocument(state) {
@@ -180,7 +178,7 @@
       enabled: Boolean(state.enabled),
       random_candidates: Boolean(state.random_candidates),
       ...(state.bosses ? { bosses: [...state.bosses] } : {}),
-      seats: toSeats(state.cards),
+      seats: toSeats(state),
       review: legacyReview,
     };
   }
@@ -211,29 +209,30 @@
   const canonCard = (card) => ({
     kind: card.kind,
     role: (card.role || "").trim(),
+    description: card.kind === CUSTOM
+      ? (card.description || "").trim() || (card.role || "").trim()
+      : (catalogEntry(card.kind)?.scope_zh || card.description || (card.role || "").trim()),
     access: accessOf(card),
-    ...(card.kind === IMAGE
-      ? {
-        rows: card.rows.map((row) => ({
-          id: row.id,
-          role: (row.role || "").trim(),
-          candidates: (row.candidates || []).map(canonCandidate),
-        })),
-      }
-      : {
-        seats: Object.fromEntries(
-          levelsOf()
-            .filter((level) => Object.hasOwn(card.seats, level))
-            .map((level) => [level, {
-              id: card.seats[level].id,
-              candidates: (card.seats[level].candidates || []).map(canonCandidate),
-            }]),
-        ),
-      }),
+    seats: Object.fromEntries(
+      levelsOf()
+        .filter((level) => Object.hasOwn(card.seats, level))
+        .map((level) => [level, {
+          id: card.seats[level].id,
+          candidates: (card.seats[level].candidates || []).map(canonCandidate),
+        }]),
+    ),
+  });
+  const canonImageRow = (row) => ({
+    id: row.id,
+    role: (row.role || "").trim(),
+    description: row.description.trim(),
+    candidates: (row.candidates || []).map(canonCandidate),
   });
   const canonState = (state) => ({
     doc: canon(toDocument(state)),
-    cards: (state?.cards || []).map(canonCard),
+    groups: (state?.cards || []).filter((c) => c.kind !== CUSTOM).map(canonCard).sort((a, b) => (a.kind < b.kind ? -1 : 1)),
+    customs: (state?.cards || []).filter((c) => c.kind === CUSTOM).map(canonCard),
+    images: (state?.images || []).map(canonImageRow),
   });
 
   const shownState = () => draft || baseline;
@@ -282,10 +281,12 @@
     return refs;
   }
 
-  function takenIds() {
-    const state = shownState();
+  function takenIds(state = shownState()) {
     if (!state) return new Set();
-    return new Set(state.cards.flatMap((card) => seatsOfCard(card).map((seat) => seat.id)));
+    return new Set([
+      ...state.cards.flatMap((card) => Object.values(card.seats).map((seat) => seat.id)),
+      ...state.images.map((row) => row.id),
+    ]);
   }
 
   // ---- Draft mutations ----
@@ -299,8 +300,8 @@
     S.advancedEdited?.();
   }
 
-  const blankImageRow = (fields = {}) => ({
-    rid: `t3r${++rowCount}`, role: "", loadedRole: "", description: "", id: freshId(takenIds()), candidates: [], ...fields,
+  const blankImageRow = (taken, fields = {}) => ({
+    rid: `t3r${++rowCount}`, role: "", description: "", id: freshId(taken), candidates: [], ...fields,
   });
   function newCard(kind) {
     const group = catalogEntry(kind);
@@ -308,25 +309,44 @@
       cid: `t3c${++cardCount}`,
       kind,
       role: group?.name_zh || "",
-      loadedRole: "",
       access: group?.access || "write",
       description: group?.scope_zh || "",
       seats: {},
-      ...(kind === IMAGE ? { rows: [] } : {}),
     };
   }
 
-  function addCard(kind) {
-    if (locked() || (kind !== CUSTOM && !catalogEntry(kind))) return;
+  function addCard(kind = CUSTOM, preset) {
+    if (locked()) return;
+    if (kind === IMAGE) {
+      addImageRow();
+      return;
+    }
+    if (kind !== CUSTOM && !catalogEntry(kind)) return;
     if (kind !== CUSTOM && shownState().cards.some((card) => card.kind === kind)) return;
-    const card = newCard(kind);
-    expanded.add(card.cid);
+    const card = { ...newCard(kind), ...preset };
+    if (kind === CUSTOM) expanded.add(card.cid);
     mutate((state) => { state.cards.push(card); });
   }
 
   function removeCard(cid) {
     expanded.delete(cid);
     mutate((state) => { state.cards = state.cards.filter((card) => card.cid !== cid); });
+  }
+
+  // A group turned off keeps its card here until the page reloads, so turning it back on brings
+  // its candidates back, as a group on the AgentNave side keeps its models.
+  const parked = new Map();
+  function setGroupEnabled(kind, on) {
+    if (on) {
+      const card = parked.get(kind);
+      parked.delete(kind);
+      if (card && !shownState().cards.some((one) => one.kind === kind)) mutate((state) => { state.cards.push(card); });
+      else addCard(kind);
+      return;
+    }
+    const card = shownState().cards.find((one) => one.kind === kind);
+    if (card) parked.set(kind, structuredClone(card));
+    mutate((state) => { state.cards = state.cards.filter((one) => one.kind !== kind); });
   }
 
   function editCard(cid, patch, rerender = true) {
@@ -344,11 +364,10 @@
         delete card.seats[level];
       } else {
         const existing = card.seats[level];
-        const id = existing?.id || freshId(takenIds());
+        const id = existing?.id || freshId(takenIds(state));
         card.seats[level] = {
           id,
           candidates: nextList.map(cloneCandidate),
-          ...(existing?.description ? { description: existing.description } : {}),
         };
       }
     });
@@ -367,28 +386,28 @@
     S.advancedEdited?.();
   }
 
-  function editImageRow(cid, rid, patch, rerender = true) {
+  function editImageRow(rid, patch, rerender = true) {
     mutate((state) => {
-      const row = state.cards.find((card) => card.cid === cid)?.rows?.find((one) => one.rid === rid);
+      const row = state.images.find((one) => one.rid === rid);
       if (row) Object.assign(row, patch);
     }, rerender);
   }
 
-  function setRowCandidates(cid, rid, nextList) {
-    editImageRow(cid, rid, { candidates: nextList.map(cloneCandidate) });
+  function setRowCandidates(rid, nextList) {
+    editImageRow(rid, { candidates: nextList.map(cloneCandidate) });
   }
 
-  function addImageRow(cid) {
+  function addImageRow() {
     mutate((state) => {
-      const card = state.cards.find((one) => one.cid === cid);
-      if (card) card.rows.push(blankImageRow());
+      const row = blankImageRow(takenIds(state));
+      expanded.add(`t3/image/${row.rid}`);
+      state.images.push(row);
     });
   }
 
-  function removeImageRow(cid, rid) {
+  function removeImageRow(rid) {
     mutate((state) => {
-      const card = state.cards.find((one) => one.cid === cid);
-      if (card) card.rows = card.rows.filter((row) => row.rid !== rid);
+      state.images = state.images.filter((row) => row.rid !== rid);
     });
   }
 
@@ -399,25 +418,10 @@
   const isBlank = (candidate) => !candidate.instance;
   const hasBlank = (seat) => (seat.candidates || []).some(isBlank);
 
-  const IMAGE_NAME = () => L("生图工位", "Image seats");
-  const cardName = (card) => {
-    if (card.kind === IMAGE) return IMAGE_NAME();
-    const group = catalogEntry(card.kind);
-    return group ? S.roleName(group) : card.role.trim();
-  };
-  const scopeOf = (card) => {
-    const group = catalogEntry(card.kind);
-    return group ? L(group.scope_zh, group.scope_en || group.scope_zh) : "";
-  };
-
-  // The image card's rows are drawn in t3-seats-image.js, which this file feeds from its state.
-  const imageCard = window.AgentNaveT3SeatsImage({
-    L, el, candidateBlock, roleMax: ROLE_MAX, maxSeats: MAX_SEATS,
-    count: () => toSeats(shownState().cards).length,
-    currentSummary: (cid) => {
-      const current = shownState()?.cards.find((card) => card.cid === cid);
-      return current ? cardSummary(current) : null;
-    },
+  // The image section is drawn in t3-seats-image.js, which this file feeds from its state.
+  const imageSection = window.AgentNaveT3SeatsImage({
+    L, el, imageSeatRow: S.imageSeatRow, renderImageSeatSection: S.renderImageSeatSection, expanded, render, candidateBlock, primaryModelName, descriptionMax: DESCRIPTION_MAX, roleMax: ROLE_MAX, maxSeats: MAX_SEATS,
+    count: () => toSeats(shownState()).length, current: () => shownState()?.images || [],
     editRow: editImageRow, setCandidates: setRowCandidates, addRow: addImageRow, removeRow: removeImageRow,
   });
 
@@ -426,21 +430,27 @@
     if (!state) return null;
     const doc = toDocument(state);
     if (doc.seats.length > MAX_SEATS) return L(`工位最多 ${MAX_SEATS} 个`, `At most ${MAX_SEATS} seats`);
-    const named = new Set();
-    for (const [index, card] of state.cards.entries()) {
-      const n = index + 1;
-      if (card.kind === IMAGE) {
-        const found = imageCard.problem(card);
-        if (found) return found;
-        continue;
+    for (const entry of S.roleCatalog()) {
+      const card = state.cards.find((one) => one.kind === entry.group);
+      if (card && !Object.keys(card.seats).length) {
+        const title = S.roleName(entry);
+        return L(`T3 工位“${title}”至少要绑定一档`, `T3 seat “${title}” needs at least one level set`);
       }
-      const own = card.kind === CUSTOM;
-      const title = own ? card.role.trim() : cardName(card);
-      if (own && !title) return L(`T3 工位第 ${n} 张卡片缺少专业`, `T3 seat card ${n} has no specialty`);
-      if (own && named.has(title)) return L(`T3 工位有两张自定义卡片的专业都是“${title}”`, `Two custom T3 cards have the specialty “${title}”`);
-      if (own) named.add(title);
-      if (!isFixed(card) && !Object.keys(card.seats).length) return L(`T3 工位第 ${n} 张卡片（${title}）至少要绑定一档`, `T3 seat card ${n} (${title}) needs at least one level set`);
     }
+    const named = new Set();
+    const customCards = state.cards.filter((card) => card.kind === CUSTOM);
+    for (const [index, card] of customCards.entries()) {
+      const n = index + 1;
+      const title = card.role.trim();
+      if (!title) return L(`T3 工位第 ${n} 张自定义卡片缺少名称`, `Custom T3 card ${n} has no name`);
+      if (named.has(title)) return L(`T3 工位有两张自定义卡片的名称都是“${title}”`, `Two custom T3 cards are named “${title}”`);
+      if ([...title].length > ROLE_MAX) return L(`T3 工位“${title}”的名称最多 ${ROLE_MAX} 个字`, `T3 seat name “${title}” takes at most ${ROLE_MAX} characters`);
+      if ([...(card.description || "").trim()].length > DESCRIPTION_MAX) return L(`T3 工位“${title}”的职责最多 ${DESCRIPTION_MAX} 个字`, `The duty of T3 seat “${title}” takes at most ${DESCRIPTION_MAX} characters`);
+      named.add(title);
+      if (!Object.keys(card.seats).length) return L(`T3 工位“${title}”至少要绑定一档`, `T3 seat “${title}” needs at least one level set`);
+    }
+    const imageProblem = imageSection.problem(state.images);
+    if (imageProblem) return imageProblem;
     if ([...doc.seats, ...Object.values(reviewShown()).map((candidates) => ({ candidates }))].some(hasBlank)) {
       return L("有备选还没选模型", "A fallback has no model yet");
     }
@@ -503,22 +513,20 @@
     const bad = new Set();
     const seen = new Map();
     for (const card of list) {
-      if (card.kind === IMAGE) {
-        if (imageCard.problem(card) || card.rows.some(hasBlank)) bad.add(card.cid);
-        continue;
-      }
-      const own = card.kind === CUSTOM;
-      const title = own ? card.role.trim() : cardName(card);
-      if (own && !title) bad.add(card.cid);
-      if (own && title) {
+      if (card.kind !== CUSTOM) continue;
+      const title = card.role.trim();
+      if (!title) bad.add(card.cid);
+      if (title) {
         if (seen.has(title)) {
           bad.add(card.cid);
           bad.add(seen.get(title));
         } else {
           seen.set(title, card.cid);
         }
+        if ([...title].length > ROLE_MAX) bad.add(card.cid);
       }
-      if (!isFixed(card) && !Object.keys(card.seats).length) bad.add(card.cid);
+      if ([...(card.description || "").trim()].length > DESCRIPTION_MAX) bad.add(card.cid);
+      if (!Object.keys(card.seats).length) bad.add(card.cid);
       if (Object.values(card.seats).some(hasBlank)) bad.add(card.cid);
     }
     return bad;
@@ -526,6 +534,7 @@
 
   function discard() {
     expanded.clear();
+    parked.clear();
     draft = null;
     reviewDraft = null;
     render();
@@ -707,7 +716,6 @@
   }
 
   function cardSummary(card) {
-    if (card.kind === IMAGE) return S.summarizeNames(card.rows.map((row) => row.role));
     return S.summarizeTiers(DIFFICULTIES.map(([level, label]) => [label, primaryModelName(card.seats[level])]));
   }
 
@@ -728,33 +736,49 @@
 
   function cardStatus(card) {
     const groups = [];
-    if (card.kind === IMAGE) {
-      for (const [index, row] of (card.rows || []).entries()) {
-        const list = (row.candidates || []).filter((c) => !isBlank(c));
-        if (!list.length) continue;
-        groups.push({
-          label: row.role.trim() || L(`第 ${index + 1} 行`, `Row ${index + 1}`),
-          total: list.length,
-          broken: list.filter(candidateHasIssue).length,
-        });
-      }
-    } else {
-      for (const [level, label] of DIFFICULTIES) {
-        const list = (card.seats[level]?.candidates || []).filter((c) => !isBlank(c));
-        if (!list.length) continue;
-        groups.push({
-          label,
-          total: list.length,
-          broken: list.filter(candidateHasIssue).length,
-        });
-      }
+    for (const [level, label] of DIFFICULTIES) {
+      const list = (card.seats[level]?.candidates || []).filter((c) => !isBlank(c));
+      if (!list.length) continue;
+      groups.push({
+        label,
+        total: list.length,
+        broken: list.filter(candidateHasIssue).length,
+      });
     }
     return S.summarizeCardHealth?.(groups) || null;
   }
 
-  function customHeadRow(card, key, title, helpers) {
-    return S.customSeatHeadRow({
-      key, role: card.role, access: card.access, title, accessOptions: ACCESS, roleMax: ROLE_MAX,
+  function groupRoleDescriptor(entry, state) {
+    const { group } = entry;
+    const name = S.roleName(entry);
+    const active = state.cards.find((one) => one.kind === group);
+    const card = active || parked.get(group);
+    const key = `t3/${group}`;
+    const summary = S.summarizeTiers(DIFFICULTIES.map(([level, label]) =>
+      [label, primaryModelName(card?.seats[level])]), true);
+    return {
+      cid: key, focusPrefix: key, name, access: accessName(entry.access),
+      summary: summary.text,
+      status: active ? cardStatus(active) : null,
+      enabled: Boolean(active),
+      invalid: Boolean(active && (!Object.keys(active.seats).length || Object.values(active.seats).some(hasBlank))),
+      onEnable: (checked) => setGroupEnabled(group, checked),
+      renderBody: () => DIFFICULTIES.map(([level, label]) => candidateBlock(
+        `${key}/${level}`,
+        el("span", { className: "s-label" }, label),
+        `${name} · ${label}`,
+        card.seats[level]?.candidates || [],
+        (nextList) => setTierCandidates(card.cid, level, nextList),
+        L("未设置", "Not set"),
+        true,
+      )),
+    };
+  }
+
+  function customHeadRows(card, key, helpers) {
+    return S.customSeatHeadRows({
+      key, role: card.role, description: card.description || "", access: card.access,
+      accessOptions: ACCESS, roleMax: ROLE_MAX, descriptionMax: DESCRIPTION_MAX,
       onRoleInput: (value) => {
         const prevBad = problemCids(shownState()?.cards || []);
         editCard(card.cid, { role: value }, false);
@@ -762,49 +786,56 @@
         if ([...nextBad].some((id) => id !== card.cid && !prevBad.has(id) && !expanded.has(id))) return render();
         helpers.setName(value.trim() || L("自定义工位", "Custom seat"), !value.trim());
       },
+      onDescriptionInput: (value) => editCard(card.cid, { description: value }, false),
       onAccessChange: (value) => editCard(card.cid, { access: value }),
     });
   }
 
-  function seatRowDescriptor(card, index, invalidSet) {
+  function customCardDescriptor(card, index, invalidSet) {
     const key = `t3/${card.cid}`;
-    const own = card.kind === CUSTOM;
-    const named = cardName(card);
-    const title = named || L(`卡片 ${index + 1}`, `Card ${index + 1}`);
+    const named = card.role.trim();
+    const title = named || L(`自定义卡片 ${index + 1}`, `Custom card ${index + 1}`);
     const summary = cardSummary(card);
     return {
       cid: card.cid,
       focusPrefix: key,
       name: named || L("自定义工位", "Custom seat"),
-      nameUnset: own && !named,
+      nameUnset: !named,
       ariaTitle: title,
-      tip: scopeOf(card),
-      access: accessName(accessOf(card)),
+      tip: (card.description || "").trim() || null,
+      access: accessName(card.access),
       summary: summary.text,
       summaryUnset: summary.unset,
       status: cardStatus(card),
       invalid: invalidSet.has(card.cid),
       isInvalid: () => problemCids(shownState()?.cards || []).has(card.cid),
-      onRemove: isFixed(card) ? null : () => removeCard(card.cid),
-      renderBody: (helpers) => (card.kind === IMAGE
-        ? imageCard.body(card, key, helpers)
-        : [...(own ? [customHeadRow(card, key, title, helpers)] : []),
-          ...DIFFICULTIES.map(([level, label]) => candidateBlock(
-            `${key}/${level}`,
-            el("span", { className: "s-label" }, label),
-            `${title} · ${label}`,
-            card.seats[level]?.candidates || [],
-            (nextList) => setTierCandidates(card.cid, level, nextList),
-            L("未设置", "Not set"),
-            true,
-          ))]),
+      onRemove: () => removeCard(card.cid),
+      renderBody: (helpers) => [
+        ...customHeadRows(card, key, helpers),
+        ...DIFFICULTIES.map(([level, label]) => candidateBlock(
+          `${key}/${level}`,
+          el("span", { className: "s-label" }, label),
+          `${title} · ${label}`,
+          card.seats[level]?.candidates || [],
+          (nextList) => setTierCandidates(card.cid, level, nextList),
+          L("未设置", "Not set"),
+          true,
+        )),
+      ],
     };
   }
 
-  function addMenu(state) {
-    return S.seatAddMenu({
-      id: "t3-seat-add", focusKey: "t3/add", disabled: toSeats(state.cards).length >= MAX_SEATS,
-      taken: new Set(state.cards.map((card) => card.kind)), groups: S.roleCatalog().filter((entry) => entry.fallback_group), onAdd: addCard,
+  function customSection(state) {
+    const customCards = state.cards.filter((card) => card.kind === CUSTOM);
+    const invalidSet = problemCids(customCards);
+    return S.renderCustomSeatSection({
+      items: customCards.map((card, index) => customCardDescriptor(card, index, invalidSet)),
+      expanded,
+      onToggle: () => render(),
+      addId: "t3-add-custom",
+      addFocusKey: "t3/add-custom",
+      disabled: toSeats(state).length >= MAX_SEATS,
+      onAdd: (preset) => addCard(CUSTOM, preset),
     });
   }
 
@@ -815,7 +846,7 @@
         el("p", {}, L(`${saved.error}。请修复数据目录里的 t3-seats.json（删除会恢复默认、丢失原有设置）后重新打开设置。`, `${saved.error}. Fix t3-seats.json in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`))));
   }
 
-  // The review slots sit on the review page, toggled by the shared General / T3 Code segment control.
+  // The review slots sit on the review page, toggled by the shared AgentNave / T3 Code segment control.
   function renderReview() {
     const box = $("t3-review-seats");
     if (!box) return;
@@ -918,38 +949,26 @@
       el("div", { className: "s-card" },
         el("div", { className: "s-row" },
           el("label", { className: "s-label", htmlFor: "t3-enabled" }, L("在 T3 Code 里由 T3 派发", "Dispatch via T3 in T3 Code"),
-            S.settingTip(L("关掉后，以及「应用到」里没选的 boss，在 T3 Code 里按通用页的档位用 AgentNave 派发。",
-              "When off, and for bosses not selected under Apply to, dispatch in T3 Code goes through AgentNave by the General page's mode."))),
+            S.settingTip(L("关掉后，以及「应用到」里没选的 boss，在 T3 Code 里按 AgentNave 一侧的档位派发。",
+              "When off, and for bosses not selected under Apply to, dispatch in T3 Code goes through AgentNave by the AgentNave side's mode."))),
           el("input", {
             type: "checkbox", id: "t3-enabled", className: "switch-input",
             dataset: { focusKey: "t3/enabled" }, checked: state.enabled, disabled: !canEnable,
             onChange: (e) => mutate((next) => { next.enabled = e.target.checked; }),
-          })),
-        el("div", { className: "s-row" },
-          el("label", { className: "s-label", htmlFor: "t3-random" }, L("同档候选随机选", "Pick randomly among a tier’s candidates")),
-          el("input", {
-            type: "checkbox", id: "t3-random", className: "switch-input",
-            dataset: { focusKey: "t3/random" }, checked: state.random_candidates,
-            onChange: (e) => mutate((next) => { next.random_candidates = e.target.checked; }),
           }))));
-    const invalidSet = problemCids(state.cards);
-    const seatRows = S.renderSeatRows(
-      state.cards.map((card, index) => seatRowDescriptor(card, index, invalidSet)),
-      { expanded, onToggle: () => render(), groupClass: "t3-seat-list" },
-    );
-    const addCardGroup = el("div", { className: "s-group" },
-      el("div", { className: "s-card" },
-        el("div", { className: "s-row" },
-          el("label", { className: "s-label", htmlFor: "t3-seat-add" }, L("添加工位", "Add seat")),
-          addMenu(state))));
-    box.replaceChildren(...[bossGroup, switchesCard, seatRows, addCardGroup].filter(Boolean));
+    const roleSections = S.roleCatalog().length
+      ? S.renderRoleSections((entry) => groupRoleDescriptor(entry, state), expanded, render)
+      : [];
+    const customGroup = customSection(state);
+    const imageGroup = imageSection.section(state.images);
+    box.replaceChildren(...[bossGroup, switchesCard, ...roleSections, customGroup, imageGroup].filter(Boolean));
     S.renderOrchestrationText?.();
     S.syncScopeViews?.();
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
 
   window.AgentNaveT3Seats = {
-    load, render, renderReview, changed, seatsChanged, reviewChanged, problem, save, discard, addCard,
+    load, render, renderReview, changed, seatsChanged, reviewChanged, problem, save, discard, addCard, setGroupEnabled,
     document: fileDocument, hasCandidates, visible, enabled, bosses, reviewShown, commitReview,
   };
 }

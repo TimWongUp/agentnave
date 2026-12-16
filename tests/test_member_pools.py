@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import write_group_seats
 from dispatch_args import dispatch_args
 from mcp import Client
 
@@ -118,21 +119,32 @@ def test_orchestration_hides_task_catalogue_and_resolves_seats_from_clis(
     roles: dict[str, Any] = {
         "version": 1,
         "preset": "split",
-        "enabled_roles": ["explorer", "worker", "worker_writing"],
+        "enabled_roles": ["explorer", "worker"],
         "worker": {"easy": {"provider": "grok", "model": "seat-only"}},
-        "worker_writing": {"hard": {"provider": "pi", "model": "shared"}},
+        "custom_seats": [
+            {
+                "id": "s-abc",
+                "kind": "custom",
+                "role": "写作",
+                "description": "写文章",
+                "access": "write",
+                "difficulty": "hard",
+                "provider": "pi",
+                "model": "shared",
+            }
+        ],
         "explorer": {"easy": {"provider": "pi", "model": "shared"}},
     }
     role_path = tmp_path / "orchestration.json"
-    role_path.write_text(json.dumps(roles))
+    write_group_seats(role_path, roles)
     (tmp_path / "review.json").write_text(
         json.dumps({"version": 1, "seats": {"correctness-reviewer": roles["worker"]["easy"]}})
     )
     listed = list_members(frozenset(), host)
     assert listed.orchestration.worker["easy"].available is None
-    assert listed.orchestration.worker_writing["hard"].available is None
-    assert not listed.orchestration.worker_writing.get("easy")
-    native = list_members(frozenset({"pi"}), Host("pi", "env")).orchestration.worker_writing["hard"]
+    assert listed.orchestration.custom_seats["s-abc"].available is None
+    assert set(listed.orchestration.custom_seats) == {"s-abc"}
+    native = list_members(frozenset({"pi"}), Host("pi", "env")).orchestration.custom_seats["s-abc"]
     assert native.native and native.available is None and native.replacement is None
     assert listed.review["review-main"].available is None
     assert all(member.modes == ["discussion"] for member in listed.members)
@@ -171,7 +183,7 @@ def test_orchestration_hides_task_catalogue_and_resolves_seats_from_clis(
     # Turning orchestration off or to meetings-only restores ordinary candidates and scenario overrides.
     for preset in ("off", "meetings"):
         roles["preset"] = preset
-        role_path.write_text(json.dumps(roles))
+        write_group_seats(role_path, roles)
         restored = list_members(frozenset(), host)
         assert not restored.orchestration.enabled
         assert any(
@@ -219,21 +231,30 @@ async def test_seats_and_meetings_reject_the_cli_pool_without_rebinding(
     roles = {
         "version": 1,
         "preset": "split",
-        "enabled_roles": ["worker", "worker_writing"],
+        "enabled_roles": ["worker"],
         "worker": {"easy": binding},
-        "worker_writing": {"hard": binding},
+        "custom_seats": [
+            {
+                "id": "s-abc",
+                "kind": "custom",
+                "role": "写作",
+                "description": "写文章",
+                "access": "write",
+                "difficulty": "hard",
+                **binding,
+            }
+        ],
         "image_generation": binding,
     }
-    (tmp_path / "orchestration.json").write_text(json.dumps(roles))
+    write_group_seats(tmp_path / "orchestration.json", roles)
     (tmp_path / "review.json").write_text(
         json.dumps({"version": 1, "seats": {"correctness-reviewer": binding}})
     )
     listed = list_members(frozenset(), Host("claude", "env"))
-    assert listed.orchestration.image_generation is not None
     for status in (
         listed.orchestration.worker["easy"],
-        listed.orchestration.worker_writing["hard"],
-        listed.orchestration.image_generation,
+        listed.orchestration.custom_seats["s-abc"],
+        listed.orchestration.image_generation["image-generator"],
         listed.review["review-main"],
     ):
         assert status.model == "old" and status.available is False
@@ -242,13 +263,13 @@ async def test_seats_and_meetings_reject_the_cli_pool_without_rebinding(
     native = list_members(frozenset({"pi"}), Host("pi", "env")).review["review-main"]
     assert native.native and native.available is False
     native_specialist = list_members(frozenset({"pi"}), Host("pi", "env")).orchestration
-    assert native_specialist.worker_writing["hard"].native
-    assert native_specialist.worker_writing["hard"].available is False
-    assert native_specialist.image_generation is None
+    assert native_specialist.custom_seats["s-abc"].native
+    assert native_specialist.custom_seats["s-abc"].available is False
+    assert native_specialist.image_generation == {}
     async with Client(mcp) as client:
         for selector in (
             {"seat": "worker-easy"},
-            {"seat": "worker-writing-hard"},
+            {"seat": "s-abc"},
             {"seat": "image-generator"},
             {"seat": "review-main"},
             {"role": "correctness-reviewer"},
@@ -270,7 +291,9 @@ async def test_seats_and_meetings_reject_the_cli_pool_without_rebinding(
                 },
             )
             assert result.is_error and "not allowed in CLI" in str(result.content)
-    assert json.loads((tmp_path / "orchestration.json").read_text()) == roles
+    assert [c["model"] for c in json.loads((tmp_path / "seats.json").read_text())["seats"]] == [
+        "old"
+    ] * 3
     assert read_members() is not None
 
     # Without a new CLI pool, hiding task defaults does not remove legacy model boundaries.
@@ -332,7 +355,7 @@ async def test_custom_seats_follow_the_cli_pool_without_rebinding(
     ]
     document = {"version": 1, "seats": seats}
     (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "decision"}))
-    (tmp_path / "decision-seats.json").write_text(json.dumps(document))
+    (tmp_path / "seats.json").write_text(json.dumps(document))
     listed = list_members(frozenset(), Host("claude", "env", "claude")).orchestration.custom_seats
     assert listed["inside"].available is None
     assert listed["outside"].available is False
@@ -342,4 +365,4 @@ async def test_custom_seats_follow_the_cli_pool_without_rebinding(
             "start_agent", {"tasks": [{"prompt": "test", "seat": "outside"}], "cwd": str(tmp_path)}
         )
         assert result.is_error and "not allowed in CLI" in str(result.content)
-    assert json.loads((tmp_path / "decision-seats.json").read_text()) == document
+    assert json.loads((tmp_path / "seats.json").read_text()) == document

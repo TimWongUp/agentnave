@@ -6,6 +6,7 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::fs;
 use std::time::Duration;
 
 fn at(text: &str) -> NaiveDateTime {
@@ -326,30 +327,52 @@ fn a_bad_plan_a_draining_update_or_a_missing_seat_runs_nothing() {
 
 #[test]
 fn only_writable_seats_can_dream() {
-    let decision = json!({"seats": [
-        {"id": "writer", "access": "write"},
-        {"id": "reader", "access": "read"},
-        // A decision seat owns its id even when it looks like a role seat.
-        {"id": "explorer-easy", "access": "write"},
+    let table = json!({"seats": [
+        {"id": "s-writer", "access": "write"},
+        {"id": "s-reader", "access": "read"},
+        {"id": "explorer-easy", "access": "read"},
+        {"id": "worker-hard", "access": "write"},
     ]});
-    assert_eq!(super::seat_access(Some(&decision), "writer"), Some("write"));
-    assert_eq!(super::seat_access(Some(&decision), "reader"), Some("read"));
+    assert_eq!(super::seat_access(Some(&table), "s-writer"), Some("write"));
+    assert_eq!(super::seat_access(Some(&table), "s-reader"), Some("read"));
     assert_eq!(
-        super::seat_access(Some(&decision), "explorer-easy"),
+        super::seat_access(Some(&table), "explorer-easy"),
+        Some("read")
+    );
+    assert_eq!(
+        super::seat_access(Some(&table), "worker-hard"),
         Some("write")
     );
-    let catalog = crate::orchestration_roles::catalog().as_array().unwrap();
-    for access in ["read", "write"] {
-        let role = catalog
-            .iter()
-            .find(|role| role["access"] == access && role["seat_prefix"].is_string())
+    // A group seat not in the table, review slots and anything unknown cannot dream.
+    assert_eq!(super::seat_access(Some(&table), "worker-easy"), None);
+    assert_eq!(super::seat_access(Some(&table), "review-1"), None);
+    assert_eq!(super::seat_access(None, "worker-hard"), None);
+}
+
+#[test]
+fn forgetting_the_seat_keeps_the_time_and_turns_auto_organize_off() {
+    let temp = tempfile::tempdir().unwrap();
+    // Nothing saved, or a damaged file: nothing to forget and nothing written.
+    super::forget_seat(temp.path()).unwrap();
+    assert!(!temp.path().join("dream-schedule.json").exists());
+    fs::write(temp.path().join("dream-schedule.json"), "{broken").unwrap();
+    super::forget_seat(temp.path()).unwrap();
+    assert_eq!(
+        fs::read_to_string(temp.path().join("dream-schedule.json")).unwrap(),
+        "{broken"
+    );
+    let saved = json!({"version": 1, "enabled": true, "time": "04:00", "prefilter": false,
+        "seat": "worker-hard", "since": "2026-12-01T00:00:00"});
+    fs::write(temp.path().join("dream-schedule.json"), saved.to_string()).unwrap();
+    super::forget_seat(temp.path()).unwrap();
+    let after: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("dream-schedule.json")).unwrap())
             .unwrap();
-        let id = format!("{}-hard", role["seat_prefix"].as_str().unwrap());
-        assert_eq!(super::seat_access(None, &id), Some(access), "{id}");
-    }
-    // Review slots and anything unknown are read-only for dreaming.
-    assert_eq!(super::seat_access(None, "review-1"), None);
-    assert_eq!(super::seat_access(None, "explorer-extreme"), None);
+    assert_eq!(
+        after,
+        json!({"version": 1, "enabled": false, "time": "04:00", "prefilter": false,
+            "since": null})
+    );
 }
 
 #[test]

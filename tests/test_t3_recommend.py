@@ -108,6 +108,7 @@ async def test_claude_t3_always_loads_recommend_seat_when_config_is_broken(
     from agentnave.mcp_server import mcp
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "seats.json").write_text('{"version":1,"picker":"decision"}')
     monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
     monkeypatch.setattr(t3, "_cached_mode", "main")
     (tmp_path / "orchestration.json").write_text('{"version": 1, "preset": "split"}')
@@ -126,7 +127,8 @@ async def test_t3_recommend_custom_optional_key_and_broken_config_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, systemone: _LocalSystemOne
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
-    (tmp_path / "decision-seats.json").write_text(
+    (tmp_path / "seats.json").write_text('{"version":1,"picker":"decision"}')
+    (tmp_path / "decision-model.json").write_text(
         json.dumps(
             {
                 "version": 1,
@@ -142,7 +144,6 @@ async def test_t3_recommend_custom_optional_key_and_broken_config_error(
     payload = await recommend_t3_seats(
         [T3RecommendTask(task="small edit", access="write")],
         _t3_doc(),
-        mode="decision",
         probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
     )
     assert payload.get("results", [])[0].get("seat") == "worker-easy"
@@ -156,7 +157,6 @@ async def test_t3_recommend_custom_optional_key_and_broken_config_error(
     await recommend_t3_seats(
         [T3RecommendTask(task="small edit", access="write")],
         _t3_doc(),
-        mode="decision",
         probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
     )
     assert systemone.requests[1][1]["authorization"] == "Bearer custom-secret"
@@ -167,7 +167,6 @@ async def test_t3_recommend_custom_optional_key_and_broken_config_error(
         await recommend_t3_seats(
             [T3RecommendTask(task="small edit", access="write")],
             _t3_doc(),
-            mode="decision",
             probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
         )
 
@@ -175,26 +174,24 @@ async def test_t3_recommend_custom_optional_key_and_broken_config_error(
     (tmp_path / "decision-keys.json").write_text(
         json.dumps({"version": 1, "keys": {"gemini": "g-key"}})
     )
-    (tmp_path / "decision-seats.json").write_text(
+    (tmp_path / "decision-model.json").write_text(
         json.dumps({"version": 1, "decision_provider": "ollama", "decision_model": "m"})
     )
     with pytest.raises(ToolError, match="config_error.*removed"):
         await recommend_t3_seats(
             [T3RecommendTask(task="small edit", access="write")],
             _t3_doc(),
-            mode="decision",
             probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
         )
 
-    # Corrupted decision-seats.json raises config_error instead of falling back to gemini.
-    (tmp_path / "decision-seats.json").write_text(
+    # Corrupted decision-model.json raises config_error instead of falling back to gemini.
+    (tmp_path / "decision-model.json").write_text(
         json.dumps({"version": 1, "decision_provider": "custom", "decision_model": "m"})
     )
     with pytest.raises(ToolError, match="config_error"):
         await recommend_t3_seats(
             [T3RecommendTask(task="small edit", access="write")],
             _t3_doc(),
-            mode="decision",
             probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
         )
 
@@ -204,6 +201,7 @@ async def test_t3_recommend_passes_full_provider_config_for_cloud_providers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "seats.json").write_text('{"version":1,"picker":"decision"}')
     seen: list[seat_recommendation.DecisionModelConfig] = []
 
     class _FakeClient:
@@ -220,13 +218,12 @@ async def test_t3_recommend_passes_full_provider_config_for_cloud_providers(
 
     monkeypatch.setattr(decision_engine, "client_for_config", _fake_client_for_config)
     for provider in ("openai", "typesafe", "openrouter"):
-        (tmp_path / "decision-seats.json").write_text(
+        (tmp_path / "decision-model.json").write_text(
             json.dumps({"version": 1, "decision_provider": provider})
         )
         payload = await recommend_t3_seats(
             [T3RecommendTask(task="small edit", access="write")],
             _t3_doc(),
-            mode="decision",
             probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
         )
         assert payload.get("results", [])[0].get("seat") == "worker-easy"
@@ -250,7 +247,8 @@ async def test_t3_batch_that_fails_on_one_answer_ends_every_started_pick(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
-    (tmp_path / "decision-seats.json").write_text(
+    (tmp_path / "seats.json").write_text('{"version":1,"picker":"decision"}')
+    (tmp_path / "decision-model.json").write_text(
         json.dumps({"version": 1, "decision_provider": "openai"})
     )
 
@@ -272,7 +270,6 @@ async def test_t3_batch_that_fails_on_one_answer_ends_every_started_pick(
                 T3RecommendTask(task="another edit", access="write"),
             ],
             _t3_doc(),
-            mode="decision",
             probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
         )
     [day] = (tmp_path / "seat-picks").glob("*.jsonl")
@@ -287,6 +284,7 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+
     doc = T3SeatsFile.model_validate(
         {
             "version": 1,
@@ -342,7 +340,6 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
         await recommend_t3_seats(
             [T3RecommendTask(task="edit", access="write", may_implement=True)],
             doc,
-            mode="decision",
             probe_instance=ok,
         )
     for staged_flag in (False, True):
@@ -354,14 +351,12 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
                     )
                 ],
                 doc,
-                mode="split",
                 probe_instance=ok,
             )
     with pytest.raises(ToolError, match="not a writable seat"):
         await recommend_t3_seats(
             [T3RecommendTask(task="look", access="read", seat="explorer-easy", may_implement=True)],
             doc,
-            mode="split",
             probe_instance=ok,
         )
     with pytest.raises(ToolError, match="cannot be used with may_implement=true"):
@@ -372,26 +367,31 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
                 )
             ],
             doc,
-            mode="split",
             probe_instance=ok,
         )
     with pytest.raises(ToolError, match="seat_required") as missing_exc:
         await recommend_t3_seats(
             [T3RecommendTask(task="investigate", access="read", may_implement=True)],
             doc,
-            mode="split",
             probe_instance=ok,
         )
     missing_msg = str(missing_exc.value)
     assert "worker-easy" in missing_msg and "worker-hard" in missing_msg
     assert "art" not in missing_msg and "explorer-easy" not in missing_msg
+    with pytest.raises(ToolError, match="picker=boss"):
+        await recommend_t3_seats(
+            [T3RecommendTask(task="investigate", access="read", seat="auto")],
+            doc,
+            probe_instance=ok,
+        )
 
     # Legacy single-item normalization keeps may_implement.
     assert normalize_t3_recommend_args(
         {"task": "check", "access": "read", "may_implement": True, "manager_session_id": "boss-1"}
     ) == {"tasks": [{"task": "check", "access": "read", "may_implement": True}]}
 
-    # Decision mode auto-selection for may_implement=True excludes image seats and uses staged text.
+    (tmp_path / "seats.json").write_text('{"version":1,"picker":"decision"}')
+    # Decision picker auto-selection for may_implement=True excludes image seats and uses staged text.
     recorded: list[tuple[str, dict[str, str]]] = []
 
     class _FakeClient:
@@ -410,7 +410,6 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
     staged_payload = await recommend_t3_seats(
         [T3RecommendTask(task="find root cause before fixing", access="read", may_implement=True)],
         doc,
-        mode="decision",
         probe_instance=ok,
     )
     assert len(recorded) == 1
@@ -430,18 +429,17 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
     read_payload = await recommend_t3_seats(
         [T3RecommendTask(task="just inspect", access="read")],
         doc,
-        mode="decision",
         probe_instance=ok,
     )
     assert T3_STAGED_NEXT not in read_payload["next"]
     assert T3_WRITE_NEXT not in read_payload["next"]
 
     write_payload = await recommend_t3_seats(
-        [T3RecommendTask(task="apply fix", access="write", seat="worker-easy")],
+        [T3RecommendTask(task="apply fix", access="write")],
         doc,
-        mode="split",
         probe_instance=ok,
     )
+    assert "插画: 生成插画 (image generation)" in recorded[-1][1]["art"]
     assert T3_STAGED_NEXT not in write_payload["next"]
     assert T3_WRITE_NEXT in write_payload["next"]
     assert "t3_worktree_handoff" in T3_WRITE_NEXT
@@ -462,6 +460,7 @@ def test_non_t3_staged_usable_excludes_image_seats() -> None:
     from agentnave.orchestration_roles import CustomSeatStatus
 
     worker = CustomSeatStatus(
+        id="worker-easy",
         kind="worker",
         role="通用实现",
         description="改代码",
@@ -471,6 +470,7 @@ def test_non_t3_staged_usable_excludes_image_seats() -> None:
         model="sonnet",
     )
     image = CustomSeatStatus(
+        id="image-generator",
         kind="image",
         role="插画",
         description="生成插画",
@@ -528,6 +528,7 @@ async def test_t3_review_slots_inheritance_no_fallback_unconfigured_and_legacy_a
     from agentnave.t3_recommend import catalog_t3_seats
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "seats.json").write_text('{"version":1,"picker":"decision"}')
     doc = T3SeatsFile.model_validate({"version": 1, "enabled": True, "seats": [], "review": {}})
 
     def ok(_inst: str, _model: str) -> InstanceAvailability:
@@ -543,7 +544,6 @@ async def test_t3_review_slots_inheritance_no_fallback_unconfigured_and_legacy_a
             await recommend_t3_seats(
                 [T3RecommendTask(task="review", access="read", seat=slot)],
                 doc,
-                mode="split",
                 probe_instance=ok,
             )
 
@@ -571,7 +571,6 @@ async def test_t3_review_slots_inheritance_no_fallback_unconfigured_and_legacy_a
             T3RecommendTask(task="legacy sec", access="read", seat="security-reviewer"),
         ],
         doc,
-        mode="split",
         probe_instance=ok,
     )
     r_quick, r_verify, r_legacy = inh_res.get("results", [])
@@ -610,7 +609,6 @@ async def test_t3_review_slots_inheritance_no_fallback_unconfigured_and_legacy_a
             T3RecommendTask(task="verify", access="read", seat="review-verify"),
         ],
         doc,
-        mode="split",
         probe_instance=probe_dead_quick,
     )
     for item, expected_seat in zip(
@@ -649,7 +647,6 @@ async def test_t3_review_slots_inheritance_no_fallback_unconfigured_and_legacy_a
     task_res = await recommend_t3_seats(
         [T3RecommendTask(task="edit file", access="write", seat="w1")],
         task_doc,
-        mode="split",
         probe_instance=ok,
     )
     assert task_res.get("results", [])[0]["status"] == "selected"
@@ -657,7 +654,6 @@ async def test_t3_review_slots_inheritance_no_fallback_unconfigured_and_legacy_a
         await recommend_t3_seats(
             [T3RecommendTask(task="review", access="read", seat="review-main")],
             task_doc,
-            mode="split",
             probe_instance=ok,
         )
 
@@ -718,7 +714,6 @@ async def test_t3_target_takes_the_spelling_the_codex_instance_lists(tmp_path: P
         payload = await recommend_t3_seats(
             [T3RecommendTask(task="edit", access="write", seat="w-easy")],
             doc,
-            mode="custom",
             probe_instance=probe,
             read_models=lambda name: instance_models(name, home=tmp_path),
         )
@@ -816,7 +811,6 @@ async def test_t3_candidates_follow_the_tray_snapshot_only_when_t3_allows_and_th
     payload = await recommend_t3_seats(
         [T3RecommendTask(task="改  一下\n设置页", access="write", seat="w-easy")],
         doc,
-        mode="custom",
         probe_instance=probe,
         read_models=lambda name: None,
         host="claude",
@@ -914,7 +908,11 @@ def test_t3_instance_with_its_own_home_maps_by_directory_only(
 
 
 @pytest.mark.asyncio
-async def test_t3_record_keeps_configured_order_and_blocked_seats() -> None:
+async def test_t3_record_keeps_configured_order_and_blocked_seats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "seats.json").write_text('{"version":1,"picker":"decision"}')
     import os
 
     doc = T3SeatsFile.model_validate(

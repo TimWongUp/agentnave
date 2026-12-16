@@ -2146,17 +2146,29 @@ fn phase2_import_seats_compat_order_and_first_source_wins_dedup() {
     let root = temp.path().join("data");
     fs::create_dir_all(&root).unwrap();
 
-    // 1. decision-seats has a non-clean provider (`grok`) seat AND `impl-main` with a retired
-    //    primary provider (`devin`) whose fallback is `codex`.
+    // 1. seats.json: a custom card with a retired primary provider (`devin`) whose fallback is
+    //    `codex`, a non-clean (`grok`) group seat, `worker-easy` (claude), and a custom interface seat.
     fs::write(
-        root.join("decision-seats.json"),
+        root.join("seats.json"),
         json!({
             "version": 1,
+            "enabled_roles": ["explorer", "worker"],
             "seats": [
                 {
-                    "id": "grok-research",
+                    "id": "s-impl01",
+                    "kind": "custom",
+                    "role": "退场后备",
+                    "description": "主选退场后回落到codex",
+                    "provider": "devin",
+                    "model": "old-model",
+                    "fallbacks": [{ "provider": "codex", "model": "o3" }],
+                    "access": "write",
+                    "difficulty": "easy"
+                },
+                {
+                    "id": "explorer-hard",
                     "kind": "explorer",
-                    "role": "Grok占位",
+                    "role": "通用探索",
                     "description": "非独立环境工位",
                     "provider": "grok",
                     "model": "grok-3",
@@ -2164,13 +2176,22 @@ fn phase2_import_seats_compat_order_and_first_source_wins_dedup() {
                     "difficulty": "hard"
                 },
                 {
-                    "id": "impl-main",
+                    "id": "worker-easy",
                     "kind": "worker",
-                    "role": "退场后备",
-                    "description": "主选退场后回落到codex",
-                    "provider": "devin",
-                    "model": "old-model",
-                    "fallbacks": [{ "provider": "codex", "model": "o3" }],
+                    "role": "通用执行",
+                    "description": "写代码",
+                    "provider": "claude",
+                    "model": "sonnet",
+                    "access": "write",
+                    "difficulty": "easy"
+                },
+                {
+                    "id": "s-58d7fe",
+                    "kind": "custom",
+                    "role": "界面制作",
+                    "description": "做界面",
+                    "provider": "codex",
+                    "model": "o3",
                     "access": "write",
                     "difficulty": "easy"
                 }
@@ -2180,18 +2201,23 @@ fn phase2_import_seats_compat_order_and_first_source_wins_dedup() {
     )
     .unwrap();
 
-    // 2. Legacy orchestration.json: `preset: "parallel"`, missing `effective_apps`, defines
-    //    `worker.easy` (claude) and `explorer.hard` (grok, non-clean).
+    // 2. The older App's files are neither read nor needed: its decision catalog and the seats of
+    //    orchestration.json stay for it alone.
+    fs::write(
+        root.join("decision-seats.json"),
+        json!({"version": 1, "seats": [{"id": "old-seat", "kind": "custom", "role": "旧",
+            "description": "旧", "provider": "codex", "model": "o3", "access": "write",
+            "difficulty": "easy"}]})
+        .to_string(),
+    )
+    .unwrap();
     fs::write(
         root.join("orchestration.json"),
         json!({
             "version": 1,
             "preset": "parallel",
             "explorer": {
-                "hard": { "provider": "grok", "model": "grok-3" }
-            },
-            "worker": {
-                "easy": { "provider": "claude", "model": "sonnet" }
+                "medium": { "provider": "codex", "model": "o3" }
             }
         })
         .to_string(),
@@ -2211,11 +2237,15 @@ fn phase2_import_seats_compat_order_and_first_source_wins_dedup() {
     )
     .unwrap();
 
-    assert!(crate::decision_seats::read(&root).unwrap().is_some());
     let seats = store::collect_import_seats(&root);
     let ids: Vec<&str> = seats.iter().filter_map(|s| s["id"].as_str()).collect();
-    assert_eq!(ids, vec!["impl-main", "worker-easy", "review-main"]);
+    assert_eq!(
+        ids,
+        vec!["s-impl01", "worker-easy", "s-58d7fe", "review-main"]
+    );
     assert_eq!(seats[0]["provider"], "codex");
+    assert_eq!(seats[0]["label"], "退场后备 (s-impl01)");
+    assert_eq!(seats[1]["label"], "通用执行 · easy (worker-easy)");
 }
 
 #[cfg(unix)]
@@ -2228,17 +2258,17 @@ fn phase2_import_seat_collection_validation_and_private_service_bots_version() {
     let home = temp.path().join("home");
     seed_clean_accounts(&root, &home);
 
-    // Seed local seats across decision-seats.json (including an image seat and a non-clean seat)
-    // and review-slots.json.
+    // Seed local seats across seats.json (including an image seat and a non-clean seat) and
+    // review-slots.json.
     fs::write(
-        root.join("decision-seats.json"),
+        root.join("seats.json"),
         json!({
             "version": 1,
             "seats": [
                 {
-                    "id": "impl-codex",
+                    "id": "worker-hard",
                     "kind": "worker",
-                    "role": "主力实现",
+                    "role": "通用执行",
                     "description": "写代码",
                     "provider": "codex",
                     "model": "o3",
@@ -2246,7 +2276,7 @@ fn phase2_import_seat_collection_validation_and_private_service_bots_version() {
                     "difficulty": "hard"
                 },
                 {
-                    "id": "img-gen",
+                    "id": "image-generator",
                     "kind": "image",
                     "role": "生图",
                     "description": "画图",
@@ -2255,7 +2285,7 @@ fn phase2_import_seat_collection_validation_and_private_service_bots_version() {
                     "access": "write"
                 },
                 {
-                    "id": "grok-only",
+                    "id": "s-grok01",
                     "kind": "custom",
                     "role": "纯Grok",
                     "description": "调研",
@@ -2284,7 +2314,7 @@ fn phase2_import_seat_collection_validation_and_private_service_bots_version() {
 
     let seats = store::collect_import_seats(&root);
     let seat_ids: Vec<&str> = seats.iter().filter_map(|s| s["id"].as_str()).collect();
-    assert_eq!(seat_ids, vec!["impl-codex", "review-main"]);
+    assert_eq!(seat_ids, vec!["worker-hard", "review-main"]);
 
     // Seed bots.json v2 with one unbound specialist and one legacy-bound specialist.
     fs::write(
@@ -2394,7 +2424,7 @@ for line in sys.stdin:
         "POST",
         "/app/bots/memory/import",
         Some("1"),
-        json!({ "bot": "solo", "raw_text": "- [2026-12-01] fact", "seat": "impl-codex" })
+        json!({ "bot": "solo", "raw_text": "- [2026-12-01] fact", "seat": "worker-hard" })
             .to_string()
             .as_bytes(),
     );
@@ -2459,7 +2489,7 @@ for line in sys.stdin:
         .collect();
     assert_eq!(logged.len(), 3);
     assert_eq!(logged[0]["bot"], "solo");
-    assert_eq!(logged[0]["seat"], "impl-codex");
+    assert_eq!(logged[0]["seat"], "worker-hard");
     assert_eq!(logged[1]["bot"], "bound");
     assert!(logged[1].get("seat").is_none());
     assert_eq!(logged[2]["bot"], "bound-with-skills");

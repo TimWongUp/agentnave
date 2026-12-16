@@ -97,7 +97,8 @@
     item.setAttribute("role", "option");
     item.textContent = option.textContent;
     if (index === select.selectedIndex) item.setAttribute("aria-selected", "true");
-    if (option.disabled || group?.disabled) item.setAttribute("aria-disabled", "true");
+    if (option.disabled || group?.disabled || option.hidden) item.setAttribute("aria-disabled", "true");
+    item.hidden = option.hidden;
     item.addEventListener("mousedown", (e) => e.preventDefault());
     item.addEventListener("click", () => choose(index));
     item.addEventListener("mousemove", () => open && open.active !== index && highlight(index));
@@ -158,8 +159,12 @@
     menu.style.top = up ? `${box.top - 4 - menu.offsetHeight}px` : `${box.bottom + 4}px`;
     select.setAttribute("aria-expanded", "true");
     select.setAttribute("aria-controls", menu.id);
-    open = { select, menu, items, active: select.selectedIndex };
-    highlight(select.selectedIndex);
+    // A chosen item that cannot be chosen again (the hidden face of a "+" box) starts the
+    // highlight on the first usable item instead, so keys work from the moment it opens.
+    const chosen = items[select.selectedIndex];
+    const start = chosen && disabled(chosen) ? items.findIndex((item) => !disabled(item)) : select.selectedIndex;
+    open = { select, menu, items, active: start };
+    highlight(start);
     // Native macOS menu cadence: crisp opacity appearance, no heavy bounce or lag.
     if (typeof menu.animate === "function" && globalThis.ANMotion?.visibleAndFocused?.()) {
       menu.animate([{ opacity: 0 }, { opacity: 1 }], { duration: globalThis.ANMotion.ms("--dur-pop-out", 150), easing: globalThis.ANMotion.EASE_OUT });

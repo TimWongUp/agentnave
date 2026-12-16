@@ -1,14 +1,18 @@
-//! The routes of the decision-model seat experiment (ADR-0087, ADR-0123): the catalog, the decision
-//! sources' keys and their model catalogs. A preview build refuses the writes in the entry like
-//! every other; reading a catalog writes nothing, so it stays open there.
-use crate::decision_seats;
+//! The routes of the seat table and the decision model (ADR-0155): seats.json with
+//! decision-model.json, the decision sources' keys and their model catalogs. A preview build
+//! refuses the writes in the entry like every other; reading writes nothing, so it stays open there.
+use super::Hosts;
+use super::request::{rule_files, sync_orchestration};
 use crate::response::{Response, with_payload};
+use crate::{decision_model, seats};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Mutex;
 
 /// `path` may carry a query, which only the model catalog reads.
 pub(crate) fn decision_request(
     root: &Path,
+    host_state: &Mutex<Option<Hosts>>,
     method: &str,
     path: &str,
     action: Option<&str>,
@@ -16,7 +20,7 @@ pub(crate) fn decision_request(
 ) -> Response {
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
     match (method, route) {
-        ("GET", "/app/decision-seats") => return state(root, crate::PREVIEW),
+        ("GET", "/app/seats") => return state(root, crate::PREVIEW),
         ("GET", "/app/decision-models") => return models(root, query),
         (_, "/app/decision-models") => return Response::error(405, "此路由只接受 GET"),
         _ => {}
@@ -25,43 +29,51 @@ pub(crate) fn decision_request(
         return Response::error(405, "此路由只接受 GET 或 POST");
     }
     match route {
-        "/app/decision-seats" => with_payload(action, body, |payload| save_seats(root, payload)),
+        "/app/seats" => with_payload(action, body, |payload| save(root, host_state, &payload)),
         "/app/decision-key" => with_payload(action, body, |payload| save_key(root, &payload)),
         _ => Response::not_found(),
     }
 }
 
-/// The saved file (null while missing), why it cannot be edited, which sources have a key (the
+/// The seat table (a new user's while there is none) and why it cannot be edited; the decision
+/// model (null while none is set up) and why it cannot be edited; which sources have a key (the
 /// `key_set` of the one in use), the masked text of each saved key, and the sources the page can
 /// offer; a key itself is never part of the answer. The preview never opens the installed App's
 /// key file, so there every source shows as having none.
 pub(super) fn state(root: &Path, preview: bool) -> Response {
-    let (document, error) = match decision_seats::read(root) {
-        Ok(document) => (document.unwrap_or(Value::Null), Value::Null),
+    let (table, error) = match seats::read_as(root, preview) {
+        Ok(table) => (table, Value::Null),
+        Err(error) => (Value::Null, json!(error)),
+    };
+    let (model, model_error) = match decision_model::read(root) {
+        Ok(model) => (model.unwrap_or(Value::Null), Value::Null),
         Err(error) => (Value::Null, json!(error)),
     };
     let (keys, key_error, key_previews) = if preview {
-        (decision_seats::no_keys(), Value::Null, json!({}))
+        (decision_model::no_keys(), Value::Null, json!({}))
     } else {
-        let (keys, key_error) = match decision_seats::keys_state(root) {
+        let (keys, key_error) = match decision_model::keys_state(root) {
             Ok(keys) => (keys, Value::Null),
-            Err(error) => (decision_seats::no_keys(), json!(error)),
+            Err(error) => (decision_model::no_keys(), json!(error)),
         };
-        (keys, key_error, decision_seats::key_previews(root))
+        (keys, key_error, decision_model::key_previews(root))
     };
-    let current = document["decision_provider"].as_str().unwrap_or("gemini");
-    Response::json(&json!({"document": document, "error": error,
+    let current = model["decision_provider"].as_str().unwrap_or("gemini");
+    let model_needed =
+        model.is_null() && model_error.is_null() && decision_model::legacy_names_one(root);
+    Response::json(&json!({"document": table, "error": error,
+        "model": model, "model_error": model_error, "model_needed": model_needed,
         "key_set": keys[current] == true, "keys": keys, "key_error": key_error,
-        "key_previews": key_previews, "providers": decision_seats::providers()}))
+        "key_previews": key_previews, "providers": decision_model::providers()}))
 }
 
 fn save_key(root: &Path, payload: &Value) -> Response {
-    let saved = decision_seats::save_key(root, payload)
-        .and_then(|provider| decision_seats::keys_state(root).map(|keys| (provider, keys)));
+    let saved = decision_model::save_key(root, payload)
+        .and_then(|provider| decision_model::keys_state(root).map(|keys| (provider, keys)));
     match saved {
         Ok((provider, keys)) => Response::json(&json!({"provider": provider,
             "key_set": keys[provider] == true, "keys": keys,
-            "key_previews": decision_seats::key_previews(root)})),
+            "key_previews": decision_model::key_previews(root)})),
         Err(error) => Response::error(400, &error),
     }
 }
@@ -78,19 +90,58 @@ fn models(root: &Path, query: &str) -> Response {
     };
     let provider = param("provider").unwrap_or_default();
     let refresh = param("refresh").is_some_and(|value| value == "1");
-    match decision_seats::fetch_models(root, &provider, param("base_url").as_deref(), refresh) {
+    match decision_model::fetch_models(root, &provider, param("base_url").as_deref(), refresh) {
         Ok(models) => Response::json(&json!({"provider": provider, "models": models})),
         Err((status, error)) => Response::error(status, &error),
     }
 }
 
-fn save_seats(root: &Path, mut document: Value) -> Response {
-    decision_seats::normalize(&mut document);
-    if let Err(error) = decision_seats::validate(&document) {
-        return Response::error(400, &error);
+/// `{"seats"?: seats.json, "model"?: decision-model.json}`: either or both, each checked before
+/// either is written. The rules files follow the table at once, as they name its groups and the
+/// sentence of whoever picks the seats.
+fn save(root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Value) -> Response {
+    let Some(fields) = payload.as_object() else {
+        return Response::error(400, "请求必须为对象");
+    };
+    if let Some(key) = fields
+        .keys()
+        .find(|key| !matches!(key.as_str(), "seats" | "model"))
+    {
+        return Response::error(400, &format!("未知字段 {key}"));
     }
-    match decision_seats::save(root, &document) {
-        Ok(()) => Response::json(&json!({"saved": true})),
-        Err(error) => Response::error(500, &error),
+    let mut table = fields.get("seats").cloned();
+    let mut model = fields.get("model").cloned();
+    if let Some(table) = table.as_mut() {
+        seats::normalize(table);
+        if let Err(error) = seats::validate(table) {
+            return Response::error(400, &error);
+        }
     }
+    if let Some(model) = model.as_mut() {
+        decision_model::normalize(model);
+        if let Err(error) = decision_model::validate(model) {
+            return Response::error(400, &error);
+        }
+    }
+    // The model first: a table that picks by the decision model must not find it missing.
+    if let Some(model) = &model
+        && let Err(error) = decision_model::save(root, model)
+    {
+        return Response::error(500, &error);
+    }
+    let Some(table) = table else {
+        return Response::json(&json!({"saved": true, "failures": []}));
+    };
+    let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
+    if let Err(error) = seats::save(root, &table) {
+        return Response::error(500, &error);
+    }
+    let failures = guard
+        .as_ref()
+        .map(|hosts| sync_orchestration(root, hosts, &[]))
+        .unwrap_or_default();
+    drop(guard);
+    let rules = rule_files(root, host_state);
+    Response::json(&json!({"saved": true, "failures": failures,
+        "files": rules["files"], "bosses": rules["bosses"]}))
 }

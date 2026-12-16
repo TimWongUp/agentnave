@@ -67,11 +67,8 @@ from agentnave.members import (
     ProviderName,
     SettingsFileError,
     data_root,
-    medium_role_groups,
     orchestration_enabled,
     orchestration_mode,
-    role_seat,
-    visible_role_groups,
 )
 from agentnave.models import (
     ACCOUNT_ID,
@@ -84,9 +81,18 @@ from agentnave.models import (
 )
 from agentnave.naming import MemberIdentity
 from agentnave.native_prompts import NativePrompt
-from agentnave.orchestration_roles import MeetingSeatChoice, seat_role
+from agentnave.orchestration_roles import (
+    CUSTOM_KIND,
+    IMAGE_KIND,
+    IMAGE_SEAT_ID,
+    MeetingSeatChoice,
+    dispatch_enabled,
+    seat_role,
+)
+from agentnave.read_snapshot import scoped
 from agentnave.retention import Retention
 from agentnave.score_tasks import ScoreManager
+from agentnave.seats import safe_seats
 from agentnave.store import Review
 from agentnave.t3 import (
     T3_CHILD_REFUSED_TOOLS,
@@ -569,7 +575,7 @@ def _filter_role_schema(
                 or definition.group in groups
                 and (not value.endswith("-medium") or definition.group in medium)
             )
-            and (value != "image-generator" or image_enabled)
+            and (value != IMAGE_SEAT_ID or image_enabled)
         ]
         if filtered:
             schema["enum"] = filtered
@@ -581,11 +587,17 @@ def _filter_role_schema(
         _filter_role_schema(value, groups, image_enabled, medium)
 
 
-def _project_dispatch_seat(schema: dict[str, Any], *, decision: bool, fixed_seats: bool) -> None:
+def _project_dispatch_seat(
+    schema: dict[str, Any], *, decision: bool, custom: bool, fixed_seats: bool
+) -> None:
     definition = schema["$defs"]["StartTask"]["properties"]
-    if decision:
+    if decision or custom:
         # Custom seat IDs can fill the host's entire schema budget. list_members owns the catalog.
         definition["seat"] = {"type": "string", "minLength": 1, "maxLength": 128}
+        if not decision:
+            definition["seat"]["description"] = (
+                "Seat ID from list_members or review slot. picker=boss requires an explicit ID."
+            )
     elif not fixed_seats:
         definition["seat"]["anyOf"].remove({"$ref": "#/$defs/OrchestrationRole"})
 
@@ -681,21 +693,27 @@ def meetings_only_refusal(tool: str, *, mode: str | None = None) -> str | None:
 
 
 class _Server(MCPServer[Runtime]):
+    @scoped
     async def list_tools(self) -> list[Any]:
         t3_doc, t3_preset, t3_error = t3_state_for_host(HOST)
         bots = configured_bots()
-        image_enabled = role_seat("image-generator", HOST) is not None
-        groups = visible_role_groups(HOST)
-        medium = medium_role_groups(HOST)
         mode = orchestration_mode(HOST)
+        enabled = dispatch_enabled(mode)
+        catalog = safe_seats()
+        cards = catalog.visible(HOST) if enabled else {}
+        groups = frozenset(catalog.enabled_roles) if enabled else frozenset[str]()
+        medium = frozenset(card.kind for card in cards.values() if card.difficulty == "medium")
+        image_enabled = IMAGE_SEAT_ID in cards
+        decision = enabled and catalog.picker == "decision"
+        # An image card added after `image-generator` has a random id, as a custom card has.
+        custom = any(
+            card.kind == CUSTOM_KIND or (card.kind == IMAGE_KIND and card.id != IMAGE_SEAT_ID)
+            for card in cards.values()
+        )
         meetings_only = t3_doc is None and mode == "meetings"
         t3_bot_only = t3_doc is not None
         dispatch_entry = (
-            "recommend_seat"
-            if t3_preset is not None
-            else "start_agent"
-            if mode not in (None, "off", "meetings")
-            else None
+            "recommend_seat" if t3_preset is not None else "start_agent" if enabled else None
         )
         published: list[Any] = []
         for tool in await super().list_tools():
@@ -710,17 +728,20 @@ class _Server(MCPServer[Runtime]):
                 if name in T3_HIDDEN_DISPATCH_TOOLS:
                     continue
                 if name == "recommend_seat":
-                    tool = t3_tool_definition(T3_RECOMMEND_SEAT_TOOL, t3_preset)
+                    tool = t3_tool_definition(T3_RECOMMEND_SEAT_TOOL)
                 elif name == "list_members":
-                    tool = t3_tool_definition(T3_LIST_MEMBERS_TOOL, t3_preset)
-            elif name == "recommend_seat" and mode != "decision" and t3_error is None:
+                    tool = t3_tool_definition(T3_LIST_MEMBERS_TOOL)
+            elif name == "recommend_seat" and not decision and t3_error is None:
                 continue
             schema = json.loads(json.dumps(tool.input_schema))
             schema["additionalProperties"] = False
             _filter_role_schema(schema, groups, image_enabled, medium)
             if name == "start_agent":
                 _project_dispatch_seat(
-                    schema, decision=mode == "decision", fixed_seats=bool(groups or image_enabled)
+                    schema,
+                    decision=decision,
+                    custom=custom,
+                    fixed_seats=bool(groups or image_enabled),
                 )
             elif name == "start_bot":
                 _project_start_bot(schema, bots)

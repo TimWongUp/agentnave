@@ -61,10 +61,12 @@ _LIST_MEMBERS_DESC = (
 )
 
 
-def _recommend_description(mode: T3OrchestrationMode) -> str:
+def _recommend_description() -> str:
+    from agentnave.seats import safe_seats
+
     selection = (
         "Omit seat/bot for decision-model selection, or pass seat, review slot, or bot."
-        if mode == "decision"
+        if safe_seats().picker == "decision"
         else "Give a seat or review slot (or bot) from the catalog."
     )
     return _RECOMMEND_DESC.format(selection=selection)
@@ -74,6 +76,7 @@ class T3MemberListPayload(BaseModel):
     # Clients may have cached this schema before T3 switches or file health changed.
     model_config = ConfigDict(extra="allow", strict=True, allow_inf_nan=False)
 
+    picker: str
     configured: bool
     error: str | None = None
     host: HostName | None = None
@@ -111,7 +114,6 @@ async def t3_recommend_seat(
         payload = await recommend_t3_seats(
             tasks,
             doc,
-            mode=mode,
             host=runtime.HOST.name,
             host_obj=runtime.HOST,
             excluded=runtime.task_excluded_providers(),
@@ -184,6 +186,7 @@ async def t3_list_members(
         if bot.id != STEWARD_BOT_ID and (provider is None or bot.provider == provider)
     ]
     return T3MemberListPayload(
+        picker=base.orchestration.picker,
         configured=base.configured,
         error=base.error,
         host=base.host,
@@ -253,12 +256,12 @@ def t3_dispatch_refusal(tool_name: str, arguments: Mapping[str, Any]) -> str:
     )
 
 
-def t3_tool_definition(tool: Tool, mode: T3OrchestrationMode) -> MCPTool:
+def t3_tool_definition(tool: Tool) -> MCPTool:
     """Build the published MCPTool representation for a T3-specific tool in the active mode."""
     schema = json.loads(json.dumps(tool.parameters))
     schema["additionalProperties"] = False
     if tool.name == "recommend_seat":
-        description = _recommend_description(mode)
+        description = _recommend_description()
     elif tool.name == "list_members":
         description = _LIST_MEMBERS_DESC
     else:

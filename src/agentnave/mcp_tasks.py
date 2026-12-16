@@ -247,7 +247,6 @@ def _select_fallback(
     configured = role_seat(seat_name, runtime.HOST)
     if not configured:
         return None, None
-    from agentnave.decision_seats import custom_seat
     from agentnave.seat_fallbacks import (
         select_with_group_fallback,
         specialist_fallback_seat,
@@ -267,7 +266,6 @@ def _select_fallback(
             raise ValueError(problem)
     if not configured.fallbacks and specialist_fallback_seat(seat_name, runtime.HOST) is None:
         return None, None
-    custom = custom_seat(seat_name or "", runtime.HOST)
     randomize = uses_random_candidates(seat_name, runtime.HOST)
     in_use = (
         conversations.running_seat_models(seat_name)
@@ -279,7 +277,7 @@ def _select_fallback(
         configured,
         runtime.HOST,
         runtime.task_excluded_providers(),
-        image=is_image_seat(seat_name, custom),
+        image=is_image_seat(seat_name),
         randomize=randomize,
         in_use=in_use,
     )

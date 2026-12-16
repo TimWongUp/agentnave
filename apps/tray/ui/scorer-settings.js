@@ -178,7 +178,7 @@
     try {
       const [settingsRes, decisionRes] = await Promise.all([
         load("/app/settings"),
-        load("/app/decision-seats").catch(() => null),
+        load("/app/seats").catch(() => null),
       ]);
       if (seq !== loadSeq) return;
       settingsData = settingsRes;

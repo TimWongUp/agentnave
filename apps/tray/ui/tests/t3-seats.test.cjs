@@ -7,9 +7,8 @@ const { mirrorSettings } = require("./helpers/settings.cjs");
 const ROLES = [
   { group: "explorer", name_zh: "通用探索", name_en: "General exploration", scope_zh: "读代码", access: "read", fallback_group: null, legacy_enabled: true },
   { group: "worker", name_zh: "通用执行", name_en: "General execution", scope_zh: "改代码", access: "write", fallback_group: null, legacy_enabled: true },
-  { group: "worker_frontend", name_zh: "界面制作", name_en: "Interface work", scope_zh: "做界面", access: "write", fallback_group: "worker", legacy_enabled: true },
-  { group: "worker_writing", name_zh: "写作", name_en: "Writing", scope_zh: "写文章", access: "write", fallback_group: "worker", legacy_enabled: false },
 ];
+const PRESETS = JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/seat_presets.json`, "utf8"));
 
 const SAMPLE_T3 = {
   detected: true,
@@ -153,8 +152,8 @@ function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, r
         }),
       };
     }
-    if (url === "/app/decision-seats" && !options.method) {
-      return { ok: true, json: async () => structuredClone(decisionState || { document: null, error: null, key_set: false, key_error: null }) };
+    if (url === "/app/seats" && !options.method) {
+      return { ok: true, json: async () => structuredClone(decisionState || { document: { version: 1 }, error: null, model: null, key_set: false, key_error: null }) };
     }
     return { ok: true, json: async () => ({ saved: true, files: [], bosses: [] }) };
   };
@@ -199,7 +198,7 @@ function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, r
     run(readFileSync(`${__dirname}/../${file}`, "utf8"));
     if (context.AN.settings) mirrorSettings(context);
   };
-  for (const file of ["provider-health.js", "settings-state.js", "member-models.js", "seat-rows.js", "advanced.js", "decision-seats.js", "t3-seats-image.js", "t3-seats.js"]) {
+  for (const file of ["provider-health.js", "settings-state.js", "member-models.js", "seat-rows.js", "advanced.js", "seats.js", "t3-seats-image.js", "t3-seats.js"]) {
     load(file);
   }
   run(`
@@ -213,7 +212,7 @@ function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, r
       error: null,
       files: [],
       bosses: [{ keys: ["claude"], ids: ["claude"], labels: ["Claude Code"], mark: "claude" }],
-      roles: ${JSON.stringify(ROLES)},
+      roles: ${JSON.stringify(ROLES)}, seat_presets: ${JSON.stringify(PRESETS)},
       presets: {
         meetings: "meetings-rule",
         split: "split-rule",
@@ -259,13 +258,27 @@ function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, r
       || findKey(run('$("review-scope")'), key),
     findEnding: (suffix) => findEnding(run('$("t3-seats-section")'), suffix),
     section: () => run('$("t3-seats-section")'),
-    seatRows: () => {
-      const group = run('$("t3-seats-section")').children.find((c) => c.className?.includes("t3-seat-list"));
-      return group ? group.children[0].children : [];
+    seatSectionTitles: () => run('$("t3-seats-section")').children
+      .filter((c) => c.children?.[0]?.className === "s-title" && c.children[0].children[0] !== "应用到" && c.children[0].children[0] !== "Apply to")
+      .map((c) => c.children[0].children[0]),
+    generalSectionTitles: () => run('$("orchestration-roles")').children
+      .filter((c) => c.children?.[0]?.className === "s-title")
+      .map((c) => c.children[0].children[0]),
+    customRows: () => {
+      const group = run('$("t3-seats-section")').children.find((c) => c.className?.includes("custom-seat-list"));
+      const card = group?.children.find((c) => c?.className?.includes("seat-rows-card"));
+      return card ? card.children : [];
     },
-    // The user's own cards (custom and image); the fixed ones have no delete button.
-    ownRows() { return this.seatRows().filter((row) => this.find(`t3/${row.dataset.cid}/remove`)); },
-    rowNamed(name) { return this.seatRows().find((row) => row.children[0].children[0].children[0].children[1].children[0] === name); },
+    ownRows() { return this.customRows(); },
+    groupRow(group) {
+      return this.section().children.flatMap((section) => section.children[1]?.children || [])
+        .find((row) => row.dataset?.cid === `t3/${group}`);
+    },
+    imageRows: () => {
+      const group = run('$("t3-seats-section")').children.find((c) => c.className?.includes("image-seat-list"));
+      return group?.children[1]?.children || [];
+    },
+    rowNamed(name) { return this.customRows().find((row) => row.children[0].children[0].children[0].children[1].children[0] === name); },
     doc: () => JSON.parse(run("JSON.stringify(window.AgentNaveT3Seats.document())")),
   };
 }
@@ -281,7 +294,7 @@ test("hides entire T3 Code block when detected=false and no saved document", asy
   assert.equal(h.t3((t) => t.changed()), false);
 });
 
-test("opens blank the first time: the general and image seats with nothing set, nothing carried over from other seats", async () => {
+test("opens blank the first time: matches AgentNave three section layout, group switches toggle cards, and removes old mixed add dropdown", async () => {
   const h = makeHarness({
     t3State: { document: null, error: null, t3: SAMPLE_T3 },
     decisionState: {
@@ -295,65 +308,96 @@ test("opens blank the first time: the general and image seats with nothing set, 
     reviewSeats: { "review-main": { provider: "codex", model: "gpt-6.2-astra" } },
   });
   h.run("bindAdvanced()");
-  await h.run("window.AgentNaveDecisionSeats.load()");
+  await h.run("window.AgentNaveSeats.load()");
+  h.run('viewMode("split")');
   await h.t3((t) => t.load());
   assert.equal(h.t3((t) => t.changed()), false);
   assert.deepEqual(h.doc(), { version: 1, enabled: false, random_candidates: false, seats: [], review: {} });
-  assert.equal(h.seatRows().length, 3);
-  assert.ok(["通用探索", "通用执行", "生图工位"].every((name) => h.rowNamed(name)));
-  assert.equal(h.ownRows().length, 0, "fixed seats cannot be deleted");
-  assert.ok(h.seatRows().every((row) => row.dataset.expanded === "false" && row.dataset.invalid === "false"));
+  // T3 has the exact same three section headings in the exact same order as the AgentNave side, with no old mixed add dropdown.
+  assert.deepEqual(h.generalSectionTitles(), ["通用", "自定义", "生图"]);
+  assert.deepEqual(h.seatSectionTitles(), h.generalSectionTitles());
+  assert.equal(h.find("t3/add"), null);
+  assert.equal(h.find("t3/random"), null);
+  for (const role of ROLES) {
+    assert.equal(h.find(`t3/${role.group}/enabled`).checked, false, `${role.group} starts off when unsaved`);
+  }
+  assert.equal(h.ownRows().length, 0);
+  assert.equal(h.imageRows().length, 0);
   assert.equal(h.find("t3/enabled").disabled, true);
 
-  // Only what was set is saved, and the blank fixed seats stay listed.
-  const cid = h.rowNamed("通用执行").dataset.cid;
-  h.find(`t3/${cid}/toggle`).listeners.click();
-  h.find(`t3/${cid}/easy/c0/instance`).listeners.change({ target: { value: "codex" } });
+  // Turning on a group switch creates its card with easy/medium/hard rows; saving requires at least one tier.
+  h.find("t3/worker/enabled").listeners.change({ target: { checked: true } });
+  assert.equal(h.find("t3/worker/enabled").checked, true);
+  assert.ok(h.find("t3/worker/easy/c0/instance") && h.find("t3/worker/medium/c0/instance") && h.find("t3/worker/hard/c0/instance"));
+  assert.match(h.t3((t) => t.problem()), /至少要绑定一档/);
+  assert.equal(h.groupRow("worker").dataset.invalid, "true");
+  h.find("t3/worker/easy/c0/instance").listeners.change({ target: { value: "codex" } });
   assert.equal(h.t3((t) => t.problem()), null);
   await h.run('$("advanced-save").listeners.click()');
   const post = h.calls.find((c) => c.url === "/app/t3-seats" && c.method === "POST");
   assert.deepEqual(post.body.seats.map((seat) => [seat.kind, seat.difficulty]), [["worker", "easy"]]);
-  assert.equal(h.seatRows().length, 3);
+  assert.equal(h.find("t3/worker/enabled").checked, true);
+  assert.equal(h.find("t3/explorer/enabled").checked, false);
 
-  // A specialist is the user's to add and delete, and needs a level before saving.
-  h.t3((t) => t.addCard("worker_frontend"));
-  assert.equal(h.ownRows().length, 1);
-  assert.match(h.t3((t) => t.problem()), /至少要绑定一档/);
-  h.find(`t3/${h.ownRows()[0].dataset.cid}/remove`).listeners.click();
+  h.find("t3/add-custom").value = "2";
+  h.find("t3/add-custom").listeners.change();
+  const cid = h.rowNamed("网页调研").dataset.cid;
+  h.find(`t3/${cid}/role`).listeners.input({ target: { value: "查证" } });
+  h.find(`t3/${cid}/hard/c0/instance`).listeners.change({ target: { value: "codex" } });
+  const custom = h.doc().seats.find((seat) => seat.kind === "custom");
+  assert.match(custom.id, /^t3-[0-9a-f]+$/);
+  assert.equal(custom.role, "查证");
+  assert.equal(custom.access, "read");
+  assert.equal(custom.description, PRESETS[2].scope_zh);
+  h.find(`t3/${cid}/remove`).listeners.click();
   assert.equal(h.t3((t) => t.changed()), false);
+
+  // Turning a saved group off and on again brings its candidates back.
+  h.find("t3/worker/enabled").listeners.change({ target: { checked: false } });
+  h.find("t3/worker/enabled").listeners.change({ target: { checked: true } });
+  assert.equal(h.t3((t) => t.changed()), false);
+
+  // Turning off an already-saved group drops its card and saves an empty seat list that stays off on reload.
+  h.find("t3/worker/enabled").listeners.change({ target: { checked: false } });
+  assert.equal(h.t3((t) => t.problem()), null);
+  assert.equal(h.t3((t) => t.changed()), true);
+  await h.run('$("advanced-save").listeners.click()');
+  assert.deepEqual(h.calls.filter((c) => c.url === "/app/t3-seats" && c.method === "POST").at(-1).body.seats, []);
+  assert.equal(h.find("t3/worker/enabled").checked, false);
 });
 
-test("the decision source shared with T3 comes back as saved and does not make T3 or the page dirty", async () => {
-  const written = { version: 1, decision_provider: "openrouter", decision_model: "liquid/d1.2", seats: [] };
+test("the decision model and the seat table come back as saved and do not make T3 or the page dirty", async () => {
+  const table = { version: 1, picker: "decision", random_candidates: true, enabled_roles: ["explorer"], seats: [] };
+  const model = { version: 1, decision_provider: "openrouter", decision_model: "liquid/d1.2" };
   const h = makeHarness({
     t3State: { document: null, error: null, t3: SAMPLE_T3 },
-    decisionState: { document: written, error: null, key_set: false, keys: { gemini: false }, key_error: null, providers: [
+    decisionState: { document: table, model, error: null, key_set: false, keys: { gemini: false }, key_error: null, providers: [
       { id: "gemini", name_zh: "Google Gemini", name_en: "Google Gemini", key: "required", fixed_model: false, default_model: "gemini-decision-2", models: ["gemini-decision-2", "gemini-decision-1"], catalog: false, custom_url: false },
       { id: "openrouter", name_zh: "OpenRouter", name_en: "OpenRouter", key: "required", fixed_model: false, default_model: "liquid/d1.2-ultra", models: [], catalog: true, custom_url: false },
     ] },
   });
-  await h.run("window.AgentNaveDecisionSeats.load()");
+  await h.run("window.AgentNaveSeats.load()");
   await h.t3((t) => t.load());
-  assert.deepEqual(JSON.parse(h.run("JSON.stringify(window.AgentNaveDecisionSeats.document())")), written);
-  assert.equal(h.run("window.AgentNaveDecisionSeats.changed()"), false);
+  assert.deepEqual(JSON.parse(h.run("JSON.stringify(window.AgentNaveSeats.document())")), table);
+  assert.deepEqual(JSON.parse(h.run("JSON.stringify(window.AgentNaveSeats.modelDocument())")), model);
+  assert.equal(h.run("window.AgentNaveSeats.changed()"), false);
   assert.equal(h.t3((t) => t.changed()), false);
 });
 
 test("an added fallback starts unset and blocks saving until the user picks it or removes it", async () => {
   const h = makeHarness({ t3State: { document: null, error: null, t3: SAMPLE_T3 } });
   await h.t3((t) => t.load());
-  const cid = h.rowNamed("通用执行").dataset.cid;
-  h.find(`t3/${cid}/toggle`).listeners.click();
-  h.find(`t3/${cid}/easy/c0/instance`).listeners.change({ target: { value: "codex" } });
-  h.find(`t3/${cid}/easy/add`).listeners.click();
+  h.find("t3/worker/enabled").listeners.change({ target: { checked: true } });
+  h.find("t3/worker/easy/c0/instance").listeners.change({ target: { value: "codex" } });
+  h.find("t3/worker/easy/add").listeners.click();
   assert.deepEqual(h.doc().seats[0].candidates[1], { instance: "", model: "", options: [] });
   assert.match(h.t3((t) => t.problem()), /备选还没选模型/);
-  assert.equal(h.find(`t3/${cid}/easy/add`).disabled, true);
-  h.find(`t3/${cid}/easy/c1/instance`).listeners.change({ target: { value: "grok" } });
+  assert.equal(h.find("t3/worker/easy/add").disabled, true);
+  h.find("t3/worker/easy/c1/instance").listeners.change({ target: { value: "grok" } });
   assert.equal(h.t3((t) => t.problem()), null);
   assert.deepEqual(h.doc().seats[0].candidates[1], { instance: "grok", model: "grok-4", options: [] });
-  h.find(`t3/${cid}/easy/add`).listeners.click();
-  h.find(`t3/${cid}/easy/c2/remove`).listeners.click();
+  h.find("t3/worker/easy/add").listeners.click();
+  h.find("t3/worker/easy/c2/remove").listeners.click();
   assert.equal(h.t3((t) => t.problem()), null);
 
   // A review slot's blank fallback blocks saving too.
@@ -391,7 +435,7 @@ test("round-trips image seats without marking the page dirty, treating difficult
   const h = makeHarness({ t3State: { document: savedDoc, error: null, t3: SAMPLE_T3 } });
   await h.t3((t) => t.load());
   assert.equal(h.t3((t) => t.changed()), false);
-  assert.equal(h.seatRows().length, 3, "image seats share the one image card");
+  assert.equal(h.imageRows().length, 2, "image seats render directly in the image section");
 
   const doc = h.doc();
   assert.equal(doc.seats.length, 2);
@@ -403,55 +447,69 @@ test("round-trips image seats without marking the page dirty, treating difficult
     id: "t3-img-2", kind: "image", role: "写实", description: "写实照片", access: "write", candidates: [],
   });
 
-  // Editing a row's specialty marks the page; the description follows the new specialty.
-  const cid = h.rowNamed("生图工位").dataset.cid;
-  h.find(`t3/${cid}/toggle`).listeners.click();
-  h.find(`t3/${cid}/t3r1/role`).listeners.input({ target: { value: "漫画" } });
+  h.find("t3/image/t3r1/toggle").listeners.click();
+  h.find("t3/image/t3r1/description").listeners.input({ target: { value: "绘制分镜" } });
+  assert.equal(h.t3((t) => t.changed()), true);
+  h.find("t3/image/t3r1/role").listeners.input({ target: { value: "漫画" } });
   assert.equal(h.t3((t) => t.changed()), true);
   const edited = h.doc().seats.find((seat) => seat.id === "t3-img-1");
   assert.equal(edited.role, "漫画");
-  assert.equal(edited.description, "漫画");
+  assert.equal(edited.description, "绘制分镜");
 });
 
-test("adds and removes image rows, rejects empty or repeated specialties, and saves rows still waiting for a model", async () => {
+test("adds and removes image rows, rejects empty or repeated names, and saves rows still waiting for a model", async () => {
   const h = makeHarness({
     t3State: { document: { version: 1, enabled: false, random_candidates: false, seats: [], review: {} }, error: null, t3: SAMPLE_T3 },
   });
   h.run("bindAdvanced()");
   await h.t3((t) => t.load());
 
-  const cid = h.rowNamed("生图工位").dataset.cid;
-  h.find(`t3/${cid}/toggle`).listeners.click();
-  h.find(`t3/${cid}/add-row`).listeners.click();
-  assert.match(h.t3((t) => t.problem()), /缺少专业/);
-  h.find(`t3/${cid}/t3r1/role`).listeners.input({ target: { value: "插画" } });
+  const imageTitle = h.run('$("t3-seats-section")').children.find((c) => c.className?.includes("image-seat-list")).children[0];
+  assert.deepEqual(imageTitle.children.map((c) => c.dataset?.focusKey || c), ["生图", "t3/add-image"], "the + sits beside the title");
+  h.find("t3/add-image").listeners.click();
+  assert.match(h.t3((t) => t.problem()), /生图工位第 1 行缺少名称/);
+  assert.equal(h.find("t3/image/t3r1/role").attrs.placeholder, "名称");
+  h.find("t3/image/t3r1/role").listeners.input({ target: { value: "写实风格" } });
   // A row without a model may be saved and shows as unset.
   assert.equal(h.t3((t) => t.problem()), null);
   h.t3((t) => t.render());
-  assert.equal(h.rowNamed("生图工位").children[0].children[1].children[1].children[0], "插画");
+  assert.equal(h.find("t3/image/t3r1/role").attrs.value, "写实风格");
   const waiting = h.doc().seats[0];
   assert.equal(waiting.kind, "image");
   assert.deepEqual(waiting.candidates, []);
 
   // Pick a model for the first row.
-  h.find(`t3/${cid}/t3r1/c0/instance`).listeners.change({ target: { value: "codex" } });
+  h.find("t3/image/t3r1/c0/instance").listeners.change({ target: { value: "codex" } });
   assert.deepEqual(h.doc().seats[0].candidates, [
     { instance: "codex", model: "gpt-6.2-astra", options: [] },
   ]);
 
-  // A second row with no specialty blocks the card; a repeated specialty does too.
-  h.find(`t3/${cid}/add-row`).listeners.click();
-  assert.match(h.t3((t) => t.problem()), /第 2 行缺少专业/);
-  h.find(`t3/${cid}/t3r2/role`).listeners.input({ target: { value: "插画" } });
-  assert.match(h.t3((t) => t.problem()), /重复/);
-  h.find(`t3/${cid}/t3r2/role`).listeners.input({ target: { value: "写实" } });
+  // A second row with no name blocks saving; a repeated name does too.
+  h.find("t3/add-image").listeners.click();
+  assert.match(h.t3((t) => t.problem()), /生图工位第 2 行缺少名称/);
+  // A row that cannot be saved is marked and stays open, as custom cards do.
+  assert.equal(h.imageRows()[1].dataset.invalid, "true");
+  h.find("t3/image/t3r2/toggle").listeners.click();
+  assert.equal(h.imageRows()[1].dataset.expanded, "true", "an invalid image row cannot be collapsed");
+  assert.equal(h.imageRows()[0].dataset.invalid, "false");
+  h.find("t3/image/t3r2/role").listeners.input({ target: { value: "写实风格" } });
+  assert.match(h.t3((t) => t.problem()), /名称“写实风格”与前面重复/);
+  h.t3((t) => t.render());
+  assert.equal(h.imageRows()[1].dataset.invalid, "true");
+  h.find("t3/image/t3r2/toggle").listeners.click();
+  assert.equal(h.imageRows()[1].dataset.expanded, "true", "a repeated name keeps the row open");
+  h.find("t3/image/t3r2/role").listeners.input({ target: { value: "二次元风格" } });
+  h.find("t3/image/t3r2/description").listeners.input({ target: { value: "长".repeat(201) } });
+  assert.match(h.t3((t) => t.problem()), /生图工位“二次元风格”的职责最多 200 个字/);
+  h.find("t3/image/t3r2/description").listeners.input({ target: { value: "" } });
+  h.find("t3/image/t3r2/role").listeners.input({ target: { value: "二次元风格" } });
   assert.equal(h.t3((t) => t.problem()), null);
-  assert.deepEqual(h.doc().seats.map((seat) => seat.role), ["插画", "写实"]);
+  assert.deepEqual(h.doc().seats.map((seat) => seat.role), ["写实风格", "二次元风格"]);
   assert.equal(new Set(h.doc().seats.map((seat) => seat.id)).size, 2, "each row keeps a unique id");
 
-  // Deleting every row leaves the blank fixed card, with nothing to save.
-  h.find(`t3/${cid}/t3r2/remove`).listeners.click();
-  h.find(`t3/${cid}/t3r1/remove`).listeners.click();
+  // Deleting every row leaves the blank image section, with nothing to save.
+  h.find("t3/image/t3r2/remove").listeners.click();
+  h.find("t3/image/t3r1/remove").listeners.click();
   assert.equal(h.t3((t) => t.problem()), null);
   assert.equal(h.t3((t) => t.changed()), false);
 });
@@ -483,10 +541,9 @@ test("counts image rows' instances as saved references, keeping their stale inst
   };
   const h = makeHarness({ t3State: { document: savedDoc, error: null, t3: SAMPLE_T3 } });
   await h.t3((t) => t.load());
-  const cid = h.rowNamed("生图工位").dataset.cid;
-  h.find(`t3/${cid}/toggle`).listeners.click();
   // The second row does not use the stale instance itself, so it is listed only through the saved reference.
-  const instOpts = h.find(`t3/${cid}/t3r2/c0/instance`).children.flat().map((o) => o.attrs.value);
+  h.find("t3/image/t3r2/toggle").listeners.click();
+  const instOpts = h.find("t3/image/t3r2/c0/instance").children.flat().map((o) => o.attrs.value);
   assert.ok(instOpts.includes("codex_stale"));
 });
 
@@ -586,6 +643,7 @@ test("saves and discards via the shared orchestration save bar, updates rule fil
     orchestrationDoc: { version: 1, preset: "split" },
   });
   h.run("bindAdvanced()");
+  await h.run("window.AgentNaveSeats.load()");
   await h.t3((t) => t.load());
   // No separate rule fold inside T3 section; unified orchestration-text-fold shows mode full text.
   const hasT3RuleFold = () => h.section().children.some((c) => c.children?.[1]?.className === "s-card is-pre");
@@ -603,12 +661,14 @@ test("saves and discards via the shared orchestration save bar, updates rule fil
   assert.equal(hasT3RuleFold(), false);
   assert.equal(h.run('$("orchestration-text").textContent'), "split-rule\n- T3-BOSS");
 
-  // Decision mode uses decision T3 suffix; custom seeds editor without T3 suffix and shows T3 suffix in fold.
-  h.run('viewMode("decision")');
-  assert.equal(h.run('$("orchestration-text").textContent'), "decision-rule\n- T3-DECISION");
+  // T3 follows who picks the seats: the decision model's T3 sentence in split work and custom text.
+  h.run('window.AgentNaveSeats.setPicker("decision")');
+  assert.equal(h.run('$("orchestration-text").textContent'), "split-rule\n- T3-DECISION");
   h.run('viewMode("custom")');
-  assert.equal(h.run('$("custom-text").value'), "decision-rule");
+  assert.equal(h.run('$("custom-text").value'), "split-rule");
   assert.equal(h.run('$("orchestration-text-fold").hidden'), false);
+  assert.equal(h.run('$("orchestration-text").textContent'), "- T3-DECISION");
+  h.run('window.AgentNaveSeats.setPicker("boss")');
   assert.equal(h.run('$("orchestration-text").textContent'), "- T3-BOSS");
 
   // Meetings and off never append T3 text.
@@ -626,15 +686,15 @@ test("saves and discards via the shared orchestration save bar, updates rule fil
   h.run('viewMode("split")');
   assert.equal(h.run('$("orchestration-text").textContent'), "split-rule");
 
-  // Toggle enabled + random on and save.
+  // Toggle enabled on and save; the T3 file keeps its own random_candidates as saved.
   h.find("t3/enabled").listeners.change({ target: { checked: true } });
-  h.find("t3/random").listeners.change({ target: { checked: true } });
+  assert.equal(h.find("t3/random"), null);
   await h.run('$("advanced-save").listeners.click()');
 
   const postCall = h.calls.find((c) => c.url === "/app/t3-seats" && c.method === "POST");
   assert.ok(postCall);
   assert.equal(postCall.body.enabled, true);
-  assert.equal(postCall.body.random_candidates, true);
+  assert.equal(postCall.body.random_candidates, false);
   assert.equal(h.t3((t) => t.changed()), false);
   assert.equal(h.run('$("advanced-feedback").textContent'), "设置已保存");
   assert.equal(h.run("orchestration.files[0].current"), true);
@@ -660,16 +720,28 @@ test("supports adding/removing up to 4 candidates, reasoning selection to defaul
   h.run("bindAdvanced()");
   await h.t3((t) => t.load());
 
-  // Add custom card -> auto-expands; missing specialty blocks save; fill specialty -> missing tier blocks save.
-  h.t3((t) => t.addCard("custom"));
-  assert.match(h.t3((t) => t.problem()), /缺少专业/);
+  // Add custom card via button -> auto-expands; missing name blocks save; duty writes into description; duplicate name blocks save.
+  Object.assign(h.find("t3/add-custom"), { value: "blank" }).listeners.change();
+  assert.match(h.t3((t) => t.problem()), /缺少名称/);
   const cid = h.ownRows()[0].dataset.cid;
   assert.equal(h.ownRows()[0].dataset.expanded, "true");
+  assert.equal(h.find(`t3/${cid}/role`).attrs.placeholder, "名称");
+  assert.equal(h.find(`t3/${cid}/description`).attrs.placeholder, "一句话职责");
   h.find(`t3/${cid}/role`).listeners.input({ target: { value: "前端" } });
+  h.find(`t3/${cid}/description`).listeners.input({ target: { value: "负责 React 组件与样式" } });
   assert.match(h.t3((t) => t.problem()), /至少要绑定一档/);
 
-  // Pick claudeAgent on medium -> reasoning dropdown appears with 默认 first; select high then back to 默认.
+  // Pick claudeAgent on medium -> reasoning dropdown appears with 默认 first; description writes to t3-seats.json; select high then back to 默认.
   h.find(`t3/${cid}/medium/c0/instance`).listeners.change({ target: { value: "claudeAgent" } });
+  assert.equal(h.t3((t) => t.problem()), null);
+  assert.equal(h.doc().seats[0].description, "负责 React 组件与样式");
+
+  // Duplicate custom card name uses 名称 wording and force-opens colliding card.
+  Object.assign(h.find("t3/add-custom"), { value: "blank" }).listeners.change();
+  const secondCid = h.ownRows()[1].dataset.cid;
+  h.find(`t3/${secondCid}/role`).listeners.input({ target: { value: "前端" } });
+  assert.match(h.t3((t) => t.problem()), /两张自定义卡片的名称都是“前端”/);
+  h.find(`t3/${secondCid}/remove`).listeners.click();
   assert.equal(h.t3((t) => t.problem()), null);
   const reason = () => h.find(`t3/${cid}/medium/c0/reasoning`);
   assert.equal(reason().children.flat()[0].children[0], "默认");
@@ -760,6 +832,8 @@ test("shared General / T3 Code segment follows orchestration mode (hidden on mee
   assert.equal(h.run('$("t3-review-seats").hidden'), true);
 
   const dotHidden = (key) => h.find(key).children[1].hidden;
+  assert.equal(h.find("scope/orchestration/general").children[0], "AgentNave");
+  assert.equal(h.find("scope/review/general").children[0], "AgentNave");
   assert.equal(dotHidden("scope/orchestration/general"), true);
   assert.equal(dotHidden("scope/orchestration/t3"), true);
   assert.equal(h.find("scope/orchestration/t3").children[0], "T3 Code");
@@ -823,7 +897,7 @@ test("shared General / T3 Code segment follows orchestration mode (hidden on mee
   assert.equal(h.find("scope/review/t3").children[0], "T3 Code");
 });
 
-test("T3 seat rows summarize primary model display names, preserve expand state, force-open invalid cards, and save collapsed edits", async () => {
+test("T3 custom seat rows summarize primary model display names, preserve expand state and duty tooltip, force-open invalid cards, and save collapsed edits", async () => {
   const savedDoc = {
     version: 1,
     enabled: false,
@@ -831,18 +905,18 @@ test("T3 seat rows summarize primary model display names, preserve expand state,
     seats: [
       {
         id: "t3-1",
-        kind: "worker",
-        role: "通用执行",
-        description: "改代码",
+        kind: "custom",
+        role: "前端专项",
+        description: "负责组件与动效",
         access: "write",
         difficulty: "easy",
         candidates: [{ instance: "claudeAgent", model: "claude-opus-4-6", options: [] }],
       },
       {
         id: "t3-2",
-        kind: "worker",
-        role: "通用执行",
-        description: "改代码",
+        kind: "custom",
+        role: "前端专项",
+        description: "负责组件与动效",
         access: "write",
         difficulty: "hard",
         candidates: [
@@ -857,35 +931,39 @@ test("T3 seat rows summarize primary model display names, preserve expand state,
   h.run("bindAdvanced()");
   await h.t3((t) => t.load());
 
-  // No outer t3-task-fold; one seat row starting collapsed with model display names (primary only).
+  // No outer t3-task-fold; one custom seat row starting collapsed with model display names (primary only) and duty tip.
   assert.equal(h.find("t3/task-fold"), null);
-  assert.equal(h.ownRows().length, 0);
-  assert.equal(h.rowNamed("通用执行").dataset.expanded, "false");
+  assert.equal(h.ownRows().length, 1);
+  assert.equal(h.rowNamed("前端专项").dataset.expanded, "false");
   const summaryOf = (row) => row.children[0].children[1].children[1].children[0];
-  assert.equal(summaryOf(h.rowNamed("通用执行")), "简单 Claude Opus 4.6 · 困难 Gemini 4 Neon");
+  assert.equal(summaryOf(h.rowNamed("前端专项")), "简单 Claude Opus 4.6 · 困难 Gemini 4 Neon");
+  assert.equal(h.rowNamed("前端专项").children[0].children[0].children[1].attrs["aria-label"], "负责组件与动效");
 
-  // Expand, change medium tier, collapse again -> edits stay intact on save.
-  const cid = h.rowNamed("通用执行").dataset.cid;
+  // Expand, change medium tier and duty description, collapse again -> edits stay intact on save.
+  const cid = h.rowNamed("前端专项").dataset.cid;
   h.find(`t3/${cid}/toggle`).listeners.click();
-  assert.equal(h.rowNamed("通用执行").dataset.expanded, "true");
+  assert.equal(h.rowNamed("前端专项").dataset.expanded, "true");
+  assert.equal(h.find(`t3/${cid}/description`).attrs.value, "负责组件与动效");
+  h.find(`t3/${cid}/description`).listeners.input({ target: { value: "负责界面组件、动效与无障碍" } });
   h.find(`t3/${cid}/medium/c0/instance`).listeners.change({ target: { value: "codex" } });
-  assert.equal(h.rowNamed("通用执行").dataset.expanded, "true", "re-render keeps row expanded");
-  assert.equal(summaryOf(h.rowNamed("通用执行")), "简单 Claude Opus 4.6 · 中等 GPT 6.2 Astra · 困难 Gemini 4 Neon");
+  assert.equal(h.rowNamed("前端专项").dataset.expanded, "true", "re-render keeps row expanded");
+  assert.equal(summaryOf(h.rowNamed("前端专项")), "简单 Claude Opus 4.6 · 中等 GPT 6.2 Astra · 困难 Gemini 4 Neon");
   h.find(`t3/${cid}/toggle`).listeners.click();
-  assert.equal(h.rowNamed("通用执行").dataset.expanded, "false");
+  assert.equal(h.rowNamed("前端专项").dataset.expanded, "false");
 
   await h.run('$("advanced-save").listeners.click()');
   const postCall = h.calls.find((c) => c.url === "/app/t3-seats" && c.method === "POST");
   assert.equal(postCall.body.seats.length, 3, "collapsed seat row saves all 3 tiers");
+  assert.ok(postCall.body.seats.every((seat) => seat.description === "负责界面组件、动效与无障碍"));
 
   // A custom card with no tiers is forced open and shows 未设置 until configured.
   h.t3((t) => t.addCard("custom"));
-  const added = h.ownRows()[0];
+  const added = h.ownRows()[1];
   assert.equal(added.dataset.expanded, "true");
   assert.equal(added.dataset.invalid, "true");
   assert.equal(summaryOf(added), "未设置");
   h.find(`t3/${added.dataset.cid}/toggle`).listeners.click();
-  assert.equal(h.ownRows()[0].dataset.expanded, "true", "invalid card cannot be collapsed");
+  assert.equal(h.ownRows()[1].dataset.expanded, "true", "invalid card cannot be collapsed");
 });
 
 test("the T3 page picks its own bosses: only CLIs both support and AgentNave recognises in T3, following the orchestration page until picked", async () => {
@@ -1005,7 +1083,7 @@ test("hasCandidates ignores retained legacy t3-seats.json review entries when re
   assert.equal(h.t3((t) => t.enabled()), false);
 });
 
-test("collapsed T3 seat rows surface bad and partial candidate health badges, disambiguate duplicate names, and flag mismatched option IDs", async () => {
+test("collapsed T3 custom seat rows surface bad and partial candidate health badges, disambiguate duplicate names, and flag mismatched option IDs", async () => {
   const t3 = structuredClone(SAMPLE_T3);
   t3.instances.find((x) => x.instance === "grok").stale = true;
   t3.instances.push({
@@ -1029,38 +1107,7 @@ test("collapsed T3 seat rows surface bad and partial candidate health badges, di
     version: 1,
     enabled: true,
     seats: [
-      // explorer: easy healthy, medium partial (one healthy + one stale grok) -> warning badge.
-      {
-        id: "t3-e1",
-        kind: "explorer",
-        role: "通用探索",
-        description: "读代码",
-        access: "read",
-        difficulty: "easy",
-        candidates: [{ instance: "codex", model: "gpt-6.2-astra", options: [] }],
-      },
-      {
-        id: "t3-e2",
-        kind: "explorer",
-        role: "通用探索",
-        description: "读代码",
-        access: "read",
-        difficulty: "medium",
-        candidates: [
-          { instance: "codex", model: "gpt-6.2-astra", options: [] },
-          { instance: "grok", model: "grok-4", options: [] },
-        ],
-      },
-      // worker: easy healthy, medium has ONLY stale grok -> partial tier unavailable (bad badge).
-      {
-        id: "t3-w1",
-        kind: "worker",
-        role: "通用执行",
-        description: "改代码",
-        access: "write",
-        difficulty: "easy",
-        candidates: [{ instance: "codex", model: "gpt-6.2-astra", options: [] }],
-      },
+      // worker group: medium has stale grok -> dropdown disambiguates both Groks by instance ID.
       {
         id: "t3-w2",
         kind: "worker",
@@ -1070,7 +1117,48 @@ test("collapsed T3 seat rows surface bad and partial candidate health badges, di
         difficulty: "medium",
         candidates: [{ instance: "grok", model: "grok-4", options: [] }],
       },
-      // custom card: ONLY candidate has mismatched reasoning option id -> unavailable (bad badge).
+      // custom 1: easy healthy, medium partial (one healthy + one stale grok) -> warning badge.
+      {
+        id: "t3-e1",
+        kind: "custom",
+        role: "架构探索",
+        description: "读代码",
+        access: "read",
+        difficulty: "easy",
+        candidates: [{ instance: "codex", model: "gpt-6.2-astra", options: [] }],
+      },
+      {
+        id: "t3-e2",
+        kind: "custom",
+        role: "架构探索",
+        description: "读代码",
+        access: "read",
+        difficulty: "medium",
+        candidates: [
+          { instance: "codex", model: "gpt-6.2-astra", options: [] },
+          { instance: "grok", model: "grok-4", options: [] },
+        ],
+      },
+      // custom 2: easy healthy, medium has ONLY stale grok -> partial tier unavailable (bad badge).
+      {
+        id: "t3-p1",
+        kind: "custom",
+        role: "脚本迁移",
+        description: "改脚本",
+        access: "write",
+        difficulty: "easy",
+        candidates: [{ instance: "codex", model: "gpt-6.2-astra", options: [] }],
+      },
+      {
+        id: "t3-p2",
+        kind: "custom",
+        role: "脚本迁移",
+        description: "改脚本",
+        access: "write",
+        difficulty: "medium",
+        candidates: [{ instance: "grok", model: "grok-4", options: [] }],
+      },
+      // custom 3: ONLY candidate has mismatched reasoning option id -> unavailable (bad badge).
       {
         id: "t3-c1",
         kind: "custom",
@@ -1080,13 +1168,14 @@ test("collapsed T3 seat rows surface bad and partial candidate health badges, di
         difficulty: "easy",
         candidates: [{ instance: "acpRegistry_grok", model: "grok-4.7", options: [{ id: "reasoningEffort", value: "high" }] }],
       },
-      // image card: healthy row -> no badge.
+      // custom 4: healthy -> no badge.
       {
-        id: "t3-img1",
-        kind: "image",
-        role: "写实",
-        description: "写实",
-        access: "write",
+        id: "t3-h1",
+        kind: "custom",
+        role: "文档校对",
+        description: "校对文档",
+        access: "read",
+        difficulty: "easy",
         candidates: [{ instance: "codex", model: "gpt-6.2-astra", options: [] }],
       },
     ],
@@ -1095,25 +1184,40 @@ test("collapsed T3 seat rows surface bad and partial candidate health badges, di
   const h = makeHarness({ t3State: { document: doc, error: null, t3 } });
   await h.t3((t) => t.load());
 
-  const rows = h.run('$("t3-seats-section")').children.flatMap((g) => (g.className?.includes("t3-seat-list") ? g.children[0].children : []));
+  const rows = h.customRows();
   const byCid = (name) => rows.find((r) => JSON.stringify(r).includes(name)).dataset.cid;
-  const explorerStatus = h.find(`t3/${byCid("通用探索")}/status`);
-  const workerStatus = h.find(`t3/${byCid("通用执行")}/status`);
+  const explorerStatus = h.find(`t3/${byCid("架构探索")}/status`);
+  const partialStatus = h.find(`t3/${byCid("脚本迁移")}/status`);
   const customStatus = h.find(`t3/${byCid("社媒调研")}/status`);
-  const imageStatus = h.find(`t3/${byCid("生图工位")}/status`);
+  const healthyStatus = h.find(`t3/${byCid("文档校对")}/status`);
 
   assert.equal(explorerStatus.children[0], "有候选不可用");
   assert.equal(explorerStatus.dataset.status, "warning");
-  assert.equal(workerStatus.children[0], "部分不可用");
-  assert.equal(workerStatus.dataset.status, "bad");
+  assert.equal(partialStatus.children[0], "部分不可用");
+  assert.equal(partialStatus.dataset.status, "bad");
   assert.equal(customStatus.children[0], "不可用");
   assert.equal(customStatus.dataset.status, "bad");
-  assert.equal(imageStatus, null);
+  assert.equal(healthyStatus, null);
 
-  // Expanding worker shows both Groks disambiguated by instance ID.
-  const workerCid = byCid("通用执行");
-  h.find(`t3/${workerCid}/toggle`).listeners.click();
-  const instOpts = h.find(`t3/${workerCid}/medium/c0/instance`).children.flat().map((o) => [o.attrs.value, o.children[0]]);
+  // The enabled worker starts collapsed, summarizes its tiers and exposes the switch in the header.
+  const worker = h.groupRow("worker");
+  const [head] = worker.children;
+  const [, meta, enableSwitch] = head.children;
+  assert.equal(worker.dataset.expanded, "false");
+  assert.equal(h.find("t3/worker/medium/c0/instance"), null);
+  assert.equal(meta.children[0].children[0], "可写");
+  assert.match(meta.children[1].children[0], /简单 未设置 · 中等 .+ · 困难 未设置/);
+  assert.equal(enableSwitch, h.find("t3/worker/enabled"));
+  assert.equal(enableSwitch.checked, true);
+  head.listeners.click({ target: { closest: (selector) => selector.includes("input") ? enableSwitch : null } });
+  assert.equal(h.groupRow("worker").dataset.expanded, "false");
+  h.find("t3/worker/toggle").listeners.click();
+  assert.equal(h.groupRow("worker").dataset.expanded, "true");
+  assert.ok(h.find("t3/worker/easy/c0/instance") && h.find("t3/worker/hard/c0/instance"));
+  assert.equal(h.t3((t) => t.changed()), false);
+
+  // The expanded worker shows both Groks disambiguated by instance ID.
+  const instOpts = h.find("t3/worker/medium/c0/instance").children.flat().map((o) => [o.attrs.value, o.children[0]]);
   assert.ok(instOpts.some(([v, text]) => v === "acpRegistry_grok" && text === "Grok · acpRegistry_grok"));
   assert.ok(instOpts.some(([v, text]) => v === "grok" && text === "Grok · grok（T3 未列出）"));
 
@@ -1129,26 +1233,88 @@ test("collapsed T3 seat rows surface bad and partial candidate health badges, di
   assert.equal(h.find(`t3/${customCid}/status`), null);
 });
 
-test("collapsed general decision seat rows surface status badges when a CLI is disabled or model is unlisted", async () => {
-  const decisionDoc = {
+test("seat UI copy unifies scope switch as AgentNave | T3 Code, matches three section titles in English too, and eliminates legacy 专业工位 / 专业与读写 wording", async () => {
+  const h = makeHarness({
+    t3State: { document: null, error: null, t3: SAMPLE_T3 },
+    orchestrationDoc: { version: 1, preset: "split" },
+  });
+  h.run("bindAdvanced()");
+  await h.run("window.AgentNaveSeats.load()");
+  h.run('viewMode("split")');
+  await h.t3((t) => t.load());
+  h.run("window.AgentNaveSeats.addCard()");
+  Object.assign(h.find("t3/add-custom"), { value: "blank" }).listeners.change();
+  h.find("t3/add-image").listeners.click();
+
+  assert.equal(h.find("scope/orchestration/general").children[0], "AgentNave");
+  assert.equal(h.find("scope/review/general").children[0], "AgentNave");
+  assert.deepEqual(h.seatSectionTitles(), ["通用", "自定义", "生图"]);
+  assert.deepEqual(h.seatSectionTitles(), h.generalSectionTitles());
+
+  const rendered = JSON.stringify([
+    h.run('$("orchestration-scope")'),
+    h.run('$("review-scope")'),
+    h.run('$("orchestration-roles")'),
+    h.run('$("t3-seats-section")'),
+  ]);
+  for (const forbidden of ["专业工位", "专业与读写", "缺少专业"]) {
+    assert.equal(rendered.includes(forbidden), false, `rendered DOM must not contain ${forbidden}`);
+  }
+  for (const file of ["seat-rows.js", "t3-seats.js", "t3-seats-image.js"]) {
+    const src = readFileSync(`${__dirname}/../${file}`, "utf8");
+    for (const forbidden of ["专业工位", "专业与读写", "缺少专业"]) {
+      assert.equal(src.includes(forbidden), false, `${file} must not contain ${forbidden}`);
+    }
+  }
+
+  // English locale also renders AgentNave | T3 Code and matching 3 section titles on both sides.
+  const en = makeHarness({
+    t3State: { document: SAVED_WORKER, error: null, t3: SAMPLE_T3 },
+    orchestrationDoc: { version: 1, preset: "split" },
+  });
+  en.run("AN.L = (_zh, enText) => enText;");
+  // Reload modules under English AN.L so top-level constants pick up English strings.
+  for (const file of ["seat-rows.js", "advanced.js", "seats.js", "t3-seats-image.js", "t3-seats.js"]) {
+    en.run(readFileSync(`${__dirname}/../${file}`, "utf8"));
+  }
+  en.run(`
+    orchestration = {
+      error: null, files: [],
+      bosses: [{ keys: ["claude"], ids: ["claude"], labels: ["Claude Code"], mark: "claude" }],
+      roles: ${JSON.stringify(ROLES)}, seat_presets: ${JSON.stringify(PRESETS)},
+      presets: { split: "split-rule" },
+      document: { version: 1, preset: "split" },
+    };
+  `);
+  await en.run("window.AgentNaveSeats.load()");
+  en.run('viewMode("split")');
+  await en.t3((t) => t.load());
+  assert.equal(en.find("scope/orchestration/general").children[0], "AgentNave");
+  assert.equal(en.find("scope/review/general").children[0], "AgentNave");
+  assert.equal(en.find("scope/orchestration/t3").dataset.reserve, "T3 Code · On");
+  assert.deepEqual(en.generalSectionTitles(), ["General", "Custom", "Image generation"]);
+  assert.deepEqual(en.seatSectionTitles(), en.generalSectionTitles());
+});
+
+test("collapsed custom seat rows surface status badges when a CLI is disabled or model is unlisted", async () => {
+  const table = {
     version: 1,
-    source: { provider: "deepseek", model: "deepseek-chat" },
     seats: [
-      { id: "s1", kind: "worker", role: "通用执行", description: "改代码", access: "write", difficulty: "easy", provider: "codex", model: "missing-model" },
+      { id: "s-1", kind: "custom", role: "迁移", description: "改代码", access: "write", difficulty: "easy", provider: "codex", model: "missing-model" },
     ],
   };
   const h = makeHarness({
     t3State: { document: null, error: null, t3: { detected: false, instances: [] } },
-    decisionState: { document: decisionDoc, error: null, key_set: true, key_error: null },
+    decisionState: { document: table, error: null, key_set: true, key_error: null },
   });
   h.run('AN.settings.detected.codex = { ok: true, models: ["gpt-6.2-sol"] };');
-  await h.run("window.AgentNaveDecisionSeats.load()");
-  const panel = h.run("window.AgentNaveDecisionSeats.panel()");
-  const rows = panel.children.flatMap((g) => (g.className?.includes("decision-seat-list") ? g.children[0].children : []));
+  await h.run("window.AgentNaveSeats.load()");
+  const section = h.run("window.AgentNaveSeats.customSection()");
+  const rows = section.children.find((child) => child?.className?.includes("seat-rows-card")).children;
   assert.equal(rows.length, 1);
   const cid = rows[0].dataset.cid;
   const serialized = JSON.stringify(rows[0]);
-  assert.ok(serialized.includes(`decision/${cid}/status`));
+  assert.ok(serialized.includes(`seats/${cid}/status`));
   assert.ok(serialized.includes("不可用"));
 });
 

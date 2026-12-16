@@ -1,8 +1,8 @@
 "use strict";
 {
   // Shared Settings pieces for Orchestration and Review Settings:
-  // 1) In-memory "General / T3 Code" scope switch shared by both pages.
-  // 2) Single-card expandable seat rows shared by Decision-model seats and T3 Code seats.
+  // 1) In-memory "AgentNave / T3 Code" scope switch shared by both pages.
+  // 2) Single-card expandable seat rows and custom-seat section shared by AgentNave and T3 Code seats.
 
   const S = AN.settings ||= {};
   const { $, el } = S;
@@ -18,7 +18,7 @@
     const t3On = Boolean(window.AgentNaveT3Seats?.enabled?.());
     const t3OnLabel = L("T3 Code · 已开", "T3 Code · On");
     const choices = [
-      ["general", L("通用", "General"), Boolean(generalDirty), null],
+      ["general", "AgentNave", Boolean(generalDirty), null],
       ["t3", t3On ? t3OnLabel : "T3 Code", Boolean(t3Dirty), t3OnLabel],
     ];
     return el("div", {
@@ -54,7 +54,7 @@
     const isOrchT3 = showOrch && orchestrationScope() === "t3";
     const isRevT3 = show && orchestrationScope() === "t3";
 
-    const orchGeneralDirty = Boolean(S.orchestrationChanged?.() || window.AgentNaveDecisionSeats?.changed?.());
+    const orchGeneralDirty = Boolean(S.orchestrationChanged?.() || window.AgentNaveSeats?.changed?.());
     const orchT3Dirty = Boolean(window.AgentNaveT3Seats?.seatsChanged?.());
     renderScopeBox($("orchestration-scope"), "orchestration", orchGeneralDirty, orchT3Dirty, showOrch);
     const orchGeneral = $("orchestration-general");
@@ -80,11 +80,18 @@
 
   // ---- Summary helpers ----
 
-  function summarizeTiers(entries) {
+  function summarizeTiers(entries, showUnset = false) {
+    const unset = L("未设置", "Not set");
+    if (showUnset) {
+      return {
+        text: entries.map(([label, model]) => `${label} ${model || unset}`).join(" · "),
+        unset: entries.every(([, model]) => !model),
+      };
+    }
     const parts = entries.filter(([, model]) => Boolean(model)).map(([label, model]) => `${label} ${model}`);
     return parts.length
       ? { text: parts.join(" · "), unset: false }
-      : { text: L("未设置", "Not set"), unset: true };
+      : { text: unset, unset: true };
   }
 
   function summarizeNames(names) {
@@ -128,9 +135,11 @@
   // ---- Expandable single-card seat rows ----
 
   function seatRowItem(item, expanded, onToggle) {
-    const isOpen = Boolean(item.invalid || expanded.has(item.cid));
+    const canExpand = item.enabled !== false;
+    const forceOpen = item.expandInvalid !== false;
+    const isOpen = canExpand && Boolean((forceOpen && item.invalid) || expanded.has(item.cid));
     const toggle = () => {
-      if (item.isInvalid ? item.isInvalid() : item.invalid) return;
+      if (!canExpand || (forceOpen && (item.isInvalid ? item.isInvalid() : item.invalid))) return;
       if (expanded.has(item.cid)) expanded.delete(item.cid);
       else expanded.add(item.cid);
       onToggle(item.cid, expanded.has(item.cid));
@@ -140,13 +149,14 @@
     const toggleBtn = el("button", {
       type: "button",
       className: "seat-row-toggle",
+      disabled: !canExpand,
       "aria-expanded": String(isOpen),
       dataset: { focusKey: `${item.focusPrefix}/toggle` },
       onClick: toggle,
     }, el("span", { className: "seat-row-chevron", "aria-hidden": "true" }), nameEl);
 
     const summaryEl = el("span", {
-      className: `seat-row-summary${item.summaryUnset ? " is-unset" : ""}`,
+      className: `seat-row-summary${item.summaryUnset || (!forceOpen && item.invalid) ? " is-unset" : ""}`,
       title: item.summary,
     }, item.summary);
     const statusEl = item.status ? el("span", {
@@ -164,8 +174,20 @@
       onClick: item.onRemove,
     }, L("删除", "Delete"));
 
+    const enableSwitch = item.onEnable ? el("input", {
+      type: "checkbox", className: "switch-input seat-row-switch", checked: item.enabled,
+      "aria-label": L(`启用${item.name}`, `Enable ${item.name}`),
+      dataset: { focusKey: `${item.focusPrefix}/enabled` },
+      onChange: (e) => {
+        const checked = e.target.checked;
+        if (checked) expanded.add(item.cid);
+        else expanded.delete(item.cid);
+        item.onEnable(checked);
+      },
+    }) : null;
+
     const head = el("div", {
-      className: "seat-row-head",
+      className: `seat-row-head${canExpand ? "" : " is-disabled"}`,
       onClick: (e) => {
         if (e?.target?.closest?.("button, .setting-tip, input, select, a")) return;
         toggle();
@@ -176,11 +198,12 @@
       el("span", { className: "seat-row-access" }, item.access),
       summaryEl,
       statusEl),
-    removeBtn);
+    enableSwitch || removeBtn);
 
     const helpers = {
       setName(text, unset = false) {
         nameEl.textContent = text;
+        removeBtn?.setAttribute("aria-label", L(`删除${text}`, `Delete ${text}`));
         nameEl.className = `seat-row-name${unset ? " is-unset" : ""}`;
       },
       setSummary(text, unset = false) {
@@ -205,41 +228,83 @@
         ...items.map((item) => seatRowItem(item, expanded, onToggle))));
   }
 
-  function customSeatHeadRow({ key, role, access, title, accessOptions, roleMax, onRoleInput, onAccessChange }) {
-    const roleInput = el("input", {
-      type: "text", className: "ds-role", maxlength: String(roleMax), spellcheck: "false",
-      autocorrect: "off", autocapitalize: "off", autocomplete: "off", value: role,
-      "aria-label": L("专业", "Specialty"), placeholder: L("专业", "Specialty"),
-      dataset: { focusKey: `${key}/role` },
-      onInput: (e) => onRoleInput(e.target.value),
+  function customSeatHeadRows({
+    key, role, description, access, accessOptions, roleMax, descriptionMax,
+    onRoleInput, onDescriptionInput, onAccessChange,
+  }) {
+    const text = (field, value, max, label, onInput) => el("input", {
+      type: "text", className: "ds-role", maxlength: String(max), spellcheck: "false",
+      autocorrect: "off", autocapitalize: "off", autocomplete: "off", value,
+      "aria-label": label, placeholder: label, dataset: { focusKey: `${key}/${field}` },
+      onInput: (e) => onInput(e.target.value),
     });
-    const accessSelect = el("select", {
+    const name = text("role", role, roleMax, L("名称", "Name"), onRoleInput);
+    const duty = text("description", description, descriptionMax, L("一句话职责", "One-line duty"), onDescriptionInput);
+    const accessSelect = onAccessChange && el("select", {
       dataset: { focusKey: `${key}/access` },
-      "aria-label": L(`${title}的读写类型`, `Access of ${title}`),
+      "aria-label": L("读写", "Access"),
       onChange: (e) => onAccessChange(e.target.value),
-    }, accessOptions.map(([v, text]) => el("option", { value: v, selected: v === access }, text)));
-    return el("div", { className: "s-row is-sub seat-row-custom" },
-      el("span", { className: "s-label" }, L("专业与读写", "Specialty & access")),
-      el("div", { className: "s-control" }, roleInput, accessSelect));
+    }, accessOptions.map(([value, label]) => el("option", { value, selected: value === access }, label)));
+    return [
+      el("div", { className: "s-row is-sub seat-row-custom" },
+        el("span", { className: "s-label" }, accessSelect ? L("名称与读写", "Name & access") : L("名称", "Name")),
+        el("div", { className: "s-control" }, name, accessSelect)),
+      el("div", { className: "s-row is-sub" },
+        el("span", { className: "s-label" }, L("职责", "Duty")),
+        el("div", { className: "s-control" }, duty)),
+    ];
   }
 
-  function seatAddMenu({ id, focusKey, disabled, taken, groups, includeImage = false, onAdd }) {
-    const option = (value, label) => el("option", { value, disabled: taken.has(value) && value !== "custom" }, label);
-    const groupList = (title, entries) => entries.length
-      ? el("optgroup", { label: title }, ...entries.map(([value, label]) => option(value, label))) : null;
-    const named = (general) => groups
-      .filter((entry) => !entry.fallback_group === general)
-      .map((entry) => [entry.group, S.roleName(entry)]);
-    return el("select", {
-      className: "decision-add", id, "aria-label": L("添加工位", "Add seat"),
-      dataset: { focusKey }, disabled,
-      onChange: (e) => e.target.value && onAdd(e.target.value),
-    },
-    el("option", { value: "", selected: true }, L("添加工位", "Add seat")),
-    groupList(L("通用工位", "General seats"), named(true)),
-    groupList(L("专业工位", "Specialist seats"), named(false)),
-    groupList(L("自定义工位", "Custom seats"), [["custom", L("自定义工位", "Custom seat")]]),
-    includeImage ? groupList(L("生图工位", "Image seats"), [["image", L("生图工位", "Image seats")]]) : null);
+  function imageSeatRow({ key, seat, summary, roleMax, descriptionMax, edit, modelRow, remove, invalid, isInvalid }, expanded, render) {
+    const title = seat.role.trim() || L("生图", "Image generation");
+    return seatRowItem({
+      cid: key, focusPrefix: key, name: title, nameUnset: !seat.role.trim(), ariaTitle: title, access: L("可写", "Writable"),
+      tip: seat.description.trim() || null, summary: summary || L("未设置", "Not set"), summaryUnset: !summary, onRemove: remove,
+      invalid, isInvalid,
+      renderBody: (helpers) => [
+        ...customSeatHeadRows({
+          key, role: seat.role, description: seat.description, roleMax, descriptionMax,
+          onRoleInput: (role) => {
+            edit({ role });
+            helpers.setName(role.trim() || L("生图", "Image generation"), !role.trim());
+          },
+          onDescriptionInput: (description) => edit({ description }),
+        }),
+        modelRow(),
+      ],
+    }, expanded, render);
+  }
+
+  function renderCustomSeatSection({ items, expanded, onToggle, addId, addFocusKey, disabled, onAdd }) {
+    const presets = S.seatPresets();
+    // A "+" box: its hidden first option is the face; picking blank or a preset adds a card.
+    const add = el("select", {
+      id: addId, className: "seat-add", disabled, dataset: { focusKey: addFocusKey },
+      "aria-label": L("添加自定义工位", "Add custom seat"), title: L("添加自定义工位", "Add custom seat"),
+      onChange: () => {
+        const preset = presets[add.value];
+        if (!add.value) return;
+        add.value = "";
+        onAdd(preset && { role: S.roleName(preset), description: preset.scope_zh, access: preset.access });
+      },
+    }, el("option", { value: "", hidden: true }, "+"),
+    el("option", { value: "blank" }, L("空白", "Blank")),
+    ...presets.map((preset, index) => el("option", { value: String(index) }, S.roleName(preset))));
+    const rows = renderSeatRows(items, { expanded, onToggle, groupClass: "custom-seat-list" });
+    return el("div", { className: "s-group custom-seat-list" },
+      el("h2", { className: "s-title" }, L("自定义", "Custom"), add),
+      rows ? rows.children[0] : null);
+  }
+
+  // The image cards under their title, a "+" beside it adding a blank card (no presets).
+  function renderImageSeatSection({ rows, addId, addFocusKey, disabled, onAdd }) {
+    const add = el("button", {
+      type: "button", id: addId, className: "seat-add", disabled, dataset: { focusKey: addFocusKey },
+      "aria-label": L("添加生图工位", "Add image seat"), title: L("添加生图工位", "Add image seat"), onClick: onAdd,
+    }, "+");
+    return el("div", { className: "s-group image-seat-list" },
+      el("h2", { className: "s-title" }, L("生图", "Image generation"), add),
+      rows.length ? el("div", { className: "s-card seat-rows-card" }, ...rows) : null);
   }
 
   Object.assign(S, {
@@ -249,8 +314,11 @@
     summarizeTiers,
     summarizeNames,
     summarizeCardHealth,
+    seatRowItem,
     renderSeatRows,
-    customSeatHeadRow,
-    seatAddMenu,
+    customSeatHeadRows,
+    imageSeatRow,
+    renderCustomSeatSection,
+    renderImageSeatSection,
   });
 }

@@ -6291,10 +6291,9 @@ async def test_decision_receives_frozen_forward_head_without_the_source_body(
 
     monkeypatch.setattr(mcp_dispatch, "choose_auto_seat", capture)
 
-    def decision_enabled(_host: object) -> bool:
-        return True
-
-    monkeypatch.setattr(mcp_dispatch, "orchestration_decision", decision_enabled)
+    data_root.mkdir(exist_ok=True)
+    (data_root / "orchestration.json").write_text('{"version":1,"preset":"split"}')
+    (data_root / "seats.json").write_text('{"version":1,"picker":"decision"}')
     async with Client(mcp) as client:
         rejected = await client.call_tool(
             "start_agent",
@@ -6715,11 +6714,10 @@ async def test_invalid_single_auto_seat_task_is_refused_before_the_decision_mode
         decided.append(task)
         raise mcp_dispatch.ToolError("the decision model must not be reached")
 
-    def decision_enabled(_host: object) -> bool:
-        return True
-
     monkeypatch.setattr(mcp_dispatch, "choose_auto_seat", capture)
-    monkeypatch.setattr(mcp_dispatch, "orchestration_decision", decision_enabled)
+    data_root.mkdir(exist_ok=True)
+    (data_root / "orchestration.json").write_text('{"version":1,"preset":"split"}')
+    (data_root / "seats.json").write_text('{"version":1,"picker":"decision"}')
 
     async def refused(problem: str, cwd: str, **task: object) -> None:
         result = await client.call_tool(

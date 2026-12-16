@@ -16,6 +16,7 @@ pub mod runtime;
 const FILE: &str = "preferences.json";
 
 mod alerts;
+mod hints;
 mod onboarding;
 
 /// `app_config_dir` of this build: the config folder named by the bundle identifier.
@@ -56,6 +57,7 @@ fn validate_field(section: &str, field: &str, value: &Value) -> Result<(), Strin
     match section {
         "general" => general::validate(field, value),
         "alerts" => alerts::validate(field, value),
+        "hints" => hints::validate(field, value),
         "onboarding" => onboarding::validate(field, value),
         "isolated_cleanup" => isolated_cleanup::validate(field, value),
         "updates" => updates(field, value),

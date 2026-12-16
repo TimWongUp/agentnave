@@ -6,13 +6,13 @@ from pathlib import Path
 from typing import Any, cast, get_args
 
 import pytest
+from conftest import write_group_seats
 from pydantic import ValidationError
 
 from agentnave.accounts import AccountsFile
 from agentnave.adapters import get_adapter
 from agentnave.adapters.base import AdapterHooks
 from agentnave.bots import BotRoomsFile, BotsFile
-from agentnave.decision_seats import DecisionSeatsFileError, custom_seats, decision_seats_for
 from agentnave.host import Host
 from agentnave.host_choice import default_host_cli_mode
 from agentnave.members import (
@@ -25,7 +25,6 @@ from agentnave.members import (
     ProviderName,
     ReviewFile,
     ReviewSeat,
-    ReviewSeatStatus,
     SettingsFileError,
     _read_app_file,  # pyright: ignore[reportPrivateUsage]
     apply_member,
@@ -39,13 +38,15 @@ from agentnave.members import (
 )
 from agentnave.models import ProviderOption
 from agentnave.orchestration_roles import (
-    DecisionSeatsFile,
+    DecisionModelFile,
     OrchestrationGroup,
     OrchestrationRole,
     OrchestrationStatus,
+    SeatsFile,
     role_catalog,
 )
 from agentnave.review_slots import ReviewSlotsFile
+from agentnave.seats import DecisionModelFileError, SeatsFileError, read_decision_model, task_seats
 from agentnave.t3_seats import T3SeatsFile
 from agentnave.task_start import role_access
 
@@ -58,7 +59,8 @@ APP_MODELS: dict[
         | ReviewSlotsFile
         | OrchestrationFile
         | PermissionFile
-        | DecisionSeatsFile
+        | SeatsFile
+        | DecisionModelFile
         | AccountsFile
         | BotsFile
         | BotRoomsFile
@@ -69,7 +71,8 @@ APP_MODELS: dict[
     "bots": BotsFile,
     "bot-rooms": BotRoomsFile,
     "members": MemberFile,
-    "decision-seats": DecisionSeatsFile,
+    "seats": SeatsFile,
+    "decision-model": DecisionModelFile,
     "review": ReviewFile,
     "review-slots": ReviewSlotsFile,
     "orchestration": OrchestrationFile,
@@ -85,28 +88,16 @@ def _installed_cli(_adapter: AdapterHooks) -> bool:
 
 def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     catalog = role_catalog()
-    assert len(catalog) == 7
+    assert len(catalog) == 2
     assert {role.group for role in catalog} == set(get_args(OrchestrationGroup.__value__))
     assert {
         f"{role.seat_prefix}-{difficulty}"
         for role in catalog
         for difficulty in ("easy", "medium", "hard")
     } | {"image-generator"} == set(get_args(OrchestrationRole.__value__))
-    bindings = {
-        difficulty: {"provider": "claude", "model": difficulty} for difficulty in ("easy", "hard")
-    }
-    document = OrchestrationFile.model_validate(
-        {
-            "version": 1,
-            "enabled_roles": [role.group for role in catalog],
-            **{role.group: bindings for role in catalog},
-        }
-    )
     for role in catalog:
         assert role.group in OrchestrationStatus.model_fields
-        assert set(document.group_seats(role.group)) == {"easy", "hard"}
-        for difficulty in ("easy", "hard"):
-            assert document.group_seats(role.group)[difficulty].model == difficulty
+        for difficulty in ("easy", "medium", "hard"):
             assert role_access(f"{role.seat_prefix}-{difficulty}") == role.access
 
     from agentnave import orchestration_roles
@@ -251,21 +242,17 @@ def test_role_switch_defaults_hide_fields_and_preserve_bindings(
         **switches,
     }
     path = tmp_path / "orchestration.json"
-    path.write_text(json.dumps(raw))
-    expected: set[str] = (
-        {"explorer", "worker", "worker_frontend"}
-        if switches.get("enabled_roles") is None
-        else set()
-    )
+    write_group_seats(path, raw)
+    expected: set[str] = {"explorer", "worker"} if switches.get("enabled_roles") is None else set()
     host = Host("codex", "env")
     status = list_members(frozenset(), host).orchestration.model_dump()
     assert {role.group for role in role_catalog() if role.group in status} == expected
     assert set(status["scopes"]) == expected
-    saved = OrchestrationFile.model_validate(raw).model_dump()
+    saved = SeatsFile.model_validate_json((tmp_path / "seats.json").read_bytes())
+    assert len(saved.seats) == len(role_catalog())
     for role in role_catalog():
-        assert saved[role.group] == {"easy": {**binding, "effort": ""}}
         assert (role_seat(f"{role.seat_prefix}-easy", host) is not None) is (role.group in expected)
-    assert json.loads(path.read_text()) == raw
+    assert json.loads(path.read_text()) == {"version": 1, "preset": "split"}
 
 
 def test_disabled_orchestration_hides_seats_and_does_not_apply_defaults(
@@ -279,30 +266,27 @@ def test_disabled_orchestration_hides_seats_and_does_not_apply_defaults(
         "preset": "off",
         "explorer": {"easy": seat},
         "worker": {"hard": seat},
-        "worker_frontend": {"hard": seat},
+        "custom_seats": [_custom_seat("s-ui", "claude", "write", difficulty="hard")],
         "image_generation": seat,
     }
 
     def check(host: Host, enabled: bool) -> None:
-        path.write_text(json.dumps(document))
+        write_group_seats(path, document)
         status = list_members(frozenset(), host).orchestration
         assert status.enabled is enabled
         assert bool(status.explorer) is enabled
         assert bool(status.worker) is enabled
-        assert (status.image_generation is not None) is (enabled and host.provider != "claude")
+        assert bool(status.image_generation) is (enabled and host.provider != "claude")
         assert (role_seat("explorer-easy", host) is not None) is enabled
         assert (role_seat("worker-hard", host) is not None) is enabled
-        assert (role_seat("worker-frontend-hard", host) is not None) is enabled
+        assert (role_seat("s-ui", host) is not None) is enabled
         assert (role_seat("image-generator", host) is not None) is (
             enabled and host.provider != "claude"
         )
 
-    assert (
-        OrchestrationFile.model_validate(
-            {"version": 1, "image_generation": {"provider": "codebuddy", "model": "chat"}}
-        ).image_seat(Host("workbuddy"))
-        is None
-    )
+    assert not SeatsFile.model_validate(
+        {"version": 1, "seats": [_image_seat("image-generator", "codebuddy", "生图")]}
+    ).visible(Host("workbuddy"))
     codex, claude = Host("codex", "env"), Host("claude", "env")
     check(codex, False)
     document["apps"] = {"codex": "split"}
@@ -336,7 +320,7 @@ def test_disabled_orchestration_hides_seats_and_does_not_apply_defaults(
     document["effective_apps"] = {}
     check(codex, False)
     # Turning orchestration off preserves the saved picks for the next enable.
-    assert json.loads(path.read_text())["worker"]["hard"] == seat
+    assert len(json.loads((tmp_path / "seats.json").read_text())["seats"]) == 4
 
 
 def test_interface_seat_never_borrows_the_worker_seat(
@@ -349,32 +333,36 @@ def test_interface_seat_never_borrows_the_worker_seat(
         "version": 1,
         "preset": "split",
         "worker": {"hard": general},
-        "worker_frontend": {"easy": interface},
+        "custom_seats": [
+            _custom_seat(
+                "s-ui", "antigravity", "write", difficulty="easy", model=interface["model"]
+            )
+        ],
     }
-    (tmp_path / "orchestration.json").write_text(json.dumps(document))
+    write_group_seats(tmp_path / "orchestration.json", document)
     host = Host("claude", "env")
     status = list_members(frozenset(), host).orchestration
     assert set(status.worker) == {"hard"}
-    assert set(status.worker_frontend) == {"easy"}
-    assert status.worker_frontend["easy"].model == "interface"
+    assert set(status.custom_seats) == {"s-ui"}
+    assert status.custom_seats["s-ui"].model == "interface"
     assert role_seat("worker-frontend-hard", host) is None
-    assert cast(ReviewSeat, role_seat("worker-frontend-easy", host)).model == "interface"
+    assert cast(ReviewSeat, role_seat("s-ui", host)).model == "interface"
     assert role_seat("worker-easy", host) is None
-    assert status.image_generation is None
+    assert status.image_generation == {}
     assert role_seat("image-generator", host) is None
-    with pytest.raises(MemberFileError, match="not configured"):
+    # `image-generator` is a seat only while the table holds it.
+    with pytest.raises(MemberFileError, match="does not exist in seats.json"):
         role_seat("image-generator", host, required=True)
-    with pytest.raises(ValidationError):
-        OrchestrationFile.model_validate({**document, "image_generation": {"hard": general}})
-    with pytest.raises(ValidationError):
-        OrchestrationFile.model_validate(
-            {**document, "image_generation": {"provider": "codex", "model": " "}}
-        )
+    # Old seat fields cannot invalidate the host preset.
+    assert OrchestrationFile.model_validate(
+        {**document, "image_generation": {"hard": general}}
+    ).enabled(host)
 
 
 @pytest.mark.parametrize(
     "sample",
-    sorted(APP_FILES.glob("*/*.json")),
+    # Retired file contract belongs to the old tray. The service ignores old seat fields.
+    sorted(p for p in APP_FILES.glob("*/*.json") if p.parent.name != "decision-seats"),
     ids=lambda path: f"{path.parent.name}/{path.stem}",
 )
 def test_app_file_samples_agree_with_the_tray(
@@ -424,7 +412,16 @@ def test_app_file_samples_agree_with_the_tray(
             )
         return APP_MODELS[sample.parent.name].model_validate_json(sample.read_bytes())
 
-    if sample.stem.startswith("valid-"):
+    if sample.parent.name == "orchestration" and sample.stem in {
+        "invalid-blank-model",
+        "invalid-difficulty",
+        "invalid-duplicate-role",
+        "invalid-frontend-difficulty",
+        "invalid-image-seat",
+        "invalid-unknown-role",
+    }:
+        assert isinstance(check(), OrchestrationFile)
+    elif sample.stem.startswith("valid-"):
         check()
     else:
         with pytest.raises((ValidationError, SettingsFileError)):
@@ -569,20 +566,19 @@ def test_named_accounts_are_chosen_cooled_and_hosted_apart(
     assert excluded.account == "work" and excluded.reason is None
     # An image seat of another account of the same CLI is not the host drawing for itself.
     (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "decision"}))
-    _write_decision_seats(
+    _write_seats(
         tmp_path,
         [
-            {**_image_seat("draw-work", "claude", "写实"), "account": "work"},
-            _image_seat("draw-own", "claude", "漫画"),
+            {**_image_seat("image-generator", "claude", "写实"), "account": "work"},
         ],
     )
-    assert list(decision_seats_for(claude) or {}) == ["draw-work"]
+    assert list(task_seats(claude) or {}) == ["image-generator"]
     # Naming the CLI with that seat starts it as the seat's account, not the host's own.
     from agentnave.task_start import StartArguments
 
-    arguments = StartArguments("claude", str(tmp_path), None, "draw-work", None)
+    arguments = StartArguments("claude", str(tmp_path), None, "image-generator", None)
     arguments.resolve_seat(claude)
-    assert arguments.account == "work" and "account (draw-work seat)" in arguments.defaults
+    assert arguments.account == "work" and "account (image-generator seat)" in arguments.defaults
 
 
 def test_member_structure_references_and_effective_overrides() -> None:
@@ -1132,17 +1128,18 @@ def test_missing_clis_mark_members_and_seats_without_replacing_native_seats(
             }
         )
     )
-    (tmp_path / "orchestration.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "preset": "split",
-                "explorer": {"easy": unlisted, "hard": native},
-                "worker": {"hard": shared},
-                "worker_frontend": {"easy": shared},
-                "image_generation": shared,
-            }
-        )
+    write_group_seats(
+        tmp_path / "orchestration.json",
+        {
+            "version": 1,
+            "preset": "split",
+            "explorer": {"easy": unlisted, "hard": native},
+            "worker": {"hard": shared},
+            "custom_seats": [
+                _custom_seat("s-ui", shared["provider"], "write", model=shared["model"])
+            ],
+            "image_generation": shared,
+        },
     )
     result = list_members(frozenset({"claude"}), Host("claude"))
     assert calls == dict.fromkeys(providers, 1)
@@ -1154,8 +1151,8 @@ def test_missing_clis_mark_members_and_seats_without_replacing_native_seats(
         result.review["review-verify"],
         result.orchestration.explorer["easy"],
         result.orchestration.worker["hard"],
-        result.orchestration.worker_frontend["easy"],
-        cast(ReviewSeatStatus, result.orchestration.image_generation),
+        result.orchestration.custom_seats["s-ui"],
+        result.orchestration.image_generation["image-generator"],
     ]
     for seat in unavailable:
         assert seat.available is False and seat.reason == "CLI is not installed"
@@ -1174,8 +1171,7 @@ def test_missing_clis_mark_members_and_seats_without_replacing_native_seats(
     refreshed = list_members(frozenset(), Host())
     assert all(member.error is None for member in refreshed.members)
     assert all(seat.available is None for seat in refreshed.review.values())
-    assert refreshed.orchestration.image_generation is not None
-    assert refreshed.orchestration.image_generation.available is None
+    assert refreshed.orchestration.image_generation["image-generator"].available is None
     assert calls == dict.fromkeys(providers, 1)
 
 
@@ -1336,18 +1332,17 @@ def test_cooling_clis_disable_seats_and_filter_replacements(
     assert result.review["review-verify"].native is True
     assert result.review["review-verify"].available is False
 
-    (tmp_path / "orchestration.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "preset": "split",
-                "worker": {
-                    "easy": {"provider": "grok", "model": "shared"},
-                    "hard": {"provider": "grok", "model": "other"},
-                },
-                "image_generation": {"provider": "grok", "model": "shared"},
-            }
-        )
+    write_group_seats(
+        tmp_path / "orchestration.json",
+        {
+            "version": 1,
+            "preset": "split",
+            "worker": {
+                "easy": {"provider": "grok", "model": "shared"},
+                "hard": {"provider": "grok", "model": "other"},
+            },
+            "image_generation": {"provider": "grok", "model": "shared"},
+        },
     )
     document = json.loads((tmp_path / "members.json").read_text())
     document["clis"]["grok"]["models"]["other"] = {}
@@ -1356,12 +1351,12 @@ def test_cooling_clis_disable_seats_and_filter_replacements(
     result = list_members(frozenset(), host)
     assert result.orchestration.worker["easy"].available is False
     assert result.orchestration.worker["hard"].available is None
-    image = result.orchestration.image_generation
-    assert image is not None and image.available is False and image.replacement is None
+    image = result.orchestration.image_generation["image-generator"]
+    assert image.available is False and image.replacement is None
     assert all(m.modes == ["discussion"] for m in result.members)
     provider_health.clear(tmp_path, "pi")
-    image = list_members(frozenset(), host).orchestration.image_generation
-    assert image is not None and image.replacement is not None
+    image = list_members(frozenset(), host).orchestration.image_generation["image-generator"]
+    assert image.replacement is not None
     assert image.replacement.provider == "pi"
     assert image.replacement.provider_options == {"model": "shared"}
 
@@ -1387,11 +1382,13 @@ def _image_seat(seat_id: str, provider: str, specialty: str) -> dict[str, Any]:
     return seat
 
 
-def _write_decision_seats(root: Path, seats: list[dict[str, Any]], **extra: Any) -> None:
-    (root / "decision-seats.json").write_text(json.dumps({"version": 1, "seats": seats, **extra}))
+def _write_seats(root: Path, seats: list[dict[str, Any]], **extra: Any) -> None:
+    (root / "seats.json").write_text(
+        json.dumps({"version": 1, "picker": "decision", "seats": seats, **extra})
+    )
 
 
-def test_custom_seats_replace_the_fixed_catalog_for_the_effective_boss(
+def test_custom_seats_share_the_catalog_for_each_dispatch_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from datetime import UTC, datetime, timedelta
@@ -1416,21 +1413,14 @@ def test_custom_seats_replace_the_fixed_catalog_for_the_effective_boss(
         _custom_seat("write-hard", "grok", "write", effort="high"),
         _custom_seat("write-cooling", "pi", "write"),
         _custom_seat("read-native", "codex", "read", difficulty="easy"),
-        _image_seat("draw-comic", "grok", "漫画风格"),
+        _image_seat("image-generator", "grok", "漫画风格"),
+        _image_seat("s-anime", "grok", "二次元"),
     ]
-    _write_decision_seats(tmp_path, seats)
-    # In every other mode the file changes nothing, byte for byte in the output.
-    for mode in ("split", "parallel", "off", "meetings"):
+    _write_seats(tmp_path, seats)
+    for mode in ("split", "parallel", "custom", "decision"):
         orchestration.write_text(json.dumps(roles | {"preset": mode}))
-        (tmp_path / "decision-seats.json").rename(tmp_path / "held.json")
-        without = list_members(frozenset(), host).model_dump()
-        (tmp_path / "held.json").rename(tmp_path / "decision-seats.json")
-        assert list_members(frozenset(), host).model_dump() == without
-    # Another boss on the mode does not give this one the catalog.
-    orchestration.write_text(json.dumps(roles | {"apps": {"grok": "decision"}}))
-    assert list_members(frozenset(), host).model_dump() == before
-    assert list_members(frozenset(), Host("grok", "env", "grok")).orchestration.custom_seats
-
+        assert list_members(frozenset(), host).orchestration.custom_seats
+    assert not before["orchestration"]["custom_seats"]
     orchestration.write_text(json.dumps(roles | {"preset": "decision"}))
     provider_health.record(
         tmp_path, "pi", "quota", "shared", datetime.now(UTC) + timedelta(hours=1)
@@ -1439,11 +1429,12 @@ def test_custom_seats_replace_the_fixed_catalog_for_the_effective_boss(
     status = result.orchestration
     assert status.enabled and result.orchestration_error is None
     dumped = status.model_dump()
-    # The fixed groups, their scopes and the fixed image seat are not announced.
-    assert "explorer" not in dumped and "worker" not in dumped and not dumped["scopes"]
-    assert status.image_generation is None
-    assert list(status.custom_seats) == ["write-hard", "write-cooling", "read-native", "draw-comic"]
-    drawing = status.custom_seats["draw-comic"]
+    assert "explorer" in dumped and "worker" in dumped and dumped["scopes"]
+    assert list(status.custom_seats) == ["write-hard", "write-cooling", "read-native"]
+    # Every image card is listed by id, the added one as the first.
+    assert list(status.image_generation) == ["image-generator", "s-anime"]
+    assert status.image_generation["s-anime"].role == "二次元"
+    drawing = status.image_generation["image-generator"]
     assert (drawing.kind, drawing.role, drawing.access, drawing.difficulty) == (
         "image",
         "漫画风格",
@@ -1472,20 +1463,25 @@ def test_custom_seats_replace_the_fixed_catalog_for_the_effective_boss(
     assert not list_members(frozenset(), Host("codex", "env")).orchestration.custom_seats
 
 
-def test_decision_seats_file_is_empty_when_missing_and_reported_when_broken(
+def test_seats_file_is_empty_when_missing_and_reported_when_broken(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(AdapterHooks, "is_installed", _installed_cli)
     host = Host("codex", "env", "codex")
-    assert decision_seats_for(host) is None
+    assert task_seats(host) is None
     (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "decision"}))
-    # In the decision mode a missing file is an empty catalog, not an error.
-    assert decision_seats_for(host) == {}
+    # Legacy decision presets do not opt a user into sending briefs externally.
+    (tmp_path / "decision-seats.json").write_text('{"version":1,"decision_provider":"openai"}')
+    assert task_seats(host) == {}
     listed = list_members(frozenset(), host)
     assert listed.orchestration.enabled and listed.orchestration_error is None
     assert listed.orchestration.custom_seats == {}
-    path = tmp_path / "decision-seats.json"
+    assert listed.orchestration.picker == "boss"
+    assert (
+        not (tmp_path / "seats.json").exists() and not (tmp_path / "decision-model.json").exists()
+    )
+    path = tmp_path / "seats.json"
     for content in (
         "{broken",
         json.dumps({"version": 2}),
@@ -1498,15 +1494,15 @@ def test_decision_seats_file_is_empty_when_missing_and_reported_when_broken(
         ),
     ):
         path.write_text(content)
-        with pytest.raises(DecisionSeatsFileError, match="Invalid decision-seats.json"):
-            decision_seats_for(host)
-        assert custom_seats(host) is None
+        with pytest.raises(SeatsFileError, match="Invalid seats.json"):
+            task_seats(host)
+        assert role_seat("anything", host) is None
         listed = list_members(frozenset(), host)
-        assert "Invalid decision-seats.json" in (listed.orchestration_error or "")
+        assert "Invalid seats.json" in (listed.orchestration_error or "")
         assert not listed.orchestration.enabled
         # Fixed seats and review roles keep working while the file is reported.
         assert role_seat("explorer-easy", host) is None
-        with pytest.raises(DecisionSeatsFileError):
+        with pytest.raises(SeatsFileError):
             validate_task_seat("anything", host)
 
 
@@ -1523,29 +1519,22 @@ def test_custom_seat_names_resolve_only_while_effective(
         "image_generation": {"provider": "pi", "model": "img"},
     }
     (tmp_path / "orchestration.json").write_text(json.dumps(roles))
-    _write_decision_seats(tmp_path, [_custom_seat("mine", "grok", "read", effort="low")])
-    with pytest.raises(MemberFileError, match="Unknown task seat: mine"):
+    _write_seats(tmp_path, [_custom_seat("mine", "grok", "read", effort="low")])
+    for preset in ("split", "decision", "custom"):
+        (tmp_path / "orchestration.json").write_text(json.dumps(roles | {"preset": preset}))
         validate_task_seat("mine", host)
-    validate_task_seat("explorer-easy", host)
-    (tmp_path / "orchestration.json").write_text(json.dumps(roles | {"preset": "decision"}))
-    validate_task_seat("mine", host)
-    with pytest.raises(MemberFileError, match="Unknown task seat: gone"):
-        validate_task_seat("gone", host)
-    # The fixed ordinary seats are replaced, not merely hidden.
-    with pytest.raises(MemberFileError, match="not used in the decision-model mode"):
         validate_task_seat("explorer-easy", host)
-    assert role_seat("explorer-easy", host) is None
-    with pytest.raises(MemberFileError, match="replace the fixed catalog"):
-        role_seat("explorer-easy", host, required=True)
-    chosen = role_seat("mine", host, required=True)
-    assert chosen == ReviewSeat(provider="grok", model="shared", effort="low")
-    # The fixed image seat goes like the other fixed seats; image seats are the user's own.
-    with pytest.raises(MemberFileError, match="not used in the decision-model mode"):
-        validate_task_seat("image-generator", host)
-    assert role_seat("image-generator", host) is None
+        with pytest.raises(MemberFileError, match="does not exist"):
+            validate_task_seat("gone", host)
+        # Bindings in the old file are ignored.
+        assert role_seat("explorer-easy", host) is None
+        assert role_seat("image-generator", host) is None
+        assert role_seat("mine", host, required=True) == ReviewSeat(
+            provider="grok", model="shared", effort="low"
+        )
     # Deleting the seat in the App makes the name unknown at once.
-    _write_decision_seats(tmp_path, [])
-    with pytest.raises(MemberFileError, match="Unknown task seat: mine"):
+    _write_seats(tmp_path, [])
+    with pytest.raises(MemberFileError, match="does not exist"):
         validate_task_seat("mine", host)
     assert role_seat("mine", host) is None
 
@@ -1554,7 +1543,7 @@ def test_custom_seat_names_resolve_only_while_effective(
     "orchestration",
     [None, "off", "meetings", "split", "parallel", {"codex": "off"}, {"codex": "split"}],
 )
-def test_custom_seats_need_the_decision_mode_for_the_boss(
+def test_custom_seats_follow_host_dispatch_availability(
     orchestration: str | dict[str, str] | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
@@ -1568,15 +1557,11 @@ def test_custom_seats_need_the_decision_mode_for_the_boss(
         roles["preset"] = orchestration
     if orchestration is not None:
         (tmp_path / "orchestration.json").write_text(json.dumps(roles))
-    before = list_members(frozenset(), host).model_dump()
-    _write_decision_seats(tmp_path, [_custom_seat("mine", "grok", "write")])
-    # The file alone changes nothing, whatever the other content.
-    assert list_members(frozenset(), host).model_dump() == before
-    assert decision_seats_for(host) is None and custom_seats(host) is None
-    with pytest.raises(MemberFileError, match="Unknown task seat: mine"):
-        validate_task_seat("mine", host)
-    assert role_seat("mine", host) is None
-    # In the decision mode for the boss, the same file takes effect.
+    _write_seats(tmp_path, [_custom_seat("mine", "grok", "write")])
+    enabled = orchestration in ("split", "parallel", {"codex": "split"})
+    assert bool(list_members(frozenset(), host).orchestration.custom_seats) == enabled
+    assert bool(role_seat("mine", host)) == enabled
+    # A legacy decision preset enables dispatch as split.
     roles |= {"preset": "off", "effective_apps": {"codex": "decision"}}
     (tmp_path / "orchestration.json").write_text(json.dumps(roles))
     assert list(list_members(frozenset(), host).orchestration.custom_seats) == ["mine"]
@@ -1586,7 +1571,7 @@ def test_custom_seats_need_the_decision_mode_for_the_boss(
 def test_seat_ids_of_the_fixed_catalog_and_auto_are_reserved() -> None:
     for reserved in ("worker-easy", "image-generator", "auto"):
         with pytest.raises(ValidationError, match="reserved"):
-            DecisionSeatsFile.model_validate(
+            SeatsFile.model_validate(
                 {"version": 1, "seats": [_custom_seat(reserved, "grok", "read")]}
             )
 
@@ -1595,23 +1580,37 @@ def test_a_card_is_the_seats_of_one_kind_and_role_one_per_difficulty() -> None:
     def seat(seat_id: str, **extra: Any) -> dict[str, Any]:
         return _custom_seat(seat_id, "grok", "read") | extra
 
-    def file(*seats: dict[str, Any]) -> DecisionSeatsFile:
-        return DecisionSeatsFile.model_validate({"version": 1, "seats": list(seats)})
+    def file(*seats: dict[str, Any]) -> SeatsFile:
+        return SeatsFile.model_validate({"version": 1, "seats": list(seats)})
 
     group = {"kind": "explorer", "role": "通用探索", "description": "读代码和材料"}
-    assert len(file(seat("a", **group), seat("b", **group, difficulty="easy")).seats) == 2
+    assert (
+        len(
+            file(
+                seat("explorer-hard", **group), seat("explorer-easy", **group, difficulty="easy")
+            ).seats
+        )
+        == 2
+    )
     # One seat per difficulty on a card; a group has one role; a group keeps its access.
     with pytest.raises(ValidationError, match="one seat per difficulty"):
-        file(seat("a", **group), seat("b", **group))
+        file(seat("explorer-hard", **group), seat("explorer-easy", **group))
     with pytest.raises(ValidationError, match="has one role"):
-        file(seat("a", **group), seat("b", **group | {"role": "探索"}, difficulty="easy"))
+        file(
+            seat("explorer-hard", **group),
+            seat("explorer-easy", **group | {"role": "探索"}, difficulty="easy"),
+        )
     with pytest.raises(ValidationError, match="read-only by its group"):
-        file(seat("a", **group, access="write"))
+        file(seat("explorer-hard", **group, access="write"))
     # Custom specialties are a card each, whatever their access.
     custom = {"kind": "custom", "description": "x"}
     file(seat("a", **custom, role="x"), seat("b", **custom, role="y", access="write"))
     with pytest.raises(ValidationError, match="kind must be"):
         file(seat("a", kind="gardening"))
+    with pytest.raises(
+        ValidationError, match="older specialty group.*change their kind to 'custom'"
+    ):
+        file(seat("worker-writing-easy", kind="worker_writing"))
     bad_fields: list[dict[str, Any]] = [
         {"description": " "},
         {"description": "x" * 201},
@@ -1624,15 +1623,26 @@ def test_a_card_is_the_seats_of_one_kind_and_role_one_per_difficulty() -> None:
     assert file(seat("a", description="x" * 200)).seats[0].description == "x" * 200
 
 
-def test_image_seats_are_write_only_have_no_difficulty_and_repeat_by_specialty() -> None:
-    def file(*seats: dict[str, Any]) -> DecisionSeatsFile:
-        return DecisionSeatsFile.model_validate({"version": 1, "seats": list(seats)})
+def test_image_seats_are_write_only_without_difficulty_and_named_apart() -> None:
+    def file(*seats: dict[str, Any]) -> SeatsFile:
+        return SeatsFile.model_validate({"version": 1, "seats": list(seats)})
 
-    comic = _image_seat("comic", "grok", "漫画风格")
-    photo = _image_seat("photo", "grok", "写实")
-    assert [seat.difficulty for seat in file(comic, photo).seats] == [None, None]
+    comic = _image_seat("image-generator", "grok", "漫画风格")
+    assert file(comic).seats[0].difficulty is None
+    # Added image cards take random ids, each card its own name; `image-generator` is not needed.
+    anime = _image_seat("s-1a2b3c", "grok", "二次元")
+    assert file(comic, anime).image_ids() == {"image-generator", "s-1a2b3c"}
+    assert file(anime).image_ids() == {"s-1a2b3c"}
     with pytest.raises(ValidationError, match="one seat per difficulty"):
-        file(comic, comic | {"id": "again"})
+        file(comic, anime | {"role": "漫画风格"})
+    with pytest.raises(ValidationError, match="unique"):
+        file(comic, anime | {"id": "image-generator"})
+    for taken in ("auto", "worker-hard", "explorer-easy"):
+        with pytest.raises(ValidationError, match="reserved"):
+            file(anime | {"id": taken})
+    # A custom card still may not take the image card's kept id.
+    with pytest.raises(ValidationError, match="reserved"):
+        file(_custom_seat("image-generator", "grok", "write"))
     with pytest.raises(ValidationError, match="no difficulty"):
         file(comic | {"difficulty": "easy"})
     with pytest.raises(ValidationError, match="no difficulty"):
@@ -1667,10 +1677,10 @@ def test_image_seats_are_write_only_have_no_difficulty_and_repeat_by_specialty()
 def test_decision_seat_text_follows_the_table_the_app_checks_too(text: str, accepted: bool) -> None:
     seat = _custom_seat("s-1", "grok", "write", role=text, description=text)
     if accepted:
-        assert DecisionSeatsFile.model_validate({"version": 1, "seats": [seat]}).seats
+        assert SeatsFile.model_validate({"version": 1, "seats": [seat]}).seats
     else:
         with pytest.raises(ValueError, match="printable characters"):
-            DecisionSeatsFile.model_validate({"version": 1, "seats": [seat]})
+            SeatsFile.model_validate({"version": 1, "seats": [seat]})
 
 
 def test_the_seats_of_one_card_share_one_access() -> None:
@@ -1679,16 +1689,16 @@ def test_the_seats_of_one_card_share_one_access() -> None:
         _custom_seat("s-2", "grok", "write", role="迁移", difficulty="hard"),
     ]
     with pytest.raises(ValueError, match="one access"):
-        DecisionSeatsFile.model_validate({"version": 1, "seats": both})
+        SeatsFile.model_validate({"version": 1, "seats": both})
     both[1]["role"] = "另一张"
-    assert len(DecisionSeatsFile.model_validate({"version": 1, "seats": both}).seats) == 2
+    assert len(SeatsFile.model_validate({"version": 1, "seats": both}).seats) == 2
 
 
 def test_an_image_seat_may_say_null_for_its_difficulty_and_others_may_not() -> None:
-    image = {**_image_seat("s-1", "grok", "写实"), "difficulty": None}
-    assert DecisionSeatsFile.model_validate({"version": 1, "seats": [image]}).seats
+    image = {**_image_seat("image-generator", "grok", "写实"), "difficulty": None}
+    assert SeatsFile.model_validate({"version": 1, "seats": [image]}).seats
     with pytest.raises(ValueError, match="needs a difficulty"):
-        DecisionSeatsFile.model_validate(
+        SeatsFile.model_validate(
             {"version": 1, "seats": [{**_custom_seat("s-2", "grok", "write"), "difficulty": None}]}
         )
 
@@ -1706,14 +1716,12 @@ def test_seat_fallback_duplicates_invalidate_files(
         json.dumps({"version": 1, "seats": {"correctness-reviewer": seat}})
     )
     assert list_members(frozenset(), Host()).review_error is not None
-    (tmp_path / "orchestration.json").write_text(
-        json.dumps({"version": 1, "preset": "split", "worker": {"easy": seat}})
+    write_group_seats(
+        tmp_path / "orchestration.json", {"version": 1, "preset": "split", "worker": {"easy": seat}}
     )
     assert list_members(frozenset(), Host()).orchestration_error is not None
     (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "decision"}))
-    _write_decision_seats(
-        tmp_path, [_custom_seat("own", "grok", "read", fallbacks=seat["fallbacks"])]
-    )
+    _write_seats(tmp_path, [_custom_seat("own", "grok", "read", fallbacks=seat["fallbacks"])])
     assert list_members(frozenset(), Host()).orchestration_error is not None
 
 
@@ -1767,13 +1775,12 @@ def test_decision_random_candidates_flag_and_selection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agentnave import provider_health
-    from agentnave.decision_seats import (
-        DecisionSeatsFileError,
-        random_candidates_enabled,
-        read_decision_seats,
-    )
     from agentnave.members import role_seat
     from agentnave.seat_fallbacks import select
+    from agentnave.seats import (
+        SeatsFileError,
+        read_seats,
+    )
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(AdapterHooks, "is_installed", _installed_cli)
@@ -1788,20 +1795,20 @@ def test_decision_random_candidates_flag_and_selection(
         ],
     )
     (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "decision"}))
-    _write_decision_seats(tmp_path, [seat])
-    assert read_decision_seats() is not None and not random_candidates_enabled(host)
+    _write_seats(tmp_path, [seat])
+    assert read_seats() is not None and not read_seats().random_candidates
     for bad in (1, "true", None):
-        (tmp_path / "decision-seats.json").write_text(
+        (tmp_path / "seats.json").write_text(
             json.dumps({"version": 1, "random_candidates": bad, "seats": [seat]})
         )
-        with pytest.raises(DecisionSeatsFileError):
-            read_decision_seats()
-    (tmp_path / "decision-seats.json").write_text(
+        with pytest.raises(SeatsFileError):
+            read_seats()
+    (tmp_path / "seats.json").write_text(
         json.dumps({"version": 1, "random_candidates": True, "seats": [seat]})
     )
-    assert random_candidates_enabled(host) is True
+    assert read_seats().random_candidates is True
     (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "split"}))
-    assert random_candidates_enabled(host) is False
+    assert read_seats().random_candidates is True
     (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "decision"}))
 
     # list_members stays deterministic even while random_candidates is enabled.
@@ -1918,7 +1925,7 @@ def test_app_files_naming_a_retired_cli_are_read_without_it(
                 "seats": [devin, {"provider": "devin", "fallbacks": [{"provider": "codex"}]}],
             },
         },
-        "decision-seats.json": {
+        "seats.json": {
             "version": 1,
             "seats": [
                 {
@@ -1966,39 +1973,38 @@ def test_app_files_naming_a_retired_cli_are_read_without_it(
     assert list(review_slots.t3) == ["review-main"]
     orchestration = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
     assert orchestration is not None
-    assert orchestration.explorer == {} and orchestration.image_generation is None
+    assert "explorer" not in orchestration.model_dump()
     assert orchestration.meeting is not None
     assert orchestration.meeting.seats[0] is None
     assert orchestration.meeting.seats[1] is not None
     assert orchestration.meeting.seats[1].provider == "codex"
     assert orchestration.meeting.seats[1].fallbacks == []
-    decision = _read_app_file("decision-seats.json", DecisionSeatsFile, DecisionSeatsFileError)
+    decision = _read_app_file("seats.json", SeatsFile, SeatsFileError)
     assert decision is not None and [(s.id, s.provider) for s in decision.seats] == [
         ("scout", "claude")
     ]
 
 
-def test_a_removed_decision_source_reads_with_its_seats_and_refuses_decision_calls(
+def test_a_removed_decision_source_refuses_decision_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
-    (tmp_path / "decision-seats.json").write_text(
+    (tmp_path / "decision-model.json").write_text(
         json.dumps(
             {
                 "version": 1,
                 "decision_provider": "ollama",
                 "decision_model": "qwen3:0.6b",
                 "decision_base_url": "http://127.0.0.1:11434",
-                "seats": [_custom_seat("writer", "claude", "write")],
             }
         )
     )
     from agentnave.decision_engine import decision_config
     from agentnave.decision_model import DecisionError
 
-    decision = _read_app_file("decision-seats.json", DecisionSeatsFile, DecisionSeatsFileError)
+    decision = _read_app_file("decision-model.json", DecisionModelFile, MemberFileError)
     assert decision is not None and decision.decision_provider == "ollama"
-    assert [seat.id for seat in decision.seats] == ["writer"]
+
     with pytest.raises(DecisionError) as refused:
         decision_config(decision)
     assert refused.value.code == "config_error" and "removed" in refused.value.message
@@ -2293,7 +2299,7 @@ def test_t3_bosses_select_which_hosts_run_t3_orchestration(
 
     # No saved choice: follows the orchestration page, so only a boss that is not off.
     configure("decision", None)
-    assert t3_host_mode(codex) == "decision"
+    assert t3_host_mode(codex) == "split"
     assert effective_t3_seats(codex) is not None
     configure("off", None)
     assert t3_host_mode(codex) is None
@@ -2687,35 +2693,54 @@ def test_t3_quota_stops_only_the_models_each_full_window_covers(
     assert not any(exhausted_windows(driver, limits, model, now) for model in free)
 
 
-def test_decision_seats_multi_provider_defaults_and_validation() -> None:
+def test_a_decision_model_left_in_the_old_file_is_not_replaced_by_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    assert read_decision_model() is None
+    old = tmp_path / "decision-seats.json"
+    # An old file without a decision model leaves the new user's default in place.
+    old.write_text(json.dumps({"version": 1, "seats": []}))
+    assert read_decision_model() is None
+    # A source this version could not carry over is not silently swapped for the default.
+    for content in (json.dumps({"version": 1, "decision_provider": "ollama"}), "{broken"):
+        old.write_text(content)
+        with pytest.raises(DecisionModelFileError, match="decision-seats.json"):
+            read_decision_model()
+    (tmp_path / "decision-model.json").write_text(json.dumps({"version": 1}))
+    document = read_decision_model()
+    assert document is not None and document.decision_provider == "gemini"
+
+
+def test_decision_model_multi_provider_defaults_and_validation() -> None:
     # A document naming no source defaults to gemini / gemini-decision-2 / None.
-    legacy = DecisionSeatsFile.model_validate({"version": 1})
+    legacy = DecisionModelFile.model_validate({"version": 1})
     assert legacy.decision_provider == "gemini"
     assert legacy.decision_model == "gemini-decision-2"
     assert legacy.decision_base_url is None
 
     # Fixed providers accept omitted or exact model (trimmed) and reject non-empty base URLs.
-    openai = DecisionSeatsFile.model_validate({"version": 1, "decision_provider": "openai"})
+    openai = DecisionModelFile.model_validate({"version": 1, "decision_provider": "openai"})
     assert openai.decision_model == "gpt-6-luna" and openai.decision_base_url is None
-    gemini_empty_url = DecisionSeatsFile.model_validate(
+    gemini_empty_url = DecisionModelFile.model_validate(
         {"version": 1, "decision_model": "  gemini-decision-1 ", "decision_base_url": ""}
     )
     assert gemini_empty_url.decision_model == "gemini-decision-1"
     assert gemini_empty_url.decision_base_url is None
     # Gemini takes any model id, so a newer Decisions model needs no release.
-    gemini_other = DecisionSeatsFile.model_validate(
+    gemini_other = DecisionModelFile.model_validate(
         {"version": 1, "decision_model": "gemini-decision-3"}
     )
     assert gemini_other.decision_model == "gemini-decision-3"
 
     # TypeSafe and OpenRouter provide defaults and allow visible ASCII model IDs up to 200 chars.
-    ts = DecisionSeatsFile.model_validate({"version": 1, "decision_provider": "typesafe"})
+    ts = DecisionModelFile.model_validate({"version": 1, "decision_provider": "typesafe"})
     assert ts.decision_model == "jev-1.14.0"
-    or_doc = DecisionSeatsFile.model_validate({"version": 1, "decision_provider": "openrouter"})
+    or_doc = DecisionModelFile.model_validate({"version": 1, "decision_provider": "openrouter"})
     assert or_doc.decision_model == "liquid/d1.2-ultra"
     custom_id = "m" * 200
     assert (
-        DecisionSeatsFile.model_validate(
+        DecisionModelFile.model_validate(
             {"version": 1, "decision_provider": "openrouter", "decision_model": f" {custom_id} "}
         ).decision_model
         == custom_id
@@ -2723,7 +2748,7 @@ def test_decision_seats_multi_provider_defaults_and_validation() -> None:
 
     # A custom address is trimmed of trailing slashes.
     assert (
-        DecisionSeatsFile.model_validate(
+        DecisionModelFile.model_validate(
             {
                 "version": 1,
                 "decision_provider": "custom",
@@ -2734,7 +2759,7 @@ def test_decision_seats_multi_provider_defaults_and_validation() -> None:
         == "http://LOCALHOST:9000"
     )
     assert (
-        DecisionSeatsFile.model_validate(
+        DecisionModelFile.model_validate(
             {
                 "version": 1,
                 "decision_provider": "custom",
@@ -2770,7 +2795,7 @@ def test_decision_seats_multi_provider_defaults_and_validation() -> None:
     ]
     for case in invalid_cases:
         with pytest.raises(ValidationError):
-            DecisionSeatsFile.model_validate({"version": 1, **case})
+            DecisionModelFile.model_validate({"version": 1, **case})
 
 
 @pytest.mark.parametrize(
@@ -2806,10 +2831,10 @@ def test_decision_base_url_security_boundaries(url: str, accepted: bool) -> None
         "decision_base_url": url,
     }
     if accepted:
-        assert DecisionSeatsFile.model_validate(payload).decision_base_url == url.rstrip("/")
+        assert DecisionModelFile.model_validate(payload).decision_base_url == url.rstrip("/")
     else:
         with pytest.raises(ValidationError):
-            DecisionSeatsFile.model_validate(payload)
+            DecisionModelFile.model_validate(payload)
 
 
 def test_review_replacements_image_seat_and_listings_distinguish_claude_accounts(
@@ -2818,7 +2843,6 @@ def test_review_replacements_image_seat_and_listings_distinguish_claude_accounts
     from datetime import UTC, datetime, timedelta
 
     from agentnave import account_limits, provider_health
-    from agentnave.orchestration_roles import OrchestrationFile
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
@@ -2886,15 +2910,14 @@ def test_review_replacements_image_seat_and_listings_distinguish_claude_accounts
     # Default Claude host excludes its own default account, but lists a1/a2 as full-mode members
     # and offers a1 as a same-model replacement when the host's own account is skipped/excluded.
     host = Host("claude", "env")
-    (tmp_path / "orchestration.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "preset": "off",
-                "host_cli": {"claude": "skip"},
-                "image_generation": {"provider": "claude", "account": "a1", "model": "opus"},
-            }
-        )
+    write_group_seats(
+        tmp_path / "orchestration.json",
+        {
+            "version": 1,
+            "preset": "off",
+            "host_cli": {"claude": "skip"},
+            "image_generation": {"provider": "claude", "account": "a1", "model": "opus"},
+        },
     )
     listed = list_members(frozenset({"claude"}), host)
     claude_members = {m.account: m.modes for m in listed.members if m.provider == "claude"}
@@ -2932,22 +2955,16 @@ def test_review_replacements_image_seat_and_listings_distinguish_claude_accounts
     assert by_id["a2"].available is None and by_id["a2"].reason is None
 
     # Image seat visibility checks is_host_account per choice.
-    orch_a1 = OrchestrationFile.model_validate(
-        {
-            "version": 1,
-            "image_generation": {"provider": "claude", "account": "a1", "model": "opus"},
-        }
-    )
-    orch_default = OrchestrationFile.model_validate(
-        {"version": 1, "image_generation": {"provider": "claude", "model": "opus"}}
-    )
-    assert orch_a1.image_seat(host) is not None
-    assert orch_default.image_seat(host) is None
+    image = _image_seat("image-generator", "claude", "生图")
+    orch_a1 = SeatsFile.model_validate({"version": 1, "seats": [image | {"account": "a1"}]})
+    orch_default = SeatsFile.model_validate({"version": 1, "seats": [image]})
+    assert orch_a1.visible(host).get("image-generator") is not None
+    assert orch_default.visible(host).get("image-generator") is None
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(a1_dir))
-    assert orch_a1.image_seat(host) is None
-    assert orch_default.image_seat(host) is None
+    assert orch_a1.visible(host).get("image-generator") is None
+    assert orch_default.visible(host).get("image-generator") is None
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(a2_dir))
-    assert orch_a1.image_seat(host) is not None
+    assert orch_a1.visible(host).get("image-generator") is not None
 
 
 def test_recommend_describe_and_payload_include_provider_and_account(
@@ -2975,6 +2992,7 @@ def test_recommend_describe_and_payload_include_provider_and_account(
         )
     )
     seat = CustomSeatStatus(
+        id="s-1",
         provider="claude",
         model="opus",
         account="a1",
@@ -3316,7 +3334,6 @@ def test_review_slots_catalog_derivation_precedence_and_reserved_ids(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agentnave import t3
-    from agentnave.decision_seats import read_decision_seats
     from agentnave.review_slots import (
         LEGACY_REVIEW_ROLES,
         REVIEW_SLOTS,
@@ -3325,6 +3342,7 @@ def test_review_slots_catalog_derivation_precedence_and_reserved_ids(
         resolve_t3_slots,
         review_seats_catalog,
     )
+    from agentnave.seats import read_seats
     from agentnave.t3_seats import T3SeatsFileError, effective_t3_seats
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
@@ -3452,11 +3470,11 @@ def test_review_slots_catalog_derivation_precedence_and_reserved_ids(
     )
     assert effective_t3_seats(codex) is None
 
-    # Both decision-seats.json and t3-seats.json forbid the 3 new slot IDs and 9 legacy role names.
+    # Both seats.json and t3-seats.json forbid the 3 new slot IDs and 9 legacy role names.
     for reserved in (*REVIEW_SLOTS, *sorted(LEGACY_REVIEW_ROLES)):
-        _write_decision_seats(tmp_path, [_custom_seat(reserved, "grok", "read")])
-        with pytest.raises(DecisionSeatsFileError, match="reserved"):
-            read_decision_seats()
+        _write_seats(tmp_path, [_custom_seat(reserved, "grok", "read")])
+        with pytest.raises(SeatsFileError, match="reserved"):
+            read_seats()
         with pytest.raises(ValidationError, match="reserved"):
             T3SeatsFile.model_validate({"version": 1, "seats": [_t3_seat_dict(reserved)]})
 
@@ -3631,7 +3649,7 @@ async def test_one_seat_selection_reads_each_app_file_once_and_keeps_nothing(
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(AdapterHooks, "is_installed", _installed_cli)
     (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "decision"}))
-    _write_decision_seats(
+    _write_seats(
         tmp_path,
         [
             _custom_seat("write-a", "grok", "write"),
@@ -3665,9 +3683,9 @@ async def test_one_seat_selection_reads_each_app_file_once_and_keeps_nothing(
     assert reads and max(reads.values()) == 1, reads
     # Nothing outlives the request: the next one reads the files again and sees the change.
     reads.clear()
-    _write_decision_seats(tmp_path, [_custom_seat("read-new", "grok", "read")])
+    _write_seats(tmp_path, [_custom_seat("read-new", "grok", "read")])
     assert (await recommend("read the logs", "read", host, frozenset())).seat == "read-new"
-    assert reads["decision-seats.json"] == 1
+    assert reads["seats.json"] == 1
 
 
 def test_legacy_antigravity_agent_in_members_json_is_dropped_without_breaking_explicit_reject(

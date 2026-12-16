@@ -175,10 +175,9 @@ def _setup_data_env(
     (data_dir / "orchestration.json").write_text(
         json.dumps({"version": 1, "preset": orchestration_preset}), encoding="utf-8"
     )
-    if seats is not None:
-        (data_dir / "decision-seats.json").write_text(
-            json.dumps({"version": 1, "seats": seats}), encoding="utf-8"
-        )
+    (data_dir / "seats.json").write_text(
+        json.dumps({"version": 1, "picker": "decision", "seats": seats or []})
+    )
     (data_dir / "decision-keys.json").write_text(
         json.dumps({"version": 1, "keys": {"gemini": "fake-key"}}), encoding="utf-8"
     )
@@ -418,7 +417,7 @@ async def test_non_t3_discovery_recommend_and_start_agent_direct_specialist_flow
         seats=[
             {
                 "id": "writer-easy",
-                "kind": "worker",
+                "kind": "custom",
                 "role": "通用实现",
                 "description": "常规代码修改",
                 "access": "write",
@@ -565,7 +564,7 @@ async def test_queued_continuation_reverifies_skills_and_blocks_when_missing(
         seats=[
             {
                 "id": "read-seat",
-                "kind": "explorer",
+                "kind": "custom",
                 "role": "代码侦察",
                 "description": "只读分析",
                 "access": "read",
@@ -649,7 +648,7 @@ async def test_non_t3_blocked_specialist_decision_failure_and_mixed_batch_isolat
         seats=[
             {
                 "id": "writer-easy",
-                "kind": "worker",
+                "kind": "custom",
                 "role": "通用实现",
                 "description": "写代码",
                 "access": "write",
@@ -699,7 +698,7 @@ async def test_non_t3_blocked_specialist_decision_failure_and_mixed_batch_isolat
         seats=[
             {
                 "id": "writer-easy",
-                "kind": "worker",
+                "kind": "custom",
                 "role": "通用实现",
                 "description": "写代码",
                 "access": "write",
@@ -778,7 +777,7 @@ def _sample_t3_doc() -> T3SeatsFile:
 async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Pure T3: NO decision-seats.json and orchestration.json is "off" (zero local AGN seats!).
+    # Pure T3: NO seats.json and orchestration.json is "off" (zero local AGN seats!).
     _setup_data_env(
         tmp_path,
         monkeypatch,
@@ -808,7 +807,6 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
     res = await recommend_t3_seats(
         [T3RecommendTask(task="做一条宣传片", access="write")],
         doc,
-        mode="decision",
         probe_instance=probe,
         read_models=read_models,
         host="claude",
@@ -825,7 +823,6 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
     remote_res = await recommend_t3_seats(
         [T3RecommendTask(task="远端修 bug", access="write", remote=True)],
         doc,
-        mode="decision",
         probe_instance=probe,
         read_models=read_models,
         host="claude",
@@ -841,7 +838,6 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
         await recommend_t3_seats(
             [T3RecommendTask(task="远端做视频", access="write", bot="video", remote=True)],
             doc,
-            mode="decision",
             probe_instance=probe,
             read_models=read_models,
             host="claude",
@@ -850,6 +846,7 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("t3_main_parent")
 async def test_t3_mixed_batch_same_host_exemption_and_start_bot_reverification(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -866,7 +863,7 @@ async def test_t3_mixed_batch_same_host_exemption_and_start_bot_reverification(
         seats=[
             {
                 "id": "agn-writer",
-                "kind": "worker",
+                "kind": "custom",
                 "role": "本机实现",
                 "description": "本机 Claude 干净环境",
                 "access": "write",
@@ -1037,7 +1034,7 @@ async def test_effort_omitted_when_unset_and_passed_when_configured_in_argv(
         seats=[
             {
                 "id": "w-no-effort",
-                "kind": "worker",
+                "kind": "custom",
                 "role": "通用实现",
                 "description": "不填 effort",
                 "access": "write",
@@ -1047,7 +1044,7 @@ async def test_effort_omitted_when_unset_and_passed_when_configured_in_argv(
             },
             {
                 "id": "w-high-effort",
-                "kind": "worker",
+                "kind": "custom",
                 "role": "通用实现",
                 "description": "显式 high effort",
                 "access": "write",
@@ -1159,7 +1156,7 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_read_seat_write_guard(
         seats=[
             {
                 "id": "r-only",
-                "kind": "explorer",
+                "kind": "custom",
                 "role": "只读侦察",
                 "description": "只读分析",
                 "access": "read",
@@ -1169,7 +1166,7 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_read_seat_write_guard(
             },
             {
                 "id": "w-seat",
-                "kind": "worker",
+                "kind": "custom",
                 "role": "可写实现",
                 "description": "写代码",
                 "access": "write",
@@ -1301,6 +1298,7 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_read_seat_write_guard(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("t3_main_parent")
 async def test_tool_descriptions_reflect_specialist_fields(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1331,6 +1329,7 @@ async def test_tool_descriptions_reflect_specialist_fields(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("t3_main_parent")
 async def test_review_fixes_batch_legacy_same_host_skip_and_t3_image_exemption(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1357,7 +1356,7 @@ async def test_review_fixes_batch_legacy_same_host_skip_and_t3_image_exemption(
         seats=[
             {
                 "id": "w-seat",
-                "kind": "worker",
+                "kind": "custom",
                 "role": "通用实现",
                 "description": "写代码",
                 "access": "write",
@@ -1411,7 +1410,7 @@ async def test_review_fixes_batch_legacy_same_host_skip_and_t3_image_exemption(
         bots=[{"id": "artist", "name": "插画师", "description": "生成宣传插画"}],
         seats=[
             {
-                "id": "art-img",
+                "id": "image-generator",
                 "kind": "image",
                 "role": "插画",
                 "description": "生图",
@@ -1441,7 +1440,7 @@ async def test_review_fixes_batch_legacy_same_host_skip_and_t3_image_exemption(
                         "task": "画一张封面图",
                         "access": "write",
                         "bot": "artist",
-                        "seat": "art-img",
+                        "seat": "image-generator",
                     }
                 ]
             },
@@ -1449,7 +1448,7 @@ async def test_review_fixes_batch_legacy_same_host_skip_and_t3_image_exemption(
         assert not t3_img_rec.is_error
         img_item = _payload(t3_img_rec.structured_content)["results"][0]
         assert img_item["status"] == "selected"
-        assert img_item["start_bot"]["seat"] == "art-img"
+        assert img_item["start_bot"]["seat"] == "image-generator"
         assert img_item["start_bot"]["provider"] == "claude"
 
         img_start = await client.call_tool(
@@ -1463,10 +1462,11 @@ async def test_review_fixes_batch_legacy_same_host_skip_and_t3_image_exemption(
             },
         )
         assert not img_start.is_error
-        assert _payload(img_start.structured_content)["seat"] == "art-img"
+        assert _payload(img_start.structured_content)["seat"] == "image-generator"
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("t3_main_parent")
 async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exemptions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1515,7 +1515,7 @@ async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exempti
         seats=[
             {
                 "id": "w-other",
-                "kind": "worker",
+                "kind": "custom",
                 "role": "通用实现",
                 "description": "跨原账号 Claude 席位",
                 "access": "write",
@@ -1710,7 +1710,7 @@ async def test_resume_rechecks_original_seat_access_when_seat_omitted(
         seats=[
             {
                 "id": "r-seat",
-                "kind": "explorer",
+                "kind": "custom",
                 "role": "只读排查",
                 "description": "只读分析",
                 "access": "read",
@@ -1775,10 +1775,10 @@ async def test_resume_rechecks_original_seat_access_when_seat_omitted(
 
 
 @pytest.mark.asyncio
-async def test_local_seat_discovery_deduplicates_decision_and_orchestration_in_lookup_order(
+async def test_local_seat_discovery_uses_shared_catalog_in_file_order(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """S1/S-2: off/T3 local seat discovery falls through decision-seats -> orchestration with dedup."""
+    """S1/S-2: off/T3 local seat discovery includes enabled groups and custom cards."""
     from agentnave.bot_seats import list_specialist_local_seats
 
     _install_fake_claude(tmp_path, monkeypatch)
@@ -1791,7 +1791,7 @@ async def test_local_seat_discovery_deduplicates_decision_and_orchestration_in_l
         seats=[
             {
                 "id": "r-only",
-                "kind": "explorer",
+                "kind": "custom",
                 "role": "只读席位",
                 "description": "只读",
                 "access": "read",
@@ -1802,20 +1802,19 @@ async def test_local_seat_discovery_deduplicates_decision_and_orchestration_in_l
         ],
         orchestration_preset="off",
     )
-    (data_dir / "orchestration.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "preset": "off",
-                "worker": {
-                    "easy": {"provider": "claude", "model": "sonnet"},
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    # 1) decision-seats only has read seat -> write discovery still finds orchestration worker-easy.
+    worker = {
+        "id": "worker-easy",
+        "kind": "worker",
+        "role": "通用执行",
+        "description": "写代码",
+        "access": "write",
+        "difficulty": "easy",
+        "provider": "claude",
+        "model": "sonnet",
+    }
+    catalog = json.loads((data_dir / "seats.json").read_text())
+    catalog["seats"].append(worker)
+    (data_dir / "seats.json").write_text(json.dumps(catalog))
     usable, _unusable = list_specialist_local_seats(
         host, frozenset(), access="write", root=data_dir
     )
@@ -1837,22 +1836,23 @@ async def test_local_seat_discovery_deduplicates_decision_and_orchestration_in_l
         )
         assert not ok.is_error, ok.content
 
-    # 2) When decision-seats also has a custom write seat, discovery preserves decision -> orchestration order.
-    (data_dir / "decision-seats.json").write_text(
+    # 2) Discovery follows card order.
+    (data_dir / "seats.json").write_text(
         json.dumps(
             {
                 "version": 1,
                 "seats": [
                     {
                         "id": "custom-w",
-                        "kind": "worker",
+                        "kind": "custom",
                         "role": "自定义可写",
                         "description": "自定义可写席位",
                         "access": "write",
                         "difficulty": "easy",
                         "provider": "claude",
                         "model": "sonnet",
-                    }
+                    },
+                    worker,
                 ],
             }
         ),
@@ -1878,7 +1878,7 @@ async def test_auto_matched_specialist_rejects_unhonorable_explicit_fields(
         seats=[
             {
                 "id": "w-seat",
-                "kind": "worker",
+                "kind": "custom",
                 "role": "可写实现",
                 "description": "写代码",
                 "access": "write",
@@ -1974,7 +1974,7 @@ async def test_batch_auto_matched_specialist_falls_back_on_same_seat_without_rer
         seats=[
             {
                 "id": "w-seat",
-                "kind": "explorer",
+                "kind": "custom",
                 "role": "只读排查",
                 "description": "排查分析",
                 "access": "read",
@@ -2123,7 +2123,7 @@ def _setup_d2_two_account_specialist_env(
         seats=[
             {
                 "id": "w-seat",
-                "kind": "worker" if seat_access == "write" else "explorer",
+                "kind": "custom",
                 "role": "执行" if seat_access == "write" else "只读排查",
                 "description": "通用任务",
                 "access": seat_access,

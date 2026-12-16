@@ -1,7 +1,7 @@
 """App-owned T3 Code seat catalog (`t3-seats.json`, ADR-0121).
 
-Separate from `decision-seats.json` and `review.json`: T3 orchestration follows the host's
-orchestration preset (split/parallel, decision, custom) for the bosses the App selected in
+Separate from `seats.json` and `review.json`: T3 orchestration follows the host's
+orchestration preset (split/parallel, custom) for the bosses the App selected in
 `bosses`, and applies to T3 Code main and child connections alike for byte-identical MCP
 discovery (child threads remain hard-refused at tool-call entry), never affecting non-T3
 connections. A selected boss whose preset is off dispatches like split inside T3 only; meetings
@@ -46,7 +46,7 @@ from agentnave.review_slots import (
 from agentnave.t3 import current_t3_mode
 
 T3_SEATS_FILE = "t3-seats.json"
-type T3OrchestrationMode = Literal["split", "decision", "custom"]
+type T3OrchestrationMode = Literal["split", "custom"]
 # The CLIs T3 orchestration can be on for: supported by both T3 Code and AgentNave and recognised
 # inside T3 (claudeAgent, codex, antigravity, acpRegistry's CodeBuddy, pi); mirrored by `T3_BOSSES`
 # in apps/tray/src/rules.rs. Grok was listed before; a saved choice may still name it and it is
@@ -73,7 +73,8 @@ class T3SeatsFile(StrictModel):
 
     version: int = Field(ge=1, le=1)
     enabled: bool = False
-    random_candidates: bool = False
+    # Accepted only for older tray files. The shared catalog controls randomization.
+    random_candidates: object = Field(default=None, exclude=True)
     # None: follow the orchestration page (every supported CLI with any row that is not off).
     bosses: list[T3Boss | LegacyT3Boss] | None = None
     seats: list[T3Seat] = Field(default_factory=list[T3Seat], max_length=255)
@@ -147,7 +148,7 @@ def _preset_mode(general: str | None) -> T3OrchestrationMode | None:
     """The T3 mode a preset has by itself ('parallel' -> 'split'); off and meetings have none."""
     if general in ("split", "parallel"):
         return "split"
-    if general in ("decision", "custom"):
+    if general == "custom":
         return general
     return None
 
@@ -190,13 +191,13 @@ def effective_t3_seats(host: Host) -> T3SeatsFile | None:
     Both main and child threads resolve the same catalog so MCP discovery stays byte-identical
     across shared host caches; child threads remain hard-refused at tool-call entry. Non-T3
     connections, unselected bosses, and meetings/unreadable modes never touch t3-seats.json. A
-    broken file on a split/decision/custom T3 connection raises T3SeatsFileError; for an off boss
+    broken file on a split/custom T3 connection raises T3SeatsFileError; for an off boss
     it reads as not selected.
     """
     if current_t3_mode(host) not in ("main", "child"):
         return None
     general = _orchestration_state(host)[0]
-    if general not in ("off", "split", "parallel", "decision", "custom"):
+    if general != "off" and _preset_mode(general) is None:
         return None
     try:
         document = read_t3_seats()

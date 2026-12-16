@@ -10,7 +10,7 @@
 ## 开启编排
 
 - 开启指 `list_members` 的 `orchestration.enabled=true`，「只开会」档为 `false`，按未开启处理。服务不再提供普通任务候选池，也不借用其场景默认值（关闭编排后恢复保留的普通任务配置）；会议仍独立配置。用户未点名 CLI 时传 `seat`（另写 `role` 说明职责）或评审 `role`。
-- 产品提供通用探索、通用执行，以及界面制作、写作、网页调研、社交平台调研、办公文件制作五个专项；工具 schema 给出当前启用的 `seat` 名称。专项某档未绑定时不继承通用身份，按主文件「选组」兜底；专项分简单、困难两档，可加中等档，各档也可以共用同一个模型。
+- 固定分组只有通用探索和通用执行。界面制作、写作、网页调研等预设添加后都是自定义工位，按 `list_members.orchestration.custom_seats` 返回的 ID、职责、读写类型和难度选用。
 - 用户点名的 CLI 已启用、却没有绑定它的工位或评审 `role` 时，仍可私聊（宿主同类 CLI 能否启动取决于 App 的 boss 设置），但不会补 task 默认模型（`members` 只剩 `discussion` 行）：直接派；需要挑具体模型时 `list_members(provider=...)` 看该 CLI 的模型行，有 `model="*"` 行（摘要里为 `any_model`）时可省略 `model` 或传未列出的具体模型名（不填字面量 `*`），否则从列出的模型里选一个写进 `provider_options.model`。行上的 `default` 是会议默认，`effort` 和 `options` 也按会议显示，都不当作 task 默认，也不照搬。没有可用模型时报告缺项，不自行扩大名单或换 CLI。
 
 ## 用户点名参数
@@ -21,7 +21,7 @@
 
 ## 工位不可用与冷却
 
-- 工位 `available` 省略即可用。新派发默认由服务按主选和备选顺位取第一个可用（「决策模型」档开启同档候选随机选时，自定义任务工位改为在当前可用候选中随机挑一个，优先避开本服务进程里该工位当前运行中的模型，见 [决策模型档](decision.md)），只在启动前挑选，任务启动后才失败的不重试；`available=false` 只在全部顺位都不可用时出现。派发被拒绝、因 CLI 未安装启动失败或全部顺位不可用时，按主文件「CLI 与模型」用 `reason` 和 `replacement` 处理。`list_members` 始终确定性展示首个可用顺位：生效的是备选时工位带 `fallback_position`，`fallbacks` 列出用户配置的全部备选及各自的 `available` 和 `reason`。
+- 工位 `available` 省略即可用。新派发默认由服务按主选和备选顺位取第一个可用（开启同档随机时，分组与自建工位改为在当前可用候选中随机挑一个，优先避开本服务进程里该工位当前运行中的模型，见 [决策模型选位](decision.md)），只在启动前挑选，任务启动后才失败的不重试；`available=false` 只在全部顺位都不可用时出现。派发被拒绝、因 CLI 未安装启动失败或全部顺位不可用时，按主文件「CLI 与模型」用 `reason` 和 `replacement` 处理。`list_members` 始终确定性展示首个可用顺位：生效的是备选时工位带 `fallback_position`，`fallbacks` 列出用户配置的全部备选及各自的 `available` 和 `reason`。
 - CLI 或模型在冷却时该顺位不可用，同额度组的模型一起冷却：认证冷却持续到解除，配额按重置时间冷却（最长 8 天，取不到时冷却 1 小时），计费冷却 30 分钟。
 - 用户可在 App 解除冷却；仅当用户在当前对话明确要求解除时，调 `clear_provider_cooldown(provider=..., model=..., account=...)`，省略 `model` 解除该账号全部冷却；每个账号独立冷却，具名账号用 `list_members` 的 `accounts` 里的 id 指定，省略 `account` 只作用于默认账号。
 

@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from typing import Any, cast, get_args
+from typing import Any, cast
 
 from agentnave.models import RETIRED_PROVIDERS
-from agentnave.orchestration_roles import OrchestrationGroup
 
 _SEAT_FIELDS = ("provider", "model", "effort", "account")
 
@@ -79,15 +78,6 @@ def _review_slots(document: dict[str, Any]) -> None:
 
 
 def _orchestration(document: dict[str, Any]) -> None:
-    for group in get_args(OrchestrationGroup.__value__):
-        if group in document:
-            document[group] = _seat_map(document[group])
-    if "image_generation" in document:
-        seat = _seat(document["image_generation"])
-        if seat is None:
-            del document["image_generation"]
-        else:
-            document["image_generation"] = seat
     meeting = document.get("meeting")
     if isinstance(meeting, dict):
         meeting_dict = cast(dict[str, object], meeting)
@@ -96,7 +86,7 @@ def _orchestration(document: dict[str, Any]) -> None:
             meeting_dict["seats"] = [_seat(seat) for seat in cast(list[object], seats)]
 
 
-def _decision_seats(document: dict[str, Any]) -> None:
+def _seats(document: dict[str, Any]) -> None:
     seats = document.get("seats")
     if isinstance(seats, list):
         kept = [_seat(seat) for seat in cast(list[object], seats)]
@@ -109,7 +99,7 @@ _FILES: dict[str, Callable[[dict[str, Any]], None]] = {
     "review.json": _review,
     "review-slots.json": _review_slots,
     "orchestration.json": _orchestration,
-    "decision-seats.json": _decision_seats,
+    "seats.json": _seats,
 }
 
 

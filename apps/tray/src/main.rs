@@ -11,7 +11,7 @@ mod config_paths;
 mod data;
 mod data_files;
 mod db;
-mod decision_seats;
+mod decision_model;
 mod detect;
 mod dream;
 mod endpoint;
@@ -38,6 +38,7 @@ mod review_slots;
 mod rules;
 mod scores;
 mod seat_picks;
+mod seats;
 mod settings;
 mod stage;
 mod storage;
@@ -383,6 +384,8 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     // Before any Bot page or room reads a Bot home (ADR-0152); the preview never moves real data.
     let home = dirs::home_dir().unwrap_or_default();
     let mut memory_watcher = memory::Watcher::new(reader.root(), &home);
+    // Before any rules or seat reads: the first run of the seat table (ADR-0155).
+    seats::prepare(reader.root());
     if !PREVIEW {
         memory::ensure_initialized(reader.root(), &home);
         bots::roots::run(reader.root());
@@ -645,7 +648,7 @@ mod tests {
         for (method, path) in [
             ("POST", "/app/uninstall"),
             ("POST", "/app/members"),
-            ("POST", "/app/decision-seats"),
+            ("POST", "/app/seats"),
             ("POST", "/app/decision-key"),
             ("POST", "/app/t3-seats"),
             ("POST", "/app/review-slots"),

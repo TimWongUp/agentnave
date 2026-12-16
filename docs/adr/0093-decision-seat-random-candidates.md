@@ -1,6 +1,7 @@
 # ADR-0093：「决策模型」档自定义任务工位支持同档可用候选随机选
 
 - 状态：部分修订
+- 由 [ADR-0155](0155-decision-model-in-front-and-one-seat-catalog.md) 修订：「同档随机」改为一个全局开关，统一工位表与 T3 工位表都听它的，两种选法下都生效。
 - 随机避重的在用候选按 `(provider, account, model)` 追踪，由 [ADR-0108](0108-multi-account-isolation.md) 修订。
 - 回执 `seat_fallback` 增加自描述 `note` 字段，由 [ADR-0107](0107-specialist-scope-closing-and-fallback-note.md) 补充。
 - 日期：2026-11-14

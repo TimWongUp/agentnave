@@ -1,6 +1,7 @@
 # ADR-0087：新增「决策模型」档：服务请决策模型在用户自定义的工位里选，派发仍由 boss 发起
 
 - 状态：部分修订
+- 由 [ADR-0155](0155-decision-model-in-front-and-one-seat-catalog.md) 修订：「决策模型」从档位改为全局开关「谁来挑工位」的一个选项，自建工位并入统一工位表。
 - 由 [ADR-0153](0153-specialist-identity-and-execution.md) 第三期修订：决策模型在一次判断中同时考虑合法普通工位与已配置的专业员工（发现阶段仅提供员工 `id`、名称与职责，即使缺可用本机工位也保留简介供匹配并在命中后报告阻塞）；非 T3 `start_agent` 命中员工后直接进入与 `start_bot` 共用的专业执行路径，判断失败或员工阻塞绝不冒充无匹配回落普通路径。
 - 由 [ADR-0150](0150-seat-pick-records-and-quota-aware-candidates.md) 修订：候选可用性除冷却、账号并发上限外，再看托盘写的 `quota.json`；每次选位记一行到数据根 `seat-picks/`。
 - 候选可用性由 [ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md) 补充：选择跳过宿主同类时，只配同类顺位的工位不进候选；配额冷却按额度组判断。

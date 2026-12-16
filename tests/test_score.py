@@ -1021,7 +1021,7 @@ async def test_score_rejects_url_and_unsupported_modality_without_switching(
     img.write_bytes(PNG_BYTES)
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    (data_dir / "decision-seats.json").write_text(
+    (data_dir / "decision-model.json").write_text(
         json.dumps(
             {
                 "version": 1,
@@ -1994,8 +1994,8 @@ async def test_score_default_source_precedence_and_no_fallback_on_missing_key(
 ) -> None:
     data_dir = Path(os.environ["AGENTNAVE_DATA_DIR"])
     data_dir.mkdir(parents=True, exist_ok=True)
-    # Decision model in decision-seats.json is typesafe; keys exist only for gemini and typesafe.
-    (data_dir / "decision-seats.json").write_text(
+    # Decision model in decision-model.json is typesafe; keys exist only for gemini and typesafe.
+    (data_dir / "decision-model.json").write_text(
         json.dumps({"version": 1, "decision_provider": "typesafe", "decision_model": "jev-latest"}),
         encoding="utf-8",
     )
@@ -2017,7 +2017,7 @@ async def test_score_default_source_precedence_and_no_fallback_on_missing_key(
         mp.setattr(decision_engine, "client_for_config", fake_client_for_config)
 
         async with Client(mcp) as client:
-            # 1. Neither source arg nor scorer.default_source -> falls back to decision-seats.json (typesafe).
+            # 1. Neither source arg nor scorer.default_source -> falls back to decision-model.json (typesafe).
             (data_dir / "settings.json").write_text(
                 json.dumps({"version": 1, "scorer": {"default_source": None, "allowed_dirs": []}}),
                 encoding="utf-8",
@@ -2033,7 +2033,7 @@ async def test_score_default_source_precedence_and_no_fallback_on_missing_key(
             assert not res.is_error, res.content
             assert seen[-1].provider == "typesafe"
 
-            # 2. scorer.default_source set -> overrides decision-seats.json when source arg omitted.
+            # 2. scorer.default_source set -> overrides decision-model.json when source arg omitted.
             (data_dir / "settings.json").write_text(
                 json.dumps({"version": 1, "scorer": {"default_source": "gemini"}}),
                 encoding="utf-8",
@@ -2049,7 +2049,7 @@ async def test_score_default_source_precedence_and_no_fallback_on_missing_key(
             assert not res.is_error, res.content
             assert seen[-1].provider == "gemini"
 
-            # 3. Explicit source arg -> always wins over scorer.default_source and decision-seats.json.
+            # 3. Explicit source arg -> always wins over scorer.default_source and decision-model.json.
             res = await client.call_tool(
                 "score",
                 {

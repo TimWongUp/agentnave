@@ -464,13 +464,13 @@ fn orchestration_role_switches_keep_every_group_and_refuse_bad_lists() {
     assert_eq!(validate_orchestration(&document), Ok(()));
 
     let enabled = crate::orchestration_roles::enabled_groups;
-    let legacy = ["explorer", "worker", "worker_frontend"];
+    let legacy = ["explorer", "worker"];
     assert_eq!(enabled(&json!({})).unwrap(), legacy);
     assert_eq!(enabled(&json!({"enabled_roles": null})).unwrap(), legacy);
     assert!(enabled(&document).unwrap().is_empty());
     assert_eq!(
-        enabled(&json!({"enabled_roles": ["worker_documents", "explorer"]})).unwrap(),
-        ["explorer", "worker_documents"]
+        enabled(&json!({"enabled_roles": ["worker", "explorer"]})).unwrap(),
+        ["explorer", "worker"]
     );
 
     for bad in [
@@ -491,24 +491,40 @@ fn orchestration_role_switches_keep_every_group_and_refuse_bad_lists() {
 }
 
 #[test]
-fn the_decision_mode_and_its_options_are_checked_like_the_other_modes() {
-    for (preset, key) in [("split", "split_options"), ("decision", "decision_options")] {
-        let with = |options: Value| json!({"version": 1, "preset": preset, key: options});
-        assert!(validate_orchestration(&with(json!({}))).is_ok());
-        assert!(
-            validate_orchestration(&with(json!({"parallel_writes": true, "meetings": false})))
-                .is_ok()
-        );
-        for bad in [
-            json!({"parallel_writes": "yes"}),
-            json!({"lead_only": true}),
-            json!([true]),
-        ] {
-            assert!(validate_orchestration(&with(bad.clone())).is_err(), "{bad}");
-        }
+fn a_saved_decision_mode_reads_as_split_work_and_its_switches_are_dropped() {
+    let with = |options: Value| json!({"version": 1, "preset": "split", "split_options": options});
+    assert!(validate_orchestration(&with(json!({}))).is_ok());
+    assert!(
+        validate_orchestration(&with(json!({"parallel_writes": true, "meetings": false}))).is_ok()
+    );
+    for bad in [
+        json!({"parallel_writes": "yes"}),
+        json!({"lead_only": true}),
+        json!([true]),
+    ] {
+        assert!(validate_orchestration(&with(bad.clone())).is_err(), "{bad}");
     }
-    let apps = json!({"version": 1, "preset": "off", "apps": {"codex": "decision"}});
-    assert!(validate_orchestration(&apps).is_ok());
+    // The decision model is no mode any more: this version never saves it...
+    for document in [
+        json!({"version": 1, "preset": "decision"}),
+        json!({"version": 1, "preset": "off", "apps": {"codex": "decision"}}),
+        json!({"version": 1, "preset": "split", "decision_options": {}}),
+    ] {
+        assert!(validate_orchestration(&document).is_err(), "{document}");
+    }
+    // ...and reads what an older App saved as split work, keeping the split switches.
+    let mut old = json!({"version": 1, "preset": "decision", "split_options": {"meetings": true},
+        "decision_options": {"parallel_writes": true},
+        "apps": {"codex": "decision", "claude": "meetings"},
+        "effective_apps": {"codex": "decision", "claude": "meetings"}});
+    normalize_orchestration(&mut old).unwrap();
+    assert_eq!(
+        old,
+        json!({"version": 1, "preset": "split", "split_options": {"meetings": true},
+            "apps": {"codex": "split", "claude": "meetings"},
+            "effective_apps": {"codex": "split", "claude": "meetings"}})
+    );
+    assert!(validate_orchestration(&old).is_ok());
     assert!(validate_orchestration(&json!({"version": 1, "preset": "parallel"})).is_err());
     assert!(
         validate_orchestration(
@@ -696,7 +712,10 @@ fn app_file_samples_agree_with_the_server() {
                 validate_orchestration(&document)
             },
             "permissions" => validate_permissions,
-            "decision-seats" => crate::decision_seats::validate,
+            "seats" => crate::seats::validate,
+            "decision-model" => crate::decision_model::validate,
+            // An older App's file: this one only copies its decision model once (ADR-0155).
+            "decision-seats" => continue,
             "t3-seats" => crate::t3_seats::validate,
             "settings" => |document| crate::settings::validate(document).map(drop),
             "accounts" => crate::accounts::validate,

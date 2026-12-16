@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "picker": "decision",
+  "random_candidates": true,
+  "enabled_roles": [
+    "explorer",
+    "worker"
+  ],
+  "seats": [
+    {
+      "id": "explorer-easy",
+      "kind": "explorer",
+      "role": "通用探索",
+      "description": "读代码和材料，查问题、找原因、出计划；没有对应专项的只读任务都归它。",
+      "access": "read",
+      "difficulty": "easy",
+      "provider": "claude",
+      "model": "sonnet",
+      "effort": "medium",
+      "account": "a1",
+      "fallbacks": [
+        {
+          "provider": "codebuddy",
+          "model": "deepseek-v4.1-flash",
+          "effort": "max"
+        }
+      ]
+    },
+    {
+      "id": "worker-easy",
+      "kind": "worker",
+      "role": "通用执行",
+      "description": "写代码、改文件、跑测试；没有对应专项的可写任务都归它。",
+      "access": "write",
+      "difficulty": "hard",
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+    },
+    {
+      "id": "s-c76e98",
+      "kind": "custom",
+      "role": "前端",
+      "description": "页面、样式、交互的实现。",
+      "access": "write",
+      "difficulty": "hard",
+      "provider": "antigravity",
+      "model": "gemini-4-carbon-medium"
+    },
+    {
+      "id": "s-1a2b3c",
+      "kind": "custom",
+      "role": "Rust 专项",
+      "description": "专门写和改 Rust 代码。",
+      "access": "write",
+      "difficulty": "hard",
+      "provider": "codex",
+      "model": "gpt-6.3-astra"
+    },
+    {
+      "id": "s-4d5e6f",
+      "kind": "custom",
+      "role": "Rust 专项",
+      "description": "专门写和改 Rust 代码。",
+      "access": "write",
+      "difficulty": "easy",
+      "provider": "codebuddy",
+      "model": "deepseek-v4.1-flash"
+    },
+    {
+      "id": "image-generator",
+      "kind": "image",
+      "role": "生图",
+      "description": "生成图片。",
+      "access": "write",
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "medium"
+    }
+  ]
+}

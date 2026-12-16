@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cache
 from pathlib import Path
-from typing import Any, Literal, cast, get_args
+from typing import Literal, cast, get_args
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -33,10 +33,9 @@ from agentnave.orchestration_roles import (
     BlockedBy,
     MeetingFileConfig,
     MeetingSeatConfig,
-    OrchestrationGroup,
     OrchestrationPreset,
     StrictModel,
-    role_catalog,
+    dispatch_enabled,
     seat_role,
 )
 from agentnave.orchestration_roles import (
@@ -668,11 +667,11 @@ def read_members() -> MemberFile | None:
     return _read_app_file("members.json", MemberFile, MemberFileError)
 
 
-def _custom():
-    """The custom seat module imports this one, so it loads on first use."""
-    from agentnave import decision_seats
+def _catalog():
+    """The shared seat module imports this one, so it loads on first use."""
+    from agentnave import seats
 
-    return decision_seats
+    return seats
 
 
 def orchestration_mode(host: Host) -> OrchestrationPreset | None:
@@ -685,77 +684,45 @@ def orchestration_mode(host: Host) -> OrchestrationPreset | None:
 
 
 def orchestration_enabled(host: Host) -> bool:
-    return orchestration_mode(host) not in (None, "off", "meetings")
+    return dispatch_enabled(orchestration_mode(host))
 
 
-def orchestration_decision(host: Host) -> bool:
-    """Whether the host's mode is decision, which swaps the fixed seat groups for the user's own."""
-    return orchestration_mode(host) == "decision"
+def decision_picker(host: Host) -> bool:
+    return orchestration_enabled(host) and _catalog().safe_seats().picker == "decision"
 
 
-def _fixed_seats(host: Host) -> OrchestrationFile | None:
-    """The saved fixed groups while this host dispatches through them."""
-    if orchestration_decision(host):
-        return None  # the user's own seats replace the fixed groups
-    try:
-        roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
-    except MemberFileError:
-        return None
-    return roles if roles is not None and roles.enabled(host) else None
-
-
-def visible_role_groups(host: Host) -> frozenset[OrchestrationGroup]:
-    roles = _fixed_seats(host)
-    if roles is None:
-        return frozenset()
-    return frozenset(role.group for role in role_catalog() if roles.group_enabled(role.group))
-
-
-def medium_role_groups(host: Host) -> frozenset[OrchestrationGroup]:
-    """The visible groups with their optional medium seat bound; only these publish it."""
-    roles = _fixed_seats(host)
-    if roles is None:
-        return frozenset()
-    return frozenset(
-        role.group for role in role_catalog() if "medium" in roles.group_seats(role.group)
-    )
-
-
-def validate_task_seat(name: str, host: Host, *, inherited: bool = False) -> None:
-    """Recheck new dispatches after history inheritance, including explicit replacements.
-
-    Image replacement behavior is independent of ordinary role switches.
-    """
-    if name not in get_args(OrchestrationRole.__value__):
-        if name in (_custom().decision_seats_for(host) or {}):
-            return
-        raise MemberFileError(f"Unknown task seat: {name}")
-    if orchestration_decision(host):
-        raise MemberFileError(
-            f"{name} seat is not used in the decision-model mode: only the user's own seats "
-            "from list_members exist. Pass one of them, or seat='auto' with access."
-        )
-    if name == "image-generator":
-        return
+def validate_task_seat(
+    name: str, host: Host, *, inherited: bool = False, previous_seat: str | None = None
+) -> None:
+    """Do not silently reuse a removed seat through a session's saved provider."""
+    catalog = _catalog().read_seats()
     definition = seat_role(name)
-    assert definition is not None
+    card = catalog.visible(host).get(name)
+    image = name in catalog.image_ids()
+    if (not definition and not card and not image) or (
+        name == previous_seat and card is None and not any(s.id == name for s in catalog.seats)
+    ):
+        raise MemberFileError(
+            f"Task seat {name!r} does not exist in seats.json; choose a seat from list_members."
+        )
+    if image:
+        return
     roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
-    enabled = roles is not None and roles.enabled(host) and roles.group_enabled(definition.group)
-    if not enabled:
+    if (
+        not roles
+        or not roles.enabled(host)
+        or (definition and definition.group not in catalog.enabled_roles)
+    ):
         remedy = (
             "choose a visible seat or set a new role to continue without the inherited seat"
             if inherited
             else "choose a visible seat or omit seat"
         )
         raise MemberFileError(
-            f"{name} seat is not enabled in orchestration.json; {remedy}. "
+            f"{name} seat is not enabled for this host or in seats.json; {remedy}. "
             "Enable this seat in the App only if intended."
         )
-    if (
-        roles is not None
-        and name.endswith("-medium")
-        and "medium" not in roles.group_seats(definition.group)
-    ):
+    if definition and name.endswith("-medium") and card is None:
         raise MemberFileError(
             f"{name} seat is not set in the App: this group has no medium seat. "
             f"Pass seat='{definition.seat_prefix}-easy' with a detailed brief instead."
@@ -826,21 +793,8 @@ def _review_slots():
 
 
 def role_seat(role: str | None, host: Host, *, required: bool = False) -> ReviewSeat | None:
-    """The App seat a task seat/role names: a Review 2.0 slot (or legacy review role alias) from
-    review-slots.json / review.json, a custom seat, or a task seat from orchestration.json.
-    A missing or broken file names none unless required=True; list_members reports it."""
+    """Resolve a review slot or a visible card, leaving optional lookups usable on file errors."""
     role = (role or "").strip()
-    seat = None
-    custom = _custom().custom_seats(host)
-    if custom is not None and role in custom:
-        return custom[role].review_seat()
-    if orchestration_decision(host) and role in get_args(OrchestrationRole.__value__):
-        if required:
-            raise MemberFileError(
-                f"{role} seat is not enabled: your own seats replace the fixed catalog; "
-                "choose a seat from list_members"
-            )
-        return None
     try:
         slots_mod = _review_slots()
         if resolved := slots_mod.resolve_review_slot_name(role):
@@ -850,39 +804,23 @@ def role_seat(role: str | None, host: Host, *, required: bool = False) -> Review
             if required and seat is None:
                 raise MemberFileError(slots_mod.not_configured_message(canonical_slot))
             return seat
-        if role in get_args(OrchestrationRole.__value__):
-            roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
-            if required and roles is not None and not roles.enabled(host):
+        if not role:
+            return None
+        if required:
+            if not orchestration_enabled(host) and role in _catalog().read_seats().image_ids():
                 raise MemberFileError(
-                    f"{role} seat is not enabled for this host in orchestration.json; "
-                    "enable it in the App or pass provider explicitly"
+                    f"{role} seat is not enabled for this host in orchestration.json"
                 )
-            if (
-                required
-                and roles is not None
-                and (definition := seat_role(role)) is not None
-                and not roles.group_enabled(definition.group)
-            ):
-                raise MemberFileError(
-                    f"{role} seat is not enabled in orchestration.json; enable it in the App"
-                )
-            if not roles or not roles.enabled(host):
-                seat = None
-            elif role == "image-generator":
-                seat = roles.image_seat(host)
-            else:
-                definition = seat_role(role)
-                assert definition is not None
-                seat = roles.group_seats(definition.group).get(
-                    cast(Difficulty, role.rsplit("-", 1)[1])
-                )
+            validate_task_seat(role, host)
+        card = (_catalog().task_seats(host) or {}).get(role)
+        seat = card.review_seat() if card else None
     except MemberFileError:
         if required:
             raise
         return None
     if required and seat is None:
         raise MemberFileError(
-            f"{role or 'Requested'} seat is not configured in review-slots.json or orchestration.json; "
+            f"{role or 'Requested'} seat is not configured in review-slots.json or seats.json; "
             "set it in the App or pass provider explicitly"
         )
     return seat
@@ -1150,14 +1088,14 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
     document = read_members()
     full = _full_accounts()
     roles = None
-    custom = None
+    catalog = None
     orchestration_error = None
     try:
         roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
     except MemberFileError as exc:
         orchestration_error = str(exc)
     try:
-        custom = _custom().decision_seats_for(host)
+        catalog = _catalog().read_seats()
     except MemberFileError as exc:
         orchestration_error = f"{orchestration_error} {exc}" if orchestration_error else str(exc)
     enabled = roles is not None and roles.enabled(host)
@@ -1210,44 +1148,10 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
                 )
     except MemberFileError as exc:
         review_error = str(exc)
-    orchestration = OrchestrationStatus()
-    if custom is not None:
-        orchestration = _custom().custom_orchestration_status(
-            custom, task_mode, excluded, host, installed, document, active_health, full=full
-        )
-    elif roles is not None and enabled and not roles.decision(host):
-        groups: dict[str, Any] = {
-            definition.group: _review_status(
-                roles.group_seats(definition.group),
-                task_mode,
-                excluded,
-                host,
-                installed,
-                document,
-                active_health,
-                full=full,
-            )
-            for definition in role_catalog()
-            if roles.group_enabled(definition.group)
-        }
-        orchestration = OrchestrationStatus(
-            enabled=True,
-            **groups,
-            scopes={
-                definition.group: definition.scope_zh
-                for definition in role_catalog()
-                if roles.group_enabled(definition.group)
-            },
-            image_generation=_review_status(
-                {"image-generator": image} if (image := roles.image_seat(host)) else {},
-                task_mode,
-                excluded,
-                host,
-                installed,
-                document,
-                active_health,
-                full=full,
-            ).get("image-generator"),
+    orchestration = OrchestrationStatus(picker=catalog.picker if catalog else "boss")
+    if enabled and catalog is not None:
+        orchestration = _catalog().catalog_status(
+            catalog, task_mode, excluded, host, installed, document, active_health, full=full
         )
     permissions: dict[ProviderName, PermissionTier] = {}
     permissions_error = None
@@ -1431,8 +1335,11 @@ def single_review_status[Role: str](
     document: MemberFile | None,
     active_health: dict[provider_health.Key, provider_health.Health],
     full: Mapping[tuple[str, str | None], int] | None = None,
+    *,
+    image_roles: frozenset[str] = frozenset(),
 ) -> dict[Role, ReviewSeatStatus]:
-    """full: the accounts at their concurrency limit, as account_limits.full_accounts gives."""
+    """full: the accounts at their concurrency limit, as account_limits.full_accounts gives;
+    image_roles: the roles that are image cards."""
     from agentnave.account_limits import full_reason
 
     task = mode.members
@@ -1508,7 +1415,7 @@ def single_review_status[Role: str](
                 excluded=excluded,
                 unhealthy=active_health,
                 full=full,
-                image=role == "image-generator",
+                image=role in image_roles,
             )
         ]
         alternatives: list[ProviderName] = list(
@@ -1537,7 +1444,7 @@ def single_review_status[Role: str](
                     registered=registered,
                     unhealthy=active_health,
                     full=full,
-                    image=role == "image-generator",
+                    image=role in image_roles,
                 )
             ),
         )

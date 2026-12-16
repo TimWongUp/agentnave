@@ -14,7 +14,6 @@ from pydantic import AfterValidator, Field
 from agentnave import decision_engine
 from agentnave.decision_engine import DecisionModelConfig
 from agentnave.decision_model import DecisionError
-from agentnave.decision_seats import DecisionSeatsFileError, read_decision_seats
 from agentnave.decision_sources import (
     CAPABILITIES,
     DECISION_DEFAULT_MODELS,
@@ -43,6 +42,7 @@ from agentnave.score_rules import (
     validate_checks_and_rules,
 )
 from agentnave.score_tasks import PreparedScoreItem
+from agentnave.seats import DecisionModelFileError, read_decision_model
 
 # Text-only batches up to this size wait inline for up to INLINE_WAIT_SECONDS before returning a
 # running handle for wait/cancel.
@@ -56,11 +56,11 @@ def resolve_score_source(
     """Resolve the decision source for one score task.
 
     Precedence: explicit ``source`` > Settings → Scorer ``default_source`` > configured decision
-    model. Does not require decision-model orchestration mode to be enabled (ADR-0149 §2).
+    model. Independent of the seat picker (ADR-0149 §2).
     """
     try:
-        document = read_decision_seats()
-    except DecisionSeatsFileError as exc:
+        document = read_decision_model()
+    except DecisionModelFileError as exc:
         raise ToolError(f"config_error: {exc}") from None
 
     effective = source
@@ -90,7 +90,7 @@ def resolve_score_source(
         if not base_url or not model:
             raise ToolError(
                 "config_error: source='custom' needs a custom decision endpoint and model "
-                "configured in Settings → Orchestration → Decision model."
+                "configured in Settings → Decision model."
             )
         return DecisionModelConfig(provider="custom", model=model, base_url=base_url)
     return DecisionModelConfig(provider=effective, model=DECISION_DEFAULT_MODELS[effective])

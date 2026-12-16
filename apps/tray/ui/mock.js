@@ -254,7 +254,8 @@
         checks: "\n- （示例）评审与验收。",
         meetings_asked: "\n- 只在用户要求时开会。", meetings_own: "\n- boss 可以主动开会。", tail: "\n- （示例）按固定工位派发。",
       },
-      decision: "## AgentNave 编排偏好\n\n- （示例）决策模型的规则",
+      picker: "boss",
+      picker_lines: { boss: ["- （示例）按固定工位派发。", "- （示例）T3 里按工位派发。"], decision: ["- （示例）由决策模型选工位。", "- （示例）T3 里由决策模型选工位。"] },
       decision_parts: {
         base: "## AgentNave 编排偏好\n\n- （示例）决策模型的规则", parallel_writes_asked: "\n- 并行写入须用户本人指明。", parallel_writes_own: "\n- 并行写入由 boss 判断。",
         checks: "\n- （示例）评审与验收。",
@@ -264,14 +265,8 @@
     roles: [
       ["explorer", "通用探索", "General exploration", "read", true],
       ["worker", "通用执行", "General execution", "write", true],
-      ["worker_frontend", "界面制作", "Interface work", "write", true],
-      ["worker_writing", "写作", "Writing", "write", false],
-      ["explorer_web", "网页调研", "Web research", "read", false],
-      ["explorer_social", "社交平台调研", "Social platform research", "read", false],
-      ["worker_documents", "办公文件制作", "Office files", "write", false],
     ].map(([group, name_zh, name_en, access, legacy_enabled]) => ({
       group, name_zh, name_en, access, legacy_enabled,
-      fallback_group: ["explorer", "worker"].includes(group) ? null : group.split("_")[0],
     })),
     files: [
       { path: "/Users/me/.claude/CLAUDE.md", readers: ["Claude Code", "Grok"], exists: true, target: true, current: true, blocked: false },
@@ -1518,7 +1513,8 @@ All checks passed!
     return chars.length >= 16 ? `${chars.slice(0, 4).join("")}…${chars.slice(-4).join("")}` : chars.length >= 8 ? `••••${chars.slice(-4).join("")}` : chars.length ? "••••" : "";
   };
   const mockDecision = {
-    document: null, error: null, key_set: false, key_error: null,
+    document: { version: 1, picker: "boss", random_candidates: false, enabled_roles: ["explorer", "worker"], seats: [] },
+    error: null, model: null, model_error: null, key_set: false, key_error: null,
     keys: { gemini: false, openai: false, typesafe: false, openrouter: false, perplexity: false, custom: false },
     key_previews: {},
     providers: [
@@ -1530,6 +1526,44 @@ All checks passed!
       mockProvider("custom", "自定义端点", "Custom endpoint", "optional", null, [], { catalog: true, custom_url: true, url_required: true }),
     ],
   };
+  const mockT3Seats = hostScene === "fresh" || q.get("t3") === "off"
+    ? { document: null, error: null, t3: { detected: false, instances: [] } }
+    : {
+      document: {
+        version: 1,
+        enabled: true,
+        random_candidates: false,
+        seats: [
+          { id: "t3-w-easy", kind: "worker", role: "通用执行", description: "改代码", access: "write", difficulty: "easy", candidates: [{ instance: "codex", model: "gpt-6.1-terra", options: [] }] },
+          { id: "t3-w-med", kind: "worker", role: "通用执行", description: "改代码", access: "write", difficulty: "medium", candidates: [{ instance: "claudeAgent", model: "claude-sonnet-5-5", options: [{ id: "effort", value: "medium" }] }] },
+          { id: "t3-fe-hard", kind: "custom", role: "界面制作", description: "做界面", access: "write", difficulty: "hard", candidates: [{ instance: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "high" }] }] },
+          { id: "t3-c-1", kind: "custom", role: WORST ? "跨端复杂状态迁移与架构边界" : "疑难排查", description: WORST ? "负责跨进程合同与状态机难点的根因定位、最小复现和回归保护" : "定位棘手回归与并发问题", access: "read", difficulty: "hard", candidates: [{ instance: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "high" }] }] },
+          { id: "t3-img-1", kind: "image", role: "写实风格", description: "写实风格", access: "write", candidates: [{ instance: "codex", model: "gpt-6.1-terra", options: [] }] },
+          { id: "t3-img-2", kind: "image", role: "二次元风格", description: "二次元风格", access: "write", candidates: [{ instance: "claudeAgent", model: "claude-sonnet-5-5", options: [] }] },
+        ],
+        review: {},
+      },
+      error: null,
+      t3: {
+        detected: true,
+        instances: [
+          {
+            instance: "claudeAgent", driver: "claudeAgent", name: "Claude Code", available: true, stale: false,
+            models: [
+              { slug: "claude-opus-5-5", name: "Claude Opus 5.5", legacy: false, hidden: false, default: true, reasoning: { id: "effort", label: "Reasoning", options: [{ value: "medium", label: "Medium" }, { value: "high", label: "High" }] } },
+              { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", legacy: false, hidden: false, default: false, reasoning: { id: "effort", label: "Reasoning", options: [{ value: "medium", label: "Medium" }, { value: "high", label: "High" }] } },
+            ],
+          },
+          {
+            instance: "codex", driver: "codex", name: "Codex", available: true, stale: false,
+            models: [
+              { slug: "gpt-6.2-sol", name: "GPT-6.2 Sol", legacy: false, hidden: false, default: true, reasoning: { id: "reasoningEffort", label: "Reasoning", options: [{ value: "medium", label: "Medium" }, { value: "high", label: "High" }] } },
+              { slug: "gpt-6.1-terra", name: "GPT-6.1 Terra", legacy: false, hidden: false, default: false, reasoning: null },
+            ],
+          },
+        ],
+      },
+    };
   const mockDecisionModels = {
     typesafe: ["jev-1.14.0", "jev-latest", "jev-mini"],
     openrouter: ["liquid/d1.2", "liquid/d1.2-ultra", "perplexity/pplx-decider-v1.3:free", "zeta/decider-small"],
@@ -1669,8 +1703,8 @@ All checks passed!
     if (path === "/app/provider-health") return { providers: structuredClone(mockHealth), accounts: Object.fromEntries(mockAccounts.map((a) => [a.id, a.label])) };
     if (path.split("?")[0] === "/settings/members") return structuredClone(mockMembersData);
     if (path === "/app/orchestration") return structuredClone(mockOrchestration);
-    if (path === "/app/decision-seats") return { ...structuredClone(mockDecision), key_set: mockDecision.keys[mockDecision.document?.decision_provider || "gemini"] === true };
-    if (path === "/app/t3-seats") return { document: null, error: null, t3: { detected: false, instances: [] } };
+    if (path === "/app/seats") return { ...structuredClone(mockDecision), key_set: mockDecision.keys[mockDecision.model?.decision_provider || "gemini"] === true };
+    if (path === "/app/t3-seats") return structuredClone(mockT3Seats);
     if (path === "/app/review-slots") return structuredClone(mockReviewSlots);
     if (path.split("?")[0] === "/app/decision-models") {
       const provider = new URLSearchParams(path.split("?")[1]).get("provider");
@@ -1807,13 +1841,21 @@ All checks passed!
     if (path === "/app/review") { mockMembersData.review = structuredClone(body); return { saved: true }; }
     if (path === "/app/review-slots") { mockReviewSlots.document = structuredClone(body); return { saved: true }; }
     if (path === "/app/permissions") { mockMembersData.permissions = structuredClone(body); return { saved: true }; }
-    if (path === "/app/decision-seats") { mockDecision.document = structuredClone(body); return { saved: true }; }
+    if (path === "/app/seats") {
+      if (body.seats) mockDecision.document = structuredClone(body.seats);
+      if (body.model) mockDecision.model = structuredClone(body.model);
+      return { saved: true, failures: [], files: structuredClone(mockOrchestration.files || []), bosses: structuredClone(mockOrchestration.bosses || []) };
+    }
     if (path === "/app/decision-key") {
       const provider = body.provider || "gemini";
       mockDecision.keys[provider] = Boolean(body.key);
       if (body.key) mockDecision.key_previews[provider] = maskKey(body.key);
       else delete mockDecision.key_previews[provider];
       return { provider, key_set: mockDecision.keys[provider], keys: { ...mockDecision.keys }, key_previews: { ...mockDecision.key_previews } };
+    }
+    if (path === "/app/t3-seats") {
+      mockT3Seats.document = structuredClone(body);
+      return { saved: true, failures: [], files: structuredClone(mockOrchestration.files || []), bosses: structuredClone(mockOrchestration.bosses || []) };
     }
     if (path === "/app/orchestration") { mockOrchestration.document = structuredClone(body); return { ...structuredClone(mockOrchestration), failures: [] }; }
     if (path === "/app/orchestration/host-cli") {

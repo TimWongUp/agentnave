@@ -164,12 +164,13 @@ def _setup_dream_env(
         ),
         encoding="utf-8",
     )
-    (data_dir / "decision-seats.json").write_text(
+    (data_dir / "decision-model.json").write_text(
+        '{"version":1,"decision_provider":"gemini","decision_model":"gemini-decision-1"}'
+    )
+    (data_dir / "seats.json").write_text(
         json.dumps(
             {
                 "version": 1,
-                "decision_provider": "gemini",
-                "decision_model": "gemini-decision-1",
                 "seats": [
                     {
                         "id": "dream-seat",
@@ -959,7 +960,7 @@ async def test_dream_run_rejects_readonly_seat_upfront_and_releases_lock_on_sett
 ) -> None:
     data_dir, _mem_dir, _trace_file, _mode_file = _setup_dream_env(tmp_path, monkeypatch)
     # Add a read-only custom seat alongside the writable dream-seat.
-    seats_path = data_dir / "decision-seats.json"
+    seats_path = data_dir / "seats.json"
     seats_doc = json.loads(seats_path.read_text(encoding="utf-8"))
     seats_doc["seats"].append(
         {
@@ -1007,6 +1008,22 @@ async def test_dream_run_rejects_readonly_seat_upfront_and_releases_lock_on_sett
             },
         )
         assert auto_general.is_error
+        missing = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "scope": "general",
+                "seat": "gone",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert (
+            missing.is_error
+            and "gone" in str(missing.content)
+            and "does not exist" in str(missing.content)
+        )
 
         # Settlement exception must not leak the general dream day lock.
         session_file = _make_session_file(tmp_path, "s.jsonl", "hi")
@@ -1054,7 +1071,7 @@ async def test_dream_run_direct_selection_without_seats_and_fake_cli_args(
 ) -> None:
     data_dir, mem_dir, trace_file, mode_file = _setup_dream_env(tmp_path, monkeypatch)
     # Remove all seat files: direct dreaming must work with zero configured seats.
-    (data_dir / "decision-seats.json").unlink()
+    (data_dir / "seats.json").unlink()
     work_account_dir = tmp_path / "claude-work-home"
     work_account_dir.mkdir()
     (data_dir / "accounts.json").write_text(
@@ -1234,7 +1251,7 @@ async def test_dream_run_direct_and_legacy_validation_no_fallback(
         encoding="utf-8",
     )
     # Give legacy dream-seat a fallback and random_candidates=True to prove no fallback/randomization.
-    seats_path = data_dir / "decision-seats.json"
+    seats_path = data_dir / "seats.json"
     seats_doc = json.loads(seats_path.read_text(encoding="utf-8"))
     seats_doc["random_candidates"] = True
     seats_doc["seats"][0]["fallbacks"] = [{"provider": "grok", "model": "grok-4", "effort": ""}]

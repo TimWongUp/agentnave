@@ -233,6 +233,14 @@ test("settings.html scripts load in declared order and language switch respects 
         ],
         backups: {},
       }) };
+      if (path === "/app/seats") return { ok: true, json: async () => ({
+        document: { version: 1 },
+        providers: [
+          { id: "gemini", name_zh: "Gemini", name_en: "Gemini", key: "required", default_model: "g2", models: [{ id: "g2", name: "g2" }] },
+          { id: "openai", name_zh: "OpenAI", name_en: "OpenAI", key: "required", fixed_model: true, default_model: "o1", models: [] },
+        ],
+        keys: {},
+      }) };
       if (path === "/app/skills") return { ok: true, json: async () => ({ skills: [] }) };
       if (path === "/app/storage") return { ok: true, json: async () => ({ total_bytes: 0, workspaces: 0 }) };
       return { ok: true, json: async () => ({}) };
@@ -343,6 +351,27 @@ test("settings.html scripts load in declared order and language switch respects 
   const leaveDlg2 = document.body.children.find(c => c.className?.includes("leave-dialog"));
   leaveDlg2.children[2].children[1].listeners.click[0]();
   assert.equal(context.window.AgentNaveVoiceSettings.discarded, true);
+  assert.equal(navigated, "http://127.0.0.1/chat/");
+
+  // Deep-linking #decision activates pane-decision, and unsaved decision model changes confirm inline on #decision-leave-confirm.
+  context.window.AgentNaveVoiceSettings = { hasDrafts: () => false, discardDrafts() {} };
+  navigated = null;
+  context.location.hash = "#decision";
+  context.AN.settings.setTab("decision");
+  await new Promise(r => setImmediate(r));
+  assert.equal(getEl("pane-decision").hidden, false);
+  assert.equal(getEl("pane-orchestration").hidden, true);
+  assert.equal(getEl("advanced-bar").hidden, true);
+  const providerSelect = getEl("decision-settings").children[0].children[0].children[0].children[1].children[0];
+  providerSelect.listeners.change[0]({ target: { value: "openai" } });
+  context.AN.settings.setTab("general");
+  assert.equal(context.AN.settings.confirmLeave("http://127.0.0.1/chat/"), true);
+  assert.equal(context.AN.settings.currentTab, "decision");
+  assert.equal(context.location.hash, "#decision");
+  assert.equal(getEl("decision-leave-confirm").hidden, false);
+  assert.equal(getEl("advanced-leave-confirm").hidden, true);
+  getEl("decision-leave-confirm").children[1].children[1].listeners.click[0]();
+  assert.equal(context.window.AgentNaveDecision.changed(), false);
   assert.equal(navigated, "http://127.0.0.1/chat/");
 });
 

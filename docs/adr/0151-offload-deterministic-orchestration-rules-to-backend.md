@@ -1,6 +1,7 @@
 # ADR-0151：将确定性编排规则下沉至后端并精简规则块与 Skill
 
-- 状态：已接受
+- 状态：部分修订
+- 由 [ADR-0155](0155-decision-model-in-front-and-one-seat-catalog.md) 修订：专项同难度回退也覆盖自建卡片，不再只限分工协作档。
 - 日期：2026-12-10
 - 修订 [ADR-0065](0065-predefined-specialist-roles.md)：「专项到通用的选择保留给 boss」改为已启用专项的全部顺位不可用时，由服务按 `fallback_group` 自动回退至同难度可见通用工位并在回执 `seat_fallback` 注明；已停用专项仍拒绝、绝不复活，且绝不跨难度。
 - 修订 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md)：第 2 节「App 没有开会席位或有空位时拒绝」改为省略 `members` 和 `seats` 建会时，若 App 开会席位有空位（或全空），由服务从可用会议默认组员自动补齐至配置席位数（优先不同 CLI）；托盘生成规则块时按目标文件的实际读取宿主过滤宿主专属提示句。

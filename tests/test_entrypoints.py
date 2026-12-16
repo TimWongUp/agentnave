@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from conftest import write_group_seats
 from dispatch_args import dispatch_args
 from fake_cli import CLAUDE_OVER_PRINT, write_fake_cli
 from jsonschema import Draft202012Validator
@@ -170,7 +171,7 @@ async def test_specialist_seats_dispatch_every_difficulty_and_reject_disabled_re
         },
     }
     path = tmp_path / "orchestration.json"
-    path.write_text(json.dumps(document))
+    write_group_seats(path, document)
     async with Client(mcp) as client:
         for role in catalog:
             for difficulty in ("easy", "medium", "hard"):
@@ -188,7 +189,7 @@ async def test_specialist_seats_dispatch_every_difficulty_and_reject_disabled_re
                     in cast(list[str], result["defaults_applied"])
                 ) is (role.access == "read")
         document["enabled_roles"] = []
-        path.write_text(json.dumps(document))
+        write_group_seats(path, document)
         for role in catalog:
             for arguments in (
                 {"cwd": str(tmp_path), "seat": f"{role.seat_prefix}-hard"},
@@ -205,14 +206,12 @@ async def test_specialist_seats_dispatch_every_difficulty_and_reject_disabled_re
                 "start_agent",
                 dispatch_args({"prompt": "ok", "session_id": "session-e2e", **arguments}),
             )
-            assert rejected.is_error and "worker-documents-hard seat is not enabled" in str(
-                rejected.content
-            )
+            assert rejected.is_error and "worker-hard seat is not enabled" in str(rejected.content)
             assert "inherited seat" in str(rejected.content)
         # Existing history stays readable and a new duty keeps the existing inheritance rule.
         resumed = await _start_and_wait(client, session_id="session-e2e", role="普通续接")
         assert "access" not in resumed
-    assert json.loads(path.read_text()) == document
+    assert json.loads((tmp_path / "seats.json").read_text())["enabled_roles"] == []
     path.unlink()
     async with Client(mcp) as client:
         rejected = await client.call_tool(
@@ -238,20 +237,18 @@ async def test_role_switches_filter_complete_published_schemas_and_member_fields
         "preset": "split",
         **{role.group: {"easy": saved} for role in catalog},
         # Only a bound medium seat is published.
-        "worker_writing": {"easy": saved, "medium": saved},
+        "worker": {"easy": saved, "medium": saved},
     }
     async with Client(mcp) as client:
         for enabled in (
             None,
             [],
-            ["worker_writing", "explorer_web"],
+            ["worker"],
             [role.group for role in catalog],
             [],
         ):
-            path.write_text(json.dumps({**document, "enabled_roles": enabled}))
-            expected = (
-                set(enabled) if enabled is not None else {"explorer", "worker", "worker_frontend"}
-            )
+            write_group_seats(path, {**document, "enabled_roles": enabled})
+            expected = set(enabled) if enabled is not None else {"explorer", "worker"}
             tools = await client.list_tools(cache_mode="refresh")
             schemas = json.dumps([tool.model_dump(by_alias=True) for tool in tools.tools])
             start = next(tool for tool in tools.tools if tool.name == "start_agent")
@@ -260,7 +257,7 @@ async def test_role_switches_filter_complete_published_schemas_and_member_fields
                 for role in catalog
                 if role.group in expected
                 for difficulty in ("easy", "hard")
-            } | ({"worker-writing-medium"} if "worker_writing" in expected else set[str]())
+            } | ({"worker-medium"} if "worker" in expected else set[str]())
             assert _seat_enums(start.input_schema) == [
                 *([seats] if seats else []),
                 _REVIEW_SLOTS,
@@ -276,7 +273,7 @@ async def test_role_switches_filter_complete_published_schemas_and_member_fields
                         role.group in expected
                     )
                 assert (f'"{role.seat_prefix}-medium"' in schemas) is (
-                    role.group in expected and role.group == "worker_writing"
+                    role.group in expected and role.group == "worker"
                 )
             if "explorer" in expected:
                 unbound = await client.call_tool(
@@ -373,14 +370,13 @@ async def test_start_agent_resume_inherits_persisted_latest_task_and_explicit_va
     _install_fake_claude(tmp_path, monkeypatch)
     root = tmp_path / "data"
     (root).mkdir()
-    (root / "orchestration.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "preset": "split",
-                "worker": {"easy": {"provider": "claude", "model": "chosen", "effort": "high"}},
-            }
-        )
+    write_group_seats(
+        root / "orchestration.json",
+        {
+            "version": 1,
+            "preset": "split",
+            "worker": {"easy": {"provider": "claude", "model": "chosen", "effort": "high"}},
+        },
     )
     async with Client(mcp) as client:
         started = await _start_and_wait(
@@ -415,6 +411,22 @@ async def test_start_agent_resume_inherits_persisted_latest_task_and_explicit_va
             "role (session_id history)",
             "seat (session_id history)",
         }.isdisjoint(cast(list[str], explicit["defaults_applied"]))
+        missing = await client.call_tool(
+            "start_agent", dispatch_args({"prompt": "ok", "session_id": "session-e2e"})
+        )
+        assert (
+            missing.is_error
+            and "explorer-hard" in str(missing.content)
+            and "does not exist" in str(missing.content)
+        )
+        write_group_seats(
+            root / "orchestration.json",
+            {
+                "version": 1,
+                "preset": "split",
+                "explorer": {"hard": {"provider": "claude", "model": "chosen", "effort": "high"}},
+            },
+        )
         latest = await _start_and_wait(client, session_id="session-e2e")
         assert latest["access"] == "read"
         renamed = await _start_and_wait(client, session_id="session-e2e", role="实现参数推断")
@@ -428,7 +440,7 @@ async def test_start_agent_resume_inherits_persisted_latest_task_and_explicit_va
         saved = Record.read(Database(root), root / "locks", str(started["conversation_id"]))
         assert saved.state.tasks[1].cwd == str(tmp_path)
         assert saved.state.tasks[-1].cwd == str(alternate)
-        # An inherited seat that supplies no model keeps the thread's model and effort.
+        # The configured seat now supplies the same model and effort.
         assert (latest["model"], latest["effort"]) == ("chosen", "high")
         changed_provider = await client.call_tool(
             "start_agent",
@@ -598,7 +610,7 @@ async def test_start_agent_provider_inference_reports_unusable_seats_and_require
                 {"tasks": [{"prompt": "ok", "seat": "worker-easy"}], "cwd": str(tmp_path)},
             )
             assert result.is_error and expected in str(result.content)
-        path.write_text(json.dumps({"version": 1, "preset": "split", "worker": {"easy": seat}}))
+        write_group_seats(path, {"version": 1, "preset": "split", "worker": {"easy": seat}})
         missing_cwd = await client.call_tool(
             "start_agent", {"tasks": [{"prompt": "ok", "seat": "worker-easy"}]}
         )
@@ -641,7 +653,7 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
         "enabled_roles": [],
         "worker": {"easy": seat, "hard": seat},
     }
-    path.write_text(json.dumps(document))
+    write_group_seats(path, document)
     async with Client(mcp) as client:
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         assert "image_generation" not in _payload(listed["orchestration"])
@@ -651,12 +663,22 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
             "start_agent",
             {"tasks": [{"prompt": "ok", "seat": "image-generator"}], "cwd": str(tmp_path)},
         )
-        assert missing.is_error and "not configured" in str(missing.content)
+        assert missing.is_error and "does not exist in seats.json" in str(missing.content)
 
         document["image_generation"] = seat
-        path.write_text(json.dumps(document))
+        write_group_seats(path, document)
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
-        assert _payload(listed["orchestration"])["image_generation"] == {**seat, "fallbacks": []}
+        assert _payload(_payload(listed["orchestration"])["image_generation"])[
+            "image-generator"
+        ] == {
+            **seat,
+            "fallbacks": [],
+            "id": "image-generator",
+            "kind": "image",
+            "role": "生图",
+            "description": "生成图片",
+            "access": "write",
+        }
         assert "worker" not in _payload(listed["orchestration"])
         assert "worker-easy" not in str(await client.list_tools())
         assert "image-generator" in str(await client.list_tools())
@@ -703,7 +725,7 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
         assert "access (image-generator seat)" not in cast(list[str], declared["defaults_applied"])
 
         document["image_generation"] = {"provider": "codex", "model": "other-cli"}
-        path.write_text(json.dumps(document))
+        write_group_seats(path, document)
         replacement = await _start_and_wait(
             client, cwd=str(tmp_path), seat="image-generator", provider="claude"
         )
@@ -712,9 +734,9 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
 
         document["image_generation"] = seat
         document["preset"] = "off"
-        path.write_text(json.dumps(document))
+        write_group_seats(path, document)
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
-        assert listed["orchestration"] == {"enabled": False}
+        assert listed["orchestration"] == {"enabled": False, "picker": "boss"}
         assert "image-generator" not in str(await client.list_tools())
         disabled = await client.call_tool(
             "start_agent",
@@ -727,7 +749,7 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
         assert "model" not in bypass and "effort" not in bypass
 
         document["preset"] = "split"
-        path.write_text(json.dumps(document))
+        write_group_seats(path, document)
         monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
         monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset({"claude"}))
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
@@ -1876,7 +1898,7 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
             "explorer": {"easy": {"provider": "claude", "model": "chosen"}},
             "worker": {"hard": {"provider": "codex", "model": "chosen", "effort": "high"}},
         }
-        (root / "orchestration.json").write_text(json.dumps(roles), encoding="utf-8")
+        write_group_seats(root / "orchestration.json", roles)
         (root / "review.json").write_text("{", encoding="utf-8")
         content = json.dumps(document, ensure_ascii=False)
         path = root / "members.json"
@@ -1950,7 +1972,12 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         assert "orchestration" not in expanded
         assert expanded.get("meeting") is None
         assert path.read_text(encoding="utf-8") == content
-        assert sorted(root.iterdir()) == [path, root / "orchestration.json", root / "review.json"]
+        assert sorted(root.iterdir()) == [
+            path,
+            root / "orchestration.json",
+            root / "review.json",
+            root / "seats.json",
+        ]
 
         def installed(adapter: AdapterHooks) -> bool:
             return adapter.name != "claude"
@@ -2180,15 +2207,14 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         (tmp_path / "review.json").write_text(
             json.dumps({"version": 1, "seats": {"correctness-reviewer": seat}})
         )
-        (tmp_path / "orchestration.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "preset": "split",
-                    "worker": {"easy": seat},
-                    "explorer": {"hard": seat},
-                }
-            )
+        write_group_seats(
+            tmp_path / "orchestration.json",
+            {
+                "version": 1,
+                "preset": "split",
+                "worker": {"easy": seat},
+                "explorer": {"hard": seat},
+            },
         )
         seated = await start({}, role="correctness-reviewer")
         assert seated["effort"] == "high"
@@ -2267,7 +2293,7 @@ async def test_members_apply_defaults_and_enforce_each_mode(
             "read-only instruction (access=read)"
         )
         assert "access (worker-easy seat)" not in cast(list[str], investigating["defaults_applied"])
-        await start({"model": "chosen"}, seat="explorer-easy")
+        await start({"model": "chosen"}, seat="explorer-hard")
         turned = await start({}, session_id="session-e2e", access="write")
         assert turned["access"] == "write"
         turned_defaults = cast(list[str], turned["defaults_applied"])
@@ -2279,19 +2305,18 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         from agentnave.host import Host
 
         monkeypatch.setattr(mcp_runtime, "HOST", Host("grok", "env"))
-        (tmp_path / "orchestration.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "preset": "split",
-                    "apps": {"grok": "off"},
-                    "worker": {"easy": seat},
-                    "explorer": {"hard": seat},
-                }
-            )
+        write_group_seats(
+            tmp_path / "orchestration.json",
+            {
+                "version": 1,
+                "preset": "split",
+                "apps": {"grok": "off"},
+                "worker": {"easy": seat},
+                "explorer": {"hard": seat},
+            },
         )
         disabled = _payload((await client.call_tool("list_members", {})).structured_content)
-        assert disabled["orchestration"] == {"enabled": False}
+        assert disabled["orchestration"] == {"enabled": False, "picker": "boss"}
         for name in ("worker-easy", "explorer-hard"):
             rejected = await client.call_tool(
                 "start_agent",
@@ -2555,17 +2580,16 @@ async def test_resume_with_explicit_model_leaves_a_cooling_seat_model(
             }
         )
     )
-    (root / "orchestration.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "preset": "split",
-                "worker": {
-                    "easy": {"provider": "claude", "model": "seat-main"},
-                    "hard": {"provider": "claude", "model": "seat-main"},
-                },
-            }
-        )
+    write_group_seats(
+        root / "orchestration.json",
+        {
+            "version": 1,
+            "preset": "split",
+            "worker": {
+                "easy": {"provider": "claude", "model": "seat-main"},
+                "hard": {"provider": "claude", "model": "seat-main"},
+            },
+        },
     )
     async with Client(mcp) as client:
         first = await _start_and_wait(client, cwd=str(tmp_path), seat="worker-easy")
@@ -3686,13 +3710,22 @@ def _own_seat(seat_id: str, provider: str, access: str, **extra: object) -> dict
 
 
 def _write_own_seats(seats: list[dict[str, object]], **extra: object) -> None:
-    """The seat file, with the boss on the decision mode unless extra sets another preset."""
+    """Write independent host settings, cards and optional decision target."""
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     root.mkdir(parents=True, exist_ok=True)
-    preset = extra.pop("preset", "decision")
+    preset = extra.pop("preset", "split")
     (root / "orchestration.json").write_text(json.dumps({"version": 1, "preset": preset}))
-    document = {"version": 1, "seats": seats, **extra}
-    (root / "decision-seats.json").write_text(json.dumps(document))
+    target = {key: extra.pop(key) for key in list(extra) if key.startswith("decision_")}
+    if target:
+        (root / "decision-model.json").write_text(json.dumps({"version": 1, **target}))
+    document = {
+        "version": 1,
+        "picker": "decision",
+        "enabled_roles": [r.group for r in role_catalog()],
+        "seats": seats,
+        **extra,
+    }
+    (root / "seats.json").write_text(json.dumps(document))
 
 
 def _write_decision_key(key: str = "test-key-123") -> None:
@@ -3773,14 +3806,14 @@ async def test_own_seats_stay_unpublished_and_recommend_refuses_while_off(
     async with Client(mcp) as client:
         for inactive in (
             None,
-            # Any mode but decision leaves the file unused.
+            # Manual selection never exposes automatic recommendations.
             {"preset": "split"},
             {"preset": "parallel"},
             {"preset": "off"},
             {"preset": "meetings"},
         ):
             if inactive is not None:
-                _write_own_seats([_own_seat("a", "claude", "write")], **inactive)
+                _write_own_seats([_own_seat("a", "claude", "write")], picker="boss", **inactive)
             tools = await client.list_tools(cache_mode="refresh")
             assert [tool.name for tool in tools.tools] == EXPECTED_TOOLS
             if inactive == {"preset": "meetings"}:
@@ -3809,7 +3842,7 @@ async def test_own_seats_stay_unpublished_and_recommend_refuses_while_off(
             auto = await client.call_tool(
                 "start_agent", dispatch_args({**args, "seat": "auto", "access": "write"})
             )
-            assert auto.is_error  # the seat enum still decides, as before
+            assert auto.is_error and "picker=boss" in str(auto.content)
             refused = await _recommend(client)
             assert refused.is_error and str(refused.content).count("not_enabled")
         assert decision.calls == []
@@ -3823,12 +3856,11 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
     seats = [
         _own_seat("write-a", "claude", "write", effort="high"),
         _own_seat("write-b", "claude", "write", difficulty="hard"),
-        # A group of the role catalog: its scope text is the description.
+        # A custom writing seat.
         _own_seat(
-            "write-c",
+            "s-24df5a",
             "claude",
             "write",
-            kind="worker_writing",
             role="写作",
             description="写、改、翻译给人看的文章、文案和报告。",
             difficulty="easy",
@@ -3838,33 +3870,20 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         {
             k: v
             for k, v in _own_seat(
-                "draw-comic",
+                "image-generator",
                 "claude",
                 "write",
                 kind="image",
                 role="漫画风格",
-                description="漫画风格",
-            ).items()
-            if k != "difficulty"
-        },
-        # The description of an image seat is sent as well, when it says more than the role.
-        {
-            k: v
-            for k, v in _own_seat(
-                "draw-real",
-                "claude",
-                "write",
-                kind="image",
-                role="写实",
-                description="照片质感的写实人像",
+                description="绘制分镜",
             ).items()
             if k != "difficulty"
         },
     ]
-    _write_own_seats(seats, image_generation={"provider": "grok", "model": "fixed-image"})
+    _write_own_seats(seats)
     _write_decision_key()
     decision.result = ChoiceAnswer(
-        "write-b", {"write-b": 0.7, "write-a": 0.2, "write-c": 0.1}, confidence=0.82
+        "write-b", {"write-b": 0.7, "write-a": 0.2, "s-24df5a": 0.1}, confidence=0.82
     )
     async with Client(mcp) as client:
         tools = await client.list_tools(cache_mode="refresh")
@@ -3876,9 +3895,10 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         assert _seat_enums(start) in ([], [_REVIEW_SLOTS])
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         status = _payload(listed["orchestration"])
-        assert set(_payload(status["custom_seats"])) == {s["id"] for s in seats}
-        assert not {"explorer", "worker", "scopes", "image_generation"} & set(status)
-        comic = _payload(_payload(status["custom_seats"])["draw-comic"])
+        assert set(_payload(status["custom_seats"])) == {"write-a", "write-b", "read-d", "s-24df5a"}
+        assert status["picker"] == "decision"
+        assert "worker_writing" not in status
+        comic = _payload(_payload(status["image_generation"])["image-generator"])
         assert comic["kind"] == "image" and comic["access"] == "write"
         assert "difficulty" not in comic
 
@@ -3891,7 +3911,7 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         assert [c["seat"] for c in cast(list[dict[str, object]], picked["candidates"])] == [
             "write-b",
             "write-a",
-            "write-c",
+            "s-24df5a",
         ]
         assert [c["difficulty"] for c in cast(list[dict[str, object]], picked["candidates"])] == [
             "hard",
@@ -3924,26 +3944,19 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
             "write-b": "role write-b | difficulty: hard (the answer itself is still open: a root "
             "cause unknown after a first look, a lasting architecture trade-off, or unclear "
             "module boundaries) | access: write | cli: claude | model: model-write-b",
-            "write-c": "写作: 写、改、翻译给人看的文章、文案和报告。 | difficulty: easy (what to do is "
+            "s-24df5a": "写作: 写、改、翻译给人看的文章、文案和报告。 | difficulty: easy (what to do is "
             "already spelled out: locating, collecting evidence, applying a specified change, "
-            "however many files it touches) | access: write | cli: claude | model: model-write-c",
-            "draw-comic": "漫画风格 (image generation) | access: write | cli: claude | model: model-draw-comic",
-            "draw-real": "写实: 照片质感的写实人像 (image generation) | access: write | cli: claude | model: model-draw-real",
+            "however many files it touches) | access: write | cli: claude | model: model-s-24df5a",
+            "image-generator": "漫画风格: 绘制分镜 (image generation) | access: write | cli: claude | "
+            "model: model-image-generator",
         }
-        decision.result = ChoiceAnswer("draw-comic", {"draw-comic": 0.6, "write-b": 0.4}, 0.6)
-        image_picked = _payload((await _recommend(client)).structured_content)
-        assert "difficulty" not in image_picked
-        assert [
-            c.get("difficulty") for c in cast(list[dict[str, object]], image_picked["candidates"])
-        ] == [None, "hard", "medium"]
-
         started = await _start_and_wait(client, cwd=str(tmp_path), seat="write-b", role="加开关")
         assert started["provider"] == "claude" and started["model"] == "model-write-b"
         assert started["access"] == "write"
         assert cast(list[str], started["defaults_applied"])[:2] == ["write-b seat", "model"]
         assert "provider (write-b seat)" in cast(list[str], started["defaults_applied"])
-        drawn = await _start_and_wait(client, cwd=str(tmp_path), seat="draw-comic")
-        assert drawn["provider"] == "claude" and drawn["model"] == "model-draw-comic"
+        drawn = await _start_and_wait(client, cwd=str(tmp_path), seat="image-generator")
+        assert drawn["provider"] == "claude" and drawn["model"] == "model-image-generator"
         assert drawn["access"] == "write"
         effort = await _start_and_wait(client, cwd=str(tmp_path), seat="write-a")
         assert effort["effort"] == "high"
@@ -3952,9 +3965,8 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         assert "seat (session_id history)" in cast(list[str], resumed["defaults_applied"])
 
         for arguments, expected in (
-            ({"seat": "nobody"}, "Unknown task seat: nobody"),
-            ({"seat": "worker-easy"}, "not used in the decision-model mode"),
-            ({"seat": "image-generator"}, "not used in the decision-model mode"),
+            ({"seat": "nobody"}, "does not exist"),
+            ({"seat": "worker-easy"}, "not configured"),
             ({"seat": "x" * 129}, "seat"),
         ):
             rejected = await client.call_tool(
@@ -3971,7 +3983,7 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         gone = await client.call_tool(
             "start_agent", {"tasks": [{"prompt": "ok", "seat": "write-b"}], "cwd": str(tmp_path)}
         )
-        assert gone.is_error and "Unknown task seat: write-b" in str(gone.content)
+        assert gone.is_error and "does not exist" in str(gone.content)
         tools = await client.list_tools(cache_mode="refresh")
         by_name = {tool.name: tool for tool in tools.tools}
         assert "write-b" not in json.dumps(by_name["start_agent"].input_schema)
@@ -4218,7 +4230,7 @@ async def test_recommendation_errors_are_distinguishable_and_never_retried(
         stray = await _recommend(client)
         assert stray.is_error and "bad_response" in str(stray.content)
         # A broken catalog is a configuration error, not "off".
-        (root / "decision-seats.json").write_text("{broken")
+        (root / "seats.json").write_text("{broken")
         assert "config_error" in str((await _recommend(client)).content)
         # Each failed pick is recorded with the decision call's own code and text.
         lines = _seat_picks()
@@ -4695,7 +4707,9 @@ async def test_start_agent_auto_never_starts_when_the_decision_fails(
         assert "invocation_id" not in native
         assert _started_count((await client.call_tool("list", {})).structured_content) == 0
         # Nothing can be dispatched.
-        (root / "decision-seats.json").write_text(json.dumps({"version": 1, "seats": []}))
+        (root / "seats.json").write_text(
+            json.dumps({"version": 1, "picker": "decision", "seats": []})
+        )
         await refused("no_candidates")
 
 
@@ -4757,7 +4771,7 @@ async def test_a_removed_decision_source_is_refused_and_never_falls_back_to_gemi
         result = await client.call_tool("recommend_seat", {"task": "x", "access": "write"})
         text = str(result.content)
         assert result.is_error and "config_error" in text and "removed" in text, text
-        assert "Settings → Orchestration → Decision model" in text
+        assert "Settings → Decision model" in text
         # The seats themselves stay in the catalog.
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         assert "a" in _payload(_payload(listed["orchestration"])["custom_seats"])
@@ -4765,16 +4779,16 @@ async def test_a_removed_decision_source_is_refused_and_never_falls_back_to_gemi
 
 
 @pytest.mark.asyncio
-async def test_a_broken_catalog_is_a_config_error_in_the_decision_mode_and_nothing_elsewhere(
+async def test_a_broken_decision_target_blocks_automatic_selection_only(
     tmp_path: Path, decision: _FakeDecisionClient
 ) -> None:
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     _write_own_seats([_own_seat("a", "claude", "write")])
     _write_decision_key()
-    (root / "decision-seats.json").write_text("{broken")
+    (root / "decision-model.json").write_text("{broken")
     tasks = [_batch_task("一", "write", tmp_path / "x"), _batch_task("二", "write", tmp_path / "y")]
     async with Client(mcp) as client:
-        # The mode is on, so the decision tools and seat='auto' stay published.
+        # The picker is on, so the decision tools and seat='auto' stay published.
         tools = {tool.name: tool for tool in (await client.list_tools(cache_mode="refresh")).tools}
         assert {"recommend_seat", "start_agent"} <= set(tools)
         assert 'seat="auto"' in (tools["start_agent"].description or "")
@@ -4795,11 +4809,11 @@ async def test_a_broken_catalog_is_a_config_error_in_the_decision_mode_and_nothi
             result = await client.call_tool(name, arguments)
             assert result.is_error and "config_error" in str(result.content), (name, result.content)
             assert "not_enabled" not in str(result.content)
-            assert "decision-seats.json" in str(result.content)
+            assert "decision-model.json" in str(result.content)
         assert decision.calls == [] and decision.batches == []
         assert _started_count((await client.call_tool("list")).structured_content) == 0
-        # Without the decision mode, the same file changes nothing: the tools are not there.
-        (root / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "split"}))
+        # Switching back to manual selection leaves the broken target unused.
+        _write_own_seats([_own_seat("a", "claude", "write")], picker="boss")
         tools = {tool.name for tool in (await client.list_tools(cache_mode="refresh")).tools}
         assert tools == set(EXPECTED_TOOLS)
         refused = await client.call_tool("start_agent", {"tasks": tasks})
@@ -5311,7 +5325,7 @@ async def test_start_agent_takes_batches_in_every_mode_with_per_item_seats(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
     _install_fake_claude(tmp_path, monkeypatch)
-    _write_own_seats([_own_seat("a", "claude", "write")], preset="split")
+    _write_own_seats([_own_seat("a", "claude", "write")], picker="boss")
     claude = {"provider": "claude", "prompt": "ok"}
     async with Client(mcp) as client:
         tools = await client.list_tools(cache_mode="refresh")
@@ -5606,10 +5620,11 @@ async def test_image_fallback_skips_host_cli_and_hides_all_native(
             {"provider": "codex", "model": "another-host-image"},
         ],
     }
-    path.write_text(json.dumps({"version": 1, "preset": "split", "image_generation": image}))
+    write_group_seats(path, {"version": 1, "preset": "split", "image_generation": image})
     async with Client(mcp) as client:
         listing = _payload((await client.call_tool("list_members", {})).structured_content)
-        status = _payload(_payload(listing["orchestration"])["image_generation"])
+        images = _payload(_payload(listing["orchestration"])["image_generation"])
+        status = _payload(images["image-generator"])
         assert status["provider"] == "claude" and status["fallback_position"] == 1
         fallback_status = cast(list[dict[str, object]], status["fallbacks"])
         assert fallback_status[1]["available"] is False
@@ -5639,15 +5654,14 @@ async def test_image_fallback_skips_host_cli_and_hides_all_native(
         )
         provider_health.record(root, "claude", "auth")
         for mode in ("subagent", "launch", "skip"):
-            path.write_text(
-                json.dumps(
-                    {
-                        "version": 1,
-                        "preset": "split",
-                        "host_cli": {"codex": mode},
-                        "image_generation": image,
-                    }
-                )
+            write_group_seats(
+                path,
+                {
+                    "version": 1,
+                    "preset": "split",
+                    "host_cli": {"codex": mode},
+                    "image_generation": image,
+                },
             )
             blocked = await client.call_tool(
                 "start_agent",
@@ -5666,7 +5680,7 @@ async def test_image_fallback_skips_host_cli_and_hides_all_native(
         )
         provider_health.clear(root, "claude")
         image["fallbacks"] = [{"provider": "codex", "model": "another-host-image"}]
-        path.write_text(json.dumps({"version": 1, "preset": "split", "image_generation": image}))
+        write_group_seats(path, {"version": 1, "preset": "split", "image_generation": image})
         listing = _payload((await client.call_tool("list_members", {})).structured_content)
         assert "image_generation" not in _payload(listing["orchestration"])
 
@@ -5780,6 +5794,55 @@ async def test_native_review_role_receipt_names_the_seat_model_and_effort(
 
 
 @pytest.mark.asyncio
+async def test_an_added_image_card_dispatches_by_its_own_id_and_never_borrows_another_seat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset({"codex"}))
+
+    def image(seat_id: str, role: str, provider: str, **extra: object) -> dict[str, object]:
+        seat = _own_seat(seat_id, provider, "write", kind="image", role=role, **extra)
+        del seat["difficulty"]
+        return seat
+
+    worker = _own_seat("worker-medium", "claude", "write", kind="worker", role="通用执行")
+    anime = image(
+        "s-anime1", "二次元", "codex", fallbacks=[{"provider": "claude", "model": "draw-model"}]
+    )
+    seats = [worker, image("image-generator", "写实", "claude"), anime]
+    _write_own_seats(seats, picker="boss")
+    async with Client(mcp) as client:
+        start = {t.name: t for t in (await client.list_tools()).tools}["start_agent"].input_schema
+        # A random image id is published like a custom card's: the seat is a free string.
+        assert _seat_enums(start) in ([], [_REVIEW_SLOTS])
+        listing = _payload((await client.call_tool("list_members", {})).structured_content)
+        images = _payload(_payload(listing["orchestration"])["image_generation"])
+        assert {key: _payload(value)["role"] for key, value in images.items()} == {
+            "image-generator": "写实",
+            "s-anime1": "二次元",
+        }
+        started = await _start_and_wait(client, cwd=str(tmp_path), seat="s-anime1")
+        assert started["model"] == "draw-model" and started["access"] == "write"
+        assert "host's own CLI" in str(started["seat_fallback"])
+        # Only the host's own CLI left: the card is not offered, and nothing stands in for it.
+        anime.pop("fallbacks")
+        _write_own_seats(seats, picker="boss")
+        refused = await client.call_tool(
+            "start_agent", {"tasks": [{"prompt": "ok", "seat": "s-anime1"}], "cwd": str(tmp_path)}
+        )
+        assert refused.is_error and "worker-medium" not in str(refused.content)
+        explicit = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"prompt": "ok", "seat": "s-anime1", "provider": "codex"}],
+                "cwd": str(tmp_path),
+            },
+        )
+        assert explicit.is_error and "host's own CLI" in str(explicit.content)
+
+
+@pytest.mark.asyncio
 async def test_decision_image_fallback_skips_host_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5787,7 +5850,7 @@ async def test_decision_image_fallback_skips_host_cli(
     monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
     monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset({"codex"}))
     image = _own_seat(
-        "draw",
+        "image-generator",
         "codex",
         "write",
         kind="image",
@@ -5797,9 +5860,10 @@ async def test_decision_image_fallback_skips_host_cli(
     _write_own_seats([image])
     async with Client(mcp) as client:
         listing = _payload((await client.call_tool("list_members", {})).structured_content)
-        seat = _payload(_payload(_payload(listing["orchestration"])["custom_seats"])["draw"])
+        images = _payload(_payload(listing["orchestration"])["image_generation"])
+        seat = _payload(images["image-generator"])
         assert seat["provider"] == "claude" and seat["fallback_position"] == 1
-        started = await _start_and_wait(client, cwd=str(tmp_path), seat="draw")
+        started = await _start_and_wait(client, cwd=str(tmp_path), seat="image-generator")
         assert started["model"] == "draw-model" and "host's own CLI" in str(
             started["seat_fallback"]
         )
@@ -5813,7 +5877,11 @@ async def test_decision_image_fallback_skips_host_cli(
             "start_agent",
             {
                 "tasks": [
-                    {"seat": "draw", "prompt": "draw", "provider_options": {"model": "explicit"}}
+                    {
+                        "seat": "image-generator",
+                        "prompt": "image-generator",
+                        "provider_options": {"model": "explicit"},
+                    }
                 ],
                 "cwd": str(tmp_path),
             },
@@ -5821,7 +5889,11 @@ async def test_decision_image_fallback_skips_host_cli(
         assert explicit.is_error and "Image CLI is the host's own CLI" in str(explicit.content)
         provider_health.record(root, "claude", "auth")
         exhausted = await client.call_tool(
-            "start_agent", {"tasks": [{"seat": "draw", "prompt": "draw"}], "cwd": str(tmp_path)}
+            "start_agent",
+            {
+                "tasks": [{"seat": "image-generator", "prompt": "image-generator"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert exhausted.is_error and "Image CLI is the host's own CLI" in str(exhausted.content)
         image["fallbacks"] = [{"provider": "codex", "model": "another-model"}]
@@ -5966,7 +6038,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         ],
     )
     image_seat = _own_seat(
-        "draw-style",
+        "image-generator",
         "claude",
         "write",
         kind="image",
@@ -6172,52 +6244,49 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         monkeypatch.setattr(seat_fallbacks, "choose_index", forbid_random)
         reviewed = await _start_and_wait(client, cwd=str(tmp_path), role="correctness-reviewer")
         assert reviewed["model"] == "rev-first" and "seat_fallback" not in reviewed
-        drawn = await _start_and_wait(client, cwd=str(tmp_path), seat="draw-style")
-        assert drawn["model"] == "model-draw-style" and "seat_fallback" not in drawn
-        (root / "orchestration.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "preset": "split",
-                    "worker": {
-                        "easy": {
-                            "provider": "claude",
-                            "model": "fixed-first",
-                            "fallbacks": [{"provider": "claude", "model": "fixed-second"}],
-                        }
-                    },
-                }
-            )
+        drawn = await _start_and_wait(client, cwd=str(tmp_path), seat="image-generator")
+        assert drawn["model"] == "model-image-generator" and "seat_fallback" not in drawn
+        write_group_seats(
+            root / "orchestration.json",
+            {
+                "version": 1,
+                "preset": "split",
+                "worker": {
+                    "easy": {
+                        "provider": "claude",
+                        "model": "fixed-first",
+                        "fallbacks": [{"provider": "claude", "model": "fixed-second"}],
+                    }
+                },
+            },
         )
         fixed = await _start_and_wait(client, cwd=str(tmp_path), seat="worker-easy")
         assert fixed["model"] == "fixed-first" and "seat_fallback" not in fixed
         # Fixed orchestration seats still prioritize the seat's current model on resume (ADR-0038).
-        (root / "orchestration.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "preset": "split",
-                    "worker": {
-                        "easy": {
-                            "provider": "claude",
-                            "model": "fixed-updated",
-                            "fallbacks": [{"provider": "claude", "model": "fixed-first"}],
-                        }
-                    },
-                }
-            )
+        write_group_seats(
+            root / "orchestration.json",
+            {
+                "version": 1,
+                "preset": "split",
+                "worker": {
+                    "easy": {
+                        "provider": "claude",
+                        "model": "fixed-updated",
+                        "fallbacks": [{"provider": "claude", "model": "fixed-first"}],
+                    }
+                },
+            },
         )
         fixed_resumed = await _start_and_wait(client, session_id="session-e2e", prompt="next")
         assert fixed_resumed["model"] == "fixed-updated"
         assert "worker-easy seat" in cast(list[str], fixed_resumed["defaults_applied"])
-        (root / "orchestration.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "preset": "split",
-                    "worker": {"easy": {"provider": "claude", "model": "fixed-current"}},
-                }
-            )
+        write_group_seats(
+            root / "orchestration.json",
+            {
+                "version": 1,
+                "preset": "split",
+                "worker": {"easy": {"provider": "claude", "model": "fixed-current"}},
+            },
         )
         fixed_no_fb = await _start_and_wait(client, session_id="session-e2e", prompt="again")
         assert fixed_no_fb["model"] == "fixed-current"
@@ -6225,14 +6294,13 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
 
         # The same seat rebound to another CLI still resumes this thread on its own CLI and
         # history model, whether seat is omitted or passed again with the same name.
-        (root / "orchestration.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "preset": "split",
-                    "worker": {"easy": {"provider": "codex", "model": "codex-worker"}},
-                }
-            )
+        write_group_seats(
+            root / "orchestration.json",
+            {
+                "version": 1,
+                "preset": "split",
+                "worker": {"easy": {"provider": "codex", "model": "codex-worker"}},
+            },
         )
         rebound = await _start_and_wait(
             client, session_id="session-e2e", seat="worker-easy", prompt="same seat rebound"
@@ -6247,6 +6315,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         )
 
         # All candidates unavailable: fails identically to ordered mode.
+        _write_own_seats([task_seat, image_seat], random_candidates=True)
         (root / "orchestration.json").write_text(
             json.dumps({"version": 1, "preset": "decision", "host_cli": {"codex": "skip"}})
         )
@@ -6458,8 +6527,7 @@ def test_mcp_instructions_name_the_native_chat_id_once() -> None:
         assert "once and reuse it as manager_session_id" in ordinary
         assert ("look up just AgentNave's start_agent and wait" in ordinary) is (name == "codex")
         assert (
-            mcp_runtime.build_mcp_instructions(host, t3_mode="main", t3_preset="decision")
-            == ordinary
+            mcp_runtime.build_mcp_instructions(host, t3_mode="main", t3_preset="split") == ordinary
         )
         assert (
             mcp_runtime.build_mcp_instructions(host, t3_mode="child")
@@ -6545,7 +6613,7 @@ def test_instructions_say_how_this_host_dispatches_separately(
         t3_main = claude("cli", t3_mode="main")
         assert (separate in t3_main) is enabled
         assert claude("cli", t3_mode="child") == t3_main
-        assert "逐个收" not in claude("cli", t3_mode="main", t3_preset="decision")
+        assert "逐个收" not in claude("cli", t3_mode="main", t3_preset="split")
 
 
 @pytest.mark.asyncio
@@ -6589,7 +6657,7 @@ async def test_discovery_stays_within_dispatch_budget(
     # T3 read selection appends the delegated child's identity to the brief.
     from agentnave.t3_mcp import T3_RECOMMEND_SEAT_TOOL, t3_tool_definition
 
-    t3_tool = t3_tool_definition(T3_RECOMMEND_SEAT_TOOL, "decision")
+    t3_tool = t3_tool_definition(T3_RECOMMEND_SEAT_TOOL)
     for name in ("codex", "antigravity"):
         host = Host(name, "env")
         bridge = antigravity_delegate_next() if name == "antigravity" else ""
@@ -6666,15 +6734,14 @@ async def test_native_seat_receipt_uses_antigravity_host_guidance(
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(mcp_runtime, "HOST", Host("antigravity", "env"))
-    (tmp_path / "orchestration.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "preset": "split",
-                "host_cli": {"antigravity": "subagent"},
-                "worker": {"easy": {"provider": "antigravity", "model": "gemini-3.8-pro"}},
-            }
-        )
+    write_group_seats(
+        tmp_path / "orchestration.json",
+        {
+            "version": 1,
+            "preset": "split",
+            "host_cli": {"antigravity": "subagent"},
+            "worker": {"easy": {"provider": "antigravity", "model": "gemini-3.8-pro"}},
+        },
     )
     async with Client(mcp) as client:
         receipt = _payload(
@@ -6692,6 +6759,7 @@ async def test_native_seat_receipt_uses_antigravity_host_guidance(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("t3_main_parent")
 async def test_t3_child_thread_refuses_orchestration_tools_and_keeps_readonly_and_instructions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -6817,7 +6885,13 @@ def _write_t3_cache(t3_home: Path, instance: str, payload: dict[str, Any]) -> No
 
 
 @pytest.mark.asyncio
-async def test_t3_image_seat_keeps_its_saved_order_and_carries_the_image_brief() -> None:
+async def test_t3_image_seat_keeps_its_saved_order_and_carries_the_image_brief(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "seats.json").write_text(
+        '{"version":1,"picker":"decision","random_candidates":true}'
+    )
     import random
     from collections.abc import MutableSequence
 
@@ -6875,7 +6949,6 @@ async def test_t3_image_seat_keeps_its_saved_order_and_carries_the_image_brief()
             T3RecommendTask(task="write code", access="write", seat="coder"),
         ],
         doc,
-        mode="split",
         probe_instance=lambda instance, model: InstanceAvailability(available=True),
         rng=rng,
     )
@@ -6887,11 +6960,10 @@ async def test_t3_image_seat_keeps_its_saved_order_and_carries_the_image_brief()
     assert art["brief_suffix"] == f"{T3_CHILD_IDENTITY_SUFFIX} {T3_IMAGE_BRIEF_SUFFIX}"
     assert code["brief_suffix"] == T3_CHILD_IDENTITY_SUFFIX
 
-    # The decision mode's only usable writable seat takes the same path.
+    # The decision picker's only usable writable seat takes the same path.
     only = await recommend_t3_seats(
         [T3RecommendTask(task="draw a cat", access="write")],
         doc.model_copy(update={"seats": doc.seats[:1]}),
-        mode="decision",
         probe_instance=lambda instance, model: InstanceAvailability(available=True),
         rng=rng,
     )
@@ -6977,6 +7049,9 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
 
     def _write_orch(preset: str) -> None:
         orch_path.parent.mkdir(parents=True, exist_ok=True)
+        orch_path.with_name("seats.json").write_text(
+            json.dumps({"version": 1, "picker": "decision" if preset == "decision" else "boss"})
+        )
         orch_path.write_text(json.dumps({"version": 1, "preset": preset}), encoding="utf-8")
 
     future_a = (
@@ -7280,7 +7355,7 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         assert "never-leak@example.com" not in catalog_raw
         assert "ok1@example.com" not in catalog_raw
         t3_cat = cast(dict[str, Any], catalog_res.structured_content)
-        assert t3_cat["mode"] == "decision"
+        assert t3_cat["mode"] == "split" and t3_cat["picker"] == "decision"
         assert t3_cat["random_candidates"] is False
         assert set(t3_cat["seats"]) == {
             "explorer-easy",
@@ -7446,12 +7521,15 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         task_seats = cast(list[dict[str, Any]], seats_doc["seats"])
         random_doc: dict[str, Any] = {
             **seats_doc,
-            "random_candidates": True,
+            "random_candidates": False,
             "seats": [
                 {**seat, "candidates": two_usable} if seat["id"] == "read-only" else seat
                 for seat in task_seats
             ],
         }
+        orch_path.with_name("seats.json").write_text(
+            '{"version":1,"picker":"boss","random_candidates":true}'
+        )
         _write_t3_seats(random_doc)
 
         class KeepOrder(random.Random):
@@ -7505,6 +7583,11 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
 
         # 11. Toggling enabled=False dynamically restores ordinary tools on the next list_tools.
         _write_t3_seats({**seats_doc, "enabled": False})
+        restored_boss = {
+            tool.name for tool in (await client.list_tools(cache_mode="refresh")).tools
+        }
+        assert "start_agent" in restored_boss and "recommend_seat" not in restored_boss
+        orch_path.with_name("seats.json").write_text('{"version":1,"picker":"decision"}')
         restored_decision = {
             tool.name: tool for tool in (await client.list_tools(cache_mode="refresh")).tools
         }
@@ -8391,7 +8474,7 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """ADR-0151 §1-2: specialist seats auto-fall back to same-difficulty general seat,
-    disabled specialists never resurrect, unmappable native choices pre-filter to fallbacks,
+    disabled general seats never resurrect, unmappable native choices pre-filter to fallbacks,
     and mappable native_seat receipts carry structured native_dispatch."""
     _install_fake_claude(tmp_path, monkeypatch)
     from agentnave import provider_health
@@ -8402,30 +8485,24 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
     monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
     provider_health.record(root, "grok", "quota", "missing-frontend")
     provider_health.record(root, "grok", "quota", "missing-frontend-mid")
-    (root / "orchestration.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "preset": "split",
-                "enabled_roles": ["explorer", "worker", "worker_frontend"],
-                "worker": {
-                    "easy": {"provider": "claude", "model": "general-easy"},
-                },
-                "worker_frontend": {
-                    "easy": {"provider": "grok", "model": "missing-frontend"},
-                    "medium": {"provider": "grok", "model": "missing-frontend-mid"},
-                },
-                "worker_writing": {
-                    "easy": {"provider": "grok", "model": "disabled-writing"},
-                },
-            }
-        )
+    write_group_seats(
+        root / "orchestration.json",
+        {
+            "version": 1,
+            "preset": "split",
+            "enabled_roles": ["explorer", "worker"],
+            "worker": {
+                "easy": {"provider": "claude", "model": "general-easy"},
+            },
+            "custom_seats": [
+                _own_seat("s-45ab", "grok", "write", difficulty="easy", model="missing-frontend"),
+                _own_seat("s-9c47", "grok", "write", model="missing-frontend-mid"),
+            ],
+        },
     )
     async with Client(mcp) as client:
         # 1. Enabled specialist whose primary is uninstalled falls back to same-difficulty general seat.
-        started = await _start_and_wait(
-            client, cwd=str(tmp_path), seat="worker-frontend-easy", access="write"
-        )
+        started = await _start_and_wait(client, cwd=str(tmp_path), seat="s-45ab", access="write")
         assert started["provider"] == "claude" and started["model"] == "general-easy"
         fb = cast(dict[str, Any], started["seat_fallback"])
         assert fb["fallback_seat"] == "worker-easy"
@@ -8436,43 +8513,46 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
         no_cross = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"prompt": "mid", "seat": "worker-frontend-medium", "access": "write"}],
+                "tasks": [{"prompt": "mid", "seat": "s-9c47", "access": "write"}],
                 "cwd": str(tmp_path),
             },
         )
         assert no_cross.is_error
 
-        # 3. Disabled specialist group never resurrects via fallback_group.
+        # 3. Disabling the general group removes the fallback.
+        path = root / "seats.json"
+        table = json.loads(path.read_text())
+        table["enabled_roles"] = ["explorer"]
+        path.write_text(json.dumps(table))
         disabled = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"prompt": "doc", "seat": "worker-writing-easy", "access": "write"}],
+                "tasks": [{"prompt": "doc", "seat": "s-45ab", "access": "write"}],
                 "cwd": str(tmp_path),
             },
         )
-        assert disabled.is_error and "not enabled" in str(disabled.content)
+        assert disabled.is_error and "general-easy" not in str(disabled.content)
 
     # 4. Unmappable native candidate (Claude pinned [1m]) pre-filters to fallback; mappable native
     #    seat emits structured native_dispatch.
     monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
-    (root / "orchestration.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "preset": "split",
-                "host_cli": {"claude": "subagent"},
-                "worker": {
-                    "easy": {
-                        "provider": "claude",
-                        "model": "claude-sonnet-4-5[1m]",
-                        "effort": "medium",
-                        "fallbacks": [
-                            {"provider": "claude", "model": "claude-opus-5-5", "effort": "high"}
-                        ],
-                    }
-                },
-            }
-        )
+    write_group_seats(
+        root / "orchestration.json",
+        {
+            "version": 1,
+            "preset": "split",
+            "host_cli": {"claude": "subagent"},
+            "worker": {
+                "easy": {
+                    "provider": "claude",
+                    "model": "claude-sonnet-4-5[1m]",
+                    "effort": "medium",
+                    "fallbacks": [
+                        {"provider": "claude", "model": "claude-opus-5-5", "effort": "high"}
+                    ],
+                }
+            },
+        },
     )
     async with Client(mcp) as client:
         receipt = _payload(
@@ -8568,3 +8648,66 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
             },
         )
         assert bad_iso.is_error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("picker", "access", "general"), [("boss", "read", "explorer"), ("decision", "write", "worker")]
+)
+async def test_shared_picker_custom_fallback_and_removed_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    decision: _FakeDecisionClient,
+    picker: str,
+    access: str,
+    general: str,
+) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    from agentnave import provider_health
+
+    _install_fake_claude(tmp_path, monkeypatch)
+    root.mkdir(exist_ok=True)
+    provider_health.record(root, "claude", "quota", "model-rust")
+    custom = _own_seat("rust", "claude", access, difficulty="easy")
+    base = _own_seat(f"{general}-easy", "claude", access, kind=general, difficulty="easy")
+    _write_own_seats(
+        [custom, base], picker=picker, preset="decision" if picker == "boss" else "custom"
+    )
+    (root / "decision-seats.json").write_text("{broken")
+    async with Client(mcp) as client:
+        tools = {t.name: t for t in (await client.list_tools(cache_mode="refresh")).tools}
+        assert ("recommend_seat" in tools) == (picker == "decision")
+        seat_schema = _task_schema(tools["start_agent"].input_schema)["properties"]["seat"]
+        assert seat_schema["type"] == "string" and "rust" not in str(seat_schema)
+        if picker == "boss":
+            assert "picker=boss" in seat_schema["description"]
+        listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        assert _payload(listed["orchestration"])["picker"] == picker
+        result = await _start_and_wait(client, cwd=str(tmp_path), seat="rust")
+        assert result["model"] == base["model"]
+        assert _payload(result["seat_fallback"])["fallback_seat"] == base["id"]
+        _write_own_seats([base], picker=picker)
+        gone = await client.call_tool(
+            "start_agent", dispatch_args({"session_id": "session-e2e", "prompt": "continue"})
+        )
+        assert (
+            gone.is_error and "rust" in str(gone.content) and "does not exist" in str(gone.content)
+        )
+
+        def last_choice(count: int) -> int:
+            return count - 1
+
+        monkeypatch.setattr("agentnave.seat_fallbacks.choose_index", last_choice)
+        base["fallbacks"] = [{"provider": "claude", "model": "second"}]
+        _write_own_seats([base], picker=picker, random_candidates=True)
+        drawn = await _start_and_wait(client, cwd=str(tmp_path), seat=base["id"])
+        assert drawn["model"] == "second" and _payload(drawn["seat_fallback"])["random"]
+        _write_own_seats([], picker=picker)
+        for explicit in ({}, {"seat": base["id"]}):
+            gone = await client.call_tool(
+                "start_agent",
+                dispatch_args({"session_id": "session-e2e", "prompt": "continue", **explicit}),
+            )
+            assert gone.is_error and f"{general}-easy" in str(gone.content)
+            assert "does not exist" in str(gone.content)
+        assert not decision.calls and not decision.batches
