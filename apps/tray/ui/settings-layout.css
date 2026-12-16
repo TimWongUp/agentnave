@@ -169,9 +169,9 @@ label.s-label { cursor: pointer; }
 .s-bar { position: sticky; bottom: 12px; z-index: 100; margin-top: 24px; pointer-events: none; }
 .s-bar-body { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 60px; padding: 10px var(--row-pad); pointer-events: auto; background: color-mix(in srgb, var(--surface) 92%, var(--bg)); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 3px 14px #00000014; }
 /* The bar shows only while there is something to save or a result to read. */
-#advanced-bar:has(#advanced-dirty:empty):has(#advanced-feedback:empty) > .s-bar-body { display: none; }
+.s-bar:has(.dirty-label:empty):has(.save-feedback:empty) > .s-bar-body { display: none; }
 /* Unsaved edits lift the bar out of the page so it reads as the one place that commits them. */
-#advanced-bar:has(#advanced-dirty:not(:empty)) > .s-bar-body { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); box-shadow: 0 6px 24px #00000033; }
+.s-bar:has(.dirty-label:not(:empty)) > .s-bar-body { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); box-shadow: 0 6px 24px #00000033; }
 .dirty-label:not(:empty)::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: var(--warn); vertical-align: 1px; }
 .s-bar-info { display: flex; flex-wrap: wrap; align-items: center; flex: 1; gap: 4px 12px; min-width: 0; }
 .s-bar-actions { display: flex; flex: none; align-items: center; gap: 8px; }

@@ -1003,7 +1003,7 @@
       AN.L("评审工位", "Review seats"),
       saveReviewSlots,
     );
-    // The seat table and decision model first, so the rules the modes write next already read them.
+    // The seat table first, so the rules the modes write next already read it.
     await attempt(() => seatsModule()?.changed(), AN.L("工位", "Seats"), saveSeats);
     await attempt(orchestrationChanged, AN.L("编排", "Orchestration"), saveOrchestration);
     await attempt(() => window.AgentNaveT3Seats?.seatsChanged?.(), AN.L("T3 Code", "T3 Code"), window.AgentNaveT3Seats?.save);
@@ -1046,7 +1046,6 @@
   Object.assign(S, {
     orchestrationWanted, orchestrationChanged, loadOrchestration, saveOrchestration, orchestrationPresetText,
     renderOrchestrationText, orchestrationSupportsT3: () => orchestrationView !== "meetings", // off still gets the T3-only block
-    viewingSeats: () => !$("pane-orchestration")?.hidden && document.documentElement?.dataset?.windowHidden !== "true",
     viewMode, setOrchestrationSeat, taskScopeNote, renderOrchestration, renderRuleFiles, seatsShown, seatConflicts,
     seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, seatPickIssue, renderReviewSeats,
     loadReviewSlots, reviewSlots,

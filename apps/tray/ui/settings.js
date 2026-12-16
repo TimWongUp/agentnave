@@ -7,7 +7,7 @@
   } = S;
   Object.assign(S, { renderLeaveConfirm, confirmLeave });
   const OLD_TABS = { "#voice-settings": "voice", "#updates": "about", "#skills": "advanced" }; // Preserve old links.
-  const tabFromHash = () => OLD_TABS[location.hash] || (["general", "members", "bots", "memory", "orchestration", "scorer", "avatars", "voice", "storage", "advanced", "about"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "hosts");
+  const tabFromHash = () => OLD_TABS[location.hash] || (["general", "members", "bots", "decision", "memory", "orchestration", "scorer", "avatars", "voice", "storage", "advanced", "about"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "hosts");
   window.addEventListener("hashchange", () => setTab(tabFromHash()));
   setTab(tabFromHash());
 
@@ -36,6 +36,7 @@
     S.dirty = false;
     S.discardMembersDraft?.();
     window.AgentNaveVoiceSettings?.discardDrafts?.();
+    window.AgentNaveDecision?.discard?.();
     window.AgentNaveSeats?.discardKeyDraft?.();
     window.AgentNaveBotsSettings?.discardDrafts?.();
     discardAdvanced();
@@ -46,32 +47,38 @@
     S.leaveTarget = null;
     discardAllLeaveChanges();
     closeLeaveDialog();
-    const box = $("advanced-leave-confirm");
-    if (box) {
-      box.hidden = true;
-      box.replaceChildren();
+    for (const id of ["advanced-leave-confirm", "decision-leave-confirm"]) {
+      const box = $(id);
+      if (box) {
+        box.hidden = true;
+        box.replaceChildren();
+      }
     }
     if (typeof target === "function") target();
     else if (!window.AgentNaveSettingsFrame?.navigate(target)) location.href = target;
   }
 
+  function renderInlineLeaveConfirm(box, show) {
+    if (!box) return;
+    box.hidden = !show;
+    if (!show) box.replaceChildren();
+    else if (!box.childElementCount) {
+      const stay = el("button", { type: "button", onClick: () => { S.leaveTarget = null; renderLeaveConfirm(); } }, L("继续编辑", "Keep editing"));
+      box.replaceChildren(
+        el("p", {}, L("有未保存的修改，离开设置页会丢失这些修改。", "You have unsaved changes. Leaving Settings will discard them.")),
+        el("div", { className: "btn-group" }, stay,
+          el("button", { type: "button", className: "danger", onClick: proceedLeaveTarget }, L("放弃修改并离开", "Discard and leave"))));
+      stay.focus({ preventScroll: true });
+    }
+  }
+
   // The app's web view does not show beforeunload prompts, so hold back in-app navigation.
   function renderLeaveConfirm() {
-    const box = $("advanced-leave-confirm");
     const showAdvanced = Boolean(S.leaveTarget) && S.advancedChanges().length > 0 && ["orchestration", "advanced"].includes(S.currentTab);
-    if (box) {
-      box.hidden = !showAdvanced;
-      if (!showAdvanced) box.replaceChildren();
-      else if (!box.childElementCount) {
-        const stay = el("button", { type: "button", onClick: () => { S.leaveTarget = null; renderLeaveConfirm(); } }, L("继续编辑", "Keep editing"));
-        box.replaceChildren(
-          el("p", {}, L("有未保存的修改，离开设置页会丢失这些修改。", "You have unsaved changes. Leaving Settings will discard them.")),
-          el("div", { className: "btn-group" }, stay,
-            el("button", { type: "button", className: "danger", onClick: proceedLeaveTarget }, L("放弃修改并离开", "Discard and leave"))));
-        stay.focus({ preventScroll: true });
-      }
-    }
-    const showDialog = Boolean(S.leaveTarget) && !showAdvanced;
+    const showDecision = Boolean(S.leaveTarget) && !showAdvanced && Boolean(window.AgentNaveDecision?.changed?.()) && S.currentTab === "decision";
+    renderInlineLeaveConfirm($("advanced-leave-confirm"), showAdvanced);
+    renderInlineLeaveConfirm($("decision-leave-confirm"), showDecision);
+    const showDialog = Boolean(S.leaveTarget) && !showAdvanced && !showDecision;
     if (!showDialog) {
       closeLeaveDialog();
       return;
@@ -107,6 +114,9 @@
         setTab(tab);
         history.replaceState(null, "", `#${tab}`);
       }
+    } else if (window.AgentNaveDecision?.changed?.() && S.currentTab !== "decision") {
+      setTab("decision");
+      history.replaceState(null, "", "#decision");
     }
     renderLeaveConfirm();
     return true;
