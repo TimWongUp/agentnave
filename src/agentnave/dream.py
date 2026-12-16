@@ -48,6 +48,7 @@ from agentnave.bots import (
     read_bots,
 )
 from agentnave.dream_ledger import read_run_record, validate_run_id
+from agentnave.dream_rules import read_global_rules_reference
 from agentnave.dream_sources import dream_sources
 from agentnave.general_dream import (
     GENERAL_SCOPE,
@@ -480,6 +481,7 @@ async def _run_general_dream(
         lookback_days=lookback_days,
         min_idle_seconds=idle_minutes * 60,
     )
+    global_rules = await asyncio.to_thread(read_global_rules_reference, data_dir)
     plan_fut: asyncio.Future[DreamPlan] = asyncio.ensure_future(
         asyncio.to_thread(
             prepare_general_dream,
@@ -489,6 +491,7 @@ async def _run_general_dream(
             sources=raw_sources,
             window_start=default_window_start(day, lookback_days),
             skill=skill_text,
+            global_rules=global_rules,
         )
     )
     cancelled = False
