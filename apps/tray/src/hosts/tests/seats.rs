@@ -212,7 +212,7 @@ fn the_rules_follow_whoever_picks_the_seats_once_the_table_is_saved() {
     assert!(boss.contains(&boss_line), "{boss}");
     assert!(boss.contains("`worker-easy/-hard`"));
     assert!(!boss.contains("worker-frontend"));
-    assert!(boss.contains(crate::rules::tests_support::image_line()));
+    assert!(boss.contains("生图工位按 `list_members`"));
     assert!(!boss.contains("s-1a2b3c"));
     // The orchestration page's presets follow the table too.
     let (_, state) = get(&reader, "/app/orchestration");

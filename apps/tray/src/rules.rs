@@ -416,23 +416,17 @@ fn is_own_image_choice(app: &App, choice: &Value) -> bool {
 /// Whether every choice of every image seat is the app's own CLI and account, which cannot
 /// generate images for it: the app is then given no image line.
 fn image_seats_are_own_for(app: &App, document: &Value) -> bool {
-    if !catalog::has_image(document) {
-        return false;
-    }
-    document["image_generation"]
+    let seats = document["image_generation"]
         .as_array()
         .into_iter()
-        .flatten()
-        .all(|seat| {
-            let fallbacks = seat
-                .get("fallbacks")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            std::iter::once(seat)
-                .chain(fallbacks.iter())
-                .all(|choice| is_own_image_choice(app, choice))
-        })
+        .flatten();
+    catalog::has_image(document)
+        && seats
+            .flat_map(|seat| {
+                let fallbacks = seat["fallbacks"].as_array().into_iter().flatten();
+                std::iter::once(seat).chain(fallbacks)
+            })
+            .all(|choice| is_own_image_choice(app, choice))
 }
 
 /// The text each file that carries the block should hold. `t3` is the T3 Code settings while T3
@@ -1002,10 +996,5 @@ pub(crate) mod tests_support {
             .next()
             .unwrap()
             .to_owned()
-    }
-
-    /// The image line, which the rules carry once however many image cards there are.
-    pub(crate) fn image_line() -> &'static str {
-        super::catalog::section("image_generation").trim_start_matches('\n')
     }
 }
