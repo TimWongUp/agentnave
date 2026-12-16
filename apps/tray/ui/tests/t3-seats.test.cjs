@@ -487,8 +487,21 @@ test("adds and removes image rows, rejects empty or repeated names, and saves ro
   // A second row with no name blocks saving; a repeated name does too.
   h.find("t3/add-image").listeners.click();
   assert.match(h.t3((t) => t.problem()), /生图工位第 2 行缺少名称/);
+  // A row that cannot be saved is marked and stays open, as custom cards do.
+  assert.equal(h.imageRows()[1].dataset.invalid, "true");
+  h.find("t3/image/t3r2/toggle").listeners.click();
+  assert.equal(h.imageRows()[1].dataset.expanded, "true", "an invalid image row cannot be collapsed");
+  assert.equal(h.imageRows()[0].dataset.invalid, "false");
   h.find("t3/image/t3r2/role").listeners.input({ target: { value: "写实风格" } });
   assert.match(h.t3((t) => t.problem()), /名称“写实风格”与前面重复/);
+  h.t3((t) => t.render());
+  assert.equal(h.imageRows()[1].dataset.invalid, "true");
+  h.find("t3/image/t3r2/toggle").listeners.click();
+  assert.equal(h.imageRows()[1].dataset.expanded, "true", "a repeated name keeps the row open");
+  h.find("t3/image/t3r2/role").listeners.input({ target: { value: "二次元风格" } });
+  h.find("t3/image/t3r2/description").listeners.input({ target: { value: "长".repeat(201) } });
+  assert.match(h.t3((t) => t.problem()), /生图工位“二次元风格”的职责最多 200 个字/);
+  h.find("t3/image/t3r2/description").listeners.input({ target: { value: "" } });
   h.find("t3/image/t3r2/role").listeners.input({ target: { value: "二次元风格" } });
   assert.equal(h.t3((t) => t.problem()), null);
   assert.deepEqual(h.doc().seats.map((seat) => seat.role), ["写实风格", "二次元风格"]);
