@@ -655,7 +655,7 @@
     box.replaceChildren(el("div", { className: "s-group seats-front" },
       el("div", { className: "s-card" },
         ...(saved.model_error ? [el("div", { className: "s-row" }, el("p", { className: "s-muted is-bad" }, saved.model_error))] : sourceRows()),
-        ...(locked() ? [] : [pickerRow(), hintShown() && hintRow(), randomRow()]))), error);
+        ...(locked() ? [] : [pickerRow(), hintShown() && hintRow(), randomRow()]))), ...(error ? [error] : []));
     if (focusKey) box.querySelector?.(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
 

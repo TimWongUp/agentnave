@@ -3187,6 +3187,8 @@ test("the front shows the decision model, who picks and the random switch in eve
   assert.ok(html.indexOf('id="seats-front"') < html.indexOf('id="orchestration-presets"'));
   const { app, at } = tableEditor({ version: 1 });
   await app.run("loadOrchestration()");
+  // A table without errors adds nothing after the front card, not even a stray "null".
+  assert.equal(app.run('$("seats-front")').children.length, 1);
   for (const mode of ["off", "meetings", "split", "custom"]) {
     app.run(`viewMode("${mode}")`);
     for (const key of ["decision/provider", "decision/model", "decision/key", "seats/picker/boss", "seats/picker/decision", "seats/random"]) {
