@@ -265,7 +265,7 @@ fn drop_seat(doc: &mut Value) -> bool {
 /// The first run of the seat table resets the dream's seat to a new user's (none); a direct pick
 /// of a CLI and model stays. A damaged file is left for the memory page to report.
 pub(crate) fn forget_seat(root: &Path) -> Result<(), String> {
-    let Ok(Some(mut doc)) = read_json(root, SCHEDULE_FILE) else {
+    let Some(mut doc) = crate::data_files::read_to_migrate(root, SCHEDULE_FILE)? else {
         return Ok(());
     };
     if drop_seat(&mut doc) {

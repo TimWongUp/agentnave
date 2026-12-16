@@ -142,6 +142,10 @@ pub fn validate(document: &Value) -> Result<(), String> {
     {
         return Err("random_candidates 必须为布尔值".into());
     }
+    // The service reads a missing list as a new user's groups, never null.
+    if top.get("enabled_roles").is_some_and(Value::is_null) {
+        return Err("enabled_roles 必须为数组".into());
+    }
     roles::enabled_groups(document)?;
     let seats = match top.get("seats") {
         None => &Vec::new(),
@@ -311,27 +315,17 @@ pub(crate) fn migrate_orchestration(document: &mut Value) -> bool {
     changed
 }
 
-fn read_json(root: &Path, name: &str) -> Result<Option<Value>, String> {
-    match fs::read(root.join(name)) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|error| format!("{name} 损坏：{error}")),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("无法读取 {name}：{error}")),
-    }
-}
-
 /// The first run of this version: copy the decision model, move the decision mode to split work,
 /// reset the dispatch switches and the dream's seat, and last write a new user's seat table, which
 /// marks the run done. A step that fails leaves the table unwritten, so the next start tries again.
 fn migrate(root: &Path) -> Result<(), String> {
     if fs::symlink_metadata(root.join(crate::decision_model::FILE)).is_err()
+        && crate::data_files::read_to_migrate(root, crate::decision_model::LEGACY_FILE)?.is_some()
         && let Some(model) = crate::decision_model::legacy(root)
     {
         crate::decision_model::save(root, &model)?;
     }
-    // A damaged orchestration.json stays as it is; the settings page reports it.
-    if let Ok(Some(mut document)) = read_json(root, "orchestration.json")
+    if let Some(mut document) = crate::data_files::read_to_migrate(root, "orchestration.json")?
         && migrate_orchestration(&mut document)
     {
         write_atomic(root, "orchestration.json", &document)?;

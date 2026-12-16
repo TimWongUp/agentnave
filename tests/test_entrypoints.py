@@ -3950,8 +3950,9 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
             "worker-writing-easy": "写作: 写、改、翻译给人看的文章、文案和报告。 | difficulty: easy (what to do is "
             "already spelled out: locating, collecting evidence, applying a specified change, "
             "however many files it touches) | access: write | cli: claude | model: model-worker-writing-easy",
+            "image-generator": "漫画风格 (image generation) | access: write | cli: claude | "
+            "model: model-image-generator",
         }
-        assert "image-generator" not in sent
         started = await _start_and_wait(client, cwd=str(tmp_path), seat="write-b", role="加开关")
         assert started["provider"] == "claude" and started["model"] == "model-write-b"
         assert started["access"] == "write"

@@ -682,6 +682,8 @@ class OrchestrationStatus(StrictModel):
         for role in role_catalog():
             group: dict[Difficulty, CustomSeatStatus] = getattr(self, role.group)
             cards.update((card.id, card) for card in group.values())
+        if self.image_generation is not None:
+            cards[self.image_generation.id] = self.image_generation
         return cards
 
     @model_serializer(mode="wrap")

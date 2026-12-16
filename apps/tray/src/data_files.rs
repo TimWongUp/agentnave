@@ -59,3 +59,13 @@ pub(crate) fn write_atomic(root: &Path, name: &str, document: &Value) -> Result<
     };
     write().map_err(|error| format!("无法保存 {name}：{error}"))
 }
+
+/// A file a first-run step reads: None when it is missing or damaged, which its settings page
+/// reports; any other read error stops the step, so the next start tries again.
+pub(crate) fn read_to_migrate(root: &Path, name: &str) -> Result<Option<Value>, String> {
+    match fs::read(root.join(name)) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("无法读取 {name}：{error}")),
+    }
+}

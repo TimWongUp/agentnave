@@ -47,7 +47,7 @@ from agentnave.orchestration_roles import (
     role_catalog,
 )
 from agentnave.review_slots import ReviewSlotsFile
-from agentnave.seats import SeatsFileError, task_seats
+from agentnave.seats import DecisionModelFileError, SeatsFileError, read_decision_model, task_seats
 from agentnave.t3_seats import T3SeatsFile
 from agentnave.task_start import role_access
 
@@ -2671,6 +2671,25 @@ def test_t3_quota_stops_only_the_models_each_full_window_covers(
     now = datetime(2026, 11, 24, 10, tzinfo=UTC)
     assert all(exhausted_windows(driver, limits, model, now) for model in stopped)
     assert not any(exhausted_windows(driver, limits, model, now) for model in free)
+
+
+def test_a_decision_model_left_in_the_old_file_is_not_replaced_by_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    assert read_decision_model() is None
+    old = tmp_path / "decision-seats.json"
+    # An old file without a decision model leaves the new user's default in place.
+    old.write_text(json.dumps({"version": 1, "seats": []}))
+    assert read_decision_model() is None
+    # A source this version could not carry over is not silently swapped for the default.
+    for content in (json.dumps({"version": 1, "decision_provider": "ollama"}), "{broken"):
+        old.write_text(content)
+        with pytest.raises(DecisionModelFileError, match="decision-seats.json"):
+            read_decision_model()
+    (tmp_path / "decision-model.json").write_text(json.dumps({"version": 1}))
+    document = read_decision_model()
+    assert document is not None and document.decision_provider == "gemini"
 
 
 def test_decision_model_multi_provider_defaults_and_validation() -> None:

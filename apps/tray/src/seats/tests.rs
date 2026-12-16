@@ -412,6 +412,25 @@ fn a_damaged_older_file_is_left_alone_and_the_run_still_completes() {
 }
 
 #[test]
+fn a_file_that_cannot_be_read_now_leaves_the_run_for_the_next_start() {
+    for name in [
+        "orchestration.json",
+        "dream-schedule.json",
+        crate::decision_model::LEGACY_FILE,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // A directory in the file's place reads as an error that is neither missing nor damaged.
+        fs::create_dir(root.join(name)).unwrap();
+        prepare_as(root, false);
+        assert!(!exists(root), "{name}");
+        fs::remove_dir(root.join(name)).unwrap();
+        prepare_as(root, false);
+        assert!(exists(root), "{name}");
+    }
+}
+
+#[test]
 fn a_preview_build_reads_the_first_run_without_writing_it() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

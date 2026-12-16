@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
+from typing import cast
 
 from agentnave import provider_health
 from agentnave.host import Host
@@ -13,6 +15,7 @@ from agentnave.members import (
     _read_app_file,  # pyright: ignore[reportPrivateUsage]
     _repair,  # pyright: ignore[reportPrivateUsage]
     _review_status,  # pyright: ignore[reportPrivateUsage]
+    data_root,
     orchestration_enabled,
 )
 from agentnave.orchestration_roles import (
@@ -27,6 +30,7 @@ from agentnave.orchestration_roles import (
     SeatsFile,
     role_catalog,
 )
+from agentnave.read_snapshot import read_utf8, shared
 from agentnave.review_slots import RESERVED_REVIEW_IDS
 
 
@@ -38,8 +42,34 @@ class DecisionModelFileError(MemberFileError):
     """decision-model.json cannot be read or validated."""
 
 
+_LEGACY_DECISION_FIELDS = ("decision_provider", "decision_model", "decision_base_url")
+
+
 def read_decision_model() -> DecisionModelFile | None:
-    return _read_app_file("decision-model.json", DecisionModelFile, DecisionModelFileError)
+    """decision-model.json; None when it is missing and nothing older names a decision model."""
+    document = _read_app_file("decision-model.json", DecisionModelFile, DecisionModelFileError)
+    if document is None and _legacy_names_decision_model():
+        raise DecisionModelFileError(
+            "decision-model.json is missing while the older decision-seats.json still names a "
+            "decision model this version could not carry over; choose the decision model again "
+            f"on the AgentNave App's Decision model page, or create {data_root() / 'decision-model.json'}."
+        )
+    return document
+
+
+def _legacy_names_decision_model() -> bool:
+    """Whether an older decision-seats.json names a decision model, or cannot be read to tell.
+    Falling back to the default source then would send work to a service the user never chose."""
+    try:
+        old: object = json.loads(shared(data_root() / "decision-seats.json", read_utf8))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    if not isinstance(old, dict):
+        return False
+    fields = cast(dict[str, object], old)
+    return any(fields.get(field) is not None for field in _LEGACY_DECISION_FIELDS)
 
 
 def read_seats() -> SeatsFile:
