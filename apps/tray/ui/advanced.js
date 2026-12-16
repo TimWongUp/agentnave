@@ -459,10 +459,12 @@
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
 
+  const roleHeaderLabel = (entry) => [roleName(entry), el("span", { className: "badge badge-muted" }, ROLE_ACCESS[entry.access])];
+
   // A role's switch, and its seats while on; turned off, they stay saved out of sight. A specialist
   // shows one seat for both difficulties until it is split.
   function roleRows(entry, doc) {
-    const { group, access } = entry;
+    const { group } = entry;
     const name = roleName(entry);
     const on = enabledGroups(doc).includes(group);
     const general = isGeneral(entry);
@@ -473,21 +475,22 @@
       : [seatRow(`${group}/both`, AN.L("简单 · 困难", "Easy · Hard"), name,
         doc[group]?.hard ?? doc[group]?.easy, (next) => setSharedSeat(group, next), SEAT_UNSET, "task", true)];
     return [
-      switchRow(`${group}/enabled`, on, (checked) => setRoleEnabled(group, checked), [name, el("span", { className: "badge badge-muted" }, ROLE_ACCESS[access])]),
+      switchRow(`${group}/enabled`, on, (checked) => setRoleEnabled(group, checked), roleHeaderLabel(entry)),
       ...(on && !general ? [switchRow(`${group}/split`, split, (checked) => setRoleSplit(group, checked), AN.L("区分难度", "By difficulty"),
         AN.L("关闭时这个专项各档共用一个模型；打开后简单、困难各选一个，中等可选。", "Off: every level of this specialist shares one model. On: pick one each for easy and hard; medium is optional."), true)] : []),
       ...seats];
   }
 
   // General roles, then the specialists, each under its own heading.
-  function roleSections(doc) {
+  function renderRoleSections(renderEntry) {
     const section = (title, entries) => el("div", { className: "s-group" },
-      el("h2", { className: "s-title" }, title), el("div", { className: "s-card" }, ...entries.map((entry) => el("div", { className: "s-wrap" }, ...roleRows(entry, doc)))));
+      el("h2", { className: "s-title" }, title), el("div", { className: "s-card" }, ...entries.map((entry) => el("div", { className: "s-wrap" }, ...renderEntry(entry)))));
     return [
       section(AN.L("通用", "General"), roleCatalog().filter(isGeneral)),
       section(AN.L("专项", "Specialist"), roleCatalog().filter((entry) => !isGeneral(entry))),
     ];
   }
+  const roleSections = (doc) => renderRoleSections((entry) => roleRows(entry, doc));
 
   function renderOrchestration() {
     const editor = $("custom-text");
@@ -523,11 +526,13 @@
       const setImage = (next) => setOrchestrationSeat(role, difficulty, next);
       const table = usesSeats(preset) ? [...roleSections(view), seats.customSection()] : [];
       roles.replaceChildren(...table.filter(Boolean),
-        ...(preset === "meetings" ? [] : [el("div", { className: "s-group" }, el("div", { className: "s-card" }, seatBlock(el("div", { className: "s-row" },
-          el("span", { className: "s-label" }, name,
-            settingTip(AN.L("这里选的是和 CLI 对话的模型；图片由那个 CLI 调用它自己能用的生图服务来出。", "This picks the model you talk to in the CLI; the image itself comes from whatever image service that CLI can call."))),
-          el("div", { className: "s-seat" }, ...seatSelects(`${role}/${difficulty}`, name, view[role], setImage, SEAT_UNSET, AN.L("生图的对话模型", "Chat model for image generation")))),
-        `${role}/${difficulty}`, name, view[role], setImage)))]));
+        ...(preset === "meetings" ? [] : [el("div", { className: "s-group image-seat-list" },
+          el("h2", { className: "s-title" }, AN.L("生图", "Image generation")),
+          el("div", { className: "s-card" }, seatBlock(el("div", { className: "s-row" },
+            el("span", { className: "s-label" }, name,
+              settingTip(AN.L("这里选的是和 CLI 对话的模型；图片由那个 CLI 调用它自己能用的生图服务来出。", "This picks the model you talk to in the CLI; the image itself comes from whatever image service that CLI can call."))),
+            el("div", { className: "s-seat" }, ...seatSelects(`${role}/${difficulty}`, name, view[role], setImage, SEAT_UNSET, AN.L("生图的对话模型", "Chat model for image generation")))),
+          `${role}/${difficulty}`, name, view[role], setImage)))]));
       if (focusKey) roles.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
     } else roles.replaceChildren();
     renderRuleFiles();
@@ -1050,7 +1055,7 @@
     seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, seatPickIssue, renderReviewSeats,
     loadReviewSlots, reviewSlots,
     advancedChanges, renderAdvancedBar, advancedEdited, discardAdvanced, bindAdvanced,
-    orchestrationShown, bossMode, setBossMode, roleCatalog, roleName, orchestrationSeat, seatModels, customRoleText, autoResidue, saveSeats,
+    orchestrationShown, bossMode, setBossMode, roleCatalog, roleName, roleHeaderLabel, switchRow, renderRoleSections, orchestrationSeat, seatModels, customRoleText, autoResidue, saveSeats,
     reviewSeatsChanged: seatsChanged,
   });
   S.share({

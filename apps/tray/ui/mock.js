@@ -1532,6 +1532,44 @@ All checks passed!
       mockProvider("custom", "自定义端点", "Custom endpoint", "optional", null, [], { catalog: true, custom_url: true, url_required: true }),
     ],
   };
+  const mockT3Seats = hostScene === "fresh" || q.get("t3") === "off"
+    ? { document: null, error: null, t3: { detected: false, instances: [] } }
+    : {
+      document: {
+        version: 1,
+        enabled: true,
+        random_candidates: false,
+        seats: [
+          { id: "t3-w-easy", kind: "worker", role: "通用执行", description: "改代码", access: "write", difficulty: "easy", candidates: [{ instance: "codex", model: "gpt-6.1-terra", options: [] }] },
+          { id: "t3-w-med", kind: "worker", role: "通用执行", description: "改代码", access: "write", difficulty: "medium", candidates: [{ instance: "claudeAgent", model: "claude-sonnet-5-5", options: [{ id: "effort", value: "medium" }] }] },
+          { id: "t3-fe-hard", kind: "worker_frontend", role: "界面制作", description: "做界面", access: "write", difficulty: "hard", candidates: [{ instance: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "high" }] }] },
+          { id: "t3-c-1", kind: "custom", role: WORST ? "跨端复杂状态迁移与架构边界" : "疑难排查", description: WORST ? "负责跨进程合同与状态机难点的根因定位、最小复现和回归保护" : "定位棘手回归与并发问题", access: "read", difficulty: "hard", candidates: [{ instance: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "high" }] }] },
+          { id: "t3-img-1", kind: "image", role: "写实风格", description: "写实风格", access: "write", candidates: [{ instance: "codex", model: "gpt-6.1-terra", options: [] }] },
+          { id: "t3-img-2", kind: "image", role: "二次元风格", description: "二次元风格", access: "write", candidates: [{ instance: "claudeAgent", model: "claude-sonnet-5-5", options: [] }] },
+        ],
+        review: {},
+      },
+      error: null,
+      t3: {
+        detected: true,
+        instances: [
+          {
+            instance: "claudeAgent", driver: "claudeAgent", name: "Claude Code", available: true, stale: false,
+            models: [
+              { slug: "claude-opus-5-5", name: "Claude Opus 5.5", legacy: false, hidden: false, default: true, reasoning: { id: "effort", label: "Reasoning", options: [{ value: "medium", label: "Medium" }, { value: "high", label: "High" }] } },
+              { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", legacy: false, hidden: false, default: false, reasoning: { id: "effort", label: "Reasoning", options: [{ value: "medium", label: "Medium" }, { value: "high", label: "High" }] } },
+            ],
+          },
+          {
+            instance: "codex", driver: "codex", name: "Codex", available: true, stale: false,
+            models: [
+              { slug: "gpt-6.2-sol", name: "GPT-6.2 Sol", legacy: false, hidden: false, default: true, reasoning: { id: "reasoningEffort", label: "Reasoning", options: [{ value: "medium", label: "Medium" }, { value: "high", label: "High" }] } },
+              { slug: "gpt-6.1-terra", name: "GPT-6.1 Terra", legacy: false, hidden: false, default: false, reasoning: null },
+            ],
+          },
+        ],
+      },
+    };
   const mockDecisionModels = {
     typesafe: ["jev-1.14.0", "jev-latest", "jev-mini"],
     openrouter: ["liquid/d1.2", "liquid/d1.2-ultra", "perplexity/pplx-decider-v1.3:free", "zeta/decider-small"],
@@ -1672,7 +1710,7 @@ All checks passed!
     if (path.split("?")[0] === "/settings/members") return structuredClone(mockMembersData);
     if (path === "/app/orchestration") return structuredClone(mockOrchestration);
     if (path === "/app/seats") return { ...structuredClone(mockDecision), key_set: mockDecision.keys[mockDecision.model?.decision_provider || "gemini"] === true };
-    if (path === "/app/t3-seats") return { document: null, error: null, t3: { detected: false, instances: [] } };
+    if (path === "/app/t3-seats") return structuredClone(mockT3Seats);
     if (path === "/app/review-slots") return structuredClone(mockReviewSlots);
     if (path.split("?")[0] === "/app/decision-models") {
       const provider = new URLSearchParams(path.split("?")[1]).get("provider");
@@ -1820,6 +1858,10 @@ All checks passed!
       if (body.key) mockDecision.key_previews[provider] = maskKey(body.key);
       else delete mockDecision.key_previews[provider];
       return { provider, key_set: mockDecision.keys[provider], keys: { ...mockDecision.keys }, key_previews: { ...mockDecision.key_previews } };
+    }
+    if (path === "/app/t3-seats") {
+      mockT3Seats.document = structuredClone(body);
+      return { saved: true, failures: [], files: structuredClone(mockOrchestration.files || []), bosses: structuredClone(mockOrchestration.bosses || []) };
     }
     if (path === "/app/orchestration") { mockOrchestration.document = structuredClone(body); return { ...structuredClone(mockOrchestration), failures: [] }; }
     if (path === "/app/orchestration/host-cli") {

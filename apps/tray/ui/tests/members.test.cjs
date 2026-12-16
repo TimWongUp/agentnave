@@ -168,10 +168,12 @@ test("the service's permission key table replaces the built-in one, and a refres
 test("the optional image seat picks, clears, discards, saves and reloads as the table's one image seat", async () => {
   const { app, state } = rolesEditor({ version: 1, preset: "split", enabled_roles: [] });
   await app.run("loadOrchestration()");
-  const row = () => app.run('$("orchestration-roles").children.at(-1)').children[0].children[0];
+  const groupBox = () => app.run('$("orchestration-roles").children.at(-1)');
+  const row = () => groupBox().children[1].children[0];
   const pick = (value) => row().children[1].children[0].listeners.change({ target: { value } });
   const seat = { provider: "codex", model: "chat-model" };
 
+  assert.equal(groupBox().children[0].children[0], "生图");
   assert.equal(row().children[0].children[0], "生图（可选）");
   assert.equal(row().children[1].children[0].children[0].children[0], "未配置");
   assert.equal(row().children[1].children[1].attrs["aria-label"], "生图的对话模型");

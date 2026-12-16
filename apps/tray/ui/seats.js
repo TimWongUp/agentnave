@@ -808,28 +808,19 @@
 
   // A custom card's name, one-line duty and access.
   function customHeadRows(card, key, helpers) {
-    const prevBad = () => problemCids(table().cards);
-    const text = (field, max, label, placeholder, onInput) => el("input", {
-      type: "text", className: "ds-role", maxlength: String(max), spellcheck: "false", autocorrect: "off", autocapitalize: "off", autocomplete: "off",
-      value: card[field], "aria-label": label, placeholder, dataset: { focusKey: `${key}/${field}` }, onInput: (e) => onInput(e.target.value),
+    return S.customSeatHeadRows({
+      key, role: card.role, description: card.description, access: card.access,
+      accessOptions: ACCESS, roleMax: ROLE_MAX, descriptionMax: DESCRIPTION_MAX,
+      onRoleInput: (value) => {
+        const before = problemCids(table().cards);
+        editCard(card.cid, { role: value }, false);
+        const after = problemCids(table().cards);
+        if ([...after].some((id) => id !== card.cid && !before.has(id) && !expanded.has(id))) return render();
+        helpers.setName(value.trim() || L("自定义工位", "Custom seat"), !value.trim());
+      },
+      onDescriptionInput: (value) => editCard(card.cid, { description: value }, false),
+      onAccessChange: (value) => editCard(card.cid, { access: value }),
     });
-    const name = text("role", ROLE_MAX, L("名称", "Name"), L("名称", "Name"), (value) => {
-      const before = prevBad();
-      editCard(card.cid, { role: value }, false);
-      const after = problemCids(table().cards);
-      if ([...after].some((id) => id !== card.cid && !before.has(id) && !expanded.has(id))) return render();
-      helpers.setName(value.trim() || L("自定义工位", "Custom seat"), !value.trim());
-    });
-    const duty = text("description", DESCRIPTION_MAX, L("一句话职责", "One-line duty"), L("一句话职责", "One-line duty"),
-      (value) => editCard(card.cid, { description: value }, false));
-    const access = el("select", {
-      dataset: { focusKey: `${key}/access` }, "aria-label": L("读写", "Access"),
-      onChange: (e) => editCard(card.cid, { access: e.target.value }),
-    }, ACCESS.map(([value, label]) => el("option", { value, selected: value === card.access }, label)));
-    return [
-      el("div", { className: "s-row is-sub seat-row-custom" }, el("span", { className: "s-label" }, L("名称与读写", "Name & access")), el("div", { className: "s-control" }, name, access)),
-      el("div", { className: "s-row is-sub" }, el("span", { className: "s-label" }, L("职责", "Duty")), el("div", { className: "s-control" }, duty)),
-    ];
   }
 
   function cardDescriptor(card, index, invalidSet) {
@@ -853,13 +844,15 @@
     if (locked()) return null;
     const list = table().cards;
     const invalidSet = problemCids(list);
-    const rows = S.renderSeatRows(list.map((card, index) => cardDescriptor(card, index, invalidSet)), { expanded, onToggle: () => render(), groupClass: "custom-seat-list" });
-    const full = toTable(table()).seats.length >= MAX_SEATS;
-    return el("div", { className: "s-group custom-seat-list" },
-      el("h2", { className: "s-title" }, L("自定义", "Custom")),
-      rows ? rows.children[0] : null,
-      el("div", { className: "s-card" }, el("div", { className: "s-row" },
-        el("button", { type: "button", id: "seats-add-custom", dataset: { focusKey: "seats/add-custom" }, disabled: full, onClick: addCard }, L("添加自定义工位", "Add custom seat")))));
+    return S.renderCustomSeatSection({
+      items: list.map((card, index) => cardDescriptor(card, index, invalidSet)),
+      expanded,
+      onToggle: () => render(),
+      addId: "seats-add-custom",
+      addFocusKey: "seats/add-custom",
+      disabled: toTable(table()).seats.length >= MAX_SEATS,
+      onAdd: addCard,
+    });
   }
 
   const hasKeyDraft = () => Boolean(keyDraft.trim());

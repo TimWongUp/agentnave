@@ -1,8 +1,8 @@
 "use strict";
 {
   // Shared Settings pieces for Orchestration and Review Settings:
-  // 1) In-memory "General / T3 Code" scope switch shared by both pages.
-  // 2) Single-card expandable seat rows shared by Decision-model seats and T3 Code seats.
+  // 1) In-memory "AgentNave / T3 Code" scope switch shared by both pages.
+  // 2) Single-card expandable seat rows and custom-seat section shared by AgentNave and T3 Code seats.
 
   const S = AN.settings ||= {};
   const { $, el } = S;
@@ -18,7 +18,7 @@
     const t3On = Boolean(window.AgentNaveT3Seats?.enabled?.());
     const t3OnLabel = L("T3 Code · 已开", "T3 Code · On");
     const choices = [
-      ["general", L("通用", "General"), Boolean(generalDirty), null],
+      ["general", "AgentNave", Boolean(generalDirty), null],
       ["t3", t3On ? t3OnLabel : "T3 Code", Boolean(t3Dirty), t3OnLabel],
     ];
     return el("div", {
@@ -205,41 +205,42 @@
         ...items.map((item) => seatRowItem(item, expanded, onToggle))));
   }
 
-  function customSeatHeadRow({ key, role, access, title, accessOptions, roleMax, onRoleInput, onAccessChange }) {
-    const roleInput = el("input", {
-      type: "text", className: "ds-role", maxlength: String(roleMax), spellcheck: "false",
-      autocorrect: "off", autocapitalize: "off", autocomplete: "off", value: role,
-      "aria-label": L("专业", "Specialty"), placeholder: L("专业", "Specialty"),
-      dataset: { focusKey: `${key}/role` },
-      onInput: (e) => onRoleInput(e.target.value),
+  function customSeatHeadRows({
+    key, role, description, access, accessOptions, roleMax, descriptionMax,
+    onRoleInput, onDescriptionInput, onAccessChange,
+  }) {
+    const text = (field, value, max, label, onInput) => el("input", {
+      type: "text", className: "ds-role", maxlength: String(max), spellcheck: "false",
+      autocorrect: "off", autocapitalize: "off", autocomplete: "off", value,
+      "aria-label": label, placeholder: label, dataset: { focusKey: `${key}/${field}` },
+      onInput: (e) => onInput(e.target.value),
     });
+    const name = text("role", role, roleMax, L("名称", "Name"), onRoleInput);
+    const duty = text("description", description, descriptionMax, L("一句话职责", "One-line duty"), onDescriptionInput);
     const accessSelect = el("select", {
       dataset: { focusKey: `${key}/access` },
-      "aria-label": L(`${title}的读写类型`, `Access of ${title}`),
+      "aria-label": L("读写", "Access"),
       onChange: (e) => onAccessChange(e.target.value),
-    }, accessOptions.map(([v, text]) => el("option", { value: v, selected: v === access }, text)));
-    return el("div", { className: "s-row is-sub seat-row-custom" },
-      el("span", { className: "s-label" }, L("专业与读写", "Specialty & access")),
-      el("div", { className: "s-control" }, roleInput, accessSelect));
+    }, accessOptions.map(([value, label]) => el("option", { value, selected: value === access }, label)));
+    return [
+      el("div", { className: "s-row is-sub seat-row-custom" },
+        el("span", { className: "s-label" }, L("名称与读写", "Name & access")),
+        el("div", { className: "s-control" }, name, accessSelect)),
+      el("div", { className: "s-row is-sub" },
+        el("span", { className: "s-label" }, L("职责", "Duty")),
+        el("div", { className: "s-control" }, duty)),
+    ];
   }
 
-  function seatAddMenu({ id, focusKey, disabled, taken, groups, includeImage = false, onAdd }) {
-    const option = (value, label) => el("option", { value, disabled: taken.has(value) && value !== "custom" }, label);
-    const groupList = (title, entries) => entries.length
-      ? el("optgroup", { label: title }, ...entries.map(([value, label]) => option(value, label))) : null;
-    const named = (general) => groups
-      .filter((entry) => !entry.fallback_group === general)
-      .map((entry) => [entry.group, S.roleName(entry)]);
-    return el("select", {
-      className: "decision-add", id, "aria-label": L("添加工位", "Add seat"),
-      dataset: { focusKey }, disabled,
-      onChange: (e) => e.target.value && onAdd(e.target.value),
-    },
-    el("option", { value: "", selected: true }, L("添加工位", "Add seat")),
-    groupList(L("通用工位", "General seats"), named(true)),
-    groupList(L("专业工位", "Specialist seats"), named(false)),
-    groupList(L("自定义工位", "Custom seats"), [["custom", L("自定义工位", "Custom seat")]]),
-    includeImage ? groupList(L("生图工位", "Image seats"), [["image", L("生图工位", "Image seats")]]) : null);
+  function renderCustomSeatSection({ items, expanded, onToggle, addId, addFocusKey, disabled, onAdd }) {
+    const rows = renderSeatRows(items, { expanded, onToggle, groupClass: "custom-seat-list" });
+    return el("div", { className: "s-group custom-seat-list" },
+      el("h2", { className: "s-title" }, L("自定义", "Custom")),
+      rows ? rows.children[0] : null,
+      el("div", { className: "s-card" }, el("div", { className: "s-row" },
+        el("button", {
+          type: "button", id: addId, dataset: { focusKey: addFocusKey }, disabled, onClick: onAdd,
+        }, L("添加自定义工位", "Add custom seat")))));
   }
 
   Object.assign(S, {
@@ -250,7 +251,7 @@
     summarizeNames,
     summarizeCardHealth,
     renderSeatRows,
-    customSeatHeadRow,
-    seatAddMenu,
+    customSeatHeadRows,
+    renderCustomSeatSection,
   });
 }
