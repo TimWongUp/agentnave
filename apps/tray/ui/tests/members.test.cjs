@@ -1341,10 +1341,10 @@ test("meetings mode saves its opt-in switch and previews both branches", async (
   assert.equal(JSON.stringify(state.saved.meetings_options), '{"meetings":true}');
 });
 
-test("split work's three switches hold whoever picks the seats and save as split_options", async () => {
+test("split work's four switches hold whoever picks the seats and save as split_options", async () => {
   const { app } = rolesEditor({ version: 1, preset: "split", enabled_roles: [] });
   await app.run("loadOrchestration()");
-  assert.equal(app.run('$("orchestration-split").children.length'), 3);
+  assert.equal(app.run('$("orchestration-split").children.length'), 4);
   assert.equal(app.run('orchestrationPresetText("split")'), "base\npw-asked\nasked\ntail-s");
   const sw = (i) => () => app.run(`$("orchestration-split").children[${i}].children[1]`);
   const [parallelWrites, meetings] = [sw(0), sw(1)];
@@ -1381,6 +1381,26 @@ test("the orchestration-only switch rewrites its line whoever picks the seats", 
   lead().listeners.change({ target: { checked: false } });
   assert.equal(app.run("orchestrationWanted().lead_only"), undefined);
   assert.equal(app.run('orchestrationPresetText("split")'), "base\nlead-asked\npw-asked\nasked\ntail-s");
+});
+
+test("主干保守 rewrites the who-does-it line and turns the orchestration-only switch off", async () => {
+  const { app } = rolesEditor({ version: 1, preset: "split", enabled_roles: [], lead_only: true });
+  await app.run("loadOrchestration()");
+  app.run(`orchestration.presets.split_parts.base = "base\\nwho-asked\\nlead-asked";
+    orchestration.presets.lead = { asked: "lead-asked", always: "lead-always" };
+    orchestration.presets.core = { asked: "who-asked", always: "who-core" }; renderOrchestration()`);
+  const row = (i) => () => app.run(`$("orchestration-split").children[${i}].children[1]`);
+  const [lead, core] = [row(2), row(3)];
+  assert.equal(core().checked, false);
+  core().listeners.change({ target: { checked: true } });
+  assert.equal(app.run("orchestrationWanted().boss_core"), true);
+  assert.equal(app.run("orchestrationWanted().lead_only"), undefined);
+  assert.equal(lead().checked, false);
+  assert.equal(app.run('orchestrationPresetText("split")'), "base\nwho-core\nlead-asked\npw-asked\nasked\ntail-s");
+  lead().listeners.change({ target: { checked: true } });
+  assert.equal(app.run("orchestrationWanted().lead_only"), true);
+  assert.equal(app.run("orchestrationWanted().boss_core"), undefined);
+  assert.equal(app.run("orchestrationChanged()"), false);
 });
 
 test("a switch put back to what is saved keeps the saved form of its key", async () => {
@@ -1442,6 +1462,7 @@ test("JS preset preview matches orchestration_rules.json assembly verbatim under
     role_sections: Object.fromEntries(roles.map((r) => [r.group, roleLine(r, false)])),
     role_sections_medium: Object.fromEntries(roles.map((r) => [r.group, roleLine(r, true)])),
     lead: { asked: rules.switches.lead_only.when_false, always: rules.switches.lead_only.when_true },
+    core: { asked: rules.switches.boss_core.when_false, always: rules.switches.boss_core.when_true },
   })};`);
   const assemble = (mode, withT3 = false) => rules.order[mode].map((step) => {
     if (step === "meeting_defaults") {
@@ -1461,8 +1482,9 @@ test("JS preset preview matches orchestration_rules.json assembly verbatim under
     if (withT3 && (step === "dispatch_split" || step === "dispatch_decision")) {
       text = rules.sections.t3_non_t3_heading + text;
     }
-    if (doc.lead_only && rules.switches.lead_only.replaces_in.includes(step)) {
-      text = text.replace(rules.switches.lead_only.when_false, rules.switches.lead_only.when_true);
+    for (const key of ["lead_only", "boss_core"]) {
+      const sw = rules.switches[key];
+      if (doc[key] && sw.replaces_in.includes(step)) text = text.replace(sw.when_false, sw.when_true);
     }
     return text;
   }).join("");

@@ -205,6 +205,7 @@
         + nonT3Heading
         + (parts.tail || "");
       if (shown?.lead_only && presets.lead) base = base.replace(presets.lead.asked, presets.lead.always);
+      if (shown?.boss_core && presets.core) base = base.replace(presets.core.asked, presets.core.always);
     } else {
       base = presets.role_base?.[mode] ?? text.replace(presets.image_generation || "", "");
     }
@@ -342,8 +343,17 @@
   const meetingsOnlyOn = (doc) => doc.meetings_options?.meetings === true;
   const setMeetingsOnly = (on) => setOption("meetings_options", on === meetingsOnlyOn(orchestration.document), on ? { meetings: true } : undefined);
 
-  // Split work's switch: the boss hands out all the work, small tasks too, and keeps only planning and checking.
-  const setLeadOnly = (on) => setOption("lead_only", on === (orchestration.document.lead_only === true), on ? true : undefined);
+  // Split work's two "who does it" switches, which say opposite things: the boss hands out all the
+  // work (lead_only), or writes the core itself (boss_core). Turning one on turns the other off.
+  function setWhoDoesIt(key, on) {
+    const other = key === "lead_only" ? "boss_core" : "lead_only";
+    if (on && orchestrationShown()[other] === true) {
+      const { [other]: _, ...rest } = orchestrationShown();
+      orchestrationDraft = Object.hasOwn(orchestration.document, other) && orchestration.document[other] !== true
+        ? { ...rest, [other]: orchestration.document[other] } : rest;
+    }
+    setOption(key, on === (orchestration.document[key] === true), on ? true : undefined);
+  }
 
   // Split work's own two switches, both off by default, saved as the ones that are on, whoever picks the seats.
   const dispatchOptionOn = (doc, preset, field) => doc[`${preset}_options`]?.[field] === true;
@@ -378,8 +388,10 @@
         AN.L("打开后，计划确认后互不依赖的写入任务（含 boss 自己改文件）由 boss 决定是否同时进行；关闭时须你对当前任务指明，否则一次只进行一个。", "On: once the plan is confirmed, the boss decides whether independent write tasks, its own edits included, run at the same time. Off: they run one at a time unless you say so for the task.")),
       switchRow(`${preset}/meetings`, dispatchOptionOn(shown, preset, "meetings"), (on) => setDispatchOption(preset, "meetings", on),
         AN.L("有分歧时主动开会", "Hold meetings on trade-offs"), meetingsTip),
-      switchRow("lead-only", shown.lead_only === true, setLeadOnly, AN.L("boss 只负责编排", "Boss only orchestrates"),
-        AN.L("打开后 boss 已掌握上下文的单块工作也交给员工，boss 只拆分、写简报和验收；更慢，也更费员工额度。关闭时这类工作 boss 自己做，你也可以对某个任务说「这次只负责编排」。", "On: even a single piece of work whose context the boss already holds goes to employees, and the boss only splits work, writes briefs and checks results; slower and uses more employee quota. Off: the boss does such work itself, and you can still say \"only orchestrate this time\" for one task.")));
+      switchRow("lead-only", shown.lead_only === true, (on) => setWhoDoesIt("lead_only", on), AN.L("boss 只负责编排", "Boss only orchestrates"),
+        AN.L("打开后 boss 已掌握上下文的单块工作也交给员工，boss 只拆分、写简报和验收；更慢，也更费员工额度。关闭时这类工作 boss 自己做，你也可以对某个任务说「这次只负责编排」。", "On: even a single piece of work whose context the boss already holds goes to employees, and the boss only splits work, writes briefs and checks results; slower and uses more employee quota. Off: the boss does such work itself, and you can still say \"only orchestrate this time\" for one task.")),
+      switchRow("boss-core", shown.boss_core === true, (on) => setWhoDoesIt("boss_core", on), AN.L("主干保守", "Boss keeps the core"),
+        AN.L("打开后核心设计和主干代码 boss 自己写，只把调查、调研、不碰主干的独立改动、专业员工与生图的活和跑测试、构建这类杂活派出；更稳，也更费 boss 的额度。", "On: the boss writes the core design and main code itself and hands out only investigation, research, independent changes outside the core, specialist and image work, and chores such as tests and builds; steadier, and uses more of the boss's quota.")));
   }
 
   // Count and seats are saved together; no seat picked at the default count leaves the key out, and

@@ -93,11 +93,15 @@ pub(super) fn meeting_line(document: &Value) -> Option<String> {
     Some(str_at(md, key).replace("{count}", &count.to_string()))
 }
 
-/// Whether the lead-only line is swapped in the section `name`.
-fn replaces_in(lead: &'static Value, name: &str) -> bool {
-    lead["replaces_in"]
+/// The switches that swap one line of a shared section instead of choosing a whole section:
+/// `lead_only` and `boss_core`, which the App keeps from being on together.
+const LINE_SWITCHES: [&str; 2] = ["lead_only", "boss_core"];
+
+/// Whether the line of `switch` is swapped in the section `name`.
+fn replaces_in(switch: &'static Value, name: &str) -> bool {
+    switch["replaces_in"]
         .as_array()
-        .expect("lead_only replaces_in in orchestration_rules.json")
+        .expect("line switch replaces_in in orchestration_rules.json")
         .iter()
         .any(|section| section.as_str() == Some(name))
 }
@@ -105,14 +109,19 @@ fn replaces_in(lead: &'static Value, name: &str) -> bool {
 fn assemble_steps(
     document: &Value,
     steps: &[Value],
-    apply_lead: bool,
+    apply_line_switches: bool,
     with_t3_sections: bool,
 ) -> String {
-    let lead = &catalog()["switches"]["lead_only"];
-    let lead_default = lead["default"]
-        .as_bool()
-        .expect("lead_only default in orchestration_rules.json");
-    let lead_on = apply_lead && flag(document, str_at(lead, "field"), lead_default);
+    let line_switches: Vec<&'static Value> = LINE_SWITCHES
+        .iter()
+        .map(|name| &catalog()["switches"][*name])
+        .filter(|switch| {
+            let default = switch["default"]
+                .as_bool()
+                .expect("line switch default in orchestration_rules.json");
+            apply_line_switches && flag(document, str_at(switch, "field"), default)
+        })
+        .collect();
     let mut out = String::new();
     for step in steps {
         let name = step
@@ -140,14 +149,14 @@ fn assemble_steps(
                 out.push_str(switched_section(document, name));
             }
             _ => {
-                let text = section(name);
-                if lead_on && replaces_in(lead, name) {
-                    out.push_str(
-                        &text.replace(str_at(lead, "when_false"), str_at(lead, "when_true")),
-                    );
-                } else {
-                    out.push_str(text);
+                let mut text = section(name).to_owned();
+                for switch in line_switches
+                    .iter()
+                    .filter(|switch| replaces_in(switch, name))
+                {
+                    text = text.replace(str_at(switch, "when_false"), str_at(switch, "when_true"));
                 }
+                out.push_str(&text);
             }
         }
     }
@@ -333,6 +342,7 @@ pub(super) fn presets_payload(document: &Value) -> Value {
     let rules = catalog();
     let md = &rules["meeting_defaults"];
     let lead = &rules["switches"]["lead_only"];
+    let core = &rules["switches"]["boss_core"];
     let default_count = md["default_count"]
         .as_u64()
         .expect("meeting default_count in orchestration_rules.json");
@@ -358,5 +368,6 @@ pub(super) fn presets_payload(document: &Value) -> Value {
         "split_parts": dispatch_parts("dispatch_split"),
         "t3": Value::Object(t3),
         "non_t3_heading": section("t3_non_t3_heading"),
-        "lead": {"asked": str_at(lead, "when_false"), "always": str_at(lead, "when_true")}})
+        "lead": {"asked": str_at(lead, "when_false"), "always": str_at(lead, "when_true")},
+        "core": {"asked": str_at(core, "when_false"), "always": str_at(core, "when_true")}})
 }

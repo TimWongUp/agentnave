@@ -458,6 +458,7 @@ pub fn validate_orchestration(document: &Value) -> Result<(), String> {
         "meetings_options",
         "split_options",
         "lead_only",
+        "boss_core",
     ];
     fields.extend(&groups);
     only(top, &fields, ORCHESTRATION_FILE)?;
@@ -519,8 +520,16 @@ pub fn validate_orchestration(document: &Value) -> Result<(), String> {
             validate_options_object(options, allowed, key)?;
         }
     }
-    if top.get("lead_only").is_some_and(|on| !on.is_boolean()) {
-        return Err("lead_only 必须为 true 或 false".into());
+    for key in ["lead_only", "boss_core"] {
+        if top.get(key).is_some_and(|on| !on.is_boolean()) {
+            return Err(format!("{key} 必须为 true 或 false"));
+        }
+    }
+    if ["lead_only", "boss_core"]
+        .iter()
+        .all(|key| top.get(*key) == Some(&Value::Bool(true)))
+    {
+        return Err("lead_only 与 boss_core 不能同时打开".into());
     }
     Ok(())
 }

@@ -108,15 +108,16 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     assert set(rules["order"]) == {"meetings", "split", "decision"}
     known_steps = (
         set(rules["sections"])
-        | set(rules["switches"]) - {"lead_only"}
+        | set(rules["switches"]) - {"lead_only", "boss_core"}
         | {"meeting_defaults", "enabled_roles"}
     )
     for steps in rules["order"].values():
         assert steps and set(steps) <= known_steps
-    lead = rules["switches"]["lead_only"]
-    assert set(lead["replaces_in"]) == {"shared"}
-    for name in lead["replaces_in"]:
-        assert lead["when_false"] in rules["sections"][name]
+    for line_switch in ("lead_only", "boss_core"):
+        lead = rules["switches"][line_switch]
+        assert set(lead["replaces_in"]) == {"shared"}
+        for name in lead["replaces_in"]:
+            assert lead["when_false"] in rules["sections"][name]
     # New split_options keys (parallel_writes) and legacy parallel preset both stay readable.
     assert OrchestrationFile.model_validate(
         {"version": 1, "preset": "split", "split_options": {"parallel_writes": True}}
