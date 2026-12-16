@@ -650,7 +650,7 @@ test("preset values create editable custom seats with random ids", async () => {
   assert.match(seat.id, /^s-[0-9a-f]{6}$/);
   assert.equal(seat.kind, "custom");
   assert.equal(seat.role, "实机测试");
-  assert.equal(seat.description, "用电脑操作模拟真实用户，在真实界面里点击、输入并核对结果。");
+  assert.equal(seat.description, "模拟真实用户操作电脑，验证功能、交互和使用流程，反馈异常及复现步骤，不修改代码。");
   assert.equal(seat.access, "write");
 });
 
