@@ -255,17 +255,18 @@
     ];
   }
 
-  function imageSeatRow({ key, seat, summary, roleMax, descriptionMax, edit, modelRow, remove }, expanded, render) {
+  function imageSeatRow({ key, seat, summary, roleMax, descriptionMax, edit, modelRow, remove, invalid, isInvalid }, expanded, render) {
     const title = seat.role.trim() || L("生图", "Image generation");
     return seatRowItem({
-      cid: key, focusPrefix: key, name: title, ariaTitle: title, access: L("可写", "Writable"),
+      cid: key, focusPrefix: key, name: title, nameUnset: !seat.role.trim(), ariaTitle: title, access: L("可写", "Writable"),
       tip: seat.description.trim() || null, summary: summary || L("未设置", "Not set"), summaryUnset: !summary, onRemove: remove,
+      invalid, isInvalid,
       renderBody: (helpers) => [
         ...customSeatHeadRows({
           key, role: seat.role, description: seat.description, roleMax, descriptionMax,
           onRoleInput: (role) => {
             edit({ role });
-            helpers.setName(role.trim() || L("生图", "Image generation"));
+            helpers.setName(role.trim() || L("生图", "Image generation"), !role.trim());
           },
           onDescriptionInput: (description) => edit({ description }),
         }),
@@ -295,6 +296,17 @@
       rows ? rows.children[0] : null);
   }
 
+  // The image cards under their title, a "+" beside it adding a blank card (no presets).
+  function renderImageSeatSection({ rows, addId, addFocusKey, disabled, onAdd }) {
+    const add = el("button", {
+      type: "button", id: addId, className: "seat-add", disabled, dataset: { focusKey: addFocusKey },
+      "aria-label": L("添加生图工位", "Add image seat"), title: L("添加生图工位", "Add image seat"), onClick: onAdd,
+    }, "+");
+    return el("div", { className: "s-group image-seat-list" },
+      el("h2", { className: "s-title" }, L("生图", "Image generation"), add),
+      rows.length ? el("div", { className: "s-card seat-rows-card" }, ...rows) : null);
+  }
+
   Object.assign(S, {
     orchestrationScope,
     setOrchestrationScope,
@@ -307,5 +319,6 @@
     customSeatHeadRows,
     imageSeatRow,
     renderCustomSeatSection,
+    renderImageSeatSection,
   });
 }

@@ -3,7 +3,7 @@
   // Settings -> 决策模型 (decision-model.json) and 编排与工位 (seats.json, ADR-0155). The decision
   // model page sets the platform, model and key; the orchestration page sets who picks a seat
   // (the boss, or the decision model), whether a tier's candidates are picked at random, the role
-  // groups, custom cards and the image seat. Both pages read GET /app/seats so who-picks knows
+  // groups, custom cards and the image cards. Both pages read GET /app/seats so who-picks knows
   // whether a decision model is configured, while their drafts and save bars stay independent.
 
   const S = AN.settings ||= {};
@@ -12,7 +12,6 @@
 
   const CUSTOM = "custom";
   const IMAGE = "image";
-  const IMAGE_ID = "image-generator";
   const PICKERS = ["boss", "decision"];
   const DIFFICULTIES = [["easy", L("简单", "Easy")], ["medium", L("中等", "Medium")], ["hard", L("困难", "Hard")]];
   const LEVELS = DIFFICULTIES.map(([level]) => level);
@@ -36,7 +35,7 @@
   let keyMessage = null; // { text, error }
   let hintDismissed = true; // Until the App's preferences say otherwise the hint stays away.
   let cardCount = 0;
-  const expanded = new Set(); // Expanded custom card cids, kept in memory across re-renders.
+  const expanded = new Set(); // Expanded custom and image card cids, kept in memory across re-renders.
 
   const roleCatalog = () => S.roleCatalog?.() || [];
   const catalogEntry = (kind) => roleCatalog().find((entry) => entry.group === kind);
@@ -47,21 +46,21 @@
   const picked = (pick) => Boolean(pick?.provider && pick?.model);
 
   // The page's form of the table: { picker, random_candidates, enabled_roles, groups: { group: {
-  // level: pick } }, image: pick | null, cards: [{ cid, role, description, access, seats: { level:
-  // { id, ...pick } } }] }, one custom card per specialty. Labels keep what a group seat
-  // was saved with, so a table read and written back is the same file.
+  // level: pick } }, images: [{ cid, id, role, description, pick }], cards: [{ cid, role, description,
+  // access, seats: { level: { id, ...pick } } }] }, one custom card per specialty and one image card
+  // per seat. Labels keep what a group seat was saved with, so a table read and written back is the
+  // same file.
   let labels = new Map(); // id -> { role, description }
   function fromTable(doc) {
     const table = {
       picker: doc?.picker === "decision" ? "decision" : "boss",
       random_candidates: doc?.random_candidates === true,
       enabled_roles: Array.isArray(doc?.enabled_roles) ? [...doc.enabled_roles] : defaultGroups(),
-      groups: {}, image: null, imageLabel: { role: "生图", description: "生成图片。" }, cards: [],
+      groups: {}, images: [], cards: [],
     };
     for (const seat of doc?.seats || []) {
       if (seat.kind === IMAGE) {
-        table.image = bare(seat);
-        table.imageLabel = { role: seat.role, description: seat.description };
+        table.images.push({ cid: `i${++cardCount}`, id: seat.id, role: seat.role, description: seat.description, pick: bare(seat) });
       } else if (seat.kind === CUSTOM) {
         let card = table.cards.find((one) => one.role === seat.role);
         if (!card) table.cards.push(card = { cid: `c${++cardCount}`, role: seat.role, description: seat.description, access: seat.access, seats: {} });
@@ -80,7 +79,10 @@
       const role = card.role.trim();
       return { id: card.seats[level].id, kind: CUSTOM, role, description: card.description.trim() || role, access: card.access, difficulty: level, ...bare(card.seats[level]) };
     }));
-    const image = picked(table.image) ? [{ id: IMAGE_ID, kind: IMAGE, role: table.imageLabel.role.trim(), description: table.imageLabel.description.trim() || table.imageLabel.role.trim(), access: "write", ...bare(table.image) }] : [];
+    const image = table.images.filter((card) => picked(card.pick)).map((card) => {
+      const role = card.role.trim();
+      return { id: card.id, kind: IMAGE, role, description: card.description.trim() || role, access: "write", ...bare(card.pick) };
+    });
     const order = roleCatalog().map((entry) => entry.group);
     return {
       version: 1, picker: table.picker, random_candidates: table.random_candidates,
@@ -104,7 +106,8 @@
   const locked = () => !saved || Boolean(saved.error) || !saved.document || !roleCatalog().length;
   // A card added and not yet complete counts too: it must be finished or removed before saving.
   const tableChanged = () => Boolean(draft) && !locked() && (!sameJson(canon(toTable(draft)), canon(toTable(savedForm())))
-    || draft.cards.length !== savedForm().cards.length || problemCids(draft.cards).size > 0);
+    || draft.cards.length !== savedForm().cards.length || problemCids(draft.cards).size > 0
+    || draft.images.length !== savedForm().images.length || problemCids(draft.images, imageProblem).size > 0);
   const picker = () => (saved && !saved.error ? table().picker : "boss");
   const randomCandidates = () => table().random_candidates;
 
@@ -143,8 +146,9 @@
   const modelNeeded = () => Boolean(saved?.model_needed);
   const modelDirty = () => Boolean(saved && !saved.model_error) && (sourceChanged() || modelNeeded());
 
-  // Ids of the user's own seats are random and never those of a group, the image seat or auto.
-  const takenIds = () => new Set(table().cards.flatMap((card) => Object.values(card.seats).map((seat) => seat.id)));
+  // Ids of the user's own seats and added image cards are random and never those of a group,
+  // `image-generator` or auto.
+  const takenIds = () => new Set([...table().cards.flatMap((card) => Object.values(card.seats).map((seat) => seat.id)), ...table().images.map((card) => card.id)]);
   function freshId(taken) {
     let id;
     do id = `s-${Math.random().toString(16).slice(2, 8).padEnd(6, "0")}`;
@@ -164,17 +168,18 @@
   const setPicker = (value) => PICKERS.includes(value) && editTable({ picker: value });
   const setRandomCandidates = (on) => editTable({ random_candidates: Boolean(on) });
 
-  // The groups and the image seat in the shape the orchestration page's role rows edit:
-  // { enabled_roles, [group]: { level: pick }, image_generation: pick }.
+  // The groups in the shape the orchestration page's role rows edit, and the image cards' picks
+  // while there are any: { enabled_roles, [group]: { level: pick }, image_generation: [pick] }.
   function view() {
     const current = table();
-    return { enabled_roles: current.enabled_roles, ...current.groups, ...(current.image ? { image_generation: current.image } : {}) };
+    const images = current.images.filter((card) => picked(card.pick)).map((card) => card.pick);
+    return { enabled_roles: current.enabled_roles, ...current.groups, ...(images.length ? { image_generation: images } : {}) };
   }
   function setView(next) {
     const groups = Object.fromEntries(roleCatalog().map((entry) => [entry.group, Object.fromEntries(LEVELS
       .filter((level) => picked(next[entry.group]?.[level])).map((level) => [level, bare(next[entry.group][level])]))])
       .filter(([, seats]) => Object.keys(seats).length));
-    editTable({ enabled_roles: next.enabled_roles ?? table().enabled_roles, groups, image: picked(next.image_generation) ? bare(next.image_generation) : null });
+    editTable({ enabled_roles: next.enabled_roles ?? table().enabled_roles, groups });
   }
 
   const editCard = (cid, patch, rerender = true) => editTable({ cards: table().cards.map((card) => (card.cid === cid ? { ...card, ...patch } : card)) }, rerender);
@@ -189,6 +194,19 @@
     else seats[level] = { id: seats[level]?.id || freshId(takenIds()), ...bare(next) };
     editCard(cid, { seats });
   }
+  const editImage = (cid, patch, rerender = true) => editTable({ images: table().images.map((card) => (card.cid === cid ? { ...card, ...patch } : card)) }, rerender);
+  // An image row is expanded by its key, as S.imageSeatRow names it.
+  const imageKey = (cid) => `seats/${cid}`;
+  const removeImage = (cid) => {
+    expanded.delete(imageKey(cid));
+    editTable({ images: table().images.filter((card) => card.cid !== cid) });
+  };
+  function addImage() {
+    if (locked()) return;
+    const card = { cid: `i${++cardCount}`, id: freshId(takenIds()), role: "", description: "", pick: null };
+    expanded.add(imageKey(card.cid));
+    editTable({ images: [...table().images, card] });
+  }
   function addCard(preset) {
     if (locked()) return;
     const card = { cid: `c${++cardCount}`, role: "", description: "", access: "write", seats: {}, ...preset };
@@ -197,7 +215,7 @@
   }
 
   // Every seat the table offers, with the name the page gives it: the groups turned on, the user's
-  // own cards and the image seat. A group turned off keeps its models out of use.
+  // own cards and the image cards. A group turned off keeps its models out of use.
   function offeredSeats() {
     if (locked()) return [];
     const current = table();
@@ -206,7 +224,8 @@
       .map(([level, name]) => ({ name: `${S.roleName(entry)} · ${name}`, seat: current.groups[entry.group][level] })));
     const own = current.cards.flatMap((card) => DIFFICULTIES.filter(([level]) => card.seats[level])
       .map(([level, name]) => ({ name: `${card.role.trim() || L("自定义工位", "Custom seat")} · ${name}`, seat: card.seats[level] })));
-    return [...groups, ...own, ...(picked(current.image) ? [{ name: current.imageLabel.role, seat: current.image }] : [])];
+    const images = current.images.filter((card) => picked(card.pick)).map((card) => ({ name: card.role.trim() || L("生图", "Image generation"), seat: card.pick }));
+    return [...groups, ...own, ...images];
   }
 
   // What keeps the user's own cards from being saved, or null.
@@ -219,11 +238,30 @@
     if (!Object.keys(card.seats).length) return L(`“${role}”至少要设置一档`, `“${role}” needs at least one level set`);
     return null;
   }
-  function problemCids(list) {
+  // What keeps an image card from being saved, or null.
+  function imageProblem(card, n, named) {
+    const role = card.role.trim();
+    if (!role) return L(`第 ${n} 张生图卡片缺少名称`, `Image card ${n} has no name`);
+    if (named.has(role)) return L(`有两张生图卡片的名称都是“${role}”`, `Two image cards are named “${role}”`);
+    if ([...role].length > ROLE_MAX) return L(`“${role}”的名称最多 ${ROLE_MAX} 个字`, `The name “${role}” takes at most ${ROLE_MAX} characters`);
+    if ([...card.description.trim()].length > DESCRIPTION_MAX) return L(`“${role}”的职责最多 ${DESCRIPTION_MAX} 个字`, `The duty of “${role}” takes at most ${DESCRIPTION_MAX} characters`);
+    if (!picked(card.pick)) return L(`“${role}”还没有选模型`, `“${role}” has no model yet`);
+    return null;
+  }
+  function firstProblem(list, check) {
+    const named = new Set();
+    for (const [index, card] of list.entries()) {
+      const found = check(card, index + 1, named);
+      if (found) return found;
+      named.add(card.role.trim());
+    }
+    return null;
+  }
+  function problemCids(list, check = cardProblem) {
     const bad = new Set();
     const named = new Set();
     list.forEach((card, index) => {
-      if (cardProblem(card, index + 1, named)) bad.add(card.cid);
+      if (check(card, index + 1, named)) bad.add(card.cid);
       named.add(card.role.trim());
     });
     return bad;
@@ -233,15 +271,8 @@
   function tableProblem() {
     if (!tableChanged()) return null;
     const current = table();
-    if (picked(current.image) && !current.imageLabel.role.trim()) return L("生图工位缺少名称", "Image seat has no name");
     if (toTable(current).seats.length > MAX_SEATS) return L(`工位最多 ${MAX_SEATS} 个`, `At most ${MAX_SEATS} seats`);
-    const named = new Set();
-    for (const [index, card] of current.cards.entries()) {
-      const found = cardProblem(card, index + 1, named);
-      if (found) return found;
-      named.add(card.role.trim());
-    }
-    return null;
+    return firstProblem(current.cards, cardProblem) || firstProblem(current.images, imageProblem);
   }
 
   // What keeps an address from being saved, or null: HTTPS, or HTTP on this machine, no account,
@@ -377,7 +408,7 @@
     return data;
   }
 
-  // The seats of a file the service may start: groups turned on, the user's own and the image seat.
+  // The seats of a file the service may start: groups turned on, the user's own and the image cards.
   const offeredFileSeats = (doc) => doc.seats.filter((seat) => seat.kind === CUSTOM || seat.kind === IMAGE || doc.enabled_roles.includes(seat.kind));
   const savedOffered = () => (saved?.document ? offeredFileSeats(toTable(savedForm())).map((seat) => seat.id) : []);
 
@@ -845,12 +876,26 @@
     };
   }
 
-  function imageRow(modelRow) {
-    const { image, imageLabel } = table();
-    return S.imageSeatRow({
-      key: IMAGE_ID, seat: imageLabel, summary: modelDisplay(image), roleMax: ROLE_MAX, descriptionMax: DESCRIPTION_MAX,
-      edit: (patch) => editTable({ imageLabel: { ...table().imageLabel, ...patch } }, false), modelRow,
-    }, expanded, render);
+  // The image cards with a "+" to add one. modelRow(key, name, pick, set) draws a card's model row.
+  function imageSection(modelRow) {
+    if (locked()) return null;
+    const list = table().images;
+    const invalidSet = problemCids(list, imageProblem);
+    const rows = list.map((card) => {
+      const key = imageKey(card.cid);
+      const name = card.role.trim() || L("生图", "Image generation");
+      return S.imageSeatRow({
+        key, seat: card, summary: modelDisplay(card.pick), roleMax: ROLE_MAX, descriptionMax: DESCRIPTION_MAX,
+        edit: (patch) => editImage(card.cid, patch, false),
+        modelRow: () => modelRow(key, name, card.pick, (next) => editImage(card.cid, { pick: picked(next) ? bare(next) : null })),
+        remove: () => removeImage(card.cid),
+        invalid: invalidSet.has(card.cid), isInvalid: () => problemCids(table().images, imageProblem).has(card.cid),
+      }, expanded, render);
+    });
+    return S.renderImageSeatSection({
+      rows, addId: "seats-add-image", addFocusKey: "seats/add-image",
+      disabled: toTable(table()).seats.length >= MAX_SEATS, onAdd: addImage,
+    });
   }
 
   function customSection() {
@@ -882,7 +927,7 @@
   window.AgentNaveSeats = {
     load, save: saveTable, discard: discardTable, changed: tableDirty, problem: tableProblem, locked,
     picker, randomCandidates, view, setView, setPicker, setRandomCandidates,
-    offeredSeats, renderFront, customSection, imageRow, addCard, document: () => toTable(table()), modelDocument: fileModel,
+    offeredSeats, renderFront, customSection, imageSection, addCard, addImage, document: () => toTable(table()), modelDocument: fileModel,
     modelConfigured, hasKeyDraft, discardKeyDraft, viewed, tableChanged, sourceChanged,
   };
   window.AgentNaveDecision = {

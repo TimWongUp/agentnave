@@ -420,7 +420,7 @@
 
   // The image section is drawn in t3-seats-image.js, which this file feeds from its state.
   const imageSection = window.AgentNaveT3SeatsImage({
-    L, el, imageSeatRow: S.imageSeatRow, expanded, render, candidateBlock, primaryModelName, descriptionMax: DESCRIPTION_MAX, roleMax: ROLE_MAX, maxSeats: MAX_SEATS,
+    L, el, imageSeatRow: S.imageSeatRow, renderImageSeatSection: S.renderImageSeatSection, expanded, render, candidateBlock, primaryModelName, descriptionMax: DESCRIPTION_MAX, roleMax: ROLE_MAX, maxSeats: MAX_SEATS,
     count: () => toSeats(shownState()).length,
     editRow: editImageRow, setCandidates: setRowCandidates, addRow: addImageRow, removeRow: removeImageRow,
   });

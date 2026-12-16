@@ -26,8 +26,6 @@
   const DIFFICULTIES = [["easy", AN.L("简单", "Easy")], ["medium", AN.L("中等", "Medium")], ["hard", AN.L("困难", "Hard")]];
   const ROLE_ACCESS = { read: AN.L("只读", "Read-only"), write: AN.L("可写", "Writable") };
   const SEAT_UNSET = AN.L("未配置", "Not configured");
-  // One seat with no difficulty and no switch, its model the one the CLI talks to, which calls the image service.
-  const IMAGE_SEAT = { role: "image_generation", difficulty: null, name: AN.L("生图（可选）", "Image generation (optional)") };
   const orchestrationSeat = (doc, role, difficulty) => difficulty ? doc[role]?.[difficulty] : doc[role];
   const ORCHESTRATION_NAMES = { off: AN.L("关闭", "Off"), meetings: AN.L("只开会", "Meetings only"), split: AN.L("分工协作", "Split"), custom: AN.L("自定义", "Custom") };
   let orchestration = null; // { document, error, presets, roles, files, bosses } from GET /app/orchestration: what is saved.
@@ -296,17 +294,14 @@
   }
   window.addEventListener("agentnave:host-cli", (event) => adoptHostCli(event.detail));
 
-  // A group seat or the image seat (role "image_generation", no difficulty) of the seat table.
+  // A group seat of the seat table.
   function setOrchestrationSeat(role, difficulty, seat) {
     const shown = seatView();
-    let value = seat;
-    if (difficulty) {
-      value = { ...(shown[role] || {}) };
-      if (seat) value[difficulty] = seat;
-      else delete value[difficulty];
-    }
+    const value = { ...(shown[role] || {}) };
+    if (seat) value[difficulty] = seat;
+    else delete value[difficulty];
     const next = { ...shown, [role]: value };
-    if (!value || !Object.keys(value).length) delete next[role];
+    if (!Object.keys(value).length) delete next[role];
     setSeatView(next);
   }
 
@@ -485,23 +480,21 @@
     renderAutoResidue();
     const roles = $("orchestration-roles");
     // The seat table: its groups and the user's own cards where a mode dispatches through seats,
-    // and the image seat in every mode but meetings only.
+    // and the image cards in every mode but meetings only.
     const seats = seatsModule();
     roles.hidden = !editable || !seats || seats.locked();
     if (!roles.hidden) {
       const focusKey = document.activeElement?.dataset?.focusKey;
       const view = seatView();
-      const { role, difficulty, name } = IMAGE_SEAT;
-      const setImage = (next) => setOrchestrationSeat(role, difficulty, next);
+      // An image card's model is the one the CLI talks to, which calls the image service.
+      const imageModel = (key, name, pick, set) => seatBlock(el("div", { className: "s-row is-sub" },
+        el("span", { className: "s-label" }, AN.L("模型", "Model"),
+          settingTip(AN.L("这里选的是和 CLI 对话的模型；图片由那个 CLI 调用它自己能用的生图服务来出。", "This picks the model you talk to in the CLI; the image itself comes from whatever image service that CLI can call."))),
+        el("div", { className: "s-seat" }, ...seatSelects(key, name, pick, set, SEAT_UNSET, AN.L(`${name}的对话模型`, `Chat model for ${name}`)))),
+      key, name, pick, set);
       const table = usesSeats(preset) ? [...roleSections(view), seats.customSection()] : [];
-      roles.replaceChildren(...table.filter(Boolean),
-        ...(preset === "meetings" ? [] : [el("div", { className: "s-group image-seat-list" },
-          el("h2", { className: "s-title" }, AN.L("生图", "Image generation")),
-          el("div", { className: "s-card seat-rows-card" }, seats.imageRow(() => seatBlock(el("div", { className: "s-row" },
-              el("span", { className: "s-label" }, name,
-                settingTip(AN.L("这里选的是和 CLI 对话的模型；图片由那个 CLI 调用它自己能用的生图服务来出。", "This picks the model you talk to in the CLI; the image itself comes from whatever image service that CLI can call."))),
-              el("div", { className: "s-seat" }, ...seatSelects(`${role}/${difficulty}`, name, view[role], setImage, SEAT_UNSET, AN.L("生图的对话模型", "Chat model for image generation")))),
-            `${role}/${difficulty}`, name, view[role], setImage))))]));
+      if (preset !== "meetings") table.push(seats.imageSection(imageModel));
+      roles.replaceChildren(...table.filter(Boolean));
       if (focusKey) roles.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
     } else roles.replaceChildren();
     renderRuleFiles();

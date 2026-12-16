@@ -165,63 +165,74 @@ test("the service's permission key table replaces the built-in one, and a refres
   assert.equal(app.run('grantsPermission("codex", "sandbox", "danger-full-access")'), true);
 });
 
-test("the optional image seat picks, clears, discards, saves and reloads as the table's one image seat", async () => {
-  const { app, state } = rolesEditor({ version: 1, preset: "split", enabled_roles: [] });
-  await app.run("loadOrchestration()");
-  const groupBox = () => app.run('$("orchestration-roles").children.at(-1)');
-  const row = () => groupBox().children[1].children[0].children[1].children[2];
-  const expand = () => {
-    if (!control(app, "image-generator/role")) control(app, "image-generator/toggle").listeners.click();
-  };
-  expand();
-  const pick = (value) => row().children[1].children[0].listeners.change({ target: { value } });
+test("image cards add from the title's +, take a name, duty and model, are refused until complete, save and reload", async () => {
   const seat = { provider: "codex", model: "chat-model" };
+  const { app, state } = rolesEditor({ version: 1, preset: "split", enabled_roles: [], image_generation: seat });
+  await app.run("loadOrchestration()");
+  const box = () => app.run('$("orchestration-roles").children.at(-1)');
+  const rows = () => box().children[1]?.children || [];
+  const keyOf = (index) => rows()[index].dataset.cid;
+  const at = (key) => control(app, key);
+  const expand = (index) => {
+    if (rows()[index].dataset.expanded !== "true") at(`${keyOf(index)}/toggle`).listeners.click();
+  };
+  const problem = () => app.run("window.AgentNaveSeats.problem()");
+  const plain = "base\npw-asked\nasked\ntail-s";
 
-  assert.equal(groupBox().children[0].children[0], "生图");
-  assert.equal(row().children[0].children[0], "生图（可选）");
-  assert.equal(row().children[1].children[0].children[0].children[0], "未配置");
-  assert.equal(row().children[1].children[1].attrs["aria-label"], "生图的对话模型");
+  // The "+" sits beside the title, as the custom cards' does; the saved card keeps its fixed id.
+  const [title, add] = box().children[0].children;
+  assert.equal(title, "生图");
+  assert.equal(add.dataset.focusKey, "seats/add-image");
+  assert.equal(add.children[0], "+");
+  assert.equal(rows().length, 1);
+  assert.equal(app.run('orchestrationPresetText("split")'), `${plain}\nimage`);
   app.run('viewMode("off")');
-  assert.equal(app.run('$("orchestration-roles").hidden'), false);
-  assert.equal(app.run('$("orchestration-roles").children.length'), 1);
-  assert.equal(row().children[0].children[0], "生图（可选）");
+  assert.equal(app.run('$("orchestration-roles").children.length'), 1, "image cards show in every mode but meetings only");
   app.run('viewMode("split")');
 
-  const plain = "base\npw-asked\nasked\ntail-s";
-  assert.equal(app.run('orchestrationPresetText("split")'), plain);
-  pick("codex");
-  assert.equal(app.run('orchestrationPresetText("split")'), `${plain}\nimage`);
-  assert.deepEqual(JSON.parse(app.run("JSON.stringify(window.AgentNaveSeats.view().image_generation)")), seat);
-  assert.equal(app.run("orchestrationChanged()"), false, "the seat is the table's, not orchestration.json's");
-  pick("");
-  assert.equal(app.run('orchestrationPresetText("split")'), plain);
-  assert.equal(app.run("window.AgentNaveSeats.changed()"), false);
-  pick("codex");
-  app.run("discardAdvanced()");
-  assert.equal(app.run("window.AgentNaveSeats.changed()"), false);
+  // A new card opens and is refused until it has a name, a name of its own and a model.
+  add.listeners.click();
+  assert.equal(rows().length, 2);
+  assert.equal(rows()[1].dataset.expanded, "true", "a new card opens");
+  assert.match(problem(), /第 2 张生图卡片缺少名称/);
+  const second = keyOf(1);
+  at(`${second}/role`).listeners.input({ target: { value: "生图" } });
+  assert.match(problem(), /两张生图卡片的名称都是“生图”/);
+  at(`${second}/role`).listeners.input({ target: { value: "二次元" } });
+  assert.match(problem(), /“二次元”还没有选模型/);
+  at(`${second}/description`).listeners.input({ target: { value: "日系动画画风" } });
+  at(`${second}/cli`).listeners.change({ target: { value: "codex" } });
+  assert.equal(problem(), null);
+  assert.equal(JSON.parse(app.run("JSON.stringify(window.AgentNaveSeats.view().image_generation)")).length, 2);
+  assert.equal(app.run('orchestrationPresetText("split")'), `${plain}\nimage`, "one image line however many cards");
+  assert.equal(app.run("orchestrationChanged()"), false, "the cards are the table's, not orchestration.json's");
 
-  expand();
-  pick("codex");
-  control(app, "image-generator/role").listeners.input({ target: { value: "插图" } });
-  control(app, "image-generator/description").listeners.input({ target: { value: "画手绘插图" } });
   await app.run("saveSeats()");
-  assert.deepEqual(state.seats.posts.at(-1).seats.seats, [{ id: "image-generator", kind: "image", role: "插图", description: "画手绘插图", access: "write", ...seat }]);
+  const saved = state.seats.posts.at(-1).seats.seats;
+  assert.deepEqual(saved[0], { id: "image-generator", kind: "image", role: "生图", description: "生成图片。", access: "write", ...seat });
+  assert.match(saved[1].id, /^s-[0-9a-f]{6}$/);
+  assert.deepEqual({ ...saved[1], id: "x" }, { id: "x", kind: "image", role: "二次元", description: "日系动画画风", access: "write", ...seat });
   assert.ok(state.members.clis.codex.models["chat-model"]);
   assert.equal(Object.hasOwn(state.saved, "image_generation"), false);
-  await app.run("loadOrchestration()");
-  expand();
-  assert.equal(control(app, "image-generator/description").attrs.value, "画手绘插图");
-  assert.equal(row().children[1].children[1].children.find((option) => option.attrs.value === "chat-model").attrs.selected, "");
 
-  pick("");
+  // Read back, both cards keep their ids; removing the first leaves the added one as it was.
+  await app.run("loadOrchestration()");
+  assert.equal(app.run("window.AgentNaveSeats.changed()"), false);
+  expand(1);
+  assert.equal(at(`${keyOf(1)}/description`).attrs.value, "日系动画画风");
+  at(`${keyOf(0)}/remove`).listeners.click();
+  await app.run("saveSeats()");
+  assert.deepEqual(state.seats.posts.at(-1).seats.seats, [saved[1]]);
+  await app.run("loadOrchestration()");
+  expand(0);
+  app.run('delete currentDoc.modes.task.codex; renderOrchestration()');
+  assert.ok(at(`${keyOf(0)}/cli`).children.some((option) => option.attrs.value === "codex" && !option.attrs.disabled),
+    "orchestration can use a confirmed CLI even when solo tasks are off");
+  at(`${keyOf(0)}/remove`).listeners.click();
+  assert.equal(rows().length, 0);
+  assert.equal(app.run('orchestrationPresetText("split")'), plain);
   await app.run("saveSeats()");
   assert.deepEqual(state.seats.posts.at(-1).seats.seats, []);
-  app.run('delete currentDoc.modes.task.codex; renderOrchestration()');
-  assert.ok(row().children[1].children[0].children.some(option => option.attrs.value === "codex" && !option.attrs.disabled),
-    "orchestration can use a confirmed CLI even when solo tasks are off");
-  app.run('delete currentDoc.modes.discussion.codex; renderOrchestration()');
-  assert.equal(row().children[1].children.some(option => option.attrs.value === "codex" && !option.attrs.disabled), false,
-    "removing both scenes disables the CLI despite its historical model settings");
 });
 
 test("a boss's own-CLI choice saved from the boss page is kept by this page's later save", async () => {
@@ -298,7 +309,8 @@ test("custom editor tracks generated role and image lines without changing user 
   toggle("通用执行", false);
   assert.equal(app.run('$("custom-text").value'), "用户正文");
   assert.equal(app.run("orchestrationChanged()"), false);
-  app.run('setOrchestrationSeat("image_generation", null, {provider:"codex",model:"chat-model"})');
+  app.run("window.AgentNaveSeats.addImage()");
+  control(app, `${app.run('$("orchestration-roles").children.at(-1)').children[1].children[0].dataset.cid}/cli`).listeners.change({ target: { value: "codex" } });
   assert.equal(app.run('$("custom-text").value'), "用户正文\nimage");
   await app.run("saveOrchestration()");
   assert.equal(state.saved.custom, "用户正文\nimage");

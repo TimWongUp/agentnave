@@ -276,7 +276,7 @@ function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, r
     },
     imageRows: () => {
       const group = run('$("t3-seats-section")').children.find((c) => c.className?.includes("image-seat-list"));
-      return group ? group.children[1].children.slice(0, -1) : [];
+      return group?.children[1]?.children || [];
     },
     rowNamed(name) { return this.customRows().find((row) => row.children[0].children[0].children[0].children[1].children[0] === name); },
     doc: () => JSON.parse(run("JSON.stringify(window.AgentNaveT3Seats.document())")),
@@ -464,6 +464,8 @@ test("adds and removes image rows, rejects empty or repeated names, and saves ro
   h.run("bindAdvanced()");
   await h.t3((t) => t.load());
 
+  const imageTitle = h.run('$("t3-seats-section")').children.find((c) => c.className?.includes("image-seat-list")).children[0];
+  assert.deepEqual(imageTitle.children.map((c) => c.dataset?.focusKey || c), ["生图", "t3/add-image"], "the + sits beside the title");
   h.find("t3/add-image").listeners.click();
   assert.match(h.t3((t) => t.problem()), /生图工位第 1 行缺少名称/);
   assert.equal(h.find("t3/image/t3r1/role").attrs.placeholder, "名称");

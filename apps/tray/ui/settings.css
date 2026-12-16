@@ -268,8 +268,8 @@ dialog.account-login > h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650;
 .seat-row-status { flex: none; }
 .seat-row-remove { justify-self: end; width: 100%; height: var(--control-height); padding: 0 8px; font-size: 12.5px; }
 .seat-row-custom > .s-control > select { flex: 0 0 112px; max-width: 120px; }
-.settings-page .s-title > select.seat-add { flex: none; width: 22px; height: 22px; padding: 0; border-radius: 6px; background-image: none; font-size: 15px; font-weight: 500; line-height: 1; text-align: center; text-align-last: center; color: var(--muted); cursor: pointer; }
-.settings-page .s-title > select.seat-add:hover:enabled { color: var(--ink); background-color: var(--hover); }
+.settings-page .s-title > .seat-add { flex: none; width: 22px; height: 22px; padding: 0; border-radius: 6px; background-image: none; font-size: 15px; font-weight: 500; line-height: 1; text-align: center; text-align-last: center; color: var(--muted); cursor: pointer; }
+.settings-page .s-title > .seat-add:hover:enabled { color: var(--ink); background-color: var(--hover); }
 .skill-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .skill-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px 5px 6px; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--ink); font-size: 12.5px; cursor: pointer; }
 .skill-chip.no-tile { padding-left: 12px; }
