@@ -279,7 +279,9 @@ jobs:
             if [ "$draft" = true ]; then
               echo "Resuming the draft of a rerun: $RELEASE_TAG"
             else
+              test "$draft" = false
               echo "Release already published: $RELEASE_TAG"
+              echo "draft=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           else
@@ -440,7 +442,12 @@ jobs:
     name: Publish release
     # Last, once the wheel, both installers and latest.json are on the draft.
     needs: [release-metadata, release, tray-release, windows-release]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release.outputs.draft == 'true'
+    # Published reruns skip both builds but may need to repair Latest.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !cancelled() && needs.release.result == 'success' &&
+      (needs.release.outputs.draft == 'false' ||
+       (needs.tray-release.result == 'success' && needs.windows-release.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -454,36 +461,37 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.release-metadata.outputs.tag }}
+          BUILT_DRAFT: ${{ needs.release.outputs.draft }}
         run: |
           # A partial rerun can reuse the output of an earlier successful draft job.
           draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)
-          if [ "$draft" = false ]; then
-            echo "Release already published: $RELEASE_TAG"
-            exit 0
-          fi
-          test "$draft" = true
           # GitHub marks the release published last Latest, and the app updates from Latest: a rerun
           # of an older release published after a newer one would send every app back to it.
           newest() {
             gh release list --exclude-drafts --exclude-pre-releases -L 100 --json tagName -q '.[].tagName' |
               { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -1
           }
-          top=$(newest)
-          if [ -z "$top" ] || [ "$(printf '%s\n%s\n' "$top" "$RELEASE_TAG" | sort -V | tail -1)" = "$RELEASE_TAG" ]; then
-            latest=true
+          if [ "$draft" = true ]; then
+            test "$BUILT_DRAFT" = true
+            top=$(newest)
+            if [ -z "$top" ] || [ "$(printf '%s\n%s\n' "$top" "$RELEASE_TAG" | sort -V | tail -1)" = "$RELEASE_TAG" ]; then
+              latest=true
+            else
+              latest=false
+              echo "$top is newer: $RELEASE_TAG is published without the Latest mark"
+            fi
+            gh release edit "$RELEASE_TAG" --draft=false --latest="$latest"
+            echo "published=true" >> "$GITHUB_OUTPUT"
           else
-            latest=false
-            echo "$top is newer: $RELEASE_TAG is published without the Latest mark"
+            test "$draft" = false
           fi
-          gh release edit "$RELEASE_TAG" --draft=false --latest="$latest"
-          # Two releases publishing at once can each decide before the other is out.
+          # Retry this even if publishing succeeded before a transient API failure.
           top=$(newest)
           now=$(gh api "repos/$GH_REPO/releases/latest" -q .tag_name 2>/dev/null || true)
           if [ -n "$top" ] && [ "$now" != "$top" ]; then
             echo "Latest was ${now:-none}: giving the mark to $top"
             gh release edit "$top" --latest
           fi
-          echo "published=true" >> "$GITHUB_OUTPUT"
       # After Latest is settled: keep the newest five stable releases (their git tags stay) plus
       # the v1.19.1 transition release required by docs/installation.md for <= v1.19.0 upgrades.
       # Failures here only warn, since the new release is already published.
