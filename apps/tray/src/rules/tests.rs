@@ -1066,7 +1066,7 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
         assert!(suffix.contains("不主动调 `t3_worktree_handoff`"));
     }
     let decision = text_of(&json!({"preset": "split", "picker": "decision"}), "split").unwrap();
-    assert!(decision.contains("`access`（`read` 或 `write`）"));
+    assert!(decision.contains("`auto` 时传 `access`，命中直派"));
     assert!(!decision.contains("seat='auto' needs access"));
     assert!(catalog::t3_suffix("off").is_none());
     assert!(catalog::t3_suffix("meetings").is_none());
@@ -1519,7 +1519,7 @@ fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
                 if let Some(meeting) = meeting {
                     document["meeting"] = meeting.clone();
                 }
-                let plain = text_of(&document, preset).unwrap();
+                let plain = apply_reader_clauses(text_of(&document, preset).unwrap(), true);
                 assert!(
                     plain.len() <= RULE_BLOCK_BYTE_LIMIT,
                     "{picker} plain len {} > {RULE_BLOCK_BYTE_LIMIT}",
@@ -1527,12 +1527,14 @@ fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
                 );
                 let suffix = catalog::t3_additions(&document, preset, true).unwrap();
                 let with_t3 = catalog::preset_text_for_t3(&document, preset, &suffix).unwrap();
+                let with_t3 = apply_reader_clauses(with_t3, true);
                 assert!(
                     with_t3.len() <= RULE_BLOCK_BYTE_LIMIT,
                     "{picker} +t3 len {} > {RULE_BLOCK_BYTE_LIMIT}",
                     with_t3.len()
                 );
-                let t3_only = catalog::t3_only_text(&document, &T3_BOSSES);
+                let t3_only =
+                    apply_reader_clauses(catalog::t3_only_text(&document, &T3_BOSSES), true);
                 assert!(
                     t3_only.len() <= RULE_BLOCK_BYTE_LIMIT,
                     "{picker} t3_only len {} > {RULE_BLOCK_BYTE_LIMIT}",
@@ -1689,6 +1691,29 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
         .join("\n")
     );
     assert_eq!(roles::migrate_legacy(&migrated_phase3), migrated_phase3);
+
+    // Lines trimmed to keep the block within its byte budget migrate to the current wording.
+    let pre_trim = [
+        "- 决策模型一次匹配工位与专业员工：单项 `seat` 用 `auto` 时传 `access`（`read` 或 `write`），命中直派；点名员工走 `start_bot`（不增权、缺失或重名报）。点名与指定范围优先；失败或阻塞不回落，选错或无匹配再改选、自做或报，不静默换模型或顶替生图。",
+        "- 选位工具没列出时先加载或稍等，仍不可用就报告，不跳过选位或自行完成。",
+    ]
+    .join("\n");
+    let migrated_trim = roles::migrate_legacy(&pre_trim);
+    assert_eq!(
+        migrated_trim,
+        [
+            catalog::section("dispatch_decision")
+                .lines()
+                .find(|line| line.contains("`seat` 用 `auto`"))
+                .unwrap(),
+            catalog::section("t3_tail")
+                .lines()
+                .find(|line| line.starts_with("- 选位工具"))
+                .unwrap(),
+        ]
+        .join("\n")
+    );
+    assert_eq!(roles::migrate_legacy(&migrated_trim), migrated_trim);
 }
 
 #[test]

@@ -1480,7 +1480,7 @@ test("JS preset preview matches orchestration_rules.json assembly verbatim under
   assert.equal(app.run('orchestrationPresetText("split")'), assemble("split", true) + t3Suffix("split"));
   const decisionT3 = asDecision('orchestrationPresetText("split")');
   assert.equal(decisionT3, assemble("decision", true) + t3Suffix("decision"));
-  assert.match(decisionT3, /单项 `seat` 用 `auto` 时传 `access`（`read` 或 `write`）/);
+  assert.match(decisionT3, /单项 `seat` 用 `auto` 时传 `access`，命中直派/);
   assert.match(decisionT3, /不跳过选位或自行完成/);
   assert.match(decisionT3, /无备选或禁止替换就停。其他原因不可用时不换/);
   assert.match(decisionT3, /不主动调 `t3_worktree_handoff`/);

@@ -147,7 +147,7 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     assert "orchestrator_capabilities" not in entry
     for steps in [*rules["t3_order"].values(), only["dispatch"]]:
         assert steps[1] == "t3_entry"
-    assert "`read` 或 `write`" in rules["sections"]["dispatch_decision"]
+    assert "`auto` 时传 `access`，命中直派" in rules["sections"]["dispatch_decision"]
     assert "失败或阻塞不回落" in rules["sections"]["dispatch_decision"]
     assert "`start_bot`" in rules["sections"]["dispatch_decision"]
     assert "`start_bot`" in rules["sections"]["dispatch_split"]

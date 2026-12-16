@@ -50,6 +50,11 @@ const LEGACY_DISPATCH_SPLIT_LINE1: &str = "- 用 AgentNave 派发，用户点名
 const LEGACY_DISPATCH_DECISION_CURRENT: &str = "- 用 AgentNave 派发，`seat` 用 `auto` 并传 `access`；用户点名 CLI 也走 AgentNave，不在终端直接运行。明显选错或选不出时改选并说明，再不行自己做或报告；不静默换模型，没有生图工位不拿别的顶替。";
 const LEGACY_DISPATCH_DECISION_PREV_ERROR: &str = "- 决策模型选位，单项 `seat` 用 `auto` 时必传 `access`（`read` 或 `write`），否则报 `seat='auto' needs access`。用户点名 CLI 也经 AgentNave 派发。明显选错或选不出时改选并说明，再不行自己做或报告；不静默换模型，没有生图工位不拿别的顶替。";
 const LEGACY_DISPATCH_DECISION_PRE_SPECIALIST: &str = "- 决策模型选位，单项 `seat` 用 `auto` 时传 `access`（`read` 或 `write`）。用户点名 CLI 也经 AgentNave 派发。明显选错或选不出时改选并说明，再不行自己做或报告；不静默换模型，没有生图工位不拿别的顶替。";
+/// The decision dispatch line before it dropped the `access` values the tool schema lists.
+const LEGACY_DISPATCH_DECISION_ACCESS_VALUES: &str = "- 决策模型一次匹配工位与专业员工：单项 `seat` 用 `auto` 时传 `access`（`read` 或 `write`），命中直派；点名员工走 `start_bot`（不增权、缺失或重名报）。点名与指定范围优先；失败或阻塞不回落，选错或无匹配再改选、自做或报，不静默换模型或顶替生图。";
+/// The T3 load line before its repeat of the shared entry line's report clause was dropped.
+const LEGACY_T3_LOAD_REPORT: &str =
+    "- 选位工具没列出时先加载或稍等，仍不可用就报告，不跳过选位或自行完成。";
 const LEGACY_DISPATCH_SPLIT_CURRENT: &str = "- 用 AgentNave 派发，用户点名 CLI 也一样，不在终端直接运行。按任务类型和难度选下列工位；同难度专项优先，没有或不可用时用同难度通用工位，再不行自己做或报告；不跨难度、不静默换模型。";
 const LEGACY_DISPATCH_SPLIT_PREV_MANUAL_FALLBACK: &str = "- 按任务类型和难度选下列工位，经 AgentNave 派发，用户点名 CLI 也一样。同难度专项优先，没有或不可用时用同难度通用工位，再不行自己做或报告；不跨难度、不静默换模型。";
 const LEGACY_DISPATCH_SPLIT_PRE_SPECIALIST: &str = "- 按任务类型和难度选下列工位，经 AgentNave 派发，用户点名 CLI 也一样。同难度专项优先（不可用时由服务按同难度通用工位兜底），全部不可用时自己做或报告；不跨难度、不静默换模型。";
@@ -311,6 +316,7 @@ fn migrate_current_generation(mut text: String) -> String {
         (LEGACY_DISPATCH_DECISION_CURRENT, decision),
         (LEGACY_DISPATCH_DECISION_PREV_ERROR, decision),
         (LEGACY_DISPATCH_DECISION_PRE_SPECIALIST, decision),
+        (LEGACY_DISPATCH_DECISION_ACCESS_VALUES, decision),
         (LEGACY_DISPATCH_SPLIT_CURRENT, dispatch),
         (LEGACY_DISPATCH_SPLIT_PREV_MANUAL_FALLBACK, dispatch),
         (LEGACY_DISPATCH_SPLIT_PRE_SPECIALIST, dispatch),
@@ -336,6 +342,7 @@ fn migrate_current_generation(mut text: String) -> String {
         ),
         (LEGACY_T3_PICK_BOSS_PRE_SPECIALIST, t3_pick_boss_line),
         (LEGACY_T3_LOAD.trim_start(), t3_load),
+        (LEGACY_T3_LOAD_REPORT, t3_load),
         (LEGACY_T3_LOCAL_MODEL, t3_model),
         (LEGACY_T3_LOCAL_MEETING, t3_meeting),
         (LEGACY_T3_TAIL_MODEL, t3_model),
