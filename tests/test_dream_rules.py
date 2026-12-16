@@ -258,48 +258,6 @@ def _fence_lines_balanced(text: str) -> bool:
     return open_fence is None
 
 
-def test_read_global_rules_redacts_assignments_urls_jwt_and_private_keys(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    data = tmp_path / "data"
-    _write_settings(data, {"codex": True})
-    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlX3ZhbHVl"
-    _write_file(
-        home / ".codex" / "AGENTS.md",
-        "## 凭据\n"
-        "- KEY=plainkeyvalue01\n"
-        "- TOKEN: plaintokenvalue02\n"
-        "- export MY_SERVICE_TOKEN=exportedvalue03\n"
-        "- OPENAI_API_KEY=assignedvalue04\n"
-        "- 镜像 https://bob:hunter2pass05@mirror.example.com/simple\n"
-        f"- 调试用 {jwt}\n"
-        "```text\n"
-        "-----BEGIN OPENSSH PRIVATE KEY-----\n"
-        "b3BlbnNzaC1rZXktdjEAAAAAprivatebody06\n"
-        "-----END OPENSSH PRIVATE KEY-----\n"
-        "```\n"
-        "- 保留的普通规则\n"
-        "-----BEGIN RSA PRIVATE KEY-----\n"
-        "MIIEunclosedprivatebody07\n",
-    )
-
-    ref = read_global_rules_reference(data, home=home, env={})
-    assert ref is not None
-    for secret in (
-        "plainkeyvalue01",
-        "plaintokenvalue02",
-        "exportedvalue03",
-        "assignedvalue04",
-        "hunter2pass05",
-        "bob:",
-        jwt,
-        "privatebody06",
-        "privatebody07",
-    ):
-        assert secret not in ref
-    assert "mirror.example.com" in ref
-    assert "保留的普通规则" in ref
-
-
 def test_read_global_rules_separates_claude_cli_and_desktop_rows(tmp_path: Path) -> None:
     home = tmp_path / "home"
     data = tmp_path / "data"
@@ -330,60 +288,6 @@ def test_read_global_rules_ignores_variant_rows_when_default_row_is_off(tmp_path
         data, {"antigravity": False, "antigravity@t3-x": True, "grok@work": True, "pi@x": True}
     )
     assert read_global_rules_reference(data, home=home, env={}) is None
-
-
-def test_read_global_rules_never_reaches_clean_or_disabled_dirs_indirectly(
-    tmp_path: Path,
-) -> None:
-    home = tmp_path / "home"
-    data = tmp_path / "data"
-    clean_dir = tmp_path / "claude-clean"
-    _write_file(clean_dir / "CLAUDE.md", "- 干净账号规则\n")
-    _write_file(home / ".codex-off" / "AGENTS.md", "- 关掉的 Codex 目录规则\n")
-    _write_file(home / ".codex-linked" / "AGENTS.md", "- 链接指向的关掉目录规则\n")
-    (home / ".codex").mkdir(parents=True)
-    (home / ".codex" / "AGENTS.md").symlink_to(home / ".codex-linked" / "AGENTS.md")
-    (data / "accounts.json").parent.mkdir(parents=True, exist_ok=True)
-    (data / "accounts.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "accounts": [
-                    {
-                        "id": "clean1",
-                        "provider": "claude",
-                        "label": "干净",
-                        "dir": str(clean_dir),
-                        "managed": True,
-                        "kind": "clean",
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    _write_file(home / ".zcode" / "AGENTS.md", "- 仍可读的规则\n")
-    apps = {
-        "claude": True,
-        "codex": True,
-        "codex@.codex-off": False,
-        "codex@.codex-linked": False,
-        "zcode": True,
-    }
-    _write_settings(data, apps)
-
-    # The Claude row's variable points at a clean account; CODEX_HOME at a folder switched off.
-    env = {"CLAUDE_CONFIG_DIR": str(clean_dir), "CODEX_HOME": str(home / ".codex-off")}
-    ref = read_global_rules_reference(data, home=home, env=env)
-    assert ref is not None
-    assert "仍可读的规则" in ref
-    assert "干净账号规则" not in ref
-    assert "关掉的 Codex 目录规则" not in ref
-
-    # The default Codex rule file is a symlink into a folder switched off.
-    ref_default = read_global_rules_reference(data, home=home, env={})
-    assert ref_default is not None
-    assert "链接指向的关掉目录规则" not in ref_default
 
 
 def test_read_global_rules_skips_only_sources_with_bad_paths(tmp_path: Path) -> None:

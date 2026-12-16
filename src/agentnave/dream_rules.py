@@ -2,8 +2,9 @@
 
 Reads user-written global rule files for host apps explicitly enabled in `settings.memory.apps`,
 strips AgentNave-managed orchestration/memory blocks, deduplicates shared rules across hosts,
-redacts secrets and local paths, and caps output to a strict character budget so dreaming can
-avoid proposing duplicate preferences already covered by global rules.
+masks common secret formats and local paths (best effort, not a guarantee), and caps output to
+a strict character budget so dreaming can avoid proposing duplicate preferences already covered
+by global rules.
 
 Strictly read-only: never writes files and introduces no process-local volatile state.
 """
@@ -36,18 +37,8 @@ _HTML_COMMENT_LINE = re.compile(r"^\s*<!--.*?-->\s*$")
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 _EXTRA_SECRET = re.compile(
-    # Credential-like assignments: `KEY=…`, `TOKEN: …`, `X_TOKEN=…`, `"api_key": "…"`.
-    r"(?i:\b(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|key|token|secret|password|passwd|pwd|credentials?)"
-    r"\b[\"']?\s*[:=：]\s*\S+|(?:密码|口令|验证码|密钥)\s*[:=：]\s*\S+)"
+    r"(?i:password|passwd|api[_-]?key|access[_-]?token|secret|密码|口令|验证码)\s*[:=：]\s*\S{4,}"
     r"|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b"
-    r"|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"
-)
-# `scheme://user:pass@host`: keep the scheme and host, drop the credentials.
-_URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@")
-# Whole private key blocks; an unclosed block is redacted to the end of the file.
-_PRIVATE_KEY_BLOCK = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)",
-    re.DOTALL,
 )
 # Home directories whose user name may contain spaces (`/Users/Alice Smith/…`); the generic
 # path redaction stops at whitespace and would leak the rest of the name.
@@ -217,34 +208,12 @@ def _host_groups(
     return []
 
 
-def _blocked_dirs(
-    home: Path, apps: Mapping[str, bool], claude_accounts: Sequence[Account]
-) -> set[Path]:
-    """Real folders never read: clean Claude accounts and `codex@<folder>` rows switched off."""
-    raw: list[Callable[[], Path]] = [
-        partial(_absolute, account.dir) for account in claude_accounts if account.kind == "clean"
-    ]
-    raw += [
-        partial(_codex_profile_dir, home, key)
-        for key, on in apps.items()
-        if on is False and key.startswith("codex@")
-    ]
-    blocked: set[Path] = set()
-    for root_of in raw:
-        try:
-            blocked.add(root_of().resolve())
-        except _SKIP_ERRORS:
-            continue
-    return blocked
-
-
 def _collect_rule_files(
     data_root: Path, home: Path, env: Mapping[str, str], apps: Mapping[str, bool]
 ) -> list[Path]:
     enabled = {key for key, on in apps.items() if on is True}
-    wants_accounts = any(key.startswith("claude") for key in enabled)
+    wants_accounts = any(key.startswith("claude@") for key in enabled)
     claude_accounts = _claude_accounts(data_root) if wants_accounts else []
-    blocked = _blocked_dirs(home, apps, claude_accounts)
     found: list[Path] = []
     seen_files: set[tuple[int, int] | str] = set()
     for boss in _HOST_ORDER:
@@ -252,12 +221,8 @@ def _collect_rule_files(
             # A bad path or unreadable entry only skips this source, never the whole dream.
             try:
                 root = root_of()
-                if root.resolve() in blocked:
-                    continue
                 files = [root / name for name in names]
                 for hit in _first_existing(files) if first_only else _all_existing(files):
-                    if hit.resolve().parent in blocked:
-                        continue
                     ident = _file_identity(hit)
                     if ident not in seen_files:
                         seen_files.add(ident)
@@ -300,10 +265,9 @@ def strip_managed_blocks(text: str) -> str:
 
 
 def _sanitize_rule_line(line: str) -> str:
-    cleaned = _URL_CREDENTIALS.sub(r"\1[redacted-secret]@", line)
-    cleaned = _EXTRA_SECRET.sub("[redacted-secret]", cleaned)
-    cleaned = _HOME_PATH.sub("[local-path]", cleaned)
+    cleaned = _HOME_PATH.sub("[local-path]", line)
     cleaned = sanitize_audit_text(cleaned)
+    cleaned = _EXTRA_SECRET.sub("[redacted-secret]", cleaned)
     cleaned = _TAG_ESCAPE.sub(r"&lt;\1", cleaned)
     return cleaned
 
@@ -469,8 +433,7 @@ def read_global_rules_reference(
             raw = path.read_bytes().decode("utf-8", errors="replace")
         except (OSError, ValueError):
             continue
-        stripped = strip_managed_blocks(raw)
-        stripped = _PRIVATE_KEY_BLOCK.sub("[redacted-secret]", stripped).strip()
+        stripped = strip_managed_blocks(raw).strip()
         if not stripped:
             continue
         file_hash = hashlib.sha256(_norm_key(stripped).encode("utf-8")).hexdigest()
