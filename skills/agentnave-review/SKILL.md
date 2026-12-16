@@ -43,6 +43,7 @@ description: 代码评审流程：先跑检查、按风险分级，派 review-ma
 按 [简报模板](references/brief.md) 给每个工位写简报，多个工位并行派出，互不可见，一起等待。
 
 - **非 T3**：`start_agent(tasks=[{seat: "review-main"|"review-quick"|"review-verify", role: "<展示标签>", access: "read", prompt: ...}], cwd=...)`。`seat` 决定模型，`role` 只是展示和统计标签。派发后核对回执 `defaults_applied` 的来源。
+  - 逐项看回执。遇到 `status="not_started"` 且 `reason="native_seat"`，按回执交给宿主自带子代理只读执行，不为该项调用 AgentNave 的 `wait`。已启动的其他项按 `next` 继续收齐，不重复派发。
 - **T3 主线程**（编排档位支持 T3 模式且开启了 T3 编排）：按 [T3 派法](references/t3.md) 经 `recommend_seat` + `delegate_task`。
 
 选模型的来源按顺序取第一个适用的：
