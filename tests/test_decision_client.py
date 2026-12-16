@@ -133,7 +133,7 @@ def test_request_and_response_follow_the_documented_formats(endpoint: _Endpoint)
     assert path == "/v1beta/decisions"
     assert headers["x-goog-api-key"] == KEY and headers["content-type"] == "application/json"
     assert body == {
-        "model": "gemini-decision-1",
+        "model": "gemini-decision-2",
         "input": "Task: add a switch",
         "questions": {
             "seat": {"type": "choice", "instructions": INSTRUCTIONS, "criteria": CANDIDATES}
@@ -141,6 +141,11 @@ def test_request_and_response_follow_the_documented_formats(endpoint: _Endpoint)
     }
     assert KEY not in json.dumps(body)
     assert build_request(_one("Task: add a switch")) == body
+    # The model saved for the source is the one asked.
+    GeminiDecisionClient(KEY, endpoint.url, 5, model="gemini-decision-1").evaluate(
+        _one("Task: add a switch")
+    )
+    assert endpoint.requests[-1][2]["model"] == "gemini-decision-1"
 
 
 def test_seat_requests_stay_byte_identical_for_every_original_source() -> None:
@@ -153,7 +158,7 @@ def test_seat_requests_stay_byte_identical_for_every_original_source() -> None:
     for provider, expected in golden["requests"].items():
         model = expected["model"]
         if provider == "gemini":
-            built = [build_request(single), build_request(batch)]
+            built = [build_request(single, model=model), build_request(batch, model=model)]
         elif provider == "openai":
             built = [
                 decision_openai.build_request(single, model=model),
@@ -291,7 +296,7 @@ def test_keyed_sources_ask_and_read_yes_no_and_score_questions(endpoint: _Endpoi
         },
     }
     assert build_request(MIXED) == {
-        "model": "gemini-decision-1",
+        "model": "gemini-decision-2",
         "input": MIXED.input,
         "questions": keyed_questions,
     }

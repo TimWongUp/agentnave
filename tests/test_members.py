@@ -2688,10 +2688,10 @@ def test_t3_quota_stops_only_the_models_each_full_window_covers(
 
 
 def test_decision_seats_multi_provider_defaults_and_validation() -> None:
-    # Backward compatibility: legacy document defaults to gemini / gemini-decision-1 / None.
+    # A document naming no source defaults to gemini / gemini-decision-2 / None.
     legacy = DecisionSeatsFile.model_validate({"version": 1})
     assert legacy.decision_provider == "gemini"
-    assert legacy.decision_model == "gemini-decision-1"
+    assert legacy.decision_model == "gemini-decision-2"
     assert legacy.decision_base_url is None
 
     # Fixed providers accept omitted or exact model (trimmed) and reject non-empty base URLs.
@@ -2702,6 +2702,11 @@ def test_decision_seats_multi_provider_defaults_and_validation() -> None:
     )
     assert gemini_empty_url.decision_model == "gemini-decision-1"
     assert gemini_empty_url.decision_base_url is None
+    # Gemini takes any model id, so a newer Decisions model needs no release.
+    gemini_other = DecisionSeatsFile.model_validate(
+        {"version": 1, "decision_model": "gemini-decision-3"}
+    )
+    assert gemini_other.decision_model == "gemini-decision-3"
 
     # TypeSafe and OpenRouter provide defaults and allow visible ASCII model IDs up to 200 chars.
     ts = DecisionSeatsFile.model_validate({"version": 1, "decision_provider": "typesafe"})
@@ -2747,7 +2752,7 @@ def test_decision_seats_multi_provider_defaults_and_validation() -> None:
         {"decision_provider": "OpenAI"},
         {"decision_provider": " openrouter"},
         {"decision_provider": "perplexity_local"},
-        {"decision_provider": "gemini", "decision_model": "other-model"},
+        {"decision_provider": "gemini", "decision_model": "bad model"},
         {"decision_provider": "gemini", "decision_model": ""},
         {"decision_provider": "gemini", "decision_model": None},
         {"decision_provider": "openai", "decision_model": "gpt-5"},

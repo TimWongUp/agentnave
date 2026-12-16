@@ -1,4 +1,4 @@
-"""Gemini Decision 1: the default decision source, and its Files API uploads (ADR-0087,
+"""Gemini Decisions: the default decision source, and its Files API uploads (ADR-0087,
 ADR-0149)."""
 
 from __future__ import annotations
@@ -41,11 +41,11 @@ _FILE_NAME = re.compile(r"files/[A-Za-z0-9_-]{1,128}")
 _LOG = logging.getLogger(__name__)
 
 
-def build_request(request: DecisionRequest) -> dict[str, Any]:
+def build_request(request: DecisionRequest, *, model: str = GEMINI_MODEL) -> dict[str, Any]:
     """input, and questions by key: noul, choice (criteria by option) or score (criteria list)."""
     if isinstance(request.input, FileInput):
         return {
-            "model": GEMINI_MODEL,
+            "model": model,
             "input": [
                 {
                     "type": _PART_TYPES[request.input.kind],
@@ -67,11 +67,11 @@ def build_request(request: DecisionRequest) -> dict[str, Any]:
             }
         )
         return {
-            "model": GEMINI_MODEL,
+            "model": model,
             "input": parts,
             "questions": {key: keyed_question(one) for key, one in request.questions.items()},
         }
-    return build_keyed_request(GEMINI_MODEL, request, text_key="input")
+    return build_keyed_request(model, request, text_key="input")
 
 
 def parse_response(body: object, request: DecisionRequest) -> Answers:
@@ -87,8 +87,11 @@ class GeminiDecisionClient:
         api_key: str,
         endpoint: str = ENDPOINT,
         timeout: float = TIMEOUT_SECONDS,
+        *,
+        model: str = GEMINI_MODEL,
     ) -> None:
         self._key = api_key
+        self._model = model
         self._endpoint = endpoint
         self._timeout = timeout
 
@@ -98,7 +101,7 @@ class GeminiDecisionClient:
     def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
         body = post_json(
             self._endpoint,
-            build_request(request),
+            build_request(request, model=self._model),
             self._headers(),
             timeout=self._timeout if timeout is None else timeout,
             api_key=self._key,

@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "decision_provider": "openai",
   "decision_model": "other-model",
   "seats": [
     {

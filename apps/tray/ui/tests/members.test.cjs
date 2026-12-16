@@ -1467,7 +1467,7 @@ const NO_FILE = { document: null, error: null, key_set: false, key_error: null }
 // What the tray answers once it knows the platforms: the table of ADR-0123, in the order of its page.
 const PLATFORM = (id, name, key, model, models, extra = {}) => ({ id, name_zh: name, name_en: name, key, fixed_model: false, default_model: model, models: models.map((one) => ({ id: one, name: one })), catalog: false, custom_url: false, url_required: false, ...extra });
 const PLATFORMS = [
-  PLATFORM("gemini", "Google Gemini", "required", "gemini-decision-1", [], { fixed_model: true }),
+  PLATFORM("gemini", "Google Gemini", "required", "gemini-decision-2", ["gemini-decision-2", "gemini-decision-1"]),
   PLATFORM("openai", "OpenAI", "required", "gpt-6-luna", [], { fixed_model: true }),
   PLATFORM("typesafe", "TypeSafe AI", "required", "jev-1.14.0", ["jev-1.14.0", "jev-latest"], { catalog: true }),
   PLATFORM("openrouter", "OpenRouter", "required", "liquid/d1.2-ultra", ["liquid/d1.2-ultra", "liquid/d1.2"], { catalog: true }),
@@ -1894,19 +1894,25 @@ test("the key goes out once and the page afterwards only knows that one is set",
   assert.deepEqual(calls.filter((call) => call.url === "/app/decision-key").at(-1).body, { provider: "gemini", key: "" });
 });
 
-test("the default platform is Gemini with its one model, and what is saved for it stays what older services read", async () => {
+test("the default platform is Gemini with its newest model, and what is saved for it leaves the platform implicit", async () => {
   const { app, calls, decision } = decisionEditor("decision", PLATFORM_FILE());
   await decision((d) => d.load());
   // Picture, platform, model, key, switch: no address row, and nothing asked of any platform.
   assert.equal(topRows(app).length, 5);
   assert.match(JSON.stringify(topRow(app, "决策平台")), /Google Gemini/);
-  assert.ok(topRow(app, "gemini-decision-1"));
+  const offered = () => JSON.parse(JSON.stringify(control(app, "decision/model").children.filter((child) => child && child.tagName === "optgroup").flatMap((group) => group.children)));
+  assert.deepEqual(offered().map((option) => option.attrs.value), ["gemini-decision-2", "gemini-decision-1"]);
+  assert.deepEqual(offered().filter((option) => "selected" in option.attrs).map((option) => option.attrs.value), ["gemini-decision-2"]);
   assert.ok(topRows(app).every((row) => !JSON.stringify(row).includes("API 地址")));
   assert.deepEqual(Object.keys(decisionFile(app)), ["version", "decision_model", "seats"]);
-  assert.equal(decisionFile(app).decision_model, "gemini-decision-1");
+  assert.equal(decisionFile(app).decision_model, "gemini-decision-2");
   assert.equal(calls.filter((call) => call.url.startsWith("/app/decision-models")).length, 0);
   assert.equal(decision((d) => d.changed()), false);
   assert.equal(control(app, "decision/provider").children.length, 6);
+  // The older model stays a choice.
+  control(app, "decision/model").listeners.change({ target: { value: "gemini-decision-1" } });
+  assert.equal(decisionFile(app).decision_model, "gemini-decision-1");
+  assert.deepEqual(Object.keys(decisionFile(app)), ["version", "decision_model", "seats"]);
 });
 
 test("choosing another platform fills its own model, shows only what it takes and saves from the one bar", async () => {
@@ -1980,7 +1986,7 @@ test("going back to Gemini saves its own model whatever the saved platform was",
   assert.equal(decision((d) => d.problem()), null);
   await decision((d) => d.save());
   const post = calls.filter((call) => call.url === "/app/decision-seats" && call.method === "POST").at(-1);
-  assert.deepEqual(post.body, { version: 1, decision_model: "gemini-decision-1", seats: [] });
+  assert.deepEqual(post.body, { version: 1, decision_model: "gemini-decision-2", seats: [] });
   assert.equal(decision((d) => d.changed()), false);
 });
 

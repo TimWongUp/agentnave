@@ -27,7 +27,7 @@ type Modality = Literal["text", "image", "audio", "video", "pdf"]
 type MediaModality = Literal["audio", "video", "pdf"]
 
 DEFAULT_DECISION_PROVIDER: DecisionProvider = "gemini"
-GEMINI_MODEL = "gemini-decision-1"
+GEMINI_MODEL = "gemini-decision-2"
 OPENAI_MODEL = "gpt-6-luna"
 
 DECISION_DEFAULT_MODELS: dict[DecisionProvider, str] = {
@@ -40,7 +40,6 @@ DECISION_DEFAULT_MODELS: dict[DecisionProvider, str] = {
 }
 # Fixed-model providers accept exactly one model name.
 FIXED_DECISION_MODELS: dict[DecisionProvider, str] = {
-    "gemini": GEMINI_MODEL,
     "openai": OPENAI_MODEL,
 }
 # Providers whose endpoint the user sets; it is required.
