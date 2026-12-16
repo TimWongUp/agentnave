@@ -463,6 +463,7 @@ jobs:
           RELEASE_TAG: ${{ needs.release-metadata.outputs.tag }}
           BUILT_DRAFT: ${{ needs.release.outputs.draft }}
         run: |
+          set -o pipefail
           # A partial rerun can reuse the output of an earlier successful draft job.
           draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)
           # GitHub marks the release published last Latest, and the app updates from Latest: a rerun
