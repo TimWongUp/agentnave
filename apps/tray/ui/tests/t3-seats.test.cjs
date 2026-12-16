@@ -339,8 +339,8 @@ test("opens blank the first time: matches AgentNave three section layout, group 
   assert.equal(h.find("t3/worker/enabled").checked, true);
   assert.equal(h.find("t3/explorer/enabled").checked, false);
 
-  h.find("t3/add-custom/preset").value = "2";
-  h.find("t3/add-custom").listeners.click();
+  h.find("t3/add-custom").value = "2";
+  h.find("t3/add-custom").listeners.change();
   const cid = h.rowNamed("网页调研").dataset.cid;
   h.find(`t3/${cid}/role`).listeners.input({ target: { value: "查证" } });
   h.find(`t3/${cid}/hard/c0/instance`).listeners.change({ target: { value: "codex" } });
@@ -706,7 +706,7 @@ test("supports adding/removing up to 4 candidates, reasoning selection to defaul
   await h.t3((t) => t.load());
 
   // Add custom card via button -> auto-expands; missing name blocks save; duty writes into description; duplicate name blocks save.
-  h.find("t3/add-custom").listeners.click();
+  Object.assign(h.find("t3/add-custom"), { value: "blank" }).listeners.change();
   assert.match(h.t3((t) => t.problem()), /缺少名称/);
   const cid = h.ownRows()[0].dataset.cid;
   assert.equal(h.ownRows()[0].dataset.expanded, "true");
@@ -722,7 +722,7 @@ test("supports adding/removing up to 4 candidates, reasoning selection to defaul
   assert.equal(h.doc().seats[0].description, "负责 React 组件与样式");
 
   // Duplicate custom card name uses 名称 wording and force-opens colliding card.
-  h.find("t3/add-custom").listeners.click();
+  Object.assign(h.find("t3/add-custom"), { value: "blank" }).listeners.change();
   const secondCid = h.ownRows()[1].dataset.cid;
   h.find(`t3/${secondCid}/role`).listeners.input({ target: { value: "前端" } });
   assert.match(h.t3((t) => t.problem()), /两张自定义卡片的名称都是“前端”/);
@@ -1228,7 +1228,7 @@ test("seat UI copy unifies scope switch as AgentNave | T3 Code, matches three se
   h.run('viewMode("split")');
   await h.t3((t) => t.load());
   h.run("window.AgentNaveSeats.addCard()");
-  h.find("t3/add-custom").listeners.click();
+  Object.assign(h.find("t3/add-custom"), { value: "blank" }).listeners.change();
   h.find("t3/add-image").listeners.click();
 
   assert.equal(h.find("scope/orchestration/general").children[0], "AgentNave");

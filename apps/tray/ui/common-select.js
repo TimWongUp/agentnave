@@ -97,7 +97,8 @@
     item.setAttribute("role", "option");
     item.textContent = option.textContent;
     if (index === select.selectedIndex) item.setAttribute("aria-selected", "true");
-    if (option.disabled || group?.disabled) item.setAttribute("aria-disabled", "true");
+    if (option.disabled || group?.disabled || option.hidden) item.setAttribute("aria-disabled", "true");
+    item.hidden = option.hidden;
     item.addEventListener("mousedown", (e) => e.preventDefault());
     item.addEventListener("click", () => choose(index));
     item.addEventListener("mousemove", () => open && open.active !== index && highlight(index));

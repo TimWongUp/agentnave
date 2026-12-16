@@ -276,22 +276,23 @@
 
   function renderCustomSeatSection({ items, expanded, onToggle, addId, addFocusKey, disabled, onAdd }) {
     const presets = S.seatPresets();
-    const select = el("select", {
-      disabled, dataset: { focusKey: `${addFocusKey}/preset` }, "aria-label": L("预设", "Preset"),
-    }, el("option", { value: "" }, L("空白", "Blank")),
+    // A "+" box: its hidden first option is the face; picking blank or a preset adds a card.
+    const add = el("select", {
+      id: addId, className: "seat-add", disabled, dataset: { focusKey: addFocusKey },
+      "aria-label": L("添加自定义工位", "Add custom seat"), title: L("添加自定义工位", "Add custom seat"),
+      onChange: () => {
+        const preset = presets[add.value];
+        if (!add.value) return;
+        add.value = "";
+        onAdd(preset && { role: S.roleName(preset), description: preset.scope_zh, access: preset.access });
+      },
+    }, el("option", { value: "", hidden: true }, "+"),
+    el("option", { value: "blank" }, L("空白", "Blank")),
     ...presets.map((preset, index) => el("option", { value: String(index) }, S.roleName(preset))));
-    const add = () => {
-      const preset = presets[select.value];
-      onAdd(preset && { role: S.roleName(preset), description: preset.scope_zh, access: preset.access });
-    };
     const rows = renderSeatRows(items, { expanded, onToggle, groupClass: "custom-seat-list" });
     return el("div", { className: "s-group custom-seat-list" },
-      el("h2", { className: "s-title" }, L("自定义", "Custom")),
-      rows ? rows.children[0] : null,
-      el("div", { className: "s-card" }, el("div", { className: "s-row" },
-        select, el("button", {
-          type: "button", id: addId, dataset: { focusKey: addFocusKey }, disabled, onClick: add,
-        }, L("添加自定义工位", "Add custom seat")))));
+      el("h2", { className: "s-title" }, L("自定义", "Custom"), add),
+      rows ? rows.children[0] : null);
   }
 
   Object.assign(S, {

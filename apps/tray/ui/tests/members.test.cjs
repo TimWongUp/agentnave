@@ -627,10 +627,10 @@ test("general groups collapse and disabled groups retain stale bindings", async 
 test("preset values create editable custom seats with random ids", async () => {
   const { app, at, seats } = tableEditor({ version: 1 });
   await app.run("loadOrchestration()");
-  const preset = at("seats/add-custom/preset");
-  assert.deepEqual(Array.from(preset.children, (o) => o.children[0]), ["空白", "界面制作", "写作", "网页调研", "社交平台调研", "办公文件制作", "实机测试"]);
-  preset.value = "5";
-  at("seats/add-custom").listeners.click();
+  const add = at("seats/add-custom");
+  assert.deepEqual(Array.from(add.children, (o) => o.children[0]), ["+", "空白", "界面制作", "写作", "网页调研", "社交平台调研", "办公文件制作", "实机测试"]);
+  add.value = "5";
+  add.listeners.change();
   const cid = app.run("window.AgentNaveSeats.customSection()").children[1].children[0].dataset.cid;
   at(`seats/${cid}/hard/cli`).listeners.change({ target: { value: "codex" } });
   await app.run('$("advanced-save").listeners.click()');
@@ -3349,7 +3349,7 @@ test("custom cards add, take a name, a one-line duty, access and levels, and are
   const { app, seats, S, at } = tableEditor({ version: 1, enabled_roles: [] });
   await app.run("loadOrchestration()");
   const card = () => S((s) => s.document().seats.filter((seat) => seat.kind === "custom"));
-  at("seats/add-custom").listeners.click();
+  Object.assign(at("seats/add-custom"), { value: "blank" }).listeners.change();
   assert.match(S((s) => s.problem()), /缺少名称/);
   const cid = app.run('window.AgentNaveSeats.customSection()').children[1].children[0].dataset.cid;
   assert.equal(app.run('window.AgentNaveSeats.customSection()').children[1].children[0].dataset.expanded, "true", "a new card opens");
@@ -3365,7 +3365,7 @@ test("custom cards add, take a name, a one-line duty, access and levels, and are
   // Each level is a seat of its own with its own id; a second card of the same name is refused.
   at(`seats/${cid}/easy/cli`).listeners.change({ target: { value: "codex" } });
   assert.equal(new Set(card().map((one) => one.id)).size, 2);
-  at("seats/add-custom").listeners.click();
+  Object.assign(at("seats/add-custom"), { value: "blank" }).listeners.change();
   const second = app.run('window.AgentNaveSeats.customSection()').children[1].children[1].dataset.cid;
   at(`seats/${second}/role`).listeners.input({ target: { value: "迁移" } });
   assert.match(S((s) => s.problem()), /两张自定义卡片的名称都是“迁移”/);
