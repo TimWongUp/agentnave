@@ -37,8 +37,8 @@ def setup(root: Path, history: int = 0, *, employee: str | None = None) -> str:
         access="read",
         difficulty="medium",
     )
-    (data / "decision-seats.json").write_text(json.dumps(dict(version=1, seats=[seat])))
-    (data / "orchestration.json").write_text(json.dumps(dict(version=1, preset="decision")))
+    (data / "seats.json").write_text(json.dumps(dict(version=1, picker="decision", seats=[seat])))
+    (data / "orchestration.json").write_text(json.dumps(dict(version=1, preset="split")))
     if employee:
         return token
     (root / "challenge").write_text(token)
