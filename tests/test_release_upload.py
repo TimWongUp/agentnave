@@ -1,6 +1,8 @@
 """Exercise the release upload guard without touching GitHub."""
 
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -8,9 +10,15 @@ import pytest
 
 @pytest.mark.parametrize("state", ["true", "false", "unavailable"])
 def test_only_a_confirmed_draft_allows_replacing_assets(state: str) -> None:
+    bash = "bash"
+    if sys.platform == "win32":
+        # Match Actions' shell: bash. System32/bash.exe launches WSL instead.
+        git = shutil.which("git")
+        assert git, "Git for Windows is required"
+        bash = str(Path(git).parents[1] / "bin" / "bash.exe")
     result = subprocess.run(
         [
-            "bash",
+            bash,
             "-c",
             """
             RELEASE_TAG=v1.2.3
