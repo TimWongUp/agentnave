@@ -76,7 +76,7 @@ fn the_catalog_saves_on_its_own_and_a_page_switch_is_not_kept() {
     let document = json!({"version": 1, "seats": [seat()]});
     assert_eq!(post(&reader, "/app/decision-seats", &document), 200);
     let saved = decision_file(&root);
-    assert_eq!(saved["decision_model"], "gemini-decision-1");
+    assert_eq!(saved["decision_model"], "gemini-decision-2");
     assert_eq!(saved["seats"], json!([seat()]));
     // Fallbacks come back as saved.
     let mut with_fallbacks = seat();
@@ -328,7 +328,7 @@ fn a_source_the_service_would_refuse_is_not_saved() {
     assert_eq!(post(&reader, "/app/decision-seats", &document), 200);
     assert_eq!(
         decision_file(&root),
-        json!({"version": 1, "decision_model": "gemini-decision-1", "seats": [seat()]})
+        json!({"version": 1, "decision_model": "gemini-decision-2", "seats": [seat()]})
     );
 }
 

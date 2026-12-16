@@ -1522,7 +1522,7 @@ All checks passed!
     keys: { gemini: false, openai: false, typesafe: false, openrouter: false, perplexity: false, custom: false },
     key_previews: {},
     providers: [
-      mockProvider("gemini", "Google Gemini", "Google Gemini", "required", "gemini-decision-1", [], { fixed_model: true }),
+      mockProvider("gemini", "Google Gemini", "Google Gemini", "required", "gemini-decision-2", ["gemini-decision-2", "gemini-decision-1"]),
       mockProvider("openai", "OpenAI", "OpenAI", "required", "gpt-6-luna", [], { fixed_model: true }),
       mockProvider("typesafe", "TypeSafe AI", "TypeSafe AI", "required", "jev-1.14.0", ["jev-1.14.0", "jev-latest"], { catalog: true }),
       mockProvider("openrouter", "OpenRouter", "OpenRouter", "required", "liquid/d1.2-ultra", ["liquid/d1.2-ultra", "liquid/d1.2", "microsoft/microsoft-decision-1.1", "typesafe/jev-1.14", "perplexity/pplx-decider-v1.3:free", "parallel/decisions-fast", "google/gemini-decision-1", "openai/gpt-6-luna-decisions"], { catalog: true }),

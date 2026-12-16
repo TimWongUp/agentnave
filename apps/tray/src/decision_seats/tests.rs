@@ -215,7 +215,7 @@ fn a_document_that_is_not_an_object_is_left_alone_and_refused() {
     // Seats that are not objects are left for validate too.
     let mut odd = json!({"version": 1, "seats": [3, "a", [1]]});
     normalize(&mut odd);
-    assert_eq!(odd["decision_model"], "gemini-decision-1");
+    assert_eq!(odd["decision_model"], "gemini-decision-2");
     assert!(validate(&odd).is_err());
 }
 
@@ -232,7 +232,7 @@ fn the_page_copy_is_made_ready_and_a_saved_file_reads_back() {
     save(dir.path(), &file).unwrap();
     let read = read(dir.path()).unwrap().unwrap();
     assert_eq!(read["seats"][0]["role"], "写代码");
-    assert_eq!(read["decision_model"], "gemini-decision-1");
+    assert_eq!(read["decision_model"], "gemini-decision-2");
     // A damaged file is reported, not replaced by an empty catalog.
     std::fs::write(dir.path().join(FILE), "{broken").unwrap();
     assert!(self::read(dir.path()).is_err());
@@ -274,12 +274,13 @@ fn with_source(fields: Value) -> Value {
 #[test]
 fn every_source_keeps_to_its_own_model_and_address_rules() {
     let ok = |fields: Value| validate(&with_source(fields)).is_ok();
-    // The default source, spelled out or not, takes its one model and no address.
+    // The default source, spelled out or not, takes any model id and no address.
     assert!(ok(json!({})));
     assert!(ok(
         json!({"decision_provider": "gemini", "decision_model": "gemini-decision-1"})
     ));
-    assert!(!ok(json!({"decision_model": "other"})));
+    assert!(ok(json!({"decision_model": "gemini-decision-3"})));
+    assert!(!ok(json!({"decision_model": "bad model"})));
     assert!(!ok(
         json!({"decision_provider": "gemini", "decision_base_url": "https://a.example"})
     ));
@@ -407,7 +408,7 @@ fn the_page_copy_names_the_model_of_its_source_and_leaves_the_default_source_imp
     ] {
         let file = normal(fields);
         assert_eq!(keys(&file), ["decision_model", "seats", "version"]);
-        assert_eq!(file["decision_model"], "gemini-decision-1");
+        assert_eq!(file["decision_model"], "gemini-decision-2");
     }
     let bad_gemini =
         normal(json!({"decision_provider": "gemini", "decision_base_url": "https://a.example"}));
@@ -580,8 +581,9 @@ fn the_sources_are_described_for_the_page() {
             .unwrap()
             .clone()
     };
-    assert_eq!(by("gemini")["fixed_model"], true);
-    assert_eq!(by("gemini")["default_model"], "gemini-decision-1");
+    assert_eq!(by("gemini")["fixed_model"], false);
+    assert_eq!(by("gemini")["default_model"], "gemini-decision-2");
+    assert_eq!(by("gemini")["models"][1]["id"], "gemini-decision-1");
     assert_eq!(by("openrouter")["models"].as_array().unwrap().len(), 8);
     assert_eq!(by("openrouter")["models"][0]["id"], "liquid/d1.2-ultra");
     assert_eq!(by("typesafe")["default_model"], "jev-1.14.0");

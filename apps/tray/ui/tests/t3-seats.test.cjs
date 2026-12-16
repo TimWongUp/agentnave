@@ -328,7 +328,7 @@ test("the decision source shared with T3 comes back as saved and does not make T
   const h = makeHarness({
     t3State: { document: null, error: null, t3: SAMPLE_T3 },
     decisionState: { document: written, error: null, key_set: false, keys: { gemini: false }, key_error: null, providers: [
-      { id: "gemini", name_zh: "Google Gemini", name_en: "Google Gemini", key: "required", fixed_model: true, default_model: "gemini-decision-1", models: [], catalog: false, custom_url: false },
+      { id: "gemini", name_zh: "Google Gemini", name_en: "Google Gemini", key: "required", fixed_model: false, default_model: "gemini-decision-2", models: ["gemini-decision-2", "gemini-decision-1"], catalog: false, custom_url: false },
       { id: "openrouter", name_zh: "OpenRouter", name_en: "OpenRouter", key: "required", fixed_model: false, default_model: "liquid/d1.2-ultra", models: [], catalog: true, custom_url: false },
     ] },
   });

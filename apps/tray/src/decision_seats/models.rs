@@ -53,10 +53,10 @@ pub(super) const SOURCES: [Source; 6] = [
         name_zh: "Google Gemini",
         name_en: "Google Gemini",
         key: Key::Required,
-        model: Model::Fixed("gemini-decision-1"),
+        model: Model::Default("gemini-decision-2"),
         address: Address::None,
         catalog: false,
-        recommended: &[],
+        recommended: &["gemini-decision-2", "gemini-decision-1"],
     },
     Source {
         id: "openai",

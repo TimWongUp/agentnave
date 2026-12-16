@@ -106,7 +106,7 @@
   const randomCandidates = () => (randomDraft === null ? savedRandom() : randomDraft);
 
   // The decision sources the service offers, as the tray described them; Gemini alone while it did not.
-  const GEMINI = { id: "gemini", name_zh: "Google Gemini", name_en: "Google Gemini", key: "required", fixed_model: true, default_model: "gemini-decision-1", models: [], catalog: false, custom_url: false };
+  const GEMINI = { id: "gemini", name_zh: "Google Gemini", name_en: "Google Gemini", key: "required", fixed_model: false, default_model: "gemini-decision-2", models: [{ id: "gemini-decision-2", name: "gemini-decision-2" }, { id: "gemini-decision-1", name: "gemini-decision-1" }], catalog: false, custom_url: false };
   const sources = () => (saved?.providers?.length ? saved.providers : [GEMINI]);
   const sourceMeta = (id) => sources().find((one) => one.id === id) || sources()[0];
   const offered = (id) => sources().some((one) => one.id === id);

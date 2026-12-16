@@ -88,7 +88,7 @@ class _Split:
 
 def _protocol_client(config: DecisionModelConfig, api_key: str) -> DecisionClient:
     if config.provider == "gemini":
-        return GeminiDecisionClient(api_key)
+        return GeminiDecisionClient(api_key, model=config.model)
     if config.provider == "openai":
         return OpenAIDecisionClient(api_key, model=config.model)
     if config.provider == "typesafe":

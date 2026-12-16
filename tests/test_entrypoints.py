@@ -3905,7 +3905,9 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         ]
         # Only the summary, the access and each candidate's specialty, difficulty with what it
         # asks of the work, and access.
-        assert decision.created == [("GeminiDecisionClient", ("test-key-123",), {})]
+        assert decision.created == [
+            ("GeminiDecisionClient", ("test-key-123",), {"model": "gemini-decision-2"})
+        ]
         (text, sent), *_ = decision.calls
         assert text == "Task:\n给设置页加一个开关\nRequired access: write"
         assert picked["provider"] == "claude"
