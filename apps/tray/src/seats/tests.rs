@@ -27,6 +27,67 @@ fn table(seats: Vec<Value>) -> Value {
     json!({"version": 1, "seats": seats})
 }
 
+#[test]
+fn startup_converts_only_specialty_cards_and_keeps_candidates() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let t3 = crate::t3_seats::FILE;
+    let fixture = |folder: &str| -> Value {
+        let path = samples()
+            .parent()
+            .unwrap()
+            .join(folder)
+            .join("invalid-legacy-kind.json");
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    };
+    let mut old = fixture("seats");
+    let mut hard = old["seats"][0].clone();
+    hard["difficulty"] = json!("hard");
+    hard["id"] = json!("worker-writing-hard");
+    hard["model"] = json!("o4-mini");
+    old["seats"].as_array_mut().unwrap().push(hard);
+    old["seats"][0]["fallbacks"] = json!([{"provider":"claude","model":"sonnet"}]);
+    old["seats"]
+        .as_array_mut()
+        .unwrap()
+        .extend([group("worker", "easy"), image()]);
+    old["enabled_roles"] = json!(["worker_writing", "worker", "explorer_web"]);
+    let mut remote = fixture("t3-seats");
+    write_atomic(root, FILE, &old).unwrap();
+    fs::create_dir(root.join(t3)).unwrap();
+    prepare_as(root, false);
+    assert_eq!(read_json_file(root, FILE), old);
+    fs::remove_dir(root.join(t3)).unwrap();
+    write_atomic(root, t3, &remote).unwrap();
+    prepare_as(root, true);
+    let preview = read_as(root, true).unwrap();
+    assert_eq!(preview["seats"][0]["kind"], "custom");
+    assert_eq!(preview, read_as(root, true).unwrap());
+    assert_eq!(
+        crate::t3_seats::read_as(root, true).unwrap().unwrap()["seats"][0]["kind"],
+        "custom"
+    );
+    assert_eq!(read_json_file(root, FILE), old);
+    assert_eq!(read_json_file(root, t3), remote);
+    prepare_as(root, false);
+    let migrated = read(root).unwrap();
+    let id = migrated["seats"][0]["id"].as_str().unwrap();
+    assert!(id.starts_with("s-"));
+    old["seats"][0]["id"] = json!(id);
+    old["seats"][0]["kind"] = json!("custom");
+    let hard_id = migrated["seats"][1]["id"].as_str().unwrap();
+    assert!(hard_id.starts_with("s-") && hard_id != id);
+    old["seats"][1]["id"] = json!(hard_id);
+    old["seats"][1]["kind"] = json!("custom");
+    old["enabled_roles"] = json!(["worker"]);
+    remote["seats"][0]["kind"] = json!("custom");
+    assert_eq!(migrated, old);
+    assert_eq!(crate::t3_seats::read(root).unwrap(), Some(remote.clone()));
+    prepare_as(root, false);
+    assert_eq!(read_json_file(root, FILE), old);
+    assert_eq!(read_json_file(root, t3), remote);
+}
+
 fn samples() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/app-files/seats")
 }
@@ -63,7 +124,7 @@ fn each_kind_of_card_keeps_to_its_own_ids() {
         group("explorer", "easy"),
         group("explorer", "medium")
     ]));
-    assert!(ok(vec![group("worker_frontend", "hard")]));
+    assert!(ok(vec![group("worker", "hard")]));
     for id in ["worker-hard", "s-1a2b3c", "explorer-easy-2"] {
         let mut seat = group("explorer", "easy");
         seat["id"] = json!(id);
@@ -84,8 +145,7 @@ fn each_kind_of_card_keeps_to_its_own_ids() {
         "auto",
         IMAGE_ID,
         "explorer-medium",
-        "worker-frontend-hard",
-        "explorer-web-easy",
+        "worker-hard",
         "review-main",
         "adversarial-verifier",
     ] {
@@ -164,10 +224,7 @@ fn a_new_user_starts_with_the_boss_picking_and_the_default_groups() {
     assert!(validate(&fresh).is_ok());
     assert_eq!(fresh["picker"], "boss");
     assert_eq!(fresh["random_candidates"], false);
-    assert_eq!(
-        fresh["enabled_roles"],
-        json!(["explorer", "worker", "worker_frontend"])
-    );
+    assert_eq!(fresh["enabled_roles"], json!(["explorer", "worker"]));
     // Reading never writes.
     assert!(!exists(dir.path()));
     assert!(!decision_picks(dir.path()));
@@ -213,7 +270,7 @@ fn a_saved_table_reads_back_trimmed_and_without_retired_clis() {
 fn a_turned_off_group_keeps_its_seats_but_offers_none() {
     let mut file = table(vec![
         group("explorer", "easy"),
-        group("worker_writing", "hard"),
+        group("worker", "hard"),
         custom("s-1", "迁移", "easy"),
         image(),
     ]);
@@ -256,10 +313,7 @@ fn the_rules_see_this_tables_groups_image_and_picker_instead_of_orchestrations()
     let fresh = rules_view(&orchestration, &new_user());
     assert!(fresh.get("image_generation").is_none());
     assert_eq!(fresh["picker"], "boss");
-    assert_eq!(
-        fresh["enabled_roles"],
-        json!(["explorer", "worker", "worker_frontend"])
-    );
+    assert_eq!(fresh["enabled_roles"], json!(["explorer", "worker"]));
 }
 
 /// An older App's data folder: its decision catalog with a model, orchestration.json with the

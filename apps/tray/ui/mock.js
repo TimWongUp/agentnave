@@ -265,14 +265,8 @@
     roles: [
       ["explorer", "通用探索", "General exploration", "read", true],
       ["worker", "通用执行", "General execution", "write", true],
-      ["worker_frontend", "界面制作", "Interface work", "write", true],
-      ["worker_writing", "写作", "Writing", "write", false],
-      ["explorer_web", "网页调研", "Web research", "read", false],
-      ["explorer_social", "社交平台调研", "Social platform research", "read", false],
-      ["worker_documents", "办公文件制作", "Office files", "write", false],
     ].map(([group, name_zh, name_en, access, legacy_enabled]) => ({
       group, name_zh, name_en, access, legacy_enabled,
-      fallback_group: ["explorer", "worker"].includes(group) ? null : group.split("_")[0],
     })),
     files: [
       { path: "/Users/me/.claude/CLAUDE.md", readers: ["Claude Code", "Grok"], exists: true, target: true, current: true, blocked: false },
@@ -1519,7 +1513,7 @@ All checks passed!
     return chars.length >= 16 ? `${chars.slice(0, 4).join("")}…${chars.slice(-4).join("")}` : chars.length >= 8 ? `••••${chars.slice(-4).join("")}` : chars.length ? "••••" : "";
   };
   const mockDecision = {
-    document: { version: 1, picker: "boss", random_candidates: false, enabled_roles: ["explorer", "worker", "worker_frontend"], seats: [] },
+    document: { version: 1, picker: "boss", random_candidates: false, enabled_roles: ["explorer", "worker"], seats: [] },
     error: null, model: null, model_error: null, key_set: false, key_error: null,
     keys: { gemini: false, openai: false, typesafe: false, openrouter: false, perplexity: false, custom: false },
     key_previews: {},
@@ -1542,7 +1536,7 @@ All checks passed!
         seats: [
           { id: "t3-w-easy", kind: "worker", role: "通用执行", description: "改代码", access: "write", difficulty: "easy", candidates: [{ instance: "codex", model: "gpt-6.1-terra", options: [] }] },
           { id: "t3-w-med", kind: "worker", role: "通用执行", description: "改代码", access: "write", difficulty: "medium", candidates: [{ instance: "claudeAgent", model: "claude-sonnet-5-5", options: [{ id: "effort", value: "medium" }] }] },
-          { id: "t3-fe-hard", kind: "worker_frontend", role: "界面制作", description: "做界面", access: "write", difficulty: "hard", candidates: [{ instance: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "high" }] }] },
+          { id: "t3-fe-hard", kind: "custom", role: "界面制作", description: "做界面", access: "write", difficulty: "hard", candidates: [{ instance: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "high" }] }] },
           { id: "t3-c-1", kind: "custom", role: WORST ? "跨端复杂状态迁移与架构边界" : "疑难排查", description: WORST ? "负责跨进程合同与状态机难点的根因定位、最小复现和回归保护" : "定位棘手回归与并发问题", access: "read", difficulty: "hard", candidates: [{ instance: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "high" }] }] },
           { id: "t3-img-1", kind: "image", role: "写实风格", description: "写实风格", access: "write", candidates: [{ instance: "codex", model: "gpt-6.1-terra", options: [] }] },
           { id: "t3-img-2", kind: "image", role: "二次元风格", description: "二次元风格", access: "write", candidates: [{ instance: "claudeAgent", model: "claude-sonnet-5-5", options: [] }] },

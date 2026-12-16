@@ -51,15 +51,7 @@ type ProviderName = Literal[
 type Difficulty = Literal["easy", "medium", "hard"]
 type CustomSeatDifficulty = Difficulty
 type OrchestrationPreset = Literal["off", "meetings", "split", "parallel", "decision", "custom"]
-type OrchestrationGroup = Literal[
-    "explorer",
-    "worker",
-    "worker_frontend",
-    "worker_writing",
-    "explorer_web",
-    "explorer_social",
-    "worker_documents",
-]
+type OrchestrationGroup = Literal["explorer", "worker"]
 type OrchestrationRole = Literal[
     "explorer-easy",
     "explorer-medium",
@@ -67,21 +59,6 @@ type OrchestrationRole = Literal[
     "worker-easy",
     "worker-medium",
     "worker-hard",
-    "worker-frontend-easy",
-    "worker-frontend-medium",
-    "worker-frontend-hard",
-    "worker-writing-easy",
-    "worker-writing-medium",
-    "worker-writing-hard",
-    "explorer-web-easy",
-    "explorer-web-medium",
-    "explorer-web-hard",
-    "explorer-social-easy",
-    "explorer-social-medium",
-    "explorer-social-hard",
-    "worker-documents-easy",
-    "worker-documents-medium",
-    "worker-documents-hard",
     "image-generator",
 ]
 type ReviewSlot = Literal["review-main", "review-quick", "review-verify"]
@@ -109,7 +86,6 @@ class CatalogRole(StrictModel):
     name_en: str
     scope_zh: str
     access: Literal["read", "write"]
-    fallback_group: OrchestrationGroup | None
     legacy_enabled: bool
 
 
@@ -666,11 +642,6 @@ class OrchestrationStatus(StrictModel):
     enabled: bool = False
     explorer: dict[Difficulty, CustomSeatStatus] = {}
     worker: dict[Difficulty, CustomSeatStatus] = {}
-    worker_frontend: dict[Difficulty, CustomSeatStatus] = {}
-    worker_writing: dict[Difficulty, CustomSeatStatus] = {}
-    explorer_web: dict[Difficulty, CustomSeatStatus] = {}
-    explorer_social: dict[Difficulty, CustomSeatStatus] = {}
-    worker_documents: dict[Difficulty, CustomSeatStatus] = {}
     image_generation: CustomSeatStatus | None = None
     custom_seats: dict[str, CustomSeatStatus] = {}
     # What each visible group covers, for bosses that never see the App's rules block. Plain

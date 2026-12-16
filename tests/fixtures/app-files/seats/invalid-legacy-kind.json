@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "seats": [
+    {
+      "id": "worker-writing-easy",
+      "kind": "worker_writing",
+      "role": "写作",
+      "description": "写文章",
+      "access": "write",
+      "difficulty": "easy",
+      "provider": "codex",
+      "model": "o3"
+    }
+  ]
+}

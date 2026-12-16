@@ -245,7 +245,6 @@ dialog.account-login > h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650;
 .custom-residue p { margin: 0; }
 .custom-residue code.is-bad { color: var(--bad); white-space: pre-wrap; }
 .seat-row + .seat-row { border-top: 1px solid var(--line); }
-.seat-row-inline > .s-row:first-child, .seat-row-inline > .s-wrap:first-child > .s-row:first-child { border-top: 0; }
 .seat-row-head { display: grid; grid-template-columns: var(--row-label) minmax(0, 1fr) 72px; align-items: center; gap: 8px 16px; height: 50px; padding: 0 var(--row-pad); cursor: pointer; transition: background-color var(--dur-hover) var(--ease-out); }
 .seat-row:first-child > .seat-row-head { border-radius: 9px 9px 0 0; }
 .seat-row:last-child:not(.is-expanded) > .seat-row-head { border-radius: 0 0 9px 9px; }

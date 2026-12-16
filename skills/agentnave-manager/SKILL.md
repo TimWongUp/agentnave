@@ -45,7 +45,7 @@ description: AgentNave 高阶编排手册：开会、多写并行、流水线/�
 
 每条原生线程就是一个工位：新开的私聊任务是新工位，用 `session_id` 续接仍是原工位；会议的每个席位也是一个工位。`role` 是显示给用户看的职责，不影响身份，写这位员工这次具体做什么，如「接手方视角」。
 
-用 `seat` 选评审槽位（`review-main`、`review-quick`、`review-verify`）或 `list_members` 公布的工位时，可省略 `provider`，由服务按 App 工位选 CLI 并套用工位的模型和档位；显式传的 `model`、`effort` 优先。收到 `status="not_started"`、`reason="native_seat"` 的回执时，直接按回执的 `native_dispatch`（工具与参数）和 `message` 交给宿主自带子代理，无需 `wait`。继承与推断的参数来源列在回执 `defaults_applied` 中；回执带 `seat_fallback`（含备选顺位、同档随机或已启用专项的同难度通用兜底）时属用户配置，无需改派。
+用 `seat` 选评审槽位（`review-main`、`review-quick`、`review-verify`）或 `list_members` 公布的工位时，可省略 `provider`，由服务按 App 工位选 CLI 并套用工位的模型和档位；显式传的 `model`、`effort` 优先。收到 `status="not_started"`、`reason="native_seat"` 的回执时，直接按回执的 `native_dispatch`（工具与参数）和 `message` 交给宿主自带子代理，无需 `wait`。继承与推断的参数来源列在回执 `defaults_applied` 中；回执带 `seat_fallback`（含备选顺位、同档随机或自定义工位的同难度通用兜底）时属用户配置，无需改派。
 
 - **续接**：接着同一线程干活时传上次结果返回的 `session_id`（不是 `invocation_id`），不能换 `provider`。简报只写新增反馈、本步目标和验收标准，沿用首派范围和约束。省略的 `provider`、`cwd`、`role`、`seat` 继承本工作区历史中该原生会话最近一次任务；工位线程上次若显式覆盖过 `model`，同工位续接省略 `model` 时自动沿用上次显式模型与档位，否则按当前工位供模型（随机选位沿用原候选），原任务未用工位时继承上次模型和档位，原工位已删除时报错。只换 `role` 不传 `seat` 时不再沿用旧工位。找不到已知历史或跨 `provider` 重名时补传 `provider` 和 `cwd`。
 - **何时开新线程**：任务已换阶段、旧细节不再需要时，写简报开新线程或新会议，暂停较久后尤其如此（缓存过期后续接要整段重建）；仍需原始证据时继续续接。拆出的后续步骤需要上一步细节时续接；要换 CLI、专业或难度档，或上下文已很长时新开，用 `forward` 带上上一步的结果；`forward` 带不了提交，提交的 SHA 写进简报（T3 里写结果摘要和 SHA）。

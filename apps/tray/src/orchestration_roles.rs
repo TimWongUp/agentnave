@@ -64,6 +64,19 @@ pub fn catalog() -> &'static Value {
     &CATALOG
 }
 
+pub(crate) fn presets() -> &'static [Value] {
+    static PRESETS: LazyLock<Vec<Value>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../src/agentnave/seat_presets.json"))
+            .expect("valid bundled seat presets")
+    });
+    &PRESETS
+}
+
+/// Only the old orchestration.json still stores preset groups.
+pub(crate) fn legacy_groups() -> Vec<&'static str> {
+    roles().iter().chain(presets()).filter_map(group).collect()
+}
+
 fn roles() -> &'static [Value] {
     catalog().as_array().map_or(&[], Vec::as_slice)
 }
@@ -193,6 +206,13 @@ pub(crate) fn validate_seat_cards(seats: &[Value]) -> Result<(), String> {
 /// The groups a document turns on, in catalog order. A missing or null `enabled_roles` keeps the
 /// groups that existed before the switches; `[]` turns them all off.
 pub fn enabled_groups(document: &Value) -> Result<Vec<&'static str>, String> {
+    checked_groups(document, groups())
+}
+
+pub(crate) fn checked_groups(
+    document: &Value,
+    known: Vec<&'static str>,
+) -> Result<Vec<&'static str>, String> {
     let picked = match document.get("enabled_roles") {
         None | Some(Value::Null) => {
             let legacy = roles().iter().filter(|role| role["legacy_enabled"] == true);
@@ -201,7 +221,6 @@ pub fn enabled_groups(document: &Value) -> Result<Vec<&'static str>, String> {
         Some(Value::Array(picked)) => picked,
         Some(_) => return Err("enabled_roles 必须为数组".into()),
     };
-    let known = groups();
     let mut seen = HashSet::new();
     for role in picked {
         let role = role.as_str().ok_or("enabled_roles 只能包含角色名")?;

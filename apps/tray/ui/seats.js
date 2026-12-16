@@ -48,7 +48,7 @@
 
   // The page's form of the table: { picker, random_candidates, enabled_roles, groups: { group: {
   // level: pick } }, image: pick | null, cards: [{ cid, role, description, access, seats: { level:
-  // { id, ...pick } } }] }, one custom card per specialty. Labels keep what a group or image seat
+  // { id, ...pick } } }] }, one custom card per specialty. Labels keep what a group seat
   // was saved with, so a table read and written back is the same file.
   let labels = new Map(); // id -> { role, description }
   function fromTable(doc) {
@@ -56,11 +56,13 @@
       picker: doc?.picker === "decision" ? "decision" : "boss",
       random_candidates: doc?.random_candidates === true,
       enabled_roles: Array.isArray(doc?.enabled_roles) ? [...doc.enabled_roles] : defaultGroups(),
-      groups: {}, image: null, cards: [],
+      groups: {}, image: null, imageLabel: { role: "生图", description: "生成图片。" }, cards: [],
     };
     for (const seat of doc?.seats || []) {
-      if (seat.kind === IMAGE) table.image = bare(seat);
-      else if (seat.kind === CUSTOM) {
+      if (seat.kind === IMAGE) {
+        table.image = bare(seat);
+        table.imageLabel = { role: seat.role, description: seat.description };
+      } else if (seat.kind === CUSTOM) {
         let card = table.cards.find((one) => one.role === seat.role);
         if (!card) table.cards.push(card = { cid: `c${++cardCount}`, role: seat.role, description: seat.description, access: seat.access, seats: {} });
         card.seats[seat.difficulty] = { id: seat.id, ...bare(seat) };
@@ -78,7 +80,7 @@
       const role = card.role.trim();
       return { id: card.seats[level].id, kind: CUSTOM, role, description: card.description.trim() || role, access: card.access, difficulty: level, ...bare(card.seats[level]) };
     }));
-    const image = picked(table.image) ? [{ id: IMAGE_ID, kind: IMAGE, ...label(IMAGE_ID, "生图", "生成图片。"), access: "write", ...bare(table.image) }] : [];
+    const image = picked(table.image) ? [{ id: IMAGE_ID, kind: IMAGE, role: table.imageLabel.role.trim(), description: table.imageLabel.description.trim() || table.imageLabel.role.trim(), access: "write", ...bare(table.image) }] : [];
     const order = roleCatalog().map((entry) => entry.group);
     return {
       version: 1, picker: table.picker, random_candidates: table.random_candidates,
@@ -93,7 +95,7 @@
   let base = { of: null, roles: null, table: null };
   function savedForm() {
     if (base.of !== saved || base.roles !== roleCatalog()) {
-      labels = new Map((saved?.document?.seats || []).filter((seat) => seat.kind !== CUSTOM).map((seat) => [seat.id, { role: seat.role, description: seat.description }]));
+      labels = new Map((saved?.document?.seats || []).filter((seat) => catalogEntry(seat.kind)).map((seat) => [seat.id, { role: seat.role, description: seat.description }]));
       base = { of: saved, roles: roleCatalog(), table: fromTable(saved?.document) };
     }
     return base.table;
@@ -187,9 +189,9 @@
     else seats[level] = { id: seats[level]?.id || freshId(takenIds()), ...bare(next) };
     editCard(cid, { seats });
   }
-  function addCard() {
+  function addCard(preset) {
     if (locked()) return;
-    const card = { cid: `c${++cardCount}`, role: "", description: "", access: "write", seats: {} };
+    const card = { cid: `c${++cardCount}`, role: "", description: "", access: "write", seats: {}, ...preset };
     expanded.add(card.cid);
     editTable({ cards: [...table().cards, card] });
   }
@@ -204,7 +206,7 @@
       .map(([level, name]) => ({ name: `${S.roleName(entry)} · ${name}`, seat: current.groups[entry.group][level] })));
     const own = current.cards.flatMap((card) => DIFFICULTIES.filter(([level]) => card.seats[level])
       .map(([level, name]) => ({ name: `${card.role.trim() || L("自定义工位", "Custom seat")} · ${name}`, seat: card.seats[level] })));
-    return [...groups, ...own, ...(picked(current.image) ? [{ name: L("生图", "Image generation"), seat: current.image }] : [])];
+    return [...groups, ...own, ...(picked(current.image) ? [{ name: current.imageLabel.role, seat: current.image }] : [])];
   }
 
   // What keeps the user's own cards from being saved, or null.
@@ -231,6 +233,7 @@
   function tableProblem() {
     if (!tableChanged()) return null;
     const current = table();
+    if (picked(current.image) && !current.imageLabel.role.trim()) return L("生图工位缺少名称", "Image seat has no name");
     if (toTable(current).seats.length > MAX_SEATS) return L(`工位最多 ${MAX_SEATS} 个`, `At most ${MAX_SEATS} seats`);
     const named = new Set();
     for (const [index, card] of current.cards.entries()) {
@@ -842,7 +845,14 @@
     };
   }
 
-  // The user's own cards under their heading, with the button that adds one.
+  function imageRow(modelRow) {
+    const { image, imageLabel } = table();
+    return S.imageSeatRow({
+      key: IMAGE_ID, seat: imageLabel, summary: modelDisplay(image), roleMax: ROLE_MAX, descriptionMax: DESCRIPTION_MAX,
+      edit: (patch) => editTable({ imageLabel: { ...table().imageLabel, ...patch } }, false), modelRow,
+    }, expanded, render);
+  }
+
   function customSection() {
     if (locked()) return null;
     const list = table().cards;
@@ -872,7 +882,7 @@
   window.AgentNaveSeats = {
     load, save: saveTable, discard: discardTable, changed: tableDirty, problem: tableProblem, locked,
     picker, randomCandidates, view, setView, setPicker, setRandomCandidates,
-    offeredSeats, renderFront, customSection, addCard, document: () => toTable(table()), modelDocument: fileModel,
+    offeredSeats, renderFront, customSection, imageRow, addCard, document: () => toTable(table()), modelDocument: fileModel,
     modelConfigured, hasKeyDraft, discardKeyDraft, viewed, tableChanged, sourceChanged,
   };
   window.AgentNaveDecision = {

@@ -7,9 +7,8 @@ const { mirrorSettings } = require("./helpers/settings.cjs");
 const ROLES = [
   { group: "explorer", name_zh: "通用探索", name_en: "General exploration", scope_zh: "读代码", access: "read", fallback_group: null, legacy_enabled: true },
   { group: "worker", name_zh: "通用执行", name_en: "General execution", scope_zh: "改代码", access: "write", fallback_group: null, legacy_enabled: true },
-  { group: "worker_frontend", name_zh: "界面制作", name_en: "Interface work", scope_zh: "做界面", access: "write", fallback_group: "worker", legacy_enabled: true },
-  { group: "worker_writing", name_zh: "写作", name_en: "Writing", scope_zh: "写文章", access: "write", fallback_group: "worker", legacy_enabled: false },
 ];
+const PRESETS = JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/seat_presets.json`, "utf8"));
 
 const SAMPLE_T3 = {
   detected: true,
@@ -213,7 +212,7 @@ function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, r
       error: null,
       files: [],
       bosses: [{ keys: ["claude"], ids: ["claude"], labels: ["Claude Code"], mark: "claude" }],
-      roles: ${JSON.stringify(ROLES)},
+      roles: ${JSON.stringify(ROLES)}, seat_presets: ${JSON.stringify(PRESETS)},
       presets: {
         meetings: "meetings-rule",
         split: "split-rule",
@@ -295,7 +294,7 @@ test("hides entire T3 Code block when detected=false and no saved document", asy
   assert.equal(h.t3((t) => t.changed()), false);
 });
 
-test("opens blank the first time: matches AgentNave four-section layout, group switches toggle cards, and removes old mixed add dropdown", async () => {
+test("opens blank the first time: matches AgentNave three section layout, group switches toggle cards, and removes old mixed add dropdown", async () => {
   const h = makeHarness({
     t3State: { document: null, error: null, t3: SAMPLE_T3 },
     decisionState: {
@@ -314,8 +313,8 @@ test("opens blank the first time: matches AgentNave four-section layout, group s
   await h.t3((t) => t.load());
   assert.equal(h.t3((t) => t.changed()), false);
   assert.deepEqual(h.doc(), { version: 1, enabled: false, random_candidates: false, seats: [], review: {} });
-  // T3 has the exact same four section headings in the exact same order as the AgentNave side, with no old mixed add dropdown.
-  assert.deepEqual(h.generalSectionTitles(), ["通用", "专项", "自定义", "生图"]);
+  // T3 has the exact same three section headings in the exact same order as the AgentNave side, with no old mixed add dropdown.
+  assert.deepEqual(h.generalSectionTitles(), ["通用", "自定义", "生图"]);
   assert.deepEqual(h.seatSectionTitles(), h.generalSectionTitles());
   assert.equal(h.find("t3/add"), null);
   assert.equal(h.find("t3/random"), null);
@@ -340,12 +339,17 @@ test("opens blank the first time: matches AgentNave four-section layout, group s
   assert.equal(h.find("t3/worker/enabled").checked, true);
   assert.equal(h.find("t3/explorer/enabled").checked, false);
 
-  // A specialist group switch opens its 3 tiers, blocks save while unset, and turning it off drops the card cleanly.
-  h.find("t3/worker_frontend/enabled").listeners.change({ target: { checked: true } });
-  assert.ok(h.find("t3/worker_frontend/hard/c0/instance"));
-  assert.match(h.t3((t) => t.problem()), /至少要绑定一档/);
-  h.find("t3/worker_frontend/enabled").listeners.change({ target: { checked: false } });
-  assert.equal(h.find("t3/worker_frontend/hard/c0/instance"), null);
+  h.find("t3/add-custom/preset").value = "2";
+  h.find("t3/add-custom").listeners.click();
+  const cid = h.rowNamed("网页调研").dataset.cid;
+  h.find(`t3/${cid}/role`).listeners.input({ target: { value: "查证" } });
+  h.find(`t3/${cid}/hard/c0/instance`).listeners.change({ target: { value: "codex" } });
+  const custom = h.doc().seats.find((seat) => seat.kind === "custom");
+  assert.match(custom.id, /^t3-[0-9a-f]+$/);
+  assert.equal(custom.role, "查证");
+  assert.equal(custom.access, "read");
+  assert.equal(custom.description, PRESETS[2].scope_zh);
+  h.find(`t3/${cid}/remove`).listeners.click();
   assert.equal(h.t3((t) => t.changed()), false);
 
   // Turning a saved group off and on again brings its candidates back.
@@ -443,12 +447,14 @@ test("round-trips image seats without marking the page dirty, treating difficult
     id: "t3-img-2", kind: "image", role: "写实", description: "写实照片", access: "write", candidates: [],
   });
 
-  // Editing a row's style name marks the page; the description follows the new name.
+  h.find("t3/image/t3r1/toggle").listeners.click();
+  h.find("t3/image/t3r1/description").listeners.input({ target: { value: "绘制分镜" } });
+  assert.equal(h.t3((t) => t.changed()), true);
   h.find("t3/image/t3r1/role").listeners.input({ target: { value: "漫画" } });
   assert.equal(h.t3((t) => t.changed()), true);
   const edited = h.doc().seats.find((seat) => seat.id === "t3-img-1");
   assert.equal(edited.role, "漫画");
-  assert.equal(edited.description, "漫画");
+  assert.equal(edited.description, "绘制分镜");
 });
 
 test("adds and removes image rows, rejects empty or repeated names, and saves rows still waiting for a model", async () => {
@@ -521,6 +527,7 @@ test("counts image rows' instances as saved references, keeping their stale inst
   const h = makeHarness({ t3State: { document: savedDoc, error: null, t3: SAMPLE_T3 } });
   await h.t3((t) => t.load());
   // The second row does not use the stale instance itself, so it is listed only through the saved reference.
+  h.find("t3/image/t3r2/toggle").listeners.click();
   const instOpts = h.find("t3/image/t3r2/c0/instance").children.flat().map((o) => o.attrs.value);
   assert.ok(instOpts.includes("codex_stale"));
 });
@@ -1211,7 +1218,7 @@ test("collapsed T3 custom seat rows surface bad and partial candidate health bad
   assert.equal(h.find(`t3/${customCid}/status`), null);
 });
 
-test("seat UI copy unifies scope switch as AgentNave | T3 Code, matches four section titles in English too, and eliminates legacy 专业工位 / 专业与读写 wording", async () => {
+test("seat UI copy unifies scope switch as AgentNave | T3 Code, matches three section titles in English too, and eliminates legacy 专业工位 / 专业与读写 wording", async () => {
   const h = makeHarness({
     t3State: { document: null, error: null, t3: SAMPLE_T3 },
     orchestrationDoc: { version: 1, preset: "split" },
@@ -1226,7 +1233,7 @@ test("seat UI copy unifies scope switch as AgentNave | T3 Code, matches four sec
 
   assert.equal(h.find("scope/orchestration/general").children[0], "AgentNave");
   assert.equal(h.find("scope/review/general").children[0], "AgentNave");
-  assert.deepEqual(h.seatSectionTitles(), ["通用", "专项", "自定义", "生图"]);
+  assert.deepEqual(h.seatSectionTitles(), ["通用", "自定义", "生图"]);
   assert.deepEqual(h.seatSectionTitles(), h.generalSectionTitles());
 
   const rendered = JSON.stringify([
@@ -1245,7 +1252,7 @@ test("seat UI copy unifies scope switch as AgentNave | T3 Code, matches four sec
     }
   }
 
-  // English locale also renders AgentNave | T3 Code and matching 4 section titles on both sides.
+  // English locale also renders AgentNave | T3 Code and matching 3 section titles on both sides.
   const en = makeHarness({
     t3State: { document: SAVED_WORKER, error: null, t3: SAMPLE_T3 },
     orchestrationDoc: { version: 1, preset: "split" },
@@ -1259,7 +1266,7 @@ test("seat UI copy unifies scope switch as AgentNave | T3 Code, matches four sec
     orchestration = {
       error: null, files: [],
       bosses: [{ keys: ["claude"], ids: ["claude"], labels: ["Claude Code"], mark: "claude" }],
-      roles: ${JSON.stringify(ROLES)},
+      roles: ${JSON.stringify(ROLES)}, seat_presets: ${JSON.stringify(PRESETS)},
       presets: { split: "split-rule" },
       document: { version: 1, preset: "split" },
     };
@@ -1270,7 +1277,7 @@ test("seat UI copy unifies scope switch as AgentNave | T3 Code, matches four sec
   assert.equal(en.find("scope/orchestration/general").children[0], "AgentNave");
   assert.equal(en.find("scope/review/general").children[0], "AgentNave");
   assert.equal(en.find("scope/orchestration/t3").dataset.reserve, "T3 Code · On");
-  assert.deepEqual(en.generalSectionTitles(), ["General", "Specialist", "Custom", "Image generation"]);
+  assert.deepEqual(en.generalSectionTitles(), ["General", "Custom", "Image generation"]);
   assert.deepEqual(en.seatSectionTitles(), en.generalSectionTitles());
 });
 

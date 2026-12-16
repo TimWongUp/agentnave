@@ -41,7 +41,7 @@ pub(crate) fn decision_request(
 /// offer; a key itself is never part of the answer. The preview never opens the installed App's
 /// key file, so there every source shows as having none.
 pub(super) fn state(root: &Path, preview: bool) -> Response {
-    let (table, error) = match seats::read(root) {
+    let (table, error) = match seats::read_as(root, preview) {
         Ok(table) => (table, Value::Null),
         Err(error) => (Value::Null, json!(error)),
     };

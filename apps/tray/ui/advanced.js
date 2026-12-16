@@ -36,7 +36,6 @@
   let ruleOpenError = null; // { path, message }: why a rules file did not open, shown on its row.
   let customTouched = false; // Typed into the editor, so its text is saved even with no boss on it yet.
   const expandedRoles = new Set();
-  let splitOpened = new Set(); // Specialists the user split by difficulty while both seats are still the same.
   const orchestrationShown = () => orchestrationDraft || orchestration?.document;
   // The groups and the image seat as the seat table holds them, in the shape the role rows edit.
   const seatsModule = () => window.AgentNaveSeats;
@@ -85,12 +84,7 @@
   // The fixed catalog, or nothing from a page that was not given one: its roles are then left as saved.
   const roleCatalog = () => orchestration?.roles || [];
   const roleName = (role) => AN.L(role.name_zh, role.name_en);
-  // General roles are what the specialists fall back to; they always show every difficulty.
-  const isGeneral = (role) => !role.fallback_group;
-  // A specialist is split by difficulty when its easy and hard seats differ or it has a medium one;
-  // unset and identical ones share one row.
-  const seatsSplit = (doc, group) => splitOpened.has(group) || Boolean(doc[group]?.medium)
-    || !sameJson(doc[group]?.easy ?? null, doc[group]?.hard ?? null);
+  const seatPresets = () => orchestration?.seat_presets || [];
   // A role's rules line, which names its medium seat once one is picked.
   const roleSection = (presets, doc, group) =>
     (doc?.[group]?.medium ? presets.role_sections_medium?.[group] : null) ?? presets.role_sections?.[group] ?? "";
@@ -144,7 +138,6 @@
       if (!keep) {
         orchestrationDraft = null;
         customTouched = false;
-        splitOpened = new Set();
         $("custom-text").value = typeof orchestration.document.custom === "string"
           ? customRoleText(orchestration.document.custom) : "";
         orchestrationView = savedView();
@@ -172,7 +165,6 @@
     orchestration.bosses = data.bosses;
     orchestrationDraft = null;
     customTouched = false;
-    splitOpened = new Set();
     // The choice is saved even when a rules file could not take it; the list below shows which one.
     const failed = data.failures || [];
     if (failed.length) throw new Error(AN.L(`已保存，但 ${failed.map((f) => `${f.path}（${f.error}）`).join("、")} 未能写入`, `Saved, but failed to write ${failed.map((f) => `${f.path} (${f.error})`).join(", ")}`));
@@ -335,27 +327,6 @@
     return on.length ? AN.L(`${names} 已启用编排，用“编排”里的工位派活；单独干活只提供给未启用编排的 boss。`, `${names} use orchestration and dispatch through the seats in Orchestration; solo tasks are offered only to bosses without orchestration.`) : "";
   }
 
-  // One seat for easy and hard of a specialist that is not split; it has no medium seat.
-  function setSharedSeat(group, seat) {
-    const next = { ...seatView(), [group]: { easy: seat, hard: seat } };
-    if (!seat) delete next[group];
-    setSeatView(next);
-  }
-
-  // Joining the difficulties again keeps the hard seat, or the easy one when hard is unset, and drops medium.
-  function setRoleSplit(group, on) {
-    if (on) {
-      splitOpened.add(group);
-      renderOrchestration();
-      return;
-    }
-    splitOpened.delete(group);
-    const seats = seatView()[group];
-    const seat = seats?.hard ?? seats?.easy ?? null;
-    if (!seats?.medium && sameJson(seats?.easy ?? null, seats?.hard ?? null)) renderOrchestration();
-    else setSharedSeat(group, seat);
-  }
-
   function seatRow(group, label, name, seat, onSet, unset = SEAT_UNSET, scene = "task", sub = false) {
     return seatBlock(el("div", { className: `s-row${sub ? " is-sub" : ""}` },
       el("span", { className: "s-label" }, label),
@@ -464,8 +435,6 @@
     const { group } = entry;
     const name = roleName(entry);
     const on = enabledGroups(doc).includes(group);
-    const general = isGeneral(entry);
-    const split = general || seatsSplit(doc, group);
     const tiers = DIFFICULTIES.map(([difficulty, label]) => [label, orchestrationSeat(doc, group, difficulty)]);
     const summary = S.summarizeTiers(tiers.map(([label, seat]) =>
       [label, seat?.model && (AN.modelName ? AN.modelName(seat.model) : seat.model)]), true);
@@ -478,15 +447,8 @@
       summary: summary.text, status,
       enabled: on, invalid: on && summary.unset,
       onEnable: (checked) => setRoleEnabled(group, checked),
-      renderBody: () => [
-        !general ? switchRow(`${group}/split`, split, (checked) => setRoleSplit(group, checked), AN.L("区分难度", "By difficulty"),
-          AN.L("关闭时这个专项各档共用一个模型；打开后简单、困难各选一个，中等可选。", "Off: every level of this specialist shares one model. On: pick one each for easy and hard; medium is optional."), true) : null,
-        ...(split
-          ? DIFFICULTIES.map(([difficulty, level]) => seatRow(`${group}/${difficulty}`, level, `${name} · ${level}`,
-            orchestrationSeat(doc, group, difficulty), (next) => setOrchestrationSeat(group, difficulty, next), SEAT_UNSET, "task", true))
-          : [seatRow(`${group}/both`, AN.L("简单 · 困难", "Easy · Hard"), name,
-            doc[group]?.hard ?? doc[group]?.easy, (next) => setSharedSeat(group, next), SEAT_UNSET, "task", true)]),
-      ],
+      renderBody: () => DIFFICULTIES.map(([difficulty, level]) => seatRow(`${group}/${difficulty}`, level, `${name} · ${level}`,
+        orchestrationSeat(doc, group, difficulty), (next) => setOrchestrationSeat(group, difficulty, next), SEAT_UNSET, "task", true)),
     };
   }
 
@@ -495,10 +457,7 @@
       el("h2", { className: "s-title" }, title),
       el("div", { className: "s-card seat-rows-card" },
         ...entries.map((entry) => S.seatRowItem({ ...describe(entry), expandInvalid: false }, expanded, onToggle))));
-    return [
-      section(AN.L("通用", "General"), roleCatalog().filter(isGeneral)),
-      section(AN.L("专项", "Specialist"), roleCatalog().filter((entry) => !isGeneral(entry))),
-    ];
+    return [section(AN.L("通用", "General"), roleCatalog())];
   }
   const roleSections = (doc) => renderRoleSections((entry) => roleDescriptor(entry, doc), expandedRoles, renderOrchestration);
 
@@ -538,14 +497,11 @@
       roles.replaceChildren(...table.filter(Boolean),
         ...(preset === "meetings" ? [] : [el("div", { className: "s-group image-seat-list" },
           el("h2", { className: "s-title" }, AN.L("生图", "Image generation")),
-          el("div", { className: "s-card seat-rows-card" }, S.seatRowItem({
-            inline: true,
-            renderBody: () => [seatBlock(el("div", { className: "s-row" },
+          el("div", { className: "s-card seat-rows-card" }, seats.imageRow(() => seatBlock(el("div", { className: "s-row" },
               el("span", { className: "s-label" }, name,
                 settingTip(AN.L("这里选的是和 CLI 对话的模型；图片由那个 CLI 调用它自己能用的生图服务来出。", "This picks the model you talk to in the CLI; the image itself comes from whatever image service that CLI can call."))),
               el("div", { className: "s-seat" }, ...seatSelects(`${role}/${difficulty}`, name, view[role], setImage, SEAT_UNSET, AN.L("生图的对话模型", "Chat model for image generation")))),
-            `${role}/${difficulty}`, name, view[role], setImage)],
-          })))]));
+            `${role}/${difficulty}`, name, view[role], setImage))))]));
       if (focusKey) roles.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
     } else roles.replaceChildren();
     renderRuleFiles();
@@ -983,7 +939,6 @@
     seatsDraft = null;
     orchestrationDraft = null;
     customTouched = false;
-    splitOpened = new Set();
     $("custom-text").value = orchestration?.document.custom ?? "";
     if (orchestration) orchestrationView = savedView();
     expandedRoles.clear();
@@ -1069,7 +1024,7 @@
     seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, seatPickIssue, renderReviewSeats,
     loadReviewSlots, reviewSlots,
     advancedChanges, renderAdvancedBar, advancedEdited, discardAdvanced, bindAdvanced,
-    orchestrationShown, bossMode, setBossMode, roleCatalog, roleName, renderRoleSections, orchestrationSeat, seatModels, customRoleText, autoResidue, saveSeats,
+    orchestrationShown, bossMode, setBossMode, roleCatalog, seatPresets, roleName, renderRoleSections, orchestrationSeat, seatModels, customRoleText, autoResidue, saveSeats,
     reviewSeatsChanged: seatsChanged,
   });
   S.share({

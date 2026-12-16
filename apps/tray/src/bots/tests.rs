@@ -2147,8 +2147,7 @@ fn phase2_import_seats_compat_order_and_first_source_wins_dedup() {
     fs::create_dir_all(&root).unwrap();
 
     // 1. seats.json: a custom card with a retired primary provider (`devin`) whose fallback is
-    //    `codex`, a non-clean (`grok`) group seat, `worker-easy` (claude), and a seat of a group
-    //    turned off, which is kept but not offered.
+    //    `codex`, a non-clean (`grok`) group seat, `worker-easy` (claude), and a custom interface seat.
     fs::write(
         root.join("seats.json"),
         json!({
@@ -2187,8 +2186,8 @@ fn phase2_import_seats_compat_order_and_first_source_wins_dedup() {
                     "difficulty": "easy"
                 },
                 {
-                    "id": "worker-frontend-easy",
-                    "kind": "worker_frontend",
+                    "id": "s-58d7fe",
+                    "kind": "custom",
                     "role": "界面制作",
                     "description": "做界面",
                     "provider": "codex",
@@ -2240,7 +2239,10 @@ fn phase2_import_seats_compat_order_and_first_source_wins_dedup() {
 
     let seats = store::collect_import_seats(&root);
     let ids: Vec<&str> = seats.iter().filter_map(|s| s["id"].as_str()).collect();
-    assert_eq!(ids, vec!["s-impl01", "worker-easy", "review-main"]);
+    assert_eq!(
+        ids,
+        vec!["s-impl01", "worker-easy", "s-58d7fe", "review-main"]
+    );
     assert_eq!(seats[0]["provider"], "codex");
     assert_eq!(seats[0]["label"], "退场后备 (s-impl01)");
     assert_eq!(seats[1]["label"], "通用执行 · easy (worker-easy)");

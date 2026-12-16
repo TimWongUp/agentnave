@@ -169,7 +169,11 @@ test("the optional image seat picks, clears, discards, saves and reloads as the 
   const { app, state } = rolesEditor({ version: 1, preset: "split", enabled_roles: [] });
   await app.run("loadOrchestration()");
   const groupBox = () => app.run('$("orchestration-roles").children.at(-1)');
-  const row = () => groupBox().children[1].children[0].children[0];
+  const row = () => groupBox().children[1].children[0].children[1].children[2];
+  const expand = () => {
+    if (!control(app, "image-generator/role")) control(app, "image-generator/toggle").listeners.click();
+  };
+  expand();
   const pick = (value) => row().children[1].children[0].listeners.change({ target: { value } });
   const seat = { provider: "codex", model: "chat-model" };
 
@@ -196,12 +200,17 @@ test("the optional image seat picks, clears, discards, saves and reloads as the 
   app.run("discardAdvanced()");
   assert.equal(app.run("window.AgentNaveSeats.changed()"), false);
 
+  expand();
   pick("codex");
+  control(app, "image-generator/role").listeners.input({ target: { value: "插图" } });
+  control(app, "image-generator/description").listeners.input({ target: { value: "画手绘插图" } });
   await app.run("saveSeats()");
-  assert.deepEqual(state.seats.posts.at(-1).seats.seats, [{ id: "image-generator", kind: "image", role: "生图", description: "生成图片。", access: "write", ...seat }]);
+  assert.deepEqual(state.seats.posts.at(-1).seats.seats, [{ id: "image-generator", kind: "image", role: "插图", description: "画手绘插图", access: "write", ...seat }]);
   assert.ok(state.members.clis.codex.models["chat-model"]);
   assert.equal(Object.hasOwn(state.saved, "image_generation"), false);
   await app.run("loadOrchestration()");
+  expand();
+  assert.equal(control(app, "image-generator/description").attrs.value, "画手绘插图");
   assert.equal(row().children[1].children[1].children.find((option) => option.attrs.value === "chat-model").attrs.selected, "");
 
   pick("");
@@ -276,18 +285,17 @@ function rolesEditor(document, roles = ROLE_TABLE) {
   const body = (name) => group(name).children[1]?.children ?? [];
   const open = (name) => group(name).children[0].children[0].children[0].listeners.click();
   const toggle = (name, checked) => group(name).children[0].children[2].listeners.change({ target: { checked } });
-  const split = (name, checked) => body(name)[0].children[1].listeners.change({ target: { checked } });
-  return { app, state, sections, groups, group, nameOf, body, open, toggle, split };
+  return { app, state, sections, groups, group, nameOf, body, open, toggle };
 }
 
 test("custom editor tracks generated role and image lines without changing user text", async () => {
-  const { app, state, toggle } = rolesEditor({ version: 1, preset: "custom", enabled_roles: [], custom: "worker_writing\n用户正文" });
+  const { app, state, toggle } = rolesEditor({ version: 1, preset: "custom", enabled_roles: [], custom: "worker\n用户正文" });
   await app.run("loadOrchestration()");
   assert.equal(app.run('$("custom-text").value'), "用户正文");
   assert.equal(app.run("orchestrationChanged()"), false);
-  toggle("写作", true);
-  assert.equal(app.run('$("custom-text").value'), "用户正文\nworker_writing");
-  toggle("写作", false);
+  toggle("通用执行", true);
+  assert.equal(app.run('$("custom-text").value'), "用户正文\nworker");
+  toggle("通用执行", false);
   assert.equal(app.run('$("custom-text").value'), "用户正文");
   assert.equal(app.run("orchestrationChanged()"), false);
   app.run('setOrchestrationSeat("image_generation", null, {provider:"codex",model:"chat-model"})');
@@ -301,7 +309,7 @@ test("custom editor tracks generated role and image lines without changing user 
 test("a failed reload keeps the loaded baseline, so an unsaved draft survives the next good reload", async () => {
   const { app, toggle } = rolesEditor({ version: 1, preset: "split", enabled_roles: [] });
   await app.run("loadOrchestration()");
-  toggle("写作", true);
+  toggle("通用执行", true);
   app.run('$("orchestration-split").children[2].children[1]').listeners.change({ target: { checked: true } });
   const drafts = () => [app.run("orchestrationChanged()"), app.run("window.AgentNaveSeats.changed()")];
   assert.deepEqual(drafts(), [true, true]);
@@ -315,39 +323,39 @@ test("a failed reload keeps the loaded baseline, so an unsaved draft survives th
 
 test("role switches default like old files, round-trip through save, and keep bindings when off", async () => {
   const binding = { provider: "codex", model: "chat-model" };
-  const { app, state, groups, group, body, open, toggle } = rolesEditor({ version: 1, preset: "split", worker_writing: { easy: binding } });
+  const { app, state, groups, group, body, open, toggle } = rolesEditor({ version: 1, preset: "split", enabled_roles: ["explorer"], worker: { easy: binding } });
   await app.run("loadOrchestration()");
   const seats = () => app.run("window.AgentNaveSeats.changed()");
 
-  assert.equal(groups().length, 7);
+  assert.equal(groups().length, 2);
   assert.equal(group("通用探索").dataset.expanded, "false");
   open("通用探索");
   assert.equal(body("通用探索").length, 3);
-  assert.equal(group("写作").children.length, 1, "a new role starts off with its seats out of sight");
-  assert.equal(app.run('orchestrationPresetText("split")'), "base\npw-asked\nasked\ntail-s\nexplorer\nworker\nworker_frontend");
+  assert.equal(group("通用执行").children.length, 1, "a new role starts off with its seats out of sight");
+  assert.equal(app.run('orchestrationPresetText("split")'), "base\npw-asked\nasked\ntail-s\nexplorer");
 
-  toggle("写作", true);
-  assert.equal(body("写作").length, 4, "turning a role on shows its difficulty switch and its seats, split while only one is set");
-  assert.equal(app.run('orchestrationPresetText("split")'), "base\npw-asked\nasked\ntail-s\nexplorer\nworker\nworker_frontend\nworker_writing");
+  toggle("通用执行", true);
+  assert.equal(body("通用执行").length, 3);
+  assert.equal(app.run('orchestrationPresetText("split")'), "base\npw-asked\nasked\ntail-s\nexplorer\nworker");
   assert.equal(seats(), true);
   assert.equal(app.run("orchestrationChanged()"), false, "the switches are the seat table's");
-  toggle("写作", false);
+  toggle("通用执行", false);
   assert.equal(seats(), false, "back to what is saved leaves nothing unsaved");
 
-  for (const name of ["通用探索", "通用执行", "界面制作"]) toggle(name, false);
+  for (const name of ["通用探索", "通用执行"]) toggle(name, false);
   assert.equal(app.run('orchestrationPresetText("split")'), "base\npw-asked\nasked\ntail-s");
   await app.run("saveSeats()");
   assert.deepEqual(state.view().enabled_roles, []);
-  assert.deepEqual(state.view().worker_writing, { easy: binding }, "turning off keeps the binding");
+  assert.deepEqual(state.view().worker, { easy: binding }, "turning off keeps the binding");
   assert.equal(state.members, null, "a binding behind a switch stays out of the member file");
   assert.equal(Object.hasOwn(state.saved, "enabled_roles"), false, "orchestration.json is not written");
 
   await app.run("loadOrchestration()");
   assert.equal(group("通用探索").children.length, 1);
-  toggle("写作", true);
+  toggle("通用执行", true);
   await app.run("saveSeats()");
   assert.ok(state.members.clis.codex.models["chat-model"], "turning a role on lists the binding it brings back");
-  assert.deepEqual(state.view().enabled_roles, ["worker_writing"]);
+  assert.deepEqual(state.view().enabled_roles, ["worker"]);
 });
 
 test("a global off shows only the image seat, and no catalog means no seat is shown", async () => {
@@ -355,7 +363,7 @@ test("a global off shows only the image seat, and no catalog means no seat is sh
   await off.app.run("loadOrchestration()");
   assert.equal(off.app.run('$("orchestration-roles").children.length'), 1);
   off.app.run('viewMode("split")');
-  assert.equal(off.groups().length, 7);
+  assert.equal(off.groups().length, 2);
 
   const older = rolesEditor({ version: 1, preset: "split", enabled_roles: ["worker"] }, null);
   await older.app.run("loadOrchestration()");
@@ -578,21 +586,19 @@ test("meeting seats manage ordered fallbacks without duplicating CLI/account wit
   assert.equal(app.run("orchestrationWanted().meeting.seats[0]"), null);
 });
 
-test("general and specialist roles are grouped, and no role borrows another role's seat", async () => {
+test("general groups collapse and disabled groups retain stale bindings", async () => {
   const outside = { provider: "codex", model: "gone" };
   const worker = { provider: "codex", model: "chat-model" };
-  const { app, sections, group, nameOf, body, open, toggle } = rolesEditor({
-    version: 1, preset: "split", enabled_roles: ["worker", "worker_frontend", "worker_writing"],
-    worker: { easy: worker }, explorer_web: { hard: outside },
+  const { app, sections, group, nameOf, body, toggle } = rolesEditor({
+    version: 1, preset: "split", enabled_roles: ["worker"],
+    worker: { easy: worker }, explorer: { hard: outside },
   });
   await app.run("loadOrchestration()");
   app.run('currentDoc.clis.codex = { allowed_models: ["chat-model"], models: {} }');
 
   const title = (box) => box.children[0].children[0];
-  assert.deepEqual(Array.from(sections(), title), ["通用", "专项"]);
+  assert.deepEqual(Array.from(sections(), title), ["通用"]);
   assert.deepEqual(Array.from(sections()[0].children[1].children, nameOf), ["通用探索", "通用执行"]);
-  assert.equal(sections()[1].children[1].children.map(nameOf).includes("界面制作"), true);
-  const unset = (row) => row.children[1].children[0].children[0].children[0];
   const general = group("通用执行");
   assert.equal(general.dataset.expanded, "false");
   assert.equal(body("通用执行").length, 0);
@@ -607,60 +613,33 @@ test("general and specialist roles are grouped, and no role borrows another role
   assert.equal(group("通用执行").dataset.expanded, "true");
   assert.equal(body("通用执行").length, 3, "general roles have no difficulty switch");
   assert.ok(body("通用执行")[0].children[1].children.some((control) => control.dataset?.focusKey === "worker/easy/cli"));
-  assert.equal(group("界面制作").dataset.expanded, "false");
-  assert.equal(group("界面制作").dataset.invalid, "true");
-  assert.match(group("界面制作").children[0].children[1].children[1].className, /is-unset/);
-  open("界面制作");
-  assert.equal(body("界面制作").length, 2, "an unset specialist shows its difficulty switch and one shared row");
-  assert.equal(unset(body("界面制作")[1]), "未配置", "the interface role no longer borrows");
   assert.equal(app.run("window.AgentNaveSeats.changed()"), false, "expansion is independent of the draft");
 
   assert.equal(app.run("seatConflicts().length"), 0, "a role turned off keeps a stale binding quietly");
-  toggle("网页调研", true);
+  toggle("通用探索", true);
   assert.equal(app.run("seatConflicts().length"), 1);
-  assert.match(app.run("seatConflictText(seatConflicts()[0])"), /网页调研 · 困难 用的 gone/);
+  assert.match(app.run("seatConflictText(seatConflicts()[0])"), /通用探索 · 困难 用的 gone/);
   app.run("renderAdvancedBar()");
   assert.equal(app.run('$("advanced-save").disabled'), true, "and blocks saving until rebound, without repairing it");
-  assert.deepEqual(JSON.parse(app.run("JSON.stringify(window.AgentNaveSeats.view().explorer_web)")), { hard: outside });
+  assert.deepEqual(JSON.parse(app.run("JSON.stringify(window.AgentNaveSeats.view().explorer)")), { hard: outside });
 });
 
-test("a specialist picks one seat for both difficulties until it is split", async () => {
-  const { app, body, open, split } = rolesEditor({ version: 1, preset: "split", enabled_roles: ["worker_writing"] });
+test("preset values create editable custom seats with random ids", async () => {
+  const { app, at, seats } = tableEditor({ version: 1 });
   await app.run("loadOrchestration()");
-  const seats = () => JSON.parse(app.run("JSON.stringify(window.AgentNaveSeats.view().worker_writing ?? null)"));
-  open("写作");
-  const pick = (row, value) => body("写作")[row].children[1].children[0].listeners.change({ target: { value } });
-  const changed = () => app.run("window.AgentNaveSeats.changed()");
-  const shared = { provider: "codex", model: "chat-model" };
-
-  pick(1, "codex");
-  assert.deepEqual(seats(), { easy: shared, hard: shared });
-  assert.equal(body("写作").length, 2, "the same seat on both stays one row");
-
-  split("写作", true);
-  assert.equal(body("写作").length, 4);
-  assert.equal(changed(), true);
-  pick(1, "");
-  assert.deepEqual(seats(), { hard: shared });
-  split("写作", false);
-  assert.deepEqual(seats(), { easy: shared, hard: shared }, "joining keeps the hard seat");
-  assert.equal(body("写作").length, 2);
-
-  split("写作", true);
-  pick(3, "");
-  split("写作", false);
-  assert.deepEqual(seats(), { easy: shared, hard: shared }, "or the easy one when hard is unset");
-
-  split("写作", true);
-  pick(2, "codex");
-  assert.deepEqual(seats(), { easy: shared, medium: shared, hard: shared });
-  assert.equal(app.run('orchestrationPresetText("split")'), "base\npw-asked\nasked\ntail-s\nworker_writing+medium");
-  split("写作", false);
-  assert.deepEqual(seats(), { easy: shared, hard: shared }, "joining drops the medium seat");
-  assert.equal(app.run('orchestrationPresetText("split")'), "base\npw-asked\nasked\ntail-s\nworker_writing");
-  pick(1, "");
-  assert.equal(seats(), null);
-  assert.equal(changed(), false);
+  const preset = at("seats/add-custom/preset");
+  assert.deepEqual(Array.from(preset.children, (o) => o.children[0]), ["空白", "界面制作", "写作", "网页调研", "社交平台调研", "办公文件制作", "实机测试"]);
+  preset.value = "5";
+  at("seats/add-custom").listeners.click();
+  const cid = app.run("window.AgentNaveSeats.customSection()").children[1].children[0].dataset.cid;
+  at(`seats/${cid}/hard/cli`).listeners.change({ target: { value: "codex" } });
+  await app.run('$("advanced-save").listeners.click()');
+  const [seat] = seats.posts.at(-1).seats.seats;
+  assert.match(seat.id, /^s-[0-9a-f]{6}$/);
+  assert.equal(seat.kind, "custom");
+  assert.equal(seat.role, "实机测试");
+  assert.equal(seat.description, "用电脑操作模拟真实用户，在真实界面里点击、输入并核对结果。");
+  assert.equal(seat.access, "write");
 });
 
 test("review seats render three slots without a uniform picker and show clear unset labels", async () => {
@@ -1428,8 +1407,8 @@ test("JS preset preview matches orchestration_rules.json assembly verbatim under
     version: 1, preset: "split", lead_only: true,
     split_options: { parallel_writes: true, meetings: true },
     meeting: { count: 4, seats: [{ provider: "codex" }, null, { provider: "claude" }] },
-    enabled_roles: ["explorer", "worker_writing"],
-    worker_writing: { medium: { provider: "codex", model: "chat-model" } },
+    enabled_roles: ["explorer", "worker"],
+    worker: { medium: { provider: "codex", model: "chat-model" } },
     image_generation: { provider: "codex", model: "chat-model" },
   };
   const { app } = rolesEditor(doc, roles);
@@ -3163,7 +3142,7 @@ function tableEditor(table, { preset = "split", custom, model = null, keys = {},
   const app = advancedEditor(async (url, options = {}) => {
     const body = options.body && JSON.parse(options.body);
     if (url === "/app/orchestration" && !body) {
-      return { ok: true, json: async () => ({ document: state.saved, error: null, bosses: [], roles, files: [], presets: {
+      return { ok: true, json: async () => ({ document: state.saved, error: null, bosses: [], roles, seat_presets: JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/seat_presets.json`, "utf8")), files: [], presets: {
         split: "whole", image_generation: "\nimage", meetings: "H\nT", meetings_parts: { head: "H", tail: "\nT" },
         split_parts: { base: "base", parallel_writes_asked: "\npw-asked", parallel_writes_own: "\npw-own", meetings_asked: "\nasked", meetings_own: "\nown", tail: "\n- BOSS-PICKS" },
         decision_parts: { base: "base", parallel_writes_asked: "\npw-asked", parallel_writes_own: "\npw-own", meetings_asked: "\nasked", meetings_own: "\nown", tail: "\n- MODEL-PICKS" },
@@ -3203,7 +3182,7 @@ test("both shared samples of seats.json read as saved, and a valid one goes back
   const empty = tableEditor(JSON.parse(readFileSync(`${FIXTURES}/seats/valid-empty.json`, "utf8")));
   await empty.app.run("loadOrchestration()");
   assert.deepEqual(JSON.parse(empty.app.run("JSON.stringify(window.AgentNaveSeats.document())")),
-    { version: 1, picker: "boss", random_candidates: false, enabled_roles: ["explorer", "worker", "worker_frontend"], seats: [] });
+    { version: 1, picker: "boss", random_candidates: false, enabled_roles: ["explorer", "worker"], seats: [] });
   assert.equal(empty.S((s) => s.changed()), false);
 });
 
@@ -3290,7 +3269,7 @@ test("decision model and orchestration save bars keep independent dirty states, 
   // Saving on orchestration writes seats.json alone and leaves decision-model draft dirty.
   await app.run('$("advanced-save").listeners.click()');
   assert.deepEqual(seats.posts.at(-1), {
-    seats: { version: 1, picker: "boss", random_candidates: true, enabled_roles: ["explorer", "worker", "worker_frontend"], seats: [] },
+    seats: { version: 1, picker: "boss", random_candidates: true, enabled_roles: ["explorer", "worker"], seats: [] },
   });
   assert.deepEqual(state.posts, []);
   assert.equal(S((s) => s.changed()), false);
@@ -3408,16 +3387,16 @@ test("group seats take fixed ids, a group turned off keeps its models, and custo
   ] });
   await app.run("loadOrchestration()");
   app.run('setOrchestrationSeat("worker", "medium", { provider: "codex", model: "chat-model" })');
-  app.run('setOrchestrationSeat("worker_writing", "hard", { provider: "codex", model: "chat-model" })');
+  app.run('setOrchestrationSeat("explorer", "hard", { provider: "codex", model: "chat-model" })');
   const ids = () => S((s) => s.document().seats.map((seat) => seat.id));
-  assert.deepEqual(ids(), ["worker-medium", "worker-writing-hard", "s-1a2b3c"]);
+  assert.deepEqual(ids(), ["explorer-hard", "worker-medium", "s-1a2b3c"]);
   assert.ok(!app.run('orchestrationPresetText("split")').includes("s-1a2b3c"));
   assert.ok(!app.run('orchestrationPresetText("split")').includes("迁移"));
   assert.deepEqual(S((s) => s.offeredSeats().map((one) => one.name)), ["通用执行 · 中等", "迁移 · 简单"], "a group off keeps its seat out of use");
   await app.run('$("advanced-save").listeners.click()');
   const saved = seats.posts.at(-1).seats;
   assert.deepEqual(saved.enabled_roles, ["worker"]);
-  assert.deepEqual(saved.seats.find((seat) => seat.id === "worker-writing-hard"), { id: "worker-writing-hard", kind: "worker_writing", role: "写作", description: ROLE_TABLE.find((role) => role.group === "worker_writing").scope_zh, access: "write", difficulty: "hard", provider: "codex", model: "chat-model" });
+  assert.deepEqual(saved.seats.find((seat) => seat.id === "explorer-hard"), { id: "explorer-hard", kind: "explorer", role: "通用探索", description: ROLE_TABLE.find((role) => role.group === "explorer").scope_zh, access: "read", difficulty: "hard", provider: "codex", model: "chat-model" });
 });
 
 test("a decision model the older file still names must be saved again, even as the default", async () => {

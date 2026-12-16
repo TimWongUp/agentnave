@@ -1,0 +1,8 @@
+[
+  {"group":"worker_frontend","seat_prefix":"worker-frontend","name_zh":"界面制作","name_en":"Interface work","scope_zh":"做网页和应用界面，调外观与交互，或按截图、设计稿改页面。","access":"write"},
+  {"group":"worker_writing","seat_prefix":"worker-writing","name_zh":"写作","name_en":"Writing","scope_zh":"写、改、翻译给人看的文章、文案和报告；代码里的注释和说明归通用执行。","access":"write"},
+  {"group":"explorer_web","seat_prefix":"explorer-web","name_zh":"网页调研","name_en":"Web research","scope_zh":"上网查资料、官方文档和新闻，核对事实并附出处。","access":"read"},
+  {"group":"explorer_social","seat_prefix":"explorer-social","name_zh":"社交平台调研","name_en":"Social platform research","scope_zh":"查 X、Reddit 等社交平台上的讨论和用户反馈，并附出处。","access":"read"},
+  {"group":"worker_documents","seat_prefix":"worker-documents","name_zh":"办公文件制作","name_en":"Office files","scope_zh":"制作和排版 Word、Excel、PPT、PDF 成品文件。","access":"write"},
+  {"name_zh":"实机测试","name_en":"Hands-on testing","scope_zh":"用电脑操作模拟真实用户，在真实界面里点击、输入并核对结果。","access":"write"}
+]

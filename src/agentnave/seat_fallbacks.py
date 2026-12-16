@@ -12,6 +12,7 @@ from agentnave.host import Host
 from agentnave.host_choice import native_seat_dispatch
 from agentnave.models import ProviderOption
 from agentnave.orchestration_roles import (
+    CUSTOM_KIND,
     FallbackStatus,
     MeetingFallbackStatus,
     MeetingFileConfig,
@@ -21,7 +22,6 @@ from agentnave.orchestration_roles import (
     ProviderName,
     ReviewSeat,
     ReviewSeatStatus,
-    seat_role,
 )
 
 if TYPE_CHECKING:
@@ -63,8 +63,7 @@ def choose_index(count: int) -> int:
 
 
 def specialist_fallback_seat(seat_name: str | None, host: Host) -> tuple[str, ReviewSeat] | None:
-    """Same-difficulty general seat for an enabled specialist seat (ADR-0151 §2); never crosses
-    difficulty tiers and never resurrects a disabled specialist group."""
+    """A custom seat can fall back only to an enabled general seat of the same difficulty."""
     from agentnave.review_slots import resolve_review_slot_name
     from agentnave.seats import read_seats
 
@@ -72,13 +71,9 @@ def specialist_fallback_seat(seat_name: str | None, host: Host) -> tuple[str, Re
         return None
     cards = read_seats().visible(host)
     card = cards.get(seat_name.strip())
-    if card is None or card.difficulty is None:
+    if card is None or card.kind != CUSTOM_KIND or card.difficulty is None:
         return None
-    if card.kind == "custom":
-        group = "explorer" if card.access == "read" else "worker"
-    else:
-        role_def = seat_role(card.id)
-        group = role_def.fallback_group if role_def else None
+    group = "explorer" if card.access == "read" else "worker"
     fallback = next(
         (s for s in cards.values() if s.kind == group and s.difficulty == card.difficulty), None
     )

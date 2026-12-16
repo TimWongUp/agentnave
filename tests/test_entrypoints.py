@@ -206,9 +206,7 @@ async def test_specialist_seats_dispatch_every_difficulty_and_reject_disabled_re
                 "start_agent",
                 dispatch_args({"prompt": "ok", "session_id": "session-e2e", **arguments}),
             )
-            assert rejected.is_error and "worker-documents-hard seat is not enabled" in str(
-                rejected.content
-            )
+            assert rejected.is_error and "worker-hard seat is not enabled" in str(rejected.content)
             assert "inherited seat" in str(rejected.content)
         # Existing history stays readable and a new duty keeps the existing inheritance rule.
         resumed = await _start_and_wait(client, session_id="session-e2e", role="普通续接")
@@ -239,20 +237,18 @@ async def test_role_switches_filter_complete_published_schemas_and_member_fields
         "preset": "split",
         **{role.group: {"easy": saved} for role in catalog},
         # Only a bound medium seat is published.
-        "worker_writing": {"easy": saved, "medium": saved},
+        "worker": {"easy": saved, "medium": saved},
     }
     async with Client(mcp) as client:
         for enabled in (
             None,
             [],
-            ["worker_writing", "explorer_web"],
+            ["worker"],
             [role.group for role in catalog],
             [],
         ):
             write_group_seats(path, {**document, "enabled_roles": enabled})
-            expected = (
-                set(enabled) if enabled is not None else {"explorer", "worker", "worker_frontend"}
-            )
+            expected = set(enabled) if enabled is not None else {"explorer", "worker"}
             tools = await client.list_tools(cache_mode="refresh")
             schemas = json.dumps([tool.model_dump(by_alias=True) for tool in tools.tools])
             start = next(tool for tool in tools.tools if tool.name == "start_agent")
@@ -261,7 +257,7 @@ async def test_role_switches_filter_complete_published_schemas_and_member_fields
                 for role in catalog
                 if role.group in expected
                 for difficulty in ("easy", "hard")
-            } | ({"worker-writing-medium"} if "worker_writing" in expected else set[str]())
+            } | ({"worker-medium"} if "worker" in expected else set[str]())
             assert _seat_enums(start.input_schema) == [
                 *([seats] if seats else []),
                 _REVIEW_SLOTS,
@@ -277,7 +273,7 @@ async def test_role_switches_filter_complete_published_schemas_and_member_fields
                         role.group in expected
                     )
                 assert (f'"{role.seat_prefix}-medium"' in schemas) is (
-                    role.group in expected and role.group == "worker_writing"
+                    role.group in expected and role.group == "worker"
                 )
             if "explorer" in expected:
                 unbound = await client.call_tool(
@@ -3858,12 +3854,11 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
     seats = [
         _own_seat("write-a", "claude", "write", effort="high"),
         _own_seat("write-b", "claude", "write", difficulty="hard"),
-        # A group of the role catalog: its scope text is the description.
+        # A custom writing seat.
         _own_seat(
-            "worker-writing-easy",
+            "s-24df5a",
             "claude",
             "write",
-            kind="worker_writing",
             role="写作",
             description="写、改、翻译给人看的文章、文案和报告。",
             difficulty="easy",
@@ -3878,7 +3873,7 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
                 "write",
                 kind="image",
                 role="漫画风格",
-                description="漫画风格",
+                description="绘制分镜",
             ).items()
             if k != "difficulty"
         },
@@ -3886,7 +3881,7 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
     _write_own_seats(seats)
     _write_decision_key()
     decision.result = ChoiceAnswer(
-        "write-b", {"write-b": 0.7, "write-a": 0.2, "worker-writing-easy": 0.1}, confidence=0.82
+        "write-b", {"write-b": 0.7, "write-a": 0.2, "s-24df5a": 0.1}, confidence=0.82
     )
     async with Client(mcp) as client:
         tools = await client.list_tools(cache_mode="refresh")
@@ -3898,9 +3893,9 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         assert _seat_enums(start) in ([], [_REVIEW_SLOTS])
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         status = _payload(listed["orchestration"])
-        assert set(_payload(status["custom_seats"])) == {"write-a", "write-b", "read-d"}
+        assert set(_payload(status["custom_seats"])) == {"write-a", "write-b", "read-d", "s-24df5a"}
         assert status["picker"] == "decision"
-        assert _payload(_payload(status["worker_writing"])["easy"])["id"] == "worker-writing-easy"
+        assert "worker_writing" not in status
         comic = _payload(status["image_generation"])
         assert comic["kind"] == "image" and comic["access"] == "write"
         assert "difficulty" not in comic
@@ -3914,7 +3909,7 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         assert [c["seat"] for c in cast(list[dict[str, object]], picked["candidates"])] == [
             "write-b",
             "write-a",
-            "worker-writing-easy",
+            "s-24df5a",
         ]
         assert [c["difficulty"] for c in cast(list[dict[str, object]], picked["candidates"])] == [
             "hard",
@@ -3947,10 +3942,10 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
             "write-b": "role write-b | difficulty: hard (the answer itself is still open: a root "
             "cause unknown after a first look, a lasting architecture trade-off, or unclear "
             "module boundaries) | access: write | cli: claude | model: model-write-b",
-            "worker-writing-easy": "写作: 写、改、翻译给人看的文章、文案和报告。 | difficulty: easy (what to do is "
+            "s-24df5a": "写作: 写、改、翻译给人看的文章、文案和报告。 | difficulty: easy (what to do is "
             "already spelled out: locating, collecting evidence, applying a specified change, "
-            "however many files it touches) | access: write | cli: claude | model: model-worker-writing-easy",
-            "image-generator": "漫画风格 (image generation) | access: write | cli: claude | "
+            "however many files it touches) | access: write | cli: claude | model: model-s-24df5a",
+            "image-generator": "漫画风格: 绘制分镜 (image generation) | access: write | cli: claude | "
             "model: model-image-generator",
         }
         started = await _start_and_wait(client, cwd=str(tmp_path), seat="write-b", role="加开关")
@@ -8426,7 +8421,7 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """ADR-0151 §1-2: specialist seats auto-fall back to same-difficulty general seat,
-    disabled specialists never resurrect, unmappable native choices pre-filter to fallbacks,
+    disabled general seats never resurrect, unmappable native choices pre-filter to fallbacks,
     and mappable native_seat receipts carry structured native_dispatch."""
     _install_fake_claude(tmp_path, monkeypatch)
     from agentnave import provider_health
@@ -8442,24 +8437,19 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
         {
             "version": 1,
             "preset": "split",
-            "enabled_roles": ["explorer", "worker", "worker_frontend"],
+            "enabled_roles": ["explorer", "worker"],
             "worker": {
                 "easy": {"provider": "claude", "model": "general-easy"},
             },
-            "worker_frontend": {
-                "easy": {"provider": "grok", "model": "missing-frontend"},
-                "medium": {"provider": "grok", "model": "missing-frontend-mid"},
-            },
-            "worker_writing": {
-                "easy": {"provider": "grok", "model": "disabled-writing"},
-            },
+            "custom_seats": [
+                _own_seat("s-45ab", "grok", "write", difficulty="easy", model="missing-frontend"),
+                _own_seat("s-9c47", "grok", "write", model="missing-frontend-mid"),
+            ],
         },
     )
     async with Client(mcp) as client:
         # 1. Enabled specialist whose primary is uninstalled falls back to same-difficulty general seat.
-        started = await _start_and_wait(
-            client, cwd=str(tmp_path), seat="worker-frontend-easy", access="write"
-        )
+        started = await _start_and_wait(client, cwd=str(tmp_path), seat="s-45ab", access="write")
         assert started["provider"] == "claude" and started["model"] == "general-easy"
         fb = cast(dict[str, Any], started["seat_fallback"])
         assert fb["fallback_seat"] == "worker-easy"
@@ -8470,21 +8460,25 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
         no_cross = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"prompt": "mid", "seat": "worker-frontend-medium", "access": "write"}],
+                "tasks": [{"prompt": "mid", "seat": "s-9c47", "access": "write"}],
                 "cwd": str(tmp_path),
             },
         )
         assert no_cross.is_error
 
-        # 3. Disabled specialist group never resurrects via fallback_group.
+        # 3. Disabling the general group removes the fallback.
+        path = root / "seats.json"
+        table = json.loads(path.read_text())
+        table["enabled_roles"] = ["explorer"]
+        path.write_text(json.dumps(table))
         disabled = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"prompt": "doc", "seat": "worker-writing-easy", "access": "write"}],
+                "tasks": [{"prompt": "doc", "seat": "s-45ab", "access": "write"}],
                 "cwd": str(tmp_path),
             },
         )
-        assert disabled.is_error and "not enabled" in str(disabled.content)
+        assert disabled.is_error and "general-easy" not in str(disabled.content)
 
     # 4. Unmappable native candidate (Claude pinned [1m]) pre-filters to fallback; mappable native
     #    seat emits structured native_dispatch.

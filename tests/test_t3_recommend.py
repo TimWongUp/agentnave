@@ -435,10 +435,11 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
     assert T3_WRITE_NEXT not in read_payload["next"]
 
     write_payload = await recommend_t3_seats(
-        [T3RecommendTask(task="apply fix", access="write", seat="worker-easy")],
+        [T3RecommendTask(task="apply fix", access="write")],
         doc,
         probe_instance=ok,
     )
+    assert "插画: 生成插画 (image generation)" in recorded[-1][1]["art"]
     assert T3_STAGED_NEXT not in write_payload["next"]
     assert T3_WRITE_NEXT in write_payload["next"]
     assert "t3_worktree_handoff" in T3_WRITE_NEXT

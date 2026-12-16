@@ -4,8 +4,7 @@
   "random_candidates": true,
   "enabled_roles": [
     "explorer",
-    "worker",
-    "worker_frontend"
+    "worker"
   ],
   "seats": [
     {
@@ -39,8 +38,8 @@
       "effort": "high"
     },
     {
-      "id": "worker-frontend-hard",
-      "kind": "worker_frontend",
+      "id": "s-c76e98",
+      "kind": "custom",
       "role": "前端",
       "description": "页面、样式、交互的实现。",
       "access": "write",

@@ -4,7 +4,7 @@
   // style and one T3 seat with up to four candidates; state and saving belong to t3-seats.js.
 
   function t3SeatImageSection({
-    L, el, seatRowItem, candidateBlock, roleMax, maxSeats, count,
+    L, el, imageSeatRow, expanded, render, candidateBlock, primaryModelName, descriptionMax, roleMax, maxSeats, count,
     editRow, setCandidates, addRow, removeRow,
   }) {
     // What keeps the rows from being saved, or null: a row may wait for its model.
@@ -21,46 +21,24 @@
       return null;
     }
 
-    // One named style: its name, its candidate list and its delete button at the row's end.
-    function row(seat, index) {
+    function row(seat) {
       const key = `t3/image/${seat.rid}`;
-      const rowLabel = (text) => text.trim() || L(`生图工位第 ${index + 1} 行`, `Image seats row ${index + 1}`);
-      const name = rowLabel(seat.role);
-      let removeBtn = null;
-      const nameInput = el("input", {
-        type: "text", className: "ds-role", maxlength: String(roleMax), spellcheck: "false", autocorrect: "off",
-        autocapitalize: "off", autocomplete: "off", value: seat.role,
-        "aria-label": L("名称", "Name"), placeholder: L("名称", "Name"), dataset: { focusKey: `${key}/role` },
-        onInput: (e) => {
-          editRow(seat.rid, { role: e.target.value }, false);
-          const nextName = rowLabel(e.target.value);
-          removeBtn?.setAttribute("aria-label", L(`删除${nextName}`, `Delete ${nextName}`));
-        },
-      });
-      const block = candidateBlock(
-        key,
-        el("div", { className: "s-label" }, nameInput),
-        name,
-        seat.candidates || [],
-        (nextList) => setCandidates(seat.rid, nextList),
-        L("未设置", "Not set"),
-        false,
-      );
-      // The add-fallback button goes in before the delete button, which stays in the last column.
-      const main = block.className === "s-wrap" ? block.children[0] : block;
-      removeBtn = el("button", {
-        type: "button", className: "ds-remove", "aria-label": L(`删除${name}`, `Delete ${name}`),
-        dataset: { focusKey: `${key}/remove` }, onClick: () => removeRow(seat.rid),
-      }, L("删除", "Delete"));
-      main.children[1].appendChild(removeBtn);
-      return block;
+      return imageSeatRow({
+        key, seat, roleMax, descriptionMax, summary: primaryModelName(seat),
+        edit: (patch) => editRow(seat.rid, patch, false),
+        remove: () => removeRow(seat.rid),
+        modelRow: () => candidateBlock(
+          key, el("div", { className: "s-label" }, L("模型", "Model")), seat.role,
+          seat.candidates, (next) => setCandidates(seat.rid, next), L("未设置", "Not set"),
+        ),
+      }, expanded, render);
     }
 
     function section(rows) {
       return el("div", { className: "s-group image-seat-list" },
         el("h2", { className: "s-title" }, L("生图", "Image generation")),
         el("div", { className: "s-card seat-rows-card" },
-          ...(rows || []).map((seat, at) => seatRowItem({ inline: true, renderBody: () => [row(seat, at)] })),
+          ...(rows || []).map(row),
           el("div", { className: "s-row" },
             el("button", {
               type: "button", id: "t3-add-image", className: "ds-add-row", disabled: count() >= maxSeats,

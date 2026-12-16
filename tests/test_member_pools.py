@@ -119,9 +119,20 @@ def test_orchestration_hides_task_catalogue_and_resolves_seats_from_clis(
     roles: dict[str, Any] = {
         "version": 1,
         "preset": "split",
-        "enabled_roles": ["explorer", "worker", "worker_writing"],
+        "enabled_roles": ["explorer", "worker"],
         "worker": {"easy": {"provider": "grok", "model": "seat-only"}},
-        "worker_writing": {"hard": {"provider": "pi", "model": "shared"}},
+        "custom_seats": [
+            {
+                "id": "s-abc",
+                "kind": "custom",
+                "role": "写作",
+                "description": "写文章",
+                "access": "write",
+                "difficulty": "hard",
+                "provider": "pi",
+                "model": "shared",
+            }
+        ],
         "explorer": {"easy": {"provider": "pi", "model": "shared"}},
     }
     role_path = tmp_path / "orchestration.json"
@@ -131,9 +142,9 @@ def test_orchestration_hides_task_catalogue_and_resolves_seats_from_clis(
     )
     listed = list_members(frozenset(), host)
     assert listed.orchestration.worker["easy"].available is None
-    assert listed.orchestration.worker_writing["hard"].available is None
-    assert not listed.orchestration.worker_writing.get("easy")
-    native = list_members(frozenset({"pi"}), Host("pi", "env")).orchestration.worker_writing["hard"]
+    assert listed.orchestration.custom_seats["s-abc"].available is None
+    assert set(listed.orchestration.custom_seats) == {"s-abc"}
+    native = list_members(frozenset({"pi"}), Host("pi", "env")).orchestration.custom_seats["s-abc"]
     assert native.native and native.available is None and native.replacement is None
     assert listed.review["review-main"].available is None
     assert all(member.modes == ["discussion"] for member in listed.members)
@@ -220,9 +231,19 @@ async def test_seats_and_meetings_reject_the_cli_pool_without_rebinding(
     roles = {
         "version": 1,
         "preset": "split",
-        "enabled_roles": ["worker", "worker_writing"],
+        "enabled_roles": ["worker"],
         "worker": {"easy": binding},
-        "worker_writing": {"hard": binding},
+        "custom_seats": [
+            {
+                "id": "s-abc",
+                "kind": "custom",
+                "role": "写作",
+                "description": "写文章",
+                "access": "write",
+                "difficulty": "hard",
+                **binding,
+            }
+        ],
         "image_generation": binding,
     }
     write_group_seats(tmp_path / "orchestration.json", roles)
@@ -233,7 +254,7 @@ async def test_seats_and_meetings_reject_the_cli_pool_without_rebinding(
     assert listed.orchestration.image_generation is not None
     for status in (
         listed.orchestration.worker["easy"],
-        listed.orchestration.worker_writing["hard"],
+        listed.orchestration.custom_seats["s-abc"],
         listed.orchestration.image_generation,
         listed.review["review-main"],
     ):
@@ -243,13 +264,13 @@ async def test_seats_and_meetings_reject_the_cli_pool_without_rebinding(
     native = list_members(frozenset({"pi"}), Host("pi", "env")).review["review-main"]
     assert native.native and native.available is False
     native_specialist = list_members(frozenset({"pi"}), Host("pi", "env")).orchestration
-    assert native_specialist.worker_writing["hard"].native
-    assert native_specialist.worker_writing["hard"].available is False
+    assert native_specialist.custom_seats["s-abc"].native
+    assert native_specialist.custom_seats["s-abc"].available is False
     assert native_specialist.image_generation is None
     async with Client(mcp) as client:
         for selector in (
             {"seat": "worker-easy"},
-            {"seat": "worker-writing-hard"},
+            {"seat": "s-abc"},
             {"seat": "image-generator"},
             {"seat": "review-main"},
             {"role": "correctness-reviewer"},

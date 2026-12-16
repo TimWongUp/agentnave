@@ -135,7 +135,6 @@
   // ---- Expandable single-card seat rows ----
 
   function seatRowItem(item, expanded, onToggle) {
-    if (item.inline) return el("div", { className: "seat-row seat-row-inline" }, ...item.renderBody());
     const canExpand = item.enabled !== false;
     const forceOpen = item.expandInvalid !== false;
     const isOpen = canExpand && Boolean((forceOpen && item.invalid) || expanded.has(item.cid));
@@ -204,6 +203,7 @@
     const helpers = {
       setName(text, unset = false) {
         nameEl.textContent = text;
+        removeBtn?.setAttribute("aria-label", L(`删除${text}`, `Delete ${text}`));
         nameEl.className = `seat-row-name${unset ? " is-unset" : ""}`;
       },
       setSummary(text, unset = false) {
@@ -240,14 +240,14 @@
     });
     const name = text("role", role, roleMax, L("名称", "Name"), onRoleInput);
     const duty = text("description", description, descriptionMax, L("一句话职责", "One-line duty"), onDescriptionInput);
-    const accessSelect = el("select", {
+    const accessSelect = onAccessChange && el("select", {
       dataset: { focusKey: `${key}/access` },
       "aria-label": L("读写", "Access"),
       onChange: (e) => onAccessChange(e.target.value),
     }, accessOptions.map(([value, label]) => el("option", { value, selected: value === access }, label)));
     return [
       el("div", { className: "s-row is-sub seat-row-custom" },
-        el("span", { className: "s-label" }, L("名称与读写", "Name & access")),
+        el("span", { className: "s-label" }, accessSelect ? L("名称与读写", "Name & access") : L("名称", "Name")),
         el("div", { className: "s-control" }, name, accessSelect)),
       el("div", { className: "s-row is-sub" },
         el("span", { className: "s-label" }, L("职责", "Duty")),
@@ -255,14 +255,42 @@
     ];
   }
 
+  function imageSeatRow({ key, seat, summary, roleMax, descriptionMax, edit, modelRow, remove }, expanded, render) {
+    const title = seat.role.trim() || L("生图", "Image generation");
+    return seatRowItem({
+      cid: key, focusPrefix: key, name: title, ariaTitle: title, access: L("可写", "Writable"),
+      tip: seat.description.trim() || null, summary: summary || L("未设置", "Not set"), summaryUnset: !summary, onRemove: remove,
+      renderBody: (helpers) => [
+        ...customSeatHeadRows({
+          key, role: seat.role, description: seat.description, roleMax, descriptionMax,
+          onRoleInput: (role) => {
+            edit({ role });
+            helpers.setName(role.trim() || L("生图", "Image generation"));
+          },
+          onDescriptionInput: (description) => edit({ description }),
+        }),
+        modelRow(),
+      ],
+    }, expanded, render);
+  }
+
   function renderCustomSeatSection({ items, expanded, onToggle, addId, addFocusKey, disabled, onAdd }) {
+    const presets = S.seatPresets();
+    const select = el("select", {
+      disabled, dataset: { focusKey: `${addFocusKey}/preset` }, "aria-label": L("预设", "Preset"),
+    }, el("option", { value: "" }, L("空白", "Blank")),
+    ...presets.map((preset, index) => el("option", { value: String(index) }, S.roleName(preset))));
+    const add = () => {
+      const preset = presets[select.value];
+      onAdd(preset && { role: S.roleName(preset), description: preset.scope_zh, access: preset.access });
+    };
     const rows = renderSeatRows(items, { expanded, onToggle, groupClass: "custom-seat-list" });
     return el("div", { className: "s-group custom-seat-list" },
       el("h2", { className: "s-title" }, L("自定义", "Custom")),
       rows ? rows.children[0] : null,
       el("div", { className: "s-card" }, el("div", { className: "s-row" },
-        el("button", {
-          type: "button", id: addId, dataset: { focusKey: addFocusKey }, disabled, onClick: onAdd,
+        select, el("button", {
+          type: "button", id: addId, dataset: { focusKey: addFocusKey }, disabled, onClick: add,
         }, L("添加自定义工位", "Add custom seat")))));
   }
 
@@ -276,6 +304,7 @@
     seatRowItem,
     renderSeatRows,
     customSeatHeadRows,
+    imageSeatRow,
     renderCustomSeatSection,
   });
 }

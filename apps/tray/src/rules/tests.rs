@@ -155,7 +155,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
     let meetings_only_doc = json!({
         "preset": "meetings",
         "lead_only": true,
-        "enabled_roles": ["explorer", "worker", "worker_writing"],
+        "enabled_roles": ["explorer", "worker"],
         "image_generation": {"provider": "codex", "model": "chat"}
     });
     let plain_meetings = format!("{meetings_head}{split_meetings_asked}{meetings_tail}");
@@ -489,41 +489,41 @@ fn a_held_sync_keeps_the_old_block_until_the_service_catches_up() {
 
 #[test]
 fn role_switches_remove_generated_seats_without_losing_bindings_or_custom_text() {
-    let mut document = json!({"preset":"split", "enabled_roles":["worker_writing"],
-        "worker_writing":{"easy":{"provider":"claude","model":"haiku"}},
+    let mut document = json!({"preset":"split", "enabled_roles":["explorer"],
+        "explorer":{"easy":{"provider":"claude","model":"haiku"}},
         "worker":{"hard":{"provider":"codex","model":"gpt"}}});
     let generated = text_of(&document, "split").unwrap();
-    assert!(generated.contains("worker-writing-easy/-hard"));
+    assert!(generated.contains("explorer-easy/-hard"));
     assert!(!generated.contains("`worker-hard`"));
     assert!(!generated.contains("worker-frontend"));
     assert!(!generated.contains("explorer-web"));
-    assert!(generated.contains("同难度专项优先"));
+    assert!(generated.contains("同难度优先自定义"));
     assert!(!generated.contains("-medium"));
     // A bound medium seat changes its group's line only; the custom text drops it with the seat.
-    let line = "- 写作（可写，`worker-writing-easy/-medium/-hard`）：写、改、翻译给人看的文章、文案和报告；代码里的注释和说明归通用执行。";
-    document["worker_writing"]["medium"] = json!({"provider":"codex","model":"gpt"});
+    let line = "`explorer-easy/-medium/-hard`";
+    document["explorer"]["medium"] = json!({"provider":"codex","model":"gpt"});
     let with_medium = text_of(&document, "split").unwrap();
     assert!(with_medium.contains(line));
     assert_eq!(with_medium.replace("/-medium", ""), generated);
     document["custom"] = json!(format!("{with_medium}\n用户正文"));
-    document["worker_writing"]
+    document["explorer"]
         .as_object_mut()
         .unwrap()
         .remove("medium");
     let dropped = text_of(&document, "custom").unwrap();
-    assert!(!dropped.contains("-medium") && dropped.contains("worker-writing-easy/-hard"));
+    assert!(!dropped.contains("-medium") && dropped.contains("explorer-easy/-hard"));
     assert!(dropped.contains("用户正文"));
     document["custom"] = json!(format!(
         "{generated}\n- 本偏好不决定何时评审，用户要求或其规则要求时才评审。评审时有 agentnave-review Skill 就按它定级、选工位，不另派 Explorer；没有时派 Explorer，不交给写这段代码的 Worker，尽量换模型。\n用户自写要求：保留引用来源。"
     ));
     document["enabled_roles"] = json!([]);
     let custom = text_of(&document, "custom").unwrap();
-    assert!(!custom.contains("worker-writing"));
+    assert!(!custom.contains("explorer-easy"));
     assert!(!custom.contains("Explorer"));
     assert!(!custom.contains("Worker"));
     assert!(custom.contains("再不行 boss 评审"));
     assert!(custom.contains("用户自写要求：保留引用来源。"));
-    assert_eq!(document["worker_writing"]["easy"]["model"], "haiku");
+    assert_eq!(document["explorer"]["easy"]["model"], "haiku");
     document["image_generation"] = json!({"provider":"codex","model":"chat"});
     assert!(
         text_of(&document, "custom")
@@ -1652,7 +1652,7 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
                 .unwrap(),
             catalog::section("dispatch_split")
                 .lines()
-                .find(|line| line.contains("同难度专项优先"))
+                .find(|line| line.contains("同难度优先自定义"))
                 .unwrap(),
             catalog::section("t3_entry").trim_start(),
             catalog::section("t3_pick_decision").trim_start(),

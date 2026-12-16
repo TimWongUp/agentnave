@@ -105,7 +105,7 @@ pub fn review_slots(document: &mut Value) {
 }
 
 pub fn orchestration(document: &mut Value) {
-    for group in crate::orchestration_roles::groups() {
+    for group in crate::orchestration_roles::legacy_groups() {
         if let Some(seats) = document.get_mut(group) {
             seat_map(seats);
         }

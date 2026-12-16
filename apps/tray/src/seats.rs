@@ -195,7 +195,7 @@ pub fn exists(root: &Path) -> bool {
     fs::symlink_metadata(root.join(FILE)).is_ok()
 }
 
-fn read_file(root: &Path) -> Result<Option<Value>, String> {
+fn read_file(root: &Path, preview: bool) -> Result<Option<Value>, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -203,6 +203,9 @@ fn read_file(root: &Path) -> Result<Option<Value>, String> {
     };
     let mut document =
         serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
+    if preview {
+        convert_groups(&mut document, false);
+    }
     crate::retired_providers::seats(&mut document);
     validate(&document).map_err(|error| format!("{FILE} 格式错误：{error}"))?;
     Ok(Some(document))
@@ -211,7 +214,11 @@ fn read_file(root: &Path) -> Result<Option<Value>, String> {
 /// The saved table, or a new user's while there is none (a preview build that never wrote it, or
 /// a start-up that could not).
 pub fn read(root: &Path) -> Result<Value, String> {
-    Ok(read_file(root)?.unwrap_or_else(new_user))
+    read_as(root, crate::PREVIEW)
+}
+
+pub(crate) fn read_as(root: &Path, preview: bool) -> Result<Value, String> {
+    Ok(read_file(root, preview)?.unwrap_or_else(new_user))
 }
 
 pub fn save(root: &Path, document: &Value) -> Result<(), String> {
@@ -255,7 +262,7 @@ pub(crate) fn rules_view(orchestration: &Value, seats: &Value) -> Value {
     let Some(top) = document.as_object_mut() else {
         return document;
     };
-    for group in roles::groups() {
+    for group in roles::legacy_groups() {
         top.remove(group);
     }
     top.remove("image_generation");
@@ -334,6 +341,80 @@ fn migrate(root: &Path) -> Result<(), String> {
     save(root, &new_user())
 }
 
+fn old_group(kind: &Value) -> Option<&'static Value> {
+    let kind = kind.as_str()?;
+    roles::presets().iter().find(|entry| entry["group"] == kind)
+}
+
+/// Keep the original JSON, including every candidate and its options. Only the old group
+/// discriminator and generated group ids change. T3 already uses random ids in normal use.
+pub(crate) fn convert_groups(document: &mut Value, t3: bool) -> bool {
+    let mut changed = false;
+    if !t3
+        && let Some(enabled) = document
+            .get_mut("enabled_roles")
+            .and_then(Value::as_array_mut)
+    {
+        let before = enabled.len();
+        enabled.retain(|kind| old_group(kind).is_none());
+        changed = before != enabled.len();
+    }
+    for seat in document
+        .get_mut("seats")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let Some(entry) = old_group(&seat["kind"]) else {
+            continue;
+        };
+        let prefix = entry["seat_prefix"].as_str().expect("legacy seat prefix");
+        if roles::DIFFICULTIES
+            .iter()
+            .any(|level| seat["id"] == format!("{prefix}-{level}"))
+        {
+            // A random key per process keeps repeated preview reads stable without writing ids.
+            use std::hash::{BuildHasher, RandomState};
+            use std::sync::LazyLock;
+            static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+            let random = KEY.hash_one(&seat["id"]);
+            let tag = if t3 { "t3" } else { "s" };
+            seat["id"] = json!(format!("{tag}-{random:016x}"));
+        }
+        seat["kind"] = json!(CUSTOM_KIND);
+        changed = true;
+    }
+    changed
+}
+
+fn migrate_groups(root: &Path) -> Result<(), String> {
+    use crate::data_files::read_to_migrate;
+    let mut tables = [
+        (FILE, read_to_migrate(root, FILE)?),
+        (
+            crate::t3_seats::FILE,
+            read_to_migrate(root, crate::t3_seats::FILE)?,
+        ),
+    ];
+    for (file, table) in &mut tables {
+        let Some(document) = table else { continue };
+        let t3 = *file == crate::t3_seats::FILE;
+        if !convert_groups(document, t3) {
+            *table = None;
+        } else if t3 {
+            crate::t3_seats::validate(document)?;
+        } else {
+            validate(document)?;
+        }
+    }
+    for (file, table) in tables {
+        if let Some(document) = table {
+            write_atomic(root, file, &document)?;
+        }
+    }
+    Ok(())
+}
+
 /// Run once at start-up, before any rules are written; a preview build only reads what this would
 /// write.
 pub fn prepare(root: &Path) {
@@ -341,7 +422,14 @@ pub fn prepare(root: &Path) {
 }
 
 pub(crate) fn prepare_as(root: &Path, preview: bool) {
-    if preview || exists(root) {
+    if preview {
+        return;
+    }
+    if let Err(error) = migrate_groups(root) {
+        eprintln!("无法转换专项工位：{error}");
+        return;
+    }
+    if exists(root) {
         return;
     }
     if let Err(error) = migrate(root) {

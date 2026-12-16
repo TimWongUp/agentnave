@@ -192,7 +192,7 @@ fn the_rules_follow_whoever_picks_the_seats_once_the_table_is_saved() {
     let first = block();
     assert!(first.contains(&boss_line), "{first}");
     assert!(!first.contains(&decision_line));
-    assert!(first.contains("`worker-frontend-easy/-hard`"));
+    assert!(!first.contains("worker-frontend"));
     // The decision model picks: its sentence, no group directory, no image line.
     let mut picked = table("decision", vec![worker_hard(), seat()]);
     picked["seats"].as_array_mut().unwrap().push(
@@ -216,6 +216,16 @@ fn the_rules_follow_whoever_picks_the_seats_once_the_table_is_saved() {
     assert!(!boss.contains("s-1a2b3c"));
     // The orchestration page's presets follow the table too.
     let (_, state) = get(&reader, "/app/orchestration");
+    assert_eq!(state["roles"].as_array().unwrap().len(), 2);
+    let presets = state["seat_presets"].as_array().unwrap();
+    assert_eq!(presets.len(), 6);
+    assert!(
+        presets
+            .iter()
+            .any(|preset| preset["name_en"] == "Hands-on testing"
+                && preset["name_zh"] == "实机测试"
+                && preset["access"] == "write")
+    );
     assert_eq!(state["presets"]["picker"], "boss");
     assert!(
         state["presets"]["split"]

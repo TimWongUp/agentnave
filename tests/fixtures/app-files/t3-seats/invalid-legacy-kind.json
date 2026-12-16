@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "seats": [
+    {
+      "id": "t3-e854eb",
+      "kind": "worker_writing",
+      "role": "写作",
+      "description": "写文章",
+      "access": "write",
+      "difficulty": "easy",
+      "candidates": [
+        {
+          "instance": "codex",
+          "model": "o3"
+        }
+      ]
+    }
+  ]
+}

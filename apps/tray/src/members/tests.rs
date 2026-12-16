@@ -464,13 +464,13 @@ fn orchestration_role_switches_keep_every_group_and_refuse_bad_lists() {
     assert_eq!(validate_orchestration(&document), Ok(()));
 
     let enabled = crate::orchestration_roles::enabled_groups;
-    let legacy = ["explorer", "worker", "worker_frontend"];
+    let legacy = ["explorer", "worker"];
     assert_eq!(enabled(&json!({})).unwrap(), legacy);
     assert_eq!(enabled(&json!({"enabled_roles": null})).unwrap(), legacy);
     assert!(enabled(&document).unwrap().is_empty());
     assert_eq!(
-        enabled(&json!({"enabled_roles": ["worker_documents", "explorer"]})).unwrap(),
-        ["explorer", "worker_documents"]
+        enabled(&json!({"enabled_roles": ["worker", "explorer"]})).unwrap(),
+        ["explorer", "worker"]
     );
 
     for bad in [

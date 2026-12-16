@@ -293,13 +293,20 @@ pub fn normalize(document: &mut Value) {
 
 /// None while the file is missing, which means T3 orchestration has not been configured yet.
 pub fn read(root: &Path) -> Result<Option<Value>, String> {
+    read_as(root, crate::PREVIEW)
+}
+
+pub(crate) fn read_as(root: &Path, preview: bool) -> Result<Option<Value>, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
     };
-    let document =
+    let mut document =
         serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
+    if preview {
+        crate::seats::convert_groups(&mut document, true);
+    }
     validate(&document).map_err(|error| format!("{FILE} 格式错误：{error}"))?;
     Ok(Some(document))
 }

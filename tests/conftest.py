@@ -459,7 +459,7 @@ def write_group_seats(path: Path, config: dict[str, Any]) -> None:
     from agentnave.orchestration_roles import role_catalog
 
     host = config.copy()
-    cards: list[dict[str, Any]] = []
+    cards: list[dict[str, Any]] = list(host.pop("custom_seats", []))
     catalog: dict[str, Any] = {"version": 1, "seats": cards}
     if (enabled := host.pop("enabled_roles", None)) is not None:
         catalog["enabled_roles"] = enabled

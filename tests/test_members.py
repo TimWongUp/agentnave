@@ -89,7 +89,7 @@ def _installed_cli(_adapter: AdapterHooks) -> bool:
 
 def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     catalog = role_catalog()
-    assert len(catalog) == 7
+    assert len(catalog) == 2
     assert {role.group for role in catalog} == set(get_args(OrchestrationGroup.__value__))
     assert {
         f"{role.seat_prefix}-{difficulty}"
@@ -244,11 +244,7 @@ def test_role_switch_defaults_hide_fields_and_preserve_bindings(
     }
     path = tmp_path / "orchestration.json"
     write_group_seats(path, raw)
-    expected: set[str] = (
-        {"explorer", "worker", "worker_frontend"}
-        if switches.get("enabled_roles") is None
-        else set()
-    )
+    expected: set[str] = {"explorer", "worker"} if switches.get("enabled_roles") is None else set()
     host = Host("codex", "env")
     status = list_members(frozenset(), host).orchestration.model_dump()
     assert {role.group for role in role_catalog() if role.group in status} == expected
@@ -271,7 +267,7 @@ def test_disabled_orchestration_hides_seats_and_does_not_apply_defaults(
         "preset": "off",
         "explorer": {"easy": seat},
         "worker": {"hard": seat},
-        "worker_frontend": {"hard": seat},
+        "custom_seats": [_custom_seat("s-ui", "claude", "write", difficulty="hard")],
         "image_generation": seat,
     }
 
@@ -284,7 +280,7 @@ def test_disabled_orchestration_hides_seats_and_does_not_apply_defaults(
         assert (status.image_generation is not None) is (enabled and host.provider != "claude")
         assert (role_seat("explorer-easy", host) is not None) is enabled
         assert (role_seat("worker-hard", host) is not None) is enabled
-        assert (role_seat("worker-frontend-hard", host) is not None) is enabled
+        assert (role_seat("s-ui", host) is not None) is enabled
         assert (role_seat("image-generator", host) is not None) is (
             enabled and host.provider != "claude"
         )
@@ -338,16 +334,20 @@ def test_interface_seat_never_borrows_the_worker_seat(
         "version": 1,
         "preset": "split",
         "worker": {"hard": general},
-        "worker_frontend": {"easy": interface},
+        "custom_seats": [
+            _custom_seat(
+                "s-ui", "antigravity", "write", difficulty="easy", model=interface["model"]
+            )
+        ],
     }
     write_group_seats(tmp_path / "orchestration.json", document)
     host = Host("claude", "env")
     status = list_members(frozenset(), host).orchestration
     assert set(status.worker) == {"hard"}
-    assert set(status.worker_frontend) == {"easy"}
-    assert status.worker_frontend["easy"].model == "interface"
+    assert set(status.custom_seats) == {"s-ui"}
+    assert status.custom_seats["s-ui"].model == "interface"
     assert role_seat("worker-frontend-hard", host) is None
-    assert cast(ReviewSeat, role_seat("worker-frontend-easy", host)).model == "interface"
+    assert cast(ReviewSeat, role_seat("s-ui", host)).model == "interface"
     assert role_seat("worker-easy", host) is None
     assert status.image_generation is None
     assert role_seat("image-generator", host) is None
@@ -1135,7 +1135,9 @@ def test_missing_clis_mark_members_and_seats_without_replacing_native_seats(
             "preset": "split",
             "explorer": {"easy": unlisted, "hard": native},
             "worker": {"hard": shared},
-            "worker_frontend": {"easy": shared},
+            "custom_seats": [
+                _custom_seat("s-ui", shared["provider"], "write", model=shared["model"])
+            ],
             "image_generation": shared,
         },
     )
@@ -1149,7 +1151,7 @@ def test_missing_clis_mark_members_and_seats_without_replacing_native_seats(
         result.review["review-verify"],
         result.orchestration.explorer["easy"],
         result.orchestration.worker["hard"],
-        result.orchestration.worker_frontend["easy"],
+        result.orchestration.custom_seats["s-ui"],
         cast(ReviewSeatStatus, result.orchestration.image_generation),
     ]
     for seat in unavailable:

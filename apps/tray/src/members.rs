@@ -444,7 +444,7 @@ pub fn normalize_orchestration(document: &mut Value) -> Result<(), String> {
 /// keeps them as they are and takes its seats from seats.json (ADR-0155).
 pub fn validate_orchestration(document: &Value) -> Result<(), String> {
     let top = object(document, ORCHESTRATION_FILE)?;
-    let groups = crate::orchestration_roles::groups();
+    let groups = crate::orchestration_roles::legacy_groups();
     let mut fields = vec![
         "version",
         "preset",
@@ -495,7 +495,7 @@ pub fn validate_orchestration(document: &Value) -> Result<(), String> {
     {
         return Err("host_cli 的值必须为 subagent、launch 或 skip".into());
     }
-    crate::orchestration_roles::enabled_groups(document)?;
+    crate::orchestration_roles::checked_groups(document, groups.clone())?;
     for role in groups {
         let Some(seats) = top.get(role) else { continue };
         for (difficulty, seat) in object(seats, role)? {

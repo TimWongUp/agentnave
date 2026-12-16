@@ -1,8 +1,8 @@
 "use strict";
 {
   // Settings -> 编排 -> T3 Code (ADR-0121): the bosses T3 orchestration is on for, the T3 dispatch
-  // switch (following the active orchestration preset) and T3 task seats laid out in the same four
-  // sections as AgentNave seats (通用 -> 专项 -> 自定义 -> 生图). Who picks a seat and random picks
+  // switch (following the active orchestration preset) and T3 task seats laid out in the same three
+  // sections as AgentNave seats (通用 -> 自定义 -> 生图). Who picks a seat and random picks
   // within a tier follow the seat table's switches (ADR-0155); a random_candidates the file was
   // saved with is kept as it is. The T3 review roles sit on Settings -> 评审规则. All saved to
   // t3-seats.json from the shared save bar; never writes T3 Code's own files.
@@ -89,7 +89,6 @@
         images.push({
           rid: `t3r${++rowCount}`,
           role: seat.role,
-          loadedRole: seat.role.trim(),
           description: seat.description,
           id: seat.id,
           candidates: (seat.candidates || []).map(cloneCandidate),
@@ -160,7 +159,7 @@
         id: row.id,
         kind: IMAGE,
         role,
-        description: role === row.loadedRole ? row.description || role : role,
+        description: row.description.trim() || role,
         access: "write",
         candidates: (row.candidates || []).map(cloneCandidate),
       };
@@ -226,6 +225,7 @@
   const canonImageRow = (row) => ({
     id: row.id,
     role: (row.role || "").trim(),
+    description: row.description.trim(),
     candidates: (row.candidates || []).map(canonCandidate),
   });
   const canonState = (state) => ({
@@ -301,7 +301,7 @@
   }
 
   const blankImageRow = (taken, fields = {}) => ({
-    rid: `t3r${++rowCount}`, role: "", loadedRole: "", description: "", id: freshId(taken), candidates: [], ...fields,
+    rid: `t3r${++rowCount}`, role: "", description: "", id: freshId(taken), candidates: [], ...fields,
   });
   function newCard(kind) {
     const group = catalogEntry(kind);
@@ -315,7 +315,7 @@
     };
   }
 
-  function addCard(kind = CUSTOM) {
+  function addCard(kind = CUSTOM, preset) {
     if (locked()) return;
     if (kind === IMAGE) {
       addImageRow();
@@ -323,7 +323,7 @@
     }
     if (kind !== CUSTOM && !catalogEntry(kind)) return;
     if (kind !== CUSTOM && shownState().cards.some((card) => card.kind === kind)) return;
-    const card = newCard(kind);
+    const card = { ...newCard(kind), ...preset };
     if (kind === CUSTOM) expanded.add(card.cid);
     mutate((state) => { state.cards.push(card); });
   }
@@ -399,7 +399,9 @@
 
   function addImageRow() {
     mutate((state) => {
-      state.images.push(blankImageRow(takenIds(state)));
+      const row = blankImageRow(takenIds(state));
+      expanded.add(`t3/image/${row.rid}`);
+      state.images.push(row);
     });
   }
 
@@ -418,7 +420,7 @@
 
   // The image section is drawn in t3-seats-image.js, which this file feeds from its state.
   const imageSection = window.AgentNaveT3SeatsImage({
-    L, el, seatRowItem: S.seatRowItem, candidateBlock, roleMax: ROLE_MAX, maxSeats: MAX_SEATS,
+    L, el, imageSeatRow: S.imageSeatRow, expanded, render, candidateBlock, primaryModelName, descriptionMax: DESCRIPTION_MAX, roleMax: ROLE_MAX, maxSeats: MAX_SEATS,
     count: () => toSeats(shownState()).length,
     editRow: editImageRow, setCandidates: setRowCandidates, addRow: addImageRow, removeRow: removeImageRow,
   });
@@ -833,7 +835,7 @@
       addId: "t3-add-custom",
       addFocusKey: "t3/add-custom",
       disabled: toSeats(state).length >= MAX_SEATS,
-      onAdd: () => addCard(CUSTOM),
+      onAdd: (preset) => addCard(CUSTOM, preset),
     });
   }
 
