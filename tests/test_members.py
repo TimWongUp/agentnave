@@ -1607,6 +1607,10 @@ def test_a_card_is_the_seats_of_one_kind_and_role_one_per_difficulty() -> None:
     file(seat("a", **custom, role="x"), seat("b", **custom, role="y", access="write"))
     with pytest.raises(ValidationError, match="kind must be"):
         file(seat("a", kind="gardening"))
+    with pytest.raises(
+        ValidationError, match="older specialty group.*change their kind to 'custom'"
+    ):
+        file(seat("worker-writing-easy", kind="worker_writing"))
     bad_fields: list[dict[str, Any]] = [
         {"description": " "},
         {"description": "x" * 201},

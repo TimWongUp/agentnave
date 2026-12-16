@@ -97,6 +97,15 @@ def role_catalog() -> tuple[CatalogRole, ...]:
     )
 
 
+@cache
+def legacy_groups() -> frozenset[str]:
+    """The specialty groups older versions saved as seat kinds; they are custom card presets now."""
+    presets = TypeAdapter(tuple[dict[str, str], ...]).validate_json(
+        Path(__file__).with_name("seat_presets.json").read_bytes()
+    )
+    return frozenset(preset["group"] for preset in presets if "group" in preset)
+
+
 def seat_role(name: str) -> CatalogRole | None:
     prefix, separator, difficulty = name.rpartition("-")
     if not separator or difficulty not in ("easy", "medium", "hard"):
@@ -202,6 +211,12 @@ class SeatMetadata(StrictModel):
     @field_validator("kind")
     @classmethod
     def known_kind(cls, kind: str) -> str:
+        if kind in legacy_groups():
+            raise ValueError(
+                f"kind {kind!r} is an older specialty group: opening the new AgentNave App once "
+                f"turns these seats into custom seats; without the App, change their kind to "
+                f"{CUSTOM_KIND!r}"
+            )
         if kind not in (CUSTOM_KIND, IMAGE_KIND, *(role.group for role in role_catalog())):
             raise ValueError(
                 f"kind must be {CUSTOM_KIND!r}, {IMAGE_KIND!r} or a group of the role catalog"
