@@ -30,7 +30,7 @@
   let reviewDraft = null; // Edited T3 review slots (saved in review-slots.json); null while identical to S.t3ReviewSeats.
   let cardCount = 0;
   let rowCount = 0;
-  const expanded = new Set(); // Expanded custom card cids, kept in memory across re-renders.
+  const expanded = new Set(); // Expanded custom card IDs and fixed groups, kept in memory.
 
   const catalogEntry = (kind) => S.roleCatalog().find((entry) => entry.group === kind);
   const reviewSlots = () => S.reviewSlots?.() || S.reviewSlotsMeta || [];
@@ -418,7 +418,7 @@
 
   // The image section is drawn in t3-seats-image.js, which this file feeds from its state.
   const imageSection = window.AgentNaveT3SeatsImage({
-    L, el, candidateBlock, roleMax: ROLE_MAX, maxSeats: MAX_SEATS,
+    L, el, seatRowItem: S.seatRowItem, candidateBlock, roleMax: ROLE_MAX, maxSeats: MAX_SEATS,
     count: () => toSeats(shownState()).length,
     editRow: editImageRow, setCandidates: setRowCandidates, addRow: addImageRow, removeRow: removeImageRow,
   });
@@ -746,24 +746,31 @@
     return S.summarizeCardHealth?.(groups) || null;
   }
 
-  function groupRoleRows(entry, state) {
+  function groupRoleDescriptor(entry, state) {
     const { group } = entry;
     const name = S.roleName(entry);
-    const card = state.cards.find((one) => one.kind === group) || null;
-    const on = Boolean(card);
-    const tierRows = !card ? [] : DIFFICULTIES.map(([level, label]) => candidateBlock(
-      `t3/${group}/${level}`,
-      el("span", { className: "s-label" }, label),
-      `${name} · ${label}`,
-      card.seats[level]?.candidates || [],
-      (nextList) => setTierCandidates(card.cid, level, nextList),
-      L("未设置", "Not set"),
-      true,
-    ));
-    return [
-      S.switchRow(`t3/${group}/enabled`, on, (checked) => setGroupEnabled(group, checked), S.roleHeaderLabel(entry)),
-      ...tierRows,
-    ];
+    const active = state.cards.find((one) => one.kind === group);
+    const card = active || parked.get(group);
+    const key = `t3/${group}`;
+    const summary = S.summarizeTiers(DIFFICULTIES.map(([level, label]) =>
+      [label, primaryModelName(card?.seats[level])]), true);
+    return {
+      cid: key, focusPrefix: key, name, access: accessName(entry.access),
+      summary: summary.text,
+      status: active ? cardStatus(active) : null,
+      enabled: Boolean(active),
+      invalid: Boolean(active && (!Object.keys(active.seats).length || Object.values(active.seats).some(hasBlank))),
+      onEnable: (checked) => setGroupEnabled(group, checked),
+      renderBody: () => DIFFICULTIES.map(([level, label]) => candidateBlock(
+        `${key}/${level}`,
+        el("span", { className: "s-label" }, label),
+        `${name} · ${label}`,
+        card.seats[level]?.candidates || [],
+        (nextList) => setTierCandidates(card.cid, level, nextList),
+        L("未设置", "Not set"),
+        true,
+      )),
+    };
   }
 
   function customHeadRows(card, key, helpers) {
@@ -948,7 +955,7 @@
             onChange: (e) => mutate((next) => { next.enabled = e.target.checked; }),
           }))));
     const roleSections = S.roleCatalog().length
-      ? S.renderRoleSections((entry) => groupRoleRows(entry, state))
+      ? S.renderRoleSections((entry) => groupRoleDescriptor(entry, state), expanded, render)
       : [];
     const customGroup = customSection(state);
     const imageGroup = imageSection.section(state.images);

@@ -4,7 +4,7 @@
   // style and one T3 seat with up to four candidates; state and saving belong to t3-seats.js.
 
   function t3SeatImageSection({
-    L, el, candidateBlock, roleMax, maxSeats, count,
+    L, el, seatRowItem, candidateBlock, roleMax, maxSeats, count,
     editRow, setCandidates, addRow, removeRow,
   }) {
     // What keeps the rows from being saved, or null: a row may wait for its model.
@@ -59,8 +59,8 @@
     function section(rows) {
       return el("div", { className: "s-group image-seat-list" },
         el("h2", { className: "s-title" }, L("生图", "Image generation")),
-        el("div", { className: "s-card" },
-          ...(rows || []).map((seat, at) => row(seat, at)),
+        el("div", { className: "s-card seat-rows-card" },
+          ...(rows || []).map((seat, at) => seatRowItem({ inline: true, renderBody: () => [row(seat, at)] })),
           el("div", { className: "s-row" },
             el("button", {
               type: "button", id: "t3-add-image", className: "ds-add-row", disabled: count() >= maxSeats,

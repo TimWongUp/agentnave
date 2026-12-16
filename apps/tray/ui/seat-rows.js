@@ -80,11 +80,18 @@
 
   // ---- Summary helpers ----
 
-  function summarizeTiers(entries) {
+  function summarizeTiers(entries, showUnset = false) {
+    const unset = L("未设置", "Not set");
+    if (showUnset) {
+      return {
+        text: entries.map(([label, model]) => `${label} ${model || unset}`).join(" · "),
+        unset: entries.every(([, model]) => !model),
+      };
+    }
     const parts = entries.filter(([, model]) => Boolean(model)).map(([label, model]) => `${label} ${model}`);
     return parts.length
       ? { text: parts.join(" · "), unset: false }
-      : { text: L("未设置", "Not set"), unset: true };
+      : { text: unset, unset: true };
   }
 
   function summarizeNames(names) {
@@ -128,9 +135,12 @@
   // ---- Expandable single-card seat rows ----
 
   function seatRowItem(item, expanded, onToggle) {
-    const isOpen = Boolean(item.invalid || expanded.has(item.cid));
+    if (item.inline) return el("div", { className: "seat-row seat-row-inline" }, ...item.renderBody());
+    const canExpand = item.enabled !== false;
+    const forceOpen = item.expandInvalid !== false;
+    const isOpen = canExpand && Boolean((forceOpen && item.invalid) || expanded.has(item.cid));
     const toggle = () => {
-      if (item.isInvalid ? item.isInvalid() : item.invalid) return;
+      if (!canExpand || (forceOpen && (item.isInvalid ? item.isInvalid() : item.invalid))) return;
       if (expanded.has(item.cid)) expanded.delete(item.cid);
       else expanded.add(item.cid);
       onToggle(item.cid, expanded.has(item.cid));
@@ -140,13 +150,14 @@
     const toggleBtn = el("button", {
       type: "button",
       className: "seat-row-toggle",
+      disabled: !canExpand,
       "aria-expanded": String(isOpen),
       dataset: { focusKey: `${item.focusPrefix}/toggle` },
       onClick: toggle,
     }, el("span", { className: "seat-row-chevron", "aria-hidden": "true" }), nameEl);
 
     const summaryEl = el("span", {
-      className: `seat-row-summary${item.summaryUnset ? " is-unset" : ""}`,
+      className: `seat-row-summary${item.summaryUnset || (!forceOpen && item.invalid) ? " is-unset" : ""}`,
       title: item.summary,
     }, item.summary);
     const statusEl = item.status ? el("span", {
@@ -164,8 +175,20 @@
       onClick: item.onRemove,
     }, L("删除", "Delete"));
 
+    const enableSwitch = item.onEnable ? el("input", {
+      type: "checkbox", className: "switch-input seat-row-switch", checked: item.enabled,
+      "aria-label": L(`启用${item.name}`, `Enable ${item.name}`),
+      dataset: { focusKey: `${item.focusPrefix}/enabled` },
+      onChange: (e) => {
+        const checked = e.target.checked;
+        if (checked) expanded.add(item.cid);
+        else expanded.delete(item.cid);
+        item.onEnable(checked);
+      },
+    }) : null;
+
     const head = el("div", {
-      className: "seat-row-head",
+      className: `seat-row-head${canExpand ? "" : " is-disabled"}`,
       onClick: (e) => {
         if (e?.target?.closest?.("button, .setting-tip, input, select, a")) return;
         toggle();
@@ -176,7 +199,7 @@
       el("span", { className: "seat-row-access" }, item.access),
       summaryEl,
       statusEl),
-    removeBtn);
+    enableSwitch || removeBtn);
 
     const helpers = {
       setName(text, unset = false) {
@@ -250,6 +273,7 @@
     summarizeTiers,
     summarizeNames,
     summarizeCardHealth,
+    seatRowItem,
     renderSeatRows,
     customSeatHeadRows,
     renderCustomSeatSection,

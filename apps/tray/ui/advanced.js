@@ -35,6 +35,7 @@
   let orchestrationView = "off"; // The mode being looked at; looking changes nothing.
   let ruleOpenError = null; // { path, message }: why a rules file did not open, shown on its row.
   let customTouched = false; // Typed into the editor, so its text is saved even with no boss on it yet.
+  const expandedRoles = new Set();
   let splitOpened = new Set(); // Specialists the user split by difficulty while both seats are still the same.
   const orchestrationShown = () => orchestrationDraft || orchestration?.document;
   // The groups and the image seat as the seat table holds them, in the shape the role rows edit.
@@ -459,38 +460,47 @@
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
 
-  const roleHeaderLabel = (entry) => [roleName(entry), el("span", { className: "badge badge-muted" }, ROLE_ACCESS[entry.access])];
-
-  // A role's switch, and its seats while on; turned off, they stay saved out of sight. A specialist
-  // shows one seat for both difficulties until it is split.
-  function roleRows(entry, doc) {
+  function roleDescriptor(entry, doc) {
     const { group } = entry;
     const name = roleName(entry);
     const on = enabledGroups(doc).includes(group);
     const general = isGeneral(entry);
     const split = general || seatsSplit(doc, group);
-    const seats = !on ? [] : split
-      ? DIFFICULTIES.map(([difficulty, level]) => seatRow(`${group}/${difficulty}`, level, `${name} · ${level}`,
-        orchestrationSeat(doc, group, difficulty), (next) => setOrchestrationSeat(group, difficulty, next), SEAT_UNSET, "task", true))
-      : [seatRow(`${group}/both`, AN.L("简单 · 困难", "Easy · Hard"), name,
-        doc[group]?.hard ?? doc[group]?.easy, (next) => setSharedSeat(group, next), SEAT_UNSET, "task", true)];
-    return [
-      switchRow(`${group}/enabled`, on, (checked) => setRoleEnabled(group, checked), roleHeaderLabel(entry)),
-      ...(on && !general ? [switchRow(`${group}/split`, split, (checked) => setRoleSplit(group, checked), AN.L("区分难度", "By difficulty"),
-        AN.L("关闭时这个专项各档共用一个模型；打开后简单、困难各选一个，中等可选。", "Off: every level of this specialist shares one model. On: pick one each for easy and hard; medium is optional."), true)] : []),
-      ...seats];
+    const tiers = DIFFICULTIES.map(([difficulty, label]) => [label, orchestrationSeat(doc, group, difficulty)]);
+    const summary = S.summarizeTiers(tiers.map(([label, seat]) =>
+      [label, seat?.model && (AN.modelName ? AN.modelName(seat.model) : seat.model)]), true);
+    const status = on ? S.summarizeCardHealth(tiers.map(([label, seat]) => {
+      const picks = seat ? [seat, ...(seat.fallbacks || [])] : [];
+      return { label, total: picks.length, broken: picks.filter((pick) => seatPickIssue(pick)).length };
+    })) : null;
+    return {
+      cid: group, focusPrefix: group, name, access: ROLE_ACCESS[entry.access],
+      summary: summary.text, status,
+      enabled: on, invalid: on && summary.unset,
+      onEnable: (checked) => setRoleEnabled(group, checked),
+      renderBody: () => [
+        !general ? switchRow(`${group}/split`, split, (checked) => setRoleSplit(group, checked), AN.L("区分难度", "By difficulty"),
+          AN.L("关闭时这个专项各档共用一个模型；打开后简单、困难各选一个，中等可选。", "Off: every level of this specialist shares one model. On: pick one each for easy and hard; medium is optional."), true) : null,
+        ...(split
+          ? DIFFICULTIES.map(([difficulty, level]) => seatRow(`${group}/${difficulty}`, level, `${name} · ${level}`,
+            orchestrationSeat(doc, group, difficulty), (next) => setOrchestrationSeat(group, difficulty, next), SEAT_UNSET, "task", true))
+          : [seatRow(`${group}/both`, AN.L("简单 · 困难", "Easy · Hard"), name,
+            doc[group]?.hard ?? doc[group]?.easy, (next) => setSharedSeat(group, next), SEAT_UNSET, "task", true)]),
+      ],
+    };
   }
 
-  // General roles, then the specialists, each under its own heading.
-  function renderRoleSections(renderEntry) {
+  function renderRoleSections(describe, expanded, onToggle) {
     const section = (title, entries) => el("div", { className: "s-group" },
-      el("h2", { className: "s-title" }, title), el("div", { className: "s-card" }, ...entries.map((entry) => el("div", { className: "s-wrap" }, ...renderEntry(entry)))));
+      el("h2", { className: "s-title" }, title),
+      el("div", { className: "s-card seat-rows-card" },
+        ...entries.map((entry) => S.seatRowItem({ ...describe(entry), expandInvalid: false }, expanded, onToggle))));
     return [
       section(AN.L("通用", "General"), roleCatalog().filter(isGeneral)),
       section(AN.L("专项", "Specialist"), roleCatalog().filter((entry) => !isGeneral(entry))),
     ];
   }
-  const roleSections = (doc) => renderRoleSections((entry) => roleRows(entry, doc));
+  const roleSections = (doc) => renderRoleSections((entry) => roleDescriptor(entry, doc), expandedRoles, renderOrchestration);
 
   function renderOrchestration() {
     const editor = $("custom-text");
@@ -528,11 +538,14 @@
       roles.replaceChildren(...table.filter(Boolean),
         ...(preset === "meetings" ? [] : [el("div", { className: "s-group image-seat-list" },
           el("h2", { className: "s-title" }, AN.L("生图", "Image generation")),
-          el("div", { className: "s-card" }, seatBlock(el("div", { className: "s-row" },
-            el("span", { className: "s-label" }, name,
-              settingTip(AN.L("这里选的是和 CLI 对话的模型；图片由那个 CLI 调用它自己能用的生图服务来出。", "This picks the model you talk to in the CLI; the image itself comes from whatever image service that CLI can call."))),
-            el("div", { className: "s-seat" }, ...seatSelects(`${role}/${difficulty}`, name, view[role], setImage, SEAT_UNSET, AN.L("生图的对话模型", "Chat model for image generation")))),
-          `${role}/${difficulty}`, name, view[role], setImage)))]));
+          el("div", { className: "s-card seat-rows-card" }, S.seatRowItem({
+            inline: true,
+            renderBody: () => [seatBlock(el("div", { className: "s-row" },
+              el("span", { className: "s-label" }, name,
+                settingTip(AN.L("这里选的是和 CLI 对话的模型；图片由那个 CLI 调用它自己能用的生图服务来出。", "This picks the model you talk to in the CLI; the image itself comes from whatever image service that CLI can call."))),
+              el("div", { className: "s-seat" }, ...seatSelects(`${role}/${difficulty}`, name, view[role], setImage, SEAT_UNSET, AN.L("生图的对话模型", "Chat model for image generation")))),
+            `${role}/${difficulty}`, name, view[role], setImage)],
+          })))]));
       if (focusKey) roles.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
     } else roles.replaceChildren();
     renderRuleFiles();
@@ -973,6 +986,7 @@
     splitOpened = new Set();
     $("custom-text").value = orchestration?.document.custom ?? "";
     if (orchestration) orchestrationView = savedView();
+    expandedRoles.clear();
     window.AgentNaveSkills?.discard();
     seatsModule()?.discard();
     window.AgentNaveT3Seats?.discard();
@@ -1055,7 +1069,7 @@
     seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, seatPickIssue, renderReviewSeats,
     loadReviewSlots, reviewSlots,
     advancedChanges, renderAdvancedBar, advancedEdited, discardAdvanced, bindAdvanced,
-    orchestrationShown, bossMode, setBossMode, roleCatalog, roleName, roleHeaderLabel, switchRow, renderRoleSections, orchestrationSeat, seatModels, customRoleText, autoResidue, saveSeats,
+    orchestrationShown, bossMode, setBossMode, roleCatalog, roleName, renderRoleSections, orchestrationSeat, seatModels, customRoleText, autoResidue, saveSeats,
     reviewSeatsChanged: seatsChanged,
   });
   S.share({

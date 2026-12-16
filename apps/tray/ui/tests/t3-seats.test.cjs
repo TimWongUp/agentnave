@@ -271,6 +271,10 @@ function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, r
       return card ? card.children : [];
     },
     ownRows() { return this.customRows(); },
+    groupRow(group) {
+      return this.section().children.flatMap((section) => section.children[1]?.children || [])
+        .find((row) => row.dataset?.cid === `t3/${group}`);
+    },
     imageRows: () => {
       const group = run('$("t3-seats-section")').children.find((c) => c.className?.includes("image-seat-list"));
       return group ? group.children[1].children.slice(0, -1) : [];
@@ -327,6 +331,7 @@ test("opens blank the first time: matches AgentNave four-section layout, group s
   assert.equal(h.find("t3/worker/enabled").checked, true);
   assert.ok(h.find("t3/worker/easy/c0/instance") && h.find("t3/worker/medium/c0/instance") && h.find("t3/worker/hard/c0/instance"));
   assert.match(h.t3((t) => t.problem()), /至少要绑定一档/);
+  assert.equal(h.groupRow("worker").dataset.invalid, "true");
   h.find("t3/worker/easy/c0/instance").listeners.change({ target: { value: "codex" } });
   assert.equal(h.t3((t) => t.problem()), null);
   await h.run('$("advanced-save").listeners.click()');
@@ -1172,7 +1177,24 @@ test("collapsed T3 custom seat rows surface bad and partial candidate health bad
   assert.equal(customStatus.dataset.status, "bad");
   assert.equal(healthyStatus, null);
 
-  // Enabled worker group directly shows both Groks disambiguated by instance ID.
+  // The enabled worker starts collapsed, summarizes its tiers and exposes the switch in the header.
+  const worker = h.groupRow("worker");
+  const [head] = worker.children;
+  const [, meta, enableSwitch] = head.children;
+  assert.equal(worker.dataset.expanded, "false");
+  assert.equal(h.find("t3/worker/medium/c0/instance"), null);
+  assert.equal(meta.children[0].children[0], "可写");
+  assert.match(meta.children[1].children[0], /简单 未设置 · 中等 .+ · 困难 未设置/);
+  assert.equal(enableSwitch, h.find("t3/worker/enabled"));
+  assert.equal(enableSwitch.checked, true);
+  head.listeners.click({ target: { closest: (selector) => selector.includes("input") ? enableSwitch : null } });
+  assert.equal(h.groupRow("worker").dataset.expanded, "false");
+  h.find("t3/worker/toggle").listeners.click();
+  assert.equal(h.groupRow("worker").dataset.expanded, "true");
+  assert.ok(h.find("t3/worker/easy/c0/instance") && h.find("t3/worker/hard/c0/instance"));
+  assert.equal(h.t3((t) => t.changed()), false);
+
+  // The expanded worker shows both Groks disambiguated by instance ID.
   const instOpts = h.find("t3/worker/medium/c0/instance").children.flat().map((o) => [o.attrs.value, o.children[0]]);
   assert.ok(instOpts.some(([v, text]) => v === "acpRegistry_grok" && text === "Grok · acpRegistry_grok"));
   assert.ok(instOpts.some(([v, text]) => v === "grok" && text === "Grok · grok（T3 未列出）"));
