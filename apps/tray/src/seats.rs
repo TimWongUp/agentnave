@@ -1,0 +1,359 @@
+//! seats.json (ADR-0155): who picks the seats, the random-candidates switch, which groups of the
+//! role catalog are on, and the one seat table every mode dispatches from. Only the App writes it;
+//! the Python service reads it on every call. The checks here mirror the service's, so a file this
+//! module writes is one the service accepts.
+//!
+//! A card is a kind, a role and one seat per difficulty: a group of the role catalog has the fixed
+//! ids `{seat_prefix}-{difficulty}`, a card of the user's own (`custom`) random ids, and the image
+//! card the one seat `image-generator` without a difficulty. A turned-off group keeps its seats.
+//!
+//! When the App first runs this version it writes the file for a new user and resets the other
+//! settings that go with it (`prepare`); the older decision-seats.json and the seat fields of
+//! orchestration.json are neither read nor written after that, so an older App still finds them.
+
+use crate::data_files::write_atomic;
+use crate::orchestration_roles::{
+    self as roles, CUSTOM_KIND, IMAGE_KIND, MAX_SEATS, object, trim_text, validate_seat_cards,
+    validate_seat_metadata,
+};
+use crate::providers::PROVIDERS;
+use serde_json::{Map, Value, json};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::Path;
+
+pub(crate) const FILE: &str = "seats.json";
+/// The id of the one image card's seat.
+pub(crate) const IMAGE_ID: &str = "image-generator";
+/// `boss` names a seat itself; `decision` leaves `seat="auto"` to the decision model.
+pub(crate) const PICKERS: [&str; 2] = ["boss", "decision"];
+pub(crate) const DEFAULT_PICKER: &str = "boss";
+const TOP_FIELDS: [&str; 5] = [
+    "version",
+    "picker",
+    "random_candidates",
+    "enabled_roles",
+    "seats",
+];
+const SEAT_FIELDS: [&str; 11] = [
+    "id",
+    "kind",
+    "role",
+    "description",
+    "provider",
+    "account",
+    "model",
+    "effort",
+    "fallbacks",
+    "access",
+    "difficulty",
+];
+
+fn prefix_of(kind: &str) -> Option<&'static str> {
+    roles::catalog()
+        .as_array()?
+        .iter()
+        .find(|role| role["group"] == kind)
+        .and_then(|role| role["seat_prefix"].as_str())
+}
+
+/// Whether an id names a group seat, the image seat, `auto` or a review role: a card of the user's
+/// own may not take one.
+pub(crate) fn reserved(id: &str) -> bool {
+    let fixed = roles::catalog()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|role| role["seat_prefix"].as_str())
+        .any(|prefix| {
+            id.strip_prefix(prefix)
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|level| roles::DIFFICULTIES.contains(&level))
+        });
+    fixed || id == IMAGE_ID || id == "auto" || crate::review_slots::is_reserved_id(id)
+}
+
+fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
+    let fields = object(seat, what)?;
+    if let Some(key) = fields
+        .keys()
+        .find(|key| !SEAT_FIELDS.contains(&key.as_str()))
+    {
+        return Err(format!("{what} 含未知字段 {key}"));
+    }
+    validate_seat_metadata(fields, what)?;
+    let text = |key: &str| fields.get(key).and_then(Value::as_str);
+    let id = text("id").unwrap_or_default();
+    let kind = text("kind").unwrap_or_default();
+    match kind {
+        IMAGE_KIND if id != IMAGE_ID => {
+            return Err(format!("{what} 是生图工位，标识必须为 {IMAGE_ID}"));
+        }
+        CUSTOM_KIND if reserved(id) => {
+            return Err(format!("{what} 的标识与分组工位、生图工位或评审角色重名"));
+        }
+        IMAGE_KIND | CUSTOM_KIND => {}
+        group => {
+            let wanted = prefix_of(group)
+                .map(|prefix| format!("{prefix}-{}", text("difficulty").unwrap_or_default()));
+            if wanted.as_deref() != Some(id) {
+                return Err(format!("{what} 是分组工位，标识必须为分组前缀加难度"));
+            }
+        }
+    }
+    if !text("provider").is_some_and(|provider| PROVIDERS.contains(&provider)) {
+        return Err(format!("{what} 的 CLI 不受支持"));
+    }
+    if !text("model").is_some_and(|model| !model.trim().is_empty()) {
+        return Err(format!("{what} 缺少模型"));
+    }
+    if fields
+        .get("effort")
+        .is_some_and(|effort| !effort.is_string())
+    {
+        return Err(format!("{what} 的 effort 必须为字符串"));
+    }
+    crate::members::validate_account(fields, what)?;
+    crate::members::validate_fallbacks(fields, what)
+}
+
+/// seats.json: `{"version": 1, "picker"?: "boss" | "decision", "random_candidates"?: bool,
+/// "enabled_roles"?: [group], "seats"?: [{id, kind, role, description, provider, account?, model,
+/// effort?, fallbacks?, access, difficulty?}]}`. A missing `picker` is `boss`, a missing
+/// `enabled_roles` the catalog's default groups.
+pub fn validate(document: &Value) -> Result<(), String> {
+    let top = object(document, FILE)?;
+    if let Some(key) = top.keys().find(|key| !TOP_FIELDS.contains(&key.as_str())) {
+        return Err(format!("{FILE} 含未知字段 {key}"));
+    }
+    if document["version"].as_u64() != Some(1) {
+        return Err(format!("{FILE} 的 version 必须为 1"));
+    }
+    if top.get("picker").is_some_and(|picker| {
+        !picker
+            .as_str()
+            .is_some_and(|picker| PICKERS.contains(&picker))
+    }) {
+        return Err("picker 必须为 boss 或 decision".into());
+    }
+    if top
+        .get("random_candidates")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err("random_candidates 必须为布尔值".into());
+    }
+    roles::enabled_groups(document)?;
+    let seats = match top.get("seats") {
+        None => &Vec::new(),
+        Some(seats) => seats.as_array().ok_or("seats 必须为数组")?,
+    };
+    if seats.len() > MAX_SEATS {
+        return Err(format!("工位最多 {MAX_SEATS} 个"));
+    }
+    for (index, seat) in seats.iter().enumerate() {
+        validate_seat(seat, &format!("seats[{index}]"))?;
+    }
+    validate_seat_cards(seats)
+}
+
+/// The document as the page sends it, made ready to save: roles trimmed, as the service does.
+pub fn normalize(document: &mut Value) {
+    for seat in document
+        .get_mut("seats")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(role) = seat
+            .get("role")
+            .and_then(Value::as_str)
+            .map(|role| trim_text(role).to_owned())
+        {
+            seat["role"] = json!(role);
+        }
+    }
+}
+
+/// What a new user starts with: the boss picks, no random candidates, the catalog's default
+/// groups on and no seats.
+pub fn new_user() -> Value {
+    json!({
+        "version": 1,
+        "picker": DEFAULT_PICKER,
+        "random_candidates": false,
+        "enabled_roles": roles::enabled_groups(&json!({})).unwrap_or_default(),
+        "seats": [],
+    })
+}
+
+/// Whether this version already ran here: the file is written once, on its first start.
+pub fn exists(root: &Path) -> bool {
+    fs::symlink_metadata(root.join(FILE)).is_ok()
+}
+
+fn read_file(root: &Path) -> Result<Option<Value>, String> {
+    let content = match fs::read(root.join(FILE)) {
+        Ok(content) => content,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
+    };
+    let mut document =
+        serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
+    crate::retired_providers::seats(&mut document);
+    validate(&document).map_err(|error| format!("{FILE} 格式错误：{error}"))?;
+    Ok(Some(document))
+}
+
+/// The saved table, or a new user's while there is none (a preview build that never wrote it, or
+/// a start-up that could not).
+pub fn read(root: &Path) -> Result<Value, String> {
+    Ok(read_file(root)?.unwrap_or_else(new_user))
+}
+
+pub fn save(root: &Path, document: &Value) -> Result<(), String> {
+    validate(document)?;
+    write_atomic(root, FILE, document)
+}
+
+pub fn picker(document: &Value) -> &'static str {
+    if document["picker"] == "decision" {
+        "decision"
+    } else {
+        DEFAULT_PICKER
+    }
+}
+
+/// Whether the decision model picks the seats; a broken file is the boss picking.
+pub fn decision_picks(root: &Path) -> bool {
+    read(root).is_ok_and(|document| picker(&document) == "decision")
+}
+
+/// The seats offered for dispatch, in file order: every custom and image seat, and the seats of
+/// the groups turned on. A turned-off group's seats stay in the file but are not offered.
+pub fn offered(document: &Value) -> Vec<&Value> {
+    let enabled = roles::enabled_groups(document).unwrap_or_default();
+    document["seats"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|seat| {
+            let kind = seat["kind"].as_str().unwrap_or_default();
+            matches!(kind, CUSTOM_KIND | IMAGE_KIND) || enabled.contains(&kind)
+        })
+        .collect()
+}
+
+/// The orchestration settings as the rules see them: the seat fields of orchestration.json (left
+/// for an older App) give way to this table's groups, image seat and picker. A table that cannot
+/// be read is a new user's.
+pub(crate) fn rules_view(orchestration: &Value, seats: &Value) -> Value {
+    let mut document = orchestration.clone();
+    let Some(top) = document.as_object_mut() else {
+        return document;
+    };
+    for group in roles::groups() {
+        top.remove(group);
+    }
+    top.remove("image_generation");
+    top.insert(
+        "enabled_roles".into(),
+        json!(roles::enabled_groups(seats).unwrap_or_default()),
+    );
+    top.insert("picker".into(), json!(picker(seats)));
+    for seat in seats["seats"].as_array().into_iter().flatten() {
+        let kind = seat["kind"].as_str().unwrap_or_default();
+        if kind == IMAGE_KIND {
+            top.insert("image_generation".into(), seat.clone());
+        } else if roles::group_access(kind).is_some()
+            && let Some(difficulty) = seat["difficulty"].as_str()
+        {
+            let group = top
+                .entry(kind.to_owned())
+                .or_insert_with(|| Value::Object(Map::new()));
+            group[difficulty] = seat.clone();
+        }
+    }
+    document
+}
+
+pub(crate) fn with_seats(orchestration: &Value, root: &Path) -> Value {
+    rules_view(orchestration, &read(root).unwrap_or_else(|_| new_user()))
+}
+
+/// What the first run of this version changes in orchestration.json: the decision model's mode is
+/// now split work with the decision model picking, and the dispatch switches start as a new user's.
+/// The seat fields stay for an older App. Returns whether anything changed.
+pub(crate) fn migrate_orchestration(document: &mut Value) -> bool {
+    let Some(top) = document.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    if top.get("preset").and_then(Value::as_str) == Some("decision") {
+        top.insert("preset".into(), json!("split"));
+        changed = true;
+    }
+    for key in ["apps", "effective_apps"] {
+        for mode in top
+            .get_mut(key)
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .flat_map(|apps| apps.values_mut())
+        {
+            if mode == "decision" {
+                *mode = json!("split");
+                changed = true;
+            }
+        }
+    }
+    for key in ["decision_options", "split_options"] {
+        changed |= top.remove(key).is_some();
+    }
+    changed
+}
+
+fn read_json(root: &Path, name: &str) -> Result<Option<Value>, String> {
+    match fs::read(root.join(name)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|error| format!("{name} 损坏：{error}")),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("无法读取 {name}：{error}")),
+    }
+}
+
+/// The first run of this version: copy the decision model, move the decision mode to split work,
+/// reset the dispatch switches and the dream's seat, and last write a new user's seat table, which
+/// marks the run done. A step that fails leaves the table unwritten, so the next start tries again.
+fn migrate(root: &Path) -> Result<(), String> {
+    if fs::symlink_metadata(root.join(crate::decision_model::FILE)).is_err()
+        && let Some(model) = crate::decision_model::legacy(root)
+    {
+        crate::decision_model::save(root, &model)?;
+    }
+    // A damaged orchestration.json stays as it is; the settings page reports it.
+    if let Ok(Some(mut document)) = read_json(root, "orchestration.json")
+        && migrate_orchestration(&mut document)
+    {
+        write_atomic(root, "orchestration.json", &document)?;
+    }
+    crate::dream::forget_seat(root)?;
+    save(root, &new_user())
+}
+
+/// Run once at start-up, before any rules are written; a preview build only reads what this would
+/// write.
+pub fn prepare(root: &Path) {
+    prepare_as(root, crate::PREVIEW);
+}
+
+pub(crate) fn prepare_as(root: &Path, preview: bool) {
+    if preview || exists(root) {
+        return;
+    }
+    if let Err(error) = migrate(root) {
+        eprintln!("无法迁移工位设置：{error}");
+    }
+}
+
+#[cfg(test)]
+mod tests;

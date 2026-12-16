@@ -51,16 +51,21 @@ pub(crate) fn orchestration_request(
 }
 
 fn orchestration(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
+    let picker = if crate::seats::decision_picks(root) {
+        "decision"
+    } else {
+        "boss"
+    };
     let (document, error) = match crate::members::read_orchestration(root) {
         Ok(mut document) => {
-            crate::rules::migrate_custom(&mut document);
+            crate::rules::migrate_custom(&mut document, picker);
             (document, Value::Null)
         }
         Err(error) => (json!({"version": 1, "preset": "off"}), json!(error)),
     };
     let rules = rule_files(root, host_state);
     Response::json(&json!({"document": document, "error": error,
-        "presets": crate::rules::presets(&crate::rules::with_registered_meeting_accounts(&document, root)), "roles": crate::orchestration_roles::catalog(),
+        "presets": crate::rules::presets(&crate::rules::rules_document(&document, root)), "roles": crate::orchestration_roles::catalog(),
         "files": rules["files"], "bosses": rules["bosses"]}))
 }
 /// One boss's choice for its own kind of CLI, set apart from the rest of the file so the boss page
@@ -218,7 +223,7 @@ pub(crate) fn rule_files(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Valu
         .as_ref()
         .map(|hosts| (hosts.rule_apps(), hosts.connected_rule_apps()))
         .unwrap_or_default();
-    let document = crate::rules::with_registered_meeting_accounts(
+    let document = crate::rules::rules_document(
         &crate::members::read_orchestration(root).unwrap_or_else(|_| json!({"preset": "off"})),
         root,
     );

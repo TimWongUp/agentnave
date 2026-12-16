@@ -90,7 +90,7 @@ fn routes_serve_views_and_reject_everything_else() {
         "/settings/settings-frame.js",
         "/settings/seat-rows.js",
         "/settings/advanced.js",
-        "/settings/decision-seats.js",
+        "/settings/seats.js",
         "/settings/t3-seats-image.js",
         "/settings/t3-seats.js",
         "/settings/voice-settings.js",

@@ -128,7 +128,7 @@ pub fn orchestration(document: &mut Value) {
     }
 }
 
-pub fn decision_seats(document: &mut Value) {
+pub fn seats(document: &mut Value) {
     if let Some(seats) = document.get_mut("seats").and_then(Value::as_array_mut) {
         seats.retain_mut(keep_seat);
     }

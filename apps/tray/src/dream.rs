@@ -7,7 +7,7 @@
 
 mod catalog;
 mod run;
-mod store;
+pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 
@@ -125,35 +125,28 @@ impl Backend for Service {
 /// The configured local seats a dream may run on: the import seats, minus read-only ones.
 /// Dreaming writes, and the service refuses a read-only seat for it.
 fn seats(root: &Path) -> Vec<Value> {
-    let decision = crate::decision_seats::read(root).ok().flatten();
+    let table = crate::seats::read(root).ok();
     crate::bots::store::collect_import_seats(root)
         .into_iter()
         .filter(|item| {
             item["id"]
                 .as_str()
-                .is_some_and(|id| seat_access(decision.as_ref(), id) == Some("write"))
+                .is_some_and(|id| seat_access(table.as_ref(), id) == Some("write"))
         })
         .collect()
 }
 
-/// A seat's access by the same first-source-wins order as the import seats: a decision seat's
-/// own `access`, else the orchestration role it belongs to; review slots are read-only.
-fn seat_access<'a>(decision: Option<&'a Value>, id: &str) -> Option<&'a str> {
-    if let Some(seat) = decision
+/// A seat's access in the seat table; review slots, which are not in it, are read-only.
+fn seat_access<'a>(table: Option<&'a Value>, id: &str) -> Option<&'a str> {
+    table
         .and_then(|doc| doc["seats"].as_array())
         .and_then(|seats| seats.iter().find(|seat| seat["id"] == id))
-    {
-        return seat["access"].as_str();
-    }
-    let (prefix, difficulty) = id.rsplit_once('-')?;
-    if !crate::orchestration_roles::DIFFICULTIES.contains(&difficulty) {
-        return None;
-    }
-    crate::orchestration_roles::catalog()
-        .as_array()?
-        .iter()
-        .find(|role| role["seat_prefix"] == prefix)
-        .and_then(|role| role["access"].as_str())
+        .and_then(|seat| seat["access"].as_str())
+}
+
+/// See `store::forget_seat`.
+pub(crate) fn forget_seat(root: &Path) -> Result<(), String> {
+    store::forget_seat(root)
 }
 
 fn seat_listed(root: &Path, seat: &str) -> bool {

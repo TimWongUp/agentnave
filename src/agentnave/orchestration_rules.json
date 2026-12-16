@@ -18,9 +18,9 @@
     ],
     "decision": [
       "shared",
-      "decision_parallel_writes",
+      "split_parallel_writes",
       "shared_checks",
-      "decision_meetings",
+      "split_meetings",
       "meeting_defaults",
       "dispatch_decision"
     ]
@@ -65,18 +65,6 @@
     },
     "split_meetings": {
       "field": "split_options.meetings",
-      "default": false,
-      "when_false": "meetings_when_asked",
-      "when_true": "meetings_on_tradeoffs"
-    },
-    "decision_parallel_writes": {
-      "field": "decision_options.parallel_writes",
-      "default": false,
-      "when_false": "parallel_writes_when_asked",
-      "when_true": "parallel_writes_by_boss"
-    },
-    "decision_meetings": {
-      "field": "decision_options.meetings",
       "default": false,
       "when_false": "meetings_when_asked",
       "when_true": "meetings_on_tradeoffs"
@@ -147,6 +135,12 @@
       "t3_only_head",
       "t3_entry",
       "t3_pick_boss",
+      "t3_tail"
+    ],
+    "dispatch_decision": [
+      "t3_only_head",
+      "t3_entry",
+      "t3_pick_decision",
       "t3_tail"
     ]
   }

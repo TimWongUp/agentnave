@@ -11,15 +11,15 @@
     nativeDefault, outOfPool, sameJson, sameModel, savedEffort, sceneEffort, settingTip, showNotice, slot, unlisted
   } = S;
   // Orchestration lives in orchestration.json: the rules text each boss gets, by mode (`apps`, with
-  // `preset` for rows without one, and bosses connected later), the user's own text, which catalog
-  // roles are on, and the role and image generation seats boss reads from list_members. The App writes
-  // the modes into the connected boss apps' global rules. The rules files are listed one row per file
-  // with every app that reads it.
+  // `preset` for rows without one, and bosses connected later), the user's own text and the modes'
+  // switches. The seats, which groups are on and who picks a seat live in the seat table
+  // (seats.js, ADR-0155); the seat fields an older App kept in orchestration.json are passed back as
+  // read. The App writes the modes into the connected boss apps' global rules. The rules files are
+  // listed one row per file with every app that reads it.
   const ORCHESTRATION_EFFECTS = {
     off: AN.L("不写入全局规则，boss 按自己的习惯派发。", "Does not write global rules; the boss dispatches in its own way."),
     meetings: AN.L("写入所选 boss 的全局规则：boss 只用 AgentNave 会议室，不私聊派活；是否主动开会由下方开关决定。", "Writes to selected bosses' global rules: the boss only uses AgentNave meeting rooms and does not delegate privately; the switch below controls whether it may call meetings on its own."),
     split: AN.L("写入所选 boss 的全局规则：boss 未被点名也会把活派给已开启的角色，会用到它们的额度；并行写入与是否主动开会由下方开关决定。", "Writes to selected bosses' global rules: even when not named, the boss delegates to the roles turned on, using their quota; the switches below control parallel writes and whether it may call meetings on its own."),
-    decision: AN.L("写入所选 boss 的全局规则：选工位交给决策模型，从你自建的工位里挑；boss 未被点名也会把活派出去，会用到这些工位的额度。", "Writes to selected bosses' global rules: choosing a seat is left to the decision model, which picks from the seats you built; even when not named, the boss delegates, using those seats' quota."),
     custom: AN.L("写入你自己的规则，起始内容是选自定义前的档位。", "Writes your own rules, starting from the preset selected before Custom."),
   };
   // Medium is optional: a group without it leaves the row unset and its rules line without it.
@@ -29,7 +29,7 @@
   // One seat with no difficulty and no switch, its model the one the CLI talks to, which calls the image service.
   const IMAGE_SEAT = { role: "image_generation", difficulty: null, name: AN.L("生图（可选）", "Image generation (optional)") };
   const orchestrationSeat = (doc, role, difficulty) => difficulty ? doc[role]?.[difficulty] : doc[role];
-  const ORCHESTRATION_NAMES = { off: AN.L("关闭", "Off"), meetings: AN.L("只开会", "Meetings only"), split: AN.L("分工协作", "Split"), decision: AN.L("决策模型", "Decision model"), custom: AN.L("自定义", "Custom") };
+  const ORCHESTRATION_NAMES = { off: AN.L("关闭", "Off"), meetings: AN.L("只开会", "Meetings only"), split: AN.L("分工协作", "Split"), custom: AN.L("自定义", "Custom") };
   let orchestration = null; // { document, error, presets, roles, files, bosses } from GET /app/orchestration: what is saved.
   let orchestrationDraft = null; // The document as picked, without the custom text, which the editor holds.
   let orchestrationView = "off"; // The mode being looked at; looking changes nothing.
@@ -37,13 +37,20 @@
   let customTouched = false; // Typed into the editor, so its text is saved even with no boss on it yet.
   let splitOpened = new Set(); // Specialists the user split by difficulty while both seats are still the same.
   const orchestrationShown = () => orchestrationDraft || orchestration?.document;
+  // The groups and the image seat as the seat table holds them, in the shape the role rows edit.
+  const seatsModule = () => window.AgentNaveSeats;
+  const seatView = () => seatsModule()?.view?.() || {};
+  const setSeatView = (next) => seatsModule()?.setView?.(next);
+  const pickerOf = () => seatsModule()?.picker?.() || "boss";
+  // The sentences that differ by who picks, and seat="auto" a picker of the boss's leaves unread.
+  const AUTO_RESIDUE = /seat`?\s*(?:=|用|:)\s*["'`]?auto\b/i;
   // Whether a mode sends work to the orchestration seats; off and meetings-only never do.
   const usesSeats = (mode) => Boolean(mode) && mode !== "off" && mode !== "meetings";
   // The default meeting line from `meeting: { count, seats? }`, built from the same parts the rules file
   // uses; a seat left empty is one the boss picks. A seat is its CLI alone: the model and effort come
   // from 员工 when the meeting runs, so an older seat's saved ones are ignored.
   const MEETING_COUNTS = [2, 3, 4, 5, 6];
-  const MEETING_MODES = ["meetings", "split", "decision"];
+  const MEETING_MODES = ["meetings", "split"];
   const meetingDefaultCount = () => orchestration?.presets?.meeting_parts?.default_count ?? 3;
   const trimSeats = (seats) => {
     const list = [...seats];
@@ -88,29 +95,33 @@
     (doc?.[group]?.medium ? presets.role_sections_medium?.[group] : null) ?? presets.role_sections?.[group] ?? "";
   // A document without the list keeps the groups from before the switches.
   const enabledGroups = (doc) => doc?.enabled_roles ?? roleCatalog().filter((role) => role.legacy_enabled).map((role) => role.group);
-  // Every seat a document offers: each difficulty of each role turned on, and the image seat.
-  function liveSeats(doc) {
-    const enabled = enabledGroups(doc);
-    return [...roleCatalog().filter((role) => enabled.includes(role.group)).flatMap((role) => DIFFICULTIES
-      .map(([difficulty, level]) => ({ role: role.group, difficulty, name: `${roleName(role)} · ${level}` }))), IMAGE_SEAT];
-  }
   function orchestrationWanted() {
     const wanted = orchestrationShown();
     if (usesCustom(wanted) || customTouched) return { ...wanted, custom: $("custom-text").value };
-    return typeof wanted.custom === "string" ? { ...wanted, custom: customRoleText(wanted.custom, wanted) } : wanted;
+    return typeof wanted.custom === "string" ? { ...wanted, custom: customRoleText(wanted.custom) } : wanted;
   }
-  function customRoleText(text, doc) {
+  // The custom text with the generated role and image lines of the seat table, and our dispatch
+  // sentences in the wording of whoever picks the seats; the user's own lines stay as typed.
+  function customRoleText(text, doc = seatView(), picker = pickerOf()) {
     const presets = orchestration?.presets || {};
     const sections = [...Object.values(presets.role_sections || {}), ...Object.values(presets.role_sections_medium || {})];
     const generated = new Set([...sections, presets.image_generation || ""].flatMap((section) => section.split("\n").filter(Boolean)));
-    const base = text.split("\n").filter((line) => !generated.has(line.replace(/\r$/, ""))).join("\n").trimEnd();
+    const lines = presets.picker_lines || {};
+    const [ours, theirs] = picker === "decision" ? [lines.decision, lines.boss] : [lines.boss, lines.decision];
+    const swap = (line) => {
+      const at = (theirs || []).indexOf(line);
+      return at >= 0 && ours?.[at] ? ours[at] : line;
+    };
+    const base = text.split("\n").filter((line) => !generated.has(line.replace(/\r$/, ""))).map(swap).join("\n").trimEnd();
     const enabled = enabledGroups(doc);
     return [base, ...roleCatalog().filter((role) => enabled.includes(role.group)).map((role) => roleSection(presets, doc, role.group)), doc.image_generation ? presets.image_generation || "" : ""].join("");
   }
+  // Lines of the custom text still asking for seat="auto" while the boss picks: nothing reads them.
+  const autoResidue = (text) => (pickerOf() === "boss" ? text.split("\n").filter((line) => AUTO_RESIDUE.test(line)) : []);
   const orchestrationChanged = () => {
     if (!orchestration || orchestration.error) return false;
     const saved = orchestration.document;
-    const baseline = typeof saved.custom === "string" ? { ...saved, custom: customRoleText(saved.custom, saved) } : saved;
+    const baseline = typeof saved.custom === "string" ? { ...saved, custom: customRoleText(saved.custom) } : saved;
     return !sameJson(orchestrationWanted(), baseline);
   };
   // The mode the page opens on: one the saved document uses, else the default.
@@ -134,15 +145,16 @@
         customTouched = false;
         splitOpened = new Set();
         $("custom-text").value = typeof orchestration.document.custom === "string"
-          ? customRoleText(orchestration.document.custom, orchestration.document) : "";
+          ? customRoleText(orchestration.document.custom) : "";
         orchestrationView = savedView();
       }
     } catch (error) {
       // Only a page that never loaded has no baseline; otherwise the last good one keeps tracking the draft.
       showNotice(AN.L(`无法读取编排设置：${error.message}`, `Failed to load orchestration settings: ${error.message}`), true);
     }
+    // The seat table draws inside this page, so it is read once the page has its role catalog.
+    await seatsModule()?.load();
     renderOrchestration();
-    window.AgentNaveDecisionSeats?.load();
     window.AgentNaveT3Seats?.load();
     // Review seats depend on whether any boss orchestrates.
     renderReviewSeats();
@@ -153,13 +165,6 @@
 
   async function saveOrchestration() {
     const wanted = orchestrationWanted();
-    const saved = orchestration.document;
-    const wasLive = liveSeats(saved).map(({ role, difficulty }) => `${role}/${difficulty}`);
-    // Only seats in use reach the member file; one kept behind a switch waits until it is turned on.
-    for (const { role, difficulty } of liveSeats(wanted)) {
-      const seat = orchestrationSeat(wanted, role, difficulty);
-      if (seat && (!wasLive.includes(`${role}/${difficulty}`) || !sameJson(seat, orchestrationSeat(saved, role, difficulty)))) await listSeatModel(seat);
-    }
     const data = await apiPostOrchestration(wanted);
     orchestration.document = wanted;
     orchestration.files = data.files;
@@ -172,7 +177,9 @@
     if (failed.length) throw new Error(AN.L(`已保存，但 ${failed.map((f) => `${f.path}（${f.error}）`).join("、")} 未能写入`, `Saved, but failed to write ${failed.map((f) => `${f.path} (${f.error})`).join(", ")}`));
   }
 
-  // The T3 sections the draft would add in a mode while some CLI is selected for T3 Code.
+  // The T3 sections the draft would add in a mode while some CLI is selected for T3 Code; split
+  // work and custom text take the decision model's while it picks the seats.
+  const t3Key = (mode) => (pickerOf() === "decision" && (mode === "split" || mode === "custom") ? "decision" : mode);
   function t3Sections(presets, mode) {
     const t3 = window.AgentNaveT3Seats;
     if (!t3?.enabled?.() || !presets?.t3?.[mode]) return "";
@@ -183,7 +190,8 @@
   // in catalog order, then the image line, with T3 sectioning when T3 orchestration is on.
   function orchestrationPresetText(mode, includeT3 = true) {
     const presets = orchestration?.presets;
-    const t3Suffix = includeT3 ? t3Sections(presets, mode) : "";
+    const decision = pickerOf() === "decision";
+    const t3Suffix = includeT3 ? t3Sections(presets, t3Key(mode)) : "";
     const t3On = Boolean(t3Suffix);
     const nonT3Heading = t3On ? (presets.non_t3_heading || "") : "";
     if (mode === "custom") return t3Suffix ? t3Suffix.trim() : undefined;
@@ -194,10 +202,10 @@
       const { head, tail, meetings_asked = "", meetings_own = "" } = presets.meetings_parts || {};
       return head == null ? text : head + (shown?.meetings_options?.meetings ? meetings_own : meetings_asked) + meetingLine(shown) + tail;
     }
-    const parts = mode === "decision" ? presets.decision_parts : mode === "split" ? presets.split_parts : null;
+    const parts = mode === "split" ? (decision ? presets.decision_parts : presets.split_parts) : null;
     let base;
     if (parts) {
-      const options = shown?.[`${mode}_options`];
+      const options = shown?.split_options;
       base = parts.base
         + (options?.parallel_writes ? parts.parallel_writes_own : parts.parallel_writes_asked)
         + (parts.checks || "")
@@ -209,12 +217,14 @@
     } else {
       base = presets.role_base?.[mode] ?? text.replace(presets.image_generation || "", "");
     }
-    if (mode === "decision") return base + t3Suffix;
-    const enabled = enabledGroups(shown);
+    // The decision model is sent the seats itself: no group lines and no image line.
+    if (decision && mode === "split") return base + t3Suffix;
+    const seats = seatView();
+    const enabled = enabledGroups(seats);
     const sections = roleCatalog().filter((role) => enabled.includes(role.group))
-      .map((role) => roleSection(presets, shown, role.group));
+      .map((role) => roleSection(presets, seats, role.group));
     const image = presets.image_generation || "";
-    return [base, ...sections, shown?.image_generation ? image : ""].join("") + t3Suffix;
+    return [base, ...sections, seats.image_generation ? image : ""].join("") + t3Suffix;
   }
 
   function renderOrchestrationText() {
@@ -232,7 +242,6 @@
       editor.value = orchestrationPresetText(orchestrationView === "off" ? "split" : orchestrationView, false) || "";
     }
     orchestrationView = mode;
-    if (mode === "decision") window.AgentNaveDecisionSeats?.viewed?.();
     renderOrchestration();
     renderAdvancedBar();
   }
@@ -240,7 +249,6 @@
   function setBossMode(boss, mode) {
     const shown = orchestrationShown();
     orchestrationDraft = withModes(shown, shown.preset, Object.fromEntries(boss.keys.map((key) => [key, mode])));
-    if (mode === "decision") window.AgentNaveDecisionSeats?.entered();
     renderOrchestration();
     advancedEdited();
   }
@@ -250,7 +258,6 @@
     const shown = orchestrationShown();
     const modes = Object.fromEntries(orchestration.bosses.flatMap((boss) => boss.keys.map((key) => [key, bossMode(shown, boss)])));
     orchestrationDraft = withModes(shown, mode, modes);
-    if (mode === "decision") window.AgentNaveDecisionSeats?.entered();
     renderOrchestration();
     advancedEdited();
   }
@@ -296,34 +303,26 @@
   }
   window.addEventListener("agentnave:host-cli", (event) => adoptHostCli(event.detail));
 
+  // A group seat or the image seat (role "image_generation", no difficulty) of the seat table.
   function setOrchestrationSeat(role, difficulty, seat) {
-    const shown = orchestrationShown();
+    const shown = seatView();
     let value = seat;
     if (difficulty) {
       value = { ...(shown[role] || {}) };
       if (seat) value[difficulty] = seat;
       else delete value[difficulty];
     }
-    orchestrationDraft = { ...shown, [role]: value };
-    if (!Object.keys(value || {}).length) delete orchestrationDraft[role];
-    renderOrchestration();
-    advancedEdited();
+    const next = { ...shown, [role]: value };
+    if (!value || !Object.keys(value).length) delete next[role];
+    setSeatView(next);
   }
 
-  // The list keeps its saved form when the switches come back to what is saved, so nothing is unsaved.
+  // A group turned off keeps its seats, out of use until it is turned on again.
   function setRoleEnabled(group, on) {
-    const shown = orchestrationShown();
-    const saved = orchestration.document;
-    const enabled = new Set(enabledGroups(shown));
+    const enabled = new Set(enabledGroups(seatView()));
     if (on) enabled.add(group);
     else enabled.delete(group);
-    const next = { ...shown, enabled_roles: roleCatalog().map((role) => role.group).filter((key) => enabled.has(key)) };
-    const same = enabled.size === enabledGroups(saved).length && enabledGroups(saved).every((key) => enabled.has(key));
-    if (same && Object.hasOwn(saved, "enabled_roles")) next.enabled_roles = saved.enabled_roles;
-    else if (same) delete next.enabled_roles;
-    orchestrationDraft = next;
-    renderOrchestration();
-    advancedEdited();
+    setSeatView({ ...seatView(), enabled_roles: roleCatalog().map((role) => role.group).filter((key) => enabled.has(key)) });
   }
 
   // Bosses on a saved mode dispatch through the seats, each boss by its own row.
@@ -337,11 +336,9 @@
 
   // One seat for easy and hard of a specialist that is not split; it has no medium seat.
   function setSharedSeat(group, seat) {
-    const shown = orchestrationShown();
-    orchestrationDraft = { ...shown, [group]: { easy: seat, hard: seat } };
-    if (!seat) delete orchestrationDraft[group];
-    renderOrchestration();
-    advancedEdited();
+    const next = { ...seatView(), [group]: { easy: seat, hard: seat } };
+    if (!seat) delete next[group];
+    setSeatView(next);
   }
 
   // Joining the difficulties again keeps the hard seat, or the easy one when hard is unset, and drops medium.
@@ -352,7 +349,7 @@
       return;
     }
     splitOpened.delete(group);
-    const seats = orchestrationShown()[group];
+    const seats = seatView()[group];
     const seat = seats?.hard ?? seats?.easy ?? null;
     if (!seats?.medium && sameJson(seats?.easy ?? null, seats?.hard ?? null)) renderOrchestration();
     else setSharedSeat(group, seat);
@@ -378,10 +375,10 @@
   const meetingsOnlyOn = (doc) => doc.meetings_options?.meetings === true;
   const setMeetingsOnly = (on) => setOption("meetings_options", on === meetingsOnlyOn(orchestration.document), on ? { meetings: true } : undefined);
 
-  // The split and decision modes' switch: the boss hands out all the work, small tasks too, and keeps only planning and checking.
+  // Split work's switch: the boss hands out all the work, small tasks too, and keeps only planning and checking.
   const setLeadOnly = (on) => setOption("lead_only", on === (orchestration.document.lead_only === true), on ? true : undefined);
 
-  // The split and decision modes' own two switches, both off by default, saved as the ones that are on.
+  // Split work's own two switches, both off by default, saved as the ones that are on, whoever picks the seats.
   const dispatchOptionOn = (doc, preset, field) => doc[`${preset}_options`]?.[field] === true;
   function setDispatchOption(preset, field, on) {
     const key = `${preset}_options`;
@@ -400,7 +397,7 @@
 
   function renderSplitOptions(preset, editable) {
     const box = $("orchestration-split");
-    box.hidden = !["meetings", "split", "decision"].includes(preset) || !editable;
+    box.hidden = !["meetings", "split"].includes(preset) || !editable;
     if (box.hidden) return box.replaceChildren();
     const shown = orchestrationShown();
     const meetingsTip = AN.L("打开后遇到有实质取舍或分歧的问题，boss 会自己召集几个员工开会讨论再定，会用到他们的额度；关闭时只在你要求时开会。", "On: when a choice has real trade-offs or disagreement, the boss calls a few employees into a meeting before deciding, using their quota. Off: meetings happen only when you ask.");
@@ -415,7 +412,7 @@
       switchRow(`${preset}/meetings`, dispatchOptionOn(shown, preset, "meetings"), (on) => setDispatchOption(preset, "meetings", on),
         AN.L("有分歧时主动开会", "Hold meetings on trade-offs"), meetingsTip),
       switchRow("lead-only", shown.lead_only === true, setLeadOnly, AN.L("boss 只负责编排", "Boss only orchestrates"),
-        AN.L("两个派活档共用。打开后 boss 已掌握上下文的单块工作也交给员工，boss 只拆分、写简报和验收；更慢，也更费员工额度。关闭时这类工作 boss 自己做，你也可以对某个任务说「这次只负责编排」。", "Shared by both dispatch presets. On: even a single piece of work whose context the boss already holds goes to employees, and the boss only splits work, writes briefs and checks results; slower and uses more employee quota. Off: the boss does such work itself, and you can still say \"only orchestrate this time\" for one task.")));
+        AN.L("打开后 boss 已掌握上下文的单块工作也交给员工，boss 只拆分、写简报和验收；更慢，也更费员工额度。关闭时这类工作 boss 自己做，你也可以对某个任务说「这次只负责编排」。", "On: even a single piece of work whose context the boss already holds goes to employees, and the boss only splits work, writes briefs and checks results; slower and uses more employee quota. Off: the boss does such work itself, and you can still say \"only orchestrate this time\" for one task.")));
   }
 
   // Count and seats are saved together; no seat picked at the default count leaves the key out, and
@@ -495,9 +492,8 @@
   function renderOrchestration() {
     const editor = $("custom-text");
     if (orchestration && !orchestration.error && editor.value?.trim()) {
-      editor.value = customRoleText(editor.value, orchestrationShown());
+      editor.value = customRoleText(editor.value);
     }
-    const shown = orchestrationShown();
     const preset = orchestrationView;
     for (const button of $("orchestration-presets").querySelectorAll("button")) {
       const active = button.dataset.preset === preset;
@@ -506,6 +502,7 @@
       button.disabled = !orchestration || Boolean(orchestration.error);
     }
     $("orchestration-effect").setAttribute("aria-label", orchestration ? ORCHESTRATION_EFFECTS[preset] : "");
+    seatsModule()?.renderFront?.();
     renderBossChips();
     renderOrchestrationText();
     // An unread or broken file cannot take edits: nothing here could be saved or discarded.
@@ -513,27 +510,41 @@
     renderSplitOptions(preset, editable);
     renderMeetingSettings(preset, editable);
     $("orchestration-custom").hidden = preset !== "custom" || !editable;
+    renderAutoResidue();
     const roles = $("orchestration-roles");
-    roles.hidden = !editable;
+    // The seat table: its groups and the user's own cards where a mode dispatches through seats,
+    // and the image seat in every mode but meetings only.
+    const seats = seatsModule();
+    roles.hidden = !editable || !seats || seats.locked();
     if (!roles.hidden) {
       const focusKey = document.activeElement?.dataset?.focusKey;
+      const view = seatView();
       const { role, difficulty, name } = IMAGE_SEAT;
       const setImage = (next) => setOrchestrationSeat(role, difficulty, next);
-      // In the decision mode the user's own seat catalog stands in for the fixed seats.
-      const catalog = preset === "decision" ? window.AgentNaveDecisionSeats?.panel() : null;
-      const fixed = !usesSeats(preset) || preset === "decision" || !roleCatalog().length ? [] : roleSections(shown);
-      roles.replaceChildren(...(catalog ? [catalog] : fixed),
-        // The decision mode's image seats are cards of its catalog, not the fixed one.
-        ...(preset === "meetings" || preset === "decision" ? [] : [el("div", { className: "s-group" }, el("div", { className: "s-card" }, seatBlock(el("div", { className: "s-row" },
+      const table = usesSeats(preset) ? [...roleSections(view), seats.customSection()] : [];
+      roles.replaceChildren(...table.filter(Boolean),
+        ...(preset === "meetings" ? [] : [el("div", { className: "s-group" }, el("div", { className: "s-card" }, seatBlock(el("div", { className: "s-row" },
           el("span", { className: "s-label" }, name,
             settingTip(AN.L("这里选的是和 CLI 对话的模型；图片由那个 CLI 调用它自己能用的生图服务来出。", "This picks the model you talk to in the CLI; the image itself comes from whatever image service that CLI can call."))),
-          el("div", { className: "s-seat" }, ...seatSelects(`${role}/${difficulty}`, name, shown[role], setImage, SEAT_UNSET, AN.L("生图的对话模型", "Chat model for image generation")))),
-        `${role}/${difficulty}`, name, shown[role], setImage)))]));
+          el("div", { className: "s-seat" }, ...seatSelects(`${role}/${difficulty}`, name, view[role], setImage, SEAT_UNSET, AN.L("生图的对话模型", "Chat model for image generation")))),
+        `${role}/${difficulty}`, name, view[role], setImage)))]));
       if (focusKey) roles.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
-    }
+    } else roles.replaceChildren();
     renderRuleFiles();
     window.AgentNaveT3Seats?.render();
     S.syncScopeViews?.();
+  }
+
+  // The custom text's lines still asking for seat="auto", in red, while the boss picks the seats.
+  function renderAutoResidue() {
+    const box = $("custom-residue");
+    if (!box) return;
+    const lines = $("orchestration-custom").hidden ? [] : autoResidue($("custom-text").value || "");
+    box.hidden = !lines.length;
+    box.replaceChildren(...(lines.length ? [
+      el("p", {}, AN.L("boss 自己挑工位时，下面几行的 seat=\"auto\" 不会生效：", "While the boss picks seats, seat=\"auto\" in these lines does nothing:")),
+      ...lines.map((line) => el("code", { className: "is-bad" }, line.trim())),
+    ] : []));
   }
 
   function renderRuleFiles() {
@@ -604,9 +615,8 @@
     const review = reviewSlots().map((item) => ({ section: "review", name: AN.L(`${slotName(item)}评审`, `${slotName(item)} review`), seat: seatsShown()[item.id] }));
     const doc = orchestrationShown();
     const live = Boolean(doc) && [doc.preset, ...Object.values(doc.apps || {})].some(usesSeats);
-    const roles = !live ? [] : liveSeats(doc)
-      .map(({ role, difficulty, name }) => ({ section: "orchestration", name, seat: orchestrationSeat(doc, role, difficulty) }));
-    return [...review, ...roles]
+    const table = !live ? [] : (seatsModule()?.offeredSeats?.() || []).map((one) => ({ ...one, section: "seats" }));
+    return [...review, ...table]
       .flatMap((one) => [one, ...(one.seat?.fallbacks || []).map((seat, i) => ({ ...one, name: AN.L(`${one.name} · 备选 ${i + 1}`, `${one.name} · fallback ${i + 1}`), seat }))])
       .filter(({ seat }) => seat && (outOfPool(seat.provider, seat.model) || unlisted(seat.provider, seat.model)))
       .map((conflict) => ({ ...conflict, blocking: outOfPool(conflict.seat.provider, conflict.seat.model) }));
@@ -906,7 +916,7 @@
       window.AgentNaveSkills?.changed() && AN.L("评审 Skill 安装", "Review Skill"),
       seatsChanged() && AN.L("评审工位", "Review seats"),
       orchestrationChanged() && AN.L("编排", "Orchestration"),
-      window.AgentNaveDecisionSeats?.changed() && AN.L("决策模型推荐工位", "Decision-model seats"),
+      seatsModule()?.changed() && AN.L("工位", "Seats"),
       window.AgentNaveT3Seats?.seatsChanged() && "T3 Code",
       window.AgentNaveT3Seats?.reviewChanged() && AN.L("T3 评审工位", "T3 review seats"),
     ].filter(Boolean);
@@ -914,16 +924,16 @@
 
   const customEmpty = () => usesCustom(orchestrationShown()) && !$("custom-text").value.trim();
   // A changed section cannot save while one of its seats is outside its CLI's pool.
-  const blockedSeat = () => seatConflicts().find(({ section, blocking }) => blocking && (section === "review" ? seatsChanged() : orchestrationChanged()));
+  const blockedSeat = () => seatConflicts().find(({ section, blocking }) => blocking && (section === "review" ? seatsChanged() : Boolean(seatsModule()?.changed())));
 
   function renderAdvancedBar() {
     const changes = advancedChanges();
     const blocked = blockedSeat();
-    const decisionProblem = window.AgentNaveDecisionSeats?.changed() ? window.AgentNaveDecisionSeats.problem() : null;
+    const decisionProblem = seatsModule()?.changed() ? seatsModule().problem() : null;
     const t3Problem = window.AgentNaveT3Seats?.changed() ? window.AgentNaveT3Seats.problem() : null;
     const invalid = (orchestrationChanged() && customEmpty()) || Boolean(blocked) || Boolean(decisionProblem) || Boolean(t3Problem);
     $("advanced-dirty").textContent = changes.length ? AN.L(`未保存：${changes.join("、")}`, `Unsaved: ${changes.join(", ")}`) : "";
-    $("advanced-badge").hidden = !(orchestrationChanged() || window.AgentNaveDecisionSeats?.changed() || window.AgentNaveT3Seats?.seatsChanged());
+    $("advanced-badge").hidden = !(orchestrationChanged() || seatsModule()?.changed() || window.AgentNaveT3Seats?.seatsChanged());
     $("skills-badge").hidden = !(window.AgentNaveSkills?.changed() || seatsChanged() || window.AgentNaveT3Seats?.reviewChanged());
     $("advanced-save").disabled = S.busy || !changes.length || invalid;
     $("advanced-discard").disabled = S.busy || !changes.length;
@@ -959,7 +969,7 @@
     $("custom-text").value = orchestration?.document.custom ?? "";
     if (orchestration) orchestrationView = savedView();
     window.AgentNaveSkills?.discard();
-    window.AgentNaveDecisionSeats?.discard();
+    seatsModule()?.discard();
     window.AgentNaveT3Seats?.discard();
     renderOrchestration();
     renderReviewSeats();
@@ -968,7 +978,7 @@
 
   async function saveAdvanced() {
     if (S.busy || !advancedChanges().length || (orchestrationChanged() && customEmpty()) || blockedSeat()) return;
-    if (window.AgentNaveDecisionSeats?.changed() && window.AgentNaveDecisionSeats.problem()) return;
+    if (seatsModule()?.changed() && seatsModule().problem()) return;
     if (window.AgentNaveT3Seats?.changed() && window.AgentNaveT3Seats.problem()) return;
     S.busy = true;
     $("pane-advanced").inert = $("pane-orchestration").inert = true;
@@ -993,11 +1003,9 @@
       AN.L("评审工位", "Review seats"),
       saveReviewSlots,
     );
-    // The seat catalog first: a boss in the decision mode must not find it empty, so the modes are
-    // saved only once the catalog is, or when it had no change to save.
-    const catalogSaved = await attempt(() => window.AgentNaveDecisionSeats?.changed(), AN.L("决策模型推荐工位", "Decision-model seats"), window.AgentNaveDecisionSeats?.save);
-    if (catalogSaved) await attempt(orchestrationChanged, AN.L("编排", "Orchestration"), saveOrchestration);
-    else if (orchestrationChanged()) failures.push(AN.L("编排：档位未保存，因为决策模型推荐工位没有保存成功", "Orchestration: modes not saved, because the decision-model seats were not saved"));
+    // The seat table and decision model first, so the rules the modes write next already read them.
+    await attempt(() => seatsModule()?.changed(), AN.L("工位", "Seats"), saveSeats);
+    await attempt(orchestrationChanged, AN.L("编排", "Orchestration"), saveOrchestration);
     await attempt(() => window.AgentNaveT3Seats?.seatsChanged?.(), AN.L("T3 Code", "T3 Code"), window.AgentNaveT3Seats?.save);
     failures.push(...await window.AgentNaveSkills.save());
     S.busy = false;
@@ -1009,6 +1017,17 @@
     S.updateControls();
   }
 
+  // The rules files the seat table's save rewrote are listed as the modes' are.
+  async function saveSeats() {
+    const data = await seatsModule().save();
+    if (orchestration && data?.files) {
+      orchestration.files = data.files;
+      if (data.bosses) orchestration.bosses = data.bosses;
+    }
+    const failed = data?.failures || [];
+    if (failed.length) throw new Error(AN.L(`已保存，但 ${failed.map((f) => `${f.path}（${f.error}）`).join("、")} 未能写入`, `Saved, but failed to write ${failed.map((f) => `${f.path} (${f.error})`).join(", ")}`));
+  }
+
   function bindAdvanced() {
     for (const button of $("orchestration-presets").querySelectorAll("button")) {
       button.addEventListener("click", () => {
@@ -1017,6 +1036,7 @@
     }
     $("custom-text").addEventListener("input", () => {
       customTouched = true;
+      renderAutoResidue();
       advancedEdited();
     });
     $("advanced-save").addEventListener("click", saveAdvanced);
@@ -1026,12 +1046,12 @@
   Object.assign(S, {
     orchestrationWanted, orchestrationChanged, loadOrchestration, saveOrchestration, orchestrationPresetText,
     renderOrchestrationText, orchestrationSupportsT3: () => orchestrationView !== "meetings", // off still gets the T3-only block
-    viewingDecision: () => orchestrationView === "decision" && !$("pane-orchestration")?.hidden && document.documentElement?.dataset?.windowHidden !== "true",
+    viewingSeats: () => !$("pane-orchestration")?.hidden && document.documentElement?.dataset?.windowHidden !== "true",
     viewMode, setOrchestrationSeat, taskScopeNote, renderOrchestration, renderRuleFiles, seatsShown, seatConflicts,
     seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, seatPickIssue, renderReviewSeats,
     loadReviewSlots, reviewSlots,
     advancedChanges, renderAdvancedBar, advancedEdited, discardAdvanced, bindAdvanced,
-    orchestrationShown, bossMode, setBossMode, liveSeats, roleCatalog, roleName, orchestrationSeat, seatModels,
+    orchestrationShown, bossMode, setBossMode, roleCatalog, roleName, orchestrationSeat, seatModels, customRoleText, autoResidue, saveSeats,
     reviewSeatsChanged: seatsChanged,
   });
   S.share({

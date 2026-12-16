@@ -369,7 +369,7 @@ fn each_boss_gets_its_own_mode_and_apps_sharing_a_file_get_one() {
     ];
     let backup = |_: &Path, _: &[u8]| Ok(());
     let document = json!({"version": 1, "preset": "off", "custom": "我的规则",
-        "apps": {"claude": "split", "grok": "decision", "codex": "custom"}});
+        "apps": {"claude": "split", "grok": "meetings", "codex": "custom"}});
     assert!(sync(&apps, &apps, h, &document, None, &[], &backup, false).is_empty());
 
     // Grok reads Claude's file, so it runs on the first app's mode rather than a second block.
@@ -846,18 +846,20 @@ fn split_and_decision_share_body_and_switches_with_distinct_dispatch_tails() {
             section("meetings_only_tail")
         )
     );
-    for mode in ["off", "meetings", "split", "decision", "custom"] {
+    for mode in ["off", "meetings", "split", "custom"] {
         assert!(PRESETS.contains(&mode));
     }
-    assert!(!PRESETS.contains(&"parallel"));
+    // The decision model is no mode of its own (ADR-0155): a saved `decision` reads as split work.
+    assert!(!PRESETS.contains(&"decision") && !PRESETS.contains(&"parallel"));
     assert_eq!(text_of(&json!({"preset": "off"}), "off"), None);
     assert_eq!(text_of(&json!({"preset": "parallel"}), "parallel"), None);
 
-    // Decision shares `shared` + the two options + meeting defaults + `dispatch_decision`; no
-    // fixed group lines and no fixed image line even when an image seat is bound.
+    // With the decision model picking, split work keeps `shared`, its own two switches and the
+    // meeting defaults and ends in `dispatch_decision`; no group lines, no fixed image line even
+    // when an image seat is bound.
     let with = |options: Value| {
-        json!({"preset": "decision", "enabled_roles": ["explorer", "worker"],
-            "image_generation": image, "decision_options": options})
+        json!({"preset": "split", "picker": "decision", "enabled_roles": ["explorer", "worker"],
+            "image_generation": image, "split_options": options})
     };
     let decision_text = |parallel: &str, meetings: &str| {
         format!(
@@ -869,36 +871,63 @@ fn split_and_decision_share_body_and_switches_with_distinct_dispatch_tails() {
             section("dispatch_decision"),
         )
     };
-    let default = text_of(&with(json!({})), "decision").unwrap();
+    let default = text_of(&with(json!({})), "split").unwrap();
     assert_eq!(
         default,
         decision_text("parallel_writes_when_asked", "meetings_when_asked")
     );
     assert!(!default.contains("explorer-easy") && !default.contains(image_line));
     assert!(!default.contains("`seat` 用 `image-generator`"));
+    assert!(!default.contains(section("dispatch_split").trim()));
     assert_eq!(
-        text_of(&with(json!({"parallel_writes": true})), "decision").unwrap(),
+        text_of(&with(json!({"parallel_writes": true})), "split").unwrap(),
         decision_text("parallel_writes_by_boss", "meetings_when_asked")
     );
     assert_eq!(
-        text_of(&with(json!({"meetings": true})), "decision").unwrap(),
+        text_of(&with(json!({"meetings": true})), "split").unwrap(),
         decision_text("parallel_writes_when_asked", "meetings_on_tradeoffs")
+    );
+    // The older decision switches are not read.
+    let mut old_switches = with(json!({}));
+    old_switches["decision_options"] = json!({"parallel_writes": true, "meetings": true});
+    assert_eq!(text_of(&old_switches, "split").unwrap(), default);
+    // Any picker but the decision model's is the boss's.
+    let mut unknown = with(json!({}));
+    unknown["picker"] = json!("auto");
+    assert!(
+        text_of(&unknown, "split")
+            .unwrap()
+            .contains(section("dispatch_split"))
     );
     assert!(default.contains(asked) && !default.contains(always));
     let mut lead_only = with(json!({}));
     lead_only["lead_only"] = json!(true);
-    let lead_only = text_of(&lead_only, "decision").unwrap();
+    let lead_only = text_of(&lead_only, "split").unwrap();
     assert!(lead_only.contains(always) && !lead_only.contains(asked));
     let mut meeting = with(json!({}));
     meeting["meeting"] = json!({"count": 4});
-    assert!(text_of(&meeting, "decision").unwrap().contains(&format!(
+    assert!(text_of(&meeting, "split").unwrap().contains(&format!(
         "{}{}{}",
         section("meetings_when_asked"),
         "\n- 开会默认 4 席，成员和人数以用户点名为准，超过 6 席须用户指定；两者都没点名时省略 `members` 和 `seats`，由服务从会议默认组员补齐，否则传完整的 `members`。",
         section("dispatch_decision"),
     )));
-    // Payload drops parallel keys and gives split and decision matching part shapes.
+    // The meetings mode has no picker sentence, whoever picks.
+    assert_eq!(
+        text_of(
+            &json!({"preset": "meetings", "picker": "decision"}),
+            "meetings"
+        ),
+        text_of(&doc("meetings"), "meetings")
+    );
+    // Payload drops parallel keys, names the picker and gives both pickers matching part shapes.
     let payload = presets(&json!({"preset": "split"}));
+    assert_eq!(payload["picker"], "boss");
+    assert!(payload.get("decision").is_none());
+    assert_eq!(
+        presets(&json!({"preset": "split", "picker": "decision"}))["split"],
+        json!(default)
+    );
     assert!(payload.get("parallel").is_none() && payload.get("parallel_base").is_none());
     assert!(payload["role_base"].get("split").is_some());
     assert!(payload["role_base"].get("parallel").is_none());
@@ -924,7 +953,7 @@ fn split_and_decision_share_body_and_switches_with_distinct_dispatch_tails() {
 }
 
 #[test]
-fn the_decision_mode_is_per_boss_and_shared_by_readers_of_one_file() {
+fn a_saved_decision_mode_is_split_work_and_the_picker_holds_for_every_boss() {
     let home = tempfile::tempdir().unwrap();
     let h = &home.path().canonicalize().unwrap();
     let app = |id, label, root: &str| App {
@@ -939,18 +968,26 @@ fn the_decision_mode_is_per_boss_and_shared_by_readers_of_one_file() {
         app("grok", "Grok", ".grok"),
         app("codex", "Codex", ".codex"),
     ];
-    let document =
+    let mut document =
         json!({"version": 1, "preset": "off", "apps": {"grok": "decision", "codex": "split"}});
+    crate::members::normalize_orchestration(&mut document).unwrap();
     assert_eq!(
         effective(&apps, h, &document),
-        json!({"claude": "decision", "grok": "decision", "codex": "split"})
+        json!({"claude": "split", "grok": "split", "codex": "split"})
     );
     let backup = |_: &Path, _: &[u8]| Ok(());
-    assert!(sync(&apps, &apps, h, &document, None, &[], &backup, false).is_empty());
-    let claude = std::fs::read_to_string(h.join(".claude/CLAUDE.md")).unwrap();
-    let codex = std::fs::read_to_string(h.join(".codex/AGENTS.md")).unwrap();
-    assert!(claude.contains(catalog::section("dispatch_decision")));
-    assert!(!codex.contains("决策模型") && codex.contains(catalog::section("dispatch_split")));
+    for (picker, tail, other) in [
+        ("boss", "dispatch_split", "dispatch_decision"),
+        ("decision", "dispatch_decision", "dispatch_split"),
+    ] {
+        document["picker"] = json!(picker);
+        assert!(sync(&apps, &apps, h, &document, None, &[], &backup, false).is_empty());
+        for file in [".claude/CLAUDE.md", ".codex/AGENTS.md"] {
+            let text = std::fs::read_to_string(h.join(file)).unwrap();
+            assert!(text.contains(catalog::section(tail)), "{picker} {file}");
+            assert!(!text.contains(catalog::section(other)), "{picker} {file}");
+        }
+    }
 }
 
 #[test]
@@ -1008,7 +1045,7 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
         assert!(suffix.contains("其他原因不可用时不换"));
         assert!(suffix.contains("不主动调 `t3_worktree_handoff`"));
     }
-    let decision = text_of(&json!({"preset":"decision"}), "decision").unwrap();
+    let decision = text_of(&json!({"preset": "split", "picker": "decision"}), "split").unwrap();
     assert!(decision.contains("`access`（`read` 或 `write`）"));
     assert!(!decision.contains("seat='auto' needs access"));
     assert!(catalog::t3_suffix("off").is_none());
@@ -1065,16 +1102,25 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     // 4. Split and decision modes split dispatch into two h3 sections for Claude/Codex/Antigravity/CodeBuddy only;
     //    other hosts and T3-off stay verbatim without headings, and presets() carries
     //    non_t3_heading + mode-specific t3 suffixes.
-    for (mode, dispatch_key, expected_suffix) in [
-        ("split", "dispatch_split", &boss_suffix),
+    let mode = "split";
+    for (picker, dispatch_key, expected_suffix) in [
+        ("boss", "dispatch_split", &boss_suffix),
         ("decision", "dispatch_decision", &decision_suffix),
     ] {
-        let doc = json!({"preset": mode});
+        let doc = json!({"preset": mode, "picker": picker});
         let plain = text_of(&doc, mode).unwrap();
         let payload = presets(&doc);
         assert!(!payload[mode].as_str().unwrap().contains("### "));
         assert_eq!(payload["non_t3_heading"].as_str(), Some(non_t3_heading));
-        assert_eq!(payload["t3"][mode].as_str(), Some(expected_suffix.as_str()));
+        let t3_key = if picker == "decision" {
+            "decision"
+        } else {
+            mode
+        };
+        assert_eq!(
+            payload["t3"][t3_key].as_str(),
+            Some(expected_suffix.as_str())
+        );
         let dispatch_section = catalog::section(dispatch_key);
         let expected_t3 = format!(
             "{}{expected_suffix}",
@@ -1084,12 +1130,15 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
                 1
             )
         );
-        assert!(!expected_t3.contains("\n\n\n"), "{mode} has triple newline");
+        assert!(
+            !expected_t3.contains("\n\n\n"),
+            "{picker} has triple newline"
+        );
         assert!(expected_t3.contains("\n\n### 不在 T3 Code 里时这样派\n\n- "));
         assert!(expected_t3.contains("\n\n### 在 T3 Code 里：不用上面的派法和工位\n\n- "));
         for (path, text) in wanted(&apps, h, &doc, None) {
             let expected = apply_reader_clauses(plain.clone(), path.starts_with(h.join(".codex")));
-            assert_eq!(text, expected, "{mode} with T3 off must match plain");
+            assert_eq!(text, expected, "{picker} with T3 off must match plain");
         }
         let rows = wanted(&apps, h, &doc, Some(&t3));
         for (path, text) in &rows {
@@ -1102,7 +1151,7 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
                 || path.starts_with(h.join(".pi/agent"));
             let base = if is_t3_reader { &expected_t3 } else { &plain };
             let expected = apply_reader_clauses(base.clone(), is_codex);
-            assert_eq!(text, &expected, "{mode} {path:?}");
+            assert_eq!(text, &expected, "{picker} {path:?}");
         }
     }
 
@@ -1215,11 +1264,11 @@ fn t3_bosses_choose_who_gets_which_t3_section() {
     let plain = text_of(&split, "split").unwrap();
     let codex_plain = apply_reader_clauses(plain.clone(), true);
     let with_t3 = {
-        let suffix = catalog::t3_additions("split", true).unwrap();
+        let suffix = catalog::t3_additions(&split, "split", true).unwrap();
         catalog::preset_text_for_t3(&split, "split", &suffix).unwrap()
     };
     let codex_with_t3 = apply_reader_clauses(with_t3.clone(), true);
-    assert_eq!(catalog::t3_additions("split", false), None);
+    assert_eq!(catalog::t3_additions(&split, "split", false), None);
 
     // Nothing saved: every CLI T3 orchestration supports that is on follows; Grok and Pi, which
     // AgentNave cannot tell apart inside T3, get no T3 rules.
@@ -1429,17 +1478,20 @@ fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
         ),
     ];
     let image = json!({"provider": "codex", "model": "chat"});
-    for preset in ["split", "decision"] {
+    // Both pickers, with the boss's group lines left to the role-line budget below.
+    let preset = "split";
+    for picker in ["boss", "decision"] {
         for (parallel_writes, meet_switch, lead_only) in
             (0..8).map(|n| (n & 1 == 1, n & 2 == 2, n & 4 == 4))
         {
             for meeting in &meetings {
                 let mut document = json!({
                     "preset": preset,
+                    "picker": picker,
                     "enabled_roles": [],
                     "lead_only": lead_only,
                     "image_generation": image,
-                    format!("{preset}_options"): {
+                    "split_options": {
                         "parallel_writes": parallel_writes,
                         "meetings": meet_switch,
                     },
@@ -1450,20 +1502,20 @@ fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
                 let plain = text_of(&document, preset).unwrap();
                 assert!(
                     plain.len() <= RULE_BLOCK_BYTE_LIMIT,
-                    "{preset} plain len {} > {RULE_BLOCK_BYTE_LIMIT}",
+                    "{picker} plain len {} > {RULE_BLOCK_BYTE_LIMIT}",
                     plain.len()
                 );
-                let suffix = catalog::t3_additions(preset, true).unwrap();
+                let suffix = catalog::t3_additions(&document, preset, true).unwrap();
                 let with_t3 = catalog::preset_text_for_t3(&document, preset, &suffix).unwrap();
                 assert!(
                     with_t3.len() <= RULE_BLOCK_BYTE_LIMIT,
-                    "{preset} +t3 len {} > {RULE_BLOCK_BYTE_LIMIT}",
+                    "{picker} +t3 len {} > {RULE_BLOCK_BYTE_LIMIT}",
                     with_t3.len()
                 );
                 let t3_only = catalog::t3_only_text(&document, &T3_BOSSES);
                 assert!(
                     t3_only.len() <= RULE_BLOCK_BYTE_LIMIT,
-                    "{preset} t3_only len {} > {RULE_BLOCK_BYTE_LIMIT}",
+                    "{picker} t3_only len {} > {RULE_BLOCK_BYTE_LIMIT}",
                     t3_only.len()
                 );
             }
@@ -1664,7 +1716,7 @@ fn custom_copied_from_base_preset_has_one_dispatch_entry_and_one_t3_section() {
         let custom = format!("{intro}{copied}\n- 用户正文。");
         let mut document = json!({"preset": "custom", "custom": custom});
         let before = wanted(&apps, home.path(), &document, Some(&t3));
-        migrate_custom(&mut document);
+        migrate_custom(&mut document, "boss");
         let after = wanted(&apps, home.path(), &document, Some(&t3));
         assert_eq!(before, after);
         let [(_, text)] = after.as_slice() else {
@@ -1927,5 +1979,70 @@ fn codex_lookup_clause_only_appears_in_codex_rule_files() {
     assert!(
         !agy_text.contains("Codex 按确切工具名查派发入口"),
         "{agy_text}"
+    );
+}
+
+#[test]
+fn custom_text_and_t3_only_take_the_sentence_of_whoever_picks_the_seats() {
+    let section = catalog::section;
+    let first = |name: &str| {
+        section(name)
+            .trim_start_matches('\n')
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let (boss, decision) = (first("dispatch_split"), first("dispatch_decision"));
+    let (t3_boss, t3_decision) = (first("t3_pick_boss"), first("t3_pick_decision"));
+    // A custom text copied under either picker keeps the user's words and swaps only ours.
+    for copied in [&boss, &decision] {
+        let custom = format!("- 用户正文。\n{copied}\n{t3_boss}\n- 结尾。");
+        let doc = |picker: &str| {
+            json!({"preset": "custom", "custom": custom, "picker": picker,
+            "enabled_roles": []})
+        };
+        let as_boss = text_of(&doc("boss"), "custom").unwrap();
+        assert!(
+            as_boss.contains(&boss) && !as_boss.contains(&decision),
+            "{as_boss}"
+        );
+        assert!(as_boss.contains(&t3_boss) && !as_boss.contains(&t3_decision));
+        let as_decision = text_of(&doc("decision"), "custom").unwrap();
+        assert!(as_decision.contains(&decision) && !as_decision.contains(&boss));
+        assert!(as_decision.contains(&t3_decision) && !as_decision.contains(&t3_boss));
+        for text in [&as_boss, &as_decision] {
+            assert!(text.starts_with("- 用户正文。\n") && text.ends_with("- 结尾。"));
+        }
+        // Saving the migration writes the same swap into the stored text.
+        let mut saved = doc("decision");
+        migrate_custom(&mut saved, "decision");
+        assert!(saved["custom"].as_str().unwrap().contains(&decision));
+        assert!(!saved["custom"].as_str().unwrap().contains(&boss));
+    }
+    // A custom text without either sentence is left as written.
+    let own = json!({"preset": "custom", "custom": "- 只有我的话。", "picker": "decision",
+        "enabled_roles": []});
+    assert_eq!(text_of(&own, "custom").unwrap(), "- 只有我的话。");
+    // T3 sections follow the picker in custom mode as in split work.
+    for picker in ["boss", "decision"] {
+        let doc = json!({"preset": "custom", "custom": "x", "picker": picker});
+        let suffix = catalog::t3_additions(&doc, "custom", true).unwrap();
+        let (wanted, other) = if picker == "decision" {
+            (&t3_decision, &t3_boss)
+        } else {
+            (&t3_boss, &t3_decision)
+        };
+        assert!(suffix.contains(wanted.as_str()) && !suffix.contains(other.as_str()));
+        // T3 orchestration alone ends in its own picker sentence too.
+        let only = catalog::t3_only_text(&json!({"picker": picker}), &T3_BOSSES);
+        assert!(
+            only.contains(wanted.as_str()) && !only.contains(other.as_str()),
+            "{only}"
+        );
+    }
+    assert_eq!(
+        catalog::t3_additions(&json!({"picker": "decision"}), "meetings", true),
+        None
     );
 }

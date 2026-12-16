@@ -273,9 +273,9 @@ fn settings_asset(resource: &str) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/account-settings.js").to_vec(),
         ),
-        "decision-seats.js" => Response::ok(
+        "seats.js" => Response::ok(
             "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/decision-seats.js").to_vec(),
+            include_bytes!("../../ui/seats.js").to_vec(),
         ),
         "t3-seats-image.js" => Response::ok(
             "text/javascript; charset=utf-8",
