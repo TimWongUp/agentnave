@@ -234,6 +234,8 @@ jobs:
 
   release:
     name: Publish version release
+    outputs:
+      draft: ${{ steps.prepare.outputs.draft }}
     needs: [release-metadata, verify]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-metadata.outputs.changed == 'true'
     runs-on: ubuntu-latest
@@ -255,6 +257,7 @@ jobs:
       # releases/latest is where the app looks for updates, so a published release without them
       # fails every update check until the last job finishes.
       - name: Create tag and draft GitHub Release
+        id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -276,7 +279,10 @@ jobs:
             if [ "$draft" = true ]; then
               echo "Resuming the draft of a rerun: $RELEASE_TAG"
             else
+              test "$draft" = false
               echo "Release already published: $RELEASE_TAG"
+              echo "draft=false" >> "$GITHUB_OUTPUT"
+              exit 0
             fi
           else
             if [ "$tag_exists" = false ]; then
@@ -287,12 +293,13 @@ jobs:
               --title "AgentNave $RELEASE_TAG" --notes-file "docs/releases/$RELEASE_TAG.md"
           fi
           uv build --wheel
-          gh release upload "$RELEASE_TAG" dist/agentnave-*.whl --clobber
+          bash .github/scripts/upload_draft.sh dist/agentnave-*.whl
+          echo "draft=true" >> "$GITHUB_OUTPUT"
 
   tray-release:
     name: Attach macOS tray app
     needs: [release-metadata, release]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-metadata.outputs.changed == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release.outputs.draft == 'true'
     runs-on: macos-latest
     permissions:
       contents: write
@@ -362,13 +369,13 @@ jobs:
           with open("tray-assets/latest.json", "w") as output:
               json.dump(manifest, output, indent=2)
           PY
-          gh release upload "$RELEASE_TAG" tray-assets/* --clobber
+          bash .github/scripts/upload_draft.sh tray-assets/*
 
   windows-release:
     name: Attach Windows installer
     # After the macOS job: that is what publishes latest.json, and this one adds its platform.
     needs: [release-metadata, release, tray-release]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-metadata.outputs.changed == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release.outputs.draft == 'true'
     runs-on: windows-latest
     permissions:
       contents: write
@@ -409,7 +416,7 @@ jobs:
           mkdir -p windows-assets
           cp "$built" "windows-assets/$asset"
           cp "$built.sig" "windows-assets/$asset.sig"
-          gh release upload "$RELEASE_TAG" windows-assets/* --clobber
+          bash .github/scripts/upload_draft.sh windows-assets/*
           # latest.json already lists the macOS platforms; add Windows next to them.
           gh release download "$RELEASE_TAG" --pattern latest.json --dir windows-assets
           python - <<'PY'
@@ -429,13 +436,18 @@ jobs:
           }
           manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
           PY
-          gh release upload "$RELEASE_TAG" windows-assets/latest.json --clobber
+          bash .github/scripts/upload_draft.sh windows-assets/latest.json
 
   publish-release:
     name: Publish release
     # Last, once the wheel, both installers and latest.json are on the draft.
     needs: [release-metadata, release, tray-release, windows-release]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-metadata.outputs.changed == 'true'
+    # Published reruns skip both builds but may need to repair Latest.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !cancelled() && needs.release.result == 'success' &&
+      (needs.release.outputs.draft == 'false' ||
+       (needs.tray-release.result == 'success' && needs.windows-release.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -444,26 +456,37 @@ jobs:
       queue: max
     steps:
       - name: Publish, Latest only when newest
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.release-metadata.outputs.tag }}
+          BUILT_DRAFT: ${{ needs.release.outputs.draft }}
         run: |
+          set -o pipefail
+          # A partial rerun can reuse the output of an earlier successful draft job.
+          draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)
           # GitHub marks the release published last Latest, and the app updates from Latest: a rerun
           # of an older release published after a newer one would send every app back to it.
           newest() {
             gh release list --exclude-drafts --exclude-pre-releases -L 100 --json tagName -q '.[].tagName' |
               { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -1
           }
-          top=$(newest)
-          if [ -z "$top" ] || [ "$(printf '%s\n%s\n' "$top" "$RELEASE_TAG" | sort -V | tail -1)" = "$RELEASE_TAG" ]; then
-            latest=true
+          if [ "$draft" = true ]; then
+            test "$BUILT_DRAFT" = true
+            top=$(newest)
+            if [ -z "$top" ] || [ "$(printf '%s\n%s\n' "$top" "$RELEASE_TAG" | sort -V | tail -1)" = "$RELEASE_TAG" ]; then
+              latest=true
+            else
+              latest=false
+              echo "$top is newer: $RELEASE_TAG is published without the Latest mark"
+            fi
+            gh release edit "$RELEASE_TAG" --draft=false --latest="$latest"
+            echo "published=true" >> "$GITHUB_OUTPUT"
           else
-            latest=false
-            echo "$top is newer: $RELEASE_TAG is published without the Latest mark"
+            test "$draft" = false
           fi
-          gh release edit "$RELEASE_TAG" --draft=false --latest="$latest"
-          # Two releases publishing at once can each decide before the other is out.
+          # Retry this even if publishing succeeded before a transient API failure.
           top=$(newest)
           now=$(gh api "repos/$GH_REPO/releases/latest" -q .tag_name 2>/dev/null || true)
           if [ -n "$top" ] && [ "$now" != "$top" ]; then
@@ -474,10 +497,12 @@ jobs:
       # the v1.19.1 transition release required by docs/installation.md for <= v1.19.0 upgrades.
       # Failures here only warn, since the new release is already published.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.publish.outputs.published == 'true'
         continue-on-error: true
         with:
           persist-credentials: false
       - name: Keep the newest five releases
+        if: steps.publish.outputs.published == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
