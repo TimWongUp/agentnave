@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "decision_provider": "gemini",
+  "decision_model": "gemini-decision-2"
+}

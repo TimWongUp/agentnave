@@ -1,6 +1,7 @@
 # ADR-0150：记录每次选位并在「打分」页可视化；候选按托盘查到的额度过滤
 
-- 状态：已接受
+- 状态：部分修订
+- 由 [ADR-0155](0155-decision-model-in-front-and-one-seat-catalog.md) 修订：菜单栏决策条在开关为「决策模型帮挑」时显示。
 - 日期：2026-12-10
 - 修订 [ADR-0145](0145-tray-subscription-quota.md)：「不做」里的「不按额度高低调整派发或冷却」改为：托盘把查到的额度写成数据根 `quota.json`，服务选位时把已用满、尚未重置的账号当作不可用。高低额度仍不影响排序，只有用满才挡。查询节奏不变（页面或菜单面板打开时查，不加后台轮询）。
 - 修订 [ADR-0087](0087-decision-model-recommends-seats.md)、[ADR-0089](0089-seat-fallback-order.md)、[ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md)：候选可用性除冷却、账号并发上限外，再看 `quota.json`。
