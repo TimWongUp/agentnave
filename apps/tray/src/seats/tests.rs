@@ -18,6 +18,18 @@ fn group(kind: &str, difficulty: &str) -> Value {
         "difficulty": difficulty})
 }
 
+/// A card of an older specialty group, now only a preset.
+fn legacy(kind: &str, difficulty: &str, role: &str) -> Value {
+    let entry = roles::presets()
+        .iter()
+        .find(|preset| preset["group"] == kind)
+        .unwrap();
+    json!({"id": format!("{}-{difficulty}", entry["seat_prefix"].as_str().unwrap()),
+        "kind": kind, "role": role, "description": entry["scope_zh"],
+        "provider": "codex", "model": "o3", "access": entry["access"],
+        "difficulty": difficulty})
+}
+
 fn image() -> Value {
     json!({"id": IMAGE_ID, "kind": "image", "role": "生图", "description": "生成图片。",
         "provider": "codex", "model": "gpt-6.1-terra", "access": "write"})
@@ -27,19 +39,20 @@ fn table(seats: Vec<Value>) -> Value {
     json!({"version": 1, "seats": seats})
 }
 
+fn fixture(folder: &str) -> Value {
+    let path = samples()
+        .parent()
+        .unwrap()
+        .join(folder)
+        .join("invalid-legacy-kind.json");
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
 #[test]
 fn startup_converts_only_specialty_cards_and_keeps_candidates() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let t3 = crate::t3_seats::FILE;
-    let fixture = |folder: &str| -> Value {
-        let path = samples()
-            .parent()
-            .unwrap()
-            .join(folder)
-            .join("invalid-legacy-kind.json");
-        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
-    };
     let mut old = fixture("seats");
     let mut hard = old["seats"][0].clone();
     hard["difficulty"] = json!("hard");
@@ -54,10 +67,6 @@ fn startup_converts_only_specialty_cards_and_keeps_candidates() {
     old["enabled_roles"] = json!(["worker_writing", "worker", "explorer_web"]);
     let mut remote = fixture("t3-seats");
     write_atomic(root, FILE, &old).unwrap();
-    fs::create_dir(root.join(t3)).unwrap();
-    prepare_as(root, false);
-    assert_eq!(read_json_file(root, FILE), old);
-    fs::remove_dir(root.join(t3)).unwrap();
     write_atomic(root, t3, &remote).unwrap();
     prepare_as(root, true);
     let preview = read_as(root, true).unwrap();
@@ -69,6 +78,9 @@ fn startup_converts_only_specialty_cards_and_keeps_candidates() {
     );
     assert_eq!(read_json_file(root, FILE), old);
     assert_eq!(read_json_file(root, t3), remote);
+    // A table that cannot be read now leaves the other one to convert.
+    fs::remove_file(root.join(t3)).unwrap();
+    fs::create_dir(root.join(t3)).unwrap();
     prepare_as(root, false);
     let migrated = read(root).unwrap();
     let id = migrated["seats"][0]["id"].as_str().unwrap();
@@ -80,12 +92,127 @@ fn startup_converts_only_specialty_cards_and_keeps_candidates() {
     old["seats"][1]["id"] = json!(hard_id);
     old["seats"][1]["kind"] = json!("custom");
     old["enabled_roles"] = json!(["worker"]);
-    remote["seats"][0]["kind"] = json!("custom");
     assert_eq!(migrated, old);
+    fs::remove_dir(root.join(t3)).unwrap();
+    write_atomic(root, t3, &remote).unwrap();
+    prepare_as(root, false);
+    remote["seats"][0]["kind"] = json!("custom");
     assert_eq!(crate::t3_seats::read(root).unwrap(), Some(remote.clone()));
     prepare_as(root, false);
     assert_eq!(read_json_file(root, FILE), old);
     assert_eq!(read_json_file(root, t3), remote);
+}
+
+#[test]
+fn a_specialty_card_named_like_a_custom_card_takes_a_free_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let t3 = crate::t3_seats::FILE;
+    let writing = legacy("worker_writing", "easy", "写作");
+    let hard = legacy("worker_writing", "hard", "写作");
+    // Another old group under the same name, read-only, and a custom card already named so.
+    let web = legacy("explorer_web", "easy", "写作");
+    let mut own = custom("s-own", "写作", "easy");
+    own["access"] = json!("read");
+    let long = "长".repeat(roles::ROLE_MAX_CHARS);
+    let frontend = legacy("worker_frontend", "easy", &long);
+    let old = table(vec![
+        own.clone(),
+        writing.clone(),
+        hard.clone(),
+        web,
+        custom("s-long", &long, "easy"),
+        frontend,
+    ]);
+    write_atomic(root, FILE, &old).unwrap();
+    let mut remote = fixture("t3-seats");
+    let mut mine = remote["seats"][0].clone();
+    mine["id"] = json!("t3-mine");
+    mine["kind"] = json!("custom");
+    mine["access"] = json!("read");
+    remote["seats"].as_array_mut().unwrap().push(mine);
+    write_atomic(root, t3, &remote).unwrap();
+    // The preview reads what the start-up would write.
+    let names = |document: &Value| -> Vec<String> {
+        document["seats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|seat| seat["role"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let cut: String = long.chars().take(roles::ROLE_MAX_CHARS - 4).collect();
+    let wanted = vec![
+        "写作".to_owned(),
+        "写作（专项）".into(),
+        "写作（专项）".into(),
+        "写作（专项2）".into(),
+        long.clone(),
+        format!("{cut}（专项）"),
+    ];
+    assert_eq!(names(&read_as(root, true).unwrap()), wanted);
+    prepare_as(root, false);
+    let migrated = read(root).unwrap();
+    assert_eq!(names(&migrated), wanted);
+    assert!(
+        migrated["seats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|seat| seat["kind"] == "custom")
+    );
+    assert_eq!(migrated["seats"][1]["description"], writing["description"]);
+    assert_eq!(migrated["seats"][1]["access"], "write");
+    let converted = crate::t3_seats::read(root).unwrap().unwrap();
+    assert_eq!(names(&converted), ["写作（专项）", "写作"]);
+    assert!(exists(root));
+}
+
+#[test]
+fn an_older_table_naming_a_retired_cli_still_converts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut old = fixture("seats");
+    let mut retired = custom("s-retired", "退役", "easy");
+    retired["provider"] = json!("devin");
+    old["seats"].as_array_mut().unwrap().push(retired);
+    write_atomic(root, FILE, &old).unwrap();
+    prepare_as(root, false);
+    let file = read_json_file(root, FILE);
+    assert_eq!(file["seats"][0]["kind"], "custom");
+    assert_eq!(file["seats"][1]["provider"], "devin");
+    let seats = read(root).unwrap()["seats"].clone();
+    assert_eq!(seats.as_array().unwrap().len(), 1);
+    assert_eq!(seats[0]["kind"], "custom");
+}
+
+#[test]
+fn a_table_that_cannot_convert_leaves_the_other_and_the_first_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let t3 = crate::t3_seats::FILE;
+    older_app(root);
+    let mut broken = fixture("t3-seats");
+    broken["unknown"] = json!(true);
+    write_atomic(root, t3, &broken).unwrap();
+    prepare_as(root, false);
+    assert_eq!(read_json_file(root, t3), broken);
+    assert_eq!(read_json_file(root, FILE), new_user());
+    assert_eq!(
+        read_json_file(root, "orchestration.json")["preset"],
+        "split"
+    );
+    // And the other way round: a seat table that stays invalid leaves T3's to convert.
+    let mut old = fixture("seats");
+    old["unknown"] = json!(true);
+    write_atomic(root, FILE, &old).unwrap();
+    write_atomic(root, t3, &fixture("t3-seats")).unwrap();
+    prepare_as(root, false);
+    assert_eq!(read_json_file(root, FILE), old);
+    assert_eq!(
+        crate::t3_seats::read(root).unwrap().unwrap()["seats"][0]["kind"],
+        "custom"
+    );
 }
 
 fn samples() -> std::path::PathBuf {

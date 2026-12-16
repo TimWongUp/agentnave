@@ -19,6 +19,7 @@ use crate::orchestration_roles::{
 };
 use crate::providers::PROVIDERS;
 use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -356,7 +357,9 @@ fn old_group(kind: &Value) -> Option<&'static Value> {
 }
 
 /// Keep the original JSON, including every candidate and its options. Only the old group
-/// discriminator and generated group ids change. T3 already uses random ids in normal use.
+/// discriminator, generated group ids and, where a custom card already has its name, the name
+/// change: the seats of one old group stay one card under a name no other custom card has.
+/// T3 already uses random ids in normal use.
 pub(crate) fn convert_groups(document: &mut Value, t3: bool) -> bool {
     let mut changed = false;
     if !t3
@@ -368,12 +371,17 @@ pub(crate) fn convert_groups(document: &mut Value, t3: bool) -> bool {
         enabled.retain(|kind| old_group(kind).is_none());
         changed = before != enabled.len();
     }
-    for seat in document
-        .get_mut("seats")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
+    let Some(seats) = document.get_mut("seats").and_then(Value::as_array_mut) else {
+        return changed;
+    };
+    let mut taken: HashSet<String> = seats
+        .iter()
+        .filter(|seat| seat["kind"] == CUSTOM_KIND)
+        .filter_map(|seat| seat["role"].as_str())
+        .map(|role| trim_text(role).to_owned())
+        .collect();
+    let mut names: HashMap<(String, String), String> = HashMap::new();
+    for seat in seats {
         let Some(entry) = old_group(&seat["kind"]) else {
             continue;
         };
@@ -390,38 +398,65 @@ pub(crate) fn convert_groups(document: &mut Value, t3: bool) -> bool {
             let tag = if t3 { "t3" } else { "s" };
             seat["id"] = json!(format!("{tag}-{random:016x}"));
         }
+        let role = trim_text(seat["role"].as_str().unwrap_or_default()).to_owned();
+        let kind = seat["kind"].as_str().unwrap_or_default().to_owned();
+        let name = names
+            .entry((kind, role.clone()))
+            .or_insert_with(|| free_name(&role, &mut taken))
+            .clone();
+        if name != role {
+            seat["role"] = json!(name);
+        }
         seat["kind"] = json!(CUSTOM_KIND);
         changed = true;
     }
     changed
 }
 
-fn migrate_groups(root: &Path) -> Result<(), String> {
-    use crate::data_files::read_to_migrate;
-    let mut tables = [
-        (FILE, read_to_migrate(root, FILE)?),
-        (
-            crate::t3_seats::FILE,
-            read_to_migrate(root, crate::t3_seats::FILE)?,
-        ),
-    ];
-    for (file, table) in &mut tables {
-        let Some(document) = table else { continue };
-        let t3 = *file == crate::t3_seats::FILE;
-        if !convert_groups(document, t3) {
-            *table = None;
-        } else if t3 {
-            crate::t3_seats::validate(document)?;
+/// `role`, or when a custom card already has it, `role（专项）` and then a number, cut to fit.
+fn free_name(role: &str, taken: &mut HashSet<String>) -> String {
+    let mut number = 1;
+    let mut name = role.to_owned();
+    while taken.contains(&name) {
+        let suffix = if number == 1 {
+            "（专项）".to_owned()
         } else {
-            validate(document)?;
+            format!("（专项{number}）")
+        };
+        let room = roles::ROLE_MAX_CHARS.saturating_sub(suffix.chars().count());
+        name = format!("{}{suffix}", role.chars().take(room).collect::<String>());
+        number += 1;
+    }
+    taken.insert(name.clone());
+    name
+}
+
+/// Converts one table on its own, checked as it will be read (retired CLIs dropped), so a table
+/// that cannot be converted leaves the other one and the first run to go ahead.
+fn migrate_table(root: &Path, file: &str) -> Result<(), String> {
+    let Some(mut document) = crate::data_files::read_to_migrate(root, file)? else {
+        return Ok(());
+    };
+    let t3 = file == crate::t3_seats::FILE;
+    if !convert_groups(&mut document, t3) {
+        return Ok(());
+    }
+    if t3 {
+        crate::t3_seats::validate(&document)?;
+    } else {
+        let mut readable = document.clone();
+        crate::retired_providers::seats(&mut readable);
+        validate(&readable)?;
+    }
+    write_atomic(root, file, &document)
+}
+
+fn migrate_groups(root: &Path) {
+    for file in [FILE, crate::t3_seats::FILE] {
+        if let Err(error) = migrate_table(root, file) {
+            eprintln!("无法转换 {file} 里的专项工位：{error}");
         }
     }
-    for (file, table) in tables {
-        if let Some(document) = table {
-            write_atomic(root, file, &document)?;
-        }
-    }
-    Ok(())
 }
 
 /// Run once at start-up, before any rules are written; a preview build only reads what this would
@@ -434,10 +469,7 @@ pub(crate) fn prepare_as(root: &Path, preview: bool) {
     if preview {
         return;
     }
-    if let Err(error) = migrate_groups(root) {
-        eprintln!("无法转换专项工位：{error}");
-        return;
-    }
+    migrate_groups(root);
     if exists(root) {
         return;
     }
