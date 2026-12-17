@@ -197,7 +197,17 @@ impl Hosts {
                 if current["state"] == "external" {
                     return Ok(false);
                 }
-                self.ensure_one(host, path, embedded, active)
+                let version = current["version"].as_str().unwrap_or_default();
+                let outdated = current["state"] == "app"
+                    && version != VERSION
+                    && !self.keeps_newer_skill(version);
+                if (current["state"] == "missing" && active) || outdated {
+                    let (app, home) = (&self.context.app, &self.context.home);
+                    skill::install_with(path, app, host.id, home, embedded, true)?;
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
             }
             Some(false) => {
                 if current["state"] != "app" {

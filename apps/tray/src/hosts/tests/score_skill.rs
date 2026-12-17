@@ -140,7 +140,12 @@ fn readiness_reads_the_model_and_its_key() {
         r#"{"version":2,"keys":{}}"#,
     );
     assert_eq!(ready(), None);
-    // Custom source also returns None if decision-keys.json is broken.
+    // Custom or retired source also returns None if decision-keys.json is broken.
+    save(
+        &root.join("decision-model.json"),
+        r#"{"version":1,"decision_provider":"ollama"}"#,
+    );
+    assert_eq!(ready(), None);
     save(
         &root.join("decision-model.json"),
         r#"{"version":1,"decision_provider":"custom","decision_model":"m","decision_base_url":"https://a.example/v1"}"#,

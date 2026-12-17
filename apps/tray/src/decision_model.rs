@@ -194,6 +194,7 @@ pub(crate) fn ready(root: &Path) -> Option<bool> {
         return None;
     }
     let document = read_file(root).ok()?;
+    keys::check_plain_readable(root).ok()?;
     let field = |name: &str| {
         document
             .as_ref()
@@ -212,10 +213,7 @@ pub(crate) fn ready(root: &Path) -> Option<bool> {
     }
     match source.key {
         Key::Required => keys::has_key_plain(root, source.id).ok(),
-        Key::Optional => {
-            keys::check_plain_readable(root).ok()?;
-            Some(true)
-        }
+        Key::Optional => Some(true),
     }
 }
 

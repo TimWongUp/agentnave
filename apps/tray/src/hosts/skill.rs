@@ -238,9 +238,22 @@ pub(super) fn install(
     home: &Path,
     embedded: Files,
 ) -> Result<(), String> {
+    install_with(path, app, id, home, embedded, false)
+}
+pub(super) fn install_with(
+    path: &Path,
+    app: &Path,
+    id: &str,
+    home: &Path,
+    embedded: Files,
+    keep_foreign: bool,
+) -> Result<(), String> {
     let current = state(path, home, embedded);
     if current["state"] == "blocked" {
         return Err("symlink_path:Skill 目录经过符号链接，请手动处理".into());
+    }
+    if current["state"] == "external" && keep_foreign {
+        return Ok(());
     }
     if current["state"] == "app" && current["version"] == VERSION {
         return Ok(());
@@ -276,6 +289,9 @@ pub(super) fn install(
         }
         fs::rename(path, &previous).map_err(|_| "无法暂存旧 Skill")?;
     } else if present(path) {
+        if keep_foreign {
+            return Ok(());
+        }
         previous = move_to_backups(path, app, id, home)?;
     }
     if fs::rename(&next, path).is_err() {
