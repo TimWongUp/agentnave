@@ -5,19 +5,24 @@ merge base, a push diffs `before..head`; a rename counts as deleting the old pat
 new one. Everything runs when the diff cannot be worked out, for a release, and for CI itself,
 packaging, files both the service and the tray read, Python module deletions and unknown paths.
 
+Pull requests run on Linux only. What they also need on macOS and Windows is listed for a run by
+hand (`local_tests` and `local_tray`, see AGENTS.md). The rules below name the Linux checks:
+
 - Any `.py`: ruff, and pyright as Linux, Windows and macOS, on Linux.
 - Service `.py` (`src/agentnave/`): the whole Python suite on Linux; platform-specific code in
-  `PLATFORM_CODE` adds its tests on macOS and Windows.
-- A changed `tests/test_*.py` runs only itself (also on macOS and Windows when it branches per
+  `PLATFORM_CODE` lists its tests for a local run on macOS and Windows.
+- A changed `tests/test_*.py` runs only itself (and is listed for a local run when it branches per
   platform); a script in `SCRIPT_TESTS` runs only its tests; other test helpers and scripts run the
   whole suite on Linux.
-- Tray UI: the Node UI tests, the tray's Rust checks on macOS and the Python contract tests.
-- Other tray files: Rust on macOS and Windows plus the Python contract tests.
-- Skills (`skills/`): the skill sync and Python contract tests, package check on Linux and the
-  tray's Rust checks on macOS (removing a skill file runs everything).
+- Tray UI: the Node UI tests and the Python contract tests; its Rust checks are listed for macOS.
+- Other tray files: the Python contract tests; their Rust checks are listed for macOS and Windows.
+- Skills (`skills/`): the skill sync and Python contract tests and the package check on Linux; their
+  Rust checks are listed for macOS (removing a skill file runs everything).
 - Docs and developer shell scripts: review checks only, which run for every change.
-- A push to `main` repeats no tests, which the pull request ran. It keeps the package build and
-  install check on all three systems and, for service or tray changes, the Windows installer.
+- A push to `main` runs the package build and install check on all three systems and, for service
+  or tray changes, builds the Windows installer. It runs no tests, except for a full run (a release,
+  CI, packaging or unknown path): that runs the whole suite and the tray's Rust checks on all three
+  systems, because the release job waits for them.
 
 Locally, `uv run python scripts/ci_scope.py --base origin/main` prints the plan for the
 committed and uncommitted changes against the merge base.
@@ -63,9 +68,9 @@ DOC_FILES = {
 CONTRACT_TESTS = ("tests/test_architecture_invariants.py", "tests/test_members.py")
 SKILL_TESTS = (*CONTRACT_TESTS, "tests/test_skill_sync.py")
 # Code that branches per platform (`sys.platform`, `os.name`, `fcntl`, `msvcrt`, ...) and the
-# existing tests that exercise those branches: a changed key (a file or a directory prefix) runs
-# its tests on macOS and Windows. An empty tuple has no such test. Every Python change is also
-# type-checked as Windows and macOS.
+# existing tests that exercise those branches: a changed key (a file or a directory prefix) lists
+# its tests for a local run on macOS and Windows (AGENTS.md). An empty tuple has no such test.
+# Every Python change is also type-checked as Windows and macOS on Linux.
 PLATFORM_CODE: dict[str, tuple[str, ...]] = {
     "src/agentnave/accounts.py": ("tests/test_members.py",),
     "src/agentnave/adapters/claude.py": (
@@ -134,7 +139,7 @@ PLATFORM_CODE: dict[str, tuple[str, ...]] = {
     "scripts/local_install_data.py": ("tests/test_local_install.py",),
     "scripts/real_suite.py": (),
 }
-# A changed test file with any of these runs on macOS and Windows too.
+# A changed test file with any of these is also listed for a local run on macOS and Windows.
 PLATFORM_MARK = re.compile(r"sys\.platform|os\.name|platform\.system|win32|msvcrt|fcntl")
 # Scripts with their own tests; other scripts run the whole Linux suite.
 SCRIPT_TESTS = {
@@ -153,7 +158,7 @@ SCRIPT_TESTS = {
 NODE_READS = {"apps/tray/src/data.rs"}
 # Service files the tray's Rust tests load by path.
 TRAY_READS = {"src/agentnave/locks.py"}
-# Tests that exercise platform branches; a change to one runs it on macOS and Windows too.
+# Tests that exercise platform branches; a change to one lists it for a local run on macOS and Windows.
 PLATFORM_TESTS = {test for tests in PLATFORM_CODE.values() for test in tests}
 # Removing or renaming any of these files must update this script, so it runs everything.
 MAPPED = {
@@ -173,10 +178,10 @@ class Plan:
     full: str = ""  # why everything runs
     linux_all: bool = False  # the whole Python suite on Linux
     linux_tests: set[str] = field(default_factory=set[str])
-    platform_tests: set[str] = field(default_factory=set[str])
+    platform_tests: set[str] = field(default_factory=set[str])  # listed for a local run
     lint: bool = False
     package: bool = False  # service code: build and install it on Linux
-    tray: str = "none"  # none | macos | all
+    tray_rust: str = "none"  # tray Rust checks listed for a local run: none | macos | all
     installer: bool = False  # main builds the Windows installer, which embeds the service
     node: bool = False
 
@@ -240,7 +245,7 @@ def classify(status: str, path: str, plan: Plan) -> None:
             plan.full = "service package files added, removed or not Python"
         plan.linux_all = plan.package = True
         if path in TRAY_READS:
-            plan.tray = "all"
+            plan.tray_rust = "all"
     elif path in SCRIPT_TESTS:
         # tests/test_ci_scope.py fails when the script gains an unmapped platform branch.
         plan.linux_tests.update([*SCRIPT_TESTS[path], "tests/test_ci_scope.py"])
@@ -264,9 +269,9 @@ def classify(status: str, path: str, plan: Plan) -> None:
     elif path.startswith("apps/tray/ui/"):
         plan.node = True
         plan.linux_tests.update(CONTRACT_TESTS)
-        plan.tray = "all" if plan.tray == "all" else "macos"
+        plan.tray_rust = "all" if plan.tray_rust == "all" else "macos"
     elif path.startswith("apps/tray/"):
-        plan.tray = "all"
+        plan.tray_rust = "all"
         plan.node |= path in NODE_READS
         plan.linux_tests.update(CONTRACT_TESTS)
     elif path.startswith("skills/"):
@@ -274,7 +279,7 @@ def classify(status: str, path: str, plan: Plan) -> None:
             plan.full = "skill file removed"
         plan.package = True
         plan.linux_tests.update(SKILL_TESTS)
-        plan.tray = "all" if plan.tray == "all" else "macos"
+        plan.tray_rust = "all" if plan.tray_rust == "all" else "macos"
     else:
         plan.full = "unknown path"
 
@@ -286,29 +291,54 @@ def decide(changes: list[tuple[str, str]] | str, event: str, release: bool) -> d
     if not plan.full:
         for status, path in changes:
             classify(status, path, plan)
+    if event == "pull_request":
+        return on_pull_request(plan, changes)
+    return on_main(plan, changes)
+
+
+def on_pull_request(plan: Plan, changes: list[tuple[str, str]] | str) -> dict[str, str]:
+    """Linux only. The macOS and Windows checks are listed for a run by hand, never run by CI."""
+    if not plan.full and not all((ROOT / test).is_file() for test in plan.platform_tests):
+        plan.full = "missing test"
     if plan.full:
-        return result(ALL_OS, "tests", "tests", True, "all", "all", True, f"full: {plan.full}")
-    count = f"{len(changes)} changed paths"
-    if event == "push":
-        # The pull request ran the tests; main keeps the install checks and the installer build.
-        tray = "build" if plan.installer else "none"
-        return result(ALL_OS, "", "", False, "all", tray, False, f"main builds: {count}")
+        return result(
+            LINUX,
+            "tests",
+            "",
+            True,
+            "linux",
+            "none",
+            True,
+            f"full: {plan.full}",
+            local_tests="tests",
+            local_tray="all",
+        )
     # Changed file names reach the plan only as test paths that match TEST_FILE and exist.
     tests = sorted(plan.linux_tests)
     if plan.linux_all or not all(TEST_FILE.fullmatch(t) and (ROOT / t).is_file() for t in tests):
         tests = ["tests"]
-    if not all((ROOT / test).is_file() for test in plan.platform_tests):
-        return result(ALL_OS, "tests", "tests", True, "all", "all", True, "full: missing test")
-    platforms = " ".join(sorted(plan.platform_tests))
     return result(
-        ALL_OS if platforms else LINUX,
+        LINUX,
         " ".join(tests),
-        platforms,
+        "",
         plan.lint,
         "linux" if plan.package else "none",
-        plan.tray,
+        "none",
         plan.node,
-        count,
+        f"{len(changes)} changed paths",
+        local_tests=" ".join(sorted(plan.platform_tests)),
+        local_tray=plan.tray_rust,
+    )
+
+
+def on_main(plan: Plan, changes: list[tuple[str, str]] | str) -> dict[str, str]:
+    """A push to main: the install checks and installer build, or the whole suite for a full run."""
+    if plan.full:
+        return result(ALL_OS, "tests", "tests", True, "all", "all", True, f"full: {plan.full}")
+    # The pull request ran the tests; main keeps the install checks and the installer build.
+    tray = "build" if plan.installer else "none"
+    return result(
+        ALL_OS, "", "", False, "all", tray, False, f"main builds: {len(changes)} changed paths"
     )
 
 
@@ -321,10 +351,14 @@ def result(
     tray: str,
     node: bool,
     reason: str,
+    local_tests: str = "",
+    local_tray: str = "none",
 ) -> dict[str, str]:
-    """Outputs: test arguments per runner (empty skips pytest), whether ruff and pyright (as
-    Linux, Windows and macOS) run on Linux, where the package is built and its install checked (none|linux|all), tray Rust checks
-    (none|macos|all, or build: only the Windows installer) and the Node UI tests."""
+    """Outputs for the workflows. `python_os` is Linux only on a pull request, and `platform_tests`
+    (macOS and Windows pytest arguments, empty skips them) is only set on main. `tray` is the
+    main-only Windows installer build (build) or Rust checks on macOS and Windows (all). On a pull
+    request, `local_tests` and `local_tray` (none|macos|all) are what macOS and the Windows test
+    machine run by hand."""
     return {
         "python_os": json.dumps(python_os),
         "linux_tests": linux_tests,
@@ -333,6 +367,8 @@ def result(
         "package": package,
         "tray": tray,
         "node": str(node).lower(),
+        "local_tests": local_tests,
+        "local_tray": local_tray,
         "reason": reason,
     }
 
