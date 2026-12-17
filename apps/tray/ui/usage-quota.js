@@ -52,17 +52,22 @@
         spending ? h("div.u-q-segs.u-q-period", {}, r.cells.map(c => h("div.u-q-period-group", {},
           c.period.map(([label, value]) => h("span.u-q-period-row", {}, h("span", {}, label), h("b", {}, value)))))) : null));
   }
+  // Failures stay quiet: a note in the muted color, and over kept bars only a muted mark whose
+  // hover says why the last look failed.
   function pool(p, now) {
-    const notes = p.notes.map(n => h(n.error ? "p.u-q-note.error" : "p.u-q-note", {}, n.name ? `${n.name}：${n.text}` : n.text));
+    const notes = p.notes.map(n => h("p.u-q-note", {}, Q.noteText(n)));
+    const stale = p.stale.length && p.windows.length
+      ? h("span.u-q-stale", { title: p.stale.map(Q.noteText).join("\n") }, L("显示上次结果", "Last known"))
+      : null;
     return h("section.u-q-pool", { "data-p": p.provider },
-      h("h2.u-q-name", {}, AN.hostTile(p.provider), h("span", {}, AN.cliName(p.provider))),
+      h("h2.u-q-name", {}, AN.hostTile(p.provider), h("span.u-q-cli", {}, AN.cliName(p.provider)), stale),
       p.windows.length ? h("div.u-q-box.u-card", {}, p.windows.map(r => win(r, now))) : null, ...notes);
   }
   function render() {
-    const accounts = data?.accounts || [];
-    root.hidden = !accounts.length;
     const now = Date.now();
-    root.replaceChildren(...Q.pools(accounts, now).map(p => pool(p, now)));
+    const pools = Q.pools(data?.accounts || [], now);
+    root.hidden = !pools.length;
+    root.replaceChildren(...pools.map(p => pool(p, now)));
   }
 
   async function load(force = false) {

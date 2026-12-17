@@ -61,17 +61,24 @@
 
   // One pool per CLI, as T3 Code pools its accounts: a window for each kind of window of each
   // quota group, its accounts side by side and the share left their mean, the next reset with the
-  // share it gives back, and with the weekly window each account's period spending. Each
-  // account's failure or check is a note.
+  // share it gives back, and with the weekly window each account's period spending. An account
+  // without a subscription quota is left out; one whose last look failed keeps its last answer,
+  // the failure only a quiet `stale` reason; one with nothing to show is a quiet note. A CLI left
+  // with nothing at all is no pool.
   function pools(accounts, now) {
     const byCli = new Map();
-    for (const a of accounts) byCli.set(a.provider, [...(byCli.get(a.provider) || []), a]);
+    for (const a of accounts) {
+      if (a.unsupported) continue;
+      byCli.set(a.provider, [...(byCli.get(a.provider) || []), a]);
+    }
     return [...byCli].map(([provider, members]) => {
-      const answered = members.filter(a => !a.error && a.groups?.length);
+      const answered = members.filter(a => a.groups?.length);
       const many = answered.length > 1;
+      const named = a => (members.length > 1 ? accountName(a) : null);
       const notes = members.filter(a => !answered.includes(a)).map(a => ({
-        name: members.length > 1 ? accountName(a) : null, text: a.error || L("查询中…", "Checking…"), error: !!a.error,
+        name: named(a), text: a.error || L("查询中…", "Checking…"),
       }));
+      const stale = answered.filter(a => a.error).map(a => ({ name: named(a), text: a.error }));
       const found = new Map();
       for (const a of answered) for (const g of a.groups) for (const w of g.windows || []) {
         const key = `${w.minutes}|${w.model || ""}|${g.name || ""}`;
@@ -99,9 +106,11 @@
           next: next ? { at: next.window.resets_at, plus: Math.round(used(next.window) / present.length) } : null,
         };
       });
-      return { provider, windows, notes };
-    });
+      return { provider, windows, notes, stale };
+    }).filter(p => p.windows.length || p.notes.length);
   }
+  // A note as one line: whose it is, then what it says.
+  const noteText = n => (n.name ? `${n.name}：${n.text}` : n.text);
   const compactFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 3 });
   const amount = item => {
     const cost = Number(item.cost_usd) || 0;
@@ -117,5 +126,5 @@
       ...(period.estimate ? [[L("周期预估额度", "Estimated period quota"), amount(period.estimate)]] : []),
     ];
   }
-  AN.quota = { remaining, timeLeft, paceText, tone, resetText, duration, pools };
+  AN.quota = { remaining, timeLeft, paceText, tone, resetText, duration, pools, noteText };
 }

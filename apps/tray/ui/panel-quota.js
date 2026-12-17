@@ -13,7 +13,7 @@
     const name = AN.cliName(pool.provider);
     const low = pool.windows.reduce((min, r) => (min && min.remaining <= r.remaining ? min : r), null);
     if (!low) {
-      const why = pool.notes.map(n => (n.name ? `${n.name}：${n.text}` : n.text)).join("；");
+      const why = pool.notes.map(Q.noteText).join("；");
       return h("a.quota-item", { href: href("/usage/"), title: `${name}：${why}`, "data-tone": "none" },
         AN.hostTile(pool.provider), h("span.quota-pct", {}, "—"));
     }
@@ -21,16 +21,19 @@
     const one = low.cells.length === 1 ? low.cells[0].window : null;
     const reset = low.next ? L(`${Q.duration(low.next.at, now)}后恢复 ${low.next.plus}%`, `+${low.next.plus}% in ${Q.duration(low.next.at, now)}`)
       : one ? Q.resetText(one.resets_at, now) : "";
-    const title = L(`${name}：${low.label}剩余 ${low.remaining}%${each.length ? `（${each.join("，")}）` : ""}${reset ? `，${reset}` : ""}`,
-      `${name}: ${low.label} ${low.remaining}% left${each.length ? ` (${each.join(", ")})` : ""}${reset ? `, ${reset}` : ""}`);
+    // Bars kept through a failed look say so on hover only.
+    const stale = pool.stale.length ? L(`（显示上次结果：${pool.stale.map(Q.noteText).join("；")}）`, ` (last known: ${pool.stale.map(Q.noteText).join("; ")})`) : "";
+    const title = L(`${name}：${low.label}剩余 ${low.remaining}%${each.length ? `（${each.join("，")}）` : ""}${reset ? `，${reset}` : ""}${stale}`,
+      `${name}: ${low.label} ${low.remaining}% left${each.length ? ` (${each.join(", ")})` : ""}${reset ? `, ${reset}` : ""}${stale}`);
     return h("a.quota-item", { href: href("/usage/"), title, "aria-label": title, "data-tone": low.tone },
       AN.hostTile(pool.provider), h("span.quota-pct", {}, String(low.remaining), h("small", {}, "%")));
   }
   function render() {
     const accounts = (data?.accounts || []).filter(a => a.error || a.groups?.length || a.running);
-    strip.hidden = !accounts.length;
     const now = Date.now();
-    items.replaceChildren(...Q.pools(accounts, now).map(pool => item(pool, now)));
+    const pools = Q.pools(accounts, now);
+    strip.hidden = !pools.length;
+    items.replaceChildren(...pools.map(pool => item(pool, now)));
   }
   async function load(force = false) {
     clearTimeout(timer);
