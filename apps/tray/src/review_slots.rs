@@ -87,7 +87,7 @@ pub fn validate(document: &Value) -> Result<(), String> {
             if !is_slot_id(slot) {
                 return Err(format!("t3 含未知评审槽位 {slot}"));
             }
-            crate::t3_seats::validate_candidates(candidates, &format!("t3.{slot}"))?;
+            crate::t3_seats::validate_candidates(candidates, &format!("t3.{slot}"), false)?;
         }
     }
     Ok(())

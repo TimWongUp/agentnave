@@ -13,7 +13,7 @@ from typing import Any, cast
 
 from agentnave.models import RETIRED_PROVIDERS
 
-_SEAT_FIELDS = ("provider", "model", "effort", "account")
+_SEAT_FIELDS = ("provider", "model", "effort", "account", "weight")
 
 
 def _drop_keys(value: object) -> None:

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "seats": {
+    "security-reviewer": {
+      "provider": "claude",
+      "model": "opus",
+      "weight": 5
+    }
+  }
+}

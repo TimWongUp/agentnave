@@ -271,11 +271,6 @@ def _select_fallback(
     ):
         return None, None
     randomize = uses_random_candidates(seat_name, runtime.HOST)
-    in_use = (
-        conversations.running_seat_models(seat_name)
-        if randomize and conversations is not None and seat_name
-        else ()
-    )
     return select_with_group_fallback(
         seat_name,
         configured,
@@ -284,7 +279,6 @@ def _select_fallback(
         access=access,
         image=is_image_seat(seat_name),
         randomize=randomize,
-        in_use=in_use,
     )
 
 
@@ -464,118 +458,103 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
     seat_applied: list[str] = []
     fallback = None
     conversations = _conversations(ctx)
-    claim: tuple[str, str, str | None, str] | None = None
     try:
-        try:
-            arguments = StartArguments(
-                provider,
-                cwd,
-                role,
-                requested,
-                access,
-                account=launch.account,
+        arguments = StartArguments(
+            provider,
+            cwd,
+            role,
+            requested,
+            access,
+            account=launch.account,
+        )
+        seat_key, _legacy = resolve_requested_seat(requested, role)
+        arguments.selected, fallback = _select_fallback(
+            seat_key,
+            session_id,
+            provider,
+            provider_options,
+            conversations,
+            launch.account,
+            cwd=cwd,
+            access=access,
+        )
+        arguments = resolve_start(
+            arguments,
+            conversations,
+            runtime.HOST,
+            session_id,
+            manager_session_id,
+            provider_options,
+        )
+    except NativeSeat as exc:
+        return native_seat_payload(
+            exc.name,
+            exc.seat.provider,
+            exc.seat.model,
+            exc.seat.effort,
+            account=exc.seat.account,
+            fallback=fallback,
+            defaults_applied=exc.defaults_applied,
+            warnings=exc.warnings,
+        )
+    except (ValueError, OSError) as exc:
+        raise ToolError(str(exc)) from exc
+    provider = arguments.provider
+    assert provider is not None
+    role, chosen_seat, access = arguments.role, arguments.seat, arguments.access
+    seat_name = chosen_seat or review_role(role)
+    try:
+        seat = effective_seat(arguments, seat_name, runtime.HOST)
+        accounts.resolve(provider, arguments.account)
+        caller_options = dict(provider_options or {})
+        if session_id is not None and arguments.explicit_model and "model" not in caller_options:
+            caller_options = arguments.apply_history(caller_options)
+        options, seat_applied = apply_seat(seat, provider, caller_options)
+        options = arguments.apply_history(options)
+        options, defaults_applied = apply_task_defaults(
+            provider,
+            seat_name,
+            options,
+            seat_applied,
+            runtime.task_excluded_providers(),
+            runtime.HOST,
+            seat,
+            arguments.account,
+        )
+        provider_health.check(
+            conversations.root,
+            [(provider, arguments.account, provider_health.model_option(options))],
+            resume=session_id is not None,
+        )
+        explicit_model = ("model" in (provider_options or {})) or arguments.explicit_model
+        async with _writer_start(ctx, launch.manager_session_id, access):
+            launch = await _auto_isolated(conversations, launch, arguments)
+            request, started = await _acquire_and_start_task(
+                conversations, launch, arguments, options, explicit_model=explicit_model
             )
-            seat_key, _legacy = resolve_requested_seat(requested, role)
-            arguments.selected, fallback = _select_fallback(
-                seat_key,
-                session_id,
-                provider,
-                provider_options,
-                conversations,
-                launch.account,
-                cwd=cwd,
-                access=access,
+        if access == "write":
+            isolated = started.isolation
+            launch.earlier_writers.append(
+                Path(isolated.cwd) if isolated is not None else request.cwd
             )
-            if (
-                arguments.selected is not None
-                and fallback is not None
-                and fallback.get("random") is True
-                and seat_key
-            ):
-                claim = conversations.reserve_seat_model(seat_key, arguments.selected)
-            arguments = resolve_start(
-                arguments,
-                conversations,
-                runtime.HOST,
-                session_id,
-                manager_session_id,
-                provider_options,
-            )
-        except NativeSeat as exc:
-            return native_seat_payload(
-                exc.name,
-                exc.seat.provider,
-                exc.seat.model,
-                exc.seat.effort,
-                account=exc.seat.account,
-                fallback=fallback,
-                defaults_applied=exc.defaults_applied,
-                warnings=exc.warnings,
-            )
-        except (ValueError, OSError) as exc:
-            raise ToolError(str(exc)) from exc
-        provider = arguments.provider
-        assert provider is not None
-        role, chosen_seat, access = arguments.role, arguments.seat, arguments.access
-        seat_name = chosen_seat or review_role(role)
-        try:
-            seat = effective_seat(arguments, seat_name, runtime.HOST)
-            accounts.resolve(provider, arguments.account)
-            caller_options = dict(provider_options or {})
-            if (
-                session_id is not None
-                and arguments.explicit_model
-                and "model" not in caller_options
-            ):
-                caller_options = arguments.apply_history(caller_options)
-            options, seat_applied = apply_seat(seat, provider, caller_options)
-            options = arguments.apply_history(options)
-            options, defaults_applied = apply_task_defaults(
-                provider,
-                seat_name,
-                options,
-                seat_applied,
-                runtime.task_excluded_providers(),
-                runtime.HOST,
-                seat,
-                arguments.account,
-            )
-            provider_health.check(
-                conversations.root,
-                [(provider, arguments.account, provider_health.model_option(options))],
-                resume=session_id is not None,
-            )
-            explicit_model = ("model" in (provider_options or {})) or arguments.explicit_model
-            async with _writer_start(ctx, launch.manager_session_id, access):
-                launch = await _auto_isolated(conversations, launch, arguments)
-                request, started = await _acquire_and_start_task(
-                    conversations, launch, arguments, options, explicit_model=explicit_model
-                )
-            if access == "write":
-                isolated = started.isolation
-                launch.earlier_writers.append(
-                    Path(isolated.cwd) if isolated is not None else request.cwd
-                )
-        except KeyError as exc:
-            raise ToolError("Unknown conversation_id; use list.") from exc
-        except AccountCapacityError:
-            raise  # launch_task chooses again or reports it
-        except ValueError as exc:
-            error = invocation_request_error(provider, exc)
-            if seat_applied:
-                raise ToolError(
-                    f"{error} App defaults applied: {(seat_name or '').strip()!r} seat "
-                    f"({', '.join(seat_applied)})."
-                ) from exc
-            raise error from exc
-        except OSError as exc:
+    except KeyError as exc:
+        raise ToolError("Unknown conversation_id; use list.") from exc
+    except AccountCapacityError:
+        raise  # launch_task chooses again or reports it
+    except ValueError as exc:
+        error = invocation_request_error(provider, exc)
+        if seat_applied:
             raise ToolError(
-                f"Unable to prepare or save the task: {exc}. Check permissions and free disk "
-                "space for the cwd and the AgentNave data directory, then retry; call list "
-                "first to confirm the task was not started before dispatching it again."
+                f"{error} App defaults applied: {(seat_name or '').strip()!r} seat "
+                f"({', '.join(seat_applied)})."
             ) from exc
-    finally:
-        conversations.release_seat_model(claim)
+        raise error from exc
+    except OSError as exc:
+        raise ToolError(
+            f"Unable to prepare or save the task: {exc}. Check permissions and free disk "
+            "space for the cwd and the AgentNave data directory, then retry; call list "
+            "first to confirm the task was not started before dispatching it again."
+        ) from exc
     payload = await _task_start_payload(
         ctx,
         manager,

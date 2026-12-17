@@ -6,13 +6,14 @@ runtime grouping, visibility and access. Contract tests check the aliases agains
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from functools import cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -113,6 +114,21 @@ def seat_role(name: str) -> CatalogRole | None:
     return next((role for role in role_catalog() if role.seat_prefix == prefix), None)
 
 
+# A candidate's share of a random draw (ADR-0093): 1–10, and 1 is left out of the file so a table
+# nobody weighted saves as before.
+MAX_WEIGHT = 10
+
+
+def weight_field() -> int:
+    return Field(default=1, ge=1, le=MAX_WEIGHT, exclude_if=lambda v: v == 1)
+
+
+def reject_weights(weights: Iterable[int], what: str) -> None:
+    """Only task seats draw by weight; an image seat or a review slot keeps its order."""
+    if any(weight != 1 for weight in weights):
+        raise ValueError(f"{what} takes no candidate weight; only task seats draw by weight")
+
+
 class SeatChoice(StrictModel):
     provider: ProviderName
     model: str = Field(pattern=r"\S")
@@ -120,6 +136,7 @@ class SeatChoice(StrictModel):
     # A registered account of the CLI; None is the default account. Whether it is registered is
     # known only at dispatch, so a file naming a missing one stays valid.
     account: str | None = Field(default=None, pattern=ACCOUNT_ID, exclude_if=lambda v: v is None)
+    weight: int = weight_field()
 
     @model_validator(mode="after")
     def account_provider(self) -> SeatChoice:
@@ -131,7 +148,7 @@ class SeatChoice(StrictModel):
         return ReviewSeat(**{name: getattr(self, name) for name in SeatChoice.model_fields})
 
     def key(self) -> tuple[str, str | None, str]:
-        """What makes a choice the same one: CLI, account and model."""
+        """What makes a choice the same one: CLI, account and model; never its weight."""
         return self.provider, self.account, self.model
 
 
@@ -141,6 +158,9 @@ class ReviewSeat(SeatChoice):
     fallbacks: list[SeatChoice] = Field(
         default_factory=list[SeatChoice], max_length=3, exclude_if=lambda value: not value
     )
+
+    def weights(self) -> list[int]:
+        return [choice.weight for choice in [self, *self.fallbacks]]
 
     @model_validator(mode="after")
     def unique_choices(self) -> ReviewSeat:
@@ -278,6 +298,7 @@ class CustomSeat(SeatMetadata):
     model: str = Field(pattern=r"\S")
     effort: str = ""
     account: str | None = Field(default=None, pattern=ACCOUNT_ID, exclude_if=lambda v: v is None)
+    weight: int = weight_field()
     fallbacks: list[SeatChoice] = Field(
         default_factory=list[SeatChoice], max_length=3, exclude_if=lambda value: not value
     )
@@ -285,7 +306,9 @@ class CustomSeat(SeatMetadata):
     @model_validator(mode="after")
     def group_access(self) -> CustomSeat:
         check_choice(self.provider, self.account)
-        self.review_seat()  # Validate uniqueness of the configured choices.
+        seat = self.review_seat()  # Validate uniqueness of the configured choices.
+        if self.kind == IMAGE_KIND:
+            reject_weights(seat.weights(), "an image seat")
         return self
 
     def review_seat(self) -> ReviewSeat:
@@ -294,6 +317,7 @@ class CustomSeat(SeatMetadata):
             model=self.model,
             effort=self.effort,
             account=self.account,
+            weight=self.weight,
             fallbacks=self.fallbacks,
         )
 
@@ -632,6 +656,7 @@ class T3Candidate(StrictModel):
     instance: str
     model: str
     options: list[T3Option] = Field(default_factory=list[T3Option], max_length=1)
+    weight: int = weight_field()
 
     @field_validator("instance")
     @classmethod
@@ -644,7 +669,23 @@ class T3Candidate(StrictModel):
         return non_empty_trimmed(value, "model")
 
 
-type T3ReviewCandidates = Annotated[list[T3Candidate], Field(max_length=4)]
+def _unweighted_review(candidates: list[T3Candidate]) -> list[T3Candidate]:
+    reject_weights((candidate.weight for candidate in candidates), "a review slot")
+    return candidates
+
+
+type T3ReviewCandidates = Annotated[
+    list[T3Candidate], Field(max_length=4), AfterValidator(_unweighted_review)
+]
+
+
+def _unweighted_review_seat(seat: ReviewSeat) -> ReviewSeat:
+    reject_weights(seat.weights(), "a review slot")
+    return seat
+
+
+# A review seat keeps its order (ADR-0093), so it takes no weight.
+type ReviewSlotSeat = Annotated[ReviewSeat, AfterValidator(_unweighted_review_seat)]
 
 
 class CustomSeatStatus(ReviewSeatStatus):

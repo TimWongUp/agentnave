@@ -4,7 +4,7 @@ environment matching (ADR-0153 Phase 2)."""
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
@@ -44,9 +44,9 @@ from agentnave.seat_fallbacks import (
     RANDOM_CANDIDATE_NOTE,
     SeatFallback,
     SkippedChoice,
-    choose_index,
     group_fallback_receipt,
     specialist_fallback_seat,
+    weighted_index,
 )
 from agentnave.seats import read_seats
 from agentnave.t3 import current_t3_mode
@@ -279,7 +279,6 @@ def _evaluate_specialist_choices(
     root: Path,
     is_image: bool,
     randomize: bool,
-    in_use: Collection[tuple[str, str | None, str]] = (),
     randrange: Callable[[int], int] | None = None,
     tray_import: bool = False,
 ) -> tuple[tuple[ReviewSeat, Account] | None, SeatFallback | None, list[SkippedChoice]]:
@@ -379,11 +378,9 @@ def _evaluate_specialist_choices(
             SeatFallback(position=idx, skipped=skipped, note=ORDERED_FALLBACK_NOTE) if idx else None
         )
         return (choice, clean_acc), receipt, skipped
-    busy = set(in_use)
-    pool = [item for item in usable if item[1].key() not in busy] or usable
-    idx, choice, clean_acc = (
-        pool[0] if len(pool) == 1 else pool[(randrange or choose_index)(len(pool))]
-    )
+    idx, choice, clean_acc = usable[
+        weighted_index([item.weight for _, item, _ in usable], randrange)
+    ]
     return (
         (choice, clean_acc),
         SeatFallback(position=idx, skipped=skipped, random=True, note=RANDOM_CANDIDATE_NOTE),
@@ -411,7 +408,6 @@ def resolve_bot_seat_target(
     root: Path,
     access: Literal["read", "write"] | None = None,
     staged: bool = False,
-    in_use: Collection[tuple[str, str | None, str]] = (),
     randrange: Callable[[int], int] | None = None,
     tray_import: bool = False,
 ) -> SpecialistTarget:
@@ -428,7 +424,6 @@ def resolve_bot_seat_target(
         root=root,
         is_image=is_image,
         randomize=randomize,
-        in_use=in_use,
         randrange=randrange,
         tray_import=tray_import,
     )
@@ -443,7 +438,6 @@ def resolve_bot_seat_target(
                 root=root,
                 is_image=False,
                 randomize=randomize,
-                in_use=in_use,
                 randrange=randrange,
             )
             if fb_picked is not None:
@@ -522,7 +516,6 @@ def list_specialist_local_seats(
     access: Literal["read", "write"],
     staged: bool = False,
     root: Path | None = None,
-    in_use_by_seat: Mapping[str, Collection[tuple[str, str | None, str]]] | None = None,
     randrange: Callable[[int], int] | None = None,
 ) -> tuple[list[SpecialistSeatOption], list[SpecialistSeatOption]]:
     """Evaluate configured local AGN task seats for specialist execution.
@@ -540,7 +533,6 @@ def list_specialist_local_seats(
         seat_id = card.id
         seat_cfg = card.review_seat()
         randomize = catalog.random_candidates
-        in_use = (in_use_by_seat or {}).get(seat_id, ())
         picked, receipt, skipped = _evaluate_specialist_choices(
             seat_cfg,
             host,
@@ -548,7 +540,6 @@ def list_specialist_local_seats(
             root=effective_root,
             is_image=False,
             randomize=randomize,
-            in_use=in_use,
             randrange=randrange,
         )
         if picked is None:
@@ -562,7 +553,6 @@ def list_specialist_local_seats(
                     root=effective_root,
                     is_image=False,
                     randomize=randomize,
-                    in_use=in_use,
                     randrange=randrange,
                 )
                 if fb_picked is not None:
@@ -889,7 +879,6 @@ def resolve_bot_execution_target(
     excluded: frozenset[str],
     root: Path,
     access: Literal["read", "write"] | None = None,
-    in_use: Collection[tuple[str, str | None, str]] = (),
     randrange: Callable[[int], int] | None = None,
     tray_import: bool = False,
 ) -> SpecialistTarget:
@@ -901,7 +890,6 @@ def resolve_bot_execution_target(
             excluded,
             root=root,
             access=access,
-            in_use=in_use,
             randrange=randrange,
             tray_import=tray_import,
         )

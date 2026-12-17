@@ -32,7 +32,7 @@ const SEAT_FIELDS: [&str; 7] = [
     "difficulty",
     "candidates",
 ];
-const CANDIDATE_FIELDS: [&str; 3] = ["instance", "model", "options"];
+const CANDIDATE_FIELDS: [&str; 4] = ["instance", "model", "options", "weight"];
 const OPTION_FIELDS: [&str; 2] = ["id", "value"];
 
 /// Options that govern permissions, sandbox, execution mode or service tiers must never be stored
@@ -85,7 +85,7 @@ fn validate_option(option: &Value, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_candidate(candidate: &Value, what: &str) -> Result<(), String> {
+fn validate_candidate(candidate: &Value, what: &str, weighted: bool) -> Result<(), String> {
     let fields = object(candidate, what)?;
     if let Some(key) = fields
         .keys()
@@ -107,6 +107,7 @@ fn validate_candidate(candidate: &Value, what: &str) -> Result<(), String> {
     {
         return Err(format!("{what} 的模型名无效"));
     }
+    crate::members::validate_weight(fields, what, weighted)?;
     if let Some(options) = fields.get("options") {
         let list = options
             .as_array()
@@ -121,7 +122,9 @@ fn validate_candidate(candidate: &Value, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn validate_candidates(value: &Value, what: &str) -> Result<(), String> {
+/// A candidate list; `weighted` only for a task seat's, as an image seat or a review slot keeps
+/// its order and every weight at 1.
+pub(crate) fn validate_candidates(value: &Value, what: &str, weighted: bool) -> Result<(), String> {
     let list = value
         .as_array()
         .ok_or_else(|| format!("{what} 必须为数组"))?;
@@ -129,7 +132,7 @@ pub(crate) fn validate_candidates(value: &Value, what: &str) -> Result<(), Strin
         return Err(format!("{what} 最多 {MAX_CANDIDATES} 个候选"));
     }
     for (index, candidate) in list.iter().enumerate() {
-        validate_candidate(candidate, &format!("{what}[{index}]"))?;
+        validate_candidate(candidate, &format!("{what}[{index}]"), weighted)?;
     }
     Ok(())
 }
@@ -149,7 +152,9 @@ fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
         return Err(format!("{what} 的标识与评审角色重名"));
     }
     if let Some(candidates) = fields.get("candidates") {
-        validate_candidates(candidates, &format!("{what}.candidates"))?;
+        let weighted = fields.get("kind").and_then(Value::as_str)
+            != Some(crate::orchestration_roles::IMAGE_KIND);
+        validate_candidates(candidates, &format!("{what}.candidates"), weighted)?;
     }
     Ok(())
 }
@@ -201,7 +206,7 @@ pub fn validate(document: &Value) -> Result<(), String> {
             if !crate::review_slots::is_legacy_role(role) {
                 return Err(format!("review 含未知评审角色 {role}"));
             }
-            validate_candidates(candidates, &format!("review.{role}"))?;
+            validate_candidates(candidates, &format!("review.{role}"), false)?;
         }
     }
     Ok(())
@@ -286,6 +291,16 @@ pub fn normalize(document: &mut Value) {
                 {
                     fields.insert(key.into(), json!(value));
                 }
+            }
+            // A weight of 1 is left out, so a table nobody weighted saves as before.
+            for candidate in fields
+                .get_mut("candidates")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object_mut)
+            {
+                crate::members::drop_default_weight(candidate);
             }
         }
     }

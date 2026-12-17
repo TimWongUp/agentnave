@@ -27,7 +27,7 @@
 - **全链路透传与剥离宿主变量**：Adapter 声明账号环境变量名（Claude 为 `CLAUDE_CONFIG_DIR`，预留 Codex `CODEX_HOME`）；服务在启动、权限模式回退、`/usage` 探测与结果回读（含 transcript 读取）全链路透传，不改服务自身 `os.environ`。派发 Claude 时按 t3code 剥离宿主会话变量，补齐非 TUI（`-p`）与探测路径。
 - **按解析后的配置目录禁止跨账号续接**：任务、会议席位及 `workspaces` 表新增的可空 `owner_account` 列（按 ADR-0048 升 `user_version`，托盘续接内嵌终端直接读取）记录账号。按解析后的配置目录比对归属，禁止跨账号续接同一原生线程；第一期原生锁与 `boss_key` 不改三端编码。
 - **Claude 桌面端登录独立判断**：默认账号按配置目录识别，但桌面端注入的登录可能不同于 CLI 默认账号，即使会话记录共用目录也不以默认账号续接；桌面端聊天通过转交交给新 boss。
-- **按账号独立冷却与 `(provider, account, model)` 判重**：`provider-health.json` 不升版本，具名账号嵌套在 `accounts.<id>` 下独立冷却与解冷，认证冷却按整账号记；补齐 Claude 交互登录屏报错向认证失败的归类，使未登录账号能触发冷却并走备选。自动顶上只在新线程启动前生效，不重试已执行任务。解除冷却可按账号指定，不指定账号时只作用于默认账号，与现有调用兼容。工位、备选与随机避重统一按 `(provider, account, model)` 判重和追踪。
+- **按账号独立冷却与 `(provider, account, model)` 判重**：`provider-health.json` 不升版本，具名账号嵌套在 `accounts.<id>` 下独立冷却与解冷，认证冷却按整账号记；补齐 Claude 交互登录屏报错向认证失败的归类，使未登录账号能触发冷却并走备选。自动顶上只在新线程启动前生效，不重试已执行任务。解除冷却可按账号指定，不指定账号时只作用于默认账号，与现有调用兼容。工位、备选与随机避重统一按 `(provider, account, model)` 判重和追踪（随机避重已由 [ADR-0093](0093-decision-seat-random-candidates.md) 2026-12-18 修订取消）。
 - **API Key 共存**：存在 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN` 或自定义 `ANTHROPIC_BASE_URL` 时沿用 ADR-0058 不阻断、不剥离；App 卡片按 `auth status` 如实展示认证方式，派发回执附 warning。
 - **移除、卸载与预览版约束**：移除账号默认只解绑，外部目录永不删除；托管目录仅在用户勾选确认时删除（删除前先检查活动任务、会议与终端，并校验真实路径、符号链接与 Windows junction），且删除时不自动执行 `claude auth logout`（登出为独立动作）。卸载只清理托管目录里的 AgentNave 接入，不删除托管目录；删除只在移除账号时由用户勾选确认。预览版禁止建账号、登录、同步与删除。
 

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "local": {
+    "review-main": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "fallbacks": [
+        {
+          "provider": "claude",
+          "model": "opus",
+          "weight": 2
+        }
+      ]
+    }
+  }
+}

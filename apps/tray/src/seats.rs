@@ -37,7 +37,7 @@ const TOP_FIELDS: [&str; 5] = [
     "enabled_roles",
     "seats",
 ];
-const SEAT_FIELDS: [&str; 11] = [
+const SEAT_FIELDS: [&str; 12] = [
     "id",
     "kind",
     "role",
@@ -46,6 +46,7 @@ const SEAT_FIELDS: [&str; 11] = [
     "account",
     "model",
     "effort",
+    "weight",
     "fallbacks",
     "access",
     "difficulty",
@@ -116,7 +117,10 @@ fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
         return Err(format!("{what} 的 effort 必须为字符串"));
     }
     crate::members::validate_account(fields, what)?;
-    crate::members::validate_fallbacks(fields, what)
+    // An image seat keeps its order even while candidates are drawn at random.
+    let weighted = kind != IMAGE_KIND;
+    crate::members::validate_weight(fields, what, weighted)?;
+    crate::members::validate_fallbacks(fields, what, weighted)
 }
 
 /// seats.json: `{"version": 1, "picker"?: "boss" | "decision", "random_candidates"?: bool,
@@ -162,7 +166,8 @@ pub fn validate(document: &Value) -> Result<(), String> {
     validate_seat_cards(seats)
 }
 
-/// The document as the page sends it, made ready to save: roles trimmed, as the service does.
+/// The document as the page sends it, made ready to save: roles trimmed, as the service does, and
+/// every weight of 1 left out.
 pub fn normalize(document: &mut Value) {
     for seat in document
         .get_mut("seats")
@@ -176,6 +181,19 @@ pub fn normalize(document: &mut Value) {
             .map(|role| trim_text(role).to_owned())
         {
             seat["role"] = json!(role);
+        }
+        let Some(fields) = seat.as_object_mut() else {
+            continue;
+        };
+        crate::members::drop_default_weight(fields);
+        for fallback in fields
+            .get_mut("fallbacks")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
+            crate::members::drop_default_weight(fallback);
         }
     }
 }

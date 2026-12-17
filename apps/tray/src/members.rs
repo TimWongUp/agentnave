@@ -239,15 +239,56 @@ pub(crate) fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
     let fields = object(seat, what)?;
     only(
         fields,
-        &["provider", "account", "model", "effort", "fallbacks"],
+        &[
+            "provider",
+            "account",
+            "model",
+            "effort",
+            "weight",
+            "fallbacks",
+        ],
         what,
     )?;
-    validate_pick(fields, what)?;
-    validate_fallbacks(fields, what)
+    validate_pick(fields, what, false)?;
+    validate_fallbacks(fields, what, false)
+}
+
+/// The largest share of a random draw a candidate may take (ADR-0093).
+pub(crate) const MAX_WEIGHT: u64 = 10;
+
+/// The optional `weight` of a candidate: an integer 1–10, 1 when it is missing. Only a task seat
+/// draws by weight, so an image seat or a review slot (`weighted` false) keeps it at 1.
+pub(crate) fn validate_weight(
+    fields: &Map<String, Value>,
+    what: &str,
+    weighted: bool,
+) -> Result<(), String> {
+    let Some(weight) = fields.get("weight") else {
+        return Ok(());
+    };
+    let Some(weight) = weight
+        .as_u64()
+        .filter(|weight| (1..=MAX_WEIGHT).contains(weight))
+    else {
+        return Err(format!("{what} 的权重必须为 1 到 {MAX_WEIGHT} 的整数"));
+    };
+    if weight != 1 && !weighted {
+        return Err(format!("{what} 不按权重抽取，不能设置权重"));
+    }
+    Ok(())
+}
+
+/// Drops every `weight` of 1 from a candidate list's objects, so a table nobody weighted saves
+/// byte for byte as before.
+pub(crate) fn drop_default_weight(fields: &mut Map<String, Value>) {
+    if fields.get("weight").and_then(Value::as_u64) == Some(1) {
+        fields.remove("weight");
+    }
 }
 
 /// The provider, model and optional effort a seat or one of its fallbacks names.
-fn validate_pick(fields: &Map<String, Value>, what: &str) -> Result<(), String> {
+fn validate_pick(fields: &Map<String, Value>, what: &str, weighted: bool) -> Result<(), String> {
+    validate_weight(fields, what, weighted)?;
     if !fields
         .get("provider")
         .and_then(Value::as_str)
@@ -298,7 +339,11 @@ const MAX_FALLBACKS: usize = 3;
 /// The seat's `fallbacks`: at most three picks of the same shape in order, none the same CLI,
 /// account and model as the seat or as an earlier one (effort does not tell them apart). The
 /// seat's own provider and model must already have passed `validate_pick`.
-pub(crate) fn validate_fallbacks(fields: &Map<String, Value>, what: &str) -> Result<(), String> {
+pub(crate) fn validate_fallbacks(
+    fields: &Map<String, Value>,
+    what: &str,
+    weighted: bool,
+) -> Result<(), String> {
     let Some(list) = fields.get("fallbacks") else {
         return Ok(());
     };
@@ -323,8 +368,12 @@ pub(crate) fn validate_fallbacks(fields: &Map<String, Value>, what: &str) -> Res
     for (index, item) in list.iter().enumerate() {
         let what = format!("{what}.fallbacks[{index}]");
         let item = object(item, &what)?;
-        only(item, &["provider", "account", "model", "effort"], &what)?;
-        validate_pick(item, &what)?;
+        only(
+            item,
+            &["provider", "account", "model", "effort", "weight"],
+            &what,
+        )?;
+        validate_pick(item, &what, weighted)?;
         let picked = pair(item);
         if taken.contains(&picked) {
             return Err(format!("{what} 与主选或其他备选重复"));

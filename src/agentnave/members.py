@@ -34,6 +34,7 @@ from agentnave.orchestration_roles import (
     MeetingFileConfig,
     MeetingSeatConfig,
     OrchestrationPreset,
+    ReviewSlotSeat,
     StrictModel,
     dispatch_enabled,
     seat_role,
@@ -261,7 +262,7 @@ class ReviewFile(StrictModel):
     """review.json, apart from members.json so older servers keep reading their members."""
 
     version: int = Field(ge=1, le=1)
-    seats: dict[ReviewRole, ReviewSeat] = {}
+    seats: dict[ReviewRole, ReviewSlotSeat] = {}
 
 
 class MemberFile(StrictModel):

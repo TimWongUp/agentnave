@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "random_candidates": true,
+  "seats": [
+    {
+      "id": "custom-0",
+      "kind": "custom",
+      "role": "排查",
+      "description": "分析日志",
+      "access": "read",
+      "difficulty": "easy",
+      "provider": "claude",
+      "model": "sonnet",
+      "weight": 3,
+      "fallbacks": [
+        {
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "weight": 10
+        },
+        {
+          "provider": "codebuddy",
+          "model": "deepseek-v4.1-flash"
+        }
+      ]
+    }
+  ]
+}

@@ -233,3 +233,57 @@ fn normalize_save_and_read_round_trip_and_report_corrupt_files() {
         "{broken"
     );
 }
+
+#[test]
+fn candidate_weights_take_one_to_ten_on_task_seats_only_and_leave_one_out() {
+    let weighted = |weight: Value| {
+        let mut item = candidate("codex", "gpt-6.2-astra");
+        item["weight"] = weight;
+        item
+    };
+    let mut task = seat("s-1");
+    task["candidates"] = json!([
+        weighted(json!(7)),
+        weighted(json!(1)),
+        candidate("claudeAgent", "opus")
+    ]);
+    task["candidates"][1]["instance"] = json!("antigravity");
+    let mut doc = json!({"version": 1, "enabled": true, "seats": [task], "review": {}});
+    assert!(validate(&doc).is_ok());
+    normalize(&mut doc);
+    assert_eq!(doc["seats"][0]["candidates"][0]["weight"], 7);
+    assert!(doc["seats"][0]["candidates"][1].get("weight").is_none());
+    let dir = tempfile::tempdir().unwrap();
+    save(dir.path(), &doc).unwrap();
+    assert_eq!(read(dir.path()).unwrap().unwrap(), doc);
+
+    // Without weights, normalizing changes nothing, so the saved bytes stay as before.
+    let plain = json!({"version": 1, "enabled": true, "seats": [seat("s-1")], "review": {}});
+    let mut normalized = plain.clone();
+    normalize(&mut normalized);
+    assert_eq!(
+        serde_json::to_vec(&normalized).unwrap(),
+        serde_json::to_vec(&plain).unwrap()
+    );
+
+    for bad in [json!(0), json!(11), json!(1.5), json!(false), json!("2")] {
+        let mut task = seat("s-1");
+        task["candidates"] = json!([weighted(bad.clone())]);
+        assert!(
+            validate(&json!({"version": 1, "seats": [task]})).is_err(),
+            "{bad}"
+        );
+    }
+    // Image seats and review roles keep their order: only a weight of 1 is accepted.
+    let mut picture = seat("s-pic");
+    picture["kind"] = json!("image");
+    picture["role"] = json!("插画");
+    picture["description"] = json!("插画");
+    picture.as_object_mut().unwrap().remove("difficulty");
+    picture["candidates"] = json!([weighted(json!(1))]);
+    assert!(validate(&json!({"version": 1, "seats": [picture.clone()]})).is_ok());
+    picture["candidates"] = json!([weighted(json!(2))]);
+    assert!(validate(&json!({"version": 1, "seats": [picture]})).is_err());
+    let review = json!({"version": 1, "review": {"correctness-reviewer": [weighted(json!(3))]}});
+    assert!(validate(&review).is_err());
+}

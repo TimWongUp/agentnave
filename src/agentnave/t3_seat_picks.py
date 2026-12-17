@@ -39,6 +39,7 @@ def _candidate(
         reason=(verdict.reason or "unavailable") if verdict is not None else None,
         resets_at=verdict.resets_at if verdict is not None else None,
         by=verdict.by if verdict is not None else None,
+        weight=candidate.weight,
     )
 
 

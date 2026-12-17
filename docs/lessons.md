@@ -2,6 +2,7 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR。
 
+- 在设置了 `CLAUDE_CONFIG_DIR` 的宿主会话（如自定义 Claude 配置目录的 Claude Code）里跑托盘 `cargo test`，`hosts::tests::reload_guidance::native_copy_actions_use_resolved_fake_clis_and_preserve_host_files` 会把该目录读进假 CLI 的参数而失败（期望空行，实得配置目录路径），CI 没有该变量所以通过。避免方法：本机复跑该项时用 `env -u CLAUDE_CONFIG_DIR cargo test ...`，判断失败是否由改动引起前先在去掉该变量的环境或基线提交上复核。适用范围：本机在 AI 宿主里跑托盘 Rust 测试。（出处：加权真随机选位实施时的本机 cargo test 复核） [2026-12-18]
 - 并行工作树共享 Cargo 构建目录时，托盘构建脚本可能沿用另一分支的产物，报当前分支从未引用的 Skill 目录不存在。先比对构建日志中的路径与当前 `apps/tray/build.rs`，若不符，为本次校验指定独立的 `CARGO_TARGET_DIR`，避免改动其他分支的文件或清空共享缓存。适用范围为多工作树并行构建托盘。（出处：ADR-0158 实施时的托盘构建与独立目录复跑） [2026-12-18]
 - `seat_presets.json` 中带 `group` 的旧专项仍用于迁移历史规则。删除其 `access` 会使托盘在 `rules/roles.rs` 还原旧规则时因缺失字段而崩溃。保留旧分组的迁移元数据，界面只提取名称和职责。适用范围为专项预设和历史自定义规则迁移。（出处：`rules::roles::custom_migration_keeps_dispatch_and_cleans_generated_first_lines`） [2026-12-18]
 

@@ -39,8 +39,9 @@
   const catalogEntry = (kind) => roleCatalog().find((entry) => entry.group === kind);
   const defaultGroups = () => roleCatalog().filter((entry) => entry.legacy_enabled).map((entry) => entry.group);
   const groupId = (entry, level) => `${entry.seat_prefix}-${level}`;
-  // A seat's pick as the selects edit it: CLI, account, model, effort and fallbacks.
-  const bare = ({ provider, account, model, effort, fallbacks }) => ({ provider, ...(account ? { account } : {}), model, ...(effort ? { effort } : {}), ...(fallbacks?.length ? { fallbacks } : {}) });
+  // A seat's pick as the selects edit it: CLI, account, model, effort, weight (left out at 1, as the
+  // file leaves it out, and kept while the random switch hides it) and fallbacks.
+  const bare = ({ provider, account, model, effort, weight, fallbacks }) => ({ provider, ...(account ? { account } : {}), model, ...(effort ? { effort } : {}), ...(weight && weight !== 1 ? { weight } : {}), ...(fallbacks?.length ? { fallbacks: fallbacks.map((pick) => S.withWeight(pick, pick.weight)) } : {}) });
   const picked = (pick) => Boolean(pick?.provider && pick?.model);
 
   // The page's form of the table: { picker, random_candidates, enabled_roles, groups: { group: {
@@ -800,7 +801,7 @@
   function randomRow() {
     return el("div", { className: "s-row" },
       el("label", { className: "s-label", htmlFor: "seats-random" }, L("同档随机", "Random within a tier"),
-        S.settingTip(L("同一档有几个候选时随机选一个，分摊额度；T3 Code 里也一样。", "When a tier has several candidates, one is picked at random to spread quota; in T3 Code too."))),
+        S.settingTip(L("同一档有几个候选时，每次派活按权重独立随机抽一个，可能连续抽中同一个；权重在各候选旁调整。T3 Code 里也一样。", "When a tier has several candidates, each dispatch draws one at random by weight on its own, so the same one may come up again; set the weights beside the candidates. In T3 Code too."))),
       el("input", {
         type: "checkbox", id: "seats-random", className: "switch-input", dataset: { focusKey: "seats/random" },
         checked: randomCandidates(), onChange: (e) => setRandomCandidates(e.target.checked),
@@ -828,7 +829,7 @@
     const seat = card.seats[level] || null;
     const set = (next) => setSeat(card.cid, level, next);
     const row = S.seatSelects(key, `${title} · ${label}`, seat, set, L("未设置", "Not set"));
-    return S.seatBlock(el("div", { className: "s-row is-sub" }, el("span", { className: "s-label" }, label), el("div", { className: "s-seat" }, ...row)), key, `${title} · ${label}`, seat, set);
+    return S.seatBlock(el("div", { className: "s-row is-sub" }, el("span", { className: "s-label" }, label), el("div", { className: "s-seat" }, ...row)), key, `${title} · ${label}`, seat, set, "task", randomCandidates());
   }
 
   const modelDisplay = (seat) => (seat?.model ? (AN.modelName ? AN.modelName(seat.model) : seat.model) : "");

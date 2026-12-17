@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "enabled": true,
+  "seats": [
+    {
+      "id": "s-weighted",
+      "kind": "custom",
+      "role": "排查",
+      "description": "分析日志",
+      "access": "read",
+      "difficulty": "easy",
+      "candidates": [
+        {
+          "instance": "codex",
+          "model": "gpt-6.2-sol",
+          "options": [],
+          "weight": 0
+        }
+      ]
+    }
+  ]
+}

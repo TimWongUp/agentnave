@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "seats": [
+    {
+      "id": "custom-0",
+      "kind": "custom",
+      "role": "排查",
+      "description": "分析日志",
+      "access": "read",
+      "difficulty": "easy",
+      "provider": "claude",
+      "model": "sonnet",
+      "fallbacks": [
+        {
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "weight": "3"
+        }
+      ]
+    }
+  ]
+}
