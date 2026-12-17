@@ -11,7 +11,14 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 from agentnave import decision_engine, seat_recommendation
-from agentnave.decision_model import Answers, Choice, ChoiceAnswer, DecisionRequest
+from agentnave.decision_model import (
+    Answers,
+    Choice,
+    ChoiceAnswer,
+    DecisionRequest,
+    Score,
+    ScoreAnswer,
+)
 from agentnave.t3_cache import InstanceAvailability
 from agentnave.t3_recommend import (
     T3_CHILD_IDENTITY_SUFFIX,
@@ -62,7 +69,7 @@ class _LocalSystemOne:
         self.requests: list[tuple[str, dict[str, str], dict[str, Any]]] = []
         self.reply: Callable[[], tuple[int, dict[str, Any]]] = lambda: (
             200,
-            {"answers": {"seat1": {"choice": "worker-hard"}}},
+            {"answers": {"difficulty": {"score": 2}}},
         )
         owner = self
 
@@ -138,7 +145,7 @@ async def test_t3_recommend_custom_optional_key_and_broken_config_error(
             }
         )
     )
-    systemone.reply = lambda: (200, {"answers": {"seat1": {"choice": "worker-easy"}}})
+    systemone.reply = lambda: (200, {"answers": {"difficulty": {"score": 0}}})
 
     # Missing decision-keys.json succeeds without Authorization.
     payload = await recommend_t3_seats(
@@ -207,8 +214,8 @@ async def test_t3_recommend_passes_full_provider_config_for_cloud_providers(
     class _FakeClient:
         def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
             assert isinstance(request.input, str)
-            assert "seat" not in request.questions, "T3 always sends the batch form"
-            return {key: ChoiceAnswer("worker-easy") for key in request.questions}
+            assert isinstance(request.questions["difficulty"], Score)
+            return {"difficulty": ScoreAnswer(0)}
 
     def _fake_client_for_config(
         config: seat_recommendation.DecisionModelConfig,
@@ -256,7 +263,7 @@ async def test_t3_batch_that_fails_on_one_answer_ends_every_started_pick(
         def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
             first, *rest = request.questions
             answers: Answers = {first: ChoiceAnswer("no-such-seat")}
-            answers.update({key: ChoiceAnswer("worker-easy") for key in rest})
+            answers.update({key: ScoreAnswer(0) for key in rest})
             return answers
 
     def _fake_client_for_config(_config: seat_recommendation.DecisionModelConfig) -> _FakeClient:
@@ -353,12 +360,16 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
                 doc,
                 probe_instance=ok,
             )
-    with pytest.raises(ToolError, match="not a writable seat"):
-        await recommend_t3_seats(
-            [T3RecommendTask(task="look", access="read", seat="explorer-easy", may_implement=True)],
-            doc,
-            probe_instance=ok,
-        )
+    named = await recommend_t3_seats(
+        [
+            T3RecommendTask(task="look", access="read", seat="explorer-easy", may_implement=True),
+            T3RecommendTask(task="edit", access="write", seat="explorer-easy"),
+        ],
+        doc,
+        probe_instance=ok,
+    )
+    assert T3_STAGED_READ_ONLY_INSTRUCTIONS in named.get("results", [])[0].get("brief_suffix", "")
+    assert named.get("results", [])[1].get("seat") == "explorer-easy"
     with pytest.raises(ToolError, match="cannot be used with may_implement=true"):
         await recommend_t3_seats(
             [
@@ -377,7 +388,7 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
         )
     missing_msg = str(missing_exc.value)
     assert "worker-easy" in missing_msg and "worker-hard" in missing_msg
-    assert "art" not in missing_msg and "explorer-easy" not in missing_msg
+    assert "art" not in missing_msg and "explorer-easy" in missing_msg
     with pytest.raises(ToolError, match="picker=boss"):
         await recommend_t3_seats(
             [T3RecommendTask(task="investigate", access="read", seat="auto")],
@@ -397,11 +408,10 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
     class _FakeClient:
         def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
             assert isinstance(request.input, str)
-            assert "seat" not in request.questions, "T3 always sends the batch form"
-            for question in request.questions.values():
-                assert isinstance(question, Choice)
-                recorded.append((request.input, dict(question.options)))
-            return {key: ChoiceAnswer("worker-hard") for key in request.questions}
+            question = request.questions["role"]
+            assert isinstance(question, Choice)
+            recorded.append((request.input, dict(question.options)))
+            return {"role": ChoiceAnswer("general:worker"), "difficulty": ScoreAnswer(2)}
 
     def _fake_client_for_config(_cfg: seat_recommendation.DecisionModelConfig) -> _FakeClient:
         return _FakeClient()
@@ -413,8 +423,8 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
         probe_instance=ok,
     )
     assert len(recorded) == 1
-    assert "may turn to implementation" in recorded[0][0]
-    assert set(recorded[0][1]) == {"worker-easy", "worker-hard"}
+    assert "Implementation may follow" in recorded[0][0]
+    assert set(recorded[0][1]) == {"general:explorer", "general:worker"}
     assert "art" not in recorded[0][1]
     staged_item = staged_payload.get("results", [])[0]
     assert staged_item.get("seat") == "worker-hard"
@@ -439,7 +449,7 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
         doc,
         probe_instance=ok,
     )
-    assert "插画: 生成插画 (image generation)" in recorded[-1][1]["art"]
+    assert "插画: 生成插画 (image generation)" in recorded[-1][1]["image:art"]
     assert T3_STAGED_NEXT not in write_payload["next"]
     assert T3_WRITE_NEXT in write_payload["next"]
     assert "t3_worktree_handoff" in T3_WRITE_NEXT

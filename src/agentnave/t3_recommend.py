@@ -31,10 +31,16 @@ from agentnave.bots import (
     resolve_bot_identifier,
 )
 from agentnave.core import READ_ONLY_INSTRUCTIONS
-from agentnave.decision_model import MAX_OPTIONS, DecisionError
+from agentnave.decision_model import DecisionError
 from agentnave.host import Host, HostName
 from agentnave.mcp_payloads import BotSummary
-from agentnave.members import MemberFileError, ReviewRole, ReviewSlot, data_root
+from agentnave.members import (
+    MemberFileError,
+    ReviewRole,
+    ReviewSlot,
+    auto_specialists_enabled,
+    data_root,
+)
 from agentnave.orchestration_roles import IMAGE_KIND, CustomSeatDifficulty, StrictModel
 from agentnave.review_slots import (
     REVIEW_SLOTS,
@@ -73,7 +79,7 @@ T3_CHILD_IDENTITY_SUFFIX = (
 
 T3_STAGED_NOTE = (
     "access=read staged investigation (may continue into implementation in the same child "
-    "thread), so a non-image writable seat was chosen; this first turn stays read-only."
+    "thread), so a non-image seat was chosen; this first turn stays read-only."
 )
 
 T3_STAGED_READ_ONLY_INSTRUCTIONS = (
@@ -220,7 +226,7 @@ class T3RecommendTask(BaseModel):
         Field(
             description=(
                 "Only for access='read': set true when this investigation may continue into "
-                "implementation in the same child thread, so selection picks a non-image writable "
+                "implementation in the same child thread, so selection picks a non-image "
                 "seat while keeping this first turn read-only."
             ),
         ),
@@ -337,6 +343,7 @@ class _Selection:
     kind: str
     difficulty: CustomSeatDifficulty | None
     filtered: _CandidateFilter
+    specialist_picks: tuple[seat_picks.PickSeat, ...] = ()
     note: str | None = None
     staged: bool = False
     seats: tuple[_Considered, ...] = ()
@@ -360,6 +367,8 @@ class _SpecialistSelection:
 @dataclass(frozen=True)
 class _Unavailable:
     reason: str
+    probabilities: Mapping[str, float] | None = None
+    decider: tuple[str, str] | None = None
     earliest_reset: datetime | None = None
     seat_id: str | None = None
     role: str | None = None
@@ -483,8 +492,8 @@ def _seat_choice_label(seat: T3Seat) -> str:
 
 
 def _is_staged_candidate(seat: T3Seat) -> bool:
-    """Whether `seat` is a non-image writable task seat usable for a staged investigation."""
-    return seat.access == "write" and seat.kind != IMAGE_KIND and bool(seat.candidates)
+    """Whether `seat` is a non-image task seat usable for a staged investigation."""
+    return seat.kind != IMAGE_KIND and bool(seat.candidates)
 
 
 def _t3_review_slots(doc: T3SeatsFile) -> dict[ReviewSlot, T3SlotConfig]:
@@ -511,12 +520,12 @@ def _seat_required_error(
     for access, staged in needed_kinds:
         if staged:
             entries = [_seat_choice_label(seat) for seat in doc.seats if _is_staged_candidate(seat)]
-            label = "access=read (may_implement=true, non-image writable seats)"
+            label = "access=read (may_implement=true, non-image seats)"
         else:
             entries = [
                 _seat_choice_label(seat)
                 for seat in doc.seats
-                if seat.access == access and seat.candidates
+                if seat.candidates and (access == "write" or seat.kind != IMAGE_KIND)
             ]
             if access == "read":
                 reviews = [
@@ -546,7 +555,7 @@ def _resolve_review_slot(
     if item.may_implement:
         raise ToolError(
             f"Review slot {canonical_slot!r} is read-only and cannot be used with "
-            "may_implement=true; choose a non-image writable task seat instead."
+            "may_implement=true; choose a non-image task seat instead."
         )
     slot_cfg = t3_slots[canonical_slot]
     if not slot_cfg.candidates:
@@ -611,30 +620,19 @@ def _resolve_explicit_seat(
             f"Unknown T3 seat {seat_name!r}. Configured task seats: {', '.join(task_ids) or 'none'}; "
             f"review slots: {', '.join(review_ids) or 'none'}."
         )
-    staged = False
-    if item.access == "read":
-        if seat_def.kind == IMAGE_KIND:
-            raise ToolError(
-                f"Image generation seat {seat_name!r} requires access='write' and cannot be used "
-                "for access='read' or may_implement investigations."
-            )
-        if item.may_implement and seat_def.access != "write":
-            raise ToolError(
-                f"T3 seat {seat_name!r} has access='read', not a writable seat required for "
-                "may_implement=true; choose a non-image writable task seat instead."
-            )
-        staged = seat_def.access == "write"
-    elif seat_def.access != item.access:
+    staged = item.may_implement
+    if item.access == "read" and seat_def.kind == IMAGE_KIND:
         raise ToolError(
-            f"T3 seat {seat_name!r} has access={seat_def.access!r}, not {item.access!r}."
+            f"Image generation seat {seat_name!r} requires access='write' and cannot be used "
+            "for access='read' or may_implement investigations."
         )
     if not seat_def.candidates:
         same_access = [
             _seat_label(s)
             for s in doc.seats
-            if (_is_staged_candidate(s) if staged else (s.access == item.access and s.candidates))
+            if s.candidates and (item.access == "write" or s.kind != IMAGE_KIND)
         ]
-        access_label = "non-image writable" if staged else f"access={item.access}"
+        access_label = "non-image" if staged else f"access={item.access}"
         raise ToolError(
             f"T3 seat {seat_name!r} has no configured candidates. Configured {access_label} "
             f"seats: {', '.join(same_access) or 'none'}."
@@ -678,15 +676,22 @@ def _auto_candidates_for_access(
             return (
                 {},
                 _Unavailable(
-                    reason="No configured non-image writable T3 task seat is available. "
-                    + T3_STAGED_NOTE
+                    reason="No configured non-image T3 task seat is available. " + T3_STAGED_NOTE
                 ),
                 (),
             )
     else:
-        matching = [seat for seat in doc.seats if seat.access == access and seat.candidates]
+        matching = [
+            seat
+            for seat in doc.seats
+            if seat.candidates and (access == "write" or seat.kind != IMAGE_KIND)
+        ]
         if not matching:
-            return {}, _Unavailable(reason=f"No configured T3 task seat has access={access}."), ()
+            return (
+                {},
+                _Unavailable(reason=f"No configured T3 seat can run this access={access} task."),
+                (),
+            )
     usable: dict[str, tuple[T3Seat, _CandidateFilter]] = {}
     excluded_notes: list[str] = []
     resets: list[datetime] = []
@@ -706,7 +711,7 @@ def _auto_candidates_for_access(
     if not usable:
         if staged:
             reason = (
-                "No non-image writable T3 seat has a usable candidate right now. Unavailable: "
+                "No non-image T3 seat has a usable candidate right now. Unavailable: "
                 + "; ".join(excluded_notes[:5])
                 + f". {T3_STAGED_NOTE}"
             )
@@ -746,45 +751,15 @@ def _specialist_blocked_reason(
             f"{opt.seat_id}: {opt.reason or 'unavailable'}" for opt in unavailable_seats[:4]
         )
         return (
-            f"Specialist {label} matched, but no local AGN access={access} seat has a usable clean "
+            f"Specialist {label} matched, but no local AGN seat for this access={access} task has a usable clean "
             f"environment ({details}). Configure a local AGN seat and clean account in the "
             "AgentNave App (no need to enable normal auto-dispatch; T3 instances cannot be used as "
             "local AGN accounts)."
         )
     return (
-        f"Specialist {label} matched, but no local AGN access={access} seat is configured. "
+        f"Specialist {label} matched, but no local AGN seat for this access={access} task is configured. "
         "Configure a local AGN seat in the AgentNave App (no need to enable normal auto-dispatch; "
         "T3 instances cannot be used as local AGN accounts)."
-    )
-
-
-def _describe_joint_option(option: _JointOption, *, has_specialists: bool) -> str:
-    if isinstance(option, _T3OptionEntry):
-        base = seat_recommendation.describe(option.seat)
-        return f"[normal seat (no specialist match)] {base}" if has_specialists else base
-    if isinstance(option, _T3NoMatchEntry):
-        return (
-            "No specialist matches this task (fall back to normal T3 path; currently no T3 seat "
-            "is available)."
-        )
-    label = _specialist_label(option.bot)
-    if option.blocked_reason is not None or option.target is None:
-        return (
-            f"[specialist: {label} — {option.bot.description}] "
-            "(currently blocked: no usable local AGN seat; choose this if the task clearly belongs "
-            "to this specialist so the blockage is reported)"
-        )
-    if option.seat_option is not None:
-        seat_opt = option.seat_option
-        diff = f" | difficulty: {seat_opt.difficulty}" if seat_opt.difficulty else ""
-        return (
-            f"[specialist: {label} — {option.bot.description}] on local AGN seat {seat_opt.seat_id} "
-            f"({seat_opt.role}{diff} | access: {seat_opt.access} | "
-            f"cli: {option.target.provider} | model: {option.target.model})"
-        )
-    return (
-        f"[specialist: {label} — {option.bot.description}] "
-        f"(legacy binding | cli: {option.target.provider} | model: {option.target.model})"
     )
 
 
@@ -832,10 +807,10 @@ def _t3_specialist_options(
     staged: bool,
     host_obj: Host,
     excluded: frozenset[str],
+    decision: bool = True,
 ) -> dict[str, _T3SpecialistOptionEntry]:
     if not bots:
         return {}
-    wanted: Literal["read", "write"] = "write" if staged else access
     root = data_root()
     usable_local, unavailable_local = list_specialist_local_seats(
         host_obj,
@@ -844,6 +819,8 @@ def _t3_specialist_options(
         staged=staged,
         root=root,
     )
+    if decision:
+        usable_local = seat_recommendation.local_levels(usable_local, access)
     options: dict[str, _T3SpecialistOptionEntry] = {}
     for bot in bots:
         if bot.legacy_binding() is not None:
@@ -862,7 +839,7 @@ def _t3_specialist_options(
                     seat_option=None,
                     target=None,
                     blocked_reason=_specialist_blocked_reason(
-                        bot, wanted, unavailable_local, legacy_reason=legacy_reason
+                        bot, access, unavailable_local, legacy_reason=legacy_reason
                     ),
                 )
             continue
@@ -879,7 +856,7 @@ def _t3_specialist_options(
                 bot=bot,
                 seat_option=None,
                 target=None,
-                blocked_reason=_specialist_blocked_reason(bot, wanted, unavailable_local),
+                blocked_reason=_specialist_blocked_reason(bot, access, unavailable_local),
             )
     return options
 
@@ -908,7 +885,6 @@ def _resolve_explicit_specialist(
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
     staged = item.access == "read" and item.may_implement
-    wanted: Literal["read", "write"] = "write" if staged else item.access
     root = data_root()
 
     if item.seat is not None:
@@ -937,7 +913,7 @@ def _resolve_explicit_specialist(
             raise ToolError(str(exc)) from exc
         except ValueError as exc:
             msg = str(exc)
-            if "read-only" in msg or "Image generation seat" in msg or "staged" in msg:
+            if "Image generation seat" in msg or "Review slot" in msg:
                 raise ToolError(msg) from exc
             return (
                 _Unavailable(
@@ -963,14 +939,19 @@ def _resolve_explicit_specialist(
         )
 
     spec_opts = _t3_specialist_options(
-        [bot], access=item.access, staged=staged, host_obj=host_obj, excluded=excluded
+        [bot],
+        access=item.access,
+        staged=staged,
+        host_obj=host_obj,
+        excluded=excluded,
+        decision=decision,
     )
     if len(spec_opts) == 1:
         opt = next(iter(spec_opts.values()))
         if opt.blocked_reason is not None or opt.target is None:
             return (
                 _Unavailable(
-                    reason=opt.blocked_reason or _specialist_blocked_reason(bot, wanted, ()),
+                    reason=opt.blocked_reason or _specialist_blocked_reason(bot, item.access, ()),
                     bot_id=bot.id,
                     bot_name=bot.name,
                     specialist_picks=_specialist_pick_rows(spec_opts, None, None),
@@ -1000,11 +981,6 @@ def _resolve_explicit_specialist(
             f"seat_required: With picker=boss, pass an explicit local AGN seat for specialist "
             f"{bot.id!r}. Available local AGN seats: {seat_ids}."
         )
-    if len(spec_opts) > MAX_OPTIONS:
-        raise ToolError(
-            f"config_error: Too many local AGN seat options ({len(spec_opts)} > {MAX_OPTIONS}) "
-            f"for specialist {bot.id!r}."
-        )
     return None, dict(spec_opts)
 
 
@@ -1015,7 +991,7 @@ def _decision_failure_error(
 ) -> ToolError:
     by_access: dict[str, list[str]] = {}
     for _, item, usable in pending:
-        key = "write (may_implement)" if item.may_implement else item.access
+        key = "read (may_implement)" if item.may_implement else item.access
         bucket = by_access.setdefault(key, [])
         for seat_name in usable:
             if seat_name != seat_recommendation.NO_SPECIALIST_MATCH_KEY and seat_name not in bucket:
@@ -1032,18 +1008,23 @@ def _decision_failure_error(
 async def _run_decision_batch(
     pending: Sequence[tuple[int, T3RecommendTask, dict[str, _JointOption]]],
     started: Callable[[tuple[str, str]], None],
+    batch: bool,
 ) -> list[tuple[int, _Outcome]]:
     """started: called with the decider right before the decision model is asked."""
     questions: list[seat_recommendation.SeatQuestion] = []
-    for _, item, usable in pending:
-        has_specialists = any(isinstance(opt, _T3SpecialistOptionEntry) for opt in usable.values())
+    for index, item, usable in pending:
         questions.append(
-            (
+            seat_recommendation.SeatQuestion(
                 seat_recommendation.task_text(item.task, item.access, staged=item.may_implement),
                 {
-                    key: _describe_joint_option(opt, has_specialists=has_specialists)
+                    key: seat_recommendation.direction(opt.seat)
+                    if isinstance(opt, _T3OptionEntry)
+                    else seat_recommendation.specialist_direction(opt.bot, opt.seat_option)
+                    if isinstance(opt, _T3SpecialistOptionEntry)
+                    else seat_recommendation.NO_MATCH
                     for key, opt in usable.items()
                 },
+                index + 1 if batch else None,
             )
         )
     decider: tuple[str, str] | None = None
@@ -1051,7 +1032,7 @@ async def _run_decision_batch(
         config = _decision_config()
         decider = (config.provider, config.model)
         started(decider)
-        answers = await seat_recommendation.decide_seats(config, questions, batch=True)
+        answers = await seat_recommendation.decide_seats(config, questions)
     except seat_recommendation.RecommendationError as exc:
         raise _DecisionFailed(exc.code, exc.message, pending, decider) from None
     chosen_list: list[tuple[int, _Outcome]] = []
@@ -1073,6 +1054,8 @@ async def _run_decision_batch(
                     _Unavailable(
                         reason=picked_opt.reason,
                         earliest_reset=picked_opt.earliest_reset,
+                        probabilities=answer.probabilities,
+                        decider=decider,
                         specialist_picks=_specialist_pick_rows(usable, None, answer.probabilities),
                     ),
                 )
@@ -1088,6 +1071,8 @@ async def _run_decision_batch(
                             or f"Specialist {picked_opt.bot.id!r} has no usable local AGN seat.",
                             bot_id=picked_opt.bot.id,
                             bot_name=picked_opt.bot.name,
+                            probabilities=answer.probabilities,
+                            decider=decider,
                             specialist_picks=_specialist_pick_rows(
                                 usable, None, answer.probabilities
                             ),
@@ -1134,6 +1119,7 @@ async def _run_decision_batch(
                     filtered=filtered,
                     note=T3_STAGED_NOTE if item.may_implement else None,
                     staged=item.may_implement,
+                    specialist_picks=_specialist_pick_rows(usable, None, answer.probabilities),
                     probabilities=answer.probabilities,
                     decider=decider,
                 ),
@@ -1291,7 +1277,7 @@ async def recommend_t3_seats(
     try:
         catalog = read_seats()
         decision = catalog.picker == "decision"
-        discoverable_bots = list_discoverable_bots()
+        discoverable_bots = list_discoverable_bots() if auto_specialists_enabled() else []
     except ValueError as exc:
         raise ToolError(f"config_error: {exc}") from None
 
@@ -1387,20 +1373,15 @@ async def recommend_t3_seats(
                 reason=unavailable_t3.reason,
                 earliest_reset=unavailable_t3.earliest_reset,
             )
-        if len(joint) > MAX_OPTIONS:
-            raise ToolError(
-                f"config_error: Too many combined T3 seat and specialist options "
-                f"({len(joint)} > {MAX_OPTIONS}); reduce configured seats or pass seat/bot explicitly."
-            )
         if len(joint) == 1:
             public_name, only_opt = next(iter(joint.items()))
             assert isinstance(only_opt, _T3OptionEntry)
             seat_def, filtered = only_opt.seat, only_opt.filtered
             single_note = (
-                "Only one usable non-image writable seat is available; the decision model was not "
+                "Only one usable non-image seat is available; the decision model was not "
                 f"called. {T3_STAGED_NOTE}"
                 if staged
-                else "Only one usable seat has this access; the decision model was not called."
+                else "Only one usable seat is available; the decision model was not called."
             )
             resolved[index] = _Selection(
                 seat_id=public_name,
@@ -1429,7 +1410,7 @@ async def recommend_t3_seats(
                 )
 
         try:
-            chosen_items = await _run_decision_batch(pending, started)
+            chosen_items = await _run_decision_batch(pending, started, len(tasks) > 1)
         except _DecisionFailed as exc:
             # The call fails as a whole: every pick that started ends, not only the one at fault.
             for index, item, usable in pending if pick_ids else exc.pending:
@@ -1501,24 +1482,17 @@ def _record(
 ) -> None:
     """One seat-pick line for this item (ADR-0150); pick_id ends its `running` line."""
     picked: str | None = None
-    decider: tuple[str, str] | None = None
-    probabilities: Mapping[str, float] | None = None
-    extra_seats: Sequence[seat_picks.PickSeat] = ()
+    decider = outcome.decider
+    probabilities = outcome.probabilities
+    extra_seats = outcome.specialist_picks
     if isinstance(outcome, _Selection):
         picked = outcome.seat_id
-        decider = outcome.decider
-        probabilities = outcome.probabilities
     elif isinstance(outcome, _SpecialistSelection):
         picked = (
             f"bot:{outcome.bot.id}@{outcome.target.seat}"
             if outcome.target.seat
             else f"bot:{outcome.bot.id}"
         )
-        decider = outcome.decider
-        probabilities = outcome.probabilities
-        extra_seats = outcome.specialist_picks
-    else:
-        extra_seats = outcome.specialist_picks
     t3_seats = t3_seat_picks.seats(
         [(name, role, kind, f.candidates, f.excluded) for name, role, kind, f in outcome.seats],
         picked if isinstance(outcome, _Selection) else None,

@@ -8,6 +8,7 @@ and a resumed session, are never switched.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from typing import Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -17,7 +18,9 @@ from agentnave.members import role_seat
 from agentnave.seat_fallbacks import specialist_fallback_seat
 
 
-def selectable_choices(seat_name: str, host: Host, *, explicit: bool) -> int:
+def selectable_choices(
+    seat_name: str, host: Host, *, explicit: bool, access: Literal["read", "write"] | None = None
+) -> int:
     """How many configured choices a start may go through; 1 when nothing may be switched."""
     if explicit or not seat_name:
         return 1
@@ -25,7 +28,7 @@ def selectable_choices(seat_name: str, host: Host, *, explicit: bool) -> int:
     if not configured:
         return 1
     total = 1 + len(configured.fallbacks)
-    if group_fb := specialist_fallback_seat(seat_name, host):
+    if group_fb := specialist_fallback_seat(seat_name, host, access):
         total += 1 + len(group_fb[1].fallbacks)
     return total
 

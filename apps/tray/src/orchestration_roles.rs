@@ -150,7 +150,9 @@ pub(crate) fn validate_seat_metadata(
             "{what} 的说明需为 1–{DESCRIPTION_MAX_CHARS} 个可打印字符"
         ));
     }
-    if !matches!(text("access"), Some("read" | "write")) {
+    if (kind != CUSTOM_KIND || fields.contains_key("access"))
+        && !matches!(text("access"), Some("read" | "write"))
+    {
         return Err(format!("{what} 的读写类型必须为 read 或 write"));
     }
     if fixed.is_some_and(|access| Some(access) != text("access")) {
@@ -177,7 +179,7 @@ pub(crate) fn validate_seat_cards(seats: &[Value]) -> Result<(), String> {
     let mut ids = HashSet::new();
     let mut levels = HashSet::new();
     let mut group_roles = HashMap::new();
-    let mut card_access = HashMap::new();
+
     for (index, seat) in seats.iter().enumerate() {
         if !ids.insert(seat["id"].as_str().unwrap_or_default()) {
             return Err(format!("工位标识重复：{}", seat["id"]));
@@ -186,14 +188,7 @@ pub(crate) fn validate_seat_cards(seats: &[Value]) -> Result<(), String> {
         if !levels.insert((kind, role, seat["difficulty"].as_str())) {
             return Err(format!("seats[{index}] 与同一张卡片的另一档重复"));
         }
-        // A card shows one access, so its seats must agree on it.
-        if *card_access
-            .entry((kind, role))
-            .or_insert(seat["access"].as_str())
-            != seat["access"].as_str()
-        {
-            return Err(format!("seats[{index}] 与同一张卡片的读写类型不一致"));
-        }
+
         if ![Some(CUSTOM_KIND), Some(IMAGE_KIND)].contains(&kind)
             && *group_roles.entry(kind).or_insert(role) != role
         {

@@ -347,7 +347,10 @@ pub(super) fn selects_t3(boss: &str, document: &Value, t3: &Value) -> bool {
 /// The orchestration settings as the rules state them: the seats and the picker of seats.json in
 /// place of orchestration.json's own seat fields, and the meeting seats of registered accounts.
 pub(crate) fn rules_document(document: &Value, data: &Path) -> Value {
-    with_registered_meeting_accounts(&crate::seats::with_seats(document, data), data)
+    let mut result =
+        with_registered_meeting_accounts(&crate::seats::with_seats(document, data), data);
+    result["has_configured_bots"] = Value::Bool(crate::bots::store::has_specialists(data));
+    result
 }
 
 /// The orchestration settings as the rules state them: any meeting choice whose account is no
@@ -475,7 +478,9 @@ fn wanted(
             let codex_reader = group
                 .iter()
                 .any(|app| app.id == "codex" && would_read(app, home).contains(&path));
-            let text = text.map(|text| apply_reader_clauses(text, codex_reader));
+            let text = text.map(|text| {
+                apply_reader_clauses(catalog::apply_specialists(&scoped, text), codex_reader)
+            });
             if let Some(text) = text {
                 wanted.push((path, text));
             }

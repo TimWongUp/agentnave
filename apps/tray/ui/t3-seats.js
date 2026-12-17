@@ -35,7 +35,6 @@
   const catalogEntry = (kind) => S.roleCatalog().find((entry) => entry.group === kind);
   const reviewSlots = () => S.reviewSlots?.() || S.reviewSlotsMeta || [];
   const levelsOf = () => DIFFICULTIES.map(([difficulty]) => difficulty);
-  const accessOf = (card) => catalogEntry(card.kind)?.access || card.access;
   const pairKey = (instance, model) => `${instance}\u0000${model}`;
   // An instance's entry for a saved model: its slug, or the other name of one model the list
   // carries as `aliases` (a Codex model is `codex/X` behind a gateway and `X` without one).
@@ -102,7 +101,6 @@
           cid: `t3c${++cardCount}`,
           kind: seat.kind,
           role: seat.role,
-          access: seat.access,
           description: seat.description || "",
           seats: {},
         };
@@ -148,7 +146,7 @@
           kind: card.kind,
           role,
           description,
-          access: accessOf(card),
+          ...(group ? { access: group.access } : {}),
           difficulty: level,
           candidates: (seat.candidates || []).map(cloneCandidate),
         };
@@ -199,7 +197,7 @@
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       .map((s) => ({
         id: s.id, kind: s.kind, role: (s.role || "").trim(), description: (s.description || "").trim(),
-        access: s.access, ...(s.difficulty ? { difficulty: s.difficulty } : {}),
+        access: s.kind === CUSTOM ? undefined : s.access, ...(s.difficulty ? { difficulty: s.difficulty } : {}),
         candidates: (s.candidates || []).map(canonCandidate),
       }));
     const bosses = Array.isArray(doc?.bosses) ? [...doc.bosses].sort() : null;
@@ -212,7 +210,6 @@
     description: card.kind === CUSTOM
       ? (card.description || "").trim() || (card.role || "").trim()
       : (catalogEntry(card.kind)?.scope_zh || card.description || (card.role || "").trim()),
-    access: accessOf(card),
     seats: Object.fromEntries(
       levelsOf()
         .filter((level) => Object.hasOwn(card.seats, level))
@@ -309,7 +306,6 @@
       cid: `t3c${++cardCount}`,
       kind,
       role: group?.name_zh || "",
-      access: group?.access || "write",
       description: group?.scope_zh || "",
       seats: {},
     };
@@ -777,8 +773,8 @@
 
   function customHeadRows(card, key, helpers) {
     return S.customSeatHeadRows({
-      key, role: card.role, description: card.description || "", access: card.access,
-      accessOptions: ACCESS, roleMax: ROLE_MAX, descriptionMax: DESCRIPTION_MAX,
+      key, role: card.role, description: card.description || "",
+      roleMax: ROLE_MAX, descriptionMax: DESCRIPTION_MAX,
       onRoleInput: (value) => {
         const prevBad = problemCids(shownState()?.cards || []);
         editCard(card.cid, { role: value }, false);
@@ -787,7 +783,6 @@
         helpers.setName(value.trim() || L("自定义工位", "Custom seat"), !value.trim());
       },
       onDescriptionInput: (value) => editCard(card.cid, { description: value }, false),
-      onAccessChange: (value) => editCard(card.cid, { access: value }),
     });
   }
 
@@ -803,7 +798,6 @@
       nameUnset: !named,
       ariaTitle: title,
       tip: (card.description || "").trim() || null,
-      access: accessName(card.access),
       summary: summary.text,
       summaryUnset: summary.unset,
       status: cardStatus(card),

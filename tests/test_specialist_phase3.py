@@ -27,7 +27,14 @@ from agentnave.bots import (
     verify_bot_skills,
 )
 from agentnave.core import SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
-from agentnave.decision_model import Choice, ChoiceAnswer, DecisionError, DecisionRequest
+from agentnave.decision_model import (
+    Choice,
+    ChoiceAnswer,
+    DecisionError,
+    DecisionRequest,
+    Score,
+    ScoreAnswer,
+)
 from agentnave.host import Host
 from agentnave.mcp_server import mcp
 from agentnave.seat_recommendation import NO_SPECIALIST_MATCH_KEY
@@ -109,9 +116,11 @@ class _FakeDecisionClient:
         chooser: Callable[[str, Choice], ChoiceAnswer | DecisionError],
         *,
         fail_all: DecisionError | None = None,
+        on_score_only: Callable[[], None] | None = None,
     ) -> None:
         self._chooser = chooser
         self._fail_all = fail_all
+        self._on_score_only = on_score_only
         self.requests: list[DecisionRequest] = []
 
     def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> dict[str, Any]:
@@ -119,8 +128,13 @@ class _FakeDecisionClient:
         self.requests.append(request)
         if self._fail_all is not None:
             raise self._fail_all
+        if self._on_score_only and list(request.questions) == ["difficulty"]:
+            self._on_score_only()
         result: dict[str, Any] = {}
         for key, question in request.questions.items():
+            if isinstance(question, Score):
+                result[key] = ScoreAnswer(0)
+                continue
             assert isinstance(question, Choice)
             result[key] = self._chooser(key, question)
         return result
@@ -433,16 +447,29 @@ async def test_non_t3_discovery_recommend_and_start_agent_direct_specialist_flow
         for desc in choice.options.values():
             assert "SECRET_PERSONA_video" not in desc
             assert "SECRET_PROFILE_video" not in desc
-        assert "bot:video@writer-easy" in choice.options
-        assert "writer-easy" in choice.options
+        assert "bot:video" in choice.options
+        assert "custom:通用实现" in choice.options
         return ChoiceAnswer(
-            choice="bot:video@writer-easy",
-            probabilities={"bot:video@writer-easy": 0.92, "writer-easy": 0.08},
+            choice="bot:video",
+            probabilities={"bot:video": 0.92, "custom:通用实现": 0.08},
             confidence=0.92,
         )
 
     fake_client = _FakeDecisionClient(_choose)
     _patch_decision_client(monkeypatch, fake_client)
+
+    from agentnave.seat_recommendation import recommend
+
+    path = data_dir / "orchestration.json"
+    original = path.read_text()
+    path.write_text(json.dumps({**json.loads(original), "auto_specialists": False}))
+    host = Host(name="codex", source="env")
+    ordinary = await recommend("宣传片", "read", host, frozenset())
+    named = await recommend("宣传片", "read", host, frozenset(), bot="video")
+    assert ordinary.bot is None and ordinary.seat == "writer-easy"
+    assert named.bot == "video" and named.seat == "writer-easy"
+    assert not fake_client.requests
+    path.write_text(original)
 
     async with Client(mcp) as client:
         # 1) recommend_seat recommends specialist+seat WITHOUT starting anything.
@@ -777,8 +804,8 @@ def _sample_t3_doc() -> T3SeatsFile:
 async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Pure T3: NO seats.json and orchestration.json is "off" (zero local AGN seats!).
-    _setup_data_env(
+    # Pure T3: no local AGN seats.
+    data_dir, _ = _setup_data_env(
         tmp_path,
         monkeypatch,
         host=Host(name="claude", source="env"),
@@ -798,7 +825,7 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
     fake = _FakeDecisionClient(
         lambda _k, choice: ChoiceAnswer(
             choice="bot:video",
-            probabilities={"bot:video": 0.91, "worker-easy": 0.09},
+            probabilities={"bot:video": 0.91, "general:worker": 0.09},
             confidence=0.91,
         )
     )
@@ -819,7 +846,12 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
     assert "start_bot" not in item
     assert "AgentNave App" in item.get("reason", "")
 
-    # Remote task excludes local specialists completely (single T3 seat -> skips decision model).
+    # Remote tasks and disabled auto-matching both exclude local specialists.
+    def normal(_key: str, choice: Choice) -> ChoiceAnswer:
+        assert set(choice.options) == {"general:worker", "general:explorer"}
+        return ChoiceAnswer("general:worker")
+
+    _patch_decision_client(monkeypatch, _FakeDecisionClient(normal))
     remote_res = await recommend_t3_seats(
         [T3RecommendTask(task="远端修 bug", access="write", remote=True)],
         doc,
@@ -832,6 +864,21 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
     assert remote_item["status"] == "selected"
     assert "candidates" in remote_item
     assert "start_bot" not in remote_item
+
+    (data_dir / "orchestration.json").write_text('{"version":1,"auto_specialists":false}')
+    local = await recommend_t3_seats(
+        [
+            T3RecommendTask(task="做宣传片", access="read"),
+            T3RecommendTask(task="点名", access="read", bot="video"),
+        ],
+        doc,
+        probe_instance=probe,
+        read_models=read_models,
+        host="claude",
+    )
+    plain, named = local.get("results", [])
+    assert plain.get("seat") == "worker-easy"
+    assert named.get("bot") == "video" and named["status"] == "unavailable"
 
     # Naming a local specialist with remote=True is rejected!
     with pytest.raises(Exception, match="remote"):
@@ -877,13 +924,11 @@ async def test_t3_mixed_batch_same_host_exemption_and_start_bot_reverification(
     doc = _sample_t3_doc()
     (data_dir / "t3-seats.json").write_text(doc.model_dump_json(), encoding="utf-8")
 
-    # Script decision model: task 1 -> T3 worker-easy; task 2 -> specialist bot:video@agn-writer.
+    # Script decision model: task 1 -> T3 worker-easy; task 2 -> specialist bot:video.
     def _choose(key: str, choice: Choice) -> ChoiceAnswer:
-        if key == "seat1":
-            return ChoiceAnswer("worker-easy", {"worker-easy": 0.9, "bot:video@agn-writer": 0.1})
-        return ChoiceAnswer(
-            "bot:video@agn-writer", {"bot:video@agn-writer": 0.95, "worker-easy": 0.05}
-        )
+        if key == "role1":
+            return ChoiceAnswer("general:worker", {"general:worker": 0.9, "bot:video": 0.1})
+        return ChoiceAnswer("bot:video", {"bot:video": 0.95, "general:worker": 0.05})
 
     fake = _FakeDecisionClient(_choose)
     _patch_decision_client(monkeypatch, fake)
@@ -1134,7 +1179,7 @@ async def test_effort_omitted_when_unset_and_passed_when_configured_in_argv(
 
 
 @pytest.mark.asyncio
-async def test_hard_dispatch_ban_vs_meetings_off_and_read_seat_write_guard(
+async def test_hard_dispatch_ban_vs_meetings_off_and_task_access(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     trace_file = _install_fake_claude(tmp_path, monkeypatch)
@@ -1224,7 +1269,7 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_read_seat_write_guard(
 
         # 2) Switch to off mode (normal auto-dispatch simply off, NOT meetings-only):
         #    start_bot is published WITHOUT enum and allows direct naming by unique display name,
-        #    while read-only seat still rejects access="write".
+        #    including write tasks on a seat with a legacy read hint.
         (data_dir / "orchestration.json").write_text(
             json.dumps({"version": 1, "preset": "off"}), encoding="utf-8"
         )
@@ -1233,19 +1278,19 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_read_seat_write_guard(
         bot_prop = _payload(listed_off["start_bot"].input_schema["properties"])["bot"]
         assert "enum" not in bot_prop
 
-        upgrade_refused = await client.call_tool(
+        named_write = await client.call_tool(
             "start_bot",
             {
                 "bot": "video",
                 "seat": "r-only",
-                "prompt": "尝试升级写权限",
+                "prompt": "指定写入",
+                "wait": True,
                 "cwd": str(work_dir),
                 "access": "write",
                 "manager_session_id": "boss-m-1",
             },
         )
-        assert upgrade_refused.is_error
-        assert "read-only" in str(upgrade_refused.content)
+        assert not named_write.is_error, named_write.content
 
         # Direct start_bot on a writable seat in off mode succeeds (and accepts unique display name).
         direct_ok = await client.call_tool(
@@ -1261,7 +1306,7 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_read_seat_write_guard(
             },
         )
         assert not direct_ok.is_error
-        assert len(_read_traces(trace_file)) == 1
+        assert len(_read_traces(trace_file)) == 2
 
         # 3) Hard dispatch ban in members.json (modes.task = {}) blocks BOTH explicit seat
         #    AND legacy-bound start_bot!
@@ -1294,7 +1339,7 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_read_seat_write_guard(
         )
         assert banned_legacy.is_error
         assert "disabled" in str(banned_legacy.content)
-        assert len(_read_traces(trace_file)) == 1
+        assert len(_read_traces(trace_file)) == 2
 
 
 @pytest.mark.asyncio
@@ -1697,10 +1742,10 @@ async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exempti
 
 
 @pytest.mark.asyncio
-async def test_resume_rechecks_original_seat_access_when_seat_omitted(
+async def test_resume_uses_task_access_when_seat_omitted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """D2: resuming a specialist without passing seat must re-check original seat access."""
+    """Legacy read hints do not prevent a follow-up from implementing."""
     trace_file = _install_fake_claude(tmp_path, monkeypatch)
     _data_dir, work_dir = _setup_data_env(
         tmp_path,
@@ -1742,7 +1787,7 @@ async def test_resume_rechecks_original_seat_access_when_seat_omitted(
         session_id = str(updates[0]["session_id"])
         assert session_id
 
-        # Negative: omitting seat while escalating access="write" must be refused.
+        # An explicitly authorized implementation can continue in this session.
         escalated = await client.call_tool(
             "start_bot",
             {
@@ -1754,9 +1799,8 @@ async def test_resume_rechecks_original_seat_access_when_seat_omitted(
                 "manager_session_id": "boss-d2",
             },
         )
-        assert escalated.is_error
-        assert "read-only" in str(escalated.content)
-        assert len(_read_traces(trace_file)) == 1
+        assert not escalated.is_error, escalated.content
+        assert len(_read_traces(trace_file)) == 2
 
         # Positive: omitting seat with access="read" still resumes cleanly.
         resumed_ok = await client.call_tool(
@@ -1771,7 +1815,7 @@ async def test_resume_rechecks_original_seat_access_when_seat_omitted(
             },
         )
         assert not resumed_ok.is_error, resumed_ok.content
-        assert len(_read_traces(trace_file)) == 2
+        assert len(_read_traces(trace_file)) == 3
 
 
 @pytest.mark.asyncio
@@ -1818,7 +1862,7 @@ async def test_local_seat_discovery_uses_shared_catalog_in_file_order(
     usable, _unusable = list_specialist_local_seats(
         host, frozenset(), access="write", root=data_dir
     )
-    assert [opt.seat_id for opt in usable] == ["worker-easy"]
+    assert [opt.seat_id for opt in usable] == ["r-only", "worker-easy"]
 
     # Matches actual start_bot execution on worker-easy.
     async with Client(mcp) as client:
@@ -1892,7 +1936,7 @@ async def test_auto_matched_specialist_rejects_unhonorable_explicit_fields(
     work_dir = tmp_path / "work"
 
     def choose_video(_key: str, q: Choice) -> ChoiceAnswer:
-        pick = next(opt for opt in q.options if opt.startswith("bot:video@"))
+        pick = next(opt for opt in q.options if opt.startswith("bot:video"))
         return ChoiceAnswer(choice=pick)
 
     fake_client = _FakeDecisionClient(choose_video)
@@ -2031,7 +2075,7 @@ async def test_batch_auto_matched_specialist_falls_back_on_same_seat_without_rer
     )
 
     def choose_video(_key: str, q: Choice) -> ChoiceAnswer:
-        pick = next(opt for opt in q.options if opt.startswith("bot:video@"))
+        pick = next(opt for opt in q.options if opt.startswith("bot:video"))
         return ChoiceAnswer(choice=pick)
 
     fake_client = _FakeDecisionClient(choose_video)
@@ -2207,21 +2251,20 @@ async def test_single_task_auto_specialist_falls_back_when_candidate_fills_or_co
     stage = {"mode": "fill_primary"}
 
     def choose_video(_key: str, q: Choice) -> ChoiceAnswer:
-        pick = (
-            "bot:video@w-seat"
-            if "bot:video@w-seat" in q.options
-            else ("w-seat" if "w-seat" in q.options else next(iter(q.options)))
-        )
+        assert "bot:video" in q.options
         if stage["mode"] == "fill_primary":
             held_claims.append(account_limits.acquire_slot("claude", "clean-1"))
-        elif stage["mode"] == "cool_primary":
-            provider_health.record(data_dir, "claude", "quota", "sonnet", account="clean-1")
+
         elif stage["mode"] == "fill_all":
             held_claims.append(account_limits.acquire_slot("claude", "clean-1"))
             held_claims.append(account_limits.acquire_slot("claude", "clean-2"))
-        return ChoiceAnswer(choice=pick)
+        return ChoiceAnswer(choice="bot:video")
 
-    fake_client = _FakeDecisionClient(choose_video)
+    def cool_primary() -> None:
+        assert stage["mode"] == "cool_primary"
+        provider_health.record(data_dir, "claude", "quota", "sonnet", account="clean-1")
+
+    fake_client = _FakeDecisionClient(choose_video, on_score_only=cool_primary)
     _patch_decision_client(monkeypatch, fake_client)
 
     try:
@@ -2335,7 +2378,7 @@ async def test_specialist_capacity_race_between_verify_and_acquire_slot_reselect
     subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=work_dir, check=True)
 
     def choose_video(_key: str, q: Choice) -> ChoiceAnswer:
-        pick = next(opt for opt in q.options if opt == "bot:video@w-seat")
+        pick = next(opt for opt in q.options if opt == "bot:video")
         race_armed["armed"] = True
         return ChoiceAnswer(choice=pick)
 
@@ -2462,8 +2505,7 @@ async def test_specialist_capacity_race_between_verify_and_acquire_slot_reselect
 async def test_pinned_start_bot_and_legacy_binding_never_fallback_on_capacity_race(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """D-2 negative invariants: pinned start_bot, legacy binding, and read-only seat access
-    never silently fall back or escalate."""
+    """Pinned start_bot and legacy bindings never silently fall back."""
     from agentnave import account_limits
 
     _data_dir, work_dir, trace_file = _setup_d2_two_account_specialist_env(
@@ -2524,25 +2566,6 @@ async def test_pinned_start_bot_and_legacy_binding_never_fallback_on_capacity_ra
             )
             while stolen:
                 stolen.pop().release()
-
-            # 3) Read-only seat rejects write access even when fallback exists.
-            ro_res = await client.call_tool(
-                "start_agent",
-                {
-                    "tasks": [
-                        {
-                            "bot": "video",
-                            "seat": "w-seat",
-                            "prompt": "不可越权写入",
-                            "access": "write",
-                        }
-                    ],
-                    "cwd": str(work_dir),
-                    "manager_session_id": "boss-d2-neg-3",
-                },
-            )
-            assert ro_res.is_error
-            assert "read-only" in str(ro_res.content).lower()
 
         assert _read_traces(trace_file) == []
     finally:

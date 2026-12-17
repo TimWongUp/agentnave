@@ -62,7 +62,7 @@ async def recommend_seat(
     ],
     access: Annotated[
         Literal["read", "write"],
-        Field(description="Access the task needs; only seats with this access are candidates."),
+        Field(description="Execution access for this task. Image generation requires write."),
     ],
     bot: Annotated[
         str | None,

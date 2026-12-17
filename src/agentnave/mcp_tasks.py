@@ -235,6 +235,7 @@ def _select_fallback(
     conversations: Conversations | None = None,
     account: str | None = None,
     *,
+    access: Literal["read", "write"] | None = None,
     cwd: str | None = None,
 ) -> tuple[ReviewSeat | None, SeatFallback | None]:
     if (
@@ -264,7 +265,10 @@ def _select_fallback(
             inherited_from=slot_cfg.inherited_from,
         ):
             raise ValueError(problem)
-    if not configured.fallbacks and specialist_fallback_seat(seat_name, runtime.HOST) is None:
+    if (
+        not configured.fallbacks
+        and specialist_fallback_seat(seat_name, runtime.HOST, access) is None
+    ):
         return None, None
     randomize = uses_random_candidates(seat_name, runtime.HOST)
     in_use = (
@@ -277,6 +281,7 @@ def _select_fallback(
         configured,
         runtime.HOST,
         runtime.task_excluded_providers(),
+        access=access,
         image=is_image_seat(seat_name),
         randomize=randomize,
         in_use=in_use,
@@ -436,6 +441,7 @@ async def launch_task(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPay
     choices = selectable_choices(
         seat_key or "",
         runtime.HOST,
+        access=launch.access,
         explicit=launch.session_id is not None
         or launch.provider is not None
         or launch.account is not None
@@ -478,6 +484,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
                 conversations,
                 launch.account,
                 cwd=cwd,
+                access=access,
             )
             if (
                 arguments.selected is not None

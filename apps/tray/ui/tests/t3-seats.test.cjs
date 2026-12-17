@@ -347,7 +347,7 @@ test("opens blank the first time: matches AgentNave three section layout, group 
   const custom = h.doc().seats.find((seat) => seat.kind === "custom");
   assert.match(custom.id, /^t3-[0-9a-f]+$/);
   assert.equal(custom.role, "查证");
-  assert.equal(custom.access, "read");
+  assert.equal(custom.access, undefined);
   assert.equal(custom.description, PRESETS[2].scope_zh);
   h.find(`t3/${cid}/remove`).listeners.click();
   assert.equal(h.t3((t) => t.changed()), false);
@@ -935,7 +935,7 @@ test("T3 custom seat rows summarize primary model display names, preserve expand
   assert.equal(h.find("t3/task-fold"), null);
   assert.equal(h.ownRows().length, 1);
   assert.equal(h.rowNamed("前端专项").dataset.expanded, "false");
-  const summaryOf = (row) => row.children[0].children[1].children[1].children[0];
+  const summaryOf = (row) => row.children[0].children[1].children[0].children[0];
   assert.equal(summaryOf(h.rowNamed("前端专项")), "简单 Claude Opus 4.6 · 困难 Gemini 4 Neon");
   assert.equal(h.rowNamed("前端专项").children[0].children[0].children[1].attrs["aria-label"], "负责组件与动效");
 

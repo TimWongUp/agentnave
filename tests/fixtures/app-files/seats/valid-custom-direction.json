@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "seats": [
+    {
+      "id": "custom-0",
+      "kind": "custom",
+      "role": "排查",
+      "description": "分析日志",
+      "difficulty": "easy",
+      "provider": "claude",
+      "model": "sonnet"
+    },
+    {
+      "id": "custom-1",
+      "kind": "custom",
+      "role": "排查",
+      "description": "分析日志",
+      "difficulty": "medium",
+      "access": "read",
+      "provider": "claude",
+      "model": "sonnet"
+    },
+    {
+      "id": "custom-2",
+      "kind": "custom",
+      "role": "排查",
+      "description": "分析日志",
+      "difficulty": "hard",
+      "access": "write",
+      "provider": "claude",
+      "model": "sonnet"
+    }
+  ]
+}

@@ -37,7 +37,7 @@ from agentnave.decision_model import (
 )
 from agentnave.decision_openai import build_request as openai_build_request
 from agentnave.decision_systemone import build_request as systemone_build_request
-from agentnave.seat_recommendation import INSTRUCTIONS, seat_request
+from agentnave.seat_recommendation import INSTRUCTIONS
 
 KEY = "AIza-secret-key"
 CANDIDATES = {"a": "role a | tags: coding", "b": "role b | tags: writing"}
@@ -48,12 +48,19 @@ FIXTURES = Path(__file__).parent / "fixtures" / "decision"
 
 
 def _one(text: str, candidates: dict[str, str] = CANDIDATES) -> DecisionRequest:
-    """A single seat question, as seat recommendation sends one task."""
-    return seat_request([(text, candidates)], batch=False)
+    return DecisionRequest(text, {"seat": Choice(INSTRUCTIONS, candidates)})
 
 
 def _many(*questions: tuple[str, dict[str, str]]) -> DecisionRequest:
-    return seat_request(list(questions), batch=True)
+    return DecisionRequest(
+        "\n\n".join(f"[seat{i}]\n{text}" for i, (text, _) in enumerate(questions, 1)),
+        {
+            f"seat{i}": Choice(
+                f"{INSTRUCTIONS} Decide only for the task marked [seat{i}].", options
+            )
+            for i, (_, options) in enumerate(questions, 1)
+        },
+    )
 
 
 def _seat(answers: Answers) -> ChoiceAnswer:
@@ -169,14 +176,11 @@ def test_seat_requests_only_change_the_specialty_instruction() -> None:
                 decision_systemone.build_request(model, single),
                 decision_systemone.build_request(model, batch),
             ]
-        # ADR-0155 adds one selection rule to the original wire samples.
-        old = "offered, take the lower of the two."
-        new = old + (
-            " Choose a specialty only when the task clearly fits its stated responsibilities."
-            " Otherwise choose the general seat at the same difficulty."
-        )
+        old = json.loads(golden["requests"]["gemini"]["single"])["questions"]["seat"][
+            "instructions"
+        ]
         assert [json.dumps(one) for one in built] == [
-            expected[key].replace(old, new) for key in ("single", "batch")
+            expected[key].replace(old, INSTRUCTIONS) for key in ("single", "batch")
         ], provider
 
 

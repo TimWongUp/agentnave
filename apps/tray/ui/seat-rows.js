@@ -195,7 +195,7 @@
     },
     el("div", { className: "seat-row-lead" }, toggleBtn, item.tip ? S.settingTip(item.tip) : null),
     el("div", { className: "seat-row-meta" },
-      el("span", { className: "seat-row-access" }, item.access),
+      item.access ? el("span", { className: "seat-row-access" }, item.access) : null,
       summaryEl,
       statusEl),
     enableSwitch || removeBtn);
@@ -229,8 +229,8 @@
   }
 
   function customSeatHeadRows({
-    key, role, description, access, accessOptions, roleMax, descriptionMax,
-    onRoleInput, onDescriptionInput, onAccessChange,
+    key, role, description, roleMax, descriptionMax,
+    onRoleInput, onDescriptionInput,
   }) {
     const text = (field, value, max, label, onInput) => el("input", {
       type: "text", className: "ds-role", maxlength: String(max), spellcheck: "false",
@@ -240,15 +240,10 @@
     });
     const name = text("role", role, roleMax, L("名称", "Name"), onRoleInput);
     const duty = text("description", description, descriptionMax, L("一句话职责", "One-line duty"), onDescriptionInput);
-    const accessSelect = onAccessChange && el("select", {
-      dataset: { focusKey: `${key}/access` },
-      "aria-label": L("读写", "Access"),
-      onChange: (e) => onAccessChange(e.target.value),
-    }, accessOptions.map(([value, label]) => el("option", { value, selected: value === access }, label)));
     return [
       el("div", { className: "s-row is-sub seat-row-custom" },
-        el("span", { className: "s-label" }, accessSelect ? L("名称与读写", "Name & access") : L("名称", "Name")),
-        el("div", { className: "s-control" }, name, accessSelect)),
+        el("span", { className: "s-label" }, L("名称", "Name")),
+        el("div", { className: "s-control" }, name)),
       el("div", { className: "s-row is-sub" },
         el("span", { className: "s-label" }, L("职责", "Duty")),
         el("div", { className: "s-control" }, duty)),
@@ -285,7 +280,7 @@
         const preset = presets[add.value];
         if (!add.value) return;
         add.value = "";
-        onAdd(preset && { role: S.roleName(preset), description: preset.scope_zh, access: preset.access });
+        onAdd(preset && { role: S.roleName(preset), description: preset.scope_zh });
       },
     }, el("option", { value: "", hidden: true }, "+"),
     el("option", { value: "blank" }, L("空白", "Blank")),

@@ -1550,6 +1550,38 @@ const RULE_BLOCK_BYTE_LIMIT: usize = 4200;
 const ROLE_LINE_BYTE_LIMIT: usize = 170;
 
 #[test]
+fn specialist_matching_requires_both_the_switch_and_a_roster() {
+    for picker in ["boss", "decision"] {
+        for configured in [false, true] {
+            for switch in [None, Some(false), Some(true)] {
+                let mut doc =
+                    json!({"preset":"split","picker":picker,"has_configured_bots":configured});
+                if let Some(value) = switch {
+                    doc["auto_specialists"] = json!(value);
+                }
+                let suffix = catalog::t3_additions(&doc, "split", true).unwrap();
+                let mixed = catalog::preset_text_for_t3(&doc, "split", &suffix).unwrap();
+                let text = catalog::apply_specialists(&doc, mixed);
+                let enabled = configured && switch.unwrap_or(true);
+                assert_eq!(
+                    text.matches("不主动匹配").count(),
+                    if enabled { 0 } else { 2 }
+                );
+                assert!(text.contains("start_bot") && text.contains("`bot`"));
+                doc["auto_specialists"] = json!(false);
+                let disabled = catalog::apply_specialists(&doc, text);
+                assert_eq!(disabled.matches("不主动匹配").count(), 2);
+                doc["auto_specialists"] = json!(true);
+                assert_eq!(
+                    catalog::apply_specialists(&doc, disabled).contains("不主动匹配"),
+                    !configured
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
     let meetings = [
         None,
@@ -1583,7 +1615,16 @@ fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
                 if let Some(key) = who {
                     document[key] = json!(true);
                 }
+                let named_only = |text: &str| {
+                    let mut off = document.clone();
+                    off["auto_specialists"] = json!(false);
+                    assert!(
+                        catalog::apply_specialists(&off, text.to_owned()).len()
+                            <= RULE_BLOCK_BYTE_LIMIT
+                    );
+                };
                 let plain = apply_reader_clauses(text_of(&document, preset).unwrap(), true);
+                named_only(&plain);
                 assert!(
                     plain.len() <= RULE_BLOCK_BYTE_LIMIT,
                     "{picker} plain len {} > {RULE_BLOCK_BYTE_LIMIT}",
@@ -1592,6 +1633,7 @@ fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
                 let suffix = catalog::t3_additions(&document, preset, true).unwrap();
                 let with_t3 = catalog::preset_text_for_t3(&document, preset, &suffix).unwrap();
                 let with_t3 = apply_reader_clauses(with_t3, true);
+                named_only(&with_t3);
                 assert!(
                     with_t3.len() <= RULE_BLOCK_BYTE_LIMIT,
                     "{picker} +t3 len {} > {RULE_BLOCK_BYTE_LIMIT}",
@@ -1599,6 +1641,7 @@ fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
                 );
                 let t3_only =
                     apply_reader_clauses(catalog::t3_only_text(&document, &T3_BOSSES), true);
+                named_only(&t3_only);
                 assert!(
                     t3_only.len() <= RULE_BLOCK_BYTE_LIMIT,
                     "{picker} t3_only len {} > {RULE_BLOCK_BYTE_LIMIT}",
