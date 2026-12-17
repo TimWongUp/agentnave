@@ -5772,13 +5772,17 @@ async def test_native_review_role_receipt_names_the_seat_model_and_effort(
         )
         assert "seat_fallback" not in native and "error" not in native
         assert "Deprecated review role" in str(native.get("warnings"))
-        # A declared access that differs from the review seat's default is not refused.
-        declared = _payload(
+        # Review slots are strictly read-only: explicit read matches native, write is refused.
+        declared_read = _payload(
             (
-                await client.call_tool("start_agent", dispatch_args({**args, "access": "write"}))
+                await client.call_tool("start_agent", dispatch_args({**args, "access": "read"}))
             ).structured_content
         )
-        assert declared == native
+        assert declared_read == native
+        declared_write = await client.call_tool(
+            "start_agent", dispatch_args({**args, "access": "write"})
+        )
+        assert declared_write.is_error and "read-only" in str(declared_write.content)
         provider_health.record(root, "codex", "auth", "native-model")
         cooled = await client.call_tool("start_agent", dispatch_args(args))
         assert cooled.is_error and "native-model" in str(cooled.content)
