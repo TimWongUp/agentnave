@@ -223,7 +223,7 @@
       spellcheck: "false", autocomplete: "off", disabled, "data-focus-key": focusKey,
     });
     input.addEventListener("input", (e) => onInput(e.target.value));
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) onCommit(); });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) onCommit(); });
     return input;
   }
 

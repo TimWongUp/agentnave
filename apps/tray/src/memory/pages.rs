@@ -155,8 +155,14 @@ fn on_demand_page(root: &Path, name: &str) -> Result<PathBuf, String> {
     if l0::is_fixed_name(name) {
         return Err("常驻页不能在这里修改或删除".into());
     }
-    // The same rules as a new page, so no drive prefix (`C:foo.md`) or separator gets through.
-    if !name.ends_with(".md") || new_page_name(name).ok().as_deref() != Some(name) {
+    // One plain file name: no separator or drive prefix (`C:foo.md`). Naming rules for new pages
+    // (length, reserved names) do not apply, so pages made in Obsidian stay editable.
+    if !name.ends_with(".md")
+        || name.starts_with('.')
+        || name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+    {
         return Err("页面名不合法".into());
     }
     ensure_root(root)?;
@@ -455,6 +461,7 @@ mod tests {
             ("profile.md", "---\ndescription: 身份\n---\n"),
             ("a.md", "---\n---\n"),
             ("b.md", "---\n---\n"),
+            ("con.md", "---\ndescription: 手建\n---\n"),
         ]);
         let root = dir.path();
         for name in ["Profile.md", "PREFERENCES.md", "C:a.md", "a.md/", " a.md"] {
@@ -471,6 +478,9 @@ mod tests {
                 .iter()
                 .all(|(name, _)| !l0::is_fixed_name(name))
         );
+        // A page made outside the tray stays editable even if a new page could not take its name.
+        describe(root, "con.md", "改过").unwrap();
+        delete(root, "con.md").unwrap();
     }
 
     #[test]
