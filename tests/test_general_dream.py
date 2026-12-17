@@ -1718,7 +1718,7 @@ def test_kind_routes_each_line_to_its_page_family(tmp_path: Path, data: Path, me
     reasons = {
         u["new_text"]: (u["page"], u["adoptable"], u["reject_reason"]) for u in rec["unapplied"]
     }
-    assert reasons["第三方上游 Skill 保持原样"][2] == "对 Agent 的做事要求和经验教训不写个人记忆"
+    assert reasons["第三方上游 Skill 保持原样"][2] == "跨项目的 Agent 通用做事要求不写个人记忆"
     assert any(page == "preferences.md" and adoptable for page, adoptable, _ in reasons.values()), (
         "偏好应改投 preferences.md 并待用户采纳"
     )
