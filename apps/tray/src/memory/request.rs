@@ -15,10 +15,23 @@ pub(crate) fn request(
     match (method, path) {
         ("GET", "/app/memory") => get_state(data_root, host_state),
         ("GET", "/app/memory/l0") => get_l0(data_root, host_state),
+        ("GET", "/app/memory/pages") => get_pages(data_root, host_state),
+        (
+            "POST",
+            "/app/memory/pages/create" | "/app/memory/pages/describe" | "/app/memory/pages/delete",
+        ) => with_payload(action, body, |payload| {
+            edit_page(data_root, host_state, path, &payload)
+        }),
         ("POST", "/app/memory/relocate") => with_payload(action, body, |payload| {
             relocate_root(data_root, host_state, &payload)
         }),
-        (_, "/app/memory" | "/app/memory/l0") => Response::error(405, "此路由只接受 GET"),
+        (_, "/app/memory" | "/app/memory/l0" | "/app/memory/pages") => {
+            Response::error(405, "此路由只接受 GET")
+        }
+        (
+            _,
+            "/app/memory/pages/create" | "/app/memory/pages/describe" | "/app/memory/pages/delete",
+        ) => Response::error(405, "此路由只接受 POST"),
         (_, "/app/memory/relocate") => Response::error(405, "此路由只接受 POST"),
         _ => Response::not_found(),
     }
@@ -73,6 +86,54 @@ fn get_l0(data_root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
         "text": super::l0::generate(&root),
         "root": root,
     }))
+}
+
+/// The page list of the current memory root, for the general-memory page.
+fn get_pages(data_root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
+    let (home, _) = home_and_connected(host_state);
+    let root = super::effective_root(data_root, &home);
+    Response::json(&json!({ "pages": super::pages::list(&root) }))
+}
+
+/// Add a page, edit a page's description or delete an empty page, then refresh the memory blocks
+/// so every Agent sees the new index at once.
+fn edit_page(
+    data_root: &Path,
+    host_state: &Mutex<Option<Hosts>>,
+    path: &str,
+    payload: &Value,
+) -> Response {
+    if crate::PREVIEW {
+        return Response::error(403, "预览版只读：请在正式版里保存改动");
+    }
+    let settings_state = crate::settings::state(data_root);
+    if let Some(error) = settings_state["error"].as_str() {
+        return Response::error(409, error);
+    }
+    let name = payload["name"].as_str().unwrap_or_default();
+    let description = payload["description"].as_str().unwrap_or_default();
+    let (home, _) = home_and_connected(host_state);
+    let outcome = {
+        let _lock = super::sync_lock();
+        let root = super::effective_root(data_root, &home);
+        match path {
+            "/app/memory/pages/create" => super::pages::create(&root, name, description),
+            "/app/memory/pages/describe" => {
+                super::pages::describe(&root, name, description).map(|()| name.to_owned())
+            }
+            _ => super::pages::delete(&root, name).map(|()| name.to_owned()),
+        }
+    };
+    let name = match outcome {
+        Ok(name) => name,
+        Err(error) => return Response::error(400, &error),
+    };
+    let mut failures = super::clean::sync(data_root, &home, &[]);
+    let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(hosts) = guard.as_ref().filter(|hosts| !hosts.is_uninstalling()) {
+        failures.extend(hosts.sync_memory_rules());
+    }
+    Response::json(&json!({ "ok": true, "name": name, "failures": failures }))
 }
 
 fn relocate_root(data_root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Value) -> Response {

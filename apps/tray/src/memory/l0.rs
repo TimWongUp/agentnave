@@ -92,6 +92,13 @@ pub(crate) fn strip_frontmatter_and_description(raw: &str) -> (Option<String>, S
 /// Every on-demand page: each `.md` right in `memory_root` except the fixed L0 pages, skipping
 /// `.`-prefixed names, symlinks, junctions and subdirectories (subpages are listed in their own page), sorted
 /// by name, with its frontmatter `description` if any.
+/// A resident page under any letter case (case-insensitive file systems resolve them alike).
+pub(crate) fn is_fixed_name(name: &str) -> bool {
+    FIXED_FILES
+        .iter()
+        .any(|fixed| fixed.eq_ignore_ascii_case(name))
+}
+
 pub(crate) fn collect_index(memory_root: &Path) -> Vec<(String, Option<String>)> {
     let Ok(read_dir) = fs::read_dir(memory_root) else {
         return Vec::new();
@@ -100,13 +107,12 @@ pub(crate) fn collect_index(memory_root: &Path) -> Vec<(String, Option<String>)>
     for item in read_dir.flatten() {
         let name = item.file_name().to_string_lossy().into_owned();
         if name.starts_with('.')
-            || FIXED_FILES.contains(&name.as_str())
+            || is_fixed_name(&name)
             || !item
                 .metadata()
                 .is_ok_and(|meta| meta.is_file() && crate::bots::store::plain_entry(&meta))
-            || !Path::new(&name)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            // Lowercase `.md` only, as the dream reads pages (`general_dream._markdown_files`).
+            || !name.ends_with(".md")
         {
             continue;
         }

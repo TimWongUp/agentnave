@@ -101,6 +101,8 @@ fn l0_generation_has_fixed_pages_and_a_first_level_index() {
         "---\ndescription: 家人\n---\n- [stated] 妈妈\n",
     );
     write_file(&root.join("notes.txt"), "not markdown");
+    // Only lowercase `.md` is a page, as the dream reads them.
+    write_file(&root.join("Loud.MD"), "---\ndescription: 大写\n---\n");
     // Escapes injected markers inside memory markdown so rules blocks stay intact.
     write_file(
         &root.join("preferences.md"),
@@ -115,6 +117,7 @@ fn l0_generation_has_fixed_pages_and_a_first_level_index() {
     assert!(!generated.contains("使用 macOS"));
     assert!(!generated.contains("family") && !generated.contains("妈妈"));
     assert!(!generated.contains(".obsidian") && !generated.contains("notes.txt"));
+    assert!(!generated.contains("Loud.MD"));
     assert!(!generated.contains("<!-- AGENTNAVE:MEMORY:END -->"));
     assert!(generated.contains("<\\!-- AGENTNAVE:MEMORY:END -->"));
 
@@ -601,6 +604,64 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
     assert_eq!(
         reader
             .request("POST", "/app/memory/l0", Some("1"), b"{}")
+            .status,
+        405
+    );
+
+    // The page list adds a page, edits its description and deletes it once empty; each write
+    // refreshes the memory block in the host rules at once.
+    let page_post = |route: &str, payload: Value| {
+        reader.request(
+            "POST",
+            route,
+            Some("1"),
+            &serde_json::to_vec(&payload).unwrap(),
+        )
+    };
+    let claude_rules = || fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
+    let created = page_post(
+        "/app/memory/pages/create",
+        json!({"name": "读书", "description": "读过的书"}),
+    );
+    assert_eq!(created.status, 200);
+    assert!(claude_rules().contains("- 读书.md — 读过的书"));
+    assert_eq!(
+        page_post(
+            "/app/memory/pages/create",
+            json!({"name": "读书.md", "description": "x"})
+        )
+        .status,
+        400
+    );
+    let described = page_post(
+        "/app/memory/pages/describe",
+        json!({"name": "读书.md", "description": "读过和想读的书"}),
+    );
+    assert_eq!(described.status, 200);
+    assert!(claude_rules().contains("- 读书.md — 读过和想读的书"));
+    let pages: Value =
+        serde_json::from_slice(&reader.request("GET", "/app/memory/pages", None, b"").body)
+            .unwrap();
+    let row = pages["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|page| page["name"] == "读书.md")
+        .unwrap();
+    assert_eq!(row["deletable"], true);
+    assert_eq!(
+        page_post("/app/memory/pages/delete", json!({"name": "profile.md"})).status,
+        400
+    );
+    assert_eq!(
+        page_post("/app/memory/pages/delete", json!({"name": "读书.md"})).status,
+        200
+    );
+    assert!(!mem_root.join("读书.md").exists());
+    assert!(!claude_rules().contains("读书.md"));
+    assert_eq!(
+        reader
+            .request("GET", "/app/memory/pages/delete", None, b"")
             .status,
         405
     );

@@ -2028,3 +2028,73 @@ test("memory-dream pins pending proposals above the block, moves an adopted one 
   assert.ok(within(oldEntry, "is-deleted").some((n) => n.textContent === "已删除"));
   assert.equal(within(oldEntry, "dream-delete-btn").length, 0);
 });
+
+test("memory-settings lists pages: resident read-only, descriptions editable, empty pages deletable, new pages added", async () => {
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const posts = [];
+  let pages = [
+    { name: "profile.md", description: "身份", fixed: true, deletable: false },
+    { name: "taste.md", description: "品味", fixed: false, deletable: false },
+    { name: "读书.md", description: "读过的书", fixed: false, deletable: true },
+  ];
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-settings" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      load: async (path) => (path === "/app/memory/pages"
+        ? { pages: structuredClone(pages) }
+        : { root: "/m", configured_root: null, apps: {}, bosses: [], error: null, memory_error: null }),
+      post: async (path, body) => {
+        posts.push({ path, body });
+        if (path.endsWith("/create") && body.name === "taste") throw new Error("已有同名页面：taste.md");
+        if (path.endsWith("/create")) pages = [...pages, { name: `${body.name}.md`, description: body.description, fixed: false, deletable: true }];
+        if (path.endsWith("/delete")) pages = pages.filter((p) => p.name !== body.name);
+        return { ok: true, failures: [] };
+      },
+    },
+    document: { hidden: false, addEventListener() {} },
+    addEventListener() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../memory-settings.js`, "utf8"), context);
+  await context.window.AgentNaveMemorySettings.load();
+
+  const row = (name) => root.findAll((n) => n.attrs["data-page"] === name)[0];
+  const byKey = (key) => root.findAll((n) => n.attrs["data-focus-key"] === key)[0];
+  const title = root.findAll((n) => n.tagName === "H2" && n.textContent.startsWith("页面"))[0];
+  assert.match(title.children[0].textContent, /做梦模型.*记忆目录/);
+  assert.equal(row("profile.md").findAll((n) => n.tagName === "INPUT" || n.tagName === "BUTTON").length, 0);
+  assert.equal(byKey("page/taste.md/remove"), undefined);
+  assert.ok(byKey("page/读书.md/remove"));
+
+  // Editing a description posts on Enter; an unchanged one posts nothing.
+  const desc = byKey("page/taste.md/description");
+  assert.equal(desc.attrs["aria-label"], "taste.md 的说明");
+  desc.listeners.keydown[0]({ key: "Enter" });
+  assert.equal(posts.length, 0);
+  desc.listeners.input[0]({ target: { value: " 具体作品与风格 " } });
+  desc.listeners.keydown[0]({ key: "Enter" });
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), { path: "/app/memory/pages/describe", body: { name: "taste.md", description: "具体作品与风格" } });
+
+  await byKey("page/读书.md/remove").listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), { path: "/app/memory/pages/delete", body: { name: "读书.md" } });
+  assert.equal(row("读书.md"), undefined);
+
+  // A refused add keeps the draft and shows the reason; a good one clears it and lists the page.
+  byKey("page/new/name").listeners.input[0]({ target: { value: "taste" } });
+  byKey("page/new/description").listeners.input[0]({ target: { value: "重复" } });
+  byKey("page/new/add").listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.equal(notice.textContent, "已有同名页面：taste.md");
+  assert.equal(byKey("page/new/name").attrs.value, "taste");
+  byKey("page/new/name").listeners.input[0]({ target: { value: "旅行" } });
+  byKey("page/new/description").listeners.keydown[0]({ key: "Enter" });
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), { path: "/app/memory/pages/create", body: { name: "旅行", description: "重复" } });
+  assert.ok(row("旅行.md"));
+  assert.equal(byKey("page/new/name").attrs.value, "");
+  assert.equal(notice.textContent, "已保存");
+});
