@@ -2612,12 +2612,13 @@ async def test_cancelled_steer_after_write_persists_unknown_and_updates_on_late_
                 message="keep tracking after cancel",
             )
         )
+        # The worker's write_text truncates before writing: wait for the content, not the file.
         for _ in range(100):
-            if seen_file.exists():
+            if seen_file.exists() and seen_file.read_text(encoding="utf-8"):
                 break
             await asyncio.sleep(0.02)
-        assert seen_file.exists()
         steer_id = seen_file.read_text(encoding="utf-8")
+        assert steer_id
 
         steer_task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -2828,7 +2829,9 @@ async def test_concurrent_steers_get_independent_timeouts_and_callback_error_pre
         manager.on_late_steer_ack = _boom
         third = asyncio.create_task(manager.steer(inv_id, "third-cancel", timeout=2.0))
         for _ in range(100):
-            if seen_file.exists() and int(seen_file.read_text(encoding="utf-8")) >= 3:
+            # The worker's write_text truncates before writing, so a read can find it empty.
+            seen = seen_file.read_text(encoding="utf-8") if seen_file.exists() else ""
+            if seen.isdigit() and int(seen) >= 3:
                 break
             await asyncio.sleep(0.02)
         third.cancel()
