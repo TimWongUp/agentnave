@@ -686,8 +686,15 @@
     ["methods", ["员工方法", "Methods"]],
   ]);
 
+  const isRepoPage = (page) => typeof page === "string" && page.startsWith("repo:");
+
   function pageLabel(page) {
     if (typeof page !== "string" || !page) return "";
+    if (isRepoPage(page)) {
+      const rest = page.slice("repo:".length);
+      const repo = rest.split("/")[0] || rest;
+      return L(`${repo} · 踩坑经验`, `${repo} · Lessons`);
+    }
     const parts = page.replace(/\.md$/i, "").split("/").filter(Boolean);
     return parts.map((part, i) => {
       const known = i === 0 ? PAGE_NAMES.get(part) : null;
@@ -886,10 +893,10 @@
     }
     const badges = [];
     const actions = [];
-    if (run.bot == null && item.page) {
+    if (run.bot == null && item.page && !isRepoPage(item.page)) {
       actions.push(actionButton("dream-open-btn", L("打开", "Open"), busy, () => openPage(item.page)));
     }
-    const editable = canDelete && run.bot == null && run.run_id && (item.action === "add" || item.action === "replace");
+    const editable = canDelete && run.bot == null && run.run_id && !isRepoPage(item.page) && (item.action === "add" || item.action === "replace");
     const deleteButton = (target) => actionButton("dream-delete-btn.is-danger", L("删除", "Delete"), disabled, () => undoRun(run.run_id, target));
     if (!unapplied) {
       if (item.reverted === true) badges.push(badge("is-deleted", L("已删除", "Deleted")));
@@ -1062,7 +1069,7 @@
       let headAction = null;
       if (run.undone) {
         headAction = badge("is-undone", L("已撤销", "Undone"));
-      } else if (run.run_id && allApplied.some((op) => op && op.reverted !== true)) {
+      } else if (run.run_id && allApplied.some((op) => op && op.reverted !== true && !isRepoPage(op.page))) {
         headAction = actionButton("dream-undo-btn", L("撤销本次", "Undo run"), disabled, () => undoRun(run.run_id));
       }
 

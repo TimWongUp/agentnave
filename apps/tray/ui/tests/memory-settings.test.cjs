@@ -2216,3 +2216,81 @@ test("memory-settings returns focus to a page switch after saving and to Delete 
   assert.equal(doc.activeElement, byKey("page/taste.md/remove"));
   assert.deepEqual(focused, ["page/taste.md/keep", "page/taste.md/remove"]);
 });
+
+test("memory-dream renders repo lessons with readable labels and hides memory-only open/delete/undo buttons", async () => {
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const nowIso = new Date().toISOString();
+  const payload = {
+    schedule: { version: 1, enabled: false, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
+    running: false,
+    last: null,
+    last_effective: null,
+    runs: [
+      {
+        run_id: "run-repo-only",
+        scope: "general",
+        bot: null,
+        day: nowIso.slice(0, 10),
+        at: nowIso,
+        status: "completed",
+        summary: "通用记忆：1 个来源，repo:demo-app/docs/lessons.md +1/-0。",
+        sources: [],
+        digests: [{ source: "S1", summary: "排查 demo-app 缓存问题" }],
+        applied: [
+          {
+            page: "repo:demo-app/docs/lessons.md",
+            action: "replace",
+            kind: "lesson",
+            old_text: "- 旧行原文 [2026-12-01]",
+            new_text: "- 现象：构建命中旧缓存；原因：未清 dist；避免方法：构建前清 dist；适用范围：demo-app [2026-12-17]",
+            reason: "补记仓库踩坑经验",
+            refs: ["S1#1"],
+            stated: false,
+          },
+        ],
+        unapplied: [],
+        files: [{ file: "repo:demo-app/docs/lessons.md", before: null, after: "abc" }],
+        undone: false,
+      },
+    ],
+    seats: [],
+    names: {},
+    error: null,
+  };
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      settings: { PROVIDERS: ["codex"], PROVIDER_NAMES: { codex: "Codex" }, detected: { codex: { installed: true, models: [{ id: "gpt-5.4" }] } }, getAllModelIds: () => ["gpt-5.4"], hasModel: (_p, list, id) => list.includes(id), accounts: [], clean: [] },
+      load: async () => structuredClone(payload),
+      post: async () => structuredClone(payload),
+    },
+    document: { hidden: false, activeElement: null, addEventListener() {} },
+    addEventListener() {},
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../memory-dream.js`, "utf8"), context);
+  await context.window.AgentNaveMemoryDream.load();
+
+  const byClass = (cls) => root.findAll((el) => (el.className || "").split(/\s+/).includes(cls));
+  const within = (node, cls) => node.findAll((el) => (el.className || "").split(/\s+/).includes(cls));
+
+  const recentBox = byClass("dream-recent-box")[0];
+  assert.ok(recentBox);
+  assert.equal(within(recentBox, "dream-change-page")[0].textContent, "demo-app · 踩坑经验");
+  assert.equal(within(recentBox, "dream-change-page")[0].attrs.title, "repo:demo-app/docs/lessons.md");
+  assert.equal(within(recentBox, "dream-open-btn").length, 0);
+  assert.equal(within(recentBox, "dream-delete-btn").length, 0);
+  assert.equal(within(recentBox, "dream-text-old")[0].textContent, "旧行原文");
+
+  byClass("dream-records-btn")[0].listeners.click[0]();
+  const entry = byClass("dream-record-entry")[0];
+  assert.equal(within(entry, "dream-change-page")[0].textContent, "demo-app · 踩坑经验");
+  assert.equal(within(entry, "dream-open-btn").length, 0);
+  assert.equal(within(entry, "dream-delete-btn").length, 0);
+  assert.equal(within(entry, "dream-undo-btn").length, 0);
+  assert.equal(within(entry, "dream-text-old")[0].textContent, "旧行原文");
+});

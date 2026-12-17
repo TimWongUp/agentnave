@@ -1,8 +1,5 @@
 """Private audit files of general dreaming under `<data root>/dreams/` (ADR-0154 §3, §6).
 
-- `owned-lines.json` (`version: 1`): page path -> SHA-256 of each normalized line the dream
-  wrote. Only hashes, never text. A line the user edits by hand stops matching and becomes
-  user-owned, so dreaming can no longer replace or retire it.
 - `runs/<run_id>.json` (`version: 1`): one structured, path-free run record (digests, applied
   and unapplied proposals, file hashes before/after) kept for 90 days for the tray to read.
 - `landed-manifests/<run_id>.json` (`version: 1`): exactly the lines one run landed, so the tray
@@ -27,7 +24,6 @@ from agentnave.bots import resolve_within_dir
 from agentnave.store import write_file
 
 DREAMS_DIR = "dreams"
-OWNED_LINES_FILE = "owned-lines.json"
 RUNS_DIR = "runs"
 MANIFESTS_DIR = "landed-manifests"
 LEDGER_VERSION = 1
@@ -85,9 +81,6 @@ def _scrub_record(record: Mapping[str, object]) -> dict[str, object]:
     return out
 
 
-type OwnedLines = dict[str, set[str]]
-
-
 def validate_run_id(run_id: str) -> str:
     """Reject empty, oversized or path-escaping run/manifest identifiers."""
     if not _SAFE_ID.fullmatch(run_id) or ".." in run_id:
@@ -120,47 +113,6 @@ def line_hash(line: str) -> str:
 
 def text_sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def read_owned_lines(data_root: Path) -> OwnedLines:
-    """The dream-owned line hashes; a missing or unreadable file owns nothing."""
-    path = resolve_within_dir(data_root, DREAMS_DIR) / OWNED_LINES_FILE
-    try:
-        raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(raw, dict):
-        return {}
-    doc = cast(dict[str, object], raw)
-    pages = doc.get("pages")
-    if doc.get("version") != LEDGER_VERSION or not isinstance(pages, dict):
-        return {}
-    owned: OwnedLines = {}
-    for page, hashes in cast(dict[object, object], pages).items():
-        if isinstance(page, str) and isinstance(hashes, list):
-            owned[page] = {h for h in cast(list[object], hashes) if isinstance(h, str)}
-    return owned
-
-
-def prune_owned_lines(owned: OwnedLines, pages: Mapping[str, str]) -> None:
-    """Drop hashes whose line no longer exists on its page (or whose page is gone)."""
-    for page in list(owned):
-        text = pages.get(page)
-        if text is None:
-            del owned[page]
-            continue
-        present = {line_hash(line) for line in text.splitlines() if line.strip()}
-        owned[page] &= present
-        if not owned[page]:
-            del owned[page]
-
-
-def write_owned_lines(data_root: Path, owned: OwnedLines) -> None:
-    doc = {
-        "version": LEDGER_VERSION,
-        "pages": {page: sorted(hashes) for page, hashes in sorted(owned.items()) if hashes},
-    }
-    _write_json(dreams_dir(data_root) / OWNED_LINES_FILE, doc)
 
 
 def read_run_record(data_root: Path, run_id: str) -> dict[str, object]:
