@@ -23,7 +23,7 @@ description: AgentNave 服务内部的通用记忆做梦提示词素材。只由
 - 每条新增或替换先定 kind 再选页或项目，拿不准就不写：客观事实（fact）按页首 description 放；品味正反例（example）只放品味页；一句话偏好或红线（preference）只提议进 `preferences.md`；跨项目的 Agent 通用做事要求（rule）不写个人记忆；某个 Git 项目的踩坑经验（lesson，现象、原因、避免方法、适用范围）在对照该仓库现有 `docs/lessons.md`、`AGENTS.md` 与 `docs/adr/` 标题查重后，通过 `project` 补记进该仓库 `docs/lessons.md`（只记坑，不记规则和设计决定）。服务会按 kind 校验，不符即拒。
 - 用户亲口说的才标原话（`stated: true`），而且要引用用户本人发言的块；工具输出、任务简报、子代理回执、Agent 回复和来源不明的会话都不算用户表态。
 - 新内容和旧记忆冲突、又拿不准哪个对时，不要猜着覆盖，留给用户。
-- 已经有意思相同的行就不要再加；旧说法过时了，用 `replace` 改那一行，确认失效就 `retire`。
+- 已经有意思相同的行就不要再加；旧说法过时了（含用户手写的行），用 `replace` 改那一行，确认失效就 `retire`。
 - 常驻页（`profile.md`、`preferences.md`）只提议、不自动写；任何页的 frontmatter 都不改。
 
 ## 绝对不写
