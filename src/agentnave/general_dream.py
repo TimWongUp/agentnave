@@ -31,7 +31,8 @@ Constraints
 - Raw session paths never reach a prompt, a run record or the journal.
 - Always-resident pages (`profile.md`, `preferences.md`) and page frontmatter are never written
   automatically; proposals for them stay unapplied (`adoptable` for resident pages).
-- Lines without a tag that the dream did not write (`owned-lines.json`) belong to the user.
+- Only a `[stated]` line is protected: it changes only with the user's own new words. Every
+  other existing line, hand-written ones included, may be replaced or retired.
 - A preview build refuses to prepare or finish and writes nothing.
 """
 
@@ -53,16 +54,12 @@ from typing import IO, Literal, TypedDict, cast
 from agentnave.bot_projects import ProjectScope
 from agentnave.bots import ensure_safe_memory_root, resolve_within_dir
 from agentnave.dream_ledger import (
-    OwnedLines,
     dreams_dir,
     line_hash,
     prune_old_records,
-    prune_owned_lines,
-    read_owned_lines,
     read_run_record,
     text_sha,
     write_landed_manifest,
-    write_owned_lines,
     write_run_record,
 )
 from agentnave.dream_repo_lessons import (
@@ -110,7 +107,6 @@ _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _FRONTMATTER = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.S)
 _DESCRIPTION = re.compile(r"^description:\s*(.+)$")
 _STATED = re.compile(r"^\s*- \[stated\]\s")
-_OBSERVED = re.compile(r"^\s*- \[observed\]\s")
 _LINE_PREFIX = re.compile(r"^\s*(?:[-*]\s+)?(?:\[(?:stated|observed)\]\s*)?")
 _LINE_DATE = re.compile(r"\s*\[\d{4}-\d{2}-\d{2}\]\s*$")
 _SECRET = re.compile(
@@ -561,7 +557,6 @@ class DreamPlan:
     unsliceable: list[tuple[Source, str]] = field(default_factory=lambda: [])
     lock: IO[bytes] | None = None
     store: _State = field(default_factory=_empty_state)
-    owned: OwnedLines = field(default_factory=lambda: {})
     digests: list[dict[str, object]] = field(default_factory=lambda: [])
     applied: list[dict[str, object]] = field(default_factory=lambda: [])
     unapplied: list[dict[str, object]] = field(default_factory=lambda: [])
@@ -772,7 +767,6 @@ def prepare(
             return plan
         plan.state = "ready"
         plan.lock = handle
-        plan.owned = read_owned_lines(data_root)
         user = sum(1 for b in plan.batches for s in b.slices if s.source.provenance == "user")
         plan.summary = (
             f"通用记忆 {day}：{plan.session_count} 个会话有新增（用户原话 {user} 个），"
@@ -889,7 +883,7 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
         "（标“仅粘贴内容”的不算）。工具输出、任务简报、子代理回执、AGENT 块和来源为 unknown "
         "的会话都不算用户表态。",
         "- 已有 [stated] 行只有引用用户新的原话时才能替换或撤回，这时 stated 也要写 true。",
-        "- 不带标签、也不是做梦写过的行可能是用户手写的，提议改它不会生效；优先新增，或改做梦写过的行。",
+        "- 已有行（含用户手写的行）过时或不准就用 replace 更新、确认失效就 retire；[stated] 行仍须引用用户新的原话。",
         "- profile.md、preferences.md 是常驻页，不会自动写入；确有必要可以提议，交给用户采纳。"
         "任何页的 frontmatter（含 description）都不要改。",
         "",
@@ -948,7 +942,7 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
         '- split 仅用于第一层非常驻按需页拆出一层子页：{"action": "split", '
         '"page": "environment.md", "subpage": "environment/macos.md", '
         '"description": "子页一句话说明", "lines": [{"line": 12, "old_text": "该行原文"}], '
-        '"refs": ["S1#1"], "reason": "拆页理由"}；必须一字不改原样搬迁（含 [stated] 与手写行），严格只拆一层。',
+        '"refs": ["S1#1"], "reason": "拆页理由"}；必须一字不改原样搬迁（含 [stated] 行），严格只拆一层。',
     ]
     batch.prompt = "\n".join(parts)
     return batch.prompt
@@ -1107,7 +1101,6 @@ class _Checker:
     pages: Mapping[str, str]
     refs: Mapping[str, RefInfo]
     provenance: Mapping[str, Provenance]
-    owned: OwnedLines
     memory_root: Path | None = None
     projects: Mapping[str, RepoProject] = field(default_factory=lambda: {})
     repo_snapshots: Mapping[str, str | None] = field(default_factory=lambda: {})
@@ -1369,32 +1362,29 @@ class _Checker:
         if (op.page, line_no) in self.targeted:
             return "同一行重复操作"
         self.targeted.add((op.page, line_no))
-        return ownership_problem(op, self.owned, self.refs, self.provenance)
+        return ownership_problem(op, self.refs, self.provenance)
 
 
 def ownership_problem(
     op: _Op,
-    owned: OwnedLines,
     refs: Mapping[str, RefInfo] | None,
     provenance: Mapping[str, Provenance] | None,
 ) -> str | None:
-    """Only dream-owned lines, legacy `[observed]` lines and `[stated]` lines backed by the
-    user's own new words may be replaced or retired; everything else belongs to the user."""
+    """Only a `[stated]` line is protected: it changes only with the user's own new words.
+    Every other existing line, hand-written or dream-written, may be replaced or retired."""
     old = cast(str, op.old_text)
-    if _STATED.match(old):
-        if not op.stated:
+    if not _STATED.match(old):
+        return None
+    if not op.stated:
+        return "受保护的 [stated] 行，缺少用户原话依据"
+    if refs is not None and provenance is not None:
+        ok = all(
+            r in refs and refs[r].user_block and provenance.get(refs[r].session) == "user"
+            for r in op.refs
+        )
+        if not ok:
             return "受保护的 [stated] 行，缺少用户原话依据"
-        if refs is not None and provenance is not None:
-            ok = all(
-                r in refs and refs[r].user_block and provenance.get(refs[r].session) == "user"
-                for r in op.refs
-            )
-            if not ok:
-                return "受保护的 [stated] 行，缺少用户原话依据"
-        return None
-    if _OBSERVED.match(old) or line_hash(old) in owned.get(op.page, set()):
-        return None
-    return "用户手写行，做梦不改"
+    return None
 
 
 def _apply_ops(text: str, ops: Sequence[_Op]) -> tuple[str, list[str], list[str]]:
@@ -1455,11 +1445,6 @@ def _land_page(plan: DreamPlan, page: str, before: str, ops: Sequence[_Op]) -> N
     landed = plan.landed.setdefault(page, {"added": [], "removed": []})
     landed["added"] += added
     landed["removed"] += removed
-    owned = plan.owned.setdefault(page, set())
-    for line in removed:
-        owned.discard(line_hash(line))
-    for line in added:
-        owned.add(line_hash(line))
     for op in ops:
         plan.applied.append(_record(op, prev_line=op.line))
 
@@ -1676,16 +1661,6 @@ def _land_split(plan: DreamPlan, op: _Op, snapshot: Mapping[str, str]) -> str | 
     sub_landed = plan.landed.setdefault(subpage, {"added": [], "removed": []})
     sub_landed["added"] += sub_added
 
-    page_owned = plan.owned.setdefault(op.page, set())
-    sub_owned = plan.owned.setdefault(subpage, set())
-    sub_added_set = set(sub_added)
-    for line in moved_lines:
-        h = line_hash(line)
-        if h in page_owned:
-            page_owned.discard(h)
-            if line in sub_added_set:
-                sub_owned.add(h)
-
     plan.applied.append(
         _record(
             op,
@@ -1857,7 +1832,6 @@ def settle_batch(plan: DreamPlan, index: int, output: str | None, *, error: str 
         pages=batch.snapshot,
         refs=batch.refs,
         provenance={piece.alias: piece.source.provenance for piece in batch.slices},
-        owned=plan.owned,
         memory_root=plan.memory_root,
         projects=batch.projects,
         repo_snapshots=batch.repo_snapshots,
@@ -1874,7 +1848,6 @@ def settle_batch(plan: DreamPlan, index: int, output: str | None, *, error: str 
     _land(plan, accepted, batch.snapshot, batch.repo_snapshots)
     _settle_sources(plan, batch, settled, "")
     _write_state(plan.data_root, plan.store, plan.started)
-    write_owned_lines(plan.data_root, plan.owned)
 
 
 def _resolve_pending(plan: DreamPlan, item: PendingOp, pages: Mapping[str, str]) -> _Op | str:
@@ -1901,7 +1874,7 @@ def _resolve_pending(plan: DreamPlan, item: PendingOp, pages: Mapping[str, str])
     op.line = hits[0]
     if op.line <= _frontmatter_lines(text):
         return "不能改 frontmatter（含 description）"
-    return ownership_problem(op, plan.owned, None, None) or op
+    return ownership_problem(op, None, None) or op
 
 
 def apply_pending_ops(plan: DreamPlan) -> None:
@@ -1957,7 +1930,6 @@ def apply_pending_ops(plan: DreamPlan) -> None:
     for page, ops in by_page.items():
         _land_page(plan, page, pages[page], ops)
     _write_state(plan.data_root, plan.store, plan.started)
-    write_owned_lines(plan.data_root, plan.owned)
 
 
 # ---------------------------------------------------------------------------
@@ -2093,8 +2065,6 @@ def finish(
         if summary and status == "failed":
             text = summary
         at = _iso(when)
-        prune_owned_lines(plan.owned, _read_pages(plan.memory_root))
-        write_owned_lines(plan.data_root, plan.owned)
         _write_state(plan.data_root, plan.store, when)
         write_run_record(plan.data_root, _run_record(plan, status, text, at))
         memory_landed = {
@@ -2251,16 +2221,6 @@ def adopt_proposal(
             with suppress(OSError):
                 manifest_path.unlink(missing_ok=True)
             raise
-
-        owned = read_owned_lines(data_root)
-        page_owned = owned.setdefault(page, set())
-        for line in removed:
-            page_owned.discard(line_hash(line))
-        for line in added:
-            if not _STATED.match(line):
-                page_owned.add(line_hash(line))
-        prune_owned_lines(owned, _read_pages(root))
-        write_owned_lines(data_root, owned)
 
         item["adopted"] = True
         item["adopted_at"] = at
@@ -2491,7 +2451,6 @@ def _plan_undo_writes(
 ) -> (
     tuple[
         list[tuple[str, str | None, list[str], list[str], bool, str]],
-        list[tuple[str, str, list[str]]],
         int,
     ]
     | dict[str, str]
@@ -2569,7 +2528,6 @@ def _plan_undo_writes(
 
     sub_working: dict[str, str | None] = {}
     sub_order: list[str] = []
-    split_moves: list[tuple[str, str, list[str]]] = []
     for op in reversed(splits):
         subpage = cast(str, op["subpage"])
         if subpage not in sub_working:
@@ -2587,9 +2545,8 @@ def _plan_undo_writes(
                 "status": "conflict",
                 "summary": f"{subpage} 的搬迁行无法精确还原，已停止撤销。",
             }
-        sub_restored, sub_removed, should_delete = sub_reverted
+        sub_restored, _, should_delete = sub_reverted
         sub_working[subpage] = None if should_delete else sub_restored
-        split_moves.append((cast(str, op["page"]), subpage, sub_removed))
 
     for subpage in sub_order:
         final_sub = sub_working[subpage]
@@ -2619,7 +2576,7 @@ def _plan_undo_writes(
                 expected_after_map[subpage],
             )
         )
-    return planned, split_moves, skipped_repo
+    return planned, skipped_repo
 
 
 def _undo_single_applied(
@@ -2709,15 +2666,6 @@ def _undo_single_applied(
         with suppress(OSError):
             manifest_path.unlink(missing_ok=True)
         raise
-
-    owned = read_owned_lines(data_root)
-    page_owned = owned.setdefault(page, set())
-    page_owned.discard(line_hash(new_text))
-    for line in added:
-        if not _STATED.match(line):
-            page_owned.add(line_hash(line))
-    prune_owned_lines(owned, _read_pages(root))
-    write_owned_lines(data_root, owned)
 
     op["reverted"] = True
     op["reverted_at"] = at
@@ -2826,15 +2774,6 @@ def _undo_adopted_proposal(
             manifest_path.unlink(missing_ok=True)
         raise
 
-    owned = read_owned_lines(data_root)
-    page_owned = owned.setdefault(page, set())
-    page_owned.discard(line_hash(new_text))
-    for line in added:
-        if not _STATED.match(line):
-            page_owned.add(line_hash(line))
-    prune_owned_lines(owned, _read_pages(root))
-    write_owned_lines(data_root, owned)
-
     item["reverted"] = True
     item["reverted_at"] = at
     write_run_record(data_root, record)
@@ -2907,18 +2846,7 @@ def undo_run(
         )
         if isinstance(plan_or_err, dict):
             return plan_or_err
-        planned_writes, split_moves, skipped_repo = plan_or_err
-
-        owned = read_owned_lines(data_root)
-        for page, subpage, moved in split_moves:
-            sub_owned = owned.get(subpage)
-            if sub_owned:
-                page_owned = owned.setdefault(page, set())
-                for line in moved:
-                    h = line_hash(line)
-                    if h in sub_owned:
-                        sub_owned.discard(h)
-                        page_owned.add(h)
+        planned_writes, skipped_repo = plan_or_err
 
         when = now if now is not None else datetime.now(UTC)
         at = _iso(when)
@@ -2958,9 +2886,6 @@ def undo_run(
                 else:
                     write_file(target, cast(bytes, written_bytes))
                 written_backups.append((target, before_bytes, written_bytes))
-                page_owned = owned.setdefault(page, set())
-                for line in removed:
-                    page_owned.discard(line_hash(line))
         except BaseException as exc:
             for backup_target, backup_bytes, expected_written in reversed(written_backups):
                 with suppress(OSError):
@@ -2981,9 +2906,6 @@ def undo_run(
             if isinstance(exc, _UndoConflictError):
                 return {"status": "conflict", "summary": str(exc)}
             raise
-
-        prune_owned_lines(owned, _read_pages(root))
-        write_owned_lines(data_root, owned)
 
         record["undone"] = True
         record["undone_at"] = at

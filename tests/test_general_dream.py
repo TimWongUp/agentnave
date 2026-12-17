@@ -1,5 +1,5 @@
 """General-memory dreaming engine (ADR-0154): incremental watermarks, read-only JSON proposals,
-mechanical validation, owned-line protection, pending ops and the run audit trail.
+mechanical validation, [stated] protection, pending ops and the run audit trail.
 No real model, network or real memory root is touched: replies are fake JSON strings."""
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from typing import Any
 
 import pytest
 
-from agentnave.dream_ledger import line_hash, read_owned_lines, write_owned_lines
 from agentnave.general_dream import (
     DreamPlan,
     DreamResult,
@@ -190,9 +189,7 @@ def test_session_without_new_turns_makes_zero_calls(
     assert finish(again, now=WHEN).status == "skipped"
 
 
-def test_natural_add_and_legacy_observed_replace_with_owned_lines(
-    tmp_path: Path, data: Path, memory: Path
-) -> None:
+def test_natural_add_and_legacy_observed_replace(tmp_path: Path, data: Path, memory: Path) -> None:
     path = _one_session(tmp_path)
     plan = _plan(data, memory, [_source(path)])
     result = _run(
@@ -220,75 +217,110 @@ def test_natural_add_and_legacy_observed_replace_with_owned_lines(
     assert "- 主力电脑换成 ThinkPad [2026-12-14]\n" in env
     work = (memory / "work.md").read_text(encoding="utf-8")
     assert "- 在做 AgentNave 做梦引擎 [2026-12-14]" in work and "[observed]" not in work
-    owned = read_owned_lines(data)
-    assert line_hash("- 主力电脑换成 ThinkPad [2026-12-14]") in owned["environment.md"]
-    assert "ThinkPad" not in (data / "dreams" / "owned-lines.json").read_text(encoding="utf-8")
 
 
-def test_handwritten_lines_are_read_only_and_hand_edits_take_ownership(
+def _handwritten_ops() -> list[dict[str, object]]:
+    """A retire of the hand-written line in work.md and a replace of the untagged line in
+    environment.md: neither line was written by the dream."""
+    return [
+        {
+            "action": "retire",
+            "page": "work.md",
+            "line": 5,
+            "old_text": "- 手写：周五不开会",
+            "stated": False,
+            "refs": ["S1#1"],
+            "reason": "看起来过时",
+        },
+        {
+            "action": "replace",
+            "kind": "fact",
+            "page": "environment.md",
+            "line": 4,
+            "old_text": "- 用 MacBook [2026-12-01]",
+            "new_text": "用 MacBook Pro",
+            "stated": False,
+            "refs": ["S1#1"],
+            "reason": "换了机器",
+        },
+    ]
+
+
+def test_handwritten_lines_can_be_replaced_and_retired(
     tmp_path: Path, data: Path, memory: Path
 ) -> None:
     path = _one_session(tmp_path)
-    plan = _plan(data, memory, [_source(path)])
-    result = _run(
-        plan,
-        _reply(
-            ["S1"],
-            [
-                {
-                    "action": "retire",
-                    "page": "work.md",
-                    "line": 5,
-                    "old_text": "- 手写：周五不开会",
-                    "stated": False,
-                    "refs": ["S1#1"],
-                    "reason": "看起来过时",
-                },
-                _add("work.md", "开始写第一期", ["S1#1"]),
-            ],
-        ),
-    )
-    assert "- 手写：周五不开会" in (memory / "work.md").read_text(encoding="utf-8")
-    record = _run_record(data, result)
-    assert [u["reject_reason"] for u in record["unapplied"]] == ["用户手写行，做梦不改"]
+    result = _run(_plan(data, memory, [_source(path)]), _reply(["S1"], _handwritten_ops()))
+    assert result.status == "completed"
+    assert "手写：周五不开会" not in (memory / "work.md").read_text(encoding="utf-8")
+    env = (memory / "environment.md").read_text(encoding="utf-8")
+    assert "- 用 MacBook Pro [2026-12-14]\n" in env and "MacBook [" not in env
+    assert _run_record(data, result)["unapplied"] == []
 
-    # The user rewrites the dream-written line by hand: it is no longer dream-owned.
-    work = (memory / "work.md").read_text(encoding="utf-8")
-    (memory / "work.md").write_text(
-        work.replace("- 开始写第一期 [2026-12-14]", "- 开始写第一期（我自己改的）"),
-        encoding="utf-8",
+
+def test_stated_line_still_needs_new_user_words_to_change(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    env_path = memory / "environment.md"
+    env_path.write_text(
+        "---\ndescription: 环境\n---\n- [stated] 交流用中文 [2026-12-01]\n", encoding="utf-8"
     )
-    _append(path, _event("user", "第一期写完了", "2026-12-14T05:00:00Z"))
-    plan2 = _plan(data, memory, [_source(path)])
-    prompt = build_batch_prompt(plan2, 0)
-    line = next(
-        int(row.split(":L")[1].split()[0])
-        for row in prompt.splitlines()
-        if "我自己改的" in row and row.startswith("work.md:L")
+    path = _one_session(tmp_path)
+    change: dict[str, object] = {
+        "action": "replace",
+        "kind": "fact",
+        "page": "environment.md",
+        "line": 4,
+        "old_text": "- [stated] 交流用中文 [2026-12-01]",
+        "new_text": "交流用英文",
+        "stated": False,
+        "refs": ["S1#1"],
+        "reason": "没有新原话",
+    }
+    refused = _run(_plan(data, memory, [_source(path)]), _reply(["S1"], [change]))
+    assert env_path.read_text(encoding="utf-8").count("交流用中文") == 1
+    assert [u["reject_reason"] for u in _run_record(data, refused)["unapplied"]] == [
+        "受保护的 [stated] 行，缺少用户原话依据"
+    ]
+
+    _append(path, _event("user", "以后改用英文交流", "2026-12-14T05:00:00Z"))
+    accepted = _run(
+        _plan(data, memory, [_source(path)]), _reply(["S1"], [{**change, "stated": True}])
     )
-    settle_batch(
-        plan2,
-        0,
-        _reply(
-            ["S1"],
-            [
-                {
-                    "action": "replace",
-                    "kind": "fact",
-                    "page": "work.md",
-                    "line": line,
-                    "old_text": "- 开始写第一期（我自己改的）",
-                    "new_text": "第一期写完",
-                    "stated": False,
-                    "refs": ["S1#1"],
-                    "reason": "进展",
-                }
-            ],
-        ),
-    )
-    result2 = finish(plan2, now=WHEN)
-    assert "我自己改的" in (memory / "work.md").read_text(encoding="utf-8")
-    assert _run_record(data, result2)["unapplied"][0]["reject_reason"] == "用户手写行，做梦不改"
+    assert accepted.status == "completed"
+    assert "- [stated] 交流用英文 [2026-12-14]" in env_path.read_text(encoding="utf-8")
+
+
+def test_undo_restores_handwritten_lines_replaced_or_retired_by_dream(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    env_path, work_path = memory / "environment.md", memory / "work.md"
+    before_env = env_path.read_text(encoding="utf-8")
+    before_work = work_path.read_text(encoding="utf-8")
+    path = _one_session(tmp_path)
+    result = _run(_plan(data, memory, [_source(path)]), _reply(["S1"], _handwritten_ops()))
+    assert result.run_id is not None
+    assert "手写：周五不开会" not in work_path.read_text(encoding="utf-8")
+
+    undone = undo_run(data_root=data, memory_root=memory, run_id=result.run_id)
+    assert undone["status"] == "completed"
+    assert env_path.read_text(encoding="utf-8") == before_env
+    assert work_path.read_text(encoding="utf-8") == before_work
+
+
+def test_single_item_undo_restores_handwritten_line_replaced_by_dream(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    env_path = memory / "environment.md"
+    before_env = env_path.read_text(encoding="utf-8")
+    path = _one_session(tmp_path)
+    result = _run(_plan(data, memory, [_source(path)]), _reply(["S1"], [_handwritten_ops()[1]]))
+    assert result.run_id is not None
+    assert "- 用 MacBook Pro [2026-12-14]" in env_path.read_text(encoding="utf-8")
+
+    single = undo_run(data_root=data, memory_root=memory, run_id=result.run_id, applied_index=0)
+    assert single["status"] == "completed"
+    assert env_path.read_text(encoding="utf-8") == before_env
 
 
 def test_context_refs_and_unproven_stated_are_rejected(
@@ -680,10 +712,9 @@ def test_duplicate_adds_in_one_reply_land_once(tmp_path: Path, data: Path, memor
     assert reasons == ["已有相同内容", "已有相同内容"]
 
 
-def test_adopt_proposal_writes_resident_page_updates_owned_and_records_manifest(
+def test_adopt_proposal_writes_resident_page_and_records_manifest(
     tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agentnave.dream_ledger import line_hash, read_owned_lines
     from agentnave.general_dream import adopt_proposal
 
     path = _one_session(tmp_path)
@@ -702,15 +733,13 @@ def test_adopt_proposal_writes_resident_page_updates_owned_and_records_manifest(
     assert "回答尽量用短句" not in (memory / "preferences.md").read_text(encoding="utf-8")
     assert "喜欢喝美式咖啡" not in (memory / "profile.md").read_text(encoding="utf-8")
 
-    # Adopt non-stated proposal -> writes file, adds to owned-lines, writes dream-adopt manifest.
+    # Adopt the non-stated proposal -> writes the file and a dream-adopt manifest.
     res0 = adopt_proposal(
         data_root=data, memory_root=memory, run_id=result.run_id, proposal_index=0
     )
     assert res0["status"] == "completed"
     pref_text = (memory / "preferences.md").read_text(encoding="utf-8")
     assert "- 回答尽量用短句 [2026-12-14]" in pref_text
-    owned = read_owned_lines(data)
-    assert line_hash("- 回答尽量用短句 [2026-12-14]") in owned.get("preferences.md", set())
     manifest = json.loads(
         (data / "dreams" / "landed-manifests" / f"adopt-{result.run_id}-0.json").read_text(
             encoding="utf-8"
@@ -728,16 +757,13 @@ def test_adopt_proposal_writes_resident_page_updates_owned_and_records_manifest(
     dup = adopt_proposal(data_root=data, memory_root=memory, run_id=result.run_id, proposal_index=0)
     assert dup["status"] == "conflict"
 
-    # Adopting a [stated] proposal does NOT add it to owned-lines.
+    # Adopt the [stated] proposal too.
     res1 = adopt_proposal(
         data_root=data, memory_root=memory, run_id=result.run_id, proposal_index=1
     )
     assert res1["status"] == "completed"
     prof_text = (memory / "profile.md").read_text(encoding="utf-8")
     assert "- [stated] 喜欢喝美式咖啡 [2026-12-14]" in prof_text
-    assert line_hash("- [stated] 喜欢喝美式咖啡 [2026-12-14]") not in read_owned_lines(data).get(
-        "profile.md", set()
-    )
 
     # Preview mode refuses adoption.
     monkeypatch.setenv("AGENTNAVE_PREVIEW", "1")
@@ -748,12 +774,11 @@ def test_adopt_proposal_writes_resident_page_updates_owned_and_records_manifest(
 def test_undo_general_run_reverts_changes_without_rolling_back_watermark_and_detects_conflict(
     tmp_path: Path, data: Path, memory: Path
 ) -> None:
-    from agentnave.dream_ledger import line_hash, read_owned_lines
     from agentnave.general_dream import read_state, undo_run
 
     env_path = memory / "environment.md"
     before_env = env_path.read_text(encoding="utf-8")
-    # Seed a dream-owned line to test replace + retire + add undo in one run.
+    # Seed [observed] lines to test replace + retire + add undo in one run.
     env_path.write_text(
         before_env + "- [observed] 旧主机 [2026-12-10]\n- [observed] 旧耳机 [2026-12-10]\n",
         encoding="utf-8",
@@ -812,9 +837,6 @@ def test_undo_general_run_reverts_changes_without_rolling_back_watermark_and_det
     assert undone["status"] == "completed"
     assert env_path.read_text(encoding="utf-8") == baseline_env
     assert read_state(data) == state_before_undo
-    assert line_hash("- 新增键盘 [2026-12-14]") not in read_owned_lines(data).get(
-        "environment.md", set()
-    )
     manifest = json.loads(
         (data / "dreams" / "landed-manifests" / f"undo-{result.run_id}.json").read_text(
             encoding="utf-8"
@@ -830,7 +852,7 @@ def test_undo_general_run_reverts_changes_without_rolling_back_watermark_and_det
     assert again["status"] == "conflict"
 
 
-def test_split_on_demand_page_preserves_lines_ownership_and_supports_undo(
+def test_split_on_demand_page_preserves_lines_and_supports_undo(
     tmp_path: Path, data: Path, memory: Path
 ) -> None:
     env_path = memory / "environment.md"
@@ -843,7 +865,6 @@ def test_split_on_demand_page_preserves_lines_ownership_and_supports_undo(
         f"{stated_line}\n{hand_line}\n{dream_line}\n{filler}\n"
     )
     env_path.write_text(initial_env, encoding="utf-8")
-    write_owned_lines(data, {"environment.md": {line_hash(dream_line)}})
 
     s1 = _one_session(tmp_path, text="我把 macOS 相关配置整理到子页")
     plan = _plan(data, memory, [_source(s1)])
@@ -913,12 +934,6 @@ def test_split_on_demand_page_preserves_lines_ownership_and_supports_undo(
     assert hand_line not in new_env
     assert dream_line not in new_env
 
-    # Ownership: only dream_line hash migrated; hand_line stays user-owned.
-    owned = read_owned_lines(data)
-    assert line_hash(dream_line) in owned.get("environment/macos.md", set())
-    assert line_hash(hand_line) not in owned.get("environment/macos.md", set())
-    assert line_hash(dream_line) not in owned.get("environment.md", set())
-
     rec = _run_record(data, result)
     assert len(rec["unapplied"]) == 3
     assert any(op["action"] == "split" and op["subpage_created"] is True for op in rec["applied"])
@@ -950,14 +965,11 @@ def test_split_on_demand_page_preserves_lines_ownership_and_supports_undo(
         _run_record(data, res2)["unapplied"][0]["reject_reason"] == "只允许拆分第一层非常驻按需页"
     )
 
-    # Undo restores environment.md, removes created subpage, and restores owned-lines.json.
+    # Undo restores environment.md and removes the created subpage.
     undone = undo_run(data_root=data, memory_root=memory, run_id=result.run_id)
     assert undone["status"] == "completed"
     assert env_path.read_text(encoding="utf-8") == initial_env
     assert not sub_path.exists()
-    owned_after = read_owned_lines(data)
-    assert line_hash(dream_line) in owned_after.get("environment.md", set())
-    assert "environment/macos.md" not in owned_after
 
 
 def test_landed_manifest_written_before_memory_file(
@@ -1402,8 +1414,8 @@ def test_round2_review_regressions_general_dream(tmp_path: Path, data: Path, mem
     from agentnave.dream_ledger import prune_old_records
     from agentnave.general_dream import dismiss_proposal
 
-    # R2-2 & R2-3: split dedup never transfers ownership of pre-existing handwritten line in subpage,
-    # and split index upsert never overwrites ordinary handwritten prose outside `## 子页目录`.
+    # R2-2 & R2-3: split dedup leaves a pre-existing subpage line as it is, and split index upsert
+    # never overwrites ordinary handwritten prose outside `## 子页目录`.
     dup_line = "- 已有共享内容 [2026-12-01]"
     hand_prose = "- macos.md — 这是正文手写笔记，不是目录索引"
     filler = "\n".join(f"- 填充行 {i:03d} " + ("z" * 60) for i in range(90))
@@ -1412,7 +1424,6 @@ def test_round2_review_regressions_general_dream(tmp_path: Path, data: Path, mem
     (memory / "environment").mkdir()
     sub_path = memory / "environment" / "macos.md"
     sub_path.write_text(f"---\ndescription: macOS\n---\n\n{dup_line}\n", encoding="utf-8")
-    write_owned_lines(data, {"environment.md": {line_hash(dup_line)}})
 
     s1 = _one_session(tmp_path, "r2-split", "整理环境")
     plan1 = _plan(data, memory, [_source(s1)])
@@ -1446,7 +1457,6 @@ def test_round2_review_regressions_general_dream(tmp_path: Path, data: Path, mem
     assert res1.status == "completed"
     assert res1.run_id is not None
     assert hand_prose in (memory / "environment.md").read_text(encoding="utf-8")
-    assert line_hash(dup_line) not in read_owned_lines(data).get("environment/macos.md", set())
     rec1_raw = (data / "dreams" / "runs" / f"{res1.run_id}.json").read_text(encoding="utf-8")
     assert "sk-1234567890123456789012345" not in rec1_raw
 
@@ -1568,7 +1578,7 @@ def test_round3_blocking_regressions_general_dream(
     # H2 + H5 + M3 (CRLF) + M4 (add+replace duplicate):
     # - CRLF general page preserves CRLF after undo
     # - add Z + replace A->Z rejects duplicate Z
-    # - split dedup with trailing spaces preserves handwritten ownership
+    # - split dedup with trailing spaces keeps the subpage's existing line
     # - secret-like subpage filename is rejected
     crlf_env = (
         "---\r\ndescription: 环境\r\n---\r\n\r\n"
@@ -1581,7 +1591,6 @@ def test_round3_blocking_regressions_general_dream(
     (memory / "environment").mkdir(exist_ok=True)
     sub = memory / "environment" / "tools.md"
     sub.write_text("---\ndescription: 工具\n---\n\n- 工具 B [2026-12-02]  \n", encoding="utf-8")
-    write_owned_lines(data, {"environment.md": {line_hash("- 工具 B [2026-12-02]")}})
 
     s2 = _one_session(tmp_path, "r3-mix", "工具整理")
     plan2 = _plan(data, memory, [_source(s2)])
@@ -1655,9 +1664,6 @@ def test_round3_blocking_regressions_general_dream(
         for op in rec3["applied"]
     )
     assert "- 工具 B [2026-12-02]" not in (memory / "environment.md").read_text(encoding="utf-8")
-    assert line_hash("- 工具 B [2026-12-02]") not in read_owned_lines(data).get(
-        "environment/tools.md", set()
-    )
     assert not (memory / "environment" / "sk-12345678901234567890.md").exists()
     undone_split = undo_run(data_root=data, memory_root=memory, run_id=res3.run_id)
     assert undone_split["status"] == "completed"
