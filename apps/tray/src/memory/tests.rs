@@ -138,12 +138,12 @@ fn l0_generation_has_fixed_pages_and_a_first_level_index() {
 }
 
 #[test]
-fn default_pages_are_seeded_only_into_a_root_without_on_demand_pages() {
+fn default_pages_are_seeded_only_into_a_root_without_any_page() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let home = base.join("home");
 
-    // The default root is created and seeded with five frontmatter-only pages.
+    // The default root is created and seeded with six frontmatter-only pages.
     let default = default_root(&home);
     assert_eq!(default, home.join(".agentnave-memory"));
     seed_default_pages_with(&default, &home, false);
@@ -155,6 +155,7 @@ fn default_pages_are_seeded_only_into_a_root_without_on_demand_pages() {
             "environment.md",
             "life.md",
             "people.md",
+            "projects.md",
             "taste.md",
             "work.md"
         ]
@@ -165,7 +166,8 @@ fn default_pages_are_seeded_only_into_a_root_without_on_demand_pages() {
     );
     assert!(index.iter().all(|(_, desc)| desc.is_some()));
 
-    // Afterwards nothing is filled in or overwritten.
+    // Afterwards nothing is filled in or overwritten, even with every on-demand page deleted or
+    // turned off.
     fs::remove_file(default.join("taste.md")).unwrap();
     fs::write(default.join("work.md"), "- 改过\n").unwrap();
     seed_default_pages_with(&default, &home, false);
@@ -174,15 +176,25 @@ fn default_pages_are_seeded_only_into_a_root_without_on_demand_pages() {
         fs::read_to_string(default.join("work.md")).unwrap(),
         "- 改过\n"
     );
+    for (name, _) in l0::collect_index(&default) {
+        fs::write(default.join(name), "---\ndisabled: true\n---\n").unwrap();
+    }
+    seed_default_pages_with(&default, &home, false);
+    assert!(l0::collect_index(&default).is_empty());
+    for name in fs::read_dir(&default).unwrap().flatten().map(|e| e.path()) {
+        fs::remove_file(name).unwrap();
+    }
+    write_file(&default.join("profile.md"), "- [stated] 我\n");
+    seed_default_pages_with(&default, &home, false);
+    assert!(l0::collect_index(&default).is_empty());
 
-    // A root holding only the fixed pages counts as having none.
+    // A root with only subpage folders and no page at all is seeded.
     let own = base.join("own");
-    write_file(&own.join("profile.md"), "- [stated] 我\n");
     write_file(&own.join("people/family.md"), "子页\n");
     seed_default_pages_with(&own, &home, false);
-    assert_eq!(l0::collect_index(&own).len(), 5);
+    assert_eq!(l0::collect_index(&own).len(), 6);
 
-    // A root with any on-demand page of its own gets nothing.
+    // A root with any page of its own gets nothing.
     let custom = base.join("custom");
     write_file(&custom.join("hobbies.md"), "- 爬山\n");
     seed_default_pages_with(&custom, &home, false);
