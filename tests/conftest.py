@@ -1,3 +1,4 @@
+# ruff: noqa: E402
 from __future__ import annotations
 
 import json
@@ -16,7 +17,21 @@ from mcp.server.mcpserver.context import Context
 from mcp_types import CallToolResult, InputRequiredResult, TextContent
 
 from agentnave import host as agentnave_host
-from agentnave import mcp_runtime, mcp_server, t3, t3_cache, t3_recommend
+
+
+def _no_process(_pid: int) -> Never:
+    raise OSError("process ancestry is not read in tests")
+
+
+# The service reads its host, and what that host excludes, once at import (tool schemas included).
+# Inside an AI host (Claude Code, a dispatched CLI) make that read see no host, as in CI, before
+# any module below is imported. Tests of detection pass their own readers or set AGENTNAVE_HOST.
+agentnave_host.read_process_parent = _no_process
+agentnave_host.read_process_argv = _no_process
+for _name in ("AGENTNAVE_HOST", "AGENTNAVE_HOST_APP", "AGENTNAVE_EXCLUDED_PROVIDERS"):
+    os.environ.pop(_name, None)
+
+from agentnave import mcp_server, t3, t3_cache, t3_recommend
 from agentnave.adapters import base, codex
 from agentnave.adapters.antigravity import AntigravityAdapter
 from agentnave.adapters.base import PreparedCommand, UsageQuery
@@ -395,23 +410,6 @@ def manager_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for name in [key for key in os.environ if key.upper().startswith("T3CODE_")]:
         monkeypatch.delenv(name, raising=False)
     t3.reset_t3_mode_cache()
-
-    # Nor the host it is launched from: inside Claude Code the parent chain would name `claude`
-    # and exclude that provider, so detection sees no host, as in CI. Tests of detection pass
-    # their own readers to `_detect_parent` or set AGENTNAVE_HOST.
-    def no_process(_pid: int) -> Never:
-        raise OSError("process ancestry is not read in tests")
-
-    monkeypatch.setattr(agentnave_host, "read_process_parent", no_process)
-    monkeypatch.setattr(agentnave_host, "read_process_argv", no_process)
-    # The server read its host, and the exclusions it implies, once at import before this
-    # fixture could stop it.
-    monkeypatch.setattr(mcp_runtime, "HOST", agentnave_host.Host())
-    monkeypatch.setattr(
-        mcp_runtime,
-        "EXCLUDED_PROVIDERS",
-        mcp_runtime._read_excluded_providers(),  # pyright: ignore[reportPrivateUsage]
-    )
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "agentnave-data"))
 
     # Model lists come from the test's own directories, never this machine's Codex or T3.
