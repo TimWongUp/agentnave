@@ -294,9 +294,10 @@ def _combine(
         role = ChoiceAnswer(next(iter(roles)))
     if not isinstance(role, ChoiceAnswer) or role.choice not in roles:
         return RecommendationError("bad_response", "The decision model chose no listed role.")
-    needs_score = item.graded and any(
-        o.key == role.choice and o.difficulty for o in item.options.values()
-    )
+    role_difficulties = {
+        o.difficulty for o in item.options.values() if o.key == role.choice and o.difficulty
+    }
+    needs_score = item.graded and len(role_difficulties) > 1
     if needs_score and isinstance(score, DecisionError):
         return _recommendation_error(score, config)
     if needs_score and not isinstance(score, ScoreAnswer):

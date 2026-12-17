@@ -68,7 +68,7 @@ fn test_ctx<'a>(root: &'a Path, home: &Path, runtime: &'a BotRuntime) -> Request
             "antigravity": []
         })),
         picker: None,
-        sync_rules: &|| {},
+        sync_rules: &|| Vec::new(),
     }
 }
 
@@ -85,7 +85,10 @@ fn only_first_and_last_specialists_change_host_rules() {
     let runtime = BotRuntime::default();
     let mut ctx = test_ctx(&root, &home, &runtime);
     let states = std::cell::RefCell::new(Vec::new());
-    let sync = || states.borrow_mut().push(store::has_specialists(&root));
+    let sync = || {
+        states.borrow_mut().push(store::has_specialists(&root));
+        Vec::new()
+    };
     ctx.sync_rules = &sync;
     for id in ["one", "two"] {
         let saved = post(
@@ -105,6 +108,22 @@ fn only_first_and_last_specialists_change_host_rules() {
         assert!(states.borrow().is_empty());
     } else {
         assert_eq!(*states.borrow(), [true, false]);
+    }
+
+    // Rule-sync failures on first-specialist save are surfaced in the JSON response.
+    let fail_sync = || vec![json!({"path": "CLAUDE.md", "error": "read-only"})];
+    ctx.sync_rules = &fail_sync;
+    let saved_fail = post(
+        &ctx,
+        "/app/bots/save",
+        &json!({"id":"three","name":"three","description":"写作"}),
+    );
+    assert_eq!(saved_fail.status, 200);
+    if !crate::PREVIEW {
+        assert_eq!(
+            parse_body(&saved_fail)["failures"][0]["error"],
+            json!("read-only")
+        );
     }
 }
 

@@ -2198,3 +2198,18 @@ fn custom_text_and_t3_only_take_the_sentence_of_whoever_picks_the_seats() {
         None
     );
 }
+
+#[test]
+fn custom_copied_named_t3_section_is_not_duplicated_and_swaps_picker() {
+    let base_t3 = catalog::t3_suffix_variants("split")
+        .into_iter()
+        .find(|s| s.contains(catalog::section("t3_pick_boss_named")))
+        .expect("named T3 suffix variant");
+    let custom = format!("## AgentNave 编排偏好\n\n- 自定义正文。{base_t3}");
+    let suffix = catalog::t3_additions(&json!({"picker": "boss"}), "custom", true).unwrap();
+    let combined = append_custom_t3(custom.clone(), &suffix);
+    assert_eq!(combined, custom);
+    let swapped = catalog::swap_picker(&custom, "decision");
+    assert!(swapped.contains(catalog::section("t3_pick_decision_named")));
+    assert!(!swapped.contains(catalog::section("t3_pick_boss_named")));
+}

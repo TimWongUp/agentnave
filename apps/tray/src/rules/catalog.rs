@@ -277,7 +277,7 @@ fn picker_lines(pairs: [(&str, &str); 2]) -> Value {
 
 pub(super) fn swap_picker(text: &str, picker: &str) -> String {
     let mut text = text.to_owned();
-    for (boss, decision) in picker_pairs() {
+    for (boss, decision) in picker_pairs().into_iter().chain(named_picker_pairs()) {
         let (old, new) = if picker == "decision" {
             (boss, decision)
         } else {
@@ -286,6 +286,23 @@ pub(super) fn swap_picker(text: &str, picker: &str) -> String {
         text = text.replace(old, new);
     }
     text
+}
+
+/// Active and named-specialist variants of the T3 suffix for a preset mode, so copied custom
+/// rules do not get a second T3 section appended when auto-specialists is off or no bots exist.
+pub(super) fn t3_suffix_variants(mode: &str) -> Vec<String> {
+    let Some(active) = t3_suffix(mode) else {
+        return Vec::new();
+    };
+    let mut variants = vec![active.clone()];
+    let mut named = active;
+    for (act, nam) in picker_pairs().into_iter().zip(named_picker_pairs()) {
+        named = named.replace(act.0, nam.0).replace(act.1, nam.1);
+    }
+    if named != variants[0] {
+        variants.push(named);
+    }
+    variants
 }
 
 /// The provider names of the CLIs T3 orchestration is on for, in `T3_BOSSES` order.

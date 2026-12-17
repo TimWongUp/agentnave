@@ -43,7 +43,7 @@ pub(crate) struct RequestContext<'a> {
     pub runtime: &'a BotRuntime,
     pub models_override: Option<Value>,
     pub picker: Option<&'a dyn SkillPicker>,
-    pub sync_rules: &'a dyn Fn(),
+    pub sync_rules: &'a dyn Fn() -> Vec<Value>,
 }
 
 pub(crate) fn request(
@@ -78,9 +78,19 @@ fn update_roster(ctx: &RequestContext<'_>, change: impl FnOnce() -> Response) ->
         return change();
     }
     let before = store::has_specialists(ctx.root);
-    let response = change();
-    if response.status == 200 && before != store::has_specialists(ctx.root) {
-        (ctx.sync_rules)();
+    let mut response = change();
+    // Always re-sync rules whenever the saved roster transitioned 0 <-> >=1, even if a later
+    // post-save step (such as removing the local folder) returned an error.
+    if before != store::has_specialists(ctx.root) {
+        let failures = (ctx.sync_rules)();
+        if !failures.is_empty()
+            && response.status == 200
+            && let Ok(mut body) = serde_json::from_slice::<Value>(&response.body)
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("failures".into(), Value::Array(failures));
+            response = Response::json(&body);
+        }
     }
     response
 }

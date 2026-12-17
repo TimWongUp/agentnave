@@ -70,7 +70,7 @@ description: AgentNave 高阶编排手册：开会、多写并行、流水线/�
 
 - **交接**：prompt 按下文「目录与交接」写成自足简报，保留原任务语义（只调查就声明 `access=read`）；并行写代码的交接用 `isolation`，需要提交时简报写明提交到当前分支、不推送。
 - **顾问**：`access=read`，prompt 要求给出建议与理由；追问用同一 `session_id` 续接，仍传 `access=read`。
-- **先计划／调查后实现**：可能转入实现的调查、定位或方案设计，首次派发选执行类工位（决策模型选位时 `seat="auto"`，boss 点名时 `seat="worker-<档>"`，点名 CLI 时照常），声明 `access="read"` 并带 `isolation`；简报只写调查一步，不提后续实现。转写前的追问续接仍显式传 `access="read"`。方案确认后默认用同一 `session_id` 续接改为 `access="write"`（若主线已变，先核对差异再改）；要拆成并行或换专业时改新开执行线程并 `forward`。不可用隔离时，首次由 boss 点名执行工位并声明只读再同线程转写，或改新开线程并 `forward`；宿主自带子代理按宿主方式选能写的类型。在 T3 Code 里则是在 `access="read"` 时标 `may_implement=true`（或指定非生图可写工位），首轮按回执默认开 `isolation="worktree"`（不用 `interactionMode="plan"`），确认后对同一 `childThreadId` 调 `t3_thread_send(mode="queue")` 续接并追踪新 `taskId`；若后续重派更强工位，可让新子代理读旧线程记录。隔离目录生命周期与 T3 worktree 细则见[多任务编排](references/workflows.md)。
+- **先计划／调查后实现**：可能转入实现的调查、定位或方案设计，首次派发选执行类工位（决策模型选位时 `seat="auto"`，boss 点名时 `seat="worker-<档>"`，点名 CLI 时照常），声明 `access="read"` 并带 `isolation`；简报只写调查一步，不提后续实现。转写前的追问续接仍显式传 `access="read"`。方案确认后默认用同一 `session_id` 续接改为 `access="write"`（若主线已变，先核对差异再改）；要拆成并行或换专业时改新开执行线程并 `forward`。不可用隔离时，首次由 boss 点名执行工位并声明只读再同线程转写，或改新开线程并 `forward`；宿主自带子代理按宿主方式选能写的类型。在 T3 Code 里则是在 `access="read"` 时标 `may_implement=true`（或指定非生图工位），首轮按回执默认开 `isolation="worktree"`（不用 `interactionMode="plan"`），确认后对同一 `childThreadId` 调 `t3_thread_send(mode="queue")` 续接并追踪新 `taskId`；若后续重派更强工位，可让新子代理读旧线程记录。隔离目录生命周期与 T3 worktree 细则见[多任务编排](references/workflows.md)。
 - **实现＋复核**：实现者 `write` 用 `isolation`，复核者 `read` 以回执里的路径作 `cwd`，看 diff 只报可执行问题；boss 用 `forward` 把复核结果交给实现者的 `session_id` 续接修复，再请复核者续接复查。
 
 ### 开会

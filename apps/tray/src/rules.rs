@@ -503,11 +503,12 @@ fn apply_reader_clauses(text: String, codex_reader: bool) -> String {
 }
 
 fn append_custom_t3(mut text: String, suffix: &str) -> String {
-    // A complete copied preset already has a T3 section after migration.
-    if ["split", "decision", "custom"]
-        .iter()
-        .any(|key| catalog::t3_suffix(key).is_some_and(|known| text.contains(known.trim())))
-    {
+    // A complete copied preset already has a T3 section after migration (active or named-only).
+    if ["split", "decision", "custom"].iter().any(|key| {
+        catalog::t3_suffix_variants(key)
+            .iter()
+            .any(|known| text.contains(known.trim()))
+    }) {
         return text;
     }
     let entry = catalog::section("t3_entry");
