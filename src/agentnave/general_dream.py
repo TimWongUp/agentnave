@@ -114,6 +114,8 @@ _L0_PAGES = frozenset({"profile.md", "preferences.md"})
 _SUBPAGE_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _SUBPAGE_HEADING = "## 子页目录"
 _MAX_DESCRIPTION_CHARS = 200
+# Page text sits inside the prompt's tagged sections; a page must not close or open one.
+_PROMPT_TAG = re.compile(r"<(/?\s*(?:memory|sessions|global_rules|dream_skill)\b)", re.IGNORECASE)
 _MAX_TIME_CHARS = 64
 _MAX_ID_CHARS = 128
 _MAX_PATH_CHARS = 2048
@@ -777,7 +779,7 @@ def _numbered_pages(pages: Mapping[str, str]) -> str:
         tag = "（常驻页，只能提议）" if rel in _L0_PAGES else ""
         lines = [f"### {rel}{tag}"]
         lines += [f"{rel}:L{n}  {line}" for n, line in enumerate(text.splitlines(), start=1)]
-        blocks.append("\n".join(lines))
+        blocks.append(_PROMPT_TAG.sub(r"&lt;\1", "\n".join(lines)))
     return "\n\n".join(blocks) or "（记忆根里还没有页；做梦不新建页。）"
 
 
@@ -1141,13 +1143,9 @@ class _Checker:
             sub_err = _subpage_problem(Path("."), page, subpage)
         if sub_err is not None:
             return None, _record(op, adoptable=False, reject_reason=sub_err)
-        stem = page[: -len(".md")]
-        has_subpages = any(k.startswith(f"{stem}/") for k in self.pages)
-        if len(self.pages[page]) <= PAGE_LIMIT_CHARS and not has_subpages:
+        if len(self.pages[page]) <= PAGE_LIMIT_CHARS:
             return None, _record(
-                op,
-                adoptable=False,
-                reject_reason="页面未超过 5,000 字符且尚未建立子页目录，暂不需要拆页",
+                op, adoptable=False, reject_reason="页面未超过 5,000 字符，暂不需要拆页"
             )
         if not desc or "\n" in desc or "\r" in desc or len(desc) > _MAX_DESCRIPTION_CHARS:
             return None, _record(op, adoptable=False, reject_reason="子页 description 无效")
