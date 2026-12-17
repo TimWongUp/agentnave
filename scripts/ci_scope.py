@@ -93,6 +93,7 @@ PLATFORM_CODE: dict[str, tuple[str, ...]] = {
         "tests/test_windows_agy_terminal.py",
     ),
     "src/agentnave/collab/": ("tests/test_collab.py", "tests/test_worker_channel_warm.py"),
+    "src/agentnave/dream_repo_lessons.py": ("tests/test_dream_repo_lessons.py",),
     "src/agentnave/dream_sources.py": ("tests/test_dream_sources.py",),
     "src/agentnave/host.py": ("tests/test_host.py",),
     "src/agentnave/inbox_snapshot.py": (

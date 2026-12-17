@@ -549,7 +549,13 @@ def write_repo_lessons(
         return None, [], [], id_err
 
     if expected_snapshot is None:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
         created_file = False
         try:
             fd = os.open(lessons_path, flags, 0o666)
