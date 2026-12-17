@@ -178,9 +178,12 @@
   }
 
   // Add a page, edit a description, turn a page off or on, or move it to the trash; the tray
-  // refreshes every Agent's memory index right after.
-  async function editPage(route, payload, done) {
+  // refreshes every Agent's memory index right after. Focus goes back to the control that was
+  // used once the busy (disabled) redraw is over.
+  async function editPage(route, payload, done, focusKey = null) {
     if (busy || !memoryData || memoryData.error) return;
+    const activeKey = typeof document !== "undefined" ? document.activeElement?.dataset?.focusKey : null;
+    pendingFocusKey = focusKey || activeKey || null;
     busy = true;
     render();
     try {
@@ -270,11 +273,12 @@
     input.setAttribute("aria-label", L(`${stem} 的说明`, `${stem} description`));
     input.addEventListener("change", () => saveDescription(name));
     const off = Boolean(page.disabled);
+    const toggleKey = `page/${name}/enabled`;
     const toggle = h("input.switch-input", {
-      type: "checkbox", role: "switch", checked: !off, disabled, "data-focus-key": `page/${name}/enabled`,
+      type: "checkbox", role: "switch", checked: !off, disabled, "data-focus-key": toggleKey,
       "aria-label": L(`启用 ${stem}`, `Use ${stem}`),
     });
-    toggle.addEventListener("change", () => void editPage("disable", { name, disabled: !off }));
+    toggle.addEventListener("change", () => void editPage("disable", { name, disabled: !off }, null, toggleKey));
     const remove = h("button.memory-page-remove", {
       type: "button", disabled, "data-focus-key": `page/${name}/remove`,
       "aria-label": L(`删除 ${stem}`, `Delete ${stem}`),
@@ -284,7 +288,8 @@
       render();
       focusByKey(`page/${name}/keep`);
     });
-    const row = h(`div.s-row.is-compact${off ? ".is-off" : ""}`, { "data-page": name },
+    // Not the shared `.is-off`: that dims the switch and Delete as if they were unavailable.
+    const row = h(`div.s-row.is-compact${off ? ".is-page-off" : ""}`, { "data-page": name },
       h("span.s-label.memory-page-name", { title: name }, stem,
         off ? h("span.memory-page-off", {}, L("已停用", "Off")) : null),
       h("div.s-control.memory-page-control", {}, input, toggle, remove));
@@ -293,7 +298,11 @@
 
   function renderDeleteConfirm(name, stem, disabled) {
     const keep = h("button", { type: "button", disabled, "data-focus-key": `page/${name}/keep` }, L("取消", "Cancel"));
-    keep.addEventListener("click", () => { confirmDelete = null; render(); });
+    keep.addEventListener("click", () => {
+      confirmDelete = null;
+      render();
+      focusByKey(`page/${name}/remove`);
+    });
     const go = h("button.danger", { type: "button", disabled, "data-focus-key": `page/${name}/confirm` }, L("移到废纸篓", "Move to Trash"));
     go.addEventListener("click", () => void editPage("delete", { name }, () => { confirmDelete = null; }));
     return h("div.disable-confirm", { role: "group", "aria-label": L(`确认删除 ${stem}`, `Confirm deleting ${stem}`) },

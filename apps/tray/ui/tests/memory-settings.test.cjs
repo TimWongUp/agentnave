@@ -2076,7 +2076,16 @@ test("memory-settings lists pages: resident read-only, descriptions editable, pa
   assert.equal(offBadge("taste.md"), undefined);
   assert.equal(byKey("page/读书.md/enabled").checked, false);
   assert.equal(offBadge("读书.md").textContent, "已停用");
-  assert.match(row("读书.md").className, /is-off/);
+  // Only the name and description fade: the switch and Delete keep their usual look.
+  assert.match(row("读书.md").className, /\bis-page-off\b/);
+  assert.doesNotMatch(row("读书.md").className, /\bis-off\b/);
+  const css = readFileSync(`${__dirname}/../settings.css`, "utf8");
+  const offRules = css.split("\n").filter((line) => line.includes(".is-page-off"));
+  assert.deepEqual(offRules.map((line) => line.split("{")[0].trim()), [
+    ".memory-pages > .is-page-off .memory-page-name",
+    ".memory-pages > .is-page-off .memory-page-desc-field:not(:focus)",
+  ]);
+  assert.ok(offRules.every((line) => !/opacity/.test(line)));
   byKey("page/taste.md/enabled").listeners.change[0]();
   await new Promise(setImmediate);
   assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), { path: "/app/memory/pages/disable", body: { name: "taste.md", disabled: true } });
@@ -2135,4 +2144,75 @@ test("memory-settings lists pages: resident read-only, descriptions editable, pa
   assert.ok(row("travel.md"));
   assert.equal(byKey("page/new/name").attrs.value, "");
   assert.equal(notice.textContent, "已保存");
+});
+
+test("memory-settings returns focus to a page switch after saving and to Delete after a cancelled confirm", async () => {
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const body = { tagName: "BODY" };
+  const doc = { hidden: false, body, activeElement: body, addEventListener() {} };
+  const focused = [];
+  root.contains = (node) => root.findAll((n) => n === node).length > 0;
+  root.querySelector = (selector) => {
+    const m = /^\[data-focus-key="(.+)"\]$/.exec(selector);
+    if (!m) return null;
+    const hit = root.findAll((n) => n.attrs["data-focus-key"] === m[1])[0] || null;
+    if (hit && !hit.focus) {
+      hit.focus = () => {
+        if (hit.disabled) return;
+        doc.activeElement = hit;
+        focused.push(hit.attrs["data-focus-key"]);
+      };
+    }
+    return hit;
+  };
+  let pages = [{ name: "taste.md", description: "品味", fixed: false, disabled: false }];
+  let resolvePost;
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-settings" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      load: async (path) => (path === "/app/memory/pages"
+        ? { pages: structuredClone(pages) }
+        : { root: "/m", configured_root: null, apps: {}, bosses: [], error: null, memory_error: null }),
+      post: (path, payload) => new Promise((resolve) => {
+        resolvePost = () => {
+          pages = pages.map((p) => (p.name === payload.name ? { ...p, disabled: payload.disabled } : p));
+          resolve({ ok: true, failures: [] });
+        };
+      }),
+    },
+    document: doc,
+    addEventListener() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../memory-settings.js`, "utf8"), context);
+  await context.window.AgentNaveMemorySettings.load();
+  // The browser drops focus to the body when a redraw removes the focused control.
+  const origReplace = root.replaceChildren.bind(root);
+  root.replaceChildren = (...kids) => {
+    origReplace(...kids);
+    if (doc.activeElement !== body && !root.contains(doc.activeElement)) doc.activeElement = body;
+  };
+  const byKey = (key) => root.findAll((n) => n.attrs["data-focus-key"] === key)[0];
+
+  const toggle = byKey("page/taste.md/enabled");
+  doc.activeElement = toggle;
+  toggle.listeners.change[0]();
+  assert.equal(byKey("page/taste.md/enabled").disabled, true);
+  assert.equal(doc.activeElement, body);
+  resolvePost();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(byKey("page/taste.md/enabled").checked, false);
+  assert.equal(doc.activeElement, byKey("page/taste.md/enabled"));
+  assert.deepEqual(focused, ["page/taste.md/enabled"]);
+
+  focused.length = 0;
+  byKey("page/taste.md/remove").listeners.click[0]();
+  assert.equal(doc.activeElement, byKey("page/taste.md/keep"));
+  byKey("page/taste.md/keep").listeners.click[0]();
+  assert.equal(byKey("page/taste.md/keep"), undefined);
+  assert.equal(doc.activeElement, byKey("page/taste.md/remove"));
+  assert.deepEqual(focused, ["page/taste.md/keep", "page/taste.md/remove"]);
 });
