@@ -130,18 +130,35 @@ pub(super) struct SummaryModel {
     pub reasoning_levels: Vec<String>,
 }
 
-static SUMMARY_CLIENT: LazyLock<Result<reqwest::blocking::Client, String>> = LazyLock::new(|| {
+fn build_summary_client(local: bool) -> Result<reqwest::blocking::Client, String> {
     initialize_tls();
-    reqwest::blocking::Client::builder()
+    let mut builder = reqwest::blocking::Client::builder()
         .timeout(TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "无法创建摘要网络连接".into())
-});
+        .redirect(reqwest::redirect::Policy::none());
+    if local {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|_| "无法创建摘要网络连接".into())
+}
+
+static SUMMARY_CLIENT: LazyLock<Result<reqwest::blocking::Client, String>> =
+    LazyLock::new(|| build_summary_client(false));
+static LOCAL_SUMMARY_CLIENT: LazyLock<Result<reqwest::blocking::Client, String>> =
+    LazyLock::new(|| build_summary_client(true));
 
 /// One shared client, so a conversation's summaries reuse the same connections.
 fn summary_client() -> Result<reqwest::blocking::Client, String> {
     SUMMARY_CLIENT.clone()
+}
+
+/// The client for `url`: a server on this machine (Magpie by default) is never behind the system
+/// proxy, and a proxy that will not reach loopback answers 503 for it.
+fn summary_client_for(url: &str) -> Result<reqwest::blocking::Client, String> {
+    if reqwest::Url::parse(url).is_ok_and(|url| crate::endpoint::is_loopback_url(&url)) {
+        LOCAL_SUMMARY_CLIENT.clone()
+    } else {
+        summary_client()
+    }
 }
 
 fn request(mut request: RequestBuilder, key: &str, base: &str) -> RequestBuilder {
@@ -213,7 +230,7 @@ fn endpoint_at(
             .unwrap_or_else(magpie_root);
         let hello = response_value(
             request(
-                summary_client()?.get(format!("{root}/api/hello")),
+                summary_client_for(&root)?.get(format!("{root}/api/hello")),
                 MAGPIE_KEY,
                 &root,
             ),
@@ -260,7 +277,11 @@ pub(super) fn models(
 
 fn models_at(base: &str, key: &str) -> Result<Vec<SummaryModel>, String> {
     let value = response_value(
-        request(summary_client()?.get(format!("{base}/models")), key, base),
+        request(
+            summary_client_for(base)?.get(format!("{base}/models")),
+            key,
+            base,
+        ),
         key,
     )?;
     let items = catalog_items(&value).ok_or("摘要服务未返回模型列表")?;
@@ -510,7 +531,11 @@ fn catalog_levels(base: &str, key: &str, model: &str) -> Result<Option<Vec<Strin
 
 fn fetch_levels(base: &str, key: &str, model: &str) -> Result<Option<Vec<String>>, String> {
     let value = response_value(
-        request(summary_client()?.get(format!("{base}/models")), key, base),
+        request(
+            summary_client_for(base)?.get(format!("{base}/models")),
+            key,
+            base,
+        ),
         key,
     )?;
     let selected = catalog_items(&value).and_then(|models| {
@@ -585,7 +610,7 @@ fn request_summary(
     }
     let value = response_value(
         request(
-            summary_client()?
+            summary_client_for(base)?
                 .post(format!("{base}/chat/completions"))
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .header("x-session-id", session)
