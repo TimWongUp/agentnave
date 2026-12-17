@@ -13,9 +13,11 @@ GitHub 托管的 macOS 机器经常排不上队，main 上的 `Python 3.12 / mac
 1. main 推送时的 `Python 3.12 / macos-latest` 与 `Tray / macos-latest` 改在带 `agentnave-mac` 标签的自托管 runner 上跑，任务名不变。
 2. runner 装在维护者 Mac 的独立隐藏标准用户下，作为系统服务开机运行；该用户不是管理员，读不到维护者主目录。
 3. 仓库要求所有外部贡献者的 PR 经批准后才运行工作流，避免别人的 PR 借工作流在这台机器上执行代码。
+4. 选用自托管 runner 的条件写在工作流里，并要求事件是 `push`：PR 能改 `scripts/ci_scope.py` 的输出，不能靠它挡住 PR 代码。
 
 ## 取舍
 
-- Mac 关机、休眠或 runner 离线时，这两项会一直排队，直到 runner 回来；不自动退回托管机器。
+- Mac 关机、休眠或 runner 离线时，这两项会一直排队（最长 24 小时），不自动退回托管机器。`release` 依赖 Python 的整个 `verify`，所以发版也会等 runner 回来。
+- 批准外部 PR 运行前要看它改了哪些工作流、脚本和测试：获批的 PR 代码会在这台 Mac 上以 runner 用户运行。若误批过不可信代码，停用并重新注册 runner，从干净的用户目录重建。
 - runner 的工作目录在任务之间保留，构建缓存可复用，但也可能残留上次的产物。
 - 签名打包留在托管机器上，签名密钥不进入维护者的 Mac，打包所需的 Finder 布局也不依赖图形会话。

@@ -139,8 +139,9 @@ jobs:
   verify:
     name: Python 3.12 / ${{ matrix.os }}
     needs: scope
-    # macOS runs on the maintainer's self-hosted runner (ADR-0157); the label keeps the job name.
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted", "agentnave-mac"]') || matrix.os }}
+    # macOS on a main push runs on the maintainer's self-hosted runner (ADR-0157); the label keeps
+    # the job name. Checked here rather than trusted from scope, whose script a pull request can edit.
+    runs-on: ${{ github.event_name == 'push' && matrix.os == 'macos-latest' && fromJSON('["self-hosted", "agentnave-mac"]') || matrix.os }}
     strategy:
       fail-fast: false
       # Pull requests get Linux only; main runs every system (scripts/ci_scope.py decides).
