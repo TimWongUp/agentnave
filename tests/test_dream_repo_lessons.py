@@ -170,6 +170,42 @@ def test_repo_context_prompt_is_path_free_and_merges_worktrees(
     assert str(wt) not in prompt
 
 
+def test_lesson_keeps_local_paths_but_rejects_secrets(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    repo = _init_repo(tmp_path / "path-repo")
+    s1 = _session(tmp_path, "s1", [_event("user", "踩坑了", "2026-12-17T10:00:00+08:00")])
+    plan = _plan(data, memory, [_source(s1, cwd=repo)])
+    build_batch_prompt(plan, 0)
+    lesson = {"action": "add", "kind": "lesson", "project": "R1", "refs": ["S1#1"]}
+    settle_batch(
+        plan,
+        0,
+        _reply(
+            ["记两条经验"],
+            [
+                {
+                    **lesson,
+                    "new_text": "现象：/Users/alice/.cache/app 残留锁文件；避免方法：启动前清理",
+                    "reason": "路径是经验本身",
+                },
+                {
+                    **lesson,
+                    "new_text": "调用要带 api_key=sk-abcdefghijklmnopqrstuvwx 才能通过",
+                    "reason": "含密钥",
+                },
+            ],
+        ),
+    )
+    res = finish(plan, now=WHEN)
+    content = (repo / "docs" / "lessons.md").read_text(encoding="utf-8")
+    assert "/Users/alice/.cache/app" in content
+    assert "sk-abcdefghijklmnopqrstuvwx" not in content
+    rec = _run_record(data, res)
+    assert len(rec["applied"]) == 1
+    assert "密钥" in rec["unapplied"][0]["reject_reason"]
+
+
 def test_lesson_create_append_replace_and_git_untouched(
     tmp_path: Path, data: Path, memory: Path
 ) -> None:

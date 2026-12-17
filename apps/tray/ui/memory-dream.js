@@ -32,7 +32,6 @@
   const GENERAL_SUMMARY_RE = /^通用记忆\s+\d{4}-\d{2}-\d{2}：\d+\s*个来源，(.+?)(?:；提醒：.*)?[。.]?$/;
   const DIFF_COUNTS_RE = /\+(\d+)\/-(\d+)/g;
   const SCOPE_SUFFIX_RE = /\s*\(scope=p-[0-9a-f]{24}\)/g;
-  const ABS_PATH_RE = /(?:\/[A-Za-z0-9._-]+){2,}|[A-Za-z]:\\[^\s]+/g;
 
   function say(text, bad = false) {
     const notice = $("notice");
@@ -281,7 +280,7 @@
       const res = next?.result;
       data = next;
       lastDataJson = JSON.stringify(data);
-      const msg = sanitizeText(res?.summary) || L("已采纳", "Adopted");
+      const msg = formatDisplayText(res?.summary) || L("已采纳", "Adopted");
       say(msg, res?.status === "conflict");
     } catch (err) {
       say(err.message || L("采纳失败", "Failed to adopt"), true);
@@ -304,7 +303,7 @@
       const res = next?.result;
       data = next;
       lastDataJson = JSON.stringify(data);
-      const msg = sanitizeText(res?.summary) || L("已忽略", "Dismissed");
+      const msg = formatDisplayText(res?.summary) || L("已忽略", "Dismissed");
       say(msg, res?.status === "conflict");
     } catch (err) {
       say(err.message || L("忽略失败", "Failed to dismiss"), true);
@@ -329,7 +328,7 @@
       data = next;
       lastDataJson = JSON.stringify(data);
       const fallback = target == null ? L("已撤销", "Undone") : L("已删除", "Deleted");
-      const msg = sanitizeText(res?.summary) || fallback;
+      const msg = formatDisplayText(res?.summary) || fallback;
       say(msg, res?.status === "conflict");
     } catch (err) {
       say(err.message || (target == null ? L("撤销失败", "Failed to undo") : L("删除失败", "Failed to delete")), true);
@@ -532,11 +531,10 @@
     return rows;
   }
 
-  function sanitizeText(text) {
+  function formatDisplayText(text) {
     if (typeof text !== "string") return "";
     return text
       .replace(SCOPE_SUFFIX_RE, "")
-      .replace(ABS_PATH_RE, "")
       .replace(/\s{2,}/g, " ")
       .trim();
   }
@@ -580,7 +578,7 @@
     if (item.bot == null) {
       const formatted = formatGeneralDetail(raw);
       if (formatted) return formatted;
-      const clean = sanitizeText(raw).replace(/^通用记忆(?:\s+\d{4}-\d{2}-\d{2})?[：:]\s*/, "");
+      const clean = formatDisplayText(raw).replace(/^通用记忆(?:\s+\d{4}-\d{2}-\d{2})?[：:]\s*/, "");
       if (clean) return clean;
     } else {
       const m = raw.match(SPECIALIST_COMPLETED_RE);
@@ -595,7 +593,7 @@
       if (SPECIALIST_RECOVERED_RE.test(raw)) {
         return L("已恢复写入", "recovered commit");
       }
-      const clean = sanitizeText(raw);
+      const clean = formatDisplayText(raw);
       if (clean) return clean;
     }
     if (item.status === "failed") return L("整理失败", "failed");
@@ -622,7 +620,7 @@
   function lastProblem(last) {
     if (!last || data?.running || last.state === "running") return null;
     if (last.state === "interrupted") return L(`${last.day || ""} 整理中断，部分结果未知`, `${last.day || ""} interrupted; some results unknown`).trim();
-    if (last.error) return sanitizeText(last.error);
+    if (last.error) return formatDisplayText(last.error);
     const bad = Array.isArray(last.items) ? last.items.find(isProblemItem) : null;
     if (!bad) return null;
     const name = itemName(bad);
@@ -937,10 +935,10 @@
     if (oldText) body.push(h("div.dream-text-old", {}, oldText));
     const newText = readableText(item.new_text);
     if (newText) body.push(h("div.dream-text-new", {}, newText));
-    const reason = sanitizeText(item.reason);
+    const reason = formatDisplayText(item.reason);
     if (reason) body.push(h("div.dream-change-reason", { title: reason }, reason));
     if (unapplied && item.adoptable !== true) {
-      const reject = sanitizeText(item.reject_reason);
+      const reject = formatDisplayText(item.reject_reason);
       if (reject) body.push(h("div.dream-reject-reason", { title: reject }, reject));
     }
     return h(`div.dream-change-item${unapplied ? ".is-unapplied" : ""}`, {},
@@ -967,7 +965,7 @@
         {},
         ...digests.map((d) => {
           const prov = typeof d?.source === "string" ? providerByAlias.get(d.source) : null;
-          const text = sanitizeText(d.summary);
+          const text = formatDisplayText(d.summary);
           return h(
             "div.dream-digest-line",
             {},
@@ -1089,7 +1087,7 @@
       if (showDigests) kids.push(renderDigestFold(run, digests));
       if (empty) {
         const failed = run.status === "failed";
-        const msg = failed ? sanitizeText(run.summary) || L("整理失败", "Failed") : L("本次整理无内容变化", "No changes in this run");
+        const msg = failed ? formatDisplayText(run.summary) || L("整理失败", "Failed") : L("本次整理无内容变化", "No changes in this run");
         kids.push(h(`div.dream-record-line${failed ? ".is-bad" : ".s-muted"}`, {}, msg));
       }
       return h(`div.dream-record-entry${run.undone ? ".is-reverted" : ""}`, {}, ...kids);
@@ -1117,7 +1115,7 @@
         const meta = [when, trigger, outcome].filter(Boolean).join(" · ");
         const lines = [];
         if (rec.error) {
-          lines.push(h("div.dream-record-line.is-bad", {}, sanitizeText(rec.error)));
+          lines.push(h("div.dream-record-line.is-bad", {}, formatDisplayText(rec.error)));
         } else {
           const allItems = Array.isArray(rec.items) ? rec.items : [];
           const items = allItems.filter((i) => isChangedItem(i) || isProblemItem(i));
