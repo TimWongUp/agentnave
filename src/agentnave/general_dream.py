@@ -106,6 +106,7 @@ type Action = Literal["add", "replace", "retire", "split"]
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _FRONTMATTER = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.S)
 _DESCRIPTION = re.compile(r"^description:\s*(.+)$")
+_DISABLED = re.compile(r"^disabled:\s*true\s*$", re.I)
 _STATED = re.compile(r"^\s*- \[stated\]\s")
 _LINE_PREFIX = re.compile(r"^\s*(?:[-*]\s+)?(?:\[(?:stated|observed)\]\s*)?")
 _LINE_DATE = re.compile(r"\s*\[\d{4}-\d{2}-\d{2}\]\s*$")
@@ -455,13 +456,23 @@ def _description(text: str) -> str | None:
     return None
 
 
+def _disabled(text: str) -> bool:
+    """An on-demand page the user switched off in the tray (`disabled: true` in frontmatter)."""
+    match = _FRONTMATTER.match(text)
+    return match is not None and any(
+        _DISABLED.match(line.strip()) for line in match[1].splitlines()
+    )
+
+
 def _read_pages(memory_root: Path) -> dict[str, str]:
-    """First-level pages, then one level of subpages; hidden entries and links are ignored."""
+    """First-level pages, then one level of subpages; hidden entries, links and disabled
+    on-demand pages (with their subpages) are ignored."""
     root = memory_root.absolute()
     ensure_safe_memory_root(root)
     pages: dict[str, str] = {}
     for path in _markdown_files(root):
-        if (text := _read_page(path)) is not None:
+        text = _read_page(path)
+        if text is not None and (path.name in _L0_PAGES or not _disabled(text)):
             pages[path.name] = text
     for name in list(pages):
         directory = root / name[: -len(".md")]

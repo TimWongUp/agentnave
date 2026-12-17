@@ -1731,3 +1731,26 @@ def test_kind_routes_each_line_to_its_page_family(tmp_path: Path, data: Path, me
     assert reasons["在用 MacBook"][2] == "taste.md 只收品味正反例，不收客观事实"
     assert reasons["喜欢简洁的界面"][2] == "work.md 只收客观事实，不收品味正反例"
     assert reasons["缺 kind 的一行"][2] == "缺少或未知的 kind"
+
+
+def test_disabled_pages_and_their_subpages_are_left_out_of_dreaming(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    (memory / "life.md").write_text(
+        "---\ndescription: 生活\ndisabled: true\n---\n- 住在海边 [2026-12-01]\n", encoding="utf-8"
+    )
+    (memory / "life").mkdir()
+    (memory / "life" / "food.md").write_text(
+        "---\ndescription: 饮食\n---\n- 爱吃面\n", encoding="utf-8"
+    )
+    src = _session(
+        tmp_path, "disabled", [_event("user", "我搬到山里了", "2026-12-14T10:00:00+08:00")]
+    )
+    plan = _plan(data, memory, [_source(src)])
+    prompt = build_batch_prompt(plan, 0)
+    assert "住在海边" not in prompt and "爱吃面" not in prompt
+    assert "work.md" in prompt
+    res = _run(plan, _reply(["搬家"], [_add("life.md", "住在山里", ["S1#1"])]))
+    assert "住在山里" not in (memory / "life.md").read_text(encoding="utf-8")
+    rec = _run_record(data, res)
+    assert rec["unapplied"][0]["reject_reason"] == "页面不存在（做梦不新建页）"
