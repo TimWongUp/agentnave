@@ -282,8 +282,10 @@ pub(super) fn scan_with_timeout(
     path: &Path,
     busy_timeout: Duration,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut fallback = |_: &Event| (Project::other(), "native");
-    scan_provider(conn, path, "zcode", busy_timeout, now(), &mut fallback)
+    let mut resolver = super::scan::ProjectResolver::new(&[], &[]);
+    scan_provider(conn, path, "zcode", busy_timeout, now(), &mut |e| {
+        resolver.resolve(e)
+    })
 }
 
 struct ScanCtx<'a, F> {

@@ -129,8 +129,9 @@ fn refresh(force: bool, reader: &Reader) {
             scan::run_with(&crate::data_files::data_root(), &homes, &windows, &bosses)
         {
             eprintln!("用量扫描失败：{error}");
+        } else {
+            UPDATED.store(now(), Ordering::Relaxed);
         }
-        UPDATED.store(now(), Ordering::Relaxed);
     });
 }
 
@@ -215,6 +216,19 @@ pub(crate) fn request(
     }
     if path == "/app/usage/quota" {
         return Response::json(&quota::report(false));
+    }
+    if path == "/app/usage/dream" {
+        if query_param(query, "refresh") == Some("1") {
+            refresh(false, reader);
+        }
+        let scanning = SCANNING.load(Ordering::Acquire);
+        return match db::open(reader.root()).and_then(|conn| query::dream_usage(&conn, now())) {
+            Ok(mut v) => {
+                v["scanning"] = json!(scanning);
+                Response::json(&v)
+            }
+            Err(e) => Response::error(500, &e.to_string()),
+        };
     }
     if path == "/app/usage/workspace" {
         let Some(group) = query_group(query) else {

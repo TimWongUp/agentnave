@@ -315,6 +315,25 @@ fn insert_dedupe(conn: &Connection, hash: &[u8; 16], ts_ms: i64) -> rusqlite::Re
     Ok(())
 }
 
+// Move exactly the stored contribution, including its original price. A sealed bucket
+// without a detail row has no event-level identity and must stay intact (ADR-0129).
+pub(super) fn mark_dream(conn: &Connection, key: &str) -> rusqlite::Result<()> {
+    let Some(old) = load_existing_event(conn, key)? else {
+        return Ok(());
+    };
+    if old.role_kind == "dream" {
+        return Ok(());
+    }
+    let mut contribution = old.to_contribution();
+    subtract_bucket(conn, &contribution)?;
+    conn.execute(
+        "UPDATE usage_events SET role_kind = 'dream' WHERE event_key = ?1",
+        [key],
+    )?;
+    contribution.role_kind = "dream".into();
+    add_bucket(conn, &contribution)
+}
+
 fn update_existing_event(
     conn: &Connection,
     old: &StoredEvent,
@@ -347,7 +366,9 @@ fn update_existing_event(
     } else {
         old.thread.as_str()
     };
-    let eff_cwd = if old.cwd.is_empty() {
+    // A fork can replay an original message in a different thread and directory.
+    let dream_copy = role_kind == "dream" && eff_thread != e.thread;
+    let eff_cwd = if old.cwd.is_empty() && !dream_copy {
         e.cwd.as_str()
     } else {
         old.cwd.as_str()
@@ -357,10 +378,11 @@ fn update_existing_event(
     } else {
         proj_key
     };
-    let eff_role = if old.role_kind != "native" && !old.role_kind.is_empty() {
-        old.role_kind.as_str()
-    } else {
-        role_kind
+    let eff_role = match old.role_kind.as_str() {
+        old if dream_copy => old,
+        "" | "native" | "worker" if role_kind == "dream" => "dream",
+        "" | "native" => role_kind,
+        old => old,
     };
     let unpriced_tokens = if cost_opt.is_none() { e.total() } else { 0 };
     let calls = e.calls.max(1);
@@ -495,15 +517,24 @@ pub(super) fn query_buckets(
     from_ms: i64,
     to_ms: i64,
 ) -> rusqlite::Result<Vec<BucketRow>> {
+    query_buckets_for_role(conn, from_ms, to_ms, None)
+}
+
+pub(super) fn query_buckets_for_role(
+    conn: &Connection,
+    from_ms: i64,
+    to_ms: i64,
+    role: Option<&str>,
+) -> rusqlite::Result<Vec<BucketRow>> {
     let mut stmt = conn.prepare(
         "SELECT hour_ts_utc, provider, model, project_key, role_kind,
                 calls, fresh_input, cache_read, cache_write_5m, cache_write_1h, output,
                 cache_known_prompt, cache_known_read, cost_usd, unpriced_tokens, unpriced_calls
          FROM usage_hourly_buckets
-         WHERE hour_ts_utc >= ?1 AND hour_ts_utc < ?2
+         WHERE hour_ts_utc >= ?1 AND hour_ts_utc < ?2 AND (?3 IS NULL OR role_kind = ?3)
          ORDER BY hour_ts_utc, provider, model, project_key, role_kind",
     )?;
-    stmt.query_map(params![from_ms, to_ms], |r| {
+    stmt.query_map(params![from_ms, to_ms, role], |r| {
         Ok(BucketRow {
             hour_ts_utc: r.get(0)?,
             provider: r.get(1)?,

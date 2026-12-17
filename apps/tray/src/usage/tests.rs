@@ -3,6 +3,7 @@ use serde_json::json;
 use std::path::Path;
 
 mod adr0129;
+mod dream;
 mod quota;
 mod regression;
 
@@ -185,12 +186,12 @@ fn attribution_prioritizes_earliest_window_and_excludes_external_resume() {
         ts,
         ..Default::default()
     };
-    assert!(query::assign(&e, &windows, &bosses).unwrap().1);
+    assert_eq!(query::assign(&e, &windows, &bosses).unwrap().1, "worker");
     e.root = "outside".into();
     e.ts += 10_000;
     assert!(query::assign(&e, &windows, &bosses).is_none());
     e.root = "boss-session".into();
-    assert!(!query::assign(&e, &windows, &bosses).unwrap().1);
+    assert_eq!(query::assign(&e, &windows, &bosses).unwrap().1, "boss");
 }
 
 #[test]
@@ -605,7 +606,11 @@ fn zcode_reads_database_incrementally_without_copies_or_errors() {
                 .extend(extra.as_object().unwrap().clone());
             data
         };
-        put("m1", "child", reply(json!({})));
+        put(
+            "m1",
+            "child",
+            reply(json!({"path": {"cwd": "/tmp/agentnave-sdream-child"}})),
+        );
         put(
             "m2",
             "child",
@@ -620,6 +625,10 @@ fn zcode_reads_database_incrementally_without_copies_or_errors() {
     }
     let mut conn = db::open_at(&temp.path().join("usage.db")).unwrap();
     zcode::scan(&mut conn, &path).unwrap();
+    assert_eq!(
+        buckets::query_buckets(&conn, 0, i64::MAX).unwrap()[0].role_kind,
+        "dream"
+    );
     let rows = db::events(&conn, 0, i64::MAX).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(
