@@ -32,35 +32,36 @@ def test_rename_is_delete_plus_add_and_copy_adds() -> None:
 @pytest.mark.parametrize(
     ("changes", "expected"),
     [
+        # Each expectation is (linux_tests, local_tests, local_tray); the macOS and Windows
+        # checks are listed for a run by hand, never run by pull request CI.
         # Docs, renamed or deleted: review checks only.
-        ([("D", "docs/a.md"), ("A", "docs/b.md"), ("M", "README.md")], (LINUX, "", "", "none")),
-        # Pure UI: Node, macOS Rust and the Python contract tests.
-        ([("D", "apps/tray/ui/chat-bot-rooms.js")], (LINUX, CONTRACT, "", "macos")),
-        ([("M", "apps/tray/ui/tests/bots.test.cjs")], (LINUX, "", "", "none")),
-        ([("M", "apps/tray/src/main.rs")], (LINUX, CONTRACT, "", "all")),
-        # Skills: sync and contract tests on Linux, plus macOS Rust embedding.
+        ([("D", "docs/a.md"), ("A", "docs/b.md"), ("M", "README.md")], ("", "", "none")),
+        # Pure UI: Node, the Python contract tests, and Rust on macOS by hand.
+        ([("D", "apps/tray/ui/chat-bot-rooms.js")], (CONTRACT, "", "macos")),
+        ([("M", "apps/tray/ui/tests/bots.test.cjs")], ("", "", "none")),
+        ([("M", "apps/tray/src/main.rs")], (CONTRACT, "", "all")),
+        # Skills: sync and contract tests on Linux, plus Rust on macOS by hand.
         (
             [("M", "skills/agentnave-manager/SKILL.md")],
-            (LINUX, f"{CONTRACT} tests/test_skill_sync.py", "", "macos"),
+            (f"{CONTRACT} tests/test_skill_sync.py", "", "macos"),
         ),
-        # Backend: the whole suite on Linux; platform code adds its tests elsewhere.
-        ([("M", "src/agentnave/members.py")], (LINUX, "tests", "", "none")),
+        # Backend: the whole suite on Linux; platform code lists its tests for a local run.
+        ([("M", "src/agentnave/members.py")], ("tests", "", "none")),
         # One test file or a mapped script: only its tests.
         (
             [("M", "tests/test_review_checks.py")],
-            (LINUX, "tests/test_review_checks.py", "", "none"),
+            ("tests/test_review_checks.py", "", "none"),
         ),
-        ([("D", "tests/test_gone.py")], (LINUX, "", "", "none")),
+        ([("D", "tests/test_gone.py")], ("", "", "none")),
         # A mapped script also runs the guard that every platform branch is mapped.
         (
             [("M", "scripts/review_checks.py")],
-            (LINUX, "tests/test_ci_scope.py tests/test_review_checks.py", "", "none"),
+            ("tests/test_ci_scope.py tests/test_review_checks.py", "", "none"),
         ),
         # Review findings: macOS-only installer tests, Windows junction removal.
         (
             [("M", "scripts/local_install_data.py")],
             (
-                ALL,
                 "tests/test_ci_scope.py tests/test_local_install.py",
                 "tests/test_local_install.py",
                 "none",
@@ -68,29 +69,28 @@ def test_rename_is_delete_plus_add_and_copy_adds() -> None:
         ),
         (
             [("M", "src/agentnave/retention.py")],
-            (ALL, "tests", "tests/test_retention.py", "none"),
+            ("tests", "tests/test_retention.py", "none"),
         ),
         (
             [("M", "tests/test_locks.py")],
-            (ALL, "tests/test_locks.py", "tests/test_locks.py", "none"),
+            ("tests/test_locks.py", "tests/test_locks.py", "none"),
         ),
         (
             [("M", "src/agentnave/wait_guidance.py")],
-            (ALL, "tests", "tests/test_wait_guidance.py tests/test_wait_tasks.py", "none"),
+            ("tests", "tests/test_wait_guidance.py tests/test_wait_tasks.py", "none"),
         ),
-        ([("M", "src/agentnave/t3_env.py")], (LINUX, "tests", "", "none")),
+        ([("M", "src/agentnave/t3_env.py")], ("tests", "", "none")),
         # Names that are not plain existing test files never reach the output.
-        ([("A", "tests/test_new_file.py")], (LINUX, "tests", "", "none")),
-        ([("A", "tests/test_$(id).py")], (LINUX, "tests", "", "none")),
-        ([("M", "tests/fake_cli.py")], (LINUX, "tests", "", "none")),
+        ([("A", "tests/test_new_file.py")], ("tests", "", "none")),
+        ([("A", "tests/test_$(id).py")], ("tests", "", "none")),
+        ([("M", "tests/fake_cli.py")], ("tests", "", "none")),
         (
             [("M", "src/agentnave/locks.py")],
-            (ALL, "tests", "tests/test_locks.py tests/test_retention.py", "all"),
+            ("tests", "tests/test_locks.py tests/test_retention.py", "all"),
         ),
         (
             [("M", "src/agentnave/claude_tui/terminal.py")],
             (
-                ALL,
                 "tests",
                 "tests/test_claude_tui.py tests/test_windows_agy_terminal.py"
                 " tests/test_windows_claude_terminal.py",
@@ -101,12 +101,9 @@ def test_rename_is_delete_plus_add_and_copy_adds() -> None:
 )
 def test_pull_request_scope(changes: list[tuple[str, str]], expected: tuple[str, ...]) -> None:
     result = plan(*changes)
-    assert (
-        result["python_os"],
-        result["linux_tests"],
-        result["platform_tests"],
-        result["tray"],
-    ) == expected
+    assert (result["linux_tests"], result["local_tests"], result["local_tray"]) == expected
+    assert (result["python_os"], result["platform_tests"], result["tray"]) == (LINUX, "", "none")
+    assert result["package"] in ("none", "linux")
 
 
 @pytest.mark.parametrize(
@@ -122,16 +119,68 @@ def test_pull_request_scope(changes: list[tuple[str, str]], expected: tuple[str,
 )
 def test_shared_ci_and_unknown_paths_run_everything(change: tuple[str, str]) -> None:
     result = plan(change)
-    assert (result["python_os"], result["platform_tests"], result["tray"]) == (ALL, "tests", "all")
+    assert (result["python_os"], result["linux_tests"], result["platform_tests"]) == (
+        LINUX,
+        "tests",
+        "",
+    )
+    assert (result["local_tests"], result["local_tray"]) == ("tests", "all")
     assert result["reason"].startswith("full:")
+    main = plan(change, event="push")
+    assert (main["python_os"], main["platform_tests"], main["tray"]) == (ALL, "tests", "all")
+    assert main["reason"].startswith("full:")
 
 
 def test_release_and_undecidable_diffs_run_everything() -> None:
-    assert ci_scope.decide([("M", "docs/a.md")], "push", release=True)["tray"] == "all"
+    # A release push keeps the whole suite on every system: the release job waits for it.
+    release = ci_scope.decide([("M", "docs/a.md")], "push", release=True)
+    assert (release["python_os"], release["platform_tests"], release["tray"]) == (
+        ALL,
+        "tests",
+        "all",
+    )
+    # A release pull request is Linux only, with the whole suite listed for a local run.
+    release_pr = ci_scope.decide([("M", "docs/a.md")], "pull_request", release=True)
+    assert (release_pr["python_os"], release_pr["platform_tests"], release_pr["local_tests"]) == (
+        LINUX,
+        "",
+        "tests",
+    )
     for base, event in [("0" * 40, "push"), ("f" * 40, "push"), ("HEAD", "workflow_dispatch")]:
         changes = ci_scope.changed_paths(event, base, "HEAD")
         assert isinstance(changes, str)
         assert ci_scope.decide(changes, event, release=False)["platform_tests"] == "tests"
+    changes = ci_scope.changed_paths("pull_request", "0" * 40, "HEAD")
+    assert isinstance(changes, str)
+    undecidable = ci_scope.decide(changes, "pull_request", release=False)
+    assert (
+        undecidable["python_os"],
+        undecidable["platform_tests"],
+        undecidable["local_tests"],
+    ) == (
+        LINUX,
+        "",
+        "tests",
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        [("M", "src/agentnave/locks.py")],
+        [("M", "src/agentnave/claude_tui/terminal.py")],
+        [("M", "pyproject.toml")],
+        [("M", "apps/tray/src/main.rs")],
+        [("M", "scripts/local_install_data.py")],
+        [("M", "docs/a.md")],
+    ],
+)
+def test_pull_request_never_runs_macos_or_windows_in_ci(changes: list[tuple[str, str]]) -> None:
+    result = plan(*changes)
+    assert result["python_os"] == LINUX
+    assert result["platform_tests"] == ""
+    assert result["tray"] == "none"
+    assert result["package"] in ("none", "linux")
 
 
 def test_every_platform_branch_outside_full_paths_is_mapped() -> None:
@@ -153,11 +202,17 @@ def test_every_platform_branch_outside_full_paths_is_mapped() -> None:
 
 
 @pytest.mark.parametrize("test", sorted(ci_scope.PLATFORM_TESTS))
-def test_changing_a_mapped_platform_test_alone_runs_it_on_every_platform(test: str) -> None:
+def test_changing_a_mapped_platform_test_alone_lists_it_for_a_local_run(test: str) -> None:
     result = plan(("M", test))
-    assert (result["python_os"], result["linux_tests"], result["platform_tests"]) == (
-        ALL,
+    assert (
+        result["python_os"],
+        result["linux_tests"],
+        result["platform_tests"],
+        result["local_tests"],
+    ) == (
+        LINUX,
         test,
+        "",
         test,
     )
 
@@ -186,6 +241,26 @@ def test_main_push_keeps_builds_without_tests() -> None:
     assert (result["python_os"], result["linux_tests"], result["lint"]) == (ALL, "", "false")
     assert (result["package"], result["tray"], result["node"]) == ("all", "build", "false")
     assert plan(("M", "docs/a.md"), event="push")["tray"] == "none"
+
+
+def test_pull_request_github_output_is_linux_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What the workflow reads: the pull request's job matrix and its platform test list.
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+
+    def changed_paths(event: str, base: str, head: str | None) -> list[tuple[str, str]]:
+        return [("M", "src/agentnave/accounts.py")]
+
+    monkeypatch.setattr(ci_scope, "changed_paths", changed_paths)
+    assert ci_scope.main(["--event", "pull_request", "--base", "a" * 40, "--head", "HEAD"]) == 0
+    values = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+    assert values["python_os"] == LINUX
+    assert values["platform_tests"] == ""
+    assert values["tray"] == "none"
+    assert values["local_tests"] == "tests/test_members.py"
+    assert "reason" not in values
 
 
 def test_mapped_files_exist() -> None:

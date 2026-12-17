@@ -51,7 +51,8 @@ jobs:
   check:
     name: Tray / macos-latest
     needs: scope
-    if: needs.scope.outputs.tray == 'macos' || needs.scope.outputs.tray == 'all'
+    # Pull requests skip this: macOS runs the tray's Rust checks by hand. Main runs them on full runs.
+    if: github.event_name == 'push' && (needs.scope.outputs.tray == 'macos' || needs.scope.outputs.tray == 'all')
     runs-on: macos-latest
     defaults:
       run:
@@ -80,8 +81,9 @@ jobs:
   windows:
     name: Tray / windows-latest
     needs: scope
-    # On main the pull request already ran the checks: only the installer build remains.
-    if: needs.scope.outputs.tray == 'all' || needs.scope.outputs.tray == 'build'
+    # Pull requests skip this: Windows runs the tray's Rust checks by hand. Main runs them on full
+    # runs and always builds the installer.
+    if: github.event_name == 'push' && (needs.scope.outputs.tray == 'all' || needs.scope.outputs.tray == 'build')
     runs-on: windows-latest
     defaults:
       run:
@@ -107,7 +109,7 @@ jobs:
       - name: Test
         if: ${{ !cancelled() && needs.scope.outputs.tray == 'all' }}
         run: cargo test --locked
-      # Pull requests stop at tests; main still proves the installer builds.
+      # Main proves the installer builds.
       - name: Build installer
         if: ${{ !cancelled() && github.event_name == 'push' }}
         run: npx --yes @tauri-apps/cli@2.12.3 build --bundles nsis

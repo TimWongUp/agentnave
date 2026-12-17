@@ -142,6 +142,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      # Pull requests get Linux only; main runs every system (scripts/ci_scope.py decides).
       matrix:
         os: ${{ fromJSON(needs.scope.outputs.python_os) }}
 
