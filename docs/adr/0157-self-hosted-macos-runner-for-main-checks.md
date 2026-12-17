@@ -19,5 +19,6 @@ GitHub 托管的 macOS 机器经常排不上队，main 上的 `Python 3.12 / mac
 
 - Mac 关机、休眠或 runner 离线时，这两项会一直排队（最长 24 小时），不自动退回托管机器。`release` 依赖 Python 的整个 `verify`，所以发版也会等 runner 回来。
 - 批准外部 PR 运行前要看它改了哪些工作流、脚本和测试：获批的 PR 代码会在这台 Mac 上以 runner 用户运行。若误批过不可信代码，停用并重新注册 runner，从干净的用户目录重建。
-- runner 的工作目录在任务之间保留，构建缓存可复用，但也可能残留上次的产物。
+- 每次任务开始时 `actions/checkout` 会清掉工作目录里的未跟踪文件；跨任务保留的是 runner 用户目录和工具缓存（uv 下载的 Python、Cargo 依赖），可复用，也可能被之前的任务改过。
+- runner 用户没有 sudo，`actions/setup-python` 在 macOS 上要 sudo 安装，所以自托管时跳过它，由 uv 按 `UV_PYTHON` 把 Python 3.12 下载到用户目录。
 - 签名打包留在托管机器上，签名密钥不进入维护者的 Mac，打包所需的 Finder 布局也不依赖图形会话。

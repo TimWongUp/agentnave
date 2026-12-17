@@ -142,6 +142,8 @@ jobs:
     # macOS on a main push runs on the maintainer's self-hosted runner (ADR-0157); the label keeps
     # the job name. Checked here rather than trusted from scope, whose script a pull request can edit.
     runs-on: ${{ github.event_name == 'push' && matrix.os == 'macos-latest' && fromJSON('["self-hosted", "agentnave-mac"]') || matrix.os }}
+    env:
+      UV_PYTHON: "3.12"
     strategy:
       fail-fast: false
       # Pull requests get Linux only; main runs every system (scripts/ci_scope.py decides).
@@ -153,7 +155,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # setup-python installs macOS Python with sudo, which the self-hosted runner's user lacks;
+      # there uv fetches the UV_PYTHON version into the user's own cache instead.
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        if: runner.environment == 'github-hosted'
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
