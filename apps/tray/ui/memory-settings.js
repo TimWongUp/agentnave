@@ -237,6 +237,7 @@
     const description = descDrafts.get(name) ?? (page.description || "");
     const input = textInput(`page/${name}/description`, description, L("说明", "Description"), disabled,
       (value) => descDrafts.set(name, value), () => saveDescription(name));
+    input.setAttribute("aria-label", L(`${name} 的说明`, `${name} description`));
     input.addEventListener("change", () => saveDescription(name));
     const remove = page.deletable ? h("button.memory-page-remove", {
       type: "button", disabled, "data-focus-key": `page/${name}/remove`,

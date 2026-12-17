@@ -2070,6 +2070,7 @@ test("memory-settings lists pages: resident read-only, descriptions editable, em
 
   // Editing a description posts on Enter; an unchanged one posts nothing.
   const desc = byKey("page/taste.md/description");
+  assert.equal(desc.attrs["aria-label"], "taste.md 的说明");
   desc.listeners.keydown[0]({ key: "Enter" });
   assert.equal(posts.length, 0);
   desc.listeners.input[0]({ target: { value: " 具体作品与风格 " } });
