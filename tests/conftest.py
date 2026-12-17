@@ -1,3 +1,4 @@
+# ruff: noqa: E402
 from __future__ import annotations
 
 import json
@@ -6,7 +7,7 @@ import sys
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Never, cast
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -14,6 +15,21 @@ from jsonschema.protocols import Validator
 from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 from mcp_types import CallToolResult, InputRequiredResult, TextContent
+
+from agentnave import host as agentnave_host
+
+
+def _no_process(_pid: int) -> Never:
+    raise OSError("process ancestry is not read in tests")
+
+
+# The service reads its host, and what that host excludes, once at import (tool schemas included).
+# Inside an AI host (Claude Code, a dispatched CLI) make that read see no host, as in CI, before
+# any module below is imported. Tests of detection pass their own readers or set AGENTNAVE_HOST.
+agentnave_host.read_process_parent = _no_process
+agentnave_host.read_process_argv = _no_process
+for _name in ("AGENTNAVE_HOST", "AGENTNAVE_HOST_APP", "AGENTNAVE_EXCLUDED_PROVIDERS"):
+    os.environ.pop(_name, None)
 
 from agentnave import mcp_server, t3, t3_cache, t3_recommend
 from agentnave.adapters import base, codex
