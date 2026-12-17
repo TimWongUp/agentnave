@@ -23,6 +23,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 from agentnave.bot_projects import ProjectScope, resolve_project
 from agentnave.bots import resolve_within_dir
@@ -41,7 +42,7 @@ MAX_REPO_CONTEXT_CHARS = 16_000
 
 LESSONS_HEADER = (
     "# 项目踩坑经验\n\n"
-    "只记本项目踩过的坑（现象、原因、避免方法、适用范围）；"
+    "只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；"
     "必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR。\n"
 )
 
@@ -50,6 +51,10 @@ _PROMPT_TAG = re.compile(
     re.IGNORECASE,
 )
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+MAX_LESSON_SOURCES = 3
+_SOURCE_SUFFIX = re.compile(r"\s*（出处：[^（）\n]*）\s*$")
+_PR_SOURCE = re.compile(r"(?:PR\s*)?#(\d{1,7})", re.IGNORECASE)
+_BRANCH_SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 _ADR_HEADING = re.compile(r"^\s*#\s+(.+?)\s*$")
 
 
@@ -389,6 +394,44 @@ def render_repo_projects_section(
         included.append(alias)
         total += sep + len(block)
     return "\n\n".join(blocks), included
+
+
+def strip_lesson_source(body: str) -> str:
+    """Lesson body without its trailing `（出处：…）`, so dedupe ignores where it came from."""
+    return _SOURCE_SUFFIX.sub("", body).strip()
+
+
+def lesson_sources(raw: object, seen: Sequence[str]) -> tuple[list[str] | None, str | None]:
+    """Normalize a lesson's `sources` (PR numbers or branch names) and require each one to
+    appear verbatim in `seen` (the project's session text, plus the old line on replace).
+
+    Returns `(labels, None)` such as `["PR #677", "分支 t3/fix-x"]`, or `(None, problem)`.
+    """
+    items = cast(list[object], raw) if isinstance(raw, list) else []
+    values = [item.strip() for item in items if isinstance(item, str) and item.strip()]
+    if not values or len(values) != len(items) or len(values) > MAX_LESSON_SOURCES:
+        return None, f"lesson 需要 1～{MAX_LESSON_SOURCES} 个出处（PR 号或分支名）"
+    labels: list[str] = []
+    for value in values:
+        if pr := _PR_SOURCE.fullmatch(value):
+            number = pr.group(1)
+            found = any(re.search(rf"(?:#|/pull/){number}(?!\d)", text) for text in seen)
+            label = f"PR #{number}"
+        elif _BRANCH_SOURCE.fullmatch(value) and not value.isdigit():
+            found = any(value in text for text in seen)
+            label = f"分支 {value}"
+        else:
+            return None, f"出处只能是 PR 号或分支名：{value[:40]}"
+        if not found:
+            return None, f"出处在该项目的会话里找不到：{value[:40]}"
+        if label not in labels:
+            labels.append(label)
+    return labels, None
+
+
+def format_lesson_line(body: str, sources: Sequence[str], day: str) -> str:
+    """`- 正文（出处：PR #677） [YYYY-MM-DD]`: the date stays last for the shared line parser."""
+    return f"- {body}（出处：{'、'.join(sources)}） [{day}]"
 
 
 def is_replaceable_lesson_line(lines: Sequence[str], line_no: int) -> bool:

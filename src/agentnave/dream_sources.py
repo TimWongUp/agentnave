@@ -1872,6 +1872,20 @@ _AGN_OPEN = re.compile(r"<!-- AGENTNAVE:[A-Z_]+:START -->")
 _PASTED = re.compile(r"<pasted_content\b[^>]*>(.*?)</pasted_content\b[^>]*>", re.S)
 _USER_REQUEST = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.S)
 _TAG_LIKE_LINE = re.compile(r"^(\[|<|===|---)")
+# T3 Code injects these relays into the main thread as plain user-role text. Only the two fixed
+# openings are matched; a delegated report has no end marker, so the whole message is relayed.
+_T3_RELAYS = (
+    (
+        re.compile(
+            r"Delegated task node:delegated-task:\S+ \(.*\)(?: in child thread \S+)? \[[a-z_-]+\]:"
+        ),
+        "〔T3 子任务回执，不是用户原话〕",
+    ),
+    (
+        re.compile(r"Update on pull request #\d+ \(\S+\), which T3 Code is watching for you:"),
+        "〔T3 PR 动态，不是用户原话〕",
+    ),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1895,6 +1909,7 @@ class Turn:
     pasted: bool = False
     trimmed: bool = False
     verified_user: bool = True
+    relayed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1957,6 +1972,7 @@ class RefInfo:
     session: str
     role: TurnRole
     user_block: bool
+    relayed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -2011,6 +2027,12 @@ def _clean_user_text(text: str) -> tuple[str, bool, bool]:
     return marked, not own and bool(marked), paste_trimmed
 
 
+def _relay_label(text: str) -> str | None:
+    """Label of a T3 relay (delegated-task report or PR watch update) sent as user text."""
+    head = text.lstrip()
+    return next((label for pattern, label in _T3_RELAYS if pattern.match(head)), None)
+
+
 def _make_turn(
     role: TurnRole,
     raw_text: str,
@@ -2021,6 +2043,10 @@ def _make_turn(
     tool: bool = False,
     verified_user: bool = True,
 ) -> Turn | None:
+    if role == "USER" and (label := _relay_label(stripped := _strip_injected(raw_text))):
+        # Demoted, not dropped: a child's report can still back a repository lesson.
+        text = _cap(label + stripped, _AGENT_TURN_CHARS)
+        return Turn("AGENT", text, moment, record_hash, index, relayed=True)
     if role == "USER":
         text, pasted, paste_trimmed = _clean_user_text(raw_text)
         limit = _USER_TURN_CHARS
@@ -2646,7 +2672,10 @@ def render_session_delta(
         note = "（仅粘贴内容）" if turn.pasted else ""
         lines += [f"[{ref} {turn.role}{stamp}]{note}", _escape_tag_lines(turn.text)]
         refs[ref] = RefInfo(
-            alias, turn.role, turn.role == "USER" and not turn.pasted and turn.verified_user
+            alias,
+            turn.role,
+            turn.role == "USER" and not turn.pasted and turn.verified_user,
+            turn.relayed,
         )
     lines.append(f"=== {alias} 结束 ===")
     return RenderedSession("\n".join(lines), refs)
