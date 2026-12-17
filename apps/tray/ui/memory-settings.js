@@ -4,6 +4,9 @@
   const root = $("memory-settings");
 
   let memoryData = null;
+  let pages = null; // GET /app/memory/pages rows; null until loaded or when it failed
+  const pageDraft = { name: "", description: "" };
+  const descDrafts = new Map(); // page name -> description being edited
   let busy = false;
   let loadSeq = 0;
   let permsOpen = false; // redraws replace the fold, so remember whether it was opened
@@ -69,7 +72,7 @@
       const target = typeof picked?.path === "string" ? picked.path : "";
       if (!target) return;
       const res = await post("/app/memory/relocate", { target });
-      const fresh = await load("/app/memory").catch(() => null);
+      const [fresh] = await Promise.all([load("/app/memory").catch(() => null), loadPages()]);
       if (fresh) memoryData = fresh;
       if (Array.isArray(res?.failures) && res.failures.length > 0) {
         const first = res.failures[0];
@@ -169,6 +172,105 @@
     )))];
   }
 
+  async function loadPages() {
+    pages = await load("/app/memory/pages").then((res) => (Array.isArray(res?.pages) ? res.pages : null)).catch(() => null);
+  }
+
+  // Add a page, edit a description or delete an empty page; the tray refreshes every Agent's
+  // memory index right after.
+  async function editPage(route, payload, done) {
+    if (busy || !memoryData || memoryData.error) return;
+    busy = true;
+    render();
+    try {
+      const res = await post(`/app/memory/pages/${route}`, payload);
+      done?.();
+      await loadPages();
+      const first = Array.isArray(res?.failures) ? res.failures[0] : null;
+      if (first) say(first?.error || L("已保存，但部分宿主同步失败", "Saved, but some host updates failed"), true);
+      else say(L("已保存", "Saved"));
+    } catch (err) {
+      say(err.message || L("保存失败", "Failed to save"), true);
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  function addPage() {
+    const name = pageDraft.name.trim();
+    const description = pageDraft.description.trim();
+    if (!name || !description) return;
+    void editPage("create", { name, description }, () => {
+      pageDraft.name = "";
+      pageDraft.description = "";
+    });
+  }
+
+  function saveDescription(name) {
+    const draft = descDrafts.get(name);
+    const saved = pages?.find((page) => page.name === name)?.description || "";
+    if (draft == null || draft.trim() === saved) {
+      descDrafts.delete(name);
+      return;
+    }
+    void editPage("describe", { name, description: draft.trim() }, () => descDrafts.delete(name));
+  }
+
+  function textInput(focusKey, value, label, disabled, onInput, onCommit) {
+    const input = h("input.memory-page-input", {
+      type: "text", value, placeholder: label, "aria-label": label, maxlength: "200",
+      spellcheck: "false", autocomplete: "off", disabled, "data-focus-key": focusKey,
+    });
+    input.addEventListener("input", (e) => onInput(e.target.value));
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") onCommit(); });
+    return input;
+  }
+
+  function renderPageRow(page, disabled) {
+    const name = typeof page.name === "string" ? page.name : "";
+    const label = h("span.s-label.memory-page-name", { title: name }, name);
+    if (page.fixed) {
+      return h("div.s-row.is-compact", { "data-page": name }, label,
+        h("span.s-muted.memory-page-desc", {}, L("常驻页", "Resident page")));
+    }
+    const description = descDrafts.get(name) ?? (page.description || "");
+    const input = textInput(`page/${name}/description`, description, L("说明", "Description"), disabled,
+      (value) => descDrafts.set(name, value), () => saveDescription(name));
+    input.addEventListener("change", () => saveDescription(name));
+    const remove = page.deletable ? h("button.memory-page-remove", {
+      type: "button", disabled, "data-focus-key": `page/${name}/remove`,
+      "aria-label": L(`删除${name}`, `Delete ${name}`),
+    }, L("删除", "Delete")) : null;
+    remove?.addEventListener("click", () => void editPage("delete", { name }));
+    return h("div.s-row.is-compact", { "data-page": name }, label,
+      h("div.s-control.memory-page-control", {}, input, remove));
+  }
+
+  function renderAddRow(disabled) {
+    const nameInput = textInput("page/new/name", pageDraft.name, L("页面名", "Page name"), disabled,
+      (value) => { pageDraft.name = value; }, addPage);
+    nameInput.setAttribute("maxlength", "64");
+    const descInput = textInput("page/new/description", pageDraft.description, L("说明", "Description"), disabled,
+      (value) => { pageDraft.description = value; }, addPage);
+    const add = h("button", { type: "button", disabled, "data-focus-key": "page/new/add" }, L("添加", "Add"));
+    add.addEventListener("click", addPage);
+    return h("div.s-row.is-compact.memory-page-add", {},
+      h("div.s-label", {}, nameInput),
+      h("div.s-control.memory-page-control", {}, descInput, add));
+  }
+
+  function renderPagesGroup(disabled) {
+    if (!pages) return null;
+    return h("div.s-group", {},
+      h("h2.s-title", {},
+        L("页面", "Pages"),
+        h("span.s-title-aside", {}, L("说明会给做梦模型看，也列在各 Agent 的记忆目录里", "Descriptions guide auto-organize and list in every Agent's memory index")),
+      ),
+      h("div.s-card.memory-pages", {}, ...pages.map((page) => renderPageRow(page, disabled)), renderAddRow(disabled)),
+    );
+  }
+
   function renderBossRows(disabled) {
     const bosses = Array.isArray(memoryData?.bosses) ? memoryData.bosses : [];
     if (!bosses.length) {
@@ -230,6 +332,7 @@
       h("div.s-group", {},
         h("div.s-card", {}, ...renderRootRows(disabled), ...renderUpgradeRow(), ...renderLegacyPermissions()),
       ),
+      renderPagesGroup(disabled),
       h("div.s-group", {},
         h("h2.s-title", {},
           L("接入的 boss", "Connected bosses"),
@@ -256,7 +359,7 @@
     if (!root || busy) return;
     const seq = ++loadSeq;
     try {
-      const res = await load("/app/memory");
+      const [res] = await Promise.all([load("/app/memory"), loadPages()]);
       if (seq !== loadSeq) return;
       memoryData = res;
       const memErr = memoryData?.error || memoryData?.memory_error;

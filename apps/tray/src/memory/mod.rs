@@ -2,6 +2,7 @@ pub(crate) mod clean;
 pub(crate) mod history;
 pub(crate) mod keepygaga;
 pub(crate) mod l0;
+mod pages;
 pub(crate) mod relocate;
 mod request;
 

@@ -104,9 +104,8 @@ pub(crate) fn collect_index(memory_root: &Path) -> Vec<(String, Option<String>)>
             || !item
                 .metadata()
                 .is_ok_and(|meta| meta.is_file() && crate::bots::store::plain_entry(&meta))
-            || !Path::new(&name)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            // Lowercase `.md` only, as the dream reads pages (`general_dream._markdown_files`).
+            || !name.ends_with(".md")
         {
             continue;
         }
