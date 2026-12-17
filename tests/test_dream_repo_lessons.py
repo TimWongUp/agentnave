@@ -1130,3 +1130,15 @@ def test_lesson_cannot_rest_only_on_t3_relays(tmp_path: Path, data: Path, memory
     assert "丢数据" not in content
     rec = _run_record(data, res)
     assert [u["reject_reason"] for u in rec["unapplied"]] == ["只引用了不是用户原话的转述块"]
+
+
+def test_lesson_sources_accept_names_written_against_chinese_text() -> None:
+    from agentnave.dream_repo_lessons import lesson_sources
+
+    texts = [
+        "看#683的改动，见PR 684，合并PR#685；分支t3/x修复了，详见 https://github.com/o/r/pull/686/files"
+    ]
+    labels, problem = lesson_sources(["#683", "PR 684", "#685"], texts)
+    assert problem is None and labels == ["PR #683", "PR #684", "PR #685"]
+    labels, problem = lesson_sources(["t3/x", "https://github.com/o/r/pull/686/files"], texts)
+    assert problem is None and labels == ["分支 t3/x", "PR #686"]

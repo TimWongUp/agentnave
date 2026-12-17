@@ -54,13 +54,18 @@ _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 MAX_LESSON_SOURCES = 3
 _SOURCE_SUFFIX = re.compile(r"\s*（出处：[^（）\n]*）\s*$")
 # A PR is named as `#683`, `PR 683` / `PR #683` or a `…/pull/683` URL, in a source and in text alike.
-_PR_SOURCE = re.compile(r"(?:PR\s*#?\s*|#)(\d{1,7})|https?://\S+?/pull/(\d{1,7})/?", re.IGNORECASE)
+_PR_SOURCE = re.compile(
+    r"(?:PR\s*#?\s*|#)(\d{1,7})|https?://\S+?/pull/(\d{1,7})(?:/\S*)?", re.IGNORECASE
+)
 _PR_IN_TEXT = re.compile(
-    r"(?<![\w#&])(?:PR\s*#?\s*|#)(\d{1,7})(?!\d)|/pull/(\d{1,7})(?!\d)", re.IGNORECASE
+    r"(?<![A-Za-z0-9_#&])(?:PR\s*#?\s*|#)(\d{1,7})(?!\d)|/pull/(\d{1,7})(?!\d)", re.IGNORECASE
 )
 # A branch must contain `/` (`fix/x`, `t3/x`) and is matched as a whole token, never a substring.
 _BRANCH_SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]+)+")
-_BRANCH_IN_TEXT = re.compile(r"(?<![\w./:-])[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]+)+")
+# Boundaries are ASCII: Chinese written right against a name (`看#683`, `分支t3/x修复`) still counts.
+_BRANCH_IN_TEXT = re.compile(
+    r"(?<![A-Za-z0-9_./:-])[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]+)+"
+)
 _ADR_HEADING = re.compile(r"^\s*#\s+(.+?)\s*$")
 
 
