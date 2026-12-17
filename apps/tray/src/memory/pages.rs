@@ -193,6 +193,9 @@ pub(crate) fn new_page_name(raw: &str) -> Result<String, String> {
     if stem.starts_with('.') || stem.ends_with('.') {
         return Err("页面名不能以 . 开头或结尾".into());
     }
+    if is_windows_device_name(stem) {
+        return Err("页面名不能用 Windows 保留名（CON、NUL、COM1 等）".into());
+    }
     if FIXED_FILES
         .iter()
         .any(|fixed| fixed[..fixed.len() - 3].eq_ignore_ascii_case(stem))
@@ -200,6 +203,21 @@ pub(crate) fn new_page_name(raw: &str) -> Result<String, String> {
         return Err("profile、preferences 是常驻页，不能再建".into());
     }
     Ok(format!("{stem}.md"))
+}
+
+/// Windows reserves these device names whatever the case or extension (`con.notes.md` too).
+fn is_windows_device_name(stem: &str) -> bool {
+    let head = stem
+        .split('.')
+        .next()
+        .unwrap_or(stem)
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(head.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (head.len() == 4
+            && (head.starts_with("COM") || head.starts_with("LPT"))
+            && head.as_bytes()[3].is_ascii_digit()
+            && head.as_bytes()[3] != b'0')
 }
 
 /// One line, at most 200 characters, no control or line-separator characters.
@@ -288,6 +306,12 @@ mod tests {
     fn new_page_names_add_md_and_refuse_paths_dots_controls_and_resident_names() {
         assert_eq!(new_page_name(" 读书 ").unwrap(), "读书.md");
         assert_eq!(new_page_name("travel.MD").unwrap(), "travel.md");
+        for reserved in ["con", "NUL", "Com1", "lpt9", "con.notes", "aux "] {
+            assert!(new_page_name(reserved).is_err(), "{reserved}");
+        }
+        for fine in ["console", "com0", "com10", "nullable"] {
+            assert!(new_page_name(fine).is_ok(), "{fine}");
+        }
         assert_eq!(new_page_name("a.b").unwrap(), "a.b.md");
         for bad in [
             "",
