@@ -222,7 +222,7 @@ def test_general_dream_prompt_embeds_global_rules_and_boundary(tmp_path: Path) -
     try:
         prompt = general_dream.build_batch_prompt(plan_with, 0)
         assert "工程流程与 Agent 工作规则" in prompt
-        assert "taste.md 只攒用户喜欢或不喜欢的具体作品、设计、风格及理由" in prompt
+        assert "每条先定 kind，再按 kind 落页" in prompt
         assert "现有全局规则（只读参考，仅用于去重）" in prompt
         assert "<global_rules>" in prompt
         assert "本地默认只跑受影响范围的定向测试。" in prompt

@@ -783,7 +783,8 @@ def _numbered_pages(pages: Mapping[str, str]) -> str:
 
 _OUTPUT_SHAPE = (
     '{"digests": [{"source": "S1", "summary": "1～2 句人话：这段新增聊了什么"}], '
-    '"ops": [{"action": "add | replace | retire | split", "page": "work.md", "line": 12, '
+    '"ops": [{"action": "add | replace | retire | split", "kind": "fact | example | preference '
+    '| rule（add/replace 必填）", "page": "work.md", "line": 12, '
     '"old_text": "该行原文（replace/retire 必填）", '
     '"new_text": "一句自然短句，不带日期和标签（add/replace 必填）", '
     '"stated": false, "refs": ["S1#1"], "reason": "为什么这样改"}]}'
@@ -808,10 +809,17 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
         "- 工程流程与 Agent 工作规则（如测试策略、静态检查顺序、Git 分支/PR/合并/发版流程、"
         "审批与授权红线、代码规范、排障步骤）归全局规则（AGENTS.md / CLAUDE.md 等）管，"
         "不要提议写进个人记忆（含 preferences.md）。",
-        "- 每页收什么以页首 description 为准，拿不准归哪页就不写。taste.md 只攒用户喜欢或不喜欢的"
-        "具体作品、设计、风格及理由（正反例）；一句话的通用偏好、红线或对 Agent 的做事要求"
-        "（如怎么维护 Skill、工具、文件）都不进 taste.md：回复方式类只能提议进 preferences.md，"
-        "做事要求按上一条归全局规则。",
+        "",
+        "## 每条先定 kind，再按 kind 落页（服务会校验，不符即拒）",
+        "- add/replace 必须带 kind，只能取下面四种之一；先判断这句话是什么，再选页，"
+        "拿不准 kind 或归哪页就不写：",
+        "  - fact：客观事实（身份、人物、生活、在用的设备与工具、长期项目阶段）→ 页首 description "
+        "相符的那一页；不能写进 taste.md、preferences.md。",
+        "  - example：用户喜欢或不喜欢的具体作品、设计、风格，并写明理由 → 只能 taste.md 及其子页。",
+        "  - preference：一句话的通用偏好或红线（称呼、语言、语气、回复格式等）→ 只能提议进 "
+        "preferences.md，交用户采纳；写到别的页也会被改投 preferences.md。",
+        "  - rule：对 Agent 的做事要求、工程流程或经验教训（如怎么维护 Skill、工具、文件）"
+        "→ 不写个人记忆，服务一律拒收。",
         "- 与现有记忆冲突又拿不准时不要覆盖，留给用户判断。",
         "- 不写密钥、密码、验证码、付款凭据，也不写本机绝对路径或项目私有路径。",
         "",
@@ -889,6 +897,30 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
 # ---------------------------------------------------------------------------
 # Proposal validation and landing
 # ---------------------------------------------------------------------------
+
+
+_KIND_LABELS: dict[str, str] = {
+    "fact": "客观事实",
+    "example": "品味正反例",
+    "preference": "偏好",
+    "rule": "做事要求",
+}
+
+
+def _top_page(page: str) -> str:
+    head = page.split("/", 1)[0]
+    return head if head.endswith(".md") else f"{head}.md"
+
+
+def _kind_problem(page: str, kind: str) -> str | None:
+    """Each line kind lands on one family of pages; a mismatch is rejected, never guessed."""
+    if kind == "rule":
+        return "对 Agent 的做事要求和经验教训不写个人记忆"
+    top = _top_page(page)
+    allowed = {"taste.md": "example", "preferences.md": "preference"}.get(top, "fact")
+    if kind != allowed:
+        return f"{top} 只收{_KIND_LABELS[allowed]}，不收{_KIND_LABELS[kind]}"
+    return None
 
 
 @dataclass(slots=True)
@@ -1036,6 +1068,19 @@ class _Checker:
             return None, _raw_record(raw, "理由疑似含密钥或本机路径")
         if action == "split":
             return self._check_split(raw, page, refs, reason)
+        if action in ("add", "replace"):
+            kind = raw.get("kind")
+            if not isinstance(kind, str) or kind not in _KIND_LABELS:
+                return None, _raw_record(raw, "缺少或未知的 kind")
+            if (
+                kind == "preference"
+                and action == "add"
+                and _top_page(page) != "preferences.md"
+                and "preferences.md" in self.pages
+            ):
+                page = "preferences.md"
+            if (problem := _kind_problem(page, kind)) is not None:
+                return None, _raw_record(raw, problem)
         op = _Op(action, page, None, None, None, stated, refs, reason)
         if action in ("add", "replace"):
             new_raw = raw.get("new_text")

@@ -63,6 +63,7 @@ def _general_reply(text: str = "假数据项目进展", page: str = "work.md") -
         "ops": [
             {
                 "action": "add",
+                "kind": "fact",
                 "page": page,
                 "new_text": text,
                 "stated": False,
@@ -455,6 +456,7 @@ async def test_dream_run_never_auto_writes_stated_resident_or_new_pages(
                         },
                         {
                             "action": "add",
+                            "kind": "fact",
                             "page": "invented.md",
                             "new_text": "非法新页",
                             "stated": False,

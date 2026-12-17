@@ -22,7 +22,7 @@ const DEFAULT_MEMORY_DIR: &str = ".agentnave-memory";
 const DEFAULT_PAGES: [(&str, &str); 5] = [
     (
         "taste.md",
-        "品味：喜欢和不喜欢的作品、设计、风格的具体例子和理由；一句话的红线写在 preferences.md",
+        "品味：喜欢和不喜欢的具体作品、设计、风格及理由；一句话的偏好或红线写 preferences.md，对 Agent 的做事要求不记",
     ),
     (
         "people.md",
