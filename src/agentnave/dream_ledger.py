@@ -1,6 +1,6 @@
 """Private audit files of general dreaming under `<data root>/dreams/` (ADR-0154 §3, §6).
 
-- `runs/<run_id>.json` (`version: 1`): one structured, path-free run record (digests, applied
+- `runs/<run_id>.json` (`version: 1`): one structured run record (digests, applied
   and unapplied proposals, file hashes before/after) kept for 90 days for the tray to read.
 - `landed-manifests/<run_id>.json` (`version: 1`): exactly the lines one run landed, so the tray
   can attribute them as `dream:<run_id>` instead of a plain file change.
@@ -29,56 +29,6 @@ MANIFESTS_DIR = "landed-manifests"
 LEDGER_VERSION = 1
 RUN_RETENTION_DAYS = 90
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$")
-_AUDIT_SECRET = re.compile(
-    r"(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}"
-    r"|Bearer\s+[A-Za-z0-9._-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
-)
-_AUDIT_PATH = re.compile(
-    r"(?:(?<![A-Za-z0-9_.:/-])/(?:Users|home|var|tmp|private|etc|opt|Library)/[^\s\"'`,;)>}\]]+"
-    r"|[A-Za-z]:\\[^\s\"'`,;)>}\]]+)"
-)
-
-
-def sanitize_audit_text(text: str) -> str:
-    """Redact potential secrets and local absolute paths from audit strings before writing."""
-    cleaned = _AUDIT_SECRET.sub("[redacted-secret]", text)
-    cleaned = _AUDIT_PATH.sub("[local-path]", cleaned)
-    return cleaned
-
-
-def _scrub_value(value: object) -> object:
-    if isinstance(value, str):
-        return sanitize_audit_text(value)
-    if isinstance(value, list):
-        return [_scrub_value(item) for item in cast(list[object], value)]
-    if isinstance(value, dict):
-        return {str(k): _scrub_value(v) for k, v in cast(dict[object, object], value).items()}
-    return value
-
-
-def _scrub_record(record: Mapping[str, object]) -> dict[str, object]:
-    out = dict(record)
-    if isinstance(summary := out.get("summary"), str):
-        out["summary"] = sanitize_audit_text(summary)
-    for key in ("sources", "digests", "unapplied"):
-        if key in out:
-            out[key] = _scrub_value(out[key])
-    raw_applied = out.get("applied")
-    if isinstance(raw_applied, list):
-        # Applied entries hold already-vetted exact lines needed for deterministic undo;
-        # scrub only free-text metadata fields so undo targets are never corrupted.
-        cleaned_applied: list[object] = []
-        for entry in cast(list[object], raw_applied):
-            if not isinstance(entry, dict):
-                cleaned_applied.append(entry)
-                continue
-            item = dict(cast(dict[str, object], entry))
-            for meta_key in ("reason", "description"):
-                if isinstance(val := item.get(meta_key), str):
-                    item[meta_key] = sanitize_audit_text(val)
-            cleaned_applied.append(item)
-        out["applied"] = cleaned_applied
-    return out
 
 
 def validate_run_id(run_id: str) -> str:
@@ -137,13 +87,13 @@ def read_run_record(data_root: Path, run_id: str) -> dict[str, object]:
 
 
 def write_run_record(data_root: Path, record: Mapping[str, object]) -> Path:
-    """Write `runs/<run_id>.json`, redacting local paths and secrets at the serialization boundary."""
+    """Write `runs/<run_id>.json` without rewriting record text."""
     raw_id = record.get("run_id")
     if not isinstance(raw_id, str):
         raise ValueError("运行记录缺少 run_id")
     safe_id = validate_run_id(raw_id)
     path = _private_dir(data_root, RUNS_DIR) / f"{safe_id}.json"
-    _write_json(path, {"version": LEDGER_VERSION, **_scrub_record(record)})
+    _write_json(path, {"version": LEDGER_VERSION, **record})
     return path
 
 

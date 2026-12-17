@@ -2,9 +2,7 @@
 
 Reads user-written global rule files for host apps explicitly enabled in `settings.memory.apps`,
 strips AgentNave-managed orchestration/memory blocks, deduplicates shared rules across hosts,
-masks common secret formats and local paths (best effort, not a guarantee), and caps output to
-a strict character budget so dreaming can avoid proposing duplicate preferences already covered
-by global rules.
+escapes prompt tags and caps output so dreaming can avoid proposing duplicate preferences.
 
 Strictly read-only: never writes files and introduces no process-local volatile state.
 """
@@ -21,7 +19,6 @@ from functools import partial
 from pathlib import Path
 
 from agentnave.accounts import Account, AccountsFile
-from agentnave.dream_ledger import sanitize_audit_text
 from agentnave.members import SettingsFileError, read_memory_settings
 from agentnave.read_snapshot import read_utf8, shared
 
@@ -36,19 +33,6 @@ _MANAGED_MARKER = re.compile(
 _HTML_COMMENT_LINE = re.compile(r"^\s*<!--.*?-->\s*$")
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
-_EXTRA_SECRET = re.compile(
-    r"(?i:password|passwd|api[_-]?key|access[_-]?token|secret|密码|口令|验证码)\s*[:=：]\s*\S{4,}"
-    r"|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b"
-)
-# Home directories whose user name may contain spaces (`/Users/Alice Smith/…`); the generic
-# path redaction stops at whitespace and would leak the rest of the name.
-_HOME_PATH = re.compile(
-    r"(?:(?<![A-Za-z0-9_.:/-])/(?:Users|home)/"
-    r"|(?<![A-Za-z0-9])[A-Za-z]:[\\/]+(?:Users|Documents and Settings)[\\/]+)"
-    r"(?:[^/\\\n\"'`<>|]{0,63}[^\s/\\\"'`<>|](?=[/\\])|[^\s/\\\"'`,;)>}\]]+)"
-    r"[^\s\"'`,;)>}\]]*",
-    re.IGNORECASE,
-)
 _TAG_ESCAPE = re.compile(r"<(/?\s*global_rules\b)", re.IGNORECASE)
 
 _GROK_RULE_NAMES = (
@@ -264,12 +248,8 @@ def strip_managed_blocks(text: str) -> str:
     return "".join(out)
 
 
-def _sanitize_rule_line(line: str) -> str:
-    cleaned = _HOME_PATH.sub("[local-path]", line)
-    cleaned = sanitize_audit_text(cleaned)
-    cleaned = _EXTRA_SECRET.sub("[redacted-secret]", cleaned)
-    cleaned = _TAG_ESCAPE.sub(r"&lt;\1", cleaned)
-    return cleaned
+def _escape_prompt_tags(line: str) -> str:
+    return _TAG_ESCAPE.sub(r"&lt;\1", line)
 
 
 def _norm_key(text: str) -> str:
@@ -295,12 +275,12 @@ def _extract_unique_units(
         if fence_match := _FENCE.match(raw):
             fence_char = fence_match.group(1)[0]
             fence_len = len(fence_match.group(1))
-            block = [_sanitize_rule_line(raw.rstrip())]
+            block = [_escape_prompt_tags(raw.rstrip())]
             idx += 1
             closed = False
             while idx < len(lines):
                 cur = lines[idx]
-                block.append(_sanitize_rule_line(cur.rstrip()))
+                block.append(_escape_prompt_tags(cur.rstrip()))
                 idx += 1
                 close = cur.strip()
                 if close and set(close) == {fence_char} and len(close) >= fence_len:
@@ -321,13 +301,13 @@ def _extract_unique_units(
 
         if heading_match := _HEADING.match(stripped):
             level = len(heading_match.group(1))
-            heading_text = _sanitize_rule_line(stripped)
+            heading_text = _escape_prompt_tags(stripped)
             pending_headings = [item for item in pending_headings if item[0] < level]
             pending_headings.append((level, heading_text))
             idx += 1
             continue
 
-        safe = _sanitize_rule_line(raw.rstrip())
+        safe = _escape_prompt_tags(raw.rstrip())
         key = _norm_key(safe)
         if key and key not in seen_units:
             seen_units.add(key)

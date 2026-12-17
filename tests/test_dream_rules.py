@@ -170,7 +170,7 @@ def test_read_global_rules_respects_named_claude_account_and_skips_clean(tmp_pat
     assert "干净账号规则不应读取" not in ref
 
 
-def test_read_global_rules_sanitizes_secrets_paths_tags_and_truncates(tmp_path: Path) -> None:
+def test_read_global_rules_preserves_text_escapes_tags_and_truncates(tmp_path: Path) -> None:
     home = tmp_path / "home"
     data = tmp_path / "data"
     _write_settings(data, {"codex": True})
@@ -191,13 +191,11 @@ def test_read_global_rules_sanitizes_secrets_paths_tags_and_truncates(tmp_path: 
     assert ref is not None
     assert len(ref) <= 420
     assert ref.endswith(TRUNCATION_NOTE)
-    assert "sk-1234567890abcdef123456" not in ref
-    assert "secret_value_9999" not in ref
-    assert "/Users/alice/private/repo" not in ref
+    assert "sk-1234567890abcdef123456" in ref
+    assert "secret_value_9999" in ref
+    assert "/Users/alice/private/repo" in ref
     assert "</global_rules>" not in ref
     assert "&lt;/global_rules>" in ref
-    assert "[redacted-secret]" in ref
-    assert "[local-path]" in ref
     assert "```bash\nuv run ruff check .\n```" in ref
 
 
@@ -216,7 +214,7 @@ def test_general_dream_prompt_embeds_global_rules_and_boundary(tmp_path: Path) -
         day="2026-12-16",
         memory_root=mem,
         sources=sources,
-        global_rules="## 验证与汇报\n- 本地默认只跑受影响范围的定向测试。",
+        global_rules="## 验证与汇报\n- 在 /home/alice/repo 本地默认只跑受影响范围的定向测试。",
         now=datetime(2026, 12, 16, 9, 0, tzinfo=UTC),
     )
     try:
@@ -225,7 +223,7 @@ def test_general_dream_prompt_embeds_global_rules_and_boundary(tmp_path: Path) -
         assert "每条先定 kind，再按 kind 落页" in prompt
         assert "现有全局规则（只读参考，仅用于去重）" in prompt
         assert "<global_rules>" in prompt
-        assert "本地默认只跑受影响范围的定向测试。" in prompt
+        assert "在 /home/alice/repo 本地默认只跑受影响范围的定向测试。" in prompt
     finally:
         if plan_with.lock is not None:
             plan_with.lock.close()
@@ -340,7 +338,7 @@ def test_strip_managed_blocks_pairs_marker_kinds_case_insensitively() -> None:
     assert "编排" not in cleaned_unclosed and "尾巴" not in cleaned_unclosed
 
 
-def test_read_global_rules_redacts_home_paths_with_spaces(tmp_path: Path) -> None:
+def test_read_global_rules_keeps_home_paths_with_spaces(tmp_path: Path) -> None:
     home = tmp_path / "home"
     data = tmp_path / "data"
     _write_settings(data, {"codex": True})
@@ -352,8 +350,8 @@ def test_read_global_rules_redacts_home_paths_with_spaces(tmp_path: Path) -> Non
     )
     ref = read_global_rules_reference(data, home=home, env={})
     assert ref is not None
-    for name in ("Alice", "Smith", "Bob", "Jones"):
-        assert name not in ref
+    assert "/Users/Alice Smith/repo/app" in ref
+    assert r"C:\Users\Bob Jones\work\app" in ref
     assert "~/notes/memory" in ref
 
 

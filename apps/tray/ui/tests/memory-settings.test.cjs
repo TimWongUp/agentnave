@@ -1304,7 +1304,7 @@ test("memory-dream renders structured runs timeline with filter, diffs, reject r
       at: "2026-12-14T12:00:00Z",
       status: "completed",
       summary: "work.md +1/-1",
-      digests: [{ source: "S1", summary: "讨论了新项目进度与偏好" }],
+      digests: [{ source: "S1", summary: "讨论 /Users/alice/repo 与 C:\\Work\\repo" }],
       applied: [
         {
           page: "work.md",
@@ -1450,7 +1450,7 @@ test("memory-dream renders structured runs timeline with filter, diffs, reject r
   // A rejected proposal is marked once and keeps its reason.
   assert.ok(byClass("is-rejected").some((n) => n.textContent === "未采用"));
   assert.ok(byClass("dream-reject-reason").some((n) => n.textContent.includes("用户手写行")));
-  assert.ok(byClass("dream-digest-line").some((n) => textOf(n).includes("讨论了新项目进度与偏好")));
+  assert.ok(byClass("dream-digest-line").some((n) => textOf(n).includes("讨论 /Users/alice/repo 与 C:\\Work\\repo")));
 
   // The pending profile.md proposal shows once, in its own card above the whole block; the
   // timeline skips it, so filtering by profile.md finds nothing yet.

@@ -396,7 +396,6 @@ def test_resident_pages_description_and_secrets_are_never_auto_written(
                     "reason": "改目录",
                 },
                 _add("work.md", "API key: sk-abcdefghijklmnopqrstuvwxyz", ["S1#1"]),
-                _add("work.md", "项目在 /Users/tim/Code/secret", ["S1#1"]),
                 _add("invented.md", "新页", ["S1#1"]),
             ],
         ),
@@ -405,10 +404,28 @@ def test_resident_pages_description_and_secrets_are_never_auto_written(
     assert not (memory / "invented.md").exists()
     unapplied = _run_record(data, result)["unapplied"]
     assert unapplied[0]["adoptable"] is True and unapplied[0]["page"] == "preferences.md"
-    assert [u["adoptable"] for u in unapplied[1:]] == [False] * 4
+    assert [u["adoptable"] for u in unapplied[1:]] == [False] * 3
     assert "frontmatter" in unapplied[1]["reject_reason"]
-    assert "sk-abcdef" not in json.dumps(unapplied, ensure_ascii=False)
-    assert "未采用 5 条（待采纳 1 条）" in result.summary
+    assert unapplied[2]["reject_reason"] == "新内容疑似含密钥"
+    assert unapplied[2]["new_text"] == "API key: sk-abcdefghijklmnopqrstuvwxyz"
+    assert "未采用 4 条（待采纳 1 条）" in result.summary
+
+
+def test_local_paths_land_and_run_keeps_reason_and_digest(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    plan = _plan(data, memory, [_source(_one_session(tmp_path))])
+    content = "项目在 /Users/alice/Code/repo"
+    reason = "从 /home/alice/old 迁入"
+    digest = "讨论 /Users/alice/Code/repo 与 sk-abcdefghijklmnopqrstuvwxyz"
+    op = _add("work.md", content, ["S1#1"])
+    op["reason"] = reason
+    reply = json.dumps({"digests": [{"source": "S1", "summary": digest}], "ops": [op]})
+    record = _run_record(data, _run(plan, reply))
+    assert content in (memory / "work.md").read_text(encoding="utf-8")
+    assert content in record["applied"][0]["new_text"]
+    assert record["applied"][0]["reason"] == reason
+    assert record["digests"][0]["summary"] == digest
 
 
 def test_partial_settlement_and_twice_missed_session_is_forced(
@@ -723,14 +740,16 @@ def test_adopt_proposal_writes_resident_page_and_records_manifest(
         _reply(
             ["S1"],
             [
-                _add("preferences.md", "回答尽量用短句", ["S1#1"], stated=False),
+                _add("preferences.md", "笔记放在 /home/alice/notes", ["S1#1"], stated=False),
                 _add("profile.md", "喜欢喝美式咖啡", ["S1#1"], stated=True),
             ],
         ),
     )
     assert result.run_id is not None
     # Resident pages were not auto-written.
-    assert "回答尽量用短句" not in (memory / "preferences.md").read_text(encoding="utf-8")
+    assert "笔记放在 /home/alice/notes" not in (memory / "preferences.md").read_text(
+        encoding="utf-8"
+    )
     assert "喜欢喝美式咖啡" not in (memory / "profile.md").read_text(encoding="utf-8")
 
     # Adopt the non-stated proposal -> writes the file and a dream-adopt manifest.
@@ -739,7 +758,7 @@ def test_adopt_proposal_writes_resident_page_and_records_manifest(
     )
     assert res0["status"] == "completed"
     pref_text = (memory / "preferences.md").read_text(encoding="utf-8")
-    assert "- 回答尽量用短句 [2026-12-14]" in pref_text
+    assert "- 笔记放在 /home/alice/notes [2026-12-14]" in pref_text
     manifest = json.loads(
         (data / "dreams" / "landed-manifests" / f"adopt-{result.run_id}-0.json").read_text(
             encoding="utf-8"
@@ -747,7 +766,11 @@ def test_adopt_proposal_writes_resident_page_and_records_manifest(
     )
     assert manifest["by"] == f"dream-adopt:{result.run_id}"
     assert manifest["changes"] == [
-        {"file": "preferences.md", "added": ["- 回答尽量用短句 [2026-12-14]"], "removed": []}
+        {
+            "file": "preferences.md",
+            "added": ["- 笔记放在 /home/alice/notes [2026-12-14]"],
+            "removed": [],
+        }
     ]
     rec = _run_record(data, result)
     assert rec["unapplied"][0]["adopted"] is True
@@ -1267,7 +1290,7 @@ def test_split_existing_subpage_dedup_undo_preserves_original_and_rejects_under_
     assert dup_line in (memory / "environment.md").read_text(encoding="utf-8")
 
 
-def test_review_regressions_pending_conflict_invalid_ops_scrub_and_duplicate_undo(
+def test_review_regressions_pending_conflict_invalid_ops_failure_and_duplicate_undo(
     tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import agentnave.general_dream as gd
@@ -1284,18 +1307,18 @@ def test_review_regressions_pending_conflict_invalid_ops_scrub_and_duplicate_und
     assert res1.status == "failed"
     assert "claude:bad-ops" not in read_state(data)["sessions"]
 
-    # V14: local paths and secrets in failed summary are scrubbed in run record.
-    plan_scrub = _plan(data, memory, [_source(s1)])
+    # V14: local paths and secrets in failed summary are preserved in run record.
+    plan_failure = _plan(data, memory, [_source(s1)])
     settle_batch(
-        plan_scrub,
+        plan_failure,
         0,
         None,
         error="读取 /Users/tim/secret/file.jsonl 失败，key sk-1234567890123456789012345",
     )
-    res_scrub = finish(plan_scrub, outcome="failed", now=WHEN)
-    rec_scrub = _run_record(data, res_scrub)
-    assert "/Users/tim" not in str(rec_scrub["summary"])
-    assert "sk-1234567890" not in str(rec_scrub["summary"])
+    res_failure = finish(plan_failure, outcome="failed", now=WHEN)
+    rec_failure = _run_record(data, res_failure)
+    assert "/Users/tim" in str(rec_failure["summary"])
+    assert "sk-1234567890" in str(rec_failure["summary"])
 
     # V3: duplicate pending_ops targeting the same line never delete adjacent handwritten line.
     (memory / "work.md").write_text(
@@ -1441,7 +1464,7 @@ def test_round2_review_regressions_general_dream(tmp_path: Path, data: Path, mem
                     "refs": ["S1#1"],
                     "reason": "归类",
                 },
-                # R2-5: secret inside unapplied description must be scrubbed in run record.
+                # R2-5: reject a secret in the description but keep it in the local record.
                 {
                     "action": "split",
                     "page": "environment.md",
@@ -1449,7 +1472,7 @@ def test_round2_review_regressions_general_dream(tmp_path: Path, data: Path, mem
                     "description": "含密钥 sk-1234567890123456789012345 说明",
                     "lines": [{"line": 7, "old_text": filler.splitlines()[0]}],
                     "refs": ["S1#1"],
-                    "reason": "测试脱敏",
+                    "reason": "测试密钥拦截",
                 },
             ],
         ),
@@ -1458,7 +1481,9 @@ def test_round2_review_regressions_general_dream(tmp_path: Path, data: Path, mem
     assert res1.run_id is not None
     assert hand_prose in (memory / "environment.md").read_text(encoding="utf-8")
     rec1_raw = (data / "dreams" / "runs" / f"{res1.run_id}.json").read_text(encoding="utf-8")
-    assert "sk-1234567890123456789012345" not in rec1_raw
+    assert "sk-1234567890123456789012345" in rec1_raw
+    assert "子页 description 疑似含密钥" in rec1_raw
+    assert not (memory / "environment" / "bad.md").exists()
 
     # Undo succeeds even when original file had no trailing newline (R2-10), and manifest includes `## 子页目录` (R2-15).
     undone1 = undo_run(data_root=data, memory_root=memory, run_id=res1.run_id)
@@ -1540,7 +1565,7 @@ def test_round2_review_regressions_general_dream(tmp_path: Path, data: Path, mem
 def test_round3_blocking_regressions_general_dream(
     tmp_path: Path, data: Path, memory: Path
 ) -> None:
-    # H4: applied lines containing local paths are NOT destructively scrubbed, so single-item undo
+    # H4: applied lines containing local paths stay intact, so single-item undo
     # never deletes an unrelated handwritten `[local-path]` line.
     (memory / "work.md").write_text(
         "---\ndescription: 工作\n---\n- 存放目录 [local-path] [2026-12-14]\n"
