@@ -621,24 +621,24 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
     let claude_rules = || fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
     let created = page_post(
         "/app/memory/pages/create",
-        json!({"name": "读书", "description": "读过的书"}),
+        json!({"name": "reading", "description": "读过的书"}),
     );
     assert_eq!(created.status, 200);
-    assert!(claude_rules().contains("- 读书.md — 读过的书"));
+    assert!(claude_rules().contains("- reading.md — 读过的书"));
     assert_eq!(
         page_post(
             "/app/memory/pages/create",
-            json!({"name": "读书.md", "description": "x"})
+            json!({"name": "reading.md", "description": "x"})
         )
         .status,
         400
     );
     let described = page_post(
         "/app/memory/pages/describe",
-        json!({"name": "读书.md", "description": "读过和想读的书"}),
+        json!({"name": "reading.md", "description": "读过和想读的书"}),
     );
     assert_eq!(described.status, 200);
-    assert!(claude_rules().contains("- 读书.md — 读过和想读的书"));
+    assert!(claude_rules().contains("- reading.md — 读过和想读的书"));
     let pages: Value =
         serde_json::from_slice(&reader.request("GET", "/app/memory/pages", None, b"").body)
             .unwrap();
@@ -646,7 +646,7 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
         .as_array()
         .unwrap()
         .iter()
-        .find(|page| page["name"] == "读书.md")
+        .find(|page| page["name"] == "reading.md")
         .unwrap();
     assert_eq!(row["deletable"], true);
     assert_eq!(
@@ -654,11 +654,11 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
         400
     );
     assert_eq!(
-        page_post("/app/memory/pages/delete", json!({"name": "读书.md"})).status,
+        page_post("/app/memory/pages/delete", json!({"name": "reading.md"})).status,
         200
     );
-    assert!(!mem_root.join("读书.md").exists());
-    assert!(!claude_rules().contains("读书.md"));
+    assert!(!mem_root.join("reading.md").exists());
+    assert!(!claude_rules().contains("reading.md"));
     assert_eq!(
         reader
             .request("GET", "/app/memory/pages/delete", None, b"")

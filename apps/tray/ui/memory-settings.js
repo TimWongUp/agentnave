@@ -227,21 +227,51 @@
     return input;
   }
 
+  // A description is one line, but too long for its box: it shows in full, wrapped, while
+  // focused and folds back to one line after.
+  function descField(focusKey, value, label, disabled, onInput, onCommit) {
+    const field = h("textarea.memory-page-input.memory-page-desc-field", {
+      rows: "1", placeholder: label, "aria-label": label, maxlength: "200",
+      spellcheck: "false", autocomplete: "off", disabled, "data-focus-key": focusKey,
+    }, value);
+    const fit = () => {
+      field.rows = 1;
+      while (field.scrollHeight > field.clientHeight && field.rows < 8) field.rows += 1;
+    };
+    field.addEventListener("focus", fit);
+    field.addEventListener("blur", () => { field.rows = 1; field.scrollTop = 0; });
+    field.addEventListener("input", (e) => {
+      const flat = e.target.value.replace(/[\r\n]+/g, " ");
+      if (flat !== e.target.value) e.target.value = flat;
+      onInput(flat);
+      fit();
+    });
+    field.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault?.();
+      onCommit();
+    });
+    return field;
+  }
+
+  const pageStem = (name) => name.replace(/\.md$/, "");
+
   function renderPageRow(page, disabled) {
     const name = typeof page.name === "string" ? page.name : "";
-    const label = h("span.s-label.memory-page-name", { title: name }, name);
+    const stem = pageStem(name);
+    const label = h("span.s-label.memory-page-name", { title: name }, stem);
     if (page.fixed) {
       return h("div.s-row.is-compact", { "data-page": name }, label,
         h("span.s-muted.memory-page-desc", {}, L("常驻页", "Resident page")));
     }
     const description = descDrafts.get(name) ?? (page.description || "");
-    const input = textInput(`page/${name}/description`, description, L("说明", "Description"), disabled,
+    const input = descField(`page/${name}/description`, description, L("说明", "Description"), disabled,
       (value) => descDrafts.set(name, value), () => saveDescription(name));
-    input.setAttribute("aria-label", L(`${name} 的说明`, `${name} description`));
+    input.setAttribute("aria-label", L(`${stem} 的说明`, `${stem} description`));
     input.addEventListener("change", () => saveDescription(name));
     const remove = page.deletable ? h("button.memory-page-remove", {
       type: "button", disabled, "data-focus-key": `page/${name}/remove`,
-      "aria-label": L(`删除${name}`, `Delete ${name}`),
+      "aria-label": L(`删除${stem}`, `Delete ${stem}`),
     }, L("删除", "Delete")) : null;
     remove?.addEventListener("click", () => void editPage("delete", { name }));
     return h("div.s-row.is-compact", { "data-page": name }, label,
@@ -249,10 +279,10 @@
   }
 
   function renderAddRow(disabled) {
-    const nameInput = textInput("page/new/name", pageDraft.name, L("页面名", "Page name"), disabled,
+    const nameInput = textInput("page/new/name", pageDraft.name, L("页面名，eg：reading", "Page name, e.g. reading"), disabled,
       (value) => { pageDraft.name = value; }, addPage);
     nameInput.setAttribute("maxlength", "64");
-    const descInput = textInput("page/new/description", pageDraft.description, L("说明", "Description"), disabled,
+    const descInput = descField("page/new/description", pageDraft.description, L("说明", "Description"), disabled,
       (value) => { pageDraft.description = value; }, addPage);
     const add = h("button", { type: "button", disabled, "data-focus-key": "page/new/add" }, L("添加", "Add"));
     add.addEventListener("click", addPage);

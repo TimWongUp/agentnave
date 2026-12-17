@@ -2069,8 +2069,14 @@ test("memory-settings lists pages: resident read-only, descriptions editable, em
   assert.ok(byKey("page/读书.md/remove"));
 
   // Editing a description posts on Enter; an unchanged one posts nothing.
+  // Names show without `.md`; a new name gets an example; descriptions are textareas that
+  // unfold while focused.
+  assert.equal(row("taste.md").findAll((n) => n.className?.includes("memory-page-name"))[0].textContent, "taste");
+  assert.match(byKey("page/new/name").attrs.placeholder, /eg：reading/);
   const desc = byKey("page/taste.md/description");
-  assert.equal(desc.attrs["aria-label"], "taste.md 的说明");
+  assert.equal(desc.tagName, "TEXTAREA");
+  assert.equal(desc.attrs.rows, "1");
+  assert.equal(desc.attrs["aria-label"], "taste 的说明");
   desc.listeners.keydown[0]({ key: "Enter" });
   assert.equal(posts.length, 0);
   desc.listeners.input[0]({ target: { value: " 具体作品与风格 " } });
@@ -2090,11 +2096,11 @@ test("memory-settings lists pages: resident read-only, descriptions editable, em
   await new Promise(setImmediate);
   assert.equal(notice.textContent, "已有同名页面：taste.md");
   assert.equal(byKey("page/new/name").attrs.value, "taste");
-  byKey("page/new/name").listeners.input[0]({ target: { value: "旅行" } });
+  byKey("page/new/name").listeners.input[0]({ target: { value: "travel" } });
   byKey("page/new/description").listeners.keydown[0]({ key: "Enter" });
   await new Promise(setImmediate);
-  assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), { path: "/app/memory/pages/create", body: { name: "旅行", description: "重复" } });
-  assert.ok(row("旅行.md"));
+  assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), { path: "/app/memory/pages/create", body: { name: "travel", description: "重复" } });
+  assert.ok(row("travel.md"));
   assert.equal(byKey("page/new/name").attrs.value, "");
   assert.equal(notice.textContent, "已保存");
 });

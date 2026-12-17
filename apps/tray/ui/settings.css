@@ -385,6 +385,8 @@ dialog.account-login > h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650;
 .memory-page-name { overflow-wrap: anywhere; }
 .memory-page-control { flex-wrap: nowrap; }
 .memory-page-control > .memory-page-input { flex: 1 1 auto; min-width: 0; }
+.memory-page-desc-field { resize: none; overflow: hidden; height: auto; font: inherit; line-height: inherit; }
+.memory-page-desc-field:not(:focus) { white-space: nowrap; text-overflow: ellipsis; }
 .memory-page-control > button { flex: none; }
 .memory-page-add > .s-label > .memory-page-input { width: 100%; min-width: 0; }
 .memory-legacy-perm { margin: 0 0 6px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }

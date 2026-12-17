@@ -184,27 +184,29 @@ pub(crate) fn new_page_name(raw: &str) -> Result<String, String> {
         Some(ext) if ext.eq_ignore_ascii_case(".md") => &trimmed[..trimmed.len() - 3],
         _ => trimmed,
     }
-    .trim();
+    .trim()
+    .to_ascii_lowercase();
     if stem.is_empty() {
         return Err("页面名不能为空".into());
     }
-    if stem.chars().count() > MAX_NAME_CHARS {
-        return Err(format!("页面名最多 {MAX_NAME_CHARS} 个字"));
+    if stem.len() > MAX_NAME_CHARS {
+        return Err(format!("页面名最多 {MAX_NAME_CHARS} 个字符"));
     }
-    if stem.chars().any(|c| {
-        c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-    }) {
-        return Err("页面名不能含 / \\ : * ? \" < > | 或控制字符".into());
+    // English like the preset pages: lowercase letters, digits and inner hyphens.
+    if !stem
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        || stem.starts_with('-')
+        || stem.ends_with('-')
+    {
+        return Err("页面名只能用英文字母、数字和连字符，eg：reading".into());
     }
-    if stem.starts_with('.') || stem.ends_with('.') {
-        return Err("页面名不能以 . 开头或结尾".into());
-    }
-    if is_windows_device_name(stem) {
+    if is_windows_device_name(&stem) {
         return Err("页面名不能用 Windows 保留名（CON、NUL、COM1 等）".into());
     }
     if FIXED_FILES
         .iter()
-        .any(|fixed| fixed[..fixed.len() - 3].eq_ignore_ascii_case(stem))
+        .any(|fixed| fixed[..fixed.len() - 3] == stem)
     {
         return Err("profile、preferences 是常驻页，不能再建".into());
     }
@@ -310,7 +312,8 @@ mod tests {
 
     #[test]
     fn new_page_names_add_md_and_refuse_paths_dots_controls_and_resident_names() {
-        assert_eq!(new_page_name(" 读书 ").unwrap(), "读书.md");
+        assert_eq!(new_page_name(" Reading ").unwrap(), "reading.md");
+        assert_eq!(new_page_name("my-notes2").unwrap(), "my-notes2.md");
         assert_eq!(new_page_name("travel.MD").unwrap(), "travel.md");
         for reserved in ["con", "NUL", "Com1", "lpt9", "con.notes", "aux "] {
             assert!(new_page_name(reserved).is_err(), "{reserved}");
@@ -318,8 +321,13 @@ mod tests {
         for fine in ["console", "com0", "com10", "nullable"] {
             assert!(new_page_name(fine).is_ok(), "{fine}");
         }
-        assert_eq!(new_page_name("a.b").unwrap(), "a.b.md");
         for bad in [
+            "读书",
+            "a.b",
+            "my notes",
+            "-x",
+            "x-",
+            "café",
             "",
             ".md",
             "a/b",
@@ -335,8 +343,8 @@ mod tests {
         ] {
             assert!(new_page_name(bad).is_err(), "{bad:?} should be refused");
         }
-        assert!(new_page_name(&"字".repeat(MAX_NAME_CHARS)).is_ok());
-        assert!(new_page_name(&"字".repeat(MAX_NAME_CHARS + 1)).is_err());
+        assert!(new_page_name(&"a".repeat(MAX_NAME_CHARS)).is_ok());
+        assert!(new_page_name(&"a".repeat(MAX_NAME_CHARS + 1)).is_err());
     }
 
     #[test]
@@ -353,13 +361,13 @@ mod tests {
     fn create_refuses_any_case_insensitive_clash_and_never_follows_links() {
         let dir = root_with(&[("Travel.md", "keep\n"), ("work.md", "---\n---\n")]);
         let root = dir.path();
-        assert_eq!(create(root, "读书", "读过的书").unwrap(), "读书.md");
+        assert_eq!(create(root, "reading", "读过的书").unwrap(), "reading.md");
         assert_eq!(
-            fs::read_to_string(root.join("读书.md")).unwrap(),
+            fs::read_to_string(root.join("reading.md")).unwrap(),
             "---\ndescription: \"读过的书\"\n---\n"
         );
         assert!(create(root, "travel", "x").is_err());
-        assert!(create(root, "读书.md", "x").is_err());
+        assert!(create(root, "Reading.md", "x").is_err());
         assert_eq!(
             fs::read_to_string(root.join("Travel.md")).unwrap(),
             "keep\n"
@@ -378,12 +386,12 @@ mod tests {
         let dir = root_with(&[("work.md", "---\n---\n")]);
         let root = dir.path();
         let tricky = "他说\"好\" --- 路径 C:\\x # 注释";
-        create(root, "引号", tricky).unwrap();
+        create(root, "quotes", tricky).unwrap();
         let index = l0::collect_index(root);
-        let found = index.iter().find(|(name, _)| name == "引号.md").unwrap();
+        let found = index.iter().find(|(name, _)| name == "quotes.md").unwrap();
         assert_eq!(found.1.as_deref(), Some(tricky));
         let (_, body) = l0::strip_frontmatter_and_description(
-            &fs::read_to_string(root.join("引号.md")).unwrap(),
+            &fs::read_to_string(root.join("quotes.md")).unwrap(),
         );
         assert!(body.trim().is_empty());
     }
