@@ -1889,11 +1889,24 @@ _RELAYS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"Context handoff \((?:full_thread_summary|delta_since_target_last_seen)\):"),
         "上下文交接摘要",
     ),
+    (
+        re.compile(r"(?:Background|Task) \(from the session that started this one\):"),
+        "起始会话转来的背景",
+    ),
+    (
+        re.compile(
+            r"You are working inside Orca, a multi-agent IDE\. You are a dispatched worker\."
+        ),
+        "Orca 派工说明",
+    ),
 )
 # Claude `origin.kind` values other than `human` (task notifications, peer sessions, channels).
 _ORIGIN_RELAYS = {"task-notification": "后台任务通知", "peer": "其他会话转来的消息"}
 _SKIPPED_USER_TEXT = re.compile(
-    r"<local-command-(?:stdout|stderr)>|\[Request interrupted by user(?: for tool use)?\]\s*\Z"
+    r"<local-command-(?:stdout|stderr)>|<bash-(?:input|stdout|stderr)>"
+    r"|\[Request interrupted by user(?: for tool use)?\]\s*\Z"
+    # The tray's own wake-up line (`terminal/wakeup.rs`), typed into the boss's input box.
+    r"|\[AgentNave\] [^\n]*请调用 AgentNave 的 wait\(wait_seconds=0\) 收取。\s*\Z"
 )
 _COMMAND_META = re.compile(r"<command-(?:name|message)>")
 _COMMAND_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.S)

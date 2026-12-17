@@ -1592,3 +1592,25 @@ def test_t3_statev2_excludes_delegated_and_scheduled_but_keeps_human_interventio
     assert [(t.role, t.text) for t in delta.turns] == [("USER", "小改动只跑定向测试")]
     t3_delta = ds.extract_session_delta(by_id["t3:t-user-t3only"], None, WINDOW)
     assert [(t.role, t.text) for t in t3_delta.turns] == [("USER", "纯 T3 会话")]
+
+
+def test_tray_wakeups_desktop_handoffs_orca_briefs_and_shell_echoes_are_not_user_words() -> None:
+    from agentnave.dream_sources import classify_user_text
+
+    wakeup = (
+        "[AgentNave] 1 项结果就绪：评审（成功）。请调用 AgentNave 的 wait(wait_seconds=0) 收取。"
+    )
+    assert classify_user_text(wakeup) == ("skip", "")
+    assert classify_user_text(wakeup, {"kind": "human"}) == ("skip", "")
+    asked = wakeup + "\n这条提醒为什么一直弹？"
+    assert classify_user_text(asked) == ("user", asked)
+    assert (
+        classify_user_text("<bash-input>ls</bash-input><bash-stdout>a</bash-stdout>")[0] == "skip"
+    )
+    for text in (
+        "Background (from the session that started this one):\n项目背景……",
+        "Task (from the session that started this one):\n去修……",
+        "You are working inside Orca, a multi-agent IDE. You are a dispatched worker. 任务……",
+    ):
+        kind, kept = classify_user_text(text)
+        assert kind == "relay" and kept.endswith(text)
