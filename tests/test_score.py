@@ -2048,3 +2048,25 @@ async def test_file_read_failure_row_has_object_level_why(tmp_path: Path) -> Non
     assert "title" not in status_doc
     restarted = ScoreManager(tmp_path / "data")
     assert restarted.payload(job.score_id)["status"] == "finished"
+
+
+def test_symlinked_cwd_parent_relative_path_matches_os_resolution(tmp_path: Path) -> None:
+    real_parent = tmp_path / "real"
+    real_sub = real_parent / "sub"
+    real_sub.mkdir(parents=True)
+    decoy_parent = tmp_path / "decoy"
+    decoy_parent.mkdir()
+    real_pdf = real_parent / "a.pdf"
+    decoy_pdf = decoy_parent / "a.pdf"
+    real_pdf.write_bytes(b"%PDF-1.7\nreal\n")
+    decoy_pdf.write_bytes(b"%PDF-1.7\ndecoy\n")
+    link = decoy_parent / "link"
+    try:
+        link.symlink_to(real_sub, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks require privileges on this platform")
+
+    home = tmp_path / "home"
+    home.mkdir()
+    checked = _gemini_check("../a.pdf", link, home, "pdf")
+    assert Path(checked.checked_path) == real_pdf.resolve()

@@ -348,6 +348,7 @@ def _resolve_verified_path(
     _check_path_syntax(caller_path, is_windows=windows, label=f"{noun} path {caller_path!r}")
     if os.path.isabs(caller_path):
         raw_abs = os.path.abspath(caller_path)
+        checked_path = os.path.realpath(caller_path)
     else:
         if workspace_dir is None:
             raise ScorePathError(
@@ -357,8 +358,10 @@ def _resolve_verified_path(
         _check_path_syntax(workspace_dir, is_windows=windows, label="cwd")
         if not os.path.isabs(workspace_dir):
             raise ScorePathError("cwd must be an absolute directory.")
-        raw_abs = os.path.abspath(os.path.join(workspace_dir, caller_path))
-    checked_path = os.path.realpath(raw_abs)
+        joined = os.path.join(workspace_dir, caller_path)
+        raw_abs = os.path.abspath(joined)
+        # Resolve symlinks before collapsing `..` so symlinked cwd + `../file` matches OS resolution.
+        checked_path = os.path.realpath(joined)
 
     resolved_home = Path.home() if home_dir is None else home_dir
     denied_ids = _denied_identities(data_dir, resolved_home, stat_fn=stat_fn)

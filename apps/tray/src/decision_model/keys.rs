@@ -82,8 +82,23 @@ pub(super) fn key_of(root: &Path, provider: &str) -> Option<String> {
     text(&read_keys(root).ok()?, provider)
 }
 
-/// Whether a source has a saved key; an error while the file cannot be read.
-pub(super) fn has_key(root: &Path, provider: &str) -> Result<bool, String> {
+/// Whether `decision-keys.json` is absent or a valid plain (non-symlink) JSON file.
+pub(super) fn check_plain_readable(root: &Path) -> Result<(), String> {
+    let path = root.join(KEYS_FILE);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(format!("{KEYS_FILE} 是符号链接，不据此判断就绪状态"));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(format!("无法读取 {KEYS_FILE}")),
+    }
+    read_keys(root).map(|_| ())
+}
+
+/// Whether a source has a saved key in a plain (non-symlink) keys file; errors if symlinked or unreadable.
+pub(super) fn has_key_plain(root: &Path, provider: &str) -> Result<bool, String> {
+    check_plain_readable(root)?;
     Ok(text(&read_keys(root)?, provider).is_some())
 }
 

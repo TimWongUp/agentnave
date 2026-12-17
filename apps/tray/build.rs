@@ -164,6 +164,7 @@ fn write_embedded_wheel(skills: &std::path::Path, version: &str) {
         "agentnave-meeting",
         "agentnave-handover",
         "agentnave-review",
+        "agentnave-score",
         // Read only by the service (`dream_run`), never installed into a host.
         "agentnave-dream",
     ] {

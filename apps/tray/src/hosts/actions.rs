@@ -190,14 +190,21 @@ impl Hosts {
             return Ok(false);
         }
         let (_, embedded) = skill::SCORE;
+        let current = skill::state(path, &self.context.home, embedded);
         match crate::decision_model::ready(&self.context.data) {
-            Some(true) => self.ensure_one(host, path, embedded, active),
+            Some(true) => {
+                // Keep a copy the user wrote or edited instead of moving it to backups.
+                if current["state"] == "external" {
+                    return Ok(false);
+                }
+                self.ensure_one(host, path, embedded, active)
+            }
             Some(false) => {
-                if skill::state(path, &self.context.home, embedded)["state"] != "app" {
+                if current["state"] != "app" {
                     return Ok(false);
                 }
                 let (app, home) = (&self.context.app, &self.context.home);
-                skill::remove(path, app, host.id, home, embedded)?;
+                skill::remove_with(path, app, host.id, home, embedded, true)?;
                 Ok(true)
             }
             None => self.ensure_one(host, path, embedded, false),
@@ -506,10 +513,14 @@ impl Hosts {
             }
         }
         if !shared {
-            for (name, embedded) in skill::REQUIRED.iter().chain([&skill::SCORE]) {
+            for (name, embedded) in skill::REQUIRED {
                 if let Some(path) = host.optional(name) {
                     self.remove_skill(&path, id, embedded)?;
                 }
+            }
+            if let Some(path) = host.optional(skill::SCORE.0) {
+                let (app, home) = (&self.context.app, &self.context.home);
+                skill::remove_with(&path, app, id, home, skill::SCORE.1, true)?;
             }
         }
         for (name, embedded) in skill::OPTIONAL {

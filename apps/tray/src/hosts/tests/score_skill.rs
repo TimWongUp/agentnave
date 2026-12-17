@@ -74,7 +74,7 @@ fn score_skill_follows_whether_the_decision_model_is_ready() {
     hosts.ensure_skill(&h, true).unwrap();
     assert_eq!(score_state(&hosts, &score), "app");
 
-    // A copy the user wrote stays when the model stops being ready.
+    // A copy the user wrote stays when the model becomes ready, stops being ready, or disconnects.
     write_data(
         &hosts,
         "decision-model.json",
@@ -87,17 +87,26 @@ fn score_skill_follows_whether_the_decision_model_is_ready() {
     );
     hosts.ensure_skill(&h, true).unwrap();
     assert_eq!(score_state(&hosts, &score), "external");
+    // Becoming ready does not overwrite or back up the user's own copy.
+    fs::remove_file(hosts.context.data.join("decision-model.json")).unwrap();
+    assert!(hosts.sync_score_skills().is_empty());
+    assert_eq!(score_state(&hosts, &score), "external");
+    assert_eq!(
+        fs::read_to_string(score.join("SKILL.md")).unwrap(),
+        "---\nname: agentnave-score\n---\nmine\n"
+    );
+    // Disconnecting also keeps the user's own agentnave-score copy in place.
+    let mut hosts = hosts;
+    hosts.action("remove", &json!({"id":"pi"})).unwrap();
     assert_eq!(
         fs::read_to_string(score.join("SKILL.md")).unwrap(),
         "---\nname: agentnave-score\n---\nmine\n"
     );
 
-    // Disconnecting removes the App's copy with the others.
+    // Reconnecting with no user copy installs the App copy and disconnecting removes it.
     fs::remove_dir_all(&score).unwrap();
-    fs::remove_file(hosts.context.data.join("decision-model.json")).unwrap();
-    hosts.ensure_skill(&h, true).unwrap();
+    hosts.action("connect", &json!({"id":"pi"})).unwrap();
     assert_eq!(score_state(&hosts, &score), "app");
-    let mut hosts = hosts;
     hosts.action("remove", &json!({"id":"pi"})).unwrap();
     assert!(!score.exists());
 }
@@ -131,4 +140,30 @@ fn readiness_reads_the_model_and_its_key() {
         r#"{"version":2,"keys":{}}"#,
     );
     assert_eq!(ready(), None);
+    // Custom source also returns None if decision-keys.json is broken.
+    save(
+        &root.join("decision-model.json"),
+        r#"{"version":1,"decision_provider":"custom","decision_model":"m","decision_base_url":"https://a.example/v1"}"#,
+    );
+    assert_eq!(ready(), None);
+    fs::remove_file(root.join("decision-keys.json")).unwrap();
+    assert_eq!(ready(), Some(true));
+    #[cfg(unix)]
+    {
+        // A dangling symlink on decision-keys.json or decision-model.json returns None, not Some(false).
+        std::os::unix::fs::symlink(
+            root.join("missing-target.json"),
+            root.join("decision-keys.json"),
+        )
+        .unwrap();
+        assert_eq!(ready(), None);
+        fs::remove_file(root.join("decision-keys.json")).unwrap();
+        fs::remove_file(root.join("decision-model.json")).unwrap();
+        std::os::unix::fs::symlink(
+            root.join("missing-model.json"),
+            root.join("decision-model.json"),
+        )
+        .unwrap();
+        assert_eq!(ready(), None);
+    }
 }
