@@ -17,7 +17,6 @@ from pydantic import BaseModel, Field, model_validator
 from agentnave import accounts, provider_health, quota_snapshot
 from agentnave.accounts import AccountListing
 from agentnave.adapters import get_adapter
-from agentnave.decision_sources import DecisionProvider
 from agentnave.host import Host, HostName, HostSource
 from agentnave.host_choice import host_cli_mode
 from agentnave.member_policy import (
@@ -111,16 +110,6 @@ class CapacityError(ValueError):
 
 
 DEFAULT_MAX_RUNNING = 8
-MAX_SCORER_ALLOWED_DIRS = 20
-_ACTIVE_DECISION_SOURCES: frozenset[str] = frozenset(get_args(DecisionProvider.__value__))
-
-
-@dataclass(frozen=True)
-class ScorerSettings:
-    """Scorer preferences from settings.json (ADR-0149)."""
-
-    default_source: DecisionProvider | None = None
-    allowed_dirs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -467,7 +456,7 @@ def _is_account_concurrency(value: object) -> bool:
     )
 
 
-def _is_valid_scorer_dir_syntax(value: str) -> bool:
+def _is_absolute_dir_syntax(value: str) -> bool:
     if not value or not value.strip():
         return False
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
@@ -483,44 +472,12 @@ def _is_valid_scorer_dir_syntax(value: str) -> bool:
     )
 
 
-def _parse_scorer(value: object) -> ScorerSettings:
-    if not isinstance(value, dict):
-        raise ValueError("scorer must be an object")
-    scorer = cast(dict[str, object], value)
-    raw_source = scorer.get("default_source")
-    if raw_source is None:
-        default_source: DecisionProvider | None = None
-    elif isinstance(raw_source, str) and raw_source in _ACTIVE_DECISION_SOURCES:
-        default_source = cast(DecisionProvider, raw_source)
-    else:
-        raise ValueError("scorer.default_source must be an active decision source or null")
-
-    if "allowed_dirs" not in scorer:
-        allowed_dirs: tuple[str, ...] = ()
-    else:
-        raw_dirs = scorer["allowed_dirs"]
-        if not isinstance(raw_dirs, list):
-            raise ValueError("scorer.allowed_dirs must be a list of absolute paths")
-        entries = cast(list[object], raw_dirs)
-        if len(entries) > MAX_SCORER_ALLOWED_DIRS:
-            raise ValueError(
-                f"scorer.allowed_dirs must have at most {MAX_SCORER_ALLOWED_DIRS} entries"
-            )
-        parsed_dirs: list[str] = []
-        for entry in entries:
-            if not isinstance(entry, str) or not _is_valid_scorer_dir_syntax(entry):
-                raise ValueError("scorer.allowed_dirs entries must be absolute paths")
-            parsed_dirs.append(entry)
-        allowed_dirs = tuple(parsed_dirs)
-    return ScorerSettings(default_source=default_source, allowed_dirs=allowed_dirs)
-
-
 def _parse_memory(value: object) -> MemorySettings:
     if not isinstance(value, dict):
         raise ValueError("memory must be an object")
     memory = cast(dict[str, object], value)
     root = memory.get("root")
-    if root is not None and not (isinstance(root, str) and _is_valid_scorer_dir_syntax(root)):
+    if root is not None and not (isinstance(root, str) and _is_absolute_dir_syntax(root)):
         raise ValueError("memory.root must be an absolute path or null")
     apps = memory.get("apps", {})
     if not isinstance(apps, dict) or not all(
@@ -581,19 +538,6 @@ def read_account_concurrencies() -> dict[str, int | None]:
 
 def read_account_concurrency(provider: str) -> int | None:
     return read_account_concurrencies().get(provider, default_account_concurrency(provider))
-
-
-def read_scorer_settings() -> ScorerSettings:
-    """Scorer preferences (`default_source` and `allowed_dirs`) from settings.json."""
-    settings = _read_settings()
-    if "scorer" not in settings:
-        return ScorerSettings()
-    try:
-        return _parse_scorer(settings["scorer"])
-    except ValueError as exc:
-        raise SettingsFileError(
-            f"Invalid settings.json: {exc}. {_repair('settings.json')}"
-        ) from exc
 
 
 def read_memory_settings(root: Path | None = None) -> MemorySettings:

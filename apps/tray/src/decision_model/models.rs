@@ -73,20 +73,21 @@ pub(super) const SOURCES: [Source; 6] = [
         name_zh: "TypeSafe AI",
         name_en: "TypeSafe AI",
         key: Key::Required,
-        model: Model::Default("jev-1.14.0"),
+        model: Model::Default("jev-1.16.0"),
         address: Address::None,
         catalog: true,
-        recommended: &["jev-1.14.0", "jev-latest"],
+        recommended: &["jev-1.16.0", "jev-1.14.0", "jev-latest"],
     },
     Source {
         id: "openrouter",
         name_zh: "OpenRouter",
         name_en: "OpenRouter",
         key: Key::Required,
-        model: Model::Default("liquid/d1.2-ultra"),
+        model: Model::Default("liquid/d1.3-ultra"),
         address: Address::None,
         catalog: true,
         recommended: &[
+            "liquid/d1.3-ultra",
             "liquid/d1.2-ultra",
             "liquid/d1.2",
             "microsoft/microsoft-decision-1.1",
@@ -122,10 +123,6 @@ pub(super) const SOURCES: [Source; 6] = [
 
 pub(super) fn source(id: &str) -> Option<&'static Source> {
     SOURCES.iter().find(|source| source.id == id)
-}
-
-pub(crate) fn has_source(id: &str) -> bool {
-    source(id).is_some()
 }
 
 impl Source {

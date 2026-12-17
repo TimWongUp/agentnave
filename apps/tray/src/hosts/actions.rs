@@ -170,6 +170,9 @@ impl Hosts {
                 changed |= self.ensure_one(host, &path, embedded, install_missing || connected)?;
             }
         }
+        if let Some(path) = host.optional(skill::SCORE.0) {
+            changed |= self.ensure_score(host, &path, install_missing || connected)?;
+        }
         for (name, embedded) in skill::OPTIONAL {
             if let Some(path) = host.optional(name) {
                 let wanted = install_missing && self.skill_wanted(host.id, name);
@@ -178,6 +181,40 @@ impl Hosts {
             }
         }
         Ok(changed)
+    }
+    /// agentnave-score follows the decision model: installed while it is ready, the App's own copy
+    /// removed once it is not (a copy the user wrote stays), and while that cannot be told only an
+    /// App copy already there is kept up to date. A preview build never reads the keys.
+    fn ensure_score(&self, host: &Host, path: &Path, active: bool) -> Result<bool, String> {
+        if crate::PREVIEW {
+            return Ok(false);
+        }
+        let (_, embedded) = skill::SCORE;
+        match crate::decision_model::ready(&self.context.data) {
+            Some(true) => self.ensure_one(host, path, embedded, active),
+            Some(false) => {
+                if skill::state(path, &self.context.home, embedded)["state"] != "app" {
+                    return Ok(false);
+                }
+                let (app, home) = (&self.context.app, &self.context.home);
+                skill::remove(path, app, host.id, home, embedded)?;
+                Ok(true)
+            }
+            None => self.ensure_one(host, path, embedded, false),
+        }
+    }
+    /// After the decision model or a key changes: each connected host's agentnave-score follows.
+    pub(crate) fn sync_score_skills(&self) -> Vec<Value> {
+        let mut failures = Vec::new();
+        for host in self.registry() {
+            if let Some(path) = host.optional(skill::SCORE.0)
+                && self.has_managed_entry(&host).unwrap_or(false)
+                && let Err(error) = self.ensure_score(&host, &path, true)
+            {
+                failures.push(json!({"path": path, "error": error}));
+            }
+        }
+        failures
     }
     /// Shared directories take manager if any connected row using them is not meetings-only.
     /// None when the orchestration file cannot be read, so nothing is switched on a guess.
@@ -469,7 +506,7 @@ impl Hosts {
             }
         }
         if !shared {
-            for (name, embedded) in skill::REQUIRED {
+            for (name, embedded) in skill::REQUIRED.iter().chain([&skill::SCORE]) {
                 if let Some(path) = host.optional(name) {
                     self.remove_skill(&path, id, embedded)?;
                 }

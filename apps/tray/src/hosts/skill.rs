@@ -16,6 +16,8 @@ pub(super) const MANAGER: Files = FILES;
 pub(super) const MEETING: Files = MEETING_FILES;
 /// Installed with the manager, beside it: nobody switches these on before they are needed.
 pub(super) const REQUIRED: &[(&str, Files)] = &[("agentnave-handover", HANDOVER_FILES)];
+/// Installed beside the manager while the decision model is ready, removed once it is not.
+pub(super) const SCORE: (&str, Files) = ("agentnave-score", SCORE_FILES);
 /// Skills the user installs per host from the 评审设置 page; add a tree here and in build.rs.
 pub(super) const OPTIONAL: &[(&str, Files)] = &[("agentnave-review", REVIEW_FILES)];
 

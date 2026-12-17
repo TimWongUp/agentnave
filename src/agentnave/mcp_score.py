@@ -29,7 +29,7 @@ from agentnave.mcp_runtime import (
     _scores,
     _short_title,
 )
-from agentnave.members import ScorerSettings, SettingsFileError, data_root, read_scorer_settings
+from agentnave.members import data_root
 from agentnave.score_paths import ScorePathError, check_local_file
 from agentnave.score_rules import (
     MAX_SCORE_ITEMS,
@@ -50,13 +50,11 @@ INLINE_MAX_TEXT_ITEMS = 5
 INLINE_WAIT_SECONDS = 15.0
 
 
-def resolve_score_source(
-    source: DecisionProvider | None, *, scorer_settings: ScorerSettings | None = None
-) -> DecisionModelConfig:
+def resolve_score_source(source: DecisionProvider | None) -> DecisionModelConfig:
     """Resolve the decision source for one score task.
 
-    Precedence: explicit ``source`` > Settings → Scorer ``default_source`` > configured decision
-    model. Independent of the seat picker (ADR-0149 §2).
+    Precedence: explicit ``source`` > configured decision model. Independent of the seat picker
+    and never switches sources automatically (ADR-0149 §2).
     """
     try:
         document = read_decision_model()
@@ -64,14 +62,6 @@ def resolve_score_source(
         raise ToolError(f"config_error: {exc}") from None
 
     effective = source
-    if effective is None:
-        if scorer_settings is None:
-            try:
-                scorer_settings = read_scorer_settings()
-            except SettingsFileError as exc:
-                raise ToolError(f"config_error: {exc}") from None
-        effective = scorer_settings.default_source
-
     if effective is None:
         try:
             return decision_engine.decision_config(document)
@@ -120,19 +110,7 @@ def _prepare_items(
     normalized: Sequence[tuple[str, ScoreItemInput]],
     config: DecisionModelConfig,
     cwd: str | None,
-    *,
-    allowed_dirs: Sequence[str] | None = None,
 ) -> list[PreparedScoreItem]:
-    has_files = any(item.kind != "text" for _, item in normalized)
-    if has_files and not cwd:
-        raise ToolError(
-            "cwd is required when items include local files; pass your absolute workspace directory."
-        )
-    if allowed_dirs is None:
-        try:
-            allowed_dirs = read_scorer_settings().allowed_dirs
-        except SettingsFileError as exc:
-            raise ToolError(f"config_error: {exc}") from None
     caps = CAPABILITIES[config.provider]
     root = data_root()
     prepared: list[PreparedScoreItem] = []
@@ -142,7 +120,7 @@ def _prepare_items(
             assert item.text is not None
             prepared.append(PreparedScoreItem(index=index, id=item_id, kind="text", text=item.text))
             continue
-        assert kind != "url" and item.path is not None and cwd is not None
+        assert kind != "url" and item.path is not None
         if kind == "image":
             assert caps.max_image_bytes is not None
             max_bytes, allowed_mimes = caps.max_image_bytes, caps.image_mime_types
@@ -158,7 +136,6 @@ def _prepare_items(
                 max_bytes=max_bytes,
                 allowed_mimes=allowed_mimes,
                 source_name=config.provider,
-                allowed_dirs=allowed_dirs,
             )
         except ScorePathError as exc:
             raise ToolError(str(exc)) from None
@@ -192,16 +169,9 @@ async def _execute_score(
     except ValueError as exc:
         raise ToolError(f"{exc}. Correct the request and retry.") from None
 
-    try:
-        scorer_settings = read_scorer_settings()
-    except SettingsFileError as exc:
-        raise ToolError(f"config_error: {exc}") from None
-
-    config = resolve_score_source(source, scorer_settings=scorer_settings)
+    config = resolve_score_source(source)
     _check_modalities(normalized, config)
-    prepared = await asyncio.to_thread(
-        _prepare_items, normalized, config, cwd, allowed_dirs=scorer_settings.allowed_dirs
-    )
+    prepared = await asyncio.to_thread(_prepare_items, normalized, config, cwd)
 
     try:
         client = decision_engine.client_for_config(config)
@@ -281,8 +251,8 @@ async def score(
             max_length=MAX_SCORE_ITEMS,
             description=(
                 "Objects to evaluate: {kind:'text', text:...} or {kind:'image'|'audio'|'video'|"
-                "'pdf', path:...} inside cwd or Settings → Scorer allowed_dirs (optional id; "
-                "denylist still applies). Format is read from the file header and must match kind. "
+                "'pdf', path:...} (optional id). Format is read from the file header and must "
+                "match kind; AgentNave's own data and system credential directories are refused. "
                 "audio/video/pdf need source gemini (Files API; up to 2 GiB, PDF 50 MiB). URLs "
                 "are not supported."
             ),
@@ -309,8 +279,8 @@ async def score(
                 "min_probability); score min_score; optional min_confidence. All pass -> keep; "
                 "any fail -> drop; refused/missing/low-confidence/request error -> review. "
                 "min_confidence means different things per source (Gemini: top option share, "
-                "often 0.4-0.5 for multi-level score), so avoid high thresholds; Gemini yes_no "
-                "probabilities range 0.01-0.99."
+                "often 0.4-0.5 for multi-level score), so avoid high thresholds; Gemini Decision 2 "
+                "yes_no probabilities span the full 0-1 range (Decision 1: 0.01-0.99)."
             ),
         ),
     ] = None,
@@ -332,9 +302,8 @@ async def score(
         DecisionProvider | None,
         Field(
             description=(
-                "Optional decision source override (order: explicit source > Settings → Scorer "
-                "default_source > configured decision model); unsupported modalities or missing "
-                "keys fail without switching sources."
+                "Optional decision source override (default: the configured decision model); "
+                "unsupported modalities or missing keys fail without switching sources."
             ),
         ),
     ] = None,
@@ -343,8 +312,8 @@ async def score(
         Field(
             min_length=1,
             description=(
-                "Absolute workspace directory; always required for local files (even when reading "
-                "from allowed_dirs)."
+                "Absolute directory that relative file paths resolve against; not needed for "
+                "text or absolute paths."
             ),
         ),
     ] = None,

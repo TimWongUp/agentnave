@@ -4,6 +4,7 @@
 - 日期：2026-11-25
 - 由 [ADR-0149](0149-generic-decision-scorer.md) 修订：新增 Perplexity 云端来源；移除 `ollama` 来源（用户的决定），仍写着它的老配置照常读取工位，决策调用以 `config_error` 拒绝并提示重新选择，不改用别的来源；三套协议扩到是/否、单选、打分三种题型；各来源的题数上限与模态集中在一张能力表，超过题数上限时拆分；超时可按调用传入，默认仍 20 秒。
 - 2026-12-11 修订：`typesafe` 默认模型由 `jev-latest` 改为固定版本 `jev-1.14.0`，避免 `latest` 别名升级到新模型后打分阈值漂移（与 Perplexity 默认 `pplx-decider-v1.3` 同一做法）；已显式保存 `jev-latest` 的既有配置照常读取和使用，不改写；托盘推荐列表改为 `jev-1.14.0` 在前、`jev-latest` 在后。
+- 2026-12-17 由 [ADR-0149](0149-generic-decision-scorer.md) 第 7 期修订：`typesafe` 默认模型改为 `jev-1.16.0`，`openrouter` 默认模型改为 `liquid/d1.3-ultra`；已保存的 `jev-1.14.0`、`jev-latest`、`liquid/d1.2-ultra` 等照常读取和使用，不改写，只有未写模型的配置随默认更新；托盘推荐列表把新默认放在最前并保留旧版本。
 - 2026-12-16 修订：`gemini` 由固定模型改为可选模型，默认 `gemini-decision-2`（用户的决定：默认用最新），设置页推荐 `gemini-decision-2` 在前、`gemini-decision-1` 在后，也接受其他模型 ID。两者请求格式与价格相同，但 Decision 2 的是/否概率覆盖 0–1、置信度可到 1.0，Google 说明阈值需重新校准；已显式保存 `gemini-decision-1` 的配置照常读取和使用，不改写，只有未写模型的配置随默认换到 Decision 2；`score` 显式指定 `gemini` 来源而决策目录用别的来源时（这条路径不带模型）同样用 Decision 2。旧版托盘与服务只认 Decision 1，会整份拒读写着 Decision 2 的 `decision-seats.json`，退回旧版前须先在新版设置页切回 Decision 1。
 - 修订 [ADR-0087](0087-decision-model-recommends-seats.md) 中「先只接 Gemini Decision 1」与单一 Gemini 密钥／外发说明的条款。
 - 修订 [ADR-0044](0044-meeting-voice-cloud-and-key-input.md) 中「密钥不回传页面」的条款：细化为不回传密钥原文，允许返回脱敏预览字符。
@@ -21,8 +22,8 @@ ADR-0087 最初只接入了 Google `gemini-decision-1`。实际使用中，Googl
 - **支持六种决策来源，缺省仍为 Google Gemini。**
   - `gemini`（默认）：Google Decisions API，默认 `gemini-decision-2`（2026-12-16 由固定 `gemini-decision-1` 改为可选，见头部修订），需 `gemini` 密钥。
   - `openai`：OpenAI Decisions API（`POST /v1/decisions`），模型 `gpt-6-luna`，需 `openai` 密钥。
-  - `typesafe`：TypeSafe AI（`POST /v1/systemone`），默认 `jev-1.14.0`（2026-12-11 由 `jev-latest` 改为固定版本，见头部修订），支持拉取列表、内置推荐或手填模型 ID，需 `typesafe` 密钥。
-  - `openrouter`：OpenRouter（`POST /api/v1/systemone`），默认 `liquid/d1.2-ultra`，托盘按需从 `output_modalities=decisions` 拉取模型目录并提供精选推荐与手填模型 ID，需 `openrouter` 密钥。
+  - `typesafe`：TypeSafe AI（`POST /v1/systemone`），默认 `jev-1.16.0`（2026-12-11 由 `jev-latest` 改为固定版本 `jev-1.14.0`，2026-12-17 升到 `jev-1.16.0`，见头部修订），支持拉取列表、内置推荐或手填模型 ID，需 `typesafe` 密钥。
+  - `openrouter`：OpenRouter（`POST /api/v1/systemone`），默认 `liquid/d1.3-ultra`（2026-12-17 由 `liquid/d1.2-ultra` 升级），托盘按需从 `output_modalities=decisions` 拉取模型目录并提供精选推荐与手填模型 ID，需 `openrouter` 密钥。
   - `ollama`：Ollama 本机／兼容服务（默认 `http://127.0.0.1:11434`，可修改地址，免密钥；托盘按需从 `/api/tags` 筛选带 `decision` 能力的模型，服务调用 `/v1/systemone`）。（已由 [ADR-0149](0149-generic-decision-scorer.md) 移除，用户的决定。）
   - `custom`：自定义 System One 兼容端点（必填地址，可选 `custom` 密钥，支持尝试拉取模型列表或手填模型 ID；服务按地址规范补全 `/v1/systemone` 或 `/systemone`）。
 - **保持 `decision-seats.json` version 1 与向后兼容。** 新增可选字段 `decision_provider`（缺省为 `gemini`）与 `decision_base_url`（仅 `ollama` 与 `custom` 允许；`ollama` 已由 ADR-0149 移除）。使用默认 `gemini` 时 App 省略这两个字段，不破坏旧版服务对既有文件的读取。`decision-keys.json` 沿用 `keys` 对象按平台名分存各平台密钥（`gemini`、`openai`、`typesafe`、`openrouter`、`custom`），服务只读；托盘不回传密钥原文，仅向设置页返回脱敏预览字符（16 字符及以上显示前 4 位加 `…` 与后 4 位，8–15 字符仅显示 `••••` 加后 4 位，短于 8 字符显示 `••••`），方便辨认当前保存的是哪把密钥；`POST /app/decision-key` 缺省 `provider` 时仍按 `gemini` 处理。

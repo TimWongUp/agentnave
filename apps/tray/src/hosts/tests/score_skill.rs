@@ -1,0 +1,134 @@
+use super::*;
+
+fn score_state(hosts: &Hosts, path: &Path) -> Value {
+    skill::state(path, &hosts.context.home, skill::SCORE.1)["state"].clone()
+}
+
+fn write_data(hosts: &Hosts, name: &str, document: &Value) {
+    save(&hosts.context.data.join(name), &document.to_string());
+}
+
+#[test]
+fn score_skill_follows_whether_the_decision_model_is_ready() {
+    let (_temp, mut hosts) = fixture();
+    let h = host(&hosts, "pi");
+    let score = h.optional("agentnave-score").unwrap();
+    executable_file(&hosts.context.search[0].join("pi"), "#!/bin/sh\nexit 99\n");
+    // No decision-model.json means Gemini, which has no key yet: nothing to install.
+    hosts.action("connect", &json!({"id":"pi"})).unwrap();
+    assert_eq!(score_state(&hosts, &score), "missing");
+
+    // Saving the key through the settings route installs it on the connected host at once.
+    let state = Mutex::new(Some(hosts));
+    let post_key = |key: &str| {
+        let body = serde_json::to_vec(&json!({"provider": "gemini", "key": key})).unwrap();
+        let root = state.lock().unwrap().as_ref().unwrap().context.data.clone();
+        crate::hosts::decision_request(&root, &state, "POST", "/app/decision-key", Some("1"), &body)
+    };
+    assert_eq!(post_key("g-key").status, 200);
+    let hosts = state.lock().unwrap().take().unwrap();
+    assert_eq!(score_state(&hosts, &score), "app");
+
+    // A broken key file decides nothing: the copy stays, and none is installed on a guess.
+    let keys = hosts.context.data.join("decision-keys.json");
+    let saved_keys = fs::read(&keys).unwrap();
+    fs::write(&keys, b"{").unwrap();
+    hosts.ensure_skill(&h, true).unwrap();
+    assert_eq!(score_state(&hosts, &score), "app");
+    skill::remove(
+        &score,
+        &hosts.context.app,
+        "pi",
+        &hosts.context.home,
+        skill::SCORE.1,
+    )
+    .unwrap();
+    assert!(hosts.sync_score_skills().is_empty());
+    assert_eq!(score_state(&hosts, &score), "missing");
+    fs::write(&keys, saved_keys).unwrap();
+    hosts.ensure_skill(&h, true).unwrap();
+    assert_eq!(score_state(&hosts, &score), "app");
+
+    // A removed source, or a source whose key is gone, takes the App's copy away.
+    write_data(
+        &hosts,
+        "decision-model.json",
+        &json!({"version": 1, "decision_provider": "ollama"}),
+    );
+    assert!(hosts.sync_score_skills().is_empty());
+    assert_eq!(score_state(&hosts, &score), "missing");
+    write_data(
+        &hosts,
+        "decision-model.json",
+        &json!({"version": 1, "decision_provider": "openai", "decision_model": "gpt-6-luna"}),
+    );
+    hosts.ensure_skill(&h, true).unwrap();
+    assert_eq!(score_state(&hosts, &score), "missing");
+    // A custom endpoint needs no key, only its address and model.
+    write_data(
+        &hosts,
+        "decision-model.json",
+        &json!({"version": 1, "decision_provider": "custom",
+        "decision_model": "m", "decision_base_url": "https://a.example/v1"}),
+    );
+    hosts.ensure_skill(&h, true).unwrap();
+    assert_eq!(score_state(&hosts, &score), "app");
+
+    // A copy the user wrote stays when the model stops being ready.
+    write_data(
+        &hosts,
+        "decision-model.json",
+        &json!({"version": 1, "decision_provider": "openai", "decision_model": "gpt-6-luna"}),
+    );
+    hosts.ensure_skill(&h, true).unwrap();
+    save(
+        &score.join("SKILL.md"),
+        "---\nname: agentnave-score\n---\nmine\n",
+    );
+    hosts.ensure_skill(&h, true).unwrap();
+    assert_eq!(score_state(&hosts, &score), "external");
+    assert_eq!(
+        fs::read_to_string(score.join("SKILL.md")).unwrap(),
+        "---\nname: agentnave-score\n---\nmine\n"
+    );
+
+    // Disconnecting removes the App's copy with the others.
+    fs::remove_dir_all(&score).unwrap();
+    fs::remove_file(hosts.context.data.join("decision-model.json")).unwrap();
+    hosts.ensure_skill(&h, true).unwrap();
+    assert_eq!(score_state(&hosts, &score), "app");
+    let mut hosts = hosts;
+    hosts.action("remove", &json!({"id":"pi"})).unwrap();
+    assert!(!score.exists());
+}
+
+#[test]
+fn readiness_reads_the_model_and_its_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let ready = || crate::decision_model::ready(root);
+    assert_eq!(ready(), Some(false));
+    save(
+        &root.join("decision-keys.json"),
+        r#"{"version":1,"keys":{"gemini":"  "}}"#,
+    );
+    assert_eq!(ready(), Some(false));
+    save(
+        &root.join("decision-keys.json"),
+        r#"{"version":1,"keys":{"gemini":"g"}}"#,
+    );
+    assert_eq!(ready(), Some(true));
+    save(
+        &root.join("decision-model.json"),
+        r#"{"version":1,"decision_provider":"typesafe"}"#,
+    );
+    assert_eq!(ready(), Some(false));
+    save(&root.join("decision-model.json"), "not json");
+    assert_eq!(ready(), None);
+    save(&root.join("decision-model.json"), r#"{"version":1}"#);
+    save(
+        &root.join("decision-keys.json"),
+        r#"{"version":2,"keys":{}}"#,
+    );
+    assert_eq!(ready(), None);
+}

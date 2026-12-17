@@ -1,6 +1,0 @@
-{
-  "version": 1,
-  "scorer": {
-    "default_source": "ollama"
-  }
-}

@@ -39,6 +39,7 @@ packages = ["src/agentnave"]
 "skills/agentnave-review" = "agentnave/skills/agentnave-review"
 "skills/agentnave-handover" = "agentnave/skills/agentnave-handover"
 "skills/agentnave-dream" = "agentnave/skills/agentnave-dream"
+"skills/agentnave-score" = "agentnave/skills/agentnave-score"
 
 [tool.ruff]
 target-version = "py312"

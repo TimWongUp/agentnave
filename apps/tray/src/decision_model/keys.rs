@@ -82,6 +82,11 @@ pub(super) fn key_of(root: &Path, provider: &str) -> Option<String> {
     text(&read_keys(root).ok()?, provider)
 }
 
+/// Whether a source has a saved key; an error while the file cannot be read.
+pub(super) fn has_key(root: &Path, provider: &str) -> Result<bool, String> {
+    Ok(text(&read_keys(root)?, provider).is_some())
+}
+
 /// Saves the key of `payload["provider"]` (the default source when it names none), or clears it
 /// when `key` is empty; answers the source it was for.
 pub(crate) fn save_key(root: &Path, payload: &Value) -> Result<&'static str, String> {

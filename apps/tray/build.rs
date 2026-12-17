@@ -26,6 +26,7 @@ fn main() {
         ("MEETING_FILES", "agentnave-meeting"),
         ("HANDOVER_FILES", "agentnave-handover"),
         ("REVIEW_FILES", "agentnave-review"),
+        ("SCORE_FILES", "agentnave-score"),
     ] {
         let root = skills.join(name);
         println!("cargo:rerun-if-changed={}", root.display());

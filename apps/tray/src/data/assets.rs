@@ -217,10 +217,6 @@ fn settings_asset(resource: &str) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/voice-settings.js").to_vec(),
         ),
-        "scorer-settings.js" => Response::ok(
-            "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/scorer-settings.js").to_vec(),
-        ),
         "memory-settings.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/memory-settings.js").to_vec(),
