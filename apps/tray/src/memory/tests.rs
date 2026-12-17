@@ -608,8 +608,8 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
         405
     );
 
-    // The page list adds a page, edits its description and deletes it once empty; each write
-    // refreshes the memory block in the host rules at once.
+    // The page list adds a page, edits its description, turns it off and on, and moves it to the
+    // trash with its body; each write refreshes the memory block in the host rules at once.
     let page_post = |route: &str, payload: Value| {
         reader.request(
             "POST",
@@ -648,16 +648,40 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
         .iter()
         .find(|page| page["name"] == "reading.md")
         .unwrap();
-    assert_eq!(row["deletable"], true);
+    assert_eq!(row["disabled"], false);
+    let disable = |name: &str, disabled: Value| {
+        page_post(
+            "/app/memory/pages/disable",
+            json!({"name": name, "disabled": disabled}),
+        )
+        .status
+    };
+    assert_eq!(disable("reading.md", json!(true)), 200);
+    assert!(!claude_rules().contains("reading.md"));
+    assert!(
+        fs::read_to_string(mem_root.join("reading.md"))
+            .unwrap()
+            .contains("\ndisabled: true\n")
+    );
+    assert_eq!(disable("reading.md", json!("yes")), 400);
+    assert_eq!(disable("profile.md", json!(true)), 400);
+    assert_eq!(disable("reading.md", json!(false)), 200);
+    assert!(claude_rules().contains("- reading.md — 读过和想读的书"));
     assert_eq!(
         page_post("/app/memory/pages/delete", json!({"name": "profile.md"})).status,
         400
     );
+    fs::write(
+        mem_root.join("reading.md"),
+        "---\ndescription: 书\n---\n- 一本\n",
+    )
+    .unwrap();
     assert_eq!(
         page_post("/app/memory/pages/delete", json!({"name": "reading.md"})).status,
         200
     );
     assert!(!mem_root.join("reading.md").exists());
+    assert!(mem_root.join(".test-trash/reading.md").exists());
     assert!(!claude_rules().contains("reading.md"));
     assert_eq!(
         reader

@@ -1,6 +1,6 @@
 //! The tray's page list for general memory: add an on-demand page, edit an on-demand page's
-//! `description`, delete an empty one. Resident pages are listed read-only. Renames are not
-//! offered. Callers hold `sync_lock`.
+//! `description`, turn one off or on, move one (with its subpage folder) to the system trash.
+//! Resident pages are listed read-only. Renames are not offered. Callers hold `sync_lock`.
 
 use super::l0::{self, FIXED_FILES};
 use crate::bots::store::{plain_dir, plain_file};
@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 const MAX_NAME_CHARS: usize = 64;
 const MAX_DESCRIPTION_CHARS: usize = 200;
 
-/// Every page the tray shows: resident pages first (read-only), then the on-demand index.
+/// Every page the tray shows: resident pages first (read-only), then every on-demand page,
+/// turned off or not.
 pub(crate) fn list(root: &Path) -> Vec<Value> {
     let mut pages = Vec::new();
     for name in FIXED_FILES {
@@ -24,12 +25,16 @@ pub(crate) fn list(root: &Path) -> Vec<Value> {
             .ok()
             .and_then(|text| l0::strip_frontmatter_and_description(&text).0);
         pages.push(
-            json!({"name": name, "description": description, "fixed": true, "deletable": false}),
+            json!({"name": name, "description": description, "fixed": true, "disabled": false}),
         );
     }
-    for (name, description) in l0::collect_index(root) {
-        let deletable = delete_problem(root, &name).is_none();
-        pages.push(json!({"name": name, "description": description, "fixed": false, "deletable": deletable}));
+    for page in l0::on_demand_pages(root) {
+        pages.push(json!({
+            "name": page.name,
+            "description": page.description,
+            "fixed": false,
+            "disabled": page.disabled,
+        }));
     }
     pages
 }
@@ -71,9 +76,18 @@ pub(crate) fn create(root: &Path, name: &str, description: &str) -> Result<Strin
 /// Replace the `description` of an on-demand page, keeping the rest of the file as it is.
 pub(crate) fn describe(root: &Path, name: &str, description: &str) -> Result<(), String> {
     let description = clean_description(description)?;
+    rewrite(root, name, |text| with_description(text, &description))
+}
+
+/// Turn an on-demand page off (a `disabled: true` frontmatter line) or back on (that line gone).
+pub(crate) fn set_disabled(root: &Path, name: &str, disabled: bool) -> Result<(), String> {
+    rewrite(root, name, |text| with_disabled(text, disabled))
+}
+
+fn rewrite(root: &Path, name: &str, change: impl Fn(&str) -> String) -> Result<(), String> {
     let path = on_demand_page(root, name)?;
     let text = fs::read_to_string(&path).map_err(|error| format!("无法读取 {name}：{error}"))?;
-    let next = with_description(&text, &description);
+    let next = change(&text);
     if next == text {
         return Ok(());
     }
@@ -84,61 +98,53 @@ pub(crate) fn describe(root: &Path, name: &str, description: &str) -> Result<(),
     l0::write_bytes_atomic(&path, next.as_bytes())
 }
 
-/// Delete an on-demand page that holds nothing but frontmatter and has no subpage folder. The
-/// page is parked under a hidden name and checked again there, so a write that lands meanwhile
-/// is never deleted with it.
+/// Move an on-demand page and its subpage folder (if any) to the system trash, the folder first
+/// so a failure never leaves subpages behind without their page. Nothing is deleted outright.
 pub(crate) fn delete(root: &Path, name: &str) -> Result<(), String> {
-    if let Some(problem) = delete_problem(root, name) {
-        return Err(problem);
-    }
-    let path = root.join(name);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
-    let parked = root.join(format!(".{name}.{stamp}.deleting"));
-    // `rename` replaces an existing target on Unix: never park over an earlier leftover.
-    if fs::symlink_metadata(&parked).is_ok() {
-        return Err(format!("无法删除 {name}：暂存名已被占用，请重试"));
-    }
-    fs::rename(&path, &parked).map_err(|error| format!("无法删除 {name}：{error}"))?;
-    if is_empty_page(&parked) {
-        return fs::remove_file(&parked).map_err(|error| format!("无法删除 {name}：{error}"));
-    }
-    if fs::symlink_metadata(&path).is_err() && fs::rename(&parked, &path).is_ok() {
-        return Err(format!("{name} 刚写入了内容，未删除"));
-    }
-    Err(format!(
-        "{name} 刚写入了内容，未删除；原文件暂存为 {}",
-        parked.display()
-    ))
+    delete_with(root, name, move_to_trash)
 }
 
-fn delete_problem(root: &Path, name: &str) -> Option<String> {
-    let path = match on_demand_page(root, name) {
-        Ok(path) => path,
-        Err(error) => return Some(error),
-    };
-    if !is_empty_page(&path) {
-        return Some("页面还有内容，不能删除".into());
+pub(crate) fn delete_with(
+    root: &Path,
+    name: &str,
+    trash: impl Fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let path = on_demand_page(root, name)?;
+    let folder = root.join(&name[..name.len() - ".md".len()]);
+    let had_folder = plain_dir(&folder);
+    if had_folder {
+        trash(&folder).map_err(|error| format!("无法把 {name} 的子页目录移到废纸篓：{error}"))?;
     }
-    let stem = &name[..name.len() - ".md".len()];
-    if fs::symlink_metadata(root.join(stem)).is_ok() {
-        return Some("页面有子页目录，不能删除".into());
-    }
-    // With no on-demand page left, the next start would seed the default pages again.
-    if l0::collect_index(root).len() <= 1 {
-        return Some("至少保留一个按需页".into());
-    }
-    None
-}
-
-fn is_empty_page(path: &Path) -> bool {
-    fs::read_to_string(path).is_ok_and(|text| {
-        l0::strip_frontmatter_and_description(&text)
-            .1
-            .trim()
-            .is_empty()
+    trash(&path).map_err(|error| {
+        if had_folder {
+            format!("{name} 的子页目录已移到废纸篓，但页面本身没能移走：{error}")
+        } else {
+            format!("无法把 {name} 移到废纸篓：{error}")
+        }
     })
+}
+
+/// The system trash (macOS Trash, Windows Recycle Bin): never a permanent delete when that fails.
+#[cfg(not(test))]
+fn move_to_trash(path: &Path) -> Result<(), String> {
+    #[allow(unused_mut)]
+    let mut context = trash::TrashContext::default();
+    // `trashItemAtURL` needs no Automation permission for Finder, unlike the crate's default.
+    #[cfg(target_os = "macos")]
+    trash::macos::TrashContextExtMacos::set_delete_method(
+        &mut context,
+        trash::macos::DeleteMethod::NsFileManager,
+    );
+    context.delete(path).map_err(|error| error.to_string())
+}
+
+/// Tests never touch the real trash: items go to a hidden `.test-trash/` in the memory root.
+#[cfg(test)]
+fn move_to_trash(path: &Path) -> Result<(), String> {
+    let bin = path.parent().ok_or("no parent")?.join(".test-trash");
+    fs::create_dir_all(&bin).map_err(|error| error.to_string())?;
+    fs::rename(path, bin.join(path.file_name().ok_or("no name")?))
+        .map_err(|error| error.to_string())
 }
 
 fn ensure_root(root: &Path) -> Result<(), String> {
@@ -298,6 +304,50 @@ pub(crate) fn with_description(text: &str, description: &str) -> String {
     format!("{bom}{}", lines.join("\n"))
 }
 
+/// `text` with its top-level frontmatter `disabled: true` line added (just before the closing
+/// `---`, or in a new frontmatter) or removed. Line endings and every other line are kept.
+pub(crate) fn with_disabled(text: &str, disabled: bool) -> String {
+    let (bom, body) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", text),
+    };
+    let mut lines: Vec<&str> = body.split('\n').collect();
+    let close = (lines[0].trim() == "---")
+        .then(|| {
+            lines[1..]
+                .iter()
+                .position(|l| matches!(l.trim(), "---" | "..."))
+                .map(|at| at + 1)
+        })
+        .flatten();
+    let find = |hit: fn(&str) -> bool| close.and_then(|close| (1..close).find(|&i| hit(lines[i])));
+    let exact = find(|l| l.trim_end() == l0::DISABLED_LINE);
+    // Another top-level `disabled:` value is rewritten rather than given a twin key.
+    let key = exact.or_else(|| find(|l| l.starts_with("disabled:")));
+    let is_on = exact.is_some();
+    let cr = |l: &str| if l.ends_with('\r') { "\r" } else { "" };
+    match (disabled, close, key) {
+        _ if disabled == is_on => text.to_owned(),
+        (false, _, Some(at)) => {
+            lines.remove(at);
+            format!("{bom}{}", lines.join("\n"))
+        }
+        (true, Some(close), key) => {
+            let line = format!("{}{}", l0::DISABLED_LINE, cr(lines[key.unwrap_or(0)]));
+            let mut lines: Vec<String> = lines.into_iter().map(str::to_owned).collect();
+            match key {
+                Some(at) => lines[at] = line,
+                None => lines.insert(close, line),
+            }
+            format!("{bom}{}", lines.join("\n"))
+        }
+        _ => {
+            let nl = if body.contains("\r\n") { "\r\n" } else { "\n" };
+            format!("{bom}---{nl}{}{nl}---{nl}{body}", l0::DISABLED_LINE)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,35 +482,126 @@ mod tests {
     }
 
     #[test]
-    fn only_empty_on_demand_pages_without_subpages_can_be_deleted() {
+    fn turning_a_page_off_and_on_touches_only_the_disabled_line() {
+        let cases = [
+            (
+                "---\ndescription: 旧\ntags: [a]\n---\n- 正文\n",
+                "---\ndescription: 旧\ntags: [a]\ndisabled: true\n---\n- 正文\n",
+            ),
+            (
+                "---\r\ndescription: x\r\n---\r\n正文\r\n",
+                "---\r\ndescription: x\r\ndisabled: true\r\n---\r\n正文\r\n",
+            ),
+            (
+                "---\ndisabled: false\ndescription: x\n---\n",
+                "---\ndisabled: true\ndescription: x\n---\n",
+            ),
+            ("正文\n", "---\ndisabled: true\n---\n正文\n"),
+            ("\u{feff}---\n---\n", "\u{feff}---\ndisabled: true\n---\n"),
+        ];
+        for (on, off) in cases {
+            assert_eq!(with_disabled(on, true), off, "{on:?}");
+            assert_eq!(with_disabled(off, true), off, "{off:?}");
+            assert!(l0::is_disabled(off), "{off:?}");
+        }
+        for (on, off) in &cases[..2] {
+            assert_eq!(with_disabled(off, false), *on, "{off:?}");
+            assert_eq!(with_disabled(on, false), *on, "{on:?}");
+            assert!(!l0::is_disabled(on), "{on:?}");
+        }
+        // Only a top-level line in the frontmatter counts.
+        assert!(!l0::is_disabled("---\nx:\n  disabled: true\n---\n"));
+        assert!(!l0::is_disabled("---\n---\ndisabled: true\n"));
+    }
+
+    #[test]
+    fn disabled_pages_stay_listed_but_leave_the_index() {
         let dir = root_with(&[
             ("profile.md", "---\ndescription: 身份\n---\n"),
-            ("empty.md", "---\ndescription: 空\n---\n\n"),
+            ("taste.md", "---\ndescription: 品味\n---\n- 一条\n"),
+            ("work.md", "---\ndescription: 工作\n---\n"),
+        ]);
+        let root = dir.path();
+        set_disabled(root, "taste.md", true).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("taste.md")).unwrap(),
+            "---\ndescription: 品味\ndisabled: true\n---\n- 一条\n"
+        );
+        let index: Vec<String> = l0::collect_index(root).into_iter().map(|p| p.0).collect();
+        assert_eq!(index, ["work.md"]);
+        assert!(!l0::generate(root).contains("taste.md"));
+        let listed = list(root);
+        let row = |name: &str| listed.iter().find(|p| p["name"] == name).unwrap().clone();
+        assert_eq!(row("taste.md")["disabled"], true);
+        assert_eq!(row("taste.md")["description"], "品味");
+        assert_eq!(row("work.md")["disabled"], false);
+        assert_eq!(row("profile.md")["fixed"], true);
+
+        set_disabled(root, "taste.md", false).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("taste.md")).unwrap(),
+            "---\ndescription: 品味\n---\n- 一条\n"
+        );
+        assert_eq!(l0::collect_index(root).len(), 2);
+        for name in ["profile.md", "Preferences.md", "../work.md", "missing.md"] {
+            assert!(set_disabled(root, name, true).is_err(), "{name}");
+        }
+        assert!(!l0::is_disabled(
+            &fs::read_to_string(root.join("profile.md")).unwrap()
+        ));
+    }
+
+    #[test]
+    fn any_on_demand_page_goes_to_the_trash_with_its_subpages() {
+        let dir = root_with(&[
+            ("profile.md", "---\ndescription: 身份\n---\n"),
             ("full.md", "---\ndescription: 有内容\n---\n- 一条\n"),
             ("parent.md", "---\ndescription: 有子页\n---\n"),
         ]);
         let root = dir.path();
         fs::create_dir(root.join("parent")).unwrap();
-        let listed = list(root);
-        let row = |name: &str| listed.iter().find(|p| p["name"] == name).unwrap().clone();
-        assert_eq!(row("profile.md")["fixed"], true);
-        assert_eq!(row("profile.md")["deletable"], false);
-        assert_eq!(row("empty.md")["deletable"], true);
-        assert_eq!(row("full.md")["deletable"], false);
-        assert_eq!(row("parent.md")["deletable"], false);
-
-        assert!(delete(root, "profile.md").is_err());
-        assert!(delete(root, "full.md").is_err());
-        assert!(delete(root, "parent.md").is_err());
-        delete(root, "empty.md").unwrap();
-        assert!(!root.join("empty.md").exists());
-        assert!(
-            fs::read_dir(root)
-                .unwrap()
-                .flatten()
-                .all(|item| !item.file_name().to_string_lossy().ends_with(".deleting"))
+        fs::write(root.join("parent/child.md"), "子页\n").unwrap();
+        let trashed = std::cell::RefCell::new(Vec::new());
+        let record = |path: &Path| {
+            trashed.borrow_mut().push(path.to_path_buf());
+            fs::remove_file(path)
+                .or_else(|_| fs::remove_dir_all(path))
+                .map_err(|e| e.to_string())
+        };
+        delete_with(root, "full.md", record).unwrap();
+        delete_with(root, "parent.md", record).unwrap();
+        assert_eq!(
+            *trashed.borrow(),
+            [
+                root.join("full.md"),
+                root.join("parent"),
+                root.join("parent.md")
+            ]
         );
-        assert!(root.join("full.md").exists());
+        // Nothing keeps the last on-demand page any more.
+        assert!(l0::collect_index(root).is_empty());
+        assert!(delete_with(root, "missing.md", record).is_err());
+        assert!(delete_with(root, "profile.md", record).is_err());
+        assert!(root.join("profile.md").exists());
+        assert_eq!(trashed.borrow().len(), 3);
+    }
+
+    #[test]
+    fn a_failed_trash_leaves_the_page_in_place() {
+        let dir = root_with(&[("parent.md", "---\n---\n- 一条\n"), ("solo.md", "x\n")]);
+        let root = dir.path();
+        fs::create_dir(root.join("parent")).unwrap();
+        let refuse = |_: &Path| Err("废纸篓不可用".to_owned());
+        let error = delete_with(root, "solo.md", refuse).unwrap_err();
+        assert!(error.contains("废纸篓不可用"), "{error}");
+        assert!(root.join("solo.md").exists());
+        // The subpage folder goes first: when it cannot, the page is not touched either.
+        assert!(delete_with(root, "parent.md", refuse).is_err());
+        assert!(root.join("parent.md").exists() && root.join("parent").is_dir());
+        // The default (test) trash moves the page out of the index.
+        delete(root, "solo.md").unwrap();
+        assert!(root.join(".test-trash/solo.md").exists());
+        assert!(!root.join("solo.md").exists());
     }
 
     #[test]
@@ -489,15 +630,5 @@ mod tests {
         // A page made outside the tray stays editable even if a new page could not take its name.
         describe(root, "con.md", "改过").unwrap();
         delete(root, "con.md").unwrap();
-    }
-
-    #[test]
-    fn the_last_on_demand_page_is_kept_so_defaults_are_not_seeded_again() {
-        let dir = root_with(&[("profile.md", "---\n---\n"), ("only.md", "---\n---\n")]);
-        assert_eq!(
-            delete(dir.path(), "only.md").unwrap_err(),
-            "至少保留一个按需页"
-        );
-        assert!(dir.path().join("only.md").exists());
     }
 }

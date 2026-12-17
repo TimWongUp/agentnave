@@ -89,9 +89,6 @@ pub(crate) fn strip_frontmatter_and_description(raw: &str) -> (Option<String>, S
     (description, sanitize_markers(&body))
 }
 
-/// Every on-demand page: each `.md` right in `memory_root` except the fixed L0 pages, skipping
-/// `.`-prefixed names, symlinks, junctions and subdirectories (subpages are listed in their own page), sorted
-/// by name, with its frontmatter `description` if any.
 /// A resident page under any letter case (case-insensitive file systems resolve them alike).
 pub(crate) fn is_fixed_name(name: &str) -> bool {
     FIXED_FILES
@@ -99,7 +96,32 @@ pub(crate) fn is_fixed_name(name: &str) -> bool {
         .any(|fixed| fixed.eq_ignore_ascii_case(name))
 }
 
-pub(crate) fn collect_index(memory_root: &Path) -> Vec<(String, Option<String>)> {
+/// The frontmatter line that turns an on-demand page off; the tray writes exactly this.
+pub(crate) const DISABLED_LINE: &str = "disabled: true";
+
+/// One on-demand page as the tray lists it.
+pub(crate) struct OnDemandPage {
+    pub name: String,
+    pub description: Option<String>,
+    pub disabled: bool,
+}
+
+/// Whether `raw` has a top-level `disabled: true` line in its frontmatter.
+pub(crate) fn is_disabled(raw: &str) -> bool {
+    let normalized = normalize_newlines(raw);
+    let mut lines = normalized.split('\n');
+    if lines.next().is_none_or(|first| first.trim() != "---") {
+        return false;
+    }
+    lines
+        .take_while(|line| !matches!(line.trim(), "---" | "..."))
+        .any(|line| line.trim_end() == DISABLED_LINE)
+}
+
+/// Every on-demand page, turned off or not: each `.md` right in `memory_root` except the fixed L0
+/// pages, skipping `.`-prefixed names, symlinks, junctions and subdirectories (subpages are listed
+/// in their own page), sorted by name, with its frontmatter `description` if any.
+pub(crate) fn on_demand_pages(memory_root: &Path) -> Vec<OnDemandPage> {
     let Ok(read_dir) = fs::read_dir(memory_root) else {
         return Vec::new();
     };
@@ -118,11 +140,24 @@ pub(crate) fn collect_index(memory_root: &Path) -> Vec<(String, Option<String>)>
         }
         if let Ok(text) = fs::read_to_string(item.path()) {
             let (description, _) = strip_frontmatter_and_description(&text);
-            entries.push((sanitize_markers(&name), description));
+            entries.push(OnDemandPage {
+                name: sanitize_markers(&name),
+                description,
+                disabled: is_disabled(&text),
+            });
         }
     }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
     entries
+}
+
+/// The memory index every Agent sees: the on-demand pages that are not turned off.
+pub(crate) fn collect_index(memory_root: &Path) -> Vec<(String, Option<String>)> {
+    on_demand_pages(memory_root)
+        .into_iter()
+        .filter(|page| !page.disabled)
+        .map(|page| (page.name, page.description))
+        .collect()
 }
 
 /// Generate the full L0 text from `memory_root`, computed afresh for every rules write and page

@@ -35,6 +35,9 @@ tauri-plugin-single-instance = "2.5"
 tauri-plugin-autostart = "2"
 tauri-plugin-updater = "2"
 tempfile = "3"
+# Final release of an unmaintained crate (MIT): Windows recycles with `RecycleItem`, which never
+# falls back to a permanent delete; macOS uses `NSFileManager` (see `memory::pages`).
+trash = { version = "=5.4.2", default-features = false, features = ["coinit_apartmentthreaded", "coinit_disable_ole1dde"] }
 tar = "0.4"
 toml = "1.1"
 toml_edit = "0.25"
