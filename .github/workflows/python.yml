@@ -139,7 +139,8 @@ jobs:
   verify:
     name: Python 3.12 / ${{ matrix.os }}
     needs: scope
-    runs-on: ${{ matrix.os }}
+    # macOS runs on the maintainer's self-hosted runner (ADR-0157); the label keeps the job name.
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted", "agentnave-mac"]') || matrix.os }}
     strategy:
       fail-fast: false
       # Pull requests get Linux only; main runs every system (scripts/ci_scope.py decides).

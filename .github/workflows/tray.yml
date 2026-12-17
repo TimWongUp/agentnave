@@ -53,7 +53,8 @@ jobs:
     needs: scope
     # Pull requests skip this: macOS runs the tray's Rust checks by hand. Main runs them on full runs.
     if: github.event_name == 'push' && (needs.scope.outputs.tray == 'macos' || needs.scope.outputs.tray == 'all')
-    runs-on: macos-latest
+    # The maintainer's self-hosted runner (ADR-0157).
+    runs-on: [self-hosted, agentnave-mac]
     defaults:
       run:
         working-directory: apps/tray
