@@ -848,7 +848,8 @@ _LESSON_CRITERIA = (
     "- 不记：评审中发现、针对某个具体函数逻辑的缺陷及修法（代码和测试已是记录）；"
     "评审员或代理提出但没有实际触发的风险推测；尚未合并、仍在讨论的方案；"
     "设计取舍（进 ADR）和必须遵守的规则（进 AGENTS.md）。",
-    "- 拿不准就不写。标“T3 子任务回执”“T3 PR 动态”的块是转述，不能单独作为 lesson 的依据。",
+    "- 拿不准就不写。标“不是用户原话”的 AGENT 块是转述（子任务回执、PR 动态、后台通知等），"
+    "不能单独作为 lesson 的依据。",
 )
 
 
@@ -892,7 +893,8 @@ def _repo_projects_prompt_lines(batch: Batch) -> list[str]:
         '"old_text": "该行原文（replace 必填）", '
         '"new_text": "一条一行：现象、原因、避免方法、适用范围（不带日期和出处）", '
         '"sources": ["#677", "t3/fix-x"], "refs": ["S1#1"], "reason": "为什么这样记"}',
-        "- sources 必填 1～3 个出处，只能是会话里出现过的 PR 号（如 #677）或分支名；"
+        "- sources 必填 1～3 个出处，只能是会话正文里出现过的 PR 号（#677、PR 677 或 …/pull/677）"
+        "或含 / 的分支名（如 fix/x）；"
         "replace 时要保留原条目的出处。服务核对出处确实出现在该项目的会话里（或原条目里），"
         "并以“（出处：…）”附在条目末尾、日期之前。",
         "- 写之前必须对照该仓库现有的 docs/lessons.md、AGENTS.md 与 docs/adr/ 标题查重：",
@@ -1282,7 +1284,7 @@ class _Checker:
             return None, _raw_record(raw, "引用的会话不属于该项目", page_override=repo.page_id)
         if all(self.refs[r].relayed for r in refs):
             return None, _raw_record(
-                raw, "只引用了 T3 转述的子任务回执或 PR 动态", page_override=repo.page_id
+                raw, "只引用了不是用户原话的转述块", page_override=repo.page_id
             )
         if _has_secret(reason):
             return None, _raw_record(raw, "理由疑似含密钥", page_override=repo.page_id)
@@ -1936,7 +1938,10 @@ def settle_batch(plan: DreamPlan, index: int, output: str | None, *, error: str 
         memory_root=plan.memory_root,
         projects=batch.projects,
         repo_snapshots=batch.repo_snapshots,
-        session_texts={piece.alias: piece.rendered.text for piece in batch.slices},
+        session_texts={
+            piece.alias: "\n".join(t.text for t in (*piece.delta.context, *piece.delta.turns))
+            for piece in batch.slices
+        },
     )
     accepted: list[_Op] = []
     for item in cast(list[object], raw_ops):

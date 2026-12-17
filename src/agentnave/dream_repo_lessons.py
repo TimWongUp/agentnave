@@ -53,8 +53,14 @@ _PROMPT_TAG = re.compile(
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 MAX_LESSON_SOURCES = 3
 _SOURCE_SUFFIX = re.compile(r"\s*（出处：[^（）\n]*）\s*$")
-_PR_SOURCE = re.compile(r"(?:PR\s*)?#(\d{1,7})", re.IGNORECASE)
-_BRANCH_SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
+# A PR is named as `#683`, `PR 683` / `PR #683` or a `…/pull/683` URL, in a source and in text alike.
+_PR_SOURCE = re.compile(r"(?:PR\s*#?\s*|#)(\d{1,7})|https?://\S+?/pull/(\d{1,7})/?", re.IGNORECASE)
+_PR_IN_TEXT = re.compile(
+    r"(?<![\w#&])(?:PR\s*#?\s*|#)(\d{1,7})(?!\d)|/pull/(\d{1,7})(?!\d)", re.IGNORECASE
+)
+# A branch must contain `/` (`fix/x`, `t3/x`) and is matched as a whole token, never a substring.
+_BRANCH_SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]+)+")
+_BRANCH_IN_TEXT = re.compile(r"(?<![\w./:-])[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]+)+")
 _ADR_HEADING = re.compile(r"^\s*#\s+(.+?)\s*$")
 
 
@@ -401,9 +407,20 @@ def strip_lesson_source(body: str) -> str:
     return _SOURCE_SUFFIX.sub("", body).strip()
 
 
-def lesson_sources(raw: object, seen: Sequence[str]) -> tuple[list[str] | None, str | None]:
-    """Normalize a lesson's `sources` (PR numbers or branch names) and require each one to
-    appear verbatim in `seen` (the project's session text, plus the old line on replace).
+def _seen_sources(texts: Sequence[str]) -> tuple[set[str], set[str]]:
+    """PR numbers and branch-like tokens (with `/`) that the given message bodies show."""
+    prs: set[str] = set()
+    branches: set[str] = set()
+    for text in texts:
+        prs.update(m.group(1) or m.group(2) for m in _PR_IN_TEXT.finditer(text))
+        branches.update(m.group(0).rstrip(".") for m in _BRANCH_IN_TEXT.finditer(text))
+    return prs, branches
+
+
+def lesson_sources(raw: object, texts: Sequence[str]) -> tuple[list[str] | None, str | None]:
+    """Normalize a lesson's `sources` (PR numbers or branch names) and require each one to be
+    shown by `texts`: the project's message bodies (never the service's own labels), plus the
+    old line on replace.
 
     Returns `(labels, None)` such as `["PR #677", "分支 t3/fix-x"]`, or `(None, problem)`.
     """
@@ -411,17 +428,16 @@ def lesson_sources(raw: object, seen: Sequence[str]) -> tuple[list[str] | None, 
     values = [item.strip() for item in items if isinstance(item, str) and item.strip()]
     if not values or len(values) != len(items) or len(values) > MAX_LESSON_SOURCES:
         return None, f"lesson 需要 1～{MAX_LESSON_SOURCES} 个出处（PR 号或分支名）"
+    prs, branches = _seen_sources(texts)
     labels: list[str] = []
     for value in values:
         if pr := _PR_SOURCE.fullmatch(value):
-            number = pr.group(1)
-            found = any(re.search(rf"(?:#|/pull/){number}(?!\d)", text) for text in seen)
-            label = f"PR #{number}"
-        elif _BRANCH_SOURCE.fullmatch(value) and not value.isdigit():
-            found = any(value in text for text in seen)
-            label = f"分支 {value}"
+            number = pr.group(1) or pr.group(2)
+            found, label = number in prs, f"PR #{number}"
+        elif _BRANCH_SOURCE.fullmatch(value) and len(value) <= 100:
+            found, label = value in branches, f"分支 {value}"
         else:
-            return None, f"出处只能是 PR 号或分支名：{value[:40]}"
+            return None, f"出处只能是 PR 号或含 / 的分支名：{value[:40]}"
         if not found:
             return None, f"出处在该项目的会话里找不到：{value[:40]}"
         if label not in labels:
