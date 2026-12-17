@@ -82,6 +82,7 @@ _HERMES_INTERACTIVE_SOURCES = frozenset(
 _T3_AUTOMATED_PREFIXES = (
     "[T3 Code: scheduled task ",
     "[T3 Code: the agent in T3 thread ",
+    "[T3 Code: this message came through T3 Code's tools",
 )
 _CODEX_INJECTED_PREFIXES = (
     "<environment_context>",
@@ -1277,24 +1278,12 @@ def _inspect_claude_file(
             "claude-desktop-3p",
         }:
             provider = "claude-desktop"
-        if (
-            event.get("type") != "user"
-            or event.get("isMeta") is True
-            or event.get("isSidechain") is True
-            or event.get("isSynthetic") is True
-            or event.get("isCompactSummary") is True
-            or event.get("parent_tool_use_id") is not None
-            or str(event.get("origin") or event.get("source") or "").strip().lower()
-            in _NON_USER_MARKERS
-        ):
+        if (user := _claude_user_record(event)) is None:
             continue
         if (moment := ctx.on_day(_parse_ts(event.get("timestamp")))) is None:
             continue
-        msg = object_dict(event.get("message"))
-        if msg and msg.get("role") not in (None, "user"):
-            continue
-        user_text = _blocks_text(msg.get("content"), _TEXT_KINDS)
-        if user_text.strip() and not _is_t3_automated(user_text):
+        sort, text = classify_user_text(*user)
+        if sort == "user" and text.strip():
             latest = _newer(latest, moment)
     if latest is None or ctx.is_excluded(provider, session_id):
         return None
@@ -1872,6 +1861,58 @@ _AGN_OPEN = re.compile(r"<!-- AGENTNAVE:[A-Z_]+:START -->")
 _PASTED = re.compile(r"<pasted_content\b[^>]*>(.*?)</pasted_content\b[^>]*>", re.S)
 _USER_REQUEST = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.S)
 _TAG_LIKE_LINE = re.compile(r"^(\[|<|===|---)")
+# Text that arrives in the user role but is not the user's own words. This is the one list,
+# shared by Claude discovery and every provider's turn parsing; only fixed, observed openings are
+# matched. A relay keeps its body as a labelled AGENT block (it can still back a repository
+# lesson); a delegated report has no end marker, so the whole message is relayed. Command
+# metadata, command output and interrupt markers are skipped; `<command-args>` stays the user's.
+_RELAYS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"Delegated task node:delegated-task:\S+(?: \(.*\))?(?: in child thread \S+)?"
+            r" \[[a-z_-]+\](?::|\. Use task_status)"
+        ),
+        "T3 子任务回执",
+    ),
+    (
+        re.compile(r"Update on pull request #\d+ \(\S+\), which T3 Code is watching for you:"),
+        "T3 PR 动态",
+    ),
+    (
+        re.compile(r"Pull request #\d+ \(\S+\) was .*, so T3 Code stopped watching it\."),
+        "T3 PR 动态",
+    ),
+    (re.compile(r"<task-notification>.*</task-notification>\s*\Z", re.S), "后台任务通知"),
+    (re.compile(r"<ci-monitor-event>"), "CI 监视事件"),
+    (re.compile(r"<side-sessions-event\b"), "旁路会话动态"),
+    (
+        re.compile(r"Context handoff \((?:full_thread_summary|delta_since_target_last_seen)\):"),
+        "上下文交接摘要",
+    ),
+    (
+        re.compile(r"(?:Background|Task) \(from the session that started this one\):"),
+        "起始会话转来的背景",
+    ),
+    (
+        re.compile(
+            r"You are working inside Orca, a multi-agent IDE\. You are a dispatched worker\."
+        ),
+        "Orca 派工说明",
+    ),
+)
+# Claude `origin.kind` values other than `human` (task notifications, peer sessions, channels).
+_ORIGIN_RELAYS = {"task-notification": "后台任务通知", "peer": "其他会话转来的消息"}
+_SKIPPED_USER_TEXT = re.compile(
+    r"<local-command-(?:stdout|stderr)>|<bash-(?:input|stdout|stderr)>"
+    r"|\[Request interrupted by user(?: for tool use)?\]\s*\Z"
+    # The tray's own wake-up line (`terminal/wakeup.rs`), typed into the boss's input box.
+    r"|\[AgentNave\] [^\n]*请调用 AgentNave 的 wait\(wait_seconds=0\) 收取。\s*\Z"
+)
+_COMMAND_META = re.compile(r"<command-(?:name|message)>")
+_COMMAND_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.S)
+_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+
+type UserTextKind = Literal["user", "relay", "skip"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1895,6 +1936,7 @@ class Turn:
     pasted: bool = False
     trimmed: bool = False
     verified_user: bool = True
+    relayed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1957,6 +1999,7 @@ class RefInfo:
     session: str
     role: TurnRole
     user_block: bool
+    relayed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -2011,6 +2054,28 @@ def _clean_user_text(text: str) -> tuple[str, bool, bool]:
     return marked, not own and bool(marked), paste_trimmed
 
 
+def classify_user_text(text: str, origin: object = None) -> tuple[UserTextKind, str]:
+    """Sort user-role text into the user's words, a relay or skippable metadata.
+
+    Returns the text to keep: unchanged for `user` (a slash command keeps only its name and
+    arguments), labelled for `relay`, empty for `skip`.
+    """
+    body = _strip_injected(text)
+    kind = cast(dict[str, object], origin).get("kind") if isinstance(origin, dict) else None
+    if isinstance(kind, str) and kind != "human":
+        return "relay", f"〔{_ORIGIN_RELAYS.get(kind, '非用户消息')}，不是用户原话〕{body}"
+    if body.startswith(_T3_AUTOMATED_PREFIXES) or _SKIPPED_USER_TEXT.match(body):
+        return "skip", ""
+    if _COMMAND_META.match(body):
+        args = match[1].strip() if (match := _COMMAND_ARGS.search(body)) else ""
+        name = match[1].strip() if (match := _COMMAND_NAME.search(body)) else ""
+        return ("user", f"{name} {args}".strip()) if args else ("skip", "")
+    for pattern, label in _RELAYS:
+        if pattern.match(body):
+            return "relay", f"〔{label}，不是用户原话〕{body}"
+    return "user", text
+
+
 def _make_turn(
     role: TurnRole,
     raw_text: str,
@@ -2020,8 +2085,15 @@ def _make_turn(
     index: int | None = None,
     tool: bool = False,
     verified_user: bool = True,
+    origin: object = None,
 ) -> Turn | None:
     if role == "USER":
+        sort, raw_text = classify_user_text(raw_text, origin)
+        if sort == "skip":
+            return None
+        if sort == "relay":
+            text = _cap(raw_text, _AGENT_TURN_CHARS)
+            return Turn("AGENT", text, moment, record_hash, index, relayed=True)
         text, pasted, paste_trimmed = _clean_user_text(raw_text)
         limit = _USER_TURN_CHARS
     else:
@@ -2115,36 +2187,59 @@ def _flag(event: Mapping[str, object], *keys: str) -> bool:
     return any(event.get(key) is True for key in keys)
 
 
+def _claude_user_record(event: Mapping[str, object]) -> tuple[str, object] | None:
+    """Raw text and origin of a Claude record that may hold the user's words: a `user` record,
+    or a queued command the user typed while the agent was busy (`humanTurn` with a human
+    origin; its prompt is logged nowhere else). Shared by discovery and turn parsing."""
+    if _flag(event, "isMeta", "isSidechain", "isCompactSummary", "isSynthetic"):
+        return None
+    if event.get("type") == "attachment":
+        queued = object_dict(event.get("attachment"))
+        if (
+            queued.get("type") == "queued_command"
+            and queued.get("humanTurn") is True
+            and object_dict(queued.get("origin")).get("kind") == "human"
+        ):
+            return _blocks_text(queued.get("prompt"), _TEXT_KINDS), queued.get("origin")
+        return None
+    if (
+        event.get("type") != "user"
+        or event.get("parent_tool_use_id") is not None
+        or any(
+            isinstance(marker := event.get(key), str)
+            and marker.strip().lower() in _NON_USER_MARKERS
+            for key in ("origin", "source")
+        )
+    ):
+        return None
+    msg = object_dict(event.get("message"))
+    if msg.get("role") not in (None, "user"):
+        return None
+    return _blocks_text(msg.get("content"), _TEXT_KINDS), event.get("origin")
+
+
 def _claude_turns(events: _Events) -> list[Turn]:
     turns: list[Turn] = []
+    seen_queued: set[str] = set()
     for event, digest in events:
         kind = event.get("type")
-        if kind not in ("user", "assistant") or _flag(
-            event, "isMeta", "isSidechain", "isCompactSummary", "isSynthetic"
-        ):
-            continue
-        if kind == "user" and (
-            event.get("parent_tool_use_id") is not None
-            or str(event.get("origin") or event.get("source") or "").strip().lower()
-            in _NON_USER_MARKERS
-        ):
-            continue
-        msg = object_dict(event.get("message"))
-        if kind == "user" and msg.get("role") not in (None, "user"):
-            continue
-        content = msg.get("content")
         moment = _parse_ts(event.get("timestamp"))
-        turn: Turn | None
-        if kind == "user":
-            raw_user = _blocks_text(content, _TEXT_KINDS)
-            turn = (
-                None if _is_t3_automated(raw_user) else _make_turn("USER", raw_user, moment, digest)
-            )
-            if turn is None and not _is_t3_automated(raw_user):
-                tool = _tool_result_text(content)
-                turn = _make_turn("AGENT", tool, moment, digest, tool=True)
-        else:
+        turn: Turn | None = None
+        if kind == "assistant":
+            if _flag(event, "isMeta", "isSidechain", "isCompactSummary", "isSynthetic"):
+                continue
+            content = object_dict(event.get("message")).get("content")
             turn = _make_turn("AGENT", _blocks_text(content, _TEXT_KINDS), moment, digest)
+        elif (user := _claude_user_record(event)) is not None:
+            if kind == "attachment":
+                source_id = str(object_dict(event.get("attachment")).get("source_uuid") or digest)
+                if source_id in seen_queued:
+                    continue
+                seen_queued.add(source_id)
+            turn = _make_turn("USER", user[0], moment, digest, origin=user[1])
+            if turn is None and kind == "user":
+                tool = _tool_result_text(object_dict(event.get("message")).get("content"))
+                turn = _make_turn("AGENT", tool, moment, digest, tool=True)
         if turn is not None:
             turns.append(turn)
     return turns
@@ -2646,7 +2741,10 @@ def render_session_delta(
         note = "（仅粘贴内容）" if turn.pasted else ""
         lines += [f"[{ref} {turn.role}{stamp}]{note}", _escape_tag_lines(turn.text)]
         refs[ref] = RefInfo(
-            alias, turn.role, turn.role == "USER" and not turn.pasted and turn.verified_user
+            alias,
+            turn.role,
+            turn.role == "USER" and not turn.pasted and turn.verified_user,
+            turn.relayed,
         )
     lines.append(f"=== {alias} 结束 ===")
     return RenderedSession("\n".join(lines), refs)

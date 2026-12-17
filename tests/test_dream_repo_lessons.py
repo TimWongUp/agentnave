@@ -57,8 +57,13 @@ def _init_repo(path: Path) -> Path:
     return path.resolve()
 
 
+SOURCE = "#7"
+
+
 def _event(role: str, text: str, ts: str) -> dict[str, object]:
-    return {"type": role, "timestamp": ts, "message": {"role": role, "content": text}}
+    # Every user turn names a PR so lesson ops can cite a source the sessions really show.
+    content = f"{text}（PR {SOURCE}）" if role == "user" else text
+    return {"type": role, "timestamp": ts, "message": {"role": role, "content": content}}
 
 
 def _session(tmp_path: Path, name: str, events: list[dict[str, object]]) -> Path:
@@ -119,6 +124,7 @@ def _plan(data: Path, memory: Path, sources: list[dict[str, object]]) -> DreamPl
 
 
 def _reply(digests: list[str], ops: list[dict[str, object]]) -> str:
+    ops = [{"sources": [SOURCE], **op} if op.get("kind") == "lesson" else op for op in ops]
     return json.dumps(
         {
             "digests": [{"source": f"S{i}", "summary": text} for i, text in enumerate(digests, 1)],
@@ -943,8 +949,196 @@ def test_lesson_replace_only_allows_bullet_lines_and_preserves_eol_and_mode(
         "```markdown\r\n"
         "- 代码块里的伪条目\r\n"
         "```\r\n"
-        "- 更新后的真正条目 [2026-12-17]"
+        "- 更新后的真正条目（出处：PR #7） [2026-12-17]"
     ).encode()
     assert after_bytes == expected_bytes
     if os.name != "nt":
         assert stat.S_IMODE(lessons_path.lstat().st_mode) == 0o644
+
+
+def test_lesson_requires_sources_seen_in_project_sessions(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    repo = _init_repo(tmp_path / "src-repo")
+    lessons_path = repo / "docs" / "lessons.md"
+    lessons_path.parent.mkdir()
+    lessons_path.write_text(
+        "# 项目踩坑经验\n\n"
+        "- 现象：旧坑 A（出处：PR #3） [2026-12-01]\n"
+        "- 现象：旧坑 B（出处：PR #4） [2026-12-01]\n"
+        "- 旧格式条目：没有出处 [2026-11-01]\n"
+        "- 手写条目，没有日期也没有出处\n",
+        encoding="utf-8",
+    )
+    s1 = _session(
+        tmp_path,
+        "s1",
+        [
+            _event("user", "Windows 上测试又挂了，看看 main.py", "2026-12-17T10:00:00+08:00"),
+            _event(
+                "assistant",
+                "在分支 t3/fix-binary 上查明：Windows 的 os.open 默认文本模式，加 O_BINARY 后解决。"
+                "已开 PR 683，CI 见 https://github.com/o/r/pull/684，另见 #685。",
+                "2026-12-17T10:01:00+08:00",
+            ),
+        ],
+    )
+    plan = _plan(data, memory, [_source(s1, cwd=repo)])
+    prompt = build_batch_prompt(plan, 0)
+    assert "拿不准就不写" in prompt
+    assert "sources 必填" in prompt
+    assert "S1#1" in prompt and "claude" in prompt  # service labels the model must not cite
+    lesson: dict[str, object] = {
+        "action": "add",
+        "kind": "lesson",
+        "project": "R1",
+        "refs": ["S1#2"],
+    }
+    rejected: list[tuple[list[str], str]] = [
+        ([], "lesson 需要 1～3 个出处（PR 号或分支名）"),
+        (["#99"], "出处在该项目的会话里找不到：#99"),
+        (["#1"], "出处在该项目的会话里找不到：#1"),
+        (["USER"], "出处只能是 PR 号或含 / 的分支名：USER"),
+        (["S1"], "出处只能是 PR 号或含 / 的分支名：S1"),
+        (["claude"], "出处只能是 PR 号或含 / 的分支名：claude"),
+        (["main"], "出处只能是 PR 号或含 / 的分支名：main"),
+        (["a"], "出处只能是 PR 号或含 / 的分支名：a"),
+        (["fix-binary"], "出处只能是 PR 号或含 / 的分支名：fix-binary"),
+        (["t3/fix"], "出处在该项目的会话里找不到：t3/fix"),
+        (["no such"], "出处只能是 PR 号或含 / 的分支名：no such"),
+    ]
+    ops: list[dict[str, object]] = [
+        {**lesson, "sources": sources, "new_text": f"被拒条目 {i}", "reason": "看不到"}
+        for i, (sources, _reason) in enumerate(rejected)
+    ]
+    accepted: list[dict[str, object]] = [
+        {
+            **lesson,
+            "sources": ["#7"],
+            "new_text": "现象：旧坑 A（出处：PR #7）",
+            "reason": "正文相同只是出处不同",
+        },
+        {
+            **lesson,
+            "sources": ["t3/fix-binary", "PR #7"],
+            "new_text": "现象：Windows 写文件多出 CR；原因：os.open 默认文本模式；"
+            "避免方法：加 O_BINARY；适用范围：Windows（出处：模型自带）",
+            "reason": "可推广的平台坑",
+        },
+        {
+            **lesson,
+            "sources": ["#683", "PR 684", "https://github.com/o/r/pull/685"],
+            "new_text": "三种 PR 写法都认",
+            "reason": "PR 写法归一",
+        },
+        {
+            "action": "replace",
+            "kind": "lesson",
+            "project": "R1",
+            "line": 4,
+            "old_text": "- 现象：旧坑 B（出处：PR #4） [2026-12-01]",
+            "sources": ["#4", "#7"],
+            "new_text": "现象：旧坑 B，补充 Windows 也会发生",
+            "refs": ["S1#2"],
+            "reason": "合并更新，保留原出处",
+        },
+        {
+            "action": "replace",
+            "kind": "lesson",
+            "project": "R1",
+            "line": 5,
+            "old_text": "- 旧格式条目：没有出处 [2026-11-01]",
+            "sources": ["#683"],
+            "new_text": "旧格式条目：补上出处",
+            "refs": ["S1#2"],
+            "reason": "旧格式行补出处",
+        },
+        {
+            "action": "replace",
+            "kind": "lesson",
+            "project": "R1",
+            "line": 6,
+            "old_text": "- 手写条目，没有日期也没有出处",
+            "sources": ["t3/fix-binary"],
+            "new_text": "手写条目，改写后带日期和出处",
+            "refs": ["S1#2"],
+            "reason": "手写行可替换",
+        },
+    ]
+    ops += accepted
+    settle_batch(plan, 0, _reply(["记经验"], ops))
+    res = finish(plan, now=WHEN)
+    content = lessons_path.read_text(encoding="utf-8")
+    assert (
+        "- 现象：Windows 写文件多出 CR；原因：os.open 默认文本模式；避免方法：加 O_BINARY；"
+        f"适用范围：Windows（出处：分支 t3/fix-binary、PR #7） [{DAY}]"
+    ) in content
+    assert f"- 三种 PR 写法都认（出处：PR #683、PR #684、PR #685） [{DAY}]" in content
+    assert f"- 现象：旧坑 B，补充 Windows 也会发生（出处：PR #4、PR #7） [{DAY}]" in content
+    assert f"- 旧格式条目：补上出处（出处：PR #683） [{DAY}]" in content
+    assert f"- 手写条目，改写后带日期和出处（出处：分支 t3/fix-binary） [{DAY}]" in content
+    assert "没有出处" not in content and "被拒条目" not in content and "模型自带" not in content
+    rec = _run_record(data, res)
+    reasons = [u["reject_reason"] for u in rec["unapplied"]]
+    assert reasons == [reason for _sources, reason in rejected] + ["已有相同内容"]
+
+
+def test_lesson_cannot_rest_only_on_t3_relays(tmp_path: Path, data: Path, memory: Path) -> None:
+    repo = _init_repo(tmp_path / "relay-repo")
+    s1 = _session(
+        tmp_path,
+        "s1",
+        [
+            _event("user", "看看评审结果", "2026-12-17T10:00:00+08:00"),
+            _event(
+                "user",
+                "Delegated task node:delegated-task:abc (评审 #7) in child thread "
+                "thread:delegated-task:abc [completed]:\n评审员推测并发写入可能丢数据",
+                "2026-12-17T10:01:00+08:00",
+            ),
+            _event(
+                "assistant",
+                "实测复现：macOS WKWebView 输入法回车时 keyCode 为 229，已加判断解决",
+                "2026-12-17T10:02:00+08:00",
+            ),
+        ],
+    )
+    plan = _plan(data, memory, [_source(s1, cwd=repo)])
+    prompt = build_batch_prompt(plan, 0)
+    assert "[S1#2 AGENT" in prompt and "〔T3 子任务回执，不是用户原话〕" in prompt
+    lesson = {"action": "add", "kind": "lesson", "project": "R1"}
+    settle_batch(
+        plan,
+        0,
+        _reply(
+            ["评审与修复"],
+            [
+                {**lesson, "refs": ["S1#2"], "new_text": "并发写入可能丢数据", "reason": "推测"},
+                {
+                    **lesson,
+                    "refs": ["S1#2", "S1#3"],
+                    "new_text": "现象：中文输入法回车误提交；原因：WKWebView 组字时 keyCode 为 229；"
+                    "避免方法：先判断 229；适用范围：macOS 托盘输入框",
+                    "reason": "实测复现并解决",
+                },
+            ],
+        ),
+    )
+    res = finish(plan, now=WHEN)
+    content = (repo / "docs" / "lessons.md").read_text(encoding="utf-8")
+    assert "keyCode 为 229" in content
+    assert "丢数据" not in content
+    rec = _run_record(data, res)
+    assert [u["reject_reason"] for u in rec["unapplied"]] == ["只引用了不是用户原话的转述块"]
+
+
+def test_lesson_sources_accept_names_written_against_chinese_text() -> None:
+    from agentnave.dream_repo_lessons import lesson_sources
+
+    texts = [
+        "看#683的改动，见PR 684，合并PR#685；分支t3/x修复了，详见 https://github.com/o/r/pull/686/files"
+    ]
+    labels, problem = lesson_sources(["#683", "PR 684", "#685"], texts)
+    assert problem is None and labels == ["PR #683", "PR #684", "PR #685"]
+    labels, problem = lesson_sources(["t3/x", "https://github.com/o/r/pull/686/files"], texts)
+    assert problem is None and labels == ["分支 t3/x", "PR #686"]
