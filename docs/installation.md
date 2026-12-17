@@ -15,7 +15,7 @@ model options, waiting, cancellation, and session continuation. Neither installs
 sets the calling Agent's planning, review, or retry workflow. Hosts without Skill support can
 use MCP alone, but must supply their own calling guidance.
 
-**Paired release:** `v1.20.3` contains the runtime source, `agentnave-manager` Skill and all nine
+**Paired release:** `v1.21.0` contains the runtime source, `agentnave-manager` Skill and all nine
 CLI reference files. Install both components from this tag.
 
 ## Local macOS builds
@@ -91,7 +91,7 @@ not inspect process ancestry to disable tools; host identification remains best-
 
 Current AgentNave source supports Windows, macOS, and Linux. Install `uv` and Git. Set
 `AGENTNAVE_RELEASE` to a chosen published tag that supports the target platform, and use the same
-value for the Skill in step 4. The paired release for this version is `v1.20.3`, which supports
+value for the Skill in step 4. The paired release for this version is `v1.21.0`, which supports
 Windows, macOS, and Linux.
 
 Inspect the current installation before running an install command:
@@ -138,8 +138,7 @@ The tray App reads `AGENTNAVE_DATA_DIR` from its own environment and uses `~/.ag
 variable is not set there. Launched from Finder it does not inherit shell variables; to use another
 directory set in the shell, run the executable inside the App from a terminal.
 
-高级编排的工位选择保存在同一数据根的 `orchestration.json`（默认
-`~/.agentnave/orchestration.json`）；CLI 可用模型与员工确认保存在 `members.json`，评审槽位
+高级编排的工位表保存在同一数据根的 `seats.json`（默认 `~/.agentnave/seats.json`），决策模型保存在 `decision-model.json`；`orchestration.json` 只保存编排模式等设置。CLI 可用模型与员工确认保存在 `members.json`，评审槽位
 保存在 `review-slots.json`（旧版 `review.json` 只在新文件不存在时只读推导，见 ADR-0140）。App 的「设置 → 编排与工位」负责保存编排配置，并按已接入的 boss
 更新其全局规则中的 AgentNave 块。修改后用 `list_members.orchestration` 核对当前宿主的
 有效档位和工位；直接改 JSON 不会替 App 更新宿主规则。
@@ -668,7 +667,7 @@ Invalid `version`, `max_running` or `account_concurrency` makes calls fail with 
 cleanup until fixed. Invalid `history_retention_days` only disables history cleanup and logs a
 service warning; calls still work. Orphan resource cleanup and expiration of empty pending
 handovers after 90 days run independently of the history retention setting. For hand-written
-`members.json`, `orchestration.json`, `review-slots.json` and `permissions.json` on a headless host
+`seats.json`, `decision-model.json`, `members.json`, `orchestration.json`, `review-slots.json` and `permissions.json` on a headless host
 without the App, see [linux-headless.md](linux-headless.md).
 
 ## Upgrade, repair, and rollback
@@ -697,6 +696,19 @@ Updating the runtime alone does not update the Skill.
 Use this paired procedure for repair and rollback too. Host registrations retain the stable
 launcher path. Recheck configuration and restart after changes. There is no cross-host
 transaction or automatic host configuration update.
+
+### Upgrading to v1.21.0
+
+v1.21.0 merges the AgentNave seats into `seats.json`, moves the decision model into
+`decision-model.json`, and changes dreaming and memory pages. From v1.20.3, update in the App or
+replace it and reconnect each host's MCP. After the first start the AgentNave seat table is empty,
+so configure seat models again; the T3 Code seat table is kept, with its legacy specialist groups
+converted to custom seats. `agentnave.db` stays at schema v6, `mail.db` at v1 and `bots.json` at
+v3. The dream state file `dreams/general-state.json` moves from v1 to v2 on the first new dream,
+and older builds cannot read it afterwards. `agentnave-manager` and `agentnave-review` changed; a
+manual installation reinstalls the runtime from `@v1.21.0` and replaces both Skill folders. From
+v1.19.1 or older, follow the v1.20.1 section below first, then update or install directly to
+`@v1.21.0`. See the [v1.21.0 release notes](releases/v1.21.0.md) for the full steps.
 
 ### Upgrading to v1.20.3
 

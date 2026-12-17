@@ -1,3 +1,3 @@
 """AgentNave public package."""
 
-__version__ = "1.20.3"
+__version__ = "1.21.0"
