@@ -336,6 +336,45 @@ test("the panel's quota strip shows each CLI's tightest pooled share left and re
   assert.deepEqual(posts, ["/app/usage/quota/refresh"]);
 });
 
+test("the panel's quota strip skips accounts without a subscription and keeps a failed look's last answer", async () => {
+  const { h, document, elements } = dom();
+  const answers = [];
+  const AN = {
+    h, L: (zh) => zh, href: (path) => path, cliName: (p) => ({ claude: "Claude Code", codex: "Codex" })[p] || p,
+    hostTile: (p) => h(`span.avatar.${p}`), isHidden: () => false, onVisibility() {},
+    load: (path) => new Promise((resolve) => answers.push({ path, resolve })),
+    post: () => new Promise(() => {}),
+  };
+  const context = vm.createContext({ AN, document, Date, Intl, setTimeout: () => 0, clearTimeout() {} });
+  vm.runInContext(source("quota-format.js"), context);
+  vm.runInContext(source("panel-quota.js"), context);
+  answers[0].resolve({ accounts: [
+    { provider: "claude", account: "default", label: null, error: "这个账号没有订阅额度", unsupported: true, running: false, groups: [] },
+    { provider: "codex", account: "default", label: null, error: "查询超时", running: false, groups: [{ name: null, windows: [
+      { minutes: 300, used_percent: 40, resets_at: null },
+    ] }] },
+  ] });
+  await flush(); await flush();
+  const items = elements.get("quota-items").children;
+  assert.equal(items.length, 1, "no mark for an account without a subscription");
+  assert.equal(text(items[0]), "|60|%");
+  assert.equal(items[0].getAttribute("data-tone"), "ok");
+  assert.equal(items[0].getAttribute("title"), "Codex：5 小时剩余 60%（显示上次结果：查询超时）");
+
+  // Only accounts without a subscription: no strip.
+  const { h: h2, document: document2, elements: elements2 } = dom();
+  const again = [];
+  const context2 = vm.createContext({ AN: { ...AN, h: h2, hostTile: (p) => h2(`span.avatar.${p}`), load: (path) => new Promise((resolve) => again.push({ path, resolve })) }, document: document2, Date, Intl, setTimeout: () => 0, clearTimeout() {} });
+  vm.runInContext(source("quota-format.js"), context2);
+  vm.runInContext(source("panel-quota.js"), context2);
+  again[0].resolve({ accounts: [
+    { provider: "claude", account: "default", label: null, error: "这个账号没有订阅额度", unsupported: true, running: false, groups: [] },
+  ] });
+  await flush(); await flush();
+  assert.equal(elements2.get("quota").hidden, true);
+  assert.equal(elements2.get("quota-items").children.length, 0);
+});
+
 // ---------------------------------------------------------------- decision-model strip
 test("the panel's decision strip shows only in decision mode, the newest two things the decision model did, a new one sliding in below", async () => {
   const { h: rawH, document, elements } = dom();

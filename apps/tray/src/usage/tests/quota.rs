@@ -497,3 +497,185 @@ fn a_claude_model_window_without_its_model_name_is_left_out() {
         ]})]
     );
 }
+
+#[test]
+fn claude_reads_the_newer_usage_windows_and_their_model_scoped_ones() {
+    let reply = json!({"subtype": "success", "response": {
+        "rate_limits_available": true,
+        "rate_limits": {
+            "five_hour": {"utilization": 41.5, "resets_at": RESET},
+            "seven_day": {"utilization": 12, "resets_at": null},
+            "model_scoped": [
+                {"display_name": "Opus", "utilization": 100, "resets_at": RESET},
+                {"display_name": "", "utilization": 3, "resets_at": RESET},
+                {"display_name": "Sonnet", "utilization": null, "resets_at": RESET},
+            ],
+            "extra_usage": {"is_enabled": true, "utilization": 80},
+        },
+    }});
+    assert_eq!(
+        quota::claude_groups(&reply).unwrap(),
+        vec![json!({"name": null, "windows": [
+            {"minutes": 300, "model": null, "used_percent": 41.5, "resets_at": RESET_MS},
+            {"minutes": 10080, "model": null, "used_percent": 12.0, "resets_at": null},
+            {"minutes": 10080, "model": "Opus", "used_percent": 100.0, "resets_at": RESET_MS},
+        ]})]
+    );
+}
+
+#[test]
+fn claude_tells_no_subscription_apart_from_a_failed_answer() {
+    let none = json!({"subtype": "success", "response": {"rate_limits_available": false}});
+    assert_eq!(
+        quota::claude_groups(&none).unwrap_err(),
+        quota::NO_SUBSCRIPTION
+    );
+    // Available, but nothing readable: a failure, which keeps the last answer.
+    let empty = json!({"subtype": "success", "response": {"rate_limits_available": true}});
+    let groups = quota::claude_groups(&empty).unwrap();
+    assert_eq!(quota::with_windows(groups).unwrap_err(), "CLI 没有给出额度");
+}
+
+#[test]
+fn codex_falls_back_on_the_plan_for_window_lengths_and_reads_the_individual_limit() {
+    let at = 1_796_503_428_i64;
+    let reply = |plan: &str| {
+        json!({"id": 2, "result": {"rateLimits": {
+            "limitId": "codex", "planType": plan,
+            "primary": {"usedPercent": 10, "resetsAt": at},
+            "secondary": {"usedPercent": 20, "resetsAt": at},
+            "individualLimit": {"remainingPercent": 35, "resetsAt": at},
+        }}})
+    };
+    let ms = at * 1000;
+    assert_eq!(
+        quota::codex_groups(&reply("plus")).unwrap(),
+        vec![json!({"name": null, "windows": [
+            {"minutes": 300, "model": null, "used_percent": 10.0, "resets_at": ms},
+            {"minutes": 10080, "model": null, "used_percent": 20.0, "resets_at": ms},
+            {"minutes": 43200, "model": null, "used_percent": 65.0, "resets_at": ms},
+        ]})]
+    );
+    let free = quota::codex_groups(&reply("free")).unwrap();
+    assert_eq!(free[0]["windows"][0]["minutes"], 43200);
+    assert_eq!(free[0]["windows"][1]["minutes"], 10080);
+    let go = quota::codex_groups(&reply("go")).unwrap();
+    assert_eq!(go[0]["windows"][0]["minutes"], 43200);
+}
+
+fn entry(groups: Vec<serde_json::Value>, at: i64) -> quota::Entry {
+    quota::Entry {
+        checked_at: at,
+        answered_at: at,
+        groups,
+        ..quota::Entry::default()
+    }
+}
+
+#[test]
+fn a_failed_look_keeps_the_last_answer_and_its_time() {
+    let now = RESET_MS - 60_000;
+    let groups = vec![json!({"name": null, "windows": [
+        {"minutes": 300, "model": null, "used_percent": 40.0, "resets_at": RESET_MS},
+        {"minutes": 10080, "model": null, "used_percent": 30.0, "resets_at": now - 1},
+    ]})];
+    let before = entry(groups, now - 600_000);
+    let after = quota::settle(&before, Err("查询超时".to_owned()), now);
+    assert_eq!(after.checked_at, now);
+    assert_eq!(after.answered_at, now - 600_000);
+    assert_eq!(after.error.as_deref(), Some("查询超时"));
+    assert!(!after.unsupported);
+    // The window whose reset has passed no longer says anything and goes.
+    assert_eq!(
+        after.groups,
+        vec![json!({"name": null, "windows": [
+            {"minutes": 300, "model": null, "used_percent": 40.0, "resets_at": RESET_MS},
+        ]})]
+    );
+    // The snapshot keeps the kept answer, at the time it was answered.
+    let document = quota::snapshot([(
+        "claude",
+        "default",
+        after.answered_at,
+        after.groups.as_slice(),
+    )]);
+    assert_eq!(document["accounts"][0]["checked_at"], now - 600_000);
+
+    // Nothing to keep: a plain failure.
+    let empty = quota::settle(&quota::Entry::default(), Err("查询超时".to_owned()), now);
+    assert_eq!((empty.answered_at, empty.groups.len()), (0, 0));
+    // No subscription keeps nothing, and says so apart.
+    let none = quota::settle(&before, Err(quota::NO_SUBSCRIPTION.to_owned()), now);
+    assert!(none.unsupported && none.groups.is_empty() && none.answered_at == 0);
+    // An answer replaces everything.
+    let fresh = vec![json!({"name": null, "windows": [{"minutes": 300}]})];
+    let answered = quota::settle(&after, Ok(fresh.clone()), now + 1);
+    assert_eq!(answered, entry(fresh, now + 1));
+}
+
+#[test]
+fn the_cache_starts_from_the_last_snapshot() {
+    let now = RESET_MS - 60_000;
+    let claude = vec![json!({"name": null, "windows": [
+        {"minutes": 300, "model": null, "used_percent": 100.0, "resets_at": RESET_MS},
+        {"minutes": 10080, "model": null, "used_percent": 50.0, "resets_at": now - 1},
+    ]})];
+    let codex = vec![
+        json!({"name": null, "windows": [
+            {"minutes": 300, "model": null, "used_percent": 5.0, "resets_at": RESET_MS},
+        ]}),
+        json!({"name": "GPT Fast", "windows": [
+            {"minutes": 300, "model": null, "used_percent": 7.0, "resets_at": RESET_MS},
+        ]}),
+    ];
+    let expired = vec![json!({"name": null, "windows": [
+        {"minutes": 300, "model": null, "used_percent": 100.0, "resets_at": now - 1},
+    ]})];
+    let document = quota::snapshot([
+        ("claude", "work", now - 120_000, claude.as_slice()),
+        ("codex", "default", now + 5_000, codex.as_slice()),
+        ("grok", "default", now - 1, expired.as_slice()),
+    ]);
+    let warmed = quota::warmed(&document, now);
+    assert_eq!(
+        warmed.keys().collect::<Vec<_>>(),
+        vec!["claude:work", "codex:default"],
+        "an account whose every window has reset is not kept"
+    );
+    assert_eq!(
+        warmed["claude:work"],
+        entry(
+            vec![json!({"name": null, "windows": [
+                {"minutes": 300, "model": null, "used_percent": 100.0, "resets_at": RESET_MS},
+            ]})],
+            now - 120_000
+        )
+    );
+    // The Codex limit's name is its model only in the snapshot; a time ahead is taken as now.
+    assert_eq!(warmed["codex:default"], entry(codex.clone(), now));
+    // Written back, it is the same snapshot.
+    let again = quota::snapshot([(
+        "codex",
+        "default",
+        now,
+        warmed["codex:default"].groups.as_slice(),
+    )]);
+    assert_eq!(
+        again["accounts"][0]["groups"],
+        document["accounts"][1]["groups"]
+    );
+    assert!(quota::warmed(&json!({"version": 2, "accounts": []}), now).is_empty());
+    assert!(quota::warmed(&json!({"accounts": "x"}), now).is_empty());
+}
+
+#[test]
+fn a_preview_build_never_reads_the_data_roots_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    let groups = vec![json!({"name": null, "windows": [{"minutes": 300, "used_percent": 1.0}]})];
+    let document = quota::snapshot([("codex", "default", 5, groups.as_slice())]);
+    quota::write_snapshot(root.path(), &document).unwrap();
+    assert_eq!(quota::load_snapshot(root.path(), false), Some(document));
+    assert_eq!(quota::load_snapshot(root.path(), true), None);
+    let missing = tempfile::tempdir().unwrap();
+    assert_eq!(quota::load_snapshot(missing.path(), false), None);
+}

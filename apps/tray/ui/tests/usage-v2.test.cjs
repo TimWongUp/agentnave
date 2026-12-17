@@ -437,6 +437,51 @@ test("quota rows pool each CLI's accounts per window, with pace, next reset, per
   assert.ok(app.posts.includes("/app/usage/quota/refresh"));
 });
 
+test("quota failures stay quiet: kept bars over a failed look, muted notes, and no subscription left out", async () => {
+  const app = mountUsage({ quota: true });
+  const now = Date.now();
+  app.requests.find(r => r.path === "/app/usage/quota").resolve({ accounts: [
+    // A failed look that kept its last answer still draws its bars, marked only in muted text.
+    { provider: "codex", account: "default", label: null, running: false, error: "查询超时", unsupported: false, groups: [{ name: null, windows: [
+      { minutes: 300, model: null, used_percent: 25, resets_at: null },
+    ] }] },
+    // No history and a failed look: a quiet note.
+    { provider: "antigravity", account: "default", label: null, running: false, error: "无法启动 CLI", unsupported: false, groups: [] },
+    // No subscription quota at all: nothing, not even an empty section.
+    { provider: "claude", account: "default", label: null, running: false, error: "这个账号没有订阅额度", unsupported: true, groups: [] },
+  ] });
+  await flush(); await flush();
+  const root = app.elements.get("u-quota");
+  const pools = app.find(".u-q-pool", root);
+  assert.deepEqual(pools.map(p => p.getAttribute("data-p")), ["codex", "antigravity"]);
+  assert.equal(app.find(".u-q-card", pools[0]).length, 1, "the kept window is still drawn");
+  const [stale] = app.find(".u-q-stale", pools[0]);
+  assert.equal(stale.textContent, "显示上次结果");
+  assert.equal(stale.getAttribute("title"), "查询超时");
+  assert.equal(app.find(".u-q-note", pools[0]).length, 0);
+  assert.equal(text(pools[1]), "Antigravity|无法启动 CLI");
+  assert.equal(app.find(".error", root).length, 0, "no failure is styled as an error");
+});
+
+test("a page with only accounts without a subscription shows no quota at all", async () => {
+  const app = mountUsage({ quota: true });
+  app.requests.find(r => r.path === "/app/usage/quota").resolve({ accounts: [
+    { provider: "claude", account: "default", label: null, running: false, error: "这个账号没有订阅额度", unsupported: true, groups: [] },
+  ] });
+  await flush(); await flush();
+  const root = app.elements.get("u-quota");
+  assert.equal(root.hidden, true);
+  assert.equal(app.find(".u-q-pool", root).length, 0);
+});
+
+test("the quota section never paints a failure red", () => {
+  const css = source("usage.css");
+  const rules = css.match(/[^{}]*\.u-q-(?:note|stale)[^{}]*\{[^}]*\}/g) || [];
+  assert.ok(rules.length >= 2);
+  for (const rule of rules) assert.equal(/var\(--bad\)/.test(rule), false, rule);
+  assert.equal(/u-q-note\.error/.test(css + source("usage-quota.js")), false);
+});
+
 test("each quota group's windows are windows of their own", async () => {
   const app = mountUsage({ quota: true });
   const w = (minutes, used) => ({ minutes, model: null, used_percent: used, resets_at: null });

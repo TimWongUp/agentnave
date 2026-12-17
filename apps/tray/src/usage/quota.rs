@@ -1,14 +1,16 @@
 //! Subscription quota as each CLI's own read-only query reports it, or for Grok the billing read
 //! its CLI makes with the sign-in it keeps (ADR-0145). The answers go to the page that asked and
 //! to the data root's `quota.json`, which the service reads to skip spent accounts (ADR-0150):
-//! only each period's estimated quota is kept (see `period`), never the log.
+//! only each period's estimated quota is kept (see `period`), never the log. A failed look keeps
+//! the account's last answer, and the tray starts from the snapshot it wrote last, so the page does
+//! not blank out on a slow or failed query; this follows T3 Code's (MIT) handling, no code copied.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -36,15 +38,25 @@ pub(super) struct Target {
     pub spends: Vec<PathBuf>,
 }
 
-#[derive(Clone, Default)]
-struct Entry {
-    checked_at: i64,
-    running: bool,
-    groups: Vec<Value>,
-    error: Option<String>,
+/// One account's looks: `checked_at` is the last look, answered or not; `groups` are the last
+/// answer, from `answered_at`, kept through failed looks; `error` is why the last look failed.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub(super) struct Entry {
+    pub checked_at: i64,
+    pub answered_at: i64,
+    pub running: bool,
+    pub groups: Vec<Value>,
+    pub error: Option<String>,
+    /// The account has no subscription quota at all: nothing to show, nothing to keep.
+    pub unsupported: bool,
 }
 
+/// What Claude says of an account without a subscription (an API key, say).
+pub(super) const NO_SUBSCRIPTION: &str = "这个账号没有订阅额度";
+
 static CACHE: Mutex<BTreeMap<String, Entry>> = Mutex::new(BTreeMap::new());
+/// Whether the cache has started from the last snapshot yet.
+static WARMED: AtomicBool = AtomicBool::new(false);
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -131,6 +143,13 @@ pub(super) fn report(force: bool) -> Value {
     let targets = targets();
     let now = now_ms();
     let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
+    if !WARMED.swap(true, Ordering::SeqCst)
+        && let Some(document) = load_snapshot(&crate::data_files::data_root(), crate::PREVIEW)
+    {
+        for (name, entry) in warmed(&document, now) {
+            cache.entry(name).or_insert(entry);
+        }
+    }
     cache.retain(|name, _| targets.iter().any(|target| key(target) == *name));
     let accounts: Vec<Value> = targets
         .iter()
@@ -147,18 +166,7 @@ pub(super) fn report(force: bool) -> Value {
                     let Some(entry) = cache.get_mut(&key(&target)) else {
                         return;
                     };
-                    *entry = match answer {
-                        Ok(groups) => Entry {
-                            checked_at: now_ms(),
-                            groups,
-                            ..Entry::default()
-                        },
-                        Err(error) => Entry {
-                            checked_at: now_ms(),
-                            error: Some(error),
-                            ..Entry::default()
-                        },
-                    };
+                    *entry = settle(entry, answer, now_ms());
                     let pending = snapshot_of(&cache);
                     drop(cache);
                     save_snapshot(pending);
@@ -180,13 +188,134 @@ pub(super) fn report(force: bool) -> Value {
                     .as_deref()
                     .and_then(masked),
                 "checked_at": (entry.checked_at > 0).then_some(entry.checked_at),
+                "answered_at": (entry.answered_at > 0).then_some(entry.answered_at),
                 "running": entry.running,
                 "groups": entry.groups,
                 "error": entry.error,
+                "unsupported": entry.unsupported,
             })
         })
         .collect();
     json!({ "accounts": accounts })
+}
+
+/// The entry after a look: an answer replaces everything; an account without a subscription keeps
+/// nothing; any other failure keeps the last answer's windows still running, with its own time,
+/// beside the reason, so the page keeps its bars and the snapshot is not emptied by a failure.
+pub(super) fn settle(previous: &Entry, answer: Result<Vec<Value>, String>, now: i64) -> Entry {
+    match answer {
+        Ok(groups) => Entry {
+            checked_at: now,
+            answered_at: now,
+            groups,
+            ..Entry::default()
+        },
+        Err(error) if error == NO_SUBSCRIPTION => Entry {
+            checked_at: now,
+            error: Some(error),
+            unsupported: true,
+            ..Entry::default()
+        },
+        Err(error) => {
+            let groups = current(&previous.groups, now);
+            Entry {
+                checked_at: now,
+                answered_at: if groups.is_empty() {
+                    0
+                } else {
+                    previous.answered_at
+                },
+                groups,
+                error: Some(error),
+                ..Entry::default()
+            }
+        }
+    }
+}
+
+/// The groups without the windows whose reset has passed, which no longer say what is left; none
+/// when no window is left at all.
+fn current(groups: &[Value], now: i64) -> Vec<Value> {
+    let kept: Vec<Value> = groups
+        .iter()
+        .map(|group| {
+            let mut group = group.clone();
+            if let Some(windows) = group["windows"].as_array_mut() {
+                windows.retain(|window| window["resets_at"].as_i64().is_none_or(|at| at > now));
+            }
+            group
+        })
+        .collect();
+    with_windows(kept).unwrap_or_default()
+}
+
+/// The snapshot as it stands in the data root, for the cache to start from. A preview build never
+/// reads the data root's snapshot, as it never writes it.
+pub(super) fn load_snapshot(root: &Path, preview: bool) -> Option<Value> {
+    if preview {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(root.join(SNAPSHOT)).ok()?).ok()
+}
+
+/// The cache entries a snapshot gives back: each account's windows still running, answered when
+/// the snapshot says, so they are looked at again once that answer is old. A Codex limit's windows
+/// carry the limit's name as their model only in the snapshot, and lose it here again. Periods are
+/// not in the snapshot; the next look adds them.
+pub(super) fn warmed(document: &Value, now: i64) -> BTreeMap<String, Entry> {
+    if document["version"] != 1 {
+        return BTreeMap::new();
+    }
+    let accounts = document["accounts"].as_array().into_iter().flatten();
+    accounts
+        .filter_map(|item| {
+            let provider = item["provider"].as_str().filter(|p| !p.is_empty())?;
+            let account = match &item["account"] {
+                Value::Null => "default",
+                Value::String(account) if !account.is_empty() => account,
+                _ => return None,
+            };
+            let answered_at = item["checked_at"].as_i64().filter(|at| *at > 0)?.min(now);
+            let groups: Vec<Value> = item["groups"]
+                .as_array()?
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let name = item["name"].as_str();
+                    let windows: Vec<Value> = item["windows"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|w| {
+                            let model = w["model"].as_str();
+                            let model = model.filter(|m| {
+                                !(provider == "codex" && index > 0 && Some(*m) == name)
+                            });
+                            window(
+                                w["minutes"].as_i64()?,
+                                model,
+                                w["used_percent"].as_f64()?,
+                                w["resets_at"].as_i64(),
+                            )
+                        })
+                        .collect();
+                    group(name, windows)
+                })
+                .collect();
+            let groups = current(&groups, now);
+            (!groups.is_empty()).then(|| {
+                (
+                    format!("{provider}:{account}"),
+                    Entry {
+                        checked_at: answered_at,
+                        answered_at,
+                        groups,
+                        ..Entry::default()
+                    },
+                )
+            })
+        })
+        .collect()
 }
 
 /// The address as the page shows it: its first two characters and its domain, so two accounts
@@ -211,11 +340,7 @@ impl Drop for Settled {
         let Some(entry) = cache.get_mut(&self.0) else {
             return;
         };
-        *entry = Entry {
-            checked_at: now_ms(),
-            error: Some("查询出错".to_owned()),
-            ..Entry::default()
-        };
+        *entry = settle(entry, Err("查询出错".to_owned()), now_ms());
         let pending = snapshot_of(&cache);
         drop(cache);
         save_snapshot(pending);
@@ -227,14 +352,15 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// The newest generation written, held while writing so an older snapshot never lands last.
 static WRITTEN: Mutex<u64> = Mutex::new(0);
 
-/// Every account's latest answer, numbered; built under the cache lock, written after it.
+/// Every account's latest answer, numbered; built under the cache lock, written after it. An
+/// answer kept through a failed look stays, with the time it was answered.
 fn snapshot_of(cache: &BTreeMap<String, Entry>) -> (u64, Value) {
     let answered = cache.iter().filter_map(|(name, entry)| {
         let (provider, account) = name.split_once(':')?;
-        (entry.error.is_none() && entry.checked_at > 0 && !entry.groups.is_empty()).then_some((
+        (entry.answered_at > 0 && !entry.groups.is_empty()).then_some((
             provider,
             account,
-            entry.checked_at,
+            entry.answered_at,
             entry.groups.as_slice(),
         ))
     });
@@ -461,35 +587,69 @@ fn claude(program: &Path, dir: Option<&Path>) -> Result<Vec<Value>, String> {
     claude_groups(&reply)
 }
 
+/// Claude's `get_usage`, as T3 Code reads it: `five_hour`, `seven_day` and each `model_scoped`
+/// window with its `utilization` (already 0-100), or the older `limits` list. No subscription at
+/// all is told apart from an answer without windows.
 pub(super) fn claude_groups(reply: &Value) -> Result<Vec<Value>, String> {
     if reply["subtype"] != "success" {
         return Err("CLI 没有给出额度".to_owned());
     }
     let usage = &reply["response"];
-    if usage["rate_limits_available"] != true {
-        return Err("这个账号没有订阅额度".to_owned());
+    if usage["rate_limits_available"] == false {
+        return Err(NO_SUBSCRIPTION.to_owned());
     }
-    let windows = usage["rate_limits"]["limits"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|limit| {
-            let minutes = match limit["kind"].as_str()? {
-                "session" => SESSION_MINUTES,
-                "weekly_all" | "weekly_scoped" => WEEK_MINUTES,
-                _ => return None,
-            };
-            let model = limit["scope"]["model"]["display_name"].as_str();
-            // A model's own window that names no model cannot stand for the whole account.
-            if limit["kind"] == "weekly_scoped" && model.is_none() {
-                return None;
-            }
-            let used = limit["percent_precise"]
-                .as_f64()
-                .or_else(|| limit["percent"].as_f64())?;
-            window(minutes, model, used, rfc3339(&limit["resets_at"]))
-        })
-        .collect();
+    let limits = &usage["rate_limits"];
+    let named = [("five_hour", SESSION_MINUTES), ("seven_day", WEEK_MINUTES)];
+    let newer = named.iter().any(|(name, _)| limits[*name].is_object())
+        || limits["model_scoped"].is_array();
+    let windows: Vec<Value> = if newer {
+        let scoped = limits["model_scoped"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                Some((
+                    WEEK_MINUTES,
+                    Some(item["display_name"].as_str().filter(|m| !m.is_empty())?),
+                    item,
+                ))
+            });
+        named
+            .iter()
+            .map(|(name, minutes)| (*minutes, None, &limits[*name]))
+            .chain(scoped)
+            .filter_map(|(minutes, model, item)| {
+                window(
+                    minutes,
+                    model,
+                    item["utilization"].as_f64()?,
+                    rfc3339(&item["resets_at"]),
+                )
+            })
+            .collect()
+    } else {
+        limits["limits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|limit| {
+                let minutes = match limit["kind"].as_str()? {
+                    "session" => SESSION_MINUTES,
+                    "weekly_all" | "weekly_scoped" => WEEK_MINUTES,
+                    _ => return None,
+                };
+                let model = limit["scope"]["model"]["display_name"].as_str();
+                // A model's own window that names no model cannot stand for the whole account.
+                if limit["kind"] == "weekly_scoped" && model.is_none() {
+                    return None;
+                }
+                let used = limit["percent_precise"]
+                    .as_f64()
+                    .or_else(|| limit["percent"].as_f64())?;
+                window(minutes, model, used, rfc3339(&limit["resets_at"]))
+            })
+            .collect()
+    };
     Ok(vec![group(None, windows)])
 }
 
@@ -513,6 +673,9 @@ fn codex(program: &Path) -> Result<Vec<Value>, String> {
     codex_groups(&reply)
 }
 
+/// Each limit's windows. As T3 Code reads them, `primary` and `secondary` are positions: without
+/// `windowDurationMins`, `primary` is the 5-hour window (30 days on the Free and Go plans) and
+/// `secondary` the weekly one; an `individualLimit` is a monthly credit limit given as what is left.
 pub(super) fn codex_groups(reply: &Value) -> Result<Vec<Value>, String> {
     let result = &reply["result"];
     if !result.is_object() {
@@ -528,21 +691,42 @@ pub(super) fn codex_groups(reply: &Value) -> Result<Vec<Value>, String> {
     Ok(limits
         .into_iter()
         .map(|limit| {
-            let windows = ["primary", "secondary"]
+            let plan = limit["planType"]
+                .as_str()
+                .or_else(|| main["planType"].as_str());
+            let first = if matches!(plan, Some("free" | "go")) {
+                MONTH_MINUTES
+            } else {
+                SESSION_MINUTES
+            };
+            let seconds = |value: &Value| {
+                value
+                    .as_i64()
+                    .filter(|seconds| *seconds > 0)
+                    .and_then(|seconds| seconds.checked_mul(1000))
+            };
+            let mut windows: Vec<Value> = [("primary", first), ("secondary", WEEK_MINUTES)]
                 .iter()
-                .filter_map(|name| {
+                .filter_map(|(name, fallback)| {
                     let item = &limit[*name];
-                    let at = item["resetsAt"]
-                        .as_i64()
-                        .and_then(|seconds| seconds.checked_mul(1000));
+                    let minutes = item["windowDurationMins"].as_i64().unwrap_or(*fallback);
                     window(
-                        item["windowDurationMins"].as_i64()?,
+                        minutes,
                         None,
                         item["usedPercent"].as_f64()?,
-                        at,
+                        seconds(&item["resetsAt"]),
                     )
                 })
                 .collect();
+            let individual = &limit["individualLimit"];
+            if let Some(left) = individual["remainingPercent"].as_f64() {
+                windows.extend(window(
+                    MONTH_MINUTES,
+                    None,
+                    100.0 - left,
+                    seconds(&individual["resetsAt"]),
+                ));
+            }
             group(limit["limitName"].as_str(), windows)
         })
         .collect())
