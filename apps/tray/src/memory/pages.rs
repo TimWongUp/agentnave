@@ -74,10 +74,14 @@ pub(crate) fn describe(root: &Path, name: &str, description: &str) -> Result<(),
     let path = on_demand_page(root, name)?;
     let text = fs::read_to_string(&path).map_err(|error| format!("无法读取 {name}：{error}"))?;
     let next = with_description(&text, &description);
-    if next != text {
-        l0::write_bytes_atomic(&path, next.as_bytes())?;
+    if next == text {
+        return Ok(());
     }
-    Ok(())
+    // The dream service and Obsidian write without our lock: never replace a newer body.
+    if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+        return Err(format!("{name} 刚被修改，请重试"));
+    }
+    l0::write_bytes_atomic(&path, next.as_bytes())
 }
 
 /// Delete an on-demand page that holds nothing but frontmatter and has no subpage folder. The
@@ -88,7 +92,14 @@ pub(crate) fn delete(root: &Path, name: &str) -> Result<(), String> {
         return Err(problem);
     }
     let path = root.join(name);
-    let parked = root.join(format!(".{name}.deleting"));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let parked = root.join(format!(".{name}.{stamp}.deleting"));
+    // `rename` replaces an existing target on Unix: never park over an earlier leftover.
+    if fs::symlink_metadata(&parked).is_ok() {
+        return Err(format!("无法删除 {name}：暂存名已被占用，请重试"));
+    }
     fs::rename(&path, &parked).map_err(|error| format!("无法删除 {name}：{error}"))?;
     if is_empty_page(&parked) {
         return fs::remove_file(&parked).map_err(|error| format!("无法删除 {name}：{error}"));
@@ -140,15 +151,12 @@ fn ensure_root(root: &Path) -> Result<(), String> {
 
 /// An existing on-demand page directly under `root`, named exactly as the page list shows it.
 fn on_demand_page(root: &Path, name: &str) -> Result<PathBuf, String> {
-    if FIXED_FILES.contains(&name) {
+    // Case-insensitive file systems resolve `Profile.md` to the resident page.
+    if l0::is_fixed_name(name) {
         return Err("常驻页不能在这里修改或删除".into());
     }
-    if name.starts_with('.')
-        || !name.ends_with(".md")
-        || name
-            .chars()
-            .any(|c| c.is_control() || c == '/' || c == '\\')
-    {
+    // The same rules as a new page, so no drive prefix (`C:foo.md`) or separator gets through.
+    if !name.ends_with(".md") || new_page_name(name).ok().as_deref() != Some(name) {
         return Err("页面名不合法".into());
     }
     ensure_root(root)?;
@@ -408,8 +416,37 @@ mod tests {
         assert!(delete(root, "parent.md").is_err());
         delete(root, "empty.md").unwrap();
         assert!(!root.join("empty.md").exists());
-        assert!(!root.join(".empty.md.deleting").exists());
+        assert!(
+            fs::read_dir(root)
+                .unwrap()
+                .flatten()
+                .all(|item| !item.file_name().to_string_lossy().ends_with(".deleting"))
+        );
         assert!(root.join("full.md").exists());
+    }
+
+    #[test]
+    fn resident_aliases_and_drive_prefixes_are_never_edited_or_deleted() {
+        let dir = root_with(&[
+            ("profile.md", "---\ndescription: 身份\n---\n"),
+            ("a.md", "---\n---\n"),
+            ("b.md", "---\n---\n"),
+        ]);
+        let root = dir.path();
+        for name in ["Profile.md", "PREFERENCES.md", "C:a.md", "a.md/", " a.md"] {
+            assert!(describe(root, name, "改").is_err(), "{name}");
+            assert!(delete(root, name).is_err(), "{name}");
+        }
+        assert!(
+            fs::read_to_string(root.join("profile.md"))
+                .unwrap()
+                .contains("身份")
+        );
+        assert!(
+            l0::collect_index(root)
+                .iter()
+                .all(|(name, _)| !l0::is_fixed_name(name))
+        );
     }
 
     #[test]
