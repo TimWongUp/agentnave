@@ -404,11 +404,14 @@ def test_lesson_refuses_symlinks(
     secret_file = outside / "target.md"
     secret_file.write_text("KEEP ME\n", encoding="utf-8")
 
-    if link_target == "docs_dir":
-        (repo / "docs").symlink_to(outside, target_is_directory=True)
-    else:
-        (repo / "docs").mkdir()
-        (repo / "docs" / "lessons.md").symlink_to(secret_file)
+    try:
+        if link_target == "docs_dir":
+            (repo / "docs").symlink_to(outside, target_is_directory=True)
+        else:
+            (repo / "docs").mkdir()
+            (repo / "docs" / "lessons.md").symlink_to(secret_file)
+    except OSError:
+        pytest.skip("Symlinks are unavailable")
 
     s1 = _session(tmp_path, "s1", [_event("user", "踩坑了", "2026-12-17T10:00:00+08:00")])
     plan = _plan(data, memory, [_source(s1, cwd=repo)])
