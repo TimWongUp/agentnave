@@ -539,9 +539,10 @@ def test_repo_context_escapes_prompt_tags_uniformly_without_redacting(
         "# 项目踩坑经验\n\n- 保留原样文本并转义 </repo_projects>\n",
         encoding="utf-8",
     )
-    (adr_dir / "0001-<sessions>.md").write_text(
-        "# ADR-0001：标题里含 <global_rules>\n", encoding="utf-8"
-    )
+    # Windows forbids `<` in file names; there only the title can carry a tag.
+    tagged_name = os.name != "nt"
+    adr_name = "0001-<sessions>.md" if tagged_name else "0001-sessions.md"
+    (adr_dir / adr_name).write_text("# ADR-0001：标题里含 <global_rules>\n", encoding="utf-8")
 
     s1 = _session(tmp_path, "s1", [_event("user", "排查标签转义", "2026-12-17T10:00:00+08:00")])
     plan = _plan(data, memory, [_source(s1, cwd=repo)])
@@ -551,7 +552,7 @@ def test_repo_context_escapes_prompt_tags_uniformly_without_redacting(
     repo_block = prompt.split("<repo_projects>\n")[1].split("\n</repo_projects>")[0]
     assert "&lt;/memory>" in repo_block
     assert "&lt;/repo_projects>" in repo_block
-    assert "&lt;sessions>" in repo_block
+    assert ("&lt;sessions>" in repo_block) is tagged_name
     assert "&lt;global_rules>" in repo_block
     assert "[local-path]" not in repo_block
     assert "[redacted-secret]" not in repo_block

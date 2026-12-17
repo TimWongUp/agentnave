@@ -460,17 +460,17 @@ def _disabled(text: str) -> bool:
     """An on-demand page the user switched off in the tray (`disabled: true` in frontmatter).
 
     Matches the tray parser: optional leading UTF-8 BOM, unindented `---` on the first line,
-    an unindented closing `---` or `...` (trailing spaces/tabs ignored), and an unindented,
-    case-sensitive `disabled: true` line between them. Without a closing delimiter, the text
+    an unindented closing `---` or `...` (trailing whitespace, CR included, ignored), and an
+    unindented, case-sensitive `disabled: true` line between them. Without a closing delimiter, the text
     has no frontmatter and is not disabled.
     """
     body = text.removeprefix("\ufeff")
-    lines = [line.removesuffix("\r") for line in body.split("\n")]
-    if not lines or lines[0].rstrip(" \t") != "---":
+    lines = body.split("\n")
+    if lines[0].rstrip() != "---":
         return False
     found_disabled = False
     for line in lines[1:]:
-        trimmed = line.rstrip(" \t")
+        trimmed = line.rstrip()
         if trimmed in ("---", "..."):
             return found_disabled
         if trimmed == "disabled: true":

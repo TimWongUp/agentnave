@@ -1804,7 +1804,7 @@ def test_disabled_frontmatter_strict_rules_and_bom(
 ) -> None:
     from agentnave.general_dream import page_sizes
 
-    (memory / "life.md").write_text(content, encoding="utf-8")
+    (memory / "life.md").write_bytes(content.encode())
     visible = {p.path for p in page_sizes(memory)}
     assert ("life.md" not in visible) is expected
 
