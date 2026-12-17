@@ -72,8 +72,11 @@ pub(crate) fn saved_apps(data_root: &Path) -> Value {
 }
 
 /// Seed the default on-demand pages when `memory_root` holds no `.md` at all (resident pages
-/// included), so pages the user deleted or turned off never come back. Only the default root is created when missing: a chosen root that is absent
-/// (an unmounted volume, say) is left alone.
+/// included): while any page is left, pages the user deleted or turned off do not come back, but
+/// a root emptied of every page is seeded again on the next start or root change. Each page is
+/// created only where nothing is (never truncated or written through a link). Only the default
+/// root is created when missing: a chosen root that is absent (an unmounted volume, say) is left
+/// alone.
 pub(crate) fn seed_default_pages(memory_root: &Path, home: &Path) {
     seed_default_pages_with(memory_root, home, crate::PREVIEW);
 }
@@ -93,26 +96,42 @@ pub(crate) fn seed_default_pages_with(memory_root: &Path, home: &Path, preview: 
     }
     for (name, description) in DEFAULT_PAGES {
         let path = memory_root.join(name);
-        if fs::symlink_metadata(&path).is_ok() {
-            continue;
-        }
         let text = format!("---\ndescription: \"{description}\"\n---\n");
-        if let Err(error) = fs::write(&path, text) {
-            eprintln!("无法创建默认记忆页 {}：{error}", path.display());
+        match pages::write_new_page(&path, &text) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                eprintln!("无法创建默认记忆页 {}：{error}", path.display());
+            }
+            _ => {}
         }
     }
 }
 
-/// Any `.md` entry right in `root`, whatever its case or kind; an unreadable root counts as full.
+/// Any `.md` entry right in `root`, whatever its case or kind; a root or entry that cannot be
+/// read counts as one, so nothing is seeded over pages the tray could not see.
 fn has_markdown(root: &Path) -> bool {
-    fs::read_dir(root).map_or(true, |items| {
-        items.flatten().any(|item| {
-            item.file_name()
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .ends_with(".md")
-        })
-    })
+    has_markdown_in(fs::read_dir(root))
+}
+
+fn has_markdown_in(
+    items: std::io::Result<impl Iterator<Item = std::io::Result<fs::DirEntry>>>,
+) -> bool {
+    let Ok(items) = items else {
+        return true;
+    };
+    for item in items {
+        let Ok(item) = item else {
+            return true;
+        };
+        if item
+            .file_name()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".md")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The L0 block for the current memory root, computed afresh (ADR-0152 §2).

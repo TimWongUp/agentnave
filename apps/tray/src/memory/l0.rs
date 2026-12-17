@@ -106,16 +106,33 @@ pub(crate) struct OnDemandPage {
     pub disabled: bool,
 }
 
-/// Whether `raw` has a top-level `disabled: true` line in its frontmatter.
-pub(crate) fn is_disabled(raw: &str) -> bool {
-    let normalized = normalize_newlines(raw);
-    let mut lines = normalized.split('\n');
-    if lines.next().is_none_or(|first| first.trim() != "---") {
-        return false;
+/// Where a page's frontmatter ends, read the same way by the tray's reader and writer: `lines`
+/// is the page split on `\n` (BOM already gone). The first line is `---`, and the frontmatter runs
+/// up to the first unindented `---` or `...` (trailing spaces allowed). Without that closing line
+/// there is no frontmatter at all. Indented markers inside a block scalar never close it.
+pub(crate) fn frontmatter_close<S: AsRef<str>>(lines: &[S]) -> Option<usize> {
+    if lines.first()?.as_ref().trim_end() != "---" {
+        return None;
     }
     lines
-        .take_while(|line| !matches!(line.trim(), "---" | "..."))
-        .any(|line| line.trim_end() == DISABLED_LINE)
+        .iter()
+        .skip(1)
+        .position(|line| matches!(line.as_ref().trim_end(), "---" | "..."))
+        .map(|at| at + 1)
+}
+
+/// A frontmatter line that turns the page off: exactly `disabled: true`, unindented, with only
+/// trailing spaces after it.
+pub(crate) fn is_disabled_line(line: &str) -> bool {
+    line.trim_end() == DISABLED_LINE
+}
+
+/// Whether `raw` has a top-level `disabled: true` line in its frontmatter.
+pub(crate) fn is_disabled(raw: &str) -> bool {
+    let body = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let lines: Vec<&str> = body.split('\n').collect();
+    frontmatter_close(&lines)
+        .is_some_and(|close| lines[1..close].iter().any(|l| is_disabled_line(l)))
 }
 
 /// Every on-demand page, turned off or not: each `.md` right in `memory_root` except the fixed L0
@@ -214,6 +231,12 @@ pub(crate) fn generate(memory_root: &Path) -> String {
 }
 
 pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    persist_staged(stage_bytes(path, bytes)?, path)
+}
+
+/// `bytes` written in full and flushed to disk in a temporary file beside `path`, ready for
+/// [`persist_staged`]; dropping it instead removes it.
+pub(crate) fn stage_bytes(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
     let parent = path.parent().ok_or("路径无父目录")?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)
         .map_err(|error| format!("无法创建 {} 临时文件：{error}", path.display()))?;
@@ -227,6 +250,11 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String
     tmp.write_all(bytes)
         .and_then(|_| tmp.as_file().sync_all())
         .map_err(|error| format!("无法写入 {}：{error}", path.display()))?;
+    Ok(tmp)
+}
+
+/// Replace `path` with a file from [`stage_bytes`] in one rename.
+pub(crate) fn persist_staged(tmp: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
     tmp.persist(path)
         .map_err(|error| format!("无法替换 {}：{error}", path.display()))?;
     Ok(())

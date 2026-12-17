@@ -3,7 +3,7 @@
 //! Resident pages are listed read-only. Renames are not offered. Callers hold `sync_lock`.
 
 use super::l0::{self, FIXED_FILES};
-use crate::bots::store::{plain_dir, plain_file};
+use crate::bots::store::{plain_dir, plain_entry, plain_file};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
@@ -53,6 +53,17 @@ pub(crate) fn create(root: &Path, name: &str, description: &str) -> Result<Strin
     {
         return Err(format!("已有同名页面：{file}"));
     }
+    let text = format!("---\n{}\n---\n", description_line(&description));
+    write_new_page(&root.join(&file), &text).map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("已有同名页面：{file}"),
+        _ => format!("无法创建 {file}：{error}"),
+    })?;
+    Ok(file)
+}
+
+/// Create `path` holding `text`, failing with `AlreadyExists` on anything already there (a
+/// dangling link included), so nothing is truncated or written through a link.
+pub(crate) fn write_new_page(path: &Path, text: &str) -> std::io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -60,23 +71,16 @@ pub(crate) fn create(root: &Path, name: &str, description: &str) -> Result<Strin
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let path = root.join(&file);
-    let mut handle = options.open(&path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::AlreadyExists => format!("已有同名页面：{file}"),
-        _ => format!("无法创建 {file}：{error}"),
-    })?;
-    let text = format!("---\n{}\n---\n", description_line(&description));
+    let mut handle = options.open(path)?;
     handle
         .write_all(text.as_bytes())
         .and_then(|_| handle.sync_all())
-        .map_err(|error| format!("无法写入 {file}：{error}"))?;
-    Ok(file)
 }
 
 /// Replace the `description` of an on-demand page, keeping the rest of the file as it is.
 pub(crate) fn describe(root: &Path, name: &str, description: &str) -> Result<(), String> {
     let description = clean_description(description)?;
-    rewrite(root, name, |text| with_description(text, &description))
+    rewrite(root, name, |text| Ok(with_description(text, &description)))
 }
 
 /// Turn an on-demand page off (a `disabled: true` frontmatter line) or back on (that line gone).
@@ -84,18 +88,26 @@ pub(crate) fn set_disabled(root: &Path, name: &str, disabled: bool) -> Result<()
     rewrite(root, name, |text| with_disabled(text, disabled))
 }
 
-fn rewrite(root: &Path, name: &str, change: impl Fn(&str) -> String) -> Result<(), String> {
+fn rewrite(
+    root: &Path,
+    name: &str,
+    change: impl Fn(&str) -> Result<String, String>,
+) -> Result<(), String> {
     let path = on_demand_page(root, name)?;
     let text = fs::read_to_string(&path).map_err(|error| format!("无法读取 {name}：{error}"))?;
-    let next = change(&text);
+    let next = change(&text).map_err(|error| format!("{name}：{error}"))?;
     if next == text {
         return Ok(());
     }
-    // The dream service and Obsidian write without our lock: never replace a newer body.
-    if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+    // The new text is written and flushed first, so the page is compared again right before the
+    // rename: a page that changed meanwhile is kept and the temporary file dropped. The dream
+    // service and Obsidian write without the tray's lock, so a write landing between that last
+    // read and the rename can still be lost; the window is only that short.
+    let staged = l0::stage_bytes(&path, next.as_bytes())?;
+    if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
         return Err(format!("{name} 刚被修改，请重试"));
     }
-    l0::write_bytes_atomic(&path, next.as_bytes())
+    l0::persist_staged(staged, &path)
 }
 
 /// Move an on-demand page and its subpage folder (if any) to the system trash, the folder first
@@ -110,8 +122,19 @@ pub(crate) fn delete_with(
     trash: impl Fn(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     let path = on_demand_page(root, name)?;
-    let folder = root.join(&name[..name.len() - ".md".len()]);
-    let had_folder = plain_dir(&folder);
+    let stem = &name[..name.len() - ".md".len()];
+    let folder = root.join(stem);
+    // Only a plain folder is moved with its page: a link or junction could point anywhere.
+    let had_folder = match fs::symlink_metadata(&folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(format!("无法读取子页目录 {stem}/：{error}，没有删除")),
+        Ok(meta) if meta.is_dir() && plain_entry(&meta) => true,
+        Ok(_) => {
+            return Err(format!(
+                "{stem}/ 不是普通目录（可能是符号链接或目录联接），没有删除"
+            ));
+        }
+    };
     if had_folder {
         trash(&folder).map_err(|error| format!("无法把 {name} 的子页目录移到废纸篓：{error}"))?;
     }
@@ -304,48 +327,56 @@ pub(crate) fn with_description(text: &str, description: &str) -> String {
     format!("{bom}{}", lines.join("\n"))
 }
 
-/// `text` with its top-level frontmatter `disabled: true` line added (just before the closing
-/// `---`, or in a new frontmatter) or removed. Line endings and every other line are kept.
-pub(crate) fn with_disabled(text: &str, disabled: bool) -> String {
+/// `text` turned off (one `disabled: true` frontmatter line) or on (every unindented `disabled:`
+/// line gone). An unindented `disabled:` key already there is rewritten in place rather than given
+/// a twin; one whose value runs over several lines is refused, not guessed at. A frontmatter is
+/// found as [`l0::frontmatter_close`] finds it, else a new one is put in front. Line endings and
+/// every other line are kept.
+pub(crate) fn with_disabled(text: &str, disabled: bool) -> Result<String, String> {
+    if l0::is_disabled(text) == disabled {
+        return Ok(text.to_owned());
+    }
     let (bom, body) = match text.strip_prefix('\u{feff}') {
         Some(rest) => ("\u{feff}", rest),
         None => ("", text),
     };
     let mut lines: Vec<&str> = body.split('\n').collect();
-    let close = (lines[0].trim() == "---")
-        .then(|| {
-            lines[1..]
-                .iter()
-                .position(|l| matches!(l.trim(), "---" | "..."))
-                .map(|at| at + 1)
-        })
-        .flatten();
-    let find = |hit: fn(&str) -> bool| close.and_then(|close| (1..close).find(|&i| hit(lines[i])));
-    let exact = find(|l| l.trim_end() == l0::DISABLED_LINE);
-    // Another top-level `disabled:` value is rewritten rather than given a twin key.
-    let key = exact.or_else(|| find(|l| l.starts_with("disabled:")));
-    let is_on = exact.is_some();
-    let cr = |l: &str| if l.ends_with('\r') { "\r" } else { "" };
-    match (disabled, close, key) {
-        _ if disabled == is_on => text.to_owned(),
-        (false, _, Some(at)) => {
-            lines.remove(at);
-            format!("{bom}{}", lines.join("\n"))
-        }
-        (true, Some(close), key) => {
-            let line = format!("{}{}", l0::DISABLED_LINE, cr(lines[key.unwrap_or(0)]));
-            let mut lines: Vec<String> = lines.into_iter().map(str::to_owned).collect();
-            match key {
-                Some(at) => lines[at] = line,
-                None => lines.insert(close, line),
-            }
-            format!("{bom}{}", lines.join("\n"))
-        }
-        _ => {
-            let nl = if body.contains("\r\n") { "\r\n" } else { "\n" };
-            format!("{bom}---{nl}{}{nl}---{nl}{body}", l0::DISABLED_LINE)
+    let Some(close) = l0::frontmatter_close(&lines) else {
+        // `is_disabled` is false here, so this only turns a page off.
+        let nl = if body.contains("\r\n") { "\r\n" } else { "\n" };
+        return Ok(format!(
+            "{bom}---{nl}{}{nl}---{nl}{body}",
+            l0::DISABLED_LINE
+        ));
+    };
+    let keys: Vec<usize> = (1..close)
+        .filter(|&i| lines[i].starts_with("disabled:"))
+        .collect();
+    let indented = |l: &str| l.starts_with([' ', '\t']);
+    for &at in &keys {
+        let next = lines[at + 1..close].iter().find(|l| !l.trim().is_empty());
+        if next.is_some_and(|l| indented(l)) {
+            return Err("frontmatter 里的 disabled 值占了多行，请先在编辑器里改成一行".into());
         }
     }
+    let cr = |l: &str| if l.ends_with('\r') { "\r" } else { "" };
+    let line = format!(
+        "{}{}",
+        l0::DISABLED_LINE,
+        cr(lines[keys.first().copied().unwrap_or(0)])
+    );
+    let mut kept: Vec<String> = Vec::with_capacity(lines.len() + 1);
+    for (i, l) in lines.drain(..).enumerate() {
+        if i == close && disabled && keys.is_empty() {
+            kept.push(line.clone());
+        }
+        match keys.first() {
+            Some(&first) if disabled && i == first => kept.push(line.clone()),
+            _ if keys.contains(&i) => {}
+            _ => kept.push(l.to_owned()),
+        }
+    }
+    Ok(format!("{bom}{}", kept.join("\n")))
 }
 
 #[cfg(test)]
@@ -500,18 +531,158 @@ mod tests {
             ("\u{feff}---\n---\n", "\u{feff}---\ndisabled: true\n---\n"),
         ];
         for (on, off) in cases {
-            assert_eq!(with_disabled(on, true), off, "{on:?}");
-            assert_eq!(with_disabled(off, true), off, "{off:?}");
+            assert_eq!(with_disabled(on, true).unwrap(), off, "{on:?}");
+            assert_eq!(with_disabled(off, true).unwrap(), off, "{off:?}");
             assert!(l0::is_disabled(off), "{off:?}");
         }
         for (on, off) in &cases[..2] {
-            assert_eq!(with_disabled(off, false), *on, "{off:?}");
-            assert_eq!(with_disabled(on, false), *on, "{on:?}");
+            assert_eq!(with_disabled(off, false).unwrap(), *on, "{off:?}");
+            assert_eq!(with_disabled(on, false).unwrap(), *on, "{on:?}");
             assert!(!l0::is_disabled(on), "{on:?}");
         }
         // Only a top-level line in the frontmatter counts.
         assert!(!l0::is_disabled("---\nx:\n  disabled: true\n---\n"));
         assert!(!l0::is_disabled("---\n---\ndisabled: true\n"));
+    }
+
+    #[test]
+    fn reader_and_writer_find_the_same_frontmatter_and_disabled_line() {
+        // (page, turned off?) as the reader sees it.
+        let cases = [
+            ("---\ndisabled: true\n---\n", true),
+            ("---  \r\ndisabled: true \t\r\n...\r\n", true),
+            ("\u{feff}---\ndisabled: true\n---\n", true),
+            // No closing line: no frontmatter at all.
+            ("---\ndisabled: true\n正文\n", false),
+            ("---\ndisabled: true\n  ---\n", false),
+            // Indented, other case, other value, or past the frontmatter: not off.
+            ("---\nx: |\n  disabled: true\n---\n", false),
+            ("---\nDisabled: true\ndisabled: True\n---\n", false),
+            ("---\ndisabled: yes\n---\n", false),
+            ("---\n---\ndisabled: true\n", false),
+            (" ---\ndisabled: true\n---\n", false),
+            // An indented `---` inside a block scalar does not close the frontmatter.
+            ("---\nnote: |\n  a\n  ---\ndisabled: true\n---\n", true),
+        ];
+        for (page, off) in cases {
+            assert_eq!(l0::is_disabled(page), off, "{page:?}");
+            // Whatever the reader says, the writer can flip it both ways.
+            let flipped = with_disabled(page, !off).unwrap();
+            assert_eq!(l0::is_disabled(&flipped), !off, "{page:?} -> {flipped:?}");
+            let back = with_disabled(&flipped, off).unwrap();
+            assert_eq!(l0::is_disabled(&back), off, "{flipped:?} -> {back:?}");
+        }
+        // The new line goes before the real closing line, never inside a block scalar.
+        assert_eq!(
+            with_disabled("---\nnote: |\n  a\n  ---\n  b\n---\n正文\n", true).unwrap(),
+            "---\nnote: |\n  a\n  ---\n  b\ndisabled: true\n---\n正文\n"
+        );
+        // An unclosed `---` start gets a frontmatter of its own in front.
+        assert_eq!(
+            with_disabled("---\n正文\n", true).unwrap(),
+            "---\ndisabled: true\n---\n---\n正文\n"
+        );
+    }
+
+    #[test]
+    fn turning_a_page_on_drops_every_disabled_key_and_refuses_multiline_values() {
+        assert_eq!(
+            with_disabled(
+                "---\ndisabled: false\ndescription: x\ndisabled: true\ndisabled:\n---\n",
+                false
+            )
+            .unwrap(),
+            "---\ndescription: x\n---\n"
+        );
+        // Turning off rewrites the first key and drops its twins.
+        assert_eq!(
+            with_disabled("---\ndisabled: no\nx: 1\ndisabled: false\n---\n", true).unwrap(),
+            "---\ndisabled: true\nx: 1\n---\n"
+        );
+        for page in [
+            "---\ndisabled: true\ndisabled: |\n  多行\n---\n",
+            "---\ndisabled: true\ndisabled:\n\n  - a\n---\n",
+        ] {
+            let error = with_disabled(page, false).unwrap_err();
+            assert!(error.contains("多行"), "{error}");
+        }
+        let error = with_disabled("---\ndisabled: >\n  x\n---\n", true).unwrap_err();
+        assert!(error.contains("多行"), "{error}");
+        // The refusal reaches the tray as is and leaves the page alone.
+        let text = "---\ndisabled: true\ndisabled: |\n  多行\n---\n";
+        let dir = root_with(&[("odd.md", text)]);
+        let error = set_disabled(dir.path(), "odd.md", false).unwrap_err();
+        assert!(
+            error.starts_with("odd.md：") && error.contains("多行"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(dir.path().join("odd.md")).unwrap(), text);
+    }
+
+    #[test]
+    fn a_page_changed_before_the_rename_is_kept_and_the_staged_copy_dropped() {
+        let dir = root_with(&[("work.md", "---\n---\n- 旧\n")]);
+        let root = dir.path();
+        let error = rewrite(root, "work.md", |text| {
+            // Another writer lands after the tray read the page.
+            fs::write(root.join("work.md"), "---\n---\n- 别人写的\n").unwrap();
+            Ok(format!("{text}- 新\n"))
+        })
+        .unwrap_err();
+        assert!(error.contains("刚被修改"), "{error}");
+        assert_eq!(
+            fs::read_to_string(root.join("work.md")).unwrap(),
+            "---\n---\n- 别人写的\n"
+        );
+        let left: Vec<_> = fs::read_dir(root).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "the temporary file is removed");
+    }
+
+    #[test]
+    fn delete_refuses_a_subpage_path_that_is_not_a_plain_folder() {
+        let dir = root_with(&[("solo.md", "x\n"), ("filed.md", "x\n")]);
+        let root = dir.path();
+        let trashed = std::cell::RefCell::new(Vec::new());
+        let record = |path: &Path| {
+            trashed.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        };
+        // No folder: only the page moves.
+        delete_with(root, "solo.md", record).unwrap();
+        assert_eq!(*trashed.borrow(), [root.join("solo.md")]);
+        // A file where the folder would be: nothing moves.
+        fs::write(root.join("filed"), "not a folder").unwrap();
+        let error = delete_with(root, "filed.md", record).unwrap_err();
+        assert!(error.contains("不是普通目录"), "{error}");
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            fs::write(root.join("linked.md"), "x\n").unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.join("linked")).unwrap();
+            let error = delete_with(root, "linked.md", record).unwrap_err();
+            assert!(error.contains("不是普通目录"), "{error}");
+        }
+        assert_eq!(trashed.borrow().len(), 1);
+    }
+
+    #[test]
+    fn new_pages_never_replace_or_follow_what_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("kept.md"), "原文\n").unwrap();
+        let error = write_new_page(&root.join("kept.md"), "新\n").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(root.join("kept.md")).unwrap(), "原文\n");
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let target = outside.path().join("target.md");
+            std::os::unix::fs::symlink(&target, root.join("dangling.md")).unwrap();
+            assert!(write_new_page(&root.join("dangling.md"), "新\n").is_err());
+            assert!(!target.exists());
+        }
+        write_new_page(&root.join("fresh.md"), "新\n").unwrap();
+        assert_eq!(fs::read_to_string(root.join("fresh.md")).unwrap(), "新\n");
     }
 
     #[test]

@@ -187,6 +187,10 @@ fn default_pages_are_seeded_only_into_a_root_without_any_page() {
     write_file(&default.join("profile.md"), "- [stated] 我\n");
     seed_default_pages_with(&default, &home, false);
     assert!(l0::collect_index(&default).is_empty());
+    // A root left with no `.md` at all is seeded again.
+    fs::remove_file(default.join("profile.md")).unwrap();
+    seed_default_pages_with(&default, &home, false);
+    assert_eq!(l0::collect_index(&default).len(), 6);
 
     // A root with only subpage folders and no page at all is seeded.
     let own = base.join("own");
@@ -214,6 +218,19 @@ fn default_pages_are_seeded_only_into_a_root_without_any_page() {
     fs::create_dir_all(&preview_custom).unwrap();
     seed_default_pages_with(&preview_custom, &home, true);
     assert!(l0::collect_index(&preview_custom).is_empty());
+}
+
+#[test]
+fn a_root_entry_that_cannot_be_read_stops_the_seeding() {
+    let unreadable: std::io::Result<std::vec::IntoIter<std::io::Result<fs::DirEntry>>> =
+        Ok(vec![Err(std::io::Error::other("坏条目"))].into_iter());
+    assert!(has_markdown_in(unreadable));
+    let empty: std::io::Result<std::vec::IntoIter<std::io::Result<fs::DirEntry>>> =
+        Ok(Vec::new().into_iter());
+    assert!(!has_markdown_in(empty));
+    let missing: std::io::Result<std::vec::IntoIter<std::io::Result<fs::DirEntry>>> =
+        Err(std::io::Error::other("读不了"));
+    assert!(has_markdown_in(missing));
 }
 
 #[test]
