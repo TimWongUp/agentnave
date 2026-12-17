@@ -18,7 +18,10 @@ pub(crate) fn request(
         ("GET", "/app/memory/pages") => get_pages(data_root, host_state),
         (
             "POST",
-            "/app/memory/pages/create" | "/app/memory/pages/describe" | "/app/memory/pages/delete",
+            "/app/memory/pages/create"
+            | "/app/memory/pages/describe"
+            | "/app/memory/pages/disable"
+            | "/app/memory/pages/delete",
         ) => with_payload(action, body, |payload| {
             edit_page(data_root, host_state, path, &payload)
         }),
@@ -30,7 +33,10 @@ pub(crate) fn request(
         }
         (
             _,
-            "/app/memory/pages/create" | "/app/memory/pages/describe" | "/app/memory/pages/delete",
+            "/app/memory/pages/create"
+            | "/app/memory/pages/describe"
+            | "/app/memory/pages/disable"
+            | "/app/memory/pages/delete",
         ) => Response::error(405, "此路由只接受 POST"),
         (_, "/app/memory/relocate") => Response::error(405, "此路由只接受 POST"),
         _ => Response::not_found(),
@@ -95,8 +101,8 @@ fn get_pages(data_root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
     Response::json(&json!({ "pages": super::pages::list(&root) }))
 }
 
-/// Add a page, edit a page's description or delete an empty page, then refresh the memory blocks
-/// so every Agent sees the new index at once.
+/// Add a page, edit a page's description, turn a page off or on, or move a page to the trash,
+/// then refresh the memory blocks so every Agent sees the new index at once.
 fn edit_page(
     data_root: &Path,
     host_state: &Mutex<Option<Hosts>>,
@@ -121,6 +127,12 @@ fn edit_page(
             "/app/memory/pages/describe" => {
                 super::pages::describe(&root, name, description).map(|()| name.to_owned())
             }
+            "/app/memory/pages/disable" => match payload["disabled"].as_bool() {
+                Some(disabled) => {
+                    super::pages::set_disabled(&root, name, disabled).map(|()| name.to_owned())
+                }
+                None => Err("缺少 disabled 开关值".into()),
+            },
             _ => super::pages::delete(&root, name).map(|()| name.to_owned()),
         }
     };

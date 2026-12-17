@@ -7,6 +7,7 @@
   let pages = null; // GET /app/memory/pages rows; null until loaded or when it failed
   const pageDraft = { name: "", description: "" };
   const descDrafts = new Map(); // page name -> description being edited
+  let confirmDelete = null; // page name whose move to the trash is being confirmed
   let busy = false;
   let loadSeq = 0;
   let permsOpen = false; // redraws replace the fold, so remember whether it was opened
@@ -176,10 +177,13 @@
     pages = await load("/app/memory/pages").then((res) => (Array.isArray(res?.pages) ? res.pages : null)).catch(() => null);
   }
 
-  // Add a page, edit a description or delete an empty page; the tray refreshes every Agent's
-  // memory index right after.
-  async function editPage(route, payload, done) {
+  // Add a page, edit a description, turn a page off or on, or move it to the trash; the tray
+  // refreshes every Agent's memory index right after. Focus goes back to the control that was
+  // used once the busy (disabled) redraw is over.
+  async function editPage(route, payload, done, focusKey = null) {
     if (busy || !memoryData || memoryData.error) return;
+    const activeKey = typeof document !== "undefined" ? document.activeElement?.dataset?.focusKey : null;
+    pendingFocusKey = focusKey || activeKey || null;
     busy = true;
     render();
     try {
@@ -227,32 +231,93 @@
     return input;
   }
 
+  // A description is one line, but too long for its box: it shows in full, wrapped, while
+  // focused and folds back to one line after.
+  function descField(focusKey, value, label, disabled, onInput, onCommit) {
+    const field = h("textarea.memory-page-input.memory-page-desc-field", {
+      rows: "1", placeholder: label, "aria-label": label, maxlength: "200",
+      spellcheck: "false", autocomplete: "off", disabled, "data-focus-key": focusKey,
+    }, value);
+    const fit = () => {
+      field.rows = 1;
+      while (field.scrollHeight > field.clientHeight && field.rows < 8) field.rows += 1;
+    };
+    field.addEventListener("focus", fit);
+    field.addEventListener("blur", () => { field.rows = 1; field.scrollTop = 0; });
+    field.addEventListener("input", (e) => {
+      const flat = e.target.value.replace(/[\r\n]+/g, " ");
+      if (flat !== e.target.value) e.target.value = flat;
+      onInput(flat);
+      fit();
+    });
+    field.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault?.();
+      onCommit();
+    });
+    return field;
+  }
+
+  const pageStem = (name) => name.replace(/\.md$/, "");
+
   function renderPageRow(page, disabled) {
     const name = typeof page.name === "string" ? page.name : "";
-    const label = h("span.s-label.memory-page-name", { title: name }, name);
+    const stem = pageStem(name);
     if (page.fixed) {
-      return h("div.s-row.is-compact", { "data-page": name }, label,
+      return h("div.s-row.is-compact", { "data-page": name }, h("span.s-label.memory-page-name", { title: name }, stem),
         h("span.s-muted.memory-page-desc", {}, L("常驻页", "Resident page")));
     }
     const description = descDrafts.get(name) ?? (page.description || "");
-    const input = textInput(`page/${name}/description`, description, L("说明", "Description"), disabled,
+    const input = descField(`page/${name}/description`, description, L("说明", "Description"), disabled,
       (value) => descDrafts.set(name, value), () => saveDescription(name));
-    input.setAttribute("aria-label", L(`${name} 的说明`, `${name} description`));
+    input.setAttribute("aria-label", L(`${stem} 的说明`, `${stem} description`));
     input.addEventListener("change", () => saveDescription(name));
-    const remove = page.deletable ? h("button.memory-page-remove", {
+    const off = Boolean(page.disabled);
+    const toggleKey = `page/${name}/enabled`;
+    const toggle = h("input.switch-input", {
+      type: "checkbox", role: "switch", checked: !off, disabled, "data-focus-key": toggleKey,
+      "aria-label": L(`启用 ${stem}`, `Use ${stem}`),
+    });
+    toggle.addEventListener("change", () => void editPage("disable", { name, disabled: !off }, null, toggleKey));
+    const remove = h("button.memory-page-remove", {
       type: "button", disabled, "data-focus-key": `page/${name}/remove`,
-      "aria-label": L(`删除${name}`, `Delete ${name}`),
-    }, L("删除", "Delete")) : null;
-    remove?.addEventListener("click", () => void editPage("delete", { name }));
-    return h("div.s-row.is-compact", { "data-page": name }, label,
-      h("div.s-control.memory-page-control", {}, input, remove));
+      "aria-label": L(`删除 ${stem}`, `Delete ${stem}`),
+    }, L("删除", "Delete"));
+    remove.addEventListener("click", () => {
+      confirmDelete = name;
+      render();
+      focusByKey(`page/${name}/keep`);
+    });
+    // Not the shared `.is-off`: that dims the switch and Delete as if they were unavailable.
+    const row = h(`div.s-row.is-compact${off ? ".is-page-off" : ""}`, { "data-page": name },
+      h("span.s-label.memory-page-name", { title: name }, stem,
+        off ? h("span.memory-page-off", {}, L("已停用", "Off")) : null),
+      h("div.s-control.memory-page-control", {}, input, toggle, remove));
+    return confirmDelete === name ? [row, renderDeleteConfirm(name, stem, disabled)] : row;
+  }
+
+  function renderDeleteConfirm(name, stem, disabled) {
+    const keep = h("button", { type: "button", disabled, "data-focus-key": `page/${name}/keep` }, L("取消", "Cancel"));
+    keep.addEventListener("click", () => {
+      confirmDelete = null;
+      render();
+      focusByKey(`page/${name}/remove`);
+    });
+    const go = h("button.danger", { type: "button", disabled, "data-focus-key": `page/${name}/confirm` }, L("移到废纸篓", "Move to Trash"));
+    go.addEventListener("click", () => void editPage("delete", { name }, () => { confirmDelete = null; }));
+    return h("div.disable-confirm", { role: "group", "aria-label": L(`确认删除 ${stem}`, `Confirm deleting ${stem}`) },
+      h("p", {},
+        h("strong", {}, L(`删除 ${stem}？`, `Delete ${stem}?`)),
+        L(`${name} 会连同子页目录 ${stem}/（如有）一起移到废纸篓，可从废纸篓找回。`,
+          `${name} and its subpage folder ${stem}/ (if any) move to the Trash, where you can restore them.`)),
+      h("div.btn-group", {}, keep, go));
   }
 
   function renderAddRow(disabled) {
-    const nameInput = textInput("page/new/name", pageDraft.name, L("页面名", "Page name"), disabled,
+    const nameInput = textInput("page/new/name", pageDraft.name, L("页面名，eg：reading", "Page name, e.g. reading"), disabled,
       (value) => { pageDraft.name = value; }, addPage);
     nameInput.setAttribute("maxlength", "64");
-    const descInput = textInput("page/new/description", pageDraft.description, L("说明", "Description"), disabled,
+    const descInput = descField("page/new/description", pageDraft.description, L("说明", "Description"), disabled,
       (value) => { pageDraft.description = value; }, addPage);
     const add = h("button", { type: "button", disabled, "data-focus-key": "page/new/add" }, L("添加", "Add"));
     add.addEventListener("click", addPage);
@@ -268,7 +333,7 @@
         L("页面", "Pages"),
         h("span.s-title-aside", {}, L("说明会给做梦模型看，也列在各 Agent 的记忆目录里", "Descriptions guide auto-organize and list in every Agent's memory index")),
       ),
-      h("div.s-card.memory-pages", {}, ...pages.map((page) => renderPageRow(page, disabled)), renderAddRow(disabled)),
+      h("div.s-card.memory-pages", {}, ...pages.flatMap((page) => renderPageRow(page, disabled)), renderAddRow(disabled)),
     );
   }
 
@@ -348,12 +413,15 @@
       && (!activeEl || activeEl === document?.body || root.contains?.(activeEl));
     const restoreKey = focusKey || (canRestorePending ? pendingFocusKey : null);
     if (!disabled) pendingFocusKey = null;
-    if (!disabled && restoreKey && typeof root.querySelector === "function") {
-      const esc = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-        ? CSS.escape(restoreKey)
-        : restoreKey.replace(/["\\]/g, "\\$&");
-      root.querySelector(`[data-focus-key="${esc}"]`)?.focus({ preventScroll: true });
-    }
+    if (!disabled && restoreKey) focusByKey(restoreKey);
+  }
+
+  function focusByKey(key) {
+    if (typeof root?.querySelector !== "function") return;
+    const esc = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(key)
+      : key.replace(/["\\]/g, "\\$&");
+    root.querySelector(`[data-focus-key="${esc}"]`)?.focus({ preventScroll: true });
   }
 
   async function refresh() {

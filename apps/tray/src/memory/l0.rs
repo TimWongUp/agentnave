@@ -89,9 +89,6 @@ pub(crate) fn strip_frontmatter_and_description(raw: &str) -> (Option<String>, S
     (description, sanitize_markers(&body))
 }
 
-/// Every on-demand page: each `.md` right in `memory_root` except the fixed L0 pages, skipping
-/// `.`-prefixed names, symlinks, junctions and subdirectories (subpages are listed in their own page), sorted
-/// by name, with its frontmatter `description` if any.
 /// A resident page under any letter case (case-insensitive file systems resolve them alike).
 pub(crate) fn is_fixed_name(name: &str) -> bool {
     FIXED_FILES
@@ -99,7 +96,49 @@ pub(crate) fn is_fixed_name(name: &str) -> bool {
         .any(|fixed| fixed.eq_ignore_ascii_case(name))
 }
 
-pub(crate) fn collect_index(memory_root: &Path) -> Vec<(String, Option<String>)> {
+/// The frontmatter line that turns an on-demand page off; the tray writes exactly this.
+pub(crate) const DISABLED_LINE: &str = "disabled: true";
+
+/// One on-demand page as the tray lists it.
+pub(crate) struct OnDemandPage {
+    pub name: String,
+    pub description: Option<String>,
+    pub disabled: bool,
+}
+
+/// Where a page's frontmatter ends, read the same way by the tray's reader and writer: `lines`
+/// is the page split on `\n` (BOM already gone). The first line is `---`, and the frontmatter runs
+/// up to the first unindented `---` or `...` (trailing spaces allowed). Without that closing line
+/// there is no frontmatter at all. Indented markers inside a block scalar never close it.
+pub(crate) fn frontmatter_close<S: AsRef<str>>(lines: &[S]) -> Option<usize> {
+    if lines.first()?.as_ref().trim_end() != "---" {
+        return None;
+    }
+    lines
+        .iter()
+        .skip(1)
+        .position(|line| matches!(line.as_ref().trim_end(), "---" | "..."))
+        .map(|at| at + 1)
+}
+
+/// A frontmatter line that turns the page off: exactly `disabled: true`, unindented, with only
+/// trailing spaces after it.
+pub(crate) fn is_disabled_line(line: &str) -> bool {
+    line.trim_end() == DISABLED_LINE
+}
+
+/// Whether `raw` has a top-level `disabled: true` line in its frontmatter.
+pub(crate) fn is_disabled(raw: &str) -> bool {
+    let body = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let lines: Vec<&str> = body.split('\n').collect();
+    frontmatter_close(&lines)
+        .is_some_and(|close| lines[1..close].iter().any(|l| is_disabled_line(l)))
+}
+
+/// Every on-demand page, turned off or not: each `.md` right in `memory_root` except the fixed L0
+/// pages, skipping `.`-prefixed names, symlinks, junctions and subdirectories (subpages are listed
+/// in their own page), sorted by name, with its frontmatter `description` if any.
+pub(crate) fn on_demand_pages(memory_root: &Path) -> Vec<OnDemandPage> {
     let Ok(read_dir) = fs::read_dir(memory_root) else {
         return Vec::new();
     };
@@ -118,11 +157,24 @@ pub(crate) fn collect_index(memory_root: &Path) -> Vec<(String, Option<String>)>
         }
         if let Ok(text) = fs::read_to_string(item.path()) {
             let (description, _) = strip_frontmatter_and_description(&text);
-            entries.push((sanitize_markers(&name), description));
+            entries.push(OnDemandPage {
+                name: sanitize_markers(&name),
+                description,
+                disabled: is_disabled(&text),
+            });
         }
     }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
     entries
+}
+
+/// The memory index every Agent sees: the on-demand pages that are not turned off.
+pub(crate) fn collect_index(memory_root: &Path) -> Vec<(String, Option<String>)> {
+    on_demand_pages(memory_root)
+        .into_iter()
+        .filter(|page| !page.disabled)
+        .map(|page| (page.name, page.description))
+        .collect()
 }
 
 /// Generate the full L0 text from `memory_root`, computed afresh for every rules write and page
@@ -179,6 +231,12 @@ pub(crate) fn generate(memory_root: &Path) -> String {
 }
 
 pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    persist_staged(stage_bytes(path, bytes)?, path)
+}
+
+/// `bytes` written in full and flushed to disk in a temporary file beside `path`, ready for
+/// [`persist_staged`]; dropping it instead removes it.
+pub(crate) fn stage_bytes(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
     let parent = path.parent().ok_or("路径无父目录")?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)
         .map_err(|error| format!("无法创建 {} 临时文件：{error}", path.display()))?;
@@ -192,6 +250,11 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String
     tmp.write_all(bytes)
         .and_then(|_| tmp.as_file().sync_all())
         .map_err(|error| format!("无法写入 {}：{error}", path.display()))?;
+    Ok(tmp)
+}
+
+/// Replace `path` with a file from [`stage_bytes`] in one rename.
+pub(crate) fn persist_staged(tmp: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
     tmp.persist(path)
         .map_err(|error| format!("无法替换 {}：{error}", path.display()))?;
     Ok(())

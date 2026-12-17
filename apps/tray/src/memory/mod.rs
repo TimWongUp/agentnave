@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 const DEFAULT_MEMORY_DIR: &str = ".agentnave-memory";
-/// The on-demand pages seeded into a memory root that has none yet (ADR-0152 §2).
-const DEFAULT_PAGES: [(&str, &str); 5] = [
+/// The on-demand pages seeded into a memory root that holds no page at all yet (ADR-0152 §2).
+const DEFAULT_PAGES: [(&str, &str); 6] = [
     (
         "taste.md",
         "品味：喜欢和不喜欢的具体作品、设计、风格及理由；一句话的偏好或红线写 preferences.md，对 Agent 的做事要求不记",
@@ -35,7 +35,11 @@ const DEFAULT_PAGES: [(&str, &str); 5] = [
     ),
     (
         "work.md",
-        "工作：职业、所在组织、长期项目（每项一行：名称、简介、真源、阶段）；不记项目细节、命令和决策",
+        "工作：职业、所在组织、岗位与职责；长期项目写 projects.md",
+    ),
+    (
+        "projects.md",
+        "项目：长期项目，每项一行：名称、简介、真源、阶段；不记项目细节、命令和决策，踩坑写进该仓库 docs/lessons.md",
     ),
     (
         "environment.md",
@@ -67,9 +71,12 @@ pub(crate) fn saved_apps(data_root: &Path) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-/// Seed the default on-demand pages when `memory_root` has none yet; never fills in or overwrites
-/// pages afterwards. Only the default root is created when missing: a chosen root that is absent
-/// (an unmounted volume, say) is left alone.
+/// Seed the default on-demand pages when `memory_root` holds no `.md` at all (resident pages
+/// included): while any page is left, pages the user deleted or turned off do not come back, but
+/// a root emptied of every page is seeded again on the next start or root change. Each page is
+/// created only where nothing is (never truncated or written through a link). Only the default
+/// root is created when missing: a chosen root that is absent (an unmounted volume, say) is left
+/// alone.
 pub(crate) fn seed_default_pages(memory_root: &Path, home: &Path) {
     seed_default_pages_with(memory_root, home, crate::PREVIEW);
 }
@@ -84,19 +91,47 @@ pub(crate) fn seed_default_pages_with(memory_root: &Path, home: &Path, preview: 
         eprintln!("无法创建记忆根 {}：{error}", memory_root.display());
         return;
     }
-    if !crate::bots::store::plain_dir(memory_root) || !l0::collect_index(memory_root).is_empty() {
+    if !crate::bots::store::plain_dir(memory_root) || has_markdown(memory_root) {
         return;
     }
     for (name, description) in DEFAULT_PAGES {
         let path = memory_root.join(name);
-        if fs::symlink_metadata(&path).is_ok() {
-            continue;
-        }
         let text = format!("---\ndescription: \"{description}\"\n---\n");
-        if let Err(error) = fs::write(&path, text) {
-            eprintln!("无法创建默认记忆页 {}：{error}", path.display());
+        match pages::write_new_page(&path, &text) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                eprintln!("无法创建默认记忆页 {}：{error}", path.display());
+            }
+            _ => {}
         }
     }
+}
+
+/// Any `.md` entry right in `root`, whatever its case or kind; a root or entry that cannot be
+/// read counts as one, so nothing is seeded over pages the tray could not see.
+fn has_markdown(root: &Path) -> bool {
+    has_markdown_in(fs::read_dir(root))
+}
+
+fn has_markdown_in(
+    items: std::io::Result<impl Iterator<Item = std::io::Result<fs::DirEntry>>>,
+) -> bool {
+    let Ok(items) = items else {
+        return true;
+    };
+    for item in items {
+        let Ok(item) = item else {
+            return true;
+        };
+        if item
+            .file_name()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".md")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The L0 block for the current memory root, computed afresh (ADR-0152 §2).

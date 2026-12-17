@@ -138,12 +138,12 @@ fn l0_generation_has_fixed_pages_and_a_first_level_index() {
 }
 
 #[test]
-fn default_pages_are_seeded_only_into_a_root_without_on_demand_pages() {
+fn default_pages_are_seeded_only_into_a_root_without_any_page() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let home = base.join("home");
 
-    // The default root is created and seeded with five frontmatter-only pages.
+    // The default root is created and seeded with six frontmatter-only pages.
     let default = default_root(&home);
     assert_eq!(default, home.join(".agentnave-memory"));
     seed_default_pages_with(&default, &home, false);
@@ -155,6 +155,7 @@ fn default_pages_are_seeded_only_into_a_root_without_on_demand_pages() {
             "environment.md",
             "life.md",
             "people.md",
+            "projects.md",
             "taste.md",
             "work.md"
         ]
@@ -165,7 +166,8 @@ fn default_pages_are_seeded_only_into_a_root_without_on_demand_pages() {
     );
     assert!(index.iter().all(|(_, desc)| desc.is_some()));
 
-    // Afterwards nothing is filled in or overwritten.
+    // Afterwards nothing is filled in or overwritten, even with every on-demand page deleted or
+    // turned off.
     fs::remove_file(default.join("taste.md")).unwrap();
     fs::write(default.join("work.md"), "- 改过\n").unwrap();
     seed_default_pages_with(&default, &home, false);
@@ -174,15 +176,29 @@ fn default_pages_are_seeded_only_into_a_root_without_on_demand_pages() {
         fs::read_to_string(default.join("work.md")).unwrap(),
         "- 改过\n"
     );
+    for (name, _) in l0::collect_index(&default) {
+        fs::write(default.join(name), "---\ndisabled: true\n---\n").unwrap();
+    }
+    seed_default_pages_with(&default, &home, false);
+    assert!(l0::collect_index(&default).is_empty());
+    for name in fs::read_dir(&default).unwrap().flatten().map(|e| e.path()) {
+        fs::remove_file(name).unwrap();
+    }
+    write_file(&default.join("profile.md"), "- [stated] 我\n");
+    seed_default_pages_with(&default, &home, false);
+    assert!(l0::collect_index(&default).is_empty());
+    // A root left with no `.md` at all is seeded again.
+    fs::remove_file(default.join("profile.md")).unwrap();
+    seed_default_pages_with(&default, &home, false);
+    assert_eq!(l0::collect_index(&default).len(), 6);
 
-    // A root holding only the fixed pages counts as having none.
+    // A root with only subpage folders and no page at all is seeded.
     let own = base.join("own");
-    write_file(&own.join("profile.md"), "- [stated] 我\n");
     write_file(&own.join("people/family.md"), "子页\n");
     seed_default_pages_with(&own, &home, false);
-    assert_eq!(l0::collect_index(&own).len(), 5);
+    assert_eq!(l0::collect_index(&own).len(), 6);
 
-    // A root with any on-demand page of its own gets nothing.
+    // A root with any page of its own gets nothing.
     let custom = base.join("custom");
     write_file(&custom.join("hobbies.md"), "- 爬山\n");
     seed_default_pages_with(&custom, &home, false);
@@ -202,6 +218,19 @@ fn default_pages_are_seeded_only_into_a_root_without_on_demand_pages() {
     fs::create_dir_all(&preview_custom).unwrap();
     seed_default_pages_with(&preview_custom, &home, true);
     assert!(l0::collect_index(&preview_custom).is_empty());
+}
+
+#[test]
+fn a_root_entry_that_cannot_be_read_stops_the_seeding() {
+    let unreadable: std::io::Result<std::vec::IntoIter<std::io::Result<fs::DirEntry>>> =
+        Ok(vec![Err(std::io::Error::other("坏条目"))].into_iter());
+    assert!(has_markdown_in(unreadable));
+    let empty: std::io::Result<std::vec::IntoIter<std::io::Result<fs::DirEntry>>> =
+        Ok(Vec::new().into_iter());
+    assert!(!has_markdown_in(empty));
+    let missing: std::io::Result<std::vec::IntoIter<std::io::Result<fs::DirEntry>>> =
+        Err(std::io::Error::other("读不了"));
+    assert!(has_markdown_in(missing));
 }
 
 #[test]
@@ -608,8 +637,8 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
         405
     );
 
-    // The page list adds a page, edits its description and deletes it once empty; each write
-    // refreshes the memory block in the host rules at once.
+    // The page list adds a page, edits its description, turns it off and on, and moves it to the
+    // trash with its body; each write refreshes the memory block in the host rules at once.
     let page_post = |route: &str, payload: Value| {
         reader.request(
             "POST",
@@ -621,24 +650,24 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
     let claude_rules = || fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
     let created = page_post(
         "/app/memory/pages/create",
-        json!({"name": "读书", "description": "读过的书"}),
+        json!({"name": "reading", "description": "读过的书"}),
     );
     assert_eq!(created.status, 200);
-    assert!(claude_rules().contains("- 读书.md — 读过的书"));
+    assert!(claude_rules().contains("- reading.md — 读过的书"));
     assert_eq!(
         page_post(
             "/app/memory/pages/create",
-            json!({"name": "读书.md", "description": "x"})
+            json!({"name": "reading.md", "description": "x"})
         )
         .status,
         400
     );
     let described = page_post(
         "/app/memory/pages/describe",
-        json!({"name": "读书.md", "description": "读过和想读的书"}),
+        json!({"name": "reading.md", "description": "读过和想读的书"}),
     );
     assert_eq!(described.status, 200);
-    assert!(claude_rules().contains("- 读书.md — 读过和想读的书"));
+    assert!(claude_rules().contains("- reading.md — 读过和想读的书"));
     let pages: Value =
         serde_json::from_slice(&reader.request("GET", "/app/memory/pages", None, b"").body)
             .unwrap();
@@ -646,19 +675,43 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
         .as_array()
         .unwrap()
         .iter()
-        .find(|page| page["name"] == "读书.md")
+        .find(|page| page["name"] == "reading.md")
         .unwrap();
-    assert_eq!(row["deletable"], true);
+    assert_eq!(row["disabled"], false);
+    let disable = |name: &str, disabled: Value| {
+        page_post(
+            "/app/memory/pages/disable",
+            json!({"name": name, "disabled": disabled}),
+        )
+        .status
+    };
+    assert_eq!(disable("reading.md", json!(true)), 200);
+    assert!(!claude_rules().contains("reading.md"));
+    assert!(
+        fs::read_to_string(mem_root.join("reading.md"))
+            .unwrap()
+            .contains("\ndisabled: true\n")
+    );
+    assert_eq!(disable("reading.md", json!("yes")), 400);
+    assert_eq!(disable("profile.md", json!(true)), 400);
+    assert_eq!(disable("reading.md", json!(false)), 200);
+    assert!(claude_rules().contains("- reading.md — 读过和想读的书"));
     assert_eq!(
         page_post("/app/memory/pages/delete", json!({"name": "profile.md"})).status,
         400
     );
+    fs::write(
+        mem_root.join("reading.md"),
+        "---\ndescription: 书\n---\n- 一本\n",
+    )
+    .unwrap();
     assert_eq!(
-        page_post("/app/memory/pages/delete", json!({"name": "读书.md"})).status,
+        page_post("/app/memory/pages/delete", json!({"name": "reading.md"})).status,
         200
     );
-    assert!(!mem_root.join("读书.md").exists());
-    assert!(!claude_rules().contains("读书.md"));
+    assert!(!mem_root.join("reading.md").exists());
+    assert!(mem_root.join(".test-trash/reading.md").exists());
+    assert!(!claude_rules().contains("reading.md"));
     assert_eq!(
         reader
             .request("GET", "/app/memory/pages/delete", None, b"")
