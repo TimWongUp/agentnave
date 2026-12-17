@@ -10,6 +10,11 @@
 .dream-note { display: block; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .dream-note.is-bad { padding: 6px 10px; border-radius: 7px; background: color-mix(in srgb, var(--bad) 9%, transparent); color: var(--bad); }
 
+.dream-usage-periods { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; width: 100%; }
+.dream-usage-period { display: grid; align-content: start; gap: 2px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.dream-usage-period b { font-size: 13px; font-weight: 500; }
+.dream-usage-period .s-muted { font-size: 12px; }
+
 /* ---- proposals waiting for the user: their own card above the block ---- */
 .dream-pending-box { margin: 0 0 12px; overflow: hidden; border-color: color-mix(in srgb, var(--task) 30%, var(--line)); }
 .dream-pending-box > .dream-section-label { padding: 9px var(--row-pad) 7px; }

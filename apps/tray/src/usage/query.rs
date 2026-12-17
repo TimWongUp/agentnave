@@ -146,9 +146,10 @@ impl Aggregate {
 }
 
 pub(super) struct Window {
-    thread: String,
-    start: i64,
-    end: i64,
+    pub(super) thread: String,
+    pub(super) start: i64,
+    pub(super) end: i64,
+    pub(super) dream: bool,
     project: Project,
 }
 pub(super) struct Boss {
@@ -221,6 +222,7 @@ pub(super) fn attribution<'a>(
             };
             windows.push(Window {
                 thread: thread.to_owned(),
+                dream: task["role"] == "dream",
                 start,
                 end,
                 project: project.clone(),
@@ -239,21 +241,21 @@ pub(super) fn assign<'a>(
     e: &Event,
     windows: &'a [Window],
     bosses: &'a [Boss],
-) -> Option<(&'a Project, bool)> {
+) -> Option<(&'a Project, &'static str)> {
     if let Some(w) = windows
         .iter()
         .find(|w| w.thread == e.thread && e.ts >= w.start && e.ts <= w.end)
     {
-        return Some((&w.project, true));
+        return Some((&w.project, if w.dream { "dream" } else { "worker" }));
     }
     let key = boss_key(&e.provider, &e.root);
     if let Some(b) = bosses.iter().find(|b| b.key == key) {
-        return Some((&b.project, false));
+        return Some((&b.project, "boss"));
     }
     if e.provider == "claude-desktop" {
         let fallback = boss_key("claude", &e.root);
         if let Some(b) = bosses.iter().find(|b| b.key == fallback) {
-            return Some((&b.project, false));
+            return Some((&b.project, "boss"));
         }
     }
     None
@@ -315,7 +317,7 @@ fn add_project_bucket(
     let entry = p.providers.entry(row.provider.clone()).or_default();
     entry.total.add_bucket(row);
     match row.role_kind.as_str() {
-        "worker" => {
+        "worker" | "dream" => {
             p.workers.add_bucket(row);
             entry.worker_tokens = entry.worker_tokens.saturating_add(tokens);
             entry.worker_cost += row.cost_usd;
@@ -706,6 +708,35 @@ fn build_providers(
         .collect()
 }
 
+/// The same local calendar boundaries and stored prices as the usage page, in one read.
+pub(super) fn dream_usage(conn: &Connection, now_ms: i64) -> rusqlite::Result<Value> {
+    let mut periods = ["today", "7d", "30d"].map(|range| {
+        let plan = plan_window(
+            &QuerySpec {
+                range,
+                custom: None,
+                granularity: None,
+            },
+            now_ms,
+        );
+        (range, plan, Aggregate::default())
+    });
+    let month = &periods[2].1;
+    let rows = buckets::query_buckets_for_role(conn, month.from_ms, month.to_ms, Some("dream"))?;
+    for row in &rows {
+        for (_, plan, total) in &mut periods {
+            if row.hour_ts_utc >= plan.from_ms {
+                total.add_bucket(row);
+            }
+        }
+    }
+    let mut result = json!({});
+    for (range, _, total) in periods {
+        result[range] = total.value();
+    }
+    Ok(result)
+}
+
 /// Pure DB query implementation (reads ONLY `usage_hourly_buckets` and `usage_projects`).
 pub(super) fn respond_db(
     conn: &Connection,
@@ -838,12 +869,12 @@ pub(super) fn workspace_of(snapshots: &[Snapshot], events: &[Event], group: &str
     let mut workers = Aggregate::default();
     for e in events {
         match assign(e, &windows, &bosses) {
-            Some((_, true)) => {
-                workers.add(e);
+            Some((_, "boss")) => {
+                boss.add(e);
                 total.add(e);
             }
-            Some((_, false)) => {
-                boss.add(e);
+            Some(_) => {
+                workers.add(e);
                 total.add(e);
             }
             None => {}

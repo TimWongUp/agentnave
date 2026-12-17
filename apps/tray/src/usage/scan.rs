@@ -68,15 +68,20 @@ impl<'a> ProjectResolver<'a> {
     }
 
     pub(super) fn resolve(&mut self, e: &Event) -> (Project, &'static str) {
-        if let Some((proj, worker)) = query::assign(e, self.windows, self.bosses) {
-            let role = if worker { "worker" } else { "boss" };
-            if proj.key != OTHER {
-                return (proj.clone(), role);
-            }
-            return (self.classify_cwd(&e.cwd), role);
-        }
-        (self.classify_cwd(&e.cwd), "native")
+        let (project, role) = match query::assign(e, self.windows, self.bosses) {
+            Some((proj, role)) if proj.key != OTHER => (proj.clone(), role),
+            Some((_, role)) => (self.classify_cwd(&e.cwd), role),
+            None => (self.classify_cwd(&e.cwd), "native"),
+        };
+        (project, if dream_cwd(&e.cwd) { "dream" } else { role })
     }
+}
+
+// Temporary directories are usually gone by scan time. Match whole path components
+// lexically, including Windows paths, even if the task snapshot has expired.
+fn dream_cwd(cwd: &str) -> bool {
+    cwd.split(['/', '\\'])
+        .any(|part| part.starts_with("agentnave-dream-") || part.starts_with("agentnave-sdream-"))
 }
 
 /// DeepSeek Harness keeps older format files beside the newest one: only the highest
@@ -204,6 +209,43 @@ fn load_antigravity_cwds(
     map
 }
 
+// Existing cursors skip unchanged logs. Repair retained details before pruning them,
+// without resetting cursors, dedupe hashes, or the database schema.
+pub(super) fn backfill_dreams(
+    conn: &mut rusqlite::Connection,
+    windows: &[query::Window],
+) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    let mut keys = Vec::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT event_key, cwd FROM usage_events
+             WHERE role_kind IN ('worker', 'native') AND instr(cwd, 'agentnave-') > 0",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            if dream_cwd(&row.get::<_, String>(1)?) {
+                keys.push(row.get::<_, String>(0)?);
+            }
+        }
+        let mut by_thread = tx.prepare(
+            "SELECT event_key FROM usage_events WHERE thread_hash = ?1
+             AND ts_ms BETWEEN ?2 AND ?3 AND role_kind IN ('worker', 'native')",
+        )?;
+        for w in windows.iter().filter(|w| w.dream) {
+            for key in
+                by_thread.query_map(rusqlite::params![w.thread, w.start, w.end], |r| r.get(0))?
+            {
+                keys.push(key?);
+            }
+        }
+    }
+    for key in keys {
+        buckets::mark_dream(&tx, &key)?;
+    }
+    tx.commit()
+}
+
 pub(super) fn run_with(
     root: &Path,
     homes: &Homes,
@@ -219,6 +261,9 @@ pub(super) fn run_with(
     }
     files.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
     let mut conn = db::open(root)?;
+    if super::UPDATED.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        backfill_dreams(&mut conn, windows)?;
+    }
     let mut resolver = ProjectResolver::new(windows, bosses);
     for (provider, path, _) in files {
         let cwds = if provider == "antigravity" {

@@ -24,6 +24,9 @@
   let recordsFilter = "";
   let advancedOpen = false;
   let statusBox = null;
+  let usageBox = null;
+  let usage;
+  let usageVersion = 0;
   let pendingSlot = null;
   const openDigests = new Set();
 
@@ -1167,6 +1170,46 @@
       option("dream-records-btn", L("全部记录", "All records"), true));
   }
 
+  const compactTokens = new Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 3 });
+
+  function usagePeriod(label, item) {
+    const { total_tokens: tokens, unpriced_tokens: unpriced, cost_usd: cost } = item;
+    const amount = cost > 0 && cost < 0.01 ? "<$0.01" : `$${cost.toFixed(2)}`;
+    const price = unpriced > 0 && unpriced >= tokens ? L("未定价", "Unpriced")
+      : unpriced > 0 ? `${amount} · ${L("部分未定价", "Partly unpriced")}` : amount;
+    const title = `${tokens.toLocaleString()} tokens` + (unpriced > 0
+      ? L(`，其中 ${unpriced.toLocaleString()} 未定价`, `, ${unpriced.toLocaleString()} unpriced`) : "");
+    return h("div.dream-usage-period", { title },
+      h("span.s-muted", {}, label),
+      h("b", {}, `${compactTokens.format(tokens)} tokens`),
+      h("span.s-muted", {}, price));
+  }
+
+  function renderUsage() {
+    if (!usageBox) return;
+    const summary = usage?.["30d"]?.total_tokens > 0
+      ? h("div.dream-usage-periods", {},
+          usagePeriod(L("今日", "Today"), usage.today),
+          usagePeriod(L("7 天", "7 days"), usage["7d"]),
+          usagePeriod(L("30 天", "30 days"), usage["30d"]))
+      : h("span.s-muted", {}, usage === null ? L("用量暂不可用", "Usage unavailable")
+          : usage === undefined || usage.scanning ? L("正在统计…", "Counting…")
+          : L("近 30 天暂无用量", "No usage in the last 30 days"));
+    usageBox.replaceChildren(h("span.s-label", {}, L("模型用量", "Model usage")), summary);
+  }
+
+  // Keep the usage read independent of settings, including when the usage database is busy.
+  async function refreshUsage(fromPoll, finished) {
+    const version = ++usageVersion;
+    // A short run can finish within the normal scan throttle after opening settings.
+    if (finished) await post("/app/usage/refresh", {}).catch(() => {});
+    const next = await load(fromPoll ? "/app/usage/dream" : "/app/usage/dream?refresh=1").catch(() => null);
+    if (version !== usageVersion) return;
+    usage = next;
+    renderUsage();
+    if (!busy && !data?.running && !data?.schedule?.enabled) watch();
+  }
+
   function statusRows(disabled, target) {
     const running = Boolean(data?.running || data?.last?.state === "running");
     const text = summaryText();
@@ -1222,6 +1265,8 @@
     const target = inspectTarget(schedule());
     if (data.error) say(data.error, true);
     pendingSlot = h("div.dream-pending-slot");
+    usageBox = h("div.s-row.is-compact.dream-usage");
+    renderUsage();
     statusBox = h("div.s-wrap.dream-run-section");
     renderStatusSection(disabled, target);
     root.replaceChildren(
@@ -1230,12 +1275,13 @@
       h("div.s-card.dream-main-card", {},
         autoToggleRow(disabled, target),
         ...modelRows(disabled, target),
+        usageBox,
         statusBox),
     );
   }
 
   const visible = () => !$("pane-memory")?.hidden && !document.hidden;
-  const shouldPoll = () => visible() && Boolean(data?.running || data?.schedule?.enabled);
+  const shouldPoll = () => visible() && Boolean(data?.running || data?.schedule?.enabled || usage?.scanning);
   const controlsKey = (d) => JSON.stringify({ schedule: d?.schedule || null, seats: d?.seats || null, error: d?.error || null });
 
   function watch() {
@@ -1258,6 +1304,8 @@
     try {
       const next = await load("/app/memory/dream");
       if (busy || seq !== stateVersion) return;
+      const finished = !next.running && (data?.running || (fromPoll && JSON.stringify(data?.last) !== JSON.stringify(next.last)));
+      if (!fromPoll || finished || usage?.scanning) void refreshUsage(fromPoll, finished);
       const nextJson = JSON.stringify(next);
       if (fromPoll && data && nextJson === lastDataJson) return;
       const prevControls = data ? controlsKey(data) : null;

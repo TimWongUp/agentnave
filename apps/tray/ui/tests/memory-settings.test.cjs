@@ -639,6 +639,61 @@ function createDreamHarness({ state, settings = {}, lang = "zh", onLoad = null }
   };
 }
 
+test("memory-dream shows three local usage periods and distinguishes partial and missing prices in both languages", async () => {
+  const periods = {
+    today: { total_tokens: 100, unpriced_tokens: 0, cost_usd: 0.002 },
+    "7d": { total_tokens: 12400, unpriced_tokens: 250, cost_usd: 1.23 },
+    "30d": { total_tokens: 2000000, unpriced_tokens: 2000000, cost_usd: 0 },
+  };
+  for (const lang of ["zh", "en"]) {
+    const harness = createDreamHarness({
+      lang, state: { schedule: { enabled: false } },
+      onLoad: async (path, snapshot) => path === "/app/usage/dream?refresh=1" ? periods : snapshot(),
+    });
+    await harness.context.window.AgentNaveMemoryDream.load();
+    await harness.flush();
+    const cells = harness.byClass("dream-usage-period");
+    const values = cells.map((c) => c.children.map((n) => n.textContent));
+    assert.deepEqual(values, lang === "zh" ? [
+      ["今日", "100 tokens", "<$0.01"], ["7 天", "12.4K tokens", "$1.23 · 部分未定价"], ["30 天", "2M tokens", "未定价"],
+    ] : [
+      ["Today", "100 tokens", "<$0.01"], ["7 days", "12.4K tokens", "$1.23 · Partly unpriced"], ["30 days", "2M tokens", "Unpriced"],
+    ]);
+    assert.match(cells[1].attrs.title, /250/);
+    assert.equal(harness.timers.length, 0);
+  }
+});
+
+test("memory-dream finishes a pending usage scan without rebuilding settings or letting a read failure disable them", async () => {
+  let scanning = true;
+  let failed = false;
+  const harness = createDreamHarness({
+    state: { schedule: { enabled: false } },
+    settings: { detected: { codex: { installed: true, models: [{ id: "gpt-5.4" }] } } },
+    onLoad: async (path, snapshot) => {
+      if (path === "/app/memory/dream") return snapshot();
+      if (failed) throw new Error("usage busy");
+      return { scanning, "30d": { total_tokens: 0 } };
+    },
+  });
+  await harness.context.window.AgentNaveMemoryDream.load();
+  await harness.flush();
+  const cli = harness.selects().cli;
+  const hint = () => harness.byClass("dream-usage")[0].children[1].textContent;
+  assert.equal(hint(), "正在统计…");
+  scanning = false;
+  await harness.fireNextTimer();
+  assert.equal(hint(), "近 30 天暂无用量");
+  assert.equal(harness.timers.length, 0);
+  assert.equal(harness.selects().cli, cli);
+  failed = true;
+  await harness.context.window.AgentNaveMemoryDream.load();
+  await harness.flush();
+  assert.equal(hint(), "用量暂不可用");
+  assert.equal(harness.selects().cli.disabled, false);
+  assert.equal(harness.notice.textContent, "");
+});
+
 test("memory-dream configures direct CLI/account/model/effort without any seats and preserves choices across refreshes", async () => {
   const harness = createDreamHarness({
     state: {
@@ -1072,6 +1127,7 @@ test("memory-dream polls when visible with auto-organize enabled, avoids unchang
   });
   await harness.fireNextTimer();
   assert.equal(harness.dreamNowBtn().disabled, false);
+  assert.equal(harness.posts.at(-1).path, "/app/usage/refresh");
   assert.match(harness.byClass("dream-last")[0].textContent, /2026-12-14 · 通用记忆：work\.md \+1\/-0/);
 
   // Stale in-flight poll response must NOT overwrite a newer save() result.
