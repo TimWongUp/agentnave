@@ -2239,9 +2239,9 @@ test("memory-dream renders repo lessons with readable labels and hides memory-on
         applied: [
           {
             page: "repo:demo-app/docs/lessons.md",
-            action: "add",
+            action: "replace",
             kind: "lesson",
-            old_text: null,
+            old_text: "- 旧行原文 [2026-12-01]",
             new_text: "- 现象：构建命中旧缓存；原因：未清 dist；避免方法：构建前清 dist；适用范围：demo-app [2026-12-17]",
             reason: "补记仓库踩坑经验",
             refs: ["S1#1"],
@@ -2284,6 +2284,7 @@ test("memory-dream renders repo lessons with readable labels and hides memory-on
   assert.equal(within(recentBox, "dream-change-page")[0].attrs.title, "repo:demo-app/docs/lessons.md");
   assert.equal(within(recentBox, "dream-open-btn").length, 0);
   assert.equal(within(recentBox, "dream-delete-btn").length, 0);
+  assert.equal(within(recentBox, "dream-text-old")[0].textContent, "旧行原文");
 
   byClass("dream-records-btn")[0].listeners.click[0]();
   const entry = byClass("dream-record-entry")[0];
@@ -2291,4 +2292,5 @@ test("memory-dream renders repo lessons with readable labels and hides memory-on
   assert.equal(within(entry, "dream-open-btn").length, 0);
   assert.equal(within(entry, "dream-delete-btn").length, 0);
   assert.equal(within(entry, "dream-undo-btn").length, 0);
+  assert.equal(within(entry, "dream-text-old")[0].textContent, "旧行原文");
 });

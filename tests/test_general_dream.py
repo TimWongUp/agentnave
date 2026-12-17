@@ -1754,3 +1754,115 @@ def test_disabled_pages_and_their_subpages_are_left_out_of_dreaming(
     assert "住在山里" not in (memory / "life.md").read_text(encoding="utf-8")
     rec = _run_record(data, res)
     assert rec["unapplied"][0]["reject_reason"] == "页面不存在（做梦不新建页）"
+
+
+def test_subpage_write_abandoned_when_parent_disabled_during_run(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    (memory / "work").mkdir()
+    (memory / "work" / "notes.md").write_text(
+        "---\ndescription: 工作笔记\n---\n- 旧笔记 [2026-12-01]\n", encoding="utf-8"
+    )
+    src = _session(
+        tmp_path, "sub-dis", [_event("user", "记一条工作笔记", "2026-12-14T10:00:00+08:00")]
+    )
+    plan = _plan(data, memory, [_source(src)])
+    build_batch_prompt(plan, 0)
+
+    # Parent page gets disabled while the model is running
+    (memory / "work.md").write_text(
+        "---\ndescription: 工作\ndisabled: true\n---\n", encoding="utf-8"
+    )
+    settle_batch(plan, 0, _reply(["工作笔记"], [_add("work/notes.md", "新笔记", ["S1#1"])]))
+    res = finish(plan, now=WHEN)
+    assert "新笔记" not in (memory / "work" / "notes.md").read_text(encoding="utf-8")
+    rec = _run_record(data, res)
+    assert rec["applied"] == []
+    assert "已停用" in rec["unapplied"][0]["reject_reason"]
+    assert read_state(data, now=WHEN)["pending_ops"] == []
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("\ufeff---\ndescription: BOM\ndisabled: true\n---\n", True),
+        ("---  \ndisabled: true  \t\n...  \n", True),
+        ("---\r\ndisabled: true\r\n---\r\n", True),
+        ("---\ndisabled: true\n", False),  # no closing delimiter
+        ("---\n  disabled: true\n---\n", False),  # indented disabled
+        ("---\nDisabled: true\n---\n", False),  # wrong key case
+        ("---\ndisabled: True\n---\n", False),  # wrong value case
+        ("---\ndisabled: TRUE\n---\n", False),  # uppercase value
+        ("  ---\ndisabled: true\n---\n", False),  # indented opening delimiter
+        ("---\ndescription: |\n  ---\n  disabled: true\n---\n", False),  # block scalar indented
+        ("---\ndescription: |\n  ---\ndisabled: true\n---\n", True),  # indented --- doesn't close
+        ("---\ndescription: x\n---\ndisabled: true\n", False),  # after frontmatter
+    ],
+)
+def test_disabled_frontmatter_strict_rules_and_bom(
+    memory: Path, content: str, expected: bool
+) -> None:
+    from agentnave.general_dream import page_sizes
+
+    (memory / "life.md").write_text(content, encoding="utf-8")
+    visible = {p.path for p in page_sizes(memory)}
+    assert ("life.md" not in visible) is expected
+
+
+def test_subpage_own_disabled_flag_does_not_disable_subpage(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    (memory / "work").mkdir()
+    (memory / "work" / "sub.md").write_text(
+        "---\ndescription: 子页\ndisabled: true\n---\n- 子页内容 [2026-12-01]\n",
+        encoding="utf-8",
+    )
+    src = _session(tmp_path, "sub-own", [_event("user", "看看子页", "2026-12-14T10:00:00+08:00")])
+    plan = _plan(data, memory, [_source(src)])
+    prompt = build_batch_prompt(plan, 0)
+    finish(plan, now=WHEN)
+    assert "work/sub.md" in prompt
+    assert "子页内容" in prompt
+
+
+def test_single_item_undo_restores_replaced_blank_line(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    (memory / "work.md").write_text(
+        "---\ndescription: 工作\n---\n- 条目一 [2026-12-01]\n\n- 条目二 [2026-12-01]\n",
+        encoding="utf-8",
+    )
+    src = _session(
+        tmp_path, "blank-undo", [_event("user", "补充工作事实", "2026-12-14T10:00:00+08:00")]
+    )
+    plan = _plan(data, memory, [_source(src)])
+    res = _run(
+        plan,
+        _reply(
+            ["替换空行"],
+            [
+                {
+                    "action": "replace",
+                    "kind": "fact",
+                    "page": "work.md",
+                    "line": 5,
+                    "old_text": "",
+                    "new_text": "新工作事实",
+                    "stated": False,
+                    "refs": ["S1#1"],
+                    "reason": "替换空行测试",
+                }
+            ],
+        ),
+    )
+    assert res.run_id is not None
+    assert (memory / "work.md").read_text(encoding="utf-8") == (
+        "---\ndescription: 工作\n---\n- 条目一 [2026-12-01]\n- 新工作事实 [2026-12-14]\n- 条目二 [2026-12-01]\n"
+    )
+    undone = undo_run(
+        data_root=data, memory_root=memory, run_id=res.run_id, applied_index=0, now=WHEN
+    )
+    assert undone["status"] == "completed"
+    assert (memory / "work.md").read_text(encoding="utf-8") == (
+        "---\ndescription: 工作\n---\n- 条目一 [2026-12-01]\n\n- 条目二 [2026-12-01]\n"
+    )

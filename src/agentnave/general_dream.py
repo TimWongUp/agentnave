@@ -65,6 +65,7 @@ from agentnave.dream_ledger import (
 from agentnave.dream_repo_lessons import (
     MAX_LESSON_TEXT_CHARS,
     RepoProject,
+    is_replaceable_lesson_line,
     is_repo_page,
     read_repo_lessons,
     render_repo_projects_section,
@@ -106,7 +107,6 @@ type Action = Literal["add", "replace", "retire", "split"]
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _FRONTMATTER = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.S)
 _DESCRIPTION = re.compile(r"^description:\s*(.+)$")
-_DISABLED = re.compile(r"^disabled:\s*true\s*$", re.I)
 _STATED = re.compile(r"^\s*- \[stated\]\s")
 _LINE_PREFIX = re.compile(r"^\s*(?:[-*]\s+)?(?:\[(?:stated|observed)\]\s*)?")
 _LINE_DATE = re.compile(r"\s*\[\d{4}-\d{2}-\d{2}\]\s*$")
@@ -457,11 +457,35 @@ def _description(text: str) -> str | None:
 
 
 def _disabled(text: str) -> bool:
-    """An on-demand page the user switched off in the tray (`disabled: true` in frontmatter)."""
-    match = _FRONTMATTER.match(text)
-    return match is not None and any(
-        _DISABLED.match(line.strip()) for line in match[1].splitlines()
-    )
+    """An on-demand page the user switched off in the tray (`disabled: true` in frontmatter).
+
+    Matches the tray parser: optional leading UTF-8 BOM, unindented `---` on the first line,
+    an unindented closing `---` or `...` (trailing spaces/tabs ignored), and an unindented,
+    case-sensitive `disabled: true` line between them. Without a closing delimiter, the text
+    has no frontmatter and is not disabled.
+    """
+    body = text.removeprefix("\ufeff")
+    lines = [line.removesuffix("\r") for line in body.split("\n")]
+    if not lines or lines[0].rstrip(" \t") != "---":
+        return False
+    found_disabled = False
+    for line in lines[1:]:
+        trimmed = line.rstrip(" \t")
+        if trimmed in ("---", "..."):
+            return found_disabled
+        if trimmed == "disabled: true":
+            found_disabled = True
+    return False
+
+
+def _page_disabled_on_disk(memory_root: Path, page: str) -> bool:
+    """Re-check whether a page's first-level parent is disabled on disk (subpage flags alone do
+    not take effect)."""
+    top = _top_page(page)
+    if top in _L0_PAGES:
+        return False
+    text = _read_page(resolve_within_dir(memory_root, top))
+    return text is not None and _disabled(text)
 
 
 def _read_pages(memory_root: Path) -> dict[str, str]:
@@ -831,7 +855,19 @@ def _prepare_batch_projects(plan: DreamPlan, batch: Batch) -> None:
 def _repo_projects_prompt_lines(batch: Batch) -> list[str]:
     if not batch.projects:
         return []
-    repo_section = render_repo_projects_section(batch.projects, batch.repo_snapshots)
+    repo_section, included = render_repo_projects_section(batch.projects, batch.repo_snapshots)
+    included_set = set(included)
+    if len(included_set) < len(batch.projects):
+        batch.projects = {k: v for k, v in batch.projects.items() if k in included_set}
+        batch.session_projects = {
+            sess: alias for sess, alias in batch.session_projects.items() if alias in included_set
+        }
+        kept_keys = {repo.key for repo in batch.projects.values()}
+        batch.repo_snapshots = {
+            key: snap for key, snap in batch.repo_snapshots.items() if key in kept_keys
+        }
+    if not batch.projects or not repo_section:
+        return []
     return [
         "",
         "## 本批涉及的 Git 仓库（只读查重与项目踩坑补漏）",
@@ -1272,8 +1308,8 @@ class _Checker:
             return None, _record(op, adoptable=False, reject_reason="行号无效")
         if not isinstance(old, str) or lines[line_no - 1].strip() != old.strip():
             return None, _record(op, adoptable=False, reject_reason="行号与原文不符")
-        if lines[line_no - 1].lstrip().startswith("#"):
-            return None, _record(op, adoptable=False, reject_reason="不能替换标题行")
+        if not is_replaceable_lesson_line(lines, line_no):
+            return None, _record(op, adoptable=False, reject_reason="只能替换以 - 开头的经验条目行")
         if (repo.page_id, line_no) in self.targeted:
             return None, _record(op, adoptable=False, reject_reason="同一行重复操作")
         op.line, op.old_text = line_no, lines[line_no - 1]
@@ -1585,6 +1621,8 @@ def _apply_split_to_subpage(
 
 
 def _land_split(plan: DreamPlan, op: _Op, snapshot: Mapping[str, str]) -> str | None:
+    if _page_disabled_on_disk(plan.memory_root, op.page):
+        return "页面在整理期间已停用，已跳过拆页"
     subpage = cast(str, op.subpage)
     description = cast(str, op.description)
     page_target = resolve_within_dir(plan.memory_root, op.page)
@@ -1693,7 +1731,22 @@ def _land_repo_lessons(
     expected_snapshot: str | None,
 ) -> None:
     payload = [(op.action, op.line, cast(str, op.new_line)) for op in ops]
-    after, added, removed, reject_reason = write_repo_lessons(repo.root, expected_snapshot, payload)
+    try:
+        after, added, removed, reject_reason = write_repo_lessons(
+            repo.root,
+            expected_snapshot,
+            payload,
+            expected_key=repo.key,
+            expected_identity=repo.identity,
+            expected_root_stat=repo.root_stat,
+        )
+    except OSError as exc:
+        after, added, removed, reject_reason = (
+            None,
+            [],
+            [],
+            f"写入仓库 docs/lessons.md 失败：{exc.strerror or type(exc).__name__}",
+        )
     if reject_reason is not None or after is None:
         reason = reject_reason or "写入仓库 docs/lessons.md 失败"
         for op in ops:
@@ -1732,6 +1785,14 @@ def _land(
         else:
             by_page.setdefault(op.page, []).append(op)
     for page, page_ops in by_page.items():
+        if _page_disabled_on_disk(plan.memory_root, page):
+            for op in page_ops:
+                plan.unapplied.append(
+                    _record(
+                        op, adoptable=False, reject_reason="所属页面在整理期间已停用，已放弃写入"
+                    )
+                )
+            continue
         current = _read_page(resolve_within_dir(plan.memory_root, page))
         if current is None or current != snapshot.get(page):
             plan.store["pending_ops"] += [_pending_of(plan, op) for op in page_ops]
@@ -1939,6 +2000,12 @@ def apply_pending_ops(plan: DreamPlan) -> None:
     for op in ready:
         by_page.setdefault(op.page, []).append(op)
     for page, ops in by_page.items():
+        if _page_disabled_on_disk(plan.memory_root, page):
+            for op in ops:
+                plan.unapplied.append(
+                    _record(op, adoptable=False, reject_reason="补写上次的提议：所属页面已停用")
+                )
+            continue
         _land_page(plan, page, pages[page], ops)
     _write_state(plan.data_root, plan.store, plan.started)
 
@@ -2516,7 +2583,10 @@ def _plan_undo_writes(
             splits.append(op)
     if not by_page:
         if skipped_repo > 0:
-            return {"status": "conflict", "summary": "本次整理仅包含仓库经验，请用 git 还原。"}
+            return {
+                "status": "conflict",
+                "summary": "本次整理仅包含仓库经验，请在该仓库中手动编辑 docs/lessons.md 删掉或改回对应条目。",
+            }
         return {"status": "conflict", "summary": "该次整理的改动均已撤销。"}
 
     planned: list[tuple[str, str | None, list[str], list[str], bool, str]] = []
@@ -2617,7 +2687,10 @@ def _undo_single_applied(
     page = op.get("page")
     new_text = op.get("new_text")
     if is_repo_page(page):
-        return {"status": "conflict", "summary": "仓库经验请用 git 还原，不支持在此撤销。"}
+        return {
+            "status": "conflict",
+            "summary": "仓库经验不支持在此撤销，请在该仓库中手动编辑 docs/lessons.md 删掉或改回这一条。",
+        }
     if (
         action not in ("add", "replace")
         or not isinstance(page, str)
@@ -2648,9 +2721,10 @@ def _undo_single_applied(
         del lines[idx]
     else:
         old_text = op.get("old_text")
-        if isinstance(old_text, str) and old_text:
+        if isinstance(old_text, str):
             lines[idx] = old_text
-            added.append(old_text)
+            if old_text.strip():
+                added.append(old_text)
         else:
             del lines[idx]
     restored = "\n".join(lines) + ("\n" if lines else "")
@@ -2756,9 +2830,10 @@ def _undo_adopted_proposal(
         del lines[idx]
     else:
         old_text = item.get("old_text")
-        if isinstance(old_text, str) and old_text:
+        if isinstance(old_text, str):
             lines[idx] = old_text
-            added.append(old_text)
+            if old_text.strip():
+                added.append(old_text)
         else:
             del lines[idx]
     restored = "\n".join(lines) + ("\n" if lines else "")
@@ -2921,7 +2996,11 @@ def undo_run(
         record["undone"] = True
         record["undone_at"] = at
         write_run_record(data_root, record)
-        suffix = f"；{skipped_repo} 条仓库经验已跳过，请用 git 还原。" if skipped_repo > 0 else "。"
+        suffix = (
+            f"；{skipped_repo} 条仓库经验已跳过，请在对应仓库中手动编辑 docs/lessons.md 删掉或改回。"
+            if skipped_repo > 0
+            else "。"
+        )
         return {
             "status": "completed",
             "summary": f"已撤销本次通用记忆整理（{len(planned_writes)} 个文件）{suffix}",

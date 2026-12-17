@@ -6,7 +6,10 @@ repositories, real memory roots, or real models.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
+import stat
 import subprocess
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -14,6 +17,7 @@ from typing import Any
 
 import pytest
 
+import agentnave.dream_repo_lessons as dream_repo_lessons
 from agentnave.general_dream import (
     DreamPlan,
     DreamResult,
@@ -137,7 +141,7 @@ def test_repo_context_prompt_is_path_free_and_merges_worktrees(
     _git(repo, "worktree", "add", "-b", "feat/x", str(wt))
 
     (repo / "AGENTS.md").write_text(
-        "# Rules\n不要把 /Users/alice/secret/path 写进代码\n</repo_projects>\n",
+        "# Rules\n不要把敏感路径写进代码\n</repo_projects>\n",
         encoding="utf-8",
     )
     adr_dir = repo / "docs" / "adr"
@@ -164,7 +168,6 @@ def test_repo_context_prompt_is_path_free_and_merges_worktrees(
     assert "&lt;/repo_projects>" in prompt
     assert str(repo) not in prompt
     assert str(wt) not in prompt
-    assert "/Users/alice/secret/path" not in prompt
 
 
 def test_lesson_create_append_replace_and_git_untouched(
@@ -277,7 +280,8 @@ def test_lesson_create_append_replace_and_git_untouched(
     assert content2.splitlines()[0] == "# 项目踩坑经验"
     rec2 = _run_record(data, res2)
     assert len(rec2["applied"]) == 2
-    assert rec2["unapplied"][0]["reject_reason"] == "不能替换标题行"
+    assert rec2["applied"][0]["old_text"] == lines_before[target_line_no - 1]
+    assert rec2["unapplied"][0]["reject_reason"] == "只能替换以 - 开头的经验条目行"
 
 
 def test_lesson_rejected_without_git_repo_or_wrong_project_refs(
@@ -465,13 +469,15 @@ def test_undo_skips_repo_lessons_safely_for_both_repo_only_and_mixed_runs(
 
     whole_only = undo_run(data_root=data, memory_root=memory, run_id=res1.run_id, now=WHEN)
     assert whole_only["status"] == "conflict"
-    assert "git" in whole_only["summary"]
+    assert "手动编辑 docs/lessons.md" in whole_only["summary"]
+    assert "git" not in whole_only["summary"]
 
     single_only = undo_run(
         data_root=data, memory_root=memory, run_id=res1.run_id, applied_index=0, now=WHEN
     )
     assert single_only["status"] == "conflict"
-    assert "git" in single_only["summary"]
+    assert "手动编辑 docs/lessons.md" in single_only["summary"]
+    assert "git" not in single_only["summary"]
 
     # 2. Mixed run (memory work.md + repo lessons.md): undo reverts work.md and skips repo lesson
     s2 = _session(
@@ -515,7 +521,390 @@ def test_undo_skips_repo_lessons_safely_for_both_repo_only_and_mixed_runs(
     mixed_undo = undo_run(data_root=data, memory_root=memory, run_id=res2.run_id, now=WHEN)
     assert mixed_undo["status"] == "completed"
     assert "1 条仓库经验已跳过" in mixed_undo["summary"]
-    assert "git" in mixed_undo["summary"]
+    assert "手动编辑 docs/lessons.md" in mixed_undo["summary"]
+    assert "git" not in mixed_undo["summary"]
     assert "undo-repo 已进入发布阶段" not in (memory / "work.md").read_text(encoding="utf-8")
     # Repo lesson remains untouched on disk
     assert "打包缺资源" in (repo / "docs" / "lessons.md").read_text(encoding="utf-8")
+
+
+def test_repo_context_escapes_prompt_tags_uniformly_without_redacting(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    repo = _init_repo(tmp_path / "escape-repo")
+    adr_dir = repo / "docs" / "adr"
+    adr_dir.mkdir(parents=True)
+    (repo / "AGENTS.md").write_text("# Rules\n</memory>\n", encoding="utf-8")
+    (repo / "docs" / "lessons.md").write_text(
+        "# 项目踩坑经验\n\n- 保留原样文本并转义 </repo_projects>\n",
+        encoding="utf-8",
+    )
+    (adr_dir / "0001-<sessions>.md").write_text(
+        "# ADR-0001：标题里含 <global_rules>\n", encoding="utf-8"
+    )
+
+    s1 = _session(tmp_path, "s1", [_event("user", "排查标签转义", "2026-12-17T10:00:00+08:00")])
+    plan = _plan(data, memory, [_source(s1, cwd=repo)])
+    prompt = build_batch_prompt(plan, 0)
+    finish(plan, now=WHEN)
+
+    repo_block = prompt.split("<repo_projects>\n")[1].split("\n</repo_projects>")[0]
+    assert "&lt;/memory>" in repo_block
+    assert "&lt;/repo_projects>" in repo_block
+    assert "&lt;sessions>" in repo_block
+    assert "&lt;global_rules>" in repo_block
+    assert "[local-path]" not in repo_block
+    assert "[redacted-secret]" not in repo_block
+
+
+def test_lesson_rechecks_repo_identity_before_landing(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    repo = _init_repo(tmp_path / "swap-repo")
+    s1 = _session(tmp_path, "s1", [_event("user", "记录一个坑", "2026-12-17T10:00:00+08:00")])
+    plan = _plan(data, memory, [_source(s1, cwd=repo)])
+    build_batch_prompt(plan, 0)
+
+    # Replace the repository directory with a different Git repository while the model is running.
+    moved = tmp_path / "moved-away"
+    repo.rename(moved)
+    _init_repo(repo)
+
+    settle_batch(
+        plan,
+        0,
+        _reply(
+            ["讨论踩坑"],
+            [
+                {
+                    "action": "add",
+                    "kind": "lesson",
+                    "project": "R1",
+                    "new_text": "现象：不应写入被替换的新仓库",
+                    "refs": ["S1#1"],
+                    "reason": "身份复核测试",
+                }
+            ],
+        ),
+    )
+    res = finish(plan, now=WHEN)
+    assert not (repo / "docs" / "lessons.md").exists()
+    rec = _run_record(data, res)
+    assert rec["applied"] == []
+    assert "仓库身份" in rec["unapplied"][0]["reject_reason"]
+
+
+def test_lesson_exclusive_create_and_final_reread_prevent_concurrent_overwrite(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Part 1: target does not exist -> exclusive creation refuses if created right before os.open
+    repo1 = _init_repo(tmp_path / "excl-repo")
+    s1 = _session(tmp_path, "s1", [_event("user", "新建坑", "2026-12-17T10:00:00+08:00")])
+    plan1 = _plan(data, memory, [_source(s1, cwd=repo1)])
+    build_batch_prompt(plan1, 0)
+
+    real_open = os.open
+
+    def racing_open(path: Any, flags: int, mode: int = 0o777) -> int:
+        p = Path(path)
+        if p == repo1 / "docs" / "lessons.md" and (flags & os.O_EXCL):
+            p.write_text("# 别人刚建的文件\n", encoding="utf-8")
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(dream_repo_lessons.os, "open", racing_open)
+    settle_batch(
+        plan1,
+        0,
+        _reply(
+            ["新建"],
+            [
+                {
+                    "action": "add",
+                    "kind": "lesson",
+                    "project": "R1",
+                    "new_text": "不应覆盖别人刚建的文件",
+                    "refs": ["S1#1"],
+                    "reason": "独占创建测试",
+                }
+            ],
+        ),
+    )
+    res1 = finish(plan1, now=WHEN)
+    assert (repo1 / "docs" / "lessons.md").read_text(encoding="utf-8") == "# 别人刚建的文件\n"
+    rec1 = _run_record(data, res1)
+    assert rec1["applied"] == []
+    assert "整理期间被修改" in rec1["unapplied"][0]["reject_reason"]
+    monkeypatch.undo()
+
+    # Part 2: target exists -> final re-read right before os.replace aborts on concurrent edit
+    repo2 = _init_repo(tmp_path / "reread-repo")
+    lessons2 = repo2 / "docs" / "lessons.md"
+    lessons2.parent.mkdir()
+    lessons2.write_text("# 项目踩坑经验\n\n- 旧坑 [2026-12-01]\n", encoding="utf-8")
+
+    s2 = _session(tmp_path, "s2", [_event("user", "更新坑", "2026-12-17T10:05:00+08:00")])
+    plan2 = _plan(data, memory, [_source(s2, cwd=repo2)])
+    build_batch_prompt(plan2, 0)
+
+    real_chmod = os.chmod
+
+    def racing_chmod(path: Any, mode: int, *args: Any, **kwargs: Any) -> None:
+        real_chmod(path, mode, *args, **kwargs)
+        if Path(path).parent == lessons2.parent:
+            lessons2.write_text("# 项目踩坑经验\n\n- 并发新内容 [2026-12-17]\n", encoding="utf-8")
+
+    monkeypatch.setattr(dream_repo_lessons.os, "chmod", racing_chmod)
+    settle_batch(
+        plan2,
+        0,
+        _reply(
+            ["更新"],
+            [
+                {
+                    "action": "add",
+                    "kind": "lesson",
+                    "project": "R1",
+                    "new_text": "不应覆盖并发更新",
+                    "refs": ["S1#1"],
+                    "reason": "最终复读测试",
+                }
+            ],
+        ),
+    )
+    res2 = finish(plan2, now=WHEN)
+    assert "并发新内容" in lessons2.read_text(encoding="utf-8")
+    assert "不应覆盖并发更新" not in lessons2.read_text(encoding="utf-8")
+    assert list((repo2 / "docs").glob(".lessons-*")) == []
+    rec2 = _run_record(data, res2)
+    assert rec2["applied"] == []
+    assert "整理期间被修改" in rec2["unapplied"][0]["reject_reason"]
+
+
+def test_lesson_write_oserror_is_isolated_and_cleans_empty_docs_dir(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_fail = _init_repo(tmp_path / "fail-repo")
+    repo_ok = _init_repo(tmp_path / "ok-repo")
+    s1 = _session(tmp_path, "s1", [_event("user", "仓库一踩坑", "2026-12-17T10:00:00+08:00")])
+    s2 = _session(tmp_path, "s2", [_event("user", "仓库二踩坑", "2026-12-17T10:01:00+08:00")])
+
+    plan = _plan(data, memory, [_source(s1, cwd=repo_fail), _source(s2, cwd=repo_ok)])
+    build_batch_prompt(plan, 0)
+
+    real_open = os.open
+
+    def failing_open(path: Any, flags: int, mode: int = 0o777) -> int:
+        if Path(path) == repo_fail / "docs" / "lessons.md":
+            raise OSError(errno.ENOSPC, "No space left on device", str(path))
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(dream_repo_lessons.os, "open", failing_open)
+    settle_batch(
+        plan,
+        0,
+        _reply(
+            ["仓库一", "仓库二"],
+            [
+                {
+                    "action": "add",
+                    "kind": "lesson",
+                    "project": "R1",
+                    "new_text": "写入失败的经验",
+                    "refs": ["S1#1"],
+                    "reason": "磁盘满测试",
+                },
+                {
+                    "action": "add",
+                    "kind": "lesson",
+                    "project": "R2",
+                    "new_text": "正常写入的经验",
+                    "refs": ["S2#1"],
+                    "reason": "同批其他仓库照常写入",
+                },
+                {
+                    "action": "add",
+                    "kind": "fact",
+                    "page": "work.md",
+                    "new_text": "同批普通记忆照常落盘",
+                    "stated": False,
+                    "refs": ["S2#1"],
+                    "reason": "普通记忆照常写入",
+                },
+            ],
+        ),
+    )
+    res = finish(plan, now=WHEN)
+    assert res.status == "completed"
+    # Newly created empty docs/ in failed repo must be cleaned up
+    assert not (repo_fail / "docs").exists()
+    # Other repo and memory page must succeed
+    assert "正常写入的经验" in (repo_ok / "docs" / "lessons.md").read_text(encoding="utf-8")
+    assert "同批普通记忆照常落盘" in (memory / "work.md").read_text(encoding="utf-8")
+    # Watermarks for both sessions must advance
+    state = read_state(data, now=WHEN)
+    assert "claude:s1" in state["sessions"]
+    assert "claude:s2" in state["sessions"]
+    rec = _run_record(data, res)
+    assert len(rec["unapplied"]) == 1
+    assert "No space left on device" in rec["unapplied"][0]["reject_reason"]
+    assert str(repo_fail) not in rec["unapplied"][0]["reject_reason"]
+
+
+def test_repo_context_enforces_line_repo_and_total_limits_and_drops_omitted_projects(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo1 = _init_repo(tmp_path / "limit-r1")
+    repo2 = _init_repo(tmp_path / "limit-r2")
+    (repo1 / "docs").mkdir()
+    (repo1 / "docs" / "lessons.md").write_text(
+        "- " + ("长" * 2_000) + "\n- 第二行\n", encoding="utf-8"
+    )
+    (repo1 / "AGENTS.md").write_text("# Rules\n" + ("规" * 2_000) + "\n", encoding="utf-8")
+    (repo2 / "docs").mkdir()
+    (repo2 / "docs" / "lessons.md").write_text("- " + ("乙" * 200) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(dream_repo_lessons, "MAX_REPO_LINE_CHARS", 120)
+    monkeypatch.setattr(dream_repo_lessons, "MAX_REPO_CONTEXT_CHARS", 360)
+
+    s1 = _session(tmp_path, "s1", [_event("user", "r1", "2026-12-17T10:00:00+08:00")])
+    s2 = _session(tmp_path, "s2", [_event("user", "r2", "2026-12-17T10:01:00+08:00")])
+    plan = _plan(data, memory, [_source(s1, cwd=repo1), _source(s2, cwd=repo2)])
+    prompt = build_batch_prompt(plan, 0)
+
+    repo_block = prompt.split("<repo_projects>\n")[1].split("\n</repo_projects>")[0]
+    assert len(repo_block) <= 360
+    assert "### R1：limit-r1" in repo_block
+    assert "### R2：limit-r2" not in repo_block
+    assert "已省略" in repo_block
+    for line in repo_block.splitlines():
+        if line.startswith("R1:L"):
+            assert len(line) <= 120
+
+    # R2 was omitted due to total limit, so the model must NOT be allowed to write to R2.
+    assert "R1" in plan.batches[0].projects
+    assert "R2" not in plan.batches[0].projects
+    settle_batch(
+        plan,
+        0,
+        _reply(
+            ["r1", "r2"],
+            [
+                {
+                    "action": "add",
+                    "kind": "lesson",
+                    "project": "R2",
+                    "new_text": "试图写入被省略的项目",
+                    "refs": ["S2#1"],
+                    "reason": "越权写入",
+                }
+            ],
+        ),
+    )
+    res = finish(plan, now=WHEN)
+    assert "试图写入被省略的项目" not in (repo2 / "docs" / "lessons.md").read_text(encoding="utf-8")
+    rec = _run_record(data, res)
+    assert rec["applied"] == []
+    assert rec["unapplied"][0]["reject_reason"] == "项目不存在或本批会话不属于 Git 仓库"
+
+
+def test_lesson_replace_only_allows_bullet_lines_and_preserves_eol_and_mode(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    repo = _init_repo(tmp_path / "format-repo")
+    lessons_path = repo / "docs" / "lessons.md"
+    lessons_path.parent.mkdir()
+    raw_content = (
+        "# 项目踩坑经验\r\n"
+        "\r\n"
+        "说明段：不是条目。\r\n"
+        "```markdown\r\n"
+        "- 代码块里的伪条目\r\n"
+        "```\r\n"
+        "- 真正的旧条目 [2026-12-01]"
+    )
+    lessons_path.write_bytes(raw_content.encode("utf-8"))
+    if os.name != "nt":
+        os.chmod(lessons_path, 0o644)
+
+    s1 = _session(tmp_path, "s1", [_event("user", "更新条目", "2026-12-17T10:00:00+08:00")])
+    plan = _plan(data, memory, [_source(s1, cwd=repo)])
+    build_batch_prompt(plan, 0)
+    settle_batch(
+        plan,
+        0,
+        _reply(
+            ["格式与条目校验"],
+            [
+                {
+                    "action": "replace",
+                    "kind": "lesson",
+                    "project": "R1",
+                    "line": 1,
+                    "old_text": "# 项目踩坑经验",
+                    "new_text": "试图改标题",
+                    "refs": ["S1#1"],
+                    "reason": "改标题",
+                },
+                {
+                    "action": "replace",
+                    "kind": "lesson",
+                    "project": "R1",
+                    "line": 2,
+                    "old_text": "",
+                    "new_text": "试图改空行",
+                    "refs": ["S1#1"],
+                    "reason": "改空行",
+                },
+                {
+                    "action": "replace",
+                    "kind": "lesson",
+                    "project": "R1",
+                    "line": 3,
+                    "old_text": "说明段：不是条目。",
+                    "new_text": "试图改说明段",
+                    "refs": ["S1#1"],
+                    "reason": "改说明段",
+                },
+                {
+                    "action": "replace",
+                    "kind": "lesson",
+                    "project": "R1",
+                    "line": 5,
+                    "old_text": "- 代码块里的伪条目",
+                    "new_text": "试图改代码块内条目",
+                    "refs": ["S1#1"],
+                    "reason": "改代码块",
+                },
+                {
+                    "action": "replace",
+                    "kind": "lesson",
+                    "project": "R1",
+                    "line": 7,
+                    "old_text": "- 真正的旧条目 [2026-12-01]",
+                    "new_text": "更新后的真正条目",
+                    "refs": ["S1#1"],
+                    "reason": "合法替换",
+                },
+            ],
+        ),
+    )
+    res = finish(plan, now=WHEN)
+    rec = _run_record(data, res)
+    assert len(rec["applied"]) == 1
+    assert rec["applied"][0]["old_text"] == "- 真正的旧条目 [2026-12-01]"
+    assert len(rec["unapplied"]) == 4
+    assert all(u["reject_reason"] == "只能替换以 - 开头的经验条目行" for u in rec["unapplied"])
+
+    after_bytes = lessons_path.read_bytes()
+    expected_bytes = (
+        "# 项目踩坑经验\r\n"
+        "\r\n"
+        "说明段：不是条目。\r\n"
+        "```markdown\r\n"
+        "- 代码块里的伪条目\r\n"
+        "```\r\n"
+        "- 更新后的真正条目 [2026-12-17]"
+    ).encode()
+    assert after_bytes == expected_bytes
+    if os.name != "nt":
+        assert stat.S_IMODE(lessons_path.lstat().st_mode) == 0o644
