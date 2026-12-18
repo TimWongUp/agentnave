@@ -443,11 +443,19 @@ pub(crate) fn delete_stated_line(root: &Path, page: &str, line: &str) -> Result<
     l0::persist_staged(staged, &path).map_err(|error| (500, error))
 }
 
-fn is_conflict_copy_name(name: &str, md_stems: &HashSet<String>) -> bool {
-    if name.len() <= 3 || !name[name.len() - 3..].eq_ignore_ascii_case(".md") {
-        return false;
+fn md_stem(name: &str) -> Option<&str> {
+    let split = name.len().checked_sub(3)?;
+    let ext = name.get(split..)?;
+    if split == 0 || !ext.eq_ignore_ascii_case(".md") {
+        return None;
     }
-    let stem = &name[..name.len() - 3];
+    name.get(..split)
+}
+
+fn is_conflict_copy_name(name: &str, md_stems: &HashSet<String>) -> bool {
+    let Some(stem) = md_stem(name) else {
+        return false;
+    };
     let lower = stem.to_ascii_lowercase();
     if lower.contains("conflicted copy")
         || lower.contains("sync-conflict")
@@ -487,8 +495,8 @@ fn scan_dir_conflicts(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Vec<(P
             continue;
         }
         if meta.is_file() {
-            if name.len() > 3 && name[name.len() - 3..].eq_ignore_ascii_case(".md") {
-                md_stems.insert(name[..name.len() - 3].to_ascii_lowercase());
+            if let Some(stem) = md_stem(&name) {
+                md_stems.insert(stem.to_ascii_lowercase());
             }
             files.push(name);
         } else if meta.is_dir() {

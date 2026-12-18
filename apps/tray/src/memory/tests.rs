@@ -1456,6 +1456,56 @@ fn recent_external_stated_filters_window_attribution_and_live_lines() {
     assert_eq!(items[0]["at"], "2026-12-18T11:30:00Z");
     assert_eq!(items[1]["page"], "preferences.md");
     assert_eq!(items[2]["page"], "preferences.md");
+
+    // V2 + V3: external add -> removed -> dream-undo re-add must NOT reappear as external,
+    // and future timestamps (> now + 60s) must be excluded.
+    let extra_logs = [
+        json!({
+            "at": "2026-12-18T11:40:00Z",
+            "by": "file-change",
+            "file": "work/sub.md",
+            "added": [],
+            "removed": ["- [stated] 子页原话 [2026-12-18]"],
+        }),
+        json!({
+            "at": "2026-12-18T11:45:00Z",
+            "by": "dream-undo:r1",
+            "file": "work/sub.md",
+            "added": ["- [stated] 子页原话 [2026-12-18]"],
+            "removed": [],
+        }),
+        json!({
+            "at": "2026-12-18T13:00:00Z",
+            "by": "file-change",
+            "file": "preferences.md",
+            "added": ["- [stated] 未来时间戳行 [2026-12-18]"],
+            "removed": [],
+        }),
+    ];
+    let combined = format!(
+        "{payload}{}\n",
+        extra_logs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    write_file(
+        &data.join(history::HISTORY_DIR).join(history::GENERAL_LOG),
+        &combined,
+    );
+    let items2 = history::read_recent_external_stated_at(&data, &mem, now);
+    assert!(items2.iter().all(|r| r["page"] != "work/sub.md"));
+    assert!(
+        items2
+            .iter()
+            .all(|r| r["line"] != "- [stated] 未来时间戳行 [2026-12-18]")
+    );
+
+    // V1 / D1: multibyte non-.md filenames must never panic in conflict_copies.
+    write_file(&mem.join("笔记.a"), "not markdown\n");
+    write_file(&mem.join("草稿1"), "not markdown\n");
+    assert!(pages::conflict_copies(&mem).is_empty());
 }
 
 #[test]

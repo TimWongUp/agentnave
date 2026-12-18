@@ -611,8 +611,9 @@ pub(crate) fn read_recent_external_stated_at(
         return Vec::new();
     };
     let cutoff = now.saturating_sub(RECENT_EXTERNAL_WINDOW_US);
-    // Deduplicate by (page, line), keeping the newest timestamp.
-    let mut latest: HashMap<(String, String), (i64, String, String)> = HashMap::new();
+    let max_ts = now.saturating_add(60_000_000);
+    // Deduplicate by (page, line), keeping the newest event (including removals and dream events).
+    let mut latest: HashMap<(String, String), (i64, String, String, bool)> = HashMap::new();
     for entry_line in raw.lines() {
         let trimmed = entry_line.trim();
         if trimmed.is_empty() {
@@ -627,13 +628,13 @@ pub(crate) fn read_recent_external_stated_at(
         let Some(ts) = crate::time_format::timestamp(at) else {
             continue;
         };
-        if ts < cutoff {
+        if ts < cutoff || ts > max_ts {
             continue;
         }
         let Some(by) = doc.get("by").and_then(Value::as_str) else {
             continue;
         };
-        if by.trim().is_empty() || is_dream_attribution(by) {
+        if by.trim().is_empty() {
             continue;
         }
         let Some(file) = doc
@@ -643,23 +644,44 @@ pub(crate) fn read_recent_external_stated_at(
         else {
             continue;
         };
-        let Some(added) = doc.get("added").and_then(Value::as_array) else {
-            continue;
-        };
-        for item in added {
-            let Some(line) = item.as_str() else {
-                continue;
-            };
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            if !is_stated_line(line) {
-                continue;
+        let external = !is_dream_attribution(by);
+        if let Some(removed) = doc.get("removed").and_then(Value::as_array) {
+            for item in removed {
+                let Some(line) = item.as_str() else {
+                    continue;
+                };
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                if !is_stated_line(line) {
+                    continue;
+                }
+                let key = (file.to_owned(), line.to_owned());
+                if latest
+                    .get(&key)
+                    .is_none_or(|(prev_ts, _, _, _)| ts >= *prev_ts)
+                {
+                    latest.insert(key, (ts, at.to_owned(), by.to_owned(), false));
+                }
             }
-            let key = (file.to_owned(), line.to_owned());
-            let replace = latest
-                .get(&key)
-                .is_none_or(|(prev_ts, _, _)| ts >= *prev_ts);
-            if replace {
-                latest.insert(key, (ts, at.to_owned(), by.to_owned()));
+        }
+        if !external {
+            continue;
+        }
+        if let Some(added) = doc.get("added").and_then(Value::as_array) {
+            for item in added {
+                let Some(line) = item.as_str() else {
+                    continue;
+                };
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                if !is_stated_line(line) {
+                    continue;
+                }
+                let key = (file.to_owned(), line.to_owned());
+                if latest
+                    .get(&key)
+                    .is_none_or(|(prev_ts, _, _, _)| ts >= *prev_ts)
+                {
+                    latest.insert(key, (ts, at.to_owned(), by.to_owned(), true));
+                }
             }
         }
     }
@@ -668,7 +690,10 @@ pub(crate) fn read_recent_external_stated_at(
     }
     let mut page_cache: HashMap<String, Option<HashMap<String, usize>>> = HashMap::new();
     let mut rows: Vec<(i64, String, String, String, String)> = Vec::new();
-    for ((page, line), (ts, at, by)) in latest {
+    for ((page, line), (ts, at, by, is_external_add)) in latest {
+        if !is_external_add {
+            continue;
+        }
         let counts = page_cache
             .entry(page.clone())
             .or_insert_with(|| page_body_line_counts(memory_root, &page));
