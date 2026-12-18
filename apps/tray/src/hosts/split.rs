@@ -262,6 +262,6 @@ pub(super) fn is_account_row(id: &str) -> bool {
 }
 
 /// Whether the row is a T3 Code isolated Antigravity profile.
-pub(super) fn is_t3_antigravity_row(id: &str) -> bool {
+pub(crate) fn is_t3_antigravity_row(id: &str) -> bool {
     id.starts_with(T3_ANTIGRAVITY_PREFIX)
 }

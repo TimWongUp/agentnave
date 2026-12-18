@@ -1900,9 +1900,15 @@ fn memory_switches_default_to_the_keepygaga_hosts_and_follow_shared_files() {
     };
     let apps = [
         app("claude", "claude", ".claude"),
+        app("claude@work", "claude", ".claude-work"),
         app("grok", "grok", ".grok"),
         app("codex", "codex", ".codex"),
         app("antigravity", "antigravity", ".gemini/config"),
+        app(
+            "antigravity@t3-ac0a3dfd",
+            "antigravity",
+            ".t3/userdata/providers/antigravity/ac0a3dfd/config",
+        ),
         app("hermes", "hermes", ".hermes"),
         app("zcode", "zcode", ".zcode"),
         app("codebuddy", "codebuddy", ".codebuddy"),
@@ -1910,17 +1916,20 @@ fn memory_switches_default_to_the_keepygaga_hosts_and_follow_shared_files() {
     assert_eq!(
         memory_switches(&apps, h, &json!({})),
         json!({
-            "claude": true, "grok": true, "codex": true, "antigravity": true,
+            "claude": true, "claude@work": false, "grok": true, "codex": true,
+            "antigravity": true, "antigravity@t3-ac0a3dfd": true,
             "hermes": true, "zcode": false, "codebuddy": false,
         })
     );
     // Grok reads Claude's file, so a saved switch on either row covers both.
-    let saved = json!({"grok": false, "zcode": true});
+    let saved = json!({"grok": false, "zcode": true, "antigravity@t3-ac0a3dfd": false});
     let switches = memory_switches(&apps, h, &saved);
     assert_eq!(switches["claude"], false);
     assert_eq!(switches["grok"], false);
     assert_eq!(switches["zcode"], true);
     assert_eq!(switches["codex"], true);
+    assert_eq!(switches["antigravity"], true);
+    assert_eq!(switches["antigravity@t3-ac0a3dfd"], false);
 }
 
 #[test]

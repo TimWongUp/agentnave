@@ -30,6 +30,7 @@ mod roots;
 mod skill;
 mod snapshot;
 mod split;
+pub(crate) use split::is_t3_antigravity_row;
 #[cfg(test)]
 pub(crate) mod tests;
 mod timeouts;
@@ -479,9 +480,13 @@ impl Hosts {
         apps.filter_map(|(app, kept)| kept.then_some(app)).collect()
     }
     fn rule_app(host: Host) -> crate::rules::App {
-        // T3 Code symlinks its Antigravity profile's GEMINI.md / AGENTS.md to `~/.gemini/`;
-        // share the real `~/.gemini/config` root so rules stay unified without hitting symlinks.
-        let root = if split::is_t3_antigravity_row(host.id) {
+        // T3 Code normally symlinks its Antigravity profile's GEMINI.md / AGENTS.md to `~/.gemini/`.
+        // Share `~/.gemini/config` when linked or absent so rules stay unified without hitting
+        // symlinks, but keep the profile's own root when T3 wrote plain rule copies (e.g. Windows
+        // without Developer Mode) so orchestration and memory blocks stay synced there too.
+        let root = if split::is_t3_antigravity_row(host.id)
+            && !has_plain_antigravity_rules(&host.root.path)
+        {
             host.home.join(".gemini/config")
         } else {
             host.root.path
@@ -566,8 +571,8 @@ impl Hosts {
         move |path, bytes| {
             let folder = path.parent().and_then(|dir| dir.strip_prefix(home).ok());
             let folder = folder.map(|dir| dir.to_string_lossy().replace(['/', '\\'], "_"));
-            let id = folder.as_deref().unwrap_or("rules").trim_start_matches('.');
-            backup_bytes(app, RULES_BACKUP, id, path, bytes, home)
+            let id = rules_backup_id(folder.as_deref().unwrap_or("rules"));
+            backup_bytes(app, RULES_BACKUP, &id, path, bytes, home)
                 .map_err(|error| message(&error).to_owned())
         }
     }
@@ -592,6 +597,40 @@ impl Hosts {
         crate::rules::existing(&self.rule_apps(), &self.context.home)
     }
 }
+fn has_plain_antigravity_rules(config_root: &Path) -> bool {
+    let mut dirs = vec![config_root];
+    if let Some(parent) = config_root.parent() {
+        dirs.push(parent);
+    }
+    let mut found_plain = false;
+    for dir in dirs {
+        for name in ["GEMINI.md", "AGENTS.md"] {
+            let Ok(meta) = fs::symlink_metadata(dir.join(name)) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                return false;
+            }
+            if meta.file_type().is_file() {
+                found_plain = true;
+            }
+        }
+    }
+    found_plain
+}
+
+fn rules_backup_id(folder: &str) -> String {
+    let trimmed = folder.trim_start_matches('.');
+    if trimmed.len() <= 48 {
+        return trimmed.to_owned();
+    }
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(trimmed.as_bytes());
+    let suffix: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    let prefix: String = trimmed.chars().take(32).collect();
+    format!("{prefix}_{suffix}")
+}
+
 fn attention(code: &str, message: &str) -> Value {
     json!({"code":code,"message":message})
 }

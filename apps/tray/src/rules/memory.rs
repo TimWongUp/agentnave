@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 /// the service treats a row missing from `settings.memory.apps` as off.
 const MEMORY_ON_BY_DEFAULT: [&str; 5] = ["claude", "codex", "antigravity", "grok", "hermes"];
 
+fn default_memory_on(app: &App) -> bool {
+    MEMORY_ON_BY_DEFAULT.contains(&app.key) || crate::hosts::is_t3_antigravity_row(app.key)
+}
+
 /// Each row's effective memory switch for `settings.memory.apps`. Rows that read one another's
 /// rules files share one switch: the first saved among them, else on when any of them is on by
 /// default.
@@ -19,11 +23,7 @@ pub fn memory_switches(apps: &[App], home: &Path, saved: &Value) -> Value {
         let on = group
             .iter()
             .find_map(|app| saved[app.key].as_bool())
-            .unwrap_or_else(|| {
-                group
-                    .iter()
-                    .any(|app| MEMORY_ON_BY_DEFAULT.contains(&app.key))
-            });
+            .unwrap_or_else(|| group.iter().any(|app| default_memory_on(app)));
         switches.extend(group.iter().map(|app| (app.key.to_owned(), json!(on))));
     }
     Value::Object(switches)

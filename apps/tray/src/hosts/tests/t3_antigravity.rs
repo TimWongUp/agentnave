@@ -212,3 +212,90 @@ fn uninstall_removes_t3_antigravity_entry() {
     assert!(host(&hosts, t3_id).read().unwrap().entry.is_none());
     let _ = profile;
 }
+
+#[test]
+fn t3_antigravity_plain_rule_copy_syncs_orchestration_and_memory_independently() {
+    let (_temp, mut hosts) = fixture();
+    let home = hosts.context.home.clone();
+    use_current_service(&hosts);
+    executable_file(&hosts.context.search[0].join("agy"), "#!/bin/sh\nexit 0\n");
+
+    let memory_root = home.join("vault/agents-memory");
+    save(&memory_root.join("profile.md"), "- [stated] Tim\n");
+    save(
+        &hosts.context.data.join("settings.json"),
+        &json!({
+            "version": 1,
+            "memory": { "root": memory_root }
+        })
+        .to_string(),
+    );
+
+    let hash = "ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32";
+    let profile = make_t3_profile(&home.join(".t3"), hash);
+    let main_rules = home.join(".gemini/AGENTS.md");
+    let t3_rules = profile.join("AGENTS.md");
+    save(&main_rules, "# Main rules\n");
+    save(&t3_rules, "# T3 copied rules\n");
+
+    hosts.t3_antigravity_homes = hosts.other_t3_antigravity_homes();
+    let t3_id = "antigravity@t3-ac0a3dfd";
+    assert_eq!(
+        hosts
+            .action("connect", &json!({"id": "antigravity"}))
+            .unwrap()["ok"],
+        true
+    );
+    assert_eq!(
+        hosts.action("connect", &json!({"id": t3_id})).unwrap()["ok"],
+        true
+    );
+
+    let doc = json!({"version": 1, "preset": "split"});
+    let failures = hosts.sync_rules(&doc, None, &[]);
+    assert!(
+        failures.is_empty(),
+        "unexpected rule failures: {failures:?}"
+    );
+    let main_text = fs::read_to_string(&main_rules).unwrap();
+    let t3_text = fs::read_to_string(&t3_rules).unwrap();
+    assert!(main_text.contains("<!-- AGENTNAVE:START -->"));
+    assert!(main_text.contains("<!-- AGENTNAVE:MEMORY:START -->"));
+    assert!(t3_text.contains("<!-- AGENTNAVE:START -->"));
+    assert!(t3_text.contains("<!-- AGENTNAVE:MEMORY:START -->"));
+    assert!(t3_text.contains("- [stated] Tim"));
+
+    // Turning off memory only for the T3 copy removes its memory block while keeping main intact.
+    let mem_failures = hosts.sync_memory_rules_with(&json!({"antigravity": true, t3_id: false}));
+    assert!(
+        mem_failures.is_empty(),
+        "unexpected memory rule failures: {mem_failures:?}"
+    );
+    assert!(
+        fs::read_to_string(&main_rules)
+            .unwrap()
+            .contains("<!-- AGENTNAVE:MEMORY:START -->")
+    );
+    assert!(
+        !fs::read_to_string(&t3_rules)
+            .unwrap()
+            .contains("<!-- AGENTNAVE:MEMORY:START -->")
+    );
+
+    // Removing the T3 host clears its orchestration block too without affecting `~/.gemini/AGENTS.md`.
+    assert_eq!(
+        hosts.action("remove", &json!({"id": t3_id})).unwrap()["ok"],
+        true
+    );
+    let remove_failures = hosts.sync_rules(&doc, None, &[]);
+    assert!(
+        remove_failures.is_empty(),
+        "unexpected rule failures after remove: {remove_failures:?}"
+    );
+    let t3_after = fs::read_to_string(&t3_rules).unwrap();
+    assert!(!t3_after.contains("<!-- AGENTNAVE:START -->"));
+    assert!(!t3_after.contains("<!-- AGENTNAVE:MEMORY:START -->"));
+    let main_after = fs::read_to_string(&main_rules).unwrap();
+    assert!(main_after.contains("<!-- AGENTNAVE:START -->"));
+    assert!(main_after.contains("<!-- AGENTNAVE:MEMORY:START -->"));
+}
