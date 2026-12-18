@@ -25,6 +25,20 @@ pub(crate) fn request(
         ) => with_payload(action, body, |payload| {
             edit_page(data_root, host_state, path, &payload)
         }),
+        ("POST", "/app/memory/open") => with_payload(action, body, |_| {
+            if crate::PREVIEW {
+                return Response::error(403, "预览版只读");
+            }
+            let (home, _) = home_and_connected(host_state);
+            let root = super::effective_root(data_root, &home);
+            if !root.is_absolute() || !crate::bots::store::plain_dir(&root) {
+                return Response::error(400, "记忆目录不可用");
+            }
+            match crate::dream::launch_target(&root.to_string_lossy()) {
+                Ok(()) => Response::json(&json!({"ok": true})),
+                Err(error) => Response::error(500, &error),
+            }
+        }),
         ("POST", "/app/memory/relocate") => with_payload(action, body, |payload| {
             relocate_root(data_root, host_state, &payload)
         }),
@@ -38,7 +52,9 @@ pub(crate) fn request(
             | "/app/memory/pages/disable"
             | "/app/memory/pages/delete",
         ) => Response::error(405, "此路由只接受 POST"),
-        (_, "/app/memory/relocate") => Response::error(405, "此路由只接受 POST"),
+        (_, "/app/memory/relocate" | "/app/memory/open") => {
+            Response::error(405, "此路由只接受 POST")
+        }
         _ => Response::not_found(),
     }
 }

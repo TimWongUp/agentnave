@@ -1,7 +1,6 @@
 use super::json::{clean_json, json_fields, json_indent, json_set, line_indent};
 use super::yaml::newline;
 use serde_json::{Value, json};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 fn expand_home(raw: &str, home: &Path) -> PathBuf {
@@ -27,8 +26,58 @@ fn clean_lexical(path: &Path) -> PathBuf {
     out
 }
 
-fn normalize_path(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| clean_lexical(path))
+fn normalize_path(path: &Path) -> Vec<String> {
+    let full = if let Ok(real) = std::fs::canonicalize(path) {
+        real
+    } else {
+        // Resolve the deepest existing physical prefix before collapsing lexical `..` on
+        // missing tail segments, so symlinks like `/home/link/../memory` follow `link` first.
+        let mut existing = path.to_path_buf();
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        while !existing.exists() {
+            let Some(last) = existing.components().next_back() else {
+                break;
+            };
+            match last {
+                Component::Normal(part) => tail.push(part.to_os_string()),
+                Component::ParentDir => tail.push(std::ffi::OsString::from("..")),
+                Component::CurDir => {}
+                Component::RootDir | Component::Prefix(_) => break,
+            }
+            if !existing.pop() {
+                break;
+            }
+        }
+        let mut base = std::fs::canonicalize(&existing).unwrap_or(existing);
+        for part in tail.into_iter().rev() {
+            base.push(part);
+        }
+        clean_lexical(&base)
+    };
+    let mut out = Vec::new();
+    for comp in full.components() {
+        match comp {
+            Component::Prefix(prefix) => {
+                let raw = prefix.as_os_str().to_string_lossy();
+                let stripped = crate::bots::picker::strip_verbatim_prefix(&raw);
+                out.push(stripped.to_lowercase());
+            }
+            Component::RootDir => out.push("/".to_owned()),
+            Component::Normal(part) => {
+                let s = part.to_string_lossy();
+                // On macOS, canonicalizing existing ancestors preserves the volume's actual
+                // case sensitivity (folding on case-insensitive APFS, keeping case distinct on
+                // case-sensitive APFS), so we must not blindly lowercase components.
+                out.push(if cfg!(windows) {
+                    s.to_lowercase()
+                } else {
+                    s.into_owned()
+                });
+            }
+            Component::CurDir | Component::ParentDir => {}
+        }
+    }
+    out
 }
 
 fn same_path(entry: &str, target: &Path, home: &Path) -> bool {
@@ -36,13 +85,7 @@ fn same_path(entry: &str, target: &Path, home: &Path) -> bool {
     if !candidate.is_absolute() {
         return false;
     }
-    let a = normalize_path(&candidate);
-    let b = normalize_path(target);
-    if cfg!(windows) {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-    } else {
-        a == b
-    }
+    normalize_path(&candidate) == normalize_path(target)
 }
 
 fn covered_by(target: &Path, entries: &[String], home: &Path) -> bool {
@@ -52,15 +95,67 @@ fn covered_by(target: &Path, entries: &[String], home: &Path) -> bool {
         if !candidate.is_absolute() {
             return false;
         }
-        let norm_cand = normalize_path(&candidate);
-        if cfg!(windows) {
-            let t = norm_target.to_string_lossy().to_lowercase();
-            let c = norm_cand.to_string_lossy().to_lowercase();
-            t == c || Path::new(&t).starts_with(Path::new(&c))
-        } else {
-            norm_target.starts_with(&norm_cand)
-        }
+        norm_target.starts_with(&normalize_path(&candidate))
     })
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn path_matching_folds_case_and_normalizes_windows_prefixes() {
+    let (dir, alias) = (r"\\?\C:\AgentNaveTest\Memory", r"C:\AgentNaveTest\memory");
+    let home = Path::new(dir);
+    assert!(same_path(alias, home, home));
+    assert!(covered_by(&home.join("child"), &[alias.into()], home));
+    assert!(!covered_by(
+        &home.with_file_name("memory2"),
+        &[alias.into()],
+        home
+    ));
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn path_matching_respects_volume_case_sensitivity_on_macos() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let target = home.join("Nonexistent/Data");
+    let diff_case = home.join("Nonexistent/data");
+    // Unresolved paths are never blindly case-folded, protecting case-sensitive APFS volumes.
+    assert!(!same_path(&diff_case.display().to_string(), &target, home));
+    assert!(!covered_by(
+        &target.join("child"),
+        &[diff_case.display().to_string()],
+        home
+    ));
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn path_matching_resolves_symlinks_before_collapsing_parent_dir() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let other_sub = home.join("other/sub");
+    let other_memory = home.join("other/memory");
+    let target = home.join("memory");
+    std::fs::create_dir_all(&other_sub).unwrap();
+    std::fs::create_dir_all(&other_memory).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    symlink(&other_sub, home.join("link")).unwrap();
+
+    let aliased = home.join("link/../memory").display().to_string();
+    assert!(!same_path(&aliased, &target, home));
+    assert!(!covered_by(&target, std::slice::from_ref(&aliased), home));
+    assert!(same_path(&aliased, &other_memory, home));
+
+    let missing_via_link = home.join("link/../missing").display().to_string();
+    assert!(!same_path(&missing_via_link, &home.join("missing"), home));
+    assert!(same_path(
+        &missing_via_link,
+        &home.join("other/missing"),
+        home
+    ));
 }
 
 /// Which entries a removal may take out: only the entries AgentNave itself added to a host's

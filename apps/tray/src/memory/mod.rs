@@ -94,9 +94,16 @@ pub(crate) fn seed_default_pages_with(memory_root: &Path, home: &Path, preview: 
     if !crate::bots::store::plain_dir(memory_root) || has_markdown(memory_root) {
         return;
     }
-    for (name, description) in DEFAULT_PAGES {
+    for (name, description) in DEFAULT_PAGES
+        .into_iter()
+        .chain(l0::FIXED_FILES.map(|name| (name, "")))
+    {
         let path = memory_root.join(name);
-        let text = format!("---\ndescription: \"{description}\"\n---\n");
+        let text = if description.is_empty() {
+            String::new()
+        } else {
+            format!("---\ndescription: \"{description}\"\n---\n")
+        };
         match pages::write_new_page(&path, &text) {
             Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
                 eprintln!("无法创建默认记忆页 {}：{error}", path.display());
@@ -106,8 +113,7 @@ pub(crate) fn seed_default_pages_with(memory_root: &Path, home: &Path, preview: 
     }
 }
 
-/// Any `.md` entry right in `root`, whatever its case or kind; a root or entry that cannot be
-/// read counts as one, so nothing is seeded over pages the tray could not see.
+/// Only lowercase .md is a page. Also avoid colliding with resident aliases or cloud placeholders.
 fn has_markdown(root: &Path) -> bool {
     has_markdown_in(fs::read_dir(root))
 }
@@ -122,11 +128,11 @@ fn has_markdown_in(
         let Ok(item) = item else {
             return true;
         };
-        if item
-            .file_name()
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .ends_with(".md")
+        let name = item.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".md")
+            || l0::is_fixed_name(&name)
+            || name.to_ascii_lowercase().ends_with(".icloud")
         {
             return true;
         }
@@ -135,8 +141,9 @@ fn has_markdown_in(
 }
 
 /// The L0 block for the current memory root, computed afresh (ADR-0152 §2).
-pub(crate) fn current_l0(data_root: &Path, home: &Path) -> String {
-    l0::generate(&effective_root(data_root, home))
+pub(crate) fn current_l0(data_root: &Path, home: &Path) -> Option<String> {
+    let root = effective_root(data_root, home);
+    l0::try_generate(&root)
 }
 
 /// First-time memory initialization: when `settings.memory` is absent from `settings.json` on
@@ -227,15 +234,16 @@ pub(crate) fn sync_after_settings_save(
         let new_root = effective_root(data_root, home);
         if new_root != old_root {
             seed_default_pages(&new_root, home);
-            let (contents, _) = history::read_contents(&new_root);
-            let _ = history::save_baseline(
-                data_root,
-                &Baseline {
-                    root: new_root.display().to_string(),
-                    files: contents,
-                    claimed_manifests: BTreeMap::new(),
-                },
-            );
+            if let Some(contents) = initial_contents(&new_root) {
+                let _ = history::save_baseline(
+                    data_root,
+                    &Baseline {
+                        root: new_root.display().to_string(),
+                        files: contents,
+                        claimed_manifests: BTreeMap::new(),
+                    },
+                );
+            }
         }
         new_root
     };
@@ -291,6 +299,10 @@ pub(crate) struct Watcher {
     last_sigs: BTreeMap<String, FileSig>,
     /// A history append failed; the baseline was kept so the next poll records the diff again.
     history_pending: bool,
+    /// Any file or directory failed to read on the last scan; retry even if mtimes stay unchanged.
+    unreadable_pending: bool,
+    /// A top-level L0-relevant page was unreadable on the last scan, so L0 refresh was deferred.
+    l0_blocked: bool,
 }
 
 impl Watcher {
@@ -301,6 +313,8 @@ impl Watcher {
             last_root: None,
             last_sigs: BTreeMap::new(),
             history_pending: false,
+            unreadable_pending: false,
+            l0_blocked: false,
         }
     }
 
@@ -319,11 +333,16 @@ impl Watcher {
             eprintln!("无法删除旧的 {}：{error}", legacy.display());
         }
         let root = effective_root(&self.data_root, &self.home);
-        seed_default_pages(&root, &self.home);
-        let sigs = history::scan_signatures(&root);
-        self.record_history(&root);
-        self.last_root = Some(root);
-        self.last_sigs = sigs;
+        // Missing on first run and missing after a successful scan are different states.
+        if crate::bots::store::plain_dir(&root)
+            || !history::load_baseline(&self.data_root)
+                .is_some_and(|b| b.root == root.display().to_string())
+        {
+            seed_default_pages(&root, &self.home);
+        }
+        if let Some(scan) = history::scan_signatures(&root) {
+            self.record_history(root, scan);
+        }
     }
 
     /// Poll memory root `.md` mtime & size. Returns `true` when the memory blocks in host and
@@ -334,21 +353,40 @@ impl Watcher {
         }
         let _guard = sync_lock();
         let root = effective_root(&self.data_root, &self.home);
-        let sigs = history::scan_signatures(&root);
-        let unchanged = self.last_root.as_ref() == Some(&root) && self.last_sigs == sigs;
-        if unchanged && !self.history_pending {
+        let Some(scan) = history::scan_signatures(&root) else {
+            self.last_root = None;
+            self.unreadable_pending = false;
+            self.l0_blocked = false;
+            return false;
+        };
+        let sigs_changed = self.last_root.as_ref() != Some(&root) || self.last_sigs != scan.sigs;
+        if !sigs_changed && !self.history_pending && !self.unreadable_pending && !self.l0_blocked {
             return false;
         }
-        self.record_history(&root);
-        self.last_root = Some(root);
-        self.last_sigs = sigs;
-        !unchanged
+        let had_l0_blocked = self.l0_blocked;
+        if !self.record_history(root, scan) {
+            return false;
+        }
+        !self.l0_blocked && (sigs_changed || had_l0_blocked)
     }
 
-    /// Diff `root` against the persisted baseline and append attributed changes to `general.jsonl`.
-    /// The baseline only advances once the append succeeded, so a failed write is retried next poll.
-    fn record_history(&mut self, root: &Path) {
-        self.history_pending = !record_history_locked(&self.data_root, root);
+    fn record_history(&mut self, root: PathBuf, mut scan: history::Scan) -> bool {
+        let Some(saved) = record_history_locked(&self.data_root, &root, &mut scan) else {
+            self.last_root = None;
+            self.unreadable_pending = false;
+            self.l0_blocked = false;
+            return false;
+        };
+        self.history_pending = !saved;
+        self.unreadable_pending = !scan.unreadable.is_empty();
+        self.l0_blocked = scan
+            .unreadable
+            .iter()
+            .any(|rel| !rel.contains('/') && (l0::is_fixed_name(rel) || rel.ends_with(".md")))
+            || l0::try_generate(&root).is_none();
+        self.last_root = Some(root);
+        self.last_sigs = scan.sigs;
+        true
     }
 }
 
@@ -360,29 +398,51 @@ pub(crate) fn sync_history_now(data_root: &Path, home: &Path) {
     }
     let _guard = sync_lock();
     let root = effective_root(data_root, home);
-    let _ = record_history_locked(data_root, &root);
+    if let Some(mut scan) = history::scan_signatures(&root) {
+        let _ = record_history_locked(data_root, &root, &mut scan);
+    }
 }
 
-fn record_history_locked(data_root: &Path, root: &Path) -> bool {
-    let (contents, oversized) = history::read_contents(root);
+fn initial_contents(root: &Path) -> Option<BTreeMap<String, String>> {
+    history::read_contents(root, &mut history::scan_signatures(root)?)
+        .map(|contents| contents.files)
+}
+
+fn record_history_locked(data_root: &Path, root: &Path, scan: &mut history::Scan) -> Option<bool> {
+    let history::Contents {
+        files: mut contents,
+        oversized,
+    } = history::read_contents(root, scan)?;
     let root_str = root.display().to_string();
     let now = history::now_us();
     let mut claimed = BTreeMap::new();
     if let Some(mut base) = history::load_baseline(data_root)
         && base.root == root_str
     {
-        // A page that grew past the size cap is not reported as removed.
-        base.files.retain(|rel, _| !oversized.contains(rel));
-        let diffs = history::diff_file_maps(&base.files, &contents);
-        if diffs.is_empty() {
-            return true;
+        // A page that grew past the size cap is not reported as removed. Legacy baselines from
+        // older versions could also hold uppercase `.MD` keys; drop them silently rather than
+        // logging a bogus deletion when tracking is unified to lowercase `.md`.
+        let old_count = base.files.len();
+        base.files
+            .retain(|rel, _| rel.ends_with(".md") && !oversized.contains(rel));
+        for (rel, text) in &base.files {
+            if Path::new(rel)
+                .ancestors()
+                .any(|p| scan.unreadable.contains(p.to_string_lossy().as_ref()))
+            {
+                contents.insert(rel.clone(), text.clone());
+            }
         }
+        if old_count == base.files.len() && base.files == contents {
+            return Some(true);
+        }
+        let diffs = history::diff_file_maps(&base.files, &contents);
         let manifests = history::load_unclaimed_manifests(data_root, &base.claimed_manifests);
         let now_iso = crate::time_format::iso(now);
         let (entries, newly_claimed) = history::attribute_diffs(&diffs, &manifests, &now_iso);
         if let Err(error) = history::append_entries_and_prune(data_root, &entries, now) {
             eprintln!("无法记录记忆改动历史：{error}");
-            return false;
+            return Some(false);
         }
         claimed = base.claimed_manifests;
         claimed.extend(newly_claimed);
@@ -397,6 +457,7 @@ fn record_history_locked(data_root: &Path, root: &Path) -> bool {
         },
     ) {
         eprintln!("无法更新记忆基线：{error}");
+        return Some(false);
     }
-    true
+    Some(true)
 }

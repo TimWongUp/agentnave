@@ -3,7 +3,7 @@
 // their own card on top. Below: idle auto-organize toggle, direct CLI/account/model/effort choice
 // (or legacy seat display), last actual change summary, and a two-view activity area: "Recent"
 // (memories written or adopted in the last 24h) or "All records" (full timeline, minus the
-// proposals already on top), so a memory never shows twice. Manual run sits in an Advanced fold.
+// proposals already on top), so a memory never shows twice. Manual run stays beside the view switch.
 // Repository lessons live apart in a folded "Project lessons" block with their own switch.
 {
   const { h, $, L, load, post } = AN;
@@ -23,7 +23,7 @@
   let pendingRender = false;
   let recordsOpen = false;
   let recordsFilter = "";
-  let advancedOpen = false;
+
   let lessonsOpen = false;
   let statusBox = null;
   let usageBox = null;
@@ -335,11 +335,11 @@
       const res = next?.result;
       data = next;
       lastDataJson = JSON.stringify(data);
-      const fallback = target == null ? L("已撤销", "Undone") : L("已删除", "Deleted");
+      const fallback = L("已撤销", "Undone");
       const msg = formatDisplayText(res?.summary) || fallback;
       say(msg, res?.status === "conflict");
     } catch (err) {
-      say(err.message || (target == null ? L("撤销失败", "Failed to undo") : L("删除失败", "Failed to delete")), true);
+      say(err.message || L("撤销失败", "Failed to undo"), true);
     } finally {
       busy = false;
       pendingRender = false;
@@ -539,10 +539,29 @@
     return rows;
   }
 
+  const errorLabels = new Map([
+    ["project_leak_detected", ["含项目专属信息，不能写入通用方法", "Project-specific details cannot be saved as a shared method"]],
+    ["unknown_source", ["找不到引用的来源", "The cited source was not found"]],
+    ["source_changed", ["整理期间来源已变更", "The source changed during processing"]],
+    ["no_pending_source_cited", ["未引用本次待整理的来源", "No pending source was cited"]],
+    ["untrusted_origin_source", ["引用的来源不可信", "The cited source has an untrusted origin"]],
+    ["target_text_mismatch", ["原文与待修改内容不一致", "The original text no longer matches"]],
+    ["concurrent_modification", ["整理期间文件被其他操作修改", "Another operation changed the file"]],
+    ["missing_sources", ["缺少来源", "Missing sources"]],
+    ["invalid_source_format", ["来源格式有误", "Invalid source format"]],
+    ["out_of_scope_source", ["来源超出本次整理范围", "Source outside this run’s scope"]],
+    ["secret_detected", ["内容可能包含密钥", "Possible secret detected"]],
+    ["duplicate_method", ["已有相同方法", "Method already exists"]],
+  ]);
+
   function formatDisplayText(text) {
     if (typeof text !== "string") return "";
     return text
       .replace(SCOPE_SUFFIX_RE, "")
+      .replace(/\b[a-z]+(?:_[a-z]+)+\b/g, (code) => {
+        const label = errorLabels.get(code);
+        return label ? `${L(...label)} (${code})` : code;
+      })
       .replace(/\s{2,}/g, " ")
       .trim();
   }
@@ -688,6 +707,7 @@
     ["profile", ["个人档案", "Profile"]],
     ["preferences", ["偏好", "Preferences"]],
     ["work", ["工作", "Work"]],
+    ["projects", ["项目", "Projects"]],
     ["life", ["生活", "Life"]],
     ["environment", ["环境", "Environment"]],
     ["people", ["人物", "People"]],
@@ -802,9 +822,9 @@
             item
             && item.reverted !== true
             && !isLessonItem(item)
-            && (item.action === "add" || item.action === "replace")
-            && typeof item.new_text === "string"
-            && item.new_text.trim()
+            && (item.action === "retire" || item.action === "split"
+              || ((item.action === "add" || item.action === "replace")
+                && typeof item.new_text === "string" && item.new_text.trim()))
           ) {
             items.push({ run, item, index, adopted: false, at: run.at });
           }
@@ -885,8 +905,7 @@
 
   const badge = (tone, text) => h(`span.dream-badge.${tone}`, {}, text);
 
-  // One memory as a compact row: section name (and time) on the left, the memory as prose in the
-  // middle with its reason as one light line, state and actions on the right.
+  // Section name, time and provenance on the left, prose and reasons in the middle, actions on the right.
   function renderChangeItem(
     run,
     item,
@@ -905,18 +924,25 @@
       if (when) titleKids.push(h("span.dream-change-time", {}, when));
     }
     const badges = [];
+    const lines = [item.old_text, item.new_text, ...(Array.isArray(item.moved_lines) ? item.moved_lines : [])];
+    if (item.stated === true || lines.some((line) => typeof line === "string" && /^\s*(?:[-*+]\s+)?\[stated\]/m.test(line))) {
+      titleKids.push(badge("is-stated", "[stated]"));
+    }
+    if (!unapplied && item.action === "retire") titleKids.push(badge("is-retired", L("自动撤回", "Auto-retired")));
     const actions = [];
     if (run.bot == null && item.page && !isLessonItem(item)) {
       actions.push(actionButton("dream-open-btn", L("打开", "Open"), busy, () => openPage(item.page)));
     }
     const editable = canDelete && run.bot == null && run.run_id && !isLessonItem(item) && (item.action === "add" || item.action === "replace");
-    const deleteButton = (target) => actionButton("dream-delete-btn.is-danger", L("删除", "Delete"), disabled, () => undoRun(run.run_id, target));
+    const restore = item.action === "replace";
+    const deleteButton = (target) => actionButton(restore ? "dream-delete-btn" : "dream-delete-btn.is-danger",
+      restore ? L("恢复原内容", "Restore") : L("删除这条", "Delete"), disabled, () => undoRun(run.run_id, target));
     if (!unapplied) {
-      if (item.reverted === true) badges.push(badge("is-deleted", L("已删除", "Deleted")));
+      if (item.reverted === true) badges.push(badge("is-deleted", restore ? L("已恢复", "Restored") : L("已删除", "Deleted")));
       else if (editable && appliedIndex >= 0) actions.push(deleteButton({ applied_index: appliedIndex }));
     } else if (item.adopted === true) {
       if (item.reverted === true) {
-        badges.push(badge("is-deleted", L("已删除", "Deleted")));
+        badges.push(badge("is-deleted", restore ? L("已恢复", "Restored") : L("已删除", "Deleted")));
       } else {
         badges.push(badge("is-adopted", L("已采纳", "Adopted")));
         if (editable && proposalIndex >= 0) actions.push(deleteButton({ proposal_index: proposalIndex }));
@@ -950,6 +976,8 @@
     if (oldText) body.push(h("div.dream-text-old", {}, oldText));
     const newText = readableText(item.new_text);
     if (newText) body.push(h("div.dream-text-new", {}, newText));
+    const refs = Array.isArray(item.refs) ? item.refs.filter((ref) => typeof ref === "string" && ref.trim()) : [];
+    if (refs.length) body.push(h("div.dream-change-refs", {}, L("来源 ", "Sources ") + refs.join(" · ")));
     const reason = formatDisplayText(item.reason);
     if (reason) body.push(h("div.dream-change-reason", { title: reason }, reason));
     if (unapplied && item.adoptable !== true) {
@@ -1013,7 +1041,7 @@
         renderChangeItem(run, item, { unapplied: true, proposalIndex: index, at: run.at, disabled }))))];
   }
 
-  // "Recent" view: the last 24h of memories (written or adopted), each deletable until it ages out.
+  // Recent changes include retirements and splits. Only additions and replacements have single-item undo.
   // The full history lives only in the "All records" view.
   function feedRows(runs, disabled) {
     const rolling = rollingMemories(runs);
@@ -1049,6 +1077,9 @@
       h("div.s-row", {},
         h("span.s-label", {}, label),
         toggle(schedule().repo_lessons, label, (on) => void save({ repo_lessons: on }), disabled)),
+      h("div.s-row.dream-note-row", {}, h("span.s-muted.dream-lessons-note", {},
+        L("开启后会直接写入对应 Git 仓库主工作树的 docs/lessons.md，托盘不支持撤销。",
+          "Writes directly to docs/lessons.md in each Git repository’s main working tree. The tray cannot undo these changes."))),
     ];
     if (entries.length) {
       kids.push(h("div.s-row.is-stack.dream-feed", {},
@@ -1121,8 +1152,13 @@
       let headAction = null;
       if (run.undone) {
         headAction = badge("is-undone", L("已撤销", "Undone"));
-      } else if (run.run_id && allApplied.some((op) => op && op.reverted !== true && !isRepoPage(op.page))) {
-        headAction = actionButton("dream-undo-btn", L("撤销本次", "Undo run"), disabled, () => undoRun(run.run_id));
+      } else if (run.run_id && activeAppliedOf(run).length) {
+        const ops = activeAppliedOf(run);
+        const pages = new Set(ops.flatMap((op) => [op.page, op.subpage]).filter(Boolean));
+        const label = isPageFilter
+          ? L(`撤销本次全部 ${ops.length} 条，涉及 ${pages.size} 页`, `Undo all ${ops.length} changes across ${pages.size} pages`)
+          : L("撤销本次", "Undo run");
+        headAction = actionButton("dream-undo-btn", label, disabled, () => undoRun(run.run_id));
       }
 
       const kids = [h("div.dream-record-head", {}, h("div.dream-record-title", {}, ...titleKids), headAction)];
@@ -1265,7 +1301,12 @@
     const running = Boolean(data?.running || data?.last?.state === "running");
     const text = summaryText();
     const runs = auditRuns();
-    const tools = [];
+    const runBtn = h("button.dream-run-btn", {
+      type: "button",
+      disabled: disabled || running || Boolean(draft) || !target.runnable,
+    }, running ? L("正在整理…", "Organizing…") : L("立即整理", "Organize now"));
+    runBtn.addEventListener("click", () => void runNow());
+    const tools = [runBtn];
     if (recordsOpen && runs.length) tools.push(recordsFilterSelect(runs));
     tools.push(viewSwitch());
 
@@ -1282,19 +1323,6 @@
     }
 
     rows.push(...(recordsOpen ? [recordsPanel(disabled)] : feedRows(runs, disabled)));
-
-    const runBtn = h("button.dream-run-btn", {
-      type: "button",
-      disabled: disabled || running || Boolean(draft) || !target.runnable,
-    }, running ? L("正在整理…", "Organizing…") : L("立即整理", "Organize now"));
-    runBtn.addEventListener("click", () => void runNow());
-
-    const fold = h("details.s-fold.dream-advanced", {},
-      h("summary", {}, L("高级", "Advanced")),
-      h("div.dream-advanced-row", {}, runBtn));
-    fold.open = advancedOpen;
-    fold.addEventListener("toggle", () => { advancedOpen = fold.open; });
-    rows.push(h("div.s-row.is-stack", {}, fold));
     return rows;
   }
 

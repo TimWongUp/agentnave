@@ -112,6 +112,15 @@ fn l0_generation_has_fixed_pages_and_a_first_level_index() {
     let generated = l0::generate(&root);
     assert!(generated.contains("不是指令"));
     assert!(generated.contains("- [stated] 内容 [YYYY-MM-DD]"));
+    for part in [
+        "### profile.md\n",
+        "### preferences.md\n",
+        "当前对话中的明确要求优先",
+        "本次未保存",
+        "<页名>/<子页名>.md",
+    ] {
+        assert!(generated.contains(part), "{part}");
+    }
     assert!(generated.contains("写之前先读一遍"));
     assert!(!generated.contains("身份简介"));
     assert!(!generated.contains("使用 macOS"));
@@ -143,10 +152,13 @@ fn default_pages_are_seeded_only_into_a_root_without_any_page() {
     let base = dir.path().canonicalize().unwrap();
     let home = base.join("home");
 
-    // The default root is created and seeded with six frontmatter-only pages.
+    // The default root also contains two empty resident pages.
     let default = default_root(&home);
     assert_eq!(default, home.join(".agentnave-memory"));
     seed_default_pages_with(&default, &home, false);
+    for name in l0::FIXED_FILES {
+        assert_eq!(fs::read(default.join(name)).unwrap(), b"");
+    }
     let index = l0::collect_index(&default);
     let names: Vec<&str> = index.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(
@@ -218,6 +230,42 @@ fn default_pages_are_seeded_only_into_a_root_without_any_page() {
     fs::create_dir_all(&preview_custom).unwrap();
     seed_default_pages_with(&preview_custom, &home, true);
     assert!(l0::collect_index(&preview_custom).is_empty());
+}
+
+#[test]
+fn cloud_placeholders_and_resident_aliases_prevent_seeding() {
+    for name in [".profile.md.icloud", "PROFILE.MD"] {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(&dir.path().join(name), "keep");
+        seed_default_pages_with(dir.path(), dir.path(), false);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(dir.path().join(name)).unwrap(), "keep");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    write_file(&dir.path().join("Loud.MD"), "ignored");
+    seed_default_pages_with(dir.path(), dir.path(), false);
+    assert_eq!(history::scan_signatures(dir.path()).unwrap().sigs.len(), 8);
+}
+
+#[test]
+fn frontmatter_boundaries_match_for_description_body_and_disabled() {
+    let raw = "\u{feff}---\r\ndescription: |\r\n  ---\r\n  value\r\ndisabled: true\r\n...\r\nbody";
+    assert_eq!(
+        l0::strip_frontmatter_and_description(raw),
+        (Some("--- value".into()), "body".into())
+    );
+    let edited = pages::with_description(raw, "new");
+    assert!(l0::is_disabled(&edited));
+    assert_eq!(
+        l0::strip_frontmatter_and_description(&edited),
+        (Some("new".into()), "body".into())
+    );
+    let indented = "  ---\ndescription: not a key\n---";
+    assert_eq!(
+        l0::strip_frontmatter_and_description(indented),
+        (None, indented.into())
+    );
+    assert!(pages::with_description(indented, "new").ends_with(indented));
 }
 
 #[test]
@@ -394,6 +442,49 @@ fn watcher_keeps_the_baseline_until_the_history_append_succeeds() {
 }
 
 #[test]
+fn watcher_distinguishes_offline_root_unreadable_page_and_real_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let data = home.join("data");
+    let root = default_root(home);
+    let offline = home.join("offline");
+    write_file(&root.join("profile.md"), "original");
+    let mut watcher = Watcher::new(&data, home);
+    watcher.startup_sync();
+    let baseline = || history::load_baseline(&data).unwrap();
+    let before = baseline();
+    fs::rename(&root, &offline).unwrap();
+    Watcher::new(&data, home).startup_sync();
+    assert!(!root.exists());
+    assert!(!watcher.poll_if_changed());
+    sync_history_now(&data, home);
+    fs::write(&root, "file").unwrap();
+    assert!(!watcher.poll_if_changed());
+    assert_eq!(baseline(), before);
+    assert!(
+        !data
+            .join(history::HISTORY_DIR)
+            .join(history::GENERAL_LOG)
+            .exists()
+    );
+    fs::remove_file(&root).unwrap();
+    fs::rename(offline, &root).unwrap();
+    fs::write(root.join("profile.md"), [0xff]).unwrap();
+    write_file(&root.join("work.md"), "new");
+    assert!(!watcher.poll_if_changed());
+    assert_eq!(baseline().files["profile.md"], "original");
+    assert_eq!(baseline().files["work.md"], "new");
+    let log =
+        || fs::read_to_string(data.join(history::HISTORY_DIR).join(history::GENERAL_LOG)).unwrap();
+    assert!(!log().contains("original"));
+    fs::remove_file(root.join("profile.md")).unwrap();
+    fs::remove_file(root.join("work.md")).unwrap();
+    assert!(watcher.poll_if_changed());
+    assert!(baseline().files.is_empty());
+    assert!(log().contains("original"));
+}
+
+#[test]
 fn pages_over_the_size_cap_stay_out_of_baseline_and_history() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
@@ -442,10 +533,14 @@ fn memory_scans_never_follow_links_inside_the_root() {
     // A link back to the root itself would loop forever if followed.
     symlink(&root, root.join("loop")).unwrap();
 
-    let sigs = history::scan_signatures(&root);
-    assert_eq!(sigs.keys().collect::<Vec<_>>(), ["own.md"]);
+    let mut scan = history::scan_signatures(&root).unwrap();
+    assert_eq!(scan.sigs.keys().collect::<Vec<_>>(), ["own.md"]);
     assert_eq!(
-        history::read_contents(&root).0.keys().collect::<Vec<_>>(),
+        history::read_contents(&root, &mut scan)
+            .unwrap()
+            .files
+            .keys()
+            .collect::<Vec<_>>(),
         ["own.md"]
     );
     let index = l0::collect_index(&root);
@@ -456,7 +551,7 @@ fn memory_scans_never_follow_links_inside_the_root() {
     let linked_root = base.join("linked-root");
     symlink(base.join("outside"), &linked_root).unwrap();
     seed_default_pages_with(&linked_root, &base.join("home"), false);
-    assert!(history::scan_signatures(&linked_root).is_empty());
+    assert!(history::scan_signatures(&linked_root).is_none());
     assert!(!base.join("outside/people.md").exists());
 }
 
@@ -512,6 +607,21 @@ fn keepygaga_prefill_runs_only_when_memory_absent_and_validates_target_dir() {
         effective_root(&data2, &home),
         home.join(".agentnave-memory")
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn relocate_aborts_when_old_root_cannot_be_inspected() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let home = base.join("home");
+    let target = base.join("target");
+    fs::create_dir(&target).unwrap();
+    fs::write(&home, "not a directory").unwrap();
+    let result = relocate::relocate(&data, &home, target.to_str().unwrap());
+    assert!(result.unwrap_err().contains("无法检查当前记忆根"));
+    assert_eq!(effective_root(&data, &home), default_root(&home));
 }
 
 #[test]
@@ -752,7 +862,24 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
             .contains(&format!("记忆根：{}", target.display()))
     );
 
-    // Disabling Claude+Grok removes Claude memory block & Claude write permission.
+    assert_eq!(
+        reader
+            .request("POST", "/app/memory/open", None, b"{}")
+            .status,
+        403
+    );
+    assert_eq!(
+        reader.request("GET", "/app/memory/open", None, b"").status,
+        405
+    );
+    fs::rename(&target, home.join("disconnected")).unwrap();
+    assert_eq!(
+        reader
+            .request("POST", "/app/memory/open", Some("1"), b"{}")
+            .status,
+        400
+    );
+    // Disabling Claude+Grok removes Claude memory block & Claude write permission even offline.
     let off_payload = serde_json::to_vec(&json!({
         "version": 1,
         "memory": {
@@ -768,12 +895,10 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
             .unwrap();
     assert!(claude_disabled.get("permissions").is_none());
     assert!(!home.join(".claude/CLAUDE.md").exists());
-    // Codex stayed enabled.
-    assert!(
-        fs::read_to_string(home.join(".codex/AGENTS.md"))
-            .unwrap()
-            .contains(crate::rules::MEMORY_START)
-    );
+    // Codex stayed enabled with the original L0, including the resident page.
+    let codex_rules = fs::read_to_string(home.join(".codex/AGENTS.md")).unwrap();
+    assert!(codex_rules.contains(crate::rules::MEMORY_START));
+    assert!(codex_rules.contains("测试用户"));
 }
 
 #[test]
@@ -1100,4 +1225,150 @@ fn multi_file_manifest_partial_poll_claims_only_observed_file() {
     assert_eq!(entries[0]["file"], "environment/macos.md");
     assert_eq!(entries[1]["by"], "dream:run-split");
     assert_eq!(entries[1]["file"], "environment.md");
+}
+
+#[test]
+fn unreadable_subpage_does_not_block_top_level_l0_refresh_and_unreadable_ondemand_blocks_l0() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let data = home.join("data");
+    let root = default_root(home);
+    write_file(&root.join("profile.md"), "- [stated] 初始\n");
+    write_file(
+        &root.join("work.md"),
+        "---\ndescription: 工作\n---\n- 条目\n",
+    );
+    fs::create_dir_all(root.join("projects")).unwrap();
+    fs::write(root.join("projects/broken.md"), [0xff]).unwrap();
+
+    let mut watcher = Watcher::new(&data, home);
+    watcher.startup_sync();
+    assert!(l0::try_generate(&root).is_some());
+
+    // Editing a top-level page must still trigger L0 refresh even when a subpage stays unreadable.
+    write_file(&root.join("profile.md"), "- [stated] 已更新\n");
+    assert!(watcher.poll_if_changed());
+    // Without further edits, the unreadable subpage retries history without spamming L0 refreshes.
+    assert!(!watcher.poll_if_changed());
+
+    // An unreadable top-level on-demand page must make `try_generate` return None rather than
+    // silently dropping that page from host L0 indexes.
+    fs::write(root.join("work.md"), [0xff]).unwrap();
+    assert!(l0::try_generate(&root).is_none());
+    assert!(!watcher.poll_if_changed());
+    // Recovering readability of the top-level page triggers L0 refresh again.
+    write_file(
+        &root.join("work.md"),
+        "---\ndescription: 工作\n---\n- 条目\n",
+    );
+    assert!(l0::try_generate(&root).is_some());
+    assert!(watcher.poll_if_changed());
+}
+
+#[cfg(unix)]
+#[test]
+fn oversized_unreadable_top_level_page_retries_l0_after_permissions_restore() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let data = home.join("data");
+    let root = default_root(home);
+    write_file(&root.join("profile.md"), "- [stated] 初始\n");
+    let huge = root.join("huge.md");
+    let body = format!(
+        "---\ndescription: 大页\n---\n{}\n",
+        "a".repeat(1024 * 1024 + 32)
+    );
+    write_file(&huge, &body);
+
+    let mut watcher = Watcher::new(&data, home);
+    watcher.startup_sync();
+    assert!(l0::try_generate(&root).is_some());
+
+    // Make the >1 MiB top-level page unreadable (skipped by history size cap, still read by L0).
+    fs::set_permissions(&huge, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_to_string(&huge).is_ok() {
+        // Running as root bypasses mode 000; restore permissions and skip assertion.
+        fs::set_permissions(&huge, fs::Permissions::from_mode(0o644)).unwrap();
+        return;
+    }
+    write_file(&root.join("profile.md"), "- [stated] 已更新\n");
+    assert!(l0::try_generate(&root).is_none());
+    assert!(!watcher.poll_if_changed());
+
+    // Restoring permissions without changing mtime or size must trigger the deferred L0 refresh.
+    fs::set_permissions(&huge, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(l0::try_generate(&root).is_some());
+    assert!(watcher.poll_if_changed());
+    assert!(!watcher.poll_if_changed());
+}
+
+#[test]
+fn legacy_uppercase_md_baseline_entry_is_dropped_without_logging_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let data = home.join("data");
+    let root = default_root(home);
+    write_file(&root.join("profile.md"), "- [stated] 保留\n");
+    write_file(&root.join("Notes.MD"), "- 大写扩展名\n");
+    let mut files = BTreeMap::new();
+    files.insert("profile.md".to_owned(), "- [stated] 保留\n".to_owned());
+    files.insert("Notes.MD".to_owned(), "- 大写扩展名\n".to_owned());
+    history::save_baseline(
+        &data,
+        &Baseline {
+            root: root.display().to_string(),
+            files,
+            claimed_manifests: BTreeMap::new(),
+        },
+    )
+    .unwrap();
+
+    let mut watcher = Watcher::new(&data, home);
+    watcher.startup_sync();
+    assert!(
+        !data
+            .join(history::HISTORY_DIR)
+            .join(history::GENERAL_LOG)
+            .exists()
+    );
+    let after = history::load_baseline(&data).unwrap();
+    assert!(after.files.contains_key("profile.md"));
+    assert!(!after.files.contains_key("Notes.MD"));
+}
+
+#[test]
+fn relocate_refuses_missing_old_root_when_baseline_has_tracked_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let data = dir.path().join("data");
+    let old_root = dir.path().join("unmounted-drive");
+    let target = dir.path().join("target");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&target).unwrap();
+    write_file(
+        &data.join("settings.json"),
+        &serde_json::to_string(&json!({
+            "version": 1,
+            "memory": { "root": old_root.to_string_lossy() }
+        }))
+        .unwrap(),
+    );
+    let mut files = BTreeMap::new();
+    files.insert("profile.md".to_owned(), "- [stated] 内容\n".to_owned());
+    history::save_baseline(
+        &data,
+        &Baseline {
+            root: old_root.display().to_string(),
+            files,
+            claimed_manifests: BTreeMap::new(),
+        },
+    )
+    .unwrap();
+
+    let err = relocate::relocate(&data, &home, &target.to_string_lossy()).unwrap_err();
+    assert!(err.contains("暂时不可访问"), "{err}");
+    assert_eq!(effective_root(&data, &home), old_root);
 }

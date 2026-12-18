@@ -10,9 +10,8 @@ use std::time::Duration;
 
 /// Listing the day's items only reads the service's records.
 pub(crate) const PLAN_TIMEOUT: Duration = Duration::from_secs(120);
-/// One item is one model task the service runs and settles before answering. The service gives
-/// the model itself up to two hours and then still lands or discards its work, so the tray
-/// waits longer than that; this is not a retry budget.
+/// The service can run multiple sequential batches at up to two hours each. This is a
+/// tray wait limit for the whole item, not the service's per-batch timeout.
 pub(crate) const ITEM_TIMEOUT: Duration = Duration::from_secs(150 * 60);
 const MANAGER_SESSION: &str = "tray-dream";
 const STATUSES: [&str; 4] = ["completed", "skipped", "failed", "conflict"];
@@ -239,6 +238,10 @@ pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
         // The service may still be working on this item: starting the next one would no longer
         // be one at a time.
         if unknown {
+            eprintln!(
+                "整理结果未知，托盘整项等待上限 {} 分钟，服务可能仍在分批处理",
+                ITEM_TIMEOUT.as_secs() / 60
+            );
             stop = Some("上一项结果未知，本次不再继续".into());
         }
     }

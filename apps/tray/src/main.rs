@@ -658,6 +658,7 @@ mod tests {
             ("POST", "/app/settings"),
             ("POST", "/app/memory/pick"),
             ("POST", "/app/memory/relocate"),
+            ("POST", "/app/memory/open"),
             ("POST", "/app/memory/pages/create"),
             ("POST", "/app/memory/pages/describe"),
             ("POST", "/app/memory/pages/disable"),

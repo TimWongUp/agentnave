@@ -507,16 +507,18 @@ impl Hosts {
             self.connected_rule_apps()
         };
         let document = crate::rules::rules_document(document, &self.context.data);
+        let memory_root = crate::memory::effective_root(&self.context.data, &self.context.home);
         let (saved_apps, l0) = if self.uninstalling {
             (json!({}), None)
         } else {
             (
                 crate::memory::saved_apps(&self.context.data),
-                Some(crate::memory::current_l0(
-                    &self.context.data,
-                    &self.context.home,
-                )),
+                crate::memory::current_l0(&self.context.data, &self.context.home),
             )
+        };
+        let memory_l0 = match l0.as_deref() {
+            Some(text) => crate::rules::MemoryL0::Ready(text),
+            None => crate::rules::MemoryL0::Unavailable(&memory_root),
         };
         crate::rules::sync_with_memory(
             &self.all_rule_apps(),
@@ -528,7 +530,7 @@ impl Hosts {
             &self.rules_backup(),
             self.service_behind(),
             &saved_apps,
-            l0.as_deref(),
+            memory_l0,
         )
     }
     pub fn is_uninstalling(&self) -> bool {
@@ -544,14 +546,18 @@ impl Hosts {
         } else {
             self.connected_rule_apps()
         };
-        let l0 = (!self.uninstalling)
-            .then(|| crate::memory::current_l0(&self.context.data, &self.context.home));
+        let memory_root = crate::memory::effective_root(&self.context.data, &self.context.home);
+        let l0 = crate::memory::current_l0(&self.context.data, &self.context.home);
+        let memory_l0 = match l0.as_deref() {
+            Some(text) => crate::rules::MemoryL0::Ready(text),
+            None => crate::rules::MemoryL0::Unavailable(&memory_root),
+        };
         crate::rules::sync_memory(
             &self.all_rule_apps(),
             &connected,
             home,
             saved_apps,
-            l0.as_deref(),
+            memory_l0,
             &[],
             &self.rules_backup(),
         )

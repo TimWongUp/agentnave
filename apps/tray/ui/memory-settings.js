@@ -133,6 +133,28 @@
     );
   }
 
+  function memoryTools(disabled) {
+    const open = h("button", { type: "button", disabled, id: "memory-open" }, L("打开记忆目录", "Open memory folder"));
+    open.addEventListener("click", async () => {
+      try { await post("/app/memory/open", {}); }
+      catch (err) { say(err.message || L("无法打开记忆目录", "Cannot open memory folder"), true); }
+    });
+    const preview = h("pre.memory-l0", { id: "memory-l0", hidden: true });
+    const toggle = h("button", { type: "button", disabled, id: "memory-preview", "aria-controls": "memory-l0", "aria-expanded": "false" },
+      L("预览常驻块（L0）", "Preview resident block (L0)"));
+    toggle.addEventListener("click", async () => {
+      if (preview.hidden) {
+        toggle.disabled = true;
+        try { preview.textContent = (await load("/app/memory/l0")).text; }
+        catch (err) { say(err.message || L("无法读取常驻块", "Cannot load resident block"), true); return; }
+        finally { toggle.disabled = false; }
+      }
+      preview.hidden = !preview.hidden;
+      toggle.setAttribute("aria-expanded", String(!preview.hidden));
+    });
+    return h("div.s-row.is-stack", {}, h("div.s-control", {}, open, toggle), preview);
+  }
+
   function renderRootRows(disabled) {
     const memoryPath = typeof memoryData?.root === "string" ? memoryData.root : "";
     const botsPath = typeof memoryData?.bots_root === "string" ? memoryData.bots_root : "";
@@ -145,6 +167,7 @@
         disabled,
         onPick: pickAndRelocate,
       }),
+      memoryTools(disabled),
       renderRootRow({
         id: "specialist",
         label: L("专业员工", "Specialists"),
@@ -204,7 +227,8 @@
   function addPage() {
     const name = pageDraft.name.trim();
     const description = pageDraft.description.trim();
-    if (!name || !description) return;
+    if (!name) return say(L("请输入页面名", "Enter a page name"), true);
+    if (!description) return say(L("请输入页面说明", "Enter a page description"), true);
     void editPage("create", { name, description }, () => {
       pageDraft.name = "";
       pageDraft.description = "";
@@ -214,6 +238,7 @@
   function saveDescription(name) {
     const draft = descDrafts.get(name);
     const saved = pages?.find((page) => page.name === name)?.description || "";
+    if (draft != null && !draft.trim()) return say(L("请输入页面说明", "Enter a page description"), true);
     if (draft == null || draft.trim() === saved) {
       descDrafts.delete(name);
       return;
