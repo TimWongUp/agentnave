@@ -57,6 +57,8 @@ pub(crate) struct Job<'a> {
     pub idle_minutes: u32,
     /// Cross-day lookback in calendar days (0 for manual / same-day auto; 1 only after midnight).
     pub lookback_days: u32,
+    /// Let the general item backfill repositories' `docs/lessons.md` (the saved switch).
+    pub repo_lessons: bool,
 }
 
 /// Check the plan against the protocol: the general item is `bot: null, scope: "general"`; a
@@ -131,6 +133,9 @@ fn run_arguments(job: &Job, day: &str, bot: Option<&str>, scope: &str) -> Value 
     }
     if job.lookback_days > 0 {
         arguments["lookback_days"] = json!(job.lookback_days);
+    }
+    if job.repo_lessons && bot.is_none() {
+        arguments["repo_lessons"] = json!(true);
     }
     job.target.write_into(&mut arguments);
     if let Some(fields) = arguments.as_object_mut() {

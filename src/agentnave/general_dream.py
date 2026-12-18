@@ -590,6 +590,8 @@ class DreamPlan:
     started: datetime
     skill: str | None = None
     global_rules: str | None = None
+    # Off unless the tray says so: no repository is read, prompted for or written.
+    repo_lessons: bool = False
     batches: list[Batch] = field(default_factory=lambda: [])
     unsliceable: list[tuple[Source, str]] = field(default_factory=lambda: [])
     lock: IO[bytes] | None = None
@@ -752,6 +754,7 @@ def prepare(
     window_start: datetime | None = None,
     skill: str | None = None,
     global_rules: str | None = None,
+    repo_lessons: bool = False,
     now: datetime | None = None,
     batch_chars: int = BATCH_CHARS,
 ) -> DreamPlan:
@@ -775,6 +778,7 @@ def prepare(
         started=when,
         skill=skill,
         global_rules=cleaned_rules,
+        repo_lessons=repo_lessons,
     )
     needs_v1_persist = _state_is_v1(data_root)
     if not parsed and not needs_v1_persist and not read_state(data_root, now=when)["pending_ops"]:
@@ -838,6 +842,15 @@ _OUTPUT_SHAPE = (
     '"old_text": "该行原文（replace/retire 必填）", '
     '"new_text": "一句自然短句，不带日期和标签（add/replace 必填）", '
     '"sources": ["#677（仅 lesson 必填）"], '
+    '"stated": false, "refs": ["S1#1"], "reason": "为什么这样改"}]}'
+)
+# With repository lessons off the prompt never names that kind, its fields or any repository.
+_OUTPUT_SHAPE_NO_LESSON = (
+    '{"digests": [{"source": "S1", "summary": "1～2 句人话：这段新增聊了什么"}], '
+    '"ops": [{"action": "add | replace | retire | split", "kind": "fact | example | preference '
+    '| rule（add/replace 必填）", "page": "work.md", "line": 12, '
+    '"old_text": "该行原文（replace/retire 必填）", '
+    '"new_text": "一句自然短句，不带日期和标签（add/replace 必填）", '
     '"stated": false, "refs": ["S1#1"], "reason": "为什么这样改"}]}'
 )
 
@@ -914,7 +927,8 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
     batch = plan.batches[index]
     pages = _read_pages(plan.memory_root)
     batch.snapshot = pages
-    _prepare_batch_projects(plan, batch)
+    if plan.repo_lessons:
+        _prepare_batch_projects(plan, batch)
     alerts = size_alerts(page_sizes(plan.memory_root))
     sessions = "\n\n".join(piece.rendered.text for piece in batch.slices)
     parts = [
@@ -929,7 +943,8 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
         "不要提议写进个人记忆（含 preferences.md）。",
         "",
         "## 每条先定 kind，再按 kind 落页（服务会校验，不符即拒）",
-        "- add/replace 必须带 kind，只能取下面五种之一；先判断这句话是什么，再选页或项目，"
+        f"- add/replace 必须带 kind，只能取下面{'五' if plan.repo_lessons else '四'}种之一；"
+        f"先判断这句话是什么，再选页{'或项目' if plan.repo_lessons else ''}，"
         "拿不准 kind 或归属就不写：",
         "  - fact：客观事实（身份、人物、生活、在用的设备与工具、长期项目阶段）→ 页首 description "
         "相符的那一页；不能写进 taste.md、preferences.md。",
@@ -938,9 +953,15 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
         "preferences.md，交用户采纳；写到别的页也会被改投 preferences.md。",
         "  - rule：跨项目的、对 Agent 的通用做事要求或工程流程（如怎么维护 Skill、工具、文件）"
         "→ 不写个人记忆，服务一律拒收。",
-        "  - lesson：某个 Git 项目里真实踩到并已解决、可推广的坑（标准见下方“本批涉及的 Git 仓库”）"
-        "→ 仅当下方 <repo_projects> 列出该项目时可写，填 project 别名（如 R1）落到该仓库 "
-        "docs/lessons.md，不写个人记忆。",
+        *(
+            [
+                "  - lesson：某个 Git 项目里真实踩到并已解决、可推广的坑"
+                "（标准见下方“本批涉及的 Git 仓库”）→ 仅当下方 <repo_projects> 列出该项目时可写，"
+                "填 project 别名（如 R1）落到该仓库 docs/lessons.md，不写个人记忆。"
+            ]
+            if plan.repo_lessons
+            else []
+        ),
         "- 与现有记忆冲突又拿不准时不要覆盖，留给用户判断。",
         "- 不写密钥、密码、验证码、付款凭据。",
         "",
@@ -1004,7 +1025,7 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
         "",
         "## 输出",
         "只输出一个 JSON 对象，不要其他文字：",
-        _OUTPUT_SHAPE,
+        _OUTPUT_SHAPE if plan.repo_lessons else _OUTPUT_SHAPE_NO_LESSON,
         "- 每个会话都要在 digests 里给一条摘要，没有值得记的也要写；没有修改时 ops 为空数组。",
         "- add 只能加到已有页，不新建页；replace/retire 必须给出本轮行号和该行原文。",
         '- split 仅用于第一层非常驻按需页拆出一层子页：{"action": "split", '
@@ -1168,6 +1189,7 @@ class _Checker:
     refs: Mapping[str, RefInfo]
     provenance: Mapping[str, Provenance]
     memory_root: Path | None = None
+    repo_lessons: bool = False
     projects: Mapping[str, RepoProject] = field(default_factory=lambda: {})
     repo_snapshots: Mapping[str, str | None] = field(default_factory=lambda: {})
     session_texts: Mapping[str, str] = field(default_factory=lambda: {})
@@ -1270,6 +1292,8 @@ class _Checker:
         refs: list[str],
         reason: str,
     ) -> tuple[_Op | None, dict[str, object] | None]:
+        if not self.repo_lessons:
+            return None, {**_raw_record(raw, "未开启补写项目踩坑经验"), "kind": "lesson"}
         if raw.get("kind") != "lesson":
             return None, _raw_record(raw, "指定 project 时 kind 必须是 lesson")
         if action not in ("add", "replace"):
@@ -1936,6 +1960,7 @@ def settle_batch(plan: DreamPlan, index: int, output: str | None, *, error: str 
         refs=batch.refs,
         provenance={piece.alias: piece.source.provenance for piece in batch.slices},
         memory_root=plan.memory_root,
+        repo_lessons=plan.repo_lessons,
         projects=batch.projects,
         repo_snapshots=batch.repo_snapshots,
         session_texts={

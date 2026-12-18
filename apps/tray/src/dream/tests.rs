@@ -36,6 +36,7 @@ fn on(time: &str, since: &str) -> Schedule {
         time: NaiveTime::parse_from_str(time, "%H:%M").unwrap(),
         target: Some(seat_a()),
         prefilter: false,
+        repo_lessons: false,
         since: Some(at(since)),
     }
 }
@@ -160,6 +161,7 @@ fn job(root: &std::path::Path, idle_minutes: u32, lookback_days: u32) -> Job<'_>
         },
         idle_minutes,
         lookback_days,
+        repo_lessons: false,
     }
 }
 
@@ -780,6 +782,41 @@ fn manual_dream_success_resets_auto_failure_cooldown_while_failure_keeps_it() {
     super::reset_failure_cooldown_if_ok(&ok);
     poller.sync_gen(now);
     assert_eq!(*poller.next_allowed.lock().unwrap(), now);
+}
+
+#[test]
+fn repo_lessons_is_off_unless_saved_on_and_only_reaches_the_general_item() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    // Missing (new installs and older files) reads as off; a bad type is refused.
+    assert!(!Schedule::default().repo_lessons);
+    let old = json!({"version": 1, "enabled": false, "provider": "claude", "model": "opus"});
+    fs::write(root.join("dream-schedule.json"), old.to_string()).unwrap();
+    assert!(!store::read_schedule(root).unwrap().repo_lessons);
+    assert!(store::validate(&json!({"version": 1, "repo_lessons": "yes"})).is_err());
+
+    // Saved only while on, so a file that never turned it on keeps its old shape.
+    let on = store::validate(&json!({"version": 1, "repo_lessons": true})).unwrap();
+    store::save_schedule(root, &on, at("2026-12-14 10:00")).unwrap();
+    assert!(store::read_schedule(root).unwrap().repo_lessons);
+    assert_eq!(store::schedule_json(&on)["repo_lessons"], true);
+    let off = store::validate(&json!({"version": 1, "repo_lessons": false})).unwrap();
+    assert!(store::schedule_json(&off).get("repo_lessons").is_none());
+
+    let fake = Fake::new(vec![
+        Ok(json!({"items": [{"bot": null, "scope": "general"}, {"bot": "video", "scope": "p-1"}]})),
+        Ok(json!({"status": "completed", "summary": ""})),
+        Ok(json!({"status": "completed", "summary": ""})),
+    ]);
+    let job = Job {
+        repo_lessons: true,
+        ..job(root, 0, 0)
+    };
+    run::run(&job, &fake);
+    let calls = fake.calls.borrow();
+    assert!(calls[0].get("repo_lessons").is_none());
+    assert_eq!(calls[1]["repo_lessons"], true);
+    assert!(calls[2].get("repo_lessons").is_none());
 }
 
 #[test]
