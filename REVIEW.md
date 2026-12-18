@@ -10,6 +10,7 @@
 - **预览版污染正式态**：预览版写入正式数据根、宿主配置/Skill 或读取正式 `decision-keys.json`。
 - **凭据与环境泄漏**：环境变量、账号目录、API Key 跨 Provider/账号/进程泄漏，或落入日志/历史/回执。
 - **进程树与生命周期漏洞**：supervisor 漏杀/误杀进程树；新增进程内易失状态未计入 `restart_safe`。
+- **评判标准被悄悄放宽**：删除或弱化有效断言、新增门控豁免、调宽阈值、把失败改成跳过或修改基准数据，却未在 PR 说明中逐条交代理由。
 - **不可逆迁移未声明**：改动 SQLite schema 或持久化 JSON 导致旧正式版无法读写，却未在 PR 说明中标注。
 
 ## 敏感行为与最低深度
@@ -24,6 +25,7 @@
 | 数据根文件、SQLite schema 与迁移 | 字段、版本、迁移、写入方或锁顺序 | 深审 | 契约与兼容、并发与状态 |
 | `apps/tray/src/hosts/`、`apps/tray/src/update/` | 宿主接管写入事务、Skill/规则块正文与替换、更新回滚 | 深审 | 信任与数据、并发与状态、平台、架构与文档 |
 | Adapter 权限/参数映射；MCP schema、回执与 Skill 正文 | CLI 参数映射、公开字段或 boss 可见指令 | 标准 | 契约与兼容、规格与范围 |
+| `tests/test_architecture_invariants.py`、`scripts/review_checks.py`、`scripts/ci_scope.py`（含 `PLATFORM_CODE`）、`docs/testing/dispatch-baseline.json` | 放宽断言、新增豁免、调宽阈值、缩小扫描或本机补跑范围、修改基准；普通新增测试或重构不自动抬级 | 标准（改变检查机制本身为深审） | 规格与范围、测试 |
 
 ## 不报
 
