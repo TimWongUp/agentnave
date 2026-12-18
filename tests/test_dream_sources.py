@@ -993,6 +993,37 @@ def test_t3_v2_missing_provider_mapping_column_falls_back_conservatively(
     assert not any(s["id"] == "claude:child" for s in sources)
 
 
+@pytest.mark.parametrize("mode", ["missing_pt_col", "run_attempts_only"])
+def test_t3_v2_subagent_provider_tid_without_mapping_falls_back_conservatively(
+    tmp_path: Path, mode: str
+) -> None:
+    home = tmp_path / "home"
+    data = tmp_path / "data"
+    db_path = home / ".t3/userdata/statev2.sqlite"
+    db_path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(
+            "CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, payload_json TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE orchestration_v2_projection_subagents (child_thread_id TEXT, provider_thread_id TEXT)"
+        )
+        conn.execute("INSERT INTO orchestration_v2_projection_subagents VALUES (NULL, 'pt1')")
+        if mode == "missing_pt_col":
+            conn.execute(
+                "CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, payload_json TEXT)"
+            )
+        else:
+            conn.execute(
+                "CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, payload_json TEXT)"
+            )
+        conn.commit()
+    claude_path = home / ".claude/projects/demo/child.jsonl"
+    _write_jsonl(claude_path, [_claude_event("user", "subagent prompt", "2026-12-14T02:00:00Z")])
+    sources = ds._collect_dream_sources(data, DAY, home=home, env={}, tz=UTC)
+    assert not any(s["id"] == "claude:child" for s in sources)
+
+
 def test_delta_zero_new_turns_after_watermark_is_empty(tmp_path: Path) -> None:
     path = tmp_path / "s.jsonl"
     _write_jsonl(

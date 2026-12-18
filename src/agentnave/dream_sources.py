@@ -738,13 +738,16 @@ def _t3_v2_native_exclusions(
 ) -> set[str]:
     """Collect underlying native session IDs for excluded v2 threads; return threads with native IDs."""
     threads_with_native: set[str] = set()
-    needs_mapping = bool(excluded_tids or subagent_provider_tids)
-    mapped_sources = 0
+    thread_tid_mapped = False
+    provider_tid_mapped = False
     if "orchestration_v2_projection_provider_threads" in tables:
         cols = _table_columns(conn, "orchestration_v2_projection_provider_threads")
         if "thread_id" in cols and "payload_json" in cols:
-            mapped_sources += 1
-            pt_col = "provider_thread_id" if "provider_thread_id" in cols else "NULL"
+            thread_tid_mapped = True
+            has_pt_col = "provider_thread_id" in cols
+            if has_pt_col:
+                provider_tid_mapped = True
+            pt_col = "provider_thread_id" if has_pt_col else "NULL"
             for ptid, tid, payload_raw in conn.execute(
                 f"SELECT {pt_col}, thread_id, payload_json "  # noqa: S608
                 "FROM orchestration_v2_projection_provider_threads"
@@ -763,14 +766,14 @@ def _t3_v2_native_exclusions(
                         isinstance(ptid, str) and ptid in subagent_provider_tids
                     ):
                         excluded_ids.add(nid)
-        elif needs_mapping:
+        elif excluded_tids or subagent_provider_tids:
             raise sqlite3.OperationalError(
                 "orchestration_v2_projection_provider_threads missing mapping columns"
             )
     if "orchestration_v2_projection_run_attempts" in tables:
         cols = _table_columns(conn, "orchestration_v2_projection_run_attempts")
         if "thread_id" in cols and "payload_json" in cols:
-            mapped_sources += 1
+            thread_tid_mapped = True
             for tid, payload_raw in conn.execute(
                 "SELECT thread_id, payload_json FROM orchestration_v2_projection_run_attempts"
             ):
@@ -788,8 +791,10 @@ def _t3_v2_native_exclusions(
             raise sqlite3.OperationalError(
                 "orchestration_v2_projection_run_attempts missing mapping columns"
             )
-    if needs_mapping and mapped_sources == 0:
-        raise sqlite3.OperationalError("T3 v2 native thread mapping tables unavailable")
+    if excluded_tids and not thread_tid_mapped:
+        raise sqlite3.OperationalError("T3 v2 thread native mapping tables unavailable")
+    if subagent_provider_tids and not provider_tid_mapped:
+        raise sqlite3.OperationalError("T3 v2 subagent provider_thread_id mapping unavailable")
     return threads_with_native
 
 
