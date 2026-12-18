@@ -42,6 +42,9 @@ pub(crate) fn request(
         ("POST", "/app/memory/relocate") => with_payload(action, body, |payload| {
             relocate_root(data_root, host_state, &payload)
         }),
+        ("POST", "/app/memory/delete-line") => with_payload(action, body, |payload| {
+            delete_line(data_root, host_state, &payload)
+        }),
         (_, "/app/memory" | "/app/memory/l0" | "/app/memory/pages") => {
             Response::error(405, "此路由只接受 GET")
         }
@@ -52,7 +55,7 @@ pub(crate) fn request(
             | "/app/memory/pages/disable"
             | "/app/memory/pages/delete",
         ) => Response::error(405, "此路由只接受 POST"),
-        (_, "/app/memory/relocate" | "/app/memory/open") => {
+        (_, "/app/memory/relocate" | "/app/memory/open" | "/app/memory/delete-line") => {
             Response::error(405, "此路由只接受 POST")
         }
         _ => Response::not_found(),
@@ -84,6 +87,7 @@ fn get_state(data_root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
         }
     }
     let legacy_clean_permissions = super::clean::legacy_permission_warnings(data_root, &home);
+    let conflict_copies = super::pages::conflict_copies(&root);
     let bots = crate::bots::store::read_bots(data_root);
     Response::json(&json!({
         "root": root,
@@ -95,6 +99,7 @@ fn get_state(data_root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
         "apps": Value::Object(merged),
         "bosses": bosses,
         "legacy_clean_permissions": legacy_clean_permissions,
+        "conflict_copies": conflict_copies,
         "error": settings_state["error"],
         "memory_error": settings_state["memory_error"],
     }))
@@ -162,6 +167,38 @@ fn edit_page(
         failures.extend(hosts.sync_memory_rules());
     }
     Response::json(&json!({ "ok": true, "name": name, "failures": failures }))
+}
+
+fn delete_line(data_root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Value) -> Response {
+    if crate::PREVIEW {
+        return Response::error(403, "预览版只读：请在正式版里保存改动");
+    }
+    let settings_state = crate::settings::state(data_root);
+    if let Some(error) = settings_state["error"].as_str() {
+        return Response::error(409, error);
+    }
+    let Some(page) = payload.get("page").and_then(Value::as_str) else {
+        return Response::error(400, "缺少 page 参数");
+    };
+    let Some(line) = payload.get("line").and_then(Value::as_str) else {
+        return Response::error(400, "缺少 line 参数");
+    };
+    let (home, _) = home_and_connected(host_state);
+    let outcome = {
+        let _lock = super::sync_lock();
+        let root = super::effective_root(data_root, &home);
+        super::pages::delete_stated_line(&root, page, line)
+    };
+    if let Err((status, error)) = outcome {
+        return Response::error(status, &error);
+    }
+    super::sync_history_now(data_root, &home);
+    let mut failures = super::clean::sync(data_root, &home, &[]);
+    let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(hosts) = guard.as_ref().filter(|hosts| !hosts.is_uninstalling()) {
+        failures.extend(hosts.sync_memory_rules());
+    }
+    Response::json(&json!({ "ok": true, "page": page, "failures": failures }))
 }
 
 fn relocate_root(data_root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Value) -> Response {

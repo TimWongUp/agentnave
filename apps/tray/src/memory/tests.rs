@@ -1372,3 +1372,277 @@ fn relocate_refuses_missing_old_root_when_baseline_has_tracked_files() {
     assert!(err.contains("暂时不可访问"), "{err}");
     assert_eq!(effective_root(&data, &home), old_root);
 }
+
+#[test]
+fn recent_external_stated_filters_window_attribution_and_live_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let mem = dir.path().join("mem");
+    fs::create_dir_all(data.join(history::HISTORY_DIR)).unwrap();
+    fs::create_dir_all(mem.join("work")).unwrap();
+
+    write_file(
+        &mem.join("preferences.md"),
+        "---\ndescription: \"偏好\"\n---\n- [stated] 默认中文回复 [2026-12-18]\n  - [stated] 缩进原话 [2026-12-18]\n- 普通观察行\n",
+    );
+    write_file(
+        &mem.join("work/sub.md"),
+        "- [stated] 子页原话 [2026-12-18]\n",
+    );
+
+    let now = crate::time_format::timestamp("2026-12-18T12:00:00Z").unwrap();
+    let log_lines = [
+        // External within 24h, live
+        json!({
+            "at": "2026-12-18T11:00:00Z",
+            "by": "file-change",
+            "file": "preferences.md",
+            "added": [
+                "- [stated] 默认中文回复 [2026-12-18]",
+                "  - [stated] 缩进原话 [2026-12-18]",
+                "- 普通观察行",
+                "- [stated] 已被手动删掉的行 [2026-12-18]",
+            ],
+            "removed": [],
+        }),
+        // External within 24h on subpage, live
+        json!({
+            "at": "2026-12-18T11:30:00Z",
+            "by": "app",
+            "file": "work/sub.md",
+            "added": ["- [stated] 子页原话 [2026-12-18]"],
+            "removed": [],
+        }),
+        // Dream-attributed entries must be excluded
+        json!({
+            "at": "2026-12-18T11:40:00Z",
+            "by": "dream:run-1",
+            "file": "preferences.md",
+            "added": ["- [stated] 默认中文回复 [2026-12-18]"],
+            "removed": [],
+        }),
+        json!({
+            "at": "2026-12-18T11:45:00Z",
+            "by": "dream-adopt:run-1",
+            "file": "preferences.md",
+            "added": ["- [stated] 默认中文回复 [2026-12-18]"],
+            "removed": [],
+        }),
+        // Older than 24h must be excluded
+        json!({
+            "at": "2026-12-17T11:59:59Z",
+            "by": "file-change",
+            "file": "preferences.md",
+            "added": ["- [stated] 默认中文回复 [2026-12-18]"],
+            "removed": [],
+        }),
+    ];
+    let payload = log_lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    write_file(
+        &data.join(history::HISTORY_DIR).join(history::GENERAL_LOG),
+        &payload,
+    );
+
+    let items = history::read_recent_external_stated_at(&data, &mem, now);
+    assert_eq!(items.len(), 3, "{items:?}");
+    // Newest first: work/sub.md (11:30), then preferences.md (11:00)
+    assert_eq!(items[0]["page"], "work/sub.md");
+    assert_eq!(items[0]["line"], "- [stated] 子页原话 [2026-12-18]");
+    assert_eq!(items[0]["at"], "2026-12-18T11:30:00Z");
+    assert_eq!(items[1]["page"], "preferences.md");
+    assert_eq!(items[2]["page"], "preferences.md");
+}
+
+#[test]
+fn delete_stated_line_preserves_eol_frontmatter_and_rejects_unsafe_or_ambiguous() {
+    let dir = tempfile::tempdir().unwrap();
+    let mem = dir.path().join("mem");
+    fs::create_dir_all(&mem).unwrap();
+
+    // CRLF + UTF-8 BOM + frontmatter containing a similar line
+    let target = mem.join("preferences.md");
+    let raw = "\u{feff}---\r\ndescription: \"- [stated] 假装在frontmatter\"\r\n---\r\n- [stated] 保留行\r\n- [stated] 要删的行\r\n- [stated] 重复行\r\n- [stated] 重复行\r\n";
+    fs::write(&target, raw.as_bytes()).unwrap();
+
+    // Rejects non-stated / multiline / bad paths / uppercase .MD
+    assert_eq!(
+        pages::delete_stated_line(&mem, "preferences.md", "- 普通行")
+            .unwrap_err()
+            .0,
+        400
+    );
+    assert_eq!(
+        pages::delete_stated_line(&mem, "preferences.md", "- [stated] a\n- [stated] b")
+            .unwrap_err()
+            .0,
+        400
+    );
+    assert_eq!(
+        pages::delete_stated_line(&mem, "../escape.md", "- [stated] x")
+            .unwrap_err()
+            .0,
+        400
+    );
+    assert_eq!(
+        pages::delete_stated_line(&mem, "preferences.MD", "- [stated] 要删的行")
+            .unwrap_err()
+            .0,
+        400
+    );
+
+    // Rejects frontmatter match (not in body) -> 409
+    assert_eq!(
+        pages::delete_stated_line(&mem, "preferences.md", "- [stated] 假装在frontmatter")
+            .unwrap_err()
+            .0,
+        409
+    );
+
+    // Rejects duplicate line -> 409
+    assert_eq!(
+        pages::delete_stated_line(&mem, "preferences.md", "- [stated] 重复行")
+            .unwrap_err()
+            .0,
+        409
+    );
+
+    // Rejects missing line -> 409
+    assert_eq!(
+        pages::delete_stated_line(&mem, "preferences.md", "- [stated] 不存在")
+            .unwrap_err()
+            .0,
+        409
+    );
+
+    // Deletes unique body line while preserving BOM, frontmatter, and CRLF
+    pages::delete_stated_line(&mem, "preferences.md", "- [stated] 要删的行").unwrap();
+    let after = fs::read_to_string(&target).unwrap();
+    assert_eq!(
+        after,
+        "\u{feff}---\r\ndescription: \"- [stated] 假装在frontmatter\"\r\n---\r\n- [stated] 保留行\r\n- [stated] 重复行\r\n- [stated] 重复行\r\n"
+    );
+
+    #[cfg(unix)]
+    {
+        let outside = dir.path().join("outside.md");
+        fs::write(&outside, "- [stated] 外部文件\n").unwrap();
+        std::os::unix::fs::symlink(&outside, mem.join("link.md")).unwrap();
+        assert!(pages::delete_stated_line(&mem, "link.md", "- [stated] 外部文件").is_err());
+    }
+}
+
+#[test]
+fn delete_line_endpoint_enforces_action_header_and_syncs_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let data = dir.path().join("data");
+    let mem = dir.path().join("mem");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&mem).unwrap();
+    write_file(
+        &data.join("settings.json"),
+        &serde_json::to_string(&json!({
+            "version": 1,
+            "memory": { "root": mem.to_string_lossy() }
+        }))
+        .unwrap(),
+    );
+    write_file(
+        &mem.join("preferences.md"),
+        "- [stated] 保留\n- [stated] 待删除\n",
+    );
+    // Seed baseline so sync_history_now records the deletion diff
+    sync_history_now(&data, &home);
+
+    let host_state = Mutex::new(None);
+    let get_resp = request(
+        &data,
+        &host_state,
+        "GET",
+        "/app/memory/delete-line",
+        None,
+        b"",
+    );
+    assert_eq!(get_resp.status, 405);
+
+    let body = serde_json::to_vec(&json!({
+        "page": "preferences.md",
+        "line": "- [stated] 待删除",
+    }))
+    .unwrap();
+    let no_action = request(
+        &data,
+        &host_state,
+        "POST",
+        "/app/memory/delete-line",
+        None,
+        &body,
+    );
+    assert_eq!(no_action.status, 403);
+
+    let ok_resp = request(
+        &data,
+        &host_state,
+        "POST",
+        "/app/memory/delete-line",
+        Some("1"),
+        &body,
+    );
+    assert_eq!(ok_resp.status, 200);
+    assert_eq!(
+        fs::read_to_string(mem.join("preferences.md")).unwrap(),
+        "- [stated] 保留\n"
+    );
+    let log =
+        fs::read_to_string(data.join(history::HISTORY_DIR).join(history::GENERAL_LOG)).unwrap();
+    assert!(log.contains("- [stated] 待删除"));
+}
+
+#[test]
+fn conflict_copies_detects_cloud_patterns_without_false_positives() {
+    let dir = tempfile::tempdir().unwrap();
+    let mem = dir.path().join("mem");
+    fs::create_dir_all(mem.join("work/deep")).unwrap();
+
+    // Normal files
+    write_file(&mem.join("profile.md"), "");
+    write_file(&mem.join("phase-2.md"), "");
+    write_file(&mem.join("my-notes2.md"), "");
+    write_file(&mem.join("notes 2026.md"), "");
+    write_file(&mem.join("chapter 2.md"), ""); // no chapter.md sibling
+    write_file(&mem.join("profile 1.md"), "");
+    write_file(&mem.join(".hidden (conflicted copy).md"), "");
+    write_file(&mem.join("work/api.md"), "");
+    write_file(&mem.join("work/deep/too-deep (conflicted copy).md"), "");
+
+    // Cloud sync conflict copies (top-level and 1-level subpage dir)
+    write_file(
+        &mem.join("profile (Tim's conflicted copy 2026-12-18).md"),
+        "",
+    );
+    write_file(
+        &mem.join("preferences.sync-conflict-20261218-120000-ABC.md"),
+        "",
+    );
+    write_file(&mem.join("profile 2.md"), "");
+    write_file(&mem.join("work/api 2.md"), "");
+    write_file(&mem.join("work/note (冲突副本).md"), "");
+
+    let found = pages::conflict_copies(&mem);
+    assert_eq!(
+        found,
+        vec![
+            "preferences.sync-conflict-20261218-120000-ABC.md",
+            "profile (Tim's conflicted copy 2026-12-18).md",
+            "profile 2.md",
+            "work/api 2.md",
+            "work/note (冲突副本).md",
+        ]
+    );
+}

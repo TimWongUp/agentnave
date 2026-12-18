@@ -5,6 +5,7 @@
 use super::l0::{self, FIXED_FILES};
 use crate::bots::store::{plain_dir, plain_entry, plain_file};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -369,6 +370,157 @@ pub(crate) fn with_disabled(text: &str, disabled: bool) -> Result<String, String
         }
     }
     Ok(format!("{bom}{}", kept.join("\n")))
+}
+
+fn strip_eol(segment: &str) -> &str {
+    let without_lf = segment.strip_suffix('\n').unwrap_or(segment);
+    without_lf.strip_suffix('\r').unwrap_or(without_lf)
+}
+
+/// Delete one exact `- [stated] ` body line from `page` inside `root`, refusing invalid paths,
+/// symlinks/junctions, frontmatter edits, missing or duplicate matches, and concurrent edits.
+/// Preserves the file's original UTF-8 BOM and CRLF/LF line endings.
+pub(crate) fn delete_stated_line(root: &Path, page: &str, line: &str) -> Result<(), (u16, String)> {
+    if page.is_empty()
+        || page.trim() != page
+        || page.starts_with('/')
+        || page.contains(['\\', ':'])
+        || page.chars().any(char::is_control)
+        || !page.ends_with(".md")
+    {
+        return Err((400, "页面路径不合法".into()));
+    }
+    let parts: Vec<&str> = page.split('/').collect();
+    if parts.is_empty()
+        || parts
+            .iter()
+            .any(|seg| seg.is_empty() || *seg == "." || *seg == ".." || seg.starts_with('.'))
+    {
+        return Err((400, "页面路径不合法".into()));
+    }
+    if !super::history::is_stated_line(line) {
+        return Err((400, "只允许删除以 - [stated] 开头的单行原话".into()));
+    }
+    let path = crate::dream::resolve_memory_page(root, page).map_err(|error| {
+        if error.starts_with("未找到记忆页") {
+            (409, error)
+        } else {
+            (400, error)
+        }
+    })?;
+    let meta =
+        fs::symlink_metadata(&path).map_err(|error| (409, format!("无法读取 {page}：{error}")))?;
+    if !plain_entry(&meta) || !meta.is_file() {
+        return Err((400, "目标不是普通文件".into()));
+    }
+    if meta.len() > super::history::MAX_TRACKED_BYTES {
+        return Err((409, format!("{page} 文件过大，请手动打开页面删除")));
+    }
+    let raw_bytes = fs::read(&path).map_err(|error| (500, format!("无法读取 {page}：{error}")))?;
+    let text = String::from_utf8(raw_bytes.clone())
+        .map_err(|_| (400, format!("{page} 不是有效的 UTF-8 文本")))?;
+    let (bom, body) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", text.as_str()),
+    };
+    let mut segments: Vec<&str> = body.split_inclusive('\n').collect();
+    let body_start = l0::frontmatter_close(&segments).map_or(0, |close| close + 1);
+    let matches: Vec<usize> = (body_start..segments.len())
+        .filter(|&idx| strip_eol(segments[idx]) == line)
+        .collect();
+    match matches.as_slice() {
+        [] => return Err((409, "目标原话行已不存在或已被修改".into())),
+        [idx] => {
+            segments.remove(*idx);
+        }
+        _ => return Err((409, "目标原话行在文件中出现多次，请手动打开页面删除".into())),
+    }
+    let next = format!("{bom}{}", segments.concat());
+    let staged = l0::stage_bytes(&path, next.as_bytes()).map_err(|error| (500, error))?;
+    if fs::read(&path).ok().as_deref() != Some(raw_bytes.as_slice()) {
+        return Err((409, format!("{page} 刚被修改，请刷新后重试")));
+    }
+    l0::persist_staged(staged, &path).map_err(|error| (500, error))
+}
+
+fn is_conflict_copy_name(name: &str, md_stems: &HashSet<String>) -> bool {
+    if name.len() <= 3 || !name[name.len() - 3..].eq_ignore_ascii_case(".md") {
+        return false;
+    }
+    let stem = &name[..name.len() - 3];
+    let lower = stem.to_ascii_lowercase();
+    if lower.contains("conflicted copy")
+        || lower.contains("sync-conflict")
+        || lower.contains("conflict copy")
+        || stem.contains("冲突副本")
+    {
+        return true;
+    }
+    if let Some((base, num)) = stem.rsplit_once(' ')
+        && !base.is_empty()
+        && !num.starts_with('0')
+        && let Ok(n) = num.parse::<u32>()
+        && (2..=99).contains(&n)
+        && md_stems.contains(&base.to_ascii_lowercase())
+    {
+        return true;
+    }
+    false
+}
+
+fn scan_dir_conflicts(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Vec<(PathBuf, String)> {
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    let mut subdirs = Vec::new();
+    let mut md_stems = HashSet::new();
+    for item in read_dir.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = item.metadata() else {
+            continue;
+        };
+        if !plain_entry(&meta) {
+            continue;
+        }
+        if meta.is_file() {
+            if name.len() > 3 && name[name.len() - 3..].eq_ignore_ascii_case(".md") {
+                md_stems.insert(name[..name.len() - 3].to_ascii_lowercase());
+            }
+            files.push(name);
+        } else if meta.is_dir() {
+            subdirs.push((item.path(), name));
+        }
+    }
+    for name in files {
+        if is_conflict_copy_name(&name, &md_stems) {
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            out.push(rel);
+        }
+    }
+    subdirs
+}
+
+/// Detect common cloud-sync conflict copies in `root` and one level of subpage directories,
+/// returning sorted relative paths (`/`-separated).
+pub(crate) fn conflict_copies(root: &Path) -> Vec<String> {
+    if !plain_dir(root) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let subdirs = scan_dir_conflicts(root, "", &mut out);
+    for (subdir, name) in subdirs {
+        let _ = scan_dir_conflicts(&subdir, &name, &mut out);
+    }
+    out.sort();
+    out
 }
 
 #[cfg(test)]

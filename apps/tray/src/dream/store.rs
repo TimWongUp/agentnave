@@ -93,6 +93,8 @@ pub(crate) struct Schedule {
     pub prefilter: bool,
     /// Whether general dreaming may backfill repositories' `docs/lessons.md`; absent is off.
     pub repo_lessons: bool,
+    /// Host app keys whose chat sessions are still collected even when their memory switch is off.
+    pub collect_disabled_apps: Vec<String>,
     /// When the current schedule took effect; slots before it are never caught up.
     pub since: Option<NaiveDateTime>,
 }
@@ -105,6 +107,7 @@ impl Default for Schedule {
             target: None,
             prefilter: false,
             repo_lessons: false,
+            collect_disabled_apps: Vec::new(),
             since: None,
         }
     }
@@ -199,7 +202,38 @@ fn parse_target(doc: &serde_json::Map<String, Value>) -> Result<Option<Target>, 
     }))
 }
 
-/// The page's document: `{version: 1, enabled, time: "HH:MM", prefilter, repo_lessons}` with
+fn valid_app_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= NAME_MAX
+        && key.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'@' | b'.')
+        })
+}
+
+fn parse_collect_disabled_apps(
+    doc: &serde_json::Map<String, Value>,
+) -> Result<Vec<String>, String> {
+    match doc.get("collect_disabled_apps") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                let Some(raw) = item.as_str() else {
+                    return Err("collect_disabled_apps 必须是字符串数组".into());
+                };
+                let normalized = raw.trim().to_ascii_lowercase();
+                if valid_app_key(&normalized) && !out.contains(&normalized) {
+                    out.push(normalized);
+                }
+            }
+            out.sort();
+            Ok(out)
+        }
+        Some(_) => Err("collect_disabled_apps 必须是字符串数组".into()),
+    }
+}
+
+/// The page's document: `{version: 1, enabled, time: "HH:MM", prefilter, repo_lessons, collect_disabled_apps}` with
 /// the pick as `provider`/`account`/`model`/`effort`, or the legacy `seat`.
 pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
     let Some(doc) = payload.as_object() else {
@@ -214,6 +248,7 @@ pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
                 | "seat"
                 | "prefilter"
                 | "repo_lessons"
+                | "collect_disabled_apps"
                 | "provider"
                 | "account"
                 | "model"
@@ -248,6 +283,7 @@ pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
         target,
         prefilter: flag("prefilter")?,
         repo_lessons: flag("repo_lessons")?,
+        collect_disabled_apps: parse_collect_disabled_apps(doc)?,
         since: None,
     })
 }
@@ -322,6 +358,9 @@ pub(crate) fn schedule_json(schedule: &Schedule) -> Value {
     }
     if schedule.repo_lessons {
         doc["repo_lessons"] = json!(true);
+    }
+    if !schedule.collect_disabled_apps.is_empty() {
+        doc["collect_disabled_apps"] = json!(schedule.collect_disabled_apps);
     }
     doc
 }
