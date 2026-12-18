@@ -43,6 +43,7 @@ pub(crate) struct RequestContext<'a> {
     pub runtime: &'a BotRuntime,
     pub models_override: Option<Value>,
     pub picker: Option<&'a dyn SkillPicker>,
+    pub sync_rules: &'a dyn Fn() -> Vec<Value>,
 }
 
 pub(crate) fn request(
@@ -67,8 +68,31 @@ pub(crate) fn request(
         runtime: &runtime,
         models_override: None,
         picker: Some(&picker),
+        sync_rules: &|| reader.sync_specialist_rules(),
     };
     request_with(&ctx, method, path, action, body)
+}
+
+fn update_roster(ctx: &RequestContext<'_>, change: impl FnOnce() -> Response) -> Response {
+    if crate::PREVIEW {
+        return change();
+    }
+    let before = store::has_specialists(ctx.root);
+    let mut response = change();
+    // Always re-sync rules whenever the saved roster transitioned 0 <-> >=1, even if a later
+    // post-save step (such as removing the local folder) returned an error.
+    if before != store::has_specialists(ctx.root) {
+        let failures = (ctx.sync_rules)();
+        if !failures.is_empty()
+            && response.status == 200
+            && let Ok(mut body) = serde_json::from_slice::<Value>(&response.body)
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("failures".into(), Value::Array(failures));
+            response = Response::json(&body);
+        }
+    }
+    response
 }
 
 pub(crate) fn request_with(
@@ -92,14 +116,14 @@ pub(crate) fn request_with(
         (_, "/app/bots/memory") => Response::error(405, "此路由只接受 GET"),
         ("GET", "/app/bots/memory/recall") => get_recall(ctx, query),
         (_, "/app/bots/memory/recall") => Response::error(405, "此路由只接受 GET"),
-        (_, "/app/bots/save") => {
-            response::post(method, action, body, |payload| post_save_bot(ctx, &payload))
-        }
+        (_, "/app/bots/save") => response::post(method, action, body, |payload| {
+            update_roster(ctx, || post_save_bot(ctx, &payload))
+        }),
         (_, "/app/bots/root") => response::post(method, action, body, |payload| {
             post_switch_root(ctx, &payload)
         }),
         (_, "/app/bots/delete") => response::post(method, action, body, |payload| {
-            post_delete_bot(ctx, &payload)
+            update_roster(ctx, || post_delete_bot(ctx, &payload))
         }),
         (_, "/app/bots/memory/save-profile") => response::post(method, action, body, |payload| {
             post_memory_save_profile(ctx, &payload)

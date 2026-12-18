@@ -85,7 +85,7 @@
 | 0084 | [Claude Code 终端交互会话省略等待窗口时用 1500 秒](0084-claude-terminal-default-long-wait.md) | 部分修订 | 0114、0131 |
 | 0085 | [隔离目录由服务创建、登记和回收，是否隔离仍由 boss 决定](0085-service-managed-isolated-dirs.md) | 部分修订 | 0092、0098、0109、0125、0139、0142 |
 | 0086 | [Windows Claude Code 使用交互模式](0086-windows-claude-interactive.md) | 部分修订 | 0136 |
-| 0087 | [新增「决策模型」档：服务请决策模型在用户自定义的工位里选，派发仍由 boss 发起](0087-decision-model-recommends-seats.md) | 部分修订 | 0089、0090、0093、0121、0122、0123、0142、0085、0149、0150、0153、0155 |
+| 0087 | [新增「决策模型」档：服务请决策模型在用户自定义的工位里选，派发仍由 boss 发起](0087-decision-model-recommends-seats.md) | 部分修订 | 0089、0090、0093、0121、0122、0123、0142、0085、0149、0150、0153、0155、0158 |
 | 0088 | [中继记录服务子进程的非预期退出，托盘据此提示宿主连接中断](0088-relay-records-service-exit-fault.md) | 部分修订 | 0096 |
 | 0089 | [App 工位可配备选顺位，服务派发时按顺位取第一个可用](0089-seat-fallback-order.md) | 部分修订 | 0090、0093、0107、0108、0121、0127、0135、0150、0151 |
 | 0090 | [配额按额度组冷却，宿主同类 CLI 按 boss 选择处理](0090-quota-group-cooldown-and-host-cli-choice.md) | 部分修订 | 0094、0096、0108、0121、0117、0144、0150 |
@@ -144,11 +144,12 @@
 | 0150 | [记录每次选位并在「打分」页可视化；候选按托盘查到的额度过滤](0150-seat-pick-records-and-quota-aware-candidates.md) | 部分修订 | 0155 |
 | 0151 | [将确定性编排规则下沉至后端并精简规则块与 Skill](0151-offload-deterministic-orchestration-rules-to-backend.md) | 部分修订 | 0155 |
 | 0152 | [通用记忆由 AgentNave 管理，固定页面按大小渐进披露；关于用户的事实只收用户本人的话，做梦只写通用记忆](0152-shared-memory-and-dreaming.md) | 部分修订 | 0153、0154 |
-| 0153 | [专业员工跨模型保留经验，宿主负责对话](0153-specialist-identity-and-execution.md) | 部分修订 | 0154 |
+| 0153 | [专业员工跨模型保留经验，宿主负责对话](0153-specialist-identity-and-execution.md) | 部分修订 | 0154、0158 |
 | 0154 | [消息级真增量做梦、自然记忆写法、统一一层分层与托盘透明审计](0154-incremental-auditable-dreaming.md) | 已接受 | — |
-| 0155 | [决策模型前置为全局「谁来挑工位」，两张工位表合成一张，升级时工位按新用户重来](0155-decision-model-in-front-and-one-seat-catalog.md) | 已接受 | — |
+| 0155 | [决策模型前置为全局「谁来挑工位」，两张工位表合成一张，升级时工位按新用户重来](0155-decision-model-in-front-and-one-seat-catalog.md) | 部分修订 | 0158 |
 | 0156 | [PR CI 只在 Linux 上跑，macOS 与 Windows 改为本机定向验证](0156-pr-ci-linux-only-local-platform-checks.md) | 已接受 | — |
 | 0157 | [main 上的 macOS 检查改用维护者 Mac 上的自托管 runner](0157-self-hosted-macos-runner-for-main-checks.md) | 已接受 | — |
+| 0158 | [工位按方向与难度选，专业员工可关闭主动匹配](0158-direction-orthogonal-seat-picking-and-specialist-switch.md) | 已接受 | — |
 
 ## 已取代或撤销
 

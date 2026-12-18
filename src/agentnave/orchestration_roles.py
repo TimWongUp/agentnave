@@ -204,7 +204,7 @@ class SeatMetadata(StrictModel):
     kind: str
     role: str
     description: str
-    access: Literal["read", "write"]
+    access: Literal["read", "write"] = "read"  # Omitted hints must not grant write access.
     # Image seats have none; every other kind has one.
     difficulty: CustomSeatDifficulty | None = None
 
@@ -236,6 +236,8 @@ class SeatMetadata(StrictModel):
 
     @model_validator(mode="after")
     def validate_seat_metadata(self) -> SeatMetadata:
+        if self.kind != CUSTOM_KIND and "access" not in self.model_fields_set:
+            raise ValueError("a general or image seat needs access")
         group = next((role for role in role_catalog() if role.group == self.kind), None)
         if group is not None and group.access != self.access:
             raise ValueError(f"a {self.kind} seat is {group.access}-only by its group")
@@ -255,11 +257,7 @@ def validate_seat_cards(seats: Sequence[SeatMetadata]) -> None:
     cards = [(seat.kind, seat.role, seat.difficulty) for seat in seats]
     if len(cards) != len(set(cards)):
         raise ValueError("a card has one seat per difficulty")
-    # A card shows one access, so the seats of one card must agree on it.
-    accesses: dict[tuple[str, str], str] = {}
-    for seat in seats:
-        if accesses.setdefault((seat.kind, seat.role), seat.access) != seat.access:
-            raise ValueError(f"the {seat.role!r} card must have one access")
+
     roles: dict[str, str] = {}
     for seat in seats:
         if (
@@ -464,6 +462,7 @@ class OrchestrationFile(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     version: int = Field(ge=1, le=1)
+    auto_specialists: bool = Field(default=True, strict=True)
     preset: OrchestrationPreset = "off"
     apps: dict[str, OrchestrationPreset] = {}
     effective_apps: dict[str, OrchestrationPreset] | None = None

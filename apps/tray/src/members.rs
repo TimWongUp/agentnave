@@ -457,6 +457,7 @@ pub fn validate_orchestration(document: &Value) -> Result<(), String> {
         "meeting",
         "meetings_options",
         "split_options",
+        "auto_specialists",
         "lead_only",
         "boss_core",
     ];
@@ -520,7 +521,7 @@ pub fn validate_orchestration(document: &Value) -> Result<(), String> {
             validate_options_object(options, allowed, key)?;
         }
     }
-    for key in ["lead_only", "boss_core"] {
+    for key in ["lead_only", "boss_core", "auto_specialists"] {
         if top.get(key).is_some_and(|on| !on.is_boolean()) {
             return Err(format!("{key} 必须为 true 或 false"));
         }

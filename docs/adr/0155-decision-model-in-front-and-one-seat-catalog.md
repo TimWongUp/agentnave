@@ -1,6 +1,8 @@
 # ADR-0155：决策模型前置为全局「谁来挑工位」，两张工位表合成一张，升级时工位按新用户重来
 
-- 状态：已接受
+> 方向、难度与专业员工自动匹配规则由 [ADR-0158](0158-direction-orthogonal-seat-picking-and-specialist-switch.md) 修订。
+
+- 状态：部分修订
 - 日期：2026-12-16
 - 修订 [ADR-0087](0087-decision-model-recommends-seats.md)：「决策模型」不再是一个编排档位，改为全局开关「谁来挑工位」的一个选项；用户自建工位不再只属于决策模型档。
 - 修订 [ADR-0093](0093-decision-seat-random-candidates.md)：「同档候选随机挑」改为一个全局开关，统一工位表与 T3 工位表都听它的，两种选法下都生效；生图工位与评审槽位仍按顺位。

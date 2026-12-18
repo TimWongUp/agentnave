@@ -29,6 +29,7 @@ from agentnave.decision_model import (
     ChoiceAnswer,
     DecisionError,
     DecisionRequest,
+    ScoreAnswer,
 )
 from agentnave.host import Host, HostName
 from agentnave.mcp_projection import without_empty_fields
@@ -717,12 +718,13 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
             provider_options={"model": "explicit"},
         )
         assert other_model["model"] == "explicit" and "effort" not in other_model
-        # The seat's access is a default; a declared one stands and is not marked as applied.
-        declared = await _start_and_wait(
-            client, cwd=str(tmp_path), seat="image-generator", access="read"
+        rejected = await client.call_tool(
+            "start_agent",
+            dispatch_args(
+                {"prompt": "ok", "cwd": str(tmp_path), "seat": "image-generator", "access": "read"}
+            ),
         )
-        assert declared["access"] == "read"
-        assert "access (image-generator seat)" not in cast(list[str], declared["defaults_applied"])
+        assert rejected.is_error and "requires access='write'" in str(rejected.content)
 
         document["image_generation"] = {"provider": "codex", "model": "other-cli"}
         write_group_seats(path, document)
@@ -2230,6 +2232,13 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         ]
         assert "Deprecated review role" in str(seated.get("warnings"))
         assert seated["access"] == "read"
+        rejected = await client.call_tool(
+            "start_agent",
+            dispatch_args(
+                {"prompt": "ok", "cwd": str(tmp_path), "seat": "review-main", "access": "write"}
+            ),
+        )
+        assert rejected.is_error and "read-only" in str(rejected.content)
         # Passing seat="review-main" keeps role strictly as a display label (no legacy warning).
         direct_review = await start({}, seat="review-main", role="security-reviewer")
         assert direct_review["defaults_applied"] == [
@@ -3740,11 +3749,12 @@ class _FakeDecisionClient:
         self.result: ChoiceAnswer | DecisionError | None = None
         self.delay = 0.0
         self.created: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
-        # One task: its text and candidates, sent as the question "seat".
+        # One task: its text and candidates, sent as the question "role".
         self.calls: list[tuple[str, dict[str, str]]] = []
         # Several tasks: the answers to give, in question order, or a failure of the whole request.
         self.answers: Sequence[ChoiceAnswer | DecisionError] | DecisionError | None = None
         self.batches: list[list[tuple[str, dict[str, str]]]] = []
+        self.batch_keys: list[str] = []
         # Only the network clients are replaced: source routing, key lookup and endpoints stay real.
         for name in ("GeminiDecisionClient", "OpenAIDecisionClient", "SystemOneDecisionClient"):
             monkeypatch.setattr(decision_engine, name, functools.partial(self._create, name))
@@ -3761,28 +3771,35 @@ class _FakeDecisionClient:
 
     def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
         assert isinstance(request.input, str)
-        if list(request.questions) == ["seat"]:
-            self.calls.append((request.input, self._options(request, "seat")))
+        keys = [key for key in request.questions if key.startswith("role")]
+        if keys == ["role"]:
+            self.calls.append((request.input, self._options(request, "role")))
             time.sleep(self.delay)
             assert self.result is not None, "the decision model must not be called"
             if isinstance(self.result, DecisionError):
                 raise self.result
-            return {"seat": self.result}
-        keys = list(request.questions)
-        texts = request.input.split("\n\n[")
-        assert len(texts) == len(keys)
-        self.batches.append(
-            [
-                (text.split("]\n", 1)[1], self._options(request, key))
-                for key, text in zip(keys, texts, strict=True)
-            ]
-        )
-        time.sleep(self.delay)
-        assert self.answers is not None, "the decision model must not be called"
-        if isinstance(self.answers, DecisionError):
-            raise self.answers
-        assert len(self.answers) == len(keys)
-        return dict(zip(keys, self.answers, strict=True))
+            choices = [self.result]
+        else:
+            self.batch_keys = keys
+            texts = request.input.split("\n\n[")
+            self.batches.append(
+                [
+                    (text.split("]\n", 1)[1], self._options(request, key))
+                    for key, text in zip(keys, texts, strict=True)
+                ]
+            )
+            time.sleep(self.delay)
+            assert self.answers is not None, "the decision model must not be called"
+            if isinstance(self.answers, DecisionError):
+                raise self.answers
+            choices = self.answers
+        answers: Answers = {}
+        for key, choice in zip(keys, choices, strict=True):
+            answers[key] = choice
+            difficulty = "difficulty" + key.removeprefix("role")
+            if difficulty in request.questions:
+                answers[difficulty] = ScoreAnswer(2)
+        return answers
 
 
 @pytest.fixture
@@ -3883,7 +3900,9 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
     _write_own_seats(seats)
     _write_decision_key()
     decision.result = ChoiceAnswer(
-        "write-b", {"write-b": 0.7, "write-a": 0.2, "s-24df5a": 0.1}, confidence=0.82
+        "custom:role write-b",
+        {"custom:role write-b": 0.7, "custom:role write-a": 0.2, "custom:写作": 0.1},
+        confidence=0.82,
     )
     async with Client(mcp) as client:
         tools = await client.list_tools(cache_mode="refresh")
@@ -3923,8 +3942,7 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
             0.2,
             0.1,
         ]
-        # Only the summary, the access and each candidate's specialty, difficulty with what it
-        # asks of the work, and access.
+        # Direction options contain only role and duties.
         assert decision.created == [
             ("GeminiDecisionClient", ("test-key-123",), {"model": "gemini-decision-2"})
         ]
@@ -3938,17 +3956,11 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
             "claude",
         ]
         assert sent == {
-            "write-a": "role write-a | difficulty: medium (goal and acceptance are clear; the "
-            "worker investigates and makes local decisions on the way, e.g. a fix with a known "
-            "cause or an ordinary feature) | access: write | cli: claude | model: model-write-a",
-            "write-b": "role write-b | difficulty: hard (the answer itself is still open: a root "
-            "cause unknown after a first look, a lasting architecture trade-off, or unclear "
-            "module boundaries) | access: write | cli: claude | model: model-write-b",
-            "s-24df5a": "写作: 写、改、翻译给人看的文章、文案和报告。 | difficulty: easy (what to do is "
-            "already spelled out: locating, collecting evidence, applying a specified change, "
-            "however many files it touches) | access: write | cli: claude | model: model-s-24df5a",
-            "image-generator": "漫画风格: 绘制分镜 (image generation) | access: write | cli: claude | "
-            "model: model-image-generator",
+            "custom:role write-a": "role write-a",
+            "custom:role write-b": "role write-b",
+            "custom:role read-d": "role read-d",
+            "custom:写作": "写作: 写、改、翻译给人看的文章、文案和报告。",
+            "image:image-generator": "漫画风格: 绘制分镜 (image generation)",
         }
         started = await _start_and_wait(client, cwd=str(tmp_path), seat="write-b", role="加开关")
         assert started["provider"] == "claude" and started["model"] == "model-write-b"
@@ -4014,9 +4026,15 @@ async def test_recommendation_candidates_are_only_what_can_be_dispatched(
             root, "claude", "quota", "model-claude-w", datetime.now(UTC) + timedelta(hours=1)
         )
         provider_health.record(root, "pi", "auth", None, None)
-        decision.result = ChoiceAnswer("codex-w", {"codex-w": 0.9, "grok-w": 0.1}, 0.9)
+        decision.result = ChoiceAnswer(
+            "custom:role codex-w", {"custom:role codex-w": 0.9, "custom:role grok-w": 0.1}, 0.9
+        )
         result = _payload((await _recommend(client)).structured_content)
-        assert [text for _, sent in decision.calls for text in sent] == ["grok-w", "codex-w"]
+        assert [text for _, sent in decision.calls for text in sent] == [
+            "custom:role grok-w",
+            "custom:role grok-r",
+            "custom:role codex-w",
+        ]
         assert (
             result["seat"] == "codex-w"
             and result["difficulty"] == "hard"
@@ -4027,6 +4045,7 @@ async def test_recommendation_candidates_are_only_what_can_be_dispatched(
         assert [c["difficulty"] for c in candidates] == ["hard", "easy"]
 
         # Only one seat can be dispatched: it is returned and the decision model is not called.
+        _write_own_seats([_own_seat("grok-r", "grok", "read", difficulty="easy")])
         decision.calls.clear()
         result = _payload((await _recommend(client, access="read")).structured_content)
         assert (
@@ -4052,6 +4071,7 @@ async def test_recommendation_candidates_are_only_what_can_be_dispatched(
         assert blocked["status"] == "skipped" and blocked["by"] == "cooldown"
         assert "billing" in blocked["reason"] and isinstance(blocked["resets_at"], int)
         # The host's own CLI is never cooled by the others: its native seat stays alone.
+        _write_own_seats([_own_seat("codex-w", "codex", "write")])
         direct = _payload((await _recommend(client)).structured_content)
         assert direct["seat"] == "codex-w" and direct["native"] is True
         assert direct["decision_model_called"] is False
@@ -4113,7 +4133,9 @@ async def test_spent_quota_in_the_snapshot_skips_a_candidate_until_it_resets_or_
         ]
     )
     _write_decision_key()
-    decision.result = ChoiceAnswer("claude-w", {"claude-w": 0.8, "pi-w": 0.2}, 0.8)
+    decision.result = ChoiceAnswer(
+        "custom:role claude-w", {"custom:role claude-w": 0.8, "custom:role pi-w": 0.2}, 0.8
+    )
     async with Client(mcp) as client:
         # A full weekly window with a later reset stops the account's primary choice.
         _write_quota([_quota_account("claude", [_full_window(3600)])])
@@ -4284,7 +4306,11 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
         ]
     )
     _write_decision_key()
-    decision.result = ChoiceAnswer("write-b", {"write-b": 0.8, "write-a": 0.2}, confidence=0.9)
+    decision.result = ChoiceAnswer(
+        "custom:role write-b",
+        {"custom:role write-b": 0.8, "custom:role write-a": 0.2},
+        confidence=0.9,
+    )
     async with Client(mcp) as client:
         tools = await client.list_tools(cache_mode="refresh")
         by_name = {tool.name: tool for tool in tools.tools}
@@ -4330,13 +4356,14 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
         # Only the prompt, the access and the candidate descriptions leave the machine.
         [(text, sent)] = decision.calls
         assert text == "Task:\n给设置页加一个开关\nRequired access: write"
-        assert set(sent) == {"write-a", "write-b"}
+        assert set(sent) == {"custom:role write-a", "custom:role write-b", "custom:role read-c"}
         _, pick = _seat_picks()
         assert (pick["mode"], pick["outcome"], pick["picked"]) == ("agn", "picked", "write-b")
         assert pick["task"] == "给设置页加一个开关"
         assert {seat["id"]: seat["probability"] for seat in pick["seats"]} == {
             "write-a": 0.2,
             "write-b": 0.8,
+            "read-c": None,
         }
         # The history holds the real seat, so a resume keeps it.
         resumed = await _start_and_wait(client, session_id="session-e2e")
@@ -4356,16 +4383,19 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
         # As with a named seat, nothing of the seat is applied then; the choice still shows.
         assert "write-b seat" not in explicit_defaults
         assert _payload(explicit["recommendation"])["seat"] == "write-b"
-        # One dispatchable seat of that access: no decision call, still started.
+        # A read request uses the same role pool.
+        decision.result = ChoiceAnswer("custom:role read-c")
         decision.calls.clear()
         single = await _start_and_wait(
             client, cwd=str(tmp_path), seat="auto", access="read", prompt="look around"
         )
         recommendation = _payload(single["recommendation"])
         assert recommendation["seat"] == "read-c" and recommendation["difficulty"] == "easy"
-        assert recommendation["decision_model_called"] is False and decision.calls == []
+        assert recommendation["decision_model_called"] is True and len(decision.calls) == 1
+        decision.calls.clear()
+        decision.result = ChoiceAnswer("custom:role write-b")
         # Read-only in an isolated directory may turn into implementation in the same thread:
-        # the seat comes from the write seats, said in the receipt, and the task stays read-only.
+        # the task stays read-only regardless of the selected role.
         staged = await _start_and_wait(
             client,
             cwd=str(_light_repo(tmp_path / "repo")),
@@ -4380,7 +4410,7 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
             "Task:\nfind why the switch has no effect\nRequired access: read\n"
             + seat_recommendation._STAGED_TASK  # pyright: ignore[reportPrivateUsage]
         )
-        assert set(sent) == {"write-a", "write-b"}
+        assert set(sent) == {"custom:role write-a", "custom:role write-b", "custom:role read-c"}
         recommendation = _payload(staged["recommendation"])
         assert recommendation["seat"] == "write-b"
         assert recommendation["note"] == seat_recommendation.STAGED_NOTE
@@ -4450,8 +4480,8 @@ async def test_start_agent_isolates_a_writer_where_another_of_the_boss_writes(
         ]
     )
     _write_decision_key()
-    pick = ChoiceAnswer("write-a", {"write-a": 1.0}, 1.0)
-    read = ChoiceAnswer("read-c", {"read-c": 1.0}, 1.0)
+    pick = ChoiceAnswer("custom:role write-a", {"custom:role write-a": 1.0}, 1.0)
+    read = ChoiceAnswer("custom:role read-c", {"custom:role read-c": 1.0}, 1.0)
     one, two = (_light_repo(tmp_path / name) for name in ("one", "two"))
     plain = tmp_path / "plain"
     plain.mkdir()
@@ -4560,17 +4590,20 @@ async def test_start_agent_isolates_a_writer_where_another_of_the_boss_writes(
         after_count = _started_count((await client.call_tool("list")).structured_content)
         assert after_count == before + 1
 
-        # A read task with its own isolation may turn to implementation in its thread: its
-        # seat comes from the write seats; it stays read-only and is no writer to isolate.
+        # A read task with its own isolation Implementation may follow in its thread: its
+        # seat remains eligible for follow-up work and the task stays read-only.
         staged, reader = await run(
             [pick, read],
             [_batch_task("查", "read", one, isolation={}), _batch_task("丙", "read", plain)],
         )
         (staged_text, staged_seats), (reader_text, reader_seats) = decision.batches[-1]
-        assert set(staged_seats) == {"write-a", "write-b"}
-        assert set(reader_seats) == {"read-c", "read-d"}
-        assert "may turn to implementation" in staged_text
-        assert "may turn to implementation" not in reader_text
+        assert (
+            set(staged_seats)
+            == set(reader_seats)
+            == {f"custom:role {s}" for s in ("write-a", "write-b", "read-c", "read-d")}
+        )
+        assert "Implementation may follow" in staged_text
+        assert "Implementation may follow" not in reader_text
         assert staged["recommendation"]["seat"] == "write-a"
         assert staged["recommendation"]["note"] == seat_recommendation.STAGED_NOTE
         assert staged["access"] == "read" and "isolation" in staged
@@ -4603,7 +4636,7 @@ async def test_decision_model_receives_the_brief_and_forwarded_head(
         [_own_seat("write-a", "claude", "write"), _own_seat("write-b", "claude", "write")]
     )
     _write_decision_key()
-    decision.result = ChoiceAnswer("write-a", {"write-a": 1.0}, 1.0)
+    decision.result = ChoiceAnswer("custom:role write-a", {"custom:role write-a": 1.0}, 1.0)
     prompt = "START" + "x" * 3000 + "MIDDLE" + "y" * 1000 + "END"
     async with Client(mcp) as client:
         earlier = await _start_and_wait(client, cwd=str(tmp_path), seat="write-b")
@@ -4628,7 +4661,9 @@ async def test_decision_model_receives_the_brief_and_forwarded_head(
             assert added not in text + json.dumps(sent)
         # A batch uses the same briefs as single-task dispatch.
         decision.calls.clear()
-        decision.answers = [ChoiceAnswer("write-a", {"write-a": 1.0}, 1.0)] * 2
+        decision.answers = [
+            ChoiceAnswer("custom:role write-a", {"custom:role write-a": 1.0}, 1.0)
+        ] * 2
         batch = await client.call_tool(
             "start_agent",
             {
@@ -4691,7 +4726,7 @@ async def test_start_agent_auto_never_starts_when_the_decision_fails(
             await refused(f"{code}: detail")
         assert len(decision.calls) == 5  # no retry, no fallback to another seat
         # The decision picked the host's own CLI: its seat is named, nothing starts.
-        decision.result = ChoiceAnswer("codex-w", {"codex-w": 0.9}, 0.9)
+        decision.result = ChoiceAnswer("custom:role codex-w", {"custom:role codex-w": 0.9}, 0.9)
         native = _payload(
             (await client.call_tool("start_agent", dispatch_args(arguments))).structured_content
         )
@@ -4738,7 +4773,9 @@ async def test_start_agent_auto_refuses_conflicting_arguments_before_any_decisio
 async def test_a_slow_decision_does_not_block_other_calls(decision: _FakeDecisionClient) -> None:
     _write_own_seats([_own_seat("a", "claude", "write"), _own_seat("b", "grok", "write")])
     _write_decision_key()
-    decision.result = ChoiceAnswer("a", {"a": 0.6, "b": 0.4}, 0.6)
+    decision.result = ChoiceAnswer(
+        "custom:role a", {"custom:role a": 0.6, "custom:role b": 0.4}, 0.6
+    )
     decision.delay = 1.0
     order: list[str] = []
     async with Client(mcp) as client:
@@ -4866,9 +4903,15 @@ async def test_start_agent_chooses_every_seat_in_one_decision_request(
     )
     _write_decision_key()
     decision.answers = [
-        ChoiceAnswer("write-a", {"write-a": 0.8, "write-b": 0.2}, 0.8),
-        ChoiceAnswer("read-d", {"read-c": 0.4, "read-d": 0.6}, 0.6),
-        ChoiceAnswer("write-b", {"write-a": 0.3, "write-b": 0.7}, 0.7),
+        ChoiceAnswer(
+            "custom:role write-a", {"custom:role write-a": 0.8, "custom:role write-b": 0.2}, 0.8
+        ),
+        ChoiceAnswer(
+            "custom:role read-d", {"custom:role read-c": 0.4, "custom:role read-d": 0.6}, 0.6
+        ),
+        ChoiceAnswer(
+            "custom:role write-b", {"custom:role write-a": 0.3, "custom:role write-b": 0.7}, 0.7
+        ),
     ]
     async with Client(mcp) as client:
         tools = await client.list_tools(cache_mode="refresh")
@@ -4899,9 +4942,18 @@ async def test_start_agent_chooses_every_seat_in_one_decision_request(
         # One decision request for all three, each with its own access's candidates.
         assert decision.calls == [] and len(decision.batches) == 1
         assert [(text, set(candidates)) for text, candidates in decision.batches[0]] == [
-            ("Task:\n加开关\nRequired access: write", {"write-a", "write-b"}),
-            ("Task:\n看日志\nRequired access: read", {"read-c", "read-d"}),
-            ("Task:\n写文档\nRequired access: write", {"write-a", "write-b"}),
+            (
+                "Task:\n加开关\nRequired access: write",
+                {f"custom:role {s}" for s in ("write-a", "write-b", "read-c", "read-d")},
+            ),
+            (
+                "Task:\n看日志\nRequired access: read",
+                {f"custom:role {s}" for s in ("write-a", "write-b", "read-c", "read-d")},
+            ),
+            (
+                "Task:\n写文档\nRequired access: write",
+                {f"custom:role {s}" for s in ("write-a", "write-b", "read-c", "read-d")},
+            ),
         ]
         results = cast(list[dict[str, object]], payload["results"])
         assert [(item["provider"], item["model"]) for item in results] == [
@@ -4938,8 +4990,11 @@ async def test_one_task_that_cannot_start_does_not_stop_the_others(
     _write_decision_key()
     decision.answers = [
         DecisionError("bad_response", "The decision model chose no listed seat."),
-        ChoiceAnswer("codex-w", {"codex-w": 0.9}, 0.9),
-        ChoiceAnswer("write-b", {"write-b": 0.8, "write-a": 0.2}, 0.8),
+        ChoiceAnswer("custom:role read-solo"),
+        ChoiceAnswer("custom:role codex-w", {"custom:role codex-w": 0.9}, 0.9),
+        ChoiceAnswer(
+            "custom:role write-b", {"custom:role write-b": 0.8, "custom:role write-a": 0.2}, 0.8
+        ),
     ]
     async with Client(mcp) as client:
         result = await client.call_tool(
@@ -4947,7 +5002,7 @@ async def test_one_task_that_cannot_start_does_not_stop_the_others(
             {
                 "tasks": [
                     _batch_task("一", "write", tmp_path / "one"),
-                    _batch_task("二", "read", tmp_path / "two"),  # one candidate: no question
+                    _batch_task("二", "read", tmp_path / "two"),
                     _batch_task("三", "write", tmp_path / "three"),
                     _batch_task("四", "write", tmp_path / "four"),
                 ]
@@ -4955,12 +5010,12 @@ async def test_one_task_that_cannot_start_does_not_stop_the_others(
         )
         assert not result.is_error, result.content
         results = cast(list[dict[str, object]], _payload(result.structured_content)["results"])
-        assert len(decision.batches) == 1 and len(decision.batches[0]) == 3
+        assert len(decision.batches) == 1 and len(decision.batches[0]) == 4
         bad, solo, native, started = results
         assert bad["status"] == "not_started"
         assert _payload(bad["error"])["code"] == "bad_response" and "recommendation" not in bad
         assert solo["model"] == "model-read-solo"
-        assert _payload(solo["recommendation"])["decision_model_called"] is False
+        assert _payload(solo["recommendation"])["decision_model_called"] is True
         assert native["status"] == "not_started"
         assert native["reason"] == "native_seat"
         assert _payload(native["error"])["code"] == "native_seat"
@@ -4984,11 +5039,15 @@ async def test_a_task_without_candidates_is_left_out_of_the_decision_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
     _install_fake_claude(tmp_path, monkeypatch)
-    _write_own_seats(
-        [_own_seat("write-a", "claude", "write"), _own_seat("write-b", "claude", "write")]
-    )
+    images = [
+        _own_seat(name, "claude", "write", kind="image")
+        for name in ("image-generator", "image-other")
+    ]
+    for image in images:
+        del image["difficulty"]
+    _write_own_seats(images)
     _write_decision_key()
-    decision.answers = [ChoiceAnswer("write-a", {"write-a": 1.0}, 1.0)] * 2
+    decision.answers = [ChoiceAnswer("image:image-generator")] * 2
     async with Client(mcp) as client:
         result = await client.call_tool(
             "start_agent",
@@ -5301,7 +5360,7 @@ async def test_start_agent_spreads_a_batch_over_accounts_as_they_fill(
             _own_seat("b", "claude", "read", difficulty="hard"),
         ]
     )
-    decision.answers = [ChoiceAnswer("a", {"a": 0.9}, confidence=0.9)] * 3
+    decision.answers = [ChoiceAnswer("custom:role a", {"custom:role a": 0.9}, confidence=0.9)] * 3
     one = {"access": "read", "prompt": "sleep"}
     async with Client(mcp) as client:
         result = await client.call_tool(
@@ -5350,20 +5409,21 @@ async def test_start_agent_takes_batches_in_every_mode_with_per_item_seats(
             ]
         )
         _write_decision_key()
-        decision.answers = [ChoiceAnswer("a", {"a": 1.0}, 1.0)]
+        decision.answers = [ChoiceAnswer("custom:role a", {"custom:role a": 1.0}, 1.0)]
         result = await client.call_tool(
             "start_agent",
             {
                 "tasks": [
-                    {"prompt": "ok", "access": "read"},
                     {"prompt": "ok", "seat": "b", "access": "read"},
+                    {"prompt": "ok", "access": "read"},
                     {**claude, "access": "read"},
                 ],
                 "cwd": str(tmp_path),
             },
         )
         assert not result.is_error, result.content
-        auto, named, cli = cast(
+        assert decision.batch_keys == ["role2"]
+        named, auto, cli = cast(
             list[dict[str, Any]], _payload(result.structured_content)["results"]
         )
         assert auto["recommendation"]["seat"] == "a" and auto["model"] == "model-a"
@@ -5562,7 +5622,7 @@ async def test_review_seat_fallback_dispatch_and_resume(
 
 @pytest.mark.asyncio
 async def test_decision_candidate_and_batch_use_available_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
     from agentnave import provider_health
 
@@ -5580,6 +5640,8 @@ async def test_decision_candidate_and_batch_use_available_fallback(
         ]
     )
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    _write_decision_key()
+    decision.answers = [ChoiceAnswer("custom:role mine"), ChoiceAnswer("custom:role native")]
     provider_health.record(root, "grok", "auth")
     async with Client(mcp) as client:
         result = await client.call_tool(
@@ -5710,13 +5772,17 @@ async def test_native_review_role_receipt_names_the_seat_model_and_effort(
         )
         assert "seat_fallback" not in native and "error" not in native
         assert "Deprecated review role" in str(native.get("warnings"))
-        # A declared access that differs from the review seat's default is not refused.
-        declared = _payload(
+        # Review slots are strictly read-only: explicit read matches native, write is refused.
+        declared_read = _payload(
             (
-                await client.call_tool("start_agent", dispatch_args({**args, "access": "write"}))
+                await client.call_tool("start_agent", dispatch_args({**args, "access": "read"}))
             ).structured_content
         )
-        assert declared == native
+        assert declared_read == native
+        declared_write = await client.call_tool(
+            "start_agent", dispatch_args({**args, "access": "write"})
+        )
+        assert declared_write.is_error and "read-only" in str(declared_write.content)
         provider_health.record(root, "codex", "auth", "native-model")
         cooled = await client.call_tool("start_agent", dispatch_args(args))
         assert cooled.is_error and "native-model" in str(cooled.content)
@@ -6062,7 +6128,9 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         )
     )
     _write_own_seats([task_seat, image_seat])
-    decision.result = ChoiceAnswer("write-mix", {"write-mix": 0.9}, confidence=0.9)
+    decision.result = ChoiceAnswer(
+        "custom:role write-mix", {"custom:role write-mix": 0.9}, confidence=0.9
+    )
 
     async with Client(mcp) as client:
         # Switch off (omitted): always picks the first usable choice in order, no seat_fallback.
@@ -6176,7 +6244,9 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
 
         # Drawing position 0 still reports random=True so boss distinguishes it from ordered pick;
         # start_agent reconciles native vs started per task when a native candidate is drawn.
-        decision.answers = [ChoiceAnswer("write-mix", {"write-mix": 0.9}, confidence=0.9)]
+        decision.answers = [
+            ChoiceAnswer("custom:role write-mix", {"custom:role write-mix": 0.9}, confidence=0.9)
+        ]
         monkeypatch.setattr(seat_fallbacks, "choose_index", pick_from_draws)
         batch = _payload(
             (
@@ -6193,10 +6263,11 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
                 )
             ).structured_content
         )
-        # First task requested read, so write-mix wasn't a candidate; run two write tasks instead.
-        assert _payload(cast(list[object], batch["results"])[0])["status"] == "not_started"
-        # First write task above consumed draw=0 (position 0, model-write-mix).
-        b_res = _payload(cast(list[object], batch["results"])[1])
+        # The read task can also use write-mix. Its first draw takes the primary model.
+        b_res = _payload(cast(list[object], batch["results"])[0])
+        assert b_res["access"] == "read"
+        write_result = _payload(cast(list[object], batch["results"])[1])
+        assert write_result["status"] == "not_started" and write_result["reason"] == "native_seat"
         assert b_res["model"] == "model-write-mix"
         assert _payload(b_res["seat_fallback"]) == {
             "position": 0,
@@ -6378,7 +6449,9 @@ async def test_decision_random_candidates_avoids_in_use_and_keeps_resume(
 
         # start_agent with the same seat sequentially registers each started task as in use,
         # spreading the batch across distinct models even when choose_index always returns 0.
-        decision.answers = [ChoiceAnswer("read-mix", {"read-mix": 0.9}, confidence=0.9)] * 3
+        decision.answers = [
+            ChoiceAnswer("custom:role read-mix", {"custom:role read-mix": 0.9}, confidence=0.9)
+        ] * 3
         batch = _payload(
             (
                 await client.call_tool(
@@ -7370,11 +7443,16 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         assert "clientRequestId" not in catalog_raw
         assert decision.batches == [] and decision.calls == []
 
-        # 4. Single usable seat works WITHOUT decision key; legacy {task, access} works as 1 item.
+        # 4. Named seat works WITHOUT decision key; legacy {task, access} works as 1 item.
         long_task = "检查" * 50
         legacy_res = await client.call_tool(
             "recommend_seat",
-            {"task": long_task, "access": "read", "manager_session_id": "boss-1"},
+            {
+                "task": long_task,
+                "access": "read",
+                "seat": "explorer-easy",
+                "manager_session_id": "boss-1",
+            },
         )
         assert legacy_res.is_error is False, legacy_res.content
         legacy_payload = cast(dict[str, Any], legacy_res.structured_content)
@@ -7429,7 +7507,7 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         # 6. With decision key: mixed batch (auto write + explicit review + unavailable review).
         _write_decision_key()
         decision.answers = [
-            ChoiceAnswer("worker-hard", {"worker-hard": 0.9, "worker-easy": 0.1}, 0.9)
+            ChoiceAnswer("general:worker", {"general:worker": 0.9, "general:explorer": 0.1}, 0.9)
         ]
         batch_res = await client.call_tool(
             "recommend_seat",
@@ -7454,9 +7532,9 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         assert r1["candidates"][0]["target"]["options"] == []
         assert r2["status"] == "unavailable" and r2["seat"] == "review-verify"
         assert r2["earliest_reset_at"] == future_a  # earliest of future_a and future_b
-        # ChoiceAnswer model saw only usable write seats (write-dead excluded).
+        # Both usable directions appear once (write-dead excluded).
         assert len(decision.batches) == 1
-        assert set(decision.batches[0][0][1]) == {"worker-easy", "worker-hard"}
+        assert set(decision.batches[0][0][1]) == {"general:explorer", "general:worker"}
 
         # 7. Unconfigured review slot -> not_configured error; access mismatch.
         _write_t3_seats({**seats_doc, "review": {}})
@@ -7475,11 +7553,20 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
             "recommend_seat",
             {"tasks": [{"task": "edit", "access": "write", "seat": "read-only"}]},
         )
-        assert bad_seat_access.is_error is True and "access='read'" in str(bad_seat_access.content)
+        assert not bad_seat_access.is_error
         # Explicit non-image writable seat with access='read' is accepted as staged read->write.
         staged_explicit = await client.call_tool(
             "recommend_seat",
-            {"tasks": [{"task": "investigate bug", "access": "read", "seat": "write-a"}]},
+            {
+                "tasks": [
+                    {
+                        "task": "investigate bug",
+                        "access": "read",
+                        "seat": "write-a",
+                        "may_implement": True,
+                    }
+                ]
+            },
         )
         assert staged_explicit.is_error is False, staged_explicit.content
         staged_payload = cast(dict[str, Any], staged_explicit.structured_content)
@@ -8668,7 +8755,8 @@ async def test_shared_picker_custom_fallback_and_removed_session(
     _install_fake_claude(tmp_path, monkeypatch)
     root.mkdir(exist_ok=True)
     provider_health.record(root, "claude", "quota", "model-rust")
-    custom = _own_seat("rust", "claude", access, difficulty="easy")
+    legacy_hint = access if picker == "boss" else ("write" if access == "read" else "read")
+    custom = _own_seat("rust", "claude", legacy_hint, difficulty="easy")
     base = _own_seat(f"{general}-easy", "claude", access, kind=general, difficulty="easy")
     _write_own_seats(
         [custom, base], picker=picker, preset="decision" if picker == "boss" else "custom"
@@ -8683,7 +8771,13 @@ async def test_shared_picker_custom_fallback_and_removed_session(
             assert "picker=boss" in seat_schema["description"]
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         assert _payload(listed["orchestration"])["picker"] == picker
-        result = await _start_and_wait(client, cwd=str(tmp_path), seat="rust")
+        result = await _start_and_wait(
+            client,
+            cwd=str(tmp_path),
+            seat="rust",
+            **({"access": access} if picker == "decision" else {}),
+        )
+        assert result["access"] == access
         assert result["model"] == base["model"]
         assert _payload(result["seat_fallback"])["fallback_seat"] == base["id"]
         _write_own_seats([base], picker=picker)

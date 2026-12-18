@@ -618,6 +618,11 @@ def _catalog():
     return seats
 
 
+def auto_specialists_enabled() -> bool:
+    roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
+    return roles is None or roles.auto_specialists
+
+
 def orchestration_mode(host: Host) -> OrchestrationPreset | None:
     """The host's orchestration mode, or None when unconfigured or broken."""
     try:

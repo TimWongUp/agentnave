@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from agentnave import accounts, decision_engine, seat_picks
+from agentnave import decision_engine, seat_picks
 from agentnave.bot_seats import (
     SpecialistSeatOption,
     SpecialistTarget,
@@ -21,13 +21,23 @@ from agentnave.bots import BotConfig, list_discoverable_bots, resolve_bot_identi
 from agentnave.decision_engine import DecisionModelConfig, decision_config
 from agentnave.decision_model import (
     MAX_OPTIONS,
+    Answers,
     Choice,
     ChoiceAnswer,
     DecisionError,
     DecisionRequest,
+    Question,
+    Score,
+    ScoreAnswer,
 )
 from agentnave.host import Host
-from agentnave.members import MemberFileError, SettingsFileError, data_root, list_members
+from agentnave.members import (
+    MemberFileError,
+    SettingsFileError,
+    auto_specialists_enabled,
+    data_root,
+    list_members,
+)
 from agentnave.orchestration_roles import (
     IMAGE_KIND,
     CustomSeatDifficulty,
@@ -105,8 +115,6 @@ class Recommendation:
     account_kind: Literal["clean"] | None = None
 
 
-# What is still undecided when the work starts. Each seat's line carries its own meaning, so a
-# specialty that offers only some of the levels still tells them apart.
 _DIFFICULTY_MEANING: dict[CustomSeatDifficulty, str] = {
     "easy": (
         "what to do is already spelled out: locating, collecting evidence, applying a "
@@ -123,27 +131,8 @@ _DIFFICULTY_MEANING: dict[CustomSeatDifficulty, str] = {
 }
 
 
-def _seat_target_suffix(seat: CustomSeatStatus) -> str:
-    parts = [f"cli: {seat.provider}"]
-    if seat.account:
-        label = accounts.label_of(seat.account)
-        account_text = (
-            f"{seat.account} ({label})" if label and label != seat.account else seat.account
-        )
-        parts.append(f"account: {account_text}")
-    if seat.model:
-        parts.append(f"model: {seat.model}")
-    return " | " + " | ".join(parts)
-
-
 def describe(seat: CustomSeatStatus | SeatMetadata) -> str:
-    """All the decision model learns about a seat: specialty, difficulty, access, and target."""
-    named = seat.role if seat.description == seat.role else f"{seat.role}: {seat.description}"
-    suffix = _seat_target_suffix(seat) if isinstance(seat, CustomSeatStatus) else ""
-    if seat.kind == IMAGE_KIND:
-        return f"{named} (image generation) | access: {seat.access}{suffix}"
-    meaning = f" ({_DIFFICULTY_MEANING[seat.difficulty]})" if seat.difficulty else ""
-    return f"{named} | difficulty: {seat.difficulty}{meaning} | access: {seat.access}{suffix}"
+    return seat.role if seat.description == seat.role else f"{seat.role}: {seat.description}"
 
 
 def clip_for_decision(text: str) -> str:
@@ -168,20 +157,8 @@ def brief_with_forward_heads(task: str, heads: list[dict[str, str]]) -> str:
     return brief + label + "\n".join(rows)
 
 
-# A read-only step in an isolated directory may turn into implementation in the same thread,
-# which keeps its seat. Its seat is therefore chosen among the write seats; the task itself
-# stays read-only.
-STAGED_NOTE = (
-    "access=read with isolation is taken as an investigation that may turn into "
-    "implementation in the same thread, so the candidates are the write seats; the task "
-    "itself stays read-only."
-)
-_STAGED_TASK = (
-    "This step is a read-only investigation. The same thread may turn to implementation "
-    "afterwards, so the candidates are write seats. Judge the difficulty by this step alone, "
-    "and choose the specialty by the kind of files that implementation would change; a plain "
-    "code investigation takes the general worker."
-)
+STAGED_NOTE = "This investigation stays read-only. Implementation may follow in the same thread."
+_STAGED_TASK = STAGED_NOTE + " Judge difficulty by this step alone."
 
 
 def _staged(access: Access, isolated: bool) -> bool:
@@ -193,61 +170,157 @@ def task_text(task: str, access: Access, staged: bool = False) -> str:
     return f"{text}\n{_STAGED_TASK}" if staged else text
 
 
-# What the decision model is asked about seats. One task is the question "seat" with the task
-# text as input; several tasks share one input, each marked [seatN], one question per task.
-QUESTION = "seat"
 INSTRUCTIONS = (
-    "Pick the seat best suited to the task. Seats are described by specialty, difficulty and "
-    "access. Choose the specialty from what the task mainly delivers, and the lowest difficulty "
-    "that can get the task done: a higher difficulty costs more and runs slower, and the "
-    "manager redispatches one level up when a seat falls short. A long task text, many files "
-    "involved, or words such as 'difficulty' or 'the hard part' in the text are never by "
-    "themselves a reason to choose hard. A specialty may not offer every "
-    "difficulty: when the fitting one is missing, take the closest difficulty of the same "
-    "specialty rather than another specialty; when the missing one lies between two that are "
-    "offered, take the lower of the two. Choose a specialty only when the task clearly fits "
-    "its stated responsibilities. Otherwise choose the general seat at the same difficulty."
+    "Pick the role that best fits the main deliverable. Choose a specialty or specialist "
+    "only for a clear match, even if blocked. For ordinary code prefer general exploration "
+    "for investigation and general execution for implementation."
 )
-
-SPECIALIST_INSTRUCTIONS = (
-    " Options marked `[specialist: ...]` dispatch a configured specialist; options marked "
-    "`[normal seat (no specialist match)]` dispatch a normal seat without a specialist. "
-    "Pick a specialist ONLY when the task clearly fits that specialist's stated role/description. "
-    "Even if a specialist option notes it is currently blocked (no usable local seat), still pick "
-    "it when the task clearly belongs to that specialist so the blockage is reported instead of "
-    "silently falling back to a normal seat. When no specialist fits, pick the best normal seat "
-    "(or the explicit no-specialist-match option)."
-)
-
 NO_SPECIALIST_MATCH_KEY = "none:no_match"
-
-type SeatQuestion = tuple[str, Mapping[str, str]]
-
-
-def _instructions_for(candidates: Mapping[str, str]) -> str:
-    if any(key.startswith("bot:") or key == NO_SPECIALIST_MATCH_KEY for key in candidates):
-        return INSTRUCTIONS + SPECIALIST_INSTRUCTIONS
-    return INSTRUCTIONS
+_LEVELS = tuple(_DIFFICULTY_MEANING)
 
 
-def seat_request(questions: Sequence[SeatQuestion], *, batch: bool) -> DecisionRequest:
-    """The request for task texts with their candidates (seat id to description)."""
-    if not batch:
-        [(text, candidates)] = questions
-        return DecisionRequest(
-            text, {QUESTION: Choice(_instructions_for(candidates), dict(candidates))}
-        )
-    keys = [f"{QUESTION}{index}" for index in range(1, len(questions) + 1)]
-    return DecisionRequest(
-        "\n\n".join(f"[{key}]\n{text}" for key, (text, _) in zip(keys, questions, strict=True)),
-        {
-            key: Choice(
-                f"{_instructions_for(candidates)} Decide only for the task marked [{key}].",
-                dict(candidates),
-            )
-            for key, (_, candidates) in zip(keys, questions, strict=True)
-        },
+@dataclass(frozen=True)
+class Direction:
+    key: str
+    label: str
+    difficulty: CustomSeatDifficulty | None = None
+
+
+def direction(seat: CustomSeatStatus | SeatMetadata) -> Direction:
+    if seat.kind == IMAGE_KIND:
+        return Direction(f"image:{seat.id}", f"{describe(seat)} (image generation)")
+    key = f"custom:{seat.role}" if seat.kind == "custom" else f"general:{seat.kind}"
+    return Direction(key, describe(seat), seat.difficulty)
+
+
+def specialist_direction(bot: BotConfig, seat: SpecialistSeatOption | None) -> Direction:
+    return Direction(
+        f"bot:{bot.id}",
+        f"{_specialist_public_label(bot)}: {bot.description}",
+        seat.difficulty if seat else None,
     )
+
+
+NO_MATCH = Direction(NO_SPECIALIST_MATCH_KEY, "No specialist matches this task.")
+
+
+def local_levels(
+    seats: Sequence[SpecialistSeatOption], access: Access
+) -> list[SpecialistSeatOption]:
+    """Prefer general seats within each level, then configured order."""
+    preferred = "explorer" if access == "read" else "worker"
+    levels: dict[CustomSeatDifficulty | None, SpecialistSeatOption] = {}
+    for seat in sorted(seats, key=lambda s: (s.kind != preferred, s.kind == "custom")):
+        levels.setdefault(seat.difficulty, seat)
+    return list(levels.values())
+
+
+@dataclass(frozen=True)
+class SeatQuestion:
+    text: str
+    options: Mapping[str, Direction]
+    index: int | None = None
+
+    @property
+    def roles(self) -> dict[str, str]:
+        return {opt.key: opt.label for opt in self.options.values()}
+
+    @property
+    def suffix(self) -> str:
+        return str(self.index) if self.index is not None else ""
+
+    @property
+    def graded(self) -> bool:
+        return len({o.difficulty for o in self.options.values() if o.difficulty}) > 1
+
+    def seats_for(self, level: int) -> dict[str, str]:
+        """Map each direction to one seat, preferring the lower level for equal distances."""
+
+        def distance(key: str) -> tuple[int, int]:
+            diff = self.options[key].difficulty
+            rank = _LEVELS.index(diff) if diff else level
+            return abs(rank - level), rank
+
+        seats: dict[str, str] = {}
+        for key in sorted(self.options, key=distance):
+            seats.setdefault(self.options[key].key, key)
+        return seats
+
+
+def seat_request(questions: Sequence[SeatQuestion]) -> DecisionRequest:
+    texts: list[str] = []
+    prompts: dict[str, Question] = {}
+    for item in questions:
+        tag = f"[task{item.index}]" if item.index is not None else ""
+        texts.append(f"{tag}\n{item.text}" if tag else item.text)
+        scope = f" Decide only for {tag}." if tag else ""
+        roles = item.roles
+        if len(roles) > MAX_OPTIONS:
+            raise RecommendationError(
+                "config_error", f"Too many directions ({len(roles)} > {MAX_OPTIONS})."
+            )
+        if len(roles) > 1:
+            prompts["role" + item.suffix] = Choice(INSTRUCTIONS + scope, roles)
+        if item.graded:
+            prompts["difficulty" + item.suffix] = Score(
+                "Rate what remains undecided, independent of role, task length or file count."
+                + scope,
+                tuple(f"{key}: {meaning}" for key, meaning in _DIFFICULTY_MEANING.items()),
+            )
+    return DecisionRequest("\n\n".join(texts), prompts)
+
+
+def difficulty_index(answer: ScoreAnswer) -> int:
+    level = max(0, min(2, int(answer.score + 0.5)))
+    if len(answer.probabilities) >= 2:
+        first, second = sorted(answer.probabilities, key=lambda i: -answer.probabilities[i])[:2]
+        if (
+            abs(first - second) == 1
+            and answer.probabilities[first] <= answer.probabilities[second] + 0.10
+        ):
+            return max(first, second)
+    return level
+
+
+def _combine(
+    item: SeatQuestion, answers: Answers, config: DecisionModelConfig
+) -> ChoiceAnswer | RecommendationError:
+    roles = item.roles
+    role = answers.get("role" + item.suffix)
+    score = answers.get("difficulty" + item.suffix)
+    if isinstance(role, DecisionError):
+        return _recommendation_error(role, config)
+    if role is None and len(roles) == 1:
+        role = ChoiceAnswer(next(iter(roles)))
+    if not isinstance(role, ChoiceAnswer) or role.choice not in roles:
+        return RecommendationError("bad_response", "The decision model chose no listed role.")
+    role_difficulties = {
+        o.difficulty for o in item.options.values() if o.key == role.choice and o.difficulty
+    }
+    needs_score = item.graded and len(role_difficulties) > 1
+    if needs_score and isinstance(score, DecisionError):
+        return _recommendation_error(score, config)
+    if needs_score and not isinstance(score, ScoreAnswer):
+        return RecommendationError("bad_response", "Invalid difficulty score.")
+    seats = item.seats_for(difficulty_index(score) if isinstance(score, ScoreAnswer) else 1)
+    probabilities = {seats[k]: p for k, p in role.probabilities.items() if k in seats}
+    confidence = role.confidence
+    if len(roles) == 1 and isinstance(score, ScoreAnswer):
+        confidence = score.confidence
+        probabilities = {seats[role.choice]: 1.0}
+    return ChoiceAnswer(seats[role.choice], probabilities, confidence)
+
+
+async def decide_seats(
+    config: DecisionModelConfig, questions: Sequence[SeatQuestion]
+) -> list[ChoiceAnswer | RecommendationError]:
+    request = seat_request(questions)
+    try:
+        client = decision_engine.client_for_config(config)
+        answers = await asyncio.to_thread(client.evaluate, request)
+    except DecisionError as exc:
+        raise _recommendation_error(exc, config) from None
+    return [_combine(item, answers, config) for item in questions]
 
 
 def _recommendation_error(exc: DecisionError, config: DecisionModelConfig) -> RecommendationError:
@@ -258,33 +331,6 @@ def _recommendation_error(exc: DecisionError, config: DecisionModelConfig) -> Re
             "list_members yourself.",
         )
     return RecommendationError(exc.code, exc.message)
-
-
-async def decide_seats(
-    config: DecisionModelConfig, questions: Sequence[SeatQuestion], *, batch: bool
-) -> list[ChoiceAnswer | RecommendationError]:
-    """One decision request for the questions, answers in order.
-
-    A question answered badly is a RecommendationError in its place; a failure of the request as
-    a whole (or of its key or config) raises RecommendationError."""
-    request = seat_request(questions, batch=batch)
-    try:
-        client = decision_engine.client_for_config(config)
-        answers = await asyncio.to_thread(client.evaluate, request)
-    except DecisionError as exc:
-        raise _recommendation_error(exc, config) from None
-    results: list[ChoiceAnswer | RecommendationError] = []
-    for key in request.questions:
-        answer = answers[key]
-        if isinstance(answer, DecisionError):
-            results.append(_recommendation_error(answer, config))
-        elif isinstance(answer, ChoiceAnswer):
-            results.append(answer)
-        else:
-            results.append(
-                RecommendationError("bad_response", "The decision model chose no listed seat.")
-            )
-    return results
 
 
 @dataclass(frozen=True)
@@ -344,44 +390,13 @@ def _specialist_blocked_message(
             f"{opt.seat_id}: {opt.reason or 'unavailable'}" for opt in unavailable_seats[:4]
         )
         return (
-            f"Specialist {label} matched, but no local AGN access={access} seat has a usable clean "
+            f"Specialist {label} matched, but no local AGN seat for this access={access} task has a usable clean "
             f"environment ({details}). Configure a local AGN seat and clean account in the "
             "AgentNave App."
         )
     return (
-        f"Specialist {label} matched, but no local AGN access={access} seat is configured. "
+        f"Specialist {label} matched, but no local AGN seat for this access={access} task is configured. "
         "Configure a local AGN seat in the AgentNave App."
-    )
-
-
-def _describe_option(option: _DecisionOption, *, has_specialists: bool) -> str:
-    if isinstance(option, _NormalOption):
-        base = describe(option.seat)
-        return f"[normal seat (no specialist match)] {base}" if has_specialists else base
-    if isinstance(option, _NoMatchOption):
-        return (
-            "No specialist matches this task (fall back to normal path; currently no normal "
-            "seat is available)."
-        )
-    bot = option.bot
-    label = _specialist_public_label(bot)
-    if option.blocked_reason is not None or option.target is None:
-        return (
-            f"[specialist: {label} — {bot.description}] "
-            "(currently blocked: no usable local seat; choose this if the task clearly belongs "
-            "to this specialist so the blockage is reported)"
-        )
-    if option.seat_option is not None:
-        seat_opt = option.seat_option
-        diff = f" | difficulty: {seat_opt.difficulty}" if seat_opt.difficulty else ""
-        return (
-            f"[specialist: {label} — {bot.description}] on local seat {seat_opt.seat_id} "
-            f"({seat_opt.role}{diff} | access: {seat_opt.access} | "
-            f"cli: {option.target.provider} | model: {option.target.model})"
-        )
-    return (
-        f"[specialist: {label} — {bot.description}] "
-        f"(legacy binding | cli: {option.target.provider} | model: {option.target.model})"
     )
 
 
@@ -398,7 +413,7 @@ def _catalog(host: Host, excluded: frozenset[str]) -> _Catalog:
             )
         seats = status.candidates()
         document = read_decision_model()
-        bots = tuple(list_discoverable_bots())
+        bots = tuple(list_discoverable_bots()) if auto_specialists_enabled() else ()
     except (MemberFileError, SettingsFileError, OSError, ValueError) as exc:
         raise RecommendationError("config_error", str(exc)) from exc
     try:
@@ -409,12 +424,11 @@ def _catalog(host: Host, excluded: frozenset[str]) -> _Catalog:
 
 
 def _matching(catalog: _Catalog, access: Access, staged: bool) -> dict[str, CustomSeatStatus]:
-    """The seats of this access, available or not."""
-    wanted: Access = "write" if staged else access
+    """All directions except images when the task cannot produce files."""
     return {
         seat_id: seat
         for seat_id, seat in catalog.seats.items()
-        if seat.access == wanted and (not staged or seat.kind != IMAGE_KIND)
+        if seat.kind != IMAGE_KIND or (access == "write" and not staged)
     }
 
 
@@ -422,11 +436,10 @@ def _usable(
     catalog: _Catalog, access: Access, staged: bool = False
 ) -> dict[str, CustomSeatStatus] | RecommendationError:
     """The normal seats that can be dispatched now for this access, or why there are none."""
-    wanted: Access = "write" if staged else access
     matching = _matching(catalog, access, staged)
     usable = {seat_id: seat for seat_id, seat in matching.items() if seat.available is None}
     if not usable:
-        reason = _no_candidates(wanted, matching)
+        reason = _no_candidates(access, matching)
         return RecommendationError("no_candidates", f"{reason} {STAGED_NOTE}" if staged else reason)
     return usable
 
@@ -439,7 +452,6 @@ def _specialist_options_for_bots(
 ) -> dict[str, _SpecialistOption]:
     if not bots or catalog.host is None:
         return {}
-    wanted: Access = "write" if staged else access
     root = data_root()
     usable_local, unavailable_local = list_specialist_local_seats(
         catalog.host,
@@ -448,6 +460,7 @@ def _specialist_options_for_bots(
         staged=staged,
         root=root,
     )
+    usable_local = local_levels(usable_local, access)
     options: dict[str, _SpecialistOption] = {}
     for bot in bots:
         if bot.legacy_binding() is not None:
@@ -466,7 +479,7 @@ def _specialist_options_for_bots(
                     seat_option=None,
                     target=None,
                     blocked_reason=_specialist_blocked_message(
-                        bot, wanted, unavailable_local, legacy_reason=legacy_reason
+                        bot, access, unavailable_local, legacy_reason=legacy_reason
                     ),
                 )
             continue
@@ -483,7 +496,7 @@ def _specialist_options_for_bots(
                 bot=bot,
                 seat_option=None,
                 target=None,
-                blocked_reason=_specialist_blocked_message(bot, wanted, unavailable_local),
+                blocked_reason=_specialist_blocked_message(bot, access, unavailable_local),
             )
     return options
 
@@ -502,11 +515,6 @@ def _options_for_task(
         except ValueError as exc:
             return RecommendationError("config_error", str(exc))
         spec_opts = _specialist_options_for_bots([bot], catalog, access, staged)
-        if len(spec_opts) > MAX_OPTIONS:
-            return RecommendationError(
-                "config_error",
-                f"Too many seat options ({len(spec_opts)} > {MAX_OPTIONS}) for specialist {bot.id!r}.",
-            )
         return dict(spec_opts)
 
     usable_or_err = _usable(catalog, access, staged)
@@ -524,17 +532,11 @@ def _options_for_task(
     if spec_opts and not usable_normal:
         assert isinstance(usable_or_err, RecommendationError)
         options[NO_SPECIALIST_MATCH_KEY] = _NoMatchOption(usable_or_err.message)
-    if len(options) > MAX_OPTIONS:
-        return RecommendationError(
-            "config_error",
-            f"Too many combined specialist and seat options ({len(options)} > {MAX_OPTIONS}); "
-            "reduce configured seats or pass bot/seat explicitly.",
-        )
     return options
 
 
 def _noted(found: Recommendation, staged: bool) -> Recommendation:
-    """Say why a read-only task got a write seat; never silent."""
+    """Keep the first-turn read-only constraint visible."""
     if not staged:
         return found
     return replace(found, note=f"{found.note} {STAGED_NOTE}" if found.note else STAGED_NOTE)
@@ -594,7 +596,7 @@ def _only(option: _DecisionOption) -> Recommendation:
                 )
             ],
             seat.difficulty,
-            "Only one dispatchable seat has this access; the decision model was not called.",
+            "Only one seat can be dispatched; the decision model was not called.",
             provider=seat.provider,
             account=seat.account,
             model=(seat.model or None) if seat.native else None,
@@ -658,8 +660,7 @@ async def recommend(
             pick.start()
             [decision] = await decide_seats(
                 pick.catalog.config,
-                [(task_text(task, access, staged), _described(options))],
-                batch=False,
+                [SeatQuestion(task_text(task, access, staged), _described(options))],
             )
             if isinstance(decision, RecommendationError):
                 raise decision
@@ -683,7 +684,11 @@ def _unpack_batch_task(spec: BatchTaskSpec) -> tuple[str, Access, bool, str | No
 
 @scoped
 async def recommend_many(
-    tasks: Sequence[BatchTaskSpec], host: Host, excluded: frozenset[str]
+    tasks: Sequence[BatchTaskSpec],
+    host: Host,
+    excluded: frozenset[str],
+    *,
+    indices: Sequence[int] | None = None,
 ) -> list[Recommendation | RecommendationError]:
     """One recommendation for each task, in order, from at most one decision request.
 
@@ -723,11 +728,15 @@ async def recommend_many(
                 pending.append((index, options))
     if pending:
         questions: list[SeatQuestion] = [
-            (task_text(unpacked[index][0], unpacked[index][1], staged[index]), _described(options))
+            SeatQuestion(
+                task_text(unpacked[index][0], unpacked[index][1], staged[index]),
+                _described(options),
+                (indices[index] if indices is not None else index) + 1,
+            )
             for index, options in pending
         ]
         try:
-            answers = await decide_seats(catalog.config, questions, batch=True)
+            answers = await decide_seats(catalog.config, questions)
         except RecommendationError as exc:
             for index, _ in pending:
                 picks[index].record(exc)
@@ -899,10 +908,14 @@ def _pick_seat(
     }
 
 
-def _described(options: Mapping[str, _DecisionOption]) -> dict[str, str]:
-    has_specialists = any(isinstance(opt, _SpecialistOption) for opt in options.values())
+def _described(options: Mapping[str, _DecisionOption]) -> dict[str, Direction]:
     return {
-        key: _describe_option(opt, has_specialists=has_specialists) for key, opt in options.items()
+        key: direction(opt.seat)
+        if isinstance(opt, _NormalOption)
+        else specialist_direction(opt.bot, opt.seat_option)
+        if isinstance(opt, _SpecialistOption)
+        else NO_MATCH
+        for key, opt in options.items()
     }
 
 
@@ -929,7 +942,7 @@ def _chosen(decision: ChoiceAnswer, options: Mapping[str, _DecisionOption]) -> R
             chosen.blocked_reason or f"Specialist {chosen.bot.id!r} has no usable local seat.",
         )
     others = sorted(
-        (key for key in options if key != decision.choice),
+        (key for key in decision.probabilities if key != decision.choice and key in options),
         key=lambda key: decision.probabilities.get(key, 0.0),
         reverse=True,
     )
@@ -982,9 +995,7 @@ def _chosen(decision: ChoiceAnswer, options: Mapping[str, _DecisionOption]) -> R
 
 def _no_candidates(access: Access, matching: Mapping[str, CustomSeatStatus]) -> str:
     if not matching:
-        return (
-            f"No seat of your own catalog has access={access}; the decision model was not called."
-        )
+        return f"No seat in your catalog can run this access={access} task; the decision model was not called."
     reasons = "; ".join(
         f"{seat_id} ({seat.role}): {seat.reason or 'unavailable'}"
         for seat_id, seat in list(matching.items())[:5]
@@ -999,7 +1010,14 @@ __all__ = [
     "INSTRUCTIONS",
     "MAX_DECISION_TEXT",
     "NO_SPECIALIST_MATCH_KEY",
-    "SPECIALIST_INSTRUCTIONS",
+    "Direction",
+    "SeatQuestion",
+    "direction",
+    "specialist_direction",
+    "local_levels",
+    "NO_MATCH",
+    "difficulty_index",
+    "describe",
     "Candidate",
     "DecisionModelConfig",
     "Recommendation",

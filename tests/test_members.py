@@ -1674,14 +1674,13 @@ def test_decision_seat_text_follows_the_table_the_app_checks_too(text: str, acce
             SeatsFile.model_validate({"version": 1, "seats": [seat]})
 
 
-def test_the_seats_of_one_card_share_one_access() -> None:
+def test_custom_card_ignores_legacy_access_and_allows_omission() -> None:
     both = [
         _custom_seat("s-1", "grok", "read", role="迁移", difficulty="easy"),
         _custom_seat("s-2", "grok", "write", role="迁移", difficulty="hard"),
     ]
-    with pytest.raises(ValueError, match="one access"):
-        SeatsFile.model_validate({"version": 1, "seats": both})
-    both[1]["role"] = "另一张"
+    assert len(SeatsFile.model_validate({"version": 1, "seats": both}).seats) == 2
+    del both[1]["access"]
     assert len(SeatsFile.model_validate({"version": 1, "seats": both}).seats) == 2
 
 
@@ -2958,7 +2957,7 @@ def test_review_replacements_image_seat_and_listings_distinguish_claude_accounts
     assert orch_a1.visible(host).get("image-generator") is not None
 
 
-def test_recommend_describe_and_payload_include_provider_and_account(
+def test_only_recommendation_payload_includes_provider_and_account(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agentnave.mcp_recommend import recommendation_payload
@@ -2994,9 +2993,7 @@ def test_recommend_describe_and_payload_include_provider_and_account(
         difficulty="hard",
     )
     described = describe(seat)
-    assert "cli: claude" in described
-    assert "account: a1 (工作)" in described
-    assert "model: opus" in described
+    assert described == "后端"
 
     rec = Recommendation(
         seat="backend-hard",
@@ -3668,6 +3665,10 @@ async def test_one_seat_selection_reads_each_app_file_once_and_keeps_nothing(
     assert reads and max(reads.values()) == 1, reads
     assert read_snapshot._CURRENT.get() is None  # pyright: ignore[reportPrivateUsage]
 
+    _write_seats(
+        tmp_path,
+        [_custom_seat("read-only", "grok", "read"), _custom_seat("read-cooling", "pi", "read")],
+    )
     reads.clear()
     found = await recommend("read the logs", "read", host, frozenset())
     assert found.seat == "read-only" and not found.decision_model_called

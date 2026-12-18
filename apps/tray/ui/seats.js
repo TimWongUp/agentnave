@@ -15,8 +15,6 @@
   const PICKERS = ["boss", "decision"];
   const DIFFICULTIES = [["easy", L("简单", "Easy")], ["medium", L("中等", "Medium")], ["hard", L("困难", "Hard")]];
   const LEVELS = DIFFICULTIES.map(([level]) => level);
-  const ACCESS = [["read", L("只读", "Read-only")], ["write", L("可写", "Writable")]];
-  const accessName = (access) => ACCESS.find(([value]) => value === access)[1];
   const MAX_SEATS = 255;
   const ROLE_MAX = 40;
   const DESCRIPTION_MAX = 200;
@@ -47,7 +45,7 @@
 
   // The page's form of the table: { picker, random_candidates, enabled_roles, groups: { group: {
   // level: pick } }, images: [{ cid, id, role, description, pick }], cards: [{ cid, role, description,
-  // access, seats: { level: { id, ...pick } } }] }, one custom card per specialty and one image card
+  // seats: { level: { id, ...pick } } }] }, one custom card per specialty and one image card
   // per seat. Labels keep what a group seat was saved with, so a table read and written back is the
   // same file.
   let labels = new Map(); // id -> { role, description }
@@ -63,7 +61,7 @@
         table.images.push({ cid: `i${++cardCount}`, id: seat.id, role: seat.role, description: seat.description, pick: bare(seat) });
       } else if (seat.kind === CUSTOM) {
         let card = table.cards.find((one) => one.role === seat.role);
-        if (!card) table.cards.push(card = { cid: `c${++cardCount}`, role: seat.role, description: seat.description, access: seat.access, seats: {} });
+        if (!card) table.cards.push(card = { cid: `c${++cardCount}`, role: seat.role, description: seat.description, seats: {} });
         card.seats[seat.difficulty] = { id: seat.id, ...bare(seat) };
       } else (table.groups[seat.kind] ||= {})[seat.difficulty] = bare(seat);
     }
@@ -77,7 +75,7 @@
     }));
     const own = table.cards.flatMap((card) => LEVELS.filter((level) => card.seats[level]).map((level) => {
       const role = card.role.trim();
-      return { id: card.seats[level].id, kind: CUSTOM, role, description: card.description.trim() || role, access: card.access, difficulty: level, ...bare(card.seats[level]) };
+      return { id: card.seats[level].id, kind: CUSTOM, role, description: card.description.trim() || role, difficulty: level, ...bare(card.seats[level]) };
     }));
     const image = table.images.filter((card) => picked(card.pick)).map((card) => {
       const role = card.role.trim();
@@ -209,7 +207,7 @@
   }
   function addCard(preset) {
     if (locked()) return;
-    const card = { cid: `c${++cardCount}`, role: "", description: "", access: "write", seats: {}, ...preset };
+    const card = { cid: `c${++cardCount}`, role: "", description: "", seats: {}, ...preset };
     expanded.add(card.cid);
     editTable({ cards: [...table().cards, card] });
   }
@@ -588,7 +586,7 @@
   // Where the dispatch goes, said for the platform in use: the tip of the platform's row.
   function sentTip(meta) {
     const kept = L("决策模型不接触 CLI，也不改任务内容；任务跑完后，boss 照常自己去收结果。", "The decision model never touches a CLI or changes the task; when the work is done, the boss collects the result as usual.");
-    const what = L("派发任务时，派发内容（过长时只取开头和结尾）和各工位的名称、专业说明、难度、读写类型会", "When a task is dispatched, its prompt (only the beginning and end when long) and each seat's name, specialty, difficulty and access type are ");
+    const what = L("派发任务时，派发内容（过长时只取开头和结尾）、本次权限和候选方向的名称与职责会", "When a task is dispatched, its prompt (only the beginning and end when long), the requested access, and each role's name and responsibilities are ");
     const where = {
       gemini: [
         L("发给 Google 的决策模型；Gemini 免费层的输入可能被用于改进产品；可用地区以 Google 公布的为准。", "sent to Google's decision model. On the Gemini free tier, inputs may be used to improve Google's products. Availability by region follows what Google publishes."),
@@ -843,11 +841,11 @@
     }));
   }
 
-  // A custom card's name, one-line duty and access.
+  // A custom card's name, one-line duty.
   function customHeadRows(card, key, helpers) {
     return S.customSeatHeadRows({
-      key, role: card.role, description: card.description, access: card.access,
-      accessOptions: ACCESS, roleMax: ROLE_MAX, descriptionMax: DESCRIPTION_MAX,
+      key, role: card.role, description: card.description,
+      roleMax: ROLE_MAX, descriptionMax: DESCRIPTION_MAX,
       onRoleInput: (value) => {
         const before = problemCids(table().cards);
         editCard(card.cid, { role: value }, false);
@@ -856,7 +854,6 @@
         helpers.setName(value.trim() || L("自定义工位", "Custom seat"), !value.trim());
       },
       onDescriptionInput: (value) => editCard(card.cid, { description: value }, false),
-      onAccessChange: (value) => editCard(card.cid, { access: value }),
     });
   }
 
@@ -868,7 +865,7 @@
     return {
       cid: card.cid, focusPrefix: key,
       name: named || L("自定义工位", "Custom seat"), nameUnset: !named, ariaTitle: title,
-      tip: card.description.trim() || null, access: accessName(card.access),
+      tip: card.description.trim() || null,
       summary: summary.text, summaryUnset: summary.unset, status: cardStatus(card),
       invalid: invalidSet.has(card.cid), isInvalid: () => problemCids(table().cards).has(card.cid),
       onRemove: () => removeCard(card.cid),

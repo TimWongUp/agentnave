@@ -484,7 +484,9 @@ async def _recommended(
     if not briefed:
         return by_index
     try:
-        found = await recommend_many(briefed, runtime.HOST, runtime.task_excluded_providers())
+        found = await recommend_many(
+            briefed, runtime.HOST, runtime.task_excluded_providers(), indices=indices
+        )
     except RecommendationError as exc:
         raise ToolError(f"{exc.code}: {exc.message}") from None
     by_index.update(zip(indices, found, strict=True))

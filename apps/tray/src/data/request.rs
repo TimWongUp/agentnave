@@ -472,6 +472,21 @@ impl Reader {
             self.update_boss_homes(hosts);
         }
     }
+    pub(crate) fn sync_specialist_rules(&self) -> Vec<Value> {
+        if crate::PREVIEW || self.uninstalling() {
+            return Vec::new();
+        }
+        let guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
+        let failures = guard
+            .as_ref()
+            .map(|hosts| crate::hosts::sync_orchestration(&self.root, hosts, &[]))
+            .unwrap_or_default();
+        for failure in &failures {
+            eprintln!("无法同步专业员工规则：{failure}");
+        }
+        failures
+    }
+
     pub(crate) fn sync_memory_rules(&self) {
         if crate::PREVIEW || self.uninstalling() {
             return;

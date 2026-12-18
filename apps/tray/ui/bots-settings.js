@@ -750,10 +750,16 @@
         for (const key of ["profile_limit_bytes", "log_window_bytes", "references"]) {
           if (bot?.[key] != null) body[key] = bot[key];
         }
-        await AN.post("/app/bots/save", body);
+        const res = await AN.post("/app/bots/save", body);
         const createdWithoutEnv = !bot && !(data.clean_accounts || []).length && !setupPromptDismissed;
         if (createdWithoutEnv) showSetupPrompt = true;
         await load();
+        if (Array.isArray(res?.failures) && res.failures.length > 0) {
+          say(
+            res.failures[0]?.error || L("已保存，但部分宿主规则同步失败", "Saved, but some host rule updates failed"),
+            true,
+          );
+        }
       },
     });
     ready();
@@ -778,7 +784,12 @@
         const res = await AN.post("/app/bots/delete", { id: bot.id, remove_dir: wantRemoveDir });
         drafts.delete(bot.id);
         await load();
-        if (wantRemoveDir && res?.removed_dir === false) {
+        if (Array.isArray(res?.failures) && res.failures.length > 0) {
+          say(
+            res.failures[0]?.error || L("已删除，但部分宿主规则同步失败", "Deleted, but some host rule updates failed"),
+            true,
+          );
+        } else if (wantRemoveDir && res?.removed_dir === false) {
           say(L("已删除员工配置，本地目录已保留", "Specialist deleted; folder kept"));
         }
       },

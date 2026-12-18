@@ -241,15 +241,43 @@ fn picker_pairs() -> [(&'static str, &'static str); 2] {
     ]
 }
 
+fn named_picker_pairs() -> [(&'static str, &'static str); 2] {
+    [
+        (
+            section("dispatch_split_named"),
+            section("dispatch_decision_named"),
+        ),
+        (
+            section("t3_pick_boss_named"),
+            section("t3_pick_decision_named"),
+        ),
+    ]
+}
+
+/// Only replace generated lines, including ones copied into custom rules.
+pub(super) fn apply_specialists(document: &Value, mut text: String) -> String {
+    let enabled = document["auto_specialists"] != false && document["has_configured_bots"] != false;
+    let decision = picker(document) == "decision";
+    for (active, named) in picker_pairs().into_iter().zip(named_picker_pairs()) {
+        let (boss, model) = if enabled { active } else { named };
+        let replacement = if decision { model } else { boss };
+        for line in [active.0, active.1, named.0, named.1] {
+            if line != replacement {
+                text = text.replace(line, replacement);
+            }
+        }
+    }
+    text
+}
+
 /// The same pairs for the page, which swaps them in the custom text as it is typed.
-fn picker_lines() -> Value {
-    let pairs = picker_pairs();
+fn picker_lines(pairs: [(&str, &str); 2]) -> Value {
     json!({"boss": pairs.map(|(boss, _)| boss), "decision": pairs.map(|(_, decision)| decision)})
 }
 
 pub(super) fn swap_picker(text: &str, picker: &str) -> String {
     let mut text = text.to_owned();
-    for (boss, decision) in picker_pairs() {
+    for (boss, decision) in picker_pairs().into_iter().chain(named_picker_pairs()) {
         let (old, new) = if picker == "decision" {
             (boss, decision)
         } else {
@@ -258,6 +286,23 @@ pub(super) fn swap_picker(text: &str, picker: &str) -> String {
         text = text.replace(old, new);
     }
     text
+}
+
+/// Active and named-specialist variants of the T3 suffix for a preset mode, so copied custom
+/// rules do not get a second T3 section appended when auto-specialists is off or no bots exist.
+pub(super) fn t3_suffix_variants(mode: &str) -> Vec<String> {
+    let Some(active) = t3_suffix(mode) else {
+        return Vec::new();
+    };
+    let mut variants = vec![active.clone()];
+    let mut named = active;
+    for (act, nam) in picker_pairs().into_iter().zip(named_picker_pairs()) {
+        named = named.replace(act.0, nam.0).replace(act.1, nam.1);
+    }
+    if named != variants[0] {
+        variants.push(named);
+    }
+    variants
 }
 
 /// The provider names of the CLIs T3 orchestration is on for, in `T3_BOSSES` order.
@@ -353,9 +398,11 @@ pub(super) fn presets_payload(document: &Value) -> Value {
         .filter_map(|mode| Some((mode.clone(), json!(t3_suffix(mode)?))))
         .collect();
     json!({"meetings": super::text_of(document, "meetings"),
-        "split": super::text_of(document, "split"),
+        "split": super::text_of(document, "split").map(|text| apply_specialists(document, text)),
         "picker": picker(document),
-        "picker_lines": picker_lines(),
+        "picker_lines": picker_lines(picker_pairs()),
+        "named_picker_lines": picker_lines(named_picker_pairs()),
+        "has_configured_bots": document["has_configured_bots"],
         "meeting": meeting_line(document),
         "meetings_parts": {"head": section("meetings_only_head"), "tail": section("meetings_only_tail"), "meetings_asked": section("meetings_when_asked"), "meetings_own": section("meetings_on_tradeoffs")},
         "meeting_parts": {"default_count": default_count, "separator": str_at(md, "separator"),

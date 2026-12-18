@@ -1,5 +1,7 @@
 # ADR-0153：专业员工跨模型保留经验，宿主负责对话
 
+> 方向、难度与专业员工自动匹配规则由 [ADR-0158](0158-direction-orthogonal-seat-picking-and-specialist-switch.md) 修订。
+
 - 状态：部分修订（目标架构；2026-12-14 修订办公室旧 Bot 房间界面撤除、做梦模型独立直选与后台空闲自动增量整理；由 [ADR-0154](0154-incremental-auditable-dreaming.md) 修订做梦与混合学习条款）
 - 日期：2026-12-13
 - 由 [ADR-0154](0154-incremental-auditable-dreaming.md) 修订「记忆归属和混合学习」与「第五期落地与修订」（分三期实施）：通用与员工做梦统一为消息级/观察级真增量、单次只读结构化提议与托盘透明审计及安全按次撤销；专业员工改为 ≥ 1 条真实任务观察即可晋升、取消 `evidence` 英文前缀改用自然语言理由、格式错误不消耗观察、`methods.md` 改为自然 Markdown（兼容读取旧格式）并支持超 4,096 字节后转为目录页加一层子页供 `recall-memory` 按需读取。

@@ -650,8 +650,8 @@ test("preset values create editable custom seats with random ids", async () => {
   assert.match(seat.id, /^s-[0-9a-f]{6}$/);
   assert.equal(seat.kind, "custom");
   assert.equal(seat.role, "实机测试");
-  assert.equal(seat.description, "模拟真实用户操作电脑，验证功能、交互和使用流程，反馈异常及复现步骤，不修改代码。");
-  assert.equal(seat.access, "write");
+  assert.equal(seat.description, "模拟真实用户操作电脑，验证功能、交互和使用流程，反馈异常及复现步骤。");
+  assert.equal(seat.access, undefined);
 });
 
 test("review seats render three slots without a uniform picker and show clear unset labels", async () => {
@@ -1340,13 +1340,19 @@ test("meetings mode saves its opt-in switch and previews both branches", async (
   assert.equal(JSON.stringify(state.saved.meetings_options), '{"meetings":true}');
 });
 
-test("split work's four switches hold whoever picks the seats and save as split_options", async () => {
+test("split work's five switches hold whoever picks the seats and save as split_options", async () => {
   const { app } = rolesEditor({ version: 1, preset: "split", enabled_roles: [] });
   await app.run("loadOrchestration()");
-  assert.equal(app.run('$("orchestration-split").children.length'), 4);
+  assert.equal(app.run('$("orchestration-split").children.length'), 5);
   assert.equal(app.run('orchestrationPresetText("split")'), "base\npw-asked\nasked\ntail-s");
   const sw = (i) => () => app.run(`$("orchestration-split").children[${i}].children[1]`);
   const [parallelWrites, meetings] = [sw(0), sw(1)];
+  const specialists = sw(4);
+  assert.ok(Object.hasOwn(specialists().attrs, "checked"));
+  specialists().listeners.change({ target: { checked: false } });
+  assert.equal(app.run("orchestrationWanted().auto_specialists"), false);
+  specialists().listeners.change({ target: { checked: true } });
+  assert.equal(app.run("orchestrationWanted().auto_specialists"), undefined);
   parallelWrites().listeners.change({ target: { checked: true } });
   assert.equal(app.run("JSON.stringify(orchestrationWanted().split_options)"), '{"parallel_writes":true}');
   assert.equal(app.run('orchestrationPresetText("split")'), "base\npw-own\nasked\ntail-s");
@@ -3208,6 +3214,7 @@ test("both shared samples of seats.json read as saved, and a valid one goes back
   await app.run("loadOrchestration()");
   assert.equal(S((s) => s.changed()), false);
   const written = JSON.parse(app.run("JSON.stringify(window.AgentNaveSeats.document())"));
+  for (const seat of full.seats) if (seat.kind === "custom") delete seat.access;
   assert.deepEqual({ ...written, seats: byId(written.seats) }, { ...full, seats: byId(full.seats) });
   assert.equal(S((s) => s.picker()), "decision");
   assert.equal(S((s) => s.randomCandidates()), true);
@@ -3378,7 +3385,7 @@ test("the table saves before the modes, and the modes still save when the table 
   }
 });
 
-test("custom cards add, take a name, a one-line duty, access and levels, and are refused until complete", async () => {
+test("custom cards add, take a name, a one-line duty and levels, and are refused until complete", async () => {
   const { app, seats, S, at } = tableEditor({ version: 1, enabled_roles: [] });
   await app.run("loadOrchestration()");
   const card = () => S((s) => s.document().seats.filter((seat) => seat.kind === "custom"));
@@ -3389,12 +3396,12 @@ test("custom cards add, take a name, a one-line duty, access and levels, and are
   at(`seats/${cid}/role`).listeners.input({ target: { value: "迁移" } });
   assert.match(S((s) => s.problem()), /至少要设置一档/);
   at(`seats/${cid}/description`).listeners.input({ target: { value: "数据库迁移脚本" } });
-  at(`seats/${cid}/access`).listeners.change({ target: { value: "read" } });
+  assert.equal(at(`seats/${cid}/access`), null);
   at(`seats/${cid}/hard/cli`).listeners.change({ target: { value: "codex" } });
   assert.equal(S((s) => s.problem()), null);
   const [seat] = card();
   assert.match(seat.id, /^s-[0-9a-f]{6}$/);
-  assert.deepEqual({ ...seat, id: "x" }, { id: "x", kind: "custom", role: "迁移", description: "数据库迁移脚本", access: "read", difficulty: "hard", provider: "codex", model: "chat-model" });
+  assert.deepEqual({ ...seat, id: "x" }, { id: "x", kind: "custom", role: "迁移", description: "数据库迁移脚本", difficulty: "hard", provider: "codex", model: "chat-model" });
   // Each level is a seat of its own with its own id; a second card of the same name is refused.
   at(`seats/${cid}/easy/cli`).listeners.change({ target: { value: "codex" } });
   assert.equal(new Set(card().map((one) => one.id)).size, 2);

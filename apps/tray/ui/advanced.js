@@ -99,12 +99,7 @@
     const presets = orchestration?.presets || {};
     const sections = [...Object.values(presets.role_sections || {}), ...Object.values(presets.role_sections_medium || {})];
     const generated = new Set([...sections, presets.image_generation || ""].flatMap((section) => section.split("\n").filter(Boolean)));
-    const lines = presets.picker_lines || {};
-    const [ours, theirs] = picker === "decision" ? [lines.decision, lines.boss] : [lines.boss, lines.decision];
-    const swap = (line) => {
-      const at = (theirs || []).indexOf(line);
-      return at >= 0 && ours?.[at] ? ours[at] : line;
-    };
+    const swap = (line) => specialistLines(line, picker);
     const base = text.split("\n").filter((line) => !generated.has(line.replace(/\r$/, ""))).map(swap).join("\n").trimEnd();
     const enabled = enabledGroups(doc);
     return [base, ...roleCatalog().filter((role) => enabled.includes(role.group)).map((role) => roleSection(presets, doc, role.group)), doc.image_generation ? presets.image_generation || "" : ""].join("");
@@ -179,13 +174,26 @@
 
   // The rules as the draft would write them: the mode's text, then the lines of the roles turned on
   // in catalog order, then the image line, with T3 sectioning when T3 orchestration is on.
+  function specialistLines(text, picker = pickerOf()) {
+    const presets = orchestration?.presets || {};
+    const active = presets.has_configured_bots !== false && orchestrationShown()?.auto_specialists !== false;
+    const target = (active ? presets.picker_lines : presets.named_picker_lines)?.[picker];
+    if (!target) return text;
+    for (const variants of [presets.picker_lines, presets.named_picker_lines]) {
+      for (const lines of Object.values(variants || {})) {
+        lines.forEach((line, i) => { if (target[i]) text = text.replaceAll(line, target[i]); });
+      }
+    }
+    return text;
+  }
+
   function orchestrationPresetText(mode, includeT3 = true) {
     const presets = orchestration?.presets;
     const decision = pickerOf() === "decision";
     const t3Suffix = includeT3 ? t3Sections(presets, t3Key(mode)) : "";
     const t3On = Boolean(t3Suffix);
     const nonT3Heading = t3On ? (presets.non_t3_heading || "") : "";
-    if (mode === "custom") return t3Suffix ? t3Suffix.trim() : undefined;
+    if (mode === "custom") return t3Suffix ? specialistLines(t3Suffix.trim()) : undefined;
     const text = presets?.[mode];
     if (!text) return text;
     const shown = orchestrationShown();
@@ -210,13 +218,13 @@
       base = presets.role_base?.[mode] ?? text.replace(presets.image_generation || "", "");
     }
     // The decision model is sent the seats itself: no group lines and no image line.
-    if (decision && mode === "split") return base + t3Suffix;
+    if (decision && mode === "split") return specialistLines(base + t3Suffix);
     const seats = seatView();
     const enabled = enabledGroups(seats);
     const sections = roleCatalog().filter((role) => enabled.includes(role.group))
       .map((role) => roleSection(presets, seats, role.group));
     const image = presets.image_generation || "";
-    return [base, ...sections, seats.image_generation ? image : ""].join("") + t3Suffix;
+    return specialistLines([base, ...sections, seats.image_generation ? image : ""].join("") + t3Suffix);
   }
 
   function renderOrchestrationText() {
@@ -391,7 +399,11 @@
       switchRow("lead-only", shown.lead_only === true, (on) => setWhoDoesIt("lead_only", on), AN.L("boss 只负责编排", "Boss only orchestrates"),
         AN.L("打开后 boss 已掌握上下文的单块工作也交给员工，boss 只拆分、写简报和验收；更慢，也更费员工额度。关闭时这类工作 boss 自己做，你也可以对某个任务说「这次只负责编排」。", "On: even a single piece of work whose context the boss already holds goes to employees, and the boss only splits work, writes briefs and checks results; slower and uses more employee quota. Off: the boss does such work itself, and you can still say \"only orchestrate this time\" for one task.")),
       switchRow("boss-core", shown.boss_core === true, (on) => setWhoDoesIt("boss_core", on), AN.L("主干保守", "Boss keeps the core"),
-        AN.L("打开后核心设计和主干代码 boss 自己写，只把调查、调研、不碰主干的独立改动、专业员工与生图的活和跑测试、构建这类杂活派出；更稳，也更费 boss 的额度。", "On: the boss writes the core design and main code itself and hands out only investigation, research, independent changes outside the core, specialist and image work, and chores such as tests and builds; steadier, and uses more of the boss's quota.")));
+        AN.L("打开后核心设计和主干代码 boss 自己写，只把调查、调研、不碰主干的独立改动、专业员工与生图的活和跑测试、构建这类杂活派出；更稳，也更费 boss 的额度。", "On: the boss writes the core design and main code itself and hands out only investigation, research, independent changes outside the core, specialist and image work, and chores such as tests and builds; steadier, and uses more of the boss's quota.")),
+      switchRow("auto-specialists", shown.auto_specialists !== false,
+        (on) => setOption("auto_specialists", on === (orchestration.document.auto_specialists !== false), on ? undefined : false),
+        AN.L("主动使用专业员工", "Auto-use specialists"),
+        AN.L("开启后，自动选位与 boss 会按职责主动匹配已配置的专业员工。关闭后，仅在你明确点名时调用。未配置专业员工时等同关闭。", "When on, automatic selection and the boss match configured specialists by responsibility. When off, only specialists you name are used. With no specialists configured, this has no effect.")));
   }
 
   // Count and seats are saved together; no seat picked at the default count leaves the key out, and

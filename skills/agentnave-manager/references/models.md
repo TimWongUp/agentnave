@@ -10,7 +10,7 @@
 ## 开启编排
 
 - 开启指 `list_members` 的 `orchestration.enabled=true`，「只开会」档为 `false`，按未开启处理。服务不再提供普通任务候选池，也不借用其场景默认值（关闭编排后恢复保留的普通任务配置）；会议仍独立配置。用户未点名 CLI 时传 `seat`（另写 `role` 说明职责）或评审 `role`。
-- 固定分组只有通用探索和通用执行。界面制作、写作、网页调研等预设添加后都是自定义工位，按 `list_members.orchestration.custom_seats` 返回的 ID、职责、读写类型和难度选用。
+- 固定分组只有通用探索和通用执行。界面制作、写作、网页调研等预设添加后都是自定义工位，按 `list_members.orchestration.custom_seats` 返回的 ID、职责和难度选用，不再受静态读写类型限制。
 - 用户点名的 CLI 已启用、却没有绑定它的工位或评审 `role` 时，仍可私聊（宿主同类 CLI 能否启动取决于 App 的 boss 设置），但不会补 task 默认模型（`members` 只剩 `discussion` 行）：直接派；需要挑具体模型时 `list_members(provider=...)` 看该 CLI 的模型行，有 `model="*"` 行（摘要里为 `any_model`）时可省略 `model` 或传未列出的具体模型名（不填字面量 `*`），否则从列出的模型里选一个写进 `provider_options.model`。行上的 `default` 是会议默认，`effort` 和 `options` 也按会议显示，都不当作 task 默认，也不照搬。没有可用模型时报告缺项，不自行扩大名单或换 CLI。
 
 ## 用户点名参数

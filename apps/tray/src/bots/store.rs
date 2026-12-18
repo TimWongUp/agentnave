@@ -312,6 +312,10 @@ pub(crate) fn resolve_within_dir(base: &Path, parts: &[&str]) -> Result<PathBuf,
     Ok(cur)
 }
 
+pub(crate) fn has_specialists(root: &Path) -> bool {
+    read_bots(root).is_ok_and(|doc| doc.bots.iter().any(|bot| bot.id != STEWARD_BOT_ID))
+}
+
 pub(crate) fn read_bots(root: &Path) -> Result<BotsFile, StoreError> {
     let content = match fs::read_to_string(root.join(BOTS_FILE)) {
         Ok(text) => text,

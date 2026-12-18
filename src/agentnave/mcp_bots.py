@@ -692,7 +692,9 @@ async def _launch_bot_with_reselection(
         if pinned
         else (session_id is None and bool(seat) and not tray_import)
     )
-    choices = specialist_selectable_choices(seat, conversations.host, allow_fallback=can_fallback)
+    choices = specialist_selectable_choices(
+        seat, conversations.host, allow_fallback=can_fallback, access=access
+    )
 
     async def _launch_once() -> TaskStartPayload:
         target = _resolve_execution_target(
@@ -833,8 +835,8 @@ async def start_bot(
     prompt, and an absolute cwd (omit cwd only when resuming this specialist's session_id). Pass
     seat to run on an existing local AGN seat's matching clean environment (required when the
     specialist has no legacy binding); optional provider/account/model/effort re-verify a
-    recommend_seat choice verbatim without re-rolling. Set access='write' for file edits (read-only
-    seats reject access='write'; concurrent writes auto-isolate). Use forward to pass task or
+    recommend_seat choice verbatim without re-rolling. Set access='write' for file edits
+    (concurrent writes auto-isolate). Use forward to pass task or
     meeting results as data. Receive results, cancel, or
     answer native prompts with wait, cancel, and answer_prompt."""
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed

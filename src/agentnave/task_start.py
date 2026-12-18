@@ -437,8 +437,11 @@ class StartArguments:
                     self.account = chosen.account
                     self.defaults.append(f"account ({name.strip()} seat)")
         custom = custom_seat(name, host)
-        # The seat's access is only a default: a declared one stands, even when it differs.
         image = is_image_seat(name)
+        if image and self.access == "read":
+            raise ValueError(f"Image generation seat {name!r} requires access='write'.")
+        if is_review_slot(name) and self.access == "write":
+            raise ValueError(f"Review slot {name!r} is read-only.")
         implied = custom.access if custom is not None else "write" if image else role_access(name)
         if implied is not None and self.access is None:
             self.access = implied

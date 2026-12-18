@@ -186,13 +186,36 @@ fn the_rules_follow_whoever_picks_the_seats_once_the_table_is_saved() {
         let end = text.find("<!-- AGENTNAVE:END -->").unwrap();
         text[start..end].to_owned()
     };
-    let boss_line = crate::rules::tests_support::dispatch_line("dispatch_split");
-    let decision_line = crate::rules::tests_support::dispatch_line("dispatch_decision");
+    let boss_line = crate::rules::tests_support::dispatch_line("dispatch_split_named");
+    let decision_line = crate::rules::tests_support::dispatch_line("dispatch_decision_named");
     // A new user: the boss picks, and the default groups are listed.
     let first = block();
     assert!(first.contains(&boss_line), "{first}");
     assert!(!first.contains(&decision_line));
     assert!(!first.contains("worker-frontend"));
+    let active = crate::rules::tests_support::dispatch_line("dispatch_split");
+    fs::write(
+        root.join("bots.json"),
+        json!({"version":2, "bots":[{"id":"writer","name":"写作","description":"撰稿"}]})
+            .to_string(),
+    )
+    .unwrap();
+    reader.sync_specialist_rules();
+    assert!(block().contains(&active));
+    assert_eq!(
+        post(
+            &reader,
+            "/app/orchestration",
+            &json!({"version":1,"preset":"split","auto_specialists":false})
+        ),
+        200
+    );
+    assert!(block().contains(&boss_line));
+    assert_eq!(post(&reader, "/app/orchestration", &split), 200);
+    assert!(block().contains(&active));
+    fs::remove_file(root.join("bots.json")).unwrap();
+    reader.sync_specialist_rules();
+    assert!(block().contains(&boss_line));
     // The decision model picks: its sentence, no group directory, no image line.
     let mut picked = table("decision", vec![worker_hard(), seat()]);
     picked["seats"].as_array_mut().unwrap().push(
@@ -224,7 +247,7 @@ fn the_rules_follow_whoever_picks_the_seats_once_the_table_is_saved() {
             .iter()
             .any(|preset| preset["name_en"] == "Hands-on testing"
                 && preset["name_zh"] == "实机测试"
-                && preset["access"] == "write")
+                && preset.get("access").is_none())
     );
     assert_eq!(state["presets"]["picker"], "boss");
     assert!(

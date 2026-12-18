@@ -62,29 +62,18 @@ def _normalize_effort(effort: str | None) -> str | None:
 
 def _check_seat_access(
     seat_name: str,
-    seat_access: Literal["read", "write"],
     is_image: bool,
     requested_access: Literal["read", "write"] | None,
     *,
     staged: bool = False,
 ) -> None:
-    """Ensure a specialist never upgrades a read-only seat to write or misuses an image seat."""
-    if requested_access is None:
-        return
+
+    if resolve_review_slot_name(seat_name) and (requested_access == "write" or staged):
+        raise ValueError(f"Review slot {seat_name!r} is read-only and cannot be staged.")
     if is_image and (requested_access == "read" or staged):
         raise ValueError(
             f"Image generation seat {seat_name!r} requires access='write' and cannot run with "
             "access='read' or staged investigation."
-        )
-    if staged and seat_access != "write":
-        raise ValueError(
-            f"Seat {seat_name!r} has access='read', not a writable seat required for staged "
-            "read->write investigation; choose a non-image writable seat instead."
-        )
-    if requested_access == "write" and seat_access == "read":
-        raise ValueError(
-            f"Seat {seat_name!r} is read-only (access='read') and cannot run a specialist with "
-            "access='write'; choose a writable seat or pass access='read'."
         )
 
 
@@ -430,8 +419,8 @@ def resolve_bot_seat_target(
     if tray_import:
         seat_cfg, is_image, randomize = _lookup_tray_import_seat(seat_name)
     else:
-        seat_cfg, is_image, randomize, seat_access = _lookup_seat_for_bot(seat_name, host)
-        _check_seat_access(seat_name.strip(), seat_access, is_image, access, staged=staged)
+        seat_cfg, is_image, randomize, _seat_access = _lookup_seat_for_bot(seat_name, host)
+        _check_seat_access(seat_name.strip(), is_image, access, staged=staged)
     picked, receipt, skipped = _evaluate_specialist_choices(
         seat_cfg,
         host,
@@ -444,7 +433,7 @@ def resolve_bot_seat_target(
         tray_import=tray_import,
     )
     if picked is None and not tray_import:
-        group_fb = specialist_fallback_seat(seat_name, host)
+        group_fb = specialist_fallback_seat(seat_name, host, access)
         if group_fb is not None:
             fallback_name, fallback_seat = group_fb
             fb_picked, _fb_receipt, fb_skipped = _evaluate_specialist_choices(
@@ -541,12 +530,12 @@ def list_specialist_local_seats(
     Returns (usable_options, unavailable_options) in configured order.
     """
     effective_root = data_root() if root is None else root
-    wanted = "write" if staged else access
+
     catalog = read_seats()
     usable: list[SpecialistSeatOption] = []
     unavailable: list[SpecialistSeatOption] = []
     for card in catalog.visible().values():
-        if card.access != wanted or card.kind == IMAGE_KIND:
+        if card.kind == IMAGE_KIND:
             continue
         seat_id = card.id
         seat_cfg = card.review_seat()
@@ -563,7 +552,7 @@ def list_specialist_local_seats(
             randrange=randrange,
         )
         if picked is None:
-            group_fb = specialist_fallback_seat(seat_id, host)
+            group_fb = specialist_fallback_seat(seat_id, host, access)
             if group_fb is not None:
                 fallback_name, fallback_seat = group_fb
                 fb_picked, _fb_receipt, fb_skipped = _evaluate_specialist_choices(
@@ -701,8 +690,8 @@ def verify_bot_seat_access(
     access: Literal["read", "write"] | None = None,
 ) -> None:
     """Re-verify that an existing seat still permits the requested access (e.g., on resume)."""
-    _seat_cfg, is_image, _randomize, seat_access = _lookup_seat_for_bot(seat_name, host)
-    _check_seat_access(seat_name.strip(), seat_access, is_image, access)
+    _seat_cfg, is_image, _randomize, _seat_access = _lookup_seat_for_bot(seat_name, host)
+    _check_seat_access(seat_name.strip(), is_image, access)
 
 
 def specialist_selectable_choices(
@@ -710,6 +699,7 @@ def specialist_selectable_choices(
     host: Host,
     *,
     allow_fallback: bool,
+    access: Literal["read", "write"] | None = None,
 ) -> int:
     """How many configured seat choices a specialist start may try on capacity race."""
     if not allow_fallback or not seat_name or not seat_name.strip():
@@ -719,7 +709,7 @@ def specialist_selectable_choices(
     except (MemberFileError, ValueError):
         return 1
     total = 1 + len(seat_cfg.fallbacks)
-    if (group_fb := specialist_fallback_seat(seat_name, host)) is not None:
+    if (group_fb := specialist_fallback_seat(seat_name, host, access)) is not None:
         total += 1 + len(group_fb[1].fallbacks)
     return total
 
@@ -779,13 +769,13 @@ def verify_bot_pinned_target(
             raise ValueError(reason or f"Legacy binding for specialist {bot.id!r} is unavailable.")
         return target
 
-    seat_cfg, is_image, randomize, seat_access = _lookup_seat_for_bot(seat, host)
-    _check_seat_access(seat.strip(), seat_access, is_image, access)
+    seat_cfg, is_image, randomize, _seat_access = _lookup_seat_for_bot(seat, host)
+    _check_seat_access(seat.strip(), is_image, access)
     accounts_doc = _read_accounts_doc(root)
     is_t3_main = current_t3_mode(host) == "main"
 
     candidate_seats: list[ReviewSeat] = [c.alone() for c in [seat_cfg, *seat_cfg.fallbacks]]
-    group_fb = specialist_fallback_seat(seat, host)
+    group_fb = specialist_fallback_seat(seat, host, access)
     if group_fb is not None:
         _, fb_seat = group_fb
         candidate_seats.extend(c.alone() for c in [fb_seat, *fb_seat.fallbacks])

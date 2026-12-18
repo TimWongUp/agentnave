@@ -62,7 +62,9 @@ def choose_index(count: int) -> int:
     return random.randrange(count)
 
 
-def specialist_fallback_seat(seat_name: str | None, host: Host) -> tuple[str, ReviewSeat] | None:
+def specialist_fallback_seat(
+    seat_name: str | None, host: Host, access: Literal["read", "write"] | None = None
+) -> tuple[str, ReviewSeat] | None:
     """A custom seat can fall back only to an enabled general seat of the same difficulty."""
     from agentnave.review_slots import resolve_review_slot_name
     from agentnave.seats import read_seats
@@ -73,11 +75,14 @@ def specialist_fallback_seat(seat_name: str | None, host: Host) -> tuple[str, Re
     card = cards.get(seat_name.strip())
     if card is None or card.kind != CUSTOM_KIND or card.difficulty is None:
         return None
-    group = "explorer" if card.access == "read" else "worker"
-    fallback = next(
-        (s for s in cards.values() if s.kind == group and s.difficulty == card.difficulty), None
-    )
-    return (fallback.id, fallback.review_seat()) if fallback else None
+    groups = ("explorer", "worker") if (access or card.access) == "read" else ("worker", "explorer")
+    for group in groups:
+        for seat in cards.values():
+            if seat.kind == group and seat.difficulty == card.difficulty:
+                return seat.id, seat.review_seat()
+        if access is None:
+            break
+    return None
 
 
 def statuses[Role: str](
@@ -256,6 +261,7 @@ def select_with_group_fallback(
     host: Host,
     excluded: frozenset[str],
     *,
+    access: Literal["read", "write"] | None = None,
     image: bool = False,
     randomize: bool = False,
     in_use: Collection[tuple[str, str | None, str]] = (),
@@ -273,7 +279,7 @@ def select_with_group_fallback(
     )
     if chosen is not None:
         return chosen, receipt
-    group_fb = specialist_fallback_seat(seat_name, host)
+    group_fb = specialist_fallback_seat(seat_name, host, access)
     if group_fb is None:
         return None, None
     fallback_name, fallback_seat = group_fb
