@@ -241,6 +241,26 @@ fn terminal_programs_are_recognized_from_ancestors_without_guessing() {
             &["custom-launcher"][..],
             None,
         ),
+        (
+            r"C:\Program Files\Windows Terminal\WindowsTerminal.exe",
+            &["WindowsTerminal.exe"][..],
+            Some("Windows Terminal"),
+        ),
+        (
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            &["powershell.exe"][..],
+            Some("PowerShell"),
+        ),
+        (
+            r"C:\Windows\System32\cmd.exe",
+            &["cmd.exe"][..],
+            Some("Command Prompt"),
+        ),
+        (
+            r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+            &["Code.exe"][..],
+            Some("VS Code"),
+        ),
     ] {
         let cli = node(2000, "/usr/local/bin/claude", &["claude"]);
         let shell = node(1500, "/bin/zsh", &["-zsh"]);
@@ -344,6 +364,82 @@ fn fallback_cli_copies_omit_pid_and_cwd_and_stay_distinct_in_collector() {
             .map(|c| (c.kind, c.pid, c.since))
             .collect::<Vec<_>>(),
         [("cli", None, 1000), ("cli", None, 2000)]
+    );
+}
+
+#[test]
+fn windows_node_cli_sessions_keep_their_directory_and_shell() {
+    let mut term = node(
+        100,
+        r"C:\Program Files\Windows Terminal\WindowsTerminal.exe",
+        &["WindowsTerminal.exe"],
+    );
+    term.parent = Some(1);
+    let mut shell = node(
+        200,
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        &["powershell.exe"],
+    );
+    shell.parent = Some(9);
+    let mut cli = node_in(
+        1500,
+        r"C:\Program Files\nodejs\node.exe",
+        &[
+            "node",
+            r"C:\Users\me\AppData\Roaming\npm\node_modules\@tencent-ai\codebuddy-code\bin\codebuddy",
+        ],
+        "C:/Users/me/Code/app",
+    );
+    cli.parent = Some(10);
+    let snapshot = Snapshot {
+        nodes: HashMap::from([(9, term), (10, shell), (20, cli)]),
+        hosts: HashMap::from([("codebuddy", vec![20])]),
+    };
+    let copies = snapshot.old_copies("codebuddy", 5000);
+    assert_eq!(
+        copies
+            .iter()
+            .map(|c| (c.kind, c.pid, c.since, c.cwd.as_deref(), c.terminal))
+            .collect::<Vec<_>>(),
+        [(
+            "cli",
+            Some(20),
+            1500,
+            Some("C:/Users/me/Code/app"),
+            Some("PowerShell")
+        )]
+    );
+}
+
+#[test]
+fn windows_desktop_windows_are_not_listed_as_terminal_sessions() {
+    let desktop = node(
+        2000,
+        r"C:\Users\me\AppData\Local\AnthropicClaude\claude.exe",
+        &[r"C:\Users\me\AppData\Local\AnthropicClaude\claude.exe"],
+    );
+    let got = classify_nodes("claude", &[&desktop]).unwrap();
+    assert_eq!((got.kind, got.pid), ("desktop", None));
+    assert_eq!(
+        got.bundle.as_deref(),
+        Some(r"C:\Users\me\AppData\Local\AnthropicClaude\claude.exe")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_working_directories_lose_the_home_prefix_and_backslashes() {
+    assert_eq!(
+        super::super::shorten_home(
+            Path::new(r"C:\Users\me\Code\app"),
+            Path::new(r"C:\Users\me")
+        )
+        .as_deref(),
+        Some("~/Code/app")
+    );
+    assert_eq!(
+        super::super::shorten_home(Path::new(r"D:\work\app"), Path::new(r"C:\Users\me")).as_deref(),
+        Some("D:/work/app")
     );
 }
 

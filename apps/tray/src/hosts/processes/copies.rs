@@ -219,6 +219,11 @@ fn terminal_name(node: &Node) -> Option<&'static str> {
         "tmux" => Some("tmux"),
         "screen" => Some("screen"),
         "zellij" => Some("zellij"),
+        "windowsterminal" | "wt" => Some("Windows Terminal"),
+        "openconsole" | "conhost" => Some("Console"),
+        "cmd" => Some("Command Prompt"),
+        "powershell" | "pwsh" => Some("PowerShell"),
+        "t3 code" => Some("T3 Code"),
         "terminal" => Some("Terminal"),
         "iterm2" => Some("iTerm2"),
         s if s.starts_with("itermserver") => Some("iTerm2"),
@@ -287,7 +292,8 @@ fn classify(host: &str, chain: &[(u32, &Node)], host_pids: &HashSet<u32>) -> Opt
         let paths =
             std::iter::once(node.exe.as_str()).chain(args.iter().take(2).map(String::as_str));
         for path in paths {
-            let lower = path.to_ascii_lowercase();
+            let normalized = path.replace('\\', "/");
+            let lower = normalized.to_ascii_lowercase();
             let belongs = host_pids.contains(&node_pid) || super::identity(path) == Some(host);
             let origin = belongs || (index == 0 && Path::new(path).is_absolute());
             if host == "codex" && origin && lower.contains("/extensions/") {
@@ -296,8 +302,10 @@ fn classify(host: &str, chain: &[(u32, &Node)], host_pids: &HashSet<u32>) -> Opt
                 let kind = if host == "claude" { "desktop" } else { "app" };
                 // The first bundle is the outer app, even for nested CodexCLI.app helpers.
                 if desktop.as_ref().is_none_or(|c| c.kind != "ide") {
-                    desktop = Some(copy(kind, node, Some(path[..end + 4].to_owned())));
+                    desktop = Some(copy(kind, node, Some(normalized[..end + 4].to_owned())));
                 }
+            } else if origin && let Some((kind, app)) = desktop_copy(host, path) {
+                desktop = Some(copy(kind, node, Some(app)));
             }
         }
     }
@@ -312,6 +320,32 @@ fn classify(host: &str, chain: &[(u32, &Node)], host_pids: &HashSet<u32>) -> Opt
                 .first()
                 .map(|&(_, node)| cli_copy(None, node, &chain[1..]))
         })
+}
+
+/// Desktop installations that keep their executable outside a macOS bundle: the Windows apps
+/// this tray already knows how to find, named by their executable. CLI processes of the same
+/// boss never match, so a desktop window is never listed as a terminal session.
+fn desktop_copy(host: &str, path: &str) -> Option<(&'static str, String)> {
+    if host == "codex" && crate::detect::codex_desktop_app(Path::new(path)).is_some() {
+        return Some(("app", path.to_owned()));
+    }
+    let lower = path.replace('\\', "/").to_lowercase();
+    let file = super::name(&lower);
+    let stem = file.strip_suffix(".exe").unwrap_or(file);
+    let kind = match host {
+        "claude"
+            if lower.contains("/anthropicclaude/") || lower.contains("/windowsapps/claude_") =>
+        {
+            "desktop"
+        }
+        "workbuddy" if stem == "workbuddy" => "app",
+        "antigravity" if stem == "antigravity" => "app",
+        "deepseek" if stem == "deepseek harness" => "app",
+        "zcode" if stem == "zcode" => "app",
+        "hermes" if stem == "hermes" => "app",
+        _ => return None,
+    };
+    Some((kind, path.to_owned()))
 }
 
 #[cfg(test)]

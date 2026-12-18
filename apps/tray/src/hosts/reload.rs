@@ -9,7 +9,6 @@ const ENDED_SECONDS: u64 = 3600;
 #[derive(Default)]
 struct Receipts {
     live: Vec<Value>,
-    #[cfg(unix)]
     live_pids: Vec<Option<u32>>,
     lingering: bool,
     lingering_before_change: bool,
@@ -128,7 +127,6 @@ impl Hosts {
         if matches!(reason, "host_running" | "tools_upgrade") {
             return probe.old_copies(&self.context, host.boss, changed_at.unwrap_or(0));
         }
-        #[cfg(unix)]
         if matches!(reason, "stale" | "tools" | "config") {
             let mut copies = processes::CopyCollector::default();
             for (receipt, pid) in receipts.live.iter().zip(&receipts.live_pids) {
@@ -150,8 +148,6 @@ impl Hosts {
             }
             return copies.finish();
         }
-        #[cfg(not(unix))]
-        let _ = (receipts, install);
         Vec::new()
     }
     /// Live receipts refresh every five seconds; a relay swapping to a new install may pause
@@ -198,7 +194,6 @@ impl Hosts {
                     receipts.ended.push(ended_at(value, modified));
                 }
             } else if age <= 20 {
-                #[cfg(unix)]
                 receipts.live_pids.push(receipt_pid(&entry.path()));
                 receipts.live.push(value);
             } else {
