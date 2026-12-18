@@ -1158,13 +1158,14 @@ def test_split_on_demand_page_preserves_lines_and_supports_undo(
         _run_record(data, res2)["unapplied"][0]["reject_reason"] == "只允许拆分第一层非常驻按需页"
     )
 
-    for target, original, edited in (
-        (sub_path, sub_text, sub_text.replace("description:", "other:")),
-        (sub_path, sub_text, sub_text + "- 用户手写行\n"),
-        (env_path, new_env, new_env.replace("- macos.md", "- new.md")),
-        (env_path, new_env, "- 新行\n" + new_env),
-        (work, after_work.decode(), after_work.decode().replace("新工作", "用户改写")),
+    for target, edited in (
+        (sub_path, sub_text.replace("description:", "other:")),
+        (sub_path, sub_text + "- 用户手写行\n"),
+        (env_path, new_env.replace("- macos.md", "- new.md")),
+        (env_path, "- 新行\n" + new_env),
+        (work, after_work.decode().replace("新工作", "用户改写")),
     ):
+        original_bytes = target.read_bytes()
         target.write_text(edited, encoding="utf-8")
         snapshot = [p.read_bytes() for p in (env_path, sub_path, work)]
         assert (
@@ -1173,7 +1174,7 @@ def test_split_on_demand_page_preserves_lines_and_supports_undo(
         )
         assert [p.read_bytes() for p in (env_path, sub_path, work)] == snapshot
         assert _run_record(data, result)["undone"] is False
-        target.write_bytes(original.encode("utf-8"))
+        target.write_bytes(original_bytes)
 
     # Undo restores environment.md and removes the created subpage.
     undone = undo_run(data_root=data, memory_root=memory, run_id=result.run_id)
@@ -2446,9 +2447,16 @@ def test_undo_run_rejects_other_memory_root_and_restores_legacy_ascending_retire
     assert cross["status"] == "conflict"
     assert b"- A [2026-12-01]" not in (other / "work.md").read_bytes()
 
-    # V3 / D3: legacy run record storing consecutive retires in ascending prev_line order
+    # V3 / D3: legacy run record storing retire + replace + retire in ascending order
     # must restore original line order A, B, C, D.
-    work.write_bytes(b"---\ndescription: work\n---\n- B [2026-12-01]\n- D [2026-12-01]\n")
+    import hashlib
+
+    before_legacy = (
+        "---\ndescription: work\n---\n"
+        "- A [2026-12-01]\n- B [2026-12-01]\n- C [2026-12-01]\n- D [2026-12-01]\n"
+    )
+    after_legacy = "---\ndescription: work\n---\n- B2 [2026-12-14]\n- D [2026-12-01]\n"
+    work.write_bytes(after_legacy.encode("utf-8"))
     legacy_id = "20261214T120000Z-legacyretire"
     rec_path = data / "dreams" / "runs" / f"{legacy_id}.json"
     rec_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2478,6 +2486,16 @@ def test_undo_run_rejects_other_memory_root_and_restores_legacy_ascending_retire
                     },
                     {
                         "page": "work.md",
+                        "action": "replace",
+                        "old_text": "- B [2026-12-01]",
+                        "new_text": "- B2 [2026-12-14]",
+                        "prev_line": 5,
+                        "reason": "update",
+                        "refs": ["S1#1"],
+                        "stated": False,
+                    },
+                    {
+                        "page": "work.md",
                         "action": "retire",
                         "old_text": "- C [2026-12-01]",
                         "new_text": None,
@@ -2488,7 +2506,13 @@ def test_undo_run_rejects_other_memory_root_and_restores_legacy_ascending_retire
                     },
                 ],
                 "unapplied": [],
-                "files": [{"file": "work.md", "before": "x", "after": "y"}],
+                "files": [
+                    {
+                        "file": "work.md",
+                        "before": hashlib.sha256(before_legacy.encode("utf-8")).hexdigest(),
+                        "after": hashlib.sha256(after_legacy.encode("utf-8")).hexdigest(),
+                    }
+                ],
                 "undone": False,
             },
             ensure_ascii=False,
@@ -2497,6 +2521,62 @@ def test_undo_run_rejects_other_memory_root_and_restores_legacy_ascending_retire
     )
     undone = undo_run(data_root=data, memory_root=memory, run_id=legacy_id)
     assert undone["status"] == "completed"
+    assert work.read_text("utf-8").splitlines()[3:] == [
+        "- A [2026-12-01]",
+        "- B [2026-12-01]",
+        "- C [2026-12-01]",
+        "- D [2026-12-01]",
+    ]
+
+    # Multi-batch consecutive retires in a new run (`applied_ordered: True`) must replay in
+    # strict reverse order and restore A, B, C, D (not A, C, B, D).
+    multi_plan = _plan(
+        data,
+        memory,
+        [
+            _source(_one_session(tmp_path, name="mb1", text="批次1 " + "x" * 350)),
+            _source(_one_session(tmp_path, name="mb2", text="批次2 " + "y" * 350)),
+        ],
+        batch_chars=400,
+    )
+    assert len(multi_plan.batches) == 2
+    multi_res = _run(
+        multi_plan,
+        _reply(
+            ["S1"],
+            [
+                {
+                    "action": "retire",
+                    "page": "work.md",
+                    "line": 4,
+                    "old_text": "- A [2026-12-01]",
+                    "reason": "batch1",
+                    "refs": ["S1#1"],
+                }
+            ],
+        ),
+        _reply(
+            ["S2"],
+            [
+                {
+                    "action": "retire",
+                    "page": "work.md",
+                    "line": 5,
+                    "old_text": "- C [2026-12-01]",
+                    "reason": "batch2",
+                    "refs": ["S2#1"],
+                }
+            ],
+        ),
+    )
+    assert multi_res.status == "completed"
+    assert multi_res.run_id is not None
+    assert work.read_text("utf-8").splitlines()[3:] == [
+        "- B [2026-12-01]",
+        "- D [2026-12-01]",
+    ]
+    multi_undone = undo_run(data_root=data, memory_root=memory, run_id=multi_res.run_id)
+    assert multi_undone["status"] == "completed"
     assert work.read_text("utf-8").splitlines()[3:] == [
         "- A [2026-12-01]",
         "- B [2026-12-01]",

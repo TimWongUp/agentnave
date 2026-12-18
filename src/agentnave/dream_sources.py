@@ -191,14 +191,20 @@ def _collection_switches(root: Path) -> tuple[dict[str, bool], set[str], bool]:
     if has_settings and settings is None:
         return {}, set(), True
     settings = settings or {}
-    raw_memory: object = settings.get("memory")
-    if raw_memory is not None and not isinstance(raw_memory, dict):
-        return {}, set(), True
-    raw_apps: object = object_dict(cast(object, raw_memory)).get("apps")
-    if raw_apps is not None and not isinstance(raw_apps, dict):
-        return {}, set(), True
-    apps = object_dict(cast(object, raw_apps))
-    switches = {key: on for key, on in apps.items() if isinstance(on, bool)}
+    switches: dict[str, bool] = {}
+    if "memory" in settings:
+        raw_memory: object = settings["memory"]
+        if not isinstance(raw_memory, dict):
+            return {}, set(), True
+        memory_dict = cast(dict[str, object], raw_memory)
+        if "apps" in memory_dict:
+            raw_apps: object = memory_dict["apps"]
+            if not isinstance(raw_apps, dict):
+                return {}, set(), True
+            apps_dict = cast(dict[str, object], raw_apps)
+            if any(not isinstance(on, bool) for on in apps_dict.values()):
+                return {}, set(), True
+            switches = {key: cast(bool, on) for key, on in apps_dict.items()}
     schedule = _read_small_json(root / "dream-schedule.json") or {}
     raw = schedule.get("collect_disabled_apps")
     if not isinstance(raw, list) or not all(isinstance(x, str) for x in cast(list[object], raw)):
@@ -228,9 +234,17 @@ def _antigravity_row(
 ) -> str | None:
     if not from_t3:
         return None
-    slug = brain_dir.parent.parent.name
-    for candidate in (f"antigravity@t3-{slug}", f"antigravity@t3-{slug[:8]}"):
-        if candidate in switches or candidate in exceptions:
+    try:
+        resolved = brain_dir.resolve()
+    except OSError:
+        resolved = brain_dir
+    slug = resolved.parent.parent.name
+    candidates = (f"antigravity@t3-{slug}", f"antigravity@t3-{slug[:8]}")
+    for candidate in candidates:
+        if candidate in exceptions:
+            return candidate
+    for candidate in candidates:
+        if candidate in switches:
             return candidate
     return f"antigravity@t3-{slug[:8]}"
 
@@ -295,7 +309,7 @@ def _collect_dream_sources(
                 if (desktop if item["provider"] == "claude-desktop" else cli)
             )
 
-    codex_rows = _codex_profile_rows(eff_home, (*switches.keys(), *exceptions))
+    codex_rows = _codex_profile_rows(eff_home, (*exceptions, *switches.keys()))
     codex_homes = [
         path
         for path in _discover_codex_roots(
@@ -1286,14 +1300,30 @@ def _discover_antigravity_roots(
 ) -> list[tuple[Path, bool]]:
     out: list[tuple[Path, bool]] = []
     seen: set[str] = set()
+    t3_agy = t3_root / "userdata" / "providers" / "antigravity"
+    t3_agy_canon = _canon_str(t3_agy)
+
+    def _is_t3_brain(brain: Path) -> bool:
+        try:
+            resolved = brain.resolve()
+        except OSError:
+            resolved = brain
+        return (
+            resolved.name == "brain"
+            and resolved.parent.name == "antigravity-acp"
+            and _canon_str(resolved.parent.parent.parent) == t3_agy_canon
+        )
 
     def add(brain: Path, from_t3: bool) -> None:
         if brain.is_dir() and _canon_str(brain.parent) not in clean_dirs:
             key = _canon_str(brain)
             if key not in seen:
                 seen.add(key)
-                out.append((brain, from_t3))
+                out.append((brain, from_t3 or _is_t3_brain(brain)))
 
+    if t3_agy.is_dir():
+        for brain in sorted(t3_agy.glob("*/antigravity-acp/brain")):
+            add(brain, True)
     for var in ("ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_CLI_HOME"):
         if raw := env.get(var, "").strip():
             add(_expand_tilde(raw, home) / "brain", False)
@@ -1306,10 +1336,6 @@ def _discover_antigravity_roots(
         add(acct_dir / "brain", False)
     for folder in ("antigravity-cli", "antigravity", "antigravity-insiders"):
         add(home / ".gemini" / folder / "brain", False)
-    t3_agy = t3_root / "userdata" / "providers" / "antigravity"
-    if t3_agy.is_dir():
-        for brain in sorted(t3_agy.glob("*/antigravity-acp/brain")):
-            add(brain, True)
     return out
 
 

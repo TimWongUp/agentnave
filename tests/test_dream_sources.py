@@ -1959,13 +1959,19 @@ def test_corrupted_settings_fails_closed_and_row_exceptions_and_t3_agy_switch(
     root = tmp_path / "data"
     root.mkdir(parents=True)
 
-    # V4: truncated settings.json must fail closed (not collect disabled providers).
+    # V4: truncated or structurally malformed settings.json must fail closed.
     claude_path = home / ".claude" / "projects" / "demo" / "s1.jsonl"
     _write_jsonl(claude_path, [_claude_event("user", "hi", "2026-12-14T02:00:00Z")])
-    (root / "settings.json").write_text('{"memory":{"apps":{"claude":false}', encoding="utf-8")
-    assert ds._collect_dream_sources(root, DAY, home=home, env={}, tz=UTC) == []
+    for broken_raw in (
+        '{"memory":{"apps":{"claude":false}',
+        '{"memory":{"apps":null}}',
+        '{"memory":{"apps":{"claude":"false"}}}',
+    ):
+        (root / "settings.json").write_text(broken_raw, encoding="utf-8")
+        assert ds._collect_dream_sources(root, DAY, home=home, env={}, tz=UTC) == []
 
-    # V5 + D1: malformed codex key with NUL never crashes, and row-level exception works.
+    # V5 + D1: malformed codex key with NUL never crashes, and row-level exception works
+    # even when switches and exceptions use different path spellings for the same dir.
     codex_work = home / ".codex-work"
     _write_jsonl(
         codex_work / "sessions" / "2026" / "12" / "14" / "rollout-w.jsonl",
@@ -1978,6 +1984,28 @@ def test_corrupted_settings_fails_closed_and_row_exceptions_and_t3_agy_switch(
             },
         ],
     )
+    t3_acp = (
+        home
+        / ".t3"
+        / "userdata"
+        / "providers"
+        / "antigravity"
+        / "ac0a3dfd6dddb209"
+        / "antigravity-acp"
+    )
+    _write_jsonl(
+        t3_acp / "brain" / "conv-1" / ".system_generated" / "logs" / "transcript_full.jsonl",
+        [{"type": "USER_INPUT", "content": "agy msg", "timestamp": "2026-12-14T02:00:00Z"}],
+    )
+    # Positive check: with antigravity enabled, T3 Antigravity session is actually collected.
+    (root / "settings.json").write_text(json.dumps({"memory": {"apps": {}}}), encoding="utf-8")
+    enabled_ids = {
+        str(item["id"]) for item in ds._collect_dream_sources(root, DAY, home=home, env={}, tz=UTC)
+    }
+    assert "antigravity:conv-1" in enabled_ids
+
+    # D2: antigravity@t3-ac0a3dfd disabled blocks T3-isolated Antigravity brain even without
+    # an "antigravity" key and even when ANTIGRAVITY_APP_DATA_DIR points to the same T3 dir.
     (root / "settings.json").write_text(
         json.dumps(
             {
@@ -1985,6 +2013,7 @@ def test_corrupted_settings_fails_closed_and_row_exceptions_and_t3_agy_switch(
                     "apps": {
                         "claude": False,
                         "codex": False,
+                        "codex@.codex-work": False,
                         "codex@a\x00b": False,
                         "antigravity@t3-ac0a3dfd": False,
                     }
@@ -1994,29 +2023,17 @@ def test_corrupted_settings_fails_closed_and_row_exceptions_and_t3_agy_switch(
         encoding="utf-8",
     )
     (root / "dream-schedule.json").write_text(
-        json.dumps({"collect_disabled_apps": ["codex@.codex-work"]}),
+        json.dumps({"collect_disabled_apps": ["codex@~/.codex-work"]}),
         encoding="utf-8",
     )
-    # D2: antigravity@t3-ac0a3dfd disabled blocks T3-isolated Antigravity brain even without "antigravity" key.
-    t3_brain = (
-        home
-        / ".t3"
-        / "userdata"
-        / "providers"
-        / "antigravity"
-        / "ac0a3dfd6dddb209"
-        / "antigravity-acp"
-        / "brain"
-        / "conv-1"
-    )
-    _write_jsonl(
-        t3_brain / ".system_generated" / "logs" / "transcript.jsonl",
-        [{"role": "user", "text": "agy msg", "timestamp": "2026-12-14T02:00:00Z"}],
-    )
     items = ds._collect_dream_sources(
-        root, DAY, home=home, env={"CODEX_HOME": str(codex_work)}, tz=UTC
+        root,
+        DAY,
+        home=home,
+        env={"CODEX_HOME": str(codex_work), "ANTIGRAVITY_APP_DATA_DIR": str(t3_acp)},
+        tz=UTC,
     )
     ids = {str(item["id"]) for item in items}
     assert "codex:w1" in ids
     assert "claude:s1" not in ids
-    assert not any(i.startswith("antigravity:") for i in ids)
+    assert "antigravity:conv-1" not in ids

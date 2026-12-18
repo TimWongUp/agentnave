@@ -2691,7 +2691,9 @@ def _revert_subpage_split(text: str, op: Mapping[str, object], page: str) -> str
 
 
 def _plan_undo_writes(
-    root: Path, raw_applied: list[object], raw_files: list[object]
+    root: Path,
+    raw_applied: list[object],
+    raw_files: list[object],
 ) -> tuple[list[tuple[str, str | None, list[str], list[str], str]], int]:
     versions: dict[str, tuple[object, str]] = {}
     for raw_file in raw_files:
@@ -2738,31 +2740,9 @@ def _plan_undo_writes(
             raise ValueError("改动记录缺少 page")
         ordered_ops.append(op)
 
-    # Re-inserting consecutive same-page `retire` entries must happen in ascending `prev_line`
-    # order so legacy records (which stored retires ascending) restore original line order.
-    idx_op = 0
-    while idx_op < len(ordered_ops):
-        op = ordered_ops[idx_op]
+    # Replay in strict reverse write order (accurate for all single-batch and multi-batch runs).
+    for op in ordered_ops:
         page = cast(str, op["page"])
-        if op.get("action") == "retire":
-            end_op = idx_op + 1
-            while (
-                end_op < len(ordered_ops)
-                and ordered_ops[end_op].get("action") == "retire"
-                and ordered_ops[end_op].get("page") == page
-            ):
-                end_op += 1
-
-            def _prev_line_key(item: dict[str, object]) -> int:
-                val = item.get("prev_line")
-                return val if isinstance(val, int) and not isinstance(val, bool) else 0
-
-            retire_run = sorted(ordered_ops[idx_op:end_op], key=_prev_line_key)
-            for item in retire_run:
-                working[page] = _revert_entry(load(page), item, page)
-            idx_op = end_op
-            continue
-        idx_op += 1
         if op.get("action") != "split":
             working[page] = _revert_entry(load(page), op, page)
             continue
@@ -2782,6 +2762,41 @@ def _plan_undo_writes(
         if created and versions[sub][0] is not None:
             raise _UndoConflictError(f"{sub} 并非本次新建，无法安全删除。")
         working[sub] = _revert_subpage_split(sub_text, op, sub)
+
+    # Compatibility for legacy records written before `_land_page` stored `applied` in actual
+    # write order: if a non-split page still matches its `after` SHA on disk yet strict reverse
+    # replay does not match `before` SHA, retry with legacy batch ordering (`add` first, then
+    # `replace`/`retire` in ascending `prev_line` order) and accept only if it reproduces `before`.
+    for page, restored in list(working.items()):
+        if restored is None or page in split_parents:
+            continue
+        before_sha, after_sha = versions[page]
+        if (
+            not isinstance(before_sha, str)
+            or text_sha(current[page]) != after_sha
+            or text_sha(restored) == before_sha
+        ):
+            continue
+        page_ops = [op for op in ordered_ops if op["page"] == page]
+        if any(op.get("action") == "split" for op in page_ops):
+            continue
+        adds = [op for op in page_ops if op.get("action") == "add"]
+        line_ops = [op for op in page_ops if op.get("action") != "add"]
+
+        def _prev_line_key(item: dict[str, object]) -> int:
+            val = item.get("prev_line")
+            return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
+        candidate = current[page]
+        try:
+            for item in adds:
+                candidate = _revert_entry(candidate, item, page)
+            for item in sorted(line_ops, key=_prev_line_key):
+                candidate = _revert_entry(candidate, item, page)
+        except _UndoConflictError:
+            continue
+        if text_sha(candidate) == before_sha:
+            working[page] = candidate
 
     if not working:
         if skipped_repo:
