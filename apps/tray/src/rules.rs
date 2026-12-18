@@ -804,6 +804,16 @@ pub fn sync(
     )
 }
 
+/// Memory L0 block state when syncing host rule files.
+#[derive(Clone, Copy)]
+pub enum MemoryL0<'a> {
+    /// Fresh L0 text to write for authorized hosts.
+    Ready(&'a str),
+    /// Current memory root snapshot is unavailable: keep an existing block only if it already
+    /// targets `root`, otherwise remove stale content from a previous root.
+    Unavailable(&'a Path),
+}
+
 /// Sync both the orchestration block and the shared memory L0 block in one pass per file.
 #[allow(clippy::too_many_arguments)]
 pub fn sync_with_memory(
@@ -816,7 +826,7 @@ pub fn sync_with_memory(
     backup: &Backup<'_>,
     hold: bool,
     saved_memory_apps: &Value,
-    l0: Option<&str>,
+    l0: MemoryL0<'_>,
 ) -> Vec<Value> {
     sync_blocks(
         installed,
@@ -835,7 +845,7 @@ pub fn sync_memory(
     connected: &[App],
     home: &Path,
     saved_memory_apps: &Value,
-    l0: Option<&str>,
+    l0: MemoryL0<'_>,
     also: &[PathBuf],
     backup: &Backup<'_>,
 ) -> Vec<Value> {
@@ -850,12 +860,28 @@ pub fn sync_memory(
     )
 }
 
+fn existing_memory_matches_root(path: &Path, root: &Path) -> bool {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(Some((start, end))) = find_memory(&content) else {
+        return false;
+    };
+    let inner = &content[start + MEMORY_START.len()..end - MEMORY_END.len()];
+    let expected = crate::memory::l0::root_header_line(root);
+    inner
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .find(|line| !line.trim().is_empty())
+        .is_some_and(|first| first == expected)
+}
+
 fn sync_blocks(
     installed: &[App],
     connected: &[App],
     home: &Path,
     orch: Option<(&Value, Option<&Value>, bool)>,
-    memory: Option<(&Value, Option<&str>)>,
+    memory: Option<(&Value, MemoryL0<'_>)>,
     also: &[PathBuf],
     backup: &Backup<'_>,
 ) -> Vec<Value> {
@@ -900,13 +926,20 @@ fn sync_blocks(
         } else {
             (orch_text.map_or(BlockOp::Remove, BlockOp::Set), None)
         };
-        // A missing snapshot only protects still-authorized targets. A disconnected or
-        // disabled host must lose its memory block even while the volume is offline.
+        // A missing snapshot only protects still-authorized targets whose existing block already
+        // points to the current root. A disconnected/disabled host or a root switch to an
+        // unreadable folder must never retain stale content from a previous root.
         let mem_op = match memory {
             None => BlockOp::Keep,
             Some(_) if !wanted_mem.contains(path) => BlockOp::Remove,
-            Some((_, None)) => BlockOp::Keep,
-            Some((_, Some(text))) => BlockOp::Set(text.trim()),
+            Some((_, MemoryL0::Unavailable(root))) => {
+                if existing_memory_matches_root(path, root) {
+                    BlockOp::Keep
+                } else {
+                    BlockOp::Remove
+                }
+            }
+            Some((_, MemoryL0::Ready(text))) => BlockOp::Set(text.trim()),
         };
         if let Err(error) = write_blocks(path, home, orch_op, mem_op, backup) {
             failures.push(json!({"path": path, "error": error}));

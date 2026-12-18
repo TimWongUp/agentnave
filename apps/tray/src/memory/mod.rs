@@ -299,6 +299,10 @@ pub(crate) struct Watcher {
     last_sigs: BTreeMap<String, FileSig>,
     /// A history append failed; the baseline was kept so the next poll records the diff again.
     history_pending: bool,
+    /// Any file or directory failed to read on the last scan; retry even if mtimes stay unchanged.
+    unreadable_pending: bool,
+    /// A top-level L0-relevant page was unreadable on the last scan, so L0 refresh was deferred.
+    l0_blocked: bool,
 }
 
 impl Watcher {
@@ -309,6 +313,8 @@ impl Watcher {
             last_root: None,
             last_sigs: BTreeMap::new(),
             history_pending: false,
+            unreadable_pending: false,
+            l0_blocked: false,
         }
     }
 
@@ -349,25 +355,37 @@ impl Watcher {
         let root = effective_root(&self.data_root, &self.home);
         let Some(scan) = history::scan_signatures(&root) else {
             self.last_root = None;
+            self.unreadable_pending = false;
+            self.l0_blocked = false;
             return false;
         };
-        let unchanged = self.last_root.as_ref() == Some(&root) && self.last_sigs == scan.sigs;
-        if unchanged && !self.history_pending && scan.unreadable.is_empty() {
+        let sigs_changed = self.last_root.as_ref() != Some(&root) || self.last_sigs != scan.sigs;
+        if !sigs_changed && !self.history_pending && !self.unreadable_pending {
             return false;
         }
-        self.record_history(root, scan) && !unchanged
+        let had_l0_blocked = self.l0_blocked;
+        if !self.record_history(root, scan) {
+            return false;
+        }
+        !self.l0_blocked && (sigs_changed || had_l0_blocked)
     }
 
     fn record_history(&mut self, root: PathBuf, mut scan: history::Scan) -> bool {
         let Some(saved) = record_history_locked(&self.data_root, &root, &mut scan) else {
             self.last_root = None;
+            self.unreadable_pending = false;
+            self.l0_blocked = false;
             return false;
         };
         self.history_pending = !saved;
-        // Retry unreadable pages even if permissions recover without an mtime change.
-        self.last_root = scan.unreadable.is_empty().then_some(root);
+        self.unreadable_pending = !scan.unreadable.is_empty();
+        self.l0_blocked = scan
+            .unreadable
+            .iter()
+            .any(|rel| !rel.contains('/') && (l0::is_fixed_name(rel) || rel.ends_with(".md")));
+        self.last_root = Some(root);
         self.last_sigs = scan.sigs;
-        self.last_root.is_some()
+        true
     }
 }
 
@@ -400,9 +418,12 @@ fn record_history_locked(data_root: &Path, root: &Path, scan: &mut history::Scan
     if let Some(mut base) = history::load_baseline(data_root)
         && base.root == root_str
     {
-        // A page that grew past the size cap is not reported as removed.
+        // A page that grew past the size cap is not reported as removed. Legacy baselines from
+        // older versions could also hold uppercase `.MD` keys; drop them silently rather than
+        // logging a bogus deletion when tracking is unified to lowercase `.md`.
         let old_count = base.files.len();
-        base.files.retain(|rel, _| !oversized.contains(rel));
+        base.files
+            .retain(|rel, _| rel.ends_with(".md") && !oversized.contains(rel));
         for (rel, text) in &base.files {
             if Path::new(rel)
                 .ancestors()

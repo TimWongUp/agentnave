@@ -2006,7 +2006,7 @@ fn memory_block_syncs_independently_from_orchestration_and_guards_markers() {
         &backup,
         false,
         &saved,
-        Some(l0),
+        MemoryL0::Ready(l0),
     );
     assert!(failures.is_empty(), "{failures:?}");
 
@@ -2027,7 +2027,18 @@ fn memory_block_syncs_independently_from_orchestration_and_guards_markers() {
 
     // Unchanged sync writes nothing (no extra backups).
     backups.borrow_mut().clear();
-    assert!(sync_memory(&installed, connected, h, &saved, Some(l0), &[], &backup).is_empty());
+    assert!(
+        sync_memory(
+            &installed,
+            connected,
+            h,
+            &saved,
+            MemoryL0::Ready(l0),
+            &[],
+            &backup
+        )
+        .is_empty()
+    );
     assert!(backups.borrow().is_empty());
 
     // Turning orchestration off keeps the memory block and user content intact.
@@ -2042,7 +2053,7 @@ fn memory_block_syncs_independently_from_orchestration_and_guards_markers() {
             &backup,
             false,
             &saved,
-            Some(l0),
+            MemoryL0::Ready(l0),
         )
         .is_empty()
     );
@@ -2052,15 +2063,70 @@ fn memory_block_syncs_independently_from_orchestration_and_guards_markers() {
     );
     assert!(!h.join(".zcode/AGENTS.md").exists());
 
-    // An offline volume keeps enabled blocks. Explicitly disabling removes them even offline.
-    assert!(sync_memory(&installed, connected, h, &saved, None, &[], &backup).is_empty());
+    // Same root offline keeps enabled blocks. Switching to a different unreadable root clears
+    // stale content from the old root; explicitly disabling removes blocks even offline.
+    let same_root = Path::new("/tmp/mem");
+    assert!(
+        sync_memory(
+            &installed,
+            connected,
+            h,
+            &saved,
+            MemoryL0::Unavailable(same_root),
+            &[],
+            &backup
+        )
+        .is_empty()
+    );
     assert!(
         std::fs::read_to_string(h.join(".claude/CLAUDE.md"))
             .unwrap()
             .contains(&memory_block(l0))
     );
+    let other_root = Path::new("/tmp/other-mem");
+    assert!(
+        sync_memory(
+            &installed,
+            connected,
+            h,
+            &saved,
+            MemoryL0::Unavailable(other_root),
+            &[],
+            &backup
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.join(".claude/CLAUDE.md")).unwrap(),
+        own
+    );
+    assert!(!h.join(".codex/AGENTS.md").exists());
+    // Restore block before testing offline disable.
+    assert!(
+        sync_memory(
+            &installed,
+            connected,
+            h,
+            &saved,
+            MemoryL0::Ready(l0),
+            &[],
+            &backup
+        )
+        .is_empty()
+    );
     let off = json!({"claude": false, "grok": false, "codex": false, "zcode": false});
-    assert!(sync_memory(&installed, connected, h, &off, None, &[], &backup).is_empty());
+    assert!(
+        sync_memory(
+            &installed,
+            connected,
+            h,
+            &off,
+            MemoryL0::Unavailable(same_root),
+            &[],
+            &backup
+        )
+        .is_empty()
+    );
     assert_eq!(
         std::fs::read_to_string(h.join(".claude/CLAUDE.md")).unwrap(),
         own
@@ -2077,7 +2143,15 @@ fn memory_block_syncs_independently_from_orchestration_and_guards_markers() {
     // Lone/broken memory marker is refused without touching file.
     let broken = format!("mine\n{MEMORY_START}\npartial\n");
     std::fs::write(h.join(".codex/AGENTS.md"), &broken).unwrap();
-    let failures = sync_memory(&installed, connected, h, &saved, Some(l0), &[], &backup);
+    let failures = sync_memory(
+        &installed,
+        connected,
+        h,
+        &saved,
+        MemoryL0::Ready(l0),
+        &[],
+        &backup,
+    );
     assert_eq!(failures.len(), 1);
     assert_eq!(
         std::fs::read_to_string(h.join(".codex/AGENTS.md")).unwrap(),

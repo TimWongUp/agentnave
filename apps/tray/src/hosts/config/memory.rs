@@ -1,6 +1,5 @@
 use super::json::{clean_json, json_fields, json_indent, json_set, line_indent};
 use super::yaml::newline;
-use crate::bots::store::physical_segments;
 use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
 
@@ -28,7 +27,46 @@ fn clean_lexical(path: &Path) -> PathBuf {
 }
 
 fn normalize_path(path: &Path) -> Vec<String> {
-    physical_segments(&std::fs::canonicalize(path).unwrap_or_else(|_| clean_lexical(path)))
+    let mut existing = clean_lexical(path);
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        existing = parent.to_path_buf();
+    }
+    let mut full = std::fs::canonicalize(&existing).unwrap_or(existing);
+    for part in tail.into_iter().rev() {
+        full.push(part);
+    }
+    let mut out = Vec::new();
+    for comp in full.components() {
+        match comp {
+            Component::Prefix(prefix) => {
+                let raw = prefix.as_os_str().to_string_lossy();
+                let stripped = crate::bots::picker::strip_verbatim_prefix(&raw);
+                out.push(stripped.to_lowercase());
+            }
+            Component::RootDir => out.push("/".to_owned()),
+            Component::Normal(part) => {
+                let s = part.to_string_lossy();
+                // On macOS, canonicalizing existing ancestors preserves the volume's actual
+                // case sensitivity (folding on case-insensitive APFS, keeping case distinct on
+                // case-sensitive APFS), so we must not blindly lowercase components.
+                out.push(if cfg!(windows) {
+                    s.to_lowercase()
+                } else {
+                    s.into_owned()
+                });
+            }
+            Component::CurDir | Component::ParentDir => {}
+        }
+    }
+    out
 }
 
 fn same_path(entry: &str, target: &Path, home: &Path) -> bool {
@@ -50,19 +88,32 @@ fn covered_by(target: &Path, entries: &[String], home: &Path) -> bool {
     })
 }
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(all(test, windows))]
 #[test]
 fn path_matching_folds_case_and_normalizes_windows_prefixes() {
-    #[cfg(windows)]
     let (dir, alias) = (r"\\?\C:\AgentNaveTest\Memory", r"C:\AgentNaveTest\memory");
-    #[cfg(target_os = "macos")]
-    let (dir, alias) = ("/tmp/Memory", "/tmp/memory");
     let home = Path::new(dir);
     assert!(same_path(alias, home, home));
     assert!(covered_by(&home.join("child"), &[alias.into()], home));
     assert!(!covered_by(
         &home.with_file_name("memory2"),
         &[alias.into()],
+        home
+    ));
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn path_matching_respects_volume_case_sensitivity_on_macos() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let target = home.join("Nonexistent/Data");
+    let diff_case = home.join("Nonexistent/data");
+    // Unresolved paths are never blindly case-folded, protecting case-sensitive APFS volumes.
+    assert!(!same_path(&diff_case.display().to_string(), &target, home));
+    assert!(!covered_by(
+        &target.join("child"),
+        &[diff_case.display().to_string()],
         home
     ));
 }

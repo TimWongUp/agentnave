@@ -278,6 +278,15 @@ pub(crate) fn relocate(
             ));
         }
     };
+    if old_meta.is_none()
+        && history::load_baseline(data_root)
+            .is_some_and(|b| b.root == old_root.display().to_string() && !b.files.is_empty())
+    {
+        return Err(format!(
+            "当前记忆根 {} 暂时不可访问，请确认目录或磁盘已挂载后再迁移",
+            old_root.display()
+        ));
+    }
     if let Some(ref old_meta) = old_meta {
         if !plain_entry(old_meta) || !old_meta.is_dir() {
             return Err(format!(

@@ -1226,3 +1226,110 @@ fn multi_file_manifest_partial_poll_claims_only_observed_file() {
     assert_eq!(entries[1]["by"], "dream:run-split");
     assert_eq!(entries[1]["file"], "environment.md");
 }
+
+#[test]
+fn unreadable_subpage_does_not_block_top_level_l0_refresh_and_unreadable_ondemand_blocks_l0() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let data = home.join("data");
+    let root = default_root(home);
+    write_file(&root.join("profile.md"), "- [stated] 初始\n");
+    write_file(
+        &root.join("work.md"),
+        "---\ndescription: 工作\n---\n- 条目\n",
+    );
+    fs::create_dir_all(root.join("projects")).unwrap();
+    fs::write(root.join("projects/broken.md"), [0xff]).unwrap();
+
+    let mut watcher = Watcher::new(&data, home);
+    watcher.startup_sync();
+    assert!(l0::try_generate(&root).is_some());
+
+    // Editing a top-level page must still trigger L0 refresh even when a subpage stays unreadable.
+    write_file(&root.join("profile.md"), "- [stated] 已更新\n");
+    assert!(watcher.poll_if_changed());
+    // Without further edits, the unreadable subpage retries history without spamming L0 refreshes.
+    assert!(!watcher.poll_if_changed());
+
+    // An unreadable top-level on-demand page must make `try_generate` return None rather than
+    // silently dropping that page from host L0 indexes.
+    fs::write(root.join("work.md"), [0xff]).unwrap();
+    assert!(l0::try_generate(&root).is_none());
+    assert!(!watcher.poll_if_changed());
+    // Recovering readability of the top-level page triggers L0 refresh again.
+    write_file(
+        &root.join("work.md"),
+        "---\ndescription: 工作\n---\n- 条目\n",
+    );
+    assert!(l0::try_generate(&root).is_some());
+    assert!(watcher.poll_if_changed());
+}
+
+#[test]
+fn legacy_uppercase_md_baseline_entry_is_dropped_without_logging_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let data = home.join("data");
+    let root = default_root(home);
+    write_file(&root.join("profile.md"), "- [stated] 保留\n");
+    write_file(&root.join("Notes.MD"), "- 大写扩展名\n");
+    let mut files = BTreeMap::new();
+    files.insert("profile.md".to_owned(), "- [stated] 保留\n".to_owned());
+    files.insert("Notes.MD".to_owned(), "- 大写扩展名\n".to_owned());
+    history::save_baseline(
+        &data,
+        &Baseline {
+            root: root.display().to_string(),
+            files,
+            claimed_manifests: BTreeMap::new(),
+        },
+    )
+    .unwrap();
+
+    let mut watcher = Watcher::new(&data, home);
+    watcher.startup_sync();
+    assert!(
+        !data
+            .join(history::HISTORY_DIR)
+            .join(history::GENERAL_LOG)
+            .exists()
+    );
+    let after = history::load_baseline(&data).unwrap();
+    assert!(after.files.contains_key("profile.md"));
+    assert!(!after.files.contains_key("Notes.MD"));
+}
+
+#[test]
+fn relocate_refuses_missing_old_root_when_baseline_has_tracked_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let data = dir.path().join("data");
+    let old_root = dir.path().join("unmounted-drive");
+    let target = dir.path().join("target");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&target).unwrap();
+    write_file(
+        &data.join("settings.json"),
+        &serde_json::to_string(&json!({
+            "version": 1,
+            "memory": { "root": old_root.to_string_lossy() }
+        }))
+        .unwrap(),
+    );
+    let mut files = BTreeMap::new();
+    files.insert("profile.md".to_owned(), "- [stated] 内容\n".to_owned());
+    history::save_baseline(
+        &data,
+        &Baseline {
+            root: old_root.display().to_string(),
+            files,
+            claimed_manifests: BTreeMap::new(),
+        },
+    )
+    .unwrap();
+
+    let err = relocate::relocate(&data, &home, &target.to_string_lossy()).unwrap_err();
+    assert!(err.contains("暂时不可访问"), "{err}");
+    assert_eq!(effective_root(&data, &home), old_root);
+}

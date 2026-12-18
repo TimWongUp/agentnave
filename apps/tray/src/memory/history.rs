@@ -125,7 +125,9 @@ pub(crate) fn read_contents(root: &Path, scan: &mut Scan) -> Option<Contents> {
             oversized.insert(rel.clone());
             continue;
         }
-        let full = root.join(rel);
+        let full = rel
+            .split('/')
+            .fold(root.to_path_buf(), |path, seg| path.join(seg));
         if plain_file(&full)
             && let Ok(text) = fs::read_to_string(&full)
         {
