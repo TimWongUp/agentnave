@@ -502,6 +502,7 @@ def test_run_record_manifest_and_journal_shapes(tmp_path: Path, data: Path, memo
         "run_id",
         "scope",
         "bot",
+        "memory_root",
         "day",
         "at",
         "status",
@@ -2002,7 +2003,12 @@ def test_pending_root_and_per_page_checkpoint(
     other = tmp_path / "other"
     other.mkdir()
     (other / names[0]).write_bytes(b"other")
-    _run(_plan(data, other, []))
+    assert not has_pending_work(data, [], WINDOW, now=WHEN, memory_root=other)
+    assert not _plan(data, other, []).ready
+    other_src = _session(
+        tmp_path, "other_root", [_event("user", "其他目录聊聊", "2026-12-14T02:00:00Z")]
+    )
+    _run(_plan(data, other, [_source(other_src)]), _reply(["S1"], []))
     assert (other / names[0]).read_bytes() == b"other"
     assert len(read_state(data)["pending_ops"]) == 2
 
@@ -2059,3 +2065,84 @@ def test_split_and_add_same_page_explicit_conflict(
     assert "同批" in _run_record(data, result)["unapplied"][0]["reject_reason"]
     assert not (memory / "work/details.md").exists()
     assert target.read_bytes().endswith("\r\n- 新事实 [2026-12-14]".encode())
+
+
+def test_resident_subjective_evidence_and_split_exemption(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    src = _session(
+        tmp_path,
+        "resident_subj",
+        [
+            _event("user", "你好", "2026-12-14T01:00:00Z"),
+            _event("assistant", "推断偏好", "2026-12-14T01:00:10Z"),
+        ],
+    )
+    (memory / "taste.md").write_bytes(("- 喜欢咖啡\n" + "甲" * 5100).encode())
+    split_taste: dict[str, object] = {
+        "action": "split",
+        "page": "taste.md",
+        "subpage": "taste/drinks.md",
+        "description": "饮品",
+        "lines": [{"line": 1, "old_text": "- 喜欢咖啡"}],
+        "refs": ["S1#2"],
+    }
+    ops = [
+        _add("profile.md", "推断身份", ["S1#2"]),
+        _add("preferences.md", "推断偏好", ["S1#2"]),
+        split_taste,
+    ]
+    result = _run(_plan(data, memory, [_source(src)]), _reply(["S1"], ops))
+    rec = _run_record(data, result)
+    assert len(rec["unapplied"]) == 2
+    assert all("用户本人" in row["reject_reason"] for row in rec["unapplied"])
+    assert (memory / "taste/drinks.md").exists()
+
+
+def test_adopt_proposal_rejects_other_memory_root(tmp_path: Path, data: Path, memory: Path) -> None:
+    from agentnave.general_dream import adopt_proposal
+
+    (memory / "preferences.md").unlink()
+    result = _run(
+        _plan(data, memory, [_source(_one_session(tmp_path))]),
+        _reply(["S1"], [_add("preferences.md", "喜欢简洁", ["S1#1"])]),
+    )
+    assert result.run_id is not None
+    other = tmp_path / "other_adopt"
+    other.mkdir()
+    outcome = adopt_proposal(
+        data_root=data, memory_root=other, run_id=result.run_id, proposal_index=0
+    )
+    assert outcome["status"] == "conflict"
+    assert not (other / "preferences.md").exists()
+
+
+def test_rejected_pending_op_flushed_even_when_sibling_defers(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agentnave.general_dream as gd
+
+    plan = _plan(data, memory, [_source(_one_session(tmp_path))])
+    build_batch_prompt(plan, 0)
+    (memory / "work.md").write_bytes(b"edited\n")
+    settle_batch(plan, 0, _reply(["S1"], [_add("work.md", "合法追加", ["S1#1"])]))
+    assert finish(plan, now=WHEN).status == "conflict"
+    state_path = data / "dreams" / "general-state.json"
+    raw_state = json.loads(state_path.read_text("utf-8"))
+    bad = dict(raw_state["pending_ops"][0])
+    bad["memory_root"] = ""
+    raw_state["pending_ops"].insert(0, bad)
+    state_path.write_text(json.dumps(raw_state, ensure_ascii=False), encoding="utf-8")
+
+    prewrite = gd.write_landed_manifest
+
+    def concurrent_edit(*args: Any, **kwargs: Any) -> Path:
+        path = prewrite(*args, **kwargs)
+        (memory / "work.md").write_bytes(b"concurrent\n")
+        return path
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gd, "write_landed_manifest", concurrent_edit)
+        assert _run(_plan(data, memory, [])).status == "conflict"
+    remaining = read_state(data)["pending_ops"]
+    assert len(remaining) == 1 and remaining[0]["new_text"] == "- 合法追加 [2026-12-14]"

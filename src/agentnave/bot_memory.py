@@ -33,6 +33,7 @@ from agentnave.members import data_root as app_data_root
 from agentnave.memory import record_change
 from agentnave.memory_md import (
     is_page_disabled,
+    is_resident_page,
     strip_frontmatter,
 )
 from agentnave.memory_md import (
@@ -487,10 +488,18 @@ def save_profile(
 if sys.platform != "win32":
 
     def _open_recall_file(root: Path, path: str, flags: int) -> int:
-        """Walk only below the validated physical root, pinning every directory."""
-        *parents, leaf = Path(path).relative_to(root).parts
+        """Pin every directory from the filesystem anchor to `leaf` on the resolved physical path.
+
+        Because `root` is already resolved (so OS aliases like macOS `/var` -> `/private/var` are
+        expanded) and validated by `ensure_safe_memory_root`, walking from `/` with `O_NOFOLLOW`
+        does not trip over OS aliases while still blocking any symlink swap on an ancestor of
+        `root` between validation and open.
+        """
+        target = Path(path)
+        target.relative_to(root)
+        anchor, *parents, leaf = target.parts
         directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        directory = os.open(root, directory_flags)
+        directory = os.open(anchor, directory_flags)
         try:
             for part in parents:
                 child = os.open(part, directory_flags, dir_fd=directory)
@@ -540,7 +549,9 @@ def _general_files(root: Path) -> Iterator[tuple[Path, str]]:
             if name.startswith(".") or not name.endswith(".md"):
                 continue
             body = recall_text(root, path)
-            if here == root and (body is None or is_page_disabled(body)):
+            if here == root and (
+                body is None or (not is_resident_page(name) and is_page_disabled(body))
+            ):
                 disabled.add(path.stem.casefold())
             elif body:
                 yield path, body

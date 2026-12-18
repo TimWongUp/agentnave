@@ -58,17 +58,18 @@ def description_line(description: str) -> str:
 _EXPLICIT_SECRET = re.compile(
     r"(?:password|passwd|api[_-]?key|access[_-]?token|secret|密码|口令|验证码)[\"']?\s*[:=：]\s*"
     r"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;]+)"
-    r"|(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{8,}|AKIA[0-9A-Z]{16}"
-    r"|xox[abprs]-[a-z0-9-]{10,}|Bearer\s+[a-z0-9._~+/=-]+"
+    r"|(?<![A-Za-z0-9_-])(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{8,}|\bAKIA[0-9A-Z]{16}\b"
+    r"|(?<![A-Za-z0-9_-])xox[abprs]-[a-z0-9-]{10,}|\bBearer\s+[a-z0-9._~+/=-]{8,}"
     r"|eyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+",
     re.I,
 )
 _CARD = re.compile(
     r"(?P<sha>(?<![a-fA-F0-9])[a-fA-F0-9]{40}(?![a-fA-F0-9]))|(?<!\d)(?:[0-9][ -]?){12,18}[0-9](?!\d)"
 )
-_OPAQUE = re.compile(r"[A-Fa-f0-9]{41,}|[A-Za-z0-9_+-]{48,}={0,2}")
-# Base64 can itself contain '/'. Inspect slash-bearing tokens separately from paths.
-_BASE64 = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+][A-Za-z0-9+/]{47,}={0,2}")
+_OPAQUE = re.compile(
+    r"(?<![A-Za-z0-9_/-])[A-Fa-f0-9]{41,}(?![A-Za-z0-9_/-])"
+    r"|(?<![A-Za-z0-9_+/-])[A-Za-z0-9+/]{48,}={0,2}(?![A-Za-z0-9_+/-])"
+)
 
 
 def _luhn(card: str) -> bool:
@@ -77,11 +78,40 @@ def _luhn(card: str) -> bool:
     return sum(digit - 9 if digit > 9 else digit for digit in doubled) % 10 == 0
 
 
-def _mask_opaque(match: re.Match[str]) -> str:
+def _is_high_entropy_segment(part: str) -> bool:
+    return (
+        len(part) >= 10
+        and any(c.isascii() and c.isupper() for c in part)
+        and any(c.isascii() and c.islower() for c in part)
+        and any(c.isascii() and c.isdigit() for c in part)
+    )
+
+
+def _is_likely_path(text: str, start: int, end: int, token: str) -> bool:
+    if "/" not in token or "+" in token or token.endswith("="):
+        return False
+    has_path_context = (
+        token.startswith("/")
+        or (start >= 1 and text[start - 1] == "/")
+        or (
+            start >= 2
+            and text[start - 2].isascii()
+            and text[start - 2].isalpha()
+            and text[start - 1] == ":"
+        )
+        or (end < len(text) and text[end] in "./-_")
+    )
+    if not has_path_context:
+        return False
+    parts = [part for part in token.split("/") if part]
+    if len(parts) < 2:
+        return False
+    return not any(len(part) >= 24 or _is_high_entropy_segment(part) for part in parts)
+
+
+def _mask_opaque(text: str, match: re.Match[str]) -> str:
     token = match[0]
-    if "/" in token and not (
-        token.endswith("=") or "+" in token or any(len(part) >= 24 for part in token.split("/"))
-    ):
+    if _is_likely_path(text, match.start(), match.end(), token):
         return token
     return MASK if len(set(token)) >= 10 or re.fullmatch(r"[a-fA-F0-9]+", token) else token
 
@@ -89,7 +119,7 @@ def _mask_opaque(match: re.Match[str]) -> str:
 def sanitize_memory_text(text: str) -> tuple[str, bool]:
     """Keep native environment/ephemeral secret masking and add memory-specific checks."""
     cleaned = _EXPLICIT_SECRET.sub(MASK, mask_secrets(text))
-    cleaned = _OPAQUE.sub(_mask_opaque, _BASE64.sub(_mask_opaque, cleaned))
+    cleaned = _OPAQUE.sub(lambda match: _mask_opaque(cleaned, match), cleaned)
     cleaned = _CARD.sub(
         lambda match: MASK if not match["sha"] and _luhn(match[0]) else match[0], cleaned
     )

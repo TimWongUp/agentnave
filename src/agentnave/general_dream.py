@@ -448,7 +448,7 @@ def _markdown_files(directory: Path, *, strict: bool = False) -> list[Path]:
     return [
         path
         for path in entries
-        if (path.name.endswith(".md") or is_resident_page(path.name))
+        if path.name.endswith(".md")
         and not path.name.startswith(".")
         and not path.is_symlink()
         and path.is_file()
@@ -676,14 +676,20 @@ def has_pending_work(
     window_start: datetime,
     *,
     now: datetime | None = None,
+    memory_root: Path | None = None,
 ) -> bool:
     """Read-only: whether a general dream run would find a real delta, fresh baselines, pending
-    proposals, or an unpersisted v1->v2 state migration."""
+    proposals for the active memory root, or an unpersisted v1->v2 state migration."""
     _refuse_preview()
     if _state_is_v1(data_root):
         return True
     state = read_state(data_root, now=now)
-    if state["pending_ops"]:
+    pending = (
+        _active_pending(state["pending_ops"], memory_root.absolute())
+        if memory_root is not None
+        else state["pending_ops"]
+    )
+    if pending:
         return True
     ready, _skipped, baselines = _slice_sources(parse_sources(sources), state, window_start)
     return bool(ready or baselines)
@@ -764,7 +770,11 @@ def prepare(
         repo_lessons=repo_lessons,
     )
     needs_v1_persist = _state_is_v1(data_root)
-    if not parsed and not needs_v1_persist and not read_state(data_root, now=when)["pending_ops"]:
+    if (
+        not parsed
+        and not needs_v1_persist
+        and not _active_pending(read_state(data_root, now=when)["pending_ops"], root)
+    ):
         plan.summary = f"通用记忆 {day}：没有新的来源，不运行也不记日记。"
         return plan
     handle = _acquire(data_root)
@@ -784,7 +794,7 @@ def prepare(
         plan.batches = _pack(ready, state, batch_chars)
         if baselines or needs_v1_persist:
             _write_state(data_root, state, when)
-        if not plan.batches and not state["pending_ops"]:
+        if not plan.batches and not _active_pending(state["pending_ops"], root):
             _release(handle)
             note = f"；跳过 {len(skipped)} 个无法切增量的来源" if skipped else ""
             plan.summary = f"通用记忆 {day}：没有新增消息，不运行也不记日记{note}。"
@@ -1232,7 +1242,12 @@ class _Checker:
             page = candidates[0] if candidates else page.lower()
         if page not in self.pages and not (action == "add" and is_resident_page(page)):
             return None, _raw_record(raw, "页面不存在（做梦不新建页）")
-        subjective = _top_page(page).lower() in ("taste.md", "people.md")
+        subjective = action != "split" and _top_page(page).lower() in (
+            "profile.md",
+            "preferences.md",
+            "taste.md",
+            "people.md",
+        )
         if (
             problem := self.refs_problem(refs, subjective or (stated and action != "split"))
         ) is not None:
@@ -1577,6 +1592,25 @@ def _land_page(
 
 def _root_key(root: Path) -> str:
     return os.path.normcase(str(root.resolve()))
+
+
+def _same_root(saved_key: str, current_root: Path) -> bool:
+    if not saved_key:
+        return False
+    if saved_key == _root_key(current_root):
+        return True
+    try:
+        return os.path.samefile(saved_key, current_root)
+    except OSError:
+        return False
+
+
+def _active_pending(pending: Sequence[PendingOp], current_root: Path) -> list[PendingOp]:
+    return [
+        item
+        for item in pending
+        if item["memory_root"] == "" or _same_root(item["memory_root"], current_root)
+    ]
 
 
 def _pending_of(plan: DreamPlan, op: _Op) -> PendingOp:
@@ -2052,17 +2086,22 @@ def apply_pending_ops(plan: DreamPlan) -> None:
     pending = plan.store["pending_ops"]
     if not pending:
         return
-    root_key = _root_key(plan.memory_root)
-    active = [item for item in pending if item["memory_root"] in ("", root_key)]
-    if len(active) != len(pending):
+    active_indices = [
+        idx
+        for idx, item in enumerate(pending)
+        if item["memory_root"] == "" or _same_root(item["memory_root"], plan.memory_root)
+    ]
+    if len(active_indices) != len(pending):
         plan.alerts.append("已保留其他记忆根的待补写提议，未跨目录写入。")
-    if not active:
+    if not active_indices:
         return
     pages = _read_pages(plan.memory_root, strict=True)
-    by_page: dict[str, list[_Op]] = {item["page"]: [] for item in active}
+    by_page: dict[str, list[tuple[int, _Op]]] = {}
+    rejected_indices: set[int] = set()
     targeted: set[tuple[str, int]] = set()
     added_contents: set[tuple[str, str]] = set()
-    for item in active:
+    for idx in active_indices:
+        item = pending[idx]
         resolved = _resolve_pending(plan, item, pages)
         if not isinstance(resolved, str):
             if resolved.action == "add":
@@ -2098,21 +2137,28 @@ def apply_pending_ops(plan: DreamPlan) -> None:
                     "reject_reason": f"补写上次的提议：{resolved}",
                 }
             )
+            rejected_indices.add(idx)
         else:
-            by_page[resolved.page].append(resolved)
-    for page, ops in by_page.items():
-        if ops and _page_disabled_on_disk(plan.memory_root, page):
+            by_page.setdefault(resolved.page, []).append((idx, resolved))
+    done_indices: set[int] = set(rejected_indices)
+    if rejected_indices:
+        plan.store["pending_ops"] = [
+            item for idx, item in enumerate(pending) if idx not in done_indices
+        ]
+        _write_state(plan.data_root, plan.store, plan.started)
+    for page, entries in by_page.items():
+        ops = [op for _, op in entries]
+        if _page_disabled_on_disk(plan.memory_root, page):
             for op in ops:
                 plan.unapplied.append(
                     _record(op, adoptable=False, reject_reason="补写上次的提议：所属页面已停用")
                 )
-        elif ops and not _land_page(plan, page, pages[page], ops, pending=True):
+        elif not _land_page(plan, page, pages[page], ops, pending=True):
             plan.deferred += len(ops)
             continue
-        pending[:] = [
-            item
-            for item in pending
-            if item["page"] != page or item["memory_root"] not in ("", root_key)
+        done_indices.update(idx for idx, _ in entries)
+        plan.store["pending_ops"] = [
+            item for idx, item in enumerate(pending) if idx not in done_indices
         ]
         _write_state(plan.data_root, plan.store, plan.started)
 
@@ -2202,6 +2248,7 @@ def _run_record(plan: DreamPlan, status: RunStatus, summary: str, at: str) -> di
         "run_id": plan.run_id,
         "scope": GENERAL_SCOPE,
         "bot": None,
+        "memory_root": _root_key(plan.memory_root),
         "day": plan.day,
         "at": at,
         "status": status,
@@ -2303,6 +2350,12 @@ def adopt_proposal(
         record = read_run_record(data_root, run_id)
         if record.get("scope") != GENERAL_SCOPE or record.get("bot") is not None:
             raise ValueError("该运行记录不是通用记忆整理记录")
+        record_root = record.get("memory_root")
+        if isinstance(record_root, str) and record_root and not _same_root(record_root, root):
+            return {
+                "status": "conflict",
+                "summary": "该提议属于其他记忆目录，无法在当前记忆目录采纳。",
+            }
         raw_unapplied = record.get("unapplied")
         if not isinstance(raw_unapplied, list):
             raise ValueError(f"提议索引越界：{proposal_index}")
@@ -2326,12 +2379,19 @@ def adopt_proposal(
         if action not in ("add", "replace", "retire"):
             raise ValueError(f"不支持的提议动作：{action!r}")
 
-        candidates = _resident_candidates([path.name for path in root.iterdir()], page)
+        candidates = _resident_candidates(
+            [path.name for path in root.iterdir() if path.name.endswith(".md")], page
+        )
         if len(candidates) > 1:
             return {"status": "conflict", "summary": f"常驻页 {page} 存在大小写歧义，未采纳。"}
         page = candidates[0] if candidates else page.lower()
         target = root / page
-        creating = not candidates and action == "add"
+        creating = (
+            not candidates
+            and action == "add"
+            and isinstance(record_root, str)
+            and bool(record_root)
+        )
         current = "" if creating else _read_page(target)
         if current is None:
             return {"status": "conflict", "summary": f"常驻页 {page} 不存在或无法读取。"}

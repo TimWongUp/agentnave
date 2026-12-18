@@ -62,6 +62,7 @@ def test_line_endings(eol: str, suffix: bool) -> None:
         "Az19gh73QW56dlPXyb98Z1svBmJNKp382FRtbT00qaA5zH20",
         "/Users/tim/sk-12345678901234567890",
         "Az19gh73QW56dlPXyb98Z1sv/BmJNKp382FRtbT00qaA5zH20",
+        "Az19gh73QW56dlPX/yb98Z1svBmJNKp38/2FRtbT00qaA5zH",
     ],
 )
 def test_credentials_blocked(secret: str) -> None:
@@ -75,6 +76,13 @@ def test_credentials_blocked(secret: str) -> None:
         "D:/Users/tim/Code/agentnave/src/agentnave/verylongfilename",
         "commit " + "a123456789" * 4,
         "a4111111111111111b" + "c" * 22,
+        "处理 task-notification 后台消息",
+        "flask-sqlalchemy",
+        "/Users/tim/Code/task-scheduler",
+        "API 使用 Bearer auth 鉴权",
+        "test_general_dream_pending_ops_bound_to_memory_root",
+        "docs/adr/0154-incremental-auditable-dreaming-specification.md",
+        "feat/very-long-branch-name-for-memory-contract-unification",
     ],
 )
 def test_paths_and_git_sha_allowed(safe: str) -> None:

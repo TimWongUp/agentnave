@@ -512,3 +512,27 @@ def test_recall_via_system_alias(tmp_path: Path) -> None:
     _write(real / "bot", "methods.md", "- Rust method [2026-01-01]")
     for scoped, count in [(False, 2), (True, 3)]:
         assert len(recall_memories(alias / "bot", alias / "memory", "Rust", scoped=scoped)) == count
+
+
+def test_recall_resident_page_ignores_disabled_frontmatter(bot: BotConfig, tmp_path: Path) -> None:
+    root = tmp_path / "general"
+    _write(root, "profile.md", "---\ndisabled: true\n---\n- [stated] Rust 身份 [2026-12-12]\n")
+    _write(root, "work.md", "---\ndisabled: true\n---\n- Rust 工作 [2026-12-12]\n")
+    results = recall_memories(bot.local_dir(), root, "Rust")
+    assert [r["text"] for r in results] == ["Rust 身份"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX O_NOFOLLOW ancestor check")
+def test_open_recall_file_blocks_swapped_root_ancestor(tmp_path: Path) -> None:
+    from agentnave.bot_memory import recall_text
+
+    parent = tmp_path / "parent"
+    root = parent / "memory"
+    outside = tmp_path / "outside"
+    _write(root, "work.md", "- safe\n")
+    _write(outside / "memory", "work.md", "- external\n")
+    resolved_root = root.resolve()
+    target = resolved_root / "work.md"
+    parent.rename(tmp_path / "parent_bak")
+    parent.symlink_to(outside, target_is_directory=True)
+    assert recall_text(resolved_root, target) is None
