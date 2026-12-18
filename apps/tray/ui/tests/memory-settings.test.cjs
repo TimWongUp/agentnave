@@ -485,10 +485,13 @@ test("memory-dream shows only auto toggle, model controls, last change summary +
   });
   await harness.context.window.AgentNaveMemoryDream.load();
 
-  // No time input, no prefilter toggle, no per-item task-progress noise rows.
+  // No time input, no prefilter toggle, no per-item task-progress noise rows; the only other
+  // switch is the project-lessons one in its own block.
   assert.equal(harness.byClass("dream-time").length, 0);
   assert.equal(harness.byClass("dream-item").length, 0);
-  assert.equal(harness.toggles().length, 1);
+  const checkboxes = (node) => node.findAll((n) => n.tagName === "INPUT" && n.attrs.type === "checkbox");
+  assert.equal(checkboxes(harness.byClass("dream-main-card")[0]).length, 1);
+  assert.equal(checkboxes(harness.byClass("dream-lessons")[0]).length, 1);
 
   // Last actual change summary stays intact (only changed items, using specialist display name) while error stays visible.
   assert.match(harness.byClass("dream-last")[0].textContent, /2026-12-13 · 通用记忆：work\.md \+2\/-0；视频制作师：新增方法 1 条/);
@@ -1241,6 +1244,14 @@ test("memory-dream formats general memory summary concisely without repeating ti
   const h3 = createDreamHarness({ state: makeGeneral("通用记忆：自定义摘要说明"), lang: "zh" });
   await h3.context.window.AgentNaveMemoryDream.load();
   assert.equal(h3.byClass("dream-last")[0].textContent, "2026-12-14 · 通用记忆：自定义摘要说明");
+
+  // 4. A run that only wrote repo lessons is no general change: nothing leaks into the main row.
+  const h4 = createDreamHarness({ state: makeGeneral("通用记忆 2026-12-14：1 个来源，repo:demo-app/docs/lessons.md +1/-0。"), lang: "zh" });
+  await h4.context.window.AgentNaveMemoryDream.load();
+  assert.equal(h4.byClass("dream-last")[0].textContent, "暂无整理变化");
+  const h4mixed = createDreamHarness({ state: makeGeneral("通用记忆 2026-12-14：1 个来源，work.md +1/-0；repo:demo-app/docs/lessons.md +2/-0。"), lang: "zh" });
+  await h4mixed.context.window.AgentNaveMemoryDream.load();
+  assert.equal(h4mixed.byClass("dream-last")[0].textContent, "2026-12-14 · 通用记忆：新增 1 条");
 });
 
 test("memory-dream aligns with backend member_policy: filters disabled CLIs, legacy scene pools and narrowed efforts, while keeping broken picks turn-off-able and repairable", async () => {
@@ -2273,80 +2284,141 @@ test("memory-settings returns focus to a page switch after saving and to Delete 
   assert.deepEqual(focused, ["page/taste.md/keep", "page/taste.md/remove"]);
 });
 
-test("memory-dream renders repo lessons with readable labels and hides memory-only open/delete/undo buttons", async () => {
-  const root = h("div"), notice = h("div"), pane = h("section");
+test("memory-dream keeps repo lessons in a folded block of their own, off the general activity, counts and filters", async () => {
   const nowIso = new Date().toISOString();
-  const payload = {
-    schedule: { version: 1, enabled: false, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
-    running: false,
-    last: null,
-    last_effective: null,
-    runs: [
+  const lessonRun = {
+    run_id: "run-repo-only",
+    scope: "general",
+    bot: null,
+    day: nowIso.slice(0, 10),
+    at: nowIso,
+    status: "completed",
+    summary: "通用记忆：1 个来源，repo:demo-app/docs/lessons.md +1/-0。",
+    sources: [],
+    digests: [],
+    applied: [
       {
-        run_id: "run-repo-only",
-        scope: "general",
-        bot: null,
-        day: nowIso.slice(0, 10),
-        at: nowIso,
-        status: "completed",
-        summary: "通用记忆：1 个来源，repo:demo-app/docs/lessons.md +1/-0。",
-        sources: [],
-        digests: [{ source: "S1", summary: "排查 demo-app 缓存问题" }],
-        applied: [
-          {
-            page: "repo:demo-app/docs/lessons.md",
-            action: "replace",
-            kind: "lesson",
-            old_text: "- 旧行原文 [2026-12-01]",
-            new_text: "- 现象：构建命中旧缓存；原因：未清 dist；避免方法：构建前清 dist；适用范围：demo-app [2026-12-17]",
-            reason: "补记仓库踩坑经验",
-            refs: ["S1#1"],
-            stated: false,
-          },
-        ],
-        unapplied: [],
-        files: [{ file: "repo:demo-app/docs/lessons.md", before: null, after: "abc" }],
-        undone: false,
+        page: "repo:demo-app/docs/lessons.md",
+        action: "replace",
+        kind: "lesson",
+        old_text: "- 旧行原文 [2026-12-01]",
+        new_text: "- 现象：构建命中旧缓存；原因：未清 dist；避免方法：构建前清 dist；适用范围：demo-app [2026-12-17]",
+        reason: "补记仓库踩坑经验",
+        refs: ["S1#1"],
+        stated: false,
       },
     ],
-    seats: [],
-    names: {},
-    error: null,
+    unapplied: [
+      { page: "R1", action: "add", kind: "lesson", new_text: "未开启时模型仍给的经验", reason: "", refs: ["S1#1"], stated: false, adoptable: false, reject_reason: "未开启补写项目踩坑经验" },
+    ],
+    files: [{ file: "repo:demo-app/docs/lessons.md", before: null, after: "abc" }],
+    undone: false,
   };
-  const context = vm.createContext({
-    AN: {
-      h,
-      $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
-      L: (zh) => zh,
-      settings: { PROVIDERS: ["codex"], PROVIDER_NAMES: { codex: "Codex" }, detected: { codex: { installed: true, models: [{ id: "gpt-5.4" }] } }, getAllModelIds: () => ["gpt-5.4"], hasModel: (_p, list, id) => list.includes(id), accounts: [], clean: [] },
-      load: async () => structuredClone(payload),
-      post: async () => structuredClone(payload),
+  const mixedRun = {
+    run_id: "run-mixed",
+    scope: "general",
+    bot: null,
+    day: nowIso.slice(0, 10),
+    at: nowIso,
+    status: "completed",
+    summary: "通用记忆：1 个来源，work.md +1/-0；repo:demo-app/docs/lessons.md +2/-0。",
+    sources: [],
+    digests: [],
+    applied: [
+      { page: "work.md", action: "add", kind: "fact", new_text: "- 在做 demo-app [2026-12-17]", reason: "", refs: ["S1#1"], stated: false },
+      { page: "repo:demo-app/docs/lessons.md", action: "add", kind: "lesson", new_text: "- 另一条踩坑 [2026-12-17]", reason: "", refs: ["S1#1"], stated: false },
+    ],
+    unapplied: [
+      { page: "profile.md", action: "add", kind: "fact", new_text: "- 待采纳的档案 [2026-12-17]", reason: "", refs: ["S1#1"], stated: true, adoptable: true },
+    ],
+    files: [],
+    undone: false,
+  };
+  const harness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: false, seat: null, provider: null, account: null, model: null, effort: null },
+      running: false,
+      last: null,
+      last_effective: null,
+      runs: [mixedRun, lessonRun],
+      seats: [],
+      names: {},
+      error: null,
     },
-    document: { hidden: false, activeElement: null, addEventListener() {} },
-    addEventListener() {},
-    setTimeout() { return 1; },
-    clearTimeout() {},
-    window: {},
   });
-  vm.runInContext(readFileSync(`${__dirname}/../memory-dream.js`, "utf8"), context);
-  await context.window.AgentNaveMemoryDream.load();
-
-  const byClass = (cls) => root.findAll((el) => (el.className || "").split(/\s+/).includes(cls));
+  await harness.context.window.AgentNaveMemoryDream.load();
+  const { byClass } = harness;
   const within = (node, cls) => node.findAll((el) => (el.className || "").split(/\s+/).includes(cls));
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
 
+  // The pending proposal stays in its own unfolded card on top.
+  const pending = byClass("dream-pending-box")[0];
+  assert.ok(pending);
+  assert.notEqual(pending.tagName, "DETAILS");
+  assert.match(textOf(pending), /待采纳的档案/);
+
+  // Lessons: a closed <details> under the main card, with the switch (off) and every lesson row.
+  const fold = byClass("dream-lessons")[0];
+  assert.equal(fold.tagName, "DETAILS");
+  assert.equal(fold.open, false);
+  assert.ok(harness.root.children.indexOf(byClass("dream-main-card")[0]) < harness.root.children.indexOf(byClass("dream-lessons-slot")[0]));
+  assert.match(textOf(fold.children[0]), /项目踩坑经验\s+3/);
+  const lessonToggle = fold.findAll((n) => n.tagName === "INPUT")[0];
+  assert.equal(lessonToggle.checked, false);
+  const pages = within(fold, "dream-change-page").map((n) => n.textContent);
+  assert.deepEqual(pages, ["demo-app · 踩坑经验", "demo-app · 踩坑经验", "R1"]);
+  assert.equal(within(fold, "dream-change-page")[0].attrs.title, "repo:demo-app/docs/lessons.md");
+  assert.equal(within(fold, "dream-open-btn").length, 0);
+  assert.equal(within(fold, "dream-delete-btn").length, 0);
+  assert.ok(within(fold, "dream-text-old").some((n) => n.textContent === "旧行原文"));
+  assert.ok(within(fold, "dream-reject-reason").some((n) => n.textContent === "未开启补写项目踩坑经验"));
+
+  // Recent: only the general memory; the summary counts it alone.
   const recentBox = byClass("dream-recent-box")[0];
-  assert.ok(recentBox);
-  assert.equal(within(recentBox, "dream-change-page")[0].textContent, "demo-app · 踩坑经验");
-  assert.equal(within(recentBox, "dream-change-page")[0].attrs.title, "repo:demo-app/docs/lessons.md");
-  assert.equal(within(recentBox, "dream-open-btn").length, 0);
-  assert.equal(within(recentBox, "dream-delete-btn").length, 0);
-  assert.equal(within(recentBox, "dream-text-old")[0].textContent, "旧行原文");
+  assert.deepEqual(within(recentBox, "dream-text-new").map((n) => n.textContent), ["在做 demo-app"]);
+  assert.match(byClass("dream-last")[0].textContent, /通用记忆：新增 1 条$/);
 
+  // All records: the lesson-only run disappears, the mixed one keeps its memory row only, and the
+  // filter offers no repository page.
   byClass("dream-records-btn")[0].listeners.click[0]();
-  const entry = byClass("dream-record-entry")[0];
-  assert.equal(within(entry, "dream-change-page")[0].textContent, "demo-app · 踩坑经验");
-  assert.equal(within(entry, "dream-open-btn").length, 0);
-  assert.equal(within(entry, "dream-delete-btn").length, 0);
-  assert.equal(within(entry, "dream-undo-btn").length, 0);
-  assert.equal(within(entry, "dream-text-old")[0].textContent, "旧行原文");
+  const entries = byClass("dream-record-entry");
+  assert.equal(entries.length, 1);
+  assert.doesNotMatch(textOf(entries[0]), /踩坑|未开启/);
+  assert.equal(within(entries[0], "dream-undo-btn").length, 1);
+  const filterValues = byClass("dream-filter")[0].children.map((o) => o.attrs.value);
+  assert.ok(filterValues.every((v) => !v.startsWith("repo:") && v !== "R1"), filterValues.join(","));
+
+  // Opening the fold survives a redraw; the switch saves only `repo_lessons` on top of the schedule.
+  fold.open = true;
+  fold.listeners.toggle[0]();
+  lessonToggle.checked = true;
+  lessonToggle.listeners.change[0]();
+  await harness.flush();
+  assert.deepEqual(harness.posts.at(-1), {
+    path: "/app/memory/dream/settings",
+    body: { version: 1, enabled: false, seat: null, provider: null, account: null, model: null, effort: null, repo_lessons: true },
+  });
+  const reopened = byClass("dream-lessons")[0];
+  assert.notEqual(reopened, fold);
+  assert.equal(reopened.open, true);
+  assert.equal(reopened.findAll((n) => n.tagName === "INPUT")[0].checked, true);
+
+  // Turning it off drops the field instead of sending false.
+  const offToggle = reopened.findAll((n) => n.tagName === "INPUT")[0];
+  offToggle.checked = false;
+  offToggle.listeners.change[0]();
+  await harness.flush();
+  assert.equal(Object.hasOwn(harness.posts.at(-1).body, "repo_lessons"), false);
+});
+
+test("memory-dream labels the lessons block and switch in English", async () => {
+  const harness = createDreamHarness({
+    lang: "en",
+    state: { schedule: { version: 1, enabled: false }, running: false, last: null, last_effective: null, runs: [], seats: [], names: {}, error: null },
+  });
+  await harness.context.window.AgentNaveMemoryDream.load();
+  const fold = harness.byClass("dream-lessons")[0];
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
+  assert.equal(textOf(fold.children[0]), "Project lessons");
+  assert.equal(fold.findAll((n) => n.tagName === "INPUT")[0].attrs["aria-label"], "Backfill project lessons");
 });

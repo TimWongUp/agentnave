@@ -299,6 +299,7 @@ impl AutoPoller {
                 trigger: Trigger::Auto,
                 idle_minutes: AUTO_IDLE_MINUTES,
                 lookback_days,
+                repo_lessons: schedule.repo_lessons,
             };
             let settled = run::run(&job, &service);
             let cooldown = if store::has_problem(&settled) {
@@ -396,6 +397,7 @@ fn run_now(app: &AppHandle, reader: &Reader) -> Response {
             trigger: Trigger::Manual,
             idle_minutes: 0,
             lookback_days: 0,
+            repo_lessons: schedule.repo_lessons,
         };
         let settled = run::run(&job, &service);
         reset_failure_cooldown_if_ok(&settled);

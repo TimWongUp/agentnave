@@ -95,6 +95,10 @@
 
 .dream-advanced-row { padding-top: 8px; }
 
+/* ---- project lessons: a folded block of its own under the main card ---- */
+.dream-lessons { margin: 20px 0 0; }
+.dream-lessons > .s-title > .dream-count { font-size: 12px; }
+
 @media (max-width: 720px) {
   .dream-model-picks { grid-template-columns: minmax(0, 1fr); }
 }

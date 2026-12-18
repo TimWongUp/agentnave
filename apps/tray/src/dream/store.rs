@@ -91,6 +91,8 @@ pub(crate) struct Schedule {
     pub time: NaiveTime,
     pub target: Option<Target>,
     pub prefilter: bool,
+    /// Whether general dreaming may backfill repositories' `docs/lessons.md`; absent is off.
+    pub repo_lessons: bool,
     /// When the current schedule took effect; slots before it are never caught up.
     pub since: Option<NaiveDateTime>,
 }
@@ -102,6 +104,7 @@ impl Default for Schedule {
             time: NaiveTime::from_hms_opt(DEFAULT_TIME.0, DEFAULT_TIME.1, 0).unwrap_or_default(),
             target: None,
             prefilter: false,
+            repo_lessons: false,
             since: None,
         }
     }
@@ -196,8 +199,8 @@ fn parse_target(doc: &serde_json::Map<String, Value>) -> Result<Option<Target>, 
     }))
 }
 
-/// The page's document: `{version: 1, enabled, time: "HH:MM", prefilter}` with the pick as
-/// `provider`/`account`/`model`/`effort`, or the legacy `seat`.
+/// The page's document: `{version: 1, enabled, time: "HH:MM", prefilter, repo_lessons}` with
+/// the pick as `provider`/`account`/`model`/`effort`, or the legacy `seat`.
 pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
     let Some(doc) = payload.as_object() else {
         return Err("做梦设置必须是 JSON 对象".into());
@@ -210,6 +213,7 @@ pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
                 | "time"
                 | "seat"
                 | "prefilter"
+                | "repo_lessons"
                 | "provider"
                 | "account"
                 | "model"
@@ -243,6 +247,7 @@ pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
         time,
         target,
         prefilter: flag("prefilter")?,
+        repo_lessons: flag("repo_lessons")?,
         since: None,
     })
 }
@@ -300,6 +305,7 @@ pub(crate) fn read_schedule_as(root: &Path, preview: bool) -> Result<Schedule, S
 
 /// The saved and shown document. The pick's four fields are always there (null when unset);
 /// `seat` only while a legacy schedule still names one, so picking anew drops it.
+/// `repo_lessons` only while on, so a file that never turned it on stays as older trays read it.
 pub(crate) fn schedule_json(schedule: &Schedule) -> Value {
     let mut doc = json!({
         "version": 1,
@@ -313,6 +319,9 @@ pub(crate) fn schedule_json(schedule: &Schedule) -> Value {
     });
     if let Some(target) = &schedule.target {
         target.write_into(&mut doc);
+    }
+    if schedule.repo_lessons {
+        doc["repo_lessons"] = json!(true);
     }
     doc
 }

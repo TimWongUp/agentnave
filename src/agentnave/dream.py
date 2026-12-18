@@ -465,6 +465,7 @@ async def _run_general_dream(
     target: _DreamTarget,
     idle_minutes: int,
     lookback_days: int,
+    repo_lessons: bool,
     manager_session_id: str | None,
 ) -> dict[str, str]:
     from agentnave.mcp_runtime import _conversations
@@ -492,6 +493,7 @@ async def _run_general_dream(
             window_start=default_window_start(day, lookback_days),
             skill=skill_text,
             global_rules=global_rules,
+            repo_lessons=repo_lessons,
         )
     )
     cancelled = False
@@ -707,11 +709,14 @@ async def handle_dream_action(
     prefilter: bool,
     idle_minutes: int = 0,
     lookback_days: int = 0,
+    repo_lessons: bool = False,
     manager_session_id: str | None,
 ) -> dict[str, Any]:
     """Dispatch tray-private `dream_plan` and `dream_run` actions.
 
     `prefilter` is accepted for interface compatibility only; the score prefilter is retired.
+    `repo_lessons` lets general dreaming read and write repositories' `docs/lessons.md`; off
+    unless the tray passes it.
     """
     del prefilter
     from agentnave.mcp_runtime import _conversations
@@ -794,6 +799,7 @@ async def handle_dream_action(
                 target=target,
                 idle_minutes=idle_minutes,
                 lookback_days=lookback_days,
+                repo_lessons=repo_lessons,
                 manager_session_id=manager_session_id,
             )
         else:

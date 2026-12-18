@@ -112,13 +112,16 @@ def data(tmp_path: Path) -> Path:
     return root
 
 
-def _plan(data: Path, memory: Path, sources: list[dict[str, object]]) -> DreamPlan:
+def _plan(
+    data: Path, memory: Path, sources: list[dict[str, object]], *, repo_lessons: bool = True
+) -> DreamPlan:
     return prepare(
         data_root=data,
         day=DAY,
         memory_root=memory,
         sources=sources,
         window_start=WINDOW,
+        repo_lessons=repo_lessons,
         now=WHEN,
     )
 
@@ -1143,3 +1146,82 @@ def test_lesson_sources_accept_names_written_against_chinese_text() -> None:
     assert problem is None and labels == ["PR #683", "PR #684", "PR #685"]
     labels, problem = lesson_sources(["t3/x", "https://github.com/o/r/pull/686/files"], texts)
     assert problem is None and labels == ["分支 t3/x", "PR #686"]
+
+
+def test_repo_lessons_off_never_reads_prompts_or_writes_repositories(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _init_repo(tmp_path / "off-repo")
+    (repo / "docs").mkdir()
+    lessons_path = repo / "docs" / "lessons.md"
+    lessons_path.write_text("# 项目踩坑经验\n\n- 旧坑：现象 A [2026-12-01]\n", encoding="utf-8")
+    before = lessons_path.read_bytes()
+
+    def _no_repo_read(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("repository context must not be read while repo_lessons is off")
+
+    monkeypatch.setattr("agentnave.general_dream.resolve_batch_projects", _no_repo_read)
+    monkeypatch.setattr("agentnave.general_dream.read_repo_lessons", _no_repo_read)
+    monkeypatch.setattr("agentnave.general_dream.write_repo_lessons", _no_repo_read)
+
+    s1 = _session(tmp_path, "s1", [_event("user", "修了一个缓存坑", "2026-12-17T10:00:00+08:00")])
+    plan = _plan(data, memory, [_source(s1, cwd=repo)], repo_lessons=False)
+    prompt = build_batch_prompt(plan, 0)
+    assert "<repo_projects>" not in prompt
+    assert "lesson" not in prompt
+    assert "off-repo" not in prompt
+
+    settle_batch(
+        plan,
+        0,
+        _reply(
+            ["修缓存"],
+            [
+                {
+                    "action": "add",
+                    "kind": "lesson",
+                    "project": "R1",
+                    "refs": ["S1#1"],
+                    "new_text": "现象：构建命中旧缓存；原因：未清 dist；避免方法：构建前清理",
+                    "reason": "模型仍然输出了 lesson",
+                },
+                {
+                    "action": "add",
+                    "kind": "fact",
+                    "page": "work.md",
+                    "refs": ["S1#1"],
+                    "new_text": "在做缓存相关的修复",
+                    "reason": "普通记忆照常写",
+                },
+            ],
+        ),
+    )
+    res = finish(plan, now=WHEN)
+
+    assert lessons_path.read_bytes() == before
+    assert "在做缓存相关的修复" in (memory / "work.md").read_text(encoding="utf-8")
+    rec = _run_record(data, res)
+    assert [(u["kind"], u["reject_reason"]) for u in rec["unapplied"]] == [
+        ("lesson", "未开启补写项目踩坑经验")
+    ]
+    assert all(not str(a["page"]).startswith("repo:") for a in rec["applied"])
+    assert all(not str(f["file"]).startswith("repo:") for f in rec["files"])
+
+
+def test_repo_lessons_defaults_off(tmp_path: Path, data: Path, memory: Path) -> None:
+    repo = _init_repo(tmp_path / "default-repo")
+    s1 = _session(tmp_path, "s1", [_event("user", "修了一个坑", "2026-12-17T10:00:00+08:00")])
+    plan = prepare(
+        data_root=data,
+        day=DAY,
+        memory_root=memory,
+        sources=[_source(s1, cwd=repo)],
+        window_start=WINDOW,
+        # The packaged dream Skill goes into every real prompt, so it must not name the kind.
+        skill=(Path(__file__).parents[1] / "skills/agentnave-dream/SKILL.md").read_text("utf-8"),
+        now=WHEN,
+    )
+    assert plan.repo_lessons is False
+    prompt = build_batch_prompt(plan, 0)
+    finish(plan, now=WHEN)
+    assert "<repo_projects>" not in prompt and "lesson" not in prompt

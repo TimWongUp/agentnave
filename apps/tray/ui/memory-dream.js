@@ -4,6 +4,7 @@
 // (or legacy seat display), last actual change summary, and a two-view activity area: "Recent"
 // (memories written or adopted in the last 24h) or "All records" (full timeline, minus the
 // proposals already on top), so a memory never shows twice. Manual run sits in an Advanced fold.
+// Repository lessons live apart in a folded "Project lessons" block with their own switch.
 {
   const { h, $, L, load, post } = AN;
   const S = AN.settings ||= {};
@@ -23,11 +24,13 @@
   let recordsOpen = false;
   let recordsFilter = "";
   let advancedOpen = false;
+  let lessonsOpen = false;
   let statusBox = null;
   let usageBox = null;
   let usage;
   let usageVersion = 0;
   let pendingSlot = null;
+  let lessonsSlot = null;
   const openDigests = new Set();
 
   const SPECIALIST_COMPLETED_RE = /^completed: promoted=(\d+) replaced=(\d+) retracted=(\d+) duplicates=(\d+) kept_in_log=(\d+) rejected=(\d+) \(scope=p-[0-9a-f]{24}\)$/;
@@ -55,6 +58,7 @@
       account: cleanStr(raw.account),
       model: cleanStr(raw.model),
       effort: cleanStr(raw.effort),
+      repo_lessons: raw.repo_lessons === true,
     };
   }
 
@@ -229,6 +233,7 @@
       account: hasDirect ? next.account : null,
       model: hasDirect ? next.model : null,
       effort: hasDirect ? next.effort : null,
+      ...(next.repo_lessons ? { repo_lessons: true } : {}),
     };
   }
 
@@ -546,6 +551,8 @@
     if (!item || item.status !== "completed") return false;
     const raw = typeof item.summary === "string" ? item.summary : "";
     if (item.bot == null && raw.includes("没有改动")) return false;
+    // A general run that only touched repo lessons changed no memory page.
+    if (item.bot == null && GENERAL_SUMMARY_RE.test(raw) && formatGeneralDetail(raw) === null) return false;
     return true;
   }
 
@@ -564,7 +571,8 @@
     let added = 0;
     let removed = 0;
     let matched = false;
-    for (const hit of m[1].matchAll(DIFF_COUNTS_RE)) {
+    const memoryPart = m[1].split("；").filter((part) => !isRepoPage(part.trim())).join("；");
+    for (const hit of memoryPart.matchAll(DIFF_COUNTS_RE)) {
       added += Number(hit[1]);
       removed += Number(hit[2]);
       matched = true;
@@ -688,6 +696,8 @@
   ]);
 
   const isRepoPage = (page) => typeof page === "string" && page.startsWith("repo:");
+  // A repository lesson, landed or not, shows only in the "Project lessons" block.
+  const isLessonItem = (item) => isRepoPage(item?.page) || item?.kind === "lesson";
 
   function pageLabel(page) {
     if (typeof page !== "string" || !page) return "";
@@ -766,7 +776,7 @@
 
   function activeAppliedOf(run) {
     const applied = Array.isArray(run?.applied) ? run.applied : [];
-    return applied.filter((op) => op && op.reverted !== true);
+    return applied.filter((op) => op && op.reverted !== true && !isLessonItem(op));
   }
 
   function pendingProposals(runs) {
@@ -791,6 +801,7 @@
           if (
             item
             && item.reverted !== true
+            && !isLessonItem(item)
             && (item.action === "add" || item.action === "replace")
             && typeof item.new_text === "string"
             && item.new_text.trim()
@@ -854,6 +865,7 @@
       for (const list of [run.applied, run.unapplied]) {
         if (!Array.isArray(list)) continue;
         for (const item of list) {
+          if (isLessonItem(item)) continue;
           if (typeof item?.page === "string" && item.page) pages.add(item.page);
           if (typeof item?.subpage === "string" && item.subpage) pages.add(item.subpage);
         }
@@ -894,10 +906,10 @@
     }
     const badges = [];
     const actions = [];
-    if (run.bot == null && item.page && !isRepoPage(item.page)) {
+    if (run.bot == null && item.page && !isLessonItem(item)) {
       actions.push(actionButton("dream-open-btn", L("打开", "Open"), busy, () => openPage(item.page)));
     }
-    const editable = canDelete && run.bot == null && run.run_id && !isRepoPage(item.page) && (item.action === "add" || item.action === "replace");
+    const editable = canDelete && run.bot == null && run.run_id && !isLessonItem(item) && (item.action === "add" || item.action === "replace");
     const deleteButton = (target) => actionButton("dream-delete-btn.is-danger", L("删除", "Delete"), disabled, () => undoRun(run.run_id, target));
     if (!unapplied) {
       if (item.reverted === true) badges.push(badge("is-deleted", L("已删除", "Deleted")));
@@ -1015,6 +1027,44 @@
         h("div.dream-list", {}, ...items)))];
   }
 
+  // Newest first, landed and refused alike; the runs already come newest first.
+  function lessonEntries(runs) {
+    const items = [];
+    for (const run of runs) {
+      if (!run?.run_id || run.bot != null) continue;
+      (Array.isArray(run.applied) ? run.applied : []).forEach((item) => {
+        if (isLessonItem(item)) items.push({ run, item, unapplied: false });
+      });
+      (Array.isArray(run.unapplied) ? run.unapplied : []).forEach((item) => {
+        if (isLessonItem(item) && !item.expired) items.push({ run, item, unapplied: true });
+      });
+    }
+    return items;
+  }
+
+  function lessonsBlock(disabled) {
+    const entries = lessonEntries(auditRuns());
+    const label = L("补写项目踩坑经验", "Backfill project lessons");
+    const kids = [
+      h("div.s-row", {},
+        h("span.s-label", {}, label),
+        toggle(schedule().repo_lessons, label, (on) => void save({ repo_lessons: on }), disabled)),
+    ];
+    if (entries.length) {
+      kids.push(h("div.s-row.is-stack.dream-feed", {},
+        h("div.dream-list", {}, ...entries.map(({ run, item, unapplied }) =>
+          renderChangeItem(run, item, { unapplied, at: run.at, disabled })))));
+    }
+    const fold = h("details.dream-lessons", {},
+      h("summary.s-title.is-fold", {},
+        h("span", {}, L("项目踩坑经验", "Project lessons")),
+        entries.length ? h("span.dream-count", {}, String(entries.length)) : null),
+      h("div.s-card", {}, ...kids));
+    fold.open = lessonsOpen;
+    fold.addEventListener("toggle", () => { lessonsOpen = fold.open; });
+    return fold;
+  }
+
   function rerenderStatus() {
     if (statusBox && data) renderStatusSection(busy || Boolean(data.error), inspectTarget(schedule()));
   }
@@ -1052,17 +1102,18 @@
       const withinRegret = isWithinRegretWindow(run);
       const shownApplied = allApplied
         .map((item, index) => ({ item, index }))
-        .filter(({ item }) => !isPageFilter || onFilteredPage(item));
+        .filter(({ item }) => !isLessonItem(item) && (!isPageFilter || onFilteredPage(item)));
       // Proposals still waiting are shown once, in the pending card at the top.
       const rawUnapplied = Array.isArray(run.unapplied) ? run.unapplied : [];
       const hidesPending = rawUnapplied.some((item) => isPendingProposal(run, item));
+      const hasLessons = [...allApplied, ...rawUnapplied].some(isLessonItem);
       const shownUnapplied = rawUnapplied
         .map((item, index) => ({ item, index }))
-        .filter(({ item }) => !item?.expired && !isPendingProposal(run, item) && (!isPageFilter || onFilteredPage(item)));
+        .filter(({ item }) => !item?.expired && !isLessonItem(item) && !isPendingProposal(run, item) && (!isPageFilter || onFilteredPage(item)));
       const digests = Array.isArray(run.digests) ? run.digests.filter((d) => typeof d?.summary === "string" && d.summary.trim()) : [];
       const showDigests = digests.length > 0 && !isPageFilter;
       const empty = !shownApplied.length && !shownUnapplied.length && !showDigests;
-      if (empty && hidesPending) return null;
+      if (empty && (hidesPending || hasLessons)) return null;
 
       const titleKids = [h("span.dream-record-meta", {}, [formatAuditTime(run), runScopeName(run)].filter(Boolean).join(" · "))];
       if (run.status === "conflict") titleKids.push(badge("is-conflict", L("有冲突", "Conflict")));
@@ -1155,7 +1206,7 @@
     if (!eff) return L("暂无整理变化", "No changes yet");
     const changed = (Array.isArray(eff.items) ? eff.items : []).filter(isChangedItem);
     const detail = changed.map(formatChangedItem).join(L("；", "; "));
-    return detail ? `${eff.day} · ${detail}` : eff.day;
+    return detail ? `${eff.day} · ${detail}` : L("暂无整理变化", "No changes yet");
   }
 
   function viewSwitch() {
@@ -1257,6 +1308,7 @@
     if (!statusBox) return;
     pendingSlot?.replaceChildren(...pendingCard(auditRuns(), disabled));
     statusBox.replaceChildren(...statusRows(disabled, target));
+    lessonsSlot?.replaceChildren(lessonsBlock(disabled));
   }
 
   function render() {
@@ -1265,6 +1317,7 @@
     const target = inspectTarget(schedule());
     if (data.error) say(data.error, true);
     pendingSlot = h("div.dream-pending-slot");
+    lessonsSlot = h("div.dream-lessons-slot");
     usageBox = h("div.s-row.is-compact.dream-usage");
     renderUsage();
     statusBox = h("div.s-wrap.dream-run-section");
@@ -1277,6 +1330,7 @@
         ...modelRows(disabled, target),
         usageBox,
         statusBox),
+      lessonsSlot,
     );
   }
 

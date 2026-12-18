@@ -431,6 +431,59 @@ async def test_dream_run_no_sources_skips(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
+async def test_dream_run_repo_lessons_follows_the_tray_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _data_dir, _mem_dir, trace_file, mode_file = _setup_dream_env(tmp_path, monkeypatch)
+    repo = tmp_path / "flag-repo"
+    repo.mkdir()
+    for args in (
+        ["init", "-b", "main"],
+        [
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=T",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "i",
+        ],
+    ):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    lessons = repo / "docs" / "lessons.md"
+    lesson = {
+        "action": "add",
+        "kind": "lesson",
+        "project": "R1",
+        "refs": ["S1#1"],
+        "sources": ["#9"],
+        "new_text": "现象：构建命中旧缓存；原因：未清 dist；避免方法：构建前清理",
+        "reason": "踩到并解决",
+    }
+    mode_file.write_text(
+        json.dumps({"mode": "json", "payload": {"digests": [], "ops": [lesson]}}),
+        encoding="utf-8",
+    )
+    session_file = _make_session_file(tmp_path, "repo.jsonl", "构建命中旧缓存，PR #9 修好了")
+    _patch_sources(monkeypatch, [{**_claude_source(session_file, "sess-r"), "cwd": str(repo)}])
+
+    async with Client(mcp) as client:
+        off = await client.call_tool("bot_memory_action", _general_args())
+        assert not off.is_error
+        prompt = _traces(trace_file)[0]["prompt"]
+        assert "<repo_projects>" not in prompt and "lesson" not in prompt
+        assert not lessons.exists()
+
+        _append_turns(session_file, "又踩了一次，PR #9", start="2026-12-14T06:00:00Z")
+        on = await client.call_tool("bot_memory_action", _general_args(repo_lessons=True))
+        assert not on.is_error
+        prompt = _traces(trace_file)[1]["prompt"]
+        assert "<repo_projects>" in prompt and "kind=lesson" in prompt
+        assert "构建前清理（出处：PR #9）" in lessons.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
 async def test_dream_run_never_auto_writes_stated_resident_or_new_pages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
