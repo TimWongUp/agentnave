@@ -13,7 +13,6 @@ use serde_json::{Map, Value, json};
 
 const FILE: &str = "settings.json";
 pub const DEFAULT_MAX_RUNNING: u64 = 8;
-pub const MAX_SCORER_ALLOWED_DIRS: usize = 20;
 const MAX_RUNNING: std::ops::RangeInclusive<u64> = 1..=32;
 const ACCOUNT_CONCURRENCY: std::ops::RangeInclusive<u64> = 1..=10;
 static WRITE: Mutex<()> = Mutex::new(());
@@ -21,10 +20,6 @@ static WRITE: Mutex<()> = Mutex::new(());
 // Like the helper below, no tray view needs the effective limit yet; the tests pin it.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const DEFAULT_ACCOUNT_CONCURRENCY: u64 = 5;
-
-fn default_scorer() -> Value {
-    json!({"default_source": null, "allowed_dirs": []})
-}
 
 fn default_memory() -> Value {
     json!({"root": null, "apps": {}})
@@ -36,7 +31,6 @@ pub fn defaults() -> Value {
         "max_running": DEFAULT_MAX_RUNNING,
         "history_retention_days": null,
         "account_concurrency": {},
-        "scorer": default_scorer(),
         "memory": default_memory(),
     })
 }
@@ -71,45 +65,6 @@ pub(crate) fn valid_dir_syntax(dir: &str) -> bool {
             && bytes[0].is_ascii_alphabetic()
             && bytes[1] == b':'
             && matches!(bytes[2], b'/' | b'\\'))
-}
-
-fn scorer_settings(value: Option<&Value>) -> Result<Value, String> {
-    let Some(value) = value else {
-        return Ok(default_scorer());
-    };
-    let object = value
-        .as_object()
-        .ok_or_else(|| "scorer 必须为 JSON 对象".to_string())?;
-    let default_source = match object.get("default_source") {
-        None | Some(Value::Null) => Value::Null,
-        Some(Value::String(source)) if crate::decision_model::has_source(source) => {
-            json!(source)
-        }
-        Some(_) => return Err("scorer.default_source 必须为 null 或在用的决策来源名".into()),
-    };
-    let allowed_dirs = match object.get("allowed_dirs") {
-        None => Vec::new(),
-        Some(Value::Array(items)) => {
-            if items.len() > MAX_SCORER_ALLOWED_DIRS {
-                return Err(format!(
-                    "scorer.allowed_dirs 最多允许 {MAX_SCORER_ALLOWED_DIRS} 个目录"
-                ));
-            }
-            let mut dirs = Vec::with_capacity(items.len());
-            for item in items {
-                let Some(dir) = item.as_str().filter(|dir| valid_dir_syntax(dir)) else {
-                    return Err("scorer.allowed_dirs 每项都必须为绝对路径".into());
-                };
-                dirs.push(Value::String(dir.to_owned()));
-            }
-            dirs
-        }
-        Some(_) => return Err("scorer.allowed_dirs 必须为绝对路径数组".into()),
-    };
-    Ok(json!({
-        "default_source": default_source,
-        "allowed_dirs": allowed_dirs,
-    }))
 }
 
 /// `memory`: `root` is an absolute path or `null` (the default `~/.agentnave-memory`), and `apps`
@@ -235,23 +190,6 @@ pub(crate) fn too_broad_dir(dir: &str, home: Option<&Path>) -> bool {
     false
 }
 
-fn check_scorer_dirs_not_broad(scorer: &Value, home: Option<&Path>) -> Result<(), String> {
-    let Some(dirs) = scorer.get("allowed_dirs").and_then(Value::as_array) else {
-        return Ok(());
-    };
-    for item in dirs {
-        if let Some(dir) = item.as_str()
-            && too_broad_dir(dir, home)
-        {
-            return Err(
-                "允许目录范围过大：不能使用根目录、主目录、主目录的上级目录、盘符根或 UNC 根"
-                    .into(),
-            );
-        }
-    }
-    Ok(())
-}
-
 fn validate_core(document: &Value) -> Result<Map<String, Value>, String> {
     let object = document.as_object().ok_or("设置必须为 JSON 对象")?;
     if object.get("version").and_then(Value::as_u64) != Some(1) {
@@ -287,12 +225,10 @@ fn validate_core(document: &Value) -> Result<Map<String, Value>, String> {
 
 /// The normalized known settings; the same rules as the service:
 /// unknown keys are ignored and a missing `max_running` means the default. Older files may still
-/// hold `antigravity_interactive` (retired in ADR-0136) or `claude_interactive` (retired in
-/// ADR-0056); they are ignored like any unknown key.
+/// hold `antigravity_interactive` (retired in ADR-0136), `claude_interactive` (retired in
+/// ADR-0056) or `scorer` (retired in ADR-0149); they are ignored like any unknown key.
 pub fn validate(document: &Value) -> Result<Value, String> {
     let mut normalized = validate_core(document)?;
-    let scorer = scorer_settings(document.get("scorer"))?;
-    normalized.insert("scorer".into(), scorer);
     let memory = memory_settings(document.get("memory"))?;
     normalized.insert("memory".into(), memory);
     Ok(Value::Object(normalized))
@@ -302,24 +238,19 @@ pub fn validate(document: &Value) -> Result<Value, String> {
 /// rest of the file.
 #[derive(Debug, Default)]
 pub(crate) struct SectionErrors {
-    pub scorer: Option<String>,
     pub memory: Option<String>,
 }
 
-/// Validates core settings strictly while isolating a broken `scorer` or `memory` block: an
-/// invalid one falls back to its defaults and its error is returned separately.
+/// Validates core settings strictly while isolating a broken `memory` block: an invalid one
+/// falls back to its defaults and its error is returned separately.
 pub(crate) fn validate_isolated(document: &Value) -> Result<(Value, SectionErrors), String> {
     let mut normalized = validate_core(document)?;
-    let isolate = |checked: Result<Value, String>, default: fn() -> Value| match checked {
+    let (memory, memory_error) = match memory_settings(document.get("memory")) {
         Ok(value) => (value, None),
-        Err(error) => (default(), Some(error)),
+        Err(error) => (default_memory(), Some(error)),
     };
-    let (scorer, scorer_error) = isolate(scorer_settings(document.get("scorer")), default_scorer);
-    let (memory, memory_error) = isolate(memory_settings(document.get("memory")), default_memory);
-    normalized.insert("scorer".into(), scorer);
     normalized.insert("memory".into(), memory);
     let errors = SectionErrors {
-        scorer: scorer_error,
         memory: memory_error,
     };
     Ok((Value::Object(normalized), errors))
@@ -327,9 +258,6 @@ pub(crate) fn validate_isolated(document: &Value) -> Result<(Value, SectionError
 
 fn validate_for_save_with_home(document: &Value, home: Option<&Path>) -> Result<Value, String> {
     let validated = validate(document)?;
-    if document.get("scorer").is_some() {
-        check_scorer_dirs_not_broad(&validated["scorer"], home)?;
-    }
     if let Some(root) = validated["memory"]["root"].as_str()
         && document.get("memory").is_some()
         && too_broad_dir(root, home)
@@ -354,7 +282,7 @@ fn read_parts(root: &Path) -> Result<Option<(Value, SectionErrors)>, String> {
         .map_err(|error| format!("{FILE} 格式错误：{error}"))
 }
 
-/// The saved document; `None` when there is none yet. A broken `scorer` or `memory` falls back
+/// The saved document; `None` when there is none yet. A broken `memory` falls back
 /// to defaults so it never invalidates `max_running`, retention, or per-account concurrency.
 pub fn read(root: &Path) -> Result<Option<Value>, String> {
     read_parts(root).map(|opt| opt.map(|(document, _)| document))
@@ -423,21 +351,18 @@ pub fn state(root: &Path) -> Value {
             "settings": document,
             "saved": true,
             "error": null,
-            "scorer_error": errors.scorer.map(|error| format!("{FILE} 格式错误：{error}")),
             "memory_error": errors.memory.map(|error| format!("{FILE} 格式错误：{error}")),
         }),
         Ok(None) => json!({
             "settings": defaults(),
             "saved": false,
             "error": null,
-            "scorer_error": null,
             "memory_error": null,
         }),
         Err(error) => json!({
             "settings": defaults(),
             "saved": false,
             "error": error,
-            "scorer_error": null,
             "memory_error": null,
         }),
     }
@@ -489,17 +414,16 @@ pub(crate) fn save_with_home(
     if !saved_limit.is_some_and(|limit| MAX_RUNNING.contains(&limit)) {
         merged.remove("max_running");
     }
-    // The same for a broken saved account map or scorer object.
+    // The same for a broken saved account map.
     if account_limits(merged.get("account_concurrency")).is_err() {
         merged.remove("account_concurrency");
-    }
-    if scorer_settings(merged.get("scorer")).is_err() {
-        merged.remove("scorer");
     }
     if memory_settings(merged.get("memory")).is_err() {
         merged.remove("memory");
     }
     merged.extend(given.clone());
+    // The retired scorer section (ADR-0149) goes with the next save.
+    merged.remove("scorer");
     let known = validate(&Value::Object(merged.clone()))?;
     merged.extend(known.as_object().cloned().unwrap_or_default());
     crate::data_files::write_atomic(root, FILE, &Value::Object(merged))

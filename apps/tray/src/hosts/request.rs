@@ -175,6 +175,7 @@ pub(super) fn sync_orchestration_with_perms(
     let Ok(mut document) = crate::members::read_orchestration(root) else {
         let mut failures = hosts.sync_memory_rules_with(&saved_apps);
         failures.extend(hosts.sync_memory_permissions(also_perm, &[], &saved_apps));
+        failures.extend(hosts.sync_score_skills());
         return failures;
     };
     let mut failures = Vec::new();
