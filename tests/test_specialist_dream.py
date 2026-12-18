@@ -1482,7 +1482,7 @@ def test_subpage_noop_replace_and_concurrent_new_subpage_and_rollback_safety(
     methods_dir = home / "methods"
     methods_dir.mkdir(parents=True, exist_ok=True)
     (methods_dir / "a.md").write_text(
-        "---\ndescription: A\n---\n- Existing method [2026-12-15]\n", encoding="utf-8"
+        "---\ndescription: A\n---\n- Existing method [2026-12-14]\n", encoding="utf-8"
     )
     (methods_dir / "b.md").write_text(
         "---\ndescription: B\n---\n- Old rule [2026-12-10]\n- Keep me [2026-12-10]\n",
@@ -1512,6 +1512,7 @@ def test_subpage_noop_replace_and_concurrent_new_subpage_and_rollback_safety(
                     "action": "promote",
                     "text": "Existing method",
                     "replaces": m_a0.ref,
+                    "old_text": "Existing method",
                     "sources": [f"{scope}/f-11111111"],
                     "reason": "同日同文替换",
                 },
@@ -1528,6 +1529,7 @@ def test_subpage_noop_replace_and_concurrent_new_subpage_and_rollback_safety(
         now=NOW,
     )
     assert res.status == "completed" and res.run_id is not None
+    assert res.replaced == 1 and res.rejected == 0
     undone = undo_specialist_dream(data_root=data_root, run_id=res.run_id, now=NOW)
     assert undone["status"] == "completed"
     assert "Old rule" in (methods_dir / "b.md").read_text(encoding="utf-8")
