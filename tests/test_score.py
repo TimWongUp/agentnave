@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
 import json
 import os
 import sys
@@ -54,6 +55,7 @@ from agentnave.score_paths import (
     check_windows_path_syntax,
     detect_image_mime,
     detect_media_mime,
+    open_checked_file,
     read_checked_image,
 )
 from agentnave.score_rules import ScoreRuleInput, evaluate_check, evaluate_item
@@ -2050,6 +2052,28 @@ async def test_file_read_failure_row_has_object_level_why(tmp_path: Path) -> Non
     assert restarted.payload(job.score_id)["status"] == "finished"
 
 
+def test_directory_rejected_before_open_even_when_os_open_raises_eacces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows CRT `_wopen` raises EACCES on directories; lstat must reject them before os.open."""
+    data_dir = tmp_path / "data"
+    home_dir = tmp_path / "home"
+    target_dir = home_dir / "downloads"
+    target_dir.mkdir(parents=True)
+
+    real_open = os.open
+
+    def win_like_open(path: str | bytes | os.PathLike[str], flags: int, *args: Any) -> int:
+        if os.path.isdir(path):
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(score_paths.os, "open", win_like_open)
+    for caller_path in (".", str(target_dir)):
+        with pytest.raises(ScorePathError, match="not a regular file"):
+            _png_check(caller_path, str(target_dir), data_dir=data_dir, home_dir=home_dir)
+
+
 def test_symlinked_cwd_parent_relative_path_matches_os_resolution(tmp_path: Path) -> None:
     real_parent = tmp_path / "real"
     real_sub = real_parent / "sub"
@@ -2069,4 +2093,17 @@ def test_symlinked_cwd_parent_relative_path_matches_os_resolution(tmp_path: Path
     home = tmp_path / "home"
     home.mkdir()
     checked = _gemini_check("../a.pdf", link, home, "pdf")
-    assert Path(checked.checked_path) == real_pdf.resolve()
+    # POSIX follows the symlink before `..` (real/a.pdf); Win32 collapses `..` lexically first
+    # (decoy/a.pdf). Both must match what the OS opens for `link/../a.pdf` and what we actually read.
+    expected = decoy_pdf.resolve() if sys.platform == "win32" else real_pdf.resolve()
+    assert Path(checked.checked_path) == expected
+    os_bytes = (link / "../a.pdf").read_bytes()
+    assert os_bytes == expected.read_bytes()
+    with open_checked_file(
+        checked,
+        max_bytes=1024,
+        allowed_mimes=frozenset({"application/pdf"}),
+        source_name="gemini",
+    ) as opened:
+        assert Path(opened.path) == expected
+        assert os.read(opened.fd, 1024) == os_bytes

@@ -292,6 +292,16 @@ def _kind_of_mime(mime: str) -> LocalFileKind:
 
 
 def _open_nofollow_readonly(checked_path: str, caller_path: str, label: str) -> int:
+    try:
+        lstat = os.lstat(checked_path)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            raise ScorePathError(f"{label} file not found: {caller_path!r}.") from None
+        raise ScorePathError(f"{label} file cannot be opened: {caller_path!r}.") from None
+    if stat.S_ISLNK(lstat.st_mode):
+        raise ScorePathError(f"{label} path changed to a symlink before opening: {caller_path!r}.")
+    if not stat.S_ISREG(lstat.st_mode):
+        raise ScorePathError(f"{label} path is not a regular file: {caller_path!r}.")
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -308,9 +318,7 @@ def _open_nofollow_readonly(checked_path: str, caller_path: str, label: str) -> 
                 f"{label} path changed to a symlink before opening: {caller_path!r}."
             ) from None
         if exc.errno == errno.EISDIR:
-            raise ScorePathError(
-                f"{label} path is a directory, not a file: {caller_path!r}."
-            ) from None
+            raise ScorePathError(f"{label} path is not a regular file: {caller_path!r}.") from None
         raise ScorePathError(f"{label} file cannot be opened: {caller_path!r}.") from None
 
 
@@ -360,7 +368,8 @@ def _resolve_verified_path(
             raise ScorePathError("cwd must be an absolute directory.")
         joined = os.path.join(workspace_dir, caller_path)
         raw_abs = os.path.abspath(joined)
-        # Resolve symlinks before collapsing `..` so symlinked cwd + `../file` matches OS resolution.
+        # Pass `joined` directly to os.path.realpath (without abspath/normpath first) so POSIX
+        # resolves symlinks before `..` while Windows keeps Win32 lexical `..`, matching the OS.
         checked_path = os.path.realpath(joined)
 
     resolved_home = Path.home() if home_dir is None else home_dir
