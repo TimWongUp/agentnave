@@ -939,6 +939,229 @@ def test_undo_specialist_dream_reverts_methods_keeps_consumed_observations_and_d
         undo_specialist_dream(data_root=data_root, run_id=done.run_id, now=NOW)
 
 
+def _seed_subpages(tmp_path: Path) -> tuple[Path, BotConfig, str, Path]:
+    data, _, bots = _make_v3_env(tmp_path)
+    bot = bots["designer"]
+    scope = _seed_project(
+        bot,
+        "/repos/alpha/.git",
+        "/repos/alpha",
+        [("2026-12-12", "f-aaaa1111", "task:t-1", "Review method updates")],
+    )
+    directory = bot.local_dir() / "methods"
+    directory.mkdir()
+    (directory.parent / "methods.md").write_bytes(b"- Top method\n")
+    (directory / "a.md").write_bytes(b"- Existing method [2026-12-11]\r\n- Keep me\r\n")
+    (directory / "b.md").write_bytes(b"- Obsolete method\n- [stated] Protected\n")
+    return data, bot, scope, directory
+
+
+def test_subpage_dedup_replace_retire_and_undo(tmp_path: Path) -> None:
+    data, bot, scope, directory = _seed_subpages(tmp_path)
+    before = {p: p.read_bytes() for p in directory.iterdir()}
+    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data)
+    assert prepared is not None
+    assert [(m.ref, m.page) for m in prepared.snapshot.known_methods] == [
+        ("M01", "methods.md"),
+        ("M02", "methods/a.md"),
+        ("M03", "methods/a.md"),
+        ("M04", "methods/b.md"),
+        ("M05", "methods/b.md"),
+    ]
+    assert "### methods/a.md\n- [M02] Existing method" in prepared.prompt
+    evidence = {"reason": "Revised checks", "sources": [f"{scope}/f-aaaa1111"]}
+    result = finish_specialist_dream(
+        bot,
+        prepared,
+        _envelope(
+            prepared,
+            [
+                {**evidence, "action": "promote", "text": "existing METHOD"},
+                {
+                    **evidence,
+                    "action": "replace",
+                    "target": "M02",
+                    "old_text": "Existing method",
+                    "text": "Check fixtures",
+                },
+                {**evidence, "action": "retire", "target": "M04", "old_text": "Obsolete method"},
+                {
+                    **evidence,
+                    "action": "retract",
+                    "target": "M05",
+                    "old_text": "[stated] Protected",
+                },
+                {
+                    **evidence,
+                    "action": "split",
+                    "targets": [{"target": "M03", "old_text": "Keep me"}],
+                    "subpage": "methods/other.md",
+                    "description": "More checks",
+                },
+                {
+                    **evidence,
+                    "action": "retire",
+                    "target": "M03",
+                    "page": "../escape.md",
+                    "old_text": "Keep me",
+                },
+                {
+                    **evidence,
+                    "action": "retire",
+                    "target": "../methods/a.md",
+                    "old_text": "Keep me",
+                },
+            ],
+        ),
+        data_root=data,
+        now=NOW,
+    )
+    assert result.status == "completed" and result.run_id
+    assert (result.duplicates, result.replaced, result.retracted, result.promoted) == (1, 1, 1, 0)
+    assert set(result.rejected_reasons) == {
+        "cannot_split_subpage",
+        "protected_stated_method",
+        "invalid_target_method",
+        "invalid_method_page",
+    }
+    assert (directory.parent / "methods.md").read_bytes() == b"- Top method\n"
+    assert not (directory / "other.md").exists()
+    assert (directory / "a.md").read_bytes() == b"- Check fixtures [2026-12-14]\r\n- Keep me\r\n"
+    assert (directory / "b.md").read_bytes() == b"- [stated] Protected\n"
+    assert {h["file"] for h in _read_history(data, bot.id)} == {
+        "bots/designer/methods/a.md",
+        "bots/designer/methods/b.md",
+    }
+    record = _read_run_record(data, result.run_id)
+    assert {op["page"] for op in cast(list[dict[str, object]], record["applied"])} == {
+        "methods/a.md",
+        "methods/b.md",
+    }
+    undo = specialist_dream.undo_specialist_dream(data_root=data, run_id=result.run_id, now=NOW)
+    assert undo["status"] == "completed"
+    assert {p: p.read_bytes() for p in directory.iterdir()} == before
+
+
+def test_late_subpage_edit_rolls_back_earlier_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, bot, scope, directory = _seed_subpages(tmp_path)
+    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data)
+    assert prepared
+    first = directory / "a.md"
+    second = directory / "b.md"
+    original = first.read_bytes()
+
+    def concurrent_edit(path: Path, body: bytes) -> None:
+        write_file(path, body)
+        if path == first and body != original:
+            second.write_bytes(b"external edit\n")
+
+    monkeypatch.setattr(specialist_dream, "write_file", concurrent_edit)
+    evidence = {"reason": "Outdated", "sources": [f"{scope}/f-aaaa1111"]}
+    payload = _envelope(
+        prepared,
+        [
+            {**evidence, "action": "retract", "target": "M02", "old_text": "Existing method"},
+            {**evidence, "action": "retract", "target": "M04", "old_text": "Obsolete method"},
+        ],
+    )
+    result = finish_specialist_dream(bot, prepared, payload, data_root=data, now=NOW)
+    assert result.status == "conflict"
+    assert first.read_bytes() == original
+    assert second.read_bytes() == b"external edit\n"
+    assert list_pending_scopes(bot, data_root=data) == [scope]
+    assert not _read_history(data, bot.id)
+
+
+def test_subpage_snapshot_conflict_and_recovery(tmp_path: Path) -> None:
+    data, bot, scope, directory = _seed_subpages(tmp_path)
+    (directory.parent / "methods.md").unlink()
+    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data)
+    assert prepared is not None
+    payload = _envelope(
+        prepared,
+        [
+            {
+                "action": "promote",
+                "target": "M01",
+                "old_text": "Existing method",
+                "text": "New method",
+                "reason": "New evidence",
+                "sources": [f"{scope}/f-aaaa1111"],
+            }
+        ],
+    )
+    sub = directory / "a.md"
+    original = sub.read_bytes()
+    sub.write_bytes(original + b"external edit\r\n")
+    result = finish_specialist_dream(bot, prepared, payload, data_root=data, now=NOW)
+    assert result.status == "conflict"
+    assert sub.read_bytes() == original + b"external edit\r\n"
+    assert list_pending_scopes(bot, data_root=data) == [scope]
+    sub.write_bytes(original)
+
+    def crash(stage: str) -> None:
+        if stage == "after_methods_write":
+            raise RuntimeError("interrupted")
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        finish_specialist_dream(bot, prepared, payload, data_root=data, now=NOW, _fault_hook=crash)
+    recovered = reconcile_specialist_dream(bot, scope, data_root=data, now=NOW)
+    assert recovered and recovered.recovered and recovered.run_id
+    assert list_pending_scopes(bot, data_root=data) == []
+    assert b"New method" in sub.read_bytes()
+    assert len(_read_history(data, bot.id)) == 1
+    assert (
+        specialist_dream.undo_specialist_dream(data_root=data, run_id=recovered.run_id, now=NOW)[
+            "status"
+        ]
+        == "completed"
+    )
+    assert sub.read_bytes() == original
+    assert not (directory.parent / "methods.md").exists()
+
+
+def test_subpage_discovery_ignores_nested_hidden_and_uppercase(tmp_path: Path) -> None:
+    data, bot, scope, directory = _seed_subpages(tmp_path)
+    (directory / "nested").mkdir()
+    for name in ("nested/c.md", ".hidden.md", "upper.MD"):
+        (directory / name).write_bytes(b"- Invisible method\n")
+    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data)
+    assert prepared and "Invisible method" not in prepared.prompt
+
+
+def test_subpage_symlink_is_never_followed(tmp_path: Path) -> None:
+    data, bot, scope, directory = _seed_subpages(tmp_path)
+    external = tmp_path / "outside.md"
+    external.write_bytes(b"- Outside method\n")
+    try:
+        (directory / "link.md").symlink_to(external)
+    except OSError:
+        pytest.skip("Creating symlinks is unavailable")
+    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data)
+    assert prepared and "Outside method" not in prepared.prompt
+    (directory / "a.md").unlink()
+    (directory / "a.md").symlink_to(external)
+    payload = _envelope(
+        prepared,
+        [
+            {
+                "action": "retract",
+                "target": "M02",
+                "old_text": "Existing method",
+                "reason": "Outdated",
+                "sources": [f"{scope}/f-aaaa1111"],
+            }
+        ],
+    )
+    assert (
+        finish_specialist_dream(bot, prepared, payload, data_root=data, now=NOW).status
+        == "conflict"
+    )
+    assert external.read_bytes() == b"- Outside method\n"
+
+
 def test_specialist_split_methods_and_safe_undo(tmp_path: Path) -> None:
     from agentnave.specialist_dream import METHODS_FILE, undo_specialist_dream
 
