@@ -25,6 +25,14 @@
     return apps && typeof apps === "object" ? { ...apps } : {};
   }
 
+  function publishBosses() {
+    if (!AN.settings || typeof AN.settings !== "object") AN.settings = {};
+    AN.settings.memoryBosses = Array.isArray(memoryData?.bosses) ? memoryData.bosses : [];
+    if (typeof dispatchEvent === "function" && typeof CustomEvent === "function") {
+      dispatchEvent(new CustomEvent("agentnave:memory-apps-changed"));
+    }
+  }
+
   async function saveApps(nextApps, focusKey = null) {
     if (busy || !memoryData || memoryData.error) return false;
     const activeKey = typeof document !== "undefined" ? document.activeElement?.dataset?.focusKey : null;
@@ -45,6 +53,7 @@
       } else {
         memoryData = { ...memoryData, apps: nextApps, memory_error: null };
       }
+      publishBosses();
       if (Array.isArray(saveRes?.failures) && saveRes.failures.length > 0) {
         const first = saveRes.failures[0];
         say(
@@ -184,6 +193,31 @@
     return typeof blocked === "string" && blocked
       ? [h("div.s-alert.is-warn.specialist-root-note", {}, h("div.s-alert-body", {}, blocked))]
       : [];
+  }
+
+  function renderConflictBanner(disabled) {
+    const copies = Array.isArray(memoryData?.conflict_copies)
+      ? memoryData.conflict_copies.filter((item) => typeof item === "string" && item.trim())
+      : [];
+    if (!copies.length) return [];
+    const shown = copies.slice(0, 5);
+    const rest = copies.length - shown.length;
+    const listText = shown.join(L("、", ", ")) + (rest > 0 ? L(` 等共 ${copies.length} 个`, ` and ${rest} more`) : "");
+    const openBtn = h("button.memory-conflict-open", { type: "button", disabled }, L("打开目录", "Open folder"));
+    openBtn.addEventListener("click", async () => {
+      try { await post("/app/memory/open", {}); }
+      catch (err) { say(err.message || L("无法打开记忆目录", "Cannot open memory folder"), true); }
+    });
+    return [
+      h("div.s-alert.is-warn.memory-conflict-note", {},
+        h("div.s-alert-body", {},
+          h("span", {}, L(
+            `检测到 ${copies.length} 个云同步冲突副本，建议打开目录合并清理：`,
+            `Found ${copies.length} cloud sync conflict copies. Open the folder to merge and clean up: `,
+          )),
+          h("code.is-mono.memory-conflict-list", {}, listText)),
+        openBtn),
+    ];
   }
 
   // Switching the specialist folder upgrades a v1/v2 file: say so beside that button.
@@ -394,7 +428,13 @@
       });
       return chip;
     });
-    return [h("div.s-row.is-stack", {}, h("div.skill-chips", {}, ...chips))];
+    return [
+      h("div.s-row.is-stack", {},
+        h("div.skill-chips", {}, ...chips),
+        h("span.s-muted.memory-boss-note", {},
+          L("关闭开关将同时停止写入常驻记忆和采集该客户端的聊天记录",
+            "Turning a switch off stops both writing resident memory and collecting chat history from that client"))),
+    ];
   }
 
   function renderLegacyPermissions() {
@@ -420,6 +460,7 @@
     const enabledCount = bosses.filter((boss) => Boolean(boss.enabled)).length;
     root.replaceChildren(
       ...renderSpecialistNotes(),
+      ...renderConflictBanner(disabled),
       h("div.s-group", {},
         h("div.s-card", {}, ...renderRootRows(disabled), ...renderUpgradeRow(), ...renderLegacyPermissions()),
       ),
@@ -456,6 +497,7 @@
       const [res] = await Promise.all([load("/app/memory"), loadPages()]);
       if (seq !== loadSeq) return;
       memoryData = res;
+      publishBosses();
       const memErr = memoryData?.error || memoryData?.memory_error;
       if (memErr) say(memErr, true);
       render();

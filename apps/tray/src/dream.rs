@@ -321,6 +321,8 @@ fn state(app: &AppHandle, root: &Path) -> Value {
         Ok(runs) => (runs["last"].clone(), runs["last_effective"].clone(), None),
         Err(error) => (Value::Null, Value::Null, Some(error)),
     };
+    let home = dirs::home_dir().unwrap_or_default();
+    let memory_root = crate::memory::effective_root(root, &home);
     json!({
         "schedule": store::schedule_json(&schedule),
         "seats": seats(root),
@@ -328,6 +330,7 @@ fn state(app: &AppHandle, root: &Path) -> Value {
         "last": last,
         "last_effective": last_effective,
         "runs": store::read_audit_runs(root),
+        "recent_external_stated": crate::memory::history::read_recent_external_stated(root, &memory_root),
         "names": names(root),
         "error": schedule_error.or(runs_error),
     })

@@ -37,6 +37,7 @@ fn on(time: &str, since: &str) -> Schedule {
         target: Some(seat_a()),
         prefilter: false,
         repo_lessons: false,
+        collect_disabled_apps: Vec::new(),
         since: Some(at(since)),
     }
 }
@@ -1189,4 +1190,51 @@ fn read_audit_runs_retains_older_runs_with_pending_adoptable_proposals() {
     assert!(ids.contains(&"run-old-pending"));
     assert!(ids.contains(&"run-old-recent-adopt"));
     assert!(!ids.contains(&"run-old-expired-adopt"));
+}
+
+#[test]
+fn collect_disabled_apps_validates_normalizes_omits_when_empty_and_roundtrips() {
+    let default_json = store::schedule_json(&Schedule::default());
+    assert!(default_json.get("collect_disabled_apps").is_none());
+
+    // Invalid types are rejected
+    assert!(store::validate(&json!({"version": 1, "collect_disabled_apps": "zcode"})).is_err());
+    assert!(store::validate(&json!({"version": 1, "collect_disabled_apps": [123]})).is_err());
+
+    // Normalizes case, trims, deduplicates, sorts, and filters invalid entries
+    let parsed = store::validate(&json!({
+        "version": 1,
+        "enabled": false,
+        "collect_disabled_apps": [" ZCode ", "claude", "zcode", "", "bad/path", "codex@work", "bad space"]
+    }))
+    .unwrap();
+    assert_eq!(
+        parsed.collect_disabled_apps,
+        vec!["claude", "codex@work", "zcode"]
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    let now = NaiveDate::from_ymd_opt(2026, 12, 18)
+        .unwrap()
+        .and_hms_opt(22, 0, 0)
+        .unwrap();
+    store::save_schedule(temp.path(), &parsed, now).unwrap();
+    let loaded = store::read_schedule(temp.path()).unwrap();
+    assert_eq!(
+        loaded.collect_disabled_apps,
+        vec!["claude", "codex@work", "zcode"]
+    );
+
+    // Clearing omits the field from disk again
+    let cleared = store::validate(&json!({
+        "version": 1,
+        "enabled": false,
+        "collect_disabled_apps": []
+    }))
+    .unwrap();
+    store::save_schedule(temp.path(), &cleared, now).unwrap();
+    let raw: Value =
+        serde_json::from_slice(&std::fs::read(temp.path().join("dream-schedule.json")).unwrap())
+            .unwrap();
+    assert!(raw.get("collect_disabled_apps").is_none());
 }

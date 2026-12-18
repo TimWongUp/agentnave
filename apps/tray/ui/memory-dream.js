@@ -25,11 +25,13 @@
   let recordsFilter = "";
 
   let lessonsOpen = false;
+  let collectExceptionsOpen = false;
   let statusBox = null;
   let usageBox = null;
   let usage;
   let usageVersion = 0;
   let pendingSlot = null;
+  let collectSlot = null;
   let lessonsSlot = null;
   const openDigests = new Set();
 
@@ -50,6 +52,11 @@
 
   function schedule() {
     const raw = data?.schedule || {};
+    const collectDisabled = Array.isArray(raw.collect_disabled_apps)
+      ? raw.collect_disabled_apps
+        .filter((k) => typeof k === "string" && k.trim())
+        .map((k) => k.trim().toLowerCase())
+      : [];
     return {
       version: 1,
       enabled: Boolean(raw.enabled),
@@ -59,6 +66,7 @@
       model: cleanStr(raw.model),
       effort: cleanStr(raw.effort),
       repo_lessons: raw.repo_lessons === true,
+      collect_disabled_apps: [...new Set(collectDisabled)],
     };
   }
 
@@ -234,6 +242,7 @@
       model: hasDirect ? next.model : null,
       effort: hasDirect ? next.effort : null,
       ...(next.repo_lessons ? { repo_lessons: true } : {}),
+      ...(next.collect_disabled_apps?.length ? { collect_disabled_apps: next.collect_disabled_apps } : {}),
     };
   }
 
@@ -354,6 +363,35 @@
       await post("/app/memory/dream/open", { page });
     } catch (err) {
       say(err.message || L("无法打开页面", "Could not open page"), true);
+    }
+  }
+
+  async function deleteExternalLine(page, line) {
+    if (busy || !data) return;
+    busy = true;
+    stateVersion += 1;
+    clearTimeout(pollTimer);
+    render();
+    try {
+      const res = await post("/app/memory/delete-line", { page, line });
+      const next = await load("/app/memory/dream").catch(() => null);
+      if (next) {
+        data = next;
+        lastDataJson = JSON.stringify(data);
+      }
+      const firstFail = Array.isArray(res?.failures) ? res.failures[0] : null;
+      if (firstFail) {
+        say(firstFail?.error || L("已删除，但部分宿主同步失败", "Deleted, but some host updates failed"), true);
+      } else {
+        say(L("已删除", "Deleted"));
+      }
+    } catch (err) {
+      say(err.message || L("删除失败", "Failed to delete"), true);
+    } finally {
+      busy = false;
+      pendingRender = false;
+      render();
+      watch();
     }
   }
 
@@ -1041,18 +1079,92 @@
         renderChangeItem(run, item, { unapplied: true, proposalIndex: index, at: run.at, disabled }))))];
   }
 
-  // Recent changes include retirements and splits. Only additions and replacements have single-item undo.
+  function recentExternalStated() {
+    const raw = Array.isArray(data?.recent_external_stated) ? data.recent_external_stated : [];
+    return raw.filter((entry) => entry && typeof entry.page === "string" && entry.page && typeof entry.line === "string" && entry.line.trim());
+  }
+
+  function renderExternalStatedItem(entry, disabled) {
+    const titleKids = [h("span.dream-change-page", { title: entry.page }, pageLabel(entry.page))];
+    if (entry.at) {
+      const when = formatShortTime({ at: entry.at });
+      if (when) titleKids.push(h("span.dream-change-time", {}, when));
+    }
+    titleKids.push(badge("is-external", L("外部新增原话", "External stated line")));
+    const actions = [
+      actionButton("dream-open-btn", L("打开", "Open"), busy, () => openPage(entry.page)),
+      actionButton("dream-delete-btn.dream-external-delete-btn.is-danger", L("删除", "Delete"), disabled, () => deleteExternalLine(entry.page, entry.line)),
+    ];
+    return h("div.dream-change-item.is-external", {},
+      h("div.dream-item-title", {}, ...titleKids),
+      h("div.dream-item-body", {},
+        h("div.dream-text-new.dream-external-line", {}, entry.line),
+        h("div.dream-change-reason", {}, L("可能由对话中的 AI 刚写入，或你在 Obsidian 中手写", "May have been written by an AI in chat or edited by you in Obsidian"))),
+      h("div.dream-item-side", {}, h("div.dream-item-actions", {}, ...actions)));
+  }
+
+  // Recent changes include retirements, splits, and external [stated] lines added in the last 24h.
   // The full history lives only in the "All records" view.
   function feedRows(runs, disabled) {
-    const rolling = rollingMemories(runs);
-    if (!rolling.length) return [];
-    const items = rolling.map(({ run, item, index, adopted, at }) => renderChangeItem(run, item, adopted
-      ? { unapplied: true, proposalIndex: index, canDelete: true, at, disabled }
-      : { appliedIndex: index, canDelete: true, at, disabled }));
+    const rolling = rollingMemories(runs).map((entry) => ({ kind: "dream", at: entry.at, entry }));
+    const external = recentExternalStated().map((entry) => ({ kind: "external", at: entry.at || "", entry }));
+    const combined = [...rolling, ...external].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+    if (!combined.length) return [];
+    const items = combined.map((row) => (row.kind === "external"
+      ? renderExternalStatedItem(row.entry, disabled)
+      : renderChangeItem(row.entry.run, row.entry.item, row.entry.adopted
+        ? { unapplied: true, proposalIndex: row.entry.index, canDelete: true, at: row.entry.at, disabled }
+        : { appliedIndex: row.entry.index, canDelete: true, at: row.entry.at, disabled })));
     return [h("div.s-row.is-stack.dream-feed", {},
       h("section.dream-section.dream-recent-box", {},
         sectionLabel(L("24 小时滚动记忆", "Last 24h"), items.length),
         h("div.dream-list", {}, ...items)))];
+  }
+
+  function disabledBosses() {
+    const list = Array.isArray(S.memoryBosses) ? S.memoryBosses : [];
+    return list.filter((boss) => boss && boss.enabled === false && Array.isArray(boss.keys) && boss.keys.length > 0);
+  }
+
+  function collectExceptionsBlock(disabled) {
+    const offBosses = disabledBosses();
+    if (!offBosses.length) return null;
+    const selected = new Set(schedule().collect_disabled_apps);
+    const selectedCount = offBosses.filter((boss) => boss.keys.some((k) => selected.has(String(k).toLowerCase()))).length;
+    const options = offBosses.map((boss) => {
+      const keys = boss.keys.map((k) => String(k).toLowerCase());
+      const labels = Array.isArray(boss.labels) && boss.labels.length ? boss.labels : keys;
+      const labelText = labels.join(L("、", ", "));
+      const checked = keys.some((k) => selected.has(k));
+      const checkbox = h("input.dream-collect-check", {
+        type: "checkbox",
+        checked,
+        disabled,
+        "data-keys": keys.join(","),
+      });
+      checkbox.checked = checked;
+      checkbox.addEventListener("change", () => {
+        const next = new Set(schedule().collect_disabled_apps);
+        for (const k of keys) {
+          if (checkbox.checked) next.add(k);
+          else next.delete(k);
+        }
+        void save({ collect_disabled_apps: [...next].sort() });
+      });
+      return h("label.dream-collect-option", {}, checkbox, h("span", {}, labelText));
+    });
+    const fold = h("details.dream-collect-fold", {},
+      h("summary.s-title.is-fold", {},
+        h("span", {}, L("高级采集例外", "Collection exceptions")),
+        selectedCount ? h("span.dream-count", {}, String(selectedCount)) : null),
+      h("div.s-card", {},
+        h("div.s-row.is-stack.dream-collect-row", {},
+          h("span.s-muted.dream-note", {},
+            L("仍从以下已关闭记忆的客户端采集聊天记录", "Still collect chat history from these clients with memory turned off")),
+          h("div.dream-collect-list", {}, ...options))));
+    fold.open = collectExceptionsOpen;
+    fold.addEventListener("toggle", () => { collectExceptionsOpen = fold.open; });
+    return fold;
   }
 
   // Newest first, landed and refused alike; the runs already come newest first.
@@ -1336,6 +1448,8 @@
     if (!statusBox) return;
     pendingSlot?.replaceChildren(...pendingCard(auditRuns(), disabled));
     statusBox.replaceChildren(...statusRows(disabled, target));
+    const collectFold = collectExceptionsBlock(disabled);
+    collectSlot?.replaceChildren(...(collectFold ? [collectFold] : []));
     lessonsSlot?.replaceChildren(lessonsBlock(disabled));
   }
 
@@ -1345,6 +1459,7 @@
     const target = inspectTarget(schedule());
     if (data.error) say(data.error, true);
     pendingSlot = h("div.dream-pending-slot");
+    collectSlot = h("div.dream-collect-slot");
     lessonsSlot = h("div.dream-lessons-slot");
     usageBox = h("div.s-row.is-compact.dream-usage");
     renderUsage();
@@ -1358,6 +1473,7 @@
         ...modelRows(disabled, target),
         usageBox,
         statusBox),
+      collectSlot,
       lessonsSlot,
     );
   }
@@ -1421,6 +1537,7 @@
   addEventListener("hashchange", onVisibilityOrRoute);
   addEventListener("agentnave:accounts-changed", () => render());
   addEventListener("agentnave:model-names", () => render());
+  addEventListener("agentnave:memory-apps-changed", () => render());
   window.AgentNaveMemoryDream = { load: refresh, render };
   if (!$("pane-memory")?.hidden) void refresh();
 }

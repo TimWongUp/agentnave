@@ -14,6 +14,7 @@ const DREAMS_DIR: &str = "dreams";
 const MANIFESTS_DIR: &str = "landed-manifests";
 pub const HISTORY_DAYS: i64 = 90;
 pub const HISTORY_MAX_LINES: usize = 1000;
+const RECENT_EXTERNAL_WINDOW_US: i64 = 24 * 60 * 60 * 1_000_000;
 const DP_MAX_LINES: usize = 2500;
 /// Pages larger than this stay out of the baseline and the change history (matches service `MAX_PAGE_BYTES`).
 pub const MAX_TRACKED_BYTES: u64 = 1024 * 1024;
@@ -552,6 +553,174 @@ pub(crate) fn append_entries_and_prune(
     let mut payload = kept[start..].join("\n");
     payload.push('\n');
     write_bytes_atomic(&path, payload.as_bytes())
+}
+
+/// Whether a single line is a valid `- [stated] <text>` memory line.
+pub(crate) fn is_stated_line(line: &str) -> bool {
+    !line.contains(['\n', '\r'])
+        && line
+            .trim_start()
+            .strip_prefix("- [stated] ")
+            .is_some_and(|rest| !rest.trim().is_empty())
+}
+
+fn is_dream_attribution(by: &str) -> bool {
+    by.starts_with("dream:") || by.starts_with("dream-adopt:") || by.starts_with("dream-undo:")
+}
+
+/// Count exact non-frontmatter body lines in a memory page (stripping optional UTF-8 BOM and
+/// trailing `\r`), returning `None` if the page is missing, invalid, or exceeds `MAX_TRACKED_BYTES`.
+fn page_body_line_counts(memory_root: &Path, page: &str) -> Option<HashMap<String, usize>> {
+    let path = crate::dream::resolve_memory_page(memory_root, page).ok()?;
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !plain_entry(&meta) || !meta.is_file() || meta.len() > MAX_TRACKED_BYTES {
+        return None;
+    }
+    let text = fs::read_to_string(&path).ok()?;
+    let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let segments: Vec<&str> = body.split_inclusive('\n').collect();
+    let start = super::l0::frontmatter_close(&segments).map_or(0, |close| close + 1);
+    let mut counts = HashMap::new();
+    for seg in &segments[start..] {
+        let content = seg
+            .strip_suffix('\n')
+            .unwrap_or(seg)
+            .strip_suffix('\r')
+            .unwrap_or_else(|| seg.strip_suffix('\n').unwrap_or(seg));
+        *counts.entry(content.to_owned()).or_insert(0) += 1;
+    }
+    Some(counts)
+}
+
+/// External `- [stated] ` lines added in the last 24 hours from `<data_root>/memory-history/general.jsonl`
+/// that still exist in their target memory page, sorted newest-first.
+pub(crate) fn read_recent_external_stated(data_root: &Path, memory_root: &Path) -> Vec<Value> {
+    read_recent_external_stated_at(data_root, memory_root, now_us())
+}
+
+pub(crate) fn read_recent_external_stated_at(
+    data_root: &Path,
+    memory_root: &Path,
+    now: i64,
+) -> Vec<Value> {
+    let path = data_root.join(HISTORY_DIR).join(GENERAL_LOG);
+    if !plain_file(&path) {
+        return Vec::new();
+    }
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let cutoff = now.saturating_sub(RECENT_EXTERNAL_WINDOW_US);
+    let max_ts = now.saturating_add(60_000_000);
+    // Deduplicate by (page, line), keeping the newest event (including removals and dream events).
+    let mut latest: HashMap<(String, String), (i64, String, String, bool)> = HashMap::new();
+    for entry_line in raw.lines() {
+        let trimmed = entry_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(doc) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let Some(at) = doc.get("at").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(ts) = crate::time_format::timestamp(at) else {
+            continue;
+        };
+        if ts < cutoff || ts > max_ts {
+            continue;
+        }
+        let Some(by) = doc.get("by").and_then(Value::as_str) else {
+            continue;
+        };
+        if by.trim().is_empty() {
+            continue;
+        }
+        let Some(file) = doc
+            .get("file")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        else {
+            continue;
+        };
+        let external = !is_dream_attribution(by);
+        if let Some(removed) = doc.get("removed").and_then(Value::as_array) {
+            for item in removed {
+                let Some(line) = item.as_str() else {
+                    continue;
+                };
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                if !is_stated_line(line) {
+                    continue;
+                }
+                let key = (file.to_owned(), line.to_owned());
+                if latest
+                    .get(&key)
+                    .is_none_or(|(prev_ts, _, _, _)| ts >= *prev_ts)
+                {
+                    latest.insert(key, (ts, at.to_owned(), by.to_owned(), false));
+                }
+            }
+        }
+        if !external {
+            continue;
+        }
+        if let Some(added) = doc.get("added").and_then(Value::as_array) {
+            for item in added {
+                let Some(line) = item.as_str() else {
+                    continue;
+                };
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                if !is_stated_line(line) {
+                    continue;
+                }
+                let key = (file.to_owned(), line.to_owned());
+                if latest
+                    .get(&key)
+                    .is_none_or(|(prev_ts, _, _, _)| ts >= *prev_ts)
+                {
+                    latest.insert(key, (ts, at.to_owned(), by.to_owned(), true));
+                }
+            }
+        }
+    }
+    if latest.is_empty() {
+        return Vec::new();
+    }
+    let mut page_cache: HashMap<String, Option<HashMap<String, usize>>> = HashMap::new();
+    let mut rows: Vec<(i64, String, String, String, String)> = Vec::new();
+    for ((page, line), (ts, at, by, is_external_add)) in latest {
+        if !is_external_add {
+            continue;
+        }
+        let counts = page_cache
+            .entry(page.clone())
+            .or_insert_with(|| page_body_line_counts(memory_root, &page));
+        let exists = counts
+            .as_ref()
+            .and_then(|map| map.get(&line))
+            .is_some_and(|&count| count > 0);
+        if exists {
+            rows.push((ts, at, by, page, line));
+        }
+    }
+    rows.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.3.cmp(&b.3))
+            .then_with(|| a.4.cmp(&b.4))
+    });
+    rows.into_iter()
+        .map(|(_, at, by, page, line)| {
+            json!({
+                "at": at,
+                "by": by,
+                "page": page,
+                "line": line,
+            })
+        })
+        .collect()
 }
 
 /// Append per-file `"file-change"` diffs to `<data_root>/memory-history/general.jsonl` and

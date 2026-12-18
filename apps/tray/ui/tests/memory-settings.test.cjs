@@ -548,7 +548,7 @@ test("memory-dream shows only auto toggle, model controls, last change summary +
   assert.doesNotMatch(textOf(card), /手动触发一次/);
 });
 
-function createDreamHarness({ state, settings = {}, lang = "zh", onLoad = null }) {
+function createDreamHarness({ state, settings = {}, lang = "zh", onLoad = null, onPost = null }) {
   const root = h("div"), notice = h("div"), pane = h("section");
   root.contains = (target) => root.findAll((n) => n === target).length > 0;
   const posts = [];
@@ -589,6 +589,10 @@ function createDreamHarness({ state, settings = {}, lang = "zh", onLoad = null }
       },
       post: async (path, body) => {
         posts.push({ path, body: structuredClone(body) });
+        if (onPost) {
+          const custom = await onPost(path, structuredClone(body));
+          if (custom !== undefined) return custom;
+        }
         if (path === "/app/memory/dream/settings") {
           current = { ...current, schedule: structuredClone(body) };
           return structuredClone(current);
@@ -2466,4 +2470,152 @@ test("memory-dream labels the lessons block and switch in English", async () => 
   const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
   assert.equal(textOf(fold.children[0]), "Project lessons");
   assert.equal(fold.findAll((n) => n.tagName === "INPUT")[0].attrs["aria-label"], "Backfill project lessons");
+});
+
+test("memory-dream renders 24h external [stated] lines safely and deletes via /app/memory/delete-line", async () => {
+  const recentAt = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+  const xssLine = "- [stated] <img src=x onerror=alert(1)> 原话 [2026-12-18]";
+  let current = {
+    schedule: { version: 1, enabled: false },
+    running: false,
+    last: null,
+    last_effective: null,
+    runs: [],
+    recent_external_stated: [
+      { at: recentAt, by: "file-change", page: "preferences.md", line: xssLine },
+    ],
+    seats: [],
+    names: {},
+    error: null,
+  };
+  const harness = createDreamHarness({
+    state: current,
+    onLoad: (path) => (path === "/app/memory/dream" ? structuredClone(current) : undefined),
+    onPost: (path, body) => {
+      if (path === "/app/memory/delete-line") {
+        current = {
+          ...current,
+          recent_external_stated: current.recent_external_stated.filter(
+            (e) => !(e.page === body.page && e.line === body.line),
+          ),
+        };
+        return { ok: true, page: body.page, failures: [] };
+      }
+      return undefined;
+    },
+  });
+  await harness.context.window.AgentNaveMemoryDream.load();
+
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
+  const items = harness.byClass("is-external");
+  assert.ok(items.length >= 1);
+  const lineEl = harness.byClass("dream-external-line")[0];
+  assert.equal(lineEl.textContent, xssLine);
+  assert.match(textOf(harness.byClass("dream-recent-box")[0]), /外部新增原话/);
+
+  const delBtn = harness.byClass("dream-external-delete-btn")[0];
+  delBtn.listeners.click[0]();
+  await harness.flush();
+  assert.deepEqual(harness.posts.at(-1), {
+    path: "/app/memory/delete-line",
+    body: { page: "preferences.md", line: xssLine },
+  });
+  assert.equal(harness.byClass("dream-external-line").length, 0);
+});
+
+test("memory-dream offers collect_disabled_apps checkboxes for disabled bosses and saves/clears cleanly", async () => {
+  const harness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: false, collect_disabled_apps: ["zcode"] },
+      running: false,
+      last: null,
+      last_effective: null,
+      runs: [],
+      seats: [],
+      names: {},
+      error: null,
+    },
+    settings: {
+      memoryBosses: [
+        { keys: ["claude"], labels: ["Claude Code"], enabled: true },
+        { keys: ["zcode"], labels: ["ZCode"], enabled: false },
+        { keys: ["codex", "grok"], labels: ["Codex", "Grok"], enabled: false },
+      ],
+    },
+  });
+  await harness.context.window.AgentNaveMemoryDream.load();
+
+  const fold = harness.byClass("dream-collect-fold")[0];
+  assert.ok(fold);
+  const checks = harness.byClass("dream-collect-check");
+  assert.equal(checks.length, 2);
+  assert.equal(checks[0].checked, true);
+  assert.equal(checks[1].checked, false);
+
+  // Check Codex+Grok -> saves both keys alongside zcode
+  checks[1].checked = true;
+  checks[1].listeners.change[0]();
+  await harness.flush();
+  assert.deepEqual(harness.posts.at(-1).body.collect_disabled_apps, ["codex", "grok", "zcode"]);
+
+  // Uncheck all -> omits collect_disabled_apps
+  const nextChecks = harness.byClass("dream-collect-check");
+  nextChecks[0].checked = false;
+  nextChecks[0].listeners.change[0]();
+  await harness.flush();
+  const nextChecks2 = harness.byClass("dream-collect-check");
+  nextChecks2[1].checked = false;
+  nextChecks2[1].listeners.change[0]();
+  await harness.flush();
+  assert.equal(Object.hasOwn(harness.posts.at(-1).body, "collect_disabled_apps"), false);
+});
+
+test("memory-settings shows boss off-switch note and cloud sync conflict banner with open-folder button", async () => {
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const posts = [];
+  const state = {
+    root: "/Users/me/.agentnave-memory",
+    configured_root: null,
+    apps: { claude: true, zcode: false },
+    bosses: [
+      { keys: ["claude"], labels: ["Claude Code"], ids: ["claude"], mark: "claude", enabled: true },
+      { keys: ["zcode"], labels: ["ZCode"], ids: ["zcode"], mark: "zcode", enabled: false },
+    ],
+    conflict_copies: ["profile (conflicted copy).md", "work/api 2.md"],
+    error: null,
+    memory_error: null,
+  };
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-settings" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      load: async (path) => (path === "/app/memory" ? structuredClone(state) : {}),
+      post: async (path, body) => {
+        posts.push({ path, body });
+        return { ok: true };
+      },
+    },
+    document: { hidden: false, addEventListener() {} },
+    addEventListener() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../memory-settings.js`, "utf8"), context);
+  await context.window.AgentNaveMemorySettings.load();
+
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
+  const bossNote = root.findAll((n) => n.className.split(/\s+/).includes("memory-boss-note"))[0];
+  assert.ok(bossNote);
+  assert.match(bossNote.textContent, /关闭开关将同时停止写入常驻记忆和采集该客户端的聊天记录/);
+
+  const banner = root.findAll((n) => n.className.split(/\s+/).includes("memory-conflict-note"))[0];
+  assert.ok(banner);
+  assert.match(textOf(banner), /云同步冲突副本/);
+  assert.match(textOf(banner), /profile \(conflicted copy\)\.md/);
+  assert.match(textOf(banner), /work\/api 2\.md/);
+
+  const openBtn = root.findAll((n) => n.className.split(/\s+/).includes("memory-conflict-open"))[0];
+  openBtn.listeners.click[0]();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), { path: "/app/memory/open", body: {} });
 });
