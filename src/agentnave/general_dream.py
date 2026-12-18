@@ -43,6 +43,7 @@ import json
 import os
 import re
 import stat
+import tempfile
 import uuid
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
@@ -84,6 +85,17 @@ from agentnave.dream_sources import (
     render_session_delta,
 )
 from agentnave.locks import lock_file
+from agentnave.memory_md import (
+    description_line,
+    is_page_disabled,
+    is_resident_page,
+    is_valid_subpage_slug,
+    join_preserving_eol,
+    sanitize_memory_text,
+)
+from agentnave.memory_md import (
+    frontmatter_line_count as _frontmatter_lines,
+)
 from agentnave.store import write_file
 
 DREAMS_DIR = "dreams"
@@ -108,19 +120,12 @@ type RunStatus = Literal["completed", "skipped", "failed", "conflict"]
 type Action = Literal["add", "replace", "retire", "split"]
 
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_FRONTMATTER = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.S)
+
 _DESCRIPTION = re.compile(r"^description:\s*(.+)$")
 _STATED = re.compile(r"^\s*- \[stated\]\s")
 _LINE_PREFIX = re.compile(r"^\s*(?:[-*]\s+)?(?:\[(?:stated|observed)\]\s*)?")
 _LINE_DATE = re.compile(r"\s*\[\d{4}-\d{2}-\d{2}\]\s*$")
-_SECRET = re.compile(
-    r"sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}"
-    r"|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----"
-    r"|(?i:password|passwd|api[_-]?key|access[_-]?token|secret|密码|口令|验证码)\s*[:=：]\s*\S{4,}"
-    r"|\b[A-Fa-f0-9]{40,}\b|\b[A-Za-z0-9+/]{48,}={0,2}"
-)
-_L0_PAGES = frozenset({"profile.md", "preferences.md"})
-_SUBPAGE_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+
 _SUBPAGE_HEADING = "## 子页目录"
 _MAX_DESCRIPTION_CHARS = 200
 # Page text sits inside the prompt's tagged sections; a page must not close or open one.
@@ -165,6 +170,7 @@ class _Mark(TypedDict):
 
 
 class PendingOp(TypedDict):
+    memory_root: str
     run_id: str
     page: str
     action: str
@@ -314,6 +320,7 @@ def _parse_pending(val: object) -> PendingOp | None:
     if not isinstance(page, str) or action not in ("add", "replace", "retire"):
         return None
     return {
+        "memory_root": _str_or_none(entry.get("memory_root")) or "",
         "run_id": _str_or_none(entry.get("run_id")) or "",
         "page": page,
         "action": cast(str, action),
@@ -409,37 +416,39 @@ class Page:
 
 
 def _page_limit(relative: str) -> int:
-    if relative == "profile.md":
+    if relative.lower() == "profile.md":
         return PROFILE_LIMIT_CHARS
-    if relative == "preferences.md":
+    if relative.lower() == "preferences.md":
         return PREFERENCES_LIMIT_CHARS
     return PAGE_LIMIT_CHARS
 
 
-def _read_page(path: Path) -> str | None:
-    """Read a plain `.md` page preserving exact line endings (LF/CRLF); links, non-files and
-    oversized files are skipped."""
+def _read_page(path: Path, *, strict: bool = False) -> str | None:
+    """Preserve exact bytes. A transient read failure must not discard a pending write."""
     try:
         info = path.lstat()
-    except OSError:
-        return None
-    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_PAGE_BYTES:
-        return None
-    try:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_PAGE_BYTES:
+            return None
         return path.read_bytes().decode("utf-8")
-    except (OSError, UnicodeDecodeError):
+    except (FileNotFoundError, UnicodeDecodeError):
+        return None
+    except OSError:
+        if strict:
+            raise
         return None
 
 
-def _markdown_files(directory: Path) -> list[Path]:
+def _markdown_files(directory: Path, *, strict: bool = False) -> list[Path]:
     try:
         entries = sorted(directory.iterdir())
     except OSError:
+        if strict:
+            raise
         return []
     return [
         path
         for path in entries
-        if path.name.endswith(".md")
+        if (path.name.endswith(".md") or is_resident_page(path.name))
         and not path.name.startswith(".")
         and not path.is_symlink()
         and path.is_file()
@@ -447,10 +456,8 @@ def _markdown_files(directory: Path) -> list[Path]:
 
 
 def _description(text: str) -> str | None:
-    match = _FRONTMATTER.match(text)
-    if match is None:
-        return None
-    for line in match[1].splitlines():
+    end = _frontmatter_lines(text)
+    for line in text.splitlines()[1 : end - 1] if end else ():
         found = _DESCRIPTION.match(line.strip())
         if found is not None:
             value = found[1].strip().strip("\"'")
@@ -458,54 +465,36 @@ def _description(text: str) -> str | None:
     return None
 
 
-def _disabled(text: str) -> bool:
-    """An on-demand page the user switched off in the tray (`disabled: true` in frontmatter).
-
-    Matches the tray parser: optional leading UTF-8 BOM, unindented `---` on the first line,
-    an unindented closing `---` or `...` (trailing whitespace, CR included, ignored), and an
-    unindented, case-sensitive `disabled: true` line between them. Without a closing delimiter, the text
-    has no frontmatter and is not disabled.
-    """
-    body = text.removeprefix("\ufeff")
-    lines = body.split("\n")
-    if lines[0].rstrip() != "---":
-        return False
-    found_disabled = False
-    for line in lines[1:]:
-        trimmed = line.rstrip()
-        if trimmed in ("---", "..."):
-            return found_disabled
-        if trimmed == "disabled: true":
-            found_disabled = True
-    return False
+def _resident_candidates(names: Sequence[str], page: str) -> list[str]:
+    return [name for name in names if is_resident_page(name) and name.lower() == page.lower()]
 
 
 def _page_disabled_on_disk(memory_root: Path, page: str) -> bool:
     """Re-check whether a page's first-level parent is disabled on disk (subpage flags alone do
     not take effect)."""
     top = _top_page(page)
-    if top in _L0_PAGES:
+    if is_resident_page(top):
         return False
     text = _read_page(resolve_within_dir(memory_root, top))
-    return text is not None and _disabled(text)
+    return text is not None and is_page_disabled(text)
 
 
-def _read_pages(memory_root: Path) -> dict[str, str]:
+def _read_pages(memory_root: Path, *, strict: bool = False) -> dict[str, str]:
     """First-level pages, then one level of subpages; hidden entries, links and disabled
     on-demand pages (with their subpages) are ignored."""
     root = memory_root.absolute()
     ensure_safe_memory_root(root)
     pages: dict[str, str] = {}
-    for path in _markdown_files(root):
-        text = _read_page(path)
-        if text is not None and (path.name in _L0_PAGES or not _disabled(text)):
+    for path in _markdown_files(root, strict=strict):
+        text = _read_page(path, strict=strict)
+        if text is not None and (is_resident_page(path.name) or not is_page_disabled(text)):
             pages[path.name] = text
     for name in list(pages):
         directory = root / name[: -len(".md")]
         if directory.is_symlink() or directory.is_junction() or not directory.is_dir():
             continue
-        for child in _markdown_files(directory):
-            if (text := _read_page(child)) is not None:
+        for child in _markdown_files(directory, strict=strict):
+            if (text := _read_page(child, strict=strict)) is not None:
                 pages[f"{directory.name}/{child.name}"] = text
     return pages
 
@@ -531,12 +520,6 @@ def size_alerts(pages: Sequence[Page]) -> tuple[str, ...]:
         for page in pages
         if page.oversized
     )
-
-
-def _frontmatter_lines(text: str) -> int:
-    """Number of leading lines that belong to the frontmatter (0 when there is none)."""
-    match = _FRONTMATTER.match(text)
-    return 0 if match is None else match.group(0).count("\n")
 
 
 # ---------------------------------------------------------------------------
@@ -827,7 +810,7 @@ def prepare(
 def _numbered_pages(pages: Mapping[str, str]) -> str:
     blocks: list[str] = []
     for rel, text in pages.items():
-        tag = "（常驻页，只能提议）" if rel in _L0_PAGES else ""
+        tag = "（常驻页，只能提议）" if is_resident_page(rel) else ""
         lines = [f"### {rel}{tag}"]
         lines += [f"{rel}:L{n}  {line}" for n, line in enumerate(text.splitlines(), start=1)]
         blocks.append(_PROMPT_TAG.sub(r"&lt;\1", "\n".join(lines)))
@@ -928,6 +911,11 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
     validation. The prompt carries plain text only: no raw session paths, no memory root."""
     batch = plan.batches[index]
     pages = _read_pages(plan.memory_root)
+    for name in pages:
+        if is_resident_page(name) and len(_resident_candidates(list(pages), name)) > 1:
+            alert = f"常驻页 {name.lower()} 存在大小写歧义，已禁止采纳。"
+            if alert not in plan.alerts:
+                plan.alerts.append(alert)
     batch.snapshot = pages
     if plan.repo_lessons:
         _prepare_batch_projects(plan, batch)
@@ -973,6 +961,7 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
         "- stated=true 表示用户亲口说的原话：refs 必须全部是来源为 user 的会话里的 USER 块"
         "（标“仅粘贴内容”的不算）。工具输出、任务简报、子代理回执、AGENT 块和来源为 unknown "
         "的会话都不算用户表态。",
+        "- taste.md、people.md 和它们的子页也必须全部引用用户本人的 USER 块。",
         "- 已有 [stated] 行只有引用用户新的原话时才能替换或撤回，这时 stated 也要写 true。",
         "- 已有行（含用户手写的行）过时或不准就用 replace 更新、确认失效就 retire；[stated] 行仍须引用用户新的原话。",
         "- profile.md、preferences.md 是常驻页，不会自动写入；确有必要可以提议，交给用户采纳。"
@@ -999,7 +988,7 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
         splittable = [
             p.path
             for p in page_sizes(plan.memory_root)
-            if p.oversized and not p.subpage and p.path not in _L0_PAGES
+            if p.oversized and not p.subpage and not is_resident_page(p.path)
         ]
         parts += ["", "## 页面超限提醒", *[f"- {alert}" for alert in alerts]]
         if splittable:
@@ -1055,6 +1044,8 @@ _KIND_LABELS: dict[str, str] = {
 
 def _top_page(page: str) -> str:
     head = page.split("/", 1)[0]
+    if is_resident_page(head):
+        return head.lower()
     return head if head.endswith(".md") else f"{head}.md"
 
 
@@ -1065,7 +1056,7 @@ def _kind_problem(page: str, kind: str) -> str | None:
     if kind == "lesson":
         return "项目踩坑经验应通过 project 写入对应仓库 docs/lessons.md，不写个人记忆"
     top = _top_page(page)
-    allowed = {"taste.md": "example", "preferences.md": "preference"}.get(top, "fact")
+    allowed = {"taste.md": "example", "preferences.md": "preference"}.get(top.lower(), "fact")
     if kind != allowed:
         return f"{top} 只收{_KIND_LABELS[allowed]}，不收{_KIND_LABELS[kind]}"
     return None
@@ -1099,7 +1090,7 @@ def _format_line(content: str, stated: bool, day: str) -> str:
 
 
 def _has_secret(text: str) -> bool:
-    return bool(_SECRET.search(text))
+    return sanitize_memory_text(text)[1]
 
 
 def _record(op: _Op, **extra: object) -> dict[str, object]:
@@ -1154,7 +1145,7 @@ def _raw_record(
 
 
 def _subpage_problem(memory_root: Path, page: str, subpage: object) -> str | None:
-    if page in _L0_PAGES or "/" in page or not page.endswith(".md"):
+    if is_resident_page(page) or "/" in page or not page.endswith(".md"):
         return "只允许拆分第一层非常驻按需页"
     if not isinstance(subpage, str) or "\\" in subpage or ".." in subpage:
         return "子页路径非法"
@@ -1164,7 +1155,7 @@ def _subpage_problem(memory_root: Path, page: str, subpage: object) -> str | Non
     stem, filename = parts[0], parts[1]
     if stem != page[: -len(".md")]:
         return "子页目录必须与原页同名"
-    if not _SUBPAGE_SLUG.fullmatch(filename[: -len(".md")]):
+    if not is_valid_subpage_slug(filename[: -len(".md")]):
         return "子页文件名仅允许小写字母、数字与连字符"
     if _has_secret(subpage):
         return "子页路径疑似含密钥"
@@ -1230,9 +1221,21 @@ class _Checker:
             isinstance(raw.get("project"), str) and bool(raw.get("project"))
         ):
             return self._check_lesson(raw, action, refs, reason)
-        if not isinstance(page, str) or page not in self.pages:
+        if action == "add" and raw.get("kind") == "preference":
+            page = "preferences.md"
+        if not isinstance(page, str):
             return None, _raw_record(raw, "页面不存在（做梦不新建页）")
-        if (problem := self.refs_problem(refs, stated and action != "split")) is not None:
+        if is_resident_page(page):
+            candidates = _resident_candidates(list(self.pages), page)
+            if len(candidates) > 1:
+                return None, _raw_record(raw, "常驻页存在大小写歧义，不能自动选择")
+            page = candidates[0] if candidates else page.lower()
+        if page not in self.pages and not (action == "add" and is_resident_page(page)):
+            return None, _raw_record(raw, "页面不存在（做梦不新建页）")
+        subjective = _top_page(page).lower() in ("taste.md", "people.md")
+        if (
+            problem := self.refs_problem(refs, subjective or (stated and action != "split"))
+        ) is not None:
             return None, _raw_record(raw, problem)
         if _has_secret(reason):
             return None, _raw_record(raw, "理由疑似含密钥")
@@ -1242,13 +1245,6 @@ class _Checker:
             kind = raw.get("kind")
             if not isinstance(kind, str) or kind not in _KIND_LABELS:
                 return None, _raw_record(raw, "缺少或未知的 kind")
-            if (
-                kind == "preference"
-                and action == "add"
-                and _top_page(page) != "preferences.md"
-                and "preferences.md" in self.pages
-            ):
-                page = "preferences.md"
             if (problem := _kind_problem(page, kind)) is not None:
                 return None, _raw_record(raw, problem)
         op = _Op(action, page, None, None, None, stated, refs, reason)
@@ -1264,7 +1260,7 @@ class _Checker:
                 return None, _raw_record(raw, "新内容疑似含密钥")
             op.new_line = _format_line(content, stated, self.day)
         if action == "add":
-            existing = {_content(line) for line in self.pages[page].splitlines()}
+            existing = {_content(line) for line in self.pages.get(page, "").splitlines()}
             content = _content(cast(str, op.new_line))
             if content in existing or (page, content) in self.added:
                 return None, _record(op, adoptable=False, reject_reason="已有相同内容")
@@ -1283,7 +1279,7 @@ class _Checker:
                 if content in other_existing or (page, content) in self.added:
                     return None, _record(op, adoptable=False, reject_reason="已有相同内容")
                 self.added.add((page, content))
-        if page in _L0_PAGES:
+        if is_resident_page(page):
             return None, _record(op, adoptable=True, reject_reason="常驻页不自动写入，待用户采纳")
         return op, None
 
@@ -1493,6 +1489,13 @@ def ownership_problem(
     return None
 
 
+def _insert_fact(lines: list[str], line: str, fm: int) -> None:
+    index = next(
+        (i for i in range(fm, len(lines)) if lines[i].strip() == _SUBPAGE_HEADING), len(lines)
+    )
+    lines.insert(index, line)
+
+
 def _apply_ops(text: str, ops: Sequence[_Op]) -> tuple[str, list[str], list[str]]:
     lines = text.splitlines()
     added: list[str] = []
@@ -1507,9 +1510,9 @@ def _apply_ops(text: str, ops: Sequence[_Op]) -> tuple[str, list[str], list[str]
             del lines[idx]
     for op in ops:
         if op.action == "add":
-            lines.append(cast(str, op.new_line))
+            _insert_fact(lines, cast(str, op.new_line), _frontmatter_lines(text))
             added.append(cast(str, op.new_line))
-    return "\n".join(lines) + "\n", added, removed
+    return join_preserving_eol(lines, text), added, removed
 
 
 def _prewrite_manifest(plan: DreamPlan, changes: Sequence[Mapping[str, object]]) -> Path:
@@ -1528,7 +1531,10 @@ def _prewrite_manifest(plan: DreamPlan, changes: Sequence[Mapping[str, object]])
     return path
 
 
-def _land_page(plan: DreamPlan, page: str, before: str, ops: Sequence[_Op]) -> None:
+def _land_page(
+    plan: DreamPlan, page: str, before: str, ops: Sequence[_Op], *, pending: bool = False
+) -> bool:
+    """False means a concurrent change left these operations outstanding."""
     after, added, removed = _apply_ops(before, ops)
     encoded = after.encode("utf-8")
     if len(encoded) > MAX_PAGE_BYTES:
@@ -1536,11 +1542,24 @@ def _land_page(plan: DreamPlan, page: str, before: str, ops: Sequence[_Op]) -> N
             plan.unapplied.append(
                 _record(op, adoptable=False, reject_reason="写入后将超过单页 1 MiB 上限")
             )
-        return
+        return True
     target = resolve_within_dir(plan.memory_root, page)
     manifest_path = _prewrite_manifest(plan, [{"file": page, "added": added, "removed": removed}])
     try:
-        write_file(target, encoded)
+        if pending:
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete_on_close=False) as staged:
+                staged.write(encoded)
+                staged.close()
+                if (
+                    _page_disabled_on_disk(plan.memory_root, page)
+                    or _read_page(target, strict=True) != before
+                ):
+                    manifest_path.unlink(missing_ok=True)
+                    plan.manifest_seq -= 1
+                    return False
+                os.replace(staged.name, target)
+        else:
+            write_file(target, encoded)
     except BaseException:
         with suppress(OSError):
             manifest_path.unlink(missing_ok=True)
@@ -1553,10 +1572,16 @@ def _land_page(plan: DreamPlan, page: str, before: str, ops: Sequence[_Op]) -> N
     landed["removed"] += removed
     for op in ops:
         plan.applied.append(_record(op, prev_line=op.line))
+    return True
+
+
+def _root_key(root: Path) -> str:
+    return os.path.normcase(str(root.resolve()))
 
 
 def _pending_of(plan: DreamPlan, op: _Op) -> PendingOp:
     return {
+        "memory_root": _root_key(plan.memory_root),
         "run_id": plan.run_id,
         "page": op.page,
         "action": op.action,
@@ -1658,14 +1683,14 @@ def _apply_split_to_page(
     index_line, prev_index_line, added_blank = _upsert_subpage_index(
         lines, fm_lines, slug, description
     )
-    return "\n".join(lines) + "\n", index_line, prev_index_line, added_blank
+    return join_preserving_eol(lines, before), index_line, prev_index_line, added_blank
 
 
 def _apply_split_to_subpage(
     before: str | None, moved_lines: Sequence[str], description: str
 ) -> tuple[str, list[str], bool]:
     if before is None:
-        lines = ["---", f"description: {description}", "---", "", *moved_lines]
+        lines = ["---", description_line(description), "---", "", *moved_lines]
         return "\n".join(lines) + "\n", list(moved_lines), True
     existing = before.splitlines()
     existing_hashes = {line_hash(line) for line in existing}
@@ -1676,7 +1701,7 @@ def _apply_split_to_subpage(
             added.append(line)
             existing_hashes.add(h)
     lines = [*existing, *added]
-    return "\n".join(lines) + ("\n" if lines else ""), added, False
+    return join_preserving_eol(lines, before), added, False
 
 
 def _land_split(plan: DreamPlan, op: _Op, snapshot: Mapping[str, str]) -> str | None:
@@ -1858,7 +1883,14 @@ def _land(
             plan.deferred += len(page_ops)
             continue
         _land_page(plan, page, current, page_ops)
+    split_pages: set[str] = set()
     for op in splits:
+        if op.page in by_page or op.subpage in by_page or op.page in split_pages:
+            plan.unapplied.append(
+                _record(op, adoptable=False, reject_reason="同批页面已有其他修改，拆页需单独执行")
+            )
+            continue
+        split_pages.add(op.page)
         if (reject_reason := _land_split(plan, op, snapshot)) is not None:
             plan.unapplied.append(_record(op, adoptable=False, reject_reason=reject_reason))
     for repo_key, (repo, repo_ops) in by_repo.items():
@@ -1986,6 +2018,10 @@ def settle_batch(plan: DreamPlan, index: int, output: str | None, *, error: str 
 
 def _resolve_pending(plan: DreamPlan, item: PendingOp, pages: Mapping[str, str]) -> _Op | str:
     page = item["page"]
+    if not item["memory_root"]:
+        return "旧提议未记录记忆根，无法安全补写"
+    if is_resident_page(page):
+        return "常驻页不自动写入"
     text = pages.get(page)
     if text is None:
         return "页面已不存在"
@@ -2013,14 +2049,20 @@ def _resolve_pending(plan: DreamPlan, item: PendingOp, pages: Mapping[str, str])
 
 def apply_pending_ops(plan: DreamPlan) -> None:
     """Land proposals deferred by an earlier concurrent edit, without another model call."""
-    pending, plan.store["pending_ops"] = plan.store["pending_ops"], []
+    pending = plan.store["pending_ops"]
     if not pending:
         return
-    pages = _read_pages(plan.memory_root)
-    ready: list[_Op] = []
+    root_key = _root_key(plan.memory_root)
+    active = [item for item in pending if item["memory_root"] in ("", root_key)]
+    if len(active) != len(pending):
+        plan.alerts.append("已保留其他记忆根的待补写提议，未跨目录写入。")
+    if not active:
+        return
+    pages = _read_pages(plan.memory_root, strict=True)
+    by_page: dict[str, list[_Op]] = {item["page"]: [] for item in active}
     targeted: set[tuple[str, int]] = set()
     added_contents: set[tuple[str, str]] = set()
-    for item in pending:
+    for item in active:
         resolved = _resolve_pending(plan, item, pages)
         if not isinstance(resolved, str):
             if resolved.action == "add":
@@ -2057,19 +2099,22 @@ def apply_pending_ops(plan: DreamPlan) -> None:
                 }
             )
         else:
-            ready.append(resolved)
-    by_page: dict[str, list[_Op]] = {}
-    for op in ready:
-        by_page.setdefault(op.page, []).append(op)
+            by_page[resolved.page].append(resolved)
     for page, ops in by_page.items():
-        if _page_disabled_on_disk(plan.memory_root, page):
+        if ops and _page_disabled_on_disk(plan.memory_root, page):
             for op in ops:
                 plan.unapplied.append(
                     _record(op, adoptable=False, reject_reason="补写上次的提议：所属页面已停用")
                 )
+        elif ops and not _land_page(plan, page, pages[page], ops, pending=True):
+            plan.deferred += len(ops)
             continue
-        _land_page(plan, page, pages[page], ops)
-    _write_state(plan.data_root, plan.store, plan.started)
+        pending[:] = [
+            item
+            for item in pending
+            if item["page"] != page or item["memory_root"] not in ("", root_key)
+        ]
+        _write_state(plan.data_root, plan.store, plan.started)
 
 
 # ---------------------------------------------------------------------------
@@ -2171,12 +2216,10 @@ def _run_record(plan: DreamPlan, status: RunStatus, summary: str, at: str) -> di
 
 
 def _status(plan: DreamPlan, outcome: Literal["completed", "failed"]) -> RunStatus:
-    if outcome == "failed" and not plan.applied:
+    if outcome == "failed" or any(r.get("status") == "failed" for r in plan.source_records):
         return "failed"
     if plan.deferred:
         return "conflict"
-    if plan.batches and all(r.get("status") == "failed" for r in plan.source_records):
-        return "failed" if not plan.applied else "completed"
     return "completed"
 
 
@@ -2278,13 +2321,18 @@ def adopt_proposal(
             return {"status": "conflict", "summary": "该提议已忽略。"}
         page = item.get("page")
         action = item.get("action")
-        if not isinstance(page, str) or page not in _L0_PAGES:
+        if not isinstance(page, str) or not is_resident_page(page):
             raise ValueError("仅支持采纳常驻页（profile.md / preferences.md）提议")
         if action not in ("add", "replace", "retire"):
             raise ValueError(f"不支持的提议动作：{action!r}")
 
-        target = resolve_within_dir(root, page)
-        current = _read_page(target)
+        candidates = _resident_candidates([path.name for path in root.iterdir()], page)
+        if len(candidates) > 1:
+            return {"status": "conflict", "summary": f"常驻页 {page} 存在大小写歧义，未采纳。"}
+        page = candidates[0] if candidates else page.lower()
+        target = root / page
+        creating = not candidates and action == "add"
+        current = "" if creating else _read_page(target)
         if current is None:
             return {"status": "conflict", "summary": f"常驻页 {page} 不存在或无法读取。"}
         lines = current.splitlines()
@@ -2303,7 +2351,7 @@ def adopt_proposal(
             existing = {_content(line) for line in lines}
             if _content(new_text) in existing:
                 return {"status": "conflict", "summary": f"{page} 已有相同内容，无需重复采纳。"}
-            lines.append(new_text)
+            _insert_fact(lines, new_text, _frontmatter_lines(current))
             added.append(new_text)
         else:
             old_text = item.get("old_text")
@@ -2338,7 +2386,7 @@ def adopt_proposal(
             else:
                 del lines[idx]
 
-        after = "\n".join(lines) + ("\n" if lines else "")
+        after = join_preserving_eol(lines, current)
         encoded = after.encode("utf-8")
         if len(encoded) > MAX_PAGE_BYTES:
             return {
@@ -2356,12 +2404,23 @@ def adopt_proposal(
             by=f"dream-adopt:{run_id}",
         )
         try:
-            write_file(target, encoded)
+            if creating:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+                with os.fdopen(os.open(target, flags, 0o600), "wb") as stream:
+                    stream.write(encoded)
+            elif _read_page(target) != current:
+                raise FileExistsError
+            else:
+                write_file(target, encoded)
+        except FileExistsError:
+            manifest_path.unlink(missing_ok=True)
+            return {"status": "conflict", "summary": f"{page} 在采纳期间被修改，未写入。"}
         except BaseException:
             with suppress(OSError):
                 manifest_path.unlink(missing_ok=True)
             raise
 
+        item["page"] = page
         item["adopted"] = True
         item["adopted_at"] = at
         write_run_record(data_root, record)
@@ -2552,7 +2611,7 @@ def _revert_page_ops(
         if not ok:
             return None
 
-    restored = "\n".join(lines) + ("\n" if lines else "")
+    restored = join_preserving_eol(lines, text)
     return restored, added, removed
 
 
@@ -2578,11 +2637,11 @@ def _revert_subpage_split(
         removed.append(item)
     removed.reverse()
     if op.get("subpage_created") is True:
-        fm = _frontmatter_lines("\n".join(lines) + ("\n" if lines else ""))
+        fm = _frontmatter_lines(sub_text)
         has_body = any(line.strip() for line in lines[fm:])
         if not has_body:
             return None, removed, True
-    restored = "\n".join(lines) + ("\n" if lines else "")
+    restored = join_preserving_eol(lines, sub_text)
     return restored, removed, False
 
 
@@ -2777,6 +2836,8 @@ def _undo_single_applied(
             "summary": f"{page} 中存在多条相同内容，无法确定删除哪一条，已停止删除。",
         }
     idx = hits[0]
+    if idx < _frontmatter_lines(current):
+        return {"status": "conflict", "summary": f"不能修改 {page} 的 frontmatter。"}
     added: list[str] = []
     removed: list[str] = [new_text]
     if action == "add":
@@ -2789,7 +2850,7 @@ def _undo_single_applied(
                 added.append(old_text)
         else:
             del lines[idx]
-    restored = "\n".join(lines) + ("\n" if lines else "")
+    restored = join_preserving_eol(lines, current)
     restored_bytes = restored.encode("utf-8")
     if len(restored_bytes) > MAX_PAGE_BYTES:
         return {
@@ -2886,6 +2947,8 @@ def _undo_adopted_proposal(
             "summary": f"{page} 中存在多条相同内容，无法确定删除哪一条，已停止删除。",
         }
     idx = hits[0]
+    if idx < _frontmatter_lines(current):
+        return {"status": "conflict", "summary": f"不能修改 {page} 的 frontmatter。"}
     added: list[str] = []
     removed: list[str] = [new_text]
     if action == "add":
@@ -2898,7 +2961,7 @@ def _undo_adopted_proposal(
                 added.append(old_text)
         else:
             del lines[idx]
-    restored = "\n".join(lines) + ("\n" if lines else "")
+    restored = join_preserving_eol(lines, current)
     restored_bytes = restored.encode("utf-8")
     if len(restored_bytes) > MAX_PAGE_BYTES:
         return {
