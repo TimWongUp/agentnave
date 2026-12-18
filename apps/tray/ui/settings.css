@@ -376,6 +376,7 @@ dialog.account-login > h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650;
 .s-row > .memory-root-control { width: 100%; }
 .memory-root-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; min-width: 0; }
 .memory-root-path { min-width: 0; overflow-wrap: anywhere; }
+.memory-l0 { width: 100%; max-height: 22rem; overflow: auto; margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .memory-page-name { overflow-wrap: anywhere; }
 .memory-page-control { flex-wrap: nowrap; }
 .memory-page-control > .memory-page-input { flex: 1 1 auto; min-width: 0; }

@@ -456,7 +456,7 @@ test("memory-settings keeps general memory and specialist roots apart and switch
   assert.equal(upgrade().length, 0);
 });
 
-test("memory-dream shows only auto toggle, model controls, last change summary + records entry, and manual run inside Advanced", async () => {
+test("memory-dream shows only auto toggle, model controls, last change summary + records entry, and manual run on the main card", async () => {
   const settingsHtml = readFileSync(`${__dirname}/../settings.html`, "utf8");
   assert.match(settingsHtml, /<script src="\.\/memory-dream\.js" defer><\/script>/);
 
@@ -542,12 +542,10 @@ test("memory-dream shows only auto toggle, model controls, last change summary +
   harness.byClass("dream-view-recent")[0].listeners.click[0]();
   assert.equal(harness.byClass("dream-records-panel").length, 0);
 
-  // Manual "Organize now" button lives inside the Advanced fold without duplicate explanation text.
-  const fold = harness.byClass("dream-advanced")[0];
-  assert.ok(fold);
-  assert.equal(fold.tagName, "DETAILS");
-  assert.equal(fold.findAll((n) => n.className === "dream-run-btn").length, 1);
-  assert.doesNotMatch(textOf(fold), /手动触发一次/);
+  const card = harness.byClass("dream-main-card")[0];
+  assert.equal(harness.byClass("dream-advanced").length, 0);
+  assert.equal(card.findAll((n) => n.className === "dream-run-btn").length, 1);
+  assert.doesNotMatch(textOf(card), /手动触发一次/);
 });
 
 function createDreamHarness({ state, settings = {}, lang = "zh", onLoad = null }) {
@@ -1843,7 +1841,7 @@ test("memory-dream shows 24h newly added memories with delete button, keeps unad
   }
   // Actions sit together on the right of each item, apart from the title.
   const recentActions = recentItem.findAll((n) => n.className === "dream-item-actions")[0];
-  assert.deepEqual(recentActions.children.map((b) => b.textContent), ["打开", "删除"]);
+  assert.deepEqual(recentActions.children.map((b) => b.textContent), ["打开", "删除这条"]);
   const pendingActions = pendingBox.findAll((n) => n.className === "dream-item-actions")[0];
   assert.deepEqual(pendingActions.children.map((b) => b.textContent), ["打开", "忽略", "采纳"]);
 
@@ -1898,6 +1896,37 @@ test("memory-dream shows 24h newly added memories with delete button, keeps unad
   assert.ok(byClass("is-dismissed").some((n) => n.textContent === "已忽略"));
 });
 
+test("recent changes expose retire, split, sources and full undo scope when filtered", async () => {
+  const at = new Date().toISOString();
+  const harness = createDreamHarness({ state: {
+    schedule: {}, seats: [], runs: [{
+      run_id: "recent", at, bot: null, status: "completed",
+      applied: [
+        { action: "retire", page: "projects.md", old_text: "old", refs: ["S1#2"] },
+        { action: "split", page: "work.md", subpage: "work/new.md", moved_lines: ["- [stated] moved"] },
+        { action: "add", page: "life.md", reverted: true, new_text: "hidden" },
+        { action: "add", page: "repo:demo/docs/lessons.md", new_text: "lesson" },
+      ],
+      unapplied: [{ page: "projects.md", action: "add", reject_reason: "project_leak_detected" }],
+    }],
+  } });
+  await harness.context.window.AgentNaveMemoryDream.load();
+  const { byClass } = harness;
+  assert.deepEqual(byClass("dream-change-page").map((n) => n.textContent).slice(0, 2), ["项目", "工作"]);
+  assert.equal(byClass("is-retired")[0].textContent, "自动撤回");
+  assert.equal(byClass("dream-split-summary").length, 1);
+  assert.equal(byClass("dream-change-refs")[0].textContent, "来源 S1#2");
+  assert.equal(byClass("is-stated").length, 1);
+  assert.equal(byClass("dream-delete-btn").length, 0);
+  assert.match(byClass("dream-lessons-note")[0].textContent, /主工作树.*docs\/lessons.md.*不支持撤销/);
+  harness.recordsBtn().listeners.click[0]();
+  const filter = byClass("dream-filter")[0];
+  filter.value = "projects.md";
+  filter.listeners.change[0]();
+  assert.equal(byClass("dream-undo-btn")[0].textContent, "撤销本次全部 2 条，涉及 3 页");
+  assert.match(byClass("dream-reject-reason")[0].textContent, /项目专属信息.*project_leak_detected/);
+});
+
 test("memory-dream shows memory section names in English and strips line markup from replaced text", async () => {
   const at = new Date(Date.now() - 3600 * 1000).toISOString();
   const harness = createDreamHarness({
@@ -1934,6 +1963,8 @@ test("memory-dream shows memory section names in English and strips line markup 
   assert.deepEqual(pages, [["People", "people.md"], ["Environment / macos", "environment/macos.md"]]);
   assert.deepEqual(harness.byClass("dream-text-old").map((n) => n.textContent), ["Old line"]);
   assert.deepEqual(harness.byClass("dream-text-new").map((n) => n.textContent), ["New line", "Uses uv"]);
+  assert.deepEqual(harness.byClass("dream-delete-btn").map((n) => n.textContent), ["Restore", "Delete"]);
+  assert.equal(harness.byClass("is-stated")[0].textContent, "[stated]");
   assert.equal(harness.byClass("dream-section-label")[0].children[0].textContent, "Last 24h");
   assert.equal(harness.byClass("dream-records-btn")[0].textContent, "All records");
 });
@@ -2109,7 +2140,7 @@ test("memory-settings lists pages: resident read-only, descriptions editable, pa
       h,
       $: (id) => (id === "memory-settings" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
       L: (zh) => zh,
-      load: async (path) => (path === "/app/memory/pages"
+      load: async (path) => path === "/app/memory/l0" ? { text: "<unsafe>\n### profile.md" } : (path === "/app/memory/pages"
         ? { pages: structuredClone(pages) }
         : { root: "/m", configured_root: null, apps: {}, bosses: [], error: null, memory_error: null }),
       post: async (path, body) => {
@@ -2196,6 +2227,20 @@ test("memory-settings lists pages: resident read-only, descriptions editable, pa
   assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), { path: "/app/memory/pages/delete", body: { name: "读书.md" } });
   assert.equal(row("读书.md"), undefined);
   assert.equal(confirmBox(), undefined);
+
+  const id = (id) => root.findAll((n) => n.attrs.id === id)[0];
+  await id("memory-open").listeners.click[0]();
+  assert.equal(posts.at(-1).path, "/app/memory/open");
+  await id("memory-preview").listeners.click[0]();
+  assert.equal(id("memory-l0").textContent, "<unsafe>\n### profile.md");
+  assert.equal(id("memory-l0").hidden, false);
+  await id("memory-preview").listeners.click[0]();
+  assert.equal(id("memory-l0").hidden, true);
+  notice.textContent = "";
+  byKey("page/new/name").listeners.keydown[0]({ key: "Enter", keyCode: 229 });
+  assert.equal(notice.textContent, "");
+  byKey("page/new/add").listeners.click[0]();
+  assert.equal(notice.textContent, "请输入页面名");
 
   // A refused add keeps the draft and shows the reason; a good one clears it and lists the page.
   byKey("page/new/name").listeners.input[0]({ target: { value: "taste" } });

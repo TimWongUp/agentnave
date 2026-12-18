@@ -38,10 +38,11 @@
 
 /* A list of memories: one quiet panel, hairlines between entries. */
 .dream-list { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--ink) 2.5%, transparent); }
-.dream-change-item { display: grid; grid-template-columns: 92px minmax(0, 1fr) auto; align-items: start; gap: 0 12px; min-width: 0; padding: 6px 10px 6px 14px; }
+.dream-change-item { display: grid; grid-template-columns: minmax(7em, 21%) minmax(0, 1fr) auto; align-items: start; gap: 0 12px; min-width: 0; padding: 6px 10px 6px 14px; }
 .dream-change-item + .dream-change-item { border-top: 1px solid var(--line); }
 .dream-item-title { display: flex; flex-direction: column; min-width: 0; padding-top: 1px; }
-.dream-change-page { overflow: hidden; font-size: 12px; font-weight: 600; line-height: 18px; color: var(--soft); white-space: nowrap; text-overflow: ellipsis; }
+.dream-change-page { overflow-wrap: anywhere; font-size: 12px; font-weight: 600; line-height: 18px; color: var(--soft); }
+.dream-item-title > .dream-badge { align-self: flex-start; margin-top: 2px; }
 .dream-change-time { font-size: 11px; line-height: 15px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .dream-item-body { display: flex; flex-direction: column; min-width: 0; }
 .dream-item-side { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 22px; }
@@ -49,7 +50,7 @@
 .dream-text-new, .dream-text-old, .dream-split-summary { font-size: 13px; line-height: 20px; white-space: pre-line; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .dream-text-new, .dream-split-summary { color: var(--ink); }
 .dream-text-old { color: var(--muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--bad) 55%, transparent); }
-.dream-change-reason, .dream-reject-reason { overflow: hidden; font-size: 11.5px; line-height: 17px; color: color-mix(in srgb, var(--muted) 82%, transparent); white-space: nowrap; text-overflow: ellipsis; }
+.dream-change-reason, .dream-reject-reason, .dream-change-refs, .dream-lessons-note { font-size: 11.5px; line-height: 17px; color: color-mix(in srgb, var(--muted) 82%, transparent); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .dream-reject-reason { color: color-mix(in srgb, var(--warn) 80%, var(--muted)); }
 .dream-change-item:has(.dream-badge:is(.is-deleted, .is-dismissed, .is-rejected)) :is(.dream-text-new, .dream-text-old) { color: var(--muted); }
 
@@ -93,7 +94,7 @@
 .dream-digest-line { display: flex; align-items: baseline; gap: 8px; font-size: 12px; line-height: 1.55; color: var(--soft); overflow-wrap: anywhere; }
 .dream-digest-src { flex: none; padding: 0 6px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 7%, transparent); font-size: 11px; line-height: 17px; color: var(--muted); }
 
-.dream-advanced-row { padding-top: 8px; }
+
 
 /* ---- project lessons: a folded block of its own under the main card ---- */
 .dream-lessons { margin: 20px 0 0; }
@@ -105,7 +106,7 @@
 @media (max-width: 600px) {
   .dream-head-tools { justify-content: flex-start; }
   .dream-change-item { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
-  .dream-item-title { flex-direction: row; align-items: baseline; gap: 8px; }
+  .dream-item-title { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
   .dream-item-side { grid-column: 2; grid-row: 1; }
   .dream-item-body { grid-column: 1 / -1; grid-row: 2; }
 }
