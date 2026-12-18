@@ -181,24 +181,58 @@ def dream_sources(
     )
 
 
-def _collection_switches(root: Path) -> tuple[dict[str, bool], set[str]]:
-    settings = _read_small_json(root / "settings.json") or {}
-    apps = object_dict(object_dict(settings.get("memory")).get("apps"))
+def _collection_switches(root: Path) -> tuple[dict[str, bool], set[str], bool]:
+    settings_path = root / "settings.json"
+    try:
+        has_settings = settings_path.exists()
+    except OSError:
+        has_settings = True
+    settings = _read_small_json(settings_path)
+    if has_settings and settings is None:
+        return {}, set(), True
+    settings = settings or {}
+    raw_memory: object = settings.get("memory")
+    if raw_memory is not None and not isinstance(raw_memory, dict):
+        return {}, set(), True
+    raw_apps: object = object_dict(cast(object, raw_memory)).get("apps")
+    if raw_apps is not None and not isinstance(raw_apps, dict):
+        return {}, set(), True
+    apps = object_dict(cast(object, raw_apps))
     switches = {key: on for key, on in apps.items() if isinstance(on, bool)}
     schedule = _read_small_json(root / "dream-schedule.json") or {}
     raw = schedule.get("collect_disabled_apps")
     if not isinstance(raw, list) or not all(isinstance(x, str) for x in cast(list[object], raw)):
-        return switches, set()
-    return switches, set(cast(list[str], raw))
+        return switches, set(), False
+    return switches, set(cast(list[str], raw)), False
 
 
-def _codex_profile_rows(home: Path, switches: Mapping[str, bool]) -> dict[str, str]:
+def _codex_profile_rows(home: Path, keys: Sequence[str]) -> dict[str, str]:
     """The tray keys Codex profiles by absolute, home-relative or ~/ paths."""
-    return {
-        _canon_str(home / _expand_tilde(key.removeprefix("codex@"), home)): key
-        for key in switches
-        if key.startswith("codex@")
-    }
+    rows: dict[str, str] = {}
+    for key in keys:
+        if not key.startswith("codex@"):
+            continue
+        try:
+            canon = _canon_str(home / _expand_tilde(key.removeprefix("codex@"), home))
+        except (OSError, ValueError):
+            continue
+        rows.setdefault(canon, key)
+    return rows
+
+
+def _antigravity_row(
+    brain_dir: Path,
+    from_t3: bool,
+    switches: Mapping[str, bool],
+    exceptions: set[str],
+) -> str | None:
+    if not from_t3:
+        return None
+    slug = brain_dir.parent.parent.name
+    for candidate in (f"antigravity@t3-{slug}", f"antigravity@t3-{slug[:8]}"):
+        if candidate in switches or candidate in exceptions:
+            return candidate
+    return f"antigravity@t3-{slug[:8]}"
 
 
 def _collect_dream_sources(
@@ -223,10 +257,14 @@ def _collect_dream_sources(
     eff_platform = sys.platform if platform is None else platform
     start_day = day - timedelta(days=lookback_days)
 
-    switches, exceptions = _collection_switches(root)
+    switches, exceptions, switches_corrupt = _collection_switches(root)
 
     def enabled(provider: str, row: str | None = None) -> bool:
-        return provider in exceptions or switches.get(row or provider, switches.get(provider, True))
+        if switches_corrupt:
+            return False
+        if provider in exceptions or (row is not None and row in exceptions):
+            return True
+        return switches.get(row or provider, switches.get(provider, True))
 
     # Both databases still supply native exclusion IDs when their own sessions are off.
     excluded_pairs, bot_rooms = _load_agn_db(
@@ -257,7 +295,7 @@ def _collect_dream_sources(
                 if (desktop if item["provider"] == "claude-desktop" else cli)
             )
 
-    codex_rows = _codex_profile_rows(eff_home, switches)
+    codex_rows = _codex_profile_rows(eff_home, (*switches.keys(), *exceptions))
     codex_homes = [
         path
         for path in _discover_codex_roots(
@@ -267,10 +305,11 @@ def _collect_dream_sources(
     ]
     if codex_homes:
         collected.extend(_scan_codex_roots(codex_homes, ctx))
-    if enabled("antigravity"):
-        for brain_dir, from_t3 in _discover_antigravity_roots(
-            eff_home, eff_env, t3_root, non_clean_accounts, clean_dirs
-        ):
+    for brain_dir, from_t3 in _discover_antigravity_roots(
+        eff_home, eff_env, t3_root, non_clean_accounts, clean_dirs
+    ):
+        row = _antigravity_row(brain_dir, from_t3, switches, exceptions)
+        if enabled("antigravity", row):
             collected.extend(_scan_antigravity_brain(brain_dir, from_t3, ctx))
 
     for prov, var, defaults in (

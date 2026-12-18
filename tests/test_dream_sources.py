@@ -1950,3 +1950,73 @@ def test_tray_wakeups_desktop_handoffs_orca_briefs_and_shell_echoes_are_not_user
     ):
         kind, kept = classify_user_text(text)
         assert kind == "relay" and kept.endswith(text)
+
+
+def test_corrupted_settings_fails_closed_and_row_exceptions_and_t3_agy_switch(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    root = tmp_path / "data"
+    root.mkdir(parents=True)
+
+    # V4: truncated settings.json must fail closed (not collect disabled providers).
+    claude_path = home / ".claude" / "projects" / "demo" / "s1.jsonl"
+    _write_jsonl(claude_path, [_claude_event("user", "hi", "2026-12-14T02:00:00Z")])
+    (root / "settings.json").write_text('{"memory":{"apps":{"claude":false}', encoding="utf-8")
+    assert ds._collect_dream_sources(root, DAY, home=home, env={}, tz=UTC) == []
+
+    # V5 + D1: malformed codex key with NUL never crashes, and row-level exception works.
+    codex_work = home / ".codex-work"
+    _write_jsonl(
+        codex_work / "sessions" / "2026" / "12" / "14" / "rollout-w.jsonl",
+        [
+            {"type": "session_meta", "payload": {"id": "w1", "cwd": "/repo"}},
+            {
+                "type": "event_msg",
+                "timestamp": "2026-12-14T02:00:00Z",
+                "payload": {"type": "user_message", "message": "work msg"},
+            },
+        ],
+    )
+    (root / "settings.json").write_text(
+        json.dumps(
+            {
+                "memory": {
+                    "apps": {
+                        "claude": False,
+                        "codex": False,
+                        "codex@a\x00b": False,
+                        "antigravity@t3-ac0a3dfd": False,
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "dream-schedule.json").write_text(
+        json.dumps({"collect_disabled_apps": ["codex@.codex-work"]}),
+        encoding="utf-8",
+    )
+    # D2: antigravity@t3-ac0a3dfd disabled blocks T3-isolated Antigravity brain even without "antigravity" key.
+    t3_brain = (
+        home
+        / ".t3"
+        / "userdata"
+        / "providers"
+        / "antigravity"
+        / "ac0a3dfd6dddb209"
+        / "antigravity-acp"
+        / "brain"
+        / "conv-1"
+    )
+    _write_jsonl(
+        t3_brain / ".system_generated" / "logs" / "transcript.jsonl",
+        [{"role": "user", "text": "agy msg", "timestamp": "2026-12-14T02:00:00Z"}],
+    )
+    items = ds._collect_dream_sources(
+        root, DAY, home=home, env={"CODEX_HOME": str(codex_work)}, tz=UTC
+    )
+    ids = {str(item["id"]) for item in items}
+    assert "codex:w1" in ids
+    assert "claude:s1" not in ids
+    assert not any(i.startswith("antigravity:") for i in ids)

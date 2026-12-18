@@ -2723,6 +2723,7 @@ def _plan_undo_writes(
         return text
 
     skipped_repo = 0
+    ordered_ops: list[dict[str, object]] = []
     for raw_op in reversed(raw_applied):
         if not isinstance(raw_op, dict):
             raise ValueError("运行记录 applied 字段格式不对")
@@ -2735,6 +2736,33 @@ def _plan_undo_writes(
             continue
         if not isinstance(page, str):
             raise ValueError("改动记录缺少 page")
+        ordered_ops.append(op)
+
+    # Re-inserting consecutive same-page `retire` entries must happen in ascending `prev_line`
+    # order so legacy records (which stored retires ascending) restore original line order.
+    idx_op = 0
+    while idx_op < len(ordered_ops):
+        op = ordered_ops[idx_op]
+        page = cast(str, op["page"])
+        if op.get("action") == "retire":
+            end_op = idx_op + 1
+            while (
+                end_op < len(ordered_ops)
+                and ordered_ops[end_op].get("action") == "retire"
+                and ordered_ops[end_op].get("page") == page
+            ):
+                end_op += 1
+
+            def _prev_line_key(item: dict[str, object]) -> int:
+                val = item.get("prev_line")
+                return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
+            retire_run = sorted(ordered_ops[idx_op:end_op], key=_prev_line_key)
+            for item in retire_run:
+                working[page] = _revert_entry(load(page), item, page)
+            idx_op = end_op
+            continue
+        idx_op += 1
         if op.get("action") != "split":
             working[page] = _revert_entry(load(page), op, page)
             continue
@@ -2993,6 +3021,12 @@ def undo_run(
         record = read_run_record(data_root, run_id)
         if record.get("scope") != GENERAL_SCOPE or record.get("bot") is not None:
             raise ValueError("该运行记录不是通用记忆整理记录")
+        record_root = record.get("memory_root")
+        if isinstance(record_root, str) and record_root and not _same_root(record_root, root):
+            return {
+                "status": "conflict",
+                "summary": "该运行记录属于其他记忆目录，无法在当前记忆目录撤销。",
+            }
         if proposal_index is not None:
             return _undo_adopted_proposal(
                 data_root=data_root,
@@ -3032,7 +3066,7 @@ def undo_run(
 
         when = now if now is not None else datetime.now(UTC)
         at = _iso(when)
-        written_backups: list[tuple[Path, bytes, bytes | None]] = []
+        written_backups: list[tuple[str, bytes, bytes | None]] = []
         created_manifests: list[Path] = []
         multi = len(planned_writes) > 1
         try:
@@ -3063,10 +3097,11 @@ def undo_run(
                         target.parent.rmdir()
                 else:
                     write_file(target, written_bytes)
-                written_backups.append((target, before_bytes, written_bytes))
+                written_backups.append((page, before_bytes, written_bytes))
         except BaseException as exc:
-            for backup_target, backup_bytes, expected_written in reversed(written_backups):
-                with suppress(OSError):
+            for backup_page, backup_bytes, expected_written in reversed(written_backups):
+                with suppress(OSError, ValueError):
+                    backup_target = resolve_within_dir(root, backup_page)
                     still_ours = (
                         not backup_target.exists()
                         if expected_written is None

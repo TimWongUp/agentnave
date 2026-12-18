@@ -1014,7 +1014,7 @@ def test_whole_undo_skips_already_reverted_page_and_keeps_crlf(
     tmp_path: Path, data: Path, memory: Path
 ) -> None:
     env = memory / "environment.md"
-    env.write_bytes(env.read_bytes().replace(b"\n", b"\r\n"))
+    env.write_bytes(env.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
     before = env.read_bytes()
     work = memory / "work.md"
     result = _run(
@@ -1173,7 +1173,7 @@ def test_split_on_demand_page_preserves_lines_and_supports_undo(
         )
         assert [p.read_bytes() for p in (env_path, sub_path, work)] == snapshot
         assert _run_record(data, result)["undone"] is False
-        target.write_text(original, encoding="utf-8")
+        target.write_bytes(original.encode("utf-8"))
 
     # Undo restores environment.md and removes the created subpage.
     undone = undo_run(data_root=data, memory_root=memory, run_id=result.run_id)
@@ -2414,3 +2414,92 @@ def test_same_root_rejects_symlinked_old_root_and_legacy_adopt_ignores_uppercase
     outcome = adopt_proposal(data_root=data, memory_root=root_b, run_id=run_id, proposal_index=0)
     assert outcome["status"] == "conflict"
     assert (root_b / "preferences.MD").read_bytes() == b"# legacy\n"
+
+
+def test_undo_run_rejects_other_memory_root_and_restores_legacy_ascending_retires(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    # V1: undo_run must reject records belonging to a different memory_root.
+    work = memory / "work.md"
+    work.write_bytes(b"---\ndescription: work\n---\n- A [2026-12-01]\n- B [2026-12-01]\n")
+    result = _run(
+        _plan(data, memory, [_source(_one_session(tmp_path))]),
+        _reply(
+            ["S1"],
+            [
+                {
+                    "action": "retire",
+                    "page": "work.md",
+                    "line": 4,
+                    "old_text": "- A [2026-12-01]",
+                    "refs": ["S1#1"],
+                    "reason": "过时",
+                }
+            ],
+        ),
+    )
+    assert result.run_id is not None
+    other = tmp_path / "other_undo_root"
+    other.mkdir()
+    (other / "work.md").write_bytes(b"---\ndescription: other\n---\n- X\n")
+    cross = undo_run(data_root=data, memory_root=other, run_id=result.run_id)
+    assert cross["status"] == "conflict"
+    assert b"- A [2026-12-01]" not in (other / "work.md").read_bytes()
+
+    # V3 / D3: legacy run record storing consecutive retires in ascending prev_line order
+    # must restore original line order A, B, C, D.
+    work.write_bytes(b"---\ndescription: work\n---\n- B [2026-12-01]\n- D [2026-12-01]\n")
+    legacy_id = "20261214T120000Z-legacyretire"
+    rec_path = data / "dreams" / "runs" / f"{legacy_id}.json"
+    rec_path.parent.mkdir(parents=True, exist_ok=True)
+    rec_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "run_id": legacy_id,
+                "scope": "general",
+                "bot": None,
+                "day": DAY,
+                "at": "2026-12-14T12:00:00Z",
+                "status": "completed",
+                "summary": "legacy retire",
+                "sources": [],
+                "digests": [],
+                "applied": [
+                    {
+                        "page": "work.md",
+                        "action": "retire",
+                        "old_text": "- A [2026-12-01]",
+                        "new_text": None,
+                        "prev_line": 4,
+                        "reason": "old",
+                        "refs": ["S1#1"],
+                        "stated": False,
+                    },
+                    {
+                        "page": "work.md",
+                        "action": "retire",
+                        "old_text": "- C [2026-12-01]",
+                        "new_text": None,
+                        "prev_line": 6,
+                        "reason": "old",
+                        "refs": ["S1#1"],
+                        "stated": False,
+                    },
+                ],
+                "unapplied": [],
+                "files": [{"file": "work.md", "before": "x", "after": "y"}],
+                "undone": False,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    undone = undo_run(data_root=data, memory_root=memory, run_id=legacy_id)
+    assert undone["status"] == "completed"
+    assert work.read_text("utf-8").splitlines()[3:] == [
+        "- A [2026-12-01]",
+        "- B [2026-12-01]",
+        "- C [2026-12-01]",
+        "- D [2026-12-01]",
+    ]
