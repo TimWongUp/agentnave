@@ -738,9 +738,12 @@ def _t3_v2_native_exclusions(
 ) -> set[str]:
     """Collect underlying native session IDs for excluded v2 threads; return threads with native IDs."""
     threads_with_native: set[str] = set()
+    needs_mapping = bool(excluded_tids or subagent_provider_tids)
+    mapped_sources = 0
     if "orchestration_v2_projection_provider_threads" in tables:
         cols = _table_columns(conn, "orchestration_v2_projection_provider_threads")
         if "thread_id" in cols and "payload_json" in cols:
+            mapped_sources += 1
             pt_col = "provider_thread_id" if "provider_thread_id" in cols else "NULL"
             for ptid, tid, payload_raw in conn.execute(
                 f"SELECT {pt_col}, thread_id, payload_json "  # noqa: S608
@@ -760,9 +763,14 @@ def _t3_v2_native_exclusions(
                         isinstance(ptid, str) and ptid in subagent_provider_tids
                     ):
                         excluded_ids.add(nid)
+        elif needs_mapping:
+            raise sqlite3.OperationalError(
+                "orchestration_v2_projection_provider_threads missing mapping columns"
+            )
     if "orchestration_v2_projection_run_attempts" in tables:
         cols = _table_columns(conn, "orchestration_v2_projection_run_attempts")
         if "thread_id" in cols and "payload_json" in cols:
+            mapped_sources += 1
             for tid, payload_raw in conn.execute(
                 "SELECT thread_id, payload_json FROM orchestration_v2_projection_run_attempts"
             ):
@@ -776,6 +784,12 @@ def _t3_v2_native_exclusions(
                 native_id = payload.get("nativeThreadId") if payload else None
                 if isinstance(native_id, str) and native_id.strip():
                     excluded_ids.add(native_id.strip())
+        elif excluded_tids:
+            raise sqlite3.OperationalError(
+                "orchestration_v2_projection_run_attempts missing mapping columns"
+            )
+    if needs_mapping and mapped_sources == 0:
+        raise sqlite3.OperationalError("T3 v2 native thread mapping tables unavailable")
     return threads_with_native
 
 
@@ -814,10 +828,12 @@ def _scan_t3_v2(
     human_intervened = _t3_v2_human_intervened(conn, tables)
 
     cols = _table_columns(conn, "orchestration_v2_projection_threads")
-    if "thread_id" not in cols:
-        return []
+    if "thread_id" not in cols or "payload_json" not in cols:
+        raise sqlite3.OperationalError(
+            "orchestration_v2_projection_threads missing required columns"
+        )
     proj_expr = "project_id" if "project_id" in cols else "NULL"
-    payload_expr = "payload_json" if "payload_json" in cols else "NULL"
+    payload_expr = "payload_json"
     excluded_tids: set[str] = set(subagent_child_tids)
     kept: dict[str, tuple[str | None, str | None]] = {}
     for tid, proj_id, payload_raw in conn.execute(
@@ -2182,13 +2198,13 @@ type _Events = list[tuple[dict[str, object], str]]
 
 
 def _read_events(path: Path, watermark: Watermark | None) -> tuple[_Events, int, bool] | None:
-    """Count all damaged lines, but block only damage not proven to precede an anchor."""
+    """Count all damaged lines, but block only damage not proven to precede the first anchor."""
     events: _Events = []
     skipped = 0
-    skipped_before_anchor = 0
+    first_anchor_skipped: int | None = None
 
     def take(raw_line: bytes) -> None:
-        nonlocal skipped, skipped_before_anchor
+        nonlocal skipped, first_anchor_skipped
         if not raw_line.strip():
             return
         if len(raw_line) > _MAX_LINE_BYTES:
@@ -2200,16 +2216,20 @@ def _read_events(path: Path, watermark: Watermark | None) -> tuple[_Events, int,
             return
         digest = _record_hash(obj)
         events.append((obj, digest))
-        if watermark is not None and (
-            digest == watermark.hash
-            or (
-                watermark.hash is None
-                and watermark.index is not None
-                and type(obj.get("prompt_index")) is int
-                and obj.get("prompt_index") == watermark.index
+        if (
+            first_anchor_skipped is None
+            and watermark is not None
+            and (
+                digest == watermark.hash
+                or (
+                    watermark.hash is None
+                    and watermark.index is not None
+                    and type(obj.get("prompt_index")) is int
+                    and obj.get("prompt_index") == watermark.index
+                )
             )
         ):
-            skipped_before_anchor = skipped
+            first_anchor_skipped = skipped
 
     if path.suffix in {".zst", ".zstd"}:
         data = _decompress_zstd(path)
@@ -2217,14 +2237,16 @@ def _read_events(path: Path, watermark: Watermark | None) -> tuple[_Events, int,
             return None
         for raw_line in data.split(b"\n"):
             take(raw_line)
-        return events, skipped, skipped > skipped_before_anchor
+        blocked = skipped > 0 and (first_anchor_skipped is None or skipped > first_anchor_skipped)
+        return events, skipped, blocked
     try:
         with path.open("rb") as handle:
             for raw_line in handle:
                 take(raw_line)
     except OSError:
         return None
-    return events, skipped, skipped > skipped_before_anchor
+    blocked = skipped > 0 and (first_anchor_skipped is None or skipped > first_anchor_skipped)
+    return events, skipped, blocked
 
 
 def _flag(event: Mapping[str, object], *keys: str) -> bool:

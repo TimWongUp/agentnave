@@ -931,6 +931,68 @@ def test_grok_index_anchor_after_damage(tmp_path: Path) -> None:
     assert [turn.text for turn in delta.turns] == ["2"]
 
 
+def test_duplicate_anchor_hash_after_damage_still_blocks(tmp_path: Path) -> None:
+    path = tmp_path / "chat_history.jsonl"
+    source = {"provider": "grok", "path": str(path)}
+    u1: dict[str, object] = {
+        "type": "user",
+        "prompt_index": 1,
+        "content": [{"type": "text", "text": "q1"}],
+    }
+    ok: dict[str, object] = {"type": "assistant", "content": [{"type": "text", "text": "OK"}]}
+    u3: dict[str, object] = {
+        "type": "user",
+        "prompt_index": 3,
+        "content": [{"type": "text", "text": "q3"}],
+    }
+    _write_jsonl(path, [u1, ok])
+    mark = _end(ds.extract_session_delta(source, None, WINDOW))
+    bad = (
+        b'{"type":"user","prompt_index":2,"content":[{"type":"text","text":"'
+        + b"x" * (4 * 1024 * 1024)
+        + b'"}]}\n'
+    )
+    for damaged in (bad, b"{\n"):
+        path.write_bytes(
+            json.dumps(u1).encode()
+            + b"\n"
+            + json.dumps(ok).encode()
+            + b"\n"
+            + damaged
+            + json.dumps(ok).encode()
+            + b"\n"
+            + json.dumps(u3).encode()
+            + b"\n"
+        )
+        assert ds.extract_session_delta(source, mark, WINDOW).status == "unsliceable"
+
+
+def test_t3_v2_missing_provider_mapping_column_falls_back_conservatively(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    data = tmp_path / "data"
+    db_path = home / ".t3/userdata/statev2.sqlite"
+    db_path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(
+            "CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, payload_json TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?)",
+            ("child-1", "p1", json.dumps({"parentThreadId": "parent-1", "createdBy": "agent"})),
+        )
+        conn.execute(
+            "CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, broken_col TEXT)"
+        )
+        conn.commit()
+
+    claude_path = home / ".claude/projects/demo/child.jsonl"
+    _write_jsonl(claude_path, [_claude_event("user", "subagent prompt", "2026-12-14T02:00:00Z")])
+    sources = ds._collect_dream_sources(data, DAY, home=home, env={}, tz=UTC)
+    assert not any(s["id"] == "claude:child" for s in sources)
+
+
 def test_delta_zero_new_turns_after_watermark_is_empty(tmp_path: Path) -> None:
     path = tmp_path / "s.jsonl"
     _write_jsonl(
