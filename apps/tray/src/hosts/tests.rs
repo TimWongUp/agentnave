@@ -9,6 +9,7 @@ mod hermes_yaml;
 mod meeting_skill;
 mod memory_permissions;
 mod reload_guidance;
+mod score_skill;
 mod seats;
 mod t3_antigravity;
 mod t3_seats;

@@ -1520,8 +1520,8 @@ All checks passed!
     providers: [
       mockProvider("gemini", "Google Gemini", "Google Gemini", "required", "gemini-decision-2", ["gemini-decision-2", "gemini-decision-1"]),
       mockProvider("openai", "OpenAI", "OpenAI", "required", "gpt-6-luna", [], { fixed_model: true }),
-      mockProvider("typesafe", "TypeSafe AI", "TypeSafe AI", "required", "jev-1.14.0", ["jev-1.14.0", "jev-latest"], { catalog: true }),
-      mockProvider("openrouter", "OpenRouter", "OpenRouter", "required", "liquid/d1.2-ultra", ["liquid/d1.2-ultra", "liquid/d1.2", "microsoft/microsoft-decision-1.1", "typesafe/jev-1.14", "perplexity/pplx-decider-v1.3:free", "parallel/decisions-fast", "google/gemini-decision-1", "openai/gpt-6-luna-decisions"], { catalog: true }),
+      mockProvider("typesafe", "TypeSafe AI", "TypeSafe AI", "required", "jev-1.16.0", ["jev-1.16.0", "jev-1.14.0", "jev-latest"], { catalog: true }),
+      mockProvider("openrouter", "OpenRouter", "OpenRouter", "required", "liquid/d1.3-ultra", ["liquid/d1.3-ultra", "liquid/d1.2-ultra", "liquid/d1.2", "microsoft/microsoft-decision-1.1", "typesafe/jev-1.14", "perplexity/pplx-decider-v1.3:free", "parallel/decisions-fast", "google/gemini-decision-1", "openai/gpt-6-luna-decisions"], { catalog: true }),
       mockProvider("perplexity", "Perplexity", "Perplexity", "required", "pplx-decider-v1.3", ["pplx-decider-v1.3", "pplx-decider-flash-v1.3"]),
       mockProvider("custom", "自定义端点", "Custom endpoint", "optional", null, [], { catalog: true, custom_url: true, url_required: true }),
     ],
@@ -1565,8 +1565,8 @@ All checks passed!
       },
     };
   const mockDecisionModels = {
-    typesafe: ["jev-1.14.0", "jev-latest", "jev-mini"],
-    openrouter: ["liquid/d1.2", "liquid/d1.2-ultra", "perplexity/pplx-decider-v1.3:free", "zeta/decider-small"],
+    typesafe: ["jev-1.16.0", "jev-1.14.0", "jev-latest", "jev-mini"],
+    openrouter: ["liquid/d1.2", "liquid/d1.2-ultra", "liquid/d1.3-ultra", "perplexity/pplx-decider-v1.3:free", "zeta/decider-small"],
     custom: ["decider-large", "decider-small"],
   };
   // Terminals the office started (ADR-0103): the first one's CLI is the boss of the first workspace.
@@ -1739,7 +1739,7 @@ All checks passed!
       };
     }
     if (path === "/app/memory/l0") return { root: mockMemory.root || "/Users/preview/.agentnave-memory", text: "# 身份\n- [stated] Tim，无机检测工程师\n\n# 偏好\n- [stated] 默认使用中文回复\n- [stated] 回复先给结论" };
-    if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: { default_source: null, allowed_dirs: [] }, memory: structuredClone(mockMemory) } };
+    if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) } };
     if (path === "/app/preferences") return preferencesView();
     if (path === "/app/characters" || path === "/avatars/avatar-settings" || path === "/app/video-packs") return {};
     if (path === "/app/storage") return { path: "/preview/.agentnave", bytes: 48234496, retention_days: mockRetentionDays };
@@ -1918,7 +1918,7 @@ All checks passed!
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
       if (Object.hasOwn(body, "history_retention_days")) mockRetentionDays = body.history_retention_days;
       if (body.memory && typeof body.memory === "object") mockMemory = structuredClone(body.memory);
-      return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: body.scorer || { default_source: null, allowed_dirs: [] }, memory: structuredClone(mockMemory) } };
+      return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) } };
     }
     if (path === "/app/memory/pick") {
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
@@ -1928,10 +1928,6 @@ All checks passed!
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
       if (body.target) mockMemory.root = body.target;
       return { ok: true, root: mockMemory.root, copied_files: 0, failures: [] };
-    }
-    if (path === "/app/settings/scorer/pick") {
-      if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
-      return { path: null };
     }
     if (path === "/app/voice") {
       Object.assign(mockVoice, body);

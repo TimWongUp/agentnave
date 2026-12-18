@@ -30,7 +30,9 @@ pub(crate) fn decision_request(
     }
     match route {
         "/app/seats" => with_payload(action, body, |payload| save(root, host_state, &payload)),
-        "/app/decision-key" => with_payload(action, body, |payload| save_key(root, &payload)),
+        "/app/decision-key" => {
+            with_payload(action, body, |payload| save_key(root, host_state, &payload))
+        }
         _ => Response::not_found(),
     }
 }
@@ -67,13 +69,23 @@ pub(super) fn state(root: &Path, preview: bool) -> Response {
         "key_previews": key_previews, "providers": decision_model::providers()}))
 }
 
-fn save_key(root: &Path, payload: &Value) -> Response {
+/// Each connected host's agentnave-score follows a saved decision model or key at once.
+fn sync_score_skills(host_state: &Mutex<Option<Hosts>>) -> Vec<Value> {
+    let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .as_ref()
+        .map(Hosts::sync_score_skills)
+        .unwrap_or_default()
+}
+
+fn save_key(root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Value) -> Response {
     let saved = decision_model::save_key(root, payload)
         .and_then(|provider| decision_model::keys_state(root).map(|keys| (provider, keys)));
     match saved {
         Ok((provider, keys)) => Response::json(&json!({"provider": provider,
             "key_set": keys[provider] == true, "keys": keys,
-            "key_previews": decision_model::key_previews(root)})),
+            "key_previews": decision_model::key_previews(root),
+            "failures": sync_score_skills(host_state)})),
         Err(error) => Response::error(400, &error),
     }
 }
@@ -129,8 +141,14 @@ fn save(root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Value) -> Resp
     {
         return Response::error(500, &error);
     }
+    // A saved table syncs every Skill with the rules below; a model alone syncs agentnave-score.
     let Some(table) = table else {
-        return Response::json(&json!({"saved": true, "failures": []}));
+        let failures = if model.is_some() {
+            sync_score_skills(host_state)
+        } else {
+            Vec::new()
+        };
+        return Response::json(&json!({"saved": true, "failures": failures}));
     };
     let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
     if let Err(error) = seats::save(root, &table) {

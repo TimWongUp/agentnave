@@ -381,7 +381,7 @@ fn keys_are_kept_for_each_source_and_the_state_follows_the_source_in_use() {
     assert_eq!(post(&reader, "/app/seats", &json!({"model": model})), 200);
     assert_eq!(
         file(&root, "decision-model.json")["decision_model"],
-        "liquid/d1.2-ultra"
+        "liquid/d1.3-ultra"
     );
     key("openrouter", "");
     let (_, state) = get(&reader, "/app/seats");

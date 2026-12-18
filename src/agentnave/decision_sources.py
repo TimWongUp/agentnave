@@ -34,8 +34,8 @@ DECISION_DEFAULT_MODELS: dict[DecisionProvider, str] = {
     "gemini": GEMINI_MODEL,
     "openai": OPENAI_MODEL,
     # Versioned names keep thresholds stable; an alias such as jev-latest can move to a newer model.
-    "typesafe": "jev-1.14.0",
-    "openrouter": "liquid/d1.2-ultra",
+    "typesafe": "jev-1.16.0",
+    "openrouter": "liquid/d1.3-ultra",
     "perplexity": "pplx-decider-v1.3",
 }
 # Fixed-model providers accept exactly one model name.

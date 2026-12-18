@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "max_running": 4,
+  "scorer": {
+    "default_source": "ollama",
+    "allowed_dirs": ["relative/path", 3]
+  }
+}

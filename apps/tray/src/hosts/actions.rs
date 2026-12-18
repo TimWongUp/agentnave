@@ -170,6 +170,9 @@ impl Hosts {
                 changed |= self.ensure_one(host, &path, embedded, install_missing || connected)?;
             }
         }
+        if let Some(path) = host.optional(skill::SCORE.0) {
+            changed |= self.ensure_score(host, &path, install_missing || connected)?;
+        }
         for (name, embedded) in skill::OPTIONAL {
             if let Some(path) = host.optional(name) {
                 let wanted = install_missing && self.skill_wanted(host.id, name);
@@ -178,6 +181,57 @@ impl Hosts {
             }
         }
         Ok(changed)
+    }
+    /// agentnave-score follows the decision model: installed while it is ready, the App's own copy
+    /// removed once it is not (a copy the user wrote stays), and while that cannot be told only an
+    /// App copy already there is kept up to date. A preview build never reads the keys.
+    fn ensure_score(&self, host: &Host, path: &Path, active: bool) -> Result<bool, String> {
+        if crate::PREVIEW {
+            return Ok(false);
+        }
+        let (_, embedded) = skill::SCORE;
+        let current = skill::state(path, &self.context.home, embedded);
+        match crate::decision_model::ready(&self.context.data) {
+            Some(true) => {
+                // Keep a copy the user wrote or edited instead of moving it to backups.
+                if current["state"] == "external" {
+                    return Ok(false);
+                }
+                let version = current["version"].as_str().unwrap_or_default();
+                let outdated = current["state"] == "app"
+                    && version != VERSION
+                    && !self.keeps_newer_skill(version);
+                if (current["state"] == "missing" && active) || outdated {
+                    let (app, home) = (&self.context.app, &self.context.home);
+                    skill::install_with(path, app, host.id, home, embedded, true)?;
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            Some(false) => {
+                if current["state"] != "app" {
+                    return Ok(false);
+                }
+                let (app, home) = (&self.context.app, &self.context.home);
+                skill::remove_with(path, app, host.id, home, embedded, true)?;
+                Ok(true)
+            }
+            None => self.ensure_one(host, path, embedded, false),
+        }
+    }
+    /// After the decision model or a key changes: each connected host's agentnave-score follows.
+    pub(crate) fn sync_score_skills(&self) -> Vec<Value> {
+        let mut failures = Vec::new();
+        for host in self.registry() {
+            if let Some(path) = host.optional(skill::SCORE.0)
+                && self.has_managed_entry(&host).unwrap_or(false)
+                && let Err(error) = self.ensure_score(&host, &path, true)
+            {
+                failures.push(json!({"path": path, "error": error}));
+            }
+        }
+        failures
     }
     /// Shared directories take manager if any connected row using them is not meetings-only.
     /// None when the orchestration file cannot be read, so nothing is switched on a guess.
@@ -473,6 +527,10 @@ impl Hosts {
                 if let Some(path) = host.optional(name) {
                     self.remove_skill(&path, id, embedded)?;
                 }
+            }
+            if let Some(path) = host.optional(skill::SCORE.0) {
+                let (app, home) = (&self.context.app, &self.context.home);
+                skill::remove_with(&path, app, id, home, skill::SCORE.1, true)?;
             }
         }
         for (name, embedded) in skill::OPTIONAL {

@@ -931,7 +931,7 @@ test("a broken settings file keeps per-account concurrency disabled until a limi
   assert.equal(concurrency(app, "claude").attrs.disabled, false);
 });
 
-test("broken scorer leaves concurrency limit editable and saves without resetting retention or account_concurrency", async () => {
+test("a legacy scorer section leaves concurrency limit editable and saves without resetting retention or account_concurrency", async () => {
   const calls = [];
   const app = runtimeEditor(async (_url, options) => {
     if (options.method !== "POST") return {
@@ -942,10 +942,9 @@ test("broken scorer leaves concurrency limit editable and saves without resettin
           max_running: 6,
           history_retention_days: 30,
           account_concurrency: { claude: 2 },
-          scorer: { default_source: null, allowed_dirs: [] },
+          scorer: { default_source: "ollama", allowed_dirs: ["relative"] },
         },
         error: null,
-        scorer_error: "settings.json 格式错误：scorer.default_source 必须为 null 或在用的决策来源名",
       }),
     };
     calls.push(JSON.parse(options.body));

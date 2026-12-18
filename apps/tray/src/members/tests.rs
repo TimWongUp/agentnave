@@ -745,28 +745,17 @@ fn app_file_samples_agree_with_the_server() {
             );
             if name == "settings" {
                 let isolated = crate::settings::validate_isolated(&document);
-                let section = ["scorer", "memory"]
-                    .into_iter()
-                    .find(|section| stem.starts_with(&format!("invalid-{section}-")));
-                if let Some(section) = section {
+                if stem.starts_with("invalid-memory-") {
                     let (_, errors) = isolated.unwrap_or_else(|error| {
                         panic!("{name}/{stem} core settings should still be valid: {error}")
                     });
-                    let error = if section == "scorer" {
-                        errors.scorer
-                    } else {
-                        errors.memory
-                    };
                     assert!(
-                        error.is_some(),
-                        "{name}/{stem} should report a {section} error"
+                        errors.memory.is_some(),
+                        "{name}/{stem} should report a memory error"
                     );
                 } else if stem.starts_with("valid-") {
                     let (_, errors) = isolated.unwrap();
-                    assert!(
-                        errors.scorer.is_none() && errors.memory.is_none(),
-                        "{name}/{stem}: {errors:?}"
-                    );
+                    assert!(errors.memory.is_none(), "{name}/{stem}: {errors:?}");
                 } else {
                     assert!(
                         isolated.is_err(),
