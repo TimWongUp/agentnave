@@ -158,6 +158,7 @@ def test_a_file_changed_after_reading_gives_the_write_up(
         now=WHEN,
     )
     assert result.conflicts == ["bots/writer/logs/2026-10.md"]
+    assert result.written == 0
     assert month.read_text() == "user edit\n" and _history(tmp_path, "bot-writer") == []
 
 
@@ -222,15 +223,21 @@ def test_recall_reads_private_logs_and_general_memory(bot: BotConfig, tmp_path: 
         ("general", None, "people/family.md"),
         ("private", "f-00000001", None),
         ("general", None, "people.md"),
+        ("general", None, "preferences.md"),  # undated prose bullet
+        ("private", "f-00000002", None),  # partial lexical match
     ]
     assert found[0]["text"] == "数据 PARSER 偏好"
     assert recall_memories(private, root, "数据 parser", limit=1) == found[:1]
-    assert [item["scope"] for item in recall_memories(private, None, "数据 parser")] == ["private"]
+    assert [item["text"] for item in recall_memories(private, None, "数据 parser")] == [
+        "数据 parser",
+        "数据 only",
+    ]
     assert recall_memories(private, root, "  ") == []
 
 
 def test_recall_ignores_symlinks(bot: BotConfig, tmp_path: Path) -> None:
     private, root = bot.local_dir(), memory_root()
+    root.mkdir(parents=True, exist_ok=True)
     _write(private, "logs/2026-10.md", "- [2026-10-01] [f-00000001] safe keyword\n")
     foreign = _write(
         tmp_path / "other", "2026-11.md", "- [2026-11-01] [f-00000002] foreign keyword\n"
@@ -414,7 +421,10 @@ def test_mixed_methods_markdown_parsing_injection_and_recall(tmp_path: Path) -> 
         }
     ]
     recalled_old = recall_memories(v3_bot.local_dir(), None, "契约检查", scoped=True)
-    assert recalled_old == [{"scope": "method", "date": "2026-12-10", "text": "旧格式契约检查"}]
+    assert recalled_old == [
+        {"scope": "method", "date": "2026-12-10", "text": "旧格式契约检查"},
+        {"scope": "method", "date": "", "text": "手写无日期检查要点"},
+    ]
 
 
 def test_methods_text_preserves_index_and_recall_scans_one_level_subpages(tmp_path: Path) -> None:
@@ -458,3 +468,47 @@ def test_methods_text_preserves_index_and_recall_scans_one_level_subpages(tmp_pa
     ]
     # Directory index line is not returned as a method.
     assert recall_memories(home, None, "Rust 排障", scoped=True) == []
+
+
+def test_recall_mixed_language_disabled_and_page(bot: BotConfig, tmp_path: Path) -> None:
+    root = tmp_path / "general"
+    _write(
+        root,
+        "work.md",
+        "\ufeff---\n- Rust hidden\n...\n# Rust\n- Rust 编译诊断 [2026-12-12]\n- [stated] Rust 习惯 [2025-01-01]\n- Rust 记录\n## 子页目录\n- rust.md — Rust 文档\n",
+    )
+    _write(root, "life.md", "\ufeff---\ndisabled: true\n...\n- Rust 生活")
+    _write(root, "life/note.md", "- Rust 私密")
+    _write(root, "work/note.md", "- [observed] Rust 编译 [2026-12-01]")
+    results = recall_memories(bot.local_dir(), root, "Rust编译失败")
+    assert [(r["text"], r.get("source")) for r in results] == [
+        ("Rust 编译诊断", "natural"),
+        ("Rust 编译", "observed"),
+        ("Rust 习惯", "stated"),
+        ("Rust 记录", "natural"),
+    ]
+    assert recall_memories(bot.local_dir(), root, "编译失败", page="work/note.md") == [results[1]]
+
+
+def test_recall_refuses_home_ancestor_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    _write(tmp_path / "real/memory", "work.md", "- Rust 例子")
+    try:
+        (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+    except OSError:
+        pytest.skip("Symlinks unavailable")
+    assert not recall_memories(tmp_path / "bot", tmp_path / "link/memory", "Rust")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS /var alias")
+def test_recall_via_system_alias(tmp_path: Path) -> None:
+    real = tmp_path.resolve()
+    if not real.is_relative_to("/private/var"):
+        pytest.skip("temp directory is not under /private/var")
+    alias = Path("/var") / real.relative_to("/private/var")
+    _write(real / "memory", "work.md", "- Rust 例子")
+    _write(real / "bot", "logs/2026-01.md", "- [2026-01-01] [f-12345678] Rust log")
+    _write(real / "bot", "methods.md", "- Rust method [2026-01-01]")
+    for scoped, count in [(False, 2), (True, 3)]:
+        assert len(recall_memories(alias / "bot", alias / "memory", "Rust", scoped=scoped)) == count

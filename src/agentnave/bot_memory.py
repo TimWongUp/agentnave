@@ -31,7 +31,13 @@ from agentnave.bots import (
 from agentnave.locks import lock_file
 from agentnave.members import data_root as app_data_root
 from agentnave.memory import record_change
-from agentnave.native_prompts import MASK, mask_secrets
+from agentnave.memory_md import (
+    is_page_disabled,
+    strip_frontmatter,
+)
+from agentnave.memory_md import (
+    sanitize_memory_text as sanitize_memory_text,
+)
 from agentnave.store import write_file
 from agentnave.transport.sections import MemoryProposal
 
@@ -40,14 +46,11 @@ ASSETS_LOCK_KEY = "assets"
 
 _SCOPE_KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _FACT = re.compile(r"- \[(\d{4}-\d{2}-\d{2})\] \[(f-[0-9a-f]{8})\] (.+)")
-_GENERAL = re.compile(r"\s*- \[(?:stated|observed)\] (.+?) \[(\d{4}-\d{2}-\d{2})\]\s*")
-_EXPLICIT_SECRET = re.compile(
-    r"\b(?:password|passwd|api[_-]?key)[\"']?\s*=\s*"
-    r"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;]+)"
-    r"|\b(?:sk-|gh[pousr]_)[a-z0-9_-]{8,}",
-    re.I,
+_GENERAL = re.compile(
+    r"\s*-\s+(?:\[(stated|observed)\]\s+)?(\S.*?)(?:\s+\[(\d{4}-\d{2}-\d{2})\])?\s*"
 )
-_CARD = re.compile(r"(?<!\d)(?:[0-9][ -]?){12,18}[0-9](?!\d)")
+_DIRECTORY = re.compile(r"(?:\[[^]]+\]\([^)]+\.md\)|\S+\.md)(?:\s+—.*)?")
+_QUERY = re.compile(r"[a-z0-9]+|[\u3400-\u9fff]+")
 
 
 class BotMemoryScope(NamedTuple):
@@ -79,6 +82,7 @@ class RecalledMemory(TypedDict):
     text: str
     fact_id: NotRequired[str]
     file: NotRequired[str]
+    source: NotRequired[Literal["stated", "observed", "natural"]]
 
 
 class LogFact(TypedDict):
@@ -224,20 +228,6 @@ def profile_fingerprint(target_dir: Path) -> str:
     return hashlib.sha256(raw if raw is not None else b"").hexdigest()
 
 
-def _luhn(card: str) -> bool:
-    digits = [int(char) for char in reversed(card) if char.isascii() and char.isdigit()]
-    doubled = (digit * (1 + (index % 2)) for index, digit in enumerate(digits))
-    return sum(digit - 9 if digit > 9 else digit for digit in doubled) % 10 == 0
-
-
-def sanitize_memory_text(text: str) -> tuple[str, bool]:
-    """Mask known values and reject the entire proposal if it carries a credential."""
-    cleaned = mask_secrets(text)
-    cleaned = _EXPLICIT_SECRET.sub(MASK, cleaned)
-    cleaned = _CARD.sub(lambda match: MASK if _luhn(match[0]) else match[0], cleaned)
-    return cleaned, cleaned != text
-
-
 def _one_line(text: str) -> str:
     return " ".join(text.split())
 
@@ -284,14 +274,16 @@ def _parse_fact(line: str) -> re.Match[str] | None:
     return _FACT.fullmatch(line.rstrip("\r\n"))
 
 
-def _parse_facts(body: str, path: Path) -> Iterator[LogFact]:
+def parse_log_facts(body: str, path: Path) -> Iterator[LogFact]:
     for line in body.splitlines():
         if match := _parse_fact(line):
             yield {"date": match[1], "fact_id": match[2], "text": match[3], "file": str(path)}
 
 
 def list_log_facts(target_dir: Path) -> list[LogFact]:
-    return [fact for path in log_paths(target_dir) for fact in _parse_facts(_read_text(path), path)]
+    return [
+        fact for path in log_paths(target_dir) for fact in parse_log_facts(_read_text(path), path)
+    ]
 
 
 def _profile_entry(line: str) -> str:
@@ -395,7 +387,13 @@ def _edit_private(
 
 
 def _commit_private(
-    edits: _Edits, bot_id: str, private: Path, by: str, data_root: Path, when: datetime
+    edits: _Edits,
+    bot_id: str,
+    private: Path,
+    by: str,
+    data_root: Path,
+    when: datetime,
+    result: MemoryApplyResult | None = None,
 ) -> list[str]:
     conflicts: list[str] = []
     home = private.resolve()
@@ -405,6 +403,8 @@ def _commit_private(
             conflicts.append(relative)
             continue
         added, removed = _line_diff(old, new)
+        if result is not None:
+            result.written += sum(_parse_fact(line) is not None for line in added)
         record_change(
             data_root, f"bot-{bot_id}", by=by, file=relative, added=added, removed=removed, now=when
         )
@@ -442,15 +442,13 @@ def apply_memory_proposals(
             edits = _Edits()
             for proposal, text in local:
                 outcome = _edit_private(edits, private, proposal, text, limit, when)
-                if outcome == "written":
-                    result.written += 1
-                elif outcome == "forgotten":
+                if outcome == "forgotten":
                     result.forgotten += 1
                 elif outcome == "duplicate":
                     result.duplicates += 1
-                else:
+                elif outcome == "over_limit":
                     result.over_limit += 1
-            result.conflicts = _commit_private(edits, bot.id, private, by, root_data, when)
+            result.conflicts = _commit_private(edits, bot.id, private, by, root_data, when, result)
     return result
 
 
@@ -488,11 +486,11 @@ def save_profile(
 
 if sys.platform != "win32":
 
-    def _open_recall_file(path: str, flags: int) -> int:
-        """Walk every directory by descriptor so a swapped symlink cannot redirect the open."""
-        anchor, *parents, leaf = Path(path).parts
+    def _open_recall_file(root: Path, path: str, flags: int) -> int:
+        """Walk only below the validated physical root, pinning every directory."""
+        *parents, leaf = Path(path).relative_to(root).parts
         directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        directory = os.open(anchor, directory_flags)
+        directory = os.open(root, directory_flags)
         try:
             for part in parents:
                 child = os.open(part, directory_flags, dir_fd=directory)
@@ -503,57 +501,84 @@ if sys.platform != "win32":
             os.close(directory)
 
 
-def _recall_text(path: Path) -> str | None:
-    """A regular, single-link file read without following any swapped-in link; None if not."""
-    if sys.platform == "win32":
-        if path.resolve() != path:
+def recall_text(root: Path, path: Path) -> str | None:
+    """Read only regular single-link files below an already validated, resolved root."""
+    try:
+        relative = path.relative_to(root)
+        if ".." in relative.parts or not stat.S_ISREG(os.lstat(path).st_mode):
             return None
-        with open(path, "rb") as stream:
+        if sys.platform == "win32":
+            if resolve_within_dir(root, *relative.parts) != path:
+                return None
+            opener = None
+        else:
+
+            def opener(name: str, flags: int) -> int:
+                return _open_recall_file(root, name, flags)
+
+        with open(path, "rb", opener=opener) as stream:
             opened = os.fstat(stream.fileno())
             if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
                 return None
-            if path.resolve() != path or not os.path.samestat(opened, path.stat()):
+            if sys.platform == "win32" and (
+                resolve_within_dir(root, *relative.parts) != path
+                or not os.path.samestat(opened, os.lstat(path))
+            ):
                 return None
             return stream.read().decode("utf-8")
-    with open(path, "rb", opener=_open_recall_file) as stream:
-        opened = os.fstat(stream.fileno())
-        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
-            return None
-        return stream.read().decode("utf-8")
+    except (OSError, ValueError):
+        return None
 
 
-def _general_files(root: Path) -> Iterator[Path]:
-    """Markdown files of the general memory, subpages included: everything under the root but
-    hidden directories, never through a link."""
+def _general_files(root: Path) -> Iterator[tuple[Path, str]]:
+    """Prune disabled first-level families before descending into their directories."""
     for directory, dirs, files in os.walk(root):
         here = Path(directory)
-        dirs[:] = sorted(
-            name for name in dirs if not name.startswith(".") and not (here / name).is_symlink()
-        )
+        disabled: set[str] = set()
         for name in sorted(files):
-            if name.endswith(".md") and not (here / name).is_symlink():
-                yield here / name
+            path = here / name
+            if name.startswith(".") or not name.endswith(".md"):
+                continue
+            body = recall_text(root, path)
+            if here == root and (body is None or is_page_disabled(body)):
+                disabled.add(path.stem.casefold())
+            elif body:
+                yield path, body
+        dirs[:] = sorted(
+            name
+            for name in dirs
+            if not name.startswith(".")
+            and name.casefold() not in disabled
+            and not (here / name).is_symlink()
+            and not os.path.isjunction(here / name)
+        )
+
+
+def _query_words(query: str) -> list[str]:
+    words: dict[str, None] = {}
+    for token in _QUERY.findall(query.casefold()):
+        if token.isascii() or len(token) == 1:
+            words[token] = None
+        else:
+            for i in range(len(token) - 1):
+                words[token[i : i + 2]] = None
+    return list(words)
 
 
 def _matches(text: str, words: list[str]) -> bool:
     folded = text.casefold()
-    return all(word in folded for word in words)
+    return any(word in folded for word in words)
 
 
 def _recall_private(bot_dir: Path, words: list[str]) -> Iterator[RecalledMemory]:
     try:
-        base = bot_dir.absolute()
+        ensure_safe_memory_root(bot_dir.absolute())
+        base = bot_dir.resolve()
         paths = log_paths(base)
     except (OSError, ValueError):
         return
     for path in paths:
-        if not path.is_relative_to(base):
-            continue
-        try:
-            body = _recall_text(path)
-        except (OSError, ValueError):
-            continue
-        for fact in _parse_facts(body or "", path):
+        for fact in parse_log_facts(recall_text(base, path) or "", path):
             if _matches(fact["text"], words):
                 yield {
                     "scope": "private",
@@ -565,21 +590,26 @@ def _recall_private(bot_dir: Path, words: list[str]) -> Iterator[RecalledMemory]
 
 def _recall_general(root: Path, words: list[str]) -> Iterator[RecalledMemory]:
     try:
-        base = root.absolute()
-        ensure_safe_memory_root(base)
+        ensure_safe_memory_root(root.absolute())
+        base = root.resolve()
     except (OSError, ValueError):
         return
-    for path in _general_files(base):
-        try:
-            body = _recall_text(path)
-        except (OSError, ValueError):
-            continue
-        for line in (body or "").splitlines():
-            if (match := _GENERAL.fullmatch(line)) and _matches(match[1], words):
+    for path, body in _general_files(base):
+        for line in strip_frontmatter(body).splitlines():
+            if (
+                (match := _GENERAL.fullmatch(line))
+                and _matches(match[2], words)
+                and not _DIRECTORY.fullmatch(match[2])
+            ):
                 yield {
                     "scope": "general",
-                    "date": match[2],
-                    "text": match[1],
+                    "source": "stated"
+                    if match[1] == "stated"
+                    else "observed"
+                    if match[1]
+                    else "natural",
+                    "date": match[3] or "",
+                    "text": match[2],
                     "file": path.relative_to(base).as_posix(),
                 }
 
@@ -589,12 +619,7 @@ def _recall_scoped(
 ) -> Iterator[RecalledMemory]:
     from agentnave.bot_projects import recall_scoped
 
-    try:
-        base = bot_dir.absolute()
-        ensure_safe_memory_root(base)
-    except (OSError, ValueError):
-        return
-    for scope, date, item_id, text, rel_file in recall_scoped(base, project, words):
+    for scope, date, item_id, text, rel_file in recall_scoped(bot_dir.absolute(), project, words):
         item: RecalledMemory = {"scope": scope, "date": date, "text": text}
         if item_id.startswith("f-"):
             item["fact_id"] = item_id
@@ -611,11 +636,10 @@ def recall_memories(
     limit: int = DEFAULT_RECALL_LIMIT,
     scoped: bool = False,
     project: str | None = None,
+    page: str | None = None,
 ) -> list[RecalledMemory]:
-    """This Bot's private log facts and, with general_root, general memory lines (each with
-    the file it came from), newest first. scoped (bots.json v3) searches verified methods, the
-    given project's observations only, and legacy unscoped facts, each labelled (ADR-0153)."""
-    words = query.casefold().split()
+    """Rank by matching query terms, then authority, then date within each tier."""
+    words = _query_words(query)
     if not words or limit < 1:
         return []
     found: list[RecalledMemory] = []
@@ -626,10 +650,22 @@ def recall_memories(
         sources.append(_recall_general(general_root, words))
     for source in sources:
         for item in source:
+            if (
+                page is not None
+                and item.get("file", "methods.md" if item["scope"] == "method" else "") != page
+            ):
+                continue
             text, blocked = sanitize_memory_text(item["text"])
             if not blocked:
                 found.append({**item, "text": text})
-    return sorted(found, key=lambda item: item["date"], reverse=True)[:limit]
+
+    def rank(item: RecalledMemory) -> tuple[int, int, str]:
+        folded = item["text"].casefold()
+        source = item.get("source") or item["scope"]
+        weight = {"method": 2, "stated": 2, "legacy": 0}.get(source, 1)
+        return sum(word in folded for word in words), weight, item["date"]
+
+    return sorted(found, key=rank, reverse=True)[:limit]
 
 
 IMPORT_EXPORT_PROMPT = """Export durable facts about me in these five Markdown sections. Use one fact per bullet in the form `- [YYYY-MM-DD] fact`. Use the date on record when available, and flag inferred or uncertain information.
