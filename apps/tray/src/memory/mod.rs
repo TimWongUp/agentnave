@@ -360,7 +360,7 @@ impl Watcher {
             return false;
         };
         let sigs_changed = self.last_root.as_ref() != Some(&root) || self.last_sigs != scan.sigs;
-        if !sigs_changed && !self.history_pending && !self.unreadable_pending {
+        if !sigs_changed && !self.history_pending && !self.unreadable_pending && !self.l0_blocked {
             return false;
         }
         let had_l0_blocked = self.l0_blocked;
@@ -382,7 +382,8 @@ impl Watcher {
         self.l0_blocked = scan
             .unreadable
             .iter()
-            .any(|rel| !rel.contains('/') && (l0::is_fixed_name(rel) || rel.ends_with(".md")));
+            .any(|rel| !rel.contains('/') && (l0::is_fixed_name(rel) || rel.ends_with(".md")))
+            || l0::try_generate(&root).is_none();
         self.last_root = Some(root);
         self.last_sigs = scan.sigs;
         true

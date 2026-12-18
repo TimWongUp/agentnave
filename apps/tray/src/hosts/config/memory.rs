@@ -27,22 +27,33 @@ fn clean_lexical(path: &Path) -> PathBuf {
 }
 
 fn normalize_path(path: &Path) -> Vec<String> {
-    let mut existing = clean_lexical(path);
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    while !existing.exists() {
-        let Some(name) = existing.file_name() else {
-            break;
-        };
-        tail.push(name.to_os_string());
-        let Some(parent) = existing.parent() else {
-            break;
-        };
-        existing = parent.to_path_buf();
-    }
-    let mut full = std::fs::canonicalize(&existing).unwrap_or(existing);
-    for part in tail.into_iter().rev() {
-        full.push(part);
-    }
+    let full = if let Ok(real) = std::fs::canonicalize(path) {
+        real
+    } else {
+        // Resolve the deepest existing physical prefix before collapsing lexical `..` on
+        // missing tail segments, so symlinks like `/home/link/../memory` follow `link` first.
+        let mut existing = path.to_path_buf();
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        while !existing.exists() {
+            let Some(last) = existing.components().next_back() else {
+                break;
+            };
+            match last {
+                Component::Normal(part) => tail.push(part.to_os_string()),
+                Component::ParentDir => tail.push(std::ffi::OsString::from("..")),
+                Component::CurDir => {}
+                Component::RootDir | Component::Prefix(_) => break,
+            }
+            if !existing.pop() {
+                break;
+            }
+        }
+        let mut base = std::fs::canonicalize(&existing).unwrap_or(existing);
+        for part in tail.into_iter().rev() {
+            base.push(part);
+        }
+        clean_lexical(&base)
+    };
     let mut out = Vec::new();
     for comp in full.components() {
         match comp {
@@ -114,6 +125,35 @@ fn path_matching_respects_volume_case_sensitivity_on_macos() {
     assert!(!covered_by(
         &target.join("child"),
         &[diff_case.display().to_string()],
+        home
+    ));
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn path_matching_resolves_symlinks_before_collapsing_parent_dir() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let other_sub = home.join("other/sub");
+    let other_memory = home.join("other/memory");
+    let target = home.join("memory");
+    std::fs::create_dir_all(&other_sub).unwrap();
+    std::fs::create_dir_all(&other_memory).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    symlink(&other_sub, home.join("link")).unwrap();
+
+    let aliased = home.join("link/../memory").display().to_string();
+    assert!(!same_path(&aliased, &target, home));
+    assert!(!covered_by(&target, std::slice::from_ref(&aliased), home));
+    assert!(same_path(&aliased, &other_memory, home));
+
+    let missing_via_link = home.join("link/../missing").display().to_string();
+    assert!(!same_path(&missing_via_link, &home.join("missing"), home));
+    assert!(same_path(
+        &missing_via_link,
+        &home.join("other/missing"),
         home
     ));
 }

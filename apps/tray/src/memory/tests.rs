@@ -1265,6 +1265,45 @@ fn unreadable_subpage_does_not_block_top_level_l0_refresh_and_unreadable_ondeman
     assert!(watcher.poll_if_changed());
 }
 
+#[cfg(unix)]
+#[test]
+fn oversized_unreadable_top_level_page_retries_l0_after_permissions_restore() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let data = home.join("data");
+    let root = default_root(home);
+    write_file(&root.join("profile.md"), "- [stated] 初始\n");
+    let huge = root.join("huge.md");
+    let body = format!(
+        "---\ndescription: 大页\n---\n{}\n",
+        "a".repeat(1024 * 1024 + 32)
+    );
+    write_file(&huge, &body);
+
+    let mut watcher = Watcher::new(&data, home);
+    watcher.startup_sync();
+    assert!(l0::try_generate(&root).is_some());
+
+    // Make the >1 MiB top-level page unreadable (skipped by history size cap, still read by L0).
+    fs::set_permissions(&huge, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_to_string(&huge).is_ok() {
+        // Running as root bypasses mode 000; restore permissions and skip assertion.
+        fs::set_permissions(&huge, fs::Permissions::from_mode(0o644)).unwrap();
+        return;
+    }
+    write_file(&root.join("profile.md"), "- [stated] 已更新\n");
+    assert!(l0::try_generate(&root).is_none());
+    assert!(!watcher.poll_if_changed());
+
+    // Restoring permissions without changing mtime or size must trigger the deferred L0 refresh.
+    fs::set_permissions(&huge, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(l0::try_generate(&root).is_some());
+    assert!(watcher.poll_if_changed());
+    assert!(!watcher.poll_if_changed());
+}
+
 #[test]
 fn legacy_uppercase_md_baseline_entry_is_dropped_without_logging_deletion() {
     let dir = tempfile::tempdir().unwrap();
