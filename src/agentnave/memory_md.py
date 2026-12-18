@@ -58,8 +58,10 @@ def description_line(description: str) -> str:
 _EXPLICIT_SECRET = re.compile(
     r"(?:password|passwd|api[_-]?key|access[_-]?token|secret|密码|口令|验证码)[\"']?\s*[:=：]\s*"
     r"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;]+)"
-    r"|(?<![A-Za-z0-9_-])(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{8,}|\bAKIA[0-9A-Z]{16}\b"
-    r"|(?<![A-Za-z0-9_-])xox[abprs]-[a-z0-9-]{10,}|\bBearer\s+[a-z0-9._~+/=-]{8,}"
+    r"|(?<![A-Za-z0-9_-])(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{8,}"
+    r"|(?<![A-Za-z0-9_-])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_-])"
+    r"|(?<![A-Za-z0-9_-])xox[abprs]-[a-z0-9-]{10,}"
+    r"|(?<![A-Za-z0-9_-])Bearer\s+[a-z0-9._~+/=-]{8,}"
     r"|eyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+",
     re.I,
 )
@@ -69,6 +71,7 @@ _CARD = re.compile(
 _OPAQUE = re.compile(
     r"(?<![A-Za-z0-9_/-])[A-Fa-f0-9]{41,}(?![A-Za-z0-9_/-])"
     r"|(?<![A-Za-z0-9_+/-])[A-Za-z0-9+/]{48,}={0,2}(?![A-Za-z0-9_+/-])"
+    r"|(?<![A-Za-z0-9_+/-])[A-Za-z0-9_-]{48,}={0,2}(?![A-Za-z0-9_+/-])"
 )
 
 
@@ -113,6 +116,8 @@ def _mask_opaque(text: str, match: re.Match[str]) -> str:
     token = match[0]
     if _is_likely_path(text, match.start(), match.end(), token):
         return token
+    if "_" in token or "-" in token:
+        return MASK if _is_high_entropy_segment(token) and len(set(token)) >= 16 else token
     return MASK if len(set(token)) >= 10 or re.fullmatch(r"[a-fA-F0-9]+", token) else token
 
 

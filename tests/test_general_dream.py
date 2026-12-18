@@ -2146,3 +2146,70 @@ def test_rejected_pending_op_flushed_even_when_sibling_defers(
         assert _run(_plan(data, memory, [])).status == "conflict"
     remaining = read_state(data)["pending_ops"]
     assert len(remaining) == 1 and remaining[0]["new_text"] == "- 合法追加 [2026-12-14]"
+
+
+def test_same_root_rejects_symlinked_old_root_and_legacy_adopt_ignores_uppercase_md(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    from agentnave.general_dream import adopt_proposal
+
+    plan = _plan(data, memory, [_source(_one_session(tmp_path))])
+    build_batch_prompt(plan, 0)
+    (memory / "work.md").write_bytes(b"edited\n")
+    settle_batch(plan, 0, _reply(["S1"], [_add("work.md", "根A事实", ["S1#1"])]))
+    assert finish(plan, now=WHEN).status == "conflict"
+
+    root_b = tmp_path / "root_b"
+    root_b.mkdir()
+    (root_b / "work.md").write_bytes(b"# B\n")
+    moved = tmp_path / "memory_moved"
+    memory.rename(moved)
+    try:
+        memory.symlink_to(root_b, target_is_directory=True)
+    except OSError:
+        pytest.skip("Symlinks unavailable")
+    assert not has_pending_work(data, [], WINDOW, now=WHEN, memory_root=root_b)
+    assert not _plan(data, root_b, []).ready
+
+    # Legacy record without memory_root must not write into uppercase preferences.MD.
+    (root_b / "preferences.MD").write_bytes(b"# legacy\n")
+    run_id = "20261214T120000Z-legacy01"
+    rec_path = data / "dreams" / "runs" / f"{run_id}.json"
+    rec_path.parent.mkdir(parents=True, exist_ok=True)
+    rec_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "run_id": run_id,
+                "scope": "general",
+                "bot": None,
+                "day": DAY,
+                "at": "2026-12-14T12:00:00Z",
+                "status": "completed",
+                "summary": "legacy",
+                "sources": [],
+                "digests": [],
+                "applied": [],
+                "unapplied": [
+                    {
+                        "page": "preferences.md",
+                        "action": "add",
+                        "old_text": None,
+                        "new_text": "- 旧记录 [2026-12-14]",
+                        "reason": "legacy",
+                        "refs": ["S1#1"],
+                        "stated": True,
+                        "adoptable": True,
+                        "reject_reason": "常驻页不自动写入",
+                    }
+                ],
+                "files": {},
+                "undone": False,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    outcome = adopt_proposal(data_root=data, memory_root=root_b, run_id=run_id, proposal_index=0)
+    assert outcome["status"] == "conflict"
+    assert (root_b / "preferences.MD").read_bytes() == b"# legacy\n"

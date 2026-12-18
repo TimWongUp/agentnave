@@ -63,6 +63,9 @@ def test_line_endings(eol: str, suffix: bool) -> None:
         "/Users/tim/sk-12345678901234567890",
         "Az19gh73QW56dlPXyb98Z1sv/BmJNKp382FRtbT00qaA5zH20",
         "Az19gh73QW56dlPX/yb98Z1svBmJNKp38/2FRtbT00qaA5zH",
+        "测试AKIA1234567890123456",
+        "用户使用Bearer abcdefghijklmnop",
+        "tW7x9K2mP4qR8sV1_yZ3aB5cD6eF0gH-jK9lM2nN4pQ6rS8tU0vW2xY4zA6bC8dE",
     ],
 )
 def test_credentials_blocked(secret: str) -> None:

@@ -1597,8 +1597,11 @@ def _root_key(root: Path) -> str:
 def _same_root(saved_key: str, current_root: Path) -> bool:
     if not saved_key:
         return False
-    if saved_key == _root_key(current_root):
+    current_key = _root_key(current_root)
+    if saved_key == current_key:
         return True
+    if saved_key.casefold() != current_key.casefold():
+        return False
     try:
         return os.path.samefile(saved_key, current_root)
     except OSError:
@@ -2392,6 +2395,8 @@ def adopt_proposal(
             and isinstance(record_root, str)
             and bool(record_root)
         )
+        if not candidates and not creating:
+            return {"status": "conflict", "summary": f"常驻页 {page} 不存在或无法读取。"}
         current = "" if creating else _read_page(target)
         if current is None:
             return {"status": "conflict", "summary": f"常驻页 {page} 不存在或无法读取。"}
