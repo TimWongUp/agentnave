@@ -15,7 +15,7 @@ model options, waiting, cancellation, and session continuation. Neither installs
 sets the calling Agent's planning, review, or retry workflow. Hosts without Skill support can
 use MCP alone, but must supply their own calling guidance.
 
-**Paired release:** `v1.21.0` contains the runtime source, `agentnave-manager` Skill and all nine
+**Paired release:** `v1.22.0` contains the runtime source, `agentnave-manager` Skill and all nine
 CLI reference files. Install both components from this tag.
 
 ## Local macOS builds
@@ -91,7 +91,7 @@ not inspect process ancestry to disable tools; host identification remains best-
 
 Current AgentNave source supports Windows, macOS, and Linux. Install `uv` and Git. Set
 `AGENTNAVE_RELEASE` to a chosen published tag that supports the target platform, and use the same
-value for the Skill in step 4. The paired release for this version is `v1.21.0`, which supports
+value for the Skill in step 4. The paired release for this version is `v1.22.0`, which supports
 Windows, macOS, and Linux.
 
 Inspect the current installation before running an install command:
@@ -696,6 +696,22 @@ Updating the runtime alone does not update the Skill.
 Use this paired procedure for repair and rollback too. Host registrations retain the stable
 launcher path. Recheck configuration and restart after changes. There is no cross-host
 transaction or automatic host configuration update.
+
+### Upgrading to v1.22.0
+
+v1.22.0 changes the seat files, removes the Scorer settings page and adds the `agentnave-score`
+Skill. From v1.21.0, update in the App or replace it, then reconnect each host's MCP. Until a host
+reconnects, its older AgentNave service can reject the saved `seats.json` or `t3-seats.json`
+(custom seats no longer store `access`, and a non-default `weight` is new), so `recommend_seat` is
+unavailable there. Batch scoring now follows the decision model; the App installs `agentnave-score`
+into connected hosts while that model is ready and never overwrites a copy you wrote yourself.
+`agentnave-manager` and `agentnave-review` changed and `agentnave-score` is new; a manual
+installation reinstalls the runtime from `@v1.22.0`, replaces both existing Skill folders and copies
+`skills/agentnave-score` if you want batch scoring. `agentnave.db` stays at schema v6, `mail.db` at
+v1, `bots.json` at v3 and `usage.db` at v3. Before rolling back to v1.21.0, set every non-default
+seat `weight` back to 1, turn "actively use specialists" back on and save, and turn off the project
+lessons switch or delete its `repo_lessons` key. See the [v1.22.0 release notes](releases/v1.22.0.md)
+for the full steps.
 
 ### Upgrading to v1.21.0
 
