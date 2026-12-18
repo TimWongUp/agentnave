@@ -681,6 +681,70 @@ def test_batches_split_by_whole_sessions_and_settle_independently(
     assert "claude:a" in sessions and "claude:b" not in sessions
 
 
+def test_model_call_allows_adoption_and_undo_but_excludes_another_run(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    from agentnave.general_dream import adopt_proposal
+
+    prev = _run(
+        _plan(data, memory, [_source(_one_session(tmp_path))]),
+        _reply(
+            ["S1"],
+            [
+                _add("profile.md", "喝美式咖啡", ["S1#1"], stated=True),
+                _add("work.md", "待撤销事项", ["S1#1"]),
+            ],
+        ),
+    )
+    assert prev.run_id
+    sources = [_source(_one_session(tmp_path, "second"))]
+    plan = _plan(data, memory, sources)
+    apply_pending_ops(plan)
+    build_batch_prompt(plan, 0)
+    assert _plan(data, memory, sources).state == "in_flight"
+    assert (
+        adopt_proposal(
+            data_root=data, memory_root=memory, run_id=prev.run_id, proposal_index=0, now=WHEN
+        )["status"]
+        == "completed"
+    )
+    assert (
+        undo_run(data_root=data, memory_root=memory, run_id=prev.run_id, now=WHEN)["status"]
+        == "completed"
+    )
+    settle_batch(plan, 0, _reply(["S1"], [_add("work.md", "新事项", ["S1#1"])]))
+    finish(plan, now=WHEN)
+    assert "喝美式咖啡" in (memory / "profile.md").read_text(encoding="utf-8")
+    assert "待撤销事项" not in (memory / "work.md").read_text(encoding="utf-8")
+    assert len(read_state(data)["pending_ops"]) == 1
+    assert len(read_state(data)["sessions"]) == 2
+
+
+def test_memory_budget_includes_directory_and_keeps_residents(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave import general_dream as gd
+
+    plan = _plan(data, memory, [_source(_one_session(tmp_path))])
+    small = build_batch_prompt(plan, 0)
+    body = small.split("<memory>\n")[1].split("\n</memory>")[0]
+    monkeypatch.setattr(gd, "MEMORY_BUDGET_CHARS", len(body))
+    assert build_batch_prompt(plan, 0) == small
+    (memory / "a.md").write_text("- 未展开正文\n" * 500, encoding="utf-8")
+    (memory / "work").mkdir()
+    (memory / "work" / "child.md").write_text("子页正文" * 500, encoding="utf-8")
+    prompt = build_batch_prompt(plan, 0)
+    assert prompt == build_batch_prompt(plan, 0)
+    limited = prompt.split("<memory>\n")[1].split("\n</memory>")[0]
+    assert len(limited) <= len(body)
+    assert "Tim 喜欢短回复" in limited and "Tim 是工程师" in limited
+    assert "未展开正文" not in limited and "子页正文" not in limited
+    assert "本次不提议修改" in limited and "a.md" in limited and "work/child.md" in limited
+    settle_batch(plan, 0, _reply(["S1"], [_add("a.md", "禁止写入", ["S1#1"])]))
+    assert "禁止写入" not in (memory / "a.md").read_text(encoding="utf-8")
+    finish(plan, now=WHEN)
+
+
 def test_sources_are_validated_and_runs_conflict_while_locked(
     tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1326,9 +1390,8 @@ def test_review_regressions_pending_conflict_invalid_ops_failure_and_duplicate_u
         "---\ndescription: 工作\n---\n- [observed] 旧条目 [2026-12-01]\n- 手写条目\n",
         encoding="utf-8",
     )
-    plan_pending = _plan(data, memory, [])
-    plan_pending.state = "ready"
-    plan_pending.store["pending_ops"] = [
+    state_pending = read_state(data)
+    state_pending["pending_ops"] = [
         {
             "memory_root": os.path.normcase(str(memory.resolve())),
             "run_id": "prev-1",
@@ -1352,7 +1415,10 @@ def test_review_regressions_pending_conflict_invalid_ops_failure_and_duplicate_u
             "reason": "重复撤回",
         },
     ]
+    (data / "dreams" / "general-state.json").write_text(json.dumps(state_pending), encoding="utf-8")
+    plan_pending = _plan(data, memory, [])
     apply_pending_ops(plan_pending)
+    finish(plan_pending, now=WHEN)
     work_after = (memory / "work.md").read_text(encoding="utf-8")
     assert "- 手写条目" in work_after
     assert "- [observed] 旧条目 [2026-12-01]" not in work_after
@@ -1497,9 +1563,8 @@ def test_round2_review_regressions_general_dream(tmp_path: Path, data: Path, mem
     (memory / "work.md").write_text(
         "---\ndescription: 工作\n---\n- [observed] 旧条目 A [2026-12-01]\n", encoding="utf-8"
     )
-    plan_dup = _plan(data, memory, [])
-    plan_dup.state = "ready"
-    plan_dup.store["pending_ops"] = [
+    state_dup = read_state(data)
+    state_dup["pending_ops"] = [
         {
             "memory_root": os.path.normcase(str(memory.resolve())),
             "run_id": "p1",
@@ -1523,7 +1588,10 @@ def test_round2_review_regressions_general_dream(tmp_path: Path, data: Path, mem
             "reason": "重复新增",
         },
     ]
+    (data / "dreams" / "general-state.json").write_text(json.dumps(state_dup), encoding="utf-8")
+    plan_dup = _plan(data, memory, [])
     apply_pending_ops(plan_dup)
+    finish(plan_dup, now=WHEN)
     assert (memory / "work.md").read_text(encoding="utf-8").count("新条目 Z") == 1
 
     # R2-14: second prune after dismissing one of two pending proposals strips the dismissed one.

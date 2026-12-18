@@ -45,11 +45,12 @@ import re
 import stat
 import tempfile
 import uuid
-from collections.abc import Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
+from time import monotonic, sleep
 from typing import IO, Literal, TypedDict, cast
 
 from agentnave.bot_projects import ProjectScope
@@ -110,6 +111,7 @@ STATE_VERSION = 2
 STATE_RETENTION_DAYS = 45
 MISSING_GRACE_DAYS = 7
 BATCH_CHARS = 60_000
+MEMORY_BUDGET_CHARS = 40_000
 MAX_NEW_TEXT_CHARS = 300
 MAX_REASON_CHARS = 300
 MAX_DIGEST_CHARS = 300
@@ -546,6 +548,7 @@ class Batch:
     projects: dict[str, RepoProject] = field(default_factory=lambda: {})
     session_projects: dict[str, str] = field(default_factory=lambda: {})
     repo_snapshots: dict[str, str | None] = field(default_factory=lambda: {})
+    omitted: set[str] = field(default_factory=set[str])
     settled: bool = False
 
 
@@ -577,7 +580,7 @@ class DreamPlan:
     repo_lessons: bool = False
     batches: list[Batch] = field(default_factory=lambda: [])
     unsliceable: list[tuple[Source, str]] = field(default_factory=lambda: [])
-    lock: IO[bytes] | None = None
+    lock: IO[bytes] | None = None  # Run lease only, never the shared .general.lock.
     store: _State = field(default_factory=_empty_state)
     digests: list[dict[str, object]] = field(default_factory=lambda: [])
     applied: list[dict[str, object]] = field(default_factory=lambda: [])
@@ -616,6 +619,21 @@ def _acquire(data_root: Path) -> IO[bytes] | None:
         return lock_file(path, "梦境正在运行")
     except ValueError:
         return None
+
+
+@contextmanager
+def _locked_state(plan: DreamPlan) -> Generator[None]:
+    """Serialize disk updates with adoption/undo, never the external model call."""
+    if plan.lock is None or plan.lock.closed:
+        raise ValueError("通用记忆整理未持有运行锁")
+    deadline = monotonic() + 5
+    while (handle := _acquire(plan.data_root)) is None:
+        if monotonic() >= deadline:
+            raise TimeoutError("通用记忆正在写入")
+        sleep(0.05)
+    with handle:
+        plan.store = read_state(plan.data_root, now=plan.started)
+        yield
 
 
 def default_window_start(day: str, lookback_days: int = 0) -> datetime:
@@ -777,30 +795,33 @@ def prepare(
     ):
         plan.summary = f"通用记忆 {day}：没有新的来源，不运行也不记日记。"
         return plan
-    handle = _acquire(data_root)
-    if handle is None:
+    # Only competing runs need this OS lease. Process exit also releases it.
+    try:
+        handle = lock_file(dreams_dir(data_root) / ".general-run.lock", "梦境正在运行")
+    except ValueError:
         plan.state = "in_flight"
         plan.summary = f"通用记忆 {day} 已经有梦境在运行，这次按冲突处理，不再启动。"
         return plan
+    plan.lock = handle
     try:
-        needs_v1_persist = _state_is_v1(data_root)
-        state = read_state(data_root, now=when)
+        with _locked_state(plan):
+            needs_v1_persist = _state_is_v1(data_root)
+            state = plan.store
         ready, skipped, baselines = _slice_sources(parsed, state, start)
-        for source, delta in baselines:
-            prev_mark = state["sessions"].get(source.id)
-            state["sessions"][source.id] = _mark_for(source, delta, prev_mark)
-        plan.store = state
         plan.unsliceable = skipped
         plan.batches = _pack(ready, state, batch_chars)
         if baselines or needs_v1_persist:
-            _write_state(data_root, state, when)
+            with _locked_state(plan):
+                sessions = plan.store["sessions"]
+                for source, delta in baselines:
+                    sessions[source.id] = _mark_for(source, delta, sessions.get(source.id))
+                _write_state(data_root, plan.store, when)
         if not plan.batches and not _active_pending(state["pending_ops"], root):
             _release(handle)
             note = f"；跳过 {len(skipped)} 个无法切增量的来源" if skipped else ""
             plan.summary = f"通用记忆 {day}：没有新增消息，不运行也不记日记{note}。"
             return plan
         plan.state = "ready"
-        plan.lock = handle
         user = sum(1 for b in plan.batches for s in b.slices if s.source.provenance == "user")
         plan.summary = (
             f"通用记忆 {day}：{plan.session_count} 个会话有新增（用户原话 {user} 个），"
@@ -817,14 +838,53 @@ def prepare(
 # ---------------------------------------------------------------------------
 
 
-def _numbered_pages(pages: Mapping[str, str]) -> str:
-    blocks: list[str] = []
-    for rel, text in pages.items():
+def _numbered_pages(pages: Mapping[str, str], batch: Batch) -> str:
+    """Charge whole pages, escaped numbering and directory to the same budget."""
+    budget = MEMORY_BUDGET_CHARS
+    blocks: dict[str, str] = {}
+    used = 0
+    batch.omitted.clear()
+    for rel in sorted(pages, key=lambda name: not is_resident_page(name)):
         tag = "（常驻页，只能提议）" if is_resident_page(rel) else ""
         lines = [f"### {rel}{tag}"]
-        lines += [f"{rel}:L{n}  {line}" for n, line in enumerate(text.splitlines(), start=1)]
-        blocks.append(_PROMPT_TAG.sub(r"&lt;\1", "\n".join(lines)))
-    return "\n\n".join(blocks) or "（记忆根里还没有页；做梦不新建页。）"
+        size = len(lines[0])
+        for n, line in enumerate(pages[rel].splitlines(), start=1):
+            row = f"{rel}:L{n}  {line}"
+            size += len(row) + 1
+            if used + size > budget:
+                break
+            lines.append(row)
+        else:
+            block = _PROMPT_TAG.sub(r"&lt;\1", "\n".join(lines))
+            cost = len(block) + (2 if blocks else 0)
+            if used + cost <= budget:
+                blocks[rel] = block
+                used += cost
+                continue
+        batch.omitted.add(rel)
+    if not batch.omitted:
+        return "\n\n".join(blocks[name] for name in pages) or "（记忆根里还没有页；做梦不新建页。）"
+
+    note = "本批已达记忆预算，未展开页面本次不提议修改："
+    # Leave room for a compact list even when the last on-demand page just fits.
+    reserve = len(note) + 1 + min(512, budget // 5)
+    while blocks and used + 2 + reserve > budget:
+        if is_resident_page(next(reversed(blocks))) and used + 2 + len(note) + 1 <= budget:
+            break
+        name, block = blocks.popitem()
+        batch.omitted.add(name)
+        used -= len(block) + (2 if blocks else 0)
+    remaining = budget - used - (2 if blocks else 0)
+    directory = note
+    for name in pages:
+        if name not in batch.omitted:
+            continue
+        entry = ("" if directory == note else "、") + _PROMPT_TAG.sub(r"&lt;\1", name)
+        if len(directory) + len(entry) + 1 > remaining:
+            directory += "…"
+            break
+        directory += entry
+    return "\n\n".join([*blocks.values(), directory[:remaining]])
 
 
 _OUTPUT_SHAPE = (
@@ -979,7 +1039,7 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
         "",
         "## 现有记忆（行号仅本轮有效）",
         "<memory>",
-        _numbered_pages(pages),
+        _numbered_pages(pages, batch),
         "</memory>",
     ]
     if plan.global_rules:
@@ -1196,6 +1256,7 @@ class _Checker:
     projects: Mapping[str, RepoProject] = field(default_factory=lambda: {})
     repo_snapshots: Mapping[str, str | None] = field(default_factory=lambda: {})
     session_texts: Mapping[str, str] = field(default_factory=lambda: {})
+    omitted: set[str] = field(default_factory=set[str])
     targeted: set[tuple[str, int]] = field(default_factory=lambda: set[tuple[str, int]]())
     added: set[tuple[str, str]] = field(default_factory=lambda: set[tuple[str, str]]())
 
@@ -1240,6 +1301,11 @@ class _Checker:
             if len(candidates) > 1:
                 return None, _raw_record(raw, "常驻页存在大小写歧义，不能自动选择")
             page = candidates[0] if candidates else page.lower()
+        subpage = raw.get("subpage")
+        if page in self.omitted or (
+            action == "split" and isinstance(subpage, str) and subpage in self.omitted
+        ):
+            return None, _raw_record(raw, "本批未展开该页")
         if page not in self.pages and not (action == "add" and is_resident_page(page)):
             return None, _raw_record(raw, "页面不存在（做梦不新建页）")
         subjective = action != "split" and _top_page(page).lower() in (
@@ -2001,6 +2067,11 @@ def _window_floor(piece: SessionSlice) -> str:
 
 def settle_batch(plan: DreamPlan, index: int, output: str | None, *, error: str = "") -> None:
     """Validate one batch reply in full, then land it; persist the watermarks right away."""
+    with _locked_state(plan):
+        _settle_batch_locked(plan, index, output, error)
+
+
+def _settle_batch_locked(plan: DreamPlan, index: int, output: str | None, error: str) -> None:
     batch = plan.batches[index]
     batch.settled = True
     reply = _parse_reply(output) if output is not None else None
@@ -2028,6 +2099,7 @@ def settle_batch(plan: DreamPlan, index: int, output: str | None, *, error: str 
     checker = _Checker(
         day=plan.day,
         pages=batch.snapshot,
+        omitted=batch.omitted,
         refs=batch.refs,
         provenance={piece.alias: piece.source.provenance for piece in batch.slices},
         memory_root=plan.memory_root,
@@ -2086,6 +2158,11 @@ def _resolve_pending(plan: DreamPlan, item: PendingOp, pages: Mapping[str, str])
 
 def apply_pending_ops(plan: DreamPlan) -> None:
     """Land proposals deferred by an earlier concurrent edit, without another model call."""
+    with _locked_state(plan):
+        _apply_pending_ops_locked(plan)
+
+
+def _apply_pending_ops_locked(plan: DreamPlan) -> None:
     pending = plan.store["pending_ops"]
     if not pending:
         return
@@ -2289,40 +2366,41 @@ def finish(
         _refuse_preview()
         if plan.state != "ready" or plan.lock is None or plan.lock.closed:
             return DreamResult(status="skipped", summary=plan.summary, journal_path=None)
-        for batch in plan.batches:
-            if not batch.settled:
-                batch.settled = True
-                _settle_sources(plan, batch, None, summary or "没有执行")
-        status = _status(plan, outcome)
-        text = _summary(plan, status)
-        if summary and status == "failed":
-            text = summary
-        at = _iso(when)
-        _write_state(plan.data_root, plan.store, when)
-        write_run_record(plan.data_root, _run_record(plan, status, text, at))
-        memory_landed = {
-            page: lines for page, lines in plan.landed.items() if not is_repo_page(page)
-        }
-        if memory_landed and plan.manifest_seq == 0:
-            write_landed_manifest(
-                plan.data_root,
-                plan.run_id,
-                at,
-                [{"file": page, **lines} for page, lines in memory_landed.items()],
+        with _locked_state(plan):
+            for batch in plan.batches:
+                if not batch.settled:
+                    batch.settled = True
+                    _settle_sources(plan, batch, None, summary or "没有执行")
+            status = _status(plan, outcome)
+            text = _summary(plan, status)
+            if summary and status == "failed":
+                text = summary
+            at = _iso(when)
+            _write_state(plan.data_root, plan.store, when)
+            write_run_record(plan.data_root, _run_record(plan, status, text, at))
+            memory_landed = {
+                page: lines for page, lines in plan.landed.items() if not is_repo_page(page)
+            }
+            if memory_landed and plan.manifest_seq == 0:
+                write_landed_manifest(
+                    plan.data_root,
+                    plan.run_id,
+                    at,
+                    [{"file": page, **lines} for page, lines in memory_landed.items()],
+                )
+            prune_old_records(plan.data_root, when)
+            journal: Path | None = None
+            if status != "failed":
+                _append_journal(plan.journal_path, _journal_block(plan, status, when), plan.day)
+                journal = plan.journal_path
+            return DreamResult(
+                status=status,
+                summary=text,
+                journal_path=journal,
+                changed=tuple(plan.landed),
+                alerts=tuple(plan.alerts),
+                run_id=plan.run_id,
             )
-        prune_old_records(plan.data_root, when)
-        journal: Path | None = None
-        if status != "failed":
-            _append_journal(plan.journal_path, _journal_block(plan, status, when), plan.day)
-            journal = plan.journal_path
-        return DreamResult(
-            status=status,
-            summary=text,
-            journal_path=journal,
-            changed=tuple(plan.landed),
-            alerts=tuple(plan.alerts),
-            run_id=plan.run_id,
-        )
     finally:
         _release(plan.lock)
 
