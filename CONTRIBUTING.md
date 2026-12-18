@@ -30,4 +30,4 @@ printf '{}\n' > "$preview_root/avatar-settings"
 HOME="$preview_home" python3 -m http.server 8765 --bind 127.0.0.1 --directory "$preview_root"
 ```
 
-访问 `/settings/?mock#hosts`、`/chat/?mock&hosts=fresh`、`/panel/?mock&hosts=fresh`（场景参数以 `apps/tray/ui/mock.js` 开头注释为唯一清单）。只有真实 App 验收可改 `tested` 标记。
+访问 `/settings/?mock#hosts`、`/chat/?mock&hosts=fresh`、`/panel/?mock&hosts=fresh`（场景参数以 `apps/tray/ui/mock.js` 为准）。只有真实 App 验收可改 `tested` 标记。
