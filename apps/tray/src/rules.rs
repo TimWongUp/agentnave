@@ -863,13 +863,13 @@ fn sync_blocks(
         .map(|(doc, t3, _)| wanted(connected, home, doc, t3))
         .unwrap_or_default();
     let wanted_mem = memory
-        .map(|(saved, l0)| wanted_memory(connected, home, saved, l0))
+        .map(|(saved, _)| wanted_memory(connected, home, saved))
         .unwrap_or_default();
     let hold = orch.is_some_and(|(_, _, hold)| hold);
     let mut paths: Vec<PathBuf> = wanted_orch
         .iter()
-        .chain(wanted_mem.iter())
         .map(|(path, _)| path.clone())
+        .chain(wanted_mem.iter().cloned())
         .collect();
     for path in existing(installed, home)
         .into_iter()
@@ -882,10 +882,6 @@ fn sync_blocks(
     let mut failures = Vec::new();
     for path in &paths {
         let orch_text = wanted_orch
-            .iter()
-            .find(|(known, _)| known == path)
-            .map(|(_, text)| text.as_str());
-        let mem_text = wanted_mem
             .iter()
             .find(|(known, _)| known == path)
             .map(|(_, text)| text.as_str());
@@ -904,10 +900,13 @@ fn sync_blocks(
         } else {
             (orch_text.map_or(BlockOp::Remove, BlockOp::Set), None)
         };
-        let mem_op = if memory.is_none() {
-            BlockOp::Keep
-        } else {
-            mem_text.map_or(BlockOp::Remove, BlockOp::Set)
+        // A missing snapshot only protects still-authorized targets. A disconnected or
+        // disabled host must lose its memory block even while the volume is offline.
+        let mem_op = match memory {
+            None => BlockOp::Keep,
+            Some(_) if !wanted_mem.contains(path) => BlockOp::Remove,
+            Some((_, None)) => BlockOp::Keep,
+            Some((_, Some(text))) => BlockOp::Set(text.trim()),
         };
         if let Err(error) = write_blocks(path, home, orch_op, mem_op, backup) {
             failures.push(json!({"path": path, "error": error}));

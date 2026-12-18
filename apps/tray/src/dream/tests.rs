@@ -1056,6 +1056,30 @@ fn resolve_memory_page_and_obsidian_detection_enforce_boundaries() {
     assert!(url.starts_with("obsidian://open?path="));
     assert!(url.contains("work.md"));
     assert!(!url.contains(' '));
+    #[cfg(windows)]
+    {
+        assert!(
+            !super::resolve_memory_page(&mem_root, "work.md")
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(r"\\?\")
+        );
+        for (path, encoded) in [
+            (
+                r"\\?\C:\A & B\%var%^.md",
+                "C%3A%2FA%20%26%20B%2F%25var%25%5E.md",
+            ),
+            (
+                r"\\?\UNC\server\share\work.md",
+                "%2F%2Fserver%2Fshare%2Fwork.md",
+            ),
+        ] {
+            assert_eq!(
+                super::obsidian_open_url(std::path::Path::new(path)),
+                format!("obsidian://open?path={encoded}")
+            );
+        }
+    }
 }
 
 #[test]

@@ -2052,8 +2052,15 @@ fn memory_block_syncs_independently_from_orchestration_and_guards_markers() {
     );
     assert!(!h.join(".zcode/AGENTS.md").exists());
 
-    // Turning L0 off (empty/None) removes all remaining memory blocks cleanly.
+    // An offline volume keeps enabled blocks. Explicitly disabling removes them even offline.
     assert!(sync_memory(&installed, connected, h, &saved, None, &[], &backup).is_empty());
+    assert!(
+        std::fs::read_to_string(h.join(".claude/CLAUDE.md"))
+            .unwrap()
+            .contains(&memory_block(l0))
+    );
+    let off = json!({"claude": false, "grok": false, "codex": false, "zcode": false});
+    assert!(sync_memory(&installed, connected, h, &off, None, &[], &backup).is_empty());
     assert_eq!(
         std::fs::read_to_string(h.join(".claude/CLAUDE.md")).unwrap(),
         own

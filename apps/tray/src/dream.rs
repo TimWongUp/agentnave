@@ -411,7 +411,7 @@ pub(crate) fn resolve_memory_page(memory_root: &Path, page: &str) -> Result<Path
     let trimmed = page.trim();
     if trimmed.is_empty()
         || trimmed.starts_with('/')
-        || trimmed.contains('\\')
+        || trimmed.contains(['\\', ':'])
         || trimmed.chars().any(char::is_control)
         || !trimmed.ends_with(".md")
     {
@@ -447,6 +447,10 @@ pub(crate) fn resolve_memory_page(memory_root: &Path, page: &str) -> Result<Path
     if !canon_target.starts_with(&canon_root) {
         return Err("页面路径超出记忆目录".into());
     }
+    #[cfg(windows)]
+    let canon_target = PathBuf::from(crate::bots::picker::strip_verbatim_prefix(
+        &canon_target.to_string_lossy(),
+    ));
     Ok(canon_target)
 }
 
@@ -470,26 +474,43 @@ fn percent_encode_uri(text: &str) -> String {
 
 /// Build an `obsidian://open?path=<encoded>` URL for an absolute path.
 pub(crate) fn obsidian_open_url(path: &Path) -> String {
-    format!(
-        "obsidian://open?path={}",
-        percent_encode_uri(&path.to_string_lossy())
-    )
+    let path = path.to_string_lossy();
+    #[cfg(windows)]
+    let path = crate::bots::picker::strip_verbatim_prefix(&path).replace('\\', "/");
+    format!("obsidian://open?path={}", percent_encode_uri(&path))
 }
 
-fn launch_target(target: &str) -> Result<(), String> {
+#[cfg(windows)]
+pub(crate) fn launch_target(target: &str) -> Result<(), String> {
+    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    use windows::core::{HSTRING, PCWSTR, w};
+    let target = HSTRING::from(crate::bots::picker::strip_verbatim_prefix(target));
+    // SAFETY: ShellExecuteW receives a live, nul-terminated path/URI, no shell command or arguments.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &target,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as isize <= 32 {
+        return Err("无法打开目标".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn launch_target(target: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut command = {
         let mut cmd = std::process::Command::new("open");
         cmd.arg(target);
         cmd
     };
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut cmd = std::process::Command::new("cmd");
-        cmd.args(["/C", "start", "", target]);
-        cmd
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(target_os = "macos"))]
     let mut command = {
         let mut cmd = std::process::Command::new("xdg-open");
         cmd.arg(target);
@@ -568,6 +589,7 @@ fn adopt_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Response
         Ok(res) => {
             let home = dirs::home_dir().unwrap_or_default();
             crate::memory::sync_history_now(root, &home);
+            reader.sync_memory_rules();
             let mut out = state(app, root);
             out["result"] = res;
             Response::json(&out)
@@ -680,6 +702,7 @@ fn undo_run(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
         Ok(res) => {
             let home = dirs::home_dir().unwrap_or_default();
             crate::memory::sync_history_now(root, &home);
+            reader.sync_memory_rules();
             let mut out = state(app, root);
             out["result"] = res;
             Response::json(&out)

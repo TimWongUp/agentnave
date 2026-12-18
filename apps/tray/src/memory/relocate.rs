@@ -2,9 +2,9 @@ use super::history::{self, Baseline};
 use crate::bots::store::plain_entry;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug)]
@@ -75,63 +75,154 @@ fn rel_to_path(root: &Path, rel: &str) -> PathBuf {
         .fold(root.to_path_buf(), |p, part| p.join(part))
 }
 
-pub(crate) fn cleanup_copied(target: &Path) {
-    if let Ok(entries) = fs::read_dir(target) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                let _ = fs::remove_dir_all(path);
-            } else {
+#[derive(Default)]
+struct Copied {
+    files: BTreeMap<PathBuf, CopiedFile>,
+    dirs: Vec<PathBuf>,
+}
+
+struct CopiedFile {
+    digest: (u64, [u8; 32]),
+    created: Option<std::time::SystemTime>,
+}
+
+impl Copied {
+    fn cleanup_copied(&self, target: &Path) {
+        let safe = |path: &Path| {
+            path.ancestors()
+                .skip(1)
+                .take_while(|p| *p != target)
+                .all(crate::bots::store::plain_dir)
+        };
+        if !crate::bots::store::plain_dir(target) {
+            return;
+        }
+        for (path, file) in &self.files {
+            if safe(path)
+                && crate::bots::store::plain_file(path)
+                && sha256_and_len(path).as_ref() == Ok(&file.digest)
+                && fs::symlink_metadata(path)
+                    .is_ok_and(|meta| plain_entry(&meta) && meta.created().ok() == file.created)
+            {
                 let _ = fs::remove_file(path);
             }
         }
+        for path in self.dirs.iter().rev() {
+            if safe(path) && crate::bots::store::plain_dir(path) {
+                let _ = fs::remove_dir(path);
+            }
+        }
+    }
+
+    fn copy_file(&mut self, src: &Path, dst: &Path) -> std::io::Result<()> {
+        let mut source = fs::File::open(src)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut dest = options.open(dst)?;
+        // Track precisely the bytes we wrote, including a short write before an I/O failure.
+        let mut hash = Sha256::new();
+        let mut len = 0u64;
+        let result = (|| {
+            let mut buf = [0u8; 65536];
+            loop {
+                let n = source.read(&mut buf)?;
+                if n == 0 {
+                    return dest.sync_all();
+                }
+                let mut remaining = &buf[..n];
+                while !remaining.is_empty() {
+                    let n = dest.write(remaining)?;
+                    if n == 0 {
+                        return Err(std::io::ErrorKind::WriteZero.into());
+                    }
+                    hash.update(&remaining[..n]);
+                    len += n as u64;
+                    remaining = &remaining[n..];
+                }
+            }
+        })();
+        self.files.insert(
+            dst.to_owned(),
+            CopiedFile {
+                digest: (len, hash.finalize().into()),
+                created: dest.metadata()?.created().ok(),
+            },
+        );
+        result
     }
 }
 
 /// Copy every plain folder and file under `source` into the existing folder `target`, then check
 /// that the copy holds exactly the same tree and bytes (SHA-256). Links and special files are
-/// refused before anything is copied. Returns the number of files; on error the caller cleans up.
+/// refused before anything is copied. Returns the number of files.
 pub(crate) fn copy_verified(source: &Path, target: &Path) -> Result<usize, String> {
+    let mut copied = Copied::default();
+    copy_into(source, target, &mut copied).inspect_err(|_| copied.cleanup_copied(target))
+}
+
+fn copy_into(source: &Path, target: &Path, copied: &mut Copied) -> Result<usize, String> {
     let (dirs, files) = collect_tree(source)?;
     for rel_dir in &dirs {
-        fs::create_dir_all(rel_to_path(target, rel_dir))
-            .map_err(|error| format!("无法创建目录 {rel_dir}：{error}"))?;
+        let path = rel_to_path(target, rel_dir);
+        fs::create_dir(&path).map_err(|error| format!("无法创建目录 {rel_dir}：{error}"))?;
+        copied.dirs.push(path);
     }
-    let mut digests = BTreeMap::new();
     for rel_file in &files {
         let src = rel_to_path(source, rel_file);
         let dst = rel_to_path(target, rel_file);
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("无法创建父目录 {rel_file}：{error}"))?;
-        }
-        let src_digest = sha256_and_len(&src)?;
-        fs::copy(&src, &dst).map_err(|error| format!("复制 {rel_file} 失败：{error}"))?;
-        digests.insert(rel_file.clone(), src_digest);
+        copied
+            .copy_file(&src, &dst)
+            .map_err(|error| format!("复制 {rel_file} 失败：{error}"))?;
     }
     let (actual_dirs, actual_files) = collect_tree(target)?;
-    let expected_dir_set: BTreeSet<&String> = dirs.iter().collect();
-    let actual_dir_set: BTreeSet<&String> = actual_dirs.iter().collect();
-    if expected_dir_set != actual_dir_set {
+    if dirs != actual_dirs {
         return Err("迁移核对失败：目录结构不一致".into());
     }
     if actual_files != files {
         return Err("迁移核对失败：文件列表不一致".into());
     }
     for rel_file in &files {
-        let actual = sha256_and_len(&rel_to_path(target, rel_file))?;
-        if digests.get(rel_file) != Some(&actual) {
+        let dst = rel_to_path(target, rel_file);
+        let actual = sha256_and_len(&dst)?;
+        if copied.files[&dst].digest != actual
+            || sha256_and_len(&rel_to_path(source, rel_file))? != actual
+        {
             return Err(format!("迁移核对失败：{rel_file} 内容校验不一致"));
         }
     }
     Ok(files.len())
 }
 
+#[test]
+fn rollback_only_removes_unchanged_copies_and_empty_new_directories() {
+    let src = tempfile::tempdir().unwrap();
+    let dst = tempfile::tempdir().unwrap();
+    for name in ["empty", "other"] {
+        fs::create_dir(src.path().join(name)).unwrap();
+    }
+    for name in ["other/changed", "own", "z"] {
+        fs::write(src.path().join(name), "source").unwrap();
+    }
+    fs::write(dst.path().join("z"), "sync").unwrap();
+    let mut copied = Copied::default();
+    assert!(copy_into(src.path(), dst.path(), &mut copied).is_err());
+    fs::write(dst.path().join("other/changed"), "sync").unwrap();
+    fs::write(dst.path().join("other/new"), "sync").unwrap();
+    copied.cleanup_copied(dst.path());
+    for name in ["other/changed", "other/new", "z"] {
+        assert_eq!(fs::read_to_string(dst.path().join(name)).unwrap(), "sync");
+    }
+    assert!(!dst.path().join("empty").exists());
+    assert!(!dst.path().join("own").exists());
+}
+
 fn paths_overlap(old_root: &Path, new_root: &Path) -> bool {
-    let norm = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let a = norm(old_root);
-    let b = norm(new_root);
-    a == b || b.starts_with(&a) || a.starts_with(&b)
+    crate::bots::store::dirs_overlap(old_root, new_root)
 }
 
 /// Copy the entire memory root (general memory only; Bot homes live elsewhere) to an empty target directory, verify every
@@ -176,21 +267,25 @@ pub(crate) fn relocate(
     }
     crate::bots::roots::check_clear_of_specialists(data_root, home, target)?;
 
-    let mut copied_files = 0usize;
-    if let Ok(old_meta) = fs::symlink_metadata(&old_root) {
-        if !plain_entry(&old_meta) || !old_meta.is_dir() {
+    let mut copied = Copied::default();
+    let old_meta = match fs::symlink_metadata(&old_root) {
+        Ok(meta) => Some(meta),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(format!(
+                "无法检查当前记忆根 {}：{error}",
+                old_root.display()
+            ));
+        }
+    };
+    if let Some(ref old_meta) = old_meta {
+        if !plain_entry(old_meta) || !old_meta.is_dir() {
             return Err(format!(
                 "当前记忆根 {} 不是普通目录，无法迁移",
                 old_root.display()
             ));
         }
-        match copy_verified(&old_root, target) {
-            Ok(count) => copied_files = count,
-            Err(error) => {
-                cleanup_copied(target);
-                return Err(error);
-            }
-        }
+        copy_into(&old_root, target, &mut copied).inspect_err(|_| copied.cleanup_copied(target))?;
     }
 
     let current_apps = super::saved_apps(data_root);
@@ -201,19 +296,26 @@ pub(crate) fn relocate(
             "apps": current_apps,
         }
     });
-    crate::settings::save_with_home(data_root, &doc, Some(home))?;
+    crate::settings::save_with_home(data_root, &doc, Some(home))
+        .inspect_err(|_| copied.cleanup_copied(target))?;
 
-    let mut baseline = history::load_baseline(data_root).unwrap_or_else(|| Baseline {
-        root: target_trimmed.to_owned(),
-        files: history::read_contents(target).0,
-        claimed_manifests: std::collections::BTreeMap::new(),
-    });
-    baseline.root = target_trimmed.to_owned();
-    let _ = history::save_baseline(data_root, &baseline);
+    if let Some(mut baseline) = history::load_baseline(data_root)
+        .filter(|b| b.root == old_root.display().to_string() && old_meta.is_some())
+        .or_else(|| {
+            Some(Baseline {
+                root: target_trimmed.to_owned(),
+                files: super::initial_contents(target)?,
+                claimed_manifests: BTreeMap::new(),
+            })
+        })
+    {
+        baseline.root = target_trimmed.to_owned();
+        let _ = history::save_baseline(data_root, &baseline);
+    }
 
     Ok(RelocateOutcome {
         old_root,
         new_root: target.to_path_buf(),
-        copied_files,
+        copied_files: copied.files.len(),
     })
 }

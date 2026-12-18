@@ -1,7 +1,7 @@
 use super::json::{clean_json, json_fields, json_indent, json_set, line_indent};
 use super::yaml::newline;
+use crate::bots::store::physical_segments;
 use serde_json::{Value, json};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 fn expand_home(raw: &str, home: &Path) -> PathBuf {
@@ -27,8 +27,8 @@ fn clean_lexical(path: &Path) -> PathBuf {
     out
 }
 
-fn normalize_path(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| clean_lexical(path))
+fn normalize_path(path: &Path) -> Vec<String> {
+    physical_segments(&std::fs::canonicalize(path).unwrap_or_else(|_| clean_lexical(path)))
 }
 
 fn same_path(entry: &str, target: &Path, home: &Path) -> bool {
@@ -36,13 +36,7 @@ fn same_path(entry: &str, target: &Path, home: &Path) -> bool {
     if !candidate.is_absolute() {
         return false;
     }
-    let a = normalize_path(&candidate);
-    let b = normalize_path(target);
-    if cfg!(windows) {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-    } else {
-        a == b
-    }
+    normalize_path(&candidate) == normalize_path(target)
 }
 
 fn covered_by(target: &Path, entries: &[String], home: &Path) -> bool {
@@ -52,15 +46,25 @@ fn covered_by(target: &Path, entries: &[String], home: &Path) -> bool {
         if !candidate.is_absolute() {
             return false;
         }
-        let norm_cand = normalize_path(&candidate);
-        if cfg!(windows) {
-            let t = norm_target.to_string_lossy().to_lowercase();
-            let c = norm_cand.to_string_lossy().to_lowercase();
-            t == c || Path::new(&t).starts_with(Path::new(&c))
-        } else {
-            norm_target.starts_with(&norm_cand)
-        }
+        norm_target.starts_with(&normalize_path(&candidate))
     })
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[test]
+fn path_matching_folds_case_and_normalizes_windows_prefixes() {
+    #[cfg(windows)]
+    let (dir, alias) = (r"\\?\C:\AgentNaveTest\Memory", r"C:\AgentNaveTest\memory");
+    #[cfg(target_os = "macos")]
+    let (dir, alias) = ("/tmp/Memory", "/tmp/memory");
+    let home = Path::new(dir);
+    assert!(same_path(alias, home, home));
+    assert!(covered_by(&home.join("child"), &[alias.into()], home));
+    assert!(!covered_by(
+        &home.with_file_name("memory2"),
+        &[alias.into()],
+        home
+    ));
 }
 
 /// Which entries a removal may take out: only the entries AgentNave itself added to a host's

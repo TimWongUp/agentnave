@@ -55,26 +55,31 @@ pub(crate) struct LandedManifest {
     pub changes: Vec<ManifestChange>,
 }
 
-/// Collect `(relative_posix_path -> FileSig)` for all `.md` files under `memory_root`, subpages
-/// included, excluding `.`-prefixed dirs/files, symlinks and junctions.
-pub(crate) fn scan_signatures(memory_root: &Path) -> BTreeMap<String, FileSig> {
-    let mut sigs = BTreeMap::new();
+#[derive(Default)]
+pub(crate) struct Scan {
+    pub sigs: BTreeMap<String, FileSig>,
+    // A metadata error can also hide a whole subtree.
+    pub unreadable: BTreeSet<String>,
+}
+
+/// None means we couldn't enumerate the root, never an empty directory.
+pub(crate) fn scan_signatures(memory_root: &Path) -> Option<Scan> {
     if !plain_dir(memory_root) {
-        return sigs;
+        return None;
     }
+    let mut scan = Scan::default();
     let mut stack = vec![(memory_root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
-        let Ok(read_dir) = fs::read_dir(&dir) else {
+        let entries =
+            fs::read_dir(&dir).and_then(|items| items.collect::<std::io::Result<Vec<_>>>());
+        let Ok(entries) = entries else {
+            if prefix.is_empty() {
+                return None;
+            }
+            scan.unreadable.insert(prefix);
             continue;
         };
-        for item in read_dir.flatten() {
-            // `DirEntry::metadata` does not follow links; junctions are refused like symlinks.
-            let Ok(meta) = item.metadata() else {
-                continue;
-            };
-            if !plain_entry(&meta) {
-                continue;
-            }
+        for item in entries {
             let name = item.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') {
                 continue;
@@ -84,14 +89,17 @@ pub(crate) fn scan_signatures(memory_root: &Path) -> BTreeMap<String, FileSig> {
             } else {
                 format!("{prefix}/{name}")
             };
+            let Ok(meta) = item.metadata() else {
+                scan.unreadable.insert(rel);
+                continue;
+            };
+            if !plain_entry(&meta) {
+                continue;
+            }
             if meta.is_dir() {
                 stack.push((item.path(), rel));
-            } else if meta.is_file()
-                && Path::new(&name)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-            {
-                sigs.insert(
+            } else if meta.is_file() && name.ends_with(".md") {
+                scan.sigs.insert(
                     rel,
                     FileSig {
                         modified: meta.modified().ok(),
@@ -101,30 +109,33 @@ pub(crate) fn scan_signatures(memory_root: &Path) -> BTreeMap<String, FileSig> {
             }
         }
     }
-    sigs
+    Some(scan)
 }
 
-/// Read all watched `.md` file contents under `memory_root` (matching `scan_signatures`), except
-/// pages over `MAX_TRACKED_BYTES`, whose relative paths come back separately.
-pub(crate) fn read_contents(memory_root: &Path) -> (BTreeMap<String, String>, BTreeSet<String>) {
-    let sigs = scan_signatures(memory_root);
-    let mut out = BTreeMap::new();
+pub(crate) struct Contents {
+    pub files: BTreeMap<String, String>,
+    pub oversized: BTreeSet<String>,
+}
+
+pub(crate) fn read_contents(root: &Path, scan: &mut Scan) -> Option<Contents> {
+    let mut files = BTreeMap::new();
     let mut oversized = BTreeSet::new();
-    for (rel, sig) in &sigs {
+    for (rel, sig) in &scan.sigs {
         if sig.size > MAX_TRACKED_BYTES {
             oversized.insert(rel.clone());
             continue;
         }
-        let full = rel
-            .split('/')
-            .fold(memory_root.to_path_buf(), |p, part| p.join(part));
+        let full = root.join(rel);
         if plain_file(&full)
             && let Ok(text) = fs::read_to_string(&full)
         {
-            out.insert(rel.clone(), text);
+            files.insert(rel.clone(), text);
+        } else {
+            scan.unreadable.insert(rel.clone());
         }
     }
-    (out, oversized)
+    // A volume can disappear between enumeration and the reads.
+    (plain_dir(root) && fs::read_dir(root).is_ok()).then_some(Contents { files, oversized })
 }
 
 fn non_blank_lines(text: &str) -> Vec<&str> {

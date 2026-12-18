@@ -131,7 +131,7 @@ fn real(path: &Path) -> PathBuf {
 /// Canonicalizes the longest existing ancestor (resolving OS aliases like `/var` -> `/private/var`
 /// and APFS/NTFS case spellings), preserves root components so `/` is never empty, and keeps
 /// literal backslashes intact inside POSIX filenames.
-fn physical_segments(path: &Path) -> Vec<String> {
+pub(crate) fn physical_segments(path: &Path) -> Vec<String> {
     let mut existing = path.to_path_buf();
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     while !existing.exists() {
@@ -155,7 +155,7 @@ fn physical_segments(path: &Path) -> Vec<String> {
         match comp {
             Component::Prefix(prefix) => {
                 let raw = prefix.as_os_str().to_string_lossy();
-                let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+                let stripped = super::picker::strip_verbatim_prefix(&raw);
                 out.push(stripped.to_lowercase());
             }
             Component::RootDir => out.push("/".to_owned()),

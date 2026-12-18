@@ -291,15 +291,7 @@ pub(crate) fn with_description(text: &str, description: &str) -> String {
     };
     let line = description_line(description);
     let mut lines: Vec<String> = body.split('\n').map(str::to_owned).collect();
-    let close = (lines[0].trim() == "---")
-        .then(|| {
-            lines[1..]
-                .iter()
-                .position(|l| matches!(l.trim(), "---" | "..."))
-                .map(|at| at + 1)
-        })
-        .flatten();
-    let Some(close) = close else {
+    let Some(close) = l0::frontmatter_close(&lines) else {
         let nl = if body.contains("\r\n") { "\r\n" } else { "\n" };
         return format!("{bom}---{nl}{line}{nl}---{nl}{body}");
     };

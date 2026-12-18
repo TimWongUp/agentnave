@@ -50,15 +50,7 @@ pub fn memory_bosses(connected: &[App], home: &Path, saved: &Value) -> Vec<Value
         .collect()
 }
 
-pub(super) fn wanted_memory(
-    connected: &[App],
-    home: &Path,
-    saved_apps: &Value,
-    l0: Option<&str>,
-) -> Vec<(PathBuf, String)> {
-    let Some(l0_text) = l0.map(str::trim).filter(|text| !text.is_empty()) else {
-        return Vec::new();
-    };
+pub(super) fn wanted_memory(connected: &[App], home: &Path, saved_apps: &Value) -> Vec<PathBuf> {
     let switches = memory_switches(connected, home, saved_apps);
     let mut wanted = Vec::new();
     for group in groups(connected, home) {
@@ -69,7 +61,7 @@ pub(super) fn wanted_memory(
             continue;
         }
         for path in targets(&group, home) {
-            wanted.push((path, l0_text.to_owned()));
+            wanted.push(path);
         }
     }
     wanted

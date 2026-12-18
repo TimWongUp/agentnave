@@ -512,10 +512,7 @@ impl Hosts {
         } else {
             (
                 crate::memory::saved_apps(&self.context.data),
-                Some(crate::memory::current_l0(
-                    &self.context.data,
-                    &self.context.home,
-                )),
+                crate::memory::current_l0(&self.context.data, &self.context.home),
             )
         };
         crate::rules::sync_with_memory(
@@ -544,8 +541,7 @@ impl Hosts {
         } else {
             self.connected_rule_apps()
         };
-        let l0 = (!self.uninstalling)
-            .then(|| crate::memory::current_l0(&self.context.data, &self.context.home));
+        let l0 = crate::memory::current_l0(&self.context.data, &self.context.home);
         crate::rules::sync_memory(
             &self.all_rule_apps(),
             &connected,
