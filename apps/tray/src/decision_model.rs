@@ -18,8 +18,8 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 pub(crate) use keys::{key_previews, keys_state, no_keys, save_key};
-use models::{Address, Model, Source, source};
-pub(crate) use models::{fetch_models, has_source, providers};
+use models::{Address, Key, Model, Source, source};
+pub(crate) use models::{fetch_models, providers};
 
 pub(crate) const FILE: &str = "decision-model.json";
 /// The file an older App kept the decision model in, with the seats it recommended from.
@@ -172,6 +172,49 @@ pub(crate) fn read_as(root: &Path, preview: bool) -> Result<Option<Value>, Strin
         return Ok(legacy(root));
     }
     Ok(document)
+}
+
+fn is_symlink_entry(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.file_type().is_symlink()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("无法读取 {}：{error}", path.display())),
+    }
+}
+
+/// Whether the decision model can answer a call: a source still offered, a model, the address a
+/// source needs and its key when it takes one; with no file, the default source and its key.
+/// None while either file is a symlink (including a dangling one) or cannot be read, or in a
+/// preview build, so nothing is installed or removed on a guess.
+pub(crate) fn ready(root: &Path) -> Option<bool> {
+    if crate::PREVIEW {
+        return None;
+    }
+    if is_symlink_entry(&root.join(FILE)).ok()? {
+        return None;
+    }
+    let document = read_file(root).ok()?;
+    keys::check_plain_readable(root).ok()?;
+    let field = |name: &str| {
+        document
+            .as_ref()
+            .and_then(|document| document[name].as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let Some(source) = source(field("decision_provider").unwrap_or(models::DEFAULT_SOURCE)) else {
+        // A removed source reads with its name only; every call refuses it.
+        return Some(false);
+    };
+    if field("decision_model").or(source.default_model()).is_none()
+        || (matches!(source.address, Address::Required) && field("decision_base_url").is_none())
+    {
+        return Some(false);
+    }
+    match source.key {
+        Key::Required => keys::has_key_plain(root, source.id).ok(),
+        Key::Optional => Some(true),
+    }
 }
 
 pub fn save(root: &Path, document: &Value) -> Result<(), String> {

@@ -616,9 +616,6 @@ impl ProtocolRequest {
             (_, "/app/voice/player" | "/app/voice/player/command") => {
                 voice::player::request(app, label, method, path, action, self.request.body())
             }
-            (_, "/app/settings/scorer/pick") => {
-                settings::pick_dir(Some(app), method, action, false)
-            }
             (_, "/app/memory/pick") => settings::pick_dir(Some(app), method, action, true),
             (_, "/app/preferences") => {
                 preferences::runtime::request(app, method, action, self.request.body())
@@ -659,7 +656,6 @@ mod tests {
             ("POST", "/app/accounts/login"),
             ("POST", "/app/accounts/remove"),
             ("POST", "/app/settings"),
-            ("POST", "/app/settings/scorer/pick"),
             ("POST", "/app/memory/pick"),
             ("POST", "/app/memory/relocate"),
             ("POST", "/app/memory/pages/create"),

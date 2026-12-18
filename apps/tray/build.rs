@@ -26,6 +26,7 @@ fn main() {
         ("MEETING_FILES", "agentnave-meeting"),
         ("HANDOVER_FILES", "agentnave-handover"),
         ("REVIEW_FILES", "agentnave-review"),
+        ("SCORE_FILES", "agentnave-score"),
     ] {
         let root = skills.join(name);
         println!("cargo:rerun-if-changed={}", root.display());
@@ -163,6 +164,7 @@ fn write_embedded_wheel(skills: &std::path::Path, version: &str) {
         "agentnave-meeting",
         "agentnave-handover",
         "agentnave-review",
+        "agentnave-score",
         // Read only by the service (`dream_run`), never installed into a host.
         "agentnave-dream",
     ] {

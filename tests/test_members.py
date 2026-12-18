@@ -378,36 +378,27 @@ def test_app_file_samples_agree_with_the_tray(
         DEFAULT_MAX_RUNNING,
         read_history_retention_days,
         read_memory_settings,
-        read_scorer_settings,
     )
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
-    section_readers = {"scorer": read_scorer_settings, "memory": read_memory_settings}
 
     def check() -> object:
         if sample.parent.name == "settings":
             (tmp_path / "settings.json").write_bytes(sample.read_bytes())
             caplog.clear()
-            section = next(
-                (name for name in section_readers if sample.stem.startswith(f"invalid-{name}-")),
-                None,
-            )
-            if section is not None:
+            if sample.stem.startswith("invalid-memory-"):
                 # A broken section fails only its own reader, never the rest of the file.
                 assert read_max_running() == DEFAULT_MAX_RUNNING
                 assert read_account_concurrencies()
                 assert read_history_retention_days(tmp_path) is None
                 assert "History cleanup is disabled" not in caplog.text
-                other = "memory" if section == "scorer" else "scorer"
-                section_readers[other]()
-                return section_readers[section]()
+                return read_memory_settings()
             days = read_history_retention_days(tmp_path)
             if "History cleanup is disabled" in caplog.text:
                 raise SettingsFileError("invalid history_retention_days")
             return (
                 read_max_running(),
                 read_account_concurrencies(),
-                read_scorer_settings(),
                 read_memory_settings(),
                 days,
             )
@@ -438,7 +429,7 @@ def test_app_file_samples_agree_with_the_tray(
         [],
     ],
 )
-def test_invalid_scorer_does_not_break_dispatch_or_retention_settings(
+def test_legacy_scorer_section_is_ignored(
     bad_scorer: object,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -447,7 +438,7 @@ def test_invalid_scorer_does_not_break_dispatch_or_retention_settings(
     from agentnave.members import (
         read_account_concurrency,
         read_history_retention_days,
-        read_scorer_settings,
+        read_memory_settings,
     )
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
@@ -469,8 +460,7 @@ def test_invalid_scorer_does_not_break_dispatch_or_retention_settings(
     assert read_account_concurrency("claude") == 2
     assert read_history_retention_days(tmp_path) == 30
     assert "History cleanup is disabled" not in caplog.text
-    with pytest.raises(SettingsFileError):
-        read_scorer_settings()
+    assert read_memory_settings().root is None
 
 
 def test_named_accounts_are_chosen_cooled_and_hosted_apart(
@@ -2735,9 +2725,9 @@ def test_decision_model_multi_provider_defaults_and_validation() -> None:
 
     # TypeSafe and OpenRouter provide defaults and allow visible ASCII model IDs up to 200 chars.
     ts = DecisionModelFile.model_validate({"version": 1, "decision_provider": "typesafe"})
-    assert ts.decision_model == "jev-1.14.0"
+    assert ts.decision_model == "jev-1.16.0"
     or_doc = DecisionModelFile.model_validate({"version": 1, "decision_provider": "openrouter"})
-    assert or_doc.decision_model == "liquid/d1.2-ultra"
+    assert or_doc.decision_model == "liquid/d1.3-ultra"
     custom_id = "m" * 200
     assert (
         DecisionModelFile.model_validate(

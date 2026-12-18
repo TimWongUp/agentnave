@@ -772,7 +772,7 @@
     const hadTab = Boolean(currentTab);
     currentTab = tab;
     window.AgentNavePaneLoader?.show(tab);
-    for (const id of ["general", "hosts", "members", "bots", "decision", "memory", "orchestration", "scorer", "avatars", "voice", "storage", "advanced", "about"]) {
+    for (const id of ["general", "hosts", "members", "bots", "decision", "memory", "orchestration", "avatars", "voice", "storage", "advanced", "about"]) {
       if (tab === id) $("nav-" + id).setAttribute("aria-current", "page");
       else $("nav-" + id).removeAttribute("aria-current");
       $("pane-" + id).hidden = tab !== id;
@@ -786,7 +786,6 @@
       window.AgentNaveGeneralSettings?.load();
     }
     if (tab === "voice") window.AgentNaveVoiceSettings?.load();
-    if (tab === "scorer") window.AgentNaveScorerSettings?.load();
     if (tab === "decision") window.AgentNaveDecision?.load();
     if (tab === "memory") {
       window.AgentNaveMemorySettings?.load();

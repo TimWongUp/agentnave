@@ -1,34 +1,26 @@
-r"""Safe local file reading (images, audio, video, PDF) within the caller-declared workspace
-(ADR-0149 §5).
+r"""Safe local file reading (images, audio, video, PDF) for `score` (ADR-0149 §5).
 
-The workspace (`cwd`) is declared by the caller; the service is not a sandbox and enforces
-guardrails via filesystem identity `(st_dev, st_ino)` plus pre-stat Windows syntax checks:
+The service is not a sandbox; the file header is what keeps text, code and keys out. Four rules:
 - Before any stat/realpath, reject Windows UNC/device namespaces (`\\?\`, `\\.\`, `\??\`,
-  `/\srv\share`, `\/srv/share`), NTFS ADS, reserved device names (incl. COM¹–COM³/LPT¹–LPT³),
-  trailing dot/space components, and syntactic filesystem/drive roots.
-- Resolve broad-workspace roots (filesystem root, macOS data volume root, home dir and all its
-  ancestors) and denied roots (active data_dir, default ~/.agentnave, credential dirs, and
-  accounts.json registered dirs) to `(st_dev, st_ino)` identities.
-- Walk ancestor `(st_dev, st_ino)` chains for both raw and realpath forms: reject any hit on a
-  denied identity, reject cwd matching any broad identity, and require the workspace identity to
-  appear in the file's strict ancestor chain.
-- Fail closed (ScorePathError without echoing data_dir realpath) if data_dir or accounts.json is
-  unreadable or malformed.
-- Re-verify right before opening, opening the exact checked path with O_NOFOLLOW | O_NONBLOCK
-  (POSIX), verifying S_ISREG + size ceiling + the format from the file header (never the
-  extension): the declared kind must match the detected format.
-- Echo only the caller-supplied path in errors, never resolved realpaths or symlink targets.
+  `/\srv\share`, `\/srv/share`), drive-relative paths, NTFS ADS, reserved device names (incl.
+  COM¹–COM³/LPT¹–LPT³) and trailing dot/space components.
+- Walk the `(st_dev, st_ino)` ancestor chain of both the raw and the realpath form and reject any
+  hit on AgentNave's own data (the active data_dir and the default ~/.agentnave) or a system
+  credential directory (~/.ssh, ~/.gnupg, ~/Library/Keychains); an unreadable data_dir fails closed.
+- Open the exact checked path with O_NOFOLLOW | O_NONBLOCK (POSIX) and require a non-empty regular
+  file within the size ceiling, re-verifying right before every read.
+- Detect the format from the file header (never the extension); the declared kind must match.
+Relative paths resolve against the caller's `cwd`. Errors echo only the caller-supplied path,
+never resolved realpaths or symlink targets.
 """
 
 from __future__ import annotations
 
 import errno
-import json
 import ntpath
 import os
 import stat
-import sys
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,42 +62,9 @@ _WINDOWS_RESERVED = frozenset(
 
 _DENIED_HOME_DIRS: tuple[tuple[str, ...], ...] = (
     (".agentnave",),
-    (".agentnave-accounts",),
-    (".agentnave-bots",),
-    (".agentnave-memory",),
     (".ssh",),
     (".gnupg",),
-    (".aws",),
-    (".azure",),
-    (".kube",),
-    (".docker",),
-    (".codex",),
-    (".claude",),
-    (".gemini",),
     ("Library", "Keychains"),
-    (".config", "gh"),
-    (".config", "gcloud"),
-)
-
-_DENIED_FILENAMES = frozenset(
-    {
-        "decision-keys.json",
-        ".env",
-        ".netrc",
-        "_netrc",
-        ".npmrc",
-        ".pypirc",
-        ".git-credentials",
-        "id_rsa",
-        "id_ed25519",
-        "id_ecdsa",
-        "id_dsa",
-        "authorized_keys",
-        "known_hosts",
-    }
-)
-_DENIED_EXTENSIONS = frozenset(
-    {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ppk"}
 )
 
 _JPEG_MARKERS = frozenset(
@@ -127,10 +86,10 @@ class ScorePathError(ValueError):
 
 @dataclass(frozen=True)
 class CheckedFile:
-    """Verified local file handle; re-verified from caller_path + workspace_dir before read."""
+    """Verified local file handle; re-verified from caller_path (+ cwd) before every read."""
 
     caller_path: str
-    workspace_dir: str
+    workspace_dir: str | None
     checked_path: str
     kind: LocalFileKind
     mime_type: str
@@ -138,7 +97,6 @@ class CheckedFile:
     data_dir: Path
     home_dir: Path | None = None
     is_windows: bool | None = None
-    allowed_dirs: tuple[str, ...] = ()
 
 
 def check_windows_path_syntax(raw_path: str) -> str | None:
@@ -181,28 +139,6 @@ def _check_path_syntax(raw_path: str, *, is_windows: bool, label: str) -> None:
         raise ScorePathError(f"Rejected {label}: UNC and device paths are not allowed.")
 
 
-def _check_workspace_root_syntax(cwd: str, *, is_windows: bool, label: str = "cwd") -> None:
-    """Reject syntactic filesystem or drive roots before calling stat/realpath."""
-    if is_windows:
-        win = cwd.replace("/", "\\")
-        drive, rest = ntpath.splitdrive(win)
-        if drive and rest.strip("\\") == "":
-            raise ScorePathError(f"{label} is too broad: drive root is not allowed.")
-    normalized = os.path.normpath(cwd)
-    if normalized in ("/", "\\") or os.path.dirname(normalized) == normalized:
-        raise ScorePathError(f"{label} is too broad: filesystem root is not allowed.")
-
-
-def _is_denied_filename(path_str: str) -> bool:
-    name = os.path.basename(path_str).lower()
-    if not name:
-        return False
-    if name in _DENIED_FILENAMES or name.startswith(".env."):
-        return True
-    _, ext = os.path.splitext(name)
-    return ext in _DENIED_EXTENSIONS
-
-
 def _identity_of(
     path: str | Path,
     *,
@@ -243,144 +179,10 @@ def _walk_ancestor_identities(
     return identities
 
 
-def _registered_account_dirs(data_dir: Path, home_dir: Path) -> list[Path]:
-    """Read registered external account dirs from accounts.json; fail closed on bad/unreadable data."""
-    found: list[Path] = []
-    seen_bases: set[str] = set()
-    for base in (data_dir, home_dir / ".agentnave"):
-        base_key = os.path.abspath(str(base))
-        if base_key in seen_bases:
-            continue
-        seen_bases.add(base_key)
-        accounts_path = base / "accounts.json"
-        try:
-            info = os.lstat(accounts_path)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError:
-            raise ScorePathError(
-                "Unable to verify registered account directories; refusing local file access."
-            ) from None
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-            raise ScorePathError("Invalid accounts.json; refusing local file access.")
-        try:
-            raw: object = json.loads(accounts_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
-            raise ScorePathError(
-                "Invalid or unreadable accounts.json; refusing local file access."
-            ) from None
-        if (
-            not isinstance(raw, dict)
-            or cast(dict[str, object], raw).get("version") != 1
-            or type(cast(dict[str, object], raw).get("version")) is not int
-            or not isinstance(cast(dict[str, object], raw).get("accounts"), list)
-        ):
-            raise ScorePathError("Invalid accounts.json; refusing local file access.")
-        for entry in cast(list[object], cast(dict[str, object], raw)["accounts"]):
-            if not isinstance(entry, dict):
-                raise ScorePathError("Invalid accounts.json; refusing local file access.")
-            dir_val = cast(dict[str, object], entry).get("dir")
-            if not isinstance(dir_val, str) or not dir_val.strip():
-                raise ScorePathError("Invalid accounts.json; refusing local file access.")
-            found.append(Path(dir_val.strip()))
-    return found
-
-
-def _configured_memory_root(data_dir: Path) -> Path | None:
-    """settings.json `memory.root` (ADR-0152); the default root is denied with the home dirs."""
-    try:
-        raw: object = json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, RecursionError):
-        raise ScorePathError(
-            "Invalid or unreadable settings.json; refusing local file access."
-        ) from None
-    # Like accounts.json, a settings file or memory section that cannot be read as written denies
-    # local files rather than silently dropping the memory root from the deny list.
-    if not isinstance(raw, dict):
-        raise ScorePathError("Invalid settings.json; refusing local file access.")
-    settings = cast(dict[str, object], raw)
-    if "memory" not in settings:
-        return None
-    memory = settings["memory"]
-    if not isinstance(memory, dict):
-        raise ScorePathError("Invalid settings.json memory; refusing local file access.")
-    root = cast(dict[str, object], memory).get("root")
-    if root is None:
-        return None
-    if not isinstance(root, str) or not os.path.isabs(root):
-        raise ScorePathError("Invalid settings.json memory.root; refusing local file access.")
-    return Path(root)
-
-
-def _read_private_json(path: Path, name: str) -> str | None:
-    """A regular, non-link file's text; None when absent. Anything else refuses local files."""
-    try:
-        info = os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    except OSError:
-        raise ScorePathError(f"Unable to verify {name}; refusing local file access.") from None
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-        raise ScorePathError(f"Invalid {name}; refusing local file access.")
-    try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        raise ScorePathError(f"Unreadable {name}; refusing local file access.") from None
-
-
-def _configured_bot_dirs(data_dir: Path) -> list[Path]:
-    """Specialist homes beyond the default root (ADR-0153): the bots.json v3 `root`, every
-    v1/v2 legacy `dir`, and, while a root switch is in progress, both roots its marker names.
-    A bots.json or marker that cannot be read as written (unknown version included) refuses
-    local files rather than dropping a home from the deny list."""
-    from agentnave.bot_roots import BOTS_MIGRATION_FILENAME
-    from agentnave.bots import BotsFile, is_native_absolute
-
-    found: list[Path] = []
-    if (text := _read_private_json(data_dir / "bots.json", "bots.json")) is not None:
-        try:
-            document = BotsFile.model_validate_json(text)
-        except ValueError:
-            raise ScorePathError("Invalid bots.json; refusing local file access.") from None
-        # A root this OS cannot use (another device's drive path) holds nothing reachable here;
-        # the service refuses it as well.
-        if document.root is not None and is_native_absolute(document.root):
-            found.append(Path(document.root))
-        found.extend(path for bot in document.bots if (path := bot.legacy_dir()) is not None)
-    marker = data_dir / BOTS_MIGRATION_FILENAME
-    if (text := _read_private_json(marker, BOTS_MIGRATION_FILENAME)) is not None:
-        try:
-            raw: object = json.loads(text)
-        except (ValueError, RecursionError):
-            raw = None
-        fields = cast(dict[str, object], raw) if isinstance(raw, dict) else {}
-        roots = [fields.get("source_root"), fields.get("target_root")]
-        if not all(isinstance(item, str) and os.path.isabs(item) for item in roots):
-            raise ScorePathError(f"Invalid {BOTS_MIGRATION_FILENAME}; refusing local file access.")
-        found.extend(Path(cast(str, item)) for item in roots)
-    return found
-
-
-def _broad_workspace_identities(home_dir: Path, *, stat_fn: StatFn = os.stat) -> set[FileIdentity]:
-    """Identities of filesystem roots, macOS data volume root, home_dir, and all its ancestors."""
-    broad: set[FileIdentity] = set()
-    for variant in (os.path.abspath(str(home_dir)), os.path.realpath(str(home_dir))):
-        broad.update(_walk_ancestor_identities(variant, stat_fn=stat_fn))
-    if root_id := _identity_of(os.path.abspath(os.sep), stat_fn=stat_fn):
-        broad.add(root_id)
-    if sys.platform == "darwin":
-        if data_vol_id := _identity_of("/System/Volumes/Data", stat_fn=stat_fn):
-            broad.add(data_vol_id)
-    return broad
-
-
 def _denied_identities(
     data_dir: Path, home_dir: Path, *, stat_fn: StatFn = os.stat
 ) -> set[FileIdentity]:
-    """Identities of data_dir, default ~/.agentnave, credential dirs, the memory root, the
-    specialist root and legacy homes, and registered accounts."""
+    """Identities of the active data_dir, the default ~/.agentnave and system credential dirs."""
     denied: set[FileIdentity] = set()
     # Active data_dir: fail closed if unreadable (e.g. PermissionError), skip if not created yet.
     if data_id := _identity_of(
@@ -392,43 +194,7 @@ def _denied_identities(
     for parts in _DENIED_HOME_DIRS:
         if ident := _identity_of(home_dir.joinpath(*parts), stat_fn=stat_fn):
             denied.add(ident)
-    if (memory_dir := _configured_memory_root(data_dir)) and (
-        ident := _identity_of(
-            memory_dir,
-            stat_fn=stat_fn,
-            fail_on_os_error="Unable to verify the memory root; refusing local file access.",
-        )
-    ):
-        denied.add(ident)
-    for bot_dir in _configured_bot_dirs(data_dir):
-        if ident := _identity_of(
-            bot_dir,
-            stat_fn=stat_fn,
-            fail_on_os_error="Unable to verify a specialist directory; refusing local file access.",
-        ):
-            denied.add(ident)
-    for account_dir in _registered_account_dirs(data_dir, home_dir):
-        if ident := _identity_of(
-            account_dir,
-            stat_fn=stat_fn,
-            fail_on_os_error=(
-                "Unable to verify registered account directory; refusing local file access."
-            ),
-        ):
-            denied.add(ident)
     return denied
-
-
-def _has_denied_component(path_str: str) -> bool:
-    cur = os.path.abspath(path_str)
-    while True:
-        if _is_denied_filename(cur):
-            return True
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            break
-        cur = parent
-    return False
 
 
 def detect_image_mime(header: bytes) -> str | None:
@@ -567,166 +333,44 @@ def _format_size_mb(size_bytes: int) -> str:
     return f"{mb:.0f} MiB" if mb.is_integer() else f"{mb:.1f} MiB"
 
 
-def _validate_dir_identity(
-    directory: str,
-    *,
-    label: str,
-    broad_ids: set[FileIdentity],
-    denied_ids: set[FileIdentity],
-    is_windows: bool,
-    stat_fn: StatFn = os.stat,
-) -> tuple[str, FileIdentity]:
-    """Validate one directory by syntax + `(st_dev, st_ino)` broad/denylist checks."""
-    _check_path_syntax(directory, is_windows=is_windows, label=label)
-    _check_workspace_root_syntax(directory, is_windows=is_windows, label=label)
-    if not os.path.isabs(directory):
-        raise ScorePathError(f"{label} must be an absolute existing directory.")
-    try:
-        info = stat_fn(directory)
-    except OSError:
-        raise ScorePathError(f"{label} must be an absolute existing directory.") from None
-    if not stat.S_ISDIR(info.st_mode) or info.st_ino == 0:
-        raise ScorePathError(f"{label} must be an absolute existing directory.")
-
-    raw_abs = os.path.abspath(directory)
-    resolved = os.path.realpath(raw_abs)
-    dir_id: FileIdentity = (info.st_dev, info.st_ino)
-    resolved_id = _identity_of(resolved, stat_fn=stat_fn)
-    if dir_id in broad_ids or (resolved_id is not None and resolved_id in broad_ids):
-        raise ScorePathError(
-            f"{label} is too broad: filesystem root, home directory, and its ancestors are not allowed."
-        )
-    for candidate in (raw_abs, resolved):
-        if _has_denied_component(candidate):
-            raise ScorePathError(f"Access denied for {label}.")
-        chain = _walk_ancestor_identities(
-            candidate, stat_fn=stat_fn, fail_on_os_error=f"Access denied for {label}."
-        )
-        if any(ident in denied_ids for ident in chain):
-            raise ScorePathError(f"Access denied for {label}.")
-    return resolved, dir_id if resolved_id is None else resolved_id
-
-
-def _validate_workspace_identity(
-    cwd: str,
-    *,
-    data_dir: Path | None = None,
-    home_dir: Path | None = None,
-    is_windows: bool | None = None,
-    stat_fn: StatFn = os.stat,
-) -> tuple[str, FileIdentity, set[FileIdentity]]:
-    """Validate cwd by syntax + `(st_dev, st_ino)` broad/denylist checks; return (realpath, id, denied)."""
-    windows = os.name == "nt" if is_windows is None else is_windows
-    resolved_home = Path.home() if home_dir is None else home_dir
-    broad_ids = _broad_workspace_identities(resolved_home, stat_fn=stat_fn)
-    denied_ids = (
-        _denied_identities(data_dir, resolved_home, stat_fn=stat_fn)
-        if data_dir is not None
-        else set[FileIdentity]()
-    )
-    resolved, cwd_id = _validate_dir_identity(
-        cwd,
-        label="cwd",
-        broad_ids=broad_ids,
-        denied_ids=denied_ids,
-        is_windows=windows,
-        stat_fn=stat_fn,
-    )
-    return resolved, cwd_id, denied_ids
-
-
-def validate_workspace_dir(
-    cwd: str,
-    *,
-    data_dir: Path | None = None,
-    home_dir: Path | None = None,
-    is_windows: bool | None = None,
-    stat_fn: StatFn = os.stat,
-) -> str:
-    """Validate syntax, broadness, denylist, and existence of cwd before returning realpath."""
-    resolved, _cwd_id, _denied = _validate_workspace_identity(
-        cwd, data_dir=data_dir, home_dir=home_dir, is_windows=is_windows, stat_fn=stat_fn
-    )
-    return resolved
-
-
 def _resolve_verified_path(
     caller_path: str,
-    workspace_dir: str,
+    workspace_dir: str | None,
     *,
     kind: LocalFileKind,
     data_dir: Path,
     home_dir: Path | None,
     is_windows: bool | None,
-    allowed_dirs: Sequence[str] = (),
     stat_fn: StatFn = os.stat,
 ) -> str:
     windows = os.name == "nt" if is_windows is None else is_windows
     noun = _LABELS[kind] if kind == "pdf" else kind
     _check_path_syntax(caller_path, is_windows=windows, label=f"{noun} path {caller_path!r}")
-    resolved_home = Path.home() if home_dir is None else home_dir
-    broad_ids = _broad_workspace_identities(resolved_home, stat_fn=stat_fn)
-    denied_ids = _denied_identities(data_dir, resolved_home, stat_fn=stat_fn)
-    _allowed_real, workspace_id = _validate_dir_identity(
-        workspace_dir,
-        label="cwd",
-        broad_ids=broad_ids,
-        denied_ids=denied_ids,
-        is_windows=windows,
-        stat_fn=stat_fn,
-    )
-
-    raw_abs = (
-        os.path.abspath(caller_path)
-        if os.path.isabs(caller_path)
-        else os.path.abspath(os.path.join(os.path.abspath(workspace_dir), caller_path))
-    )
-    checked_path = os.path.realpath(raw_abs)
-
-    deny_msg = f"Access denied for {noun} path: {caller_path!r}."
-    if _has_denied_component(raw_abs) or _has_denied_component(checked_path):
-        raise ScorePathError(deny_msg)
-    raw_chain = _walk_ancestor_identities(raw_abs, stat_fn=stat_fn, fail_on_os_error=deny_msg)
-    if any(ident in denied_ids for ident in raw_chain):
-        raise ScorePathError(deny_msg)
-    checked_chain = _walk_ancestor_identities(
-        checked_path, stat_fn=stat_fn, fail_on_os_error=deny_msg
-    )
-    if any(ident in denied_ids for ident in checked_chain):
-        raise ScorePathError(deny_msg)
-
-    target_id = _identity_of(checked_path, stat_fn=stat_fn, fail_on_os_error=deny_msg)
-    parent_chain = _walk_ancestor_identities(
-        os.path.dirname(checked_path), stat_fn=stat_fn, fail_on_os_error=deny_msg
-    )
-    if target_id != workspace_id and workspace_id in parent_chain:
-        return checked_path
-
-    if target_id == workspace_id:
-        raise ScorePathError(
-            f"{_LABELS[kind]} path is outside the allowed workspace and allowed directories: "
-            f"{caller_path!r}."
-        )
-
-    for extra_dir in allowed_dirs:
-        try:
-            _extra_real, extra_id = _validate_dir_identity(
-                extra_dir,
-                label="allowed_dir",
-                broad_ids=broad_ids,
-                denied_ids=denied_ids,
-                is_windows=windows,
-                stat_fn=stat_fn,
+    if os.path.isabs(caller_path):
+        raw_abs = os.path.abspath(caller_path)
+        checked_path = os.path.realpath(caller_path)
+    else:
+        if workspace_dir is None:
+            raise ScorePathError(
+                f"{_LABELS[kind]} path {caller_path!r} is relative; pass cwd (an absolute "
+                "directory) or an absolute path."
             )
-        except ScorePathError:
-            continue
-        if target_id != extra_id and extra_id in parent_chain:
-            return checked_path
+        _check_path_syntax(workspace_dir, is_windows=windows, label="cwd")
+        if not os.path.isabs(workspace_dir):
+            raise ScorePathError("cwd must be an absolute directory.")
+        joined = os.path.join(workspace_dir, caller_path)
+        raw_abs = os.path.abspath(joined)
+        # Resolve symlinks before collapsing `..` so symlinked cwd + `../file` matches OS resolution.
+        checked_path = os.path.realpath(joined)
 
-    raise ScorePathError(
-        f"{_LABELS[kind]} path is outside the allowed workspace and allowed directories: "
-        f"{caller_path!r}."
-    )
+    resolved_home = Path.home() if home_dir is None else home_dir
+    denied_ids = _denied_identities(data_dir, resolved_home, stat_fn=stat_fn)
+    deny_msg = f"Access denied for {noun} path: {caller_path!r}."
+    for candidate in (raw_abs, checked_path):
+        chain = _walk_ancestor_identities(candidate, stat_fn=stat_fn, fail_on_os_error=deny_msg)
+        if any(ident in denied_ids for ident in chain):
+            raise ScorePathError(deny_msg)
+    return checked_path
 
 
 def _open_checked(
@@ -786,7 +430,7 @@ def _check_format(
 
 def check_local_file(
     caller_path: str,
-    workspace_dir: str,
+    workspace_dir: str | None,
     *,
     kind: LocalFileKind,
     data_dir: Path,
@@ -795,10 +439,10 @@ def check_local_file(
     source_name: str,
     home_dir: Path | None = None,
     is_windows: bool | None = None,
-    allowed_dirs: Sequence[str] = (),
     stat_fn: StatFn = os.stat,
 ) -> CheckedFile:
-    """Verify caller_path is a readable local file of kind, allowed, inside workspace_dir or allowed_dirs.
+    """Verify caller_path (relative ones resolve against workspace_dir) is a readable, allowed
+    local file of kind.
 
     Error messages echo only caller_path, never resolved realpaths or symlink targets.
     """
@@ -809,7 +453,6 @@ def check_local_file(
         data_dir=data_dir,
         home_dir=home_dir,
         is_windows=is_windows,
-        allowed_dirs=allowed_dirs,
         stat_fn=stat_fn,
     )
     fd, st = _open_checked(
@@ -832,14 +475,13 @@ def check_local_file(
         data_dir=data_dir,
         home_dir=home_dir,
         is_windows=is_windows,
-        allowed_dirs=tuple(allowed_dirs),
     )
 
 
 def _reopen(
     checked: CheckedFile, *, max_bytes: int, source_name: str
 ) -> tuple[int, os.stat_result, str]:
-    """Re-verify containment + denylist by file identity, then reopen the exact checked path.
+    """Re-verify the denylist by file identity, then reopen the exact checked path.
 
     Returns the fd, its fstat, and the verified absolute path that was opened."""
     checked_path = _resolve_verified_path(
@@ -849,7 +491,6 @@ def _reopen(
         data_dir=checked.data_dir,
         home_dir=checked.home_dir,
         is_windows=checked.is_windows,
-        allowed_dirs=checked.allowed_dirs,
     )
     fd, st = _open_checked(
         checked_path,
