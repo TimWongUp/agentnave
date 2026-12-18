@@ -181,6 +181,26 @@ def dream_sources(
     )
 
 
+def _collection_switches(root: Path) -> tuple[dict[str, bool], set[str]]:
+    settings = _read_small_json(root / "settings.json") or {}
+    apps = object_dict(object_dict(settings.get("memory")).get("apps"))
+    switches = {key: on for key, on in apps.items() if isinstance(on, bool)}
+    schedule = _read_small_json(root / "dream-schedule.json") or {}
+    raw = schedule.get("collect_disabled_apps")
+    if not isinstance(raw, list) or not all(isinstance(x, str) for x in cast(list[object], raw)):
+        return switches, set()
+    return switches, set(cast(list[str], raw))
+
+
+def _codex_profile_rows(home: Path, switches: Mapping[str, bool]) -> dict[str, str]:
+    """The tray keys Codex profiles by absolute, home-relative or ~/ paths."""
+    return {
+        _canon_str(home / _expand_tilde(key.removeprefix("codex@"), home)): key
+        for key in switches
+        if key.startswith("codex@")
+    }
+
+
 def _collect_dream_sources(
     root: Path,
     day: date,
@@ -203,63 +223,83 @@ def _collect_dream_sources(
     eff_platform = sys.platform if platform is None else platform
     start_day = day - timedelta(days=lookback_days)
 
-    excluded_pairs, bot_rooms = _load_agn_db(root, day, start_day, local_tz)
+    switches, exceptions = _collection_switches(root)
+
+    def enabled(provider: str, row: str | None = None) -> bool:
+        return provider in exceptions or switches.get(row or provider, switches.get(provider, True))
+
+    # Both databases still supply native exclusion IDs when their own sessions are off.
+    excluded_pairs, bot_rooms = _load_agn_db(
+        root, day, start_day, local_tz, collect=enabled("bot-room")
+    )
     t3_root = _resolve_t3_home(eff_home, eff_env)
-    t3_excluded_ids, t3_items = _scan_t3(t3_root, day, start_day, local_tz)
+    t3_excluded_ids, t3_items = _scan_t3(t3_root, day, start_day, local_tz, collect=enabled("t3"))
     collected = [*bot_rooms, *t3_items]
     # Native sessions require both exclusion sets. Independently filtered DB sources are safe.
     if excluded_pairs is None or t3_excluded_ids is None:
         return _filter_sources(collected, min_idle_seconds, now, local_tz)
     ctx = _ScanCtx(day, start_day, local_tz, excluded_pairs, t3_excluded_ids)
 
-    non_clean_accounts, clean_dirs = _load_accounts(root)
+    non_clean_accounts, clean_dirs, claude_rows = _load_accounts(root)
     t3_claude_homes, t3_codex_homes = _read_t3_instance_homes(t3_root, eff_home)
 
+    desktop = enabled("claude", "claude-desktop") or "claude-desktop" in exceptions
     for provider, proj_dir in _discover_claude_roots(
         eff_home, eff_env, eff_platform, non_clean_accounts, clean_dirs, t3_claude_homes
     ):
-        collected.extend(_scan_claude_projects(proj_dir, provider, ctx))
+        row = claude_rows.get(_canon_str(proj_dir.parent))
+        cli = provider == "claude" and enabled("claude", row)
+        # Desktop transcripts can also occur inside the default CLI projects directory.
+        if cli or (desktop and (provider == "claude-desktop" or row is None)):
+            collected.extend(
+                item
+                for item in _scan_claude_projects(proj_dir, provider, ctx)
+                if (desktop if item["provider"] == "claude-desktop" else cli)
+            )
 
-    collected.extend(
-        _scan_codex_roots(
-            _discover_codex_roots(
-                eff_home, eff_env, non_clean_accounts, clean_dirs, t3_codex_homes
-            ),
-            ctx,
+    codex_rows = _codex_profile_rows(eff_home, switches)
+    codex_homes = [
+        path
+        for path in _discover_codex_roots(
+            eff_home, eff_env, non_clean_accounts, clean_dirs, t3_codex_homes
         )
-    )
-    for brain_dir, from_t3 in _discover_antigravity_roots(
-        eff_home, eff_env, t3_root, non_clean_accounts, clean_dirs
-    ):
-        collected.extend(_scan_antigravity_brain(brain_dir, from_t3, ctx))
+        if enabled("codex", codex_rows.get(_canon_str(path)))
+    ]
+    if codex_homes:
+        collected.extend(_scan_codex_roots(codex_homes, ctx))
+    if enabled("antigravity"):
+        for brain_dir, from_t3 in _discover_antigravity_roots(
+            eff_home, eff_env, t3_root, non_clean_accounts, clean_dirs
+        ):
+            collected.extend(_scan_antigravity_brain(brain_dir, from_t3, ctx))
 
     for prov, var, defaults in (
         ("codebuddy", "CODEBUDDY_CONFIG_DIR", (".codebuddy",)),
         ("workbuddy", "WORKBUDDY_CONFIG_DIR", (".workbuddy", ".workbuddy-ai")),
     ):
-        for proj_dir in _discover_simple_roots(
-            eff_home, eff_env, var, defaults, "projects", clean_dirs
-        ):
-            collected.extend(_scan_buddy_projects(proj_dir, prov, ctx))
+        if enabled(prov):
+            for proj_dir in _discover_simple_roots(
+                eff_home, eff_env, var, defaults, "projects", clean_dirs
+            ):
+                collected.extend(_scan_buddy_projects(proj_dir, prov, ctx))
 
-    for sdir in _discover_simple_roots(
-        eff_home, eff_env, "GROK_HOME", (".grok",), "sessions", clean_dirs
+    for prov, var, folder, scan in (
+        ("grok", "GROK_HOME", ".grok", _scan_grok_sessions),
+        ("pi", "PI_CODING_AGENT_DIR", ".pi/agent", _scan_pi_sessions),
+        ("deepseek", "DSH_HOME", ".dsh", _scan_deepseek_sessions),
     ):
-        collected.extend(_scan_grok_sessions(sdir, ctx))
-    for sdir in _discover_simple_roots(
-        eff_home, eff_env, "PI_CODING_AGENT_DIR", (".pi/agent",), "sessions", clean_dirs
-    ):
-        collected.extend(_scan_pi_sessions(sdir, ctx))
-    for sdir in _discover_simple_roots(
-        eff_home, eff_env, "DSH_HOME", (".dsh",), "sessions", clean_dirs
-    ):
-        collected.extend(_scan_deepseek_sessions(sdir, ctx))
-    for db_path in _discover_hermes_dbs(eff_home, eff_env, eff_platform):
-        collected.extend(_scan_hermes_db(db_path, ctx))
-
-    zcode_db = _discover_zcode_db(eff_home) if home is not None else zcode_database()
-    if zcode_db.is_file():
-        collected.extend(_scan_zcode_db(zcode_db, ctx))
+        if enabled(prov):
+            for sdir in _discover_simple_roots(
+                eff_home, eff_env, var, (folder,), "sessions", clean_dirs
+            ):
+                collected.extend(scan(sdir, ctx))
+    if enabled("hermes"):
+        for db_path in _discover_hermes_dbs(eff_home, eff_env, eff_platform):
+            collected.extend(_scan_hermes_db(db_path, ctx))
+    if enabled("zcode"):
+        zcode_db = _discover_zcode_db(eff_home) if home is not None else zcode_database()
+        if zcode_db.is_file():
+            collected.extend(_scan_zcode_db(zcode_db, ctx))
     return _filter_sources(collected, min_idle_seconds, now, local_tz)
 
 
@@ -475,23 +515,26 @@ def _decompress_zstd(path: Path) -> bytes | None:
 # ---------------------------------------------------------------------------
 
 
-def _load_accounts(root: Path) -> tuple[dict[str, list[Path]], set[str]]:
+def _load_accounts(root: Path) -> tuple[dict[str, list[Path]], set[str], dict[str, str]]:
+    claude_rows: dict[str, str] = {}
     non_clean: dict[str, list[Path]] = {"claude": [], "codex": [], "antigravity": []}
     clean_dirs: set[str] = set()
     accounts_path = root / "accounts.json"
     if not accounts_path.is_file():
-        return non_clean, clean_dirs
+        return non_clean, clean_dirs, claude_rows
     try:
         doc = AccountsFile.model_validate_json(accounts_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return non_clean, clean_dirs
+        return non_clean, clean_dirs, claude_rows
     for account in doc.accounts:
         path = Path(account.dir)
         if account.kind == "clean":
             clean_dirs.add(_canon_str(path))
         elif account.provider in non_clean:
             non_clean[account.provider].append(path)
-    return non_clean, clean_dirs
+            if account.provider == "claude":
+                claude_rows[_canon_str(path)] = f"claude@{account.id}"
+    return non_clean, clean_dirs, claude_rows
 
 
 def _database_present(path: Path) -> bool:
@@ -504,7 +547,7 @@ def _database_present(path: Path) -> bool:
 
 
 def _load_agn_db(
-    root: Path, day: date, start_day: date, local_tz: tzinfo
+    root: Path, day: date, start_day: date, local_tz: tzinfo, *, collect: bool
 ) -> tuple[set[tuple[str, str]] | None, list[dict[str, object]]]:
     excluded: set[tuple[str, str]] = set()
     bot_rooms: list[dict[str, object]] = []
@@ -523,7 +566,7 @@ def _load_agn_db(
             seat_providers = _collect_show_exclusions(conn, tables, excluded)
             if "rounds" in tables:
                 _collect_round_exclusions(conn, seat_providers, excluded)
-            if "conversations" in tables and "entries" in tables:
+            if collect and "conversations" in tables and "entries" in tables:
                 bot_rooms = _collect_legacy_bot_rooms(conn, db_path, day, start_day, local_tz)
     except (OSError, sqlite3.Error):
         return None, []
@@ -661,7 +704,7 @@ def _is_t3_automated(text: str) -> bool:
 
 
 def _scan_t3(
-    t3_root: Path, day: date, start_day: date, local_tz: tzinfo
+    t3_root: Path, day: date, start_day: date, local_tz: tzinfo, *, collect: bool
 ) -> tuple[set[str] | None, list[dict[str, object]]]:
     excluded_ids: set[str] = set()
     try:
@@ -680,7 +723,15 @@ def _scan_t3(
             project_cwds = _load_t3_project_cwds(conn, tables)
             if "orchestration_v2_projection_threads" in tables:
                 items = _scan_t3_v2(
-                    conn, db_path, tables, project_cwds, day, start_day, local_tz, excluded_ids
+                    conn,
+                    db_path,
+                    tables,
+                    project_cwds,
+                    day,
+                    start_day,
+                    local_tz,
+                    excluded_ids,
+                    collect=collect,
                 )
                 return excluded_ids, items
             thread_table = _first_col(tables, ("projection_threads", "threads"))
@@ -692,7 +743,7 @@ def _scan_t3(
             kept = _load_t3_threads(conn, thread_table, project_cwds, excluded_ids)
             items = (
                 _collect_t3_messages(conn, db_path, msg_table, kept, day, start_day, local_tz)
-                if msg_table is not None
+                if collect and msg_table is not None
                 else []
             )
             return excluded_ids, items
@@ -807,6 +858,8 @@ def _scan_t3_v2(
     start_day: date,
     local_tz: tzinfo,
     excluded_ids: set[str],
+    *,
+    collect: bool,
 ) -> list[dict[str, object]]:
     scheduled_tids: set[str] = set()
     if "scheduled_tasks" in tables and "thread_id" in _table_columns(conn, "scheduled_tasks"):
@@ -868,7 +921,7 @@ def _scan_t3_v2(
     threads_with_native = _t3_v2_native_exclusions(
         conn, tables, excluded_tids, subagent_provider_tids, excluded_ids
     )
-    if "orchestration_v2_projection_messages" not in tables:
+    if not collect or "orchestration_v2_projection_messages" not in tables:
         return []
     msg_cols = _table_columns(conn, "orchestration_v2_projection_messages")
     ts_col = _first_col(msg_cols, ("created_at", "timestamp", "updated_at"))
