@@ -1581,7 +1581,11 @@ def _apply_ops(text: str, ops: Sequence[_Op]) -> tuple[str, list[str], list[str]
     lines = text.splitlines()
     added: list[str] = []
     removed: list[str] = []
-    for op in sorted((o for o in ops if o.line is not None), key=lambda o: -cast(int, o.line)):
+    for op in ops:
+        if op.action == "add":
+            _insert_fact(lines, cast(str, op.new_line), _frontmatter_lines(text))
+            added.append(cast(str, op.new_line))
+            continue
         idx = cast(int, op.line) - 1
         removed.append(lines[idx])
         if op.action == "replace":
@@ -1589,10 +1593,6 @@ def _apply_ops(text: str, ops: Sequence[_Op]) -> tuple[str, list[str], list[str]
             added.append(cast(str, op.new_line))
         else:
             del lines[idx]
-    for op in ops:
-        if op.action == "add":
-            _insert_fact(lines, cast(str, op.new_line), _frontmatter_lines(text))
-            added.append(cast(str, op.new_line))
     return join_preserving_eol(lines, text), added, removed
 
 
@@ -1616,6 +1616,8 @@ def _land_page(
     plan: DreamPlan, page: str, before: str, ops: Sequence[_Op], *, pending: bool = False
 ) -> bool:
     """False means a concurrent change left these operations outstanding."""
+    # Record the actual write order so reversing it restores multiple retirements in place.
+    ops = sorted(ops, key=lambda op: -(op.line or 0))
     after, added, removed = _apply_ops(before, ops)
     encoded = after.encode("utf-8")
     if len(encoded) > MAX_PAGE_BYTES:
@@ -1707,27 +1709,6 @@ def _manifest_line_diff(before: str, after: str) -> tuple[list[str], list[str]]:
             removed.extend(old_lines[i1:i2])
             added.extend(new_lines[j1:j2])
     return added, removed
-
-
-def _matches_expected_sha(text: str, expected: str) -> bool:
-    return text_sha(text) == expected or text_sha(text.replace("\r\n", "\n")) == expected
-
-
-def _match_before_sha(restored: str, expected_before: str) -> str | None:
-    """Match restored LF text against `expected_before`, preserving original CRLF or missing
-    trailing newline if that was the exact pre-dream file content."""
-    lf = restored.replace("\r\n", "\n")
-    candidates = [lf]
-    if lf.endswith("\n"):
-        candidates.append(lf[:-1])
-    crlf = lf.replace("\n", "\r\n")
-    candidates.append(crlf)
-    if crlf.endswith("\r\n"):
-        candidates.append(crlf[:-2])
-    for candidate in candidates:
-        if text_sha(candidate) == expected_before:
-            return candidate
-    return None
 
 
 _MD_ATX_HEADING = re.compile(r"^\s{0,3}#{1,6}(?:[ \t]|$)")
@@ -2615,71 +2596,41 @@ def dismiss_proposal(
         _release(handle)
 
 
-def _revert_page_segment(
-    lines: list[str],
-    ops: Sequence[Mapping[str, object]],
-    added: list[str],
-    removed: list[str],
-) -> bool:
-    add_ops = [op for op in ops if op.get("action") == "add"]
-    replace_ops = [op for op in ops if op.get("action") == "replace"]
-    retire_ops = [op for op in ops if op.get("action") == "retire"]
-
-    for op in reversed(add_ops):
-        new_text = op.get("new_text")
-        if not isinstance(new_text, str):
-            return False
-        hits = [i for i, line in enumerate(lines) if line == new_text]
-        if len(hits) != 1:
-            return False
-        del lines[hits[0]]
-        removed.append(new_text)
-
-    for op in reversed(replace_ops):
-        old_text, new_text = op.get("old_text"), op.get("new_text")
-        if not isinstance(old_text, str) or not isinstance(new_text, str):
-            return False
+def _revert_entry(text: str, op: Mapping[str, object], page: str) -> str:
+    lines = text.splitlines()
+    action = op.get("action")
+    old, new = op.get("old_text"), op.get("new_text")
+    fm = _frontmatter_lines(text)
+    if action == "retire":
+        # The retired line is absent. Never insert a second copy if it has reappeared.
         prev = op.get("prev_line")
-        prev_idx = (
-            prev - 1
-            if isinstance(prev, int) and not isinstance(prev, bool) and 1 <= prev <= len(lines)
-            else None
-        )
-        if prev_idx is not None and lines[prev_idx] == new_text:
-            idx = prev_idx
+        if not isinstance(old, str) or old in lines or type(prev) is not int or prev <= fm:
+            raise _UndoConflictError(f"{page} 中已删除的行无法安全恢复。")
+        lines.insert(prev - 1, old)
+    else:
+        if action not in ("add", "replace") or not isinstance(new, str):
+            raise _UndoConflictError(f"{page} 的改动记录不完整。")
+        hits = [i for i, line in enumerate(lines) if line == new]
+        if not hits:
+            raise _UndoConflictError(f"{page} 中已找不到该条记忆，可能已被手动修改或删除。")
+        if len(hits) > 1:
+            raise _UndoConflictError(f"{page} 中存在多条相同内容，无法确定删除哪一条。")
+        idx = hits[0]
+        if idx < fm:
+            raise _UndoConflictError(f"不能修改 {page} 的 frontmatter。")
+        if action == "add":
+            del lines[idx]
+        elif isinstance(old, str):
+            lines[idx] = old
         else:
-            hits = [i for i, line in enumerate(lines) if line == new_text]
-            if len(hits) != 1:
-                return False
-            idx = hits[0]
-        lines[idx] = old_text
-        removed.append(new_text)
-        added.append(old_text)
-
-    restore_rows: list[tuple[int | None, str]] = []
-    for op in retire_ops:
-        old_text = op.get("old_text")
-        if not isinstance(old_text, str):
-            return False
-        prev = op.get("prev_line")
-        prev_int = (
-            prev if isinstance(prev, int) and not isinstance(prev, bool) and prev >= 1 else None
-        )
-        restore_rows.append((prev_int, old_text))
-
-    restore_rows.sort(key=lambda pair: (0, pair[0]) if pair[0] is not None else (1, 0))
-    for prev_int, old_text in restore_rows:
-        idx = min(prev_int - 1, len(lines)) if prev_int is not None else len(lines)
-        lines.insert(idx, old_text)
-        added.append(old_text)
-    return True
+            raise _UndoConflictError(f"{page} 的替换记录缺少原文。")
+    return join_preserving_eol(lines, text)
 
 
 def _revert_page_split(
     lines: list[str],
     op: Mapping[str, object],
-    added: list[str],
-    removed: list[str],
+    fm: int,
 ) -> bool:
     index_line = op.get("index_line")
     prev_index_line = op.get("prev_index_line")
@@ -2692,17 +2643,15 @@ def _revert_page_split(
         or len(cast(list[object], moved)) != len(cast(list[object], prevs))
     ):
         return False
-    idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == index_line), None)
-    if idx is None:
+    if lines.count(index_line) != 1:
+        return False
+    idx = lines.index(index_line)
+    if idx < fm:
         return False
     if isinstance(prev_index_line, str):
         lines[idx] = prev_index_line
-        if prev_index_line != index_line:
-            removed.append(index_line)
-            added.append(prev_index_line)
     else:
         del lines[idx]
-        removed.append(index_line)
         if idx > 0 and lines[idx - 1].strip() == _SUBPAGE_HEADING:
             has_more = idx < len(lines) and lines[idx].lstrip().startswith("- ")
             if not has_more:
@@ -2715,212 +2664,154 @@ def _revert_page_split(
                     and idx - 1 == len(lines)
                 ):
                     del lines[idx - 2]
-    split_rows: list[tuple[int, str]] = []
+    last = fm
     for line, prev in zip(cast(list[object], moved), cast(list[object], prevs), strict=True):
-        if not isinstance(line, str) or not isinstance(prev, int) or isinstance(prev, bool):
+        if not isinstance(line, str) or type(prev) is not int or not last < prev <= len(lines) + 1:
             return False
-        split_rows.append((prev, line))
-    for prev_int, old_text in sorted(split_rows, key=lambda pair: pair[0]):
-        ins_idx = min(prev_int - 1, len(lines)) if prev_int >= 1 else len(lines)
-        lines.insert(ins_idx, old_text)
-        added.append(old_text)
+        lines.insert(prev - 1, line)
+        last = prev
     return True
 
 
-def _revert_page_ops(
-    text: str, ops: Sequence[Mapping[str, object]]
-) -> tuple[str, list[str], list[str]] | None:
-    """Revert ops in reverse chronological order across batches (split boundaries separate
-    batches so an earlier add/replace followed by a later split reverts cleanly)."""
-    lines = text.splitlines()
-    added: list[str] = []
-    removed: list[str] = []
-
-    segments: list[tuple[bool, list[Mapping[str, object]]]] = []
-    for op in ops:
-        if op.get("action") == "split":
-            segments.append((True, [op]))
-        elif segments and not segments[-1][0]:
-            segments[-1][1].append(op)
-        else:
-            segments.append((False, [op]))
-
-    for is_split, seg_ops in reversed(segments):
-        ok = (
-            _revert_page_split(lines, seg_ops[0], added, removed)
-            if is_split
-            else _revert_page_segment(lines, seg_ops, added, removed)
-        )
-        if not ok:
-            return None
-
-    restored = join_preserving_eol(lines, text)
-    return restored, added, removed
-
-
-def _revert_subpage_split(
-    sub_text: str, op: Mapping[str, object]
-) -> tuple[str | None, list[str], bool] | None:
-    raw_to_remove = (
-        op.get("added_to_subpage") if "added_to_subpage" in op else op.get("moved_lines")
-    )
-    if not isinstance(raw_to_remove, list):
-        return None
-    if "added_to_subpage" not in op and not raw_to_remove:
-        return None
-    lines = sub_text.splitlines()
-    removed: list[str] = []
-    for item in reversed(cast(list[object], raw_to_remove)):
-        if not isinstance(item, str):
-            return None
-        hits = [i for i, line in enumerate(lines) if line == item]
-        if len(hits) != 1:
-            return None
-        del lines[hits[0]]
-        removed.append(item)
-    removed.reverse()
+def _revert_subpage_split(text: str, op: Mapping[str, object], page: str) -> str | None:
+    moved = op.get("added_to_subpage", op.get("moved_lines"))
+    if not isinstance(moved, list):
+        raise _UndoConflictError(f"{page} 缺少搬迁行记录。")
     if op.get("subpage_created") is True:
-        fm = _frontmatter_lines(sub_text)
-        has_body = any(line.strip() for line in lines[fm:])
-        if not has_body:
-            return None, removed, True
-    restored = join_preserving_eol(lines, sub_text)
-    return restored, removed, False
+        description = op.get("description")
+        if (
+            not isinstance(description, str)
+            or text != _apply_split_to_subpage(None, cast(list[str], moved), description)[0]
+        ):
+            raise _UndoConflictError(f"{page} 已被修改，无法安全删除。")
+        return None
+    for line in reversed(cast(list[object], moved)):
+        text = _revert_entry(text, {"action": "add", "new_text": line}, page)
+    return text
 
 
 def _plan_undo_writes(
-    root: Path, raw_applied: list[object], raw_files: list[object]
-) -> (
-    tuple[
-        list[tuple[str, str | None, list[str], list[str], bool, str]],
-        int,
-    ]
-    | dict[str, str]
-):
-    current_pages: dict[str, str] = {}
-    expected_after_map: dict[str, str] = {}
-    expected_before_map: dict[str, str | None] = {}
+    root: Path,
+    raw_applied: list[object],
+    raw_files: list[object],
+) -> tuple[list[tuple[str, str | None, list[str], list[str], str]], int]:
+    versions: dict[str, tuple[object, str]] = {}
     for raw_file in raw_files:
         if not isinstance(raw_file, dict):
             raise ValueError("运行记录 files 字段格式不对")
         entry = cast(dict[str, object], raw_file)
-        page, expected_after = entry.get("file"), entry.get("after")
-        expected_before = entry.get("before")
-        if not isinstance(page, str) or not isinstance(expected_after, str):
+        page, after = entry.get("file"), entry.get("after")
+        if not isinstance(page, str) or not isinstance(after, str):
             raise ValueError("运行记录 files 字段缺少 file 或 after")
-        if is_repo_page(page):
-            continue
-        current = _read_page(resolve_within_dir(root, page))
-        if current is None or not _matches_expected_sha(current, expected_after):
-            return {"status": "conflict", "summary": f"{page} 在做梦后已被修改，已停止撤销。"}
-        current_pages[page] = current
-        expected_after_map[page] = expected_after
-        expected_before_map[page] = expected_before if isinstance(expected_before, str) else None
+        if not is_repo_page(page):
+            versions[page] = (entry.get("before"), after)
 
-    by_page: dict[str, list[dict[str, object]]] = {}
-    reverted_pages: set[str] = set()
-    splits: list[dict[str, object]] = []
+    current: dict[str, str] = {}
+    working: dict[str, str | None] = {}
+    split_parents: set[str] = set()
+
+    def load(page: object, *, strict: bool = False) -> str:
+        if not isinstance(page, str) or page not in versions:
+            raise _UndoConflictError(f"{page!r} 缺少文件版本记录，无法安全撤销。")
+        if page not in current:
+            live = _read_page(resolve_within_dir(root, page))
+            if live is None:
+                raise _UndoConflictError(f"{page} 不存在或无法读取。")
+            current[page] = live
+            working[page] = live
+        text = working[page]
+        if text is None or (strict and text_sha(current[page]) != versions[page][1]):
+            raise _UndoConflictError(f"{page} 在拆页后已被修改，已停止撤销。")
+        return text
+
     skipped_repo = 0
-    for raw_op in raw_applied:
+    ordered_ops: list[dict[str, object]] = []
+    for raw_op in reversed(raw_applied):
         if not isinstance(raw_op, dict):
             raise ValueError("运行记录 applied 字段格式不对")
         op = cast(dict[str, object], raw_op)
+        if op.get("reverted") is True:
+            continue
         page = op.get("page")
         if is_repo_page(page):
-            if op.get("reverted") is not True:
-                skipped_repo += 1
+            skipped_repo += 1
             continue
-        if op.get("reverted") is True:
-            if isinstance(page, str):
-                reverted_pages.add(page)
+        if not isinstance(page, str):
+            raise ValueError("改动记录缺少 page")
+        ordered_ops.append(op)
+
+    # Replay in strict reverse write order (accurate for all single-batch and multi-batch runs).
+    for op in ordered_ops:
+        page = cast(str, op["page"])
+        if op.get("action") != "split":
+            working[page] = _revert_entry(load(page), op, page)
             continue
-        if not isinstance(page, str) or page not in current_pages:
-            return {"status": "conflict", "summary": f"{page!r} 缺少文件版本记录，无法安全撤销。"}
-        by_page.setdefault(page, []).append(op)
-        if op.get("action") == "split":
-            subpage = op.get("subpage")
-            if not isinstance(subpage, str) or subpage not in current_pages:
-                return {
-                    "status": "conflict",
-                    "summary": f"{subpage!r} 缺少文件版本记录，无法安全撤销。",
-                }
-            splits.append(op)
-    if not by_page:
-        if skipped_repo > 0:
-            return {
-                "status": "conflict",
-                "summary": "本次整理仅包含仓库经验，请在该仓库中手动编辑 docs/lessons.md 删掉或改回对应条目。",
-            }
-        return {"status": "conflict", "summary": "该次整理的改动均已撤销。"}
 
-    planned: list[tuple[str, str | None, list[str], list[str], bool, str]] = []
-    for page, ops in by_page.items():
-        reverted = _revert_page_ops(current_pages[page], ops)
-        if reverted is None:
-            return {"status": "conflict", "summary": f"{page} 的改动无法精确还原，已停止撤销。"}
-        restored, _added, _removed = reverted
-        exp_before = expected_before_map.get(page)
-        if page not in reverted_pages and exp_before is not None:
-            matched = _match_before_sha(restored, exp_before)
-            if matched is None:
-                return {
-                    "status": "conflict",
-                    "summary": f"{page} 还原结果与做梦前版本不一致，已停止撤销。",
-                }
-            restored = matched
-        m_added, m_removed = _manifest_line_diff(current_pages[page], restored)
-        planned.append((page, restored, m_added, m_removed, False, expected_after_map[page]))
+        # Parent positions and deletion of a created file require an unchanged snapshot.
+        split_parents.add(page)
+        text = load(page, strict=True)
+        lines = text.splitlines()
+        if not _revert_page_split(lines, op, _frontmatter_lines(text)):
+            raise _UndoConflictError(f"{page} 的拆页索引或搬回位置无法精确还原。")
+        working[page] = join_preserving_eol(lines, text)
+        sub = op.get("subpage")
+        created = op.get("subpage_created") is True
+        if not isinstance(sub, str) or sub == page:
+            raise _UndoConflictError(f"{page} 的子页记录无效。")
+        sub_text = load(sub, strict=created)
+        if created and versions[sub][0] is not None:
+            raise _UndoConflictError(f"{sub} 并非本次新建，无法安全删除。")
+        working[sub] = _revert_subpage_split(sub_text, op, sub)
 
-    sub_working: dict[str, str | None] = {}
-    sub_order: list[str] = []
-    for op in reversed(splits):
-        subpage = cast(str, op["subpage"])
-        if subpage not in sub_working:
-            sub_working[subpage] = current_pages[subpage]
-            sub_order.append(subpage)
-        cur_sub = sub_working[subpage]
-        if cur_sub is None:
-            return {
-                "status": "conflict",
-                "summary": f"{subpage} 的搬迁行无法精确还原，已停止撤销。",
-            }
-        sub_reverted = _revert_subpage_split(cur_sub, op)
-        if sub_reverted is None:
-            return {
-                "status": "conflict",
-                "summary": f"{subpage} 的搬迁行无法精确还原，已停止撤销。",
-            }
-        sub_restored, _, should_delete = sub_reverted
-        sub_working[subpage] = None if should_delete else sub_restored
+    # Compatibility for legacy records written before `_land_page` stored `applied` in actual
+    # write order: if a non-split page still matches its `after` SHA on disk yet strict reverse
+    # replay does not match `before` SHA, retry with legacy batch ordering (`add` first, then
+    # `replace`/`retire` in ascending `prev_line` order) and accept only if it reproduces `before`.
+    for page, restored in list(working.items()):
+        if restored is None or page in split_parents:
+            continue
+        before_sha, after_sha = versions[page]
+        if (
+            not isinstance(before_sha, str)
+            or text_sha(current[page]) != after_sha
+            or text_sha(restored) == before_sha
+        ):
+            continue
+        page_ops = [op for op in ordered_ops if op["page"] == page]
+        if any(op.get("action") == "split" for op in page_ops):
+            continue
+        adds = [op for op in page_ops if op.get("action") == "add"]
+        line_ops = [op for op in page_ops if op.get("action") != "add"]
 
-    for subpage in sub_order:
-        final_sub = sub_working[subpage]
-        should_delete = final_sub is None
-        exp_before = expected_before_map.get(subpage)
-        if should_delete and exp_before is not None:
-            return {
-                "status": "conflict",
-                "summary": f"{subpage} 还原结果与做梦前版本不一致，已停止撤销。",
-            }
-        if not should_delete and exp_before is not None:
-            matched_sub = _match_before_sha(cast(str, final_sub), exp_before)
-            if matched_sub is None:
-                return {
-                    "status": "conflict",
-                    "summary": f"{subpage} 还原结果与做梦前版本不一致，已停止撤销。",
-                }
-            final_sub = matched_sub
-        sub_m_added, sub_m_removed = _manifest_line_diff(current_pages[subpage], final_sub or "")
-        planned.append(
-            (
-                subpage,
-                final_sub,
-                sub_m_added,
-                sub_m_removed,
-                should_delete,
-                expected_after_map[subpage],
+        def _prev_line_key(item: dict[str, object]) -> int:
+            val = item.get("prev_line")
+            return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
+        candidate = current[page]
+        try:
+            for item in adds:
+                candidate = _revert_entry(candidate, item, page)
+            for item in sorted(line_ops, key=_prev_line_key):
+                candidate = _revert_entry(candidate, item, page)
+        except _UndoConflictError:
+            continue
+        if text_sha(candidate) == before_sha:
+            working[page] = candidate
+
+    if not working:
+        if skipped_repo:
+            raise _UndoConflictError(
+                "本次整理仅包含仓库经验，请在该仓库中手动编辑 docs/lessons.md 删掉或改回对应条目。"
             )
-        )
+        raise _UndoConflictError("该次整理的改动均已撤销。")
+    planned: list[tuple[str, str | None, list[str], list[str], str]] = []
+    for page, restored in working.items():
+        if page in split_parents and (restored is None or text_sha(restored) != versions[page][0]):
+            raise _UndoConflictError(f"{page} 的搬回位置与拆页前版本不一致。")
+        if restored is not None and len(restored.encode("utf-8")) > MAX_PAGE_BYTES:
+            raise _UndoConflictError(f"还原后 {page} 将超过单页 1 MiB 上限，已中止撤销。")
+        added, removed = _manifest_line_diff(current[page], restored or "")
+        planned.append((page, restored, added, removed, text_sha(current[page])))
     return planned, skipped_repo
 
 
@@ -2966,34 +2857,11 @@ def _undo_single_applied(
     if current is None:
         return {"status": "conflict", "summary": f"{page} 不存在或无法读取，无法删除。"}
     before_sha = text_sha(current)
-    lines = current.splitlines()
-    hits = [i for i, line in enumerate(lines) if line == new_text]
-    if not hits:
-        return {
-            "status": "conflict",
-            "summary": f"{page} 中已找不到该条记忆，可能已被手动修改或删除。",
-        }
-    if len(hits) > 1:
-        return {
-            "status": "conflict",
-            "summary": f"{page} 中存在多条相同内容，无法确定删除哪一条，已停止删除。",
-        }
-    idx = hits[0]
-    if idx < _frontmatter_lines(current):
-        return {"status": "conflict", "summary": f"不能修改 {page} 的 frontmatter。"}
-    added: list[str] = []
-    removed: list[str] = [new_text]
-    if action == "add":
-        del lines[idx]
-    else:
-        old_text = op.get("old_text")
-        if isinstance(old_text, str):
-            lines[idx] = old_text
-            if old_text.strip():
-                added.append(old_text)
-        else:
-            del lines[idx]
-    restored = join_preserving_eol(lines, current)
+    try:
+        restored = _revert_entry(current, op, page)
+    except _UndoConflictError as exc:
+        return {"status": "conflict", "summary": str(exc)}
+    added, removed = _manifest_line_diff(current, restored)
     restored_bytes = restored.encode("utf-8")
     if len(restored_bytes) > MAX_PAGE_BYTES:
         return {
@@ -3012,6 +2880,9 @@ def _undo_single_applied(
         by=f"dream-undo:{run_id}",
     )
     try:
+        if _read_page(resolve_within_dir(root, page)) != current:
+            manifest_path.unlink(missing_ok=True)
+            return {"status": "conflict", "summary": f"{page} 在撤销期间已被修改。"}
         write_file(target, restored_bytes)
     except BaseException:
         with suppress(OSError):
@@ -3165,6 +3036,12 @@ def undo_run(
         record = read_run_record(data_root, run_id)
         if record.get("scope") != GENERAL_SCOPE or record.get("bot") is not None:
             raise ValueError("该运行记录不是通用记忆整理记录")
+        record_root = record.get("memory_root")
+        if isinstance(record_root, str) and record_root and not _same_root(record_root, root):
+            return {
+                "status": "conflict",
+                "summary": "该运行记录属于其他记忆目录，无法在当前记忆目录撤销。",
+            }
         if proposal_index is not None:
             return _undo_adopted_proposal(
                 data_root=data_root,
@@ -3195,32 +3072,23 @@ def undo_run(
         ):
             return {"status": "conflict", "summary": "该次整理没有可撤销的改动。"}
 
-        plan_or_err = _plan_undo_writes(
-            root, cast(list[object], raw_applied), cast(list[object], raw_files)
-        )
-        if isinstance(plan_or_err, dict):
-            return plan_or_err
-        planned_writes, skipped_repo = plan_or_err
+        try:
+            planned_writes, skipped_repo = _plan_undo_writes(
+                root, cast(list[object], raw_applied), cast(list[object], raw_files)
+            )
+        except _UndoConflictError as exc:
+            return {"status": "conflict", "summary": str(exc)}
 
         when = now if now is not None else datetime.now(UTC)
         at = _iso(when)
-        written_backups: list[tuple[Path, bytes, bytes | None]] = []
+        written_backups: list[tuple[str, bytes, bytes | None]] = []
         created_manifests: list[Path] = []
         multi = len(planned_writes) > 1
         try:
-            for idx, (page, restored, added, removed, should_delete, expected_after) in enumerate(
+            for idx, (page, restored, added, removed, snapshot_sha) in enumerate(
                 planned_writes, start=1
             ):
-                target = resolve_within_dir(root, page)
-                live = _read_page(target)
-                if live is None or not _matches_expected_sha(live, expected_after):
-                    raise _UndoConflictError(f"{page} 在撤销期间已被修改，已中止并回滚本次撤销。")
-                before_bytes = live.encode("utf-8")
-                written_bytes: bytes | None = (
-                    None if should_delete else cast(str, restored).encode("utf-8")
-                )
-                if written_bytes is not None and len(written_bytes) > MAX_PAGE_BYTES:
-                    raise _UndoConflictError(f"还原后 {page} 将超过单页 1 MiB 上限，已中止撤销。")
+                written_bytes = None if restored is None else restored.encode("utf-8")
                 if added or removed:
                     manifest_id = f"undo-run-{run_id}-{idx}" if multi else f"undo-{run_id}"
                     created_manifests.append(
@@ -3233,16 +3101,22 @@ def undo_run(
                             by=f"dream-undo:{run_id}",
                         )
                     )
-                if should_delete:
+                target = resolve_within_dir(root, page)
+                live = _read_page(target)
+                if live is None or text_sha(live) != snapshot_sha:
+                    raise _UndoConflictError(f"{page} 在撤销期间已被修改，已中止并回滚本次撤销。")
+                before_bytes = live.encode("utf-8")
+                if written_bytes is None:
                     target.unlink(missing_ok=True)
                     with suppress(OSError):
                         target.parent.rmdir()
                 else:
-                    write_file(target, cast(bytes, written_bytes))
-                written_backups.append((target, before_bytes, written_bytes))
+                    write_file(target, written_bytes)
+                written_backups.append((page, before_bytes, written_bytes))
         except BaseException as exc:
-            for backup_target, backup_bytes, expected_written in reversed(written_backups):
-                with suppress(OSError):
+            for backup_page, backup_bytes, expected_written in reversed(written_backups):
+                with suppress(OSError, ValueError):
+                    backup_target = resolve_within_dir(root, backup_page)
                     still_ours = (
                         not backup_target.exists()
                         if expected_written is None

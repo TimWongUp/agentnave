@@ -910,20 +910,29 @@ def test_undo_general_run_reverts_changes_without_rolling_back_watermark_and_det
     state_before_undo = read_state(data)
     assert state_before_undo["sessions"]
 
-    # Mutate file -> undo stops with conflict and touches nothing.
-    mutated = env_path.read_text(encoding="utf-8") + "- 用户手写行\n"
-    env_path.write_text(mutated, encoding="utf-8")
-    conflict = undo_run(data_root=data, memory_root=memory, run_id=result.run_id)
-    assert conflict["status"] == "conflict"
-    assert "environment.md" in conflict["summary"]
-    assert env_path.read_text(encoding="utf-8") == mutated
-    assert _run_record(data, result)["undone"] is False
+    post = env_path.read_text(encoding="utf-8")
+    changed = next(line for line in post.splitlines() if "换了新主机" in line)
+    for mutated in (
+        post.replace(changed, "- 用户已改写"),
+        post + changed + "\n",
+        post.replace(changed + "\n", ""),
+        post + lines[ear_line - 1] + "\n",
+    ):
+        env_path.write_text(mutated, encoding="utf-8")
+        conflict = undo_run(data_root=data, memory_root=memory, run_id=result.run_id)
+        assert conflict["status"] == "conflict"
+        assert "environment.md" in conflict["summary"]
+        assert env_path.read_text(encoding="utf-8") == mutated
+        assert _run_record(data, result)["undone"] is False
 
-    # Restore post-dream content -> undo succeeds cleanly and preserves watermark!
-    env_path.write_text(mutated.replace("- 用户手写行\n", ""), encoding="utf-8")
+    # Other edits survive even when the post-dream file digest no longer matches.
+    env_path.write_text(post.replace("MacBook", "Mac Mini") + "- 用户手写行\n", encoding="utf-8")
     undone = undo_run(data_root=data, memory_root=memory, run_id=result.run_id)
     assert undone["status"] == "completed"
-    assert env_path.read_text(encoding="utf-8") == baseline_env
+    assert (
+        env_path.read_text(encoding="utf-8")
+        == baseline_env.replace("MacBook", "Mac Mini") + "- 用户手写行\n"
+    )
     assert read_state(data) == state_before_undo
     manifest = json.loads(
         (data / "dreams" / "landed-manifests" / f"undo-{result.run_id}.json").read_text(
@@ -938,6 +947,95 @@ def test_undo_general_run_reverts_changes_without_rolling_back_watermark_and_det
     # Second undo is rejected as conflict.
     again = undo_run(data_root=data, memory_root=memory, run_id=result.run_id)
     assert again["status"] == "conflict"
+
+
+def test_whole_undo_reverses_later_replacement_before_earlier_add(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    first = _one_session(tmp_path, "a", "甲" * 300)
+    second = _one_session(tmp_path, "b", "乙" * 300)
+    plan = _plan(data, memory, [_source(first), _source(second)], batch_chars=400)
+    env = memory / "environment.md"
+    before = env.read_bytes()
+    replace = {
+        **_handwritten_ops()[1],
+        "line": 5,
+        "old_text": "- 新设备 [2026-12-14]",
+        "new_text": "设备更新",
+        "refs": ["S2#1"],
+    }
+    result = _run(
+        plan,
+        _reply(["S1"], [_add("environment.md", "新设备", ["S1#1"])]),
+        _reply(["S2"], [replace]),
+    )
+    assert result.run_id
+    assert "设备更新" in env.read_text(encoding="utf-8")
+    assert (
+        undo_run(data_root=data, memory_root=memory, run_id=result.run_id)["status"] == "completed"
+    )
+    assert env.read_bytes() == before
+
+
+def test_whole_undo_rechecks_each_snapshot_after_manifest_and_rolls_back(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agentnave.general_dream as gd
+
+    result = _run(
+        _plan(data, memory, [_source(_one_session(tmp_path))]),
+        _reply(["S1"], _handwritten_ops()),
+    )
+    assert result.run_id
+    env, work = memory / "environment.md", memory / "work.md"
+    post_env, post_work = env.read_bytes(), work.read_bytes()
+    write_manifest = gd.write_landed_manifest
+    manifests: list[Path] = []
+
+    def edit_during_undo(*args: Any, **kwargs: Any) -> Path:
+        path = write_manifest(*args, **kwargs)
+        manifests.append(path)
+        if len(manifests) == 2:
+            assert env.read_bytes() != post_env
+            work.write_bytes(post_work + b"- concurrent edit\n")
+        return path
+
+    monkeypatch.setattr(gd, "write_landed_manifest", edit_during_undo)
+    assert (
+        undo_run(data_root=data, memory_root=memory, run_id=result.run_id)["status"] == "conflict"
+    )
+    assert env.read_bytes() == post_env
+    assert work.read_bytes() == post_work + b"- concurrent edit\n"
+    assert len(manifests) == 2 and not any(path.exists() for path in manifests)
+    assert _run_record(data, result)["undone"] is False
+
+
+def test_whole_undo_skips_already_reverted_page_and_keeps_crlf(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    env = memory / "environment.md"
+    env.write_bytes(env.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    before = env.read_bytes()
+    work = memory / "work.md"
+    result = _run(
+        _plan(data, memory, [_source(_one_session(tmp_path))]),
+        _reply(["S1"], [_add("work.md", "新工作", ["S1#1"]), _handwritten_ops()[1]]),
+    )
+    assert result.run_id
+    assert (
+        undo_run(data_root=data, memory_root=memory, run_id=result.run_id, applied_index=0)[
+            "status"
+        ]
+        == "completed"
+    )
+    work.unlink()
+    extra = "- 其他手写行\r\n".encode()
+    env.write_bytes(env.read_bytes().replace(b"---\r\n- ", b"---\r\n" + extra + b"- "))
+    assert (
+        undo_run(data_root=data, memory_root=memory, run_id=result.run_id)["status"] == "completed"
+    )
+    assert env.read_bytes() == before.replace(b"---\r\n- ", b"---\r\n" + extra + b"- ")
+    assert not work.exists()
 
 
 def test_split_on_demand_page_preserves_lines_and_supports_undo(
@@ -1003,7 +1101,14 @@ def test_split_on_demand_page_preserves_lines_and_supports_undo(
         "refs": ["S1#1"],
         "reason": "环境页超过 5000 字符，按平台拆出 macOS 子页",
     }
-    result = _run(plan, _reply(["用户整理环境子页"], [*bad_ops, good_split]))
+    work = memory / "work.md"
+    before_work = work.read_bytes()
+    result = _run(
+        plan,
+        _reply(["用户整理环境子页"], [*bad_ops, good_split, _add("work.md", "新工作", ["S1#1"])]),
+    )
+    after_work = work.read_bytes()
+    assert after_work != before_work
     assert result.status == "completed"
     assert result.run_id is not None
 
@@ -1053,11 +1158,30 @@ def test_split_on_demand_page_preserves_lines_and_supports_undo(
         _run_record(data, res2)["unapplied"][0]["reject_reason"] == "只允许拆分第一层非常驻按需页"
     )
 
+    for target, edited in (
+        (sub_path, sub_text.replace("description:", "other:")),
+        (sub_path, sub_text + "- 用户手写行\n"),
+        (env_path, new_env.replace("- macos.md", "- new.md")),
+        (env_path, "- 新行\n" + new_env),
+        (work, after_work.decode().replace("新工作", "用户改写")),
+    ):
+        original_bytes = target.read_bytes()
+        target.write_text(edited, encoding="utf-8")
+        snapshot = [p.read_bytes() for p in (env_path, sub_path, work)]
+        assert (
+            undo_run(data_root=data, memory_root=memory, run_id=result.run_id)["status"]
+            == "conflict"
+        )
+        assert [p.read_bytes() for p in (env_path, sub_path, work)] == snapshot
+        assert _run_record(data, result)["undone"] is False
+        target.write_bytes(original_bytes)
+
     # Undo restores environment.md and removes the created subpage.
     undone = undo_run(data_root=data, memory_root=memory, run_id=result.run_id)
     assert undone["status"] == "completed"
     assert env_path.read_text(encoding="utf-8") == initial_env
     assert not sub_path.exists()
+    assert work.read_bytes() == before_work
 
 
 def test_landed_manifest_written_before_memory_file(
@@ -1348,10 +1472,20 @@ def test_split_existing_subpage_dedup_undo_preserves_original_and_rejects_under_
     assert sub_path.read_text(encoding="utf-8").count(dup_line) == 1
     assert new_line in sub_path.read_text(encoding="utf-8")
 
+    post = sub_path.read_text(encoding="utf-8")
+    parent = (memory / "environment.md").read_bytes()
+    for edited in (post + new_line + "\n", post.replace(new_line, "- 用户改写")):
+        sub_path.write_text(edited, encoding="utf-8")
+        assert (
+            undo_run(data_root=data, memory_root=memory, run_id=res.run_id)["status"] == "conflict"
+        )
+        assert sub_path.read_text(encoding="utf-8") == edited
+        assert (memory / "environment.md").read_bytes() == parent
+    sub_path.write_text(post + "- 手写补充\n", encoding="utf-8")
     undone = undo_run(data_root=data, memory_root=memory, run_id=res.run_id)
     assert undone["status"] == "completed"
     # Pre-existing duplicate line inside macos.md MUST remain intact after undo!
-    assert sub_path.read_text(encoding="utf-8") == original_sub
+    assert sub_path.read_text(encoding="utf-8") == original_sub + "- 手写补充\n"
     assert dup_line in (memory / "environment.md").read_text(encoding="utf-8")
 
 
@@ -2281,3 +2415,171 @@ def test_same_root_rejects_symlinked_old_root_and_legacy_adopt_ignores_uppercase
     outcome = adopt_proposal(data_root=data, memory_root=root_b, run_id=run_id, proposal_index=0)
     assert outcome["status"] == "conflict"
     assert (root_b / "preferences.MD").read_bytes() == b"# legacy\n"
+
+
+def test_undo_run_rejects_other_memory_root_and_restores_legacy_ascending_retires(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    # V1: undo_run must reject records belonging to a different memory_root.
+    work = memory / "work.md"
+    work.write_bytes(b"---\ndescription: work\n---\n- A [2026-12-01]\n- B [2026-12-01]\n")
+    result = _run(
+        _plan(data, memory, [_source(_one_session(tmp_path))]),
+        _reply(
+            ["S1"],
+            [
+                {
+                    "action": "retire",
+                    "page": "work.md",
+                    "line": 4,
+                    "old_text": "- A [2026-12-01]",
+                    "refs": ["S1#1"],
+                    "reason": "过时",
+                }
+            ],
+        ),
+    )
+    assert result.run_id is not None
+    other = tmp_path / "other_undo_root"
+    other.mkdir()
+    (other / "work.md").write_bytes(b"---\ndescription: other\n---\n- X\n")
+    cross = undo_run(data_root=data, memory_root=other, run_id=result.run_id)
+    assert cross["status"] == "conflict"
+    assert b"- A [2026-12-01]" not in (other / "work.md").read_bytes()
+
+    # V3 / D3: legacy run record storing retire + replace + retire in ascending order
+    # must restore original line order A, B, C, D.
+    import hashlib
+
+    before_legacy = (
+        "---\ndescription: work\n---\n"
+        "- A [2026-12-01]\n- B [2026-12-01]\n- C [2026-12-01]\n- D [2026-12-01]\n"
+    )
+    after_legacy = "---\ndescription: work\n---\n- B2 [2026-12-14]\n- D [2026-12-01]\n"
+    work.write_bytes(after_legacy.encode("utf-8"))
+    legacy_id = "20261214T120000Z-legacyretire"
+    rec_path = data / "dreams" / "runs" / f"{legacy_id}.json"
+    rec_path.parent.mkdir(parents=True, exist_ok=True)
+    rec_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "run_id": legacy_id,
+                "scope": "general",
+                "bot": None,
+                "day": DAY,
+                "at": "2026-12-14T12:00:00Z",
+                "status": "completed",
+                "summary": "legacy retire",
+                "sources": [],
+                "digests": [],
+                "applied": [
+                    {
+                        "page": "work.md",
+                        "action": "retire",
+                        "old_text": "- A [2026-12-01]",
+                        "new_text": None,
+                        "prev_line": 4,
+                        "reason": "old",
+                        "refs": ["S1#1"],
+                        "stated": False,
+                    },
+                    {
+                        "page": "work.md",
+                        "action": "replace",
+                        "old_text": "- B [2026-12-01]",
+                        "new_text": "- B2 [2026-12-14]",
+                        "prev_line": 5,
+                        "reason": "update",
+                        "refs": ["S1#1"],
+                        "stated": False,
+                    },
+                    {
+                        "page": "work.md",
+                        "action": "retire",
+                        "old_text": "- C [2026-12-01]",
+                        "new_text": None,
+                        "prev_line": 6,
+                        "reason": "old",
+                        "refs": ["S1#1"],
+                        "stated": False,
+                    },
+                ],
+                "unapplied": [],
+                "files": [
+                    {
+                        "file": "work.md",
+                        "before": hashlib.sha256(before_legacy.encode("utf-8")).hexdigest(),
+                        "after": hashlib.sha256(after_legacy.encode("utf-8")).hexdigest(),
+                    }
+                ],
+                "undone": False,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    undone = undo_run(data_root=data, memory_root=memory, run_id=legacy_id)
+    assert undone["status"] == "completed"
+    assert work.read_text("utf-8").splitlines()[3:] == [
+        "- A [2026-12-01]",
+        "- B [2026-12-01]",
+        "- C [2026-12-01]",
+        "- D [2026-12-01]",
+    ]
+
+    # Multi-batch consecutive retires in a new run (`applied_ordered: True`) must replay in
+    # strict reverse order and restore A, B, C, D (not A, C, B, D).
+    multi_plan = _plan(
+        data,
+        memory,
+        [
+            _source(_one_session(tmp_path, name="mb1", text="批次1 " + "x" * 350)),
+            _source(_one_session(tmp_path, name="mb2", text="批次2 " + "y" * 350)),
+        ],
+        batch_chars=400,
+    )
+    assert len(multi_plan.batches) == 2
+    multi_res = _run(
+        multi_plan,
+        _reply(
+            ["S1"],
+            [
+                {
+                    "action": "retire",
+                    "page": "work.md",
+                    "line": 4,
+                    "old_text": "- A [2026-12-01]",
+                    "reason": "batch1",
+                    "refs": ["S1#1"],
+                }
+            ],
+        ),
+        _reply(
+            ["S2"],
+            [
+                {
+                    "action": "retire",
+                    "page": "work.md",
+                    "line": 5,
+                    "old_text": "- C [2026-12-01]",
+                    "reason": "batch2",
+                    "refs": ["S2#1"],
+                }
+            ],
+        ),
+    )
+    assert multi_res.status == "completed"
+    assert multi_res.run_id is not None
+    assert work.read_text("utf-8").splitlines()[3:] == [
+        "- B [2026-12-01]",
+        "- D [2026-12-01]",
+    ]
+    multi_undone = undo_run(data_root=data, memory_root=memory, run_id=multi_res.run_id)
+    assert multi_undone["status"] == "completed"
+    assert work.read_text("utf-8").splitlines()[3:] == [
+        "- A [2026-12-01]",
+        "- B [2026-12-01]",
+        "- C [2026-12-01]",
+        "- D [2026-12-01]",
+    ]

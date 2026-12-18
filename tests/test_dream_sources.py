@@ -320,6 +320,12 @@ def test_agn_db_exclusions_and_legacy_bot_rooms(tmp_path: Path) -> None:
     assert room_item["conversation_id"] == "room-active"
     assert room_item["table"] == "entries"
 
+    (root / "settings.json").write_text('{"memory":{"apps":{"bot-room":false}}}', encoding="utf-8")
+    remaining = ds._collect_dream_sources(
+        root, DAY, home=home, env={}, tz=TZ_PLUS8, platform="darwin"
+    )
+    assert [item["id"] for item in remaining] == ["claude:claude-user"]
+
 
 def test_codex_sources_and_unreadable_zst_provenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -560,6 +566,15 @@ def test_t3_and_antigravity_filtering(tmp_path: Path) -> None:
     assert by_id["antigravity:agy-user"]["provenance"] == "user"
     assert by_id["antigravity:agy-t3-unverified"]["provenance"] == "unknown"
 
+    (root / "settings.json").write_text('{"memory":{"apps":{"t3":false}}}', encoding="utf-8")
+    remaining = ds._collect_dream_sources(
+        root, DAY, home=home, env={}, tz=TZ_PLUS8, platform="darwin"
+    )
+    assert {item["id"] for item in remaining} == {
+        "antigravity:agy-user",
+        "antigravity:agy-t3-unverified",
+    }
+
 
 def test_other_clients_hermes_zcode_deepseek_grok(tmp_path: Path) -> None:
     root = tmp_path / "agn"
@@ -784,6 +799,99 @@ def _claude_event(role: str, text: str, ts: str, **extra: object) -> dict[str, o
         "message": {"role": role, "content": [{"type": "text", "text": text}]},
         **extra,
     }
+
+
+def test_collection_switches_and_explicit_exceptions(tmp_path: Path) -> None:
+    root, home = tmp_path / "agn", tmp_path / "home"
+    root.mkdir()
+    when = datetime(2026, 12, 14, 7, tzinfo=UTC)
+    event = _claude_event("user", "hi", when.isoformat())
+    _write_jsonl(home / ".claude/projects/p/main.jsonl", [event], mtime_dt=when)
+    named = home / ".claude-work"
+    (root / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "c1",
+                        "provider": "claude",
+                        "label": "Work",
+                        "dir": str(named),
+                        "managed": True,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    _write_jsonl(named / "projects/p/account.jsonl", [event], mtime_dt=when)
+    _write_jsonl(
+        home / ".claude/projects/p/desktop.jsonl",
+        [{**event, "entrypoint": "claude-desktop"}],
+        mtime_dt=when,
+    )
+    _write_jsonl(
+        home / ".pi/agent/sessions/p/pi.jsonl", [{**event, "type": "message"}], mtime_dt=when
+    )
+    _write_jsonl(
+        home / ".grok/sessions/w/g/chat_history.jsonl",
+        [{"type": "user", "prompt_index": 0, "content": [{"type": "text", "text": "hi"}]}],
+        mtime_dt=when,
+    )
+    for folder in (".codex", ".codex-work"):
+        _write_jsonl(
+            home / folder / "sessions/2026/12/14/rollout-test.jsonl",
+            [
+                {"type": "session_meta", "payload": {"id": folder, "source": "cli"}},
+                {
+                    "type": "event_msg",
+                    "timestamp": when.isoformat(),
+                    "payload": {"type": "user_message", "message": "hi"},
+                },
+            ],
+            mtime_dt=when,
+        )
+
+    def ids() -> set[str]:
+        return {
+            str(item["id"])
+            for item in ds._collect_dream_sources(root, DAY, home=home, env={}, tz=UTC)
+        }
+
+    all_ids = {
+        "claude:main",
+        "claude:account",
+        "claude-desktop:desktop",
+        "pi:pi",
+        "grok:g",
+        "codex:.codex",
+        "codex:.codex-work",
+    }
+    assert ids() == all_ids
+    settings = root / "settings.json"
+    settings.write_text('{"version":1,"memory":{}}', encoding="utf-8")
+    assert ids() == all_ids
+    settings.write_text(
+        '{"version":1,"memory":{"apps":{"claude@c1":false,"claude-desktop":false,"codex@.codex-work":false}}}',
+        encoding="utf-8",
+    )
+    assert ids() == all_ids - {"claude:account", "claude-desktop:desktop", "codex:.codex-work"}
+    settings.write_text(
+        '{"version":1,"memory":{"apps":{"claude":false,"codex":false,"pi":false,"grok":false}}}',
+        encoding="utf-8",
+    )
+    assert ids() == set()
+    schedule = root / "dream-schedule.json"
+    for raw in ("{", '{"collect_disabled_apps":"pi"}', '{"collect_disabled_apps":["pi",false]}'):
+        schedule.write_text(raw, encoding="utf-8")
+        assert ids() == set()
+    schedule.write_text('{"collect_disabled_apps":["pi","grok"]}', encoding="utf-8")
+    assert ids() == {"pi:pi", "grok:g"}
+    schedule.write_text(
+        '{"collect_disabled_apps":["claude","codex","pi","grok"]}', encoding="utf-8"
+    )
+    assert ids() == all_ids
 
 
 def _claude_source(path: Path, **extra: object) -> dict[str, object]:
@@ -1842,3 +1950,121 @@ def test_tray_wakeups_desktop_handoffs_orca_briefs_and_shell_echoes_are_not_user
     ):
         kind, kept = classify_user_text(text)
         assert kind == "relay" and kept.endswith(text)
+
+
+def test_corrupted_settings_fails_closed_and_row_exceptions_and_t3_agy_switch(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    root = tmp_path / "data"
+    root.mkdir(parents=True)
+
+    # V4: truncated or structurally malformed settings.json must fail closed.
+    claude_path = home / ".claude" / "projects" / "demo" / "s1.jsonl"
+    _write_jsonl(claude_path, [_claude_event("user", "hi", "2026-12-14T02:00:00Z")])
+    for broken_raw in (
+        '{"memory":{"apps":{"claude":false}',
+        '{"memory":{"apps":null}}',
+        '{"memory":{"apps":{"claude":"false"}}}',
+    ):
+        (root / "settings.json").write_text(broken_raw, encoding="utf-8")
+        assert ds._collect_dream_sources(root, DAY, home=home, env={}, tz=UTC) == []
+
+    # V5 + D1: malformed codex key with NUL never crashes, and row-level exception works
+    # even when switches and exceptions use different path spellings for the same dir.
+    codex_work = home / ".codex-work"
+    _write_jsonl(
+        codex_work / "sessions" / "2026" / "12" / "14" / "rollout-w.jsonl",
+        [
+            {"type": "session_meta", "payload": {"id": "w1", "cwd": "/repo"}},
+            {
+                "type": "event_msg",
+                "timestamp": "2026-12-14T02:00:00Z",
+                "payload": {"type": "user_message", "message": "work msg"},
+            },
+        ],
+    )
+    t3_acp = (
+        home
+        / ".t3"
+        / "userdata"
+        / "providers"
+        / "antigravity"
+        / "ac0a3dfd6dddb209"
+        / "antigravity-acp"
+    )
+    _write_jsonl(
+        t3_acp / "brain" / "conv-1" / ".system_generated" / "logs" / "transcript_full.jsonl",
+        [{"type": "USER_INPUT", "content": "agy msg", "timestamp": "2026-12-14T02:00:00Z"}],
+    )
+    # Positive check: with antigravity enabled, T3 Antigravity session is actually collected.
+    (root / "settings.json").write_text(json.dumps({"memory": {"apps": {}}}), encoding="utf-8")
+    enabled_ids = {
+        str(item["id"]) for item in ds._collect_dream_sources(root, DAY, home=home, env={}, tz=UTC)
+    }
+    assert "antigravity:conv-1" in enabled_ids
+
+    # D2: antigravity@t3-ac0a3dfd disabled blocks T3-isolated Antigravity brain even without
+    # an "antigravity" key and even when ANTIGRAVITY_APP_DATA_DIR points to the same T3 dir.
+    (root / "settings.json").write_text(
+        json.dumps(
+            {
+                "memory": {
+                    "apps": {
+                        "claude": False,
+                        "codex": False,
+                        "codex@.codex-work": False,
+                        "codex@a\x00b": False,
+                        "antigravity@t3-ac0a3dfd": False,
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "dream-schedule.json").write_text(
+        json.dumps({"collect_disabled_apps": ["codex@~/.codex-work"]}),
+        encoding="utf-8",
+    )
+    items = ds._collect_dream_sources(
+        root,
+        DAY,
+        home=home,
+        env={"CODEX_HOME": str(codex_work), "ANTIGRAVITY_APP_DATA_DIR": str(t3_acp)},
+        tz=UTC,
+    )
+    ids = {str(item["id"]) for item in items}
+    assert "codex:w1" in ids
+    assert "claude:s1" not in ids
+    assert "antigravity:conv-1" not in ids
+
+    # Symlinked T3 brain dir pointing outside T3 root must keep its T3 profile slug.
+    ext_brain = tmp_path / "external_agy_brain"
+    _write_jsonl(
+        ext_brain / "conv-sym" / ".system_generated" / "logs" / "transcript_full.jsonl",
+        [{"type": "USER_INPUT", "content": "sym msg", "timestamp": "2026-12-14T02:00:00Z"}],
+    )
+    t3_sym_acp = (
+        home
+        / ".t3"
+        / "userdata"
+        / "providers"
+        / "antigravity"
+        / "bb11223344556677"
+        / "antigravity-acp"
+    )
+    t3_sym_acp.mkdir(parents=True)
+    try:
+        (t3_sym_acp / "brain").symlink_to(ext_brain, target_is_directory=True)
+    except OSError:
+        pass
+    else:
+        (root / "settings.json").write_text(
+            json.dumps({"memory": {"apps": {"antigravity@t3-bb112233": False}}}),
+            encoding="utf-8",
+        )
+        sym_ids = {
+            str(item["id"])
+            for item in ds._collect_dream_sources(root, DAY, home=home, env={}, tz=UTC)
+        }
+        assert "antigravity:conv-sym" not in sym_ids
