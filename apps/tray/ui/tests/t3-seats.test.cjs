@@ -1353,6 +1353,15 @@ const findIn = (node, key) => {
   }
   return null;
 };
+const findClass = (node, name) => {
+  if (!node || typeof node !== "object") return null;
+  if (String(node.className || "").split(" ").includes(name)) return node;
+  for (const child of [node.children].flat(Infinity)) {
+    const found = findClass(child, name);
+    if (found) return found;
+  }
+  return null;
+};
 const collectText = (node) => (!node || typeof node !== "object" ? (typeof node === "string" ? [node] : [])
   : [node.children].flat(Infinity).flatMap(collectText));
 
@@ -1368,11 +1377,17 @@ const WEIGHTED_T3 = {
   }],
 };
 
-async function weightedHarness(random) {
+async function weightedHarness(random, english = false) {
   const h = makeHarness({
     t3State: { document: structuredClone(WEIGHTED_T3), error: null, t3: SAMPLE_T3 },
     decisionState: { document: { version: 1, random_candidates: random, seats: [] }, error: null, key_set: false, key_error: null },
   });
+  if (english) {
+    h.run("AN.L = (_zh, enText) => enText;");
+    for (const file of ["seat-rows.js", "t3-seats.js"]) {
+      h.run(readFileSync(`${__dirname}/../${file}`, "utf8"));
+    }
+  }
   await h.run("window.AgentNaveSeats.load()");
   await h.t3((t) => t.load());
   h.find("t3/worker/toggle")?.listeners.click?.();
@@ -1382,16 +1397,20 @@ async function weightedHarness(random) {
 test("T3 task seats show every candidate's weight with its chance while random is on, refreshed as it changes", async () => {
   const h = await weightedHarness(true);
   assert.equal(selectedOption(h.find("t3/worker/easy/c0/weight")), "3");
-  assert.equal(textOf(h.find("t3/worker/easy/c0/share")), "75%");
-  assert.equal(textOf(h.find("t3/worker/easy/c1/share")), "25%");
+  assert.equal(textOf(h.find("t3/worker/easy/c0/share")), "抽中 75%");
+  assert.equal(textOf(h.find("t3/worker/easy/c1/share")), "抽中 25%");
+  // The weight picker carries a visible label; screen readers keep the select's own name.
+  const label = findClass(h.section(), "seat-weight-label");
+  assert.equal(textOf(label), "权重");
+  assert.equal(label.attrs["aria-hidden"], "true");
   assert.ok(collectText(h.section()).includes("候选 2"));
   assert.ok(!collectText(h.section()).includes("备选 1"));
   assert.ok(collectText(h.section()).includes("添加候选"));
   assert.equal(h.t3((t) => t.changed()), false);
 
   h.find("t3/worker/easy/c1/weight").listeners.change({ target: { value: "3" } });
-  assert.equal(textOf(h.find("t3/worker/easy/c0/share")), "50%");
-  assert.equal(textOf(h.find("t3/worker/easy/c1/share")), "50%");
+  assert.equal(textOf(h.find("t3/worker/easy/c0/share")), "抽中 50%");
+  assert.equal(textOf(h.find("t3/worker/easy/c1/share")), "抽中 50%");
   assert.equal(h.doc().seats[0].candidates[1].weight, 3);
   assert.equal(h.t3((t) => t.changed()), true);
   // Back to 1, the weight leaves the file again and the page is clean.
@@ -1409,6 +1428,14 @@ test("T3 task seats show every candidate's weight with its chance while random i
   assert.equal(h.find("t3/review/review-main/c0/weight"), null);
 });
 
+test("T3 weights read as a labelled weight and a chance in English too", async () => {
+  const h = await weightedHarness(true, true);
+  assert.equal(textOf(findClass(h.section(), "seat-weight-label")), "Weight");
+  assert.equal(selectedOption(h.find("t3/worker/easy/c0/weight")), "3");
+  assert.equal(textOf(h.find("t3/worker/easy/c0/share")), "75% chance");
+  assert.equal(textOf(h.find("t3/worker/easy/c1/share")), "25% chance");
+});
+
 test("T3 weights hide with random off or one candidate left, keep their value, and come back", async () => {
   const h = await weightedHarness(false);
   assert.equal(h.find("t3/worker/easy/c0/weight"), null);
@@ -1418,7 +1445,7 @@ test("T3 weights hide with random off or one candidate left, keep their value, a
   assert.equal(h.t3((t) => t.changed()), false);
 
   h.run("window.AgentNaveSeats.setRandomCandidates(true)");
-  assert.equal(textOf(h.find("t3/worker/easy/c0/share")), "75%");
+  assert.equal(textOf(h.find("t3/worker/easy/c0/share")), "抽中 75%");
   // One candidate left: nothing to draw between, so no weight, but the saved one stays.
   h.find("t3/worker/easy/c1/remove").listeners.click();
   assert.equal(h.find("t3/worker/easy/c0/weight"), null);
@@ -1427,8 +1454,8 @@ test("T3 weights hide with random off or one candidate left, keep their value, a
   h.find("t3/worker/easy/add").listeners.click();
   assert.equal(h.find("t3/worker/easy/c0/weight"), null);
   h.find("t3/worker/easy/c1/instance").listeners.change({ target: { value: "grok" } });
-  assert.equal(textOf(h.find("t3/worker/easy/c0/share")), "75%");
-  assert.equal(textOf(h.find("t3/worker/easy/c1/share")), "25%");
+  assert.equal(textOf(h.find("t3/worker/easy/c0/share")), "抽中 75%");
+  assert.equal(textOf(h.find("t3/worker/easy/c1/share")), "抽中 25%");
 });
 
 test("T3 image seats never show a weight", async () => {
@@ -1469,14 +1496,14 @@ test("AgentNave custom seats show weights and chances while random is on and kee
   findIn(section(), `seats/${cid}/toggle`).listeners.click();
   const key = `seats/${cid}/easy`;
   assert.equal(selectedOption(findIn(section(), `${key}/weight`)), "4");
-  assert.equal(textOf(findIn(section(), `${key}/share`)), "80%");
-  assert.equal(textOf(findIn(section(), `${key}/fb0/share`)), "20%");
+  assert.equal(textOf(findIn(section(), `${key}/share`)), "抽中 80%");
+  assert.equal(textOf(findIn(section(), `${key}/fb0/share`)), "抽中 20%");
   assert.ok(collectText(section()).includes("候选 2"));
   assert.equal(h.run("window.AgentNaveSeats.changed()"), false);
 
   findIn(section(), `${key}/fb0/weight`).listeners.change({ target: { value: "6" } });
-  assert.equal(textOf(findIn(section(), `${key}/share`)), "40%");
-  assert.equal(textOf(findIn(section(), `${key}/fb0/share`)), "60%");
+  assert.equal(textOf(findIn(section(), `${key}/share`)), "抽中 40%");
+  assert.equal(textOf(findIn(section(), `${key}/fb0/share`)), "抽中 60%");
   const doc = () => JSON.parse(h.run("JSON.stringify(window.AgentNaveSeats.document())"));
   assert.deepEqual(doc().seats[0].fallbacks, [{ provider: "codex", model: "gpt-6.2-sol", weight: 6 }]);
   assert.equal(h.run("window.AgentNaveSeats.changed()"), true);
@@ -1491,7 +1518,7 @@ test("AgentNave custom seats show weights and chances while random is on and kee
   assert.ok(collectText(section()).includes("备选 1"));
   assert.equal(doc().seats[0].weight, 4);
   h.run("window.AgentNaveSeats.setRandomCandidates(true)");
-  assert.equal(textOf(findIn(section(), `${key}/share`)), "80%");
+  assert.equal(textOf(findIn(section(), `${key}/share`)), "抽中 80%");
 
   // The image seat and review slots never draw by weight.
   const imageModel = (k, name, pick, set) => h.run("AN.settings.seatBlock")(h.run('AN.settings.el("div", { className: "s-row" }, AN.settings.el("div", { className: "s-seat" }))'), k, name, pick, set);
@@ -1518,10 +1545,10 @@ test("AgentNave group seats draw by weight too, while review and meeting seats n
   h.run('viewMode("split")');
   const roles = () => h.run('$("orchestration-roles")');
   findIn(roles(), "explorer/toggle").listeners.click();
-  assert.equal(textOf(findIn(roles(), "explorer/easy/share")), "10%");
-  assert.equal(textOf(findIn(roles(), "explorer/easy/fb0/share")), "90%");
+  assert.equal(textOf(findIn(roles(), "explorer/easy/share")), "抽中 10%");
+  assert.equal(textOf(findIn(roles(), "explorer/easy/fb0/share")), "抽中 90%");
   findIn(roles(), "explorer/easy/weight").listeners.change({ target: { value: "9" } });
-  assert.equal(textOf(findIn(roles(), "explorer/easy/share")), "50%");
+  assert.equal(textOf(findIn(roles(), "explorer/easy/share")), "抽中 50%");
   const doc = () => JSON.parse(h.run("JSON.stringify(window.AgentNaveSeats.document())"));
   assert.equal(doc().seats[0].weight, 9);
   assert.equal(doc().seats[0].fallbacks[0].weight, 9);

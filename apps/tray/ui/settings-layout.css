@@ -75,11 +75,13 @@ label.s-label { cursor: pointer; }
 .settings-page .s-seat > button { width: 100%; min-width: 0; padding: 0 8px; }
 .s-row :is(select, .voice-select, input[type="text"], input[type="url"], input[type="password"], input:not([type])) { width: 100%; max-width: var(--control-max); }
 .s-row .s-seat > select { width: 100%; min-width: 0; max-width: none; }
-/* A candidate's weight and its chance sit in a last column of their own. */
-.s-seat:has(> .seat-weight) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) 96px 92px 92px; }
+/* A candidate's labelled weight and its chance sit in a last column of their own; the chance fills
+   the rest of it, right-aligned, so rows line up in both languages. */
+.s-seat:has(> .seat-weight) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) 96px 92px 190px; }
 .s-seat > .seat-weight { grid-column: 5; display: flex; align-items: center; gap: 6px; min-width: 0; }
-.s-row .s-seat > .seat-weight > select { width: 52px; min-width: 0; }
-.seat-share { min-width: 34px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.s-row .s-seat > .seat-weight > select { flex: none; width: 58px; min-width: 0; }
+.seat-weight-label { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.seat-share { flex: 1 0 auto; min-width: 56px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .s-seat-readonly { min-width: 0; padding: 0 4px; font-size: 13px; line-height: var(--control-height); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .s-row[data-fallback="true"] { min-height: 44px; padding-top: 2px; padding-bottom: 10px; border-top: 0; }
 .s-row[data-fallback="true"] > .s-label { padding-left: 32px; font-size: 13px; color: var(--muted); }
@@ -253,6 +255,12 @@ label.s-label { cursor: pointer; }
 @media (max-width: 1020px) {
   .s-seat:has(> .ds-remove) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .s-seat:has(> .ds-remove) > :is(.ds-remove, .t3-seat-action) { grid-column: auto; }
+}
+/* The labelled weight column is wider, so its rows fold earlier to keep the model picker usable. */
+@media (max-width: 1200px) {
+  .s-seat:has(> .seat-weight) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .s-seat:has(> .seat-weight) > :is(.t3-seat-action, .seat-weight) { grid-column: auto; }
+  .seat-share { flex: none; text-align: left; }
 }
 @media (max-width: 980px) {
   .s-seat, .s-seat:has(> .seat-weight) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
