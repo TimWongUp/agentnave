@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -5234,7 +5234,7 @@ async def test_full_accounts_send_new_threads_to_the_next_seat_choice(
     def first_candidate(_count: int) -> int:
         return 0
 
-    monkeypatch.setattr(seat_fallbacks, "choose_index", first_candidate)
+    monkeypatch.setattr(seat_fallbacks, "draw_below", first_candidate)
     task = {"prompt": "sleep", "cwd": str(tmp_path), "seat": "a", "manager_session_id": "boss-1"}
 
     async def listed(client: Client) -> dict[str, object]:
@@ -6079,7 +6079,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     root.mkdir(parents=True, exist_ok=True)
     _write_decision_key()
-    draws = iter([1, 0, 1])
+    draws = iter([1, 0, 2])
 
     def pick_from_draws(_count: int) -> int:
         return next(draws)
@@ -6090,7 +6090,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
     def forbid_random(_count: int) -> int:
         raise AssertionError("must not randomize")
 
-    monkeypatch.setattr(seat_fallbacks, "choose_index", pick_from_draws)
+    monkeypatch.setattr(seat_fallbacks, "draw_below", pick_from_draws)
 
     task_seat = _own_seat(
         "write-mix",
@@ -6247,7 +6247,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         decision.answers = [
             ChoiceAnswer("custom:role write-mix", {"custom:role write-mix": 0.9}, confidence=0.9)
         ]
-        monkeypatch.setattr(seat_fallbacks, "choose_index", pick_from_draws)
+        monkeypatch.setattr(seat_fallbacks, "draw_below", pick_from_draws)
         batch = _payload(
             (
                 await client.call_tool(
@@ -6287,7 +6287,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
 
         # Drawing the native candidate (usable index 2 -> position 3: codex-native) updates
         # recommendation.native/model/effort to match the not_started native receipt.
-        monkeypatch.setattr(seat_fallbacks, "choose_index", pick_two)
+        monkeypatch.setattr(seat_fallbacks, "draw_below", pick_two)
         native_draw = _payload(
             (
                 await client.call_tool(
@@ -6312,7 +6312,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         assert rec["effort"] == "medium"
 
         # Review seats and image seats stay ordered even while random_candidates is true.
-        monkeypatch.setattr(seat_fallbacks, "choose_index", forbid_random)
+        monkeypatch.setattr(seat_fallbacks, "draw_below", forbid_random)
         reviewed = await _start_and_wait(client, cwd=str(tmp_path), role="correctness-reviewer")
         assert reviewed["model"] == "rev-first" and "seat_fallback" not in reviewed
         drawn = await _start_and_wait(client, cwd=str(tmp_path), seat="image-generator")
@@ -6399,7 +6399,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
 
 
 @pytest.mark.asyncio
-async def test_decision_random_candidates_avoids_in_use_and_keeps_resume(
+async def test_decision_random_candidates_draw_by_weight_each_time_and_keep_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
     from agentnave import seat_fallbacks
@@ -6417,38 +6417,25 @@ async def test_decision_random_candidates_avoids_in_use_and_keeps_resume(
         "read-mix",
         "claude",
         "read",
+        weight=3,
         fallbacks=[
             {"provider": "claude", "model": "alt-1"},
-            {"provider": "claude", "model": "alt-2"},
+            {"provider": "claude", "model": "alt-2", "weight": 6},
         ],
     )
-    read_other = _own_seat("read-other", "claude", "read", difficulty="hard")
-    read_other["model"] = "model-read-mix"
-    _write_own_seats([read_mix, read_other], random_candidates=True)
-    draw_index = 0
+    _write_own_seats([read_mix], random_candidates=True)
+    roll = 0
+    totals: list[int] = []
 
-    def pick_draw_index(_count: int) -> int:
-        return draw_index
+    def fixed_roll(total: int) -> int:
+        totals.append(total)
+        return roll
 
-    monkeypatch.setattr(seat_fallbacks, "choose_index", pick_draw_index)
+    monkeypatch.setattr(seat_fallbacks, "draw_below", fixed_roll)
 
     async with Client(mcp) as client:
-        # Running the same model under another seat does not mark it in use for read-mix.
-        other_running = _payload(
-            (
-                await client.call_tool(
-                    "start_agent",
-                    {
-                        "tasks": [{"seat": "read-other", "prompt": "sleep"}],
-                        "cwd": str(tmp_path),
-                        "manager_session_id": "boss-1",
-                    },
-                )
-            ).structured_content
-        )
-
-        # start_agent with the same seat sequentially registers each started task as in use,
-        # spreading the batch across distinct models even when choose_index always returns 0.
+        # Every draw stands alone: a batch may send each task to the same candidate, as nothing
+        # running is avoided.
         decision.answers = [
             ChoiceAnswer("custom:role read-mix", {"custom:role read-mix": 0.9}, confidence=0.9)
         ] * 3
@@ -6459,21 +6446,19 @@ async def test_decision_random_candidates_avoids_in_use_and_keeps_resume(
                     {
                         "cwd": str(tmp_path),
                         "manager_session_id": "boss-1",
-                        "tasks": [
-                            {"access": "read", "prompt": "sleep"},
-                            {"access": "read", "prompt": "sleep"},
-                            {"access": "read", "prompt": "sleep"},
-                        ],
+                        "tasks": [{"access": "read", "prompt": "sleep"}] * 3,
                     },
                 )
             ).structured_content
         )
         batch_results = [_payload(item) for item in cast(list[object], batch["results"])]
-        assert [item["model"] for item in batch_results] == ["model-read-mix", "alt-1", "alt-2"]
+        assert [item["model"] for item in batch_results] == ["model-read-mix"] * 3
+        assert totals == [10] * 3
         assert all(_payload(item["seat_fallback"])["random"] is True for item in batch_results)
 
-        # When every usable candidate is running in read-mix, selection falls back to all usable.
-        draw_index = 1
+        # The roll falls into the candidates' weights in their configured order: 0–2 is the
+        # first, 3 the second, 4–9 the third.
+        roll = 3
         fourth = await _start_and_wait(
             client,
             cwd=str(tmp_path),
@@ -6482,6 +6467,7 @@ async def test_decision_random_candidates_avoids_in_use_and_keeps_resume(
             manager_session_id="boss-1",
         )
         assert fourth["model"] == "alt-1"
+        # The receipt shows that a draw happened, never the weights or shares behind it.
         assert _payload(fourth["seat_fallback"]) == {
             "position": 1,
             "skipped": [],
@@ -6489,7 +6475,9 @@ async def test_decision_random_candidates_avoids_in_use_and_keeps_resume(
             "note": seat_fallbacks.RANDOM_CANDIDATE_NOTE,
         }
 
-        # Resuming an existing thread still keeps its historical model even while alt-1 is in use.
+        # Resuming an existing thread keeps its model and never draws again.
+        roll = 9
+        drawn = len(totals)
         resumed = await _start_and_wait(
             client,
             session_id="session-e2e",
@@ -6497,86 +6485,66 @@ async def test_decision_random_candidates_avoids_in_use_and_keeps_resume(
             manager_session_id="boss-1",
         )
         assert resumed["model"] == "alt-1" and "seat_fallback" not in resumed
+        assert len(totals) == drawn
 
-        for item in (other_running, *batch_results):
+        for item in batch_results:
             await client.call_tool("cancel", {"id": item["invocation_id"]})
 
 
 @pytest.mark.asyncio
-async def test_decision_random_candidates_reserves_during_concurrent_isolation_and_releases_on_fail(
+async def test_a_weighted_draw_never_passes_a_full_account_and_draws_again_on_a_race(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
-    from agentnave import seat_fallbacks
+    """With a one-slot limit the file lock, not any memory of running tasks, keeps the limit: a
+    full candidate is left out of the draw, and one that fills between the snapshot and its slot
+    sends the thread to draw again among the rest of the seat."""
+    from agentnave import account_limits, seat_fallbacks
 
+    _ = decision
     _install_fake_claude(tmp_path, monkeypatch)
-
-    def installed_claude(adapter: AdapterHooks) -> bool:
-        return adapter.name == "claude"
-
-    monkeypatch.setattr(AdapterHooks, "is_installed", installed_claude)
-    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
-    root.mkdir(parents=True, exist_ok=True)
+    _two_claude_accounts(tmp_path)
     _write_decision_key()
-    write_mix = _own_seat(
-        "write-mix",
+    _write_account_limits(claude=1)
+    seat = _own_seat(
+        "a",
         "claude",
-        "write",
-        fallbacks=[
-            {"provider": "claude", "model": "alt-1"},
-            {"provider": "claude", "model": "alt-2"},
-        ],
+        "read",
+        account="work",
+        weight=9,
+        fallbacks=[{"provider": "claude", "model": "spare-model", "account": "spare"}],
     )
-    _write_own_seats([write_mix], random_candidates=True)
+    _write_own_seats([seat], random_candidates=True)
+    totals: list[int] = []
 
-    def pick_zero(_count: int) -> int:
+    def heaviest_first(total: int) -> int:
+        totals.append(total)
         return 0
 
-    monkeypatch.setattr(seat_fallbacks, "choose_index", pick_zero)
-    repo = _light_repo(tmp_path / "repo")
-    plain = tmp_path / "plain"
-    plain.mkdir()
+    monkeypatch.setattr(seat_fallbacks, "draw_below", heaviest_first)
+    task = {"prompt": "ok", "cwd": str(tmp_path), "seat": "a", "manager_session_id": "boss-1"}
+    held = account_limits.acquire_slot("claude", "work")
+    try:
+        async with Client(mcp) as client:
+            # The snapshot already sees `work` full: one candidate is left and nothing is drawn.
+            first = await _start_and_wait(client, **task)
+            assert first["account"] == "spare" and totals == []
+            assert "random" not in _payload(first["seat_fallback"])
 
-    async with Client(mcp) as client:
-        # Startup failure during async isolation setup must release the reservation so the next
-        # draw can still pick position 0.
-        failed = await client.call_tool(
-            "start_agent",
-            {
-                "tasks": [{"seat": "write-mix", "prompt": "ok", "isolation": {}}],
-                "cwd": str(plain),
-                "manager_session_id": "boss-1",
-            },
-        )
-        assert failed.is_error
+            # The snapshot misses the full slot: the draw takes `work`, its slot refuses, and
+            # the seat chooses again from a fresh snapshot.
+            real_full = account_limits.full_accounts
 
-        # Two concurrent start_agent calls overlapping on isolation setup reserve their picks
-        # immediately, so they receive distinct models even when choose_index always returns 0.
-        first_call, second_call = await asyncio.gather(
-            client.call_tool(
-                "start_agent",
-                {
-                    "tasks": [{"seat": "write-mix", "prompt": "sleep", "isolation": {}}],
-                    "cwd": str(repo),
-                    "manager_session_id": "boss-1",
-                },
-            ),
-            client.call_tool(
-                "start_agent",
-                {
-                    "tasks": [{"seat": "write-mix", "prompt": "sleep", "isolation": {}}],
-                    "cwd": str(repo),
-                    "manager_session_id": "boss-1",
-                },
-            ),
-        )
-        assert not first_call.is_error, first_call.content
-        assert not second_call.is_error, second_call.content
-        first = _payload(first_call.structured_content)
-        second = _payload(second_call.structured_content)
-        assert {first["model"], second["model"]} == {"model-write-mix", "alt-1"}
+            def racing_full(
+                candidates: Iterable[tuple[str, str | None]],
+            ) -> dict[tuple[str, str | None], int]:
+                return {} if not totals else real_full(candidates)
 
-        for item in (first, second):
-            await client.call_tool("cancel", {"id": item["invocation_id"]})
+            monkeypatch.setattr(account_limits, "full_accounts", racing_full)
+            second = await _start_and_wait(client, **task)
+            assert second["account"] == "spare" and second["model"] == "spare-model"
+            assert totals == [10]
+    finally:
+        held.release()
 
 
 def test_mcp_instructions_name_the_native_chat_id_once() -> None:
@@ -6965,8 +6933,6 @@ async def test_t3_image_seat_keeps_its_saved_order_and_carries_the_image_brief(
     (tmp_path / "seats.json").write_text(
         '{"version":1,"picker":"decision","random_candidates":true}'
     )
-    import random
-    from collections.abc import MutableSequence
 
     from agentnave.t3_cache import InstanceAvailability
     from agentnave.t3_recommend import (
@@ -7008,14 +6974,12 @@ async def test_t3_image_seat_keeps_its_saved_order_and_carries_the_image_brief(
         }
     )
 
-    class CountingRng(random.Random):
-        calls = 0
+    draws: list[int] = []
 
-        def shuffle(self, x: MutableSequence[Any]) -> None:
-            # Keeps the order, so only a first slot the image seat reserved could move the coder's.
-            CountingRng.calls += 1
+    def first_by_weight(total: int) -> int:
+        draws.append(total)
+        return 0
 
-    rng = CountingRng()
     payload = await recommend_t3_seats(
         [
             T3RecommendTask(task="draw a cat", access="write", seat="art"),
@@ -7023,13 +6987,13 @@ async def test_t3_image_seat_keeps_its_saved_order_and_carries_the_image_brief(
         ],
         doc,
         probe_instance=lambda instance, model: InstanceAvailability(available=True),
-        rng=rng,
+        randrange=first_by_weight,
     )
     results = cast(list[dict[str, Any]], cast(dict[str, Any], payload)["results"])
     art, code = results
     assert [item["target"]["model"] for item in art["candidates"]] == ["m-a", "m-b"]
     assert [item["target"]["model"] for item in code["candidates"]] == ["m-a", "m-b"]
-    assert rng.calls == 1, "only the ordinary seat takes part in shuffling"
+    assert draws == [2], "only the ordinary seat is drawn"
     assert art["brief_suffix"] == f"{T3_CHILD_IDENTITY_SUFFIX} {T3_IMAGE_BRIEF_SUFFIX}"
     assert code["brief_suffix"] == T3_CHILD_IDENTITY_SUFFIX
 
@@ -7038,12 +7002,12 @@ async def test_t3_image_seat_keeps_its_saved_order_and_carries_the_image_brief(
         [T3RecommendTask(task="draw a cat", access="write")],
         doc.model_copy(update={"seats": doc.seats[:1]}),
         probe_instance=lambda instance, model: InstanceAvailability(available=True),
-        rng=rng,
+        randrange=first_by_weight,
     )
     alone = cast(list[dict[str, Any]], cast(dict[str, Any], only)["results"])[0]
     assert [item["target"]["model"] for item in alone["candidates"]] == ["m-a", "m-b"]
     assert alone["brief_suffix"] == f"{T3_CHILD_IDENTITY_SUFFIX} {T3_IMAGE_BRIEF_SUFFIX}"
-    assert rng.calls == 1
+    assert draws == [2]
 
 
 def test_legacy_t3_boss_choices_can_still_be_read() -> None:
@@ -7105,11 +7069,10 @@ async def test_non_t3_connection_tools_and_schemas_are_unchanged_with_t3_seats_f
 async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
-    import random
     import uuid
     from datetime import UTC, datetime, timedelta
 
-    from agentnave import t3, t3_recommend
+    from agentnave import seat_fallbacks, t3, t3_recommend
     from agentnave.core import READ_ONLY_INSTRUCTIONS
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "agentnave"))
@@ -7599,11 +7562,11 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
             == "inst-ok-1"
         )
 
-        # 9. random_candidates=True shuffles task seats and avoids repeating first-slot
-        # (instance, model); review roles keep their saved order.
+        # 9. random_candidates=True draws a task seat's whole order by weight, each item on its
+        # own, so two items may both lead with the same candidate; review roles keep their order.
         two_usable: list[dict[str, Any]] = [
             {"instance": "inst-ok-1", "model": "claude-opus", "options": []},
-            {"instance": "inst-ok-2", "model": "gpt-6", "options": []},
+            {"instance": "inst-ok-2", "model": "gpt-6", "options": [], "weight": 3},
         ]
         task_seats = cast(list[dict[str, Any]], seats_doc["seats"])
         random_doc: dict[str, Any] = {
@@ -7618,14 +7581,14 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
             '{"version":1,"picker":"boss","random_candidates":true}'
         )
         _write_t3_seats(random_doc)
+        rolls = [0, 0, 1]
+        totals: list[int] = []
 
-        class KeepOrder(random.Random):
-            """A shuffle that keeps the saved order, so only first-slot dedup can move a pick."""
+        def next_roll(total: int) -> int:
+            totals.append(total)
+            return rolls.pop(0)
 
-            def shuffle(self, x: Any) -> None:
-                pass
-
-        monkeypatch.setattr(t3_recommend, "new_rng", KeepOrder)
+        monkeypatch.setattr(seat_fallbacks, "draw_below", next_roll)
         rand_res = await client.call_tool(
             "recommend_seat",
             {
@@ -7634,6 +7597,7 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
                     {"task": "r2", "access": "read", "seat": "correctness-reviewer"},
                     {"task": "t1", "access": "read", "seat": "read-only"},
                     {"task": "t2", "access": "read", "seat": "read-only"},
+                    {"task": "t3", "access": "read", "seat": "read-only"},
                 ]
             },
         )
@@ -7644,13 +7608,16 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         orders = [
             [c["target"]["providerInstanceId"] for c in item["candidates"]] for item in rand_items
         ]
-        # Reviews hold no first slot, so t1 keeps inst-ok-1 and only t2 is moved by dedup.
+        # Rolls 0 of 4 land on the weight-1 candidate twice in a row; roll 1 on the weight-3 one.
         assert orders == [
+            ["inst-ok-1", "inst-ok-2"],
             ["inst-ok-1", "inst-ok-2"],
             ["inst-ok-1", "inst-ok-2"],
             ["inst-ok-1", "inst-ok-2"],
             ["inst-ok-2", "inst-ok-1"],
         ]
+        assert totals == [4, 4, 4]
+        assert all("weight" not in json.dumps(item) for item in rand_items)
 
         # 10. Broken t3-seats.json on T3 main thread reports clear errors on recommend/start/list_members.
         (tmp_path / "agentnave" / "t3-seats.json").write_text("{broken", encoding="utf-8")
@@ -8791,7 +8758,7 @@ async def test_shared_picker_custom_fallback_and_removed_session(
         def last_choice(count: int) -> int:
             return count - 1
 
-        monkeypatch.setattr("agentnave.seat_fallbacks.choose_index", last_choice)
+        monkeypatch.setattr("agentnave.seat_fallbacks.draw_below", last_choice)
         base["fallbacks"] = [{"provider": "claude", "model": "second"}]
         _write_own_seats([base], picker=picker, random_candidates=True)
         drawn = await _start_and_wait(client, cwd=str(tmp_path), seat=base["id"])

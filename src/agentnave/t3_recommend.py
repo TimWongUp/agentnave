@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import random
 import sys
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -52,6 +51,7 @@ from agentnave.review_slots import (
     resolve_t3_slots,
     review_slot_definition,
 )
+from agentnave.seat_fallbacks import weighted_order
 from agentnave.seats import DecisionModelFileError, read_decision_model, read_seats
 from agentnave.t3_cache import (
     InstanceAvailability,
@@ -163,11 +163,6 @@ T3_SPECIALIST_NEXT = (
     "verbatim (plus `prompt` and `cwd`), and track it via `wait`. Never send a specialist item "
     "to T3's `delegate_task`, and never send a T3 target item to `start_bot`."
 )
-
-
-def new_rng() -> random.Random:
-    """Random generator factory for candidate shuffling; tests may replace this."""
-    return random.Random()
 
 
 class T3RecommendTask(BaseModel):
@@ -459,22 +454,13 @@ def order_candidates(
     candidates: Sequence[T3Candidate],
     *,
     randomize: bool,
-    used_first: set[tuple[str, str]],
-    rng: random.Random | None = None,
+    randrange: Callable[[int], int] | None = None,
 ) -> list[T3Candidate]:
-    """Order usable candidates: keep saved order when off; shuffle and avoid first-slot duplicates when on."""
-    ordered = list(candidates)
-    if not randomize or not ordered:
-        return ordered
-    (rng or new_rng()).shuffle(ordered)
-    fresh = next(
-        (idx for idx, cand in enumerate(ordered) if (cand.instance, cand.model) not in used_first),
-        None,
-    )
-    if fresh is not None and fresh > 0:
-        ordered.insert(0, ordered.pop(fresh))
-    used_first.add((ordered[0].instance, ordered[0].model))
-    return ordered
+    """Order usable candidates: saved order when off; when on, every candidate is drawn by weight
+    without replacement, each item on its own (ADR-0093)."""
+    if not randomize or len(candidates) < 2:
+        return list(candidates)
+    return weighted_order(candidates, [cand.weight for cand in candidates], randrange)
 
 
 def _seat_label(seat: T3Seat) -> str:
@@ -1145,8 +1131,7 @@ def _build_item_payload(
     *,
     target_model: Callable[[T3Candidate], str],
     randomize: bool,
-    used_first: set[tuple[str, str]],
-    rng: random.Random,
+    randrange: Callable[[int], int] | None,
 ) -> tuple[T3RecommendItemPayload, list[T3Candidate]]:
     summary = seat_picks.summarize(item.task)
     if isinstance(resolved, _Unavailable):
@@ -1198,13 +1183,11 @@ def _build_item_payload(
         return payload, []
     image = resolved.kind == IMAGE_KIND
     # Image and review seats keep their saved order: a later candidate only stands in when an
-    # earlier one is unusable (ADR-0093), so they are never shuffled and never reserve a first slot.
+    # earlier one is unusable (ADR-0093), so they are never drawn.
     ordered = (
         list(resolved.filtered.usable)
         if image or resolved.kind == "review"
-        else order_candidates(
-            resolved.filtered.usable, randomize=randomize, used_first=used_first, rng=rng
-        )
+        else order_candidates(resolved.filtered.usable, randomize=randomize, randrange=randrange)
     )
     candidates_payload: list[T3TargetCandidatePayload] = [
         {
@@ -1261,7 +1244,7 @@ async def recommend_t3_seats(
     *,
     probe_instance: Callable[[str, str], InstanceAvailability] | None = None,
     read_models: Callable[[str], InstanceModels | None] | None = None,
-    rng: random.Random | None = None,
+    randrange: Callable[[int], int] | None = None,
     host: str | None = None,
     host_obj: Host | None = None,
     excluded: frozenset[str] = frozenset(),
@@ -1426,8 +1409,6 @@ async def recommend_t3_seats(
             raise _decision_failure_error(exc.code, exc.message, exc.pending) from None
         for index, chosen in chosen_items:
             resolved[index] = replace(chosen, seats=considered[index])
-    effective_rng = new_rng() if rng is None else rng
-    used_first: set[tuple[str, str]] = set()
     results: list[T3RecommendItemPayload] = []
     for index, (item, outcome) in enumerate(zip(tasks, resolved, strict=True)):
         outcome = cast(_Outcome, outcome)
@@ -1436,8 +1417,7 @@ async def recommend_t3_seats(
             outcome,
             target_model=target_model,
             randomize=catalog.random_candidates,
-            used_first=used_first,
-            rng=effective_rng,
+            randrange=randrange,
         )
         results.append(entry)
         _record(

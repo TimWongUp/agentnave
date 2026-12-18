@@ -1338,3 +1338,200 @@ test("renderRuleFiles uses compact .rule-file-row with path title tooltip", () =
   assert.equal(first.children[1].children.at(-1).children[0], "打开");
   assert.equal(second.children[1].children.at(-1).children[0], "未找到");
 });
+
+// ---- Candidate weights of a random draw (ADR-0093) ----
+
+const selectedOption = (select) => select.children.find((option) => "selected" in option.attrs)?.attrs.value
+  ?? select.children.find((option) => "selected" in option.attrs)?.children[0];
+const textOf = (node) => (node ? [node.children].flat(Infinity).filter((one) => typeof one === "string").join("") : null);
+const findIn = (node, key) => {
+  if (!node || typeof node !== "object") return null;
+  if (node.dataset?.focusKey === key) return node;
+  for (const child of [node.children].flat(Infinity)) {
+    const found = findIn(child, key);
+    if (found) return found;
+  }
+  return null;
+};
+const collectText = (node) => (!node || typeof node !== "object" ? (typeof node === "string" ? [node] : [])
+  : [node.children].flat(Infinity).flatMap(collectText));
+
+const WEIGHTED_T3 = {
+  version: 1, enabled: false, random_candidates: false,
+  review: { "correctness-reviewer": [{ instance: "codex", model: "gpt-6.2-astra", options: [] }, { instance: "grok", model: "grok-4", options: [] }] },
+  seats: [{
+    id: "t3-w", kind: "worker", role: "通用执行", description: "改代码", access: "write", difficulty: "easy",
+    candidates: [
+      { instance: "codex", model: "gpt-6.2-astra", options: [], weight: 3 },
+      { instance: "grok", model: "grok-4", options: [] },
+    ],
+  }],
+};
+
+async function weightedHarness(random) {
+  const h = makeHarness({
+    t3State: { document: structuredClone(WEIGHTED_T3), error: null, t3: SAMPLE_T3 },
+    decisionState: { document: { version: 1, random_candidates: random, seats: [] }, error: null, key_set: false, key_error: null },
+  });
+  await h.run("window.AgentNaveSeats.load()");
+  await h.t3((t) => t.load());
+  h.find("t3/worker/toggle")?.listeners.click?.();
+  return h;
+}
+
+test("T3 task seats show every candidate's weight with its chance while random is on, refreshed as it changes", async () => {
+  const h = await weightedHarness(true);
+  assert.equal(selectedOption(h.find("t3/worker/easy/c0/weight")), "3");
+  assert.equal(textOf(h.find("t3/worker/easy/c0/share")), "75%");
+  assert.equal(textOf(h.find("t3/worker/easy/c1/share")), "25%");
+  assert.ok(collectText(h.section()).includes("候选 2"));
+  assert.ok(!collectText(h.section()).includes("备选 1"));
+  assert.ok(collectText(h.section()).includes("添加候选"));
+  assert.equal(h.t3((t) => t.changed()), false);
+
+  h.find("t3/worker/easy/c1/weight").listeners.change({ target: { value: "3" } });
+  assert.equal(textOf(h.find("t3/worker/easy/c0/share")), "50%");
+  assert.equal(textOf(h.find("t3/worker/easy/c1/share")), "50%");
+  assert.equal(h.doc().seats[0].candidates[1].weight, 3);
+  assert.equal(h.t3((t) => t.changed()), true);
+  // Back to 1, the weight leaves the file again and the page is clean.
+  h.find("t3/worker/easy/c1/weight").listeners.change({ target: { value: "1" } });
+  assert.equal("weight" in h.doc().seats[0].candidates[1], false);
+  assert.equal(h.t3((t) => t.changed()), false);
+
+  // A new instance or model takes the candidate's place and keeps its weight.
+  h.find("t3/worker/easy/c0/instance").listeners.change({ target: { value: "antigravity" } });
+  assert.equal(h.doc().seats[0].candidates[0].weight, 3);
+  assert.equal(h.doc().seats[0].candidates[0].instance, "antigravity");
+
+  // Review slots keep their order: no weight even with two candidates and random on.
+  assert.equal(findIn(h.run('$("t3-review-seats")'), "t3/review/correctness-reviewer/c0/weight"), null);
+  assert.equal(h.find("t3/review/review-main/c0/weight"), null);
+});
+
+test("T3 weights hide with random off or one candidate left, keep their value, and come back", async () => {
+  const h = await weightedHarness(false);
+  assert.equal(h.find("t3/worker/easy/c0/weight"), null);
+  assert.equal(h.find("t3/worker/easy/c0/share"), null);
+  assert.ok(collectText(h.section()).includes("备选 1"));
+  assert.equal(h.doc().seats[0].candidates[0].weight, 3);
+  assert.equal(h.t3((t) => t.changed()), false);
+
+  h.run("window.AgentNaveSeats.setRandomCandidates(true)");
+  assert.equal(textOf(h.find("t3/worker/easy/c0/share")), "75%");
+  // One candidate left: nothing to draw between, so no weight, but the saved one stays.
+  h.find("t3/worker/easy/c1/remove").listeners.click();
+  assert.equal(h.find("t3/worker/easy/c0/weight"), null);
+  assert.equal(h.doc().seats[0].candidates[0].weight, 3);
+  // A new candidate without a model is not drawn yet; once picked, both show again.
+  h.find("t3/worker/easy/add").listeners.click();
+  assert.equal(h.find("t3/worker/easy/c0/weight"), null);
+  h.find("t3/worker/easy/c1/instance").listeners.change({ target: { value: "grok" } });
+  assert.equal(textOf(h.find("t3/worker/easy/c0/share")), "75%");
+  assert.equal(textOf(h.find("t3/worker/easy/c1/share")), "25%");
+});
+
+test("T3 image seats never show a weight", async () => {
+  const h = makeHarness({
+    t3State: { document: {
+      version: 1, enabled: false, random_candidates: false, review: {},
+      seats: [{ id: "t3-img", kind: "image", role: "插画", description: "插画", access: "write", candidates: [
+        { instance: "codex", model: "gpt-6.2-astra", options: [] }, { instance: "grok", model: "grok-4", options: [] }] }],
+    }, error: null, t3: SAMPLE_T3 },
+    decisionState: { document: { version: 1, random_candidates: true, seats: [] }, error: null, key_set: false, key_error: null },
+  });
+  await h.run("window.AgentNaveSeats.load()");
+  await h.t3((t) => t.load());
+  const row = h.imageRows()[0];
+  row?.children[0]?.children[0]?.children[0]?.listeners?.click?.();
+  assert.ok(JSON.stringify(h.section()).includes("/c1/instance"));
+  assert.equal(h.findEnding("/weight"), null);
+  assert.equal(h.findEnding("/share"), null);
+});
+
+test("AgentNave custom seats show weights and chances while random is on and keep hidden weights through saves", async () => {
+  const seat = {
+    id: "s-1", kind: "custom", role: "排查", description: "排查", access: "read", difficulty: "easy",
+    provider: "codex", model: "gpt-6.2-astra", weight: 4,
+    fallbacks: [{ provider: "codex", model: "gpt-6.2-sol" }],
+  };
+  const image = { id: "image-generator", kind: "image", role: "生图", description: "生图", access: "write",
+    provider: "codex", model: "gpt-6.2-astra", fallbacks: [{ provider: "codex", model: "gpt-6.2-sol" }] };
+  const table = { version: 1, picker: "boss", random_candidates: true, enabled_roles: ["explorer", "worker"], seats: [seat, image] };
+  const h = makeHarness({
+    t3State: { document: null, error: null, t3: { detected: false, instances: [] } },
+    decisionState: { document: structuredClone(table), error: null, key_set: false, key_error: null },
+  });
+  h.run('AN.settings.detected.codex = { ok: true, models: ["gpt-6.2-astra", "gpt-6.2-sol"] };');
+  await h.run("window.AgentNaveSeats.load()");
+  const section = () => h.run("window.AgentNaveSeats.customSection()");
+  const cid = findIn(section(), "seats/c1/toggle") ? "c1" : section().children.find((c) => c?.className?.includes("seat-rows-card")).children[0].dataset.cid;
+  findIn(section(), `seats/${cid}/toggle`).listeners.click();
+  const key = `seats/${cid}/easy`;
+  assert.equal(selectedOption(findIn(section(), `${key}/weight`)), "4");
+  assert.equal(textOf(findIn(section(), `${key}/share`)), "80%");
+  assert.equal(textOf(findIn(section(), `${key}/fb0/share`)), "20%");
+  assert.ok(collectText(section()).includes("候选 2"));
+  assert.equal(h.run("window.AgentNaveSeats.changed()"), false);
+
+  findIn(section(), `${key}/fb0/weight`).listeners.change({ target: { value: "6" } });
+  assert.equal(textOf(findIn(section(), `${key}/share`)), "40%");
+  assert.equal(textOf(findIn(section(), `${key}/fb0/share`)), "60%");
+  const doc = () => JSON.parse(h.run("JSON.stringify(window.AgentNaveSeats.document())"));
+  assert.deepEqual(doc().seats[0].fallbacks, [{ provider: "codex", model: "gpt-6.2-sol", weight: 6 }]);
+  assert.equal(h.run("window.AgentNaveSeats.changed()"), true);
+  findIn(section(), `${key}/fb0/weight`).listeners.change({ target: { value: "1" } });
+  assert.deepEqual(doc().seats[0].fallbacks, [{ provider: "codex", model: "gpt-6.2-sol" }]);
+  assert.equal(h.run("window.AgentNaveSeats.changed()"), false);
+
+  // Random off hides weights and chances and calls the rows fallbacks; the weight stays saved.
+  h.run("window.AgentNaveSeats.setRandomCandidates(false)");
+  assert.equal(findIn(section(), `${key}/weight`), null);
+  assert.equal(findIn(section(), `${key}/share`), null);
+  assert.ok(collectText(section()).includes("备选 1"));
+  assert.equal(doc().seats[0].weight, 4);
+  h.run("window.AgentNaveSeats.setRandomCandidates(true)");
+  assert.equal(textOf(findIn(section(), `${key}/share`)), "80%");
+
+  // The image seat and review slots never draw by weight.
+  const imageModel = (k, name, pick, set) => h.run("AN.settings.seatBlock")(h.run('AN.settings.el("div", { className: "s-row" }, AN.settings.el("div", { className: "s-seat" }))'), k, name, pick, set);
+  const images = h.run("window.AgentNaveSeats.imageSection")(imageModel);
+  assert.equal(JSON.stringify(images).includes("/weight"), false);
+  assert.equal(doc().seats[1].fallbacks.length, 1);
+});
+
+test("AgentNave group seats draw by weight too, while review and meeting seats never show one", async () => {
+  const explorer = {
+    id: "explorer-easy", kind: "explorer", role: "通用探索", description: "读代码", access: "read", difficulty: "easy",
+    provider: "codex", model: "gpt-6.2-astra", fallbacks: [{ provider: "codex", model: "gpt-6.2-sol", weight: 9 }],
+  };
+  const table = { version: 1, picker: "boss", random_candidates: true, enabled_roles: ["explorer", "worker"], seats: [explorer] };
+  const h = makeHarness({
+    t3State: { document: null, error: null, t3: { detected: false, instances: [] } },
+    decisionState: { document: structuredClone(table), error: null, key_set: false, key_error: null },
+    orchestrationDoc: { version: 1, preset: "split" },
+    reviewSeats: { "review-main": { provider: "codex", model: "gpt-6.2-astra", fallbacks: [{ provider: "codex", model: "gpt-6.2-sol" }] } },
+  });
+  h.run('AN.settings.detected.codex = { ok: true, models: ["gpt-6.2-astra", "gpt-6.2-sol"] };');
+  h.run("bindAdvanced()");
+  await h.run("window.AgentNaveSeats.load()");
+  h.run('viewMode("split")');
+  const roles = () => h.run('$("orchestration-roles")');
+  findIn(roles(), "explorer/toggle").listeners.click();
+  assert.equal(textOf(findIn(roles(), "explorer/easy/share")), "10%");
+  assert.equal(textOf(findIn(roles(), "explorer/easy/fb0/share")), "90%");
+  findIn(roles(), "explorer/easy/weight").listeners.change({ target: { value: "9" } });
+  assert.equal(textOf(findIn(roles(), "explorer/easy/share")), "50%");
+  const doc = () => JSON.parse(h.run("JSON.stringify(window.AgentNaveSeats.document())"));
+  assert.equal(doc().seats[0].weight, 9);
+  assert.equal(doc().seats[0].fallbacks[0].weight, 9);
+  // A new model keeps the candidate's weight.
+  findIn(roles(), "explorer/easy/fb0/model").listeners.change({ target: { value: "gpt-6.2-sol" } });
+  assert.equal(doc().seats[0].fallbacks[0].weight, 9);
+
+  h.run("renderReviewSeats()");
+  const review = JSON.stringify(h.run('$("review-seats")'));
+  assert.ok(review.includes("review-main/fb0"));
+  assert.equal(review.includes("/weight"), false);
+  assert.equal(review.includes("/share"), false);
+});

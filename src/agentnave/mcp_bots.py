@@ -211,7 +211,6 @@ def _resolve_execution_target(
             excluded=task_excluded_providers(),
             root=conversations.root,
             access=access,
-            in_use=conversations.running_seat_models(seat) if seat is not None else (),
             tray_import=tray_import,
         )
     except ValueError as exc:

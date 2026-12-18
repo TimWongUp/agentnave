@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "enabled": true,
+  "seats": [
+    {
+      "id": "s-illustration",
+      "kind": "image",
+      "role": "插画",
+      "description": "手绘插画",
+      "access": "write",
+      "candidates": [
+        {
+          "instance": "codex",
+          "model": "gpt-6.2-astra",
+          "options": [],
+          "weight": 2
+        }
+      ]
+    }
+  ]
+}

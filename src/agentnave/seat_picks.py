@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 SEAT_PICKS_DIR = "seat-picks"
 _SUMMARY_MAX = 80
@@ -34,6 +34,8 @@ class PickCandidate(TypedDict):
     reason: str | None
     resets_at: int | None
     by: BlockedBy | None
+    # The candidate's configured share of a random draw, kept only when it is not 1.
+    weight: NotRequired[int]
 
 
 class PickSeat(TypedDict):
@@ -92,8 +94,9 @@ def candidate(
     reason: str | None = None,
     resets_at: datetime | None = None,
     by: BlockedBy | None = None,
+    weight: int = 1,
 ) -> PickCandidate:
-    return {
+    row: PickCandidate = {
         "provider": provider,
         "instance": instance,
         "model": model,
@@ -104,6 +107,9 @@ def candidate(
         "resets_at": millis(resets_at),
         "by": by,
     }
+    if weight != 1:
+        row["weight"] = weight
+    return row
 
 
 def append(

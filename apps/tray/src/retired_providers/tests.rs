@@ -74,3 +74,20 @@ fn files_naming_a_retired_cli_read_without_it() {
         })
     );
 }
+
+#[test]
+fn a_promoted_candidate_takes_its_own_weight_into_the_primary_place() {
+    let mut table = json!({"seats": [
+        {"id": "a", "provider": "devin", "model": "swe", "weight": 3,
+         "fallbacks": [{"provider": "claude", "model": "opus", "weight": 5}, {"provider": "codex", "model": "o3"}]},
+        {"id": "b", "provider": "devin", "model": "swe", "weight": 4,
+         "fallbacks": [{"provider": "codex", "model": "o3"}]},
+    ]});
+    super::seats(&mut table);
+    assert_eq!(table["seats"][0]["weight"], 5);
+    assert_eq!(
+        table["seats"][0]["fallbacks"],
+        json!([{"provider": "codex", "model": "o3"}])
+    );
+    assert!(table["seats"][1].get("weight").is_none());
+}

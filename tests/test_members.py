@@ -531,14 +531,9 @@ def test_named_accounts_are_chosen_cooled_and_hosted_apart(
     provider_health.record(tmp_path, "claude", "auth", "opus", account="work")
     chosen, receipt = select(configured, host, frozenset())
     assert chosen.account == "a2" and receipt is not None and receipt["position"] == 2
-    # The same model under another account is a seat in use of its own.
+    # The same model under another account is a candidate of its own in a random draw.
     random_pick, _ = select(
-        configured,
-        host,
-        frozenset(),
-        randomize=True,
-        in_use={("claude", "a2", "opus")},
-        randrange=lambda _n: 0,
+        configured, host, frozenset(), randomize=True, randrange=lambda total: total - 1
     )
     assert random_pick.account is None
 
@@ -1831,40 +1826,36 @@ def test_decision_random_candidates_flag_and_selection(
     assert second_receipt is not None and second_receipt.get("random") is True
     assert second_receipt["position"] == 2
 
-    # In-use candidates on the same seat are skipped while idle ones exist; once all usable
-    # candidates are in use, selection falls back to drawing across every usable candidate.
-    idle_only, idle_receipt = select(
-        configured,
-        host,
-        frozenset({"codex"}),
-        randomize=True,
-        in_use={("claude", None, "shared")},
-        randrange=lambda _n: 99,
+    # Weights widen a candidate's share of the draw; nothing in use is ever avoided, so the same
+    # candidate may come up draw after draw.
+    weighted = configured.model_copy(
+        update={
+            "weight": 3,
+            "fallbacks": [
+                configured.fallbacks[0],
+                configured.fallbacks[1].model_copy(update={"weight": 2}),
+            ],
+        }
     )
-    assert idle_only.model == "c-2" and idle_receipt is not None
-    assert idle_receipt["position"] == 2 and idle_receipt.get("random") is True
-
-    seen_all: list[int] = []
-    all_busy_0, all_busy_0_receipt = select(
-        configured,
-        host,
-        frozenset({"codex"}),
-        randomize=True,
-        in_use={("claude", None, "shared"), ("claude", None, "c-2")},
-        randrange=lambda n: (seen_all.append(n), 0)[1],
+    totals: list[int] = []
+    picks = [
+        select(
+            weighted,
+            host,
+            frozenset({"codex"}),
+            randomize=True,
+            randrange=lambda total, roll=roll: (totals.append(total), roll)[1],
+        )
+        for roll in range(5)
+    ]
+    assert totals == [5] * 5
+    assert [chosen.model for chosen, _ in picks] == ["shared"] * 3 + ["c-2"] * 2
+    assert all(receipt is not None and receipt.get("random") is True for _, receipt in picks)
+    # The receipt names no weight or share, so the boss never weighs the draw again.
+    assert all(
+        receipt is not None and set(receipt) == {"position", "skipped", "random", "note"}
+        for _, receipt in picks
     )
-    all_busy_1, all_busy_1_receipt = select(
-        configured,
-        host,
-        frozenset({"codex"}),
-        randomize=True,
-        in_use={("claude", None, "shared"), ("claude", None, "c-2")},
-        randrange=lambda n: (seen_all.append(n), 1)[1],
-    )
-    assert seen_all == [2, 2]
-    assert all_busy_0.model == "shared" and all_busy_1.model == "c-2"
-    assert all_busy_0_receipt is not None and all_busy_0_receipt.get("random") is True
-    assert all_busy_1_receipt is not None and all_busy_1_receipt.get("random") is True
 
     # Only one usable candidate left: no random draw, so random is omitted.
     provider_health.record(tmp_path, "claude", "auth", "shared")

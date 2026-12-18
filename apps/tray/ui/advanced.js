@@ -331,11 +331,13 @@
     return on.length ? AN.L(`${names} 已启用编排，用“编排”里的工位派活；单独干活只提供给未启用编排的 boss。`, `${names} use orchestration and dispatch through the seats in Orchestration; solo tasks are offered only to bosses without orchestration.`) : "";
   }
 
-  function seatRow(group, label, name, seat, onSet, unset = SEAT_UNSET, scene = "task", sub = false) {
+  function seatRow(group, label, name, seat, onSet, unset = SEAT_UNSET, scene = "task", sub = false, weighted = false) {
     return seatBlock(el("div", { className: `s-row${sub ? " is-sub" : ""}` },
       el("span", { className: "s-label" }, label),
-      el("div", { className: "s-seat" }, ...seatSelects(group, name, seat, onSet, unset, undefined, scene))), group, name, seat, onSet, scene);
+      el("div", { className: "s-seat" }, ...seatSelects(group, name, seat, onSet, unset, undefined, scene))), group, name, seat, onSet, scene, weighted);
   }
+  // Task seats draw their candidates by weight while the seat table's random switch is on.
+  const randomTiers = () => Boolean(seatsModule()?.randomCandidates?.());
 
   // A switch put back to what is saved restores the saved form of its key, so an explicit default is no edit.
   function setOption(key, matchesSaved, plain) {
@@ -467,7 +469,7 @@
       enabled: on, invalid: on && summary.unset,
       onEnable: (checked) => setRoleEnabled(group, checked),
       renderBody: () => DIFFICULTIES.map(([difficulty, level]) => seatRow(`${group}/${difficulty}`, level, `${name} · ${level}`,
-        orchestrationSeat(doc, group, difficulty), (next) => setOrchestrationSeat(group, difficulty, next), SEAT_UNSET, "task", true)),
+        orchestrationSeat(doc, group, difficulty), (next) => setOrchestrationSeat(group, difficulty, next), SEAT_UNSET, "task", true, randomTiers())),
     };
   }
 
@@ -760,8 +762,9 @@
 
   // A seat's row gets a button in its last column that adds a fallback while there are fewer than
   // three; with fallbacks, the row comes with one line under it for each, in order: the same three
-  // selects as the seat and a button to remove it.
-  function seatBlock(row, key, name, seat, onSet, scene = "task") {
+  // selects as the seat and a button to remove it. A task seat drawn at random (`weighted`) calls
+  // them candidates and, with two or more, shows each one's weight and chance of being drawn.
+  function seatBlock(row, key, name, seat, onSet, scene = "task", weighted = false) {
     if (!seat?.provider || (scene === "task" ? !seat?.model : scene !== "discussion")) return row;
     const list = seat.fallbacks || [];
     const store = (next) => {
@@ -769,15 +772,20 @@
       onSet(next.length ? { ...rest, fallbacks: next } : rest);
     };
     const takenBy = (skip) => new Set([seat, ...list.filter((_, i) => i !== skip)].map((pick) => choiceKey(pick, scene)));
+    const main = row.querySelector?.(".s-seat") || row;
     if (list.length < MAX_FALLBACKS) {
       const fresh = freshPick(scene, takenBy(-1), seat.provider);
-      (row.querySelector?.(".s-seat") || row).appendChild(el("button", {
+      main.appendChild(el("button", {
         type: "button", disabled: !fresh, dataset: { focusKey: `${key}/fb-add` }, onClick: () => store([...list, fresh]),
-      }, AN.L("添加备选", "Add fallback")));
+      }, weighted ? AN.L("添加候选", "Add candidate") : AN.L("添加备选", "Add fallback")));
     }
     if (!list.length) return row;
+    const weights = [seat, ...list].map(S.weightOf);
+    if (weighted) {
+      main.appendChild(S.weightControl(key, name, weights, 0, (weight) => onSet(S.withWeight(seat, weight))));
+    }
     return el("div", { className: "s-wrap" }, row, ...list.map((pick, index) => {
-      const label = AN.L(`备选 ${index + 1}`, `Fallback ${index + 1}`);
+      const label = weighted ? AN.L(`候选 ${index + 2}`, `Candidate ${index + 2}`) : AN.L(`备选 ${index + 1}`, `Fallback ${index + 1}`);
       const set = (next) => store(list.map((one, i) => (i === index ? next : one)));
       return el("div", { className: "s-row is-sub", dataset: { fallback: "true" } },
         el("span", { className: "s-label" }, label),
@@ -786,7 +794,8 @@
           el("button", {
             type: "button", dataset: { focusKey: `${key}/fb${index}/remove` }, "aria-label": AN.L(`移除${name}的${label}`, `Remove ${label} of ${name}`),
             onClick: () => store(list.filter((_, i) => i !== index)),
-          }, AN.L("移除", "Remove"))));
+          }, AN.L("移除", "Remove")),
+          weighted && S.weightControl(`${key}/fb${index}`, `${name} · ${label}`, weights, index + 1, (weight) => set(S.withWeight(pick, weight)))));
     }));
   }
 
@@ -851,7 +860,8 @@
     const shownModel = seat?.model ? findModel(provider, models, seat.model) ?? seat.model : "";
     const levels = seat?.model ? effortLevels(provider, seat.model) : [];
     if (seat?.effort && !levels.includes(seat.effort)) levels.push(seat.effort);
-    const seatModel = (next, model, account) => withFallbacks(seatPick(next, model, scene, account), seat?.fallbacks);
+    // A new CLI or model stays in the candidate's place, so it keeps the candidate's weight.
+    const seatModel = (next, model, account) => withFallbacks(S.withWeight(seatPick(next, model, scene, account), seat?.weight), seat?.fallbacks);
     const pickCli = (value) => {
       if (!value) return onSet(null);
       const { provider: next, account } = parseCli(value);

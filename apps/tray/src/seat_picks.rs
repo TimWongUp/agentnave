@@ -371,5 +371,13 @@ fn candidate(candidate: &Value) -> Option<Value> {
             .map_or(Value::Null, |at| json!(at)),
     );
     out.insert("by".into(), text_or_null(candidate, "by", 16));
+    // The configured weight of a random draw; the service writes it only when it is not 1.
+    if let Some(weight) = candidate
+        .get("weight")
+        .and_then(Value::as_u64)
+        .filter(|weight| (2..=crate::members::MAX_WEIGHT).contains(weight))
+    {
+        out.insert("weight".into(), json!(weight));
+    }
     Some(Value::Object(out))
 }

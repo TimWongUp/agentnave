@@ -132,6 +132,36 @@
     return { tone: "warning", text: L("有候选不可用", "Candidate unavailable"), title };
   }
 
+  // ---- Candidate weights of a random draw (ADR-0093) ----
+
+  const WEIGHTS = Array.from({ length: 10 }, (_, i) => i + 1);
+  // A candidate's weight; the file leaves out 1.
+  const weightOf = (pick) => pick?.weight || 1;
+  // A pick carrying a weight, left out at 1 as the file leaves it out.
+  function withWeight(pick, weight) {
+    if (!pick) return pick;
+    const { weight: _, ...rest } = pick;
+    return weight && weight !== 1 ? { ...rest, weight } : rest;
+  }
+  // Each candidate's chance of being drawn first, in whole percent.
+  function shares(weights) {
+    const total = weights.reduce((sum, one) => sum + one, 0);
+    return weights.map((one) => `${Math.round((one / total) * 100)}%`);
+  }
+  // A 1–10 weight and, beside it, the chance the candidate is drawn. Shown only while the tier is
+  // drawn at random with at least two candidates; hidden, a weight stays in the draft as it was.
+  function weightControl(key, name, weights, index, onPick) {
+    return el("span", { className: "seat-weight" },
+      el("select", {
+        dataset: { focusKey: `${key}/weight` }, "aria-label": L(`${name}的权重`, `Weight of ${name}`),
+        onChange: (e) => onPick(Number(e.target.value)),
+      }, WEIGHTS.map((one) => el("option", { value: String(one), selected: one === weights[index] }, String(one)))),
+      el("span", {
+        className: "seat-share", dataset: { focusKey: `${key}/share` },
+        title: L("被抽中的概率", "Chance of being drawn"),
+      }, shares(weights)[index]));
+  }
+
   // ---- Expandable single-card seat rows ----
 
   function seatRowItem(item, expanded, onToggle) {
@@ -303,6 +333,10 @@
   }
 
   Object.assign(S, {
+    weightOf,
+    withWeight,
+    weightShares: shares,
+    weightControl,
     orchestrationScope,
     setOrchestrationScope,
     syncScopeViews,

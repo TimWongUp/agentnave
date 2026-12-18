@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "t3": {
+    "review-main": [
+      {
+        "instance": "codex",
+        "model": "gpt-6.2-sol",
+        "options": [],
+        "weight": 4
+      }
+    ]
+  }
+}

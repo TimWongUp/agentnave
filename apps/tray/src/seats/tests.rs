@@ -689,3 +689,51 @@ fn a_preview_build_reads_the_first_run_without_writing_it() {
             .is_none()
     );
 }
+
+#[test]
+fn candidate_weights_take_one_to_ten_on_task_seats_and_leave_one_out() {
+    let mut seat = custom("custom-0", "排查", "easy");
+    seat["weight"] = json!(3);
+    seat["fallbacks"] = json!([
+        {"provider": "claude", "model": "opus", "weight": 10},
+        {"provider": "claude", "model": "sonnet", "weight": 1},
+    ]);
+    let mut document = table(vec![seat]);
+    assert!(validate(&document).is_ok());
+    normalize(&mut document);
+    // 1 is the default and is left out; 2–10 stay as the page sent them.
+    assert_eq!(document["seats"][0]["weight"], 3);
+    assert_eq!(document["seats"][0]["fallbacks"][0]["weight"], 10);
+    assert!(document["seats"][0]["fallbacks"][1].get("weight").is_none());
+    let dir = tempfile::tempdir().unwrap();
+    save(dir.path(), &document).unwrap();
+    assert_eq!(read(dir.path()).unwrap(), document);
+
+    // A table nobody weighted saves byte for byte as before.
+    let plain = table(vec![custom("custom-0", "排查", "easy"), image()]);
+    let mut normalized = plain.clone();
+    normalize(&mut normalized);
+    assert_eq!(
+        serde_json::to_vec(&normalized).unwrap(),
+        serde_json::to_vec(&plain).unwrap()
+    );
+
+    for bad in [
+        json!(0),
+        json!(11),
+        json!(-1),
+        json!(2.0),
+        json!(true),
+        json!("3"),
+    ] {
+        let mut seat = custom("custom-0", "排查", "easy");
+        seat["weight"] = bad.clone();
+        assert!(validate(&table(vec![seat])).is_err(), "{bad}");
+    }
+    // An image seat keeps its order: a weight of 1 is fine, any other is refused.
+    let mut drawn = image();
+    drawn["weight"] = json!(1);
+    assert!(validate(&table(vec![drawn.clone()])).is_ok());
+    drawn["fallbacks"] = json!([{"provider": "claude", "model": "opus", "weight": 2}]);
+    assert!(validate(&table(vec![drawn])).is_err());
+}

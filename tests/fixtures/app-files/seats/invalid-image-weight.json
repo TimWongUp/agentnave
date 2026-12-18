@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "seats": [
+    {
+      "id": "image-generator",
+      "kind": "image",
+      "role": "生图",
+      "description": "生成图片。",
+      "access": "write",
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "fallbacks": [
+        {
+          "provider": "claude",
+          "model": "opus",
+          "weight": 2
+        }
+      ]
+    }
+  ]
+}

@@ -2357,6 +2357,76 @@ async def test_single_task_auto_specialist_falls_back_when_candidate_fills_or_co
 
 
 @pytest.mark.asyncio
+async def test_specialist_weighted_draw_keeps_the_one_slot_limit_and_draws_again_on_a_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """start_bot on a random seat: a full clean account is left out of the draw, and one that
+    fills between the snapshot and its slot sends the specialist to the seat's other candidate."""
+    from agentnave import account_limits, seat_fallbacks
+
+    data_dir, work_dir, _trace_file = _setup_d2_two_account_specialist_env(
+        tmp_path, monkeypatch, seat_access="read"
+    )
+    seats_doc = json.loads((data_dir / "seats.json").read_text(encoding="utf-8"))
+    seats_doc["random_candidates"] = True
+    seats_doc["seats"][0]["weight"] = 9
+    (data_dir / "seats.json").write_text(json.dumps(seats_doc), encoding="utf-8")
+    totals: list[int] = []
+
+    def heaviest_first(total: int) -> int:
+        totals.append(total)
+        return 0
+
+    monkeypatch.setattr(seat_fallbacks, "draw_below", heaviest_first)
+
+    async def start(session: str) -> dict[str, Any]:
+        result = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "video",
+                "seat": "w-seat",
+                "prompt": "剪辑",
+                "cwd": str(work_dir),
+                "access": "read",
+                "manager_session_id": session,
+            },
+        )
+        assert not result.is_error, result.content
+        payload = _payload(result.structured_content)
+        await client.call_tool(
+            "wait",
+            {
+                "ids": [payload["invocation_id"]],
+                "wait_seconds": 270,
+                "manager_session_id": session,
+            },
+        )
+        return payload
+
+    held = account_limits.acquire_slot("claude", "clean-1")
+    try:
+        async with Client(mcp) as client:
+            # clean-1 is already full in the snapshot: one candidate is left, nothing is drawn.
+            first = await start("boss-weighted-1")
+            assert (first["account"], first["model"]) == ("clean-2", "haiku")
+            assert totals == []
+
+            # The snapshot misses the full slot: the draw takes clean-1, its slot refuses, and
+            # the specialist chooses again from a fresh snapshot.
+            real_full = account_limits.full_accounts
+
+            def racing_full(candidates: Any) -> dict[tuple[str, str | None], int]:
+                return {} if not totals else real_full(candidates)
+
+            monkeypatch.setattr(account_limits, "full_accounts", racing_full)
+            second = await start("boss-weighted-2")
+            assert (second["account"], second["model"]) == ("clean-2", "haiku")
+            assert totals == [10]
+    finally:
+        held.release()
+
+
+@pytest.mark.asyncio
 async def test_specialist_capacity_race_between_verify_and_acquire_slot_reselects_without_leak(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

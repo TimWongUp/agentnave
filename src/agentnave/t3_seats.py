@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Literal, get_args
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from agentnave.host import Host
 from agentnave.members import (
@@ -24,9 +24,11 @@ from agentnave.orchestration_roles import (
     FORBIDDEN_T3_OPTION_IDS as FORBIDDEN_T3_OPTION_IDS,
 )
 from agentnave.orchestration_roles import (
+    IMAGE_KIND,
     OrchestrationFile,
     SeatMetadata,
     StrictModel,
+    reject_weights,
     role_catalog,
     validate_seat_cards,
 )
@@ -66,6 +68,12 @@ class T3Seat(SeatMetadata):
     """One T3 task seat; 0 candidates means saved without models yet and excluded from selection."""
 
     candidates: list[T3Candidate] = Field(default_factory=list[T3Candidate], max_length=4)
+
+    @model_validator(mode="after")
+    def image_keeps_order(self) -> T3Seat:
+        if self.kind == IMAGE_KIND:
+            reject_weights((c.weight for c in self.candidates), "an image seat")
+        return self
 
 
 class T3SeatsFile(StrictModel):

@@ -42,11 +42,12 @@
     || (inst?.models || []).find((m) => m.aliases?.includes(slug)) || null;
   // A candidate's pair as the instance lists it, so a saved alias counts as taken.
   const listedPair = (instance, model) => pairKey(instance, modelOf(instances().find((x) => x.instance === instance), model)?.slug ?? model);
-  const cloneCandidate = (c) => ({
+  // A candidate's weight is kept as it is while the random switch hides it; 1 is left out.
+  const cloneCandidate = (c) => S.withWeight({
     instance: c.instance,
     model: c.model,
     options: (c.options || []).map(({ id, value }) => ({ id, value })),
-  });
+  }, c.weight);
   const cloneSeat = (seat) => ({
     id: seat.id,
     candidates: (seat.candidates || []).map(cloneCandidate),
@@ -181,11 +182,11 @@
     };
   }
 
-  const canonCandidate = (c) => ({
+  const canonCandidate = (c) => S.withWeight({
     instance: c.instance,
     model: c.model,
     options: (c.options || []).map(({ id, value }) => ({ id, value })),
-  });
+  }, c.weight);
   const canonReview = (map) => Object.fromEntries(
     Object.entries(map || {})
       .filter(([, list]) => Array.isArray(list) && list.length)
@@ -598,7 +599,7 @@
       const inst = all.find((x) => x.instance === nextId);
       const model = inst ? preferredModel(inst, taken) : null;
       if (!model) return;
-      onChange({ instance: nextId, model: model.slug, options: [] });
+      onChange(S.withWeight({ instance: nextId, model: model.slug, options: [] }, candidate?.weight));
     };
 
     const curModelMeta = modelOf(curInst, candidate?.model || "");
@@ -623,7 +624,7 @@
       const prevOpt = candidate.options?.[0];
       const keepOpt = prevOpt && nextMeta?.reasoning?.id === prevOpt.id
         && nextMeta.reasoning.options?.some((opt) => opt.value === prevOpt.value);
-      onChange({ instance: candidate.instance, model: nextSlug, options: keepOpt ? [{ ...prevOpt }] : [] });
+      onChange(S.withWeight({ instance: candidate.instance, model: nextSlug, options: keepOpt ? [{ ...prevOpt }] : [] }, candidate.weight));
     };
 
     const controls = [
@@ -665,28 +666,40 @@
     return controls;
   }
 
-  function candidateBlock(key, labelNode, rowName, list, onSetList, unsetLabel, sub = true) {
+  // Task seats draw their candidates by weight while the seat table's random switch is on.
+  const randomTiers = () => Boolean(window.AgentNaveSeats?.randomCandidates?.());
+
+  // `weighted`: a task seat's tier drawn at random, which calls its rows candidates and, with two
+  // or more, shows each one's weight and chance of being drawn.
+  function candidateBlock(key, labelNode, rowName, list, onSetList, unsetLabel, sub = true, weighted = false) {
     const takenBy = (skip) => new Set(list.filter((_, i) => i !== skip).map((c) => listedPair(c.instance, c.model)));
     const main = list[0] || null;
     const setMain = (next) => {
       if (!next) onSetList([]);
       else onSetList([next, ...list.slice(1)]);
     };
+    // A candidate still without a model is not drawn, so it neither shows a weight nor counts.
+    const weights = list.map((one) => (isBlank(one) ? 0 : S.weightOf(one)));
+    const drawn = weighted && weights.filter(Boolean).length > 1;
+    const weightOf = (index, name) => drawn && weights[index]
+      ? S.weightControl(`${key}/c${index}`, name, weights, index,
+        (weight) => onSetList(list.map((one, i) => (i === index ? S.withWeight(one, weight) : one))))
+      : null;
     const mainControls = candidateControls(`${key}/c0`, rowName, main, takenBy(0), setMain, unsetLabel);
     if (main && list.length < MAX_CANDIDATES) {
       mainControls.push(el("button", {
         type: "button", className: "t3-seat-action", disabled: list.some(isBlank),
         dataset: { focusKey: `${key}/add` },
         onClick: () => onSetList([...list, blankCandidate()]),
-      }, L("添加备选", "Add fallback")));
+      }, weighted ? L("添加候选", "Add candidate") : L("添加备选", "Add fallback")));
     }
     const primaryRow = el("div", { className: `s-row${sub ? " is-sub" : ""}` },
       labelNode,
-      el("div", { className: "s-seat" }, ...mainControls));
+      el("div", { className: "s-seat" }, ...mainControls, weightOf(0, rowName)));
     if (list.length <= 1) return primaryRow;
     const fallbackRows = list.slice(1).map((cand, offset) => {
       const index = offset + 1;
-      const fbLabel = L(`备选 ${index}`, `Fallback ${index}`);
+      const fbLabel = weighted ? L(`候选 ${index + 1}`, `Candidate ${index + 1}`) : L(`备选 ${index}`, `Fallback ${index}`);
       const setFb = (next) => next && onSetList(list.map((one, i) => (i === index ? next : one)));
       const remove = el("button", {
         type: "button", className: "t3-seat-action",
@@ -698,7 +711,8 @@
         el("span", { className: "s-label" }, fbLabel),
         el("div", { className: "s-seat" },
           ...candidateControls(`${key}/c${index}`, `${rowName} · ${fbLabel}`, cand, takenBy(index), setFb, null),
-          remove));
+          remove,
+          weightOf(index, `${rowName} · ${fbLabel}`)));
     });
     return el("div", { className: "s-wrap" }, primaryRow, ...fallbackRows);
   }
@@ -767,6 +781,7 @@
         (nextList) => setTierCandidates(card.cid, level, nextList),
         L("未设置", "Not set"),
         true,
+        randomTiers(),
       )),
     };
   }
@@ -814,6 +829,7 @@
           (nextList) => setTierCandidates(card.cid, level, nextList),
           L("未设置", "Not set"),
           true,
+          randomTiers(),
         )),
       ],
     };

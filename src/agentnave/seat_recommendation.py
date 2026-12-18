@@ -47,7 +47,7 @@ from agentnave.orchestration_roles import (
     SeatMetadata,
 )
 from agentnave.read_snapshot import scoped
-from agentnave.seats import read_decision_model
+from agentnave.seats import read_decision_model, safe_seats
 from agentnave.transport.sections import opening
 
 # What the decision model reads of a task: all of it up to this many characters, otherwise
@@ -770,8 +770,13 @@ class _Pick:
     def _seats(self, picked: str | None) -> list[seat_picks.PickSeat]:
         catalog = self.catalog
         matching = _matching(catalog, self.access, self.staged) if catalog else {}
+        weights = (
+            {seat.id: seat.review_seat().weights() for seat in safe_seats().seats}
+            if matching
+            else {}
+        )
         rows: list[seat_picks.PickSeat] = [
-            _pick_seat(seat_id, seat, seat_id == picked, self.probabilities)
+            _pick_seat(seat_id, seat, seat_id == picked, self.probabilities, weights.get(seat_id))
             for seat_id, seat in matching.items()
         ]
         if self.options:
@@ -868,6 +873,7 @@ def _pick_seat(
     seat: CustomSeatStatus,
     picked: bool,
     probabilities: Mapping[str, float] | None,
+    weights: Sequence[int] | None = None,
 ) -> seat_picks.PickSeat:
     choices = seat.choices or [
         FallbackStatus(
@@ -883,7 +889,10 @@ def _pick_seat(
     ]
     candidates: list[seat_picks.PickCandidate] = []
     first = picked
-    for choice in choices:
+    # Weights only line up with the choices while the file still lists the same ones.
+    if weights is None or len(weights) != len(choices):
+        weights = [1] * len(choices)
+    for choice, weight in zip(choices, weights, strict=True):
         status: seat_picks.CandidateStatus = "skipped" if not choice.available else "backup"
         if choice.available and first:
             status, first = "first", False
@@ -897,6 +906,7 @@ def _pick_seat(
                 reason=choice.reason,
                 resets_at=choice.blocked_until,
                 by=choice.blocked_by,
+                weight=weight,
             )
         )
     return {

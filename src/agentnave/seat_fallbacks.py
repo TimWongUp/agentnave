@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import random
-from collections.abc import Callable, Collection, Mapping, Sequence
+import secrets
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
@@ -34,7 +34,7 @@ ORDERED_FALLBACK_NOTE = (
     "(user setting; do not redispatch)."
 )
 RANDOM_CANDIDATE_NOTE = (
-    "Configured seat candidate drawn randomly (user setting; do not redispatch)."
+    "Configured seat candidate drawn at random by its weight (user setting; do not redispatch)."
 )
 SPECIALIST_FALLBACK_NOTE = (
     "Specialist seat candidates were unavailable; fell back to same-difficulty general seat "
@@ -57,9 +57,31 @@ class SeatFallback(TypedDict):
     note: str
 
 
-def choose_index(count: int) -> int:
-    """Uniform random index in range(count); separated so tests can fix draws."""
-    return random.randrange(count)
+def draw_below(total: int) -> int:
+    """A number in range(total) from the OS's entropy; separated so tests can fix draws."""
+    return secrets.randbelow(total)
+
+
+def weighted_index(weights: Sequence[int], randrange: Callable[[int], int] | None = None) -> int:
+    """Draw one index, each in proportion to its integer weight (ADR-0093)."""
+    roll = (randrange or draw_below)(sum(weights))
+    for index, weight in enumerate(weights):
+        if roll < weight:
+            return index
+        roll -= weight
+    raise ValueError("draw outside the total weight")
+
+
+def weighted_order[T](
+    items: Sequence[T], weights: Sequence[int], randrange: Callable[[int], int] | None = None
+) -> list[T]:
+    """Every item, drawn one by one by weight without replacement; the last one needs no draw."""
+    pool = list(zip(items, weights, strict=True))
+    ordered: list[T] = []
+    while len(pool) > 1:
+        item, _weight = pool.pop(weighted_index([weight for _, weight in pool], randrange))
+        ordered.append(item)
+    return ordered + [item for item, _weight in pool]
 
 
 def specialist_fallback_seat(
@@ -157,7 +179,6 @@ def _evaluate_seat_choices(
     *,
     image: bool = False,
     randomize: bool = False,
-    in_use: Collection[tuple[str, str | None, str]] = (),
     randrange: Callable[[int], int] | None = None,
 ) -> tuple[ReviewSeat | None, SeatFallback | None, list[SkippedChoice]]:
     """Evaluate a seat's configured choices; return (picked | None, receipt, skipped)."""
@@ -219,9 +240,7 @@ def _evaluate_seat_choices(
             else None,
             skipped,
         )
-    busy = set(in_use)
-    pool = [item for item in usable if item[1].key() not in busy] or usable
-    index, choice = pool[0] if len(pool) == 1 else pool[(randrange or choose_index)(len(pool))]
+    index, choice = usable[weighted_index([item.weight for _, item in usable], randrange)]
     return (
         choice,
         SeatFallback(position=index, skipped=skipped, random=True, note=RANDOM_CANDIDATE_NOTE),
@@ -237,7 +256,6 @@ def select(
     *,
     image: bool = False,
     randomize: bool = False,
-    in_use: Collection[tuple[str, str | None, str]] = (),
     randrange: Callable[[int], int] | None = None,
 ) -> tuple[ReviewSeat, SeatFallback | None]:
     """Pick a usable configured choice; leave failures to the existing dispatch path."""
@@ -249,7 +267,6 @@ def select(
         excluded,
         image=image,
         randomize=randomize,
-        in_use=in_use,
         randrange=randrange,
     )
     return (chosen, receipt) if chosen is not None else (seat, None)
@@ -264,7 +281,6 @@ def select_with_group_fallback(
     access: Literal["read", "write"] | None = None,
     image: bool = False,
     randomize: bool = False,
-    in_use: Collection[tuple[str, str | None, str]] = (),
     randrange: Callable[[int], int] | None = None,
 ) -> tuple[ReviewSeat | None, SeatFallback | None]:
     """Pick a usable choice of seat, or fall back to its same-difficulty general group (ADR-0151 §2)."""
@@ -274,7 +290,6 @@ def select_with_group_fallback(
         excluded,
         image=image,
         randomize=randomize,
-        in_use=in_use,
         randrange=randrange,
     )
     if chosen is not None:
@@ -289,7 +304,6 @@ def select_with_group_fallback(
         excluded,
         image=False,
         randomize=randomize,
-        in_use=in_use,
         randrange=randrange,
     )
     if fb_chosen is None:

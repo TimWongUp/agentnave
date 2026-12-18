@@ -14,6 +14,7 @@ from agentnave.orchestration_roles import (
     ReviewRole,
     ReviewSeat,
     ReviewSlot,
+    ReviewSlotSeat,
     StrictModel,
     T3Candidate,
     T3ReviewCandidates,
@@ -70,7 +71,9 @@ class ReviewSlotsFile(StrictModel):
     """Strict schema of `data_root()/review-slots.json` (ADR-0140)."""
 
     version: int = Field(ge=1, le=1)
-    local: dict[ReviewSlot, ReviewSeat] = Field(default_factory=dict[ReviewSlot, ReviewSeat])
+    local: dict[ReviewSlot, ReviewSlotSeat] = Field(
+        default_factory=dict[ReviewSlot, ReviewSlotSeat]
+    )
     t3: dict[ReviewSlot, T3ReviewCandidates] = Field(
         default_factory=dict[ReviewSlot, T3ReviewCandidates]
     )
