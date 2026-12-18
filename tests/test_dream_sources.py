@@ -2037,3 +2037,34 @@ def test_corrupted_settings_fails_closed_and_row_exceptions_and_t3_agy_switch(
     assert "codex:w1" in ids
     assert "claude:s1" not in ids
     assert "antigravity:conv-1" not in ids
+
+    # Symlinked T3 brain dir pointing outside T3 root must keep its T3 profile slug.
+    ext_brain = tmp_path / "external_agy_brain"
+    _write_jsonl(
+        ext_brain / "conv-sym" / ".system_generated" / "logs" / "transcript_full.jsonl",
+        [{"type": "USER_INPUT", "content": "sym msg", "timestamp": "2026-12-14T02:00:00Z"}],
+    )
+    t3_sym_acp = (
+        home
+        / ".t3"
+        / "userdata"
+        / "providers"
+        / "antigravity"
+        / "bb11223344556677"
+        / "antigravity-acp"
+    )
+    t3_sym_acp.mkdir(parents=True)
+    try:
+        (t3_sym_acp / "brain").symlink_to(ext_brain, target_is_directory=True)
+    except OSError:
+        pass
+    else:
+        (root / "settings.json").write_text(
+            json.dumps({"memory": {"apps": {"antigravity@t3-bb112233": False}}}),
+            encoding="utf-8",
+        )
+        sym_ids = {
+            str(item["id"])
+            for item in ds._collect_dream_sources(root, DAY, home=home, env={}, tz=UTC)
+        }
+        assert "antigravity:conv-sym" not in sym_ids

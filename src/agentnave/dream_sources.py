@@ -234,11 +234,7 @@ def _antigravity_row(
 ) -> str | None:
     if not from_t3:
         return None
-    try:
-        resolved = brain_dir.resolve()
-    except OSError:
-        resolved = brain_dir
-    slug = resolved.parent.parent.name
+    slug = brain_dir.parent.parent.name
     candidates = (f"antigravity@t3-{slug}", f"antigravity@t3-{slug[:8]}")
     for candidate in candidates:
         if candidate in exceptions:
