@@ -1244,6 +1244,14 @@ test("memory-dream formats general memory summary concisely without repeating ti
   const h3 = createDreamHarness({ state: makeGeneral("通用记忆：自定义摘要说明"), lang: "zh" });
   await h3.context.window.AgentNaveMemoryDream.load();
   assert.equal(h3.byClass("dream-last")[0].textContent, "2026-12-14 · 通用记忆：自定义摘要说明");
+
+  // 4. A run that only wrote repo lessons is no general change: nothing leaks into the main row.
+  const h4 = createDreamHarness({ state: makeGeneral("通用记忆 2026-12-14：1 个来源，repo:demo-app/docs/lessons.md +1/-0。"), lang: "zh" });
+  await h4.context.window.AgentNaveMemoryDream.load();
+  assert.equal(h4.byClass("dream-last")[0].textContent, "暂无整理变化");
+  const h4mixed = createDreamHarness({ state: makeGeneral("通用记忆 2026-12-14：1 个来源，work.md +1/-0；repo:demo-app/docs/lessons.md +2/-0。"), lang: "zh" });
+  await h4mixed.context.window.AgentNaveMemoryDream.load();
+  assert.equal(h4mixed.byClass("dream-last")[0].textContent, "2026-12-14 · 通用记忆：新增 1 条");
 });
 
 test("memory-dream aligns with backend member_policy: filters disabled CLIs, legacy scene pools and narrowed efforts, while keeping broken picks turn-off-able and repairable", async () => {

@@ -551,6 +551,8 @@
     if (!item || item.status !== "completed") return false;
     const raw = typeof item.summary === "string" ? item.summary : "";
     if (item.bot == null && raw.includes("没有改动")) return false;
+    // A general run that only touched repo lessons changed no memory page.
+    if (item.bot == null && GENERAL_SUMMARY_RE.test(raw) && formatGeneralDetail(raw) === null) return false;
     return true;
   }
 
@@ -1204,7 +1206,7 @@
     if (!eff) return L("暂无整理变化", "No changes yet");
     const changed = (Array.isArray(eff.items) ? eff.items : []).filter(isChangedItem);
     const detail = changed.map(formatChangedItem).join(L("；", "; "));
-    return detail ? `${eff.day} · ${detail}` : eff.day;
+    return detail ? `${eff.day} · ${detail}` : L("暂无整理变化", "No changes yet");
   }
 
   function viewSwitch() {
