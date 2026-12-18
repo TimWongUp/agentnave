@@ -995,7 +995,7 @@ def test_specialist_split_methods_and_safe_undo(tmp_path: Path) -> None:
     sub_path = home / "methods" / "testing.md"
     assert sub_path.is_file()
     sub_text = sub_path.read_text(encoding="utf-8")
-    assert "description: 测试与契约校验方法" in sub_text
+    assert 'description: "测试与契约校验方法"' in sub_text
     assert m1 in sub_text and m2 in sub_text
 
     new_methods = methods_path.read_text(encoding="utf-8")
@@ -1194,6 +1194,7 @@ def test_specialist_split_rollback_on_methods_failure_and_subpage_read_methods_p
     assert sec_res.status == "completed"
     assert sec_res.run_id is not None
     assert "## 跨平台" in methods_path.read_text(encoding="utf-8")
+    assert b"\n" not in methods_path.read_bytes().replace(b"\r\n", b"")
     sec_undo = undo_specialist_dream(data_root=data_root, run_id=sec_res.run_id, now=NOW)
     assert sec_undo["status"] == "completed"
     assert methods_path.read_bytes() == crlf_methods.encode("utf-8")

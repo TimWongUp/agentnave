@@ -27,6 +27,7 @@ from typing import cast
 
 from agentnave.bot_projects import ProjectScope, resolve_project
 from agentnave.bots import resolve_within_dir
+from agentnave.memory_md import join_preserving_eol
 
 REPO_PAGE_PREFIX = "repo:"
 LESSONS_REL_PATH = "docs/lessons.md"
@@ -493,8 +494,6 @@ def apply_lesson_ops(
         after = LESSONS_HEADER + "\n" + "\n".join(added) + "\n"
         return after, added, removed
 
-    eol = "\r\n" if "\r\n" in before else "\n"
-    had_trailing_newline = (not before) or before.endswith(("\r\n", "\n"))
     lines = before.splitlines()
     for action, line_no, new_line in sorted(
         (item for item in ops if item[1] is not None),
@@ -509,9 +508,7 @@ def apply_lesson_ops(
         if action == "add":
             lines.append(new_line)
             added.append(new_line)
-    joined = eol.join(lines)
-    after = (joined + eol) if (lines and had_trailing_newline) else joined
-    return after, added, removed
+    return join_preserving_eol(lines, before), added, removed
 
 
 def _verify_repo_identity(

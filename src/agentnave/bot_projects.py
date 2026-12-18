@@ -34,11 +34,13 @@ from agentnave.bot_memory import (
     MemoryApplyResult,
     bot_assets_fence,
     bot_dir_lock,
+    recall_text,
     record_bot_change,
     sanitize_memory_text,
 )
-from agentnave.bots import BotConfig, resolve_within_dir
+from agentnave.bots import BotConfig, ensure_safe_memory_root, log_paths, resolve_within_dir
 from agentnave.members import data_root as app_data_root
+from agentnave.memory_md import strip_frontmatter
 from agentnave.store import write_file
 from agentnave.transport.sections import MemoryProposal
 
@@ -184,14 +186,7 @@ def _parse_observations(body: str, path: Path) -> list[Observation]:
 def _parse_methods(body: str, *, rel_file: str | None = None) -> list[Method]:
     found: list[Method] = []
     section = ""
-    raw_lines = body.splitlines()
-    start = 0
-    if len(raw_lines) >= 2 and raw_lines[0].rstrip("\r").strip() == "---":
-        for idx in range(1, len(raw_lines)):
-            if raw_lines[idx].rstrip("\r").strip() == "---":
-                start = idx + 1
-                break
-    for raw_line in raw_lines[start:]:
+    for raw_line in strip_frontmatter(body).splitlines():
         line = raw_line.rstrip("\r")
         if line.startswith("## "):
             section = line[3:].strip()
@@ -467,7 +462,6 @@ def apply_project_observations(
                 continue
             fact = f"- [{when.date().isoformat()}] [f-{uuid4().hex[:8]}] [src:{source}] {line}\n"
             text[month] = _append(text[month], fact)
-            result.written += 1
         for path in paths:
             old = (before[path] or b"").decode("utf-8")
             if text[path] == old:
@@ -476,6 +470,12 @@ def apply_project_observations(
             if not _write_if_unchanged(path, before[path], text[path].encode("utf-8")):
                 result.conflicts.append(relative)
                 continue
+            if path == month:
+                old_lines = set(old.splitlines())
+                result.written += sum(
+                    row not in old_lines and _OBSERVATION.fullmatch(row) is not None
+                    for row in text[path].splitlines()
+                )
             record_bot_change(
                 root_data, bot.id, by=source, file=relative, old=old, new=text[path], now=when
             )
@@ -613,22 +613,24 @@ def recall_scoped(
 ) -> list[tuple[RecallScope, str, str, str, str]]:
     """(scope, date, id, text, file) for matching methods (including one-level `methods/*.md`),
     this project's observations, and legacy unscoped log facts."""
-    from agentnave.bot_memory import list_log_facts
+    from agentnave.bot_memory import parse_log_facts
 
     def hit(text: str) -> bool:
         folded = text.casefold()
-        return all(word in folded for word in words)
+        return any(word in folded for word in words)
 
     found: list[tuple[RecallScope, str, str, str, str]] = []
     try:
-        methods = _parse_methods(_text(resolve_within_dir(home, METHODS_FILE)))
+        ensure_safe_memory_root(home)
+        home = home.resolve()
     except (OSError, ValueError):
-        methods = []
+        return []
+    methods = _parse_methods(recall_text(home, home / METHODS_FILE) or "")
     found.extend(
         ("method", m["date"], m["method_id"], m["text"], "") for m in methods if hit(m["text"])
     )
     for sub_path in _method_subpage_files(home):
-        for m in _parse_methods(_text(sub_path)):
+        for m in _parse_methods(recall_text(home, sub_path) or ""):
             if hit(m["text"]):
                 found.append(
                     ("method", m["date"], m["method_id"], m["text"], f"methods/{sub_path.name}")
@@ -641,11 +643,15 @@ def recall_scoped(
         for path in paths:
             if not path.is_relative_to(home):
                 continue
-            for item in _parse_observations(_text(path), path):
+            for item in _parse_observations(recall_text(home, path) or "", path):
                 if hit(item["text"]):
                     found.append(("project", item["date"], item["fact_id"], item["text"], ""))
     try:
-        legacy = list_log_facts(home)
+        legacy = [
+            fact
+            for path in log_paths(home)
+            for fact in parse_log_facts(recall_text(home, path) or "", path)
+        ]
     except (OSError, ValueError):
         legacy = []
     found.extend(

@@ -502,6 +502,7 @@ def test_run_record_manifest_and_journal_shapes(tmp_path: Path, data: Path, memo
         "run_id",
         "scope",
         "bot",
+        "memory_root",
         "day",
         "at",
         "status",
@@ -675,7 +676,7 @@ def test_batches_split_by_whole_sessions_and_settle_independently(
     b = _one_session(tmp_path, "b", "乙" * 300)
     plan = _plan(data, memory, [_source(a), _source(b)], batch_chars=400)
     assert [[s.alias for s in batch.slices] for batch in plan.batches] == [["S1"], ["S2"]]
-    _run(plan, _reply(["S1"], []), "坏输出")
+    assert _run(plan, _reply(["S1"], []), "坏输出").status == "failed"
     sessions = read_state(data)["sessions"]
     assert "claude:a" in sessions and "claude:b" not in sessions
 
@@ -945,7 +946,7 @@ def test_split_on_demand_page_preserves_lines_and_supports_undo(
     sub_path = memory / "environment" / "macos.md"
     assert sub_path.is_file()
     sub_text = sub_path.read_text(encoding="utf-8")
-    assert "description: macOS 设备与工具环境" in sub_text
+    assert 'description: "macOS 设备与工具环境"' in sub_text
     assert stated_line in sub_text
     assert hand_line in sub_text
     assert dream_line in sub_text
@@ -1329,6 +1330,7 @@ def test_review_regressions_pending_conflict_invalid_ops_failure_and_duplicate_u
     plan_pending.state = "ready"
     plan_pending.store["pending_ops"] = [
         {
+            "memory_root": os.path.normcase(str(memory.resolve())),
             "run_id": "prev-1",
             "page": "work.md",
             "action": "retire",
@@ -1339,6 +1341,7 @@ def test_review_regressions_pending_conflict_invalid_ops_failure_and_duplicate_u
             "reason": "第一次撤回",
         },
         {
+            "memory_root": os.path.normcase(str(memory.resolve())),
             "run_id": "prev-2",
             "page": "work.md",
             "action": "retire",
@@ -1498,6 +1501,7 @@ def test_round2_review_regressions_general_dream(tmp_path: Path, data: Path, mem
     plan_dup.state = "ready"
     plan_dup.store["pending_ops"] = [
         {
+            "memory_root": os.path.normcase(str(memory.resolve())),
             "run_id": "p1",
             "page": "work.md",
             "action": "replace",
@@ -1508,6 +1512,7 @@ def test_round2_review_regressions_general_dream(tmp_path: Path, data: Path, mem
             "reason": "替换",
         },
         {
+            "memory_root": os.path.normcase(str(memory.resolve())),
             "run_id": "p2",
             "page": "work.md",
             "action": "add",
@@ -1891,3 +1896,320 @@ def test_single_item_undo_restores_replaced_blank_line(
     assert (memory / "work.md").read_text(encoding="utf-8") == (
         "---\ndescription: 工作\n---\n- 条目一 [2026-12-01]\n\n- 条目二 [2026-12-01]\n"
     )
+
+
+def test_bom_protected_add_before_index_and_single_undo(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    page = memory / "work.md"
+    before = "\ufeff---\r\ndescription: |\r\n  ---\r\n  工作\r\n...\r\n- old\r\n## 子页目录\r\n- notes.md — 说明".encode()
+    page.write_bytes(before)
+    ops = [
+        {**_add("work.md", "篡改", ["S1#1"]), "action": "replace", "line": 4, "old_text": "  工作"},
+        _add("work.md", "新增", ["S1#1"]),
+    ]
+    result = _run(_plan(data, memory, [_source(_one_session(tmp_path))]), _reply(["S1"], ops))
+    assert page.read_bytes() == before.replace(b"## ", "- 新增 [2026-12-14]\r\n## ".encode())
+    assert result.run_id
+    assert (
+        undo_run(data_root=data, memory_root=memory, run_id=result.run_id, applied_index=0)[
+            "status"
+        ]
+        == "completed"
+    )
+    assert page.read_bytes() == before
+
+
+def test_missing_and_case_variant_resident_adoption(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    from agentnave.general_dream import adopt_proposal
+
+    (memory / "preferences.md").unlink()
+    (memory / "profile.md").rename(memory / "Profile.md")
+    before = b"# Profile\r\n- old"
+    (memory / "Profile.md").write_bytes(before)
+    ops = [
+        _add("Profile.md", "新人", ["S1#1"]),
+        {**_add("work.md", "偏好", ["S1#1"]), "kind": "preference"},
+    ]
+    result = _run(_plan(data, memory, [_source(_one_session(tmp_path))]), _reply(["S1"], ops))
+    assert result.run_id and not (memory / "preferences.md").exists()
+    assert (memory / "Profile.md").read_bytes() == before
+    for index in (0, 1):
+        assert (
+            adopt_proposal(
+                data_root=data, memory_root=memory, run_id=result.run_id, proposal_index=index
+            )["status"]
+            == "completed"
+        )
+    assert (memory / "Profile.md").read_bytes() == before + "\r\n- 新人 [2026-12-14]".encode()
+    assert (memory / "preferences.md").read_bytes() == "- 偏好 [2026-12-14]\n".encode()
+
+
+def test_ambiguous_resident_never_adoptable(tmp_path: Path, data: Path, memory: Path) -> None:
+    other = memory / "Profile.md"
+    sensitive = not other.exists()
+    if sensitive:
+        other.write_bytes(b"original")
+    before = other.read_bytes()
+    plan = _plan(data, memory, [_source(_one_session(tmp_path))])
+    build_batch_prompt(plan, 0)
+    # Simulate the second directory entry when the test volume coalesces the two names.
+    if not sensitive:
+        plan.batches[0].snapshot["Profile.md"] = "original"
+    settle_batch(plan, 0, _reply(["S1"], [_add("Profile.md", "新增", ["S1#1"])]))
+    result = finish(plan, now=WHEN)
+    item = _run_record(data, result)["unapplied"][0]
+    assert not item["adoptable"] and "歧义" in item["reject_reason"]
+    assert other.read_bytes() == before
+
+
+@pytest.mark.parametrize("provenance,ref", [("user", "S1#2"), ("unknown", "S1#1")])
+def test_subjective_pages_need_user_evidence(
+    tmp_path: Path, data: Path, memory: Path, provenance: str, ref: str
+) -> None:
+    src = _session(
+        tmp_path,
+        "subjective",
+        [
+            _event("user", "你好", "2026-12-14T01:00:00Z"),
+            _event("assistant", "推断", "2026-12-14T01:00:10Z"),
+        ],
+    )
+    ops: list[dict[str, object]] = []
+    for key in ("taste", "people"):
+        (memory / key).mkdir()
+        for page in (f"{key}.md", f"{key}/one.md"):
+            (memory / page).write_bytes(b"# test\n")
+            ops.append(
+                {**_add(page, "推断", [ref]), "kind": "example" if key == "taste" else "fact"}
+            )
+    result = _run(_plan(data, memory, [_source(src, provenance)]), _reply(["S1"], ops))
+    rejected = _run_record(data, result)["unapplied"]
+    assert len(rejected) == 4 and all("用户本人" in row["reject_reason"] for row in rejected)
+
+
+def test_pending_root_and_per_page_checkpoint(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = _plan(data, memory, [_source(_one_session(tmp_path))])
+    build_batch_prompt(plan, 0)
+    names = ["work.md", "environment.md"]
+    for name in names:
+        (memory / name).write_bytes(b"edited\n")
+    settle_batch(plan, 0, _reply(["S1"], [_add(name, "追加", ["S1#1"]) for name in names]))
+    assert finish(plan, now=WHEN).status == "conflict"
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / names[0]).write_bytes(b"other")
+    assert not has_pending_work(data, [], WINDOW, now=WHEN, memory_root=other)
+    assert not _plan(data, other, []).ready
+    other_src = _session(
+        tmp_path, "other_root", [_event("user", "其他目录聊聊", "2026-12-14T02:00:00Z")]
+    )
+    _run(_plan(data, other, [_source(other_src)]), _reply(["S1"], []))
+    assert (other / names[0]).read_bytes() == b"other"
+    assert len(read_state(data)["pending_ops"]) == 2
+
+    original = os.replace
+
+    def fail_second(src: Any, dst: Any, **kwargs: Any) -> None:
+        if Path(dst) == (memory / names[1]).resolve():
+            raise OSError("disk full")
+        original(src, dst, **kwargs)
+
+    retry = _plan(data, memory, [])
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_second)
+        with pytest.raises(OSError, match="disk full"):
+            apply_pending_ops(retry)
+    assert [item["page"] for item in read_state(data)["pending_ops"]] == [names[1]]
+    finish(retry, outcome="failed", now=WHEN)
+    import agentnave.general_dream as gd
+
+    prewrite = gd.write_landed_manifest
+
+    def concurrent_edit(*args: Any, **kwargs: Any) -> Path:
+        path = prewrite(*args, **kwargs)
+        (memory / names[1]).write_bytes(b"concurrent edit\n")
+        return path
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gd, "write_landed_manifest", concurrent_edit)
+        assert _run(_plan(data, memory, [])).status == "conflict"
+    assert (memory / names[1]).read_bytes() == b"concurrent edit\n"
+    assert len(read_state(data)["pending_ops"]) == 1
+    _run(_plan(data, memory, []))
+    assert not read_state(data)["pending_ops"]
+    assert all((memory / name).read_text("utf-8").count("追加") == 1 for name in names)
+
+
+def test_split_and_add_same_page_explicit_conflict(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    target = memory / "work.md"
+    target.write_bytes(("- 原文\r\n" + "甲" * 5100).encode())
+    split: dict[str, object] = {
+        "action": "split",
+        "page": "work.md",
+        "subpage": "work/details.md",
+        "description": "详情",
+        "lines": [{"line": 1, "old_text": "- 原文"}],
+        "refs": ["S1#1"],
+    }
+    result = _run(
+        _plan(data, memory, [_source(_one_session(tmp_path))]),
+        _reply(["S1"], [split, _add("work.md", "新事实", ["S1#1"])]),
+    )
+    assert "同批" in _run_record(data, result)["unapplied"][0]["reject_reason"]
+    assert not (memory / "work/details.md").exists()
+    assert target.read_bytes().endswith("\r\n- 新事实 [2026-12-14]".encode())
+
+
+def test_resident_subjective_evidence_and_split_exemption(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    src = _session(
+        tmp_path,
+        "resident_subj",
+        [
+            _event("user", "你好", "2026-12-14T01:00:00Z"),
+            _event("assistant", "推断偏好", "2026-12-14T01:00:10Z"),
+        ],
+    )
+    (memory / "taste.md").write_bytes(("- 喜欢咖啡\n" + "甲" * 5100).encode())
+    split_taste: dict[str, object] = {
+        "action": "split",
+        "page": "taste.md",
+        "subpage": "taste/drinks.md",
+        "description": "饮品",
+        "lines": [{"line": 1, "old_text": "- 喜欢咖啡"}],
+        "refs": ["S1#2"],
+    }
+    ops = [
+        _add("profile.md", "推断身份", ["S1#2"]),
+        _add("preferences.md", "推断偏好", ["S1#2"]),
+        split_taste,
+    ]
+    result = _run(_plan(data, memory, [_source(src)]), _reply(["S1"], ops))
+    rec = _run_record(data, result)
+    assert len(rec["unapplied"]) == 2
+    assert all("用户本人" in row["reject_reason"] for row in rec["unapplied"])
+    assert (memory / "taste/drinks.md").exists()
+
+
+def test_adopt_proposal_rejects_other_memory_root(tmp_path: Path, data: Path, memory: Path) -> None:
+    from agentnave.general_dream import adopt_proposal
+
+    (memory / "preferences.md").unlink()
+    result = _run(
+        _plan(data, memory, [_source(_one_session(tmp_path))]),
+        _reply(["S1"], [_add("preferences.md", "喜欢简洁", ["S1#1"])]),
+    )
+    assert result.run_id is not None
+    other = tmp_path / "other_adopt"
+    other.mkdir()
+    outcome = adopt_proposal(
+        data_root=data, memory_root=other, run_id=result.run_id, proposal_index=0
+    )
+    assert outcome["status"] == "conflict"
+    assert not (other / "preferences.md").exists()
+
+
+def test_rejected_pending_op_flushed_even_when_sibling_defers(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agentnave.general_dream as gd
+
+    plan = _plan(data, memory, [_source(_one_session(tmp_path))])
+    build_batch_prompt(plan, 0)
+    (memory / "work.md").write_bytes(b"edited\n")
+    settle_batch(plan, 0, _reply(["S1"], [_add("work.md", "合法追加", ["S1#1"])]))
+    assert finish(plan, now=WHEN).status == "conflict"
+    state_path = data / "dreams" / "general-state.json"
+    raw_state = json.loads(state_path.read_text("utf-8"))
+    bad = dict(raw_state["pending_ops"][0])
+    bad["memory_root"] = ""
+    raw_state["pending_ops"].insert(0, bad)
+    state_path.write_text(json.dumps(raw_state, ensure_ascii=False), encoding="utf-8")
+
+    prewrite = gd.write_landed_manifest
+
+    def concurrent_edit(*args: Any, **kwargs: Any) -> Path:
+        path = prewrite(*args, **kwargs)
+        (memory / "work.md").write_bytes(b"concurrent\n")
+        return path
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gd, "write_landed_manifest", concurrent_edit)
+        assert _run(_plan(data, memory, [])).status == "conflict"
+    remaining = read_state(data)["pending_ops"]
+    assert len(remaining) == 1 and remaining[0]["new_text"] == "- 合法追加 [2026-12-14]"
+
+
+def test_same_root_rejects_symlinked_old_root_and_legacy_adopt_ignores_uppercase_md(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    from agentnave.general_dream import adopt_proposal
+
+    plan = _plan(data, memory, [_source(_one_session(tmp_path))])
+    build_batch_prompt(plan, 0)
+    (memory / "work.md").write_bytes(b"edited\n")
+    settle_batch(plan, 0, _reply(["S1"], [_add("work.md", "根A事实", ["S1#1"])]))
+    assert finish(plan, now=WHEN).status == "conflict"
+
+    root_b = tmp_path / "root_b"
+    root_b.mkdir()
+    (root_b / "work.md").write_bytes(b"# B\n")
+    moved = tmp_path / "memory_moved"
+    memory.rename(moved)
+    try:
+        memory.symlink_to(root_b, target_is_directory=True)
+    except OSError:
+        pytest.skip("Symlinks unavailable")
+    assert not has_pending_work(data, [], WINDOW, now=WHEN, memory_root=root_b)
+    assert not _plan(data, root_b, []).ready
+
+    # Legacy record without memory_root must not write into uppercase preferences.MD.
+    (root_b / "preferences.MD").write_bytes(b"# legacy\n")
+    run_id = "20261214T120000Z-legacy01"
+    rec_path = data / "dreams" / "runs" / f"{run_id}.json"
+    rec_path.parent.mkdir(parents=True, exist_ok=True)
+    rec_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "run_id": run_id,
+                "scope": "general",
+                "bot": None,
+                "day": DAY,
+                "at": "2026-12-14T12:00:00Z",
+                "status": "completed",
+                "summary": "legacy",
+                "sources": [],
+                "digests": [],
+                "applied": [],
+                "unapplied": [
+                    {
+                        "page": "preferences.md",
+                        "action": "add",
+                        "old_text": None,
+                        "new_text": "- 旧记录 [2026-12-14]",
+                        "reason": "legacy",
+                        "refs": ["S1#1"],
+                        "stated": True,
+                        "adoptable": True,
+                        "reject_reason": "常驻页不自动写入",
+                    }
+                ],
+                "files": {},
+                "undone": False,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    outcome = adopt_proposal(data_root=data, memory_root=root_b, run_id=run_id, proposal_index=0)
+    assert outcome["status"] == "conflict"
+    assert (root_b / "preferences.MD").read_bytes() == b"# legacy\n"

@@ -396,6 +396,7 @@ async def test_worker_recall_memory_is_bound_to_its_token(tmp_path: Path, file_d
             "items": [
                 {
                     "scope": "general",
+                    "source": "stated",
                     "date": "2026-10-02",
                     "text": "Bot 记忆 shared",
                     "file": "preferences.md",

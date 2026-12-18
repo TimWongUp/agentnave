@@ -678,6 +678,7 @@ async def _handle_dream_plan(
             data_root,
             raw_sources,
             default_window_start(day_str, lookback_days),
+            memory_root=memory_root(data_root),
         )
     except ValueError as exc:
         raise ToolError(str(exc)) from exc

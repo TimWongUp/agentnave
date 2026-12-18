@@ -34,7 +34,7 @@ from typing import Literal, NotRequired, Protocol, TypedDict, cast
 from uuid import uuid4
 
 from agentnave import bot_memory
-from agentnave.bot_memory import bot_dir_lock, bot_memory_lock, sanitize_memory_text
+from agentnave.bot_memory import bot_dir_lock, bot_memory_lock
 from agentnave.bots import (
     DEFAULT_PROFILE_LIMIT_BYTES,
     STEWARD_BOT_ID,
@@ -45,6 +45,13 @@ from agentnave.bots import (
 from agentnave.dream_ledger import prune_old_records, read_run_record, text_sha, write_run_record
 from agentnave.members import data_root as app_data_root
 from agentnave.memory import HISTORY_DIR
+from agentnave.memory_md import (
+    description_line,
+    frontmatter_line_count,
+    is_valid_subpage_slug,
+    join_preserving_eol,
+    sanitize_memory_text,
+)
 from agentnave.store import write_file
 
 DREAMS_DIR = "dreams"
@@ -64,7 +71,7 @@ _LEGACY_METHOD_LINE = re.compile(
     r"\[evidence:([^\]\s]+)\] (.+)"
 )
 _TRAILING_DATE = re.compile(r"^(.*?)\s+\[(\d{4}-\d{2}-\d{2})\]$")
-_SUBPAGE_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+
 _METHOD_INDEX_LINE = re.compile(r"^\s*-\s+methods/[a-z0-9][a-z0-9-]{0,63}\.md(?:\s+—|\s*$)")
 _SUBPAGE_HEADING = "## 子页目录"
 _MAX_DESCRIPTION_CHARS = 200
@@ -348,21 +355,12 @@ def _sha256(data: bytes | None) -> str:
     return hashlib.sha256(data or b"").hexdigest()
 
 
-def _frontmatter_end_index(lines: Sequence[str]) -> int:
-    """Return the first line index after leading YAML frontmatter (`--- ... ---`), or 0."""
-    if len(lines) >= 2 and lines[0].rstrip("\r").strip() == "---":
-        for idx in range(1, len(lines)):
-            if lines[idx].rstrip("\r").strip() == "---":
-                return idx + 1
-    return 0
-
-
 def _parse_method_refs(body: str) -> tuple[MethodRef, ...]:
     """Parse both legacy and natural Markdown methods with 0-based line indices and M01.. refs."""
     found: list[MethodRef] = []
     section = ""
     raw_lines = body.splitlines()
-    start_idx = _frontmatter_end_index(raw_lines)
+    start_idx = frontmatter_line_count(body)
     for idx in range(start_idx, len(raw_lines)):
         line = raw_lines[idx].rstrip("\r")
         if line.startswith("## "):
@@ -1381,7 +1379,7 @@ def _methods_subpage_problem(home: Path, subpage: object) -> str | None:
     parts = subpage.split("/")
     if len(parts) != 2 or parts[0] != "methods" or not parts[1].endswith(".md"):
         return "invalid_subpage_path"
-    if not _SUBPAGE_SLUG.fullmatch(parts[1][: -len(".md")]):
+    if not is_valid_subpage_slug(parts[1][: -len(".md")]):
         return "invalid_subpage_slug"
     if sanitize_memory_text(subpage)[1]:
         return "secret_detected"
@@ -1700,8 +1698,11 @@ def _apply_method_ops(
             to_insert.append((op.section, new_bullet + "\n", rec))
             applied_records.append(rec)
 
+    # Section placement must never treat YAML content as Markdown headings.
+    fm = frontmatter_line_count(old_text)
+    original = old_text.splitlines(keepends=True)
     lines: list[str] = []
-    for idx, row in enumerate(old_text.splitlines(keepends=True)):
+    for idx, row in enumerate(original[fm:], fm):
         if idx in retract_lines or idx in removed_for_move:
             continue
         if idx in in_place_replacements:
@@ -1739,7 +1740,7 @@ def _apply_method_ops(
         applied_records.append(split_rec)
 
     return (
-        "".join(lines),
+        join_preserving_eol([row.rstrip("\r\n") for row in [*original[:fm], *lines]], old_text),
         promoted_count,
         retracted_count,
         replaced_count,
@@ -1851,7 +1852,7 @@ def _write_split_subpages(
             created = old_bytes is None
             old_text = (old_bytes or b"").decode("utf-8") if not created else ""
             if created:
-                lines = ["---", f"description: {pairs[-1][0].description}", "---", ""]
+                lines = ["---", description_line(pairs[-1][0].description), "---", ""]
             else:
                 lines = old_text.splitlines()
             existing = set(lines)
@@ -1865,7 +1866,7 @@ def _write_split_subpages(
                 if rec is not None:
                     rec["subpage_created"] = created
                     rec["added_to_subpage"] = added_for_op
-            new_text = "\n".join(lines) + ("\n" if lines else "")
+            new_text = join_preserving_eol(lines, old_text)
             new_bytes = new_text.encode("utf-8")
             sub_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             write_file(sub_path, new_bytes)
@@ -2566,7 +2567,7 @@ def _revert_methods_ops(text: str, ops: Sequence[Mapping[str, object]]) -> str |
         idx = min(prev_int - 1, len(lines)) if prev_int is not None else len(lines)
         lines.insert(idx, old_text)
 
-    return "\n".join(lines) + ("\n" if lines else "")
+    return join_preserving_eol(lines, text)
 
 
 def _revert_methods_subpage(text: str, op: Mapping[str, object]) -> tuple[str | None, bool] | None:
@@ -2586,10 +2587,10 @@ def _revert_methods_subpage(text: str, op: Mapping[str, object]) -> tuple[str | 
             return None
         del lines[hits[0]]
     if op.get("subpage_created") is True:
-        body_start = _frontmatter_end_index(lines)
+        body_start = frontmatter_line_count(text)
         if not any(line.strip() for line in lines[body_start:]):
             return None, True
-    return "\n".join(lines) + ("\n" if lines else ""), False
+    return join_preserving_eol(lines, text), False
 
 
 class _SpecialistUndoConflict(Exception):
