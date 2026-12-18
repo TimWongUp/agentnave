@@ -6,12 +6,18 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import subprocess
+import sys
+from collections.abc import Iterator
+from contextlib import closing
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from agentnave import dream_sources as ds
+from agentnave.db import NAME as AGN_DB_NAME
 from agentnave.db import Database
 from agentnave.store import (
     BOT_ROOM_HOST,
@@ -794,6 +800,228 @@ def _claude_source(path: Path, **extra: object) -> dict[str, object]:
 def _end(delta: ds.SessionDelta) -> ds.Watermark:
     assert delta.end is not None
     return delta.end
+
+
+@pytest.mark.parametrize("mid_read", [False, True])
+def test_jsonl_io_failure_discards_only_failed_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mid_read: bool
+) -> None:
+    records = [_claude_event("user", "hello", "2026-12-14T02:00:00Z")]
+    for name in ("bad", "good"):
+        _write_jsonl(tmp_path / f"{name}.jsonl", records)
+    original = ds._iter_file_lines
+
+    def read(path: Path) -> Iterator[dict[str, object]]:
+        if path.stem == "bad":
+            if mid_read:
+                yield from original(path)
+            raise OSError
+        yield from original(path)
+
+    monkeypatch.setattr(ds, "_iter_file_lines", read)
+    ctx = ds._ScanCtx(DAY, DAY, UTC, set(), set())
+    items = ds._scan_claude_projects(tmp_path, "claude", ctx)
+    assert [item["id"] for item in items] == ["claude:good"]
+
+
+@pytest.mark.parametrize("db", ["agn", "state.sqlite", "statev2.sqlite"])
+def test_failed_exclusion_database_blocks_native_sessions(tmp_path: Path, db: str) -> None:
+    root = tmp_path / "agn"
+    home = tmp_path / "home"
+    path = root / AGN_DB_NAME if db == "agn" else home / ".t3" / db
+    path.parent.mkdir(parents=True)
+    _write_jsonl(
+        home / ".claude/projects/p/child.jsonl",
+        [_claude_event("user", "task", "2026-12-14T02:00:00Z")],
+        mtime_dt=datetime(2026, 12, 14, 2, tzinfo=UTC),
+    )
+    assert ds._collect_dream_sources(root, DAY, home=home, env={}, tz=UTC)
+    if db == "agn":
+        with closing(sqlite3.connect(path)) as conn:
+            conn.executescript("""
+                CREATE TABLE tasks(provider, session_id);
+                INSERT INTO tasks VALUES ('claude', 'other');
+                CREATE TABLE conversations(id);
+            """)
+    elif db == "statev2.sqlite":
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("CREATE TABLE orchestration_v2_projection_threads(thread_id)")
+
+            def deny_pragma(action: int, *_: object) -> int:
+                return sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_PRAGMA else sqlite3.SQLITE_OK
+
+            conn.set_authorizer(deny_pragma)
+            with patch.object(ds, "_open_sqlite_ro", return_value=conn):
+                assert ds._collect_dream_sources(root, DAY, home=home, env={}, tz=UTC) == []
+        return
+    else:
+        path.write_bytes(b"invalid SQLite database")
+    assert ds._collect_dream_sources(root, DAY, home=home, env={}, tz=UTC) == []
+
+
+@pytest.mark.parametrize("platform, flags", [("win32", 0x08000000), ("darwin", 0)])
+def test_zstd_fallback_creationflags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, flags: int
+) -> None:
+    path = tmp_path / "file.zst"
+    with (
+        patch("shutil.which", return_value="zstd"),
+        patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, b"ok")) as run,
+    ):
+        monkeypatch.setattr(sys, "platform", platform)
+        monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+        assert ds._decompress_zstd(path) == b"ok"
+        assert run.call_args.kwargs.get("creationflags", 0) == flags
+
+
+@pytest.mark.parametrize(
+    "platform, uri, expected",
+    [
+        ("win32", "file:///C:/a%20b", "C:/a b"),
+        ("win32", "file://C:/repo", "C:/repo"),
+        ("win32", "file://localhost/C:/repo", "C:/repo"),
+        ("win32", "file://server/share/repo", "//server/share/repo"),
+        ("darwin", "file:///Users/a%20b", "/Users/a b"),
+    ],
+)
+def test_agy_workspace_file_uri(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, uri: str, expected: str
+) -> None:
+    with closing(sqlite3.connect(tmp_path / "conversation_summaries.db")) as conn:
+        conn.execute("CREATE TABLE conversation_summaries(conversation_id, workspace_uris)")
+        conn.execute("INSERT INTO conversation_summaries VALUES ('id', ?)", (json.dumps([uri]),))
+        conn.commit()
+    monkeypatch.setattr(sys, "platform", platform)
+    assert ds._load_agy_cwds(tmp_path) == {"id": expected}
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+def test_only_damage_strictly_before_anchor_is_safe(tmp_path: Path, oversized: bool) -> None:
+    path = tmp_path / "s.jsonl"
+    source = _claude_source(path)
+    anchor = _claude_event("user", "old", "2026-12-14T02:00:00Z")
+    new = _claude_event("user", "new", "2026-12-14T02:00:00Z")
+    _write_jsonl(path, [anchor])
+    mark = _end(ds.extract_session_delta(source, None, WINDOW))
+    bad = b'{"text":"' + b"x" * (4 * 1024 * 1024) + b'"}\n' if oversized else b"{\n"
+    before = path.read_bytes()
+    after = json.dumps(new).encode() + b"\n"
+    path.write_bytes(bad + before + after)
+    delta = ds.extract_session_delta(source, mark, WINDOW)
+    assert delta.status == "ok" and delta.skipped_lines == 1
+    assert [turn.text for turn in delta.turns] == ["new"]
+    assert ds.extract_session_delta(source, None, WINDOW).status == "unsliceable"
+    for damaged in (bad + after, before + bad + after, before + after + bad):
+        path.write_bytes(damaged)
+        assert ds.extract_session_delta(source, mark, WINDOW).status == "unsliceable"
+
+
+def test_grok_index_anchor_after_damage(tmp_path: Path) -> None:
+    path = tmp_path / "chat_history.jsonl"
+    source = {"provider": "grok", "path": str(path)}
+    _write_jsonl(
+        path,
+        [
+            {"type": "user", "prompt_index": i, "content": [{"type": "text", "text": str(i)}]}
+            for i in (1, 2)
+        ],
+    )
+    path.write_bytes(b"{\n" + path.read_bytes())
+    delta = ds.extract_session_delta(source, ds.Watermark(index=1), WINDOW)
+    assert [turn.text for turn in delta.turns] == ["2"]
+
+
+def test_duplicate_anchor_hash_after_damage_still_blocks(tmp_path: Path) -> None:
+    path = tmp_path / "chat_history.jsonl"
+    source = {"provider": "grok", "path": str(path)}
+    u1: dict[str, object] = {
+        "type": "user",
+        "prompt_index": 1,
+        "content": [{"type": "text", "text": "q1"}],
+    }
+    ok: dict[str, object] = {"type": "assistant", "content": [{"type": "text", "text": "OK"}]}
+    u3: dict[str, object] = {
+        "type": "user",
+        "prompt_index": 3,
+        "content": [{"type": "text", "text": "q3"}],
+    }
+    _write_jsonl(path, [u1, ok])
+    mark = _end(ds.extract_session_delta(source, None, WINDOW))
+    bad = (
+        b'{"type":"user","prompt_index":2,"content":[{"type":"text","text":"'
+        + b"x" * (4 * 1024 * 1024)
+        + b'"}]}\n'
+    )
+    for damaged in (bad, b"{\n"):
+        path.write_bytes(
+            json.dumps(u1).encode()
+            + b"\n"
+            + json.dumps(ok).encode()
+            + b"\n"
+            + damaged
+            + json.dumps(ok).encode()
+            + b"\n"
+            + json.dumps(u3).encode()
+            + b"\n"
+        )
+        assert ds.extract_session_delta(source, mark, WINDOW).status == "unsliceable"
+
+
+def test_t3_v2_missing_provider_mapping_column_falls_back_conservatively(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    data = tmp_path / "data"
+    db_path = home / ".t3/userdata/statev2.sqlite"
+    db_path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(
+            "CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, payload_json TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?)",
+            ("child-1", "p1", json.dumps({"parentThreadId": "parent-1", "createdBy": "agent"})),
+        )
+        conn.execute(
+            "CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, broken_col TEXT)"
+        )
+        conn.commit()
+
+    claude_path = home / ".claude/projects/demo/child.jsonl"
+    _write_jsonl(claude_path, [_claude_event("user", "subagent prompt", "2026-12-14T02:00:00Z")])
+    sources = ds._collect_dream_sources(data, DAY, home=home, env={}, tz=UTC)
+    assert not any(s["id"] == "claude:child" for s in sources)
+
+
+@pytest.mark.parametrize("mode", ["missing_pt_col", "run_attempts_only"])
+def test_t3_v2_subagent_provider_tid_without_mapping_falls_back_conservatively(
+    tmp_path: Path, mode: str
+) -> None:
+    home = tmp_path / "home"
+    data = tmp_path / "data"
+    db_path = home / ".t3/userdata/statev2.sqlite"
+    db_path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(
+            "CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, payload_json TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE orchestration_v2_projection_subagents (child_thread_id TEXT, provider_thread_id TEXT)"
+        )
+        conn.execute("INSERT INTO orchestration_v2_projection_subagents VALUES (NULL, 'pt1')")
+        if mode == "missing_pt_col":
+            conn.execute(
+                "CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, payload_json TEXT)"
+            )
+        else:
+            conn.execute(
+                "CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, payload_json TEXT)"
+            )
+        conn.commit()
+    claude_path = home / ".claude/projects/demo/child.jsonl"
+    _write_jsonl(claude_path, [_claude_event("user", "subagent prompt", "2026-12-14T02:00:00Z")])
+    sources = ds._collect_dream_sources(data, DAY, home=home, env={}, tz=UTC)
+    assert not any(s["id"] == "claude:child" for s in sources)
 
 
 def test_delta_zero_new_turns_after_watermark_is_empty(tmp_path: Path) -> None:

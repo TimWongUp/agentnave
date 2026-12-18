@@ -206,11 +206,14 @@ def _collect_dream_sources(
     excluded_pairs, bot_rooms = _load_agn_db(root, day, start_day, local_tz)
     t3_root = _resolve_t3_home(eff_home, eff_env)
     t3_excluded_ids, t3_items = _scan_t3(t3_root, day, start_day, local_tz)
+    collected = [*bot_rooms, *t3_items]
+    # Native sessions require both exclusion sets. Independently filtered DB sources are safe.
+    if excluded_pairs is None or t3_excluded_ids is None:
+        return _filter_sources(collected, min_idle_seconds, now, local_tz)
     ctx = _ScanCtx(day, start_day, local_tz, excluded_pairs, t3_excluded_ids)
 
     non_clean_accounts, clean_dirs = _load_accounts(root)
     t3_claude_homes, t3_codex_homes = _read_t3_instance_homes(t3_root, eff_home)
-    collected: list[dict[str, object]] = [*bot_rooms, *t3_items]
 
     for provider, proj_dir in _discover_claude_roots(
         eff_home, eff_env, eff_platform, non_clean_accounts, clean_dirs, t3_claude_homes
@@ -257,6 +260,15 @@ def _collect_dream_sources(
     zcode_db = _discover_zcode_db(eff_home) if home is not None else zcode_database()
     if zcode_db.is_file():
         collected.extend(_scan_zcode_db(zcode_db, ctx))
+    return _filter_sources(collected, min_idle_seconds, now, local_tz)
+
+
+def _filter_sources(
+    collected: list[dict[str, object]],
+    min_idle_seconds: int,
+    now: datetime | None,
+    local_tz: tzinfo,
+) -> list[dict[str, object]]:
     deduped = _dedupe_and_sort(collected)
     deduped = [item for item in deduped if not _is_dream_workdir(item.get("cwd"))]
     if min_idle_seconds > 0:
@@ -325,23 +337,17 @@ def _resolve_t3_home(home: Path, env: Mapping[str, str]) -> Path:
 
 
 def _open_sqlite_ro(path: Path) -> sqlite3.Connection:
-    mode = "mode=ro" if path.with_name(path.name + "-wal").exists() else "immutable=1"
+    mode = "mode=ro" if _database_present(path.with_name(path.name + "-wal")) else "immutable=1"
     return sqlite3.connect(f"{path.as_uri()}?{mode}", uri=True, timeout=1)
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    try:
-        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
-    except sqlite3.Error:
-        return set()
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
     return {str(row[1]) for row in rows if len(row) > 1 and isinstance(row[1], str)}
 
 
 def _existing_tables(conn: sqlite3.Connection) -> set[str]:
-    try:
-        rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
-    except sqlite3.Error:
-        return set()
+    rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
     return {str(row[0]) for row in rows if row and isinstance(row[0], str)}
 
 
@@ -400,14 +406,24 @@ def _dedupe_and_sort(items: list[dict[str, object]]) -> list[dict[str, object]]:
     return sorted(by_id.values(), key=lambda x: (str(x["time"]), str(x["provider"]), str(x["id"])))
 
 
-def _iter_jsonl(path: Path) -> Iterator[dict[str, object]] | None:
+@dataclass(slots=True)
+class _JsonlLines:
+    records: Iterator[dict[str, object]]
+    failed: bool = False
+
+    def __iter__(self) -> Iterator[dict[str, object]]:
+        # Opening and reading both happen lazily. Discard even a qualifying prefix on failure.
+        try:
+            yield from self.records
+        except OSError:
+            self.failed = True
+
+
+def _iter_jsonl(path: Path) -> _JsonlLines | None:
     if path.suffix in {".zst", ".zstd"}:
         raw = _decompress_zstd(path)
-        return None if raw is None else _iter_bytes_lines(raw)
-    try:
-        return _iter_file_lines(path)
-    except OSError:
-        return None
+        return None if raw is None else _JsonlLines(_iter_bytes_lines(raw))
+    return _JsonlLines(_iter_file_lines(path))
 
 
 def _iter_file_lines(path: Path) -> Iterator[dict[str, object]]:
@@ -447,6 +463,7 @@ def _decompress_zstd(path: Path) -> bytes | None:
             capture_output=True,
             check=False,
             timeout=_ZSTD_TIMEOUT_SECS,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -477,15 +494,24 @@ def _load_accounts(root: Path) -> tuple[dict[str, list[Path]], set[str]]:
     return non_clean, clean_dirs
 
 
+def _database_present(path: Path) -> bool:
+    # Path.is_file() can mask access errors as absence.
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def _load_agn_db(
     root: Path, day: date, start_day: date, local_tz: tzinfo
-) -> tuple[set[tuple[str, str]], list[dict[str, object]]]:
+) -> tuple[set[tuple[str, str]] | None, list[dict[str, object]]]:
     excluded: set[tuple[str, str]] = set()
     bot_rooms: list[dict[str, object]] = []
     db_path = root / AGN_DB_NAME
-    if not db_path.is_file():
-        return excluded, bot_rooms
     try:
+        if not _database_present(db_path):
+            return excluded, bot_rooms
         with closing(_open_sqlite_ro(db_path)) as conn:
             tables = _existing_tables(conn)
             if "tasks" in tables:
@@ -500,7 +526,7 @@ def _load_agn_db(
             if "conversations" in tables and "entries" in tables:
                 bot_rooms = _collect_legacy_bot_rooms(conn, db_path, day, start_day, local_tz)
     except (OSError, sqlite3.Error):
-        return excluded, bot_rooms
+        return None, []
     return excluded, bot_rooms
 
 
@@ -636,24 +662,19 @@ def _is_t3_automated(text: str) -> bool:
 
 def _scan_t3(
     t3_root: Path, day: date, start_day: date, local_tz: tzinfo
-) -> tuple[set[str], list[dict[str, object]]]:
+) -> tuple[set[str] | None, list[dict[str, object]]]:
     excluded_ids: set[str] = set()
-    db_path = next(
-        (
-            p
-            for p in (
-                t3_root / "userdata" / "statev2.sqlite",
-                t3_root / "statev2.sqlite",
-                t3_root / "userdata" / "state.sqlite",
-                t3_root / "state.sqlite",
-            )
-            if p.is_file()
-        ),
-        None,
-    )
-    if db_path is None:
-        return excluded_ids, []
     try:
+        for db_path in (
+            t3_root / "userdata" / "statev2.sqlite",
+            t3_root / "statev2.sqlite",
+            t3_root / "userdata" / "state.sqlite",
+            t3_root / "state.sqlite",
+        ):
+            if _database_present(db_path):
+                break
+        else:
+            return excluded_ids, []
         with closing(_open_sqlite_ro(db_path)) as conn:
             tables = _existing_tables(conn)
             project_cwds = _load_t3_project_cwds(conn, tables)
@@ -676,7 +697,7 @@ def _scan_t3(
             )
             return excluded_ids, items
     except (OSError, sqlite3.Error):
-        return excluded_ids, []
+        return None, []
 
 
 def _t3_v2_human_intervened(conn: sqlite3.Connection, tables: set[str]) -> set[str]:
@@ -717,10 +738,16 @@ def _t3_v2_native_exclusions(
 ) -> set[str]:
     """Collect underlying native session IDs for excluded v2 threads; return threads with native IDs."""
     threads_with_native: set[str] = set()
+    thread_tid_mapped = False
+    provider_tid_mapped = False
     if "orchestration_v2_projection_provider_threads" in tables:
         cols = _table_columns(conn, "orchestration_v2_projection_provider_threads")
         if "thread_id" in cols and "payload_json" in cols:
-            pt_col = "provider_thread_id" if "provider_thread_id" in cols else "NULL"
+            thread_tid_mapped = True
+            has_pt_col = "provider_thread_id" in cols
+            if has_pt_col:
+                provider_tid_mapped = True
+            pt_col = "provider_thread_id" if has_pt_col else "NULL"
             for ptid, tid, payload_raw in conn.execute(
                 f"SELECT {pt_col}, thread_id, payload_json "  # noqa: S608
                 "FROM orchestration_v2_projection_provider_threads"
@@ -739,9 +766,14 @@ def _t3_v2_native_exclusions(
                         isinstance(ptid, str) and ptid in subagent_provider_tids
                     ):
                         excluded_ids.add(nid)
+        elif excluded_tids or subagent_provider_tids:
+            raise sqlite3.OperationalError(
+                "orchestration_v2_projection_provider_threads missing mapping columns"
+            )
     if "orchestration_v2_projection_run_attempts" in tables:
         cols = _table_columns(conn, "orchestration_v2_projection_run_attempts")
         if "thread_id" in cols and "payload_json" in cols:
+            thread_tid_mapped = True
             for tid, payload_raw in conn.execute(
                 "SELECT thread_id, payload_json FROM orchestration_v2_projection_run_attempts"
             ):
@@ -755,6 +787,14 @@ def _t3_v2_native_exclusions(
                 native_id = payload.get("nativeThreadId") if payload else None
                 if isinstance(native_id, str) and native_id.strip():
                     excluded_ids.add(native_id.strip())
+        elif excluded_tids:
+            raise sqlite3.OperationalError(
+                "orchestration_v2_projection_run_attempts missing mapping columns"
+            )
+    if excluded_tids and not thread_tid_mapped:
+        raise sqlite3.OperationalError("T3 v2 thread native mapping tables unavailable")
+    if subagent_provider_tids and not provider_tid_mapped:
+        raise sqlite3.OperationalError("T3 v2 subagent provider_thread_id mapping unavailable")
     return threads_with_native
 
 
@@ -793,10 +833,12 @@ def _scan_t3_v2(
     human_intervened = _t3_v2_human_intervened(conn, tables)
 
     cols = _table_columns(conn, "orchestration_v2_projection_threads")
-    if "thread_id" not in cols:
-        return []
+    if "thread_id" not in cols or "payload_json" not in cols:
+        raise sqlite3.OperationalError(
+            "orchestration_v2_projection_threads missing required columns"
+        )
     proj_expr = "project_id" if "project_id" in cols else "NULL"
-    payload_expr = "payload_json" if "payload_json" in cols else "NULL"
+    payload_expr = "payload_json"
     excluded_tids: set[str] = set(subagent_child_tids)
     kept: dict[str, tuple[str | None, str | None]] = {}
     for tid, proj_id, payload_raw in conn.execute(
@@ -1285,7 +1327,7 @@ def _inspect_claude_file(
         sort, text = classify_user_text(*user)
         if sort == "user" and text.strip():
             latest = _newer(latest, moment)
-    if latest is None or ctx.is_excluded(provider, session_id):
+    if lines.failed or latest is None or ctx.is_excluded(provider, session_id):
         return None
     return ctx.item(
         f"{provider}:{session_id}", path, provider, "user", latest, session_id=session_id, cwd=cwd
@@ -1384,12 +1426,24 @@ def _inspect_codex_file(path: Path, ctx: _ScanCtx) -> dict[str, object] | None:
             and not _is_t3_automated(msg)
         ):
             latest = _newer(latest, moment)
-    if latest is None or ctx.is_excluded("codex", session_id):
+    if lines.failed or latest is None or ctx.is_excluded("codex", session_id):
         return None
     prov: Provenance = "user" if source_kind in _CODEX_INTERACTIVE_SOURCES else "unknown"
     return ctx.item(
         f"codex:{session_id}", path, "codex", prov, latest, session_id=session_id, cwd=cwd
     )
+
+
+def _file_uri_path(uri: str) -> str:
+    host, slash, path = uri.removeprefix("file://").partition("/")
+    if sys.platform == "win32" and re.fullmatch("[a-zA-Z]:", host):
+        return unquote(host + slash + path)
+    if host and host.lower() != "localhost":
+        return unquote(f"//{host}{slash}{path}")
+    decoded = unquote(slash + path)
+    if sys.platform == "win32" and re.match(r"^/[a-zA-Z]:/", decoded):
+        return decoded[1:]
+    return decoded
 
 
 def _load_agy_cwds(agy_root: Path) -> dict[str, str]:
@@ -1416,7 +1470,7 @@ def _load_agy_cwds(agy_root: Path) -> dict[str, str]:
                 if (
                     isinstance(uri, str)
                     and uri.startswith("file://")
-                    and (decoded := unquote(uri.removeprefix("file://")))
+                    and (decoded := _file_uri_path(uri))
                 ):
                     out[cid] = decoded
                     break
@@ -1461,7 +1515,7 @@ def _inspect_agy_file(
         if isinstance(content := event.get("content"), str) and content.strip():
             has_req = has_req or ("<USER_REQUEST>" in content)
             latest = _newer(latest, moment)
-    if latest is None:
+    if lines.failed or latest is None:
         return None
     prov: Provenance = "user" if (has_req and not from_t3) else "unknown"
     return ctx.item(
@@ -1493,7 +1547,7 @@ def _scan_buddy_projects(
                 and _has_text_content(event.get("content"))
             ):
                 latest = _newer(latest, moment)
-        if latest is not None and not ctx.is_excluded(provider, session_id):
+        if not lines.failed and latest is not None and not ctx.is_excluded(provider, session_id):
             out.append(
                 ctx.item(
                     f"{provider}:{session_id}",
@@ -1521,7 +1575,7 @@ def _grok_day_ts(session_dir: Path, chat_path: Path, ctx: _ScanCtx) -> tuple[dat
                 moment := ctx.on_day(_parse_ts(event.get("timestamp_us") or event.get("timestamp")))
             ) is not None:
                 latest = _newer(latest, moment)
-        if latest is not None:
+        if latest is not None and not lines.failed:
             return latest, False
     return ctx.on_day(_file_mtime(chat_path)), True
 
@@ -1589,7 +1643,7 @@ def _scan_pi_sessions(sessions_dir: Path, ctx: _ScanCtx) -> list[dict[str, objec
                     and _has_text_content(msg.get("content"))
                 ):
                     latest = _newer(latest, moment)
-        if latest is not None and not ctx.is_excluded("pi", session_id):
+        if not lines.failed and latest is not None and not ctx.is_excluded("pi", session_id):
             out.append(
                 ctx.item(
                     f"pi:{session_id}", path, "pi", "user", latest, session_id=session_id, cwd=cwd
@@ -1657,7 +1711,7 @@ def _scan_deepseek_sessions(sessions_dir: Path, ctx: _ScanCtx) -> list[dict[str,
 
 
 def _inspect_deepseek_lines(
-    path: Path, session_id: str, lines: Iterator[dict[str, object]], ctx: _ScanCtx
+    path: Path, session_id: str, lines: _JsonlLines, ctx: _ScanCtx
 ) -> dict[str, object] | None:
     cwd, has_user, latest = None, False, None
     for event in lines:
@@ -1686,7 +1740,7 @@ def _inspect_deepseek_lines(
                 continue
             has_user = has_user or (src == "user")
             latest = _newer(latest, moment)
-    if latest is None or ctx.is_excluded("deepseek", session_id):
+    if lines.failed or latest is None or ctx.is_excluded("deepseek", session_id):
         return None
     return ctx.item(
         f"deepseek:{session_id}",
@@ -2148,14 +2202,14 @@ def _any_text(data: Mapping[str, object]) -> str:
 type _Events = list[tuple[dict[str, object], str]]
 
 
-def _read_events(path: Path) -> tuple[_Events, int] | None:
-    """Parse JSONL records with their hashes; half-written or oversized lines are skipped and
-    counted, so a slice ends at the last record that parsed completely."""
+def _read_events(path: Path, watermark: Watermark | None) -> tuple[_Events, int, bool] | None:
+    """Count all damaged lines, but block only damage not proven to precede the first anchor."""
     events: _Events = []
     skipped = 0
+    first_anchor_skipped: int | None = None
 
     def take(raw_line: bytes) -> None:
-        nonlocal skipped
+        nonlocal skipped, first_anchor_skipped
         if not raw_line.strip():
             return
         if len(raw_line) > _MAX_LINE_BYTES:
@@ -2165,7 +2219,22 @@ def _read_events(path: Path) -> tuple[_Events, int] | None:
         if obj is None:
             skipped += 1
             return
-        events.append((obj, _record_hash(obj)))
+        digest = _record_hash(obj)
+        events.append((obj, digest))
+        if (
+            first_anchor_skipped is None
+            and watermark is not None
+            and (
+                digest == watermark.hash
+                or (
+                    watermark.hash is None
+                    and watermark.index is not None
+                    and type(obj.get("prompt_index")) is int
+                    and obj.get("prompt_index") == watermark.index
+                )
+            )
+        ):
+            first_anchor_skipped = skipped
 
     if path.suffix in {".zst", ".zstd"}:
         data = _decompress_zstd(path)
@@ -2173,14 +2242,16 @@ def _read_events(path: Path) -> tuple[_Events, int] | None:
             return None
         for raw_line in data.split(b"\n"):
             take(raw_line)
-        return events, skipped
+        blocked = skipped > 0 and (first_anchor_skipped is None or skipped > first_anchor_skipped)
+        return events, skipped, blocked
     try:
         with path.open("rb") as handle:
             for raw_line in handle:
                 take(raw_line)
     except OSError:
         return None
-    return events, skipped
+    blocked = skipped > 0 and (first_anchor_skipped is None or skipped > first_anchor_skipped)
+    return events, skipped, blocked
 
 
 def _flag(event: Mapping[str, object], *keys: str) -> bool:
@@ -2557,15 +2628,20 @@ _JSONL_READERS: dict[str, Callable[[_Events], list[Turn]]] = {
 }
 
 
-def _read_turns(source: Mapping[str, object]) -> tuple[list[Turn], int] | None:
+def _read_turns(
+    source: Mapping[str, object], watermark: Watermark | None
+) -> tuple[list[Turn], int, bool] | None:
     provider = str(source.get("provider") or "")
     raw_path = source.get("path")
     if not isinstance(raw_path, str) or not raw_path:
         return None
     path = Path(raw_path)
     if (reader := _JSONL_READERS.get(provider)) is not None:
-        parsed = _read_events(path)
-        return None if parsed is None else (reader(parsed[0]), parsed[1])
+        parsed = _read_events(path, watermark)
+        if parsed is None:
+            return None
+        events, skipped, blocked = parsed
+        return reader(events), skipped, blocked
     key_name = {
         "hermes": "session_id",
         "zcode": "session_id",
@@ -2587,7 +2663,7 @@ def _read_turns(source: Mapping[str, object]) -> tuple[list[Turn], int] | None:
             turns = _bot_room_turns(path, key)
     except (OSError, sqlite3.Error):
         return None
-    return None if turns is None else (turns, 0)
+    return None if turns is None else (turns, 0, False)
 
 
 def _effective_times(turns: Sequence[Turn]) -> list[datetime | None]:
@@ -2667,7 +2743,7 @@ def extract_session_delta(
         watermark: The session's last processed cursor, or `None` for a first sighting.
         window_start: Discovery window start; the cut for sessions without a watermark.
     """
-    read = _read_turns(source)
+    read = _read_turns(source, watermark)
     if read is None:
         reason = (
             "只有文件修改时间兜底，无法证明增量边界"
@@ -2675,8 +2751,8 @@ def extract_session_delta(
             else "会话无法读取或解压"
         )
         return SessionDelta("unsliceable", reason=reason)
-    turns, skipped = read
-    if skipped > 0:
+    turns, skipped, blocked = read
+    if blocked:
         return SessionDelta(
             "unsliceable", reason="存在损坏或超限行，暂不推进水位", skipped_lines=skipped
         )
