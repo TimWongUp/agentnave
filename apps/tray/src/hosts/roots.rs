@@ -84,6 +84,8 @@ pub(super) fn probe(context: &Context) -> Shell {
         tempfile::tempfile_in(crate::temp_dir::usable()).map_err(|_| "无法暂存 shell 探测结果")?;
     let env = crate::temp_dir::sanitize_env_map(&context.env);
     let mut command = Command::new(shell);
+    // A non-interactive login shell reads ~/.zshenv and ~/.zprofile but not ~/.zshrc, so root
+    // variables exported only in ~/.zshrc are invisible here (Dock and terminal launches differ).
     command
         .args(["-l", "-c", &script])
         .env_clear()

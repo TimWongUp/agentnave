@@ -986,6 +986,7 @@ def test_lesson_requires_sources_seen_in_project_sessions(
     plan = _plan(data, memory, [_source(s1, cwd=repo)])
     prompt = build_batch_prompt(plan, 0)
     assert "拿不准就不写" in prompt
+    assert "机制已兜住" in prompt and "不是仓库的坑" in prompt
     assert "sources 必填" in prompt
     assert "S1#1" in prompt and "claude" in prompt  # service labels the model must not cite
     lesson: dict[str, object] = {

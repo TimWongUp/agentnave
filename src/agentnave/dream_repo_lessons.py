@@ -43,7 +43,7 @@ MAX_REPO_CONTEXT_CHARS = 16_000
 LESSONS_HEADER = (
     "# 项目踩坑经验\n\n"
     "只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；"
-    "必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR。\n"
+    "必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。\n"
 )
 
 _PROMPT_TAG = re.compile(
