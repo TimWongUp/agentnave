@@ -1458,7 +1458,11 @@ fn recent_external_stated_filters_window_attribution_and_live_lines() {
     assert_eq!(items[2]["page"], "preferences.md");
 
     // V2 + V3: external add -> removed -> dream-undo re-add must NOT reappear as external,
-    // and future timestamps (> now + 60s) must be excluded.
+    // and future timestamps (> now + 60s) must be excluded while +60s stays included.
+    write_file(
+        &mem.join("preferences.md"),
+        "---\ndescription: \"偏好\"\n---\n- [stated] 默认中文回复 [2026-12-18]\n  - [stated] 缩进原话 [2026-12-18]\n- [stated] 宽限内原话 [2026-12-18]\n- [stated] 未来时间戳行 [2026-12-18]\n- 普通观察行\n",
+    );
     let extra_logs = [
         json!({
             "at": "2026-12-18T11:40:00Z",
@@ -1475,7 +1479,14 @@ fn recent_external_stated_filters_window_attribution_and_live_lines() {
             "removed": [],
         }),
         json!({
-            "at": "2026-12-18T13:00:00Z",
+            "at": "2026-12-18T12:01:00Z",
+            "by": "file-change",
+            "file": "preferences.md",
+            "added": ["- [stated] 宽限内原话 [2026-12-18]"],
+            "removed": [],
+        }),
+        json!({
+            "at": "2026-12-18T12:01:01Z",
             "by": "file-change",
             "file": "preferences.md",
             "added": ["- [stated] 未来时间戳行 [2026-12-18]"],
@@ -1496,6 +1507,11 @@ fn recent_external_stated_filters_window_attribution_and_live_lines() {
     );
     let items2 = history::read_recent_external_stated_at(&data, &mem, now);
     assert!(items2.iter().all(|r| r["page"] != "work/sub.md"));
+    assert!(
+        items2
+            .iter()
+            .any(|r| r["line"] == "- [stated] 宽限内原话 [2026-12-18]")
+    );
     assert!(
         items2
             .iter()
