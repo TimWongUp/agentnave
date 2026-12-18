@@ -1340,12 +1340,14 @@ def test_specialist_split_rollback_on_methods_failure_and_subpage_read_methods_p
     sub_path = sub_dir / "existing.md"
     orig_sub = f"---\ndescription: 已有子页\n---\n\n{m1}\n"
     sub_path.write_text(orig_sub, encoding="utf-8")
+    prep_ok = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prep_ok is not None
 
     ok_res = finish_specialist_dream(
         bot,
-        prep_fail,
+        prep_ok,
         _envelope(
-            prep_fail,
+            prep_ok,
             proposals=[
                 {
                     "action": "split",
@@ -1466,3 +1468,130 @@ def test_specialist_split_rollback_on_methods_failure_and_subpage_read_methods_p
     assert combo_undo["status"] == "completed"
     assert methods_path.read_text(encoding="utf-8") == combo_before
     assert not (home / "methods" / "combo.md").exists()
+
+
+def test_subpage_noop_replace_and_concurrent_new_subpage_and_rollback_safety(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agentnave.specialist_dream as sd
+    from agentnave.specialist_dream import undo_specialist_dream
+
+    data_root, _, bots = _make_v3_env(tmp_path)
+    bot = bots["designer"]
+    home = bot.local_dir()
+    methods_dir = home / "methods"
+    methods_dir.mkdir(parents=True, exist_ok=True)
+    (methods_dir / "a.md").write_text(
+        "---\ndescription: A\n---\n- Existing method [2026-12-15]\n", encoding="utf-8"
+    )
+    (methods_dir / "b.md").write_text(
+        "---\ndescription: B\n---\n- Old rule [2026-12-10]\n- Keep me [2026-12-10]\n",
+        encoding="utf-8",
+    )
+    scope = _seed_project(
+        bot,
+        "git:example.com/repo",
+        str(tmp_path / "repo"),
+        [("2026-12-15", "f-11111111", "task:t-1", "子页测试")],
+    )
+
+    # F1 / V2: same-day identical replace on a.md + retract on b.md must undo cleanly.
+    prep = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prep is not None
+    m_a0 = next(m for m in prep.snapshot.known_methods if m.page == "methods/a.md")
+    m_b0 = next(
+        m for m in prep.snapshot.known_methods if m.page == "methods/b.md" and "Old rule" in m.text
+    )
+    res = finish_specialist_dream(
+        bot,
+        prep,
+        _envelope(
+            prep,
+            proposals=[
+                {
+                    "action": "promote",
+                    "text": "Existing method",
+                    "replaces": m_a0.ref,
+                    "sources": [f"{scope}/f-11111111"],
+                    "reason": "同日同文替换",
+                },
+                {
+                    "action": "retract",
+                    "target": m_b0.ref,
+                    "old_text": "Old rule",
+                    "sources": [f"{scope}/f-11111111"],
+                    "reason": "撤回过时规则",
+                },
+            ],
+        ),
+        data_root=data_root,
+        now=NOW,
+    )
+    assert res.status == "completed" and res.run_id is not None
+    undone = undo_specialist_dream(data_root=data_root, run_id=res.run_id, now=NOW)
+    assert undone["status"] == "completed"
+    assert "Old rule" in (methods_dir / "b.md").read_text(encoding="utf-8")
+
+    # F3: concurrently added subpage after prepare triggers concurrent_modification.
+    _seed_project(
+        bot,
+        "git:example.com/repo",
+        str(tmp_path / "repo"),
+        [("2026-12-15", "f-22222222", "task:t-2", "并发新增子页")],
+    )
+    prep2 = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prep2 is not None
+    (methods_dir / "c.md").write_text("---\ndescription: C\n---\n- External\n", encoding="utf-8")
+    res2 = finish_specialist_dream(
+        bot, prep2, _envelope(prep2, proposals=[]), data_root=data_root, now=NOW
+    )
+    assert res2.status == "conflict"
+
+    # F2 / V1: failed rollback must keep pending_commits so reconciliation sees divergence.
+    (methods_dir / "c.md").unlink()
+    prep3 = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prep3 is not None
+    m_a = next(m for m in prep3.snapshot.known_methods if m.page == "methods/a.md")
+    m_b = next(m for m in prep3.snapshot.known_methods if m.page == "methods/b.md")
+    orig_write = sd.write_file
+    calls = 0
+
+    def fail_second_and_rollback(path: Path, data: bytes) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            orig_write(path, data)
+            return
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sd, "write_file", fail_second_and_rollback)
+        with pytest.raises(OSError, match="disk full"):
+            finish_specialist_dream(
+                bot,
+                prep3,
+                _envelope(
+                    prep3,
+                    proposals=[
+                        {
+                            "action": "retract",
+                            "target": m_a.ref,
+                            "old_text": "Existing method",
+                            "sources": [f"{scope}/f-22222222"],
+                            "reason": "撤回A",
+                        },
+                        {
+                            "action": "retract",
+                            "target": m_b.ref,
+                            "old_text": "Old rule",
+                            "sources": [f"{scope}/f-22222222"],
+                            "reason": "撤回B",
+                        },
+                    ],
+                ),
+                data_root=data_root,
+                now=NOW,
+            )
+    state_path = data_root / "dreams" / "specialist-state" / f"{bot.id}.json"
+    saved = json.loads(state_path.read_text(encoding="utf-8"))
+    assert scope in saved.get("pending_commits", {})

@@ -1875,9 +1875,9 @@ def _commit_methods_with_checkpoint(
         if old_text != new_text:
             write_file(methods_path, new_bytes)
     except BaseException:
-        _rollback_subpages(backups)
-        pending_commits.pop(scope, None)
-        _save_state(data_root, bot.id, state)
+        if _rollback_subpages(backups):
+            pending_commits.pop(scope, None)
+            _save_state(data_root, bot.id, state)
         raise
     if before_write_hook is not None:
         before_write_hook("after_methods_write")
@@ -1911,8 +1911,8 @@ def _plan_subpages(
             [op for op in retracts if op.target.page == page],
             when,
         )
-        applied_records.extend(records)
         if new != old:
+            applied_records.extend(records)
             updates[page] = new
 
     split_recs = [rec for rec in applied_records if rec.get("action") == "split"]
@@ -1935,11 +1935,13 @@ def _plan_subpages(
     return updates
 
 
-def _rollback_subpages(backups: Sequence[tuple[Path, bytes | None, bool, bytes]]) -> None:
+def _rollback_subpages(backups: Sequence[tuple[Path, bytes | None, bool, bytes]]) -> bool:
+    ok = True
     for sub_path, old_bytes, created, written_bytes in reversed(backups):
-        with suppress(OSError, ValueError):
+        try:
             resolve_within_dir(sub_path.parent.parent, "methods", sub_path.name)
             if _read_bytes(sub_path) != written_bytes:
+                ok = False
                 continue
             if created:
                 sub_path.unlink(missing_ok=True)
@@ -1948,6 +1950,9 @@ def _rollback_subpages(backups: Sequence[tuple[Path, bytes | None, bool, bytes]]
             elif old_bytes is not None:
                 sub_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 write_file(sub_path, old_bytes)
+        except (OSError, ValueError):
+            ok = False
+    return ok
 
 
 def _validate_envelope(
@@ -2089,8 +2094,10 @@ def _apply_and_commit_locked(
         )
     old_text = (methods_bytes or b"").decode("utf-8")
     subpages = _read_subpages(home)
+    if set(subpages) != set(snap.subpage_shas):
+        raise ValueError("methods_changed_before_write")
     for name, sha in snap.subpage_shas.items():
-        if name not in subpages or _sha256(subpages[name]) != sha:
+        if _sha256(subpages[name]) != sha:
             raise ValueError("methods_changed_before_write")
     disk_methods = _all_method_refs(old_text, subpages)
     projects = deps.projects.list_projects(bot)
@@ -2818,7 +2825,7 @@ def undo_specialist_dream(
             ]
             if METHODS_FILE not in by_page:
                 write_steps.pop(0)
-            written_backups: list[tuple[Path, bytes, bytes | None]] = []
+            written_backups: list[tuple[str, bytes, bytes | None]] = []
             try:
                 for rel_path, _cur, restored, should_delete, expected_after in write_steps:
                     file_path = resolve_within_dir(home, rel_path)
@@ -2838,10 +2845,11 @@ def undo_specialist_dream(
                     else:
                         write_file(file_path, cast(bytes, written_bytes))
                     if live_bytes is not None:
-                        written_backups.append((file_path, live_bytes, written_bytes))
+                        written_backups.append((rel_path, live_bytes, written_bytes))
             except BaseException as exc:
-                for backup_path, backup_bytes, expected_written in reversed(written_backups):
-                    with suppress(OSError):
+                for rel_path, backup_bytes, expected_written in reversed(written_backups):
+                    with suppress(OSError, ValueError):
+                        backup_path = resolve_within_dir(home, rel_path)
                         still_ours = (
                             not backup_path.exists()
                             if expected_written is None
