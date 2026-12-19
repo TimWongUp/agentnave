@@ -12,6 +12,10 @@ from scripts import ci_scope  # noqa: E402
 LINUX = '["ubuntu-latest"]'
 ALL = '["ubuntu-latest", "macos-latest", "windows-latest"]'
 CONTRACT = " ".join(ci_scope.CONTRACT_TESTS)
+CLAUDE_TUI = (
+    "tests/test_claude_tui.py tests/test_windows_agy_terminal.py"
+    " tests/test_windows_claude_terminal.py"
+)
 
 
 def plan(*changes: tuple[str, str], event: str = "pull_request") -> dict[str, str]:
@@ -90,12 +94,7 @@ def test_rename_is_delete_plus_add_and_copy_adds() -> None:
         ),
         (
             [("M", "src/agentnave/claude_tui/terminal.py")],
-            (
-                "tests",
-                "tests/test_claude_tui.py tests/test_windows_agy_terminal.py"
-                " tests/test_windows_claude_terminal.py",
-                "none",
-            ),
+            ("tests", CLAUDE_TUI, "none"),
         ),
     ],
 )
@@ -107,28 +106,52 @@ def test_pull_request_scope(changes: list[tuple[str, str]], expected: tuple[str,
 
 
 @pytest.mark.parametrize(
-    "change",
+    ("change", "local_tests"),
     [
-        ("D", "src/agentnave/retention.py"),
-        ("M", "src/agentnave/schema.sql"),
-        ("M", ".github/workflows/tray.yml"),
-        ("D", "skills/agentnave-manager/SKILL.md"),
-        ("M", "pyproject.toml"),
-        ("A", "newfile.txt"),
+        # Packaging, dependencies, shared test setup and removed platform files: the whole suite
+        # on macOS and Windows too.
+        ("M pyproject.toml", "tests"),
+        ("M uv.lock", "tests"),
+        ("M src/agentnave/__init__.py", "tests"),
+        ("M tests/conftest.py", "tests"),
+        ("D src/agentnave/retention.py", "tests"),
+        ("D tests/test_locks.py", "tests"),
+        ("D tests/test_members.py", "tests"),
+        # Everything else is covered by Linux: only mapped platform tests, if any, run locally.
+        ("D src/agentnave/members.py", ""),
+        ("D src/agentnave/claude_tui/terminal.py", CLAUDE_TUI),
+        ("M src/agentnave/schema.sql", ""),
+        ("M src/agentnave/orchestration_rules.json", ""),
+        ("M .github/workflows/tray.yml", ""),
+        ("M scripts/ci_scope.py", ""),
+        ("M scripts/verify_install.py", ""),
+        ("M tests/fixtures/example.json", ""),
+        ("D skills/agentnave-manager/SKILL.md", ""),
+        ("D apps/tray/src/data.rs", ""),
+        ("A newfile.txt", ""),
     ],
 )
-def test_shared_ci_and_unknown_paths_run_everything(change: tuple[str, str]) -> None:
-    result = plan(change)
+def test_shared_ci_and_unknown_paths_run_everything(change: str, local_tests: str) -> None:
+    status, path = change.split(" ", 1)
+    result = plan((status, path))
     assert (result["python_os"], result["linux_tests"], result["platform_tests"]) == (
         LINUX,
         "tests",
         "",
     )
-    assert (result["local_tests"], result["local_tray"]) == ("tests", "all")
+    assert (result["local_tests"], result["local_tray"]) == (local_tests, "all")
     assert result["reason"].startswith("full:")
-    main = plan(change, event="push")
+    main = plan((status, path), event="push")
     assert (main["python_os"], main["platform_tests"], main["tray"]) == (ALL, "tests", "all")
     assert main["reason"].startswith("full:")
+
+
+def test_full_run_lists_every_changed_platform_file_in_any_order() -> None:
+    rules, locks = ("M", "src/agentnave/orchestration_rules.json"), ("M", "src/agentnave/locks.py")
+    expected = "tests/test_locks.py tests/test_retention.py"
+    assert plan(rules, locks)["local_tests"] == plan(locks, rules)["local_tests"] == expected
+    lock_file = ("M", "uv.lock")
+    assert plan(lock_file, rules)["local_tests"] == plan(rules, lock_file)["local_tests"] == "tests"
 
 
 def test_release_and_undecidable_diffs_run_everything() -> None:
@@ -183,7 +206,7 @@ def test_pull_request_never_runs_macos_or_windows_in_ci(changes: list[tuple[str,
     assert result["package"] in ("none", "linux")
 
 
-def test_every_platform_branch_outside_full_paths_is_mapped() -> None:
+def test_every_platform_branch_not_run_in_full_locally_is_mapped() -> None:
     root = ci_scope.ROOT
     branching = {
         path.relative_to(root).as_posix()
@@ -194,7 +217,7 @@ def test_every_platform_branch_outside_full_paths_is_mapped() -> None:
     unmapped = {
         path
         for path in branching
-        if path not in ci_scope.FULL_PATHS
+        if path not in ci_scope.LOCAL_FULL_PATHS
         and not any(key.endswith("/") and path.startswith(key) for key in ci_scope.PLATFORM_CODE)
         and path not in ci_scope.PLATFORM_CODE
     }
@@ -265,6 +288,8 @@ def test_pull_request_github_output_is_linux_only(
 
 def test_mapped_files_exist() -> None:
     root = ci_scope.ROOT
+    assert set(ci_scope.FULL_PATHS) > ci_scope.LOCAL_FULL_PATHS
+    assert all((root / path).is_file() for path in ci_scope.LOCAL_FULL_PATHS)
     assert all((root / key).exists() for key in ci_scope.PLATFORM_CODE)
     assert all((root / t).is_file() for tests in ci_scope.PLATFORM_CODE.values() for t in tests)
     assert all((root / test).is_file() for test in ci_scope.SKILL_TESTS)

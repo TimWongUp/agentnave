@@ -6,7 +6,10 @@ new one. Everything runs when the diff cannot be worked out, for a release, and 
 packaging, files both the service and the tray read, Python module deletions and unknown paths.
 
 Pull requests run on Linux only. What they also need on macOS and Windows is listed for a run by
-hand (`local_tests` and `local_tray`, see AGENTS.md). The rules below name the Linux checks:
+hand (`local_tests` and `local_tray`, see AGENTS.md). When everything runs on Linux, the list still
+names only the platform tests of the changed files plus all Rust checks; it names the whole suite
+only for `LOCAL_FULL_PATHS`, a release, a removed platform file or test, and a diff that cannot be
+worked out (ADR-0156). The rules below name the Linux checks:
 
 - Any `.py`: ruff, and pyright as Linux, Windows and macOS, on Linux.
 - Service `.py` (`src/agentnave/`): the whole Python suite on Linux; platform-specific code in
@@ -52,6 +55,14 @@ FULL_PATHS = (
     "tests/conftest.py",
     "tests/fixtures/",
 )
+# The part of FULL_PATHS that can break any platform branch: packaging, dependencies and the setup
+# every test shares. Only these also list the whole suite for a local run on macOS and Windows.
+LOCAL_FULL_PATHS = {
+    "pyproject.toml",
+    "uv.lock",
+    "src/agentnave/__init__.py",
+    "tests/conftest.py",
+}
 DOC_FILES = {
     "AGENTS.md",
     "CLAUDE.md",
@@ -133,11 +144,15 @@ PLATFORM_CODE: dict[str, tuple[str, ...]] = {
     "src/agentnave/wait_task_status.py": ("tests/test_wait_tasks.py",),
     "src/agentnave/warm_pool.py": ("tests/test_warm_pool.py",),
     "src/agentnave/windows_supervisor.py": ("tests/test_windows_supervisor.py",),
+    # Names the platform markers without branching on them.
+    "scripts/ci_scope.py": (),
     "scripts/dispatch_evals.py": ("tests/test_dispatch_evals.py",),
     # A macOS installer: its tests skip everywhere else.
     "scripts/local_install.py": ("tests/test_local_install.py",),
     "scripts/local_install_data.py": ("tests/test_local_install.py",),
     "scripts/real_suite.py": (),
+    # Main runs it on all three systems.
+    "scripts/verify_install.py": (),
 }
 # A changed test file with any of these is also listed for a local run on macOS and Windows.
 PLATFORM_MARK = re.compile(r"sys\.platform|os\.name|platform\.system|win32|msvcrt|fcntl")
@@ -176,6 +191,7 @@ TEST_FILE = re.compile(r"tests/test_[a-z0-9_]+\.py")
 @dataclass
 class Plan:
     full: str = ""  # why everything runs
+    local_full: bool = False  # the whole suite is also listed for a local run
     linux_all: bool = False  # the whole Python suite on Linux
     linux_tests: set[str] = field(default_factory=set[str])
     platform_tests: set[str] = field(default_factory=set[str])  # listed for a local run
@@ -236,6 +252,9 @@ def classify(status: str, path: str, plan: Plan) -> None:
     for key, tests in PLATFORM_CODE.items():
         if path == key or (key.endswith("/") and path.startswith(key)):
             plan.platform_tests.update(tests)
+    plan.local_full |= path in LOCAL_FULL_PATHS or (
+        status == "D" and (path in PLATFORM_CODE or path in PLATFORM_TESTS)
+    )
     if status == "D" and path in MAPPED:
         plan.full = "a file this script maps was removed or renamed"
     elif any(path == rule or (rule.endswith("/") and path.startswith(rule)) for rule in FULL_PATHS):
@@ -288,6 +307,7 @@ def decide(changes: list[tuple[str, str]] | str, event: str, release: bool) -> d
     plan = Plan(full=changes if isinstance(changes, str) else "")
     if release:
         plan.full = "release"
+    plan.local_full = bool(plan.full)
     if not plan.full:
         for status, path in changes:
             classify(status, path, plan)
@@ -300,6 +320,8 @@ def on_pull_request(plan: Plan, changes: list[tuple[str, str]] | str) -> dict[st
     """Linux only. The macOS and Windows checks are listed for a run by hand, never run by CI."""
     if not plan.full and not all((ROOT / test).is_file() for test in plan.platform_tests):
         plan.full = "missing test"
+        plan.local_full = True
+    local_tests = "tests" if plan.local_full else " ".join(sorted(plan.platform_tests))
     if plan.full:
         return result(
             LINUX,
@@ -310,7 +332,7 @@ def on_pull_request(plan: Plan, changes: list[tuple[str, str]] | str) -> dict[st
             "none",
             True,
             f"full: {plan.full}",
-            local_tests="tests",
+            local_tests=local_tests,
             local_tray="all",
         )
     # Changed file names reach the plan only as test paths that match TEST_FILE and exist.
@@ -326,7 +348,7 @@ def on_pull_request(plan: Plan, changes: list[tuple[str, str]] | str) -> dict[st
         "none",
         plan.node,
         f"{len(changes)} changed paths",
-        local_tests=" ".join(sorted(plan.platform_tests)),
+        local_tests=local_tests,
         local_tray=plan.tray_rust,
     )
 
