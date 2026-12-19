@@ -224,6 +224,23 @@ fn a_resumed_sub_boss_keeps_its_workers_until_its_session_takes_ordinary_work() 
     assert_eq!(swarm(&chat, "lead"), &Value::Null);
 }
 
+/// Forty later ordinary calls, well past what the office and the panel show.
+fn crowd(root: &Path) {
+    let newer: Vec<_> = (0..40)
+        .map(|n| {
+            let who = format!("plain{n:02}");
+            let time = format!("2026-10-15T02:{n:02}:00Z");
+            call(&who, &format!("inv-{who}"), &time, json!({}))
+        })
+        .collect();
+    store(root, "plain", MANAGER, json!(newer));
+}
+
+fn keys(office: &Value) -> Vec<&str> {
+    let desks = office["desks"].as_array().unwrap();
+    desks.iter().map(|d| d["key"].as_str().unwrap()).collect()
+}
+
 #[test]
 fn a_sub_boss_waiting_on_its_workers_stays_on_the_floor_past_the_running_limit() {
     let dir = tempfile::tempdir().unwrap();
@@ -234,18 +251,7 @@ fn a_sub_boss_waiting_on_its_workers_stays_on_the_floor_past_the_running_limit()
         MANAGER,
         json!([lead("inv-lead", "2026-10-15T00:00:00Z", json!({}))]),
     );
-    let newer: Vec<_> = (0..40)
-        .map(|n| {
-            let who = format!("plain{n:02}");
-            call(
-                &who,
-                &format!("inv-{who}"),
-                &format!("2026-10-15T02:{n:02}:00Z"),
-                json!({}),
-            )
-        })
-        .collect();
-    store(root, "plain", MANAGER, json!(newer));
+    crowd(root);
     store(
         root,
         "workers",
@@ -260,12 +266,7 @@ fn a_sub_boss_waiting_on_its_workers_stays_on_the_floor_past_the_running_limit()
     );
 
     let chat = office(root);
-    let drawn: Vec<_> = chat["desks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| d["key"].as_str().unwrap())
-        .collect();
+    let drawn = keys(&chat);
     assert!(drawn.contains(&LEAD) && drawn.contains(&"thread:w"));
     assert!(chat["optimized"]["count"].as_u64().unwrap() > 0);
     assert_eq!(
@@ -281,4 +282,110 @@ fn a_sub_boss_waiting_on_its_workers_stays_on_the_floor_past_the_running_limit()
         swarm(&office(root), "w"),
         &json!({"lead": LEAD, "status": "interrupted", "asking": 0})
     );
+}
+
+/// An early team past every limit, beside an ordinary call that waits just as long.
+fn early_team(root: &Path, status: &str) {
+    let waiting = json!({"status": "pending", "output": ""});
+    store(
+        root,
+        "leads",
+        MANAGER,
+        json!([
+            lead("inv-lead", "2026-10-15T00:00:00Z", json!({})),
+            call("queued", "inv-queued", "2026-10-15T00:06:00Z", waiting),
+        ]),
+    );
+    let own = json!({"status": status, "output": ""});
+    store(
+        root,
+        "workers",
+        MANAGER,
+        json!([
+            worker("w", "inv-w", "inv-lead", "2026-10-15T00:05:00Z", own),
+            worker(
+                "done",
+                "inv-done",
+                "inv-lead",
+                "2026-10-15T00:04:00Z",
+                json!({})
+            ),
+        ]),
+    );
+    crowd(root);
+}
+
+#[test]
+fn a_worker_waiting_to_start_stays_with_its_lead_past_the_limit_but_an_ordinary_one_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    early_team(dir.path(), "pending");
+    let chat = office(dir.path());
+    let drawn = keys(&chat);
+    assert!(drawn.contains(&LEAD) && drawn.contains(&"thread:w"));
+    assert_eq!(swarm(&chat, "w")["lead"], LEAD);
+    assert!(!drawn.contains(&"thread:queued"), "ordinary waiting desks");
+    assert!(!drawn.contains(&"thread:done"), "finished workers");
+}
+
+#[test]
+fn the_panel_stays_a_short_list_of_working_and_latest_desks() {
+    for (status, working) in [("running", 1), ("review", 1), ("pending", 0)] {
+        let dir = tempfile::tempdir().unwrap();
+        early_team(dir.path(), status);
+        let reader = Reader::new(dir.path().to_path_buf());
+        let stage = state(&reader, "/app/stage");
+        let shown = keys(&stage["managers"][0]);
+        assert_eq!(shown.len(), working + 8, "{status}");
+        assert_eq!(shown.contains(&"thread:w"), working == 1, "{status}");
+        assert!(!shown.contains(&LEAD), "{status}");
+    }
+}
+
+/// The office payload `ui/tests/chat-swarm.test.cjs` draws, so both ends read one answer.
+#[test]
+fn several_questions_from_one_desk_are_all_counted_on_that_desk() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let question = |id: &str, status: &str| json!({"prompt_id": id, "status": status});
+    let prompts = [
+        question("a", "pending"),
+        question("b", "answered"),
+        question("c", "pending"),
+        question("d", "pending"),
+    ];
+    let asks = json!({"status": "running", "output": "", "prompts": prompts});
+    let works = json!({"status": "running", "output": ""});
+    store(
+        root,
+        "leads",
+        MANAGER,
+        json!([lead("inv-lead", "2026-10-15T00:00:00Z", json!({}))]),
+    );
+    store(
+        root,
+        "workers",
+        MANAGER,
+        json!([
+            worker("asks", "inv-asks", "inv-lead", "2026-10-15T00:05:00Z", asks),
+            worker(
+                "works",
+                "inv-works",
+                "inv-lead",
+                "2026-10-15T00:06:00Z",
+                works
+            ),
+        ]),
+    );
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../ui/tests/fixtures/swarm-questions.json"
+    ))
+    .unwrap();
+    let (office, expected) = (office(root), expected.as_array().unwrap());
+    let desks = office["desks"].as_array().unwrap();
+    assert_eq!(desks.len(), expected.len());
+    for (desk, expected) in desks.iter().zip(expected) {
+        for (field, value) in expected.as_object().unwrap() {
+            assert_eq!(&desk[field], value, "{} {field}", desk["key"]);
+        }
+    }
 }

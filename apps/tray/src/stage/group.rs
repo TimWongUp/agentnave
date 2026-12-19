@@ -254,13 +254,16 @@ impl Group {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_micros() as i64);
         let swarm = self.swarm();
-        // A sub-boss waiting on its workers counts as busy, so the office keeps them together.
-        let leading: BTreeSet<&str> = swarm
+        // A worker with work left, waiting to start included, keeps its place in the office and its
+        // sub-boss beside it. The panel is a short list without teams, so its own limit stands.
+        let unfinished = |d: &Desk| d.active || d.status() == "pending";
+        let teamed: BTreeSet<&str> = swarm
             .iter()
-            .filter(|(key, _)| self.desks[*key].active)
-            .filter_map(|(_, seat)| seat["lead"].as_str())
+            .filter(|(key, _)| !panel && unfinished(&self.desks[*key]))
+            .flat_map(|(key, seat)| [Some(key.as_str()), seat["lead"].as_str()])
+            .flatten()
             .collect();
-        let busy = |d: &Desk| d.active || (!panel && leading.contains(d.key.as_str()));
+        let busy = |d: &Desk| d.active || teamed.contains(d.key.as_str());
         let value = |d: &Desk| {
             let mut value = d.value();
             value["swarm"] = swarm.get(&d.key).cloned().unwrap_or_default();

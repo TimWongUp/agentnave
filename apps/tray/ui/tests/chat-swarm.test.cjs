@@ -189,3 +189,17 @@ test("a member sitting in a meeting still reads as in the meeting", () => {
   assert.equal(o.desk("lead").classList.contains("away"), true);
   assert.equal(o.el.rooms.children.length, 1);
 });
+
+test("several questions from one desk count as that one desk, from the office's own answer", () => {
+  const o = office();
+  // The payload data/tests/swarm.rs holds the App to.
+  o.draw(chat(require("./fixtures/swarm-questions.json")), true);
+  const ask = o.pods()[0].querySelector(".pod-ask");
+  assert.equal(ask.textContent, "1 待答复");
+  assert.equal(ask.getAttribute("aria-label"), "1 个工位待答复，查看");
+  assert.equal(o.pods()[0].querySelector(".pod-tally").textContent, "1 进行中");
+  for (let press = 0; press < 2; press++) {
+    ask.click();
+    assert.equal(o.state.drawer.key, "thread:asks", "the one desk, however often it is pressed");
+  }
+});
