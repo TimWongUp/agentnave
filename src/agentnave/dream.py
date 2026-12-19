@@ -506,6 +506,7 @@ async def _run_general_dream(
             memory_root=mem_dir,
             sources=raw_sources,
             window_start=default_window_start(day, lookback_days, since=since),
+            min_time=since,
             skill=skill_text,
             global_rules=global_rules,
             repo_lessons=repo_lessons,
@@ -697,6 +698,7 @@ async def _handle_dream_plan(
             default_window_start(day_str, lookback_days, since=since),
             memory_root=memory_root(data_root),
             min_sessions=min_sessions,
+            min_time=since,
         )
     except ValueError as exc:
         raise ToolError(str(exc)) from exc

@@ -418,6 +418,15 @@ fn last_completed_at_and_auto_gate_handle_specialist_only_skipped_not_run_confli
         Some("2026-12-14T23:30:00Z")
     );
     assert_eq!(store::auto_gate_timestamp(root), None);
+
+    // Subsequent run with a `not_run` item after an existing last_completed_at also bypasses 6h gating
+    // without overwriting last_completed_at.
+    store::write_settled(root, &not_run_rec).unwrap();
+    assert_eq!(
+        store::last_completed_at(root).as_deref(),
+        Some("2026-12-14T23:30:00Z")
+    );
+    assert_eq!(store::auto_gate_timestamp(root), None);
 }
 
 #[test]

@@ -672,6 +672,7 @@ def _slice_sources(
     state: _State,
     window_start: datetime,
     *,
+    min_time: datetime | None = None,
     ready_limit: int = MAX_SOURCES,
     baseline_limit: int = MAX_SOURCES,
     stop_when_ready_or_baseline: bool = False,
@@ -693,7 +694,7 @@ def _slice_sources(
             break
         mark = state["sessions"].get(source.id)
         cutoff = unrecorded_floor if mark is None else window_start
-        delta = extract_session_delta(source.raw, _watermark(mark), cutoff)
+        delta = extract_session_delta(source.raw, _watermark(mark), cutoff, min_time=min_time)
         if delta.status == "unsliceable":
             if len(skipped) < MAX_SOURCES:
                 skipped.append((source, delta.reason))
@@ -719,6 +720,7 @@ def has_pending_work(
     now: datetime | None = None,
     memory_root: Path | None = None,
     min_sessions: int = 0,
+    min_time: datetime | None = None,
 ) -> bool:
     """Read-only: whether a general dream run would find a real delta, fresh baselines, pending
     proposals for the active memory root, or an unpersisted v1->v2 state migration.
@@ -742,6 +744,7 @@ def has_pending_work(
             parse_sources(sources),
             state,
             window_start,
+            min_time=min_time,
             ready_limit=min_sessions,
             baseline_limit=0,
         )
@@ -750,6 +753,7 @@ def has_pending_work(
         parse_sources(sources),
         state,
         window_start,
+        min_time=min_time,
         ready_limit=1,
         baseline_limit=1,
         stop_when_ready_or_baseline=True,
@@ -803,6 +807,7 @@ def prepare(
     memory_root: Path,
     sources: Sequence[Mapping[str, object]],
     window_start: datetime | None = None,
+    min_time: datetime | None = None,
     skill: str | None = None,
     global_rules: str | None = None,
     repo_lessons: bool = False,
@@ -851,7 +856,7 @@ def prepare(
         with _locked_state(plan):
             needs_v1_persist = _state_is_v1(data_root)
             state = plan.store
-        ready, skipped, baselines = _slice_sources(parsed, state, start)
+        ready, skipped, baselines = _slice_sources(parsed, state, start, min_time=min_time)
         plan.unsliceable = skipped
         plan.batches = _pack(ready, state, batch_chars)
         if baselines or needs_v1_persist:

@@ -424,6 +424,89 @@ async def test_dream_plan_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyP
             "items": [{"bot": None, "scope": "general"}]
         }
 
+        # Already-watermarked session receiving a message while auto-organize was off (09:00)
+        # must still be excluded once re-enabled at 11:00; later messages (>=11:00) must omit
+        # pre-enable turns from CONTEXT as well.
+        wm_session = tmp_path / "sessions" / "watermarked-since.jsonl"
+        wm_ev1 = {
+            "type": "user",
+            "uuid": "wm-u1",
+            "timestamp": "2026-12-14T08:00:00+08:00",
+            "message": {"role": "user", "content": "初始消息"},
+        }
+        wm_session.write_text(json.dumps(wm_ev1) + "\n", encoding="utf-8")
+        from datetime import datetime as _dt
+
+        from agentnave import dream_sources as _ds
+
+        wm_src = _claude_source(wm_session, "wm-since")
+        first_delta = _ds.extract_session_delta(
+            wm_src, None, _dt.fromisoformat("2026-12-14T00:00:00+08:00")
+        )
+        assert first_delta.end is not None
+        state_path = tmp_path / "data" / "dreams" / "general-state.json"
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "sessions": {
+                        "claude:wm-since": {
+                            "last_time": first_delta.last_time,
+                            "last_hash": first_delta.last_hash,
+                            "last_index": first_delta.last_index,
+                            "last_activity": first_delta.last_activity,
+                            "provider": "claude",
+                            "path": str(wm_session),
+                            "missed": 0,
+                            "missing_since": None,
+                        }
+                    },
+                    "pending_ops": [],
+                    "migrated_at": None,
+                }
+            ),
+            encoding="utf-8",
+        )
+        wm_ev2 = {
+            "type": "user",
+            "uuid": "wm-u2",
+            "timestamp": "2026-12-14T09:00:00+08:00",
+            "message": {"role": "user", "content": "DISABLED9"},
+        }
+        with wm_session.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(wm_ev2) + "\n")
+        _patch_sources(monkeypatch, [wm_src])
+        res_wm_before = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_plan",
+                "day": "2026-12-15",
+                "lookback_days": 1,
+                "min_sessions": 1,
+                "since": "2026-12-14T11:00:00+08:00",
+            },
+        )
+        assert not res_wm_before.is_error
+        assert _payload(res_wm_before.structured_content) == {"items": []}
+
+        # Append a message after `since` (12:00): it enters the delta, while 08:00/09:00 stay out of CONTEXT.
+        wm_ev3 = {
+            "type": "user",
+            "uuid": "wm-u3",
+            "timestamp": "2026-12-14T12:00:00+08:00",
+            "message": {"role": "user", "content": "AFTER12"},
+        }
+        with wm_session.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(wm_ev3) + "\n")
+        since_dt = _dt.fromisoformat("2026-12-14T11:00:00+08:00")
+        after_delta = _ds.extract_session_delta(
+            wm_src, first_delta.end, since_dt, min_time=since_dt
+        )
+        assert after_delta.status == "ok"
+        assert [t.text for t in after_delta.turns] == ["AFTER12"]
+        assert after_delta.context == ()
+
         monkeypatch.setenv("AGENTNAVE_PREVIEW", "1")
         preview_res = await client.call_tool(
             "bot_memory_action", {"action": "dream_plan", "day": DAY}
