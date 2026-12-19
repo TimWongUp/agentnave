@@ -43,7 +43,7 @@
 
 ### 4. 稳定父子谱系持久化（供托盘消费）
 
-- 复用 `TaskRecord` 既有谱系字段（`invocation_id`、`parent_invocation_id`、`root_invocation_id`、`dispatched_by`、`delegation_depth`、`source_result_ids`、`turn_index`）并补充可选 `swarm_role`，不改 SQLite `SCHEMA_VERSION`，自动随现有 `views` 投影与 `read_conversation` 暴露。
+- 复用 `TaskRecord` 既有谱系字段（`invocation_id`、`parent_invocation_id`、`root_invocation_id`、`delegation_depth`、`source_result_ids`、`turn_index`），将 `dispatched_by` 作为稳定可读的派发者名称，并以新增可选 `dispatched_by_invocation_id` 保留原始调用标识，另补充可选 `swarm_role`。不改 SQLite `SCHEMA_VERSION`，自动随现有 `views` 投影与 `read_conversation` 暴露。
 
 ## 取舍
 

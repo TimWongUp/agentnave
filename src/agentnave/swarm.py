@@ -84,6 +84,12 @@ class _Group:
     children: dict[str, _Child] = field(default_factory=dict[str, _Child])
 
 
+def _dispatcher_name(task: TaskRecord | None) -> str:
+    if task is None:
+        return "子 Boss"
+    return task.role or task.bot or task.seat or "子 Boss"
+
+
 class SwarmCoordinator:
     def __init__(self, conversations: Conversations) -> None:
         self.conversations = conversations
@@ -242,6 +248,10 @@ class SwarmCoordinator:
             status = "failed"
         info: dict[str, object] = {
             "invocation_id": child.id,
+            "parent_invocation_id": self.parents.get(child.id),
+            "root_invocation_id": self.parents.get(child.id),
+            "dispatched_by": _dispatcher_name(self._task(self.parents.get(child.id, ""))),
+            "dispatched_by_invocation_id": self.parents.get(child.id),
             "seat": child.target.seat,
             "provider": child.target.provider,
             "access": child.request.access,
@@ -434,12 +444,8 @@ class SwarmCoordinator:
                         root,
                         2,
                         parent_invocation_id=root,
-                        dispatched_by=(
-                            (parent_task.role if parent_task else None)
-                            or (parent_task.seat if parent_task else None)
-                            or (parent_task.provider if parent_task else None)
-                            or "子 Boss"
-                        ),
+                        dispatched_by=_dispatcher_name(parent_task),
+                        dispatched_by_invocation_id=root,
                         swarm_role="worker",
                     ),
                 )

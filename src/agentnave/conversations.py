@@ -1501,7 +1501,7 @@ class Conversations(ConversationStore):
             if owned:
                 record.acquire()
             task = next((t for t in record.state.tasks if t.id == location[1]), None)
-            if task is None or task.swarm_role is None:
+            if task is None or task.swarm_role is None or task.status != "running":
                 return
             if task.swarm_phase == phase and (
                 pending_asks is None or task.swarm_pending_asks == pending_asks
@@ -1530,7 +1530,7 @@ class Conversations(ConversationStore):
         error = result.error
         task.status = result.status.value
         task.swarm_phase = None
-        task.swarm_pending_asks = 0
+        task.swarm_pending_asks = None
         task.output = result.output
         task.capture_incomplete = result.capture_incomplete
         task.session_id = result.session_id or task.session_id
@@ -1631,7 +1631,7 @@ class Conversations(ConversationStore):
                 task.error = error
                 if task.swarm_role is not None:
                     task.swarm_phase = None
-                    task.swarm_pending_asks = 0
+                    task.swarm_pending_asks = None
                 task.prompts = self._prompt_audit(task.prompts, invocation_id)
                 summary = self.isolation_summaries.get(invocation_id)
                 if summary is not None:

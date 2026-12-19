@@ -147,8 +147,18 @@ def _task(prompt: str, **kwargs: Any) -> dict[str, Any]:
     }
 
 
-async def _start(client: Client, cwd: Path, prompt: str, **kwargs: Any) -> dict[str, Any]:
-    return await _call(client, "start_agent", tasks=[_task(prompt, **kwargs)], cwd=str(cwd))
+async def _start(
+    client: Client,
+    cwd: Path,
+    prompt: str,
+    *,
+    manager_session_id: str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"tasks": [_task(prompt, **kwargs)], "cwd": str(cwd)}
+    if manager_session_id is not None:
+        payload["manager_session_id"] = manager_session_id
+    return await _call(client, "start_agent", **payload)
 
 
 async def _result(client: Client, handle: str) -> dict[str, Any]:
@@ -161,7 +171,7 @@ async def _result(client: Client, handle: str) -> dict[str, Any]:
 
 async def test_low_capacity_question_and_resume(swarm: Path) -> None:
     async with Client(mcp) as client:
-        start = await _start(client, swarm, "boss-ask")
+        start = await _start(client, swarm, "boss-ask", role="组长", manager_session_id="test-chat")
         handle = start["invocation_id"]
         waiting = await _call(client, "wait")
         assert not waiting["all_finished"], waiting
@@ -187,12 +197,15 @@ async def test_low_capacity_question_and_resume(swarm: Path) -> None:
         task = history["tasks"][0]
         assert task["swarm_role"] == "worker" and task["delegation_depth"] == 2
         assert task["parent_invocation_id"] == handle == task["root_invocation_id"]
-        assert isinstance(task["dispatched_by"], str) and task["dispatched_by"]
+        assert task["dispatched_by"] == "组长"
+        assert task["dispatched_by_invocation_id"] == handle
         parent = await _call(client, "read_conversation", conversation_id=start["conversation_id"])
         assert [t.get("turn_index", 1) for t in parent["tasks"]] == [1, 2, 3]
         assert all(
             t["invocation_id"] == handle and t["swarm_role"] == "sub_boss" for t in parent["tasks"]
         )
+        assert "swarm_phase" not in parent["tasks"][-1]
+        assert "swarm_pending_asks" not in parent["tasks"][-1]
         assert (await _call(client, "wait", wait_seconds=0))["all_finished"]
         listed = await _call(client, "list_invocations")
         assert all(t["result_read"] for t in listed["invocations"])
@@ -206,7 +219,28 @@ async def test_rework_group_boundary_and_role_exit(swarm: Path) -> None:
         first, again = result["swarm"]["children"]
         assert first["session_id"] == again["session_id"]
         assert first["conversation_id"] == again["conversation_id"]
+        assert first["dispatched_by"] == "worker-easy"
+        assert first["dispatched_by_invocation_id"] == start["invocation_id"]
         assert json.loads(result["output"])["events"][0]["output"] == "again"
+        child_history = await _call(
+            client, "read_conversation", conversation_id=first["conversation_id"]
+        )
+        assert all(
+            task["dispatched_by"] == "worker-easy"
+            and task["dispatched_by_invocation_id"] == start["invocation_id"]
+            for task in child_history["tasks"]
+        )
+        foreign_history = await client.call_tool(
+            "read_conversation",
+            {
+                "conversation_id": first["conversation_id"],
+                "manager_session_id": "swarm-b",
+            },
+        )
+        assert foreign_history.is_error and (
+            "different manager session" in str(foreign_history.content)
+            or "inaccessible conversation_id" in str(foreign_history.content)
+        )
         session = first["session_id"]
         foreign = await _start(client, swarm, "foreign " + session)
         assert (await _result(client, foreign["invocation_id"]))["output"] == "denied"
@@ -223,6 +257,11 @@ async def test_rework_group_boundary_and_role_exit(swarm: Path) -> None:
         )
         final = await _result(client, ordinary["invocation_id"])
         assert final["output"] == "ordinary" and "swarm" not in final
+        ordinary_history = await _call(
+            client, "read_conversation", conversation_id=ordinary["conversation_id"]
+        )
+        assert ordinary_history["tasks"][-1].get("swarm_role") is None
+        assert "dispatched_by" not in ordinary_history["tasks"][-1]
 
 
 async def test_cancel_tree_and_reuse_account(swarm: Path) -> None:
