@@ -79,7 +79,13 @@ def data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "               'session-' + uuid.uuid4().hex[:8])\n"
         "if 'transport-overlap-write' in prompt:\n"
         "    open('overlap.txt', 'w').write(prompt)\n"
-        "    time.sleep(0.75 if 'first-writer' in prompt else 1.5)\n"
+        "    beside = os.path.dirname(os.path.abspath(__file__))\n"
+        "    if 'second-writer' in prompt:\n"
+        "        open(os.path.join(beside, 'second-wrote'), 'w').close()\n"
+        "    until = 'second-wrote' if 'first-writer' in prompt else 'second-may-end'\n"
+        "    deadline = time.monotonic() + 60\n"
+        "    while not os.path.exists(os.path.join(beside, until)) and time.monotonic() < deadline:\n"
+        "        time.sleep(0.02)\n"
         "if 'REPORT_MODEL' in prompt:\n"
         "    print(json.dumps({'type':'assistant','message':{'model':'claude-reported-model'}}))\n"
         "if 'LIVE_REPORT_MODEL' in prompt:\n"
@@ -6359,9 +6365,11 @@ async def test_wait_reports_parallel_worktree_conflict_and_saves_artifact_facts(
             dispatch_args(request | {"prompt": "transport-overlap-write second-writer"}),
         )
         ids = [str(a["invocation_id"]), str(b["invocation_id"])]
-        # Both must have ended: on a slow machine the first can end before the second writes.
-        result = await _call(client, "wait", {"ids": ids, "gather": True})
+        # The first ends only after the second wrote; the second runs until it is released.
+        result = await _call(client, "wait", {"ids": ids})
+        assert result["pending_ids"] == [b["invocation_id"]]
         assert result["file_conflicts"] == [{"path": "overlap.txt", "invocation_ids": sorted(ids)}]
+        (tmp_path / "bin" / "second-may-end").touch()
         await _wait_task(client, b["invocation_id"])
         ledger = await _call(
             client,
