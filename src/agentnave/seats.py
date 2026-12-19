@@ -110,6 +110,7 @@ def catalog_status(
     active_health: dict[provider_health.Key, provider_health.Health],
     *,
     full: Mapping[tuple[str, str | None], int] | None = None,
+    allow_native_subagent: bool = True,
 ) -> OrchestrationStatus:
     custom = catalog.visible(host)
     statuses = _review_status(
@@ -122,6 +123,7 @@ def catalog_status(
         active_health,
         image_roles=frozenset(seat.id for seat in custom.values() if seat.kind == IMAGE_KIND),
         full=full,
+        allow_native_subagent=allow_native_subagent,
     )
     cards = {
         seat.id: CustomSeatStatus(

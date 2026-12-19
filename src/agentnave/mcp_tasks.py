@@ -86,7 +86,7 @@ from agentnave.review_slots import is_review_slot, resolve_local_slots
 from agentnave.score_tasks import ScoreManager
 from agentnave.seat_fallbacks import SeatFallback
 from agentnave.seat_recommendation import Recommendation
-from agentnave.store import TaskRecord
+from agentnave.store import TaskLineage, TaskRecord
 from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
 from agentnave.task_start import (
     PROVIDER_TASK_INSTRUCTIONS_APPLIED,
@@ -138,6 +138,7 @@ class TaskLaunch:
     board_keys: list[str] | None = None
     authorized_refs: list[str] | None = None
     enable_worker_channel: bool = False
+    sub_boss: bool = False
     # Where earlier write tasks of the same call run; shared by every task of the call.
     earlier_writers: list[Path] = field(default_factory=list[Path])
 
@@ -237,6 +238,7 @@ def _select_fallback(
     *,
     access: Literal["read", "write"] | None = None,
     cwd: str | None = None,
+    sub_boss: bool = False,
 ) -> tuple[ReviewSeat | None, SeatFallback | None]:
     if (
         session_id is not None
@@ -254,7 +256,7 @@ def _select_fallback(
         unavailable_review_message,
     )
 
-    if is_review_slot(seat_name) and cwd is not None:
+    if is_review_slot(seat_name) and cwd is not None and not sub_boss:
         slot = cast(ReviewSlot, seat_name)
         slot_cfg = resolve_local_slots()[slot]
         if problem := unavailable_review_message(
@@ -279,6 +281,7 @@ def _select_fallback(
         access=access,
         image=is_image_seat(seat_name),
         randomize=randomize,
+        allow_native_subagent=not sub_boss,
     )
 
 
@@ -288,14 +291,14 @@ async def _register_task_channel(
     manager_workspace: str | None,
     manager_session_id: str | None,
     isolated_root: Path | None,
-    provider: str,
+    request: InvocationRequest,
     resumed: TaskRecord | None,
 ) -> tuple[str | None, dict[str, str] | None]:
-    if not (launch.enable_worker_channel or launch.authorized_refs):
+    if not (launch.sub_boss or launch.enable_worker_channel or launch.authorized_refs):
         return None, None
     import uuid as _uuid
 
-    from agentnave.collab.sidecar import build_allowed_refs
+    from agentnave.collab.sidecar import SwarmSpec, build_allowed_refs
 
     reserved_id = str(_uuid.uuid4())
     allowed_refs = build_allowed_refs(launch.authorized_refs or (), launch.forward or ())
@@ -305,14 +308,29 @@ async def _register_task_channel(
         or conversations.new_manager_session(manager_session_id)
         or ""
     )
+    spec = None
+    if launch.sub_boss:
+        spec = SwarmSpec(
+            depth=1,
+            root_invocation_id=reserved_id,
+            group_conversation_id="",
+            allowed_access="read" if request.read_only else "write",
+            cwd_boundary=request.cwd.resolve(),
+            isolated=isolated_root is not None,
+            host=runtime.HOST,
+            excluded_providers=runtime.task_excluded_providers(),
+        )
     worker_env = await conversations.collab.register_worker_channel(
         invocation_id=reserved_id,
         workspace_id=ws_id,
         conversation_id=launch.conversation_id or "",
         allowed_refs=allowed_refs,
         isolated_root=isolated_root,
-        resume_session=(provider, launch.session_id) if launch.session_id else None,
+        resume_session=(request.provider, launch.session_id) if launch.session_id else None,
+        swarm=spec,
     )
+    if spec:
+        conversations.collab.swarm.track(spec, isolated_root, allowed_refs)
     return reserved_id, worker_env
 
 
@@ -355,6 +373,7 @@ async def _acquire_and_start_task(
             provider_options=options,
             read_only=access == "read",
             account=arguments.account,
+            swarm_role="sub_boss" if launch.sub_boss else None,
         )
         validate_provider_options(request)
         if resumed_acquired is not None:
@@ -390,7 +409,7 @@ async def _acquire_and_start_task(
             manager_workspace,
             manager_session_id,
             isolated_root,
-            provider,
+            hold.request,
             arguments.resumed_task,
         )
         started = conversations.start_task(
@@ -411,15 +430,22 @@ async def _acquire_and_start_task(
             board_keys=launch.board_keys,
             reserved_id=reserved_id,
             worker_channel_env=worker_env,
+            lineage=TaskLineage(reserved_id, reserved_id, 1, swarm_role="sub_boss")
+            if reserved_id and launch.sub_boss
+            else None,
+            on_turn_complete=conversations.collab.swarm.turn_complete if launch.sub_boss else None,
             explicit_model=explicit_model,
         )
         if reserved_id is not None:
             actual_ws = conversations.records[started.conversation_id].state.manager_session
+            if launch.sub_boss:
+                conversations.collab.swarm.bind(reserved_id, started.conversation_id, actual_ws)
             conversations.collab.sidecar.bind_conversation(
                 started.invocation_id, started.conversation_id, workspace_id=actual_ws
             )
     except BaseException:
         if reserved_id is not None:
+            conversations.collab.swarm.forget(reserved_id)
             conversations.collab.revoke_worker_channel(reserved_id)
         if hold is not None:
             await conversations.give_back_isolation(hold)
@@ -477,6 +503,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             launch.account,
             cwd=cwd,
             access=access,
+            sub_boss=launch.sub_boss,
         )
         arguments = resolve_start(
             arguments,
@@ -485,7 +512,13 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             session_id,
             manager_session_id,
             provider_options,
+            allow_native_subagent=not launch.sub_boss,
         )
+        if launch.sub_boss:
+            if is_image_seat(arguments.seat):
+                raise ValueError("Image seats cannot act as sub_boss")
+            if arguments.access is None:
+                raise ValueError("sub_boss requires read or write access")
     except NativeSeat as exc:
         return native_seat_payload(
             exc.name,

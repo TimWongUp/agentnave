@@ -1,7 +1,8 @@
-"""Minimal stdlib-only worker client for AgentNave's controlled data primitives (ADR-0143, ADR-0144).
+"""Minimal stdlib-only worker client for AgentNave's controlled primitives (ADR-0143, ADR-0160).
 
-Physically exposes only: ask, milestone, note, fetch-ref, recall-memory.
-Imports zero orchestration, MCP, or management code.
+Physically exposes only data primitives (ask, milestone, note, fetch-ref, recall-memory) and
+server-authorized sub-boss group primitives (list-seats, recommend-seat, dispatch, status,
+reply, answer-prompt, cancel). Imports zero orchestration, MCP, or management code.
 """
 
 from __future__ import annotations
@@ -93,11 +94,10 @@ def call_channel(payload: dict[str, object], *, timeout: float = 310.0) -> dict[
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m agentnave.collab.worker_cli",
-        description="Controlled worker channel for task data and read-only bot memory.",
+        description="Controlled worker channel. Group actions require a sub-boss turn.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
-
-    ask = sub.add_parser("ask", help="Ask the boss a non-permission clarification question")
+    ask = sub.add_parser("ask", help="Ask your parent a non-permission clarification question")
     ask.add_argument("question", help="Question text")
     ask.add_argument("--context", default=None, help="Optional brief context")
     ask.add_argument("--no-wait", action="store_true", help="Return immediately with ask_id")
@@ -118,12 +118,51 @@ def _build_parser() -> argparse.ArgumentParser:
     recall = sub.add_parser("recall-memory", help="Search memory bound to this invocation")
     recall.add_argument("--query", required=True, help="Search words; all words must match")
     recall.add_argument("--limit", type=int, help="Maximum number of facts to return")
+
+    sub.add_parser("list-seats", help="List available ordinary seats for sub-boss dispatch")
+
+    rec = sub.add_parser(
+        "recommend-seat", help="Ask the configured decision model to pick an ordinary seat"
+    )
+    rec.add_argument("prompt", help="Task brief for seat selection (omit secrets)")
+    rec.add_argument("--access", choices=("read", "write"), required=True, help="Task access")
+    rec.add_argument("--isolation", action="store_true", help="Whether task uses isolated dir")
+
+    disp = sub.add_parser("dispatch", help="Dispatch a depth-2 worker in this sub-boss group")
+    disp.add_argument("prompt", help="Self-contained worker brief")
+    disp.add_argument("--access", choices=("read", "write"), required=True, help="Worker access")
+    disp.add_argument("--seat", default=None, help="Seat id from list-seats, or 'auto'")
+    disp.add_argument("--session-id", default=None, help="Resume a worker session from this group")
+    disp.add_argument("--isolation", action="store_true", help="Request isolated git worktree")
+
+    st = sub.add_parser("status", help="Inspect children of this sub-boss group")
+    st.add_argument("--invocation", default=None, help="Inspect one child invocation_id in detail")
+
+    rep = sub.add_parser("reply", help="Answer a pending ask from a child in this group")
+    rep.add_argument("--invocation", required=True, help="Child invocation_id")
+    rep.add_argument("--ask-id", required=True, help="Pending ask_id")
+    rep.add_argument("message", help="Reply text")
+
+    ans = sub.add_parser(
+        "answer-prompt", help="Answer a pending native CLI prompt for a child in this group"
+    )
+    ans.add_argument("--invocation", required=True, help="Child invocation_id")
+    ans.add_argument("--prompt-id", required=True, help="Pending prompt_id")
+    ans.add_argument(
+        "--decision", choices=("deny",), help="Only the top boss can approve permissions"
+    )
+    ans.add_argument("--reason", default=None, help="Optional short reason")
+    ans.add_argument("--answers-json", default=None, help="JSON object for multi-question answers")
+
+    can = sub.add_parser("cancel", help="Cancel a running or queued child in this group")
+    can.add_argument("--invocation", required=True, help="Child invocation_id")
+
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
-    if args.command == "ask":
+def _payload_for_args(args: argparse.Namespace) -> tuple[dict[str, object], float]:
+    cmd = args.command
+    if cmd == "ask":
         payload: dict[str, object] = {
             "action": "ask",
             "question": args.question,
@@ -132,23 +171,86 @@ def main(argv: list[str] | None = None) -> int:
         }
         if args.context:
             payload["context"] = args.context
-        response = call_channel(payload, timeout=max(10.0, args.timeout + 10.0))
-    elif args.command == "milestone":
+        return payload, max(10.0, args.timeout + 10.0)
+    if cmd == "milestone":
         payload = {"action": "milestone", "phase": args.phase, "summary": args.summary}
         if args.commit_oid:
             payload["commit_oid"] = args.commit_oid
         if args.artifact:
             payload["artifacts"] = list(args.artifact)
-        response = call_channel(payload, timeout=30.0)
-    elif args.command == "note":
-        response = call_channel({"action": "note", "body": args.body}, timeout=30.0)
-    elif args.command == "fetch-ref":
-        response = call_channel({"action": "fetch-ref", "ref": args.ref}, timeout=30.0)
-    else:
+        return payload, 30.0
+    if cmd == "note":
+        return {"action": "note", "body": args.body}, 30.0
+    if cmd == "fetch-ref":
+        return {"action": "fetch-ref", "ref": args.ref}, 30.0
+    if cmd == "recall-memory":
         payload = {"action": "recall-memory", "query": args.query}
         if args.limit is not None:
             payload["limit"] = args.limit
-        response = call_channel(payload, timeout=30.0)
+        return payload, 30.0
+    if cmd == "list-seats":
+        return {"action": "list-seats"}, 30.0
+    if cmd == "recommend-seat":
+        return {
+            "action": "recommend-seat",
+            "prompt": args.prompt,
+            "access": args.access,
+            "isolation": bool(args.isolation),
+        }, 60.0
+    if cmd == "dispatch":
+        payload = {"action": "dispatch", "prompt": args.prompt}
+        for key, value in (
+            ("access", args.access),
+            ("seat", args.seat),
+            ("session_id", args.session_id),
+        ):
+            if value is not None:
+                payload[key] = value
+        if args.isolation:
+            payload["isolation"] = True
+        return payload, 60.0
+    if cmd == "status":
+        payload = {"action": "status"}
+        if args.invocation:
+            payload["invocation_id"] = args.invocation
+        return payload, 30.0
+    if cmd == "reply":
+        return {
+            "action": "reply",
+            "invocation_id": args.invocation,
+            "ask_id": args.ask_id,
+            "message": args.message,
+        }, 30.0
+    if cmd == "answer-prompt":
+        payload = {
+            "action": "answer-prompt",
+            "invocation_id": args.invocation,
+            "prompt_id": args.prompt_id,
+        }
+        if args.decision is not None:
+            payload["decision"] = args.decision
+        if args.reason is not None:
+            payload["reason"] = args.reason
+        if args.answers_json is not None:
+            try:
+                parsed = json.loads(args.answers_json)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"invalid --answers-json: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise ValueError("--answers-json must be a JSON object")
+            payload["answers"] = parsed
+        return payload, 30.0
+    return {"action": "cancel", "invocation_id": args.invocation}, 30.0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    try:
+        payload, timeout = _payload_for_args(args)
+    except ValueError as exc:
+        response: dict[str, object] = {"ok": False, "code": "invalid_argument", "error": str(exc)}
+    else:
+        response = call_channel(payload, timeout=timeout)
     rendered = json.dumps(response, ensure_ascii=False) + "\n"
     buffer = getattr(sys.stdout, "buffer", None)
     if buffer is not None:

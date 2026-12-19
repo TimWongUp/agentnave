@@ -367,9 +367,18 @@ def specialist_options(
     return options
 
 
-def _catalog(host: Host, excluded: frozenset[str]) -> _Catalog:
+def _catalog(
+    host: Host,
+    excluded: frozenset[str],
+    *,
+    allow_bots: bool = True,
+    allow_native_subagent: bool = True,
+    queued: bool = False,
+) -> _Catalog:
     try:
-        members = list_members(excluded, host)
+        members = list_members(
+            excluded, host, allow_native_subagent=allow_native_subagent, queued=queued
+        )
         if members.orchestration_error:
             raise MemberFileError(members.orchestration_error)
         status = members.orchestration
@@ -380,7 +389,7 @@ def _catalog(host: Host, excluded: frozenset[str]) -> _Catalog:
             )
         seats = status.candidates()
         document = read_decision_model()
-        bots = tuple(list_discoverable_bots()) if auto_specialists_enabled() else ()
+        bots = tuple(list_discoverable_bots()) if allow_bots and auto_specialists_enabled() else ()
     except (MemberFileError, SettingsFileError, OSError, ValueError) as exc:
         raise RecommendationError("config_error", str(exc)) from exc
     try:
@@ -390,20 +399,22 @@ def _catalog(host: Host, excluded: frozenset[str]) -> _Catalog:
     return _Catalog(config, seats, bots=bots, host=host, excluded=excluded)
 
 
-def _matching(catalog: _Catalog, access: Access, staged: bool) -> dict[str, CustomSeatStatus]:
+def _matching(
+    catalog: _Catalog, access: Access, staged: bool, *, allow_images: bool = True
+) -> dict[str, CustomSeatStatus]:
     """All directions except images when the task cannot produce files."""
     return {
         seat_id: seat
         for seat_id, seat in catalog.seats.items()
-        if seat.kind != IMAGE_KIND or (access == "write" and not staged)
+        if seat.kind != IMAGE_KIND or (allow_images and access == "write" and not staged)
     }
 
 
 def _usable(
-    catalog: _Catalog, access: Access, staged: bool = False
+    catalog: _Catalog, access: Access, staged: bool = False, *, allow_images: bool = True
 ) -> dict[str, CustomSeatStatus] | RecommendationError:
     """The normal seats that can be dispatched now for this access, or why there are none."""
-    matching = _matching(catalog, access, staged)
+    matching = _matching(catalog, access, staged, allow_images=allow_images)
     usable = {seat_id: seat for seat_id, seat in matching.items() if seat.available is None}
     if not usable:
         reason = _no_candidates(access, matching)
@@ -415,13 +426,16 @@ def _options_for_task(
     catalog: _Catalog,
     access: Access,
     staged: bool = False,
+    *,
+    allow_bots: bool = True,
+    allow_images: bool = True,
 ) -> dict[str, _DecisionOption] | RecommendationError:
     """Build legal decision options for one task (normal seats and/or specialists)."""
-    usable_or_err = _usable(catalog, access, staged)
+    usable_or_err = _usable(catalog, access, staged, allow_images=allow_images)
     usable_normal = {} if isinstance(usable_or_err, RecommendationError) else usable_or_err
     spec_opts = (
         specialist_options(catalog.bots, catalog.host, catalog.excluded)
-        if catalog.host is not None
+        if allow_bots and catalog.host is not None
         else {}
     )
 
@@ -511,13 +525,29 @@ async def recommend(
     excluded: frozenset[str],
     *,
     isolated: bool = False,
+    allow_bots: bool = True,
+    allow_native_subagent: bool = True,
+    allow_images: bool = True,
+    queued: bool = False,
 ) -> Recommendation:
     """isolated: the task starts in a new isolated directory; see STAGED_NOTE."""
     staged = _staged(access, isolated)
     pick = _Pick(host, task, access, staged)
     try:
-        pick.catalog = _catalog(host, excluded)
-        options = _options_for_task(pick.catalog, access, staged)
+        pick.catalog = _catalog(
+            host,
+            excluded,
+            allow_bots=allow_bots,
+            allow_native_subagent=allow_native_subagent,
+            queued=queued,
+        )
+        options = _options_for_task(
+            pick.catalog,
+            access,
+            staged,
+            allow_bots=allow_bots,
+            allow_images=allow_images,
+        )
         if isinstance(options, RecommendationError):
             raise options
         pick.options = options
@@ -550,6 +580,7 @@ async def recommend_many(
     excluded: frozenset[str],
     *,
     indices: Sequence[int] | None = None,
+    sub_boss_positions: frozenset[int] = frozenset(),
 ) -> list[Recommendation | RecommendationError]:
     """One recommendation for each task, in order, from at most one decision request.
 
@@ -563,6 +594,11 @@ async def recommend_many(
     ]
     try:
         catalog = _catalog(host, excluded)
+        sub_boss_catalog = (
+            _catalog(host, excluded, allow_bots=False, allow_native_subagent=False)
+            if sub_boss_positions
+            else None
+        )
     except RecommendationError as exc:
         for pick in picks:
             pick.record(exc)
@@ -570,8 +606,16 @@ async def recommend_many(
     results: list[Recommendation | RecommendationError | None] = [None] * len(tasks)
     pending: list[tuple[int, dict[str, _DecisionOption]]] = []
     for index, (_, access, _) in enumerate(tasks):
-        picks[index].catalog = catalog
-        options = _options_for_task(catalog, access, staged[index])
+        is_sub_boss = index in sub_boss_positions
+        item_catalog = sub_boss_catalog if is_sub_boss and sub_boss_catalog is not None else catalog
+        picks[index].catalog = item_catalog
+        options = _options_for_task(
+            item_catalog,
+            access,
+            staged[index],
+            allow_bots=not is_sub_boss,
+            allow_images=not is_sub_boss,
+        )
         if isinstance(options, RecommendationError):
             results[index] = options
         else:

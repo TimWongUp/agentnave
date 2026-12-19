@@ -305,6 +305,23 @@ def timeline(
                     **({"capture_incomplete": True} if task.capture_incomplete else {}),
                     "error": task.error,
                     "session_id": task.session_id,
+                    **(
+                        task.model_dump(
+                            include={
+                                "swarm_role",
+                                "invocation_id",
+                                "parent_invocation_id",
+                                "root_invocation_id",
+                                "dispatched_by",
+                                "delegation_depth",
+                                "turn_index",
+                                "swarm_phase",
+                                "swarm_pending_asks",
+                            }
+                        )
+                        if task.swarm_role
+                        else {}
+                    ),
                     "time": task.time,
                 }
             )

@@ -12,7 +12,7 @@ from agentnave.mcp_runtime import Runtime, _conversations
 class AnswerPromptPayload(TypedDict):
     invocation_id: str
     prompt_id: str
-    status: Literal["answered"]
+    status: Literal["answered", "queued_answer"]
 
 
 async def answer_prompt(
@@ -51,4 +51,10 @@ async def answer_prompt(
             "with wait(wait_seconds=0) before answering again."
         ) from exc
     ctx.request_context.lifespan_context.refresh_inbox()
-    return {"invocation_id": invocation_id, "prompt_id": prompt_id, "status": "answered"}
+    return {
+        "invocation_id": invocation_id,
+        "prompt_id": prompt_id,
+        "status": "queued_answer"
+        if _conversations(ctx).collab.swarm.is_child(invocation_id)
+        else "answered",
+    }

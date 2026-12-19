@@ -244,6 +244,9 @@ def _boss_invocations(
         for item in _invocation_items(_manager(ctx))
         if owners.get(item["invocation_id"]) == workspace
     ]
+    for item in items:
+        if swarm := conversations.collab.swarm.snapshot(item["invocation_id"]):
+            item["swarm"] = swarm
     finished = [item for item in items if item["status"] != "running"]
     dropped = {
         item["invocation_id"] for item in finished[: max(0, len(finished) - _FINISHED_SHOWN)]

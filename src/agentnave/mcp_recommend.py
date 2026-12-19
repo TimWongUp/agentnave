@@ -80,6 +80,9 @@ async def recommend_or_raise(
     access: Literal["read", "write"],
     *,
     isolated: bool = False,
+    allow_bots: bool = True,
+    allow_native_subagent: bool = True,
+    allow_images: bool = True,
 ) -> Recommendation:
     """The recommendation for the running host; failures become coded tool errors."""
     try:
@@ -89,6 +92,9 @@ async def recommend_or_raise(
             runtime.HOST,
             runtime.task_excluded_providers(),
             isolated=isolated,
+            allow_bots=allow_bots,
+            allow_native_subagent=allow_native_subagent,
+            allow_images=allow_images,
         )
     except RecommendationError as exc:
         raise ToolError(f"{exc.code}: {exc.message}") from None
@@ -233,9 +239,18 @@ async def choose_auto_seat(
     prompt: str,
     access: Literal["read", "write"],
     isolated: bool,
+    *,
+    sub_boss: bool = False,
 ) -> Recommendation:
     """The seat or specialist the decision model picks for a seat="auto" task whose fields
     start_agent has already checked, so a refused call costs no decision. A native seat is returned
     as is; start_agent answers with a not_started receipt for it.
     isolated: the call asks for a new isolated directory."""
-    return await recommend_or_raise(prompt, access, isolated=isolated)
+    return await recommend_or_raise(
+        prompt,
+        access,
+        isolated=isolated,
+        allow_bots=not sub_boss,
+        allow_native_subagent=not sub_boss,
+        allow_images=not sub_boss,
+    )

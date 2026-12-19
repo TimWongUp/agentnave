@@ -7,7 +7,7 @@
 - 修订 [ADR-0143](0143-layer2-controlled-collab-and-queue.md)：受控通道为已授权子 Boss 新增组内只读与受控操作原语（查工位、决策选位、派第 3 层普通执行者、查本组状态、回复下级澄清、代答下级原生弹框、取消本组下级）；第 3 层普通执行者保留向直属子 Boss 提澄清问题的能力，绝不开放派发原语，也不直接惊动总 Boss。
 - 修订 [ADR-0153](0153-specialist-identity-and-execution.md)：明确专业员工仍不可再派下级；三级蜂群仅面向非 T3 普通工位任务按轮动态启用/退出，不恢复旧 Bot 房间、总管或固定团队名单。
 - 补充 [ADR-0155](0155-decision-model-in-front-and-one-seat-catalog.md)：三级蜂群不新增独立编排档位、设置开关或独立工位表，复用既有统一工位表、全局选位方式与备选/随机规则。
-- 不改变：薄本地 STDIO MCP 服务（无内置 DAG、规划或自动重试引擎、不跨重启恢复）、继续遵循 [ADR-0146](0146-process-scoped-worker-channel-for-warm-reuse.md) 的进程级通道槽位与轮间停用机制、继续遵循 [ADR-0121](0121-t3-code-orchestration.md) 的 T3 选位与不可再派约束（本期不接 T3 蜂群）。
+- 不改变：薄本地 STDIO MCP 服务（无内置 DAG、规划或自动重试引擎、不跨重启恢复）、继续遵循 [ADR-0146](0146-process-scoped-worker-channel-for-warm-reuse.md) 的进程级通道槽位与轮间停用机制、继续遵循 [ADR-0121](0121-t3-code-orchestration.md) 的 T3 选位与不可再派约束（T3 不接入蜂群）。
 
 ## 背景
 
@@ -27,21 +27,21 @@
 - 子 Boss 绝不接入主 AgentNave MCP，仅凭本轮服务端签发的进程私有通道凭据（`AGENTNAVE_WORKER_AUTH`，经 HTTP loopback 或 File-Drop 降级）调用 `python -m agentnave.collab.worker_cli`。
 - 服务端完全依据令牌绑定的 `WorkerBinding` 识别调用者、组归属、深度、目录边界与读写权限上限，不信任子进程自报的任何身份、路径、权限或账号：
   - **不扩权**：`access="read"` 的子 Boss 只能派 `access="read"` 的第 3 层执行者；子 Boss 不能指定任意账号或覆盖 CLI 权限参数。
-  - **目录边界**：第 3 层默认继承子 Boss 当前工作目录（隔离时继承其隔离目录），显式 `cwd` 必须位于该边界内，禁止逃逸。
-  - **严格组隔离**：子 Boss 的查状态、原会话返工（`--session-id`）、回复提问、代答弹框与取消仅限本组（含同一子 Boss 原生会话此前派出的第 3 层会话），不可越组操作其他组或总 Boss 任务。
+  - **目录边界**：第 3 层默认继承子 Boss 当前工作目录（隔离时继承其隔离目录），通道不接受自报目录。新开隔离目录由服务创建，续接时只用本组记录中的目录并重新校验。
+  - **严格组隔离**：子 Boss 的查状态、原会话返工（`--session-id`）、回复提问、代答弹框与取消仅限本组（原会话返工还可续接同一子 Boss 原生会话此前派出的第 3 层会话），不可越组操作其他组或总 Boss 任务。子 Boss 仅能回答原生问题或拒绝权限申请。需批准的申请由子 Boss 向上报告，仍由总 Boss 按用户授权通过主 MCP 处理。
   - **零凭据泄漏**：下级子进程绝不继承父通道环境变量；若下级启用自己的数据通道，由服务端独立签发新令牌，父子令牌物理隔离并纳入密钥打码。
 
 ### 3. 分级收件、逐级澄清与低并发零死锁
 
 - **分级收件**：第 3 层任务从总 Boss 收件箱与 `inbox_events` 隔离，其结果、提问、原生弹框与阻塞优先回传其直属子 Boss；父级读取或终态结算/取消后立即标记第 3 层 `result_read`，绝不遗留为总 Boss 未收或阻塞热切换。总 Boss 可经 `wait(wait_seconds=0)`、`list` 与 `read_conversation` 穿透查看整棵任务树、分组状态与第 3 层完整记录。
 - **单并发 / 同账号不死锁**：
-  - 子 Boss 在本轮内派发下级时，若当前因全局并发上限或单账号并发上限暂时满槽，服务端在通过全部校验与选位后将下级排入组内待启动队列，待子 Boss 结束本轮释放自身运行槽位与账号名额后立即依次拉起；多组并行共享既有上限与账号锁。
+  - 子 Boss 在本轮内派发下级时，服务端在校验请求与选位后将下级排入组内待启动队列，待子 Boss 结束本轮释放自身运行槽位与账号名额后立即依次拉起；多组并行共享既有上限与账号锁。
   - 子 Boss 结束本轮后只要组内仍有活跃、待启动或未回报的下级，服务端绝不提前判父任务结束，而是保留原 `invocation_id` 经 `TurnContinuation` 进入睡眠等待（释放运行槽位与账号名额，进程按 ADR-0146 留在暖池并停用通道），待下级产出事件（终态、提问、原生弹框、阻塞或失败）后重新申槽并唤醒原会话。
   - 第 3 层阻塞等待父级回复澄清或代答弹框期间临时让出运行槽位与账号名额，确保在 `max_running=1` 或单账号并发为 1 时父子 Boss 仍可唤醒应答、逐级向总 Boss 澄清并在释放槽位后放行下级。
 - **`worker_ask_pending` 不当最终交付**：`wait` 收到 `worker_ask_pending` 时任务仍为 `running`，不标记终态交付；调用方须通过 `send_to_agent(mode="reply")` 答复后继续 `wait` 直至终态。
 - **级联取消与 `restart_safe`**：取消子 Boss 立即级联取消其全部活跃与待启动下级、驱逐暖池并等待子树结算；所有组内待启动队列、睡眠等待、事件投递、回复放行与级联取消状态均为进程内易失状态，必须纳入 `restart_safe` 与更新预检阻塞项，重启不恢复。
 
-### 4. 稳定父子谱系持久化（供第三期托盘消费）
+### 4. 稳定父子谱系持久化（供托盘消费）
 
 - 复用 `TaskRecord` 既有谱系字段（`invocation_id`、`parent_invocation_id`、`root_invocation_id`、`dispatched_by`、`delegation_depth`、`source_result_ids`、`turn_index`）并补充可选 `swarm_role`，不改 SQLite `SCHEMA_VERSION`，自动随现有 `views` 投影与 `read_conversation` 暴露。
 

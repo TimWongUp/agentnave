@@ -912,6 +912,19 @@ SUBAGENT_INSTRUCTIONS = (
     "AgentNave MCP. Stop and report only when the parent must decide or grant permission, "
     "or before a hard-to-undo action that was not authorized."
 )
+SUB_BOSS_INSTRUCTIONS = (
+    "Stay within the task and existing permissions. Never call AgentNave main MCP or native "
+    "subagents; no meetings or handover. Work directly or use this turn's controlled channel "
+    "to list seats, dispatch workers, answer their asks/prompts, verify, and resume them "
+    "in-session; end your turn after dispatching to wake with child updates, then report to "
+    "your parent. Stop or use channel ask when parent decisions, extra authorization, or "
+    "unauthorized hard-to-undo actions are needed."
+)
+SUB_BOSS_INSTRUCTIONS_ZH = (
+    "仅在任务与现有权限内执行，不调用 AgentNave 主 MCP，不使用宿主原生子代理，不开会、不交接。"
+    "可自己完成，或仅经本轮受控通道向普通执行者派发、问答、验收与原会话返工，派发后结束本轮即等待下级结果唤醒，"
+    "完成后交付直属上级。需上级决策、额外授权或拟做未获授权且难撤回的操作时，停下或经通道 ask 请示。"
+)
 QUESTIONS_ALLOWED_INSTRUCTIONS = "Native questions available."
 NO_QUESTIONS_INSTRUCTIONS = "No native question tools."
 HANDED_OUT_INSTRUCTIONS = "Don't write to user shared memory."
@@ -922,13 +935,21 @@ def _dispatch_note(
 ) -> str:
     zh = chinese_task(request.prompt)
     parts: list[str] = []
-    full = previous is None or previous.role != request.dispatch_role
+    sub_boss = request.swarm_role == "sub_boss"
+    full = (
+        previous is None
+        or previous.role != request.dispatch_role
+        or previous.swarm_role != request.swarm_role
+    )
     if full:
-        parts.append(
-            "仅在任务与现有权限内执行，不再派发、开会、交接或调用 AgentNave MCP。需上级决策、额外授权或拟做未获授权且难撤回的操作时，停下报告。"
-            if zh
-            else SUBAGENT_INSTRUCTIONS
-        )
+        if sub_boss:
+            parts.append(SUB_BOSS_INSTRUCTIONS_ZH if zh else SUB_BOSS_INSTRUCTIONS)
+        else:
+            parts.append(
+                "仅在任务与现有权限内执行，不再派发、开会、交接或调用 AgentNave MCP。需上级决策、额外授权或拟做未获授权且难撤回的操作时，停下报告。"
+                if zh
+                else SUBAGENT_INSTRUCTIONS
+            )
         if not request.user_direct:
             parts.append("不写用户共享记忆。" if zh else HANDED_OUT_INSTRUCTIONS)
     if full or previous is None or can_ask != previous.can_ask:
@@ -1039,7 +1060,11 @@ class InvocationManager:
             None
             if carried or request.user_direct
             else DispatchState(
-                request.dispatch_role, request.read_only, can_ask, bool(request.worker_channel)
+                request.dispatch_role,
+                request.read_only,
+                can_ask,
+                bool(request.worker_channel),
+                request.swarm_role,
             )
         )
         previous = delivered if state and isinstance(delivered, DispatchState) else None
@@ -1058,9 +1083,21 @@ class InvocationManager:
         note = "\n".join(filter(None, parts))
         if note:
             if chinese_task(request.prompt):
-                role = "用户直聊" if request.user_direct else "执行者"
+                role = (
+                    "用户直聊"
+                    if request.user_direct
+                    else "子 Boss"
+                    if request.swarm_role == "sub_boss"
+                    else "执行者"
+                )
             else:
-                role = "Direct chat" if request.user_direct else "Worker"
+                role = (
+                    "Direct chat"
+                    if request.user_direct
+                    else "Sub-Boss"
+                    if request.swarm_role == "sub_boss"
+                    else "Worker"
+                )
             note = f"{TASK_SEPARATOR}{role}\n{note}"
         prepared = replace(
             adapter.prepare(replace(request, prompt=request.prompt + note)),

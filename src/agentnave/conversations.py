@@ -662,6 +662,7 @@ class Conversations(ConversationStore):
             for invocation_id, (conversation_id, _) in self.task_invocations.items()
             if invocation_id in known
             and invocation_id not in self.delivered_tasks
+            and not self.collab.swarm.is_child(invocation_id)
             and mine(conversation_id)
         ]
         rounds = {**self._completed_rounds, **self._rounds}
@@ -980,6 +981,7 @@ class Conversations(ConversationStore):
                 instruction = worker_channel_instruction(
                     worker_channel_env.get(ENV_PYTHON),
                     allow_ask=self.collab.sidecar.allows_ask(reserved_id),
+                    sub_boss=request.swarm_role == "sub_boss",
                     zh=chinese_task(request.prompt),
                 )
                 request = replace(request, worker_channel=instruction)
@@ -1245,13 +1247,15 @@ class Conversations(ConversationStore):
         cwd: Path,
         resumed_task: TaskRecord | None,
         manager_session_id: str | None,
+        *,
+        manager_workspace: str | None = None,
     ) -> CreatedIsolation | ClaimedIsolation | None:
         """Rebuild an auto-released isolated dir before InvocationRequest checks cwd."""
         if not needs_resumed_rebuild(cwd, resumed_task):
             return None
         assert resumed_task is not None
         self._check_capacity(1)
-        manager_session = self._manager_session(manager_session_id)
+        manager_session = manager_workspace or self._manager_session(manager_session_id)
         acquired = await to_thread_keeping(
             lambda item: release_acquired(self.isolated, item),
             rebuild_resumed_isolation,
@@ -1482,6 +1486,39 @@ class Conversations(ConversationStore):
             raise ValueError("Tasks need a task conversation")
         return startup.record
 
+    def set_swarm_phase(
+        self,
+        handle: str,
+        phase: Literal["waiting_children", "processing_updates"],
+        *,
+        pending_asks: int | None = None,
+    ) -> None:
+        location = self.task_invocations.get(handle)
+        if not location or (record := self.records.get(location[0])) is None:
+            return
+        owned = record.lock is None
+        try:
+            if owned:
+                record.acquire()
+            task = next((t for t in record.state.tasks if t.id == location[1]), None)
+            if task is None or task.swarm_role is None:
+                return
+            if task.swarm_phase == phase and (
+                pending_asks is None or task.swarm_pending_asks == pending_asks
+            ):
+                return
+            task.swarm_phase = phase
+            if pending_asks is not None:
+                task.swarm_pending_asks = pending_asks
+            elif phase == "processing_updates":
+                task.swarm_pending_asks = 0
+            self._persist(record)
+        except (OSError, ValueError, AssertionError):
+            return
+        finally:
+            if owned:
+                record.release()
+
     def record_turn(self, invocation_id: str, result: InvocationResult) -> list[str]:
         """Save one finished turn of a run that goes on under the same invocation id, and settle
         that turn's bot memory; returns the memory notes (ADR-0144 §8)."""
@@ -1492,6 +1529,8 @@ class Conversations(ConversationStore):
         task = next(item for item in record.state.tasks if item.id == located[1])
         error = result.error
         task.status = result.status.value
+        task.swarm_phase = None
+        task.swarm_pending_asks = 0
         task.output = result.output
         task.capture_incomplete = result.capture_incomplete
         task.session_id = result.session_id or task.session_id
@@ -1554,6 +1593,8 @@ class Conversations(ConversationStore):
                 "turn_index": (previous.turn_index or 1) + 1,
                 "isolation_facts": None,
                 "forward": [],
+                "swarm_phase": "waiting_children" if previous.swarm_role == "sub_boss" else None,
+                "swarm_pending_asks": 0,
             },
             deep=True,
         )
@@ -1564,6 +1605,7 @@ class Conversations(ConversationStore):
             result = await self.manager.wait(invocation_id)
             assert result is not None
             await self.collab.wait_for_steers(invocation_id)
+            await self.collab.swarm.settle(invocation_id)
             # A delegating bot's later turns append their own task records (ADR-0144 §8).
             if (located := self.task_invocations.get(invocation_id)) is not None:
                 task_id = located[1]
@@ -1587,6 +1629,9 @@ class Conversations(ConversationStore):
                 task.elapsed_ms = 0 if closing else self._turn_elapsed_ms(invocation_id, result)
                 task.reported_model = result.reported_model or task.reported_model
                 task.error = error
+                if task.swarm_role is not None:
+                    task.swarm_phase = None
+                    task.swarm_pending_asks = 0
                 task.prompts = self._prompt_audit(task.prompts, invocation_id)
                 summary = self.isolation_summaries.get(invocation_id)
                 if summary is not None:
