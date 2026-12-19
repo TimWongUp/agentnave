@@ -114,6 +114,8 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 
 校验规则（`MemberFile.references`）：`models`、`overrides` 和 `default` 里的模型必须先在 `clis.<cli>.models` 里声明。ProviderName 只能取 `antigravity|claude|codebuddy|codex|deepseek|grok|pi|zcode`。
 
+`clis.<cli>.allowed_models` 可选，桌面 App 会写：一旦出现就由它决定这个 CLI 能用哪些模型，不再看 `modes.<mode>.<cli>.models`。`null` 表示不限，列表须非空、不重复且都已在 `models` 里声明。
+
 ### 3.2 编排、工位和决策模型（ADR-0155）
 
 无头安装在数据根分别写下面三个文件。升级后重新配置工位，旧 `decision-seats.json` 和 `orchestration.json` 中的工位字段不会被读取。要保留旧决策来源，只把版本和三个 `decision_*` 字段复制到 `decision-model.json`。密钥仍放在 `decision-keys.json`。
@@ -208,12 +210,18 @@ SRC="$("$(uv tool dir)/agentnave/bin/python" -c 'import agentnave, pathlib; prin
 DEST=<bot 的 skill 目录>          # Grok Bot 见 §6.5
 MAIN=agentnave-manager            # 只开会档改成 agentnave-meeting
 EXTRA="agentnave-review"          # 不装评审时设为空
+mkdir -p "$DEST"
+BAK="$(mktemp -d "$HOME/agentnave-skill-backup-$(date +%Y%m%d)-XXXXXX")"   # 每次一个新目录
 for s in "$MAIN" agentnave-setup $EXTRA; do
-  [ -d "$DEST/$s" ] && cp -a "$DEST/$s" "/tmp/$s.bak.$(date +%s)"   # 先备份旧版
-  rm -rf "$DEST/$s" && cp -a "$SRC/$s" "$DEST/$s"
+  # 先确认新版存在再动旧版：较早的版本没有随附 agentnave-setup
+  [ -f "$SRC/$s/SKILL.md" ] || { echo "跳过 $s：这个版本没有随附"; continue; }
+  [ -d "$DEST/$s" ] && mv "$DEST/$s" "$BAK/"
+  cp -a "$SRC/$s" "$DEST/$s"
 done
-OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-manager   # 两者不同时装
-[ -d "$DEST/$OTHER" ] && mv "$DEST/$OTHER" "/tmp/$OTHER.bak.$(date +%s)"
+# agentnave-manager 与 agentnave-meeting 互斥：新的装好后，备份并移走另一份
+OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-manager
+[ -d "$DEST/$MAIN" ] && [ -d "$DEST/$OTHER" ] && mv "$DEST/$OTHER" "$BAK/"
+echo "旧版 Skill 备份: $BAK"
 ```
 
 每次升级 AgentNave 都要重新复制一遍，因为 skill 和服务的版本要一致。
@@ -230,6 +238,8 @@ OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-mana
 - 各 `*_error` 字段为空
 
 ### 5.2 派一个小任务
+
+`preset` 为 `off` 或 `meetings` 时不能传 `seat`，把下面的 `seat` 换成 `"provider": "<已启用的 CLI>"`。
 
 ```
 start_agent(tasks=[{"prompt": "回复：好了", "seat": "explorer-easy", "role": "自检"}],
@@ -322,14 +332,21 @@ Grok Bot 的全局 skill 仓库在 `/home/box/agent-data/workflows/<name>/SKILL.
 ```bash
 TAG=v1.22.1; DEST="$HOME/agent-data/workflows"; TMP=$(mktemp -d)
 git clone -q --depth 1 --branch $TAG https://github.com/TimWongUp/agentnave.git "$TMP/an"
+SRC="$TMP/an/skills"
 MAIN=agentnave-manager            # 只开会档改成 agentnave-meeting
 EXTRA="agentnave-review"          # 不装评审时设为空
+mkdir -p "$DEST"
+BAK="$(mktemp -d "$HOME/agentnave-skill-backup-$(date +%Y%m%d)-XXXXXX")"   # 每次一个新目录
 for s in "$MAIN" agentnave-setup $EXTRA; do
-  [ -d "$DEST/$s" ] && mv "$DEST/$s" "/workspace/$s-backup-$(date +%m%d%H%M)"
-  cp -a "$TMP/an/skills/$s" "$DEST/$s"
+  # 先确认新版存在再动旧版：较早的版本没有随附 agentnave-setup
+  [ -f "$SRC/$s/SKILL.md" ] || { echo "跳过 $s：这个版本没有随附"; continue; }
+  [ -d "$DEST/$s" ] && mv "$DEST/$s" "$BAK/"
+  cp -a "$SRC/$s" "$DEST/$s"
 done
-OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-manager   # 两者不同时装
-[ -d "$DEST/$OTHER" ] && mv "$DEST/$OTHER" "/workspace/$OTHER-backup-$(date +%m%d%H%M)"
+# agentnave-manager 与 agentnave-meeting 互斥：新的装好后，备份并移走另一份
+OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-manager
+[ -d "$DEST/$MAIN" ] && [ -d "$DEST/$OTHER" ] && mv "$DEST/$OTHER" "$BAK/"
+echo "旧版 Skill 备份: $BAK"
 rm -rf "$TMP"
 ```
 

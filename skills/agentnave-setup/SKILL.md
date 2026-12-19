@@ -5,16 +5,16 @@ description: 无头 Linux 宿主（没有托盘 App，bot 作 boss，经 MCP std
 
 # AgentNave 无头宿主设置与修复
 
-本 Skill 给无头 Linux 宿主上的 bot 读，用于新装初始化、升级检查、实例重建或迁移后修复、修改配置。所有 JSON 字段定义、校验规则、故障排查与升级迁移细节都以 [docs/linux-headless.md](../../docs/linux-headless.md) 为准（若本地没有仓库，按已装版本从 GitHub 对应 tag 读取）；本文件只定交互流程和安全边界，不复制字段规范。下文的“§”均指 `docs/linux-headless.md`。
+本 Skill 给无头 Linux 宿主上的 bot 读，用于新装初始化、升级检查、实例重建或迁移后修复、修改配置。所有 JSON 字段定义、校验规则、故障排查与升级迁移细节都以 [docs/linux-headless.md](https://github.com/TimWongUp/agentnave/blob/main/docs/linux-headless.md) 为准，读取时把链接里的 `main` 换成已装版本的标签（如 `v1.22.1`，版本见 `uv tool list`）；本文件只定交互流程和安全边界，不复制字段规范。下文的“§”均指 `docs/linux-headless.md`。
 
 ## 总规则
 
 - **先看现状，再决定问什么**：开始前先读取数据根目录（`${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}`）的现有配置，并用 `list_members` 核对（连接器不可用时改用独立 stdio 客户端，见 §5.3）。已有配置时先用大白话告诉用户当前开了什么、哪些处于暂停，再只问用户要改的部分；严禁整份重写覆盖旧文件。用户暂停过的工具标为“已暂停”，未经用户明确说恢复不得改动。
 - **宿主无关、小白友好的交互**：宿主有原生交互卡片（单选、多选、可自填）就用卡片；没有就用编号选项。**一次只问一件事**，每个选项标注是否推荐及简短理由。面向用户的提问、选项标签和角色说明一律用日常语言写清楚“这项设置实际做什么”，不要把内部术语（如 `explorer-easy`、`review-verify`、`orchestration preset`、`picker`、`any_model`、`list_members`）当主标签，最多在有帮助时用括号轻轻带一下。涉及授权（开启自动分工、恢复暂停的工具、调整权限、改旧记录自动清理天数）的问题，把后果写在题面里。
-- **选项只来自本机实测**：检测命令前先补上 `export PATH="$HOME/.local/bin:$PATH"`，避免无头非登录 shell 漏掉本地安装路径。只列出本机已装的工具，并用各自命令或 `list_members(provider=...)` 读取实际可用模型、默认模型与思考档位。不要照搬其他机器的组合，也不要列出未安装的工具；用户点名要用未安装的再按 §1.2 引导安装。
+- **选项只来自本机实测**：检测命令前先补上 `export PATH="$HOME/.local/bin:$PATH"`，避免无头非登录 shell 漏掉本地安装路径。只列出本机已装的工具，并用各 CLI 自己的命令读取实际可用模型、默认模型与思考档位；`list_members` 只返回已写进配置的模型，不会探测 CLI，不能当可选清单。不要照搬其他机器的组合，也不要列出未安装的工具；用户点名要用未安装的再按 §1.2 引导安装。
 - **必须问用户，不得代决**：启用哪些 CLI、每个 CLI 要启用的模型范围（指定列表或“启用这个 CLI 的全部模型”）、默认模型、默认思考档位、协作/编排方式、由谁来挑助手、调研类与执行类工位、是否开启代码审校及三个审校分工，一律由用户拍板。bot 不得擅自选定、省略提问，也不得默认勾选“启用这个 CLI 的全部模型”。
-- **其余用默认值，不写 `permissions.json`**：同时运行上限、旧记录自动清理天数、单账号并发上限等直接沿用默认值，在写前确认和最终总结里一句话说明即可。不要创建或修改 `permissions.json`，也不要显式写 `permissions` 字段；未写时服务按默认 `full`（完整权限）运行（§3.4）。只有用户主动要求调整某个 CLI 的权限时，单独确认后果后再按 §3.4 / §7.3 处理。
-- **写前简洁确认、写前备份、原子写入、写后校验**：写入前用几句简短的大白话总结要改什么（不要堆文件名、JSON 键、`.tmp` 原子写入等内部细节，也不要提 `apps`/`effective_apps` 这类术语；只有用户追问时才展开），并明确说“**权限沿用默认 full**”。用户确认后再先备份、用 `.tmp` 写完再替换落盘，改完立刻校验。
+- **其余用默认值，不写 `permissions.json`**：同时运行上限、旧记录自动清理天数、单账号并发上限等直接沿用默认值，在写前确认和最终总结里一句话说明即可。不要创建或修改 `permissions.json`，也不要显式写 `permissions` 字段；未写时服务按默认 `full`（完整权限）运行（§3.4）。本机已有 `permissions.json` 时原样保留，并按 `list_members.permissions` 如实告诉用户每个工具现在的权限。只有用户主动要求调整某个 CLI 的权限时，单独确认后果后再按 §3.4 / §7.3 处理。
+- **写前简洁确认、写前备份、原子写入、写后校验**：写入前用几句简短的大白话总结要改什么（不要堆文件名、JSON 键、`.tmp` 原子写入等内部细节，也不要提 `apps`/`effective_apps` 这类术语；只有用户追问时才展开），并说明权限：没有单独设过就说“**权限沿用默认 full**”，设过就说“**权限保持现在的设置**”并列出来。用户确认后再先备份、用 `.tmp` 写完再替换落盘，改完立刻校验。
 - **绝不回显密钥**：读取 `decision-keys.json` 或 `$DSH_HOME/.env` 检查现状时，只汇报文件是否存在、包含哪些 key 名，不打印值。
 
 ## 确认场景与现状
@@ -54,8 +54,10 @@ for name in (
         print(p.read_text(encoding="utf-8"))
 dk = root / "decision-keys.json"
 if dk.exists():
-    data = json.loads(dk.read_text(encoding="utf-8"))
-    keys = sorted((data.get("keys") or {}).keys())
+    try:
+        keys = sorted((json.loads(dk.read_text(encoding="utf-8")).get("keys") or {}).keys())
+    except (ValueError, AttributeError):
+        keys = "文件损坏，未显示内容"
     print(f"=== decision-keys.json (keys only) === {keys}")
 PY
 ```
@@ -97,7 +99,8 @@ done
 - `codebuddy -p "回复：好了"`
 - `dsh --profile headless --json "回复：好了"`
 - `codex exec "回复：好了"`
-- 其他 CLI（`claude`、`grok`、`agy`、`zcode`）用各自的 `-p` 或 `exec` 非交互模式跑同一句（§1.2）。
+- `claude`、`grok`、`agy` 用各自的 `-p` 非交互模式跑同一句（§1.2）
+- `zcode` 由服务经它的 `app-server` 调用，不用这种单次命令测试；登录按它自己的方式确认，接入后再用最小派发自检
 
 能正常回复就跳过登录提问。未登录时问用户现在登录还是暂不接入；选择暂不接入时，本次不将该 CLI 写进启用名单。
 
@@ -123,7 +126,7 @@ done
 - `codebuddy --help`（看 `--model` 一行）
 - `dsh --profile headless --dump-config`（看 `agent-default-model`）
 - `agy models`
-- 以及 `list_members(provider=...)` 返回的目录
+- 其他 CLI 用它自己的模型列表命令或界面查；查不到就请用户给出模型 ID，不要猜
 
 对每个本次启用或要修改的工具，**固定分两步问**（不要再额外单独问一次“要不要不限模型”）：
 
@@ -139,6 +142,7 @@ done
 
 面向 bot 的写入校验提醒：
 - `members.json` 中 `modes`、`overrides`、`default` 引用的具体模型必须先声明在 `clis.<cli>.models` 中（§3.1）。
+- 已有配置里若有 `clis.<cli>.allowed_models`（桌面 App 会写），服务只认它，不看 `modes.<mode>.<cli>.models`：用户选“全部模型”时把它改成 `null`，选指定模型时把它改成同一份列表（§3.1）。没有这个键就不用加。
 - “平时派活”和“开会讨论”（`task` / `discussion`）两个场景是否用同一组工具和模型，按现状一起核对；改旧文件时只增量改用户指定的部分。
 
 ### 协作方式与任务分工（写入 `orchestration.json` / `seats.json` / `decision-model.json`）
@@ -192,28 +196,27 @@ done
 - 协作方式、由谁挑助手、调研类与执行类各难度派谁做；
 - 是否开启代码审校，以及主审校 / 快速检查 / 独立验收各自派谁；
 - 是否安装或切换对应的助手技能（如从分工协作切到只开会时会换掉另一份）；
-- 明确写一句：**“权限沿用默认 full（完整权限）”**（若用户主动要求改某工具的权限，单独写清楚）；
+- 权限：没有单独设过时写**“权限沿用默认 full（完整权限）”**；已有设置时写明各工具现在的权限并说本次不改（用户主动要求改某工具的权限时，单独写清楚）；
 - 一句话带过默认值（同时最多跑 8 个、旧记录 90 天后自动清理；有需要密钥的判断服务时会提示安全保存）。
 
 **不要**在确认文案里堆文件名、JSON 键名、`.tmp` 原子写入等内部细节，也**不要**出现 `apps`/`effective_apps` 这类术语。用户追问“具体改哪个文件、哪些字段”时再展开说明。用户明确确认后，才执行写入。
 
 ## 备份与原子写入
 
-写前先备份整个数据目录；修改已有单文件时也顺带留一份 `.bak` 副本：
+写前先备份整个数据目录。备份里会包含 `decision-keys.json` 等密钥文件，所以放在只有本人能读的新目录里，并在总结里提醒用户确认无误后可以删掉旧备份：
 
 ```bash
 ROOT="${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}"
 mkdir -p "$ROOT"
-B="$HOME/agentnave-backup-$(date +%m%d%H%M)"
-mkdir -p "$B"
-cp -a "$ROOT/." "$B/"
+B="$(mktemp -d "$HOME/agentnave-backup-$(date +%Y%m%d)-XXXXXX")"   # 每次一个新目录，权限 700
+cp -a "$ROOT" "$B/"
 echo "备份目录: $B"
 ```
 
 写入与修改原则：
 - 用 `python3` 或 `jq` 读写 JSON，先写到同目录 `<文件>.tmp`，再用 `mv`（或 `Path.replace`）原子替换，避免半截文件损坏配置（§7.0）。
 - **已有文件做增量修改**：先读现有 JSON，只改用户确认的键和子项，保留未涉及的字段（如已有其它 CLI、自定义工位、`t3` 段、`account_concurrency` 等）。
-- **仅新建时写初始结构**；按 §3.1–§3.5 的格式写入，严禁写入 `apps`、`effective_apps`、`permissions.json` 或旧版 `review.json` / `decision-seats.json`。
+- **仅新建时写初始结构**；按 §3.1–§3.5 的格式写入，严禁写入 `apps`、`effective_apps` 或旧版 `review.json` / `decision-seats.json`；`permissions.json` 只在用户主动要求改权限并确认后才写（§3.4、§7.3）。
 - 含密钥文件（如 `decision-keys.json`、`$DSH_HOME/.env`）写入后立刻执行 `chmod 600`。
 
 ## 安装或更新 Skill
@@ -226,33 +229,73 @@ SRC="$("$(uv tool dir)/agentnave/bin/python" -c 'import agentnave, pathlib; prin
 DEST="<bot 的全局 skill 目录>"       # 例如 Grok Bot 为 "$HOME/agent-data/workflows"
 MAIN=agentnave-manager                # 选「只开会」档时改为 agentnave-meeting
 EXTRA=""                              # 确认启用评审时改为 agentnave-review
+mkdir -p "$DEST"
+BAK="$(mktemp -d "$HOME/agentnave-skill-backup-$(date +%Y%m%d)-XXXXXX")"   # 每次一个新目录
 for s in "$MAIN" agentnave-setup $EXTRA; do
-  [ -d "$DEST/$s" ] && mv "$DEST/$s" "$HOME/$s-backup-$(date +%m%d%H%M)"
+  # 先确认新版存在再动旧版：较早的版本没有随附 agentnave-setup
+  [ -f "$SRC/$s/SKILL.md" ] || { echo "跳过 $s：这个版本没有随附"; continue; }
+  [ -d "$DEST/$s" ] && mv "$DEST/$s" "$BAK/"
   cp -a "$SRC/$s" "$DEST/$s"
 done
-# agentnave-manager 与 agentnave-meeting 互斥，切档时备份并移走另一份
-OTHER=agentnave-meeting
-[ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-manager
-[ -d "$DEST/$OTHER" ] && mv "$DEST/$OTHER" "$HOME/$OTHER-backup-$(date +%m%d%H%M)"
+# agentnave-manager 与 agentnave-meeting 互斥：新的装好后，备份并移走另一份
+OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-manager
+[ -d "$DEST/$MAIN" ] && [ -d "$DEST/$OTHER" ] && mv "$DEST/$OTHER" "$BAK/"
+echo "旧版 Skill 备份: $BAK"
 ```
 
 `agentnave-handover` 供桌面 App 交接工作区用，无头 Linux 上通常不需要安装。
 
 ## 写后校验与总结
 
-1. **配置校验**（bot 内部执行）：调用 `list_members`（不带参数；连接器不可用时用 §5.3 的独立客户端）。期望：
+先用服务自己的读取代码检查每个配置文件。`list_members` 不读判断模型、密钥和 `settings.json`，这些文件写坏了它也不报错：
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+"$(uv tool dir)/agentnave/bin/python" - <<'PY'
+from agentnave import members, review_slots, seats
+from agentnave.decision_model import read_decision_key
+
+
+def decision():
+    saved = seats.read_decision_model()
+    source = saved.decision_provider if saved else "gemini"
+    needed = seats.read_seats().picker == "decision" and source != "custom"
+    if read_decision_key(source) is None and needed:
+        raise ValueError(f"由判断模型挑助手，但没有 {source} 的密钥")
+
+
+failed = False
+for name, check in {
+    "members.json": members.read_members,
+    "permissions.json": members.read_permissions,
+    "settings.json": members.read_account_concurrencies,
+    "seats.json": seats.read_seats,
+    "review-slots.json": review_slots.read_review_slots,
+    "decision-model.json / decision-keys.json": decision,
+}.items():
+    try:
+        check()
+        print(f"正常  {name}")
+    except Exception as exc:
+        failed = True
+        print(f"有错  {name}: {exc}")
+raise SystemExit(failed)
+PY
+```
+
+1. **配置校验**（bot 内部执行）：上面的脚本全部显示“正常”后，调用 `list_members`（连接器不可用时用 §5.3 的独立客户端）。期望：
    - `configured: true`，所有 `*_error` 字段为空；
-   - `members` 中启用的 CLI、模型、`effort`、是否开放全部模型与本次确认一致，暂停的 CLI 不在对应 `modes` 白名单里；
+   - 不带参数只返回每个 CLI 的汇总；具体模型、`effort` 用 `list_members(provider=...)` 逐个核对；
+   - 开启分工后 `list_members` 不再单列“平时派活”的白名单，启用与暂停以写回的 `members.json` 的 `modes` 为准，直接读文件核对；
    - `orchestration` 符合预期（`split`/`custom` 时 `enabled: true` 且 `picker` 与各工位在列；`off`/`meetings` 时 `enabled: false`）；
    - 启用评审时，`review` 三个槽位（`review-main`、`review-quick`、`review-verify`）状态与配置一致；
-   - `settings.json` 用 `python3 -m json.tool "$ROOT/settings.json" >/dev/null` 确认格式合法（`list_members` 不展示 `settings.json` 字段，见 §7.1）。
 2. **Skill 校验**：确认 `ls "$DEST"/agentnave-*/SKILL.md` 列出本次应装的 Skill，且 `agentnave-manager` 与 `agentnave-meeting` 没有同时存在。
-3. **可选最小派发自检**：新装、迁移修复后，或在用户同意消耗少量配额时，在同一连接内做一次最小 `start_agent` + `wait`（见 §5.2；注意 `Boss model unknown` 警告属正常，不要因此重复调用）。修改普通设置项时，若用户未授权额外配额消耗，完成 `list_members` 校验即可。
+3. **可选最小派发自检**：新装、迁移修复后，或在用户同意消耗少量配额时，在同一连接内做一次最小 `start_agent` + `wait`（见 §5.2；关闭自动分工或只开会时不能传 `seat`，改传 `provider="<已启用的 CLI>"`；注意 `Boss model unknown` 警告属正常，不要因此重复调用）。修改普通设置项时，若用户未授权额外配额消耗，完成 `list_members` 校验即可。
 4. **最终总结**（用大白话发给用户）：
    - 启用了哪些工具（哪些保持暂停），各自的模型范围、默认模型和默认思考深度
    - 协作方式、由谁挑助手、调研类与执行类工位分配（以及是否已把规则文字写进指令入口）
    - 是否开启代码审校，及主审校 / 快速检查 / 独立验收分配
-   - 明确说明：**权限沿用默认 full（完整权限）**，以及默认值（同时最多跑 8 个、旧记录 90 天后自动清理、单账号默认最多 5 个/不限；想改随时说）
+   - 权限的实际情况（没单独设过就是**沿用默认 full（完整权限）**），以及默认值（同时最多跑 8 个、旧记录 90 天后自动清理、单账号默认最多 5 个/不限；想改随时说）
    - 连接器状态与 Skill 安装位置
    - 校验与自检是否通过（没做真实小任务测试时说明原因）
    - 备份目录位置（出问题随时可回退）
