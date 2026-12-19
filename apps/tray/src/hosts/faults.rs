@@ -96,38 +96,32 @@ impl Hosts {
         let Some((_, _, latest)) = faults.open.first() else {
             return Value::Null;
         };
-        #[cfg(unix)]
         let mut state = json!({"count":faults.open.len(),"at_ms":latest["fault_ms"]});
-        #[cfg(not(unix))]
-        let state = json!({"count":faults.open.len(),"at_ms":latest["fault_ms"]});
-        #[cfg(unix)]
-        {
-            let mut probe = self.processes.lock().unwrap_or_else(|p| p.into_inner());
-            let mut collector = processes::CopyCollector::default();
-            for (_, modified, value) in &faults.open {
-                if let Some(pid) = fault_parent_pid(value)
-                    && matches!(
-                        probe.receipt_process(
-                            &self.context,
-                            pid,
-                            value["started_ms"].as_u64(),
-                            *modified,
-                        ),
-                        processes::State::Running(_)
-                    )
-                    && let Some(copy) = probe.host_copy(&self.context, host.boss, pid)
-                {
-                    collector.push(copy);
-                }
+        let mut probe = self.processes.lock().unwrap_or_else(|p| p.into_inner());
+        let mut collector = processes::CopyCollector::default();
+        for (_, modified, value) in &faults.open {
+            if let Some(pid) = fault_parent_pid(value)
+                && matches!(
+                    probe.receipt_process(
+                        &self.context,
+                        pid,
+                        value["started_ms"].as_u64(),
+                        *modified,
+                    ),
+                    processes::State::Running(_)
+                )
+                && let Some(copy) = probe.host_copy(&self.context, host.boss, pid)
+            {
+                collector.push(copy);
             }
-            let copies: Vec<_> = collector
-                .finish()
-                .into_iter()
-                .map(processes::Copy::into_json)
-                .collect();
-            if !copies.is_empty() {
-                state["copies"] = json!(copies);
-            }
+        }
+        let copies: Vec<_> = collector
+            .finish()
+            .into_iter()
+            .map(processes::Copy::into_json)
+            .collect();
+        if !copies.is_empty() {
+            state["copies"] = json!(copies);
         }
         state
     }

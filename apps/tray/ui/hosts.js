@@ -824,7 +824,7 @@ const copyAction = (host, copy) =>
   copy.kind === "cli"
     ? cliCopyAction(host, copy)
     : (host.copy_actions || []).includes(copy.kind) && COPY_ACTIONS[`${host.boss}/${copy.kind}`];
-const bundleName = (path) => String(path || "").split("/").pop().replace(/\.app$/i, "");
+const bundleName = (path) => String(path || "").replace(/\\/g, "/").split("/").pop().replace(/\.(app|exe)$/i, "");
 
 // One row per old copy still holding the previous config: what it is, since when, how to reopen it.
 function copyRow(host, copy) {
@@ -834,6 +834,7 @@ function copyRow(host, copy) {
   const act = copyAct(copy);
   const which = [copy.bundle && bundleName(copy.bundle), copy.kind === "cli" && copy.terminal].filter(Boolean).join(" · ");
   const since = copy.since ? relTime(new Date(copy.since).toISOString()) : "";
+  const pid = copy.kind === "cli" && copy.pid ? `PID ${copy.pid}` : "";
   let control = null;
   if (action)
     control = busy === act
@@ -851,8 +852,9 @@ function copyRow(host, copy) {
     label,
     h("div.s-control", {},
       h("div.host-copy-body", {},
-        (which || since) && h("p.host-text", {}, which && h("strong", {}, which),
-          since && h("span.hc-since", {}, which ? L(` · ${since}${/\d$/.test(since) ? " " : ""}启动`, ` · started ${since}`) : L(`${since}${/\d$/.test(since) ? " " : ""}启动`, `started ${since}`))),
+        (which || since || pid) && h("p.host-text", {}, which && h("strong", {}, which),
+          since && h("span.hc-since", {}, which ? L(` · ${since}${/\d$/.test(since) ? " " : ""}启动`, ` · started ${since}`) : L(`${since}${/\d$/.test(since) ? " " : ""}启动`, `started ${since}`)),
+          pid && h("span.hc-since", {}, `${which || since ? " · " : ""}${pid}`)),
         cliCopyCwd(copy),
         host.reopen?.[copy.kind] && h("p.host-text.dim", {}, host.reopen[copy.kind])),
       h("div.hc-copy-act", {}, control)));

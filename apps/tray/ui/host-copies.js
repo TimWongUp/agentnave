@@ -8,7 +8,8 @@
     a?.kind === b?.kind && (a.kind !== "cli" || (a.pid === b.pid && a.since === b.since));
 
   function cliCopyAction(host, copy) {
-    if (!copy.pid || !copy.since) return null;
+    // Ending a session is a Unix signal; other platforms only list it so the window can be found.
+    if (!host.cli_copy_stop || !copy.pid || !copy.since) return null;
     const where = [copy.terminal, copy.cwd && shortPath(copy.cwd)].filter(Boolean).join(" · ");
     const lead = where
       ? L(`将结束 ${where} 的终端会话。`, `This will end the terminal session in ${where}. `)

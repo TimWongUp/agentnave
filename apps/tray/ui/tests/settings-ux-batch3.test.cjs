@@ -352,6 +352,7 @@ test("hosts setData keeps pending copyConfirm for a fault-only CLI copy when rel
     reload: { state: "ok", copies: [] },
     fault: { count: 1, at_ms: Date.now() - 10000, copies: [copy] },
     reopen: { cli: "重启 Claude" },
+    cli_copy_stop: true,
     config_path: "/tmp/claude/config.json",
     layers: [{ path: "/tmp/claude/config.json", scope: "user", has_entry: true }],
     skill: { state: "app", path: "/tmp/claude/skills/agentnave-manager", version: "1.0.0" },

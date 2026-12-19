@@ -6,9 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use sysinfo::{Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-#[cfg(unix)]
 mod copies;
-#[cfg(unix)]
 pub(super) use copies::Collector as CopyCollector;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Copy {
@@ -54,7 +52,6 @@ pub(super) struct Probe {
     observed_at: Option<SystemTime>,
     running: Option<HashMap<&'static str, u64>>,
     receipt_processes: Option<HashMap<u32, u64>>,
-    #[cfg(unix)]
     copies: Option<copies::Snapshot>,
     #[cfg(test)]
     fixed: bool,
@@ -113,18 +110,12 @@ impl Probe {
                 Some(observation) => {
                     self.running = observation.running;
                     self.receipt_processes = Some(observation.processes);
-                    #[cfg(unix)]
-                    {
-                        self.copies = Some(observation.copies);
-                    }
+                    self.copies = Some(observation.copies);
                 }
                 None => {
                     self.running = None;
                     self.receipt_processes = None;
-                    #[cfg(unix)]
-                    {
-                        self.copies = None;
-                    }
+                    self.copies = None;
                 }
             }
             self.checked = Some(Instant::now());
@@ -194,14 +185,12 @@ impl Probe {
     }
 
     /// Classify only observed live relays; unknown or reused PIDs supply no copy evidence.
-    #[cfg(unix)]
     pub fn receipt_copy(&mut self, context: &Context, id: &str, pid: u32) -> Option<Copy> {
         self.refresh(context);
         self.copies.as_ref()?.classify(id, pid, true)
     }
 
     /// Classify a live host process recorded directly (e.g. a fault's `parent_pid`).
-    #[cfg(unix)]
     pub fn host_copy(&mut self, context: &Context, id: &str, pid: u32) -> Option<Copy> {
         self.refresh(context);
         self.copies.as_ref()?.classify(id, pid, false)
@@ -209,17 +198,9 @@ impl Probe {
 
     pub fn old_copies(&mut self, context: &Context, id: &str, before: u64) -> Vec<Copy> {
         self.refresh(context);
-        #[cfg(unix)]
-        {
-            self.copies
-                .as_ref()
-                .map_or_else(Vec::new, |s| s.old_copies(id, before))
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (id, before);
-            Vec::new()
-        }
+        self.copies
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.old_copies(id, before))
     }
 }
 
@@ -353,7 +334,6 @@ fn dispatched(process: &Process, system: &System) -> bool {
 struct Observation {
     running: Option<HashMap<&'static str, u64>>,
     processes: HashMap<u32, u64>,
-    #[cfg(unix)]
     copies: copies::Snapshot,
 }
 
@@ -378,7 +358,6 @@ fn observe(context: &Context) -> Option<Observation> {
         return None;
     }
     let hosts = observe_hosts(context, &system);
-    #[cfg(unix)]
     if let Some(hosts) = &hosts {
         let pids: Vec<sysinfo::Pid> = hosts
             .pids
@@ -396,7 +375,6 @@ fn observe(context: &Context) -> Option<Observation> {
     }
     Some(Observation {
         running: hosts.as_ref().map(|hosts| hosts.running.clone()),
-        #[cfg(unix)]
         copies: copies::Snapshot::new(
             &system,
             &context.home,
@@ -413,7 +391,6 @@ fn observe(context: &Context) -> Option<Observation> {
 
 struct HostProcesses {
     running: HashMap<&'static str, u64>,
-    #[cfg(unix)]
     pids: HashMap<&'static str, Vec<u32>>,
 }
 
@@ -453,7 +430,8 @@ fn is_script_runner(exe: &Path) -> bool {
     ) || exe.starts_with("python3.")
 }
 
-#[cfg(unix)]
+/// A session's working directory with the home directory shortened, in one spelling on every
+/// platform so the page never has to know which separators a system uses.
 fn shorten_home(path: &Path, home: &Path) -> Option<String> {
     if path.as_os_str().is_empty() {
         return None;
@@ -464,10 +442,10 @@ fn shorten_home(path: &Path, home: &Path) -> Option<String> {
         return Some(if rest.as_os_str().is_empty() {
             "~".into()
         } else {
-            format!("~/{}", rest.to_string_lossy())
+            format!("~/{}", rest.to_string_lossy().replace('\\', "/"))
         });
     }
-    Some(path.to_string_lossy().into_owned())
+    Some(path.to_string_lossy().replace('\\', "/"))
 }
 
 fn process_identity(
@@ -503,7 +481,6 @@ fn process_identity(
 fn observe_hosts(context: &Context, system: &System) -> Option<HostProcesses> {
     let targets = host_targets(context);
     let mut running = HashMap::new();
-    #[cfg(unix)]
     let mut pids: HashMap<&'static str, Vec<u32>> = HashMap::new();
     let user = system
         .process(sysinfo::Pid::from_u32(std::process::id()))?
@@ -516,26 +493,19 @@ fn observe_hosts(context: &Context, system: &System) -> Option<HostProcesses> {
         if let Some(id) = host
             && !dispatched(process, system)
         {
-            #[cfg(unix)]
+            if id == "codex"
+                && copies::daemon_helper(process.cmd().iter().map(|a| a.to_string_lossy()))
             {
-                if id == "codex"
-                    && copies::daemon_helper(process.cmd().iter().map(|a| a.to_string_lossy()))
-                {
-                    continue;
-                }
-                pids.entry(id).or_default().push(process.pid().as_u32());
+                continue;
             }
+            pids.entry(id).or_default().push(process.pid().as_u32());
             running
                 .entry(id)
                 .and_modify(|at: &mut u64| *at = (*at).min(process.start_time()))
                 .or_insert(process.start_time());
         }
     }
-    Some(HostProcesses {
-        running,
-        #[cfg(unix)]
-        pids,
-    })
+    Some(HostProcesses { running, pids })
 }
 
 #[cfg(test)]
