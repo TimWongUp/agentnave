@@ -451,6 +451,12 @@ fn a_windows_shell_names_the_session_only_without_an_outer_window() {
         Some("VS Code")
     );
     assert_eq!(terminal(&[&cli, &shell, &console]), Some("PowerShell"));
+    let t3 = node(
+        500,
+        r"C:\Users\me\AppData\Local\Programs\t3code\T3 Code (Beta).exe",
+        &["T3 Code (Beta).exe"],
+    );
+    assert_eq!(terminal(&[&cli, &shim, &t3]), Some("T3 Code"));
     // A Unix `pwsh` stays what it was: a shell that names no window.
     let unix_shell = node(1000, "/usr/local/bin/pwsh", &["pwsh"]);
     assert_eq!(terminal(&[&cli, &unix_shell]), None);

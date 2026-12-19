@@ -247,7 +247,8 @@ fn terminal_name(node: &Node) -> Option<&'static str> {
         "screen" => Some("screen"),
         "zellij" => Some("zellij"),
         "windowsterminal" => Some("Windows Terminal"),
-        "t3 code" => Some("T3 Code"),
+        // Its pre-release builds are named `T3 Code (Beta)`.
+        s if s.starts_with("t3 code") => Some("T3 Code"),
         "terminal" => Some("Terminal"),
         "iterm2" => Some("iTerm2"),
         s if s.starts_with("itermserver") => Some("iTerm2"),
