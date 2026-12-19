@@ -637,6 +637,7 @@ class CollabHub:
                 resolved_skills = ()
                 if task.bot is not None:
                     from agentnave.bot_roots import check_bot_continuation
+                    from agentnave.bot_seats import check_session_seat
                     from agentnave.bots import (
                         find_bot,
                         general_memory_authorized,
@@ -647,6 +648,7 @@ class CollabHub:
                     check_bot_continuation(
                         bot_config, task.bot_memory_layout, self._conversations.root
                     )
+                    check_session_seat(bot_config, next_request.provider, next_request.account)
                     if task.bot_memory_mode != "import":
                         resolved_skills = tuple(verify_bot_skills(bot_config))
                     authorized = general_memory_authorized(

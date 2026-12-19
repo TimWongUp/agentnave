@@ -198,6 +198,20 @@ def _skipped(choice: SeatChoice, reason: str) -> SkippedChoice:
     return entry
 
 
+def check_session_seat(bot: BotConfig, provider: str, account: str | None) -> SeatChoice:
+    """The candidate of the specialist's current seat a session that ran on this CLI and account
+    may continue on. Every continuation, typed or queued, passes here (ADR-0159 §6)."""
+    seat = bot.seat()
+    for choice in [seat, *seat.fallbacks] if seat is not None else []:
+        if (choice.provider, choice.account) == (provider, account):
+            return choice
+    where = f"account={account}" if account is not None else "default account"
+    raise ValueError(
+        f"this session ran on {provider} ({where}), which is not in the seat of specialist "
+        f"{bot.id!r} now; omit session_id to start a new thread"
+    )
+
+
 def resolve_bot_target(
     bot: BotConfig,
     host: Host,

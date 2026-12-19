@@ -643,6 +643,57 @@ async def test_queued_continuation_reverifies_skills_and_blocks_when_missing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kept_as_fallback", [False, True])
+async def test_queued_continuation_follows_the_seat_the_specialist_has_now(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kept_as_fallback: bool
+) -> None:
+    trace_file = _install_fake_claude(tmp_path, monkeypatch)
+    bot = {"id": "qa", "name": "测试专家", "description": "自动化测试", **OWN_SEAT}
+    data_dir, work_dir = _setup_data_env(
+        tmp_path, monkeypatch, host=Host(name="codex", source="env"), bots=[bot]
+    )
+    boss = {"manager_session_id": "boss-q-2"}
+    async with Client(mcp) as client:
+        started = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "qa",
+                "prompt": "SLEEP:0.4 检查测试",
+                "cwd": str(work_dir),
+                "wait": False,
+                **boss,
+            },
+        )
+        assert not started.is_error
+        inv_id = _payload(started.structured_content)["invocation_id"]
+        queued = await client.call_tool(
+            "send_to_agent",
+            {"invocation_id": inv_id, "message": "再检查边界用例", "mode": "queue", **boss},
+        )
+        assert not queued.is_error
+
+        # The user moves the specialist to another account before the first turn settles.
+        moved = {**bot, **CLEAN_SEAT, **({"fallbacks": [OWN_SEAT]} if kept_as_fallback else {})}
+        bots_file = data_dir / "bots.json"
+        document = json.loads(bots_file.read_text(encoding="utf-8"))
+        bots_file.write_text(json.dumps({**document, "bots": [moved]}), encoding="utf-8")
+
+        first = await client.call_tool("wait", {"ids": [inv_id], "wait_seconds": 270, **boss})
+        assert not first.is_error
+        update = cast(list[dict[str, Any]], _payload(first.structured_content)["updates"])[0]
+        assert update["status"] == "succeeded"
+        if kept_as_fallback:
+            assert not update.get("voided_queue")
+            next_id = update["queued_continuation"]["next_invocation_id"]
+            second = await client.call_tool("wait", {"ids": [next_id], "wait_seconds": 270, **boss})
+            assert not second.is_error
+        else:
+            assert "not in the seat of specialist 'qa' now" in json.dumps(update["voided_queue"])
+    traces = _read_traces(trace_file)
+    assert [trace["config_dir"] for trace in traces] == [None] * (2 if kept_as_fallback else 1)
+
+
+@pytest.mark.asyncio
 async def test_non_t3_blocked_specialist_decision_failure_and_mixed_batch_isolation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

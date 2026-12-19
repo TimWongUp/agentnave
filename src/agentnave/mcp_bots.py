@@ -28,6 +28,7 @@ from agentnave.bot_projects import list_projects, read_methods, resolve_project
 from agentnave.bot_roots import UPGRADE_HINT, BotAssetsBlocked, check_bot_start, verify_bot_home
 from agentnave.bot_seats import (
     SpecialistTarget,
+    check_session_seat,
     resolve_bot_target,
 )
 from agentnave.bots import (
@@ -139,30 +140,15 @@ def _resolve_resumed_target(
     resumed = conversations.resume_task(session_id, None, manager_session_id)
     if resumed is None or resumed.bot != bot.id:
         return None
-    seat = bot.seat()
-    same = [
-        choice
-        for choice in ([seat, *seat.fallbacks] if seat is not None else [])
-        if (choice.provider, choice.account) == (resumed.provider, resumed.account)
-    ]
-    if not same:
-        raise ValueError(
-            f"session_id {session_id!r} ran on {resumed.provider} "
-            f"({_account_text(resumed.account)}), which is not in the seat of specialist "
-            f"{bot.id!r} now; omit session_id to start a new thread"
-        )
+    choice = check_session_seat(bot, resumed.provider, resumed.account)
     account = registered_account(resumed.provider, resumed.account, root=conversations.root)
     return SpecialistTarget(
-        provider=same[0].provider,
+        provider=choice.provider,
         account=resumed.account,
-        model=resumed.model or same[0].model,
+        model=resumed.model or choice.model,
         effort=(resumed.effort or "").strip() or None,
         account_kind=account.kind if account is not None else None,
     )
-
-
-def _account_text(account: str | None) -> str:
-    return f"account={account}" if account is not None else "default account"
 
 
 def _resolve_execution_target(
