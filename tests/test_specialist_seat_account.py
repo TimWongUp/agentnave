@@ -1,4 +1,4 @@
-"""A specialist runs as the account its seat names, the default one included (ADR-0159)."""
+"""A specialist runs only on its own seat, as the account that seat names (ADR-0159)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,11 @@ from mcp.client import Client
 
 from agentnave import bot_seats, mcp_runtime
 from agentnave.adapters.base import AdapterHooks
-from agentnave.bot_seats import SpecialistTarget, resolve_bot_execution_target
+from agentnave.bot_seats import (
+    SpecialistTarget,
+    lookup_tray_seat_with_access,
+    resolve_bot_target,
+)
 from agentnave.bots import BotConfig, build_bot_context
 from agentnave.core import TASK_SEPARATOR
 from agentnave.host import Host
@@ -25,7 +29,13 @@ from agentnave.orchestration_roles import ProviderName
 from agentnave.seat_recommendation import Candidate, Recommendation
 
 PROVIDERS: tuple[ProviderName, ...] = get_args(ProviderName.__value__)
-BOT = BotConfig(id="video", name="视频制作师", description="做宣传片")
+
+
+def _bot(provider: str | None = None, **extra: Any) -> BotConfig:
+    seat = {"provider": provider, "model": "m1", **extra} if provider is not None else {}
+    return BotConfig.model_validate(
+        {"id": "video", "name": "视频制作师", "description": "做宣传片", **seat}
+    )
 
 
 def _seat(seat_id: str, provider: str, **extra: Any) -> dict[str, Any]:
@@ -62,20 +72,17 @@ def data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-def _resolve(seat: str, data: Path, host: Host | None = None) -> SpecialistTarget:
-    return resolve_bot_execution_target(
-        BOT, seat=seat, host=host or Host(), excluded=frozenset(), root=data
-    )
+def _resolve(bot: BotConfig, data: Path) -> SpecialistTarget:
+    return resolve_bot_target(bot, Host(), frozenset(), root=data)
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_every_cli_runs_a_specialist_on_its_default_account(
     provider: ProviderName, data: Path
 ) -> None:
-    _write(data / "seats.json", {"version": 1, "seats": [_seat("s", provider)]})
     # The default account never needs accounts.json, not even a readable one.
     (data / "accounts.json").write_text("{broken", encoding="utf-8")
-    target = _resolve("s", data)
+    target = _resolve(_bot(provider), data)
     assert (target.provider, target.account, target.account_kind) == (provider, None, None)
 
 
@@ -95,24 +102,61 @@ def test_named_account_is_used_and_clean_antigravity_stays_refused_on_windows(
     for item in accounts:
         item["dir"] = str(tmp_path / str(item["id"]))
     _write(data / "accounts.json", {"version": 1, "accounts": accounts})
+    named = _resolve(_bot("claude", account="work"), data)
+    assert (named.account, named.account_kind) == ("work", None)
+
+    monkeypatch.setattr(bot_seats.sys, "platform", "win32")
+    with pytest.raises(ValueError, match="unsupported on Windows"):
+        _resolve(_bot("antigravity", account="agy"), data)
+    assert _resolve(_bot("antigravity"), data).account is None
+
+
+def test_a_specialist_never_borrows_an_ordinary_seat(data: Path) -> None:
+    _write(data / "seats.json", {"version": 1, "seats": [_seat("plain", "claude")]})
+    with pytest.raises(ValueError, match="has no seat of its own yet"):
+        _resolve(_bot(), data)
+    with pytest.raises(ValueError, match="'gone' is not registered for codex"):
+        _resolve(_bot("codex", account="gone"), data)
+
+
+def test_a_dream_schedule_that_names_a_seat_still_finds_it(data: Path) -> None:
+    image = {"id": "image-generator", "role": "生图", "description": "生图", "kind": "image"}
     _write(
         data / "seats.json",
         {
             "version": 1,
             "seats": [
-                _seat("named", "claude", account="work"),
-                _seat("agy-clean", "antigravity", account="agy"),
-                _seat("agy-default", "antigravity"),
+                _seat("plain", "codex"),
+                {**image, "access": "write", "provider": "claude", "model": "m1"},
             ],
         },
     )
-    named = _resolve("named", data)
-    assert (named.account, named.account_kind) == ("work", None)
+    _write(
+        data / "review.json",
+        {
+            "version": 1,
+            "seats": {"correctness-reviewer": {"provider": "claude", "model": "sonnet"}},
+        },
+    )
+    seat, access = lookup_tray_seat_with_access("plain")
+    assert (seat.provider, access) == ("codex", "write")
+    slot, slot_access = lookup_tray_seat_with_access("review-main")
+    assert (slot.provider, slot_access) == ("claude", "read")
+    with pytest.raises(ValueError, match="is an image seat"):
+        lookup_tray_seat_with_access("image-generator")
 
-    monkeypatch.setattr(bot_seats.sys, "platform", "win32")
-    with pytest.raises(ValueError, match="unsupported on Windows"):
-        _resolve("agy-clean", data)
-    assert _resolve("agy-default", data).account is None
+
+def test_fallbacks_are_tried_in_order_and_the_receipt_says_why(data: Path) -> None:
+    (data / "accounts.json").write_text('{"version": 1, "accounts": []}', encoding="utf-8")
+    later = [
+        {"provider": "codex", "account": "gone", "model": "x"},
+        {"provider": "grok", "model": "g"},
+    ]
+    target = _resolve(_bot("claude", account="gone", fallbacks=later), data)
+    assert (target.provider, target.account, target.model) == ("grok", None, "g")
+    assert target.seat_fallback is not None
+    assert target.seat_fallback["position"] == 2
+    assert [item["provider"] for item in target.seat_fallback["skipped"]] == ["claude", "codex"]
 
 
 @pytest.mark.parametrize(
@@ -171,12 +215,16 @@ def test_persona_is_an_instruction_and_memory_stays_data(tmp_path: Path) -> None
 
 def test_receipt_follows_the_account_that_really_started() -> None:
     found = Recommendation(
-        "s",
-        "s",
+        "",
+        "视频制作师",
         None,
         False,
         False,
-        [Candidate("s", "s", provider="claude", account="c1", bot="video", account_kind="clean")],
+        [
+            Candidate(
+                "", "视频制作师", provider="claude", account="c1", bot="video", account_kind="clean"
+            )
+        ],
         provider="claude",
         account="c1",
         model="m1",
@@ -188,6 +236,7 @@ def test_receipt_follows_the_account_that_really_started() -> None:
     for receipt in (payload, payload["candidates"][0]):
         assert receipt.get("provider") == "grok"
         assert "account" not in receipt and "account_kind" not in receipt
+        assert "seat" not in receipt
     assert recommendation_payload(found).get("account_kind") == "clean"
 
 
@@ -195,7 +244,8 @@ def test_receipt_follows_the_account_that_really_started() -> None:
 async def test_default_account_thread_starts_resumes_and_keeps_its_home(
     data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Started on the host's own default account, resumed without a seat, never moved elsewhere."""
+    """Started on the host's own default account, resumed there, and refused once the user moves the
+    specialist's seat to another account."""
     trace = tmp_path / "trace.jsonl"
     claude = tmp_path / ("claude.py" if os.name == "nt" else "claude")
     claude.write_text(
@@ -222,25 +272,16 @@ async def test_default_account_thread_starts_resumes_and_keeps_its_home(
     home = tmp_path / ".agentnave-bots" / "video"
     home.mkdir(parents=True)
     (home / "PERSONA.md").write_text("VIDEO_PERSONA", encoding="utf-8")
-    _write(
-        data / "bots.json",
-        {
-            "version": 3,
-            "root": str(home.parent),
-            "bots": [{"id": "video", "name": "视频制作师", "description": "做宣传片"}],
-        },
-    )
+
+    def save_seat(**seat: str) -> None:
+        bot = {"id": "video", "name": "视频制作师", "description": "做宣传片", **seat}
+        _write(data / "bots.json", {"version": 3, "root": str(home.parent), "bots": [bot]})
+
+    save_seat(provider="claude", model="m1")
     clean = {"id": "c1", "provider": "claude", "label": "干净", "dir": str(tmp_path / "c1")}
     _write(
         data / "accounts.json",
         {"version": 1, "accounts": [{**clean, "managed": True, "kind": "clean"}]},
-    )
-    _write(
-        data / "seats.json",
-        {
-            "version": 1,
-            "seats": [_seat("plain", "claude"), _seat("isolated", "claude", account="c1")],
-        },
     )
 
     async def call(**args: Any) -> Any:
@@ -256,7 +297,7 @@ async def test_default_account_thread_starts_resumes_and_keeps_its_home(
                 },
             )
 
-    first = await call(seat="plain", cwd=str(work), provider="claude", model="m1")
+    first = await call(cwd=str(work))
     assert not first.is_error, first.content
     started = cast(dict[str, Any], first.structured_content)
     assert "account" not in started and "account_kind" not in started
@@ -268,9 +309,8 @@ async def test_default_account_thread_starts_resumes_and_keeps_its_home(
     assert "VIDEO_PERSONA" in runs[0]["prompt"].split(TASK_SEPARATOR, 1)[0]
     assert any("sess-default" in arg for arg in runs[1]["argv"])
 
-    moved = await call(session_id="sess-default", seat="isolated")
+    save_seat(provider="claude", account="c1", model="m1")
+    moved = await call(session_id="sess-default")
     assert moved.is_error
-    assert "cannot be resumed" in str(moved.content)
-    stale = await call(seat="isolated", cwd=str(work), provider="claude", model="m1")
-    assert stale.is_error
-    assert "not default account" in str(stale.content)
+    assert "not in the seat of specialist 'video' now" in str(moved.content)
+    assert len(trace.read_text(encoding="utf-8").splitlines()) == 2

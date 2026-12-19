@@ -21,7 +21,6 @@ from agentnave.bots import (
     read_bots,
     read_bots_safe,
     resolve_within_dir,
-    verify_bot_account,
 )
 from agentnave.transport.sections import MemoryProposal, extract_memory_proposals
 
@@ -75,30 +74,24 @@ def test_invalid_path_families(path: str) -> None:
         BotRoomConfig(id="daily", kind="direct", title="Notes", bots=["writer"], cwd=path)
 
 
-def test_bot_must_use_registered_clean_account(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
-    bot = _bot(tmp_path)
-    clean = {
-        "id": bot.account,
-        "provider": bot.provider,
-        "label": "Writer",
-        "dir": str(tmp_path / "writer-clean"),
-        "managed": True,
-        "kind": "clean",
-    }
-    storage = tmp_path / "accounts.json"
-    storage.write_text(json.dumps({"version": 1, "accounts": [clean]}), encoding="utf-8")
-    assert verify_bot_account(bot).kind == "clean"
-    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "different"))
-    assert verify_bot_account(bot, tmp_path).id == bot.account
-    with pytest.raises(ValueError, match="not registered"):
-        verify_bot_account(bot)
-    clean.pop("kind")
-    storage.write_text(json.dumps({"version": 1, "accounts": [clean]}), encoding="utf-8")
-    with pytest.raises(ValueError, match="clean"):
-        verify_bot_account(bot, tmp_path)
+def test_bot_keeps_its_own_seat_with_fallbacks_in_order() -> None:
+    fallbacks = [{"provider": "codex", "model": "o3"}, {"provider": "grok", "model": "g"}]
+    item = {"id": "writer", "description": "写作", "provider": "claude", "model": "opus"}
+    bot = BotConfig.model_validate({**item, "fallbacks": fallbacks})
+    seat = bot.seat()
+    assert seat is not None
+    assert (seat.provider, seat.account, seat.model) == ("claude", None, "opus")
+    assert [choice.provider for choice in seat.fallbacks] == ["codex", "grok"]
+    assert BotConfig(id="writer", description="写作").seat() is None
+    # A file without fallbacks stays as older versions wrote it.
+    assert "fallbacks" not in BotConfig.model_validate(item).model_dump()
+    for bad in (
+        {"id": "writer", "description": "写作", "fallbacks": fallbacks},
+        {**item, "fallbacks": [fallbacks[0]] * 4},
+        {**item, "seat": "worker-easy"},
+    ):
+        with pytest.raises(ValidationError):
+            BotConfig.model_validate(bad)
 
 
 def test_context_uses_adapter_persona_and_bounded_materials(tmp_path: Path) -> None:

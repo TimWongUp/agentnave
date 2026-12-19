@@ -7,7 +7,7 @@ import hashlib
 import uuid
 from dataclasses import replace
 from pathlib import Path
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
@@ -28,10 +28,7 @@ from agentnave.bot_projects import list_projects, read_methods, resolve_project
 from agentnave.bot_roots import UPGRADE_HINT, BotAssetsBlocked, check_bot_start, verify_bot_home
 from agentnave.bot_seats import (
     SpecialistTarget,
-    resolve_bot_execution_target,
-    specialist_selectable_choices,
-    verify_bot_pinned_target,
-    verify_bot_seat_access,
+    resolve_bot_target,
 )
 from agentnave.bots import (
     DEFAULT_PROFILE_LIMIT_BYTES,
@@ -76,14 +73,13 @@ from agentnave.mcp_tasks import (
 from agentnave.members import (
     MemberFileError,
     PermissionFileError,
-    ProviderName,
     ProviderOption,
     apply_permission,
     read_members,
     read_permissions,
     validate_provider_options,
 )
-from agentnave.models import ACCOUNT_ID, InvocationRequest, validate_invocation_inputs
+from agentnave.models import InvocationRequest, validate_invocation_inputs
 from agentnave.store import BotMemoryMode, BotProjectRecord, Record, TaskRecord
 from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
 from agentnave.task_start import READ_ONLY_APPLIED, check_session_account
@@ -137,83 +133,56 @@ def _resolve_resumed_target(
     bot: BotConfig,
     session_id: str,
     manager_session_id: str | None,
-    *,
-    access: Literal["read", "write"] | None = None,
 ) -> SpecialistTarget | None:
+    """The CLI, account and model a thread of this specialist already runs on, while the
+    specialist's own seat still names that CLI and account."""
     resumed = conversations.resume_task(session_id, None, manager_session_id)
     if resumed is None or resumed.bot != bot.id:
         return None
-    if resumed.seat is not None and resumed.seat.strip():
-        verify_bot_seat_access(resumed.seat, host=conversations.host, access=access)
-    model = resumed.model or (bot.model if bot.provider == resumed.provider and bot.model else "")
-    if not model:
-        return None
+    seat = bot.seat()
+    same = [
+        choice
+        for choice in ([seat, *seat.fallbacks] if seat is not None else [])
+        if (choice.provider, choice.account) == (resumed.provider, resumed.account)
+    ]
+    if not same:
+        raise ValueError(
+            f"session_id {session_id!r} ran on {resumed.provider} "
+            f"({_account_text(resumed.account)}), which is not in the seat of specialist "
+            f"{bot.id!r} now; omit session_id to start a new thread"
+        )
     account = registered_account(resumed.provider, resumed.account, root=conversations.root)
     return SpecialistTarget(
-        provider=cast(ProviderName, resumed.provider),
+        provider=same[0].provider,
         account=resumed.account,
-        model=model,
+        model=resumed.model or same[0].model,
         effort=(resumed.effort or "").strip() or None,
-        seat=resumed.seat,
-        seat_fallback=None,
         account_kind=account.kind if account is not None else None,
     )
+
+
+def _account_text(account: str | None) -> str:
+    return f"account={account}" if account is not None else "default account"
 
 
 def _resolve_execution_target(
     conversations: Conversations,
     bot: BotConfig,
     *,
-    seat: str | None,
     session_id: str | None,
     manager_session_id: str | None,
-    access: Literal["read", "write"] | None = None,
     tray_import: bool = False,
-    provider: ProviderName | None = None,
-    account: str | None = None,
-    model: str | None = None,
-    effort: str | None = None,
-    allow_seat_fallback: bool = False,
 ) -> SpecialistTarget:
-    pinned = any(item is not None for item in (provider, account, model, effort))
     try:
-        if pinned:
-            if session_id is not None:
-                raise ValueError(
-                    "provider/account/model/effort cannot be combined with session_id; "
-                    "omit candidate overrides when resuming an existing specialist session."
-                )
-            return verify_bot_pinned_target(
-                bot,
-                seat=seat,
-                provider=provider,
-                account=account,
-                model=model,
-                effort=effort,
-                host=conversations.host,
-                excluded=task_excluded_providers(),
-                root=conversations.root,
-                access=access,
-                allow_seat_fallback=allow_seat_fallback,
-            )
-        if (
-            seat is None
-            and session_id is not None
-            and (
-                resumed_target := _resolve_resumed_target(
-                    conversations, bot, session_id, manager_session_id, access=access
-                )
-            )
-            is not None
-        ):
-            return resumed_target
-        return resolve_bot_execution_target(
+        if session_id is not None:
+            resumed = _resolve_resumed_target(conversations, bot, session_id, manager_session_id)
+            if resumed is not None:
+                return resumed
+        return resolve_bot_target(
             bot,
-            seat=seat,
-            host=conversations.host,
-            excluded=task_excluded_providers(),
+            conversations.host,
+            task_excluded_providers(),
             root=conversations.root,
-            access=access,
             tray_import=tray_import,
         )
     except ValueError as exc:
@@ -505,7 +474,6 @@ async def _acquire_and_start_bot_task(
             manager_model=manager_model,
             manager_session_id=manager_session_id,
             role=bot.name or bot.id,
-            seat=target.seat,
             forward=forward,
             forward_mode=forward_mode,
             access=access,
@@ -651,8 +619,6 @@ async def _launch_bot_task(
     payload["bot"] = bot.id
     if target.account_kind is not None:
         payload["account_kind"] = target.account_kind
-    if target.seat is not None:
-        payload["seat"] = target.seat
     if target.seat_fallback is not None:
         payload["seat_fallback"] = target.seat_fallback
     return payload
@@ -662,7 +628,6 @@ async def _launch_bot_with_reselection(
     ctx: Context[Runtime],
     bot: BotConfig,
     *,
-    seat: str | None,
     prompt: str,
     cwd: str | None,
     title: str | None,
@@ -671,12 +636,6 @@ async def _launch_bot_with_reselection(
     manager_session_id: str | None,
     manager_model: str | None,
     include_general: bool,
-    provider: ProviderName | None = None,
-    account: str | None = None,
-    model: str | None = None,
-    effort: str | None = None,
-    allow_seat_fallback: bool = False,
-    tray_import: bool = False,
     bot_memory_mode: BotMemoryMode = "auto",
     keep_warm: bool = True,
     boss_bot: bool = False,
@@ -687,32 +646,17 @@ async def _launch_bot_with_reselection(
     board_keys: list[str] | None = None,
     authorized_refs: list[str] | None = None,
 ) -> TaskStartPayload:
-    """Resolve and launch a specialist, reselecting on the same seat only if a slot races full."""
+    """Resolve and launch a specialist, choosing again from its seat if a slot races full."""
     conversations = _conversations(ctx)
-    pinned = any(item is not None for item in (provider, account, model, effort))
-    can_fallback = (
-        (allow_seat_fallback and bool(seat))
-        if pinned
-        else (session_id is None and bool(seat) and not tray_import)
-    )
-    choices = specialist_selectable_choices(
-        seat, conversations.host, allow_fallback=can_fallback, access=access
-    )
+    # A resumed thread is never switched to another choice.
+    choices = 1 + len(bot.fallbacks) if session_id is None else 1
 
     async def _launch_once() -> TaskStartPayload:
         target = _resolve_execution_target(
             conversations,
             bot,
-            seat=seat,
             session_id=session_id,
             manager_session_id=manager_session_id,
-            access=access,
-            tray_import=tray_import,
-            provider=provider,
-            account=account,
-            model=model,
-            effort=effort,
-            allow_seat_fallback=allow_seat_fallback and bool(seat),
         )
         return await _launch_bot_task(
             ctx,
@@ -758,51 +702,6 @@ async def start_bot(
     cwd: Annotated[
         str | None, Field(min_length=1, description="Absolute working directory.")
     ] = None,
-    seat: Annotated[
-        str | None,
-        Field(
-            min_length=1,
-            max_length=128,
-            description=(
-                "Optional configured seat id from list_members to run this specialist as that "
-                "seat's CLI, account and model. Omit to keep a legacy bound bot's saved choice; "
-                "required for unbound v2 specialists on a new thread."
-            ),
-        ),
-    ] = None,
-    provider: Annotated[
-        ProviderName | None,
-        Field(
-            description=(
-                "Optional recommended CLI provider to re-verify verbatim (must match current seat "
-                "or legacy binding; never grants extra permission)."
-            )
-        ),
-    ] = None,
-    account: Annotated[
-        str | None,
-        Field(
-            pattern=ACCOUNT_ID,
-            description=(
-                "Optional recommended account id to re-verify verbatim alongside provider and "
-                "model; omit it when the recommendation names none (the default account)."
-            ),
-        ),
-    ] = None,
-    model: Annotated[
-        str | None,
-        Field(
-            min_length=1,
-            description="Optional recommended model to re-verify verbatim alongside provider and account.",
-        ),
-    ] = None,
-    effort: Annotated[
-        str | None,
-        Field(
-            min_length=1,
-            description="Optional recommended effort tier to re-verify verbatim.",
-        ),
-    ] = None,
     title: Annotated[str | None, AfterValidator(_short_title)] = None,
     session_id: Annotated[
         str | None,
@@ -835,12 +734,10 @@ async def start_bot(
 ) -> Annotated[CallToolResult, dict[str, Any]]:
     """Start or resume a configured specialist/Bot with its persona, skills, and own memory. Pass
     the specialist's stable id or unique display name, a self-contained prompt, and an absolute
-    cwd (omit cwd only when resuming this specialist's session_id). Pass seat to run as an
-    existing local AGN seat's CLI, account and model (required when the specialist has no legacy
-    binding); optional provider/account/model/effort re-verify a recommend_seat choice verbatim
-    without re-rolling. Set access='write' for file edits
-    (concurrent writes auto-isolate). Use forward to pass task or
-    meeting results as data. Receive results, cancel, or
+    cwd (omit cwd only when resuming this specialist's session_id). A specialist runs only on the
+    CLI, account and model the user saved as its own seat; there is nothing to pick here, and
+    ordinary seats never stand in. Set access='write' for file edits (concurrent writes
+    auto-isolate). Use forward to pass task or meeting results as data. Receive results, cancel, or
     answer native prompts with wait, cancel, and answer_prompt."""
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
@@ -856,7 +753,6 @@ async def start_bot(
     payload = await _launch_bot_with_reselection(
         ctx,
         config,
-        seat=seat,
         prompt=prompt,
         cwd=cwd,
         title=title,
@@ -865,10 +761,6 @@ async def start_bot(
         manager_session_id=manager_session_id,
         manager_model=manager_model,
         include_general=include_general,
-        provider=provider,
-        account=account,
-        model=model,
-        effort=effort,
         boss_bot=True,
         forward=forward,
         forward_mode=forward_mode,
@@ -1040,6 +932,8 @@ async def bot_memory_action(
         return {"profile_sha": sha}
     if action != "start_import":
         raise ToolError(f"Unsupported action: {action}")
+    if seat is not None:
+        raise ToolError("导入记忆使用该员工自己的固定工位，不接受其他工位。")
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
     try:
@@ -1062,7 +956,6 @@ async def bot_memory_action(
     target = _resolve_execution_target(
         conversations,
         config,
-        seat=seat,
         session_id=None,
         manager_session_id=manager_session_id,
         tray_import=tray_private_client(),

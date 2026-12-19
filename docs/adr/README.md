@@ -149,8 +149,8 @@
 | 0155 | [决策模型前置为全局「谁来挑工位」，两张工位表合成一张，升级时工位按新用户重来](0155-decision-model-in-front-and-one-seat-catalog.md) | 部分修订 | 0158 |
 | 0156 | [PR CI 只在 Linux 上跑，macOS 与 Windows 改为本机定向验证](0156-pr-ci-linux-only-local-platform-checks.md) | 已接受 | — |
 | 0157 | [main 上的 macOS 检查改用维护者 Mac 上的自托管 runner](0157-self-hosted-macos-runner-for-main-checks.md) | 已接受 | — |
-| 0158 | [工位按方向与难度选，专业员工可关闭主动匹配](0158-direction-orthogonal-seat-picking-and-specialist-switch.md) | 已接受 | — |
-| 0159 | [专业员工跟随工位的账号，不再自动换成独立运行环境](0159-specialists-run-as-their-seat-account.md) | 已接受 | — |
+| 0158 | [工位按方向与难度选，专业员工可关闭主动匹配](0158-direction-orthogonal-seat-picking-and-specialist-switch.md) | 部分修订 | 0159 |
+| 0159 | [专业员工只用自己的固定工位，与普通工位互不相通](0159-specialists-run-on-their-own-seat.md) | 已接受 | — |
 
 ## 已取代或撤销
 

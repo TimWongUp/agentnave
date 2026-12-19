@@ -128,6 +128,57 @@ fn only_first_and_last_specialists_change_host_rules() {
 }
 
 #[test]
+fn a_specialist_keeps_its_own_seat_on_any_cli_and_account() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let save = |body: Value| post(&ctx, "/app/bots/save", &body);
+    let saved = || -> Value {
+        let raw = fs::read(root.join("bots.json")).unwrap();
+        serde_json::from_slice::<Value>(&raw).unwrap()["bots"][0].clone()
+    };
+
+    // A default account, a named one and a CLI without accounts, in order.
+    let fallbacks = json!([
+        {"provider": "claude", "account": "a3", "model": "opus"},
+        {"provider": "pi", "model": "m"}
+    ]);
+    let created = save(json!({
+        "id": "video", "description": "剪辑", "provider": "zcode", "model": "glm", "fallbacks": fallbacks
+    }));
+    assert_eq!(
+        created.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&created.body)
+    );
+    assert_eq!(saved()["provider"], "zcode");
+    assert!(saved().get("account").is_none());
+    assert_eq!(saved()["fallbacks"], fallbacks);
+
+    // Untouched, the seat stays; cleared, the specialist stays without one.
+    let edit = |extra: Value| {
+        let mut body = json!({"original_id": "video", "id": "video", "description": "剪辑"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    assert_eq!(save(edit(json!({}))).status, 200);
+    assert_eq!(saved()["fallbacks"], fallbacks);
+    // Half a seat, and a repeated choice, are refused.
+    assert_eq!(save(edit(json!({"model": null}))).status, 400);
+    let twice = json!({"fallbacks": [{"provider": "zcode", "model": "glm"}]});
+    assert_eq!(save(edit(twice)).status, 400);
+    let cleared = json!({"provider": null, "model": null, "fallbacks": []});
+    assert_eq!(save(edit(cleared)).status, 200);
+    assert!(saved().get("provider").is_none() && saved().get("fallbacks").is_none());
+}
+
+#[test]
 fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");
@@ -140,13 +191,13 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     let no_header = request_with(&ctx, "POST", "/app/bots/save", None, b"{}");
     assert_eq!(no_header.status, 403);
 
-    // Reject non-clean account.
+    // Reject an unregistered account, also in a fallback.
     let bad_account = json!({
         "id": "writer",
         "description": "写作助手",
         "provider": "claude",
-        "account": "a3",
-        "model": "sonnet"
+        "model": "sonnet",
+        "fallbacks": [{"provider": "claude", "account": "a9", "model": "sonnet"}]
     });
     let resp = request_with(
         &ctx,
@@ -157,7 +208,7 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     );
     assert_eq!(resp.status, 400);
 
-    // Reject mismatched provider clean account.
+    // Reject an account of another CLI.
     let wrong_provider = json!({
         "id": "writer",
         "description": "写作助手",
@@ -2289,7 +2340,7 @@ fn phase2_import_seats_compat_order_and_first_source_wins_dedup() {
     )
     .unwrap();
 
-    let seats = store::collect_import_seats(&root);
+    let seats = store::collect_text_seats(&root);
     let ids: Vec<&str> = seats.iter().filter_map(|s| s["id"].as_str()).collect();
     assert_eq!(
         ids,
@@ -2370,7 +2421,7 @@ fn phase2_import_seat_collection_validation_and_private_service_bots_version() {
     )
     .unwrap();
 
-    let seats = store::collect_import_seats(&root);
+    let seats = store::collect_text_seats(&root);
     let seat_ids: Vec<&str> = seats.iter().filter_map(|s| s["id"].as_str()).collect();
     assert_eq!(seat_ids, vec!["worker-hard", "s-grok01", "review-main"]);
 
@@ -2452,48 +2503,16 @@ for line in sys.stdin:
     let runtime = BotRuntime::with_launcher(fake_mcp);
     let ctx = test_ctx(&root, &home, &runtime);
 
-    // 1. Unbound specialist without seat -> 400 (never 500!).
-    let no_seat = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/memory/import",
-        Some("1"),
-        json!({ "bot": "solo", "raw_text": "- [2026-12-01] fact" })
-            .to_string()
-            .as_bytes(),
-    );
-    assert_eq!(no_seat.status, 400);
+    // 1. A specialist without a seat of its own -> 400, also when the call names an ordinary one.
+    for body in [
+        json!({ "bot": "solo", "raw_text": "- [2026-12-01] fact" }),
+        json!({ "bot": "solo", "raw_text": "- [2026-12-01] fact", "seat": "worker-hard" }),
+    ] {
+        let refused = post(&ctx, "/app/bots/memory/import", &body);
+        assert_eq!(refused.status, 400);
+    }
 
-    // 2. seat='auto' -> 400.
-    let auto_seat = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/memory/import",
-        Some("1"),
-        json!({ "bot": "solo", "raw_text": "- [2026-12-01] fact", "seat": "auto" })
-            .to_string()
-            .as_bytes(),
-    );
-    assert_eq!(auto_seat.status, 400);
-
-    // 3. Unbound specialist WITH explicit seat -> 200 and forwards `seat` to bot_memory_action.
-    let with_seat = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/memory/import",
-        Some("1"),
-        json!({ "bot": "solo", "raw_text": "- [2026-12-01] fact", "seat": "worker-hard" })
-            .to_string()
-            .as_bytes(),
-    );
-    assert_eq!(
-        with_seat.status,
-        200,
-        "{}",
-        String::from_utf8_lossy(&with_seat.body)
-    );
-
-    // 4. Legacy-bound specialist without seat -> 200 and omits `seat`.
+    // 2. A specialist with a seat -> 200, and no seat is named for the service.
     let bound_default = request_with(
         &ctx,
         "POST",
@@ -2510,20 +2529,6 @@ for line in sys.stdin:
         String::from_utf8_lossy(&bound_default.body)
     );
 
-    // 4b. A legacy-bound specialist with `skills` still allows seatless import
-    // (ADR-0153 D1: the legacy binding alone decides).
-    let bound_skills_cfg = super::store::find_bot(&root, "bound-with-skills").unwrap();
-    assert!(!bound_skills_cfg.skills.is_empty());
-    assert!(super::store::has_valid_legacy_binding(
-        &root,
-        &bound_skills_cfg
-    ));
-    let mut missing_acc_cfg = bound_skills_cfg.clone();
-    missing_acc_cfg.account = Some("no-such-clean-account".into());
-    assert!(!super::store::has_valid_legacy_binding(
-        &root,
-        &missing_acc_cfg
-    ));
     let bound_skills_import = request_with(
         &ctx,
         "POST",
@@ -2545,13 +2550,11 @@ for line in sys.stdin:
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(logged.len(), 3);
-    assert_eq!(logged[0]["bot"], "solo");
-    assert_eq!(logged[0]["seat"], "worker-hard");
-    assert_eq!(logged[1]["bot"], "bound");
+    assert_eq!(logged.len(), 2);
+    assert_eq!(logged[0]["bot"], "bound");
+    assert!(logged[0].get("seat").is_none());
+    assert_eq!(logged[1]["bot"], "bound-with-skills");
     assert!(logged[1].get("seat").is_none());
-    assert_eq!(logged[2]["bot"], "bound-with-skills");
-    assert!(logged[2].get("seat").is_none());
 
     // Wait briefly for background import wait jobs to settle before checking preflight blockers.
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -2563,7 +2566,7 @@ for line in sys.stdin:
     }
     assert!(runtime.update_preflight_blockers().is_empty());
 
-    // 5. Private service capability check for bots.json v2:
+    // 3. Private service capability check for bots.json v2:
     // missing / "2" / 1 / 2 block `bots_format_preflight_blockers` while normal `update_preflight_blockers` passes.
     for mode in ["missing", "str2", "1", "2"] {
         fs::write(&mode_file, mode).unwrap();

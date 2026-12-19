@@ -333,30 +333,13 @@ fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         Ok(text) => text,
         Err(reply) => return reply,
     };
-    let seat = match payload.get("seat") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(raw)) => {
-            let trimmed = trim(raw);
-            if trimmed.is_empty() {
-                None
-            } else if trimmed == "auto" {
-                return Response::error(400, "导入记忆不支持 seat='auto'，请选择具体本地工位");
-            } else {
-                Some(trimmed.to_owned())
-            }
-        }
-        Some(_) => return Response::error(400, "参数 `seat` 必须为字符串"),
-    };
-    if seat.is_none() && !store::has_valid_legacy_binding(ctx.root, &bot_cfg) {
-        return Response::error(400, "该员工没有可用的旧绑定，请先选择执行工位后再导入记忆");
+    if bot_cfg.seat().is_none() {
+        return Response::error(400, "该员工还没有固定工位，请先编辑员工并选好 CLI 和模型");
     }
     let mut args = Map::new();
     args.insert("action".into(), json!("start_import"));
     args.insert("bot".into(), json!(bot));
     args.insert("raw_text".into(), json!(raw_text));
-    if let Some(seat_id) = seat {
-        args.insert("seat".into(), json!(seat_id));
-    }
     args.insert("wait".into(), json!(false));
     args.insert(
         "manager_session_id".into(),

@@ -28,7 +28,9 @@ from agentnave.transport.references import ForwardSpecs, parse_reference
 
 
 def _candidate_payload(candidate: Candidate) -> SeatCandidatePayload:
-    payload: SeatCandidatePayload = {"seat": candidate.seat, "role": candidate.role}
+    payload: SeatCandidatePayload = {"role": candidate.role}
+    if candidate.bot is None:
+        payload["seat"] = candidate.seat
     if candidate.bot is not None:
         payload["bot"] = candidate.bot
     if candidate.bot_name is not None:
@@ -64,23 +66,12 @@ async def recommend_seat(
         Literal["read", "write"],
         Field(description="Execution access for this task. Image generation requires write."),
     ],
-    bot: Annotated[
-        str | None,
-        Field(
-            min_length=1,
-            max_length=128,
-            description=(
-                "Optional specialist id or unique display name to fix the specialist identity and "
-                "only choose among eligible local seats (or legacy binding)."
-            ),
-        ),
-    ] = None,
     manager_session_id: ManagerSessionId = None,
 ) -> SeatRecommendationPayload:
     """Recommend an available task seat or specialist for the task without starting
     anything. Returns the selected seat/specialist and alternatives.
     """
-    found = await recommend_or_raise(task, access, bot=bot)
+    found = await recommend_or_raise(task, access)
     return recommendation_payload(found)
 
 
@@ -89,7 +80,6 @@ async def recommend_or_raise(
     access: Literal["read", "write"],
     *,
     isolated: bool = False,
-    bot: str | None = None,
 ) -> Recommendation:
     """The recommendation for the running host; failures become coded tool errors."""
     try:
@@ -99,7 +89,6 @@ async def recommend_or_raise(
             runtime.HOST,
             runtime.task_excluded_providers(),
             isolated=isolated,
-            bot=bot,
         )
     except RecommendationError as exc:
         raise ToolError(f"{exc.code}: {exc.message}") from None
@@ -114,18 +103,21 @@ def recommendation_payload(
         if found.bot is not None
         else (found.native if started is None else started.get("reason") == "native_seat")
     )
-    if started is not None and candidates and candidates[0]["seat"] == found.seat:
+    # The choice comes first, so its receipt follows what really started.
+    chosen_first = bool(candidates) and found.candidates[0].seat == found.seat
+    if started is not None and chosen_first:
         if native:
             candidates[0]["native"] = True
         else:
             candidates[0].pop("native", None)
     payload: SeatRecommendationPayload = {
-        "seat": found.seat,
         "role": found.role,
         "decision_model_called": found.decision_model_called,
         "candidates": candidates,
     }
-    if found.bot is not None:
+    if found.bot is None:
+        payload["seat"] = found.seat
+    else:
         payload["bot"] = found.bot
     if found.bot_name is not None:
         payload["bot_name"] = found.bot_name
@@ -138,7 +130,7 @@ def recommendation_payload(
             provider = cast(ProviderName, started_provider)
             account = started.get("account")
             account_kind = started.get("account_kind")
-            if candidates and candidates[0]["seat"] == found.seat:
+            if chosen_first:
                 candidates[0]["provider"] = provider
                 if account is None:
                     candidates[0].pop("account", None)
@@ -241,11 +233,9 @@ async def choose_auto_seat(
     prompt: str,
     access: Literal["read", "write"],
     isolated: bool,
-    *,
-    bot: str | None = None,
 ) -> Recommendation:
     """The seat or specialist the decision model picks for a seat="auto" task whose fields
     start_agent has already checked, so a refused call costs no decision. A native seat is returned
     as is; start_agent answers with a not_started receipt for it.
     isolated: the call asks for a new isolated directory."""
-    return await recommend_or_raise(prompt, access, isolated=isolated, bot=bot)
+    return await recommend_or_raise(prompt, access, isolated=isolated)

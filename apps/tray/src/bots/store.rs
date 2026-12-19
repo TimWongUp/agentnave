@@ -718,6 +718,7 @@ pub(crate) fn bot_view(bot: &BotConfig, bots_root: &Path) -> Value {
         "account": bot.account,
         "model": bot.model,
         "effort": bot.effort,
+        "fallbacks": bot.fallbacks,
         "dir": dir.display().to_string(),
         "legacy_dir": bot.legacy_dir.is_some(),
         "profile_limit_bytes": bot.profile_limit_bytes,
@@ -876,14 +877,15 @@ fn seat_label(seat: &Value) -> Option<String> {
     })
 }
 
-/// Configured local AGN seats that can run a specialist memory import (non-image, non-auto).
+/// The configured local text seats a dream schedule saved before direct model picks may still
+/// name. Specialists never run on them (ADR-0159).
 ///
 /// Lookup order matches `tray_private_client()` strictly: the seats `seats.json` offers (custom
 /// cards and the groups turned on; ADR-0155) -> `review-slots.json` (with legacy `review.json`
 /// fallback), using each file's existing compatible reader & normalizer (retired providers, etc.).
 /// First source wins on identical IDs — never falls through to a later source when an earlier
 /// source claims the same ID with an ineligible seat.
-pub(crate) fn collect_import_seats(root: &Path) -> Vec<Value> {
+pub(crate) fn collect_text_seats(root: &Path) -> Vec<Value> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut consider = |id: &str, label: Option<&str>, seat: &Value, is_image: bool| {
@@ -932,21 +934,6 @@ pub(crate) fn collect_import_seats(root: &Path) -> Vec<Value> {
     out
 }
 
-/// Whether `bot` still has a complete legacy binding pointing to an existing clean account.
-pub(crate) fn has_valid_legacy_binding(root: &Path, bot: &BotConfig) -> bool {
-    if !bot.has_complete_legacy_binding() {
-        return false;
-    }
-    let (Some(provider), Some(account_id)) = (bot.provider, bot.account.as_deref()) else {
-        return false;
-    };
-    crate::accounts::read(root).is_ok_and(|accounts| {
-        accounts.iter().any(|acc| {
-            acc.id == account_id && acc.provider == provider.as_str() && acc.kind == Kind::Clean
-        })
-    })
-}
-
 pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Value) -> Value {
     let (bots_version, bots_root, bots_list, steward_enabled, bots_error) = match read_bots(root) {
         Ok(file) => (
@@ -983,7 +970,6 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         })
         .collect();
     let legacy_clean_permissions = crate::memory::clean::legacy_permission_warnings(root, home);
-    let import_seats = collect_import_seats(root);
     let bots: Vec<Value> = bots_list
         .iter()
         .map(|bot| bot_view(bot, &bots_root))
@@ -1011,7 +997,6 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         "bots_error": bots_error,
         "rooms_error": rooms_error,
         "clean_accounts": clean_accounts,
-        "import_seats": import_seats,
         "legacy_clean_permissions": legacy_clean_permissions,
         "models_by_provider": models_by_provider,
         "bots": bots,
@@ -1073,14 +1058,8 @@ fn opt_provider_patch(value: &Value) -> Result<FieldPatch<Provider>, StoreError>
         Some(Value::Null) => Ok(FieldPatch::Clear),
         Some(Value::String(raw)) if trim(raw).is_empty() => Ok(FieldPatch::Clear),
         Some(raw) => {
-            let provider: Provider = serde_json::from_value(raw.clone()).map_err(|_| {
-                StoreError::bad_request("provider 仅支持 claude、codex 或 antigravity")
-            })?;
-            if cfg!(windows) && provider == Provider::Antigravity {
-                return Err(StoreError::bad_request(
-                    "Windows 暂不支持 Antigravity 干净账号",
-                ));
-            }
+            let provider: Provider = serde_json::from_value(raw.clone())
+                .map_err(|_| StoreError::bad_request("provider 不是支持的 CLI"))?;
             Ok(FieldPatch::Set(provider))
         }
     }
@@ -1099,6 +1078,15 @@ fn opt_string_patch(value: &Value, key: &str) -> Result<FieldPatch<String>, Stor
             }
         }
         Some(_) => Err(StoreError::bad_request(format!("{key} 必须为字符串"))),
+    }
+}
+
+fn opt_fallbacks_patch(value: &Value) -> Result<FieldPatch<Vec<Value>>, StoreError> {
+    match value.get("fallbacks") {
+        None => Ok(FieldPatch::Omit),
+        Some(Value::Null) => Ok(FieldPatch::Clear),
+        Some(Value::Array(items)) => Ok(FieldPatch::Set(items.clone())),
+        Some(_) => Err(StoreError::bad_request("fallbacks 必须为数组")),
     }
 }
 
@@ -1158,6 +1146,34 @@ fn format_upgrade_blockers(blockers: &[crate::update::Blocker]) -> String {
     }
 }
 
+/// A specialist's seat names CLIs, models and accounts this machine knows. Clearing it is fine:
+/// the specialist stays and cannot run until a seat is set again.
+fn check_seat(root: &Path, seat: Option<&Value>) -> Result<(), StoreError> {
+    let Some(seat) = seat else {
+        return Ok(());
+    };
+    crate::members::validate_seat(seat, "固定工位").map_err(StoreError::bad_request)?;
+    let picks = std::iter::once(seat).chain(seat["fallbacks"].as_array().into_iter().flatten());
+    let named: Vec<(&str, &str)> = picks
+        .filter_map(|pick| Some((pick["provider"].as_str()?, pick["account"].as_str()?)))
+        .collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    let accounts = crate::accounts::read(root).map_err(StoreError::conflict)?;
+    for (provider, id) in named {
+        if !accounts
+            .iter()
+            .any(|acc| acc.id == id && acc.provider == provider)
+        {
+            return Err(StoreError::bad_request(format!(
+                "账号 `{id}` 不是 {provider} 的已登记账号"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn save_bot_with(
     root: &Path,
     home: &Path,
@@ -1206,6 +1222,7 @@ pub(crate) fn save_bot_with(
     let account_patch = opt_string_patch(payload, "account")?;
     let model_patch = opt_string_patch(payload, "model")?;
     let effort_patch = opt_string_patch(payload, "effort")?;
+    let fallbacks_patch = opt_fallbacks_patch(payload)?;
     let profile_limit_bytes = opt_u32(payload, "profile_limit_bytes")?;
     let log_window_bytes = opt_u32(payload, "log_window_bytes")?;
     let references = match payload.get("references") {
@@ -1268,33 +1285,34 @@ pub(crate) fn save_bot_with(
     let model = resolve_patch(model_patch, existing.and_then(|b| b.model.as_ref()));
     let effort = resolve_patch(effort_patch, existing.and_then(|b| b.effort.as_ref()));
 
-    // Validate clean account only when a new or changed account binding is explicitly requested.
-    // Editing an existing employee whose legacy clean account was removed must still succeed
-    // (deleting a runtime environment never loses the employee, ADR-0153).
-    if let Some(account_id) = account.as_deref() {
-        let Some(prov) = provider else {
-            return Err(StoreError::bad_request(
-                "指定干净账号时必须同时指定对应的 CLI",
-            ));
-        };
-        let binding_changed = match existing {
-            Some(prev) => {
-                prev.provider != Some(prov) || prev.account.as_deref() != Some(account_id)
-            }
-            None => true,
-        };
-        if binding_changed {
-            let accounts = crate::accounts::read(root).map_err(StoreError::conflict)?;
-            let valid_account = accounts.iter().any(|acc| {
-                acc.id == account_id && acc.provider == prov.as_str() && acc.kind == Kind::Clean
-            });
-            if !valid_account {
-                return Err(StoreError::bad_request(format!(
-                    "账号 `{account_id}` 必须是 {} 的已登记干净账号",
-                    prov.as_str()
-                )));
-            }
+    let fallbacks =
+        resolve_patch(fallbacks_patch, existing.map(|b| &b.fallbacks)).unwrap_or_default();
+
+    let mut bot = BotConfig {
+        id: id.clone(),
+        name,
+        description,
+        provider,
+        account,
+        model,
+        effort,
+        fallbacks,
+        retired_memory: None,
+        legacy_dir: None,
+        profile_limit_bytes,
+        log_window_bytes,
+        references,
+        skills: Vec::new(),
+        team: Vec::new(),
+    };
+    // Only a changed seat is checked: editing a specialist whose account was removed since must
+    // still succeed (deleting an environment never loses the specialist, ADR-0153).
+    let seat = bot.seat();
+    if seat != existing.and_then(BotConfig::seat) {
+        if seat.is_none() && (bot.provider.is_some() || bot.model.is_some()) {
+            return Err(StoreError::bad_request("固定工位需要同时选好 CLI 和模型"));
         }
+        check_seat(root, seat.as_ref())?;
     }
 
     // ADR-0153: the first save on a v1/v2 file (or on no file yet) moves it to v3 inside a
@@ -1348,28 +1366,15 @@ pub(crate) fn save_bot_with(
         FieldPatch::Clear => Vec::new(),
         FieldPatch::Set(list) => list,
     };
-    let bot = BotConfig {
-        id: id.clone(),
-        name,
-        description,
-        provider,
-        account,
-        model,
-        effort,
-        retired_memory: None,
-        legacy_dir,
-        profile_limit_bytes,
-        log_window_bytes,
-        references,
-        skills: bot_skills,
-        team: members,
-    };
+    bot.legacy_dir = legacy_dir;
+    bot.skills = bot_skills;
+    bot.team = members;
 
     prepare_home(dir_path)?;
     if let Some(text) = persona_text {
         write_persona(dir_path, PERSONA_FILENAME, text)?;
     } else if let Some(old_provider) = previous_provider
-        && provider != Some(old_provider)
+        && bot.provider != Some(old_provider)
     {
         // V-D4: when an existing bot's legacy `provider` is cleared or changed without submitting
         // `persona_text`, preserve its legacy persona by materializing `PERSONA.md` before saving

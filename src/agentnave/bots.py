@@ -32,6 +32,7 @@ from agentnave.members import (
     read_memory_settings,
 )
 from agentnave.models import Host
+from agentnave.orchestration_roles import ProviderName, ReviewSeat, SeatChoice
 
 DEFAULT_PROFILE_LIMIT_BYTES = 4096
 DEFAULT_LOG_WINDOW_BYTES = 4096
@@ -225,10 +226,12 @@ class BotConfig(_BotDocument):
     id: BotId
     name: str | None = None
     description: str
-    provider: Literal["claude", "codex", "antigravity"] | None = None
+    # This specialist's own seat (ADR-0159): no account is the CLI's default one.
+    provider: ProviderName | None = None
     account: Nonblank | None = None
     model: Nonblank | None = None
     effort: str | None = None
+    fallbacks: list[SeatChoice] = Field(default_factory=list[SeatChoice], max_length=3)
     profile_limit_bytes: MemoryLimit | None = None
     log_window_bytes: MemoryLimit | None = None
     references: list[Nonblank] = Field(default_factory=list, max_length=32)
@@ -276,13 +279,16 @@ class BotConfig(_BotDocument):
             if skill_key in seen_skills:
                 raise ValueError(f"duplicate skill reference {skill.root}:{skill.path}")
             seen_skills.add(skill_key)
+        if self.fallbacks and self.seat() is None:
+            raise ValueError(f"bot {self.id!r} has fallbacks but no provider and model")
         return self
 
     @model_serializer(mode="wrap")
-    def _omit_empty_skills(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+    def _omit_empty_lists(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         data = cast(dict[str, object], handler(self))
-        if not self.skills:
-            data.pop("skills", None)
+        for key in ("skills", "fallbacks"):
+            if not data.get(key):
+                data.pop(key, None)
         return data
 
     @property
@@ -313,23 +319,17 @@ class BotConfig(_BotDocument):
             return Path(self._bots_root) / self.id
         return self.legacy_dir() or default_bots_root() / self.id
 
-    def legacy_binding(
-        self,
-    ) -> tuple[Literal["claude", "codex", "antigravity"], str, str, str | None] | None:
-        """The complete pre-Phase-2 execution binding when all required legacy fields are present."""
-        if self.provider is not None and self.account is not None and self.model is not None:
-            return (self.provider, self.account, self.model, self.effort)
-        return None
-
-    def missing_legacy_fields(self) -> tuple[str, ...]:
-        missing: list[str] = []
-        if self.provider is None:
-            missing.append("provider")
-        if self.account is None:
-            missing.append("account")
-        if self.model is None:
-            missing.append("model")
-        return tuple(missing)
+    def seat(self) -> ReviewSeat | None:
+        """The seat only this specialist runs on; None until the user sets one."""
+        if self.provider is None or self.model is None:
+            return None
+        return ReviewSeat(
+            provider=self.provider,
+            account=self.account,
+            model=self.model,
+            effort=self.effort or "",
+            fallbacks=self.fallbacks,
+        )
 
 
 def _bots_root_value(value: str) -> str:
@@ -363,7 +363,10 @@ class BotsFile(_BotsVersionedDocument):
             for bot in self.bots:
                 if "skills" in bot.model_fields_set:
                     raise ValueError(f"bot {bot.id!r} cannot configure skills in bots.json v1")
-                if missing := bot.missing_legacy_fields():
+                missing = [
+                    name for name in ("provider", "account", "model") if getattr(bot, name) is None
+                ]
+                if missing:
                     raise ValueError(
                         f"bot {bot.id!r} requires {', '.join(missing)} in bots.json v1"
                     )
@@ -621,31 +624,6 @@ def registered_account(
                 raise ValueError("Antigravity clean accounts are unsupported on Windows")
             return item
     raise ValueError(f"Account {account!r} is not registered for {provider} in accounts.json")
-
-
-def verify_clean_account(
-    provider: str,
-    account: str,
-    *,
-    root: Path | None = None,
-    bot_id: str | None = None,
-) -> Account:
-    resolved = registered_account(provider, account, root=root)
-    if resolved is None or resolved.kind != "clean":
-        subject = f"Bot {bot_id!r}" if bot_id is not None else "Specialist"
-        raise ValueError(
-            f"{subject} requires a registered clean {provider} account "
-            f"(account {account!r} is not clean)"
-        )
-    return resolved
-
-
-def verify_bot_account(bot: BotConfig, root: Path | None = None) -> Account:
-    if bot.provider is None or bot.account is None:
-        raise ValueError(
-            f"Bot {bot.id!r} has no bound provider/account; pass seat to choose an existing seat"
-        )
-    return verify_clean_account(bot.provider, bot.account, root=root, bot_id=bot.id)
 
 
 def general_memory_authorized(host: Host, root: Path | None = None) -> bool:

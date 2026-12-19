@@ -57,7 +57,7 @@ class MemberListPayload(MemberList):
 
 
 class SeatCandidatePayload(TypedDict):
-    seat: str
+    seat: NotRequired[str]  # absent for a specialist, which runs on its own seat
     role: str
     bot: NotRequired[str]
     bot_name: NotRequired[str]
@@ -70,7 +70,7 @@ class SeatCandidatePayload(TypedDict):
 
 
 class SeatRecommendationPayload(TypedDict):
-    seat: str
+    seat: NotRequired[str]  # absent for a specialist, which runs on its own seat
     role: str
     bot: NotRequired[str]
     bot_name: NotRequired[str]

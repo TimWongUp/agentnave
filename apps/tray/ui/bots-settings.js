@@ -1,6 +1,6 @@
 "use strict";
-// Settings → Specialists (ADR-0144 / ADR-0153 Phases 2–3): specialist identities decoupled from
-// CLI/account/model, explicit per-specialist SKILL.md references, memory center, and subordinate
+// Settings → Specialists (ADR-0144 / ADR-0153 / ADR-0159): specialist identities, the seat each one
+// keeps for itself, explicit per-specialist SKILL.md references, memory center, and subordinate
 // read-only archive for legacy assets. Every write goes through AN.post and any
 // refusal (including 403 in preview builds) is shown with the server's own words.
 {
@@ -28,7 +28,21 @@
   const isSteward = (id) => id === STEWARD;
   const isMigrationBlocked = () => Boolean(typeof data?.bots_migration === "string" && data.bots_migration);
   const importableBots = () => (data?.bots || []).filter((bot) => !isSteward(bot.id));
-  const accountOf = (id) => (id ? data?.clean_accounts.find((account) => account.id === id) : null);
+  // A specialist's own seat, in the shape ordinary seats use; null until a CLI and model are set.
+  const seatOf = (bot) => (bot?.provider && bot?.model ? {
+    provider: bot.provider,
+    ...(bot.account ? { account: bot.account } : {}),
+    model: bot.model,
+    ...(bot.effort ? { effort: bot.effort } : {}),
+    ...(bot.fallbacks?.length ? { fallbacks: bot.fallbacks } : {}),
+  } : null);
+  const accountOf = (id) => [...(S.accounts || []), ...(S.clean || []), ...(data?.clean_accounts || [])].find((account) => account.id === id);
+  const pickText = (pick) => [
+    AN.cliName(pick.provider),
+    pick.account && (accountOf(pick.account)?.label || pick.account),
+    AN.modelName(pick.model),
+    pick.effort,
+  ].filter(Boolean).join(" · ");
   const openClientEnv = () => {
     if (typeof S.openClientEnvironment === "function") S.openClientEnvironment(null);
     else location.hash = "members";
@@ -126,8 +140,8 @@
       alerts: h("div"),
       envNote: h("div.s-muted.bot-env-note", {},
         h("span", {}, L(
-          "员工使用所选工位的账号。默认账号会带上你的全局规则和记忆；要隔离，给工位选独立运行环境。",
-          "A specialist runs as its seat's account. The default account brings your global rules and memory; to keep them apart, give the seat an isolated environment.",
+          "每位员工只用自己的固定工位，与普通工位互不相通。默认账号会带上你的全局规则和记忆；要隔离，选独立运行环境。",
+          "Each specialist runs only on its own seat, apart from ordinary seats. The default account brings your global rules and memory; to keep them apart, choose an isolated environment.",
         )),
         button(L("客户端与环境 ›", "Clients & environments ›"), openClientEnv, {}, ".bot-env-manage")),
       newBot: button(L("新建员工", "New specialist"), () => botForm(), {}, ".primary.bot-new"),
@@ -267,27 +281,18 @@
   }
 
   function specialistRow(bot) {
-    const account = accountOf(bot.account);
     const entries = skillEntriesOf(bot);
     const hasMissingSkills = entries.some((item) => !item.ok);
-    const hasLegacy = Boolean(bot.provider || bot.model || bot.account);
-    const metaParts = [skillSummaryNode(bot)];
-    if (hasLegacy) {
-      const legacyBits = [];
-      if (bot.provider) legacyBits.push(AN.cliName(bot.provider));
-      if (bot.model) legacyBits.push(bot.effort ? `${AN.modelName(bot.model)} · ${bot.effort}` : AN.modelName(bot.model));
-      if (bot.account) {
-        legacyBits.push(account ? account.label : null);
-      }
-      if (legacyBits.filter(Boolean).length) {
-        metaParts.push(h("span", {}, L(`沿用旧绑定：${legacyBits.filter(Boolean).join(" · ")}`, `Legacy binding: ${legacyBits.filter(Boolean).join(" · ")}`)));
-      }
-      if (bot.account && !account) {
-        metaParts.push(h("span.is-warn", {}, L("原环境已移除 · 档案保留", "Legacy environment removed · profile kept")));
-      }
-    } else {
-      metaParts.push(h("span", {}, L("独立身份", "Independent")));
-    }
+    const seat = seatOf(bot);
+    const extra = seat?.fallbacks?.length || 0;
+    const metaParts = [
+      seat
+        ? h("span.bot-seat-summary", { title: [seat, ...(seat.fallbacks || [])].map(pickText).join("\n") },
+          pickText(seat) + (extra ? L(` · ${extra} 个备选`, ` · ${extra} fallback${extra > 1 ? "s" : ""}`) : ""))
+        : h("span.is-warn.bot-seat-summary", {}, L("未设固定工位，暂时不能派活", "No seat set; cannot run yet")),
+      seat?.account && !accountOf(seat.account) && h("span.is-warn", {}, L("账号已移除", "Account removed")),
+      skillSummaryNode(bot),
+    ].filter(Boolean);
     if (bot.dir_exists === false) {
       metaParts.push(h("span.is-warn", {}, L("目录缺失", "Folder missing")));
     }
@@ -403,20 +408,6 @@
   function setOptions(node, options, value) {
     node.replaceChildren(...options.map(([id, label]) => h("option", { value: id }, label)));
     node.value = options.some(([id]) => id === value) ? value : options[0]?.[0] ?? "";
-  }
-
-  function legacySummary(bot) {
-    if (!bot || !(bot.provider || bot.account || bot.model)) return null;
-    const acc = accountOf(bot.account);
-    const parts = [
-      bot.provider ? AN.cliName(bot.provider) : null,
-      bot.model ? (bot.effort ? `${AN.modelName(bot.model)} · ${bot.effort}` : AN.modelName(bot.model)) : null,
-      bot.account ? (acc ? acc.label : `${bot.account} (${L("已移除", "removed")})`) : null,
-    ].filter(Boolean);
-    return field(
-      L("旧执行来源", "Legacy source"),
-      input(parts.join(" · "), { name: "legacy_source", readonly: "" }),
-    );
   }
 
   function botForm(bot, options = {}) {
@@ -584,13 +575,35 @@
         h("div.bot-skills-btns", {}, addSameBtn, addSkillBtn)),
       skillsList);
 
+    // The seat only this specialist runs on, edited with the same rows as ordinary seats. Left
+    // untouched, it is not sent, so a seat with a removed account survives other edits.
+    let seat = seatOf(bot);
+    let seatTouched = false;
+    const seatBox = h("div.bot-seat");
+    function renderSeat() {
+      const focusKey = document.activeElement?.dataset?.focusKey;
+      const label = L("固定工位", "Seat");
+      const set = (next) => {
+        seat = next;
+        seatTouched = true;
+        if (open) open.dirty = true;
+        renderSeat();
+      };
+      seatBox.replaceChildren(S.seatBlock(
+        h("div.s-row", {},
+          h("span.s-label", {}, label),
+          h("div.s-seat", {}, ...S.seatSelects("bot-seat", label, seat, set, L("选择客户端", "Choose a client")))),
+        "bot-seat", label, seat, set,
+      ));
+      if (focusKey) seatBox.querySelector(`[data-focus-key="${focusKey}"]`)?.focus?.();
+    }
+
     let idTyped = Boolean(bot);
     const idError = h("p.bot-id-error", { role: "alert", hidden: true });
     const advancedAside = h("span.bot-advanced-aside");
     const syncAdvancedAside = () => {
       const bits = [];
       if (id.value) bits.push(id.value);
-      if (bot && (bot.provider || bot.account || bot.model)) bits.push(L("含旧绑定", "Legacy binding"));
       advancedAside.textContent = bits.join(" · ");
     };
     const followDir = () => { if (!bot?.legacy_dir) dir.value = homeOf(id.value); };
@@ -625,6 +638,7 @@
     description.addEventListener("input", ready);
 
     renderSkillsEditor();
+    renderSeat();
     syncAdvancedAside();
 
     const advancedSection = h("details.bot-form-advanced", {},
@@ -634,7 +648,6 @@
       h("div.bot-form-advanced-body", {},
         field(L("标识（ID）", "ID"), id),
         idError,
-        legacySummary(bot),
         field(L("工作目录", "Folder"), dir)));
 
     openDialog({
@@ -643,6 +656,7 @@
         field(L("名称", "Name"), name),
         nameError,
         field(L("职责", "Responsibility"), description),
+        seatBox,
         skillsSection,
         h("label.bot-field.is-block", {}, h("span", {}, L("人设", "Persona")), persona),
         advancedSection,
@@ -669,6 +683,11 @@
         // Preserve hidden legacy fields without mixing with `skills`.
         for (const key of ["profile_limit_bytes", "log_window_bytes", "references"]) {
           if (bot?.[key] != null) body[key] = bot[key];
+        }
+        if (seatTouched) {
+          if (seat) await S.listSeatModel(seat);
+          for (const key of ["provider", "account", "model", "effort"]) body[key] = seat?.[key] ?? null;
+          body.fallbacks = seat?.fallbacks ?? [];
         }
         const res = await AN.post("/app/bots/save", body);
         await load();
@@ -856,20 +875,14 @@
     renderFacts();
   }
 
-  function hasValidLegacyBinding(bot) {
-    return Boolean(bot && bot.provider && bot.model && bot.account && accountOf(bot.account));
-  }
-
   function importForm() {
     const candidates = importableBots();
     if (!candidates.length || isMigrationBlocked()) return;
     const prompt = memory?.view.export_prompt || "";
     const initial = target === GENERAL || isSteward(target) ? "" : target;
     const bot = select(candidates.map((item) => [item.id, item.name || item.id]), initial, { name: "bot" });
-    const seats = Array.isArray(data?.import_seats) ? data.import_seats : [];
-    const seat = h("select", { name: "seat" });
-    const seatField = field(L("执行工位", "Execution seat"), seat);
-    const seatNote = h("p.s-muted.is-warn.bot-import-seat-note", { hidden: true });
+    const seatNote = h("p.s-muted.is-warn.bot-import-seat-note", { hidden: true },
+      L("该员工还没有固定工位，请先编辑员工并设好。", "This specialist has no seat yet; edit it and set one first."));
     const raw = h("textarea", {
       name: "raw_text",
       maxlength: String(IMPORT_MAX),
@@ -885,39 +898,12 @@
         copy.textContent = L("复制失败", "Copy failed");
       }
     }, {}, ".bot-copy-prompt");
-    const syncSeatOptions = () => {
-      const selected = botOf(bot.value);
-      const legacyOk = hasValidLegacyBinding(selected);
-      const seatItems = seats.map((item) => [
-        item.id,
-        item.model ? `${item.label || item.id} · ${AN.modelName(item.model)}` : (item.label || item.id),
-      ]);
-      if (legacyOk) {
-        setOptions(seat, [["", L("沿用原绑定（默认）", "Use legacy binding (default)")], ...seatItems], seat.value);
-        seatField.hidden = false;
-        seatNote.hidden = true;
-      } else if (seatItems.length) {
-        setOptions(seat, seatItems, seat.value);
-        seatField.hidden = false;
-        seatNote.hidden = true;
-      } else {
-        setOptions(seat, [], "");
-        seatField.hidden = true;
-        seatNote.textContent = L(
-          "当前没有可用的本地工位；请先在工位设置中配置。",
-          "No local seat is configured; configure one in the seat settings first.",
-        );
-        seatNote.hidden = false;
-      }
-      updateReady();
-    };
     const updateReady = () => {
-      const selected = botOf(bot.value);
-      const canRun = hasValidLegacyBinding(selected) || Boolean(seat.value);
-      if (open) open.ok.disabled = !raw.value.trim() || !canRun;
+      const hasSeat = Boolean(seatOf(botOf(bot.value)));
+      seatNote.hidden = hasSeat;
+      if (open) open.ok.disabled = !raw.value.trim() || !hasSeat;
     };
-    bot.addEventListener("change", syncSeatOptions);
-    seat.addEventListener("change", updateReady);
+    bot.addEventListener("change", updateReady);
     raw.addEventListener("input", updateReady);
     openDialog({
       title: L("导入记忆", "Import memory"),
@@ -926,19 +912,16 @@
         h("div", {}, copy),
         raw,
         field(L("目标员工", "Specialist"), bot),
-        seatField,
         seatNote,
       ],
       confirm: L("开始导入", "Import"),
       submit: async () => {
-        const body = { bot: bot.value, raw_text: raw.value };
-        if (seat.value) body.seat = seat.value;
-        await AN.post("/app/bots/memory/import", body);
+        await AN.post("/app/bots/memory/import", { bot: bot.value, raw_text: raw.value });
         await showMemory(bot.value);
         say(L("导入已开始", "Import started"));
       },
     });
-    syncSeatOptions();
+    updateReady();
   }
 
   window.AgentNaveBotsSettings = {
