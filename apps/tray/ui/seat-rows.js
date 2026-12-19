@@ -148,10 +148,12 @@
     const total = weights.reduce((sum, one) => sum + one, 0);
     return weights.map((one) => `${Math.round((one / total) * 100)}%`);
   }
-  // A 1–10 weight and, beside it, the chance the candidate is drawn. Shown only while the tier is
+  // A labelled 1–10 weight and, beside it, the chance the candidate is drawn. Shown only while the tier is
   // drawn at random with at least two candidates; hidden, a weight stays in the draft as it was.
   function weightControl(key, name, weights, index, onPick) {
+    const share = shares(weights)[index];
     return el("span", { className: "seat-weight" },
+      el("span", { className: "seat-weight-label", "aria-hidden": "true" }, L("权重", "Weight")),
       el("select", {
         dataset: { focusKey: `${key}/weight` }, "aria-label": L(`${name}的权重`, `Weight of ${name}`),
         onChange: (e) => onPick(Number(e.target.value)),
@@ -159,7 +161,7 @@
       el("span", {
         className: "seat-share", dataset: { focusKey: `${key}/share` },
         title: L("被抽中的概率", "Chance of being drawn"),
-      }, shares(weights)[index]));
+      }, L(`抽中 ${share}`, `${share} chance`)));
   }
 
   // ---- Expandable single-card seat rows ----
