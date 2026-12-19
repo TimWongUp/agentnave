@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from types import FrameType
 from typing import IO, Any, Literal, cast
 
+from agentnave.dispatch_prompt import SLASH_GUARD
 from agentnave.native_prompts import mask_secrets
 from agentnave.windows_supervisor import popen_args
 
@@ -169,6 +170,10 @@ class Turn:
         self.pending[prompt.request_id] = prompt
 
     def start(self, text: str) -> None:
+        # RPC prompt() expands /templates and extension commands before model input.
+        # A visible line survives trimming and keeps the entire task and note literal.
+        if text.lstrip().startswith("/"):
+            text = SLASH_GUARD + text
         self._send_prompt(_Prompt(self._next_id("prompt"), text))
 
     def steer(self, record: Record) -> None:

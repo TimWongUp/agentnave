@@ -17,7 +17,7 @@ from agentnave.adapters.base import AdapterHooks
 from agentnave.bot_memory import list_log_facts
 from agentnave.bot_projects import Observation, read_project_observations, resolve_project
 from agentnave.bots import read_bots
-from agentnave.core import SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
+from agentnave.core import TASK_SEPARATOR
 from agentnave.db import Database
 from agentnave.host import Host
 from agentnave.mcp_server import mcp
@@ -39,8 +39,8 @@ def _install_bot_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         "#!/usr/bin/env python3\n"
         "import json, os, subprocess, sys, time\n"
         "prompt = sys.stdin.buffer.read().decode()\n"
-        f"assert prompt.startswith({SUBAGENT_INSTRUCTIONS!r})\n"
-        f"head, task = prompt.split({TASK_SEPARATOR!r}, 1)\n"
+        f"assert {TASK_SEPARATOR!r} in prompt and not prompt.startswith({TASK_SEPARATOR!r})\n"
+        f"task, head = prompt.split({TASK_SEPARATOR!r}, 1)\n"
         "argv = sys.argv[1:]\n"
         "resume = next((a.split('=', 1)[1] for a in argv if a.startswith('--resume=')), None)\n"
         "# A resumed session already holds its bot context, so the service may leave it out.\n"
@@ -443,7 +443,7 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
         assert not forwarded.is_error, forwarded.content
         assert _payload(forwarded.structured_content)["wait"]["updates"][0]["status"] == "succeeded"
         trace = json.loads(trace_file.read_text(encoding="utf-8").splitlines()[-1])
-        assert "OK:SLOW_WRITE t3 main dispatch" in trace["task"]
+        assert "OK:SLOW_WRITE t3 main dispatch" in trace["head"]
 
     monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:abc")
     reset_t3_mode_cache()
@@ -582,7 +582,7 @@ async def test_start_bot_forward_checks_workspace_status_and_delivery(
             },
         )
         inline_done = inline["wait"]["updates"][0]
-        inline_prompt = json.loads(trace_file.read_text(encoding="utf-8").splitlines()[-1])["task"]
+        inline_prompt = json.loads(trace_file.read_text(encoding="utf-8").splitlines()[-1])["head"]
         assert "SOURCE RESULT" in inline_prompt
         assert "Forwarded data attachment index:" not in inline_prompt
         assert not (data_dir / "attachments" / inline["conversation_id"]).exists()
@@ -600,7 +600,7 @@ async def test_start_bot_forward_checks_workspace_status_and_delivery(
         (auto_index,) = attachment_dir.glob("*/INDEX.md")
         auto_trace = json.loads(trace_file.read_text(encoding="utf-8").splitlines()[-1])
         assert "--resume=sess-beta" in auto_trace["argv"]
-        assert str(auto_index) in auto_trace["task"]
+        assert str(auto_index) in auto_trace["head"]
         assert any(
             detail in file.read_text(encoding="utf-8") for file in auto_index.parent.glob("*.md")
         )
@@ -616,7 +616,7 @@ async def test_start_bot_forward_checks_workspace_status_and_delivery(
         )
         attach_trace = json.loads(trace_file.read_text(encoding="utf-8").splitlines()[-1])
         (slice_index,) = set(attachment_dir.glob("*/INDEX.md")) - {auto_index}
-        assert str(slice_index) in attach_trace["task"]
+        assert str(slice_index) in attach_trace["head"]
         assert "尾" not in "".join(
             path.read_text(encoding="utf-8") for path in slice_index.parent.glob("*.md")
         )
@@ -673,7 +673,7 @@ async def test_start_bot_e2e_context_memory_resume_and_isolation(
         assert (
             "用户每周五看周报" not in traces[0]["head"] and "<user_memory>" not in traces[0]["head"]
         )
-        assert "not a conversation with me" in traces[0]["head"]
+        assert "Don't write to user shared memory" in traces[0]["head"]
         # v3: the legacy PROFILE.md stays out of the context; it is kept for lookup only.
         assert "输出先给结论" not in traces[0]["head"]
         assert "recall-memory" in traces[0]["head"]
@@ -974,6 +974,18 @@ async def test_bot_context_cache_is_per_account_and_only_for_sessions_that_recei
     assert "ALPHA_PERSONA" not in rotated_head
     on_new = replace(resumed, session_id="sess-new")
     assert "ALPHA_PERSONA" in (manager.prepare(on_new).stdin or b"").decode()
+
+    # Ordinary notes use the same account scope, without assuming every resume has context.
+    ordinary = replace(first, prompt="检查文件", bot_context=None)
+    ordinary_done = await manager.wait(manager.start(ordinary))
+    assert ordinary_done is not None and ordinary_done.session_id
+    again = replace(ordinary, session_id=ordinary_done.session_id)
+    assert (manager.prepare(again).stdin or b"").decode() == again.prompt
+    changed_role = replace(again, dispatch_role="review")
+    assert "不再派发" in (manager.prepare(changed_role).stdin or b"").decode()
+    for unknown in (replace(again, account="claude-clean-b"), replace(again, session_id="unknown")):
+        assert "仅在任务与现有权限内执行" in (manager.prepare(unknown).stdin or b"").decode()
+    assert "仅在任务与现有权限内执行" in (InvocationManager().prepare(again).stdin or b"").decode()
 
     # A blank session id names no session.
     manager._remember_bot_context(  # pyright: ignore[reportPrivateUsage]

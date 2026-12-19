@@ -68,7 +68,7 @@ def fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
         bin_dir,
         "claude",
         "import json, os, sys, time\n"
-        f"prompt = sys.stdin.read().split({TASK_SEPARATOR!r}, 1)[1].strip()\n"
+        f"prompt = sys.stdin.read().split({TASK_SEPARATOR!r}, 1)[0].strip()\n"
         "if prompt.startswith('WAIT:'):\n"
         "    while not os.path.exists(prompt[5:]):\n"
         "        time.sleep(0.05)\n"

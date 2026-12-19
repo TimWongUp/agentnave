@@ -22,7 +22,7 @@ from mcp_types import CallToolResult, TextContent
 
 from agentnave import __version__, decision_engine, mcp_runtime, mcp_server, seat_recommendation
 from agentnave.adapters.base import AdapterHooks
-from agentnave.core import SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
+from agentnave.core import TASK_SEPARATOR
 from agentnave.decision_model import (
     Answers,
     Choice,
@@ -88,8 +88,9 @@ def _install_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         "import json, sys, time\n"
         # Windows decodes text stdin with the locale's code page, not the UTF-8 sent.
         "prompt = sys.stdin.buffer.read().decode()\n"
-        f"assert prompt.startswith({SUBAGENT_INSTRUCTIONS!r})\n"
-        f"prompt = prompt.split({TASK_SEPARATOR!r}, 1)[1]\n"
+        f"assert not prompt.startswith({TASK_SEPARATOR!r})\n"
+        f"assert {TASK_SEPARATOR!r} in prompt or any(a.startswith('--resume=') for a in sys.argv)\n"
+        f"prompt = prompt.split({TASK_SEPARATOR!r}, 1)[0]\n"
         "if prompt == 'finish':\n"
         "    for _ in range(8):\n"
         "        print(json.dumps({'type':'stream_event','event':{'delta':{'type':'text_delta','text':'working '}}}), flush=True)\n"
@@ -2721,7 +2722,7 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
         "claude",
         "import json, os, sys\n"
         "prompt = sys.stdin.read()\n"
-        "if prompt.endswith('login'):\n"
+        "if prompt.startswith('login\\n'):\n"
         "    print(json.dumps({'type': 'result', 'is_error': True, 'errors': ['not logged in']}))\n"
         "else:\n"
         "    seen = {k: os.environ.get(k) for k in ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_MESSAGING_TOKEN')}\n"
@@ -7426,9 +7427,12 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         assert item0["status"] == "selected"
         assert item0["seat"] == "explorer-easy" and item0["role"] == "探索"
         assert item0["difficulty"] == "easy"
-        assert item0["brief_suffix"] == (
-            f"{t3_recommend.T3_CHILD_IDENTITY_SUFFIX} {READ_ONLY_INSTRUCTIONS}"
+        assert item0["brief_suffix"] == f"{t3_recommend.T3_CHILD_ZH} {t3_recommend.READ_ONLY_ZH}"
+        assert item0["brief_suffix"].startswith(TASK_SEPARATOR + "T3 执行者")
+        assert (
+            "不提交、不推送" in item0["brief_suffix"] and "缓存和临时文件" in item0["brief_suffix"]
         )
+        assert "keeping the separator" in legacy_payload["next"]
         uuid.UUID(str(item0["clientRequestId"]))
         # Exhausted candidate was filtered; options: [] is preserved verbatim on the 2nd usable one.
         assert item0["candidates"] == [

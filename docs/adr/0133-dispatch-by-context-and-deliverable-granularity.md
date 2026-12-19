@@ -1,5 +1,7 @@
 # ADR-0133：按上下文在谁手里决定谁做，一次派发交一个能单独验收的结果
 
+- [ADR-0043](0043-service-prompt-instructions.md) 修订了本文的「执行者按项收口和通用搜索策略」约定。
+
 - 状态：部分修订；规则块里的简报底线与收口压为一句、细则移到工具描述与 Skill，见 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md)
 - 派生终端会话的派发说明例外由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉。
 - 日期：2026-11-29

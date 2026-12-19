@@ -435,6 +435,26 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
     assert T3_STAGED_NEXT in staged_payload["next"]
     assert T3_WRITE_NEXT in staged_payload["next"]
 
+    localized = await recommend_t3_seats(
+        [
+            T3RecommendTask(
+                task="查清问题后再修改", access="read", may_implement=True, seat="w-hard"
+            ),
+            T3RecommendTask(task="画一只猫", access="write", seat="art"),
+        ],
+        doc,
+        probe_instance=ok,
+    )
+    staged_zh, art_zh = localized.get("results", [])
+    staged_suffix = staged_zh.get("brief_suffix", "")
+    assert "首轮只读" in staged_suffix and "父线程续接明确授权修改及范围" in staged_suffix
+    assert "生图" not in staged_suffix
+    art_suffix = art_zh.get("brief_suffix", "")
+    assert (
+        "原生生图子代理" in art_suffix and "真实扩展名" in art_suffix and "像素尺寸" in art_suffix
+    )
+    assert "不可用代码" in art_suffix and "首轮只读" not in art_suffix
+
     # Pure read-only omits T3_STAGED_NEXT and T3_WRITE_NEXT; pure write includes T3_WRITE_NEXT only.
     read_payload = await recommend_t3_seats(
         [T3RecommendTask(task="just inspect", access="read")],

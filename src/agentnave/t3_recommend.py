@@ -22,8 +22,13 @@ from agentnave.bots import (
     read_bots_safe,
     resolve_bot_identifier,
 )
-from agentnave.core import READ_ONLY_INSTRUCTIONS
 from agentnave.decision_model import DecisionError
+from agentnave.dispatch_prompt import (
+    READ_ONLY_INSTRUCTIONS,
+    READ_ONLY_ZH,
+    TASK_SEPARATOR,
+    chinese_task,
+)
 from agentnave.host import Host, HostName
 from agentnave.mcp_payloads import BotSummary
 from agentnave.members import (
@@ -65,9 +70,13 @@ from agentnave.t3_seats import (
 MAX_T3_TASKS = 8
 
 T3_CHILD_IDENTITY_SUFFIX = (
-    "You are a T3 Code delegated child thread. Complete only your assigned task and report "
-    "to the parent. Do not dispatch, hold meetings or hand over. Stay within the brief. "
-    "If evidence is missing, report where you looked and finish what you can within scope."
+    TASK_SEPARATOR + "T3 Code child\n"
+    "Stay within the brief. No delegation, meetings, handover or shared memory writes. Stop and report to the parent "
+    "only for decisions, missing authority or unapproved hard-to-undo actions."
+)
+T3_CHILD_ZH = (
+    TASK_SEPARATOR
+    + "T3 执行者\n只做交办任务，不再派发、开会、交接或写用户共享记忆。需父线程决策、另行授权或拟做未获授权且难撤回的操作时，停下向父线程报告。"
 )
 
 T3_STAGED_NOTE = (
@@ -76,22 +85,22 @@ T3_STAGED_NOTE = (
 )
 
 T3_STAGED_READ_ONLY_INSTRUCTIONS = (
-    "This first turn is a read-only investigation: leave files unchanged and do not commit, "
-    "push, send messages, or post comments until a follow-up message from the parent thread "
-    "explicitly authorizes edits and their scope. Feel free to read files and run read-only "
-    "commands and tests, including any caches and temporary files they create."
+    "First turn: "
+    + READ_ONLY_INSTRUCTIONS
+    + " Stay read-only until the parent explicitly authorizes edits and their scope in a follow-up."
 )
+T3_STAGED_ZH = "首轮" + READ_ONLY_ZH + "直到父线程续接明确授权修改及范围，才可动手。"
 
 T3_IMAGE_BRIEF_SUFFIX = (
-    "Generate the image with your own image tool or your native image-generation subagent; using "
-    "that native subagent is allowed here. Never draw it with code or another substitute. Copy the "
-    "finished file to the output path given above, keeping the real file extension, and report the "
-    "final absolute path and pixel size. If you cannot generate images, say so and stop."
+    "Use only your image tool or, as an exception, native image subagent. No code or other substitutes. "
+    "Save to the requested path with the real extension. Report absolute path and pixel size. "
+    "If unavailable, stop and report."
 )
+T3_IMAGE_ZH = "仅用自带生图工具，例外允许原生生图子代理。不可用代码或其他方式替代。按指定路径保存并保留真实扩展名，报告绝对路径和像素尺寸。无法生图时停下报告。"
 
 T3_RECOMMEND_NEXT = (
     "For each selected item, call delegate_task with its first target and clientRequestId verbatim. "
-    "Append brief_suffix. Switch only if (1) T3 rejects the target or options and creates no task: "
+    "Append brief_suffix verbatim after the brief, keeping the separator. Switch only if (1) T3 rejects the target or options and creates no task: "
     "reuse the same clientRequestId, or (2) the task ends with an explicit quota or usage limit: "
     "use a new clientRequestId once a failed write worktree is clean or safe to continue. "
     "Report the candidate used or the blockage."
@@ -946,13 +955,17 @@ def _build_item_payload(
     }
     if resolved.difficulty is not None:
         payload["difficulty"] = resolved.difficulty
+    zh = chinese_task(item.task)
+    suffix = T3_CHILD_ZH if zh else T3_CHILD_IDENTITY_SUFFIX
     if item.access == "read":
-        extra = T3_STAGED_READ_ONLY_INSTRUCTIONS if resolved.staged else READ_ONLY_INSTRUCTIONS
-        payload["brief_suffix"] = f"{T3_CHILD_IDENTITY_SUFFIX} {extra}"
+        if resolved.staged:
+            extra = T3_STAGED_ZH if zh else T3_STAGED_READ_ONLY_INSTRUCTIONS
+        else:
+            extra = READ_ONLY_ZH if zh else READ_ONLY_INSTRUCTIONS
+        suffix += " " + extra
     elif image:
-        payload["brief_suffix"] = f"{T3_CHILD_IDENTITY_SUFFIX} {T3_IMAGE_BRIEF_SUFFIX}"
-    else:
-        payload["brief_suffix"] = T3_CHILD_IDENTITY_SUFFIX
+        suffix += " " + (T3_IMAGE_ZH if zh else T3_IMAGE_BRIEF_SUFFIX)
+    payload["brief_suffix"] = suffix
     notes: list[str] = []
     if resolved.note:
         notes.append(resolved.note)

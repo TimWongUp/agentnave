@@ -33,7 +33,7 @@ def _keep_paste_char(c: str) -> bool:
     return value >= 32 and not 0x7F <= value <= 0x9F and value not in _BIDI
 
 
-def clean_paste(text: str, *, busy: bool = False) -> str:
+def clean_paste(text: str, *, busy: bool = False, slash_guard: str = "\n") -> str:
     text = (
         text.replace("\r\n", "\n")
         .replace("\r", "\n")
@@ -47,7 +47,9 @@ def clean_paste(text: str, *, busy: bool = False) -> str:
     # so busy steers use a plain header line instead of a bare newline (from yetone/magpie, MIT).
     head = _strip_format(text).strip()
     if head.startswith(("/", "!", "#", "&")) or head.lower() in _EXIT_WORDS:
-        return ("[user message]\n" if busy else "\n") + text
+        if busy:
+            return "[user message]\n" + text
+        return (slash_guard if head.startswith("/") else "\n") + text
     return text
 
 

@@ -53,6 +53,7 @@ from agentnave.conversations_store import (
     task_message_id,
 )
 from agentnave.core import TurnCompleteCallback
+from agentnave.dispatch_prompt import chinese_task
 from agentnave.group import (
     Entry,
     Group,
@@ -952,7 +953,7 @@ class Conversations(ConversationStore):
                     isolation_requested=isolation_requested,
                     isolation_ref=isolation_ref,
                 )
-            request = startup.hold.request
+            request = replace(startup.hold.request, dispatch_role=role)
             if forwarded:
                 request = self._prepare_forward_delivery(
                     startup,
@@ -964,18 +965,24 @@ class Conversations(ConversationStore):
                     title,
                 )
             if board_keys:
-                board_block, board_warnings = self.collab.mount_board(manager_session, board_keys)
+                board_block, board_warnings = self.collab.mount_board(
+                    manager_session, board_keys, zh=chinese_task(request.prompt)
+                )
                 if board_warnings:
                     startup.transport_warnings = (*startup.transport_warnings, *board_warnings)
                 if board_block is not None:
-                    request = replace(request, prompt=f"{board_block}\n\n{request.prompt}")
+                    request = replace(
+                        request,
+                        context_data="\n\n".join(filter(None, (board_block, request.context_data))),
+                    )
             if worker_channel_env and not request.bot_context:
                 # A bot's context already carries the channel usage (build_bot_context).
                 instruction = worker_channel_instruction(
                     worker_channel_env.get(ENV_PYTHON),
                     allow_ask=self.collab.sidecar.allows_ask(reserved_id),
+                    zh=chinese_task(request.prompt),
                 )
-                request = replace(request, prompt=f"{instruction}\n\n{request.prompt}")
+                request = replace(request, worker_channel=instruction)
             prepared = self.manager.prepare(request)
             startup.cleanup_paths = tuple(Path(path) for path in prepared.cleanup_paths)
             # Held by the run until it ends: no other server can resume this session meanwhile.
@@ -1068,7 +1075,7 @@ class Conversations(ConversationStore):
                 startup.transport_warnings = (
                     "Forward exceeded the inline budget; delivered an overview.",
                 )
-            return replace(request, prompt=forwarded_prompt(inline, request.prompt))
+            return replace(request, context_data=forwarded_prompt(inline, request.prompt))
         hold = startup.hold
         assert hold is not None
         package = None
@@ -1091,8 +1098,13 @@ class Conversations(ConversationStore):
         startup.attachment = package
         prompt = forwarded_prompt(inline, request.prompt)
         if package is not None:
-            prompt = f"Forwarded data attachment index: {package / 'INDEX.md'}\n\n{prompt}"
-        return replace(request, prompt=prompt)
+            label = (
+                "转发数据附件索引"
+                if chinese_task(request.prompt)
+                else "Forwarded data attachment index"
+            )
+            prompt = f"{label}: {package / 'INDEX.md'}\n\n{prompt}"
+        return replace(request, context_data=prompt)
 
     def _new_task_record(
         self,
