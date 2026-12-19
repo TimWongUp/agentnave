@@ -6359,15 +6359,9 @@ async def test_wait_reports_parallel_worktree_conflict_and_saves_artifact_facts(
             dispatch_args(request | {"prompt": "transport-overlap-write second-writer"}),
         )
         ids = [str(a["invocation_id"]), str(b["invocation_id"])]
-        for _ in ids:
-            result = await _call(client, "wait", {"ids": ids})
-            if "file_conflicts" in result:
-                assert result["file_conflicts"] == [
-                    {"path": "overlap.txt", "invocation_ids": sorted(ids)}
-                ]
-                break
-        else:
-            pytest.fail("parallel worktrees with the same changed path were not reported")
+        # Both must have ended: on a slow machine the first can end before the second writes.
+        result = await _call(client, "wait", {"ids": ids, "gather": True})
+        assert result["file_conflicts"] == [{"path": "overlap.txt", "invocation_ids": sorted(ids)}]
         await _wait_task(client, b["invocation_id"])
         ledger = await _call(
             client,
