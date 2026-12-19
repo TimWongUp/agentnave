@@ -310,6 +310,14 @@ def test_trust_menu_is_only_the_bottom_dialog() -> None:
     assert trust_menu(quoted) is None
 
 
+def test_agy_edits_cut_wide_characters_at_column_boundaries() -> None:
+    screen = AgyScreen()
+    screen.feed("A中文B\x1b[3G\x1b[2X".encode())
+    assert screen.text() == "A    B"
+    screen.feed("\rA中文B\x1b[3G\x1b[2P".encode())
+    assert screen.text() == "A  B"
+
+
 def test_screen_applies_agy_edits_and_reads_only_the_bottom_lines() -> None:
     screen = AgyScreen()
     # Erase and delete characters, then a reverse index back onto an earlier row.

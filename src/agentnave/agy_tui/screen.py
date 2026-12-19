@@ -45,9 +45,10 @@ class AgyScreen(Screen):
             and code[-1] in "XP"
             and (code[2:-1].isdigit() or code == code[:2] + code[-1])
         ):
-            count = int(code[2:-1] or 1)
+            count = int(code[2:-1] or 1) or 1
             line = self.lines[self.row]
             end = min(self.col + count, 200)
+            self._clear_split_chars(self.col, end)
             if code[-1] == "X":
                 line[self.col : end] = [" "] * (end - self.col)
             else:

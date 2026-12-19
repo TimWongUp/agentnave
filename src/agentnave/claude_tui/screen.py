@@ -366,13 +366,37 @@ class Screen:
         elif char == "\b":
             self.col = max(0, self.col - 1)
         elif char >= " " and char != "\x7f":
-            if self.col >= 200:
+            category = unicodedata.category(char)
+            if category in ("Mn", "Me", "Cf"):
+                if self.col:
+                    line = self.lines[self.row]
+                    previous = self.col - 1
+                    if line[previous] == "":
+                        previous -= 1
+                    line[previous] += char
+                return
+            wide = category != "Cn" and unicodedata.east_asian_width(char) in ("W", "F")
+            width = 2 if wide else 1
+            if self.col + width > 200:
                 self.col = 0
                 self.row += 1
             self.scroll()
-            self.lines[self.row][self.col] = char
-            self.col += 1
+            end = self.col + width
+            self._clear_split_chars(self.col, end)
+            line = self.lines[self.row]
+            line[self.col] = char
+            if wide:
+                line[self.col + 1] = ""  # Reserve a column without adding text.
+            self.col = end
         self.scroll()
+
+    def _clear_split_chars(self, start: int, end: int) -> None:
+        """Blank the surviving halves of wide characters cut by a column edit."""
+        line = self.lines[self.row]
+        if start < len(line) and line[start] == "":
+            line[start - 1] = " "
+        if end < len(line) and line[end] == "":
+            line[end] = " "
 
     def scroll(self) -> None:
         if self.row >= 50:
@@ -406,6 +430,7 @@ class Screen:
         elif command == "K":
             start = 0 if values[0] in (1, 2) else min(self.col, 200)
             end = min(self.col + 1, 200) if values[0] == 1 else 200
+            self._clear_split_chars(start, end)
             self.lines[self.row][start:end] = [" "] * (end - start)
 
     def text(self) -> str:
