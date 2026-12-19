@@ -12,10 +12,6 @@ from scripts import ci_scope  # noqa: E402
 LINUX = '["ubuntu-latest"]'
 ALL = '["ubuntu-latest", "macos-latest", "windows-latest"]'
 CONTRACT = " ".join(ci_scope.CONTRACT_TESTS)
-CLAUDE_TUI = (
-    "tests/test_claude_tui.py tests/test_windows_agy_terminal.py"
-    " tests/test_windows_claude_terminal.py"
-)
 
 
 def plan(*changes: tuple[str, str], event: str = "pull_request") -> dict[str, str]:
@@ -94,7 +90,12 @@ def test_rename_is_delete_plus_add_and_copy_adds() -> None:
         ),
         (
             [("M", "src/agentnave/claude_tui/terminal.py")],
-            ("tests", CLAUDE_TUI, "none"),
+            (
+                "tests",
+                "tests/test_claude_tui.py tests/test_windows_agy_terminal.py"
+                " tests/test_windows_claude_terminal.py",
+                "none",
+            ),
         ),
     ],
 )
@@ -117,9 +118,9 @@ def test_pull_request_scope(changes: list[tuple[str, str]], expected: tuple[str,
         ("D src/agentnave/retention.py", "tests"),
         ("D tests/test_locks.py", "tests"),
         ("D tests/test_members.py", "tests"),
+        ("D src/agentnave/claude_tui/terminal.py", "tests"),
         # Everything else is covered by Linux: only mapped platform tests, if any, run locally.
         ("D src/agentnave/members.py", ""),
-        ("D src/agentnave/claude_tui/terminal.py", CLAUDE_TUI),
         ("M src/agentnave/schema.sql", ""),
         ("M src/agentnave/orchestration_rules.json", ""),
         ("M .github/workflows/tray.yml", ""),
@@ -152,6 +153,15 @@ def test_full_run_lists_every_changed_platform_file_in_any_order() -> None:
     assert plan(rules, locks)["local_tests"] == plan(locks, rules)["local_tests"] == expected
     lock_file = ("M", "uv.lock")
     assert plan(lock_file, rules)["local_tests"] == plan(rules, lock_file)["local_tests"] == "tests"
+
+
+@pytest.mark.parametrize("gone", ["src/agentnave/gone.py", "tests/test_gone.py", "scripts/gone.py"])
+def test_removing_a_file_along_with_its_map_entry_still_lists_the_whole_suite(gone: str) -> None:
+    # test_mapped_files_exist forces both into one change, so the map no longer names the file.
+    removed, script = ("D", gone), ("M", "scripts/ci_scope.py")
+    renamed = ("A", "src/agentnave/renamed.py")
+    assert plan(removed, script)["local_tests"] == "tests"
+    assert plan(script, renamed, removed)["local_tests"] == "tests"
 
 
 def test_release_and_undecidable_diffs_run_everything() -> None:

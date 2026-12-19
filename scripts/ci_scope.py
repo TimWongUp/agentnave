@@ -249,12 +249,12 @@ def changed_paths(event: str, base: str, head: str | None) -> list[tuple[str, st
 def classify(status: str, path: str, plan: Plan) -> None:
     plan.lint |= path.endswith(".py")
     plan.installer |= path.startswith(("src/agentnave/", "apps/tray/", "skills/"))
+    platform_file = path in PLATFORM_TESTS
     for key, tests in PLATFORM_CODE.items():
         if path == key or (key.endswith("/") and path.startswith(key)):
             plan.platform_tests.update(tests)
-    plan.local_full |= path in LOCAL_FULL_PATHS or (
-        status == "D" and (path in PLATFORM_CODE or path in PLATFORM_TESTS)
-    )
+            platform_file = True
+    plan.local_full |= path in LOCAL_FULL_PATHS or (status == "D" and platform_file)
     if status == "D" and path in MAPPED:
         plan.full = "a file this script maps was removed or renamed"
     elif any(path == rule or (rule.endswith("/") and path.startswith(rule)) for rule in FULL_PATHS):
@@ -311,6 +311,11 @@ def decide(changes: list[tuple[str, str]] | str, event: str, release: bool) -> d
     if not plan.full:
         for status, path in changes:
             classify(status, path, plan)
+        # Removing a mapped file drops its entry here in the same change: the map cannot tell
+        # whether this file was in it, so treat it as if it was.
+        plan.local_full |= any(path == "scripts/ci_scope.py" for _, path in changes) and any(
+            status == "D" and path.endswith(".py") for status, path in changes
+        )
     if event == "pull_request":
         return on_pull_request(plan, changes)
     return on_main(plan, changes)

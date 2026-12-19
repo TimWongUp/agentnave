@@ -14,9 +14,11 @@ PR CI 原先还在 macOS 与 Windows 上跑 Python 测试矩阵和托盘 Rust �
 1. PR 阶段只在 Linux 上跑 Python 测试、ruff、pyright、托盘 Node 测试、发布元数据校验与 review checks。`python_os` 对 PR 恒为 Linux。
 2. PR 不再跑 macOS 与 Windows 的 Python 测试矩阵和托盘 Rust 检查；`Tray / macos-latest`、`Tray / windows-latest` 只在 main 上运行。
 3. `scripts/ci_scope.py` 对 PR 输出两份本机清单：`local_tests`（`PLATFORM_CODE` 登记的分平台测试，`tests` 表示整套）与 `local_tray`（托盘 Rust 项的范围，`none|macos|all`）。`PLATFORM_CODE` 保留，它是哪些改动需要本机验证的唯一登记处。
-4. 在 PR 上触发 Linux 整套的改动，本机清单分两档，`local_tray` 都是 `all`：
-   - `local_tests` 为整套 `tests`：发版、打包与依赖（`pyproject.toml`、`uv.lock`、`src/agentnave/__init__.py`）、所有测试共用的 `tests/conftest.py`、删除或改名 `PLATFORM_CODE` 登记的文件及其测试、算不出差异时。
+4. 需要跑全部检查的改动（`ci_scope.py` 输出的 `reason` 以 `full:` 开头）合并后都会在 main 的三系统上跑整套，它们的本机清单分两档，`local_tray` 都是 `all`：
+   - `local_tests` 为整套 `tests`：发版、打包与依赖（`pyproject.toml`、`uv.lock`、`src/agentnave/__init__.py`）、所有测试共用的 `tests/conftest.py`、删除或改名 `PLATFORM_CODE` 登记的文件（含登记目录下的文件）及其测试、删除或改名 Python 文件的同时改了 `scripts/ci_scope.py`（登记项可能已随文件删掉）、算不出差异时。
    - 其余（服务的非 Python 文件、删除普通模块、`tests/fixtures/`、CI 与 `scripts/ci_scope.py` 自身、未知路径等）只列改动涉及的 `PLATFORM_CODE` 测试，没有就为空。
+
+   普通 Python 代码改动在 PR 上也跑 Linux 整套，但不属于上面两档：本机只列登记的测试，合并后 main 不再跑测试。
 
 ## 取舍
 
