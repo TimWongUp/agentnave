@@ -94,7 +94,7 @@ class StartTask(BaseModel):
         Field(
             min_length=1,
             max_length=128,
-            description="Specialist id or unique name; it runs on its own seat, so omit seat.",
+            description="Specialist id or unique name; omit seat.",
         ),
     ] = None
     cwd: Annotated[str | None, Field(min_length=1)] = None
