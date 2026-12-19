@@ -176,6 +176,24 @@ fn a_specialist_keeps_its_own_seat_on_any_cli_and_account() {
     let cleared = json!({"provider": null, "model": null, "fallbacks": []});
     assert_eq!(save(edit(cleared)).status, 200);
     assert!(saved().get("provider").is_none() && saved().get("fallbacks").is_none());
+
+    // Without a seat before, any lone part of one is refused and nothing is written.
+    let before = fs::read(root.join("bots.json")).unwrap();
+    for part in [
+        json!({"provider": "claude"}),
+        json!({"model": "sonnet"}),
+        json!({"account": "a3"}),
+        json!({"effort": "high"}),
+        json!({"fallbacks": fallbacks}),
+    ] {
+        assert_eq!(save(edit(part.clone())).status, 400, "{part}");
+        let mut new = part;
+        new["id"] = json!("half");
+        new["description"] = json!("半截");
+        assert_eq!(save(new.clone()).status, 400, "{new}");
+    }
+    assert_eq!(fs::read(root.join("bots.json")).unwrap(), before);
+    assert!(!home.join(".agentnave-bots/half").exists());
 }
 
 #[test]

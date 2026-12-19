@@ -1307,9 +1307,10 @@ pub(crate) fn save_bot_with(
     };
     // Only a changed seat is checked: editing a specialist whose account was removed since must
     // still succeed (deleting an environment never loses the specialist, ADR-0153).
-    let seat = bot.seat();
-    if seat != existing.and_then(BotConfig::seat) {
-        if seat.is_none() && (bot.provider.is_some() || bot.model.is_some()) {
+    // Compared by field, since half a seat reads as none.
+    if existing.map(seat_fields) != Some(seat_fields(&bot)) {
+        let seat = bot.seat();
+        if seat.is_none() && seat_fields(&bot) != (None, None, None, None, &[][..]) {
             return Err(StoreError::bad_request("固定工位需要同时选好 CLI 和模型"));
         }
         check_seat(root, seat.as_ref())?;
@@ -1405,6 +1406,24 @@ pub(crate) fn save_bot_with(
     drop(quiescence_window);
 
     Ok(bot_view(&bot, &bots_root))
+}
+
+type SeatFields<'a> = (
+    Option<Provider>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    &'a [Value],
+);
+
+fn seat_fields(bot: &BotConfig) -> SeatFields<'_> {
+    (
+        bot.provider,
+        bot.account.as_deref(),
+        bot.model.as_deref(),
+        bot.effort.as_deref(),
+        &bot.fallbacks,
+    )
 }
 
 /// Field order stops the heartbeat before the guard is cleared.
