@@ -282,16 +282,47 @@ async def test_terminate_process_tree_waits_grace_and_sigkills_sigterm_ignoring_
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX supervisor")
-def test_supervisor_ends_when_the_server_dies_before_it_starts_watching(tmp_path: Path) -> None:
+def test_supervisor_does_not_launch_the_provider_for_a_dead_server(tmp_path: Path) -> None:
+    marker = tmp_path / "launched"
+    provider = (sys.executable, "-c", f"open({str(marker)!r}, 'w').close()")
+    read, write = os.pipe()
+    try:
+        ran = subprocess.run(
+            [sys.executable, "-I", supervisor.__file__, str(write), *provider],
+            pass_fds=(write,),
+            # Any other process: the supervisor was adopted before it could look.
+            env={**os.environ, "AGENTNAVE_SERVER_PID": str(os.getppid())},
+            timeout=10,
+        )
+    finally:
+        os.close(read)
+        os.close(write)
+    assert ran.returncode == 0
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX supervisor")
+@pytest.mark.parametrize(
+    ("argv", "wait"),
+    [
+        ((sys.executable, "-c", "import time; time.sleep(60)"), ""),
+        (("/missing/cli",), "await spawned.completion"),
+    ],
+    ids=["before-launch", "after-launch-failed"],
+)
+def test_supervisor_group_ends_with_its_server(
+    tmp_path: Path, argv: tuple[str, ...], wait: str
+) -> None:
+    assert sys.platform != "win32"
     server = (
-        "import asyncio, os, sys\n"
+        "import asyncio, os\n"
         "from pathlib import Path\n"
         "from agentnave import processes\n"
         "async def main():\n"
-        "    argv = (sys.executable, '-c', 'import time; time.sleep(60)')\n"
-        f"    spawned = await processes.spawn_process(argv, Path({str(tmp_path)!r}))\n"
+        f"    spawned = await processes.spawn_process({argv!r}, Path({str(tmp_path)!r}))\n"
         "    print(spawned.process.pid, flush=True)\n"
-        "    os._exit(0)  # gone while the supervisor's interpreter is still starting\n"
+        f"    {wait}\n"
+        "    os._exit(0)\n"
         "asyncio.run(main())\n"
     )
     ran = subprocess.run(
@@ -302,7 +333,7 @@ def test_supervisor_ends_when_the_server_dies_before_it_starts_watching(tmp_path
         deadline = time.monotonic() + 10
         while True:
             try:
-                os.killpg(group, 0)  # pyright: ignore[reportAttributeAccessIssue]
+                os.killpg(group, 0)
             except ProcessLookupError:
                 break
             except PermissionError:
@@ -311,7 +342,7 @@ def test_supervisor_ends_when_the_server_dies_before_it_starts_watching(tmp_path
             time.sleep(0.1)
     finally:
         with suppress(ProcessLookupError, PermissionError):
-            os.killpg(group, signal.SIGKILL)  # pyright: ignore[reportAttributeAccessIssue]
+            os.killpg(group, signal.SIGKILL)
 
 
 def test_supervisor_status_to_a_killed_server_does_not_stop_the_supervisor() -> None:
