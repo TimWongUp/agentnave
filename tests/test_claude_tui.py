@@ -1684,6 +1684,25 @@ def test_waking_task_id_fallback_and_single_task_completion_clears_wait() -> Non
     assert after["task_ids"] == []
 
 
+@pytest.mark.parametrize(
+    ("frame", "expected"),
+    [
+        ("abcd\x1b[3GX", "abXd"),
+        ("A中B\x1b[2GX", "AX B"),
+        ("A中B\x1b[3GX", "A XB"),
+        ("A中B\x1b[3G\x1b[K", "A"),
+        ("A中B\x1b[2G\x1b[1K\rX", "X  B"),
+        ("x" * 199 + "中B", "x" * 199 + "\n中B"),
+        ("x" * 198 + "中\ufe0fB", "x" * 198 + "中\ufe0f\nB"),
+        ("e\u0301中\ufe0f\u200dAB\x1b[5GX", "e\u0301中\ufe0f\u200dAX"),
+    ],
+)
+def test_screen_column_edits(frame: str, expected: str) -> None:
+    screen = tui.Screen()
+    screen.feed(frame.encode())
+    assert screen.text() == expected
+
+
 def test_input_text_preserves_embedded_rules_and_cursors() -> None:
     rule = "─" * 40
     with_rule = f"{rule}\n❯ Review this:\n{rule}\ntail line\n{rule}\nstatus"
@@ -1791,6 +1810,7 @@ def test_delivery_ignores_same_width_history_rule_when_live_echo_is_partial(
 @pytest.mark.parametrize(
     ("prompt", "echoed_lines", "expected_submit"),
     [
+        ("参数 text 为 ping", 'Try "error?"\x1b[3G参数 text\x1b[12G 为 ping', 0.55),
         ("hello\nworld", "prefix [Pasted text #1 +1 lines] suffix", 0.8),
         ("hello\nworld", "prefix [Paste\r\nd text #1 +1 lines]", 0.8),
         ("hello\nworld", "prefix [Pasted\r\ntext #1 +1 lines]", 0.8),
@@ -1806,6 +1826,7 @@ def test_delivery_ignores_same_width_history_rule_when_live_echo_is_partial(
         ),
     ],
     ids=[
+        "absolute-column-redraw",
         "badge-surrounded",
         "badge-wrapped-midword",
         "badge-wrapped-space",
@@ -1848,6 +1869,8 @@ def test_delivery_matches_wrapped_badges_and_embedded_rules_with_cursors(
             return ""
         if tick == 40:
             screen.feed(f"\x1b[2J\x1b[H{rule}\r\n❯ {echoed_lines}\r\n{rule}".encode())
+            if "\x1b[" in echoed_lines:
+                assert tui.input_text(screen.text()) == prompt
         return screen.text()
 
     def read() -> list[dict[str, object]]:
