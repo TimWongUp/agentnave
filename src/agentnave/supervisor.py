@@ -51,17 +51,22 @@ def main() -> int:
     status_fd = int(sys.argv[1])
     provider_argv = sys.argv[2:]
     signal.signal(signal.SIGTERM, _hold_sigterm)
-    parent = os.getppid()
+    # The server names itself: it may die before this line, and getppid() then names its adopter.
+    parent = int(os.environ.pop("AGENTNAVE_SERVER_PID", os.getppid()))
+    if os.getppid() != parent:
+        return 0  # nobody remains to collect the provider's work
     # Name this session so a relay that a daemon carried out of it no longer reads as dispatched.
     if os.name != "nt":
         os.environ["AGENTNAVE_DISPATCHED"] = str(os.getsid(0))
+    # Started after the fork: preexec_fn is unsafe in a multi-threaded process.
+    watcher = threading.Thread(target=_end_with_parent, args=(parent,), daemon=True)
     try:
         provider = subprocess.Popen(provider_argv, preexec_fn=_restore_sigterm)
     except OSError as exc:
+        watcher.start()
         _write_status(status_fd, {"kind": "launch_error", "message": str(exc)[:512]})
     else:
-        # Started after the fork: preexec_fn is unsafe in a multi-threaded process.
-        threading.Thread(target=_end_with_parent, args=(parent,), daemon=True).start()
+        watcher.start()
         _write_status(status_fd, {"kind": "exit", "returncode": provider.wait()})
     while True:
         signal.pause()  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType]

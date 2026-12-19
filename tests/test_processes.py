@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 from contextlib import suppress
@@ -37,7 +38,7 @@ async def test_provider_does_not_inherit_host_listener(
         monkeypatch.setenv(name, value)
     script = (
         "import json,os; print(json.dumps({name: os.environ.get(name) "
-        f"for name in {(*inherited, 'AGENTNAVE_DISPATCHED')!r}}}))"
+        f"for name in {(*inherited, 'AGENTNAVE_DISPATCHED', 'AGENTNAVE_SERVER_PID')!r}}}))"
     )
     supervised = await processes.spawn_process((sys.executable, "-c", script), tmp_path)
     try:
@@ -62,6 +63,7 @@ async def test_provider_does_not_inherit_host_listener(
         "CODEBUDDY_CONFIG_DIR": str(tmp_path),
         # POSIX names the supervisor's own session, which the provider tree shares.
         "AGENTNAVE_DISPATCHED": "1" if os.name == "nt" else str(supervised.process.pid),
+        "AGENTNAVE_SERVER_PID": None,
     }
     assert {name: os.environ[name] for name in inherited} == inherited
 
@@ -277,6 +279,70 @@ async def test_terminate_process_tree_waits_grace_and_sigkills_sigterm_ignoring_
             supervised.process, grace_seconds=0.01, completion=supervised.completion
         )
         await asyncio.gather(supervised.completion, return_exceptions=True)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX supervisor")
+def test_supervisor_does_not_launch_the_provider_for_a_dead_server(tmp_path: Path) -> None:
+    marker = tmp_path / "launched"
+    provider = (sys.executable, "-c", f"open({str(marker)!r}, 'w').close()")
+    read, write = os.pipe()
+    try:
+        ran = subprocess.run(
+            [sys.executable, "-I", supervisor.__file__, str(write), *provider],
+            pass_fds=(write,),
+            # Any other process: the supervisor was adopted before it could look.
+            env={**os.environ, "AGENTNAVE_SERVER_PID": str(os.getppid())},
+            timeout=10,
+        )
+    finally:
+        os.close(read)
+        os.close(write)
+    assert ran.returncode == 0
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX supervisor")
+@pytest.mark.parametrize(
+    ("argv", "wait"),
+    [
+        ((sys.executable, "-c", "import time; time.sleep(60)"), ""),
+        (("/missing/cli",), "await spawned.completion"),
+    ],
+    ids=["before-launch", "after-launch-failed"],
+)
+def test_supervisor_group_ends_with_its_server(
+    tmp_path: Path, argv: tuple[str, ...], wait: str
+) -> None:
+    assert sys.platform != "win32"
+    server = (
+        "import asyncio, os\n"
+        "from pathlib import Path\n"
+        "from agentnave import processes\n"
+        "async def main():\n"
+        f"    spawned = await processes.spawn_process({argv!r}, Path({str(tmp_path)!r}))\n"
+        "    print(spawned.process.pid, flush=True)\n"
+        f"    {wait}\n"
+        "    os._exit(0)\n"
+        "asyncio.run(main())\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-c", server], stdout=subprocess.PIPE, text=True, check=True, timeout=20
+    )
+    group = int(ran.stdout)
+    try:
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                break
+            except PermissionError:
+                pass  # macOS: ended, not reaped yet
+            assert time.monotonic() < deadline, "supervisor group outlived its dead server"
+            time.sleep(0.1)
+    finally:
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(group, signal.SIGKILL)
 
 
 def test_supervisor_status_to_a_killed_server_does_not_stop_the_supervisor() -> None:

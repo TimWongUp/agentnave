@@ -62,7 +62,11 @@ async def spawn_process(
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
             pass_fds=(status_write,),
-            env={**provider_environment(argv, unset_env=unset_env), **(extra_env or {})},
+            env={
+                **provider_environment(argv, unset_env=unset_env),
+                **(extra_env or {}),
+                "AGENTNAVE_SERVER_PID": str(os.getpid()),
+            },
         )
     except BaseException:
         os.close(status_read)
