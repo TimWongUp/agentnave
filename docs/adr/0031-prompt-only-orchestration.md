@@ -6,6 +6,7 @@
 - 日期：2026-10-25
 - 由 [ADR-0143](0143-layer2-controlled-collab-and-queue.md) 修订：子代理仍绝不接入主 AgentNave MCP，但可通过进程私有薄 Sidecar 或沙箱 File-Drop 使用 4 个纯数据原语。
 - 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：有团队名单的 bot 可经同一受控通道给名单内的 bot 或工位单向派活，派发说明对它不再写「不转派」。
+- 由 [ADR-0160](0160-task-scoped-three-tier-swarm.md) 修订：非 T3 普通派发默认保持单向编排；仅在 `start_agent` 经显式机器字段授予子 Boss 角色时，允许该第 2 层子 Boss 在本轮经受控通道向第 3 层普通执行者派发，不解析简报文字当授权，仍绝不开放主 AgentNave MCP。
 - 取代 ADR-0011，以及 ADR-0016 的嵌套检测与零工具条款。
 - 固定派发前缀由 [ADR-0043](0043-service-prompt-instructions.md) 补充：统一追加非交互与只读说明。
 
