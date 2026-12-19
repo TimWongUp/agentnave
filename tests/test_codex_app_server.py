@@ -334,9 +334,17 @@ async def test_codex_turns_share_one_app_server_thread(fake_codex: Path, tmp_pat
             "effort",
         }
         assert (turn_start["cwd"], turn_start["approvalPolicy"]) == (str(tmp_path), "on-request")
-    (text_input,) = turn_starts[0]["input"]
-    assert text_input["type"] == "text" and text_input["text_elements"] == []
-    assert cast(str, text_input["text"]).endswith("first")
+        assert turn_start["threadId"] == first.session_id
+        (text_input,) = turn_start["input"]
+        assert text_input["type"] == "text" and text_input["text_elements"] == []
+    first_turn, second_turn = turn_starts
+    body, note = cast(str, first_turn["input"][0]["text"]).split("\n\n---\nAgentNave · Worker\n")
+    assert body == "first"
+    assert "Stay within the task and existing permissions." in note
+    assert "No delegation, meetings, handover or AgentNave MCP." in note
+    assert "Don't write to user shared memory." in note
+    assert "No native question tools." in note
+    assert second_turn["input"][0]["text"] == "second"
     # The approval request was refused, never approved.
     replies = [entry for entry in logged if entry.get("id") == "ask-1"]
     assert len(replies) == 2 and all("error" in reply for reply in replies)
