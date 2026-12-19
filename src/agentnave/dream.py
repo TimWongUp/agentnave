@@ -108,8 +108,9 @@ if TYPE_CHECKING:
 
 _VALID_PROVIDERS = frozenset(get_args(ProviderName.__value__))
 DREAM_ITEM_TIMEOUT_SECONDS = 2 * 60 * 60.0
-MAX_LOOKBACK_DAYS = 1
+MAX_LOOKBACK_DAYS = 7
 MAX_IDLE_MINUTES = 24 * 60
+MAX_MIN_SESSIONS = 50
 
 
 async def _run_shielded_thread[T](func: Callable[..., T], *args: Any, **kwargs: Any) -> T:
@@ -663,6 +664,7 @@ async def _handle_dream_plan(
     *,
     idle_minutes: int = 0,
     lookback_days: int = 0,
+    min_sessions: int = 0,
 ) -> dict[str, Any]:
     items: list[dict[str, object]] = []
     raw_sources = await asyncio.to_thread(
@@ -679,6 +681,7 @@ async def _handle_dream_plan(
             raw_sources,
             default_window_start(day_str, lookback_days),
             memory_root=memory_root(data_root),
+            min_sessions=min_sessions,
         )
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
@@ -710,6 +713,7 @@ async def handle_dream_action(
     prefilter: bool,
     idle_minutes: int = 0,
     lookback_days: int = 0,
+    min_sessions: int = 0,
     repo_lessons: bool = False,
     manager_session_id: str | None,
 ) -> dict[str, Any]:
@@ -728,7 +732,9 @@ async def handle_dream_action(
     if idle_minutes < 0 or idle_minutes > MAX_IDLE_MINUTES:
         raise ToolError(f"idle_minutes 必须在 0 到 {MAX_IDLE_MINUTES} 之间。")
     if lookback_days < 0 or lookback_days > MAX_LOOKBACK_DAYS:
-        raise ToolError(f"lookback_days 只能为 0 或 {MAX_LOOKBACK_DAYS}。")
+        raise ToolError(f"lookback_days 必须在 0 到 {MAX_LOOKBACK_DAYS} 之间。")
+    if min_sessions < 0 or min_sessions > MAX_MIN_SESSIONS:
+        raise ToolError(f"min_sessions 必须在 0 到 {MAX_MIN_SESSIONS} 之间。")
     conversations = _conversations(ctx)
 
     if action == "dream_plan":
@@ -738,6 +744,7 @@ async def handle_dream_action(
             day_date,
             idle_minutes=idle_minutes,
             lookback_days=lookback_days,
+            min_sessions=min_sessions,
         )
 
     try:

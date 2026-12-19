@@ -2002,7 +2002,7 @@ def _scan_zcode_db(db_path: Path, ctx: _ScanCtx) -> list[dict[str, object]]:
 #
 # `extract_session_delta(source, watermark, window_start)` re-reads one discovered session and
 # returns only the turns after the logical watermark (UTC time + content hash of the last
-# processed record, or Grok `prompt_index`), plus at most one prior question/answer as
+# processed record, or Grok `prompt_index`), plus up to three prior question/answer exchanges as
 # non-citable context. It never falls back to the whole session: an unreadable, undecompressable
 # or boundary-less source comes back `unsliceable` so the caller can report and skip it. Strictly
 # read-only, like the discovery above.
@@ -2014,6 +2014,7 @@ _USER_TURN_CHARS = 4_000
 _AGENT_TURN_CHARS = 2_000
 _TOOL_TURN_CHARS = 300
 _CONTEXT_TURN_CHARS = 600
+_PRIOR_EXCHANGE_LIMIT = 3
 _PASTE_CHARS = 300
 _INJECTED_BLOCK = re.compile(
     r"<(SYSTEM_MESSAGE|system-reminder|environment_context|user_instructions|INSTRUCTIONS"
@@ -2834,13 +2835,21 @@ def _locate_cut(
 
 
 def _prior_exchange(turns: Sequence[Turn], cut: int) -> tuple[Turn, ...]:
-    """The last user question before the watermark and the first answer to it."""
+    """Up to the last three user questions before the watermark and each first answer."""
     users = [i for i in range(cut) if turns[i].role == "USER"]
     if not users:
         return ()
-    question = turns[users[-1]]
-    answer = next((turns[j] for j in range(users[-1] + 1, cut) if turns[j].role == "AGENT"), None)
-    picked = (question,) if answer is None else (question, answer)
+    selected_users = users[-_PRIOR_EXCHANGE_LIMIT:]
+    picked: list[Turn] = []
+    for pos, user_idx in enumerate(selected_users):
+        picked.append(turns[user_idx])
+        next_bound = selected_users[pos + 1] if pos + 1 < len(selected_users) else cut
+        answer = next(
+            (turns[j] for j in range(user_idx + 1, next_bound) if turns[j].role == "AGENT"),
+            None,
+        )
+        if answer is not None:
+            picked.append(answer)
     return tuple(
         Turn(t.role, _cap(t.text, _CONTEXT_TURN_CHARS), t.time, t.hash, t.index, t.pasted)
         for t in picked
@@ -2919,7 +2928,7 @@ def render_session_delta(
         f"=== 会话 {alias}（客户端 {provider}，来源 {provenance}，新增 {len(delta.turns)} 条）==="
     ]
     if delta.context:
-        lines.append("--- CONTEXT（水位前最近一问一答，只供理解，不可引用）---")
+        lines.append("--- CONTEXT（水位前最多三轮对话，只供理解，不可引用）---")
         for turn in delta.context:
             lines += [f"[CONTEXT {turn.role}]", _escape_tag_lines(turn.text)]
         lines.append("--- 新增 ---")

@@ -1149,7 +1149,7 @@ def test_delta_zero_new_turns_after_watermark_is_empty(tmp_path: Path) -> None:
     assert again.end is None
 
 
-def test_delta_after_100_records_feeds_only_3_new_and_one_prior_exchange(tmp_path: Path) -> None:
+def test_delta_after_100_records_feeds_only_3_new_and_three_prior_exchanges(tmp_path: Path) -> None:
     path = tmp_path / "long.jsonl"
     base = datetime(2026, 12, 14, 1, 0, tzinfo=UTC)
     records = [
@@ -1180,6 +1180,10 @@ def test_delta_after_100_records_feeds_only_3_new_and_one_prior_exchange(tmp_pat
         ("USER", "再补一句"),
     ]
     assert [(t.role, t.text) for t in delta.context] == [
+        ("USER", "旧消息 94"),
+        ("AGENT", "旧消息 95"),
+        ("USER", "旧消息 96"),
+        ("AGENT", "旧消息 97"),
         ("USER", "旧消息 98"),
         ("AGENT", "旧消息 99"),
     ]
@@ -1187,8 +1191,29 @@ def test_delta_after_100_records_feeds_only_3_new_and_one_prior_exchange(tmp_pat
     assert set(rendered.refs) == {"S1#1", "S1#2", "S1#3"}
     assert rendered.refs["S1#1"].user_block and not rendered.refs["S1#2"].user_block
     assert "[CONTEXT USER]" in rendered.text
-    assert "旧消息 97" not in rendered.text
+    assert "旧消息 93" not in rendered.text
     assert str(path) not in rendered.text and "path=" not in rendered.text
+
+    # Fewer than 3 prior exchanges (including an unanswered user turn) are preserved in order.
+    short_path = tmp_path / "short.jsonl"
+    short_records = [
+        _claude_event("user", "第1问", base.isoformat()),
+        _claude_event("user", "第2问", (base + timedelta(seconds=1)).isoformat()),
+        _claude_event("assistant", "第2答", (base + timedelta(seconds=2)).isoformat()),
+        _claude_event("assistant", "第2答补充", (base + timedelta(seconds=3)).isoformat()),
+    ]
+    _write_jsonl(short_path, short_records)
+    short_mark = _end(ds.extract_session_delta(_claude_source(short_path), None, WINDOW))
+    _write_jsonl(
+        short_path,
+        [*short_records, _claude_event("user", "后续新问", later.isoformat())],
+    )
+    short_delta = ds.extract_session_delta(_claude_source(short_path), short_mark, WINDOW)
+    assert [(t.role, t.text) for t in short_delta.context] == [
+        ("USER", "第1问"),
+        ("USER", "第2问"),
+        ("AGENT", "第2答"),
+    ]
 
 
 def test_delta_keeps_same_second_messages_after_hash_anchor(tmp_path: Path) -> None:

@@ -695,9 +695,14 @@ def has_pending_work(
     *,
     now: datetime | None = None,
     memory_root: Path | None = None,
+    min_sessions: int = 0,
 ) -> bool:
     """Read-only: whether a general dream run would find a real delta, fresh baselines, pending
-    proposals for the active memory root, or an unpersisted v1->v2 state migration."""
+    proposals for the active memory root, or an unpersisted v1->v2 state migration.
+
+    When `min_sessions >= 1` (automatic background polling), require at least `min_sessions`
+    sessions with new user turns (`ready`) rather than waking up on pure baseline registrations.
+    """
     _refuse_preview()
     if _state_is_v1(data_root):
         return True
@@ -710,6 +715,8 @@ def has_pending_work(
     if pending:
         return True
     ready, _skipped, baselines = _slice_sources(parse_sources(sources), state, window_start)
+    if min_sessions >= 1:
+        return len(ready) >= min_sessions
     return bool(ready or baselines)
 
 

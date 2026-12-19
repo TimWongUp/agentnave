@@ -2583,3 +2583,49 @@ def test_undo_run_rejects_other_memory_root_and_restores_legacy_ascending_retire
         "- C [2026-12-01]",
         "- D [2026-12-01]",
     ]
+
+
+def test_has_pending_work_respects_min_sessions_and_prioritizes_pending_ops(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    from agentnave.general_dream import has_pending_work
+
+    s1 = _source(_one_session(tmp_path, name="ms1", text="会话1"))
+    s2 = _source(_one_session(tmp_path, name="ms2", text="会话2"))
+    s3 = _source(_one_session(tmp_path, name="ms3", text="会话3"))
+
+    # Baseline-only session (no new user turns after window_start) counts for manual (0) but not auto (>=1).
+    old_only = _session(
+        tmp_path,
+        "ms-old",
+        [_event("user", "昨天的话", "2026-12-13T10:00:00Z")],
+    )
+    baseline_src = _source(old_only)
+    assert has_pending_work(data, [baseline_src], WINDOW, memory_root=memory, min_sessions=0)
+    assert not has_pending_work(data, [baseline_src], WINDOW, memory_root=memory, min_sessions=1)
+
+    assert has_pending_work(data, [s1], WINDOW, memory_root=memory, min_sessions=1)
+    assert not has_pending_work(data, [s1, s2], WINDOW, memory_root=memory, min_sessions=3)
+    assert has_pending_work(data, [s1, s2, s3], WINDOW, memory_root=memory, min_sessions=3)
+
+    # Pending ops for the active memory root always bypass min_sessions.
+    state_path = data / "dreams" / "general-state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "sessions": {},
+                "pending_ops": [
+                    {
+                        "page": "work.md",
+                        "action": "add",
+                        "new_text": "- 待补落盘 [2026-12-14]",
+                        "memory_root": str(memory.absolute()),
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert has_pending_work(data, [], WINDOW, memory_root=memory, min_sessions=3)

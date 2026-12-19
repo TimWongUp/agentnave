@@ -292,10 +292,49 @@ async def test_dream_plan_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyP
         _patch_sources(monkeypatch, [_claude_source(src_file, "plan-1")])
         res_with_src = await client.call_tool(
             "bot_memory_action",
-            {"action": "dream_plan", "day": DAY, "idle_minutes": 30, "lookback_days": 1},
+            {"action": "dream_plan", "day": DAY, "idle_minutes": 120, "lookback_days": 7},
         )
         assert not res_with_src.is_error
         assert _payload(res_with_src.structured_content) == {
+            "items": [{"bot": None, "scope": "general"}]
+        }
+
+        # Batch threshold: 1 session is below min_sessions=3, while 3 ready sessions pass.
+        res_below_batch = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_plan",
+                "day": DAY,
+                "idle_minutes": 120,
+                "lookback_days": 7,
+                "min_sessions": 3,
+            },
+        )
+        assert not res_below_batch.is_error
+        assert _payload(res_below_batch.structured_content) == {"items": []}
+
+        src_2 = _make_session_file(tmp_path, "plan-src-2.jsonl", "second")
+        src_3 = _make_session_file(tmp_path, "plan-src-3.jsonl", "third")
+        _patch_sources(
+            monkeypatch,
+            [
+                _claude_source(src_file, "plan-1"),
+                _claude_source(src_2, "plan-2"),
+                _claude_source(src_3, "plan-3"),
+            ],
+        )
+        res_met_batch = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_plan",
+                "day": DAY,
+                "idle_minutes": 120,
+                "lookback_days": 7,
+                "min_sessions": 3,
+            },
+        )
+        assert not res_met_batch.is_error
+        assert _payload(res_met_batch.structured_content) == {
             "items": [{"bot": None, "scope": "general"}]
         }
 
@@ -314,9 +353,14 @@ async def test_dream_plan_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyP
         assert bad_day.is_error
 
         bad_lookback = await client.call_tool(
-            "bot_memory_action", {"action": "dream_plan", "day": DAY, "lookback_days": 2}
+            "bot_memory_action", {"action": "dream_plan", "day": DAY, "lookback_days": 8}
         )
         assert bad_lookback.is_error
+
+        bad_min_sessions = await client.call_tool(
+            "bot_memory_action", {"action": "dream_plan", "day": DAY, "min_sessions": 51}
+        )
+        assert bad_min_sessions.is_error
 
         monkeypatch.setenv("AGENTNAVE_PREVIEW", "1")
         preview_res = await client.call_tool(

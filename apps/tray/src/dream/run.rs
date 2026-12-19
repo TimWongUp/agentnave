@@ -52,10 +52,12 @@ pub(crate) struct Job<'a> {
     pub target: &'a Target,
     pub prefilter: bool,
     pub trigger: Trigger,
-    /// Minimum session idle time in minutes (0 for manual runs; 30 for background auto runs).
+    /// Minimum session idle time in minutes (0 for manual runs; 120 for background auto runs).
     pub idle_minutes: u32,
-    /// Cross-day lookback in calendar days (0 for manual / same-day auto; 1 only after midnight).
+    /// Cross-day lookback in calendar days (0 for manual / enable day; up to 7 for auto runs).
     pub lookback_days: u32,
+    /// Minimum ready idle sessions required for general dreaming in `dream_plan` (0 for manual).
+    pub min_sessions: u32,
     /// Let the general item backfill repositories' `docs/lessons.md` (the saved switch).
     pub repo_lessons: bool,
 }
@@ -112,6 +114,9 @@ fn plan_arguments(job: &Job, day: &str) -> Value {
     }
     if job.lookback_days > 0 {
         arguments["lookback_days"] = json!(job.lookback_days);
+    }
+    if job.min_sessions > 0 {
+        arguments["min_sessions"] = json!(job.min_sessions);
     }
     arguments
 }

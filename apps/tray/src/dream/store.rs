@@ -457,12 +457,31 @@ pub(crate) fn write_last(
     crate::data_files::write_atomic(root, RUNS_FILE, &runs)
 }
 
+/// Whether a finished run completed the general-memory item cleanly (used for auto cadence).
+pub(crate) fn has_completed_general(record: &Value) -> bool {
+    if record["state"] != "finished" || has_problem(record) {
+        return false;
+    }
+    record["items"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item["bot"].is_null() && item["status"] == "completed")
+    })
+}
+
+/// Last RFC3339 timestamp when a general-memory dream run completed cleanly.
+pub(crate) fn last_completed_at(root: &Path) -> Option<String> {
+    let runs = read_runs(root).ok()?;
+    runs["last_completed_at"].as_str().map(ToOwned::to_owned)
+}
+
 /// Record a finished run:
 /// - Actual changes update both `last` and `last_effective`.
 /// - Errors/conflicts/unknown items update `last` while preserving `last_effective`.
 /// - Clean automatic empty-plan polls do nothing (never wash away `last` or wipe an error).
 /// - Runs that actually executed (or manual runs, even with an empty plan) update `last`
 ///   without overwriting `last_effective`, so the user can see the latest run had no changes.
+/// - Cleanly completed general runs also record `last_completed_at` for automatic cadence gating.
 pub(crate) fn write_settled(root: &Path, settled: &Value) -> Result<(), String> {
     let _lock = runs_lock();
     let mut runs = read_runs(root).unwrap_or_else(
@@ -482,6 +501,11 @@ pub(crate) fn write_settled(root: &Path, settled: &Value) -> Result<(), String> 
             return Ok(());
         }
         runs["last"] = settled.clone();
+    }
+    if has_completed_general(settled)
+        && let Some(finished_at) = settled["finished_at"].as_str()
+    {
+        runs["last_completed_at"] = json!(finished_at);
     }
     crate::data_files::write_atomic(root, RUNS_FILE, &runs)
 }

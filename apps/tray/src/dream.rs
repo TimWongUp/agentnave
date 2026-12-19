@@ -15,7 +15,7 @@ use crate::bots::BotRuntime;
 use crate::data::Reader;
 use crate::data::snapshot::Overview;
 use crate::response::{self, Response};
-use chrono::{Local, NaiveDate};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use run::{Backend, Job, Trigger};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -28,12 +28,22 @@ use tauri::{AppHandle, Manager};
 
 /// Let the tray settle before the first idle check.
 const FIRST_DELAY: Duration = Duration::from_secs(60);
-/// Low-frequency throttle between automatic background checks.
-const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
+/// Low-frequency throttle between automatic background checks (30 minutes).
+const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
 /// Cooldown after a failed/rejected automatic check so failing targets are not repeatedly spawned.
-const FAILURE_COOLDOWN: Duration = Duration::from_secs(30 * 60);
-/// Sessions active within this window are skipped during automatic background organization.
-pub(crate) const AUTO_IDLE_MINUTES: u32 = 30;
+const FAILURE_COOLDOWN: Duration = Duration::from_secs(60 * 60);
+/// Sessions active within this window are skipped during automatic background organization (2 hours).
+pub(crate) const AUTO_IDLE_MINUTES: u32 = 120;
+/// Minimum interval after a completed general run before another automatic check may run (6 hours).
+pub(crate) const AUTO_MIN_INTERVAL_SECS: i64 = 6 * 60 * 60;
+/// Fallback interval after which a single idle session triggers automatic organization (24 hours).
+pub(crate) const AUTO_FALLBACK_INTERVAL_SECS: i64 = 24 * 60 * 60;
+/// Minimum ready idle sessions required between `AUTO_MIN_INTERVAL_SECS` and `AUTO_FALLBACK_INTERVAL_SECS`.
+pub(crate) const AUTO_BATCH_MIN_SESSIONS: u32 = 3;
+/// Maximum calendar days automatic organization looks back (never before `schedule.since`).
+pub(crate) const AUTO_MAX_LOOKBACK_DAYS: u32 = 7;
+/// Future timestamp tolerance when comparing persisted completion timestamps against wall clock.
+const CLOCK_SKEW_TOLERANCE_SECS: i64 = 60;
 /// While the service may still be finishing an item the tray stopped waiting for, ask it this
 /// often whether it can restart, and give up protecting after `SAFE_WAIT_MAX` so nothing hangs.
 const SAFE_POLL: Duration = Duration::from_secs(30);
@@ -214,9 +224,47 @@ fn save_problem_with(
 }
 
 /// Cross-day lookback for automatic runs: 0 on the day auto-organize was enabled (never rescan
-/// sessions from before `since`), and 1 once auto-organize has stayed enabled across midnight.
+/// sessions from before `since`), growing up to `AUTO_MAX_LOOKBACK_DAYS` (7 days) over time.
 pub(crate) fn auto_lookback_days(today: NaiveDate, schedule: &Schedule) -> u32 {
-    u32::from(schedule.since.is_some_and(|since| since.date() < today))
+    let Some(since) = schedule.since else {
+        return 0;
+    };
+    let elapsed = today.signed_duration_since(since.date()).num_days();
+    if elapsed <= 0 {
+        0
+    } else {
+        u32::try_from(elapsed)
+            .unwrap_or(AUTO_MAX_LOOKBACK_DAYS)
+            .min(AUTO_MAX_LOOKBACK_DAYS)
+    }
+}
+
+/// Gate automatic background organization by elapsed time since the last completed general run:
+/// - `< 6h`: `None` (skip this poll without calling the service)
+/// - `6h..24h`: `Some(3)` (require at least 3 idle sessions with new user turns)
+/// - `>= 24h`, never completed, or corrupt/future timestamp beyond skew tolerance: `Some(1)`
+pub(crate) fn auto_min_sessions(
+    last_completed_at: Option<&str>,
+    now_utc: DateTime<Utc>,
+) -> Option<u32> {
+    let Some(raw) = last_completed_at else {
+        return Some(1);
+    };
+    let Ok(parsed) = DateTime::parse_from_rfc3339(raw) else {
+        return Some(1);
+    };
+    let last_utc = parsed.with_timezone(&Utc);
+    let elapsed = now_utc.signed_duration_since(last_utc).num_seconds();
+    if elapsed < -CLOCK_SKEW_TOLERANCE_SECS {
+        return Some(1);
+    }
+    if elapsed < AUTO_MIN_INTERVAL_SECS {
+        return None;
+    }
+    if elapsed < AUTO_FALLBACK_INTERVAL_SECS {
+        return Some(AUTO_BATCH_MIN_SESSIONS);
+    }
+    Some(1)
 }
 
 /// Mark any leftover `running` dream record from a previous tray process as interrupted.
@@ -281,6 +329,12 @@ impl AutoPoller {
             *self.next_allowed.lock().unwrap_or_else(|p| p.into_inner()) = now + FAILURE_COOLDOWN;
             return;
         }
+        let last_completed = store::last_completed_at(root);
+        let Some(min_sessions) = auto_min_sessions(last_completed.as_deref(), Utc::now()) else {
+            *self.next_allowed.lock().unwrap_or_else(|p| p.into_inner()) =
+                now + AUTO_CHECK_INTERVAL;
+            return;
+        };
         let Some(hold) = app.state::<BotRuntime>().hold_dream() else {
             return;
         };
@@ -299,6 +353,7 @@ impl AutoPoller {
                 trigger: Trigger::Auto,
                 idle_minutes: AUTO_IDLE_MINUTES,
                 lookback_days,
+                min_sessions,
                 repo_lessons: schedule.repo_lessons,
             };
             let settled = run::run(&job, &service);
@@ -400,6 +455,7 @@ fn run_now(app: &AppHandle, reader: &Reader) -> Response {
             trigger: Trigger::Manual,
             idle_minutes: 0,
             lookback_days: 0,
+            min_sessions: 0,
             repo_lessons: schedule.repo_lessons,
         };
         let settled = run::run(&job, &service);
