@@ -2629,3 +2629,23 @@ def test_has_pending_work_respects_min_sessions_and_prioritizes_pending_ops(
         encoding="utf-8",
     )
     assert has_pending_work(data, [], WINDOW, memory_root=memory, min_sessions=3)
+
+
+def test_over_500_sources_across_seven_days_slices_bounded_without_failing(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    from agentnave.general_dream import MAX_SOURCES, has_pending_work
+
+    many_sources = [
+        _source(_one_session(tmp_path, name=f"bulk-{i:03d}", text=f"消息 {i}"))
+        for i in range(MAX_SOURCES + 1)
+    ]
+    assert has_pending_work(data, many_sources, WINDOW, memory_root=memory, min_sessions=3)
+    plan = _plan(data, memory, many_sources)
+    try:
+        assert plan.ready
+        total_slices = sum(len(batch.slices) for batch in plan.batches)
+        assert total_slices == MAX_SOURCES
+    finally:
+        if plan.lock is not None and not plan.lock.closed:
+            plan.lock.close()

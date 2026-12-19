@@ -362,6 +362,68 @@ async def test_dream_plan_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyP
         )
         assert bad_min_sessions.is_error
 
+        bad_since = await client.call_tool(
+            "bot_memory_action", {"action": "dream_plan", "day": DAY, "since": "not-a-time"}
+        )
+        assert bad_since.is_error
+
+        # Exact `since` timestamp prevents scanning same-day sessions older than enable time.
+        old_before_since = tmp_path / "sessions" / "before-since.jsonl"
+        old_before_since.write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "uuid": "old-u1",
+                    "timestamp": "2026-12-14T09:00:00+08:00",
+                    "message": {"role": "user", "content": "启用前消息"},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        after_since = tmp_path / "sessions" / "after-since.jsonl"
+        after_since.write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "uuid": "new-u1",
+                    "timestamp": "2026-12-14T12:00:00+08:00",
+                    "message": {"role": "user", "content": "启用后消息"},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        _patch_sources(monkeypatch, [_claude_source(old_before_since, "old-before")])
+        res_before = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_plan",
+                "day": "2026-12-15",
+                "lookback_days": 1,
+                "min_sessions": 1,
+                "since": "2026-12-14T11:00:00+08:00",
+            },
+        )
+        assert not res_before.is_error
+        assert _payload(res_before.structured_content) == {"items": []}
+
+        _patch_sources(monkeypatch, [_claude_source(after_since, "after-enable")])
+        res_after = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_plan",
+                "day": "2026-12-15",
+                "lookback_days": 1,
+                "min_sessions": 1,
+                "since": "2026-12-14T11:00:00+08:00",
+            },
+        )
+        assert not res_after.is_error
+        assert _payload(res_after.structured_content) == {
+            "items": [{"bot": None, "scope": "general"}]
+        }
+
         monkeypatch.setenv("AGENTNAVE_PREVIEW", "1")
         preview_res = await client.call_tool(
             "bot_memory_action", {"action": "dream_plan", "day": DAY}

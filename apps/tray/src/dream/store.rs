@@ -457,9 +457,17 @@ pub(crate) fn write_last(
     crate::data_files::write_atomic(root, RUNS_FILE, &runs)
 }
 
-/// Whether a finished run completed the general-memory item cleanly (used for auto cadence).
+/// Whether a run record left any item unexecuted (e.g. stopped mid-run for an update drain).
+pub(crate) fn has_not_run(record: &Value) -> bool {
+    record["items"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item["status"] == "not_run"))
+}
+
+/// Whether a finished run completed the general-memory item cleanly with no errors or unexecuted
+/// items (used for auto cadence gating).
 pub(crate) fn has_completed_general(record: &Value) -> bool {
-    if record["state"] != "finished" || has_problem(record) {
+    if record["state"] != "finished" || has_problem(record) || has_not_run(record) {
         return false;
     }
     record["items"].as_array().is_some_and(|items| {
@@ -470,8 +478,19 @@ pub(crate) fn has_completed_general(record: &Value) -> bool {
 }
 
 /// Last RFC3339 timestamp when a general-memory dream run completed cleanly.
+#[cfg(test)]
 pub(crate) fn last_completed_at(root: &Path) -> Option<String> {
     let runs = read_runs(root).ok()?;
+    runs["last_completed_at"].as_str().map(ToOwned::to_owned)
+}
+
+/// Timestamp used to gate automatic polling: returns `None` (bypassing the 6h shortcut) when
+/// the latest recorded run ended with a problem/conflict or left `not_run` items needing recovery.
+pub(crate) fn auto_gate_timestamp(root: &Path) -> Option<String> {
+    let runs = read_runs(root).ok()?;
+    if has_problem(&runs["last"]) || has_not_run(&runs["last"]) {
+        return None;
+    }
     runs["last_completed_at"].as_str().map(ToOwned::to_owned)
 }
 

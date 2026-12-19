@@ -945,6 +945,7 @@ async def bot_memory_action(
     idle_minutes: Annotated[int, Field(ge=0, le=1440)] = 0,
     lookback_days: Annotated[int, Field(ge=0, le=7)] = 0,
     min_sessions: Annotated[int, Field(ge=0, le=50)] = 0,
+    since: Annotated[str | None, Field(min_length=1, max_length=64)] = None,
     repo_lessons: bool = False,
     run_id: Annotated[str | None, Field(min_length=1, max_length=160)] = None,
     proposal_index: Annotated[int | None, Field(ge=0, le=10000)] = None,
@@ -972,6 +973,7 @@ async def bot_memory_action(
             idle_minutes=idle_minutes,
             lookback_days=lookback_days,
             min_sessions=min_sessions,
+            since=since,
             repo_lessons=repo_lessons,
             manager_session_id=manager_session_id,
         )

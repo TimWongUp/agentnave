@@ -329,7 +329,7 @@ impl AutoPoller {
             *self.next_allowed.lock().unwrap_or_else(|p| p.into_inner()) = now + FAILURE_COOLDOWN;
             return;
         }
-        let last_completed = store::last_completed_at(root);
+        let last_completed = store::auto_gate_timestamp(root);
         let Some(min_sessions) = auto_min_sessions(last_completed.as_deref(), Utc::now()) else {
             *self.next_allowed.lock().unwrap_or_else(|p| p.into_inner()) =
                 now + AUTO_CHECK_INTERVAL;
@@ -341,6 +341,9 @@ impl AutoPoller {
         *self.next_allowed.lock().unwrap_or_else(|p| p.into_inner()) = now + AUTO_CHECK_INTERVAL;
         let day = Local::now().naive_local().date();
         let lookback_days = auto_lookback_days(day, &schedule);
+        let since = schedule
+            .since
+            .map(|t| t.format("%Y-%m-%dT%H:%M:%S").to_string());
         let service = Service::new(app, reader);
         let next_allowed = Arc::clone(&self.next_allowed);
         thread::spawn(move || {
@@ -354,6 +357,7 @@ impl AutoPoller {
                 idle_minutes: AUTO_IDLE_MINUTES,
                 lookback_days,
                 min_sessions,
+                since: since.as_deref(),
                 repo_lessons: schedule.repo_lessons,
             };
             let settled = run::run(&job, &service);
@@ -456,6 +460,7 @@ fn run_now(app: &AppHandle, reader: &Reader) -> Response {
             idle_minutes: 0,
             lookback_days: 0,
             min_sessions: 0,
+            since: None,
             repo_lessons: schedule.repo_lessons,
         };
         let settled = run::run(&job, &service);

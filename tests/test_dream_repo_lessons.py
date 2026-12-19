@@ -1225,3 +1225,59 @@ def test_repo_lessons_defaults_off(tmp_path: Path, data: Path, memory: Path) -> 
     prompt = build_batch_prompt(plan, 0)
     finish(plan, now=WHEN)
     assert "<repo_projects>" not in prompt and "lesson" not in prompt
+
+
+def test_repo_lesson_rejects_source_only_present_in_prior_context(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    repo = _init_repo(tmp_path / "ctx-lesson-repo")
+    # Run 1 advances watermark across 3 turns; only the oldest (1st of 3 prior exchanges) mentions PR #777.
+    path = _session(
+        tmp_path,
+        "ctx-s1",
+        [
+            _event("user", "之前 PR #777 修过构建缓存", "2026-12-17T09:00:00+08:00"),
+            _event("assistant", "记下了", "2026-12-17T09:01:00+08:00"),
+            _event("user", "第二问", "2026-12-17T09:02:00+08:00"),
+            _event("assistant", "第二答", "2026-12-17T09:03:00+08:00"),
+            _event("user", "第三问", "2026-12-17T09:04:00+08:00"),
+            _event("assistant", "第三答", "2026-12-17T09:05:00+08:00"),
+        ],
+    )
+    plan1 = _plan(data, memory, [_source(path, cwd=repo)])
+    build_batch_prompt(plan1, 0)
+    settle_batch(plan1, 0, _reply(["第一轮"], []))
+    finish(plan1, now=WHEN)
+
+    # Append a new turn that does NOT mention PR #777; PR #777 only appears in CONTEXT.
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(_event("user", "新问题已解决", "2026-12-17T10:00:00+08:00")) + "\n")
+    plan2 = _plan(data, memory, [_source(path, cwd=repo)])
+    prompt = build_batch_prompt(plan2, 0)
+    assert "PR #777" in prompt
+    settle_batch(
+        plan2,
+        0,
+        json.dumps(
+            {
+                "digests": [{"source": "S1", "summary": "第二轮"}],
+                "ops": [
+                    {
+                        "action": "add",
+                        "kind": "lesson",
+                        "project": "R1",
+                        "refs": ["S1#1"],
+                        "sources": ["#777"],
+                        "new_text": "现象：缓存失效；原因：旧逻辑；避免方法：清理缓存",
+                        "reason": "借用前情里的 PR 号",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+    )
+    res = finish(plan2, now=WHEN)
+    assert not (repo / "docs" / "lessons.md").exists()
+    rec = _run_record(data, res)
+    assert len(rec["unapplied"]) == 1
+    assert "出处" in rec["unapplied"][0]["reject_reason"]
