@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 from contextlib import suppress
@@ -37,7 +38,7 @@ async def test_provider_does_not_inherit_host_listener(
         monkeypatch.setenv(name, value)
     script = (
         "import json,os; print(json.dumps({name: os.environ.get(name) "
-        f"for name in {(*inherited, 'AGENTNAVE_DISPATCHED')!r}}}))"
+        f"for name in {(*inherited, 'AGENTNAVE_DISPATCHED', 'AGENTNAVE_SERVER_PID')!r}}}))"
     )
     supervised = await processes.spawn_process((sys.executable, "-c", script), tmp_path)
     try:
@@ -62,6 +63,7 @@ async def test_provider_does_not_inherit_host_listener(
         "CODEBUDDY_CONFIG_DIR": str(tmp_path),
         # POSIX names the supervisor's own session, which the provider tree shares.
         "AGENTNAVE_DISPATCHED": "1" if os.name == "nt" else str(supervised.process.pid),
+        "AGENTNAVE_SERVER_PID": None,
     }
     assert {name: os.environ[name] for name in inherited} == inherited
 
@@ -277,6 +279,39 @@ async def test_terminate_process_tree_waits_grace_and_sigkills_sigterm_ignoring_
             supervised.process, grace_seconds=0.01, completion=supervised.completion
         )
         await asyncio.gather(supervised.completion, return_exceptions=True)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX supervisor")
+def test_supervisor_ends_when_the_server_dies_before_it_starts_watching(tmp_path: Path) -> None:
+    server = (
+        "import asyncio, os, sys\n"
+        "from pathlib import Path\n"
+        "from agentnave import processes\n"
+        "async def main():\n"
+        "    argv = (sys.executable, '-c', 'import time; time.sleep(60)')\n"
+        f"    spawned = await processes.spawn_process(argv, Path({str(tmp_path)!r}))\n"
+        "    print(spawned.process.pid, flush=True)\n"
+        "    os._exit(0)  # gone while the supervisor's interpreter is still starting\n"
+        "asyncio.run(main())\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-c", server], stdout=subprocess.PIPE, text=True, check=True, timeout=20
+    )
+    group = int(ran.stdout)
+    try:
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                os.killpg(group, 0)  # pyright: ignore[reportAttributeAccessIssue]
+            except ProcessLookupError:
+                break
+            except PermissionError:
+                pass  # macOS: ended, not reaped yet
+            assert time.monotonic() < deadline, "supervisor group outlived its dead server"
+            time.sleep(0.1)
+    finally:
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(group, signal.SIGKILL)  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_supervisor_status_to_a_killed_server_does_not_stop_the_supervisor() -> None:

@@ -51,7 +51,8 @@ def main() -> int:
     status_fd = int(sys.argv[1])
     provider_argv = sys.argv[2:]
     signal.signal(signal.SIGTERM, _hold_sigterm)
-    parent = os.getppid()
+    # The server names itself: it may die before this line, and getppid() then names its adopter.
+    parent = int(os.environ.pop("AGENTNAVE_SERVER_PID", os.getppid()))
     # Name this session so a relay that a daemon carried out of it no longer reads as dispatched.
     if os.name != "nt":
         os.environ["AGENTNAVE_DISPATCHED"] = str(os.getsid(0))
