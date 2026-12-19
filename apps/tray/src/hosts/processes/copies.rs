@@ -148,9 +148,16 @@ fn copy(kind: &'static str, node: &Node, bundle: Option<String>) -> Copy {
 }
 
 fn cli_copy(pid: Option<u32>, node: &Node, ancestors: &[(u32, &Node)]) -> Copy {
+    // The window the user looks for is the outer one; a shell or console in between only names
+    // the session when nothing further out is known.
     let terminal = ancestors
         .iter()
-        .find_map(|(_, parent)| terminal_name(parent));
+        .find_map(|(_, parent)| terminal_name(parent))
+        .or_else(|| {
+            ancestors
+                .iter()
+                .find_map(|(_, parent)| windows_shell_name(parent))
+        });
     Copy {
         kind: "cli",
         since: node.since,
@@ -180,16 +187,28 @@ fn node_belongs(node: &Node, host: &str) -> bool {
         .is_some_and(|a| super::identity(a) == Some(host))
 }
 
-fn terminal_name(node: &Node) -> Option<&'static str> {
+/// A process's own path, with one kind of separator and in lower case.
+fn node_path(node: &Node) -> String {
     let path = if node.exe.is_empty() {
         node.args.first().map(String::as_str).unwrap_or("")
     } else {
         node.exe.as_str()
     };
-    if path.is_empty() {
-        return None;
+    path.replace('\\', "/").to_lowercase()
+}
+
+/// Windows shells and console hosts, which usually run inside another window.
+fn windows_shell_name(node: &Node) -> Option<&'static str> {
+    match super::name(&node_path(node)).strip_suffix(".exe")? {
+        "powershell" | "pwsh" => Some("PowerShell"),
+        "cmd" => Some("Command Prompt"),
+        "openconsole" | "conhost" => Some("Console"),
+        _ => None,
     }
-    let normalized = path.replace('\\', "/").to_lowercase();
+}
+
+fn terminal_name(node: &Node) -> Option<&'static str> {
+    let normalized = node_path(node);
     for (needle, label) in [
         ("/visual studio code - insiders.app/contents/", "VS Code"),
         ("/visual studio code.app/contents/", "VS Code"),
@@ -220,9 +239,6 @@ fn terminal_name(node: &Node) -> Option<&'static str> {
         "screen" => Some("screen"),
         "zellij" => Some("zellij"),
         "windowsterminal" | "wt" => Some("Windows Terminal"),
-        "openconsole" | "conhost" => Some("Console"),
-        "cmd" => Some("Command Prompt"),
-        "powershell" | "pwsh" => Some("PowerShell"),
         "t3 code" => Some("T3 Code"),
         "terminal" => Some("Terminal"),
         "iterm2" => Some("iTerm2"),
@@ -304,7 +320,10 @@ fn classify(host: &str, chain: &[(u32, &Node)], host_pids: &HashSet<u32>) -> Opt
                 if desktop.as_ref().is_none_or(|c| c.kind != "ide") {
                     desktop = Some(copy(kind, node, Some(normalized[..end + 4].to_owned())));
                 }
-            } else if origin && let Some((kind, app)) = desktop_copy(host, path) {
+            } else if origin
+                && desktop.as_ref().is_none_or(|c| c.kind != "ide")
+                && let Some((kind, app)) = desktop_copy(host, path)
+            {
                 desktop = Some(copy(kind, node, Some(app)));
             }
         }
@@ -322,17 +341,15 @@ fn classify(host: &str, chain: &[(u32, &Node)], host_pids: &HashSet<u32>) -> Opt
         })
 }
 
-/// Desktop installations that keep their executable outside a macOS bundle: the Windows apps
-/// this tray already knows how to find, named by their executable. CLI processes of the same
-/// boss never match, so a desktop window is never listed as a terminal session.
+/// Windows desktop apps, named by their `.exe`; a macOS app is known by its bundle instead.
+/// ZCode and Hermes also ship a command of the same name, which lives in a `bin` or `Scripts`
+/// folder, so theirs counts only in an install folder named after the app.
 fn desktop_copy(host: &str, path: &str) -> Option<(&'static str, String)> {
-    if host == "codex" && crate::detect::codex_desktop_app(Path::new(path)).is_some() {
-        return Some(("app", path.to_owned()));
-    }
     let lower = path.replace('\\', "/").to_lowercase();
-    let file = super::name(&lower);
-    let stem = file.strip_suffix(".exe").unwrap_or(file);
+    let stem = super::name(&lower).strip_suffix(".exe")?;
+    let installed_as = |app: &str| lower.ends_with(&format!("/{app}/{app}.exe"));
     let kind = match host {
+        "codex" if crate::detect::codex_desktop_app(Path::new(path)).is_some() => "app",
         "claude"
             if lower.contains("/anthropicclaude/") || lower.contains("/windowsapps/claude_") =>
         {
@@ -341,8 +358,7 @@ fn desktop_copy(host: &str, path: &str) -> Option<(&'static str, String)> {
         "workbuddy" if stem == "workbuddy" => "app",
         "antigravity" if stem == "antigravity" => "app",
         "deepseek" if stem == "deepseek harness" => "app",
-        "zcode" if stem == "zcode" => "app",
-        "hermes" if stem == "hermes" => "app",
+        "zcode" | "hermes" if installed_as(host) => "app",
         _ => return None,
     };
     Some((kind, path.to_owned()))

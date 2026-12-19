@@ -368,7 +368,7 @@ fn fallback_cli_copies_omit_pid_and_cwd_and_stay_distinct_in_collector() {
 }
 
 #[test]
-fn windows_node_cli_sessions_keep_their_directory_and_shell() {
+fn windows_node_cli_sessions_keep_their_directory_and_outer_window() {
     let mut term = node(
         100,
         r"C:\Program Files\Windows Terminal\WindowsTerminal.exe",
@@ -406,7 +406,7 @@ fn windows_node_cli_sessions_keep_their_directory_and_shell() {
             Some(20),
             1500,
             Some("C:/Users/me/Code/app"),
-            Some("PowerShell")
+            Some("Windows Terminal")
         )]
     );
 }
@@ -424,6 +424,73 @@ fn windows_desktop_windows_are_not_listed_as_terminal_sessions() {
         got.bundle.as_deref(),
         Some(r"C:\Users\me\AppData\Local\AnthropicClaude\claude.exe")
     );
+}
+
+#[test]
+fn a_windows_shell_names_the_session_only_without_an_outer_window() {
+    let cli = node(
+        1500,
+        r"C:\Program Files\nodejs\node.exe",
+        &["node", r"C:\Users\me\npm\node_modules\x\bin\codebuddy"],
+    );
+    let shim = node(1400, r"C:\Windows\System32\cmd.exe", &["cmd.exe", "/c"]);
+    let shell = node(
+        1000,
+        r"C:\Program Files\PowerShell\7\pwsh.exe",
+        &["pwsh.exe"],
+    );
+    let console = node(900, r"C:\Windows\System32\conhost.exe", &["conhost.exe"]);
+    let code = node(
+        500,
+        r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+        &["Code.exe"],
+    );
+    let terminal = |chain: &[&Node]| classify_nodes("codebuddy", chain).unwrap().terminal;
+    assert_eq!(
+        terminal(&[&cli, &shim, &shell, &console, &code]),
+        Some("VS Code")
+    );
+    assert_eq!(terminal(&[&cli, &shell, &console]), Some("PowerShell"));
+    // A Unix `pwsh` stays what it was: a shell that names no window.
+    let unix_shell = node(1000, "/usr/local/bin/pwsh", &["pwsh"]);
+    assert_eq!(terminal(&[&cli, &unix_shell]), None);
+}
+
+#[test]
+fn a_command_named_like_its_desktop_app_is_still_a_terminal_session() {
+    for (host, exe, args) in [
+        (
+            "hermes",
+            "/Users/me/.local/bin/hermes",
+            vec!["/Users/me/.local/bin/hermes"],
+        ),
+        (
+            "hermes",
+            "/opt/homebrew/bin/python3.12",
+            vec!["python3", "/Users/me/.local/bin/hermes"],
+        ),
+        (
+            "hermes",
+            r"C:\Users\me\.local\bin\hermes.exe",
+            vec![r"C:\Users\me\.local\bin\hermes.exe"],
+        ),
+        (
+            "zcode",
+            "/usr/local/bin/node",
+            vec!["node", "/usr/local/bin/zcode"],
+        ),
+        (
+            "zcode",
+            r"C:\Program Files\nodejs\node.exe",
+            vec!["node", r"C:\Users\me\npm\node_modules\zcode\bin\zcode"],
+        ),
+    ] {
+        let got = classify_nodes(host, &[&node(2000, exe, &args)]).unwrap();
+        assert_eq!(got.kind, "cli", "{host}: {exe} {args:?}");
+    }
+    let app = r"C:\Users\me\AppData\Local\Programs\ZCode\ZCode.exe";
+    let got = classify_nodes("zcode", &[&node(2000, app, &[app])]).unwrap();
+    assert_eq!((got.kind, got.bundle.as_deref()), ("app", Some(app)));
 }
 
 #[cfg(windows)]
