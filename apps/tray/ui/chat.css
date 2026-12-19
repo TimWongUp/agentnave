@@ -587,11 +587,29 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 
 /* ---- open desks ---- */
 /* five desks a row, each as wide as the row allows; fewer only when a desk would drop below 170px */
-.desks { --cols: 5; display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+.desks { --cols: 5; display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); grid-auto-flow: row dense; gap: 10px; margin-top: 8px; }
 @container (max-width: 956px) { .desks { --cols: 4; } }
 @container (max-width: 776px) { .desks { --cols: 3; } }
 @container (max-width: 596px) { .desks { --cols: 2; } }
 @container (max-width: 416px) { .desks { --cols: 1; } }
+/* a sub-boss and its workers: one full row of the same grid. The frame is drawn outside the box, so a
+   desk is exactly as wide inside a team as beside it and nothing resizes when a team forms or folds */
+.pod { position: relative; isolation: isolate; grid-column: 1 / -1; min-width: 0; padding: 4px 0 5px; }
+.pod::before { content: ""; position: absolute; inset: 0 -6px; z-index: -1; border-radius: 14px; border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--card-hover) 40%, transparent); pointer-events: none; }
+.pod.sel::before { border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+.pod-h { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pod-toggle { flex: 1; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; min-width: 0; min-height: 28px; padding: 2px 4px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.pod-toggle:hover { background: var(--card-hover); }
+.pod-caret { flex: none; width: 6px; height: 6px; margin: 0 3px 2px 2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.pod.shut .pod-caret { margin-bottom: 0; transform: rotate(-45deg); }
+.pod-name { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 22px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; color: var(--ink); }
+.pod-heads:empty { display: none; }
+.pod-tally { display: flex; flex-wrap: wrap; gap: 0 8px; margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pod-n.run { color: var(--run); }
+.pod-n.bad { color: var(--bad); }
+.pod-ask { flex: none; min-height: 24px; margin-right: 2px; padding: 0 9px; border: 0; font-family: inherit; background: color-mix(in srgb, var(--review) 20%, var(--surface)); color: var(--review); cursor: pointer; }
+.pod-ask[hidden], .pod-grid[hidden] { display: none; }
+.pod-grid { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 10px; margin-top: 4px; }
 /* desks past the running limit: one folded row, a text list when opened */
 .optimized { grid-column: 1 / -1; border-radius: 12px; border: 1.5px dashed var(--line-strong); padding: 4px 6px; }
 .optimized-h { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 4px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; }

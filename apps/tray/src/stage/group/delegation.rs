@@ -12,7 +12,7 @@ pub(in crate::stage) struct Delegation {
     turns: u64,
     provider: String,
     model: String,
-    value: Value,
+    pub(super) value: Value,
 }
 
 /// The lineage a task carries, attached to its messages; None for a task without one.
@@ -169,6 +169,7 @@ impl Group {
                     "root_invocation_id": task["root_invocation_id"],
                     "dispatched_by": task["dispatched_by"],
                     "depth": task["delegation_depth"],
+                    "swarm_role": Value::Null,
                     "kind": kind,
                     "target": target,
                     "label": desk_role(task).unwrap_or_else(|| model(task).to_owned()),
@@ -180,6 +181,9 @@ impl Group {
         }
         node.end = node.end.max(ended);
         let value = &mut node.value;
+        if let Some(role) = opt_text(task, "swarm_role") {
+            value["swarm_role"] = json!(role);
+        }
         // The first turn is the dispatch itself; later turns are wake-ups with results.
         if key < node.first {
             node.first = key;

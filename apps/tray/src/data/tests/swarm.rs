@@ -1,0 +1,284 @@
+//! Swarm teams from saved views to the office payload, through the route the page polls.
+use super::*;
+
+const LEAD: &str = "thread:lead";
+
+/// One saved call: `who` is its native session, `extra` what the dispatch recorded.
+fn call(who: &str, invocation: &str, time: &str, extra: Value) -> Value {
+    let mut task = json!({
+        "id": format!("{who}-{}", &time[11..16].replace(':', "")), "thread": who,
+        "provider": "codex", "model": "m", "status": "succeeded", "role": who,
+        "time": time, "elapsed_ms": 1000, "prompt": "work", "output": "ok",
+        "invocation_id": invocation,
+    });
+    let task_fields = task.as_object_mut().unwrap();
+    task_fields.extend(extra.as_object().unwrap().clone());
+    task
+}
+
+fn lead(invocation: &str, time: &str, extra: Value) -> Value {
+    let mut fields = json!({"swarm_role": "sub_boss", "delegation_depth": 1,
+        "parent_invocation_id": "boss", "root_invocation_id": "boss", "dispatched_by": "boss"});
+    let all = fields.as_object_mut().unwrap();
+    all.extend(extra.as_object().unwrap().clone());
+    call("lead", invocation, time, fields)
+}
+
+fn worker(who: &str, invocation: &str, parent: &str, time: &str, extra: Value) -> Value {
+    let mut fields = json!({"swarm_role": "worker", "delegation_depth": 2,
+        "parent_invocation_id": parent, "root_invocation_id": "boss", "dispatched_by": "lead"});
+    let all = fields.as_object_mut().unwrap();
+    all.extend(extra.as_object().unwrap().clone());
+    call(who, invocation, time, fields)
+}
+
+fn store(root: &Path, id: &str, workspace: &str, tasks: Value) {
+    let mut view = task_snapshot(id, "running", "2026-10-15T09:00:00Z");
+    view["summary"]["manager_session"] = json!(workspace);
+    view["director"]["tasks"] = tasks;
+    save(root, &view);
+}
+
+fn office(root: &Path) -> Value {
+    let reader = Reader::new(root.to_path_buf());
+    // The office polls; a second read answers from the caches and must say the same.
+    let path = format!("/app/chats/{MANAGER}");
+    let chat = state(&reader, &path);
+    assert_eq!(chat, state(&reader, &path));
+    chat
+}
+
+fn all_desks(chat: &Value) -> Vec<&Value> {
+    let drawn = chat["desks"].as_array().unwrap().iter();
+    drawn
+        .chain(chat["optimized"]["desks"].as_array().unwrap())
+        .collect()
+}
+
+fn swarm<'a>(chat: &'a Value, who: &str) -> &'a Value {
+    let key = format!("thread:{who}");
+    let found: Vec<_> = all_desks(chat)
+        .into_iter()
+        .filter(|d| d["key"] == key)
+        .collect();
+    assert_eq!(found.len(), 1, "{who} has exactly one desk");
+    found[0].get("swarm").expect("every desk says its swarm")
+}
+
+#[test]
+fn workers_join_the_sub_boss_their_call_names_and_everyone_else_stays_ordinary() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    store(
+        root,
+        "leads",
+        MANAGER,
+        json!([
+            lead("inv-lead", "2026-10-15T01:00:00Z", json!({})),
+            // Woken by a result: the same invocation, a second turn.
+            lead(
+                "inv-lead",
+                "2026-10-15T01:20:00Z",
+                json!({"turn_index": 2, "status": "succeeded"})
+            ),
+            call("plain", "inv-plain", "2026-10-15T01:01:00Z", json!({})),
+            call(
+                "childless",
+                "inv-childless",
+                "2026-10-15T01:02:00Z",
+                json!({"swarm_role": "sub_boss"})
+            ),
+        ]),
+    );
+    store(
+        root,
+        "workers",
+        MANAGER,
+        json!([
+            worker(
+                "asks",
+                "inv-asks",
+                "inv-lead",
+                "2026-10-15T01:05:00Z",
+                json!({"status": "running", "prompts": [
+                    {"prompt_id": "q", "kind": "question", "status": "pending"},
+                    {"prompt_id": "old", "kind": "question", "status": "answered"}]})
+            ),
+            worker(
+                "stopped",
+                "inv-stopped",
+                "inv-lead",
+                "2026-10-15T01:06:00Z",
+                json!({"status": "cancelled"})
+            ),
+            // The same display name as the lead, but a parent that ran nowhere here.
+            worker(
+                "orphan",
+                "inv-orphan",
+                "inv-gone",
+                "2026-10-15T01:07:00Z",
+                json!({"role": "lead"})
+            ),
+            worker(
+                "abroad",
+                "inv-abroad",
+                "inv-far",
+                "2026-10-15T01:08:00Z",
+                json!({})
+            ),
+            worker(
+                "nested",
+                "inv-nested",
+                "inv-asks",
+                "2026-10-15T01:09:00Z",
+                json!({})
+            ),
+            // The boss took this session over directly afterwards.
+            worker(
+                "taken",
+                "inv-taken",
+                "inv-lead",
+                "2026-10-15T01:03:00Z",
+                json!({})
+            ),
+            call("taken", "inv-direct", "2026-10-15T01:30:00Z", json!({})),
+        ]),
+    );
+    // Bot trees from before swarms: lineage, but no role.
+    store(
+        root,
+        "bots",
+        MANAGER,
+        json!([
+            call(
+                "bot",
+                "inv-bot",
+                "2026-10-15T01:10:00Z",
+                json!({"bot": "video", "root_invocation_id": "inv-bot", "delegation_depth": 1})
+            ),
+            call(
+                "bot-child",
+                "inv-bot-child",
+                "2026-10-15T01:11:00Z",
+                json!({"parent_invocation_id": "inv-bot", "root_invocation_id": "inv-bot",
+                    "dispatched_by": "video", "delegation_depth": 2})
+            ),
+        ]),
+    );
+    store(
+        root,
+        "elsewhere",
+        "s-ffffffffffffffffffffffffffffffff",
+        json!([lead("inv-far", "2026-10-15T01:00:00Z", json!({}))]),
+    );
+
+    let chat = office(root);
+    assert_eq!(
+        swarm(&chat, "lead"),
+        &json!({"lead": null, "status": "succeeded", "asking": 0})
+    );
+    assert_eq!(
+        swarm(&chat, "asks"),
+        &json!({"lead": LEAD, "status": "running", "asking": 1})
+    );
+    assert_eq!(
+        swarm(&chat, "stopped"),
+        &json!({"lead": LEAD, "status": "cancelled", "asking": 0})
+    );
+    for who in [
+        "plain",
+        "childless",
+        "orphan",
+        "abroad",
+        "nested",
+        "taken",
+        "bot",
+        "bot-child",
+    ] {
+        assert_eq!(swarm(&chat, who), &Value::Null, "{who}");
+    }
+    assert_eq!(all_desks(&chat).len(), 11, "no desk is lost");
+}
+
+#[test]
+fn a_resumed_sub_boss_keeps_its_workers_until_its_session_takes_ordinary_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let crew = json!([worker(
+        "w",
+        "inv-w",
+        "inv-1",
+        "2026-10-15T01:05:00Z",
+        json!({})
+    )]);
+    store(root, "workers", MANAGER, crew);
+    let first = lead("inv-1", "2026-10-15T01:00:00Z", json!({}));
+    let resumed = lead("inv-2", "2026-10-15T02:00:00Z", json!({}));
+    store(root, "leads", MANAGER, json!([first, resumed]));
+    assert_eq!(swarm(&office(root), "w")["lead"], LEAD);
+
+    let ordinary = call("lead", "inv-3", "2026-10-15T03:00:00Z", json!({}));
+    store(root, "leads", MANAGER, json!([first, resumed, ordinary]));
+    let chat = office(root);
+    assert_eq!(swarm(&chat, "w"), &Value::Null);
+    assert_eq!(swarm(&chat, "lead"), &Value::Null);
+}
+
+#[test]
+fn a_sub_boss_waiting_on_its_workers_stays_on_the_floor_past_the_running_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    store(
+        root,
+        "leads",
+        MANAGER,
+        json!([lead("inv-lead", "2026-10-15T00:00:00Z", json!({}))]),
+    );
+    let newer: Vec<_> = (0..40)
+        .map(|n| {
+            let who = format!("plain{n:02}");
+            call(
+                &who,
+                &format!("inv-{who}"),
+                &format!("2026-10-15T02:{n:02}:00Z"),
+                json!({}),
+            )
+        })
+        .collect();
+    store(root, "plain", MANAGER, json!(newer));
+    store(
+        root,
+        "workers",
+        MANAGER,
+        json!([worker(
+            "w",
+            "inv-w",
+            "inv-lead",
+            "2026-10-15T00:05:00Z",
+            json!({"status": "running", "prompts": [{"prompt_id": "q", "status": "pending"}]})
+        )]),
+    );
+
+    let chat = office(root);
+    let drawn: Vec<_> = chat["desks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["key"].as_str().unwrap())
+        .collect();
+    assert!(drawn.contains(&LEAD) && drawn.contains(&"thread:w"));
+    assert!(chat["optimized"]["count"].as_u64().unwrap() > 0);
+    assert_eq!(
+        swarm(&chat, "w"),
+        &json!({"lead": LEAD, "status": "running", "asking": 1})
+    );
+
+    // Its server is gone: the call was cut off and its question can no longer be answered.
+    let lock = crate::db::lock_path(root, "workers");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    fs::write(&lock, b"").unwrap();
+    assert_eq!(
+        swarm(&office(root), "w"),
+        &json!({"lead": LEAD, "status": "interrupted", "asking": 0})
+    );
+}

@@ -477,6 +477,7 @@ function createDesk(d) {
     cliText: h("span"),
     role: h("div.role"),
     effort: h("span.tag.tag-effort", { hidden: true, title: L("努力程度", "Effort level") }),
+    lead: h("span.tag.tag-role", { hidden: true }, L("带队", "Lead")),
     specialist: h("span.tag.tag-specialist", { hidden: true }, L("专业员工", "Specialist")),
     access: h("span.tag.tag-access", {
       hidden: true,
@@ -500,7 +501,7 @@ function createDesk(d) {
     "button.desk",
     { type: "button" },
     // effort, access and status sit in the top-left corner; the role is the label's last line
-    h("span.desk-tags", {}, rec.specialist, rec.effort, rec.access),
+    h("span.desk-tags", {}, rec.lead, rec.specialist, rec.effort, rec.access),
     rec.say,
     rec.scene,
     h("div.label", {}, rec.nm, h("div.cli", {}, rec.cliText), rec.role),
@@ -515,8 +516,12 @@ function createDesk(d) {
 function updateDesk(rec, d, ctx) {
   rec.d = d;
   let s = deskMood(d, ctx);
+  const team = ctx.teams?.get(d.key);
+  if (team) s = ChatSwarm.mood(s, d, team);
+  const led = team && team.lead.key !== d.key ? L(`由 ${handleOf(team.lead)} 派出`, `Dispatched by ${handleOf(team.lead)}`) : "";
+  rec.lead.hidden = !team || Boolean(led);
   // The backend reports a finished task as idle; a desk that just stopped working cheers briefly.
-  const settled = s.mood === "idle" && !s.away;
+  const settled = s.mood === "idle" && !s.away && !s.held;
   if (rec.mood?.mood === "working" && settled) rec.doneUntil = Date.now() + DONE_FOR;
   if (settled && rec.doneUntil > Date.now())
     s = { ...s, mood: "done", say: L("搞定", "Done") };
@@ -550,12 +555,12 @@ function updateDesk(rec, d, ctx) {
   setAttr(
     rec.el,
     "title",
-    `${s.word}\n${fullHandle(d)}\n${L(`首次出现 ${fullTime(d.first_seen)} · 最近 ${fullTime(d.last_active)}`, `First seen ${fullTime(d.first_seen)} · Last active ${fullTime(d.last_active)}`)}${d.identity?.model_source === "unknown" ? UNKNOWN_MODEL_NOTE : ""}`,
+    `${s.word}${led && `\n${led}`}\n${fullHandle(d)}\n${L(`首次出现 ${fullTime(d.first_seen)} · 最近 ${fullTime(d.last_active)}`, `First seen ${fullTime(d.first_seen)} · Last active ${fullTime(d.last_active)}`)}${d.identity?.model_source === "unknown" ? UNKNOWN_MODEL_NOTE : ""}`,
   );
   setAttr(
     rec.el,
     "aria-label",
-    L(`${deskName(d)}，${cliOf(d)}${d.role ? `，${d.role}` : ""}，${s.word}，查看对话`, `${deskName(d)}, ${cliOf(d)}${d.role ? `, ${d.role}` : ""}, ${s.word}, view conversation`),
+    L(`${deskName(d)}，${cliOf(d)}${d.role ? `，${d.role}` : ""}，${s.word}${led && `，${led}`}，查看对话`, `${deskName(d)}, ${cliOf(d)}${d.role ? `, ${d.role}` : ""}, ${s.word}${led && `, ${led}`}, view conversation`),
   );
 }
 
@@ -672,9 +677,10 @@ function updateRoom(rec, r, ctx) {
 // from the grid the next desk would join (--cols follows the floor's width in CSS).
 const DESK_FRAME = 18; // a desk's side padding and border around its scene
 const DESK_PAD = 16; // the same padding alone, inside the card's border
+const FIG_SHARE = 2 / 3; // a figure's width within its scene, as in chat.css
 function deskSceneWidth() {
   const desk = el.desks.querySelector(".desk");
-  if (desk) return desk.clientWidth - DESK_PAD;
+  if (desk?.clientWidth) return desk.clientWidth - DESK_PAD; // none while its team is folded
   const grid = getComputedStyle(el.desks);
   const cols = parseInt(grid.getPropertyValue("--cols"), 10) || 1;
   const gap = parseFloat(grid.columnGap) || 0;
@@ -712,7 +718,8 @@ function layoutRooms() {
   if (state.bossRec && state.bossRec.scene.style.width !== bossWidth)
     state.bossRec.scene.style.width = bossWidth;
   // Desks scale with the floor, so seats take the size their figures have at the desks.
-  const fig = el.desks.querySelector(".desk > .scene > .fig")?.offsetWidth || FIG;
+  const drawn = el.desks.querySelector(".desk > .scene > .fig");
+  const fig = drawn?.offsetWidth || (drawn && deskWidth > 0 ? Math.round(deskWidth * FIG_SHARE) : FIG);
   for (const rec of state.roomRecs.values()) {
     const m = rec.scene;
     if (!m.isConnected) continue;
@@ -835,18 +842,26 @@ function renderOffice(c, ctx, n, newGroup) {
 
   for (const key of state.deskRecs.keys())
     if (!ctx.drawn.has(key)) state.deskRecs.delete(key);
-  const deskNodes = c.desks.map((d) => {
+  ctx.teams = c.desks.some((d) => d.swarm) ? ChatSwarm.teams(c, ctx) : null;
+  let deskNodes = c.desks.map((d) => {
     let rec = state.deskRecs.get(d.key);
     if (!rec) state.deskRecs.set(d.key, (rec = createDesk(d)));
     updateDesk(rec, d, ctx);
     return rec.el;
   });
+  // A desk that joins or leaves a team is moved in the page, which would drop its focus.
+  const focused = globalThis.document?.activeElement;
+  if (ctx.teams?.size) {
+    const sel = activeSelection();
+    deskNodes = ChatSwarm.arrange(c, ctx, sel?.kind === "desk" ? sel.key : null);
+  }
   const meetsCount = renderSides(state.bossRec, c, ctx);
   if (el.desksZone) el.desksZone.hidden = false;
   if (!deskNodes.length)
     deskNodes.push(h("div.zone-empty", {}, L("boss 派活后，工位出现在这里", "Desks appear here once boss dispatches work")));
   if (c.optimized?.count) deskNodes.push(optimizedNode(c.optimized, ctx));
   reconcile(el.desks, deskNodes);
+  if (focused && focused !== document.body && document.activeElement === document.body && el.desks.contains(focused)) focused.focus({ preventScroll: true });
   setText(el.deskCount, c.desks.length ? ` · ${c.desks.length}` : "");
   layoutIfChanged(JSON.stringify([c.desks.length, meetsCount, !state.bossRec.meets.hidden, rooms.map((r) => [r.id, r.seats.length])]));
   walk(!newGroup && state.ready, sat);
@@ -1095,6 +1110,11 @@ function ingest(c, ctx, newGroup) {
   const deskEl = (key) => state.deskRecs.get(key)?.scene;
   const roomEl = (id) => state.roomRecs.get(id)?.el;
   const boss = state.bossRec?.scene;
+  // A worker answers the sub-boss that sent it.
+  const home = (key) => {
+    const lead = ctx.teams?.get(key)?.lead.key;
+    return lead && lead !== key ? deskEl(lead) : boss;
+  };
   fresh.forEach((m, i) => {
     const delay = i * 160;
     const t = m.thread;
@@ -1103,7 +1123,7 @@ function ingest(c, ctx, newGroup) {
       if (t?.kind === "desk") fly("dispatch", boss, deskEl(m.desk), delay);
       else if (t?.kind === "room") fly("dispatch", boss, roomEl(t.id), delay);
     } else if (m.kind === "reply" || m.kind === "notice") {
-      if (t?.kind === "desk") fly("return", deskEl(m.desk), boss, delay);
+      if (t?.kind === "desk") fly("return", deskEl(m.desk), home(m.desk), delay);
       // public answers stay in the room; only private ones travel back to the boss
       else if (t?.kind === "room" && m.visibility !== "public")
         fly("return", roomEl(t.id), boss, delay);

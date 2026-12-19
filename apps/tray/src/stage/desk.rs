@@ -34,6 +34,10 @@ pub(super) struct Desk {
     pub(super) reported: Option<(i64, String)>,
     // The latest declared access tier; the server records declarations without enforcing them.
     pub(super) access: Option<(i64, String)>,
+    // The latest private call's invocation, which places the desk in a swarm.
+    pub(super) invocation: Option<String>,
+    // Prompts its running calls are waiting on.
+    pub(super) asking: usize,
 }
 
 impl Desk {
