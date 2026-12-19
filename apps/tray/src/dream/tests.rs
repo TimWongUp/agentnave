@@ -1,8 +1,11 @@
 use super::run::{self, Backend, Job, Trigger};
 use super::store::{self, Schedule, Target};
-use super::{AUTO_IDLE_MINUTES, CallFailure, auto_lookback_days};
+use super::{
+    AUTO_BATCH_MIN_SESSIONS, AUTO_IDLE_MINUTES, AUTO_MAX_LOOKBACK_DAYS, CallFailure,
+    auto_lookback_days, auto_min_sessions,
+};
 use crate::bots::BotRuntime;
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -43,16 +46,60 @@ fn on(time: &str, since: &str) -> Schedule {
 }
 
 #[test]
-fn auto_lookback_days_only_carries_yesterday_after_crossing_midnight() {
+fn auto_lookback_days_grows_since_enable_and_caps_at_seven_days() {
     let same_day = on("23:30", "2026-12-14 10:00");
+    assert_eq!(auto_lookback_days(day("2026-12-13"), &same_day), 0);
     assert_eq!(auto_lookback_days(day("2026-12-14"), &same_day), 0);
     assert_eq!(auto_lookback_days(day("2026-12-15"), &same_day), 1);
+    assert_eq!(auto_lookback_days(day("2026-12-17"), &same_day), 3);
+    assert_eq!(
+        auto_lookback_days(day("2026-12-21"), &same_day),
+        AUTO_MAX_LOOKBACK_DAYS
+    );
+    assert_eq!(
+        auto_lookback_days(day("2026-12-30"), &same_day),
+        AUTO_MAX_LOOKBACK_DAYS
+    );
 
     let no_since = Schedule {
         since: None,
         ..same_day
     };
     assert_eq!(auto_lookback_days(day("2026-12-15"), &no_since), 0);
+}
+
+#[test]
+fn auto_min_sessions_gates_by_six_hour_batch_and_twenty_four_hour_fallback() {
+    let utc = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+    let now = utc("2026-12-19T12:00:00Z");
+
+    // Never completed or unparseable / far-future timestamp -> fallback 1 session.
+    assert_eq!(auto_min_sessions(None, now), Some(1));
+    assert_eq!(auto_min_sessions(Some("not-a-timestamp"), now), Some(1));
+    assert_eq!(
+        auto_min_sessions(Some("2026-12-19T12:05:00Z"), now),
+        Some(1)
+    );
+
+    // Within 6h (including tiny clock skew <= 60s) -> skip poll.
+    assert_eq!(auto_min_sessions(Some("2026-12-19T12:00:30Z"), now), None);
+    assert_eq!(auto_min_sessions(Some("2026-12-19T06:00:01Z"), now), None);
+
+    // 6h..24h -> batch threshold (3 sessions).
+    assert_eq!(
+        auto_min_sessions(Some("2026-12-19T06:00:00Z"), now),
+        Some(AUTO_BATCH_MIN_SESSIONS)
+    );
+    assert_eq!(
+        auto_min_sessions(Some("2026-12-18T12:00:01Z"), now),
+        Some(AUTO_BATCH_MIN_SESSIONS)
+    );
+
+    // >= 24h -> 1-session fallback.
+    assert_eq!(
+        auto_min_sessions(Some("2026-12-18T12:00:00Z"), now),
+        Some(1)
+    );
 }
 
 #[test]
@@ -162,6 +209,8 @@ fn job(root: &std::path::Path, idle_minutes: u32, lookback_days: u32) -> Job<'_>
         },
         idle_minutes,
         lookback_days,
+        min_sessions: 0,
+        since: None,
         repo_lessons: false,
     }
 }
@@ -188,27 +237,40 @@ fn a_run_asks_for_the_plan_then_runs_each_item_once_in_order() {
         Err(CallFailure::Rejected("范围已不存在".into())),
         Ok(json!({"status": "conflict", "summary": "档案已被改动"})),
     ]);
-    let record = run::run(&job(temp.path(), AUTO_IDLE_MINUTES, 1), &fake);
+    let mut auto_job = job(temp.path(), AUTO_IDLE_MINUTES, 1);
+    auto_job.min_sessions = AUTO_BATCH_MIN_SESSIONS;
+    auto_job.since = Some("2026-12-13T11:00:00");
+    let record = run::run(&auto_job, &fake);
     assert_eq!(statuses(&record), ["completed", "failed", "conflict"]);
     assert_eq!(record["state"], "finished");
     assert_eq!(record["items"][1]["summary"], "范围已不存在");
     let calls = fake.calls.borrow();
     assert_eq!(
         calls[0],
-        json!({"action": "dream_plan", "day": "2026-12-14", "idle_minutes": 30, "lookback_days": 1})
+        json!({
+            "action": "dream_plan",
+            "day": "2026-12-14",
+            "idle_minutes": 120,
+            "lookback_days": 1,
+            "min_sessions": 3,
+            "since": "2026-12-13T11:00:00",
+        })
     );
     assert_eq!(
         calls[2],
         json!({
             "action": "dream_run", "day": "2026-12-14", "bot": "video", "scope": "p-1",
             "seat": "seat-a", "prefilter": true, "manager_session_id": "tray-dream",
-            "idle_minutes": 30, "lookback_days": 1,
+            "idle_minutes": 120, "lookback_days": 1, "since": "2026-12-13T11:00:00",
         })
     );
     assert_eq!(calls[1]["bot"], Value::Null);
     let runs = store::read_runs(temp.path()).unwrap();
     assert_eq!(runs["last"], record);
     assert_eq!(runs["last_effective"], record);
+    // Run had a failed/conflict item, so last_completed_at must NOT be updated and auto_gate_timestamp bypasses 6h.
+    assert_eq!(store::last_completed_at(temp.path()), None);
+    assert_eq!(store::auto_gate_timestamp(temp.path()), None);
 }
 
 #[test]
@@ -225,6 +287,10 @@ fn empty_plan_and_no_change_runs_preserve_last_useful_result_while_errors_stay_v
     let runs = store::read_runs(temp.path()).unwrap();
     assert_eq!(runs["last"], effective);
     assert_eq!(runs["last_effective"], effective);
+    assert_eq!(
+        store::last_completed_at(temp.path()).as_deref(),
+        Some("2026-12-14T23:30:00Z")
+    );
 
     // 2. An empty-plan background poll does NOT overwrite `last` or `last_effective`.
     let fake_empty = Fake::new(vec![Ok(json!({"items": []}))]);
@@ -234,6 +300,10 @@ fn empty_plan_and_no_change_runs_preserve_last_useful_result_while_errors_stay_v
     let runs = store::read_runs(temp.path()).unwrap();
     assert_eq!(runs["last"], effective);
     assert_eq!(runs["last_effective"], effective);
+    assert_eq!(
+        store::last_completed_at(temp.path()).as_deref(),
+        Some("2026-12-14T23:30:00Z")
+    );
 
     // 3. A subsequent error stays visible in `last`, while `last_effective` is still preserved.
     let fake_err = Fake::new(vec![Err(CallFailure::Rejected("服务不可用".into()))]);
@@ -267,6 +337,96 @@ fn empty_plan_and_no_change_runs_preserve_last_useful_result_while_errors_stay_v
     let runs = store::read_runs(temp.path()).unwrap();
     assert_eq!(runs["last"], auto_nochange);
     assert_eq!(runs["last_effective"], effective);
+    assert_eq!(
+        store::auto_gate_timestamp(temp.path()).as_deref(),
+        Some("2026-12-14T23:30:00Z")
+    );
+}
+
+#[test]
+fn last_completed_at_and_auto_gate_handle_specialist_only_skipped_not_run_conflict_and_legacy_file()
+{
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+
+    // Legacy dream-runs.json without `last_completed_at` reads cleanly as None.
+    fs::write(
+        root.join("dream-runs.json"),
+        json!({"version": 1, "auto_day": null, "last": null, "last_effective": null}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(store::last_completed_at(root), None);
+    assert_eq!(store::auto_gate_timestamp(root), None);
+
+    // Specialist-only completed run must NOT set last_completed_at.
+    let specialist_only = Fake::new(vec![
+        Ok(json!({"items": [{"bot": "video", "scope": "p-1"}]})),
+        Ok(json!({"status": "completed", "summary": "新增 1 条方法"})),
+    ]);
+    run::run(&job(root, AUTO_IDLE_MINUTES, 1), &specialist_only);
+    assert_eq!(store::last_completed_at(root), None);
+
+    // General skipped run must NOT set last_completed_at.
+    let general_skipped = Fake::new(vec![
+        Ok(json!({"items": [{"bot": null, "scope": "general"}]})),
+        Ok(json!({"status": "skipped", "summary": "没有新增来源"})),
+    ]);
+    run::run(&job(root, AUTO_IDLE_MINUTES, 1), &general_skipped);
+    assert_eq!(store::last_completed_at(root), None);
+
+    // General completed followed by a `not_run` specialist item must NOT set last_completed_at.
+    let not_run_rec = json!({
+        "day": "2026-12-14",
+        "trigger": "auto",
+        "started_at": "2026-12-14T23:00:00Z",
+        "finished_at": "2026-12-14T23:01:00Z",
+        "state": "finished",
+        "error": null,
+        "items": [
+            {"bot": null, "scope": "general", "status": "completed", "summary": "ok"},
+            {"bot": "video", "scope": "p-1", "status": "not_run", "summary": "正在更新"},
+        ],
+    });
+    store::write_settled(root, &not_run_rec).unwrap();
+    assert_eq!(store::last_completed_at(root), None);
+    assert_eq!(store::auto_gate_timestamp(root), None);
+
+    // Clean general completed run sets both last_completed_at and auto_gate_timestamp.
+    let clean_general = Fake::new(vec![
+        Ok(json!({"items": [{"bot": null, "scope": "general"}]})),
+        Ok(json!({"status": "completed", "summary": "ok"})),
+    ]);
+    run::run(&job(root, 0, 0), &clean_general);
+    assert_eq!(
+        store::last_completed_at(root).as_deref(),
+        Some("2026-12-14T23:30:00Z")
+    );
+    assert_eq!(
+        store::auto_gate_timestamp(root).as_deref(),
+        Some("2026-12-14T23:30:00Z")
+    );
+
+    // Subsequent manual conflict keeps last_completed_at but makes auto_gate_timestamp return None
+    // so pending_ops recovery is not blocked for 6 hours.
+    let conflict_run = Fake::new(vec![
+        Ok(json!({"items": [{"bot": null, "scope": "general"}]})),
+        Ok(json!({"status": "conflict", "summary": "并发改动"})),
+    ]);
+    run::run(&job(root, 0, 0), &conflict_run);
+    assert_eq!(
+        store::last_completed_at(root).as_deref(),
+        Some("2026-12-14T23:30:00Z")
+    );
+    assert_eq!(store::auto_gate_timestamp(root), None);
+
+    // Subsequent run with a `not_run` item after an existing last_completed_at also bypasses 6h gating
+    // without overwriting last_completed_at.
+    store::write_settled(root, &not_run_rec).unwrap();
+    assert_eq!(
+        store::last_completed_at(root).as_deref(),
+        Some("2026-12-14T23:30:00Z")
+    );
+    assert_eq!(store::auto_gate_timestamp(root), None);
 }
 
 #[test]

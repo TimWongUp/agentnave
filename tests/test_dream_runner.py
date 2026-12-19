@@ -292,10 +292,49 @@ async def test_dream_plan_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyP
         _patch_sources(monkeypatch, [_claude_source(src_file, "plan-1")])
         res_with_src = await client.call_tool(
             "bot_memory_action",
-            {"action": "dream_plan", "day": DAY, "idle_minutes": 30, "lookback_days": 1},
+            {"action": "dream_plan", "day": DAY, "idle_minutes": 120, "lookback_days": 7},
         )
         assert not res_with_src.is_error
         assert _payload(res_with_src.structured_content) == {
+            "items": [{"bot": None, "scope": "general"}]
+        }
+
+        # Batch threshold: 1 session is below min_sessions=3, while 3 ready sessions pass.
+        res_below_batch = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_plan",
+                "day": DAY,
+                "idle_minutes": 120,
+                "lookback_days": 7,
+                "min_sessions": 3,
+            },
+        )
+        assert not res_below_batch.is_error
+        assert _payload(res_below_batch.structured_content) == {"items": []}
+
+        src_2 = _make_session_file(tmp_path, "plan-src-2.jsonl", "second")
+        src_3 = _make_session_file(tmp_path, "plan-src-3.jsonl", "third")
+        _patch_sources(
+            monkeypatch,
+            [
+                _claude_source(src_file, "plan-1"),
+                _claude_source(src_2, "plan-2"),
+                _claude_source(src_3, "plan-3"),
+            ],
+        )
+        res_met_batch = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_plan",
+                "day": DAY,
+                "idle_minutes": 120,
+                "lookback_days": 7,
+                "min_sessions": 3,
+            },
+        )
+        assert not res_met_batch.is_error
+        assert _payload(res_met_batch.structured_content) == {
             "items": [{"bot": None, "scope": "general"}]
         }
 
@@ -314,9 +353,159 @@ async def test_dream_plan_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyP
         assert bad_day.is_error
 
         bad_lookback = await client.call_tool(
-            "bot_memory_action", {"action": "dream_plan", "day": DAY, "lookback_days": 2}
+            "bot_memory_action", {"action": "dream_plan", "day": DAY, "lookback_days": 8}
         )
         assert bad_lookback.is_error
+
+        bad_min_sessions = await client.call_tool(
+            "bot_memory_action", {"action": "dream_plan", "day": DAY, "min_sessions": 51}
+        )
+        assert bad_min_sessions.is_error
+
+        bad_since = await client.call_tool(
+            "bot_memory_action", {"action": "dream_plan", "day": DAY, "since": "not-a-time"}
+        )
+        assert bad_since.is_error
+
+        # Exact `since` timestamp prevents scanning same-day sessions older than enable time.
+        old_before_since = tmp_path / "sessions" / "before-since.jsonl"
+        old_before_since.write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "uuid": "old-u1",
+                    "timestamp": "2026-12-14T09:00:00+08:00",
+                    "message": {"role": "user", "content": "启用前消息"},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        after_since = tmp_path / "sessions" / "after-since.jsonl"
+        after_since.write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "uuid": "new-u1",
+                    "timestamp": "2026-12-14T12:00:00+08:00",
+                    "message": {"role": "user", "content": "启用后消息"},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        _patch_sources(monkeypatch, [_claude_source(old_before_since, "old-before")])
+        res_before = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_plan",
+                "day": "2026-12-15",
+                "lookback_days": 1,
+                "min_sessions": 1,
+                "since": "2026-12-14T11:00:00+08:00",
+            },
+        )
+        assert not res_before.is_error
+        assert _payload(res_before.structured_content) == {"items": []}
+
+        _patch_sources(monkeypatch, [_claude_source(after_since, "after-enable")])
+        res_after = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_plan",
+                "day": "2026-12-15",
+                "lookback_days": 1,
+                "min_sessions": 1,
+                "since": "2026-12-14T11:00:00+08:00",
+            },
+        )
+        assert not res_after.is_error
+        assert _payload(res_after.structured_content) == {
+            "items": [{"bot": None, "scope": "general"}]
+        }
+
+        # Already-watermarked session receiving a message while auto-organize was off (09:00)
+        # must still be excluded once re-enabled at 11:00; later messages (>=11:00) must omit
+        # pre-enable turns from CONTEXT as well.
+        wm_session = tmp_path / "sessions" / "watermarked-since.jsonl"
+        wm_ev1 = {
+            "type": "user",
+            "uuid": "wm-u1",
+            "timestamp": "2026-12-14T08:00:00+08:00",
+            "message": {"role": "user", "content": "初始消息"},
+        }
+        wm_session.write_text(json.dumps(wm_ev1) + "\n", encoding="utf-8")
+        from datetime import datetime as _dt
+
+        from agentnave import dream_sources as _ds
+
+        wm_src = _claude_source(wm_session, "wm-since")
+        first_delta = _ds.extract_session_delta(
+            wm_src, None, _dt.fromisoformat("2026-12-14T00:00:00+08:00")
+        )
+        assert first_delta.end is not None
+        state_path = tmp_path / "data" / "dreams" / "general-state.json"
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "sessions": {
+                        "claude:wm-since": {
+                            "last_time": first_delta.last_time,
+                            "last_hash": first_delta.last_hash,
+                            "last_index": first_delta.last_index,
+                            "last_activity": first_delta.last_activity,
+                            "provider": "claude",
+                            "path": str(wm_session),
+                            "missed": 0,
+                            "missing_since": None,
+                        }
+                    },
+                    "pending_ops": [],
+                    "migrated_at": None,
+                }
+            ),
+            encoding="utf-8",
+        )
+        wm_ev2 = {
+            "type": "user",
+            "uuid": "wm-u2",
+            "timestamp": "2026-12-14T09:00:00+08:00",
+            "message": {"role": "user", "content": "DISABLED9"},
+        }
+        with wm_session.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(wm_ev2) + "\n")
+        _patch_sources(monkeypatch, [wm_src])
+        res_wm_before = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_plan",
+                "day": "2026-12-15",
+                "lookback_days": 1,
+                "min_sessions": 1,
+                "since": "2026-12-14T11:00:00+08:00",
+            },
+        )
+        assert not res_wm_before.is_error
+        assert _payload(res_wm_before.structured_content) == {"items": []}
+
+        # Append a message after `since` (12:00): it enters the delta, while 08:00/09:00 stay out of CONTEXT.
+        wm_ev3 = {
+            "type": "user",
+            "uuid": "wm-u3",
+            "timestamp": "2026-12-14T12:00:00+08:00",
+            "message": {"role": "user", "content": "AFTER12"},
+        }
+        with wm_session.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(wm_ev3) + "\n")
+        since_dt = _dt.fromisoformat("2026-12-14T11:00:00+08:00")
+        after_delta = _ds.extract_session_delta(
+            wm_src, first_delta.end, since_dt, min_time=since_dt
+        )
+        assert after_delta.status == "ok"
+        assert [t.text for t in after_delta.turns] == ["AFTER12"]
+        assert after_delta.context == ()
 
         monkeypatch.setenv("AGENTNAVE_PREVIEW", "1")
         preview_res = await client.call_tool(

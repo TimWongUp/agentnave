@@ -2002,7 +2002,7 @@ def _scan_zcode_db(db_path: Path, ctx: _ScanCtx) -> list[dict[str, object]]:
 #
 # `extract_session_delta(source, watermark, window_start)` re-reads one discovered session and
 # returns only the turns after the logical watermark (UTC time + content hash of the last
-# processed record, or Grok `prompt_index`), plus at most one prior question/answer as
+# processed record, or Grok `prompt_index`), plus up to three prior question/answer exchanges as
 # non-citable context. It never falls back to the whole session: an unreadable, undecompressable
 # or boundary-less source comes back `unsliceable` so the caller can report and skip it. Strictly
 # read-only, like the discovery above.
@@ -2014,6 +2014,7 @@ _USER_TURN_CHARS = 4_000
 _AGENT_TURN_CHARS = 2_000
 _TOOL_TURN_CHARS = 300
 _CONTEXT_TURN_CHARS = 600
+_PRIOR_EXCHANGE_LIMIT = 3
 _PASTE_CHARS = 300
 _INJECTED_BLOCK = re.compile(
     r"<(SYSTEM_MESSAGE|system-reminder|environment_context|user_instructions|INSTRUCTIONS"
@@ -2790,13 +2791,20 @@ def _effective_times(turns: Sequence[Turn]) -> list[datetime | None]:
 
 
 def _locate_cut(
-    turns: Sequence[Turn], watermark: Watermark | None, window_start: datetime
+    turns: Sequence[Turn],
+    watermark: Watermark | None,
+    window_start: datetime,
+    *,
+    times: Sequence[datetime | None] | None = None,
+    min_time: datetime | None = None,
+    source_time: datetime | None = None,
 ) -> int | None:
     """Index of the first new turn; `None` when the boundary cannot be proven."""
-    times = _effective_times(turns)
+    eff_times = _effective_times(turns) if times is None else times
+    cut: int | None
     if watermark is not None:
         if watermark.index is not None and any(t.index is not None for t in turns):
-            return next(
+            cut = next(
                 (
                     i
                     for i, t in enumerate(turns)
@@ -2804,43 +2812,88 @@ def _locate_cut(
                 ),
                 len(turns),
             )
-        if watermark.hash is not None:
-            hits = [i for i, t in enumerate(turns) if t.hash == watermark.hash]
-            if hits:
-                return hits[-1] + 1
-        mark = _parse_ts(watermark.time)
-        if mark is None:
-            return None
-        if all(moment is None for moment in times):
-            # v1-migrated index-only session (e.g. Grok): conservatively anchor at current end
-            # so `last_index` is established without re-reading pre-migration turns.
-            if (
-                watermark.index is None
-                and watermark.hash is None
-                and any(t.index is not None for t in turns)
-            ):
-                return len(turns)
-            return None
-        return next(
-            (i for i, m in enumerate(times) if m is not None and m > mark),
+        elif watermark.hash is not None and (
+            hits := [i for i, t in enumerate(turns) if t.hash == watermark.hash]
+        ):
+            cut = hits[-1] + 1
+        else:
+            mark = _parse_ts(watermark.time)
+            if mark is None:
+                return None
+            if all(moment is None for moment in eff_times):
+                # v1-migrated index-only session (e.g. Grok): conservatively anchor at current end
+                # so `last_index` is established without re-reading pre-migration turns.
+                if (
+                    watermark.index is None
+                    and watermark.hash is None
+                    and any(t.index is not None for t in turns)
+                ):
+                    cut = len(turns)
+                else:
+                    return None
+            else:
+                cut = next(
+                    (i for i, m in enumerate(eff_times) if m is not None and m > mark),
+                    len(turns),
+                )
+    elif all(moment is None for moment in eff_times):
+        cut = len(turns)
+    else:
+        cut = next(
+            (i for i, m in enumerate(eff_times) if m is not None and m >= window_start),
             len(turns),
         )
-    if all(moment is None for moment in times):
-        return len(turns)
-    return next(
-        (i for i, m in enumerate(times) if m is not None and m >= window_start),
-        len(turns),
-    )
+    if min_time is not None:
+        if any(moment is not None for moment in eff_times):
+            floor_cut = next(
+                (i for i, m in enumerate(eff_times) if m is not None and m >= min_time),
+                len(turns),
+            )
+            cut = max(cut, floor_cut)
+        elif source_time is not None and source_time < min_time:
+            cut = len(turns)
+    return cut
 
 
-def _prior_exchange(turns: Sequence[Turn], cut: int) -> tuple[Turn, ...]:
-    """The last user question before the watermark and the first answer to it."""
-    users = [i for i in range(cut) if turns[i].role == "USER"]
+def _prior_exchange(
+    turns: Sequence[Turn],
+    cut: int,
+    *,
+    times: Sequence[datetime | None] | None = None,
+    min_time: datetime | None = None,
+) -> tuple[Turn, ...]:
+    """Up to the last three user questions before the watermark and each first answer."""
+    if min_time is not None and times is not None:
+        users = [
+            i
+            for i in range(cut)
+            if turns[i].role == "USER" and (m := times[i]) is not None and m >= min_time
+        ]
+    else:
+        users = [i for i in range(cut) if turns[i].role == "USER"]
     if not users:
         return ()
-    question = turns[users[-1]]
-    answer = next((turns[j] for j in range(users[-1] + 1, cut) if turns[j].role == "AGENT"), None)
-    picked = (question,) if answer is None else (question, answer)
+    selected_users = users[-_PRIOR_EXCHANGE_LIMIT:]
+    picked: list[Turn] = []
+    for pos, user_idx in enumerate(selected_users):
+        picked.append(turns[user_idx])
+        next_bound = selected_users[pos + 1] if pos + 1 < len(selected_users) else cut
+        answer = next(
+            (
+                turns[j]
+                for j in range(user_idx + 1, next_bound)
+                if turns[j].role == "AGENT"
+                and (
+                    min_time is None
+                    or times is None
+                    or (ans_time := times[j]) is None
+                    or ans_time >= min_time
+                )
+            ),
+            None,
+        )
+        if answer is not None:
+            picked.append(answer)
     return tuple(
         Turn(t.role, _cap(t.text, _CONTEXT_TURN_CHARS), t.time, t.hash, t.index, t.pasted)
         for t in picked
@@ -2848,7 +2901,11 @@ def _prior_exchange(turns: Sequence[Turn], cut: int) -> tuple[Turn, ...]:
 
 
 def extract_session_delta(
-    source: Mapping[str, object], watermark: Watermark | None, window_start: datetime
+    source: Mapping[str, object],
+    watermark: Watermark | None,
+    window_start: datetime,
+    *,
+    min_time: datetime | None = None,
 ) -> SessionDelta:
     """Slice the turns after `watermark` (or from `window_start` when there is none).
 
@@ -2856,6 +2913,8 @@ def extract_session_delta(
         source: One item from `dream_sources()` (provider, path and locator fields).
         watermark: The session's last processed cursor, or `None` for a first sighting.
         window_start: Discovery window start; the cut for sessions without a watermark.
+        min_time: Hard lower bound (e.g. automatic schedule `since`) enforced even on
+            watermarked sessions and prior `CONTEXT` turns so pre-enable history is never read.
     """
     read = _read_turns(source, watermark)
     if read is None:
@@ -2872,14 +2931,22 @@ def extract_session_delta(
         )
     if not turns:
         return SessionDelta("empty", reason="没有可读消息", skipped_lines=skipped)
-    cut = _locate_cut(turns, watermark, window_start)
+    times = _effective_times(turns)
+    cut = _locate_cut(
+        turns,
+        watermark,
+        window_start,
+        times=times,
+        min_time=min_time,
+        source_time=_parse_ts(source.get("time")),
+    )
     if cut is None:
         return SessionDelta(
             "unsliceable", reason="水位锚点丢失且缺少逐条时间", skipped_lines=skipped
         )
     last = turns[-1]
     last_time = _utc_iso(last.time) or (watermark.time if watermark else None)
-    last_activity = _utc_iso(_effective_times(turns)[-1])
+    last_activity = _utc_iso(times[-1])
     new = turns[cut:]
     if not any(turn.role == "USER" for turn in new):
         if watermark is None or (watermark.index is None and last.index is not None):
@@ -2895,7 +2962,7 @@ def extract_session_delta(
         return SessionDelta("empty", reason="水位后没有新的用户消息", skipped_lines=skipped)
     return SessionDelta(
         "ok",
-        context=_prior_exchange(turns, cut),
+        context=_prior_exchange(turns, cut, times=times, min_time=min_time),
         turns=tuple(new),
         last_time=last_time,
         last_hash=last.hash,
@@ -2919,7 +2986,7 @@ def render_session_delta(
         f"=== 会话 {alias}（客户端 {provider}，来源 {provenance}，新增 {len(delta.turns)} 条）==="
     ]
     if delta.context:
-        lines.append("--- CONTEXT（水位前最近一问一答，只供理解，不可引用）---")
+        lines.append("--- CONTEXT（水位前最多三轮对话，只供理解，不可引用）---")
         for turn in delta.context:
             lines += [f"[CONTEXT {turn.role}]", _escape_tag_lines(turn.text)]
         lines.append("--- 新增 ---")

@@ -232,8 +232,6 @@ def _require_text(raw: Mapping[str, object], key: str, limit: int) -> str:
 
 def parse_sources(raw_sources: Sequence[Mapping[str, object]]) -> tuple[Source, ...]:
     """Validate discovered sources (from `dream_sources`) and reject duplicate ids."""
-    if len(raw_sources) > MAX_SOURCES:
-        raise ValueError(f"一次做梦最多 {MAX_SOURCES} 个来源")
     parsed: list[Source] = []
     seen: set[str] = set()
     for raw in raw_sources:
@@ -636,10 +634,17 @@ def _locked_state(plan: DreamPlan) -> Generator[None]:
         yield
 
 
-def default_window_start(day: str, lookback_days: int = 0) -> datetime:
-    """Local midnight of the first day the discovery window covers."""
+def default_window_start(
+    day: str, lookback_days: int = 0, *, since: datetime | None = None
+) -> datetime:
+    """Local midnight of the first day the discovery window covers, clamped up to `since`."""
     first = date.fromisoformat(day) - timedelta(days=lookback_days)
-    return datetime.combine(first, time.min).astimezone()
+    floor = datetime.combine(first, time.min).astimezone()
+    if since is not None:
+        since_local = since.astimezone()
+        if since_local > floor:
+            return since_local
+    return floor
 
 
 def _checked_root(day: str, memory_root: Path, skill: str | None) -> Path:
@@ -663,28 +668,47 @@ def _state_is_v1(data_root: Path) -> bool:
 
 
 def _slice_sources(
-    sources: Sequence[Source], state: _State, window_start: datetime
+    sources: Sequence[Source],
+    state: _State,
+    window_start: datetime,
+    *,
+    min_time: datetime | None = None,
+    ready_limit: int = MAX_SOURCES,
+    baseline_limit: int = MAX_SOURCES,
+    stop_when_ready_or_baseline: bool = False,
 ) -> tuple[
     list[tuple[Source, SessionDelta]], list[tuple[Source, str]], list[tuple[Source, SessionDelta]]
 ]:
-    """Split sources into dreamable slices, unsliceable ones and fresh baselines."""
+    """Split sources into bounded dreamable slices, unsliceable ones and fresh baselines.
+
+    Sources arrive sorted oldest-first, so capping `ready` and `baselines` at `MAX_SOURCES`
+    processes older deltas first and lets subsequent runs catch up without starving or crashing.
+    """
     ready: list[tuple[Source, SessionDelta]] = []
     skipped: list[tuple[Source, str]] = []
     baselines: list[tuple[Source, SessionDelta]] = []
     migrated_dt = _parse_iso(state.get("migrated_at"))
     unrecorded_floor = max(window_start, migrated_dt) if migrated_dt is not None else window_start
     for source in sources:
+        if len(ready) >= ready_limit and len(baselines) >= baseline_limit:
+            break
         mark = state["sessions"].get(source.id)
         cutoff = unrecorded_floor if mark is None else window_start
-        delta = extract_session_delta(source.raw, _watermark(mark), cutoff)
+        delta = extract_session_delta(source.raw, _watermark(mark), cutoff, min_time=min_time)
         if delta.status == "unsliceable":
-            skipped.append((source, delta.reason))
+            if len(skipped) < MAX_SOURCES:
+                skipped.append((source, delta.reason))
         elif delta.status == "ok":
-            ready.append((source, delta))
-        elif delta.end is not None and (
-            mark is None or (mark["last_index"] is None and delta.last_index is not None)
+            if len(ready) < ready_limit:
+                ready.append((source, delta))
+        elif (
+            len(baselines) < baseline_limit
+            and delta.end is not None
+            and (mark is None or (mark["last_index"] is None and delta.last_index is not None))
         ):
             baselines.append((source, delta))
+        if stop_when_ready_or_baseline and (ready or baselines):
+            break
     return ready, skipped, baselines
 
 
@@ -695,9 +719,15 @@ def has_pending_work(
     *,
     now: datetime | None = None,
     memory_root: Path | None = None,
+    min_sessions: int = 0,
+    min_time: datetime | None = None,
 ) -> bool:
     """Read-only: whether a general dream run would find a real delta, fresh baselines, pending
-    proposals for the active memory root, or an unpersisted v1->v2 state migration."""
+    proposals for the active memory root, or an unpersisted v1->v2 state migration.
+
+    When `min_sessions >= 1` (automatic background polling), require at least `min_sessions`
+    sessions with new user turns (`ready`) rather than waking up on pure baseline registrations.
+    """
     _refuse_preview()
     if _state_is_v1(data_root):
         return True
@@ -709,7 +739,25 @@ def has_pending_work(
     )
     if pending:
         return True
-    ready, _skipped, baselines = _slice_sources(parse_sources(sources), state, window_start)
+    if min_sessions >= 1:
+        ready, _skipped, _baselines = _slice_sources(
+            parse_sources(sources),
+            state,
+            window_start,
+            min_time=min_time,
+            ready_limit=min_sessions,
+            baseline_limit=0,
+        )
+        return len(ready) >= min_sessions
+    ready, _skipped, baselines = _slice_sources(
+        parse_sources(sources),
+        state,
+        window_start,
+        min_time=min_time,
+        ready_limit=1,
+        baseline_limit=1,
+        stop_when_ready_or_baseline=True,
+    )
     return bool(ready or baselines)
 
 
@@ -759,6 +807,7 @@ def prepare(
     memory_root: Path,
     sources: Sequence[Mapping[str, object]],
     window_start: datetime | None = None,
+    min_time: datetime | None = None,
     skill: str | None = None,
     global_rules: str | None = None,
     repo_lessons: bool = False,
@@ -807,7 +856,7 @@ def prepare(
         with _locked_state(plan):
             needs_v1_persist = _state_is_v1(data_root)
             state = plan.store
-        ready, skipped, baselines = _slice_sources(parsed, state, start)
+        ready, skipped, baselines = _slice_sources(parsed, state, start, min_time=min_time)
         plan.unsliceable = skipped
         plan.batches = _pack(ready, state, batch_chars)
         if baselines or needs_v1_persist:
@@ -2088,8 +2137,7 @@ def _settle_batch_locked(plan: DreamPlan, index: int, output: str | None, error:
         projects=batch.projects,
         repo_snapshots=batch.repo_snapshots,
         session_texts={
-            piece.alias: "\n".join(t.text for t in (*piece.delta.context, *piece.delta.turns))
-            for piece in batch.slices
+            piece.alias: "\n".join(t.text for t in piece.delta.turns) for piece in batch.slices
         },
     )
     accepted: list[_Op] = []

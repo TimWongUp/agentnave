@@ -29,7 +29,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
@@ -108,8 +108,9 @@ if TYPE_CHECKING:
 
 _VALID_PROVIDERS = frozenset(get_args(ProviderName.__value__))
 DREAM_ITEM_TIMEOUT_SECONDS = 2 * 60 * 60.0
-MAX_LOOKBACK_DAYS = 1
+MAX_LOOKBACK_DAYS = 7
 MAX_IDLE_MINUTES = 24 * 60
+MAX_MIN_SESSIONS = 50
 
 
 async def _run_shielded_thread[T](func: Callable[..., T], *args: Any, **kwargs: Any) -> T:
@@ -457,6 +458,19 @@ async def _run_batches(
         await _run_shielded_thread(settle_batch, plan, index, invocation.output)
 
 
+def _parse_since(raw: str | None) -> datetime | None:
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        raise ToolError("since 必须是有效的 ISO-8601 时间字符串。")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise ToolError("since 必须是有效的 ISO-8601 时间字符串。") from exc
+    return parsed.astimezone()
+
+
 async def _run_general_dream(
     ctx: Context[Runtime],
     *,
@@ -465,6 +479,7 @@ async def _run_general_dream(
     target: _DreamTarget,
     idle_minutes: int,
     lookback_days: int,
+    since: datetime | None,
     repo_lessons: bool,
     manager_session_id: str | None,
 ) -> dict[str, str]:
@@ -490,7 +505,8 @@ async def _run_general_dream(
             day=day,
             memory_root=mem_dir,
             sources=raw_sources,
-            window_start=default_window_start(day, lookback_days),
+            window_start=default_window_start(day, lookback_days, since=since),
+            min_time=since,
             skill=skill_text,
             global_rules=global_rules,
             repo_lessons=repo_lessons,
@@ -663,6 +679,8 @@ async def _handle_dream_plan(
     *,
     idle_minutes: int = 0,
     lookback_days: int = 0,
+    min_sessions: int = 0,
+    since: datetime | None = None,
 ) -> dict[str, Any]:
     items: list[dict[str, object]] = []
     raw_sources = await asyncio.to_thread(
@@ -677,8 +695,10 @@ async def _handle_dream_plan(
             has_pending_work,
             data_root,
             raw_sources,
-            default_window_start(day_str, lookback_days),
+            default_window_start(day_str, lookback_days, since=since),
             memory_root=memory_root(data_root),
+            min_sessions=min_sessions,
+            min_time=since,
         )
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
@@ -710,6 +730,8 @@ async def handle_dream_action(
     prefilter: bool,
     idle_minutes: int = 0,
     lookback_days: int = 0,
+    min_sessions: int = 0,
+    since: str | None = None,
     repo_lessons: bool = False,
     manager_session_id: str | None,
 ) -> dict[str, Any]:
@@ -728,7 +750,10 @@ async def handle_dream_action(
     if idle_minutes < 0 or idle_minutes > MAX_IDLE_MINUTES:
         raise ToolError(f"idle_minutes 必须在 0 到 {MAX_IDLE_MINUTES} 之间。")
     if lookback_days < 0 or lookback_days > MAX_LOOKBACK_DAYS:
-        raise ToolError(f"lookback_days 只能为 0 或 {MAX_LOOKBACK_DAYS}。")
+        raise ToolError(f"lookback_days 必须在 0 到 {MAX_LOOKBACK_DAYS} 之间。")
+    if min_sessions < 0 or min_sessions > MAX_MIN_SESSIONS:
+        raise ToolError(f"min_sessions 必须在 0 到 {MAX_MIN_SESSIONS} 之间。")
+    since_dt = _parse_since(since)
     conversations = _conversations(ctx)
 
     if action == "dream_plan":
@@ -738,6 +763,8 @@ async def handle_dream_action(
             day_date,
             idle_minutes=idle_minutes,
             lookback_days=lookback_days,
+            min_sessions=min_sessions,
+            since=since_dt,
         )
 
     try:
@@ -800,6 +827,7 @@ async def handle_dream_action(
                 target=target,
                 idle_minutes=idle_minutes,
                 lookback_days=lookback_days,
+                since=since_dt,
                 repo_lessons=repo_lessons,
                 manager_session_id=manager_session_id,
             )
