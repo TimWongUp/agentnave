@@ -2,6 +2,7 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。
 
+- 调整派发说明位置后，原本藏在前缀后的 `/review src/main.py` 变成命令。Pi RPC 的 `prompt` 会先匹配扩展命令并展开模板，`Review $1` 只留下文件名，读写限制也随尾注丢失。检查同类宿主时要看最终文本解析入口，不能只断言序列化后的正文，也不要用可能被裁剪的空白挡命令。Pi 的任务帧使用可见来源行，普通正文原样传。适用范围为支持模板或命令分派的文本入口。（出处：本机 Pi 1.10.0 `rpc-mode.js`、`agent-session.js` 和 `expandPromptTemplate` 离线复现） [2026-12-19]
 - 测试用固定秒数的 `sleep` 让两个子进程“同时在跑”，机器慢时前一个可能在后一个开始写文件前就结束；不带 `gather` 的 `wait` 只要有已结束的任务就立刻返回，循环几次也看不到后来才出现的冲突，表现为 Linux CI 偶发失败、本机通过。避免方法：用标记文件让子进程互相等待，不靠秒数凑重叠；要测的就是“一个已结束、另一个还在跑”时，别改成 `gather=True` 等齐，那会丢掉这条路径的覆盖。怀疑是时序问题时，人为推迟后一个子进程即可稳定复现。适用范围：断言多个并行任务共同结果的测试。（出处：`test_wait_reports_parallel_worktree_conflict_and_saves_artifact_facts`） [2026-12-19]
 - 在 Claude Code 等 AI 宿主里跑 pytest，测试自己起的 Python 子进程会沿进程祖先认到外层宿主，把本该同属一个会话的请求判成别的会话；`tests/conftest.py` 的宿主隔离只管测试进程本身，CI 没有外层宿主所以通过。避免方法：子进程里直接建 `Conversations` 时显式传 `host=Host()`，启动整个服务时在环境里设 `AGENTNAVE_HOST`。适用范围：测试里会识别宿主的 Python 子进程。（出处：`test_native_resume_start_is_serialized_across_manager_processes` 在本机稳定失败） [2026-12-19]
 - Windows 上 `os.open(dir_path, os.O_RDONLY)` 不会像 POSIX 那样返回目录 fd 供 `os.fstat` 检查，也不报 `EISDIR`，而是直接抛 `PermissionError (EACCES)`；此外 Win32 打开 `symlink\..\file` 时会先按字面折叠 `..` 再解析符号链接（与 POSIX 先跟随链接再处理 `..` 相反），`ntpath.realpath` 也遵循该规则，仅在 Linux 上跑 PR CI 不会暴露这两类差异。避免方法：用 `os.open` 只读打开前先用 `os.lstat` 判断 `S_ISREG`（同时保留打开后的 `os.fstat` 防 TOCTOU），涉及符号链接加 `..` 的跨平台测试按 `sys.platform == "win32"` 分别断言并与真实 OS 读取结果比对。适用范围：Python 里用 `os.open` 校验本地文件以及涉及符号链接相对路径的测试。（出处：v1.22.0 Windows 发版校验失败） [2026-12-18]

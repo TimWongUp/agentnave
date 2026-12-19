@@ -26,7 +26,7 @@ from agentnave.bots import (
     resolve_bot_identifier,
     verify_bot_skills,
 )
-from agentnave.core import SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
+from agentnave.core import TASK_SEPARATOR
 from agentnave.decision_model import (
     Choice,
     ChoiceAnswer,
@@ -59,8 +59,8 @@ def _install_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
         "#!/usr/bin/env python3\n"
         "import json, os, sys, time\n"
         "prompt = sys.stdin.buffer.read().decode('utf-8')\n"
-        f"assert prompt.startswith({SUBAGENT_INSTRUCTIONS!r})\n"
-        f"head, task = prompt.split({TASK_SEPARATOR!r}, 1)\n"
+        f"assert {TASK_SEPARATOR!r} in prompt and not prompt.startswith({TASK_SEPARATOR!r})\n"
+        f"task, head = prompt.split({TASK_SEPARATOR!r}, 1)\n"
         "if 'SLEEP:' in task:\n"
         "    delay = float(task.split('SLEEP:', 1)[1].strip().split()[0])\n"
         "    time.sleep(delay)\n"

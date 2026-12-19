@@ -306,7 +306,7 @@ async def test_default_account_thread_starts_resumes_and_keeps_its_home(
     assert not resumed.is_error, resumed.content
     runs = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
     assert [run["home"] for run in runs] == [None, None]
-    assert "VIDEO_PERSONA" in runs[0]["prompt"].split(TASK_SEPARATOR, 1)[0]
+    assert "VIDEO_PERSONA" in runs[0]["prompt"].split(TASK_SEPARATOR, 1)[1]
     assert any("sess-default" in arg for arg in runs[1]["argv"])
 
     save_seat(provider="claude", account="c1", model="m1")

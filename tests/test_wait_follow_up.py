@@ -45,7 +45,7 @@ def fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         bin_dir,
         "claude",
         "import json, sys\n"
-        f"prompt = sys.stdin.read().split({TASK_SEPARATOR!r}, 1)[1]\n"
+        f"prompt = sys.stdin.read().split({TASK_SEPARATOR!r}, 1)[0]\n"
         "print(json.dumps({'type': 'result', 'result': 'boom' if prompt == 'FAIL' else 'ok', "
         "'session_id': 'sess-f' if prompt in ('FAIL', 'RESUME') else 'sess-' + prompt, "
         "'num_turns': 1, "

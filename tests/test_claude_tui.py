@@ -931,7 +931,9 @@ else:
     output("❯ \x1b[6n")
 read_until(b"\x1b[1;1R")
 pasted = read_until(b"\x1b[201~")
-assert b"\x1b[200~work\x1b[201~" in pasted
+expected = os.environ.get("FAKE_EXPECTED_PASTE", "work")
+assert b"\x1b[200~" + expected.encode() + b"\x1b[201~" in pasted
+assert not expected.strip().startswith("/")
 if case == "success":
     output("\x1b[2J\x1b[H" + rule + "\r\n❯ work\r\n" + rule + "\r\n? for shortcuts")
 else:
@@ -947,7 +949,7 @@ if case == "resume":
     # Simulate an Enter consumed while the paste was still being processed.
     read_until(b"\r")
 with path.open("a") as f:
-    f.write(json.dumps({"type": "user", "uuid": "u-1", "promptId": "p-1", "message": {"content": "work"}}) + "\n")
+    f.write(json.dumps({"type": "user", "uuid": "u-1", "promptId": "p-1", "message": {"content": expected}}) + "\n")
 if case == "failure":
     hook("StopFailure", error="authentication_failed")
 else:
@@ -971,11 +973,27 @@ time.sleep(12)
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX PTY runtime")
 @pytest.mark.parametrize(
-    "case", ["success", "resume", "failure", "trust", "imports", "channel_failure"]
+    "case",
+    [
+        "success",
+        "resume",
+        "failure",
+        "trust",
+        "imports",
+        "channel_failure",
+        "/clear",
+        "/compact",
+        "/tmp/src/main.py",
+    ],
 )
 def test_fake_claude_turn_through_the_standalone_helper(
     case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    prompt = "work"
+    if case.startswith("/"):
+        prompt = case + "\n\n---\nAgentNave · Worker\nRead-only."
+        case = "trust"
+        monkeypatch.setenv("FAKE_EXPECTED_PASTE", "[AgentNave]\n" + prompt)
     executable = tmp_path / "claude"
     executable.write_text(f"#!{sys.executable}\n" + FAKE_CLAUDE)
     executable.chmod(0o755)
@@ -995,7 +1013,7 @@ def test_fake_claude_turn_through_the_standalone_helper(
         transcript.write_text(json.dumps({"type": "system", "subtype": "turn_duration"}) + "\n")
     adapter = ClaudeAdapter()
     monkeypatch.setattr(adapter, "executable_path", lambda: str(executable))
-    command = adapter.prepare(InvocationRequest("claude", "work", tmp_path, session_id=sid))
+    command = adapter.prepare(InvocationRequest("claude", prompt, tmp_path, session_id=sid))
     process = subprocess.Popen(
         command.argv,
         stdin=subprocess.PIPE,

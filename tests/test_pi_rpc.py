@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from agentnave.adapters.pi import PiAdapter
-from agentnave.core import InvocationManager, SteerRejectedError
+from agentnave.core import TASK_SEPARATOR, InvocationManager, SteerRejectedError
 from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
 from agentnave.pi_rpc import Turn
 
@@ -208,6 +208,54 @@ async def test_turn_answers_dialogs_and_keeps_print_mode_parsing(
         assert result.output == "dialog:cancelled"
         assert result.session_id == "pi-session-1"
         assert manager.restart_safe() is True
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_rpc_slash_task_is_literal_on_first_and_resumed_turns(
+    fake_pi: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "rpc.jsonl"
+    monkeypatch.setenv("FAKE_PI_LOG", str(log))
+    manager = InvocationManager()
+    task = "/review src/main.py"
+    try:
+        for index, (text, read_only) in enumerate(
+            [
+                (task, True),
+                (task, True),
+                ("apply edits", False),
+                (task, False),
+                ("ordinary text", False),
+            ]
+        ):
+            request = InvocationRequest(
+                "pi",
+                text,
+                tmp_path,
+                session_id="pi-session-1" if index else None,
+                read_only=read_only,
+            )
+            invocation = manager.start(request)
+            result = await _finished(manager, invocation)
+            assert (
+                result.status is InvocationStatus.SUCCEEDED and result.session_id == "pi-session-1"
+            )
+            assert manager.request_of(invocation) == request
+        frames = [json.loads(line) for line in log.read_text().splitlines()]
+        first, resumed, changed, bare, plain = [
+            f["message"] for f in frames if f["type"] == "prompt"
+        ]
+        for message in (first, resumed):
+            assert not message.strip().startswith("/")
+            assert message.startswith("[AgentNave]\n" + task + TASK_SEPARATOR)
+            assert "read-only" in message.lower()
+        assert "leave files unchanged" in first and "No delegation" in first
+        assert "No delegation" not in resumed and "Still read-only" in resumed
+        assert changed.startswith("apply edits" + TASK_SEPARATOR)
+        assert bare == "[AgentNave]\n" + task
+        assert plain == "ordinary text"
     finally:
         await manager.shutdown()
 

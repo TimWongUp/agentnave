@@ -1,5 +1,7 @@
 # ADR-0114：Claude 与 agy 保持交互 TUI，boss 以用户身份驱动，结果靠宿主自己唤醒收取
 
+- [ADR-0043](0043-service-prompt-instructions.md) 修订了本文的「普通派发前缀和用户口吻」约定。
+
 - 状态：部分修订
 - [ADR-0141](0141-antigravity-runs-over-acp.md) 修订：第 1、4 节的 agy 员工派发和回合结束改用 ACP；第 3 节宿主收件仍按原判据。
 - 第 1 节派生覆盖范围、第 3 节「App 内」派生入口与 Codex 推送行、第 4 节派生条款由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉。

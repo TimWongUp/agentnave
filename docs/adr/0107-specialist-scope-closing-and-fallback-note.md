@@ -1,5 +1,7 @@
 # ADR-0107：固定档专项不再排除在小事边界外，收尾改为服务语义汇报，顺位回执自带说明
 
+- [ADR-0043](0043-service-prompt-instructions.md) 修订了本文的「共用收尾汇报句」约定。
+
 - 状态：部分修订
 - 日期：2026-11-21
 - 共用汇报句加入范围与按项收口，由 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 扩展。
