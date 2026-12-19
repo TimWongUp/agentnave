@@ -457,6 +457,28 @@ fn a_windows_shell_names_the_session_only_without_an_outer_window() {
 }
 
 #[test]
+fn a_process_that_took_over_an_exited_parents_number_is_not_an_ancestor() {
+    let terminal = |outer_since| {
+        let code = node(outer_since, r"C:\VS Code\Code.exe", &["Code.exe"]);
+        let mut shell = node(
+            1000,
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            &["powershell.exe"],
+        );
+        shell.parent = Some(9);
+        let mut cli = node(1500, r"C:\Users\me\.local\bin\claude.exe", &["claude"]);
+        cli.parent = Some(10);
+        let snapshot = Snapshot {
+            nodes: HashMap::from([(9, code), (10, shell), (20, cli)]),
+            hosts: HashMap::from([("claude", vec![20])]),
+        };
+        snapshot.old_copies("claude", 5000)[0].terminal
+    };
+    assert_eq!(terminal(500), Some("VS Code"));
+    assert_eq!(terminal(4000), Some("PowerShell"));
+}
+
+#[test]
 fn a_command_named_like_its_desktop_app_is_still_a_terminal_session() {
     for (host, exe, args) in [
         (

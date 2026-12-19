@@ -106,6 +106,14 @@ impl Snapshot {
             let Some(node) = self.nodes.get(&pid) else {
                 break;
             };
+            // Windows keeps the number of a parent that has exited; a later process that took it
+            // over started after its supposed child.
+            if chain
+                .last()
+                .is_some_and(|(_, child): &(u32, &Node)| node.since > child.since)
+            {
+                break;
+            }
             chain.push((pid, node));
             let Some(parent) = node.parent else {
                 break;
@@ -238,7 +246,7 @@ fn terminal_name(node: &Node) -> Option<&'static str> {
         "tmux" => Some("tmux"),
         "screen" => Some("screen"),
         "zellij" => Some("zellij"),
-        "windowsterminal" | "wt" => Some("Windows Terminal"),
+        "windowsterminal" => Some("Windows Terminal"),
         "t3 code" => Some("T3 Code"),
         "terminal" => Some("Terminal"),
         "iterm2" => Some("iTerm2"),
