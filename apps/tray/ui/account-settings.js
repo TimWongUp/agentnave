@@ -894,16 +894,6 @@
     if (!(S.cleanProviders || []).includes(provider)) return null;
     dropStale();
     const cleans = (S.clean || []).filter((account) => account.provider === provider);
-    const bySource = new Map();
-    for (const account of cleans) {
-      const key = account.shares || "";
-      bySource.set(key, (bySource.get(key) || 0) + 1);
-    }
-    const hasAmbiguity = [...bySource.values()].some((count) => count > 1);
-    const ambiguityNote = hasAmbiguity ? el("p", { className: "account-add-note account-clean-warn" }, L(
-      "同源存在多个独立环境，派发前需在工位中明确指定。",
-      "Multiple isolated environments share one origin account; specify one explicitly in a seat before dispatching.",
-    )) : null;
     const defaultRow = provider === PROVIDER ? null : el("div", { className: "s-row claude-accounts-row", dataset: { kind: "default" } },
       el("span", { className: "s-label" }, L("默认账号", "Default account")),
       el("div", { className: "accounts-group" }, labelRow(defaultAccount(provider))));
@@ -911,7 +901,6 @@
       el("span", { className: "s-label" }, L("独立运行环境", "Isolated environments")),
       el("div", { className: "accounts-group" },
         cleans.length ? el("div", { className: "accounts-list" }, ...cleans.map(renderAccountItem)) : null,
-        ambiguityNote,
         el("div", { className: "accounts-group-actions" }, renderAddAccountButton(provider))))];
   }
 

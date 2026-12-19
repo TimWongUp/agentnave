@@ -314,11 +314,6 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
             "bot",
             "prompt",
             "cwd",
-            "seat",
-            "provider",
-            "account",
-            "model",
-            "effort",
             "title",
             "session_id",
             "forward",
@@ -486,10 +481,10 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
 
 
 @pytest.mark.asyncio
-async def test_start_bot_requires_clean_account(
+async def test_start_bot_runs_on_a_named_account_that_is_not_clean(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _install_bot_fake_claude(tmp_path, monkeypatch)
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
     _, _, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch, clean_account=False)
     async with Client(mcp) as client:
         res = await client.call_tool(
@@ -498,11 +493,15 @@ async def test_start_bot_requires_clean_account(
                 "bot": "alpha",
                 "prompt": "check",
                 "cwd": str(work_dir),
+                "wait": True,
                 "manager_session_id": "boss-1",
             },
         )
-        assert res.is_error
-        assert "clean" in str(res.content).lower()
+        assert not res.is_error, res.content
+        started = _payload(res.structured_content)
+        assert started["account"] == "claude-clean"
+        assert "account_kind" not in started
+    assert trace_file.is_file()
 
 
 @pytest.mark.asyncio

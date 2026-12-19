@@ -42,6 +42,10 @@ from agentnave.t3_cache import InstanceAvailability, InstanceModels
 from agentnave.t3_recommend import T3RecommendTask, recommend_t3_seats
 from agentnave.t3_seats import T3SeatsFile
 
+# A specialist's own seat as bots.json holds it: on the default account, and on a clean one.
+OWN_SEAT: dict[str, Any] = {"provider": "claude", "model": "sonnet"}
+CLEAN_SEAT: dict[str, Any] = {**OWN_SEAT, "account": "claude-clean"}
+
 
 def _payload(value: object) -> dict[str, Any]:
     return cast(dict[str, Any], value)
@@ -116,11 +120,9 @@ class _FakeDecisionClient:
         chooser: Callable[[str, Choice], ChoiceAnswer | DecisionError],
         *,
         fail_all: DecisionError | None = None,
-        on_score_only: Callable[[], None] | None = None,
     ) -> None:
         self._chooser = chooser
         self._fail_all = fail_all
-        self._on_score_only = on_score_only
         self.requests: list[DecisionRequest] = []
 
     def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> dict[str, Any]:
@@ -128,8 +130,6 @@ class _FakeDecisionClient:
         self.requests.append(request)
         if self._fail_all is not None:
             raise self._fail_all
-        if self._on_score_only and list(request.questions) == ["difficulty"]:
-            self._on_score_only()
         result: dict[str, Any] = {}
         for key, question in request.questions.items():
             if isinstance(question, Score):
@@ -426,6 +426,7 @@ async def test_non_t3_discovery_recommend_and_start_agent_direct_specialist_flow
                 "name": "视频制作师",
                 "description": "负责宣传片剪辑与录屏脚本",
                 "skills": [{"root": str(lib_dir), "path": "video/edit/SKILL.md"}],
+                **CLEAN_SEAT,
             }
         ],
         seats=[
@@ -437,7 +438,7 @@ async def test_non_t3_discovery_recommend_and_start_agent_direct_specialist_flow
                 "access": "write",
                 "difficulty": "easy",
                 "provider": "claude",
-                "model": "sonnet",
+                "model": "opus",
             }
         ],
     )
@@ -465,14 +466,12 @@ async def test_non_t3_discovery_recommend_and_start_agent_direct_specialist_flow
     path.write_text(json.dumps({**json.loads(original), "auto_specialists": False}))
     host = Host(name="codex", source="env")
     ordinary = await recommend("宣传片", "read", host, frozenset())
-    named = await recommend("宣传片", "read", host, frozenset(), bot="video")
     assert ordinary.bot is None and ordinary.seat == "writer-easy"
-    assert named.bot == "video" and named.seat == "writer-easy"
     assert not fake_client.requests
     path.write_text(original)
 
     async with Client(mcp) as client:
-        # 1) recommend_seat recommends specialist+seat WITHOUT starting anything.
+        # 1) recommend_seat recommends the specialist on its own seat WITHOUT starting anything.
         rec_res = await client.call_tool(
             "recommend_seat",
             {"task": "给这个版本做一条宣传片", "access": "write"},
@@ -480,8 +479,8 @@ async def test_non_t3_discovery_recommend_and_start_agent_direct_specialist_flow
         assert not rec_res.is_error
         rec = _payload(rec_res.structured_content)
         assert rec["bot"] == "video"
-        assert rec["seat"] == "writer-easy"
-        assert rec["account"] == "claude-clean"
+        assert "seat" not in rec
+        assert (rec["account"], rec["model"]) == ("claude-clean", "sonnet")
         assert rec["account_kind"] == "clean"
         assert _read_traces(trace_file) == []  # nothing started!
 
@@ -500,7 +499,8 @@ async def test_non_t3_discovery_recommend_and_start_agent_direct_specialist_flow
         assert started["bot"] == "video"
         assert started["account"] == "claude-clean"
         assert started["account_kind"] == "clean"
-        assert started["seat"] == "writer-easy"
+        assert "seat" not in started
+        assert started["model"] == "sonnet"
         assert started.get("reason") != "native_seat"
         assert started["recommendation"]["bot"] == "video"
 
@@ -546,12 +546,23 @@ async def test_non_t3_discovery_recommend_and_start_agent_direct_specialist_flow
 
         # 5) History import (tray private client) is NOT blocked by missing skills!
         monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
-        import_res = await client.call_tool(
+        borrowed = await client.call_tool(
             "bot_memory_action",
             {
                 "action": "start_import",
                 "bot": "video",
                 "seat": "writer-easy",
+                "raw_text": "历史剪辑记录",
+                "manager_session_id": "tray-import-1",
+            },
+        )
+        assert borrowed.is_error
+        assert "固定工位" in str(borrowed.content)
+        import_res = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "start_import",
+                "bot": "video",
                 "raw_text": "历史剪辑记录：导出用 60fps。",
                 "wait": True,
                 "manager_session_id": "tray-import-1",
@@ -586,18 +597,7 @@ async def test_queued_continuation_reverifies_skills_and_blocks_when_missing(
                 "name": "测试专家",
                 "description": "自动化测试",
                 "skills": [{"root": str(lib_dir), "path": "qa/SKILL.md"}],
-            }
-        ],
-        seats=[
-            {
-                "id": "read-seat",
-                "kind": "custom",
-                "role": "代码侦察",
-                "description": "只读分析",
-                "access": "read",
-                "difficulty": "easy",
-                "provider": "claude",
-                "model": "sonnet",
+                **OWN_SEAT,
             }
         ],
     )
@@ -607,7 +607,6 @@ async def test_queued_continuation_reverifies_skills_and_blocks_when_missing(
             "start_bot",
             {
                 "bot": "qa",
-                "seat": "read-seat",
                 "prompt": "SLEEP:0.4 检查测试",
                 "cwd": str(work_dir),
                 "access": "read",
@@ -644,6 +643,57 @@ async def test_queued_continuation_reverifies_skills_and_blocks_when_missing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kept_as_fallback", [False, True])
+async def test_queued_continuation_follows_the_seat_the_specialist_has_now(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kept_as_fallback: bool
+) -> None:
+    trace_file = _install_fake_claude(tmp_path, monkeypatch)
+    bot = {"id": "qa", "name": "测试专家", "description": "自动化测试", **OWN_SEAT}
+    data_dir, work_dir = _setup_data_env(
+        tmp_path, monkeypatch, host=Host(name="codex", source="env"), bots=[bot]
+    )
+    boss = {"manager_session_id": "boss-q-2"}
+    async with Client(mcp) as client:
+        started = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "qa",
+                "prompt": "SLEEP:0.4 检查测试",
+                "cwd": str(work_dir),
+                "wait": False,
+                **boss,
+            },
+        )
+        assert not started.is_error
+        inv_id = _payload(started.structured_content)["invocation_id"]
+        queued = await client.call_tool(
+            "send_to_agent",
+            {"invocation_id": inv_id, "message": "再检查边界用例", "mode": "queue", **boss},
+        )
+        assert not queued.is_error
+
+        # The user moves the specialist to another account before the first turn settles.
+        moved = {**bot, **CLEAN_SEAT, **({"fallbacks": [OWN_SEAT]} if kept_as_fallback else {})}
+        bots_file = data_dir / "bots.json"
+        document = json.loads(bots_file.read_text(encoding="utf-8"))
+        bots_file.write_text(json.dumps({**document, "bots": [moved]}), encoding="utf-8")
+
+        first = await client.call_tool("wait", {"ids": [inv_id], "wait_seconds": 270, **boss})
+        assert not first.is_error
+        update = cast(list[dict[str, Any]], _payload(first.structured_content)["updates"])[0]
+        assert update["status"] == "succeeded"
+        if kept_as_fallback:
+            assert not update.get("voided_queue")
+            next_id = update["queued_continuation"]["next_invocation_id"]
+            second = await client.call_tool("wait", {"ids": [next_id], "wait_seconds": 270, **boss})
+            assert not second.is_error
+        else:
+            assert "not in the seat of specialist 'qa' now" in json.dumps(update["voided_queue"])
+    traces = _read_traces(trace_file)
+    assert [trace["config_dir"] for trace in traces] == [None] * (2 if kept_as_fallback else 1)
+
+
+@pytest.mark.asyncio
 async def test_non_t3_blocked_specialist_decision_failure_and_mixed_batch_isolation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -665,13 +715,22 @@ async def test_non_t3_blocked_specialist_decision_failure_and_mixed_batch_isolat
     subprocess.run(["git", "add", "."], cwd=work_dir, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=work_dir, check=True, capture_output=True)
 
-    # 1) Blocked specialist (no clean account configured) still appears in decision pool;
+    # 1) Blocked specialist (the clean account of its seat was removed) still appears in decision pool;
     #    picking it reports blocked (no_candidates), NEVER falls back to normal seat!
     _setup_data_env(
         tmp_path,
         monkeypatch,
         host=Host(name="codex", source="env"),
-        bots=[{"id": "video", "name": "视频制作师", "description": "做宣传片"}],
+        bots=[
+            {
+                "id": "video",
+                "name": "视频制作师",
+                "description": "做宣传片",
+                "provider": "claude",
+                "account": "claude-clean",
+                "model": "sonnet",
+            }
+        ],
         seats=[
             {
                 "id": "writer-easy",
@@ -684,7 +743,7 @@ async def test_non_t3_blocked_specialist_decision_failure_and_mixed_batch_isolat
                 "model": "sonnet",
             }
         ],
-        accounts=[],  # no clean account -> specialist blocked, normal seat still usable!
+        accounts=[],  # its seat is broken -> specialist blocked, normal seat still usable!
     )
 
     blocked_client = _FakeDecisionClient(
@@ -721,7 +780,7 @@ async def test_non_t3_blocked_specialist_decision_failure_and_mixed_batch_isolat
         tmp_path,
         monkeypatch,
         host=Host(name="codex", source="env"),
-        bots=[{"id": "video", "name": "视频制作师", "description": "做宣传片"}],
+        bots=[{"id": "video", "name": "视频制作师", "description": "做宣传片", **CLEAN_SEAT}],
         seats=[
             {
                 "id": "writer-easy",
@@ -731,6 +790,7 @@ async def test_non_t3_blocked_specialist_decision_failure_and_mixed_batch_isolat
                 "access": "write",
                 "difficulty": "easy",
                 "provider": "claude",
+                "account": "claude-clean",
                 "model": "sonnet",
             }
         ],
@@ -745,7 +805,6 @@ async def test_non_t3_blocked_specialist_decision_failure_and_mixed_batch_isolat
                         "prompt": "写脚本",
                         "access": "write",
                         "bot": "视频制作师",
-                        "seat": "writer-easy",
                     },
                 ],
                 "cwd": str(work_dir),
@@ -894,9 +953,11 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("t3_main_parent")
+@pytest.mark.parametrize("account", ["claude-clean", None])
 async def test_t3_mixed_batch_same_host_exemption_and_start_bot_reverification(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    account: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    named = {"account": account} if account is not None else {}
     trace_file = _install_fake_claude(tmp_path, monkeypatch)
     # T3 main thread on host="claude" (same-CLI exemption allows claude clean seat!).
     monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-1")
@@ -906,18 +967,8 @@ async def test_t3_mixed_batch_same_host_exemption_and_start_bot_reverification(
         tmp_path,
         monkeypatch,
         host=Host(name="claude", source="env"),
-        bots=[{"id": "video", "name": "视频制作师", "description": "做宣传片"}],
-        seats=[
-            {
-                "id": "agn-writer",
-                "kind": "custom",
-                "role": "本机实现",
-                "description": "本机 Claude 干净环境",
-                "access": "write",
-                "difficulty": "easy",
-                "provider": "claude",
-                "model": "sonnet",
-            }
+        bots=[
+            {"id": "video", "name": "视频制作师", "description": "做宣传片", **OWN_SEAT, **named}
         ],
         orchestration_preset="decision",
     )
@@ -972,14 +1023,17 @@ async def test_t3_mixed_batch_same_host_exemption_and_start_bot_reverification(
         assert "candidates" not in results[1]
         assert "clientRequestId" not in results[1]
         sb = _payload(results[1]["start_bot"])
-        assert sb == {
-            "bot": "video",
-            "seat": "agn-writer",
-            "provider": "claude",
-            "account": "claude-clean",
-            "model": "sonnet",
-            "access": "write",
-        }
+        assert sb == {"bot": "video", "access": "write"}
+        borrowed = await client.call_tool(
+            "recommend_seat",
+            {
+                "tasks": [
+                    {"task": "宣传片", "access": "write", "bot": "video", "seat": "worker-easy"}
+                ]
+            },
+        )
+        assert borrowed.is_error
+        assert "bot cannot be combined with seat" in str(borrowed.content)
 
         # 2) Pass start_bot args verbatim -> server re-verifies and launches cleanly!
         launch_res = await client.call_tool(
@@ -995,23 +1049,19 @@ async def test_t3_mixed_batch_same_host_exemption_and_start_bot_reverification(
         assert not launch_res.is_error
         launched = _payload(launch_res.structured_content)
         assert launched["bot"] == "video"
-        assert launched["account"] == "claude-clean"
-        assert launched["seat"] == "agn-writer"
+        assert launched.get("account") == account
+        assert launched.get("account_kind") == ("clean" if account else None)
+        assert "seat" not in launched
         assert len(_read_traces(trace_file)) == 1
 
-        # 3) Tampered / stale pinned candidate is REJECTED by start_bot (no re-rolling, no trust!).
-        tampered_res = await client.call_tool(
-            "start_bot",
-            {
-                **sb,
-                "model": "opus",  # not configured on agn-writer!
-                "prompt": "制作版本宣传片",
-                "cwd": str(work_dir),
-                "manager_session_id": "t3-boss-1",
-            },
-        )
-        assert tampered_res.is_error
-        assert "no longer valid" in str(tampered_res.content)
+        # 3) Nothing about the seat can be passed in: the specialist's own one is all it runs on.
+        for extra in ({"seat": "worker-easy"}, {"provider": "claude"}, {"model": "opus"}):
+            refused = await client.call_tool(
+                "start_bot",
+                {**sb, **extra, "prompt": "制作版本宣传片", "cwd": str(work_dir)},
+            )
+            assert refused.is_error
+            assert next(iter(extra)) in str(refused.content)
         assert len(_read_traces(trace_file)) == 1
 
     # 4) T3 child thread hard refuses both recommend_seat and start_bot!
@@ -1075,39 +1125,18 @@ async def test_effort_omitted_when_unset_and_passed_when_configured_in_argv(
         tmp_path,
         monkeypatch,
         host=Host(name="codex", source="env"),
-        bots=[{"id": "video", "name": "视频制作师", "description": "做宣传片"}],
-        seats=[
-            {
-                "id": "w-no-effort",
-                "kind": "custom",
-                "role": "通用实现",
-                "description": "不填 effort",
-                "access": "write",
-                "difficulty": "easy",
-                "provider": "claude",
-                "model": "sonnet",
-            },
-            {
-                "id": "w-high-effort",
-                "kind": "custom",
-                "role": "通用实现",
-                "description": "显式 high effort",
-                "access": "write",
-                "difficulty": "hard",
-                "provider": "claude",
-                "model": "sonnet",
-                "effort": "high",
-            },
+        bots=[
+            {"id": "video", "name": "视频制作师", "description": "做宣传片", **OWN_SEAT},
+            {"id": "cutter", "name": "精修师", "description": "精修", **OWN_SEAT, "effort": "high"},
         ],
     )
 
     async with Client(mcp) as client:
-        # 1) start_bot(bot, seat="w-no-effort") -> no --effort flag in argv.
+        # 1) start_bot on a seat without effort -> no --effort flag in argv.
         r1 = await client.call_tool(
             "start_bot",
             {
                 "bot": "video",
-                "seat": "w-no-effort",
                 "prompt": "首次剪辑",
                 "cwd": str(work_dir),
                 "access": "write",
@@ -1133,17 +1162,12 @@ async def test_effort_omitted_when_unset_and_passed_when_configured_in_argv(
         )
         assert not r2.is_error
 
-        # 3) start_agent(bot + seat="w-no-effort") -> no --effort flag in argv.
+        # 3) start_agent(bot) -> no --effort flag in argv.
         r3 = await client.call_tool(
             "start_agent",
             {
                 "tasks": [
-                    {
-                        "prompt": "点名写脚本",
-                        "access": "write",
-                        "bot": "video",
-                        "seat": "w-no-effort",
-                    }
+                    {"prompt": "点名写脚本", "access": "write", "bot": "video"},
                 ],
                 "cwd": str(work_dir),
                 "wait": True,
@@ -1156,8 +1180,7 @@ async def test_effort_omitted_when_unset_and_passed_when_configured_in_argv(
         r4 = await client.call_tool(
             "start_bot",
             {
-                "bot": "video",
-                "seat": "w-high-effort",
+                "bot": "cutter",
                 "prompt": "精修剪辑",
                 "cwd": str(work_dir),
                 "access": "write",
@@ -1188,35 +1211,13 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_task_access(
         monkeypatch,
         host=Host(name="codex", source="env"),
         bots=[
-            {"id": "video", "name": "视频制作师", "description": "做宣传片"},
+            {"id": "video", "name": "视频制作师", "description": "做宣传片", **OWN_SEAT},
             {
                 "id": "legacy",
                 "name": "旧版专员",
-                "description": "保留旧绑定",
+                "description": "独立环境",
                 "provider": "claude",
                 "account": "claude-clean",
-                "model": "sonnet",
-            },
-        ],
-        seats=[
-            {
-                "id": "r-only",
-                "kind": "custom",
-                "role": "只读侦察",
-                "description": "只读分析",
-                "access": "read",
-                "difficulty": "easy",
-                "provider": "claude",
-                "model": "sonnet",
-            },
-            {
-                "id": "w-seat",
-                "kind": "custom",
-                "role": "可写实现",
-                "description": "写代码",
-                "access": "write",
-                "difficulty": "easy",
-                "provider": "claude",
                 "model": "sonnet",
             },
         ],
@@ -1248,7 +1249,6 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_task_access(
             "start_bot",
             {
                 "bot": "video",
-                "seat": "w-seat",
                 "prompt": "只开会档不能绕过",
                 "cwd": str(work_dir),
                 "access": "write",
@@ -1268,8 +1268,7 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_task_access(
         assert not history_ok.is_error
 
         # 2) Switch to off mode (normal auto-dispatch simply off, NOT meetings-only):
-        #    start_bot is published WITHOUT enum and allows direct naming by unique display name,
-        #    including write tasks on a seat with a legacy read hint.
+        #    start_bot is published WITHOUT enum and allows direct naming by ID or unique name.
         (data_dir / "orchestration.json").write_text(
             json.dumps({"version": 1, "preset": "off"}), encoding="utf-8"
         )
@@ -1282,7 +1281,6 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_task_access(
             "start_bot",
             {
                 "bot": "video",
-                "seat": "r-only",
                 "prompt": "指定写入",
                 "wait": True,
                 "cwd": str(work_dir),
@@ -1292,12 +1290,10 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_task_access(
         )
         assert not named_write.is_error, named_write.content
 
-        # Direct start_bot on a writable seat in off mode succeeds (and accepts unique display name).
         direct_ok = await client.call_tool(
             "start_bot",
             {
                 "bot": "视频制作师",
-                "seat": "w-seat",
                 "prompt": "直接点名剪辑",
                 "cwd": str(work_dir),
                 "access": "write",
@@ -1308,8 +1304,8 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_task_access(
         assert not direct_ok.is_error
         assert len(_read_traces(trace_file)) == 2
 
-        # 3) Hard dispatch ban in members.json (modes.task = {}) blocks BOTH explicit seat
-        #    AND legacy-bound start_bot!
+        # 3) Hard dispatch ban in members.json (modes.task = {}) blocks every specialist,
+        #    on the default account and on a clean one!
         (data_dir / "members.json").write_text(
             json.dumps({"version": 1, "clis": {}, "modes": {"task": {}}}), encoding="utf-8"
         )
@@ -1317,7 +1313,6 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_task_access(
             "start_bot",
             {
                 "bot": "video",
-                "seat": "w-seat",
                 "prompt": "被禁派发",
                 "cwd": str(work_dir),
                 "access": "write",
@@ -1331,7 +1326,7 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_task_access(
             "start_bot",
             {
                 "bot": "legacy",
-                "prompt": "旧绑定也不能绕过硬禁止",
+                "prompt": "独立环境也不能绕过硬禁止",
                 "cwd": str(work_dir),
                 "access": "read",
                 "manager_session_id": "boss-m-2",
@@ -1374,16 +1369,15 @@ async def test_tool_descriptions_reflect_specialist_fields(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("t3_main_parent")
-async def test_review_fixes_batch_legacy_same_host_skip_and_t3_image_exemption(
+async def test_batch_names_a_specialist_like_a_single_start_and_same_host_skip_applies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Cover review findings: batch legacy bot parity, non-T3 legacy skip, and T3 image exemption."""
-    from agentnave.bot_seats import evaluate_legacy_binding
+    """Cover review findings: batch parity with a single start, and the non-T3 same-host skip."""
+    from agentnave.bot_seats import resolve_bot_target
 
     trace_file = _install_fake_claude(tmp_path, monkeypatch)
 
-    # 1) Decision-mode batch with legacy-bound bot omitting seat & access succeeds (matches single).
+    # 1) Decision-mode batch naming a bot without access succeeds (matches single).
     data_dir, work_dir = _setup_data_env(
         tmp_path,
         monkeypatch,
@@ -1392,7 +1386,7 @@ async def test_review_fixes_batch_legacy_same_host_skip_and_t3_image_exemption(
             {
                 "id": "legacy",
                 "name": "旧版专员",
-                "description": "保留旧绑定",
+                "description": "独立环境",
                 "provider": "claude",
                 "account": "claude-clean",
                 "model": "sonnet",
@@ -1418,7 +1412,7 @@ async def test_review_fixes_batch_legacy_same_host_skip_and_t3_image_exemption(
             {
                 "tasks": [
                     {"prompt": "任务A", "seat": "w-seat", "access": "read"},
-                    {"prompt": "任务B", "bot": "legacy"},  # omits seat & access!
+                    {"prompt": "任务B", "bot": "legacy"},  # omits access!
                 ],
                 "cwd": str(work_dir),
                 "wait": True,
@@ -1432,92 +1426,26 @@ async def test_review_fixes_batch_legacy_same_host_skip_and_t3_image_exemption(
         assert results[1]["account"] == "claude-clean"
         assert len(_read_traces(trace_file)) == 2
 
-    # 2) Non-T3 host_cli_mode == "skip" blocks a same-host legacy-bound bot.
+    # 2) Non-T3 host_cli_mode == "skip" blocks a bot whose seat is the host's own CLI.
     (data_dir / "orchestration.json").write_text(
         json.dumps({"version": 1, "preset": "decision", "host_cli": {"claude": "skip"}}),
         encoding="utf-8",
     )
     legacy_cfg = bots_mod.find_bot("legacy", data_dir)
-    target, reason = evaluate_legacy_binding(
-        legacy_cfg, Host(name="claude", source="env"), frozenset(), root=data_dir
-    )
-    assert target is None
-    assert reason is not None and "host's own CLI" in reason
-
-    # 3) T3 main thread exempts a same-host local image seat for specialist recommendation & start_bot.
-    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-img")
-    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "t3-code")
-    t3.reset_t3_mode_cache()
-    _setup_data_env(
-        tmp_path,
-        monkeypatch,
-        host=Host(name="claude", source="env"),
-        bots=[{"id": "artist", "name": "插画师", "description": "生成宣传插画"}],
-        seats=[
-            {
-                "id": "image-generator",
-                "kind": "image",
-                "role": "插画",
-                "description": "生图",
-                "access": "write",
-                "provider": "claude",
-                "model": "sonnet",
-            }
-        ],
-        orchestration_preset="decision",
-    )
-    (data_dir / "t3-seats.json").write_text(_sample_t3_doc().model_dump_json(), encoding="utf-8")
-
-    def _img_probe(_inst: str, _model: str) -> InstanceAvailability:
-        return InstanceAvailability(available=True)
-
-    def _img_probe_factory() -> Callable[[str, str], InstanceAvailability]:
-        return _img_probe
-
-    monkeypatch.setattr("agentnave.t3_recommend.probe_for", _img_probe_factory)
-
-    async with Client(mcp) as client:
-        t3_img_rec = await client.call_tool(
-            "recommend_seat",
-            {
-                "tasks": [
-                    {
-                        "task": "画一张封面图",
-                        "access": "write",
-                        "bot": "artist",
-                        "seat": "image-generator",
-                    }
-                ]
-            },
+    with pytest.raises(ValueError, match="host's own CLI"):
+        resolve_bot_target(
+            legacy_cfg, Host(name="claude", source="env"), frozenset(), root=data_dir
         )
-        assert not t3_img_rec.is_error
-        img_item = _payload(t3_img_rec.structured_content)["results"][0]
-        assert img_item["status"] == "selected"
-        assert img_item["start_bot"]["seat"] == "image-generator"
-        assert img_item["start_bot"]["provider"] == "claude"
-
-        img_start = await client.call_tool(
-            "start_bot",
-            {
-                **img_item["start_bot"],
-                "prompt": "画一张封面图",
-                "cwd": str(work_dir),
-                "wait": True,
-                "manager_session_id": "t3-img-boss",
-            },
-        )
-        assert not img_start.is_error
-        assert _payload(img_start.structured_content)["seat"] == "image-generator"
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("t3_main_parent")
-async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exemptions(
+async def test_direct_execution_enforces_same_host_skip_and_keeps_exemptions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Direct start_bot and start_agent (single & batch) must share legacy same-host skip &
+    """Direct start_bot and start_agent (single & batch) must share the same-host skip &
     platform checks while keeping cross-origin accounts, T3 main exemption, and tray import."""
-    from agentnave.bot_seats import resolve_bot_execution_target
+    from agentnave.bot_seats import resolve_bot_target
 
     trace_file = _install_fake_claude(tmp_path, monkeypatch)
     clean_same = tmp_path / "clean-same"
@@ -1534,7 +1462,7 @@ async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exempti
         bots=[
             {
                 "id": "legacy-same",
-                "name": "同源旧绑定",
+                "name": "同源员工",
                 "description": "共享默认 Claude 原账号",
                 "provider": "claude",
                 "account": "claude-same",
@@ -1542,7 +1470,7 @@ async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exempti
             },
             {
                 "id": "legacy-other",
-                "name": "跨源旧绑定",
+                "name": "跨源员工",
                 "description": "共享另一原账号 acct-b",
                 "provider": "claude",
                 "account": "claude-other",
@@ -1550,25 +1478,12 @@ async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exempti
             },
             {
                 "id": "legacy-agy",
-                "name": "Agy旧绑定",
+                "name": "Agy 员工",
                 "description": "Windows 平台受限验证",
                 "provider": "antigravity",
                 "account": "agy-clean",
                 "model": "gemini-3-pro",
             },
-        ],
-        seats=[
-            {
-                "id": "w-other",
-                "kind": "custom",
-                "role": "通用实现",
-                "description": "跨原账号 Claude 席位",
-                "access": "write",
-                "difficulty": "easy",
-                "provider": "claude",
-                "account": "claude-other",
-                "model": "sonnet",
-            }
         ],
         orchestration_preset="decision",
         accounts=[
@@ -1615,7 +1530,7 @@ async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exempti
     monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
 
     async with Client(mcp) as client:
-        # 1) Negative: non-T3 host_cli[claude]="skip" blocks same-origin legacy bot on
+        # 1) Negative: non-T3 host_cli[claude]="skip" blocks same-origin bot on
         #    start_bot, start_agent single, and start_agent batch alike (0 launches).
         sb_skip = await client.call_tool(
             "start_bot",
@@ -1645,8 +1560,8 @@ async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exempti
             "start_agent",
             {
                 "tasks": [
-                    {"prompt": "跨源旧绑定应放行", "bot": "legacy-other"},
-                    {"prompt": "同源旧绑定批内也应拦下", "bot": "legacy-same"},
+                    {"prompt": "跨源员工应放行", "bot": "legacy-other"},
+                    {"prompt": "同源员工批内也应拦下", "bot": "legacy-same"},
                 ],
                 "cwd": str(work_dir),
                 "wait": True,
@@ -1670,7 +1585,7 @@ async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exempti
         assert not w_batch.is_error
         assert len(_read_traces(trace_file)) == 1
 
-        # 2) Allow: cross-origin legacy bot via start_bot succeeds under host_cli[claude]="skip".
+        # 2) Allow: cross-origin bot via start_bot succeeds under host_cli[claude]="skip".
         sb_other_ok = await client.call_tool(
             "start_bot",
             {
@@ -1685,7 +1600,7 @@ async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exempti
         assert _payload(sb_other_ok.structured_content)["account"] == "claude-other"
         assert len(_read_traces(trace_file)) == 2
 
-        # 3) Allow: tray private import of same-origin legacy bot still succeeds under skip.
+        # 3) Allow: tray private import of same-origin bot still succeeds under skip.
         monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
         import_ok = await client.call_tool(
             "bot_memory_action",
@@ -1701,7 +1616,7 @@ async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exempti
         assert len(_read_traces(trace_file)) == 3
         monkeypatch.delenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", raising=False)
 
-    # 4) Allow: T3 main thread exempts same-origin legacy bot even under host_cli[claude]="skip".
+    # 4) Allow: T3 main thread exempts same-origin bot even under host_cli[claude]="skip".
     (data_dir / "t3-seats.json").write_text(_sample_t3_doc().model_dump_json(), encoding="utf-8")
     monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-legacy-exempt")
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "t3-code")
@@ -1721,49 +1636,30 @@ async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exempti
         assert _payload(t3_ok.structured_content)["account"] == "claude-same"
         assert len(_read_traces(trace_file)) == 4
 
-    # 5) Platform guard: Windows rejects Antigravity clean legacy binding on direct execution.
+    # 5) Platform guard: Windows rejects an Antigravity clean account on direct execution.
     agy_bot = bots_mod.find_bot("legacy-agy", data_dir)
     monkeypatch.setattr(sys, "platform", "win32")
     with pytest.raises(ValueError, match="Antigravity clean accounts are unsupported on Windows"):
-        resolve_bot_execution_target(
-            agy_bot,
-            seat=None,
-            host=Host(name="codex", source="env"),
-            excluded=frozenset(),
-            root=data_dir,
-        )
+        resolve_bot_target(agy_bot, Host(name="codex", source="env"), frozenset(), root=data_dir)
 
 
 # ---------------------------------------------------------------------------
-# 8. First-round review regressions: D2 resume seat-access recheck,
-#    S1/S-2 local seat discovery dedup, D-1 auto-match field conflicts,
-#    and D-2 batch same-seat fallback without re-rolling.
+# 8. First-round review regressions: D2 resume access, D-1 auto-match field conflicts,
+#    and D-2 fallback within the specialist's own seat without asking the model again.
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_resume_uses_task_access_when_seat_omitted(
+async def test_resume_uses_the_access_of_the_new_task(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Legacy read hints do not prevent a follow-up from implementing."""
+    """A thread started read-only can continue into an authorized implementation."""
     trace_file = _install_fake_claude(tmp_path, monkeypatch)
     _data_dir, work_dir = _setup_data_env(
         tmp_path,
         monkeypatch,
         host=Host(name="codex", source="env"),
-        bots=[{"id": "reader", "name": "只读专家", "description": "排查代码"}],
-        seats=[
-            {
-                "id": "r-seat",
-                "kind": "custom",
-                "role": "只读排查",
-                "description": "只读分析",
-                "access": "read",
-                "difficulty": "easy",
-                "provider": "claude",
-                "model": "sonnet",
-            }
-        ],
+        bots=[{"id": "reader", "name": "排查专家", "description": "排查代码", **OWN_SEAT}],
         orchestration_preset="decision",
     )
 
@@ -1772,7 +1668,6 @@ async def test_resume_uses_task_access_when_seat_omitted(
             "start_bot",
             {
                 "bot": "reader",
-                "seat": "r-seat",
                 "prompt": "首轮只读分析",
                 "cwd": str(work_dir),
                 "access": "read",
@@ -1802,7 +1697,7 @@ async def test_resume_uses_task_access_when_seat_omitted(
         assert not escalated.is_error, escalated.content
         assert len(_read_traces(trace_file)) == 2
 
-        # Positive: omitting seat with access="read" still resumes cleanly.
+        # Positive: access="read" still resumes cleanly.
         resumed_ok = await client.call_tool(
             "start_bot",
             {
@@ -1819,96 +1714,6 @@ async def test_resume_uses_task_access_when_seat_omitted(
 
 
 @pytest.mark.asyncio
-async def test_local_seat_discovery_uses_shared_catalog_in_file_order(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """S1/S-2: off/T3 local seat discovery includes enabled groups and custom cards."""
-    from agentnave.bot_seats import list_specialist_local_seats
-
-    _install_fake_claude(tmp_path, monkeypatch)
-    host = Host(name="codex", source="env")
-    data_dir, work_dir = _setup_data_env(
-        tmp_path,
-        monkeypatch,
-        host=host,
-        bots=[{"id": "coder", "name": "实现专家", "description": "写代码"}],
-        seats=[
-            {
-                "id": "r-only",
-                "kind": "custom",
-                "role": "只读席位",
-                "description": "只读",
-                "access": "read",
-                "difficulty": "easy",
-                "provider": "claude",
-                "model": "sonnet",
-            }
-        ],
-        orchestration_preset="off",
-    )
-    worker = {
-        "id": "worker-easy",
-        "kind": "worker",
-        "role": "通用执行",
-        "description": "写代码",
-        "access": "write",
-        "difficulty": "easy",
-        "provider": "claude",
-        "model": "sonnet",
-    }
-    catalog = json.loads((data_dir / "seats.json").read_text())
-    catalog["seats"].append(worker)
-    (data_dir / "seats.json").write_text(json.dumps(catalog))
-    usable, _unusable = list_specialist_local_seats(
-        host, frozenset(), access="write", root=data_dir
-    )
-    assert [opt.seat_id for opt in usable] == ["r-only", "worker-easy"]
-
-    # Matches actual start_bot execution on worker-easy.
-    async with Client(mcp) as client:
-        ok = await client.call_tool(
-            "start_bot",
-            {
-                "bot": "coder",
-                "seat": "worker-easy",
-                "prompt": "修改代码",
-                "cwd": str(work_dir),
-                "access": "write",
-                "wait": True,
-                "manager_session_id": "boss-s1",
-            },
-        )
-        assert not ok.is_error, ok.content
-
-    # 2) Discovery follows card order.
-    (data_dir / "seats.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "seats": [
-                    {
-                        "id": "custom-w",
-                        "kind": "custom",
-                        "role": "自定义可写",
-                        "description": "自定义可写席位",
-                        "access": "write",
-                        "difficulty": "easy",
-                        "provider": "claude",
-                        "model": "sonnet",
-                    },
-                    worker,
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    usable_merged, _unusable_merged = list_specialist_local_seats(
-        host, frozenset(), access="write", root=data_dir
-    )
-    assert [opt.seat_id for opt in usable_merged] == ["custom-w", "worker-easy"]
-
-
-@pytest.mark.asyncio
 async def test_auto_matched_specialist_rejects_unhonorable_explicit_fields(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1918,7 +1723,7 @@ async def test_auto_matched_specialist_rejects_unhonorable_explicit_fields(
         tmp_path,
         monkeypatch,
         host=Host(name="codex", source="env"),
-        bots=[{"id": "video", "name": "视频专家", "description": "剪辑视频"}],
+        bots=[{"id": "video", "name": "视频专家", "description": "剪辑视频", **OWN_SEAT}],
         seats=[
             {
                 "id": "w-seat",
@@ -2000,7 +1805,7 @@ async def test_auto_matched_specialist_rejects_unhonorable_explicit_fields(
 async def test_batch_auto_matched_specialist_falls_back_on_same_seat_without_reroll(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """D-2: batch auto-matched items on same seat fall back when concurrency fills; pinned start_bot still fails."""
+    """D-2: batch items matched to one specialist take its seat's candidates in order as they fill."""
     _install_fake_claude(tmp_path, monkeypatch)
 
     orig_1 = tmp_path / "orig-1"
@@ -2014,21 +1819,15 @@ async def test_batch_auto_matched_specialist_falls_back_on_same_seat_without_rer
         tmp_path,
         monkeypatch,
         host=Host(name="codex", source="env"),
-        bots=[{"id": "video", "name": "视频专家", "description": "剪辑视频"}],
-        seats=[
+        bots=[
             {
-                "id": "w-seat",
-                "kind": "custom",
-                "role": "只读排查",
-                "description": "排查分析",
-                "access": "read",
-                "difficulty": "easy",
+                "id": "video",
+                "name": "视频专家",
+                "description": "剪辑视频",
                 "provider": "claude",
-                "account": "orig-1",
+                "account": "clean-1",
                 "model": "sonnet",
-                "fallbacks": [
-                    {"provider": "claude", "account": "orig-2", "model": "sonnet"},
-                ],
+                "fallbacks": [{"provider": "claude", "account": "clean-2", "model": "sonnet"}],
             }
         ],
         orchestration_preset="decision",
@@ -2099,23 +1898,19 @@ async def test_batch_auto_matched_specialist_falls_back_on_same_seat_without_rer
         assert results[1].get("invocation_id") and results[1]["account"] == "clean-2"
         assert results[1].get("seat_fallback") is not None
 
-        # Negative: direct start_bot with pinned primary candidate still fails when clean-1 is full.
-        pinned_fail = await client.call_tool(
+        # Both candidates are running: naming it says why instead of borrowing another seat.
+        full = await client.call_tool(
             "start_bot",
             {
                 "bot": "video",
-                "seat": "w-seat",
-                "provider": "claude",
-                "account": "clean-1",
-                "model": "sonnet",
-                "prompt": "固定主候选不可静默切换",
+                "prompt": "两个候选都满了",
                 "cwd": str(work_dir),
                 "access": "read",
-                "manager_session_id": "boss-d2-pinned",
+                "manager_session_id": "boss-d2-full",
             },
         )
-        assert pinned_fail.is_error
-        assert "currently unavailable" in str(pinned_fail.content)
+        assert full.is_error
+        assert "has no usable candidate" in str(full.content)
 
         waited = await client.call_tool(
             "wait",
@@ -2131,11 +1926,9 @@ async def test_batch_auto_matched_specialist_falls_back_on_same_seat_without_rer
 def _setup_d2_two_account_specialist_env(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    *,
-    seat_access: str = "write",
-    include_legacy_bot: bool = False,
 ) -> tuple[Path, Path, Path]:
-    """Configure a specialist with a two-candidate seat (clean-1/sonnet -> clean-2/haiku)."""
+    """A specialist whose seat has two candidates (clean-1/sonnet -> clean-2/haiku), one with a
+    single candidate, and an ordinary seat neither may borrow."""
     trace_file = _install_fake_claude(tmp_path, monkeypatch)
     orig_1 = tmp_path / "orig-1"
     orig_2 = tmp_path / "orig-2"
@@ -2144,50 +1937,39 @@ def _setup_d2_two_account_specialist_env(
     for p in (orig_1, orig_2, clean_1, clean_2):
         p.mkdir(parents=True, exist_ok=True)
 
-    bots: list[dict[str, Any]] = [
-        {"id": "video", "name": "视频专家", "description": "剪辑视频"},
-    ]
-    if include_legacy_bot:
-        bots.append(
-            {
-                "id": "legacy-video",
-                "name": "旧视频专家",
-                "description": "旧绑定视频处理",
-                "provider": "claude",
-                "account": "clean-1",
-                "model": "sonnet",
-            }
-        )
-
     data_dir, work_dir = _setup_data_env(
         tmp_path,
         monkeypatch,
         host=Host(name="codex", source="env"),
-        bots=bots,
-        seats=[
+        bots=[
             {
-                "id": "w-seat",
-                "kind": "custom",
-                "role": "执行" if seat_access == "write" else "只读排查",
-                "description": "通用任务",
-                "access": seat_access,
-                "difficulty": "easy",
+                "id": "video",
+                "name": "视频专家",
+                "description": "剪辑视频",
                 "provider": "claude",
-                "account": "orig-1",
+                "account": "clean-1",
                 "model": "sonnet",
-                "fallbacks": [
-                    {"provider": "claude", "account": "orig-2", "model": "haiku"},
-                ],
+                "fallbacks": [{"provider": "claude", "account": "clean-2", "model": "haiku"}],
             },
+            {
+                "id": "single",
+                "name": "单候选专家",
+                "description": "没有备选",
+                "provider": "claude",
+                "account": "clean-1",
+                "model": "sonnet",
+            },
+        ],
+        seats=[
             {
                 "id": "other-seat",
                 "kind": "custom",
-                "role": "备选工位",
-                "description": "另一工位",
-                "access": seat_access,
+                "role": "普通工位",
+                "description": "普通任务",
+                "access": "write",
                 "difficulty": "hard",
                 "provider": "claude",
-                "account": "orig-2",
+                "account": "clean-2",
                 "model": "opus",
             },
         ],
@@ -2240,13 +2022,11 @@ def _setup_d2_two_account_specialist_env(
 async def test_single_task_auto_specialist_falls_back_when_candidate_fills_or_cools_during_decision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """D-2 gap 1: single-task auto-hit and pointed auto-seat fall back on same seat without
+    """D-2 gap 1: an auto-hit and a named specialist fall back within its own seat without
     re-running decision or misreporting recommend_seat."""
     from agentnave import account_limits, provider_health
 
-    data_dir, work_dir, trace_file = _setup_d2_two_account_specialist_env(
-        tmp_path, monkeypatch, seat_access="read"
-    )
+    data_dir, work_dir, trace_file = _setup_d2_two_account_specialist_env(tmp_path, monkeypatch)
     held_claims: list[account_limits.AccountSlotClaim] = []
     stage = {"mode": "fill_primary"}
 
@@ -2260,11 +2040,7 @@ async def test_single_task_auto_specialist_falls_back_when_candidate_fills_or_co
             held_claims.append(account_limits.acquire_slot("claude", "clean-2"))
         return ChoiceAnswer(choice="bot:video")
 
-    def cool_primary() -> None:
-        assert stage["mode"] == "cool_primary"
-        provider_health.record(data_dir, "claude", "quota", "sonnet", account="clean-1")
-
-    fake_client = _FakeDecisionClient(choose_video, on_score_only=cool_primary)
+    fake_client = _FakeDecisionClient(choose_video)
     _patch_decision_client(monkeypatch, fake_client)
 
     try:
@@ -2281,7 +2057,7 @@ async def test_single_task_auto_specialist_falls_back_when_candidate_fills_or_co
             assert not res1.is_error, res1.content
             p1 = _payload(res1.structured_content)
             assert p1["bot"] == "video"
-            assert p1["seat"] == "w-seat"
+            assert "seat" not in p1
             assert p1["account"] == "clean-2"
             assert p1["model"] == "haiku"
             assert p1.get("seat_fallback") is not None
@@ -2300,14 +2076,12 @@ async def test_single_task_auto_specialist_falls_back_when_candidate_fills_or_co
             while held_claims:
                 held_claims.pop().release()
 
-            # 2) Single-task pointed bot + seat="auto": primary enters cooldown during decision.
-            stage["mode"] = "cool_primary"
+            # 2) A named bot never asks the decision model; its cooling primary is passed over.
+            provider_health.record(data_dir, "claude", "quota", "sonnet", account="clean-1")
             res2 = await client.call_tool(
                 "start_agent",
                 {
-                    "tasks": [
-                        {"bot": "video", "prompt": "剪辑视频 2", "seat": "auto", "access": "read"}
-                    ],
+                    "tasks": [{"bot": "video", "prompt": "剪辑视频 2", "access": "read"}],
                     "cwd": str(work_dir),
                     "manager_session_id": "boss-d2-single-2",
                 },
@@ -2315,14 +2089,11 @@ async def test_single_task_auto_specialist_falls_back_when_candidate_fills_or_co
             assert not res2.is_error, res2.content
             p2 = _payload(res2.structured_content)
             assert p2["bot"] == "video"
-            assert p2["seat"] == "w-seat"
+            assert "seat" not in p2
             assert p2["account"] == "clean-2"
             assert p2["model"] == "haiku"
             assert p2.get("seat_fallback") is not None
-            rec2 = _payload(p2["recommendation"])
-            assert rec2["account"] == "clean-2"
-            assert rec2["model"] == "haiku"
-            assert len(fake_client.requests) == 2
+            assert len(fake_client.requests) == 1
             await client.call_tool(
                 "wait",
                 {
@@ -2344,9 +2115,9 @@ async def test_single_task_auto_specialist_falls_back_when_candidate_fills_or_co
                 },
             )
             assert res3.is_error
-            assert "w-seat" in str(res3.content)
+            assert "specialist 'video' has no usable candidate" in str(res3.content)
             assert "recommend_seat" not in str(res3.content)
-            assert len(fake_client.requests) == 3
+            assert len(fake_client.requests) == 2
 
         traces = _read_traces(trace_file)
         assert len(traces) == 2
@@ -2357,88 +2128,16 @@ async def test_single_task_auto_specialist_falls_back_when_candidate_fills_or_co
 
 
 @pytest.mark.asyncio
-async def test_specialist_weighted_draw_keeps_the_one_slot_limit_and_draws_again_on_a_race(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """start_bot on a random seat: a full clean account is left out of the draw, and one that
-    fills between the snapshot and its slot sends the specialist to the seat's other candidate."""
-    from agentnave import account_limits, seat_fallbacks
-
-    data_dir, work_dir, _trace_file = _setup_d2_two_account_specialist_env(
-        tmp_path, monkeypatch, seat_access="read"
-    )
-    seats_doc = json.loads((data_dir / "seats.json").read_text(encoding="utf-8"))
-    seats_doc["random_candidates"] = True
-    seats_doc["seats"][0]["weight"] = 9
-    (data_dir / "seats.json").write_text(json.dumps(seats_doc), encoding="utf-8")
-    totals: list[int] = []
-
-    def heaviest_first(total: int) -> int:
-        totals.append(total)
-        return 0
-
-    monkeypatch.setattr(seat_fallbacks, "draw_below", heaviest_first)
-
-    async def start(session: str) -> dict[str, Any]:
-        result = await client.call_tool(
-            "start_bot",
-            {
-                "bot": "video",
-                "seat": "w-seat",
-                "prompt": "剪辑",
-                "cwd": str(work_dir),
-                "access": "read",
-                "manager_session_id": session,
-            },
-        )
-        assert not result.is_error, result.content
-        payload = _payload(result.structured_content)
-        await client.call_tool(
-            "wait",
-            {
-                "ids": [payload["invocation_id"]],
-                "wait_seconds": 270,
-                "manager_session_id": session,
-            },
-        )
-        return payload
-
-    held = account_limits.acquire_slot("claude", "clean-1")
-    try:
-        async with Client(mcp) as client:
-            # clean-1 is already full in the snapshot: one candidate is left, nothing is drawn.
-            first = await start("boss-weighted-1")
-            assert (first["account"], first["model"]) == ("clean-2", "haiku")
-            assert totals == []
-
-            # The snapshot misses the full slot: the draw takes clean-1, its slot refuses, and
-            # the specialist chooses again from a fresh snapshot.
-            real_full = account_limits.full_accounts
-
-            def racing_full(candidates: Any) -> dict[tuple[str, str | None], int]:
-                return {} if not totals else real_full(candidates)
-
-            monkeypatch.setattr(account_limits, "full_accounts", racing_full)
-            second = await start("boss-weighted-2")
-            assert (second["account"], second["model"]) == ("clean-2", "haiku")
-            assert totals == [10]
-    finally:
-        held.release()
-
-
-@pytest.mark.asyncio
 async def test_specialist_capacity_race_between_verify_and_acquire_slot_reselects_without_leak(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """D-2 gap 2: concurrent AccountCapacityError after verify_bot_pinned_target reselects on
+    """D-2 gap 2: concurrent AccountCapacityError after the seat was resolved reselects on the
     same seat via with_reselection for both single and batch, with zero leaked channels/leases
     and exact launch count."""
     from agentnave import account_limits
     from agentnave import conversations as conversations_mod
 
-    _data_dir, work_dir, trace_file = _setup_d2_two_account_specialist_env(
-        tmp_path, monkeypatch, seat_access="write"
-    )
+    _data_dir, work_dir, trace_file = _setup_d2_two_account_specialist_env(tmp_path, monkeypatch)
     # Initialize git repo so isolation={} exercises acquire_task_isolation -> check_account too.
     subprocess.run(["git", "init", "-q"], cwd=work_dir, check=True)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=work_dir, check=True)
@@ -2465,7 +2164,7 @@ async def test_specialist_capacity_race_between_verify_and_acquire_slot_reselect
     def raced_full_accounts(candidates: Any) -> dict[tuple[str, str | None], int]:
         found = real_full_accounts(candidates)
         if race_armed["armed"] and not stolen and ("claude", "clean-1") in list(candidates):
-            # Steal clean-1's only slot right after verify_bot_pinned_target's snapshot.
+            # Steal clean-1's only slot right after the resolver's snapshot.
             stolen.append(account_limits.acquire_slot("claude", "clean-1"))
             race_armed["armed"] = False
         return found
@@ -2503,7 +2202,6 @@ async def test_specialist_capacity_race_between_verify_and_acquire_slot_reselect
             )
             assert not res1.is_error, res1.content
             p1 = _payload(res1.structured_content)
-            assert p1["seat"] == "w-seat"
             assert p1["account"] == "clean-2"
             assert p1["model"] == "haiku"
             assert p1.get("seat_fallback") is not None
@@ -2572,15 +2270,13 @@ async def test_specialist_capacity_race_between_verify_and_acquire_slot_reselect
 
 
 @pytest.mark.asyncio
-async def test_pinned_start_bot_and_legacy_binding_never_fallback_on_capacity_race(
+async def test_single_candidate_seat_and_resumed_thread_never_move_on_a_capacity_race(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Pinned start_bot and legacy bindings never silently fall back."""
+    """A seat with one candidate and a resumed thread never move elsewhere."""
     from agentnave import account_limits
 
-    _data_dir, work_dir, trace_file = _setup_d2_two_account_specialist_env(
-        tmp_path, monkeypatch, seat_access="read", include_legacy_bot=True
-    )
+    _data_dir, work_dir, trace_file = _setup_d2_two_account_specialist_env(tmp_path, monkeypatch)
     real_full_accounts = account_limits.full_accounts
     stolen: list[account_limits.AccountSlotClaim] = []
     race_armed = {"armed": True}
@@ -2596,48 +2292,52 @@ async def test_pinned_start_bot_and_legacy_binding_never_fallback_on_capacity_ra
 
     try:
         async with Client(mcp) as client:
-            # 1) Direct start_bot with pinned recommendation fails on capacity race, never falls back to clean-2.
-            pinned_res = await client.call_tool(
+            # 1) A seat without fallbacks fails on the race; no ordinary seat stands in.
+            single = await client.call_tool(
                 "start_bot",
                 {
-                    "bot": "video",
-                    "seat": "w-seat",
-                    "provider": "claude",
-                    "account": "clean-1",
-                    "model": "sonnet",
-                    "prompt": "固定推荐不可切换",
+                    "bot": "single",
+                    "prompt": "没有备选",
                     "cwd": str(work_dir),
                     "access": "read",
                     "manager_session_id": "boss-d2-neg-1",
                 },
             )
-            assert pinned_res.is_error
-            assert "concurrency limit" in str(pinned_res.content) or "allows 1" in str(
-                pinned_res.content
-            )
+            assert single.is_error
+            assert "allows 1" in str(single.content)
+            assert _read_traces(trace_file) == []
             while stolen:
                 stolen.pop().release()
 
-            # 2) Legacy-bound bot without seat fails on capacity race, never switches.
-            race_armed["armed"] = True
-            legacy_res = await client.call_tool(
+            # 2) A thread stays on the account it started on, even with a fallback free.
+            first = await client.call_tool(
                 "start_bot",
                 {
-                    "bot": "legacy-video",
-                    "prompt": "旧绑定不可切换",
+                    "bot": "video",
+                    "prompt": "第一轮",
                     "cwd": str(work_dir),
+                    "access": "read",
+                    "wait": True,
+                    "manager_session_id": "boss-d2-neg-2",
+                },
+            )
+            assert not first.is_error, first.content
+            assert _payload(first.structured_content)["account"] == "clean-1"
+            stolen.append(account_limits.acquire_slot("claude", "clean-1"))
+            resumed = await client.call_tool(
+                "start_bot",
+                {
+                    "bot": "video",
+                    "prompt": "第二轮",
+                    "session_id": "sess-phase3-claude",
                     "access": "read",
                     "manager_session_id": "boss-d2-neg-2",
                 },
             )
-            assert legacy_res.is_error
-            assert "concurrency limit" in str(legacy_res.content) or "allows 1" in str(
-                legacy_res.content
-            )
-            while stolen:
-                stolen.pop().release()
+            assert resumed.is_error
+            assert "allows 1" in str(resumed.content)
 
-        assert _read_traces(trace_file) == []
+        assert len(_read_traces(trace_file)) == 1
     finally:
         while stolen:
             stolen.pop().release()

@@ -15,13 +15,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from agentnave import seat_picks, seat_recommendation, t3_seat_picks
 from agentnave.adapters import get_adapter
 from agentnave.adapters.base import listed_spelling
-from agentnave.bot_seats import (
-    SpecialistSeatOption,
-    SpecialistTarget,
-    evaluate_legacy_binding,
-    list_specialist_local_seats,
-    resolve_bot_seat_target,
-)
 from agentnave.bots import (
     STEWARD_BOT_ID,
     BotConfig,
@@ -38,7 +31,6 @@ from agentnave.members import (
     ReviewRole,
     ReviewSlot,
     auto_specialists_enabled,
-    data_root,
 )
 from agentnave.orchestration_roles import IMAGE_KIND, CustomSeatDifficulty, StrictModel
 from agentnave.review_slots import (
@@ -52,6 +44,7 @@ from agentnave.review_slots import (
     review_slot_definition,
 )
 from agentnave.seat_fallbacks import weighted_order
+from agentnave.seat_recommendation import SpecialistOption, specialist_options, specialist_pick
 from agentnave.seats import DecisionModelFileError, read_decision_model, read_seats
 from agentnave.t3_cache import (
     InstanceAvailability,
@@ -191,8 +184,8 @@ class T3RecommendTask(BaseModel):
             description=(
                 "T3 seat name from the catalog returned by recommend_seat(): fixed role name "
                 "(e.g. worker-easy), custom seat id, or review slot "
-                "(review-main, review-quick, review-verify); or a local AGN seat id when bot is "
-                "set. Required with picker=boss when bot is omitted; optional with picker=decision."
+                "(review-main, review-quick, review-verify). Required with picker=boss when bot is "
+                "omitted; optional with picker=decision. Not with bot."
             ),
         ),
     ] = None
@@ -203,7 +196,8 @@ class T3RecommendTask(BaseModel):
             max_length=128,
             description=(
                 "Optional local AGN specialist id or unique display name. Fixes the specialist "
-                "identity and returns start_bot arguments (never a T3 delegate_task target)."
+                "identity and returns start_bot arguments (never a T3 delegate_task target); it "
+                "runs only on its own saved seat."
             ),
         ),
     ] = None
@@ -275,11 +269,6 @@ class T3TargetCandidatePayload(TypedDict):
 
 class T3SpecialistStartPayload(TypedDict):
     bot: str
-    seat: NotRequired[str]
-    provider: str
-    account: str
-    model: str
-    effort: NotRequired[str]
     access: Literal["read", "write"]
 
 
@@ -349,9 +338,6 @@ class _Selection:
 @dataclass(frozen=True)
 class _SpecialistSelection:
     bot: BotConfig
-    target: SpecialistTarget
-    role: str
-    difficulty: CustomSeatDifficulty | None = None
     note: str | None = None
     seats: tuple[_Considered, ...] = ()
     specialist_picks: tuple[seat_picks.PickSeat, ...] = ()
@@ -381,21 +367,12 @@ class _T3OptionEntry:
 
 
 @dataclass(frozen=True, slots=True)
-class _T3SpecialistOptionEntry:
-    key: str
-    bot: BotConfig
-    seat_option: SpecialistSeatOption | None
-    target: SpecialistTarget | None
-    blocked_reason: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class _T3NoMatchEntry:
     reason: str
     earliest_reset: datetime | None = None
 
 
-type _JointOption = _T3OptionEntry | _T3SpecialistOptionEntry | _T3NoMatchEntry
+type _JointOption = _T3OptionEntry | SpecialistOption | _T3NoMatchEntry
 type _Outcome = _Selection | _SpecialistSelection | _Unavailable
 
 
@@ -715,259 +692,56 @@ def _auto_candidates_for_access(
     return usable, None, tuple(considered)
 
 
-def _specialist_label(bot: BotConfig) -> str:
-    return f"{bot.id} ({bot.name})" if bot.name and bot.name != bot.id else bot.id
-
-
-def _specialist_blocked_reason(
-    bot: BotConfig,
-    access: Literal["read", "write"],
-    unavailable_seats: Sequence[SpecialistSeatOption],
-    legacy_reason: str | None = None,
-) -> str:
-    label = _specialist_label(bot)
-    if legacy_reason is not None:
-        return (
-            f"Specialist {label} matched, but its legacy binding is unavailable: {legacy_reason}. "
-            "Configure a local AGN seat or clean account in the AgentNave App (T3 instances cannot "
-            "be used as local AGN accounts)."
-        )
-    if unavailable_seats:
-        details = "; ".join(
-            f"{opt.seat_id}: {opt.reason or 'unavailable'}" for opt in unavailable_seats[:4]
-        )
-        return (
-            f"Specialist {label} matched, but no local AGN seat for this access={access} task has a usable clean "
-            f"environment ({details}). Configure a local AGN seat and clean account in the "
-            "AgentNave App (no need to enable normal auto-dispatch; T3 instances cannot be used as "
-            "local AGN accounts)."
-        )
-    return (
-        f"Specialist {label} matched, but no local AGN seat for this access={access} task is configured. "
-        "Configure a local AGN seat in the AgentNave App (no need to enable normal auto-dispatch; "
-        "T3 instances cannot be used as local AGN accounts)."
-    )
-
-
 def _specialist_pick_rows(
     options: Mapping[str, _JointOption],
     picked_key: str | None,
     probabilities: Mapping[str, float] | None,
 ) -> tuple[seat_picks.PickSeat, ...]:
-    rows: list[seat_picks.PickSeat] = []
-    for key, opt in options.items():
-        if not isinstance(opt, _T3SpecialistOptionEntry):
-            continue
-        if opt.target is not None:
-            cand = seat_picks.candidate(
-                provider=opt.target.provider,
-                model=opt.target.model,
-                effort=opt.target.effort,
-                account=opt.target.account,
-                status="first" if key == picked_key else "backup",
-            )
-        else:
-            cand = seat_picks.candidate(
-                provider=opt.bot.provider,
-                model=opt.bot.model,
-                account=opt.bot.account,
-                status="skipped",
-                reason=opt.blocked_reason or "unavailable",
-            )
-        rows.append(
-            {
-                "id": key,
-                "name": _specialist_label(opt.bot),
-                "kind": "specialist",
-                "probability": probabilities.get(key) if probabilities is not None else None,
-                "candidates": [cand],
-            }
-        )
-    return tuple(rows)
-
-
-def _t3_specialist_options(
-    bots: Sequence[BotConfig],
-    *,
-    access: Literal["read", "write"],
-    staged: bool,
-    host_obj: Host,
-    excluded: frozenset[str],
-    decision: bool = True,
-) -> dict[str, _T3SpecialistOptionEntry]:
-    if not bots:
-        return {}
-    root = data_root()
-    usable_local, unavailable_local = list_specialist_local_seats(
-        host_obj,
-        excluded,
-        access=access,
-        staged=staged,
-        root=root,
+    return tuple(
+        specialist_pick(key, opt, key == picked_key, probabilities)
+        for key, opt in options.items()
+        if isinstance(opt, SpecialistOption)
     )
-    if decision:
-        usable_local = seat_recommendation.local_levels(usable_local, access)
-    options: dict[str, _T3SpecialistOptionEntry] = {}
-    for bot in bots:
-        if bot.legacy_binding() is not None:
-            legacy_target, legacy_reason = evaluate_legacy_binding(
-                bot, host_obj, excluded, root=root
-            )
-            key = f"bot:{bot.id}"
-            if legacy_target is not None:
-                options[key] = _T3SpecialistOptionEntry(
-                    key=key, bot=bot, seat_option=None, target=legacy_target
-                )
-            else:
-                options[key] = _T3SpecialistOptionEntry(
-                    key=key,
-                    bot=bot,
-                    seat_option=None,
-                    target=None,
-                    blocked_reason=_specialist_blocked_reason(
-                        bot, access, unavailable_local, legacy_reason=legacy_reason
-                    ),
-                )
-            continue
-        if usable_local:
-            for seat_opt in usable_local:
-                key = f"bot:{bot.id}@{seat_opt.seat_id}"
-                options[key] = _T3SpecialistOptionEntry(
-                    key=key, bot=bot, seat_option=seat_opt, target=seat_opt.target
-                )
-        else:
-            key = f"bot:{bot.id}"
-            options[key] = _T3SpecialistOptionEntry(
-                key=key,
-                bot=bot,
-                seat_option=None,
-                target=None,
-                blocked_reason=_specialist_blocked_reason(bot, access, unavailable_local),
-            )
-    return options
+
+
+def _blocked_specialist(opt: SpecialistOption) -> _Unavailable:
+    return _Unavailable(
+        reason=f"{opt.blocked_reason} T3 instances and seats cannot stand in for it.",
+        bot_id=opt.bot.id,
+        bot_name=opt.bot.name,
+    )
 
 
 def _resolve_explicit_specialist(
-    item: T3RecommendTask,
-    *,
-    host_obj: Host,
-    excluded: frozenset[str],
-    decision: bool,
-    t3_seat_names: Mapping[str, T3Seat],
-) -> tuple[_Outcome | None, dict[str, _JointOption] | None]:
-    """Resolve a T3RecommendTask with explicit item.bot.
-
-    Returns (outcome, None) when resolved directly, or (None, joint_options) when the decision model
-    should choose among >= 2 usable local AGN seats for this fixed specialist.
-    """
+    item: T3RecommendTask, *, host_obj: Host, excluded: frozenset[str]
+) -> _Outcome:
+    """A task that names its specialist: only that specialist's own seat can run it."""
     assert item.bot is not None
     if item.remote:
         raise ToolError(
             f"Specialist {item.bot!r} cannot run on a remote machine (remote=true); local "
             "specialists and local memory stay on this machine."
         )
+    if item.seat is not None:
+        raise ToolError(
+            f"bot cannot be combined with seat; specialist {item.bot!r} runs only on the seat the "
+            "user saved with it."
+        )
     try:
         bot = resolve_bot_identifier(item.bot)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
-    staged = item.access == "read" and item.may_implement
-    root = data_root()
-
-    if item.seat is not None:
-        seat_name = item.seat.strip()
-        if resolve_review_slot_name(seat_name) is not None:
-            raise ToolError(
-                f"Specialist {bot.id!r} cannot be combined with review slot {seat_name!r}; "
-                "omit bot for review slots or pass a local AGN task seat."
-            )
-        try:
-            target = resolve_bot_seat_target(
-                seat_name,
-                host_obj,
-                excluded,
-                root=root,
-                access=item.access,
-                staged=staged,
-            )
-        except MemberFileError as exc:
-            if seat_name in t3_seat_names:
-                raise ToolError(
-                    f"Seat {seat_name!r} is a T3 seat, not a local AGN seat; T3 instances cannot "
-                    f"run local specialist {bot.id!r}. Configure a local AGN seat in the AgentNave "
-                    "App or omit seat."
-                ) from exc
-            raise ToolError(str(exc)) from exc
-        except ValueError as exc:
-            msg = str(exc)
-            if "Image generation seat" in msg or "Review slot" in msg:
-                raise ToolError(msg) from exc
-            return (
-                _Unavailable(
-                    reason=msg,
-                    seat_id=seat_name,
-                    bot_id=bot.id,
-                    bot_name=bot.name,
-                ),
-                None,
-            )
-        opt = _T3SpecialistOptionEntry(
-            key=f"bot:{bot.id}@{seat_name}", bot=bot, seat_option=None, target=target
+    options = specialist_options([bot], host_obj, excluded)
+    [(key, opt)] = options.items()
+    if opt.target is None:
+        return replace(
+            _blocked_specialist(opt), specialist_picks=_specialist_pick_rows(options, None, None)
         )
-        return (
-            _SpecialistSelection(
-                bot=bot,
-                target=target,
-                role=bot.name or bot.id,
-                note=T3_STAGED_NOTE if staged else None,
-                specialist_picks=_specialist_pick_rows({opt.key: opt}, opt.key, None),
-            ),
-            None,
-        )
-
-    spec_opts = _t3_specialist_options(
-        [bot],
-        access=item.access,
-        staged=staged,
-        host_obj=host_obj,
-        excluded=excluded,
-        decision=decision,
+    return _SpecialistSelection(
+        bot=bot,
+        note=T3_STAGED_NOTE if item.may_implement else None,
+        specialist_picks=_specialist_pick_rows(options, key, None),
     )
-    if len(spec_opts) == 1:
-        opt = next(iter(spec_opts.values()))
-        if opt.blocked_reason is not None or opt.target is None:
-            return (
-                _Unavailable(
-                    reason=opt.blocked_reason or _specialist_blocked_reason(bot, item.access, ()),
-                    bot_id=bot.id,
-                    bot_name=bot.name,
-                    specialist_picks=_specialist_pick_rows(spec_opts, None, None),
-                ),
-                None,
-            )
-        role = opt.seat_option.role if opt.seat_option is not None else (bot.name or bot.id)
-        return (
-            _SpecialistSelection(
-                bot=bot,
-                target=opt.target,
-                role=role,
-                difficulty=opt.seat_option.difficulty if opt.seat_option is not None else None,
-                note=(
-                    f"Only one usable local choice exists for specialist {bot.id!r}; "
-                    "the decision model was not called." + (f" {T3_STAGED_NOTE}" if staged else "")
-                ),
-                specialist_picks=_specialist_pick_rows(spec_opts, opt.key, None),
-            ),
-            None,
-        )
-    if not decision:
-        seat_ids = ", ".join(
-            opt.seat_option.seat_id for opt in spec_opts.values() if opt.seat_option is not None
-        )
-        raise ToolError(
-            f"seat_required: With picker=boss, pass an explicit local AGN seat for specialist "
-            f"{bot.id!r}. Available local AGN seats: {seat_ids}."
-        )
-    return None, dict(spec_opts)
 
 
 def _decision_failure_error(
@@ -1005,8 +779,8 @@ async def _run_decision_batch(
                 {
                     key: seat_recommendation.direction(opt.seat)
                     if isinstance(opt, _T3OptionEntry)
-                    else seat_recommendation.specialist_direction(opt.bot, opt.seat_option)
-                    if isinstance(opt, _T3SpecialistOptionEntry)
+                    else seat_recommendation.specialist_direction(opt.bot)
+                    if isinstance(opt, SpecialistOption)
                     else seat_recommendation.NO_MATCH
                     for key, opt in usable.items()
                 },
@@ -1047,51 +821,29 @@ async def _run_decision_batch(
                 )
             )
             continue
-        if isinstance(picked_opt, _T3SpecialistOptionEntry):
-            if picked_opt.blocked_reason is not None or picked_opt.target is None:
-                chosen_list.append(
-                    (
-                        index,
-                        _Unavailable(
-                            reason=picked_opt.blocked_reason
-                            or f"Specialist {picked_opt.bot.id!r} has no usable local AGN seat.",
-                            bot_id=picked_opt.bot.id,
-                            bot_name=picked_opt.bot.name,
-                            probabilities=answer.probabilities,
-                            decider=decider,
-                            specialist_picks=_specialist_pick_rows(
-                                usable, None, answer.probabilities
-                            ),
+        if isinstance(picked_opt, SpecialistOption):
+            found: _Outcome = (
+                _blocked_specialist(picked_opt)
+                if picked_opt.target is None
+                else _SpecialistSelection(
+                    bot=picked_opt.bot, note=T3_STAGED_NOTE if item.may_implement else None
+                )
+            )
+            chosen_list.append(
+                (
+                    index,
+                    replace(
+                        found,
+                        specialist_picks=_specialist_pick_rows(
+                            usable,
+                            answer.choice if picked_opt.target is not None else None,
+                            answer.probabilities,
                         ),
-                    )
+                        probabilities=answer.probabilities,
+                        decider=decider,
+                    ),
                 )
-            else:
-                role = (
-                    picked_opt.seat_option.role
-                    if picked_opt.seat_option is not None
-                    else (picked_opt.bot.name or picked_opt.bot.id)
-                )
-                chosen_list.append(
-                    (
-                        index,
-                        _SpecialistSelection(
-                            bot=picked_opt.bot,
-                            target=picked_opt.target,
-                            role=role,
-                            difficulty=(
-                                picked_opt.seat_option.difficulty
-                                if picked_opt.seat_option is not None
-                                else None
-                            ),
-                            note=T3_STAGED_NOTE if item.may_implement else None,
-                            specialist_picks=_specialist_pick_rows(
-                                usable, answer.choice, answer.probabilities
-                            ),
-                            probabilities=answer.probabilities,
-                            decider=decider,
-                        ),
-                    )
-                )
+            )
             continue
         seat_def, filtered = picked_opt.seat, picked_opt.filtered
         chosen_list.append(
@@ -1154,30 +906,15 @@ def _build_item_payload(
             payload["note"] = resolved.note
         return payload, []
     if isinstance(resolved, _SpecialistSelection):
-        start_args: T3SpecialistStartPayload = {
-            "bot": resolved.bot.id,
-            "provider": resolved.target.provider,
-            "account": resolved.target.account,
-            "model": resolved.target.model,
-            "access": item.access,
-        }
-        if resolved.target.seat is not None:
-            start_args["seat"] = resolved.target.seat
-        if resolved.target.effort:
-            start_args["effort"] = resolved.target.effort
         payload = {
             "task": summary,
             "status": "selected",
             "bot": resolved.bot.id,
-            "role": resolved.role,
-            "start_bot": start_args,
+            "role": resolved.bot.name or resolved.bot.id,
+            "start_bot": {"bot": resolved.bot.id, "access": item.access},
         }
         if resolved.bot.name:
             payload["bot_name"] = resolved.bot.name
-        if resolved.target.seat is not None:
-            payload["seat"] = resolved.target.seat
-        if resolved.difficulty is not None:
-            payload["difficulty"] = resolved.difficulty
         if resolved.note:
             payload["note"] = resolved.note
         return payload, []
@@ -1307,19 +1044,10 @@ async def recommend_t3_seats(
     considered: dict[int, tuple[_Considered, ...]] = {}
     for index, item in enumerate(tasks):
         if item.bot is not None:
-            outcome, bot_pending = _resolve_explicit_specialist(
-                item,
-                host_obj=effective_host,
-                excluded=excluded,
-                decision=decision,
-                t3_seat_names={**seats_by_name, **seats_by_id},
-            )
             considered[index] = ()
-            if outcome is not None:
-                resolved[index] = outcome
-            else:
-                assert bot_pending is not None
-                pending.append((index, item, bot_pending))
+            resolved[index] = _resolve_explicit_specialist(
+                item, host_obj=effective_host, excluded=excluded
+            )
             continue
         if item.seat is not None:
             resolved[index] = _resolve_explicit_seat(
@@ -1331,13 +1059,7 @@ async def recommend_t3_seats(
             item.access, doc, probe, staged=staged
         )
         spec_opts = (
-            _t3_specialist_options(
-                discoverable_bots,
-                access=item.access,
-                staged=staged,
-                host_obj=effective_host,
-                excluded=excluded,
-            )
+            specialist_options(discoverable_bots, effective_host, excluded)
             if not item.remote and discoverable_bots
             else {}
         )
@@ -1468,11 +1190,7 @@ def _record(
     if isinstance(outcome, _Selection):
         picked = outcome.seat_id
     elif isinstance(outcome, _SpecialistSelection):
-        picked = (
-            f"bot:{outcome.bot.id}@{outcome.target.seat}"
-            if outcome.target.seat
-            else f"bot:{outcome.bot.id}"
-        )
+        picked = f"bot:{outcome.bot.id}"
     t3_seats = t3_seat_picks.seats(
         [(name, role, kind, f.candidates, f.excluded) for name, role, kind, f in outcome.seats],
         picked if isinstance(outcome, _Selection) else None,

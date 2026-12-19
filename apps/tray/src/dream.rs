@@ -122,11 +122,11 @@ impl Backend for Service {
     }
 }
 
-/// The configured local seats a dream may run on: the import seats, minus read-only ones.
+/// The configured local seats a dream may run on: the text seats, minus read-only ones.
 /// Dreaming writes, and the service refuses a read-only seat for it.
 fn seats(root: &Path) -> Vec<Value> {
     let table = crate::seats::read(root).ok();
-    crate::bots::store::collect_import_seats(root)
+    crate::bots::store::collect_text_seats(root)
         .into_iter()
         .filter(|item| {
             item["id"]

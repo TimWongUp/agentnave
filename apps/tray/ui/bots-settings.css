@@ -3,14 +3,9 @@
 .bot-group-head > .s-title { margin: 0 auto 0 2px; }
 .bot-group-head button { height: 28px; padding: 0 12px; font-size: 13px; }
 .bot-jobs:empty { display: none; }
-.bot-env-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 12px; font-size: 13px; line-height: 20px; }
-.bot-env-status[hidden] { display: none; }
+.bot-env-note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 12px; font-size: 13px; line-height: 20px; }
 .bot-env-manage { padding: 0; border: 0; background: transparent; color: var(--task); font-size: 12.5px; line-height: inherit; cursor: pointer; }
 .bot-env-manage:hover { text-decoration: underline; }
-.bot-env-prompt { margin: 0 0 12px; }
-.bot-env-prompt > .s-alert { flex-wrap: wrap; }
-.bot-env-prompt > .s-alert > .s-alert-body { flex: 1 1 260px; }
-.bot-env-prompt-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 0 1 auto; }
 
 /* Specialist list: one inset grouped card with hairline-separated rows (macOS System Settings / GitHub Desktop). */
 .bot-list { overflow: hidden; }
@@ -101,6 +96,13 @@ dialog.bot-dialog { width: min(580px, 94vw); max-height: 88vh; }
 .bot-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
 .bot-export { flex: none; max-height: 150px; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font: 11.5px/1.55 var(--mono); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 
+/* The seat rows, stacked to fit the dialog: CLI | model, then effort | action. */
+.bot-seat { padding: 2px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.bot-seat .s-row { display: block; min-height: 0; padding: 8px 0; }
+.bot-seat .s-row:first-child { border-top: 0; }
+.bot-seat .s-row > .s-label { display: block; margin: 0 0 6px; padding-left: 0; font-size: 12.5px; }
+.bot-seat .s-row .s-seat { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 8px; }
+
 .bot-skills-section { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .bot-skills-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .bot-skills-label { font-size: 12.5px; font-weight: 600; color: var(--ink); }
@@ -143,8 +145,4 @@ dialog.bot-dialog { width: min(580px, 94vw); max-height: 88vh; }
   .bot-field { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .bot-skill-item { flex-direction: column; }
   .bot-skill-actions { align-self: flex-end; }
-}
-
-@media (max-width: 600px) {
-  .bot-env-prompt > .s-alert > .s-alert-body { flex: 0 1 auto; }
 }

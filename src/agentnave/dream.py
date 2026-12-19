@@ -206,7 +206,7 @@ def load_dream_skill() -> str:
 def _validate_dream_seat(seat_name: str, *, access: Literal["read", "write"]) -> ReviewSeat:
     """Validate that `seat_name` is a configured local non-image seat permitted for `access`."""
     try:
-        seat_cfg, _is_image, _randomize, seat_access = lookup_tray_seat_with_access(seat_name)
+        seat_cfg, seat_access = lookup_tray_seat_with_access(seat_name)
     except (MemberFileError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
     if access == "write" and seat_access == "read":

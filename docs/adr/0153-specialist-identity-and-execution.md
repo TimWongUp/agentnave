@@ -1,6 +1,6 @@
 # ADR-0153：专业员工跨模型保留经验，宿主负责对话
 
-> 方向、难度与专业员工自动匹配规则由 [ADR-0158](0158-direction-orthogonal-seat-picking-and-specialist-switch.md) 修订。
+> 方向、难度与专业员工自动匹配规则由 [ADR-0158](0158-direction-orthogonal-seat-picking-and-specialist-switch.md) 修订；员工改为只用自己的固定工位，由 [ADR-0159](0159-specialists-run-on-their-own-seat.md) 修订。
 
 - 状态：部分修订（目标架构；2026-12-14 修订办公室旧 Bot 房间界面撤除、做梦模型独立直选与后台空闲自动增量整理；由 [ADR-0154](0154-incremental-auditable-dreaming.md) 修订做梦与混合学习条款）
 - 日期：2026-12-13

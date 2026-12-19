@@ -21,10 +21,26 @@ const botsView = (extra = {}) => ({
   ...extra,
 });
 
+// The client settings the real seat controls read: Claude with two models and a work account, Codex
+// with one model.
+const MEMBERS = {
+  version: 1,
+  clis: { claude: { models: { opus: {}, sonnet: {} } }, codex: { models: { o3: {} } } },
+  modes: { task: { claude: { models: [], overrides: {}, default: "opus" }, codex: { models: [], overrides: {}, default: "o3" } } },
+};
+const shown = (page, key) => page.$(`dialog [data-focus-key="bot-seat/${key}"] option[selected]`)?.getAttribute("value");
+const pick = async (page, key, value) => {
+  const node = page.$(`dialog [data-focus-key="bot-seat/${key}"]`);
+  assert.ok(node, `missing seat control ${key}`);
+  node.value = value;
+  node.emit("change");
+  await settle();
+};
+
 // ---------------------------------------------------------------- settings
 async function settings(routes = {}) {
   const page = createPage({
-    "/app/bots": botsView(),
+    "/app/bots": botsView(), "/app/members": { ok: true },
     "/app/bots/memory": {
       bot: "reviewer", profile: "档案", profile_sha: "sha-1", profile_bytes: 6, profile_limit_bytes: 4096,
       facts: [{ date: "2026-12-01", fact_id: "f-1", text: "事实一", file: "a" }], export_prompt: "导出五类记忆", import_job: null,
@@ -37,6 +53,15 @@ async function settings(routes = {}) {
     ...routes,
   });
   const root = page.add("div", { id: "bots-settings" });
+  for (const file of ["provider-health.js", "settings-state.js", "member-models.js", "seat-rows.js", "advanced.js"]) page.load(file);
+  const S = page.context.AN.settings;
+  Object.assign(S, {
+    detected: { claude: { installed: true }, codex: { installed: true } },
+    currentDoc: structuredClone(MEMBERS), savedSnapshot: JSON.stringify(MEMBERS),
+    accounts: [{ id: "work", provider: "claude", label: "工作" }],
+    clean: [{ id: "c1", provider: "claude", label: "干净 Claude", kind: "clean" }],
+    refreshDirty() {},
+  });
   page.load("bots-settings.js");
   const api = page.context.window.AgentNaveBotsSettings;
   await api.load();
@@ -50,14 +75,11 @@ async function settings(routes = {}) {
   return { ...page, api, root, $, click };
 }
 
-test("bots are listed, and a new one is saved with the ID that follows its name without requiring CLI/account/model", async () => {
+test("bots are listed, and a new one is saved with the ID that follows its name", async () => {
   const page = await settings();
   assert.equal(page.root.querySelectorAll(".bot-card").length, 2); // no steward setup card any more
   assert.equal(page.root.querySelector(".bot-desc").textContent, "简介");
   await page.click(".bot-new");
-  assert.equal(page.$("dialog [name=provider]"), null);
-  assert.equal(page.$("dialog [name=account]"), null);
-  assert.equal(page.$("dialog [name=model]"), null);
   page.$("dialog [name=name]").type("Doc Writer");
   assert.equal(page.$("dialog [name=id]").value, "doc-writer");
   assert.equal(page.$("dialog [name=dir]").value, "/home/.agentnave-bots/doc-writer");
@@ -77,18 +99,56 @@ test("editing a bot locks its stable ID, allows renaming display name, and keeps
   const page = await settings();
   await page.click('.bot-card[data-bot="reviewer"] .bot-edit');
   assert.equal(page.$("dialog [name=id]").getAttribute("readonly"), "");
-  assert.match(page.$("dialog [name=legacy_source]").value, /Claude/);
   page.$("dialog [name=name]").type("资深老王");
   await page.click(".bot-dialog-ok");
   const [body] = bodies(page, "/app/bots/save");
   assert.equal(body.original_id, "reviewer");
   assert.equal(body.id, "reviewer");
   assert.equal(body.name, "资深老王");
-  assert.equal("provider" in body, false);
-  assert.equal("account" in body, false);
-  assert.equal("model" in body, false);
+  // A seat nobody touched is not sent, so the server keeps it.
+  for (const key of ["provider", "account", "model", "effort", "fallbacks"]) assert.equal(key in body, false, key);
   assert.equal(body.profile_limit_bytes, 8192);
   assert.deepEqual(body.references, ["/notes.md"]);
+});
+
+test("a specialist's own seat is picked in its form, with fallbacks in order, and can be cleared", async () => {
+  const page = await settings();
+  await page.click(".bot-new");
+  page.$("dialog [name=name]").type("Video Maker");
+  page.$("dialog [name=description]").type("剪辑");
+  assert.equal(shown(page, "cli"), "");
+  assert.equal(page.$('dialog [data-focus-key="bot-seat/fb-add"]'), null);
+  await pick(page, "cli", "claude@work");
+  await pick(page, "model", "sonnet");
+  await page.click('dialog [data-focus-key="bot-seat/fb-add"]');
+  await pick(page, "fb0/cli", "claude");
+  await page.click('dialog [data-focus-key="bot-seat/fb-add"]');
+  await pick(page, "fb1/cli", "codex");
+  // The rest of the form is as typed.
+  assert.equal(page.$("dialog [name=name]").value, "Video Maker");
+  await page.click(".bot-dialog-ok");
+  const seatOf = ({ provider, account, model, effort, fallbacks }) => ({ provider, account, model, effort, fallbacks });
+  const [created] = bodies(page, "/app/bots/save");
+  assert.deepEqual(seatOf(created), {
+    provider: "claude", account: "work", model: "sonnet", effort: null,
+    fallbacks: [{ provider: "claude", model: "opus" }, { provider: "codex", model: "o3" }],
+  });
+
+  await page.click('.bot-card[data-bot="reviewer"] .bot-edit');
+  assert.equal(shown(page, "cli"), "claude@c1");
+  await pick(page, "cli", "");
+  await page.click(".bot-dialog-ok");
+  assert.deepEqual(seatOf(bodies(page, "/app/bots/save")[1]), { provider: null, account: null, model: null, effort: null, fallbacks: [] });
+});
+
+test("a specialist's form opens before the client settings are read", async () => {
+  const page = await settings();
+  Object.assign(page.context.AN.settings, { detected: {}, currentDoc: { version: 1, clis: {}, modes: {} }, savedSnapshot: "", accounts: [], clean: [] });
+  await page.click('.bot-card[data-bot="reviewer"] .bot-edit');
+  assert.equal(shown(page, "cli"), "claude@c1");
+  page.$("dialog [name=name]").type("资深老王");
+  await page.click(".bot-dialog-ok");
+  assert.equal("provider" in bodies(page, "/app/bots/save")[0], false);
 });
 
 test("the steward, team rosters, rooms, chats and tuning terminals are no longer made here (ADR-0153)", async () => {
@@ -147,27 +207,25 @@ test("deleting a bot keeps its folder unless the box is ticked", async () => {
   assert.equal(bodies(page, "/app/bots/delete")[1].remove_dir, true);
 });
 
-test("without a clean account specialists can still be created and a skippable setup prompt appears", async () => {
-  const page = await settings({ "/app/bots": botsView({ clean_accounts: [], bots: [] }) });
-  assert.equal(page.$(".bot-new").disabled, false);
-  assert.equal(page.$(".bot-clean-entry").hidden, false);
-  assert.match(page.$(".bot-env-status").textContent, /尚未配置/);
+test("the page says specialists keep to their own seats, with or without isolated environments", async () => {
+  for (const clean_accounts of [[], botsView().clean_accounts]) {
+    const page = await settings({ "/app/bots": botsView({ clean_accounts, bots: [] }) });
+    assert.equal(page.$(".bot-new").disabled, false);
+    assert.match(page.$(".bot-env-note").textContent, /每位员工只用自己的固定工位，与普通工位互不相通/);
 
-  await page.click(".bot-new");
-  page.$("dialog [name=name]").type("Video Maker");
-  page.$("dialog [name=description]").type("产品演示与剪辑");
-  await page.click(".bot-dialog-ok");
-  assert.equal(page.$(".bot-env-prompt").hidden, false);
-  assert.match(page.$(".bot-env-prompt").textContent, /已登记不代表已登录/);
+    // Nothing to set up first: saving asks for no environment.
+    await page.click(".bot-new");
+    page.$("dialog [name=name]").type("Video Maker");
+    page.$("dialog [name=description]").type("产品演示与剪辑");
+    await page.click(".bot-dialog-ok");
+    assert.equal(page.root.querySelectorAll(".s-alert").length, 0);
 
-  await page.click(".bot-env-skip");
-  assert.equal(page.$(".bot-env-prompt").hidden, true);
-
-  await page.click(".bot-clean-entry");
-  assert.equal(page.context.location.hash, "members");
+    await page.click(".bot-env-manage");
+    assert.equal(page.context.location.hash, "members");
+  }
 });
 
-test("environment status flags same-source ambiguity and legacy unowned clean permissions are warned", async () => {
+test("legacy unowned clean permissions stay off the page, and a missing seat or removed account is named", async () => {
   const page = await settings({
     "/app/bots": botsView({
       clean_accounts: [
@@ -187,16 +245,18 @@ test("environment status flags same-source ambiguity and legacy unowned clean pe
       bots: [
         bot("solo", "独立专家", { provider: null, account: null, model: null, persona_filename: "PERSONA.md" }),
         bot("legacy-gone", "旧员工", { account: "deleted-env" }),
+        bot("backed", "有备选", { account: "work", effort: "high", fallbacks: [{ provider: "codex", model: "o3" }] }),
       ],
     }),
   });
-  assert.match(page.$(".bot-env-status").textContent, /已登记不代表已登录/);
-  assert.match(page.$(".bot-env-status").textContent, /同源存在多个独立环境/);
   // Residual permissions are listed once, under General memory; the specialists page stays quiet.
   assert.equal(page.$(".bot-legacy-perm"), null);
   assert.doesNotMatch(page.root.textContent, /未自动撤销/);
-  assert.match(page.$('.bot-card[data-bot="solo"] .bot-meta').textContent, /独立身份/);
-  assert.match(page.$('.bot-card[data-bot="legacy-gone"] .bot-meta').textContent, /原环境已移除/);
+  assert.match(page.$('.bot-card[data-bot="solo"] .bot-meta').textContent, /未设固定工位，暂时不能派活/);
+  assert.match(page.$('.bot-card[data-bot="legacy-gone"] .bot-meta').textContent, /账号已移除/);
+  const backed = page.$('.bot-card[data-bot="backed"] .bot-seat-summary');
+  assert.match(backed.textContent, /Claude.*工作.*high · 1 个备选/);
+  assert.match(backed.getAttribute("title"), /\nCodex/);
 });
 
 test("bots have no memory switch (ADR-0152)", async () => {
@@ -263,38 +323,25 @@ test("import copies the export prompt and sends the paste for the bot alone, wit
   assert.deepEqual(bodies(page, "/app/bots/memory/import"), [{ bot: "reviewer", raw_text: "- 旧记忆" }]);
 });
 
-test("import lets unbound specialists pick a configured seat and blocks when none exist", async () => {
+test("import runs on the specialist's own seat and is blocked until it has one", async () => {
   const page = await settings({
     "/app/bots": botsView({
-      import_seats: [{ id: "impl-codex", label: "主力实现 (impl-codex)", provider: "codex", model: "o3" }],
-      bots: [
-        bot("solo", "独立员工", { provider: null, account: null, model: null }),
-        bot("reviewer", "老王"),
-      ],
+      bots: [bot("solo", "独立员工", { provider: null, account: null, model: null }), bot("reviewer", "老王")],
     }),
   });
   await page.click('[data-target="solo"]');
   await page.click(".bot-import");
-  assert.equal(page.$("dialog [name=seat]").value, "impl-codex");
-  page.$("dialog [name=raw_text]").type("- 独立员工记忆");
+  assert.equal(page.$("dialog [name=seat]"), null);
+  page.$("dialog [name=raw_text]").type("- 员工记忆");
+  assert.equal(page.$(".bot-import-seat-note").hidden, false);
+  assert.equal(page.$(".bot-dialog-ok").disabled, true);
+
+  page.$("dialog [name=bot]").value = "reviewer";
+  page.$("dialog [name=bot]").emit("change");
+  assert.equal(page.$(".bot-import-seat-note").hidden, true);
   assert.equal(page.$(".bot-dialog-ok").disabled, false);
   await page.click(".bot-dialog-ok");
-  assert.deepEqual(bodies(page, "/app/bots/memory/import"), [
-    { bot: "solo", raw_text: "- 独立员工记忆", seat: "impl-codex" },
-  ]);
-
-  // Without any local seat configured, importing for an unbound specialist explains and disables submit.
-  const noSeats = await settings({
-    "/app/bots": botsView({
-      import_seats: [],
-      bots: [bot("solo", "独立员工", { provider: null, account: null, model: null })],
-    }),
-  });
-  await noSeats.click('[data-target="solo"]');
-  await noSeats.click(".bot-import");
-  noSeats.$("dialog [name=raw_text]").type("- 独立员工记忆");
-  assert.equal(noSeats.$(".bot-import-seat-note").hidden, false);
-  assert.equal(noSeats.$(".bot-dialog-ok").disabled, true);
+  assert.deepEqual(bodies(page, "/app/bots/memory/import"), [{ bot: "reviewer", raw_text: "- 员工记忆" }]);
 });
 
 test("retired steward memory is read-only and excluded from import targets", async () => {
@@ -452,7 +499,6 @@ test("a failed import is shown on the bot's page and dismissed by its bot, and d
 
 test("phase 6 onboarding path: fresh install hides technical fields, routes straight to installed client, and stops re-nagging after skip", async () => {
   let savedBots = [];
-  const jumped = [];
   const page = await settings({
     "/app/bots": () => botsView({ bots_version: 1, clean_accounts: [], bots: savedBots }),
     "/app/bots/save": (body) => {
@@ -470,11 +516,6 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
   await page.click(".bot-new");
   assert.equal(page.$("dialog .bot-upgrade-note"), null);
   await page.click("dialog .upd-row button");
-
-  // Wire installed clean-capable clients and direct jump hook (as in full Settings page).
-  page.context.AN.settings.cleanProviders = ["claude", "codex"];
-  page.context.AN.settings.detected = { claude: { installed: true }, codex: { installed: true } };
-  page.context.AN.settings.openClientEnvironment = (provider) => jumped.push(provider);
 
   // Empty state has no duplicate primary button next to the header button.
   assert.equal(page.$(".bot-empty-new"), null);
@@ -506,34 +547,18 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
   assert.equal(page.$("dialog .bot-id-error").hidden, true);
 
   await page.click(".bot-dialog-ok");
-  // Prompt appears, duplicate status line and header clean-entry button hide, and direct client buttons target installed CLIs.
-  assert.equal(page.$(".bot-env-prompt").hidden, false);
-  assert.equal(page.$(".bot-env-status").hidden, true);
-  assert.equal(page.$(".bot-clean-entry").hidden, true);
-  assert.equal(page.$('.bot-env-prompt [data-provider="claude"]').textContent, "去配置 Claude Code");
-  assert.equal(page.$('.bot-env-prompt [data-provider="codex"]').textContent, "去配置 Codex");
-  await page.click('.bot-env-prompt [data-provider="codex"]');
-  assert.deepEqual(jumped, ["codex"]);
-
-  // Specialist card hides raw ID tag and internal seat wording.
+  // Specialist card hides the raw ID tag and says it still needs a seat.
   assert.equal(page.$('.bot-card[data-bot="video-editor"] .bot-id-tag'), null);
-  assert.doesNotMatch(page.$('.bot-card[data-bot="video-editor"] .bot-meta').textContent, /工位/);
-
-  // Skipping hides the prompt, restores the status line and header entry, and creating a 2nd specialist does not re-nag.
-  await page.click(".bot-env-skip");
-  assert.equal(page.$(".bot-env-prompt").hidden, true);
-  assert.equal(page.$(".bot-env-status").hidden, false);
-  assert.equal(page.$(".bot-clean-entry").hidden, false);
+  assert.match(page.$('.bot-card[data-bot="video-editor"] .bot-meta').textContent, /未设固定工位/);
 
   await page.click(".bot-new");
   page.$("dialog [name=name]").type("文档编辑");
   page.$("dialog [name=description]").type("润色文档");
   await page.click(".bot-dialog-ok");
-  assert.equal(page.$(".bot-env-prompt").hidden, true);
   assert.equal(savedBots.length, 2);
 });
 
-test("phase 6 existing environment reuse & legacy specialist preservation", async () => {
+test("a seat saved before the form could edit it stays as it was", async () => {
   let savedBots = [bot("legacy-rev", "老王")];
   const page = await settings({
     "/app/bots": () => botsView({
@@ -553,27 +578,18 @@ test("phase 6 existing environment reuse & legacy specialist preservation", asyn
     },
   });
 
-  // Existing environment explicitly states reuse, offers a daily manage link, and never equates registered with signed in.
-  const managedJumps = [];
-  page.context.AN.settings.openClientEnvironment = (provider) => managedJumps.push(provider);
-  assert.match(page.$(".bot-env-status").textContent, /已登记不代表已登录，可复用于多位员工/);
-  await page.click(".bot-env-manage");
-  assert.deepEqual(managedJumps, ["claude"]);
-  assert.match(page.$('.bot-card[data-bot="legacy-rev"] .bot-meta').textContent, /沿用旧绑定/);
+  assert.match(page.$('.bot-card[data-bot="legacy-rev"] .bot-meta').textContent, /Claude.*干净 Claude/);
 
-  // Editing legacy specialist keeps legacy_source inside collapsed Advanced without forcing migration.
   await page.click('.bot-card[data-bot="legacy-rev"] .bot-edit');
-  const advanced = page.$("dialog details.bot-form-advanced");
-  assert.equal(advanced.hasAttribute("open"), false);
-  assert.ok(advanced.querySelector("[name=legacy_source]"));
+  assert.equal(page.$("dialog details.bot-form-advanced").hasAttribute("open"), false);
+  assert.equal(shown(page, "cli"), "claude@c1");
   await page.click(".bot-dialog-ok");
+  assert.equal("provider" in bodies(page, "/app/bots/save")[0], false);
 
-  // Creating a new specialist with existing clean env shows no setup prompt.
   await page.click(".bot-new");
   page.$("dialog [name=name]").type("测试助手");
   page.$("dialog [name=description]").type("写回归测试");
   await page.click(".bot-dialog-ok");
-  assert.equal(page.$(".bot-env-prompt").hidden, true);
   assert.equal(savedBots.length, 2);
 });
 
@@ -620,16 +636,6 @@ test("phase 6 specialist root upgrade notice and migration block do not duplicat
   assert.equal(page.$(".bot-profile").readOnly, true);
   assert.equal(page.$(".bot-save-profile").disabled, true);
   assert.equal(page.$(".bot-import").disabled, true);
-});
-
-test("bot-env-prompt alert body resets flex-basis when .s-alert stacks vertically at <=600px", () => {
-  const css = readFileSync(`${__dirname}/../bots-settings.css`, "utf8");
-  assert.match(css, /\.bot-env-prompt\s*>\s*\.s-alert\s*\{\s*flex-wrap:\s*wrap;\s*\}/);
-  assert.match(css, /\.bot-env-prompt\s*>\s*\.s-alert\s*>\s*\.s-alert-body\s*\{\s*flex:\s*1 1 260px;\s*\}/);
-  assert.match(
-    css,
-    /@media\s*\(max-width:\s*600px\)\s*\{[^}]*\.bot-env-prompt\s*>\s*\.s-alert\s*>\s*\.s-alert-body\s*\{\s*flex:\s*0 1 auto;\s*\}/s,
-  );
 });
 
 test("old-format and permission notices never stand on the specialists page, and v3 forms say nothing", async () => {

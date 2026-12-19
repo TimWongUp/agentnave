@@ -35,6 +35,11 @@ pub enum Provider {
     Claude,
     Codex,
     Antigravity,
+    Codebuddy,
+    Grok,
+    Pi,
+    Deepseek,
+    Zcode,
 }
 
 impl Provider {
@@ -43,13 +48,19 @@ impl Provider {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
+            Self::Codebuddy => "codebuddy",
+            Self::Grok => "grok",
+            Self::Pi => "pi",
+            Self::Deepseek => "deepseek",
+            Self::Zcode => "zcode",
         }
     }
 
+    /// The persona file an entry from before `PERSONA.md` kept for its CLI.
     pub const fn persona_filename(self) -> &'static str {
         match self {
             Self::Claude => "CLAUDE.md",
-            Self::Codex | Self::Antigravity => "AGENTS.md",
+            _ => "AGENTS.md",
         }
     }
 }
@@ -102,6 +113,8 @@ pub struct BotConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub description: String,
+    /// This specialist's own seat (ADR-0159), in the shape ordinary seats use; without an
+    /// account it runs as the CLI's default one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<Provider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,6 +123,8 @@ pub struct BotConfig {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<Value>,
     /// The per-Bot memory switch earlier versions kept (ADR-0152 dropped it): read and ignored,
     /// left out on the next save.
     #[serde(default, rename = "memory", skip_serializing)]
@@ -142,12 +157,19 @@ impl BotConfig {
             .map_or_else(|| store::bot_home(bots_root, &self.id), Path::to_path_buf)
     }
 
-    /// Whether this entry still carries a complete legacy binding (provider, account, and model
-    /// all set and non-blank), regardless of v2-only fields such as `skills`.
-    pub(crate) fn has_complete_legacy_binding(&self) -> bool {
-        self.provider.is_some()
-            && self.account.as_deref().is_some_and(|s| !trim(s).is_empty())
-            && self.model.as_deref().is_some_and(|s| !trim(s).is_empty())
+    /// The seat only this specialist runs on; none until the user sets a CLI and model.
+    pub(crate) fn seat(&self) -> Option<Value> {
+        let mut seat =
+            serde_json::json!({"provider": self.provider?, "model": self.model.as_ref()?});
+        for (key, value) in [("account", &self.account), ("effort", &self.effort)] {
+            if let Some(value) = value {
+                seat[key] = Value::from(value.as_str());
+            }
+        }
+        if !self.fallbacks.is_empty() {
+            seat["fallbacks"] = Value::from(self.fallbacks.clone());
+        }
+        Some(seat)
     }
 }
 
@@ -320,6 +342,12 @@ pub fn validate(raw: &str) -> Result<(), String> {
                 "{}: account and model must not be blank when set",
                 bot.id
             ));
+        }
+        if !bot.fallbacks.is_empty() {
+            let seat = bot
+                .seat()
+                .ok_or_else(|| format!("{}: fallbacks need a provider and model", bot.id))?;
+            crate::members::validate_seat(&seat, &bot.id)?;
         }
         if [bot.profile_limit_bytes, bot.log_window_bytes]
             .into_iter()
