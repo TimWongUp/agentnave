@@ -63,7 +63,11 @@ def worker_cli_command(python_exe: str | None = None, *, windows: bool | None = 
 
 
 def worker_channel_instruction(
-    python_exe: str | None = None, *, windows: bool | None = None, allow_ask: bool = True
+    python_exe: str | None = None,
+    *,
+    windows: bool | None = None,
+    allow_ask: bool = True,
+    zh: bool = False,
 ) -> str:
     exe = (python_exe or sys.executable).strip()
     is_win = _IS_WINDOWS if windows is None else windows
@@ -71,20 +75,13 @@ def worker_channel_instruction(
     if exe and is_win:
         usage = (
             f'PowerShell: `& "{exe}" -m agentnave.collab.worker_cli <{commands}>` '
-            f'or cmd.exe: `"{exe}" -m agentnave.collab.worker_cli <{commands}>`'
+            f'/ cmd.exe: `"{exe}" -m agentnave.collab.worker_cli <{commands}>`'
         )
     else:
         usage = f"`{worker_cli_command(exe, windows=is_win)} <{commands}>`"
-    needs = (
-        "clarification, progress milestones, short peer notes, or authorized refs"
-        if allow_ask
-        else "progress milestones, short peer notes, or authorized refs"
-    )
-    return (
-        "Controlled worker channel (pure data only; never use main AgentNave MCP): "
-        f"run {usage} (interpreter path also in `AGENTNAVE_WORKER_PYTHON`) "
-        f"when you need {needs}."
-    )
+    if zh:
+        return f"仅本轮受控数据通道（AGENTNAVE_WORKER_PYTHON） {usage}"
+    return f"This turn's data-only channel (AGENTNAVE_WORKER_PYTHON) {usage}"
 
 
 def _steer_receipt(
@@ -289,11 +286,13 @@ class CollabHub:
         self.sidecar.revoke(invocation_id, retain_spec=retain_spec)
 
     def mount_board(
-        self, workspace_id: str | None, board_keys: Sequence[str] | None
+        self, workspace_id: str | None, board_keys: Sequence[str] | None, *, zh: bool = False
     ) -> tuple[str | None, list[str]]:
         if not workspace_id or not board_keys:
             return None, []
-        return mount_confirmed_facts(self.mail_db, workspace_id=workspace_id, board_keys=board_keys)
+        return mount_confirmed_facts(
+            self.mail_db, workspace_id=workspace_id, board_keys=board_keys, zh=zh
+        )
 
     def handover_overview(self, source_workspace: str) -> dict[str, object] | None:
         return handover_board_overview(self.mail_db, source_workspace)
@@ -786,7 +785,13 @@ class CollabHub:
         )
         original = self._conversations.manager.request_of(inv_id) if inv_id else None
         if original is not None:
-            return replace(original, prompt=message, session_id=session_id)
+            return replace(
+                original,
+                prompt=message,
+                session_id=session_id,
+                worker_channel=None,
+                context_data="",
+            )
         return InvocationRequest(
             provider=cast(
                 Literal[

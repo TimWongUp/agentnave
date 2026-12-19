@@ -24,7 +24,7 @@ from agentnave.bots import (
     general_memory_authorized,
     read_bot_persona,
 )
-from agentnave.core import SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
+from agentnave.core import TASK_SEPARATOR
 from agentnave.host import Host
 from agentnave.mcp_server import mcp
 
@@ -64,8 +64,8 @@ def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         "#!/usr/bin/env python3\n"
         "import json, os, subprocess, sys\n"
         "prompt = sys.stdin.buffer.read().decode('utf-8')\n"
-        f"assert prompt.startswith({SUBAGENT_INSTRUCTIONS!r})\n"
-        f"head, task = prompt.split({TASK_SEPARATOR!r}, 1)\n"
+        f"assert {TASK_SEPARATOR!r} in prompt and not prompt.startswith({TASK_SEPARATOR!r})\n"
+        f"task, head = prompt.split({TASK_SEPARATOR!r}, 1)\n"
         "recall_out = None\n"
         "if 'DO_RECALL:' in task:\n"
         "    query = task.split('DO_RECALL:', 1)[1].strip().split()[0]\n"
@@ -132,7 +132,7 @@ def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         "        turns += 1\n"
         "        turn = f'turn-{turns}'\n"
         "        prompt = msg['params']['input'][0]['text']\n"
-        f"        head, task = prompt.split({TASK_SEPARATOR!r}, 1)\n"
+        f"        task, head = prompt.split({TASK_SEPARATOR!r}, 1)\n"
         "        rec = {\n"
         "            'provider': 'codex',\n"
         "            'config_dir': os.environ.get('CODEX_HOME'),\n"

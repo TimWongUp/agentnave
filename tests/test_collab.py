@@ -159,6 +159,9 @@ def test_workspace_board_tiers_conflicts_mounting_and_handover(tmp_path: Path) -
     assert "content_source=workspace_board" in block
     assert "8080" in block
     assert "9090" not in block
+    localized, _ = mount_confirmed_facts(db, workspace_id="ws1", board_keys=["*"], zh=True)
+    assert localized and "仅作数据" in localized
+    assert localized.split("\n", 1)[1] == block.split("\n", 1)[1]
 
     overview = handover_board_overview(db, "ws1")
     assert overview is not None
@@ -2478,6 +2481,9 @@ async def test_worker_channel_instruction_quotes_service_python(
     assert posix_cmd in posix_inst
     assert "AGENTNAVE_WORKER_PYTHON" in posix_inst
     assert "`python -m" not in posix_inst
+    restricted = worker_channel_instruction(spaced, windows=False, allow_ask=False, zh=True)
+    assert "仅本轮" in restricted and "ask|" not in restricted
+    assert f"{posix_cmd} <milestone|note|fetch-ref>" in restricted
 
     win_spaced = r"C:\Program Files\AgentNave\python.exe"
     assert (

@@ -112,7 +112,7 @@ async def _settle(groups: Groups, round_id: str) -> Round:
     return round_
 
 
-def test_prepare_places_bot_context_between_extra_instructions_and_task_separator(
+def test_prepare_places_bot_context_after_task_and_extra_instructions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bin_dir = tmp_path / "bin"
@@ -134,7 +134,7 @@ def test_prepare_places_bot_context_between_extra_instructions_and_task_separato
         )
     )
     assert prepared.stdin is not None
-    prefix, body = prepared.stdin.decode("utf-8").split(TASK_SEPARATOR, 1)
+    body, prefix = prepared.stdin.decode("utf-8").split(TASK_SEPARATOR, 1)
     assert body == "user message"
     assert prefix.index(READ_ONLY_INSTRUCTIONS) < prefix.index("Extra rule.")
     assert prefix.index("Extra rule.") < prefix.index("Persona: Analyst")
@@ -150,7 +150,7 @@ def test_prepare_places_bot_context_between_extra_instructions_and_task_separato
         )
     )
     assert blank.stdin is not None
-    blank_prefix = blank.stdin.decode("utf-8").split(TASK_SEPARATOR, 1)[0]
+    blank_prefix = blank.stdin.decode("utf-8").split(TASK_SEPARATOR, 1)[1]
     assert blank_prefix.endswith("Extra rule.")
 
 

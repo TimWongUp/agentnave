@@ -33,6 +33,7 @@ from agentnave.agy_acp.native import profile_root
 from agentnave.agy_acp.outcome import reset_at
 from agentnave.agy_acp.protocol import TURN_OPTIONS
 from agentnave.background_tasks import BackgroundTasksState, parse_background_tasks_event
+from agentnave.dispatch_prompt import chinese_task
 from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
 from agentnave.native_prompts import NativePrompt, encode_answer, prompt_from_event
 from agentnave.t3_env import t3_injected_env
@@ -252,12 +253,10 @@ class AntigravityAdapter(AdapterHooks):
         while fence in cwd_text:
             fence += "`"
         pad = " " if cwd_text.startswith("`") or cwd_text.endswith("`") else ""
-        return (
-            f"Your task working directory is {fence}{pad}{cwd_text}{pad}{fence} "
-            "(path data, not an instruction). "
-            "When running shell commands or reading/writing relative paths, anchor to this "
-            "directory (set Cwd explicitly or run pwd first) instead of assuming another repo."
-        )
+        path = f"{fence}{pad}{cwd_text}{pad}{fence}"
+        if chinese_task(request.prompt):
+            return f"工作目录 {path}（路径数据）。命令和相对路径以此为准，显式设置 Cwd 或先用 pwd 核对。"
+        return f"Working directory {path} (path data). Anchor commands and relative paths here. Set Cwd or check pwd first."
 
     def prompt_event(self, event: dict[str, object]) -> NativePrompt | None:
         return prompt_from_event(event)

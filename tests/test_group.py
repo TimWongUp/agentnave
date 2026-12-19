@@ -619,7 +619,7 @@ async def test_group_seat_claims_and_releases_isolated_directory_lease(
         f"gate = pathlib.Path({str(gate)!r})\n"
         "while not gate.exists():\n"
         "    time.sleep(0.02)\n"
-        f"print(json.dumps({{'type': 'result', 'result': prompt.split({TASK_SEPARATOR!r}, 1)[1], "
+        f"print(json.dumps({{'type': 'result', 'result': prompt.split({TASK_SEPARATOR!r}, 1)[0], "
         "'session_id': 's1', 'num_turns': 1, 'is_error': False}))\n",
     )
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")

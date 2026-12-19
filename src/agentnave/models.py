@@ -119,6 +119,8 @@ class InvocationRequest:
     bot_context: str | None = None
     # A turn the user started in a Bot room; every other run is a task handed out (ADR-0152).
     user_direct: bool = False
+    worker_channel: str | None = None  # Current turn only, never inherited by a queued turn.
+    context_data: str = ""  # Labelled forwarding and board data, separate from the brief.
 
     def __post_init__(self) -> None:
         provider, cwd = validate_invocation_inputs(

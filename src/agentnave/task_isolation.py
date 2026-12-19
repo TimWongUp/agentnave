@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from agentnave.dispatch_prompt import chinese_task
 from agentnave.isolated import (
     WORKTREES_DIR_NAME,
     ClaimedIsolation,
@@ -219,7 +220,9 @@ def _hold(
     owns_isolation: bool = False,
     rebuilt: bool = False,
 ) -> IsolationHold:
-    text = isolation_instructions(context, cwd, read_only=request.read_only)
+    text = isolation_instructions(
+        context, cwd, read_only=request.read_only, zh=chinese_task(request.prompt)
+    )
     info = replace(info, instructions_applied=text is not None)
     return IsolationHold(
         replace(request, cwd=cwd, extra_instructions=text),

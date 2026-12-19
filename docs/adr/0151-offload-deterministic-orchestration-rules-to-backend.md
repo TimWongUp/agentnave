@@ -1,5 +1,7 @@
 # ADR-0151：将确定性编排规则下沉至后端并精简规则块与 Skill
 
+- [ADR-0043](0043-service-prompt-instructions.md) 修订了本文的「Adapter 附言放在派发前缀」约定。
+
 - 状态：部分修订
 - 由 [ADR-0155](0155-decision-model-in-front-and-one-seat-catalog.md) 修订：专项同难度回退也覆盖自建卡片，不再只限分工协作档。
 - 日期：2026-12-10

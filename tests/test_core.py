@@ -305,7 +305,7 @@ class FakeAdapter(ClaudeAdapter):
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
         request = replace(
             request,
-            prompt=request.prompt.split(TASK_SEPARATOR, 1)[-1],
+            prompt=request.prompt.split(TASK_SEPARATOR, 1)[0],
         )
         seconds = "30" if request.prompt == "sleep" else "0"
         if request.prompt == "child_holds_pipes":
@@ -1263,7 +1263,8 @@ for line in sys.stdin:
         thought = True
     elif method == 'session/send':
         assert selected and thought
-        assert "AgentNave's MCP tools" in p['content']
+        assert "AgentNave MCP" in p['content'] and "no delegation" in p['content'].lower()
+        assert "AgentNave · Worker" in p['content']
     print(json.dumps({'id':m['id'],'result':result}), flush=True)
     if method == 'session/send':
         failed = 'fail-task' in p['content']
@@ -1437,6 +1438,9 @@ def test_read_only_tasks_get_the_read_only_instruction(
     prompts: list[str] = []
 
     class Capture:
+        account_env = None
+        name = "capture"
+
         def __init__(self, can_ask: bool = False) -> None:
             self._can_ask = can_ask
 
@@ -1446,9 +1450,9 @@ def test_read_only_tasks_get_the_read_only_instruction(
         def extra_task_instructions(self, request: InvocationRequest) -> str | None:
             return None
 
-        def prepare(self, request: InvocationRequest) -> InvocationRequest:
+        def prepare(self, request: InvocationRequest) -> PreparedCommand:
             prompts.append(request.prompt)
-            return request
+            return PreparedCommand(("fake",), request.cwd)
 
     can_ask = False
 
@@ -1461,12 +1465,21 @@ def test_read_only_tasks_get_the_read_only_instruction(
     manager.prepare(InvocationRequest("codex", "task", tmp_path))
     can_ask = True
     manager.prepare(InvocationRequest("claude", "task", tmp_path))
-    assert READ_ONLY_INSTRUCTIONS in prompts[0] and prompts[0].endswith(f"{TASK_SEPARATOR}task")
-    assert "leave files unchanged" in prompts[0] and "don't commit, push" in prompts[0]
+    assert READ_ONLY_INSTRUCTIONS in prompts[0] and prompts[0].startswith(
+        f"task{TASK_SEPARATOR}Worker\n"
+    )
+    assert "leave files unchanged" in prompts[0] and "Don't commit, push" in prompts[0]
     assert READ_ONLY_INSTRUCTIONS not in prompts[1] and SUBAGENT_INSTRUCTIONS in prompts[1]
-    assert "AgentNave" in prompts[1] and "unmet requirements" in prompts[1]
+    assert (
+        "AgentNave" in prompts[1]
+        and "Stop and report" in prompts[1]
+        and "## Summary" not in prompts[1]
+    )
     assert NO_QUESTIONS_INSTRUCTIONS in prompts[1]
     assert QUESTIONS_ALLOWED_INSTRUCTIONS not in prompts[1]
+    assert "meetings, handover" in prompts[1] and "existing permissions" in prompts[1]
+    assert "hard-to-undo" in prompts[1] and "shared memory" in prompts[1]
+    assert "caches and temporary files" in prompts[0] and "post comments" in prompts[0]
     assert QUESTIONS_ALLOWED_INSTRUCTIONS in prompts[2]
     assert NO_QUESTIONS_INSTRUCTIONS not in prompts[2]
 
@@ -1484,9 +1497,19 @@ def test_adapter_can_answer_questions_declarations(tmp_path: Path) -> None:
     agy_req = InvocationRequest("antigravity", "task", tmp_path)
     extra = agy.extra_task_instructions(agy_req)
     assert extra is not None and f"`{tmp_path}`" in extra
+    zh_extra = agy.extra_task_instructions(replace(agy_req, prompt="检查 src/core.py"))
+    assert (
+        zh_extra
+        and f"工作目录 `{tmp_path}`" in zh_extra
+        and "Cwd" in zh_extra
+        and "pwd" in zh_extra
+    )
     # Windows backslash paths must stay literal (never double-escaped) and control chars are rejected.
     win_extra = agy.extra_task_instructions(
-        cast(InvocationRequest, SimpleNamespace(cwd=PureWindowsPath(r"D:\Code\agentnave")))
+        cast(
+            InvocationRequest,
+            SimpleNamespace(prompt="task", cwd=PureWindowsPath(r"D:\Code\agentnave")),
+        )
     )
     assert win_extra is not None and r"`D:\Code\agentnave`" in win_extra
     assert (
@@ -2096,7 +2119,7 @@ def test_prepare_appends_extra_instructions_after_read_only_rules(
         InvocationRequest("claude", "edit file", tmp_path, extra_instructions="Extra rule.")
     )
     assert writable.stdin is not None
-    prefix, body = writable.stdin.decode("utf-8").split(TASK_SEPARATOR, 1)
+    body, prefix = writable.stdin.decode("utf-8").split(TASK_SEPARATOR, 1)
     assert body == "edit file"
     assert prefix.endswith("Extra rule.")
     assert READ_ONLY_INSTRUCTIONS not in prefix
@@ -2107,7 +2130,7 @@ def test_prepare_appends_extra_instructions_after_read_only_rules(
         )
     )
     assert readonly.stdin is not None
-    ro_prefix = readonly.stdin.decode("utf-8").split(TASK_SEPARATOR, 1)[0]
+    ro_prefix = readonly.stdin.decode("utf-8").split(TASK_SEPARATOR, 1)[1]
     assert ro_prefix.index(READ_ONLY_INSTRUCTIONS) < ro_prefix.index("Extra rule.")
 
 
@@ -2125,7 +2148,7 @@ def test_handed_out_note_and_no_shared_memory_block(
     def prefix(request: InvocationRequest) -> str:
         stdin = manager.prepare(request).stdin
         assert stdin is not None
-        return stdin.decode("utf-8").split(TASK_SEPARATOR, 1)[0]
+        return stdin.decode("utf-8").split(TASK_SEPARATOR, 1)[1]
 
     handed = prefix(InvocationRequest("claude", "task", tmp_path))
     assert HANDED_OUT_INSTRUCTIONS in handed and "<user_memory>" not in handed
