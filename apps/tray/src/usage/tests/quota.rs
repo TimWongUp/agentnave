@@ -92,7 +92,6 @@ fn fake(dir: &std::path::Path, name: &str, script: &str) -> std::path::PathBuf {
     path
 }
 
-#[cfg(unix)]
 fn target(provider: &'static str, program: std::path::PathBuf, dir: Option<&str>) -> quota::Target {
     quota::Target {
         provider,
@@ -101,6 +100,49 @@ fn target(provider: &'static str, program: std::path::PathBuf, dir: Option<&str>
         dir: dir.map(std::path::PathBuf::from),
         program,
         spends: Vec::new(),
+    }
+}
+
+#[cfg(windows)]
+fn fake_cmd(dir: &std::path::Path, name: &str, script: &str) -> std::path::PathBuf {
+    let path = dir.join(format!("{name}.cmd"));
+    std::fs::write(&path, format!("@echo off\r\n{script}")).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn assert_processes_exited(pid_file: &std::path::Path, expected: usize) {
+    let text = std::fs::read_to_string(pid_file)
+        .unwrap_or_else(|err| panic!("expected pid file {}: {err}", pid_file.display()));
+    let pids: Vec<libc::pid_t> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            line.trim()
+                .parse::<libc::pid_t>()
+                .unwrap_or_else(|err| panic!("invalid pid {line:?}: {err}"))
+        })
+        .collect();
+    assert!(
+        pids.len() >= expected,
+        "expected at least {expected} recorded PIDs, got {pids:?}"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        // SAFETY: kill(pid, 0) only checks process existence without sending a signal.
+        let alive: Vec<_> = pids
+            .iter()
+            .copied()
+            .filter(|&pid| unsafe { libc::kill(pid, 0) == 0 })
+            .collect();
+        if alive.is_empty() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "child processes {alive:?} should have been terminated"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
@@ -151,26 +193,157 @@ fn claude_and_codex_are_asked_over_stdin_and_stopped_once_they_answer() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
-fn antigravity_runs_its_usage_command_without_auto_update() {
+fn antigravity_streams_without_trailing_newline_and_stops_process_tree() {
     let temp = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let pid_file = temp.path().join("agy.pids");
+    #[cfg(unix)]
     let agy = fake(
         temp.path(),
         "agy",
-        "[ \"$*\" = 'usage --json' ] && [ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] || exit 9\n\
-         echo '{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[{\"name\":\"G\",\
-         \"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5,\"reset_time\":null}]}]}}}'\n",
+        &format!(
+            "[ \"$*\" = 'usage --json' ] && [ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] || exit 9\n\
+             sleep 60 &\n\
+             desc=$!\n\
+             printf '%s\\n%s\\n' \"$$\" \"$desc\" > '{}'\n\
+             printf '%s' '{{\"status\":\"SUCCESS\",\"command\":{{\"data\":{{\"groups\":[{{\"name\":\"G\",\
+             \"buckets\":[{{\"window\":\"5h\",\"remaining_fraction\":0.5,\"reset_time\":null}}]}}]}}}}}}'\n\
+             wait\n",
+            pid_file.display()
+        ),
     );
+    #[cfg(windows)]
+    let agy = fake_cmd(
+        temp.path(),
+        "agy",
+        "if not \"%*\"==\"usage --json\" exit /b 9\r\n\
+         if not \"%AGY_CLI_DISABLE_AUTO_UPDATE%\"==\"true\" exit /b 9\r\n\
+         <nul set /p ={\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[{\"name\":\"G\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5,\"reset_time\":null}]}]}}}\r\n\
+         ping -n 30 127.0.0.1 >nul\r\n",
+    );
+
+    let started = std::time::Instant::now();
     let groups = quota::query(&target("antigravity", agy, None)).unwrap();
     assert_eq!(groups[0]["name"], "G");
     assert_eq!(groups[0]["windows"][0]["used_percent"], 50.0);
-    let old = fake(temp.path(), "old-agy", "echo 'unknown command'\n");
     assert!(
-        quota::query(&target("antigravity", old, None))
-            .unwrap_err()
-            .contains("1.5.22")
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "should return immediately after JSON without waiting for newline or exit"
     );
+    #[cfg(unix)]
+    assert_processes_exited(&pid_file, 2);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn antigravity_reads_multiline_json_after_leading_noise_and_reports_invalid_output() {
+    let temp = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let pid_file = temp.path().join("agy-pretty.pids");
+    #[cfg(unix)]
+    let multiline = fake(
+        temp.path(),
+        "agy-pretty",
+        &format!(
+            "echo $$ > '{}'\n\
+             echo 'warning: startup {{broken}}'\n\
+             cat <<'EOF'\n\
+             {{\n\
+               \"status\": \"SUCCESS\",\n\
+               \"command\": {{\n\
+                 \"data\": {{\n\
+                   \"groups\": [\n\
+                     {{\n\
+                       \"name\": \"Pretty\",\n\
+                       \"buckets\": [\n\
+                         {{ \"window\": \"weekly\", \"remaining_fraction\": 0.25, \"reset_time\": null }}\n\
+                       ]\n\
+                     }}\n\
+                   ]\n\
+                 }}\n\
+               }}\n\
+             }}\n\
+             EOF\n\
+             sleep 60\n",
+            pid_file.display()
+        ),
+    );
+    #[cfg(windows)]
+    let multiline = fake_cmd(
+        temp.path(),
+        "agy-pretty",
+        "echo warning: startup {broken}\r\n\
+         echo {\r\n\
+         echo   \"status\": \"SUCCESS\",\r\n\
+         echo   \"command\": {\r\n\
+         echo     \"data\": {\r\n\
+         echo       \"groups\": [\r\n\
+         echo         {\r\n\
+         echo           \"name\": \"Pretty\",\r\n\
+         echo           \"buckets\": [\r\n\
+         echo             { \"window\": \"weekly\", \"remaining_fraction\": 0.25, \"reset_time\": null }\r\n\
+         echo           ]\r\n\
+         echo         }\r\n\
+         echo       ]\r\n\
+         echo     }\r\n\
+         echo   }\r\n\
+         echo }\r\n\
+         ping -n 30 127.0.0.1 >nul\r\n",
+    );
+    let started = std::time::Instant::now();
+    let groups = quota::query(&target("antigravity", multiline, None)).unwrap();
+    assert_eq!(groups[0]["name"], "Pretty");
+    assert_eq!(groups[0]["windows"][0]["used_percent"], 75.0);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "should return immediately after multiline JSON without waiting for exit"
+    );
+    #[cfg(unix)]
+    assert_processes_exited(&pid_file, 1);
+
+    #[cfg(unix)]
+    let old = fake(temp.path(), "old-agy", "echo 'unknown command'\n");
+    #[cfg(windows)]
+    let old = fake_cmd(temp.path(), "old-agy", "echo unknown command\r\n");
+    assert_eq!(
+        quota::query(&target("antigravity", old, None)).unwrap_err(),
+        "CLI 没有给出额度（需要 agy 1.5.22 或更新版本）"
+    );
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn antigravity_times_out_and_terminates_hanging_process_tree() {
+    let temp = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let pid_file = temp.path().join("hang.pids");
+    #[cfg(unix)]
+    let hanging = fake(
+        temp.path(),
+        "hang-agy",
+        &format!(
+            "sleep 60 &\n\
+             desc=$!\n\
+             printf '%s\\n%s\\n' \"$$\" \"$desc\" > '{}'\n\
+             wait\n",
+            pid_file.display()
+        ),
+    );
+    #[cfg(windows)]
+    let hanging = fake_cmd(temp.path(), "hang-agy", "ping -n 30 127.0.0.1 >nul\r\n");
+
+    let started = std::time::Instant::now();
+    let err = quota::antigravity_with_limit(&hanging, std::time::Duration::from_millis(1200))
+        .unwrap_err();
+    assert_eq!(err, "查询超时");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "timeout should abort promptly"
+    );
+    #[cfg(unix)]
+    assert_processes_exited(&pid_file, 2);
 }
 
 #[test]

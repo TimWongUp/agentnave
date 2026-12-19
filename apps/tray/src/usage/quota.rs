@@ -7,14 +7,17 @@
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_secs(30);
+const ANTIGRAVITY_LIMIT: Duration = Duration::from_secs(60);
+const ANTIGRAVITY_MAX_STDOUT: usize = 2 * 1024 * 1024;
+const ANTIGRAVITY_PARSE_ERROR: &str = "CLI 没有给出额度（需要 agy 1.5.22 或更新版本）";
 /// How long an answer, or a failure, stands before the next look.
 const KEEP_MS: i64 = 5 * 60_000;
 /// The shortest gap a refresh may force between two looks at one account.
@@ -732,20 +735,151 @@ pub(super) fn codex_groups(reply: &Value) -> Result<Vec<Value>, String> {
         .collect())
 }
 
-// Antigravity: `agy usage --json`, one group of models per row.
+// Antigravity: `agy usage --json`, one group of models per row. Streams stdout and stops the
+// process tree as soon as the quota JSON arrives, avoiding the CLI's 5s telemetry shutdown tail.
+
+fn has_antigravity_groups(value: &Value) -> bool {
+    value["command"]["data"]["groups"].is_array()
+}
+
+/// Ensures the spawned CLI process tree is terminated and reaped on every exit path, including
+/// early return, thread-spawn failure, timeout, and unwinding.
+struct ChildTree {
+    child: Child,
+    guard: crate::process::ProcessTreeGuard,
+}
+
+impl Drop for ChildTree {
+    fn drop(&mut self) {
+        self.guard.terminate();
+        #[cfg(windows)]
+        {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        #[cfg(not(windows))]
+        crate::process::stop(&mut self.child, true);
+    }
+}
+
+/// Scans `buffer` for a complete top-level JSON object containing `command.data.groups`, skipping
+/// any leading non-JSON noise and draining already-scanned prefixes so memory stays bounded.
+fn take_antigravity_reply(buffer: &mut Vec<u8>) -> Option<Value> {
+    let mut cursor = 0;
+    while cursor < buffer.len() {
+        let Some(rel_start) = buffer[cursor..].iter().position(|&b| b == b'{') else {
+            buffer.clear();
+            return None;
+        };
+        let start = cursor + rel_start;
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut end = None;
+        for (idx, &b) in buffer[start..].iter().enumerate() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match b {
+                b'"' => in_string = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = Some(start + idx);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            // Incomplete candidate still streaming in; drop everything before its opening `{`.
+            if start > 0 {
+                buffer.drain(..start);
+            }
+            return None;
+        };
+        match serde_json::from_slice::<Value>(&buffer[start..=end]) {
+            Ok(value) if has_antigravity_groups(&value) => return Some(value),
+            Ok(_) => cursor = end + 1,
+            Err(_) => cursor = start + 1,
+        }
+    }
+    buffer.clear();
+    None
+}
 
 fn antigravity(program: &Path) -> Result<Vec<Value>, String> {
+    antigravity_with_limit(program, ANTIGRAVITY_LIMIT)
+}
+
+pub(super) fn antigravity_with_limit(
+    program: &Path,
+    limit: Duration,
+) -> Result<Vec<Value>, String> {
     let mut command = command(program);
     command.args(["usage", "--json"]);
     command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
-    command.stdin(Stdio::null());
-    let output = crate::process::output(command, LIMIT).map_err(|error| match error {
-        crate::process::OutputError::Timeout => "查询超时".to_owned(),
-        _ => "无法启动 CLI".to_owned(),
-    })?;
-    let reply = serde_json::from_slice::<Value>(&output.stdout)
-        .map_err(|_| "CLI 没有给出额度（需要 agy 1.5.22 或更新版本）".to_owned())?;
-    antigravity_groups(&reply)
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let (child, guard) =
+        crate::process::spawn_process_tree(&mut command).map_err(|_| "无法启动 CLI".to_owned())?;
+    let mut tree = ChildTree { child, guard };
+    let stdout = tree.child.stdout.take();
+    let (chunks, received) = mpsc::sync_channel::<Vec<u8>>(64);
+    if let Some(mut stdout) = stdout {
+        std::thread::Builder::new()
+            .spawn(move || {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match stdout.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if chunks.send(buf[..n].to_vec()).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+            .map_err(|_| "无法开始查询".to_owned())?;
+    }
+    let deadline = Instant::now() + limit;
+    let mut buffer = Vec::new();
+    let reply = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break Err("查询超时".to_owned());
+        }
+        match received.recv_timeout(left) {
+            Ok(chunk) => {
+                if buffer.len().saturating_add(chunk.len()) > ANTIGRAVITY_MAX_STDOUT {
+                    break Err(ANTIGRAVITY_PARSE_ERROR.to_owned());
+                }
+                buffer.extend_from_slice(&chunk);
+                if let Some(value) = take_antigravity_reply(&mut buffer) {
+                    break Ok(value);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => break Err("查询超时".to_owned()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break take_antigravity_reply(&mut buffer)
+                    .ok_or_else(|| ANTIGRAVITY_PARSE_ERROR.to_owned());
+            }
+        }
+    };
+    drop(tree);
+    antigravity_groups(&reply?)
 }
 
 pub(super) fn antigravity_groups(reply: &Value) -> Result<Vec<Value>, String> {
