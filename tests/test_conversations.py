@@ -2246,9 +2246,11 @@ import asyncio, sys
 from pathlib import Path
 from agentnave.conversations import Conversations
 from agentnave.core import InvocationManager
+from agentnave.host import Host
 from agentnave.models import InvocationRequest
 async def main():
-    studio = Conversations(InvocationManager(), Path(sys.argv[1]))
+    # conftest's host isolation stops at this process: an AI host above it would be detected.
+    studio = Conversations(InvocationManager(), Path(sys.argv[1]), host=Host())
     try:
         try:
             invocation, _, *_ = studio.start_task(
