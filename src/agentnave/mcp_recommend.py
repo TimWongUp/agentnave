@@ -129,25 +129,31 @@ def recommendation_payload(
         payload["bot"] = found.bot
     if found.bot_name is not None:
         payload["bot_name"] = found.bot_name
-    if found.account_kind is not None:
-        payload["account_kind"] = found.account_kind
     provider = found.provider
     account = found.account
+    account_kind = found.account_kind
     if started is not None:
         started_provider = started.get("provider")
         if isinstance(started_provider, str):
             provider = cast(ProviderName, started_provider)
             account = started.get("account")
+            account_kind = started.get("account_kind")
             if candidates and candidates[0]["seat"] == found.seat:
                 candidates[0]["provider"] = provider
                 if account is None:
                     candidates[0].pop("account", None)
                 else:
                     candidates[0]["account"] = account
+                if account_kind is None:
+                    candidates[0].pop("account_kind", None)
+                else:
+                    candidates[0]["account_kind"] = account_kind
     if provider is not None:
         payload["provider"] = provider
     if account is not None:
         payload["account"] = account
+    if account_kind is not None:
+        payload["account_kind"] = account_kind
     if found.difficulty is not None:
         payload["difficulty"] = found.difficulty
     if found.confidence is not None:

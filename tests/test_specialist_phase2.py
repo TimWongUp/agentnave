@@ -271,7 +271,7 @@ def test_general_memory_authorization_and_context_boundary(tmp_path: Path) -> No
     assert "<general_preferences>" in ctx_on and "先给结论" in ctx_on
 
 
-def test_clean_environment_matching_ambiguity_missing_and_skip_before_map(
+def test_seat_account_is_used_as_is_and_clean_origin_is_judged_for_skip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data = tmp_path / "data"
@@ -340,9 +340,9 @@ def test_clean_environment_matching_ambiguity_missing_and_skip_before_map(
                 "version": 1,
                 "seats": [
                     {
-                        "id": "ambiguous-only",
-                        "role": "歧义工位",
-                        "description": "只有歧义候选",
+                        "id": "default-account",
+                        "role": "默认账号工位",
+                        "description": "没有指定账号",
                         "kind": "custom",
                         "difficulty": "hard",
                         "access": "write",
@@ -350,13 +350,14 @@ def test_clean_environment_matching_ambiguity_missing_and_skip_before_map(
                         "model": "sonnet",
                     },
                     {
-                        "id": "ambiguous-with-fallback",
+                        "id": "missing-account",
                         "role": "带备选",
-                        "description": "歧义主候选带备选",
+                        "description": "主候选账号已删除",
                         "kind": "custom",
                         "difficulty": "hard",
                         "access": "write",
                         "provider": "claude",
+                        "account": "removed",
                         "model": "sonnet",
                         "fallbacks": [{"provider": "codex", "model": "o3"}],
                     },
@@ -382,28 +383,33 @@ def test_clean_environment_matching_ambiguity_missing_and_skip_before_map(
     codex_host = Host("codex", "env", "codex")
     claude_host = Host("claude", "env", "claude")
 
-    # 1) Ambiguous multiple clean environments sharing default claude -> blocked, lists both ids.
-    with pytest.raises(ValueError, match="Multiple clean claude environments"):
-        resolve_bot_execution_target(
-            bot, seat="ambiguous-only", host=codex_host, excluded=frozenset(), root=data
-        )
-
-    # 2) Ambiguous primary falls back to codex candidate with unique clean environment.
+    # 1) A seat on the default account stays there, however many clean accounts share it.
     picked = resolve_bot_execution_target(
-        bot, seat="ambiguous-with-fallback", host=codex_host, excluded=frozenset(), root=data
+        bot, seat="default-account", host=codex_host, excluded=frozenset(), root=data
     )
-    assert (picked.provider, picked.account, picked.model) == ("codex", "codex-clean-1", "o3")
-    assert picked.seat_fallback is not None
-    assert "Multiple clean claude environments" in picked.seat_fallback["skipped"][0]["reason"]
+    assert (picked.provider, picked.account, picked.account_kind) == ("claude", None, None)
 
-    # 3) Explicit clean account on claude restores origin (claude default) BEFORE skip check:
-    #    on claude host with host_cli='skip', claude-clean-1 is skipped and falls back to codex!
+    # 2) An account that is no longer registered never turns into the default one: the seat's
+    #    own fallback is used.
+    picked = resolve_bot_execution_target(
+        bot, seat="missing-account", host=codex_host, excluded=frozenset(), root=data
+    )
+    assert (picked.provider, picked.account, picked.model) == ("codex", None, "o3")
+    assert picked.seat_fallback is not None
+    assert "is not registered for claude" in picked.seat_fallback["skipped"][0]["reason"]
+
+    # 3) A clean account is judged by the account it shares (the default claude one): on a claude
+    #    host with host_cli='skip' it is skipped, and so is the default account itself.
     picked_skip = resolve_bot_execution_target(
         bot, seat="explicit-clean-skip", host=claude_host, excluded=frozenset(), root=data
     )
-    assert (picked_skip.provider, picked_skip.account) == ("codex", "codex-clean-1")
+    assert (picked_skip.provider, picked_skip.account) == ("codex", None)
     assert picked_skip.seat_fallback is not None
     assert picked_skip.seat_fallback["skipped"][0]["reason"] == "CLI is the host's own CLI"
+    with pytest.raises(ValueError, match="CLI is the host's own CLI"):
+        resolve_bot_execution_target(
+            bot, seat="default-account", host=claude_host, excluded=frozenset(), root=data
+        )
 
 
 @pytest.mark.asyncio
@@ -535,6 +541,7 @@ async def test_phase2_mcp_e2e_seats_shared_env_memory_auth_and_import(
                         "difficulty": "hard",
                         "access": "write",
                         "provider": "claude",
+                        "account": "claude-clean",
                         "model": "sonnet",
                     },
                     {
@@ -545,6 +552,7 @@ async def test_phase2_mcp_e2e_seats_shared_env_memory_auth_and_import(
                         "difficulty": "hard",
                         "access": "write",
                         "provider": "codex",
+                        "account": "codex-clean",
                         "model": "o3",
                     },
                 ],
@@ -752,7 +760,8 @@ async def test_phase2_mcp_e2e_seats_shared_env_memory_auth_and_import(
             for f in list_log_facts(tmp_path / ".agentnave-bots" / "video")
         )
 
-        # 8) Delete all clean environments: specialists and archives remain readable, execution blocks!
+        # 8) Delete the accounts the seats name: archives remain readable, execution blocks and
+        #    never falls back to the default account.
         (data_dir / "accounts.json").write_text(
             json.dumps({"version": 1, "accounts": []}), encoding="utf-8"
         )
@@ -772,7 +781,7 @@ async def test_phase2_mcp_e2e_seats_shared_env_memory_auth_and_import(
             },
         )
         assert blocked.is_error is True
-        assert "no clean claude environment" in str(blocked.content).lower()
+        assert "is not registered for claude" in str(blocked.content)
 
         # 9) Capability evidence: list_invocations exposes integer bots_version == 3.
         inv_res = await client.call_tool("list_invocations", {})
@@ -1004,6 +1013,7 @@ async def test_legacy_bound_bot_cross_provider_resume_and_queued_continuation_ti
                         "difficulty": "hard",
                         "access": "write",
                         "provider": "codex",
+                        "account": "codex-clean",
                         "model": "o3",
                     }
                 ],
@@ -1168,6 +1178,7 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
                             "access": "write",
                             "difficulty": level,
                             "provider": "claude",
+                            "account": "claude-clean",
                             "model": "sonnet",
                         }
                         for level in ("easy", "hard")
@@ -1180,6 +1191,7 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
                         "difficulty": "hard",
                         "access": "write",
                         "provider": "codex",
+                        "account": "codex-clean",
                         "model": "o3",
                     },
                     {
@@ -1190,6 +1202,7 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
                         "difficulty": "easy",
                         "access": "read",
                         "provider": "claude",
+                        "account": "claude-clean",
                         "model": "sonnet",
                     },
                     {
@@ -1199,6 +1212,7 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
                         "kind": "image",
                         "access": "write",
                         "provider": "claude",
+                        "account": "claude-clean",
                         "model": "sonnet",
                     },
                 ],
@@ -1352,7 +1366,7 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
             },
         )
         assert res_no_implicit.is_error is True
-        assert "no clean codex environment" in str(res_no_implicit.content).lower()
+        assert "is not registered for codex" in str(res_no_implicit.content)
 
         # Both public and tray clients now resolve the group card in seats.json.
         monkeypatch.delenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", raising=False)
@@ -1468,6 +1482,7 @@ def test_local_seat_cli_only_validation_consistent_for_tray_import_and_non_orche
                         "difficulty": "hard",
                         "access": "write",
                         "provider": "codex",
+                        "account": "codex-clean",
                         "model": "o3",
                     },
                     {
@@ -1478,6 +1493,7 @@ def test_local_seat_cli_only_validation_consistent_for_tray_import_and_non_orche
                         "difficulty": "easy",
                         "access": "read",
                         "provider": "claude",
+                        "account": "claude-clean",
                         "model": "sonnet",
                     },
                 ],

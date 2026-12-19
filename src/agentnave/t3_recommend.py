@@ -277,7 +277,7 @@ class T3SpecialistStartPayload(TypedDict):
     bot: str
     seat: NotRequired[str]
     provider: str
-    account: str
+    account: NotRequired[str]
     model: str
     effort: NotRequired[str]
     access: Literal["read", "write"]
@@ -729,7 +729,7 @@ def _specialist_blocked_reason(
     if legacy_reason is not None:
         return (
             f"Specialist {label} matched, but its legacy binding is unavailable: {legacy_reason}. "
-            "Configure a local AGN seat or clean account in the AgentNave App (T3 instances cannot "
+            "Configure a local AGN seat or its account in the AgentNave App (T3 instances cannot "
             "be used as local AGN accounts)."
         )
     if unavailable_seats:
@@ -737,9 +737,8 @@ def _specialist_blocked_reason(
             f"{opt.seat_id}: {opt.reason or 'unavailable'}" for opt in unavailable_seats[:4]
         )
         return (
-            f"Specialist {label} matched, but no local AGN seat for this access={access} task has a usable clean "
-            f"environment ({details}). Configure a local AGN seat and clean account in the "
-            "AgentNave App (no need to enable normal auto-dispatch; T3 instances cannot be used as "
+            f"Specialist {label} matched, but no local AGN seat for this access={access} task is usable "
+            f"({details}). Configure a local AGN seat in the AgentNave App (no need to enable normal auto-dispatch; T3 instances cannot be used as "
             "local AGN accounts)."
         )
     return (
@@ -1157,10 +1156,11 @@ def _build_item_payload(
         start_args: T3SpecialistStartPayload = {
             "bot": resolved.bot.id,
             "provider": resolved.target.provider,
-            "account": resolved.target.account,
             "model": resolved.target.model,
             "access": item.access,
         }
+        if resolved.target.account is not None:
+            start_args["account"] = resolved.target.account
         if resolved.target.seat is not None:
             start_args["seat"] = resolved.target.seat
         if resolved.target.effort:

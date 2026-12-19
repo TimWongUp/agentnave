@@ -351,25 +351,47 @@ class MemberFile(StrictModel):
                 f"Effort {result['effort']!r} is not allowed; allowed efforts: "
                 + ", ".join(config.efforts)
             )
-        adapter = get_adapter(provider)
-        blocked = {
-            follower
-            for leader, followers in adapter.paired_options.items()
-            if leader in options
-            for follower in followers
-        }
-        candidate_options = (
-            adapter.unmodeled_options(config.options) if model is None else config.options
-        )
-        for key, value in candidate_options.items():
-            if model is None and key in _MODEL_EXECUTION_OPTIONS:
-                continue
-            if key in blocked:
-                continue
-            if key not in result:
-                result[key] = value
-                applied.append(key)
+        saved = config.options
+        if model is None:
+            saved = {
+                key: value
+                for key, value in get_adapter(provider).unmodeled_options(saved).items()
+                if key not in _MODEL_EXECUTION_OPTIONS
+            }
+        _fill_options(provider, saved, options, result, applied)
         return result, applied
+
+    def add_model_options(
+        self,
+        mode: Mode,
+        provider: ProviderName,
+        model: str,
+        result: dict[str, ProviderOption],
+        applied: list[str],
+    ) -> None:
+        """Fill the options saved for a model already chosen, without judging the choice again."""
+        saved = self.effective(mode, provider, model, scenario=False).options
+        _fill_options(provider, saved, dict(result), result, applied)
+
+
+def _fill_options(
+    provider: ProviderName,
+    saved: Mapping[str, ProviderOption],
+    explicit: Mapping[str, ProviderOption],
+    result: dict[str, ProviderOption],
+    applied: list[str],
+) -> None:
+    """Saved options the caller did not give; one it gave also keeps out the ones paired with it."""
+    blocked = {
+        follower
+        for leader, followers in get_adapter(provider).paired_options.items()
+        if leader in explicit
+        for follower in followers
+    }
+    for key, value in saved.items():
+        if key not in blocked and key not in result:
+            result[key] = value
+            applied.append(key)
 
 
 class PermissionFile(StrictModel):

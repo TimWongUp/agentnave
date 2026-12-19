@@ -219,11 +219,11 @@ def _bot_task_conflict(task: StartTask, *, matched_bot: str | None = None) -> st
         return f"{subject} cannot be combined with conversation_id in start_agent; use start_bot"
     if task.provider is not None:
         return (
-            f"{subject} cannot be combined with provider; a specialist runs in a clean environment "
-            "selected by its seat or legacy binding"
+            f"{subject} cannot be combined with provider; a specialist runs on the CLI of "
+            "its seat or legacy binding"
         )
     if task.account is not None:
-        return f"{subject} cannot be combined with account; a specialist runs in its own clean environment"
+        return f"{subject} cannot be combined with account; a specialist runs as its seat's account"
     if task.provider_options is not None:
         return (
             f"{subject} cannot be combined with provider_options; pass seat to choose the "
@@ -253,7 +253,6 @@ async def _launch_specialist_from_dispatch(
     pinned = (
         recommendation is not None
         and recommendation.provider is not None
-        and recommendation.account is not None
         and recommendation.model is not None
     )
     target_seat = (recommendation.seat or None) if pinned and recommendation is not None else seat

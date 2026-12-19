@@ -1,17 +1,17 @@
-"""Specialist execution target resolution: legacy bindings, seat lookup, and unique clean
-environment matching (ADR-0153 Phase 2)."""
+"""Specialist execution target resolution: a specialist runs as the account its seat names, or
+its preserved legacy binding (ADR-0159)."""
 
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
 
 from agentnave import account_limits, accounts, provider_health, quota_snapshot
 from agentnave.account_limits import full_reason
-from agentnave.accounts import ACCOUNT_PROVIDERS, Account, AccountsFile
+from agentnave.accounts import AccountsFile
 from agentnave.adapters import get_adapter
 from agentnave.bots import (
     BotConfig,
@@ -31,6 +31,7 @@ from agentnave.members import (
 from agentnave.orchestration_roles import (
     IMAGE_KIND,
     CustomSeatDifficulty,
+    ProviderName,
     ReviewSeat,
 )
 from agentnave.review_slots import (
@@ -50,8 +51,6 @@ from agentnave.seat_fallbacks import (
 )
 from agentnave.seats import read_seats
 from agentnave.t3 import current_t3_mode
-
-type CleanProvider = Literal["claude", "codex", "antigravity"]
 
 
 def _normalize_effort(effort: str | None) -> str | None:
@@ -79,12 +78,22 @@ def _check_seat_access(
 
 @dataclass(frozen=True, slots=True)
 class SpecialistTarget:
-    provider: CleanProvider
-    account: str
+    provider: ProviderName
+    # None is the CLI's default account: the sign-in the user already has.
+    account: str | None
     model: str
     effort: str | None = None
     seat: str | None = None
     seat_fallback: SeatFallback | None = None
+    account_kind: Literal["clean"] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SeatAccount:
+    """The account a seat candidate runs as; `id` None is the CLI's default account."""
+
+    id: str | None = None
+    kind: Literal["clean"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +113,13 @@ def _read_accounts_doc(root: Path) -> AccountsFile | None:
     if root == data_root():
         return accounts.read_accounts()
     return _read_config("accounts.json", AccountsFile, root)
+
+
+def _accounts_for(choices: Sequence[ReviewSeat], root: Path) -> AccountsFile | None:
+    """accounts.json when a candidate names an account; default accounts never need the file."""
+    if all(choice.account is None for choice in choices):
+        return None
+    return _read_accounts_doc(root)
 
 
 def lookup_tray_seat_with_access(
@@ -171,35 +187,26 @@ def _lookup_seat_for_bot(
     return _local_seat(cleaned, None if current_t3_mode(host) == "main" else host)
 
 
-def _match_clean_environment(
+def _seat_account(
     choice: ReviewSeat,
     accounts_doc: AccountsFile | None,
     host: Host,
     *,
     is_image: bool,
     is_t3_main: bool,
-) -> tuple[Account | None, str | None, bool]:
-    """Apply platform filter, origin-account skip/image rules, and unique clean-env matching.
+) -> tuple[SeatAccount | None, str | None]:
+    """The account a seat candidate runs as, or why this host cannot use the candidate.
 
-    Returns (clean_account | None, skip_reason | None, same_host_origin).
+    The seat's own account is used as it is, never swapped for another one (ADR-0159). A clean
+    account is judged by the account it shares quota with when the host skips its own CLI.
     """
-    if choice.provider not in ACCOUNT_PROVIDERS:
-        return (
-            None,
-            f"{choice.provider} does not support clean environments for specialists",
-            False,
-        )
-    if choice.provider == "antigravity" and sys.platform == "win32":
-        return None, "Antigravity clean accounts are unsupported on Windows", False
-
-    registered = accounts_doc.accounts if accounts_doc is not None else ()
-    explicit_clean: Account | None = None
-    source_account: str | None = None
+    account = SeatAccount()
+    origin: str | None = None
     if choice.account is not None:
         found = next(
             (
                 item
-                for item in registered
+                for item in (accounts_doc.accounts if accounts_doc is not None else ())
                 if item.id == choice.account and item.provider == choice.provider
             ),
             None,
@@ -208,60 +215,27 @@ def _match_clean_environment(
             return (
                 None,
                 f"Account {choice.account!r} is not registered for {choice.provider} in accounts.json",
-                False,
             )
-        if found.kind == "clean":
-            explicit_clean = found
-            source_account = found.shares
-        else:
-            source_account = found.id
+        if found.provider == "antigravity" and sys.platform == "win32":
+            return None, "Antigravity clean accounts are unsupported on Windows"
+        account = SeatAccount(found.id, found.kind)
+        origin = found.shares if found.kind == "clean" else found.id
 
-    if explicit_clean is not None:
-        # An explicit clean account with shares=None spends the CLI's default account,
-        # not a named account the host happens to run as.
-        same_host = (
-            (not is_t3_main)
-            and host.provider is not None
-            and choice.provider == host.provider
-            and source_account == accounts.host_account(host)
-        )
-    else:
-        same_host = (not is_t3_main) and accounts.is_host_account(
-            host, choice.provider, source_account
-        )
+    if is_t3_main:
+        return account, None
+    # A clean account sharing the default one spends the CLI's default account, not a named
+    # account the host happens to run as.
+    same_host = (
+        choice.provider == host.provider and origin == accounts.host_account(host)
+        if account.kind == "clean"
+        else accounts.is_host_account(host, choice.provider, origin)
+    )
     if same_host:
         if is_image:
-            return None, IMAGE_HOST_CLI_REASON, True
+            return None, IMAGE_HOST_CLI_REASON
         if host_cli_mode(host) == "skip":
-            return None, "CLI is the host's own CLI", True
-
-    if explicit_clean is not None:
-        return explicit_clean, None, same_host
-
-    matches = [
-        item
-        for item in registered
-        if item.provider == choice.provider
-        and item.kind == "clean"
-        and item.shares == source_account
-    ]
-    origin = f"account {source_account!r}" if source_account is not None else "the default account"
-    if len(matches) == 1:
-        return matches[0], None, same_host
-    if not matches:
-        return (
-            None,
-            f"No clean {choice.provider} environment is configured for {origin} in accounts.json; "
-            "configure one in the AgentNave App",
-            same_host,
-        )
-    ids = ", ".join(item.id for item in matches)
-    return (
-        None,
-        f"Multiple clean {choice.provider} environments share {origin} ({ids}); "
-        "specify the exact clean environment on the seat to disambiguate",
-        same_host,
-    )
+            return None, "CLI is the host's own CLI"
+    return account, None
 
 
 def _format_skip(choice: ReviewSeat, reason: str) -> SkippedChoice:
@@ -281,9 +255,8 @@ def _evaluate_specialist_choices(
     randomize: bool,
     randrange: Callable[[int], int] | None = None,
     tray_import: bool = False,
-) -> tuple[tuple[ReviewSeat, Account] | None, SeatFallback | None, list[SkippedChoice]]:
+) -> tuple[tuple[ReviewSeat, SeatAccount] | None, SeatFallback | None, list[SkippedChoice]]:
     document = read_members()
-    accounts_doc = _read_accounts_doc(root)
     is_t3_main = current_t3_mode(host) == "main"
 
     def installed(name: str) -> bool:
@@ -294,70 +267,37 @@ def _evaluate_specialist_choices(
     active_health = provider_health.active(root)
     choices = [c.alone() for c in [seat, *seat.fallbacks]]
 
-    # Pre-match clean environments so concurrency limits are checked against the mapped clean accounts.
-    matched: list[tuple[int, ReviewSeat, Account | None, str | None, bool]] = []
-    clean_pairs: list[tuple[str, str | None]] = []
-    for idx, choice in enumerate(choices):
-        clean_acc, clean_reason, same_host = _match_clean_environment(
-            choice, accounts_doc, host, is_image=is_image, is_t3_main=is_t3_main
+    accounts_doc = _accounts_for(choices, root)
+    # Resolve every account first so one snapshot covers all their concurrency limits.
+    resolved = [
+        (
+            choice,
+            *_seat_account(choice, accounts_doc, host, is_image=is_image, is_t3_main=is_t3_main),
         )
-        matched.append((idx, choice, clean_acc, clean_reason, same_host))
-        if clean_acc is not None:
-            clean_pairs.append((choice.provider, clean_acc.id))
-    full = account_limits.full_accounts(clean_pairs) if clean_pairs else {}
+        for choice in choices
+    ]
+    full = account_limits.full_accounts(
+        [(choice.provider, account.id) for choice, account, _ in resolved if account is not None]
+    )
 
     skipped: list[SkippedChoice] = []
-    usable: list[tuple[int, ReviewSeat, Account]] = []
-    for idx, choice, clean_acc, clean_reason, _same_host in matched:
-        if clean_reason is not None or clean_acc is None:
-            skipped.append(_format_skip(choice, clean_reason or "No clean environment available"))
+    usable: list[tuple[int, ReviewSeat, SeatAccount]] = []
+    for idx, (choice, account, reason) in enumerate(resolved):
+        if account is None:
+            skipped.append(_format_skip(choice, reason or "No account available"))
             continue
-        reason: str | None = None
-        try:
-            check_cli_model(
-                document.clis.get(choice.provider) if document else None,
-                choice.provider,
-                choice.model,
-            )
-        except ValueError as exc:
-            reason = str(exc)
-        if reason is None:
-            # Specialist runs always launch in a clean environment (never native subagent).
-            # Candidates that passed _match_clean_environment are either T3-main exempt,
-            # non-skipped same-host clean launches, or distinct origin accounts; other
-            # excluded providers still apply.
-            effective_excluded = (
-                excluded - {host.provider} if host.provider is not None else excluded
-            )
-            member = next(
-                (
-                    m
-                    for m in mode.members
-                    if m.provider == choice.provider and m.model in (choice.model, "*")
-                ),
-                None,
-            )
-            if choice.provider in effective_excluded:
-                reason = "CLI is excluded by this host"
-            elif mode.restricted and all(m.provider != choice.provider for m in mode.members):
-                reason = "CLI is disabled in the App"
-            elif not installed(choice.provider):
-                reason = "CLI is not installed"
-            elif member is not None and member.error is not None:
-                reason = member.error
-            elif hit := provider_health.matching(
-                active_health, choice.provider, choice.model, clean_acc.id
-            ):
-                reason = provider_health.reason(
-                    choice.provider, hit[1], hit[0], account=clean_acc.id
-                )
-            elif block := quota_snapshot.blocking(
-                root, choice.provider, clean_acc.id, choice.model
-            ):
-                reason = block.reason
-            elif (limit := full.get((choice.provider, clean_acc.id))) is not None:
-                reason = full_reason(choice.provider, clean_acc.id, limit)
-
+        reason = _check_specialist_choice_runtime(
+            choice,
+            account,
+            document=document,
+            mode=mode,
+            excluded=excluded,
+            host=host,
+            installed=installed,
+            active_health=active_health,
+            root=root,
+            full=full,
+        )
         if reason is not None:
             skipped.append(_format_skip(choice, reason))
             continue
@@ -367,22 +307,20 @@ def _evaluate_specialist_choices(
                 if idx
                 else None
             )
-            return (choice, clean_acc), receipt, skipped
-        usable.append((idx, choice, clean_acc))
+            return (choice, account), receipt, skipped
+        usable.append((idx, choice, account))
 
     if not usable:
         return None, None, skipped
     if len(usable) == 1:
-        idx, choice, clean_acc = usable[0]
+        idx, choice, account = usable[0]
         receipt = (
             SeatFallback(position=idx, skipped=skipped, note=ORDERED_FALLBACK_NOTE) if idx else None
         )
-        return (choice, clean_acc), receipt, skipped
-    idx, choice, clean_acc = usable[
-        weighted_index([item.weight for _, item, _ in usable], randrange)
-    ]
+        return (choice, account), receipt, skipped
+    idx, choice, account = usable[weighted_index([item.weight for _, item, _ in usable], randrange)]
     return (
-        (choice, clean_acc),
+        (choice, account),
         SeatFallback(position=idx, skipped=skipped, random=True, note=RANDOM_CANDIDATE_NOTE),
         skipped,
     )
@@ -396,8 +334,22 @@ def _format_unavailable_seat(seat_name: str, skipped: list[SkippedChoice]) -> st
         for item in skipped
     )
     if details:
-        return f"Seat {seat_name!r} has no usable clean environment for this specialist: {details}."
-    return f"Seat {seat_name!r} has no usable clean environment for this specialist."
+        return f"Seat {seat_name!r} has no usable candidate for this specialist: {details}."
+    return f"Seat {seat_name!r} has no usable candidate for this specialist."
+
+
+def _seat_target(
+    choice: ReviewSeat, account: SeatAccount, seat: str | None, fallback: SeatFallback | None
+) -> SpecialistTarget:
+    return SpecialistTarget(
+        provider=choice.provider,
+        account=account.id,
+        model=choice.model,
+        effort=_normalize_effort(choice.effort),
+        seat=seat,
+        seat_fallback=fallback,
+        account_kind=account.kind,
+    )
 
 
 def resolve_bot_seat_target(
@@ -411,7 +363,7 @@ def resolve_bot_seat_target(
     randrange: Callable[[int], int] | None = None,
     tray_import: bool = False,
 ) -> SpecialistTarget:
-    """Resolve an explicit seat into a concrete specialist execution target on a clean account."""
+    """Resolve an explicit seat into a concrete specialist execution target."""
     if tray_import:
         seat_cfg, is_image, randomize = _lookup_tray_import_seat(seat_name)
     else:
@@ -446,20 +398,12 @@ def resolve_bot_seat_target(
             skipped = [*skipped, *fb_skipped]
     if picked is None:
         raise ValueError(_format_unavailable_seat(seat_name, skipped))
-    choice, clean_acc = picked
-    return SpecialistTarget(
-        provider=clean_acc.provider,
-        account=clean_acc.id,
-        model=choice.model,
-        effort=_normalize_effort(choice.effort),
-        seat=seat_name.strip(),
-        seat_fallback=receipt,
-    )
+    return _seat_target(*picked, seat_name.strip(), receipt)
 
 
 def _check_specialist_choice_runtime(
     choice: ReviewSeat,
-    clean_acc: Account,
+    account: SeatAccount,
     *,
     document: object | None,
     mode: object,
@@ -470,7 +414,7 @@ def _check_specialist_choice_runtime(
     root: Path,
     full: Mapping[tuple[str, str | None], int],
 ) -> str | None:
-    """Runtime availability check for a single (choice, clean_acc) pair."""
+    """Runtime availability check for a single candidate and its account."""
     from agentnave.members import MemberFile, ModeStatus
 
     member_doc = cast(MemberFile | None, document)
@@ -483,6 +427,8 @@ def _check_specialist_choice_runtime(
         )
     except ValueError as exc:
         return str(exc)
+    # AgentNave always starts a specialist itself, never as the host's native subagent, so the
+    # host's own CLI is not excluded here; `_seat_account` already applied the host's skip rule.
     effective_excluded = excluded - {host.provider} if host.provider is not None else excluded
     member = next(
         (
@@ -500,12 +446,12 @@ def _check_specialist_choice_runtime(
         return "CLI is not installed"
     if member is not None and member.error is not None:
         return member.error
-    if hit := provider_health.matching(active_health, choice.provider, choice.model, clean_acc.id):
-        return provider_health.reason(choice.provider, hit[1], hit[0], account=clean_acc.id)
-    if block := quota_snapshot.blocking(root, choice.provider, clean_acc.id, choice.model):
+    if hit := provider_health.matching(active_health, choice.provider, choice.model, account.id):
+        return provider_health.reason(choice.provider, hit[1], hit[0], account=account.id)
+    if block := quota_snapshot.blocking(root, choice.provider, account.id, choice.model):
         return block.reason
-    if (limit := full.get((choice.provider, clean_acc.id))) is not None:
-        return full_reason(choice.provider, clean_acc.id, limit)
+    if (limit := full.get((choice.provider, account.id))) is not None:
+        return full_reason(choice.provider, account.id, limit)
     return None
 
 
@@ -562,15 +508,7 @@ def list_specialist_local_seats(
                     )
                 skipped = [*skipped, *fb_skipped]
         if picked is not None:
-            choice, clean_acc = picked
-            target = SpecialistTarget(
-                provider=clean_acc.provider,
-                account=clean_acc.id,
-                model=choice.model,
-                effort=_normalize_effort(choice.effort),
-                seat=seat_id,
-                seat_fallback=receipt,
-            )
+            target = _seat_target(*picked, seat_id, receipt)
             usable.append(
                 SpecialistSeatOption(
                     seat_id=seat_id,
@@ -622,16 +560,19 @@ def evaluate_legacy_binding(
     except ValueError as exc:
         return None, str(exc)
     is_t3_main = current_t3_mode(host) == "main"
-    accounts_doc = _read_accounts_doc(effective_root)
     choice = ReviewSeat(provider=provider, model=model, effort=effort or "", account=clean_acc.id)
-    matched_clean, clean_reason, _same_host = _match_clean_environment(
-        choice, accounts_doc, host, is_image=False, is_t3_main=is_t3_main
+    seat_account, skip_reason = _seat_account(
+        choice,
+        _read_accounts_doc(effective_root),
+        host,
+        is_image=False,
+        is_t3_main=is_t3_main,
     )
-    if clean_reason is not None or matched_clean is None:
+    if seat_account is None:
         return (
             None,
             f"Legacy binding {provider}/{model} (account={clean_acc.id}) for specialist {bot.id!r} "
-            f"is unavailable: {clean_reason or 'No clean environment available'}",
+            f"is unavailable: {skip_reason}",
         )
     document = read_members()
 
@@ -641,10 +582,10 @@ def evaluate_legacy_binding(
     cli_only = is_t3_main or orchestration_enabled(host)
     mode = _member_modes(document, excluded, installed, cli_only=cli_only)["task"]
     active_health = provider_health.active(effective_root)
-    full = account_limits.full_accounts([(provider, matched_clean.id)])
+    full = account_limits.full_accounts([(provider, seat_account.id)])
     reason = _check_specialist_choice_runtime(
         choice,
-        matched_clean,
+        seat_account,
         document=document,
         mode=mode,
         excluded=excluded,
@@ -660,17 +601,7 @@ def evaluate_legacy_binding(
             f"Legacy binding {provider}/{model} (account={clean_acc.id}) for specialist {bot.id!r} "
             f"is unavailable: {reason}",
         )
-    return (
-        SpecialistTarget(
-            provider=clean_acc.provider,
-            account=clean_acc.id,
-            model=model,
-            effort=_normalize_effort(effort),
-            seat=None,
-            seat_fallback=None,
-        ),
-        None,
-    )
+    return _seat_target(choice, seat_account, None, None), None
 
 
 def verify_bot_seat_access(
@@ -704,6 +635,10 @@ def specialist_selectable_choices(
     return total
 
 
+def _account_text(account: str | None) -> str:
+    return f"account={account}" if account is not None else "default account"
+
+
 def verify_bot_pinned_target(
     bot: BotConfig,
     *,
@@ -720,18 +655,15 @@ def verify_bot_pinned_target(
 ) -> SpecialistTarget:
     """Re-verify a recommended specialist execution target without re-rolling (ADR-0153).
 
-    Checks current seat/legacy config, unique clean env mapping, host same-CLI rules,
+    Checks current seat/legacy config, the candidate's account, host same-CLI rules,
     model pool, CLI installation, health cooldown, quota snapshot, and concurrency limits.
+    An omitted account names the CLI's default one and never matches a candidate of another.
     """
-    if provider is None or account is None or model is None:
+    if provider is None or model is None:
         raise ValueError(
-            "When pinning a recommended specialist candidate, provider, account, and model "
-            "must all be provided together."
+            "When pinning a recommended specialist candidate, provider and model must be "
+            "provided together, with account when the recommendation names one."
         )
-    if provider not in ACCOUNT_PROVIDERS:
-        raise ValueError(f"{provider} does not support clean environments for specialists")
-    if provider == "antigravity" and sys.platform == "win32":
-        raise ValueError("Antigravity clean accounts are unsupported on Windows")
 
     norm_effort = _normalize_effort(effort)
     if seat is None:
@@ -761,7 +693,6 @@ def verify_bot_pinned_target(
 
     seat_cfg, is_image, randomize, _seat_access = _lookup_seat_for_bot(seat, host)
     _check_seat_access(seat.strip(), is_image, access)
-    accounts_doc = _read_accounts_doc(root)
     is_t3_main = current_t3_mode(host) == "main"
 
     candidate_seats: list[ReviewSeat] = [c.alone() for c in [seat_cfg, *seat_cfg.fallbacks]]
@@ -770,34 +701,36 @@ def verify_bot_pinned_target(
         _, fb_seat = group_fb
         candidate_seats.extend(c.alone() for c in [fb_seat, *fb_seat.fallbacks])
 
-    matched_choice: ReviewSeat | None = None
-    matched_clean: Account | None = None
+    accounts_doc = _accounts_for(candidate_seats, root)
+    matched: tuple[ReviewSeat, SeatAccount] | None = None
     mismatch_reasons: list[str] = []
     for choice in candidate_seats:
         choice_effort = (choice.effort or "").strip() or None
         if choice.provider != provider or choice.model != model or choice_effort != norm_effort:
             continue
-        clean_acc, clean_reason, _same_host = _match_clean_environment(
+        seat_account, skip_reason = _seat_account(
             choice, accounts_doc, host, is_image=is_image, is_t3_main=is_t3_main
         )
-        if clean_reason is not None or clean_acc is None:
-            mismatch_reasons.append(clean_reason or "no matching clean environment")
+        if seat_account is None:
+            mismatch_reasons.append(skip_reason or "no account available")
             continue
-        if clean_acc.id != account:
-            mismatch_reasons.append(f"seat maps to clean account {clean_acc.id!r}, not {account!r}")
+        if seat_account.id != account:
+            mismatch_reasons.append(
+                f"seat runs as {_account_text(seat_account.id)}, not {_account_text(account)}"
+            )
             continue
-        matched_choice = choice
-        matched_clean = clean_acc
+        matched = (choice, seat_account)
         break
 
-    if matched_choice is None or matched_clean is None:
+    if matched is None:
         detail = f" ({'; '.join(mismatch_reasons)})" if mismatch_reasons else ""
         raise ValueError(
-            f"Recommended candidate {provider}/{model} (account={account}, effort={norm_effort}) "
+            f"Recommended candidate {provider}/{model} ({_account_text(account)}, effort={norm_effort}) "
             f"is no longer valid for seat {seat!r}{detail}; re-run recommend_seat to get a fresh "
             "selection."
         )
 
+    matched_choice, matched_account = matched
     document = read_members()
 
     def installed(name: str) -> bool:
@@ -806,10 +739,10 @@ def verify_bot_pinned_target(
     cli_only = is_t3_main or orchestration_enabled(host)
     mode = _member_modes(document, excluded, installed, cli_only=cli_only)["task"]
     active_health = provider_health.active(root)
-    full = account_limits.full_accounts([(matched_clean.provider, matched_clean.id)])
+    full = account_limits.full_accounts([(matched_choice.provider, matched_account.id)])
     reason = _check_specialist_choice_runtime(
         matched_choice,
-        matched_clean,
+        matched_account,
         document=document,
         mode=mode,
         excluded=excluded,
@@ -846,29 +779,14 @@ def verify_bot_pinned_target(
                     )
                 skipped = [*skipped, *fb_skipped]
             if picked is not None:
-                fb_choice, fb_clean = picked
-                return SpecialistTarget(
-                    provider=fb_clean.provider,
-                    account=fb_clean.id,
-                    model=fb_choice.model,
-                    effort=_normalize_effort(fb_choice.effort),
-                    seat=seat.strip(),
-                    seat_fallback=receipt,
-                )
+                return _seat_target(*picked, seat.strip(), receipt)
             raise ValueError(_format_unavailable_seat(seat, skipped))
         raise ValueError(
-            f"Recommended candidate {matched_clean.provider}/{matched_choice.model} "
-            f"(account={matched_clean.id}) on seat {seat!r} is currently unavailable: {reason}. "
+            f"Recommended candidate {provider}/{model} "
+            f"({_account_text(account)}) on seat {seat!r} is currently unavailable: {reason}. "
             "Re-run recommend_seat instead of retrying a stale candidate."
         )
-    return SpecialistTarget(
-        provider=matched_clean.provider,
-        account=matched_clean.id,
-        model=matched_choice.model,
-        effort=(matched_choice.effort or "").strip() or None,
-        seat=seat.strip(),
-        seat_fallback=None,
-    )
+    return _seat_target(matched_choice, matched_account, seat.strip(), None)
 
 
 def resolve_bot_execution_target(
@@ -913,8 +831,7 @@ def resolve_bot_execution_target(
             account=account,
             model=model,
             effort=_normalize_effort(effort),
-            seat=None,
-            seat_fallback=None,
+            account_kind="clean",
         )
     target, reason = evaluate_legacy_binding(bot, host, excluded, root=root)
     if target is None:

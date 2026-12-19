@@ -437,6 +437,7 @@ async def test_non_t3_discovery_recommend_and_start_agent_direct_specialist_flow
                 "access": "write",
                 "difficulty": "easy",
                 "provider": "claude",
+                "account": "claude-clean",
                 "model": "sonnet",
             }
         ],
@@ -665,13 +666,22 @@ async def test_non_t3_blocked_specialist_decision_failure_and_mixed_batch_isolat
     subprocess.run(["git", "add", "."], cwd=work_dir, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=work_dir, check=True, capture_output=True)
 
-    # 1) Blocked specialist (no clean account configured) still appears in decision pool;
+    # 1) Blocked specialist (its bound clean account was removed) still appears in decision pool;
     #    picking it reports blocked (no_candidates), NEVER falls back to normal seat!
     _setup_data_env(
         tmp_path,
         monkeypatch,
         host=Host(name="codex", source="env"),
-        bots=[{"id": "video", "name": "视频制作师", "description": "做宣传片"}],
+        bots=[
+            {
+                "id": "video",
+                "name": "视频制作师",
+                "description": "做宣传片",
+                "provider": "claude",
+                "account": "claude-clean",
+                "model": "sonnet",
+            }
+        ],
         seats=[
             {
                 "id": "writer-easy",
@@ -684,7 +694,7 @@ async def test_non_t3_blocked_specialist_decision_failure_and_mixed_batch_isolat
                 "model": "sonnet",
             }
         ],
-        accounts=[],  # no clean account -> specialist blocked, normal seat still usable!
+        accounts=[],  # binding is broken -> specialist blocked, normal seat still usable!
     )
 
     blocked_client = _FakeDecisionClient(
@@ -731,6 +741,7 @@ async def test_non_t3_blocked_specialist_decision_failure_and_mixed_batch_isolat
                 "access": "write",
                 "difficulty": "easy",
                 "provider": "claude",
+                "account": "claude-clean",
                 "model": "sonnet",
             }
         ],
@@ -894,9 +905,11 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("t3_main_parent")
+@pytest.mark.parametrize("account", ["claude-clean", None])
 async def test_t3_mixed_batch_same_host_exemption_and_start_bot_reverification(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    account: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    named = {"account": account} if account is not None else {}
     trace_file = _install_fake_claude(tmp_path, monkeypatch)
     # T3 main thread on host="claude" (same-CLI exemption allows claude clean seat!).
     monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-1")
@@ -912,10 +925,11 @@ async def test_t3_mixed_batch_same_host_exemption_and_start_bot_reverification(
                 "id": "agn-writer",
                 "kind": "custom",
                 "role": "本机实现",
-                "description": "本机 Claude 干净环境",
+                "description": "本机 Claude",
                 "access": "write",
                 "difficulty": "easy",
                 "provider": "claude",
+                **named,
                 "model": "sonnet",
             }
         ],
@@ -976,7 +990,7 @@ async def test_t3_mixed_batch_same_host_exemption_and_start_bot_reverification(
             "bot": "video",
             "seat": "agn-writer",
             "provider": "claude",
-            "account": "claude-clean",
+            **named,
             "model": "sonnet",
             "access": "write",
         }
@@ -995,7 +1009,8 @@ async def test_t3_mixed_batch_same_host_exemption_and_start_bot_reverification(
         assert not launch_res.is_error
         launched = _payload(launch_res.structured_content)
         assert launched["bot"] == "video"
-        assert launched["account"] == "claude-clean"
+        assert launched.get("account") == account
+        assert launched.get("account_kind") == ("clean" if account else None)
         assert launched["seat"] == "agn-writer"
         assert len(_read_traces(trace_file)) == 1
 
@@ -2024,10 +2039,10 @@ async def test_batch_auto_matched_specialist_falls_back_on_same_seat_without_rer
                 "access": "read",
                 "difficulty": "easy",
                 "provider": "claude",
-                "account": "orig-1",
+                "account": "clean-1",
                 "model": "sonnet",
                 "fallbacks": [
-                    {"provider": "claude", "account": "orig-2", "model": "sonnet"},
+                    {"provider": "claude", "account": "clean-2", "model": "sonnet"},
                 ],
             }
         ],
@@ -2173,10 +2188,10 @@ def _setup_d2_two_account_specialist_env(
                 "access": seat_access,
                 "difficulty": "easy",
                 "provider": "claude",
-                "account": "orig-1",
+                "account": "clean-1",
                 "model": "sonnet",
                 "fallbacks": [
-                    {"provider": "claude", "account": "orig-2", "model": "haiku"},
+                    {"provider": "claude", "account": "clean-2", "model": "haiku"},
                 ],
             },
             {
@@ -2187,7 +2202,7 @@ def _setup_d2_two_account_specialist_env(
                 "access": seat_access,
                 "difficulty": "hard",
                 "provider": "claude",
-                "account": "orig-2",
+                "account": "clean-2",
                 "model": "opus",
             },
         ],

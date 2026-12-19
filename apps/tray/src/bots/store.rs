@@ -842,21 +842,6 @@ fn read_created_offers(root: &Path) -> HashMap<String, String> {
         .collect()
 }
 
-fn supports_clean_provider(provider: &str) -> bool {
-    matches!(provider, "claude" | "codex") || (!cfg!(windows) && provider == "antigravity")
-}
-
-fn seat_has_clean_candidate(seat: &Value) -> bool {
-    seat["provider"]
-        .as_str()
-        .is_some_and(supports_clean_provider)
-        || seat["fallbacks"].as_array().is_some_and(|items| {
-            items
-                .iter()
-                .any(|fb| fb["provider"].as_str().is_some_and(supports_clean_provider))
-        })
-}
-
 fn seat_option(id: &str, label: Option<&str>, seat: &Value) -> Value {
     let provider = seat["provider"].as_str().unwrap_or_default();
     let model = seat["model"].as_str().unwrap_or_default();
@@ -891,8 +876,7 @@ fn seat_label(seat: &Value) -> Option<String> {
     })
 }
 
-/// Configured local AGN seats that can run a specialist memory import (non-image, non-auto,
-/// with at least one clean-environment-capable provider in primary or fallbacks).
+/// Configured local AGN seats that can run a specialist memory import (non-image, non-auto).
 ///
 /// Lookup order matches `tray_private_client()` strictly: the seats `seats.json` offers (custom
 /// cards and the groups turned on; ADR-0155) -> `review-slots.json` (with legacy `review.json`
@@ -906,12 +890,12 @@ pub(crate) fn collect_import_seats(root: &Path) -> Vec<Value> {
         if id.is_empty() || id == "auto" {
             return;
         }
-        // First source owns the ID even if ineligible (image / non-clean provider) so UI never
+        // First source owns the ID even if ineligible (image) so UI never
         // implicitly shadows an earlier source's seat with a later source.
         if !seen.insert(id.to_owned()) {
             return;
         }
-        if !is_image && seat_has_clean_candidate(seat) {
+        if !is_image {
             out.push(seat_option(id, label, seat));
         }
     };

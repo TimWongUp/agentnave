@@ -7,7 +7,7 @@ import hashlib
 import uuid
 from dataclasses import replace
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
@@ -43,11 +43,11 @@ from agentnave.bots import (
     general_memory_authorized,
     memory_root,
     read_bots,
+    registered_account,
     resolve_bot_identifier,
     resolve_within_dir,
     same_local_path,
     verify_bot_skills,
-    verify_clean_account,
 )
 from agentnave.collab.service import worker_cli_command
 from agentnave.collab.sidecar import ENV_PYTHON, build_allowed_refs
@@ -74,10 +74,12 @@ from agentnave.mcp_tasks import (
     writer_start,
 )
 from agentnave.members import (
+    MemberFileError,
     PermissionFileError,
     ProviderName,
     ProviderOption,
     apply_permission,
+    read_members,
     read_permissions,
     validate_provider_options,
 )
@@ -120,10 +122,12 @@ def _bot_provider_options(target: SpecialistTarget) -> tuple[dict[str, ProviderO
     options: dict[str, ProviderOption] = {"model": target.model}
     if target.effort is not None and target.effort.strip():
         options["effort"] = target.effort.strip()
-    applied: list[str] = [CLEAN_ACCOUNT_APPLIED]
+    applied: list[str] = [CLEAN_ACCOUNT_APPLIED] if target.account_kind == "clean" else []
     try:
+        if (members := read_members()) is not None:
+            members.add_model_options("task", target.provider, target.model, options, applied)
         apply_permission(read_permissions(), target.provider, {}, options, applied)
-    except PermissionFileError as exc:
+    except (MemberFileError, PermissionFileError) as exc:
         raise ToolError(str(exc)) from exc
     return options, applied
 
@@ -137,23 +141,22 @@ def _resolve_resumed_target(
     access: Literal["read", "write"] | None = None,
 ) -> SpecialistTarget | None:
     resumed = conversations.resume_task(session_id, None, manager_session_id)
-    if resumed is None or resumed.bot != bot.id or resumed.account is None:
+    if resumed is None or resumed.bot != bot.id:
         return None
     if resumed.seat is not None and resumed.seat.strip():
         verify_bot_seat_access(resumed.seat, host=conversations.host, access=access)
     model = resumed.model or (bot.model if bot.provider == resumed.provider and bot.model else "")
     if not model:
         return None
-    clean = verify_clean_account(
-        resumed.provider, resumed.account, root=conversations.root, bot_id=bot.id
-    )
+    account = registered_account(resumed.provider, resumed.account, root=conversations.root)
     return SpecialistTarget(
-        provider=clean.provider,
-        account=clean.id,
+        provider=cast(ProviderName, resumed.provider),
+        account=resumed.account,
         model=model,
         effort=(resumed.effort or "").strip() or None,
         seat=resumed.seat,
         seat_fallback=None,
+        account_kind=account.kind if account is not None else None,
     )
 
 
@@ -646,7 +649,8 @@ async def _launch_bot_task(
         applied.append(AUTO_ISOLATION_APPLIED)
     payload = await task_start_payload(ctx, manager, request, started, access, applied)
     payload["bot"] = bot.id
-    payload["account_kind"] = "clean"
+    if target.account_kind is not None:
+        payload["account_kind"] = target.account_kind
     if target.seat is not None:
         payload["seat"] = target.seat
     if target.seat_fallback is not None:
@@ -760,8 +764,8 @@ async def start_bot(
             min_length=1,
             max_length=128,
             description=(
-                "Optional configured seat id from list_members to run this specialist on its "
-                "matching clean environment. Omit to keep a legacy bound bot's saved choice; "
+                "Optional configured seat id from list_members to run this specialist as that "
+                "seat's CLI, account and model. Omit to keep a legacy bound bot's saved choice; "
                 "required for unbound v2 specialists on a new thread."
             ),
         ),
@@ -780,8 +784,8 @@ async def start_bot(
         Field(
             pattern=ACCOUNT_ID,
             description=(
-                "Optional recommended clean account id to re-verify verbatim alongside provider "
-                "and model."
+                "Optional recommended account id to re-verify verbatim alongside provider and "
+                "model; omit it when the recommendation names none (the default account)."
             ),
         ),
     ] = None,
@@ -829,12 +833,12 @@ async def start_bot(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """Start or resume a configured specialist/Bot in a clean environment with its persona, skills,
-    and own memory. Pass the specialist's stable id or unique display name, a self-contained
-    prompt, and an absolute cwd (omit cwd only when resuming this specialist's session_id). Pass
-    seat to run on an existing local AGN seat's matching clean environment (required when the
-    specialist has no legacy binding); optional provider/account/model/effort re-verify a
-    recommend_seat choice verbatim without re-rolling. Set access='write' for file edits
+    """Start or resume a configured specialist/Bot with its persona, skills, and own memory. Pass
+    the specialist's stable id or unique display name, a self-contained prompt, and an absolute
+    cwd (omit cwd only when resuming this specialist's session_id). Pass seat to run as an
+    existing local AGN seat's CLI, account and model (required when the specialist has no legacy
+    binding); optional provider/account/model/effort re-verify a recommend_seat choice verbatim
+    without re-rolling. Set access='write' for file edits
     (concurrent writes auto-isolate). Use forward to pass task or
     meeting results as data. Receive results, cancel, or
     answer native prompts with wait, cancel, and answer_prompt."""

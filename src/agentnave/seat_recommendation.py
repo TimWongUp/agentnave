@@ -383,16 +383,15 @@ def _specialist_blocked_message(
     if legacy_reason is not None:
         return (
             f"Specialist {label} matched, but its legacy binding is unavailable: {legacy_reason}. "
-            "Configure or fix a local AGN seat or clean environment in the AgentNave App."
+            "Configure or fix a local AGN seat or its account in the AgentNave App."
         )
     if unavailable_seats:
         details = "; ".join(
             f"{opt.seat_id}: {opt.reason or 'unavailable'}" for opt in unavailable_seats[:4]
         )
         return (
-            f"Specialist {label} matched, but no local AGN seat for this access={access} task has a usable clean "
-            f"environment ({details}). Configure a local AGN seat and clean account in the "
-            "AgentNave App."
+            f"Specialist {label} matched, but no local AGN seat for this access={access} task is usable "
+            f"({details}). Configure a local AGN seat in the AgentNave App."
         )
     return (
         f"Specialist {label} matched, but no local AGN seat for this access={access} task is configured. "
@@ -570,7 +569,7 @@ def _candidate_from_option(option: _DecisionOption, probability: float | None) -
             option.target.account,
             bot=option.bot.id,
             bot_name=option.bot.name,
-            account_kind="clean",
+            account_kind=option.target.account_kind,
         )
     return None
 
@@ -630,7 +629,7 @@ def _only(option: _DecisionOption) -> Recommendation:
             account=option.target.account,
             bot=option.bot.id,
             bot_name=option.bot.name,
-            account_kind="clean",
+            account_kind=option.target.account_kind,
         )
     raise RecommendationError("no_candidates", option.reason)
 
@@ -999,7 +998,7 @@ def _chosen(decision: ChoiceAnswer, options: Mapping[str, _DecisionOption]) -> R
         account=chosen.target.account,
         bot=chosen.bot.id,
         bot_name=chosen.bot.name,
-        account_kind="clean",
+        account_kind=chosen.target.account_kind,
     )
 
 

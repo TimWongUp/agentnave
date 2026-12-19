@@ -348,10 +348,7 @@ fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         Some(_) => return Response::error(400, "参数 `seat` 必须为字符串"),
     };
     if seat.is_none() && !store::has_valid_legacy_binding(ctx.root, &bot_cfg) {
-        return Response::error(
-            400,
-            "该员工未绑定有效独立环境，请先选择执行工位后再导入记忆",
-        );
+        return Response::error(400, "该员工没有可用的旧绑定，请先选择执行工位后再导入记忆");
     }
     let mut args = Map::new();
     args.insert("action".into(), json!("start_import"));

@@ -36,5 +36,5 @@
 | --- | --- |
 | `native_seat` | 选中的是宿主同类工位：按回执 `native_dispatch` 与 `message` 交给宿主自带子代理 |
 | `no_candidates` | 没有能派的工位（工位有任一顺位可用即算可派，全部顺位都不可用才排除）：boss 自己完成，或说明缺少能力 |
-| `start_failed` | 这一项启动失败（如技能引用缺失、缺独立运行环境或自动隔离建不成）：按报错原因修正或报告，不回落普通工位 |
+| `start_failed` | 这一项启动失败（如技能引用缺失、工位账号已删除或自动隔离建不成）：按报错原因修正或报告，不回落普通工位 |
 | 其余（`no_key`、`network`、`rate_limited`、`auth`、`rejected`、`bad_response`、`config_error`、员工阻塞） | 决策失败或命中员工但缺本机工位/环境/技能时，绝不冒充无匹配回落普通路径；决策接口报错时查 `list_members` 由 boss 显式指定 `seat` 或 `start_bot`，并把错误转告用户一次 |

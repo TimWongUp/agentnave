@@ -147,27 +147,25 @@ test("deleting a bot keeps its folder unless the box is ticked", async () => {
   assert.equal(bodies(page, "/app/bots/delete")[1].remove_dir, true);
 });
 
-test("without a clean account specialists can still be created and a skippable setup prompt appears", async () => {
-  const page = await settings({ "/app/bots": botsView({ clean_accounts: [], bots: [] }) });
-  assert.equal(page.$(".bot-new").disabled, false);
-  assert.equal(page.$(".bot-clean-entry").hidden, false);
-  assert.match(page.$(".bot-env-status").textContent, /尚未配置/);
+test("the page says whose account a specialist uses, with or without isolated environments", async () => {
+  for (const clean_accounts of [[], botsView().clean_accounts]) {
+    const page = await settings({ "/app/bots": botsView({ clean_accounts, bots: [] }) });
+    assert.equal(page.$(".bot-new").disabled, false);
+    assert.match(page.$(".bot-env-note").textContent, /员工使用所选工位的账号/);
 
-  await page.click(".bot-new");
-  page.$("dialog [name=name]").type("Video Maker");
-  page.$("dialog [name=description]").type("产品演示与剪辑");
-  await page.click(".bot-dialog-ok");
-  assert.equal(page.$(".bot-env-prompt").hidden, false);
-  assert.match(page.$(".bot-env-prompt").textContent, /已登记不代表已登录/);
+    // Nothing to set up first: saving asks for no environment.
+    await page.click(".bot-new");
+    page.$("dialog [name=name]").type("Video Maker");
+    page.$("dialog [name=description]").type("产品演示与剪辑");
+    await page.click(".bot-dialog-ok");
+    assert.equal(page.root.querySelectorAll(".s-alert").length, 0);
 
-  await page.click(".bot-env-skip");
-  assert.equal(page.$(".bot-env-prompt").hidden, true);
-
-  await page.click(".bot-clean-entry");
-  assert.equal(page.context.location.hash, "members");
+    await page.click(".bot-env-manage");
+    assert.equal(page.context.location.hash, "members");
+  }
 });
 
-test("environment status flags same-source ambiguity and legacy unowned clean permissions are warned", async () => {
+test("legacy unowned clean permissions stay off the page and a removed environment is named", async () => {
   const page = await settings({
     "/app/bots": botsView({
       clean_accounts: [
@@ -190,8 +188,6 @@ test("environment status flags same-source ambiguity and legacy unowned clean pe
       ],
     }),
   });
-  assert.match(page.$(".bot-env-status").textContent, /已登记不代表已登录/);
-  assert.match(page.$(".bot-env-status").textContent, /同源存在多个独立环境/);
   // Residual permissions are listed once, under General memory; the specialists page stays quiet.
   assert.equal(page.$(".bot-legacy-perm"), null);
   assert.doesNotMatch(page.root.textContent, /未自动撤销/);
@@ -452,7 +448,6 @@ test("a failed import is shown on the bot's page and dismissed by its bot, and d
 
 test("phase 6 onboarding path: fresh install hides technical fields, routes straight to installed client, and stops re-nagging after skip", async () => {
   let savedBots = [];
-  const jumped = [];
   const page = await settings({
     "/app/bots": () => botsView({ bots_version: 1, clean_accounts: [], bots: savedBots }),
     "/app/bots/save": (body) => {
@@ -470,11 +465,6 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
   await page.click(".bot-new");
   assert.equal(page.$("dialog .bot-upgrade-note"), null);
   await page.click("dialog .upd-row button");
-
-  // Wire installed clean-capable clients and direct jump hook (as in full Settings page).
-  page.context.AN.settings.cleanProviders = ["claude", "codex"];
-  page.context.AN.settings.detected = { claude: { installed: true }, codex: { installed: true } };
-  page.context.AN.settings.openClientEnvironment = (provider) => jumped.push(provider);
 
   // Empty state has no duplicate primary button next to the header button.
   assert.equal(page.$(".bot-empty-new"), null);
@@ -506,34 +496,18 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
   assert.equal(page.$("dialog .bot-id-error").hidden, true);
 
   await page.click(".bot-dialog-ok");
-  // Prompt appears, duplicate status line and header clean-entry button hide, and direct client buttons target installed CLIs.
-  assert.equal(page.$(".bot-env-prompt").hidden, false);
-  assert.equal(page.$(".bot-env-status").hidden, true);
-  assert.equal(page.$(".bot-clean-entry").hidden, true);
-  assert.equal(page.$('.bot-env-prompt [data-provider="claude"]').textContent, "去配置 Claude Code");
-  assert.equal(page.$('.bot-env-prompt [data-provider="codex"]').textContent, "去配置 Codex");
-  await page.click('.bot-env-prompt [data-provider="codex"]');
-  assert.deepEqual(jumped, ["codex"]);
-
   // Specialist card hides raw ID tag and internal seat wording.
   assert.equal(page.$('.bot-card[data-bot="video-editor"] .bot-id-tag'), null);
   assert.doesNotMatch(page.$('.bot-card[data-bot="video-editor"] .bot-meta').textContent, /工位/);
-
-  // Skipping hides the prompt, restores the status line and header entry, and creating a 2nd specialist does not re-nag.
-  await page.click(".bot-env-skip");
-  assert.equal(page.$(".bot-env-prompt").hidden, true);
-  assert.equal(page.$(".bot-env-status").hidden, false);
-  assert.equal(page.$(".bot-clean-entry").hidden, false);
 
   await page.click(".bot-new");
   page.$("dialog [name=name]").type("文档编辑");
   page.$("dialog [name=description]").type("润色文档");
   await page.click(".bot-dialog-ok");
-  assert.equal(page.$(".bot-env-prompt").hidden, true);
   assert.equal(savedBots.length, 2);
 });
 
-test("phase 6 existing environment reuse & legacy specialist preservation", async () => {
+test("phase 6 legacy specialist preservation", async () => {
   let savedBots = [bot("legacy-rev", "老王")];
   const page = await settings({
     "/app/bots": () => botsView({
@@ -553,12 +527,6 @@ test("phase 6 existing environment reuse & legacy specialist preservation", asyn
     },
   });
 
-  // Existing environment explicitly states reuse, offers a daily manage link, and never equates registered with signed in.
-  const managedJumps = [];
-  page.context.AN.settings.openClientEnvironment = (provider) => managedJumps.push(provider);
-  assert.match(page.$(".bot-env-status").textContent, /已登记不代表已登录，可复用于多位员工/);
-  await page.click(".bot-env-manage");
-  assert.deepEqual(managedJumps, ["claude"]);
   assert.match(page.$('.bot-card[data-bot="legacy-rev"] .bot-meta').textContent, /沿用旧绑定/);
 
   // Editing legacy specialist keeps legacy_source inside collapsed Advanced without forcing migration.
@@ -568,12 +536,10 @@ test("phase 6 existing environment reuse & legacy specialist preservation", asyn
   assert.ok(advanced.querySelector("[name=legacy_source]"));
   await page.click(".bot-dialog-ok");
 
-  // Creating a new specialist with existing clean env shows no setup prompt.
   await page.click(".bot-new");
   page.$("dialog [name=name]").type("测试助手");
   page.$("dialog [name=description]").type("写回归测试");
   await page.click(".bot-dialog-ok");
-  assert.equal(page.$(".bot-env-prompt").hidden, true);
   assert.equal(savedBots.length, 2);
 });
 
@@ -620,16 +586,6 @@ test("phase 6 specialist root upgrade notice and migration block do not duplicat
   assert.equal(page.$(".bot-profile").readOnly, true);
   assert.equal(page.$(".bot-save-profile").disabled, true);
   assert.equal(page.$(".bot-import").disabled, true);
-});
-
-test("bot-env-prompt alert body resets flex-basis when .s-alert stacks vertically at <=600px", () => {
-  const css = readFileSync(`${__dirname}/../bots-settings.css`, "utf8");
-  assert.match(css, /\.bot-env-prompt\s*>\s*\.s-alert\s*\{\s*flex-wrap:\s*wrap;\s*\}/);
-  assert.match(css, /\.bot-env-prompt\s*>\s*\.s-alert\s*>\s*\.s-alert-body\s*\{\s*flex:\s*1 1 260px;\s*\}/);
-  assert.match(
-    css,
-    /@media\s*\(max-width:\s*600px\)\s*\{[^}]*\.bot-env-prompt\s*>\s*\.s-alert\s*>\s*\.s-alert-body\s*\{\s*flex:\s*0 1 auto;\s*\}/s,
-  );
 });
 
 test("old-format and permission notices never stand on the specialists page, and v3 forms say nothing", async () => {

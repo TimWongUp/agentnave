@@ -3148,14 +3148,14 @@ test("phase 6 client environment helpers: direct jump selects clean-capable CLI,
   `);
   assert.equal(app.run("__focusedLater"), 0);
 
-  // Switching back to Claude shows same-source ambiguity warning and origin-account reuse hint in add dialog.
+  // Switching back to Claude shows no same-source warning, only the origin-account reuse hint in add dialog.
   app.run(`
     AN.settings.openClientEnvironment("claude");
     findKey($("cli-cards").children, "claude/accounts/c1/toggle").listeners.click();
   `);
   await new Promise(setImmediate);
   const cleanRow = app.run('collectByClass($("cli-cards").children, "claude-accounts-row")[1]');
-  assert.match(JSON.stringify(cleanRow), /同源存在多个独立环境/);
+  assert.doesNotMatch(JSON.stringify(cleanRow), /同源存在多个独立环境/);
   assert.match(JSON.stringify(cleanRow), /共用额度/);
 
   app.run('findKey($("cli-cards").children, "claude/accounts/add-clean").listeners.click()');

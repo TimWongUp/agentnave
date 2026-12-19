@@ -2221,7 +2221,7 @@ fn phase2_import_seats_compat_order_and_first_source_wins_dedup() {
                     "id": "explorer-hard",
                     "kind": "explorer",
                     "role": "通用探索",
-                    "description": "非独立环境工位",
+                    "description": "只有默认账号的 CLI",
                     "provider": "grok",
                     "model": "grok-3",
                     "access": "read",
@@ -2293,11 +2293,17 @@ fn phase2_import_seats_compat_order_and_first_source_wins_dedup() {
     let ids: Vec<&str> = seats.iter().filter_map(|s| s["id"].as_str()).collect();
     assert_eq!(
         ids,
-        vec!["s-impl01", "worker-easy", "s-58d7fe", "review-main"]
+        vec![
+            "s-impl01",
+            "explorer-hard",
+            "worker-easy",
+            "s-58d7fe",
+            "review-main"
+        ]
     );
     assert_eq!(seats[0]["provider"], "codex");
     assert_eq!(seats[0]["label"], "退场后备 (s-impl01)");
-    assert_eq!(seats[1]["label"], "通用执行 · easy (worker-easy)");
+    assert_eq!(seats[2]["label"], "通用执行 · easy (worker-easy)");
 }
 
 #[cfg(unix)]
@@ -2310,7 +2316,7 @@ fn phase2_import_seat_collection_validation_and_private_service_bots_version() {
     let home = temp.path().join("home");
     seed_clean_accounts(&root, &home);
 
-    // Seed local seats across seats.json (including an image seat and a non-clean seat) and
+    // Seed local seats across seats.json (including an image seat and a default-account-only CLI) and
     // review-slots.json.
     fs::write(
         root.join("seats.json"),
@@ -2366,7 +2372,7 @@ fn phase2_import_seat_collection_validation_and_private_service_bots_version() {
 
     let seats = store::collect_import_seats(&root);
     let seat_ids: Vec<&str> = seats.iter().filter_map(|s| s["id"].as_str()).collect();
-    assert_eq!(seat_ids, vec!["worker-hard", "review-main"]);
+    assert_eq!(seat_ids, vec!["worker-hard", "s-grok01", "review-main"]);
 
     // Seed bots.json v2 with one unbound specialist and one legacy-bound specialist.
     fs::write(

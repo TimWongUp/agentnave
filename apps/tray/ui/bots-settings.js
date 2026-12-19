@@ -23,18 +23,14 @@
   let open = null; // open dialog: { dialog, dirty, ok }
   let view = null; // persistent DOM nodes
   let busy = false;
-  let showSetupPrompt = false; // skippable prompt shown after creating a specialist with no clean env
-  let setupPromptDismissed = false; // once skipped in this session, creating another specialist does not re-nag
 
   const botOf = (id) => data?.bots.find((bot) => bot.id === id);
   const isSteward = (id) => id === STEWARD;
   const isMigrationBlocked = () => Boolean(typeof data?.bots_migration === "string" && data.bots_migration);
   const importableBots = () => (data?.bots || []).filter((bot) => !isSteward(bot.id));
   const accountOf = (id) => (id ? data?.clean_accounts.find((account) => account.id === id) : null);
-  const installedCleanProviders = () =>
-    (S.cleanProviders || []).filter((provider) => S.detected?.[provider]?.installed);
-  const openClientEnv = (provider = null) => {
-    if (typeof S.openClientEnvironment === "function") S.openClientEnvironment(provider);
+  const openClientEnv = () => {
+    if (typeof S.openClientEnvironment === "function") S.openClientEnvironment(null);
     else location.hash = "members";
   };
 
@@ -128,9 +124,12 @@
     const root = document.getElementById("bots-settings");
     const v = {
       alerts: h("div"),
-      envPrompt: h("div.bot-env-prompt", { hidden: true }),
-      envStatus: h("div.s-muted.bot-env-status", { hidden: true }),
-      cleanEntry: button(L("客户端与环境", "Clients & environments"), () => openClientEnv(null), { hidden: true }, ".bot-clean-entry"),
+      envNote: h("div.s-muted.bot-env-note", {},
+        h("span", {}, L(
+          "员工使用所选工位的账号。默认账号会带上你的全局规则和记忆；要隔离，给工位选独立运行环境。",
+          "A specialist runs as its seat's account. The default account brings your global rules and memory; to keep them apart, give the seat an isolated environment.",
+        )),
+        button(L("客户端与环境 ›", "Clients & environments ›"), openClientEnv, {}, ".bot-env-manage")),
       newBot: button(L("新建员工", "New specialist"), () => botForm(), {}, ".primary.bot-new"),
       bots: h("div.s-card.bot-list"),
       archiveSummary: h("summary.s-title.is-fold.bot-archive-summary"),
@@ -182,10 +181,9 @@
     root.replaceChildren(
       h("header.s-head", {},
         h("h1.s-head-title", {}, L("专业员工", "Specialists")),
-        h("div.s-head-actions", {}, v.cleanEntry, v.newBot)),
+        h("div.s-head-actions", {}, v.newBot)),
       v.alerts,
-      v.envPrompt,
-      v.envStatus,
+      v.envNote,
       h("div.s-group", {}, v.bots),
       h("div.s-group.bot-memory", {},
         h("div.bot-group-head", {}, h("h2.s-title", {}, L("记忆与档案", "Memory"))),
@@ -210,85 +208,9 @@
     }
     if (seq !== loadSeq) return;
     data = next;
-    if (data.clean_accounts.length > 0) {
-      showSetupPrompt = false;
-      setupPromptDismissed = false;
-    }
     if (target !== GENERAL && !botOf(target)) target = GENERAL;
     render();
     await loadMemory();
-  }
-
-  function renderEnvStatus() {
-    const clean = data.clean_accounts || [];
-    if (showSetupPrompt && !clean.length) {
-      view.envStatus.hidden = true;
-      return;
-    }
-    if (!clean.length) {
-      view.envStatus.textContent = L(
-        "运行环境：尚未配置（可先建档，执行前再去「客户端与环境」添加并登录）",
-        "Runtime environments: none configured yet (you can create specialists first and set up clients before running).",
-      );
-      view.envStatus.hidden = false;
-      return;
-    }
-    const byProvider = new Map();
-    const bySource = new Map();
-    for (const acc of clean) {
-      byProvider.set(acc.provider, (byProvider.get(acc.provider) || 0) + 1);
-      const srcKey = `${acc.provider}:${acc.shares || "default"}`;
-      bySource.set(srcKey, (bySource.get(srcKey) || 0) + 1);
-    }
-    const summary = [...byProvider.entries()]
-      .map(([prov, count]) => `${AN.cliName(prov)} ×${count}`)
-      .join(L("、", ", "));
-    const hasAmbiguity = [...bySource.values()].some((count) => count > 1);
-    const parts = [
-      L(`运行环境：已登记 ${summary}（已登记不代表已登录，可复用于多位员工）`, `Runtime environments: ${summary} registered (registered does not mean signed in; reusable across specialists)`),
-    ];
-    if (hasAmbiguity) {
-      parts.push(L("同源存在多个独立环境，派发前需明确指定", "Multiple clean environments share a source; specify one explicitly when dispatching"));
-    }
-    view.envStatus.replaceChildren(
-      h("span", {}, parts.join(" · ")),
-      button(L("管理 ›", "Manage ›"), () => openClientEnv(clean[0].provider), {}, ".bot-env-manage"),
-    );
-    view.envStatus.hidden = false;
-  }
-
-  function renderEnvPrompt() {
-    const visible = showSetupPrompt && !(data.clean_accounts || []).length;
-    view.envPrompt.hidden = !visible;
-    view.cleanEntry.hidden = (data.clean_accounts || []).length > 0 || visible;
-    if (!visible) {
-      view.envPrompt.replaceChildren();
-      return;
-    }
-    const clients = installedCleanProviders();
-    const clientButtons = clients.length
-      ? clients.map((provider, idx) => button(
-        L(`去配置 ${AN.cliName(provider)}`, `Set up ${AN.cliName(provider)}`),
-        () => openClientEnv(provider),
-        { "data-provider": provider },
-        idx === 0 ? ".primary.bot-env-go" : ".bot-env-go-client",
-      ))
-      : [button(L("前往客户端与环境", "Clients & environments"), () => openClientEnv(null), {}, ".primary.bot-env-go")];
-    view.envPrompt.replaceChildren(
-      h("div.s-alert.is-info", {},
-        h("div.s-alert-body", {},
-          L(
-            "已保存员工。当前还没有已配置的独立运行环境（已登记不代表已登录），可直接前往相应客户端添加并登录，或先跳过稍后再配。",
-            "Specialist saved. No isolated environment is configured yet (registered does not mean signed in). Configure a client now or skip for later.",
-          )),
-        h("div.bot-env-prompt-actions", {},
-          ...clientButtons,
-          button(L("跳过", "Skip"), () => {
-            showSetupPrompt = false;
-            setupPromptDismissed = true;
-            renderEnvPrompt();
-            renderEnvStatus();
-          }, {}, ".ghost.bot-env-skip"))));
   }
 
   function render() {
@@ -299,8 +221,6 @@
       : [];
     view.alerts.replaceChildren(...errors, ...migration);
     view.newBot.disabled = Boolean(data.bots_error || migration.length);
-    renderEnvPrompt();
-    renderEnvStatus();
 
     const steward = botOf(STEWARD);
     const others = data.bots.filter((bot) => bot.id !== STEWARD);
@@ -751,8 +671,6 @@
           if (bot?.[key] != null) body[key] = bot[key];
         }
         const res = await AN.post("/app/bots/save", body);
-        const createdWithoutEnv = !bot && !(data.clean_accounts || []).length && !setupPromptDismissed;
-        if (createdWithoutEnv) showSetupPrompt = true;
         await load();
         if (Array.isArray(res?.failures) && res.failures.length > 0) {
           say(
@@ -986,8 +904,8 @@
         setOptions(seat, [], "");
         seatField.hidden = true;
         seatNote.textContent = L(
-          "该员工未绑定有效独立环境，且当前没有可用的本地工位；请先在工位设置中配置支持独立环境的本地工位。",
-          "This specialist has no active legacy binding and no local seat is configured; configure a local seat first.",
+          "当前没有可用的本地工位；请先在工位设置中配置。",
+          "No local seat is configured; configure one in the seat settings first.",
         );
         seatNote.hidden = false;
       }
