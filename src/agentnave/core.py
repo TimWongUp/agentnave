@@ -37,6 +37,7 @@ from agentnave.dispatch_prompt import (
     READ_ONLY_INSTRUCTIONS,
     READ_ONLY_ZH,
     TASK_SEPARATOR,
+    DispatchState,
     chinese_task,
 )
 from agentnave.locks import lock_file, release_and_remove
@@ -908,56 +909,59 @@ def _output_limit_error(
 
 SUBAGENT_INSTRUCTIONS = (
     "Stay within the task and existing permissions. No delegation, meetings, handover or "
-    "AgentNave MCP. Stop and report at scope or permission limits or before hard-to-undo actions."
+    "AgentNave MCP. Stop and report only when the parent must decide or grant permission, "
+    "or before a hard-to-undo action that was not authorized."
 )
 QUESTIONS_ALLOWED_INSTRUCTIONS = "Native questions available."
 NO_QUESTIONS_INSTRUCTIONS = "No native question tools."
 HANDED_OUT_INSTRUCTIONS = "Don't write to user shared memory."
 
 
-def _dispatch_note(request: InvocationRequest, *, can_ask: bool, resumed: bool) -> str:
+def _dispatch_note(
+    request: InvocationRequest, *, can_ask: bool, previous: DispatchState | None
+) -> str:
     zh = chinese_task(request.prompt)
-    if zh:
-        role = "用户直聊" if request.user_direct else "执行者"
-        rules = (
-            "续接，禁派发、开会、交接和 AgentNave MCP。越界、受阻或难撤回时停下报告。"
-            if resumed
-            else "仅在任务与现有权限内执行，不再派发、开会、交接或调用 AgentNave MCP。越界、权限受阻或难撤回时停下报告。"
-        )
-        if not request.user_direct:
-            rules += "不写用户共享记忆。"
-        rules += "可用原生提问。" if can_ask else "不可用原生提问工具。"
-        if request.read_only:
-            rules += "本轮" + (
-                "只读，不改文件、提交、推送或外发，测试缓存和临时文件除外。"
-                if resumed
-                else READ_ONLY_ZH
-            )
-    else:
-        role = "Direct chat" if request.user_direct else "Worker"
-        rules = (
-            "Still no delegation, meetings, handover or AgentNave MCP. Stop and report at scope or permission limits or before hard-to-undo steps."
-            if resumed
+    parts: list[str] = []
+    full = previous is None or previous.role != request.dispatch_role
+    if full:
+        parts.append(
+            "仅在任务与现有权限内执行，不再派发、开会、交接或调用 AgentNave MCP。需上级决策、额外授权或拟做未获授权且难撤回的操作时，停下报告。"
+            if zh
             else SUBAGENT_INSTRUCTIONS
         )
         if not request.user_direct:
-            rules += " " + HANDED_OUT_INSTRUCTIONS
-        rules += " " + (QUESTIONS_ALLOWED_INSTRUCTIONS if can_ask else NO_QUESTIONS_INSTRUCTIONS)
-        if request.read_only:
-            rules += " " + (
-                "Still read-only. No edits, commits, pushes, messages or comments. Test caches and temporary files allowed."
-                if resumed
-                else READ_ONLY_INSTRUCTIONS
+            parts.append("不写用户共享记忆。" if zh else HANDED_OUT_INSTRUCTIONS)
+    if full or previous is None or can_ask != previous.can_ask:
+        if zh:
+            parts.append("可用原生提问。" if can_ask else "不可用原生提问工具。")
+        else:
+            parts.append(QUESTIONS_ALLOWED_INSTRUCTIONS if can_ask else NO_QUESTIONS_INSTRUCTIONS)
+    if request.read_only:
+        if not full and previous and previous.read_only:
+            parts.append(
+                "本轮仍只读，不改文件、不外发。"
+                if zh
+                else "Still read-only. No edits or external messages."
             )
-    return f"{TASK_SEPARATOR}{role}\n{rules}"
+        else:
+            parts.append("本轮" + READ_ONLY_ZH if zh else READ_ONLY_INSTRUCTIONS)
+    elif previous and previous.read_only:
+        parts.append(
+            "本轮解除任务只读限制，仅在已授权范围内修改。"
+            if zh
+            else "This turn replaces the read-only brief. Edit only within authorized scope."
+        )
+    if previous and previous.channel and not request.worker_channel:
+        parts.append(
+            "本轮受控通道已关闭，勿复用旧命令。"
+            if zh
+            else "Worker channel closed. Do not reuse earlier commands."
+        )
+    return ("" if zh else " ").join(parts)
 
 
 BOT_CONTEXT_UPDATED = "以下材料已更新，整体替换之前的版本。"
 _MAX_DELIVERED_BOT_CONTEXTS = 256
-
-
-def _ordinary_turn(request: InvocationRequest) -> str:
-    return "read" if request.read_only else "write"
 
 
 def _carried_context(request: InvocationRequest) -> str | None:
@@ -1006,7 +1010,9 @@ class InvocationManager:
         # succeeded turn, so a resume leaves out an unchanged copy. A volatile optimisation
         # cache, deliberately outside restart_safe: after a restart the next turn simply
         # resends the context once.
-        self._delivered_bot_context: OrderedDict[tuple[str, str, str], str] = OrderedDict()
+        self._delivered_bot_context: OrderedDict[tuple[str, str, str], str | DispatchState] = (
+            OrderedDict()
+        )
 
     def _next_seq(self) -> int:
         self._seq += 1
@@ -1028,31 +1034,39 @@ class InvocationManager:
         )
         carried = _carried_context(request)
         digest = _bot_context_digest(carried)
-        note = _dispatch_note(
-            request,
-            can_ask=adapter.can_answer_questions(request),
-            resumed=not carried
-            and not request.user_direct
-            and delivered == _ordinary_turn(request),
+        can_ask = adapter.can_answer_questions(request)
+        state = (
+            None
+            if carried or request.user_direct
+            else DispatchState(
+                request.dispatch_role, request.read_only, can_ask, bool(request.worker_channel)
+            )
         )
-        for extra in (
+        previous = delivered if state and isinstance(delivered, DispatchState) else None
+        parts = [
+            _dispatch_note(request, can_ask=can_ask, previous=previous),
             request.extra_instructions,
             adapter.extra_task_instructions(request),
             request.worker_channel,
-        ):
-            if extra:
-                note += f"\n{extra}"
+        ]
         bot_context_sent = bool(carried and delivered != digest)
         if bot_context_sent:
-            if delivered is not None:
-                note += f"\n\n{BOT_CONTEXT_UPDATED}"
-            note += f"\n\n{carried}"
-        if request.context_data:
-            note += f"\n\n{request.context_data}"
+            if isinstance(delivered, str):
+                parts.append(BOT_CONTEXT_UPDATED)
+            parts.append(carried)
+        parts.append(request.context_data)
+        note = "\n".join(filter(None, parts))
+        if note:
+            if chinese_task(request.prompt):
+                role = "用户直聊" if request.user_direct else "执行者"
+            else:
+                role = "Direct chat" if request.user_direct else "Worker"
+            note = f"{TASK_SEPARATOR}{role}\n{note}"
         prepared = replace(
             adapter.prepare(replace(request, prompt=request.prompt + note)),
             bot_context_sent=bot_context_sent,
             bot_context_account=scope,
+            dispatch_state=state,
         )
         # A named account's directory goes to the child alone, through the whole command chain
         # (the interactive runtime and its permission-mode fallback run inside it); this
@@ -1090,33 +1104,39 @@ class InvocationManager:
         *,
         bot_context_sent: bool,
         account_scope: str | None = None,
+        dispatch_state: DispatchState | None = None,
     ) -> None:
         """Only shorten a successful turn's own session. A replacement session may
         lack earlier instructions or bot materials omitted on resume."""
         session = (result.session_id or "").strip()
-        if not session or result.status is not InvocationStatus.SUCCEEDED:
-            return
-        digest = _bot_context_digest(_carried_context(request))
-        if (
-            not bot_context_sent
-            and (digest or request.session_id)
-            and session != (request.session_id or "").strip()
-        ):
-            return
-        if digest is None:
-            if request.user_direct:
-                return
-            digest = _ordinary_turn(request)
+        requested = (request.session_id or "").strip()
         scope = (
             account_scope
             if account_scope is not None
             else self._bot_context_account_scope(get_adapter(request.provider), request.account)
         )
+        cache = self._delivered_bot_context
+        if requested and (session != requested or result.status is not InvocationStatus.SUCCEEDED):
+            cache.pop((request.provider, scope, requested), None)
+        if not session:
+            return
         key = (request.provider, scope, session)
-        self._delivered_bot_context[key] = digest
-        self._delivered_bot_context.move_to_end(key)
-        while len(self._delivered_bot_context) > _MAX_DELIVERED_BOT_CONTEXTS:
-            self._delivered_bot_context.popitem(last=False)
+        if result.status is not InvocationStatus.SUCCEEDED:
+            cache.pop(key, None)
+            return
+        delivered = dispatch_state or _bot_context_digest(_carried_context(request))
+        if dispatch_state:
+            # A first turn starts a new session. A resume must keep the same one.
+            reliable = not requested or session == requested
+        else:
+            reliable = bot_context_sent or session == requested
+        if delivered is None or not reliable:
+            cache.pop(key, None)
+            return
+        cache[key] = delivered
+        cache.move_to_end(key)
+        while len(cache) > _MAX_DELIVERED_BOT_CONTEXTS:
+            cache.popitem(last=False)
 
     def start(
         self,
@@ -1846,6 +1866,7 @@ class InvocationManager:
                     result,
                     bot_context_sent=current_prepared.bot_context_sent,
                     account_scope=current_prepared.bot_context_account,
+                    dispatch_state=current_prepared.dispatch_state,
                 )
                 await self._keep_or_end(record, result)
                 reported = record.reported_model

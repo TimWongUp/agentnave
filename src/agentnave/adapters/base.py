@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from agentnave.background_tasks import BackgroundTasksState
+from agentnave.dispatch_prompt import DispatchState
 from agentnave.models import (
     InvocationRequest,
     InvocationStatus,
@@ -110,6 +111,7 @@ class PreparedCommand:
     # Account scope resolved at prepare() time so settlement records delivery against the
     # account home the child actually ran with even if accounts.json is edited mid-run.
     bot_context_account: str | None = None
+    dispatch_state: DispatchState | None = None  # Ordinary notes at launch, for successful resumes.
 
 
 @dataclass(frozen=True, slots=True)

@@ -38,6 +38,7 @@ from agentnave.core import (
     _retry_streak_start,  # pyright: ignore[reportPrivateUsage]
     _stall_guard,  # pyright: ignore[reportPrivateUsage]
 )
+from agentnave.dispatch_prompt import chinese_task
 from agentnave.locks import lock_file, release_and_remove
 from agentnave.models import (
     InvocationError,
@@ -1263,8 +1264,11 @@ for line in sys.stdin:
         thought = True
     elif method == 'session/send':
         assert selected and thought
-        assert "AgentNave MCP" in p['content'] and "no delegation" in p['content'].lower()
-        assert "AgentNave · Worker" in p['content']
+        if resume:
+            assert p['content'] == 'continue'
+        else:
+            assert "AgentNave MCP" in p['content'] and "no delegation" in p['content'].lower()
+            assert "AgentNave · Worker" in p['content']
     print(json.dumps({'id':m['id'],'result':result}), flush=True)
     if method == 'session/send':
         failed = 'fail-task' in p['content']
@@ -1432,6 +1436,19 @@ def test_a_retry_after_a_quiet_gap_starts_a_new_streak() -> None:
     assert _retry_streak_start(10.0, 100.0 - quiet - 1, 100.0) == 100.0
 
 
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Fix src/core.py（核对异常）",
+        "Check a/b：需要修改",
+        "Inspect src/a.py、核对日志",
+    ],
+)
+def test_chinese_brief_after_path_punctuation(task: str) -> None:
+    assert chinese_task(task)
+    assert not chinese_task("Inspect src/中文/file.py and `中文`")
+
+
 def test_read_only_tasks_get_the_read_only_instruction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1439,7 +1456,7 @@ def test_read_only_tasks_get_the_read_only_instruction(
 
     class Capture:
         account_env = None
-        name = "capture"
+        name = "codex"
 
         def __init__(self, can_ask: bool = False) -> None:
             self._can_ask = can_ask
@@ -1462,7 +1479,8 @@ def test_read_only_tasks_get_the_read_only_instruction(
     monkeypatch.setattr("agentnave.core.get_adapter", capture)
     manager = InvocationManager()
     manager.prepare(InvocationRequest("codex", "task", tmp_path, read_only=True))
-    manager.prepare(InvocationRequest("codex", "task", tmp_path))
+    initial = InvocationRequest("codex", "task", tmp_path)
+    first = manager.prepare(initial)
     can_ask = True
     manager.prepare(InvocationRequest("claude", "task", tmp_path))
     assert READ_ONLY_INSTRUCTIONS in prompts[0] and prompts[0].startswith(
@@ -1482,6 +1500,26 @@ def test_read_only_tasks_get_the_read_only_instruction(
     assert "caches and temporary files" in prompts[0] and "post comments" in prompts[0]
     assert QUESTIONS_ALLOWED_INSTRUCTIONS in prompts[2]
     assert NO_QUESTIONS_INSTRUCTIONS not in prompts[2]
+    manager._remember_bot_context(  # pyright: ignore[reportPrivateUsage]
+        initial,
+        InvocationResult(InvocationStatus.SUCCEEDED, "codex", "", "session", 1),
+        bot_context_sent=False,
+        dispatch_state=first.dispatch_state,
+    )
+    resumed = replace(initial, session_id="session")
+    manager.prepare(resumed)
+    assert prompts[-1] == f"task{TASK_SEPARATOR}Worker\n{QUESTIONS_ALLOWED_INSTRUCTIONS}"
+    can_ask = False
+    manager.prepare(replace(resumed, context_data="Data only"))
+    assert prompts[-1] == f"task{TASK_SEPARATOR}Worker\nData only"
+    manager._remember_bot_context(  # pyright: ignore[reportPrivateUsage]
+        resumed,
+        InvocationResult(InvocationStatus.FAILED, "codex", "", "session", 1),
+        bot_context_sent=False,
+        dispatch_state=first.dispatch_state,
+    )
+    manager.prepare(resumed)
+    assert prompts[-1] == prompts[1]
 
 
 @pytest.mark.claude_tui

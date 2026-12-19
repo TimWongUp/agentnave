@@ -72,11 +72,11 @@ MAX_T3_TASKS = 8
 T3_CHILD_IDENTITY_SUFFIX = (
     TASK_SEPARATOR + "T3 Code child\n"
     "Stay within the brief. No delegation, meetings, handover or shared memory writes. Stop and report to the parent "
-    "at scope or permission limits or before hard-to-undo actions."
+    "only for decisions, missing authority or unapproved hard-to-undo actions."
 )
 T3_CHILD_ZH = (
     TASK_SEPARATOR
-    + "T3 执行者\n只做交办任务，不再派发、开会、交接或写用户共享记忆。越界、权限受阻或难撤回时停下向父线程报告。"
+    + "T3 执行者\n只做交办任务，不再派发、开会、交接或写用户共享记忆。需父线程决策、另行授权或拟做未获授权且难撤回的操作时，停下向父线程报告。"
 )
 
 T3_STAGED_NOTE = (

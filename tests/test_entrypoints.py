@@ -88,7 +88,8 @@ def _install_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         "import json, sys, time\n"
         # Windows decodes text stdin with the locale's code page, not the UTF-8 sent.
         "prompt = sys.stdin.buffer.read().decode()\n"
-        f"assert {TASK_SEPARATOR!r} in prompt and not prompt.startswith({TASK_SEPARATOR!r})\n"
+        f"assert not prompt.startswith({TASK_SEPARATOR!r})\n"
+        f"assert {TASK_SEPARATOR!r} in prompt or any(a.startswith('--resume=') for a in sys.argv)\n"
         f"prompt = prompt.split({TASK_SEPARATOR!r}, 1)[0]\n"
         "if prompt == 'finish':\n"
         "    for _ in range(8):\n"

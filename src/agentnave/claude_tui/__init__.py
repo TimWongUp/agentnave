@@ -82,6 +82,7 @@ from agentnave.claude_tui.turn import (
     transcript_event,
     unauthenticated,
 )
+from agentnave.dispatch_prompt import SLASH_GUARD
 from agentnave.temp_dir import usable_temp_dir
 
 # One import path for the adapter and tests.
@@ -515,7 +516,7 @@ def await_turn(
     prompt: str,
     answers: Answers | None = None,
 ) -> None:
-    paste = clean_paste(prompt)
+    paste = clean_paste(prompt, slash_guard=SLASH_GUARD)
     payload = paste.encode()
     before_screen = terminal.screen.text()
     short = len(payload) <= 1024 and "\n" not in paste

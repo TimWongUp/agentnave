@@ -21,7 +21,7 @@ Pi 员工原先走一次性 `pi --print --mode json`：stdin 只送一次 prompt
 
 - 服务启动 `python -I -m agentnave.pi_rpc -- pi --mode rpc [--session <id>] [选项…]`，stdin 第一行是 `{"prompt": …}`，之后同一管道只送 `agentnave_steer` 帧。一个进程只跑一轮（`turn_seq` 恒为 1），本次不做暖池。
 - helper 先发 `get_state`：取会话 ID，补写 print 模式那样的 `{"type":"session","id":…}`；这条 JSON 也恰好是对 fork 询问的回答（不是 `y`），所以别的目录的会话会被拒绝，stderr 原样交给服务，沿用原有的「会话属于其他工作目录」报错。续接因此用启动参数 `--session`，不用 `switch_session`。
-- 之后发首条 `prompt`（同样带 `streamingBehavior: "steer"`，忙则排队、闲则开跑），把 Pi 的会话事件按原样逐行转给服务，`response` 与 `extension_ui_request` 不转。`PiAdapter` 的 `parse`、结果过滤、会话 ID、模型与额度识别、权限档和参数映射都不变。
+- 首轮及续接如遇斜杠开头的任务文本，在传输时前置 `[AgentNave]` 行，避免 Pi 将正文当作扩展命令或模板。之后发首条 `prompt`（同样带 `streamingBehavior: "steer"`，忙则排队、闲则开跑），把 Pi 的会话事件按原样逐行转给服务，`response` 与 `extension_ui_request` 不转。`PiAdapter` 的 `parse`、结果过滤、会话 ID、模型与额度识别、权限档和参数映射都不变。
 - 本轮结束以 `agent_settled` 为信号，再发 `get_state` 确认 `isStreaming`、`isCompacting` 为假且 `pendingMessageCount` 为 0 才退出；不空闲时每秒再查，`agent_start` 撤销等待，`compaction_end` 后立即再查。首条 prompt 被扩展吃掉（`disposition: "handled"`）时可能没有 `agent_settled`，也走同一查询收尾。helper 结束后关 Pi 的 stdin 让它自己退出，5 秒不退就杀掉。
 - 扩展的阻塞弹框（`select`、`confirm`、`input`、`editor`）一律立即回 `cancelled`。扩展拿到的是 `undefined`／`false`，与 print 模式没有界面时完全相同；不新增把弹框转给 boss 代答的能力。
 

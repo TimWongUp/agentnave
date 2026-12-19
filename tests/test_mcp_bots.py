@@ -980,7 +980,9 @@ async def test_bot_context_cache_is_per_account_and_only_for_sessions_that_recei
     ordinary_done = await manager.wait(manager.start(ordinary))
     assert ordinary_done is not None and ordinary_done.session_id
     again = replace(ordinary, session_id=ordinary_done.session_id)
-    assert "续接" in (manager.prepare(again).stdin or b"").decode()
+    assert (manager.prepare(again).stdin or b"").decode() == again.prompt
+    changed_role = replace(again, dispatch_role="review")
+    assert "不再派发" in (manager.prepare(changed_role).stdin or b"").decode()
     for unknown in (replace(again, account="claude-clean-b"), replace(again, session_id="unknown")):
         assert "仅在任务与现有权限内执行" in (manager.prepare(unknown).stdin or b"").decode()
     assert "仅在任务与现有权限内执行" in (InvocationManager().prepare(again).stdin or b"").decode()

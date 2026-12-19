@@ -64,8 +64,9 @@ def data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "#!/usr/bin/env python3\n"
         "import json, os, sys, time, uuid\n"
         "prompt = sys.stdin.buffer.read().decode('utf-8')\n"
-        f"assert {TASK_SEPARATOR!r} in prompt and not prompt.startswith({TASK_SEPARATOR!r})\n"
-        f"assert prompt.split({TASK_SEPARATOR!r}, 1)[1].startswith(('Worker', '执行者'))\n"
+        f"assert not prompt.startswith({TASK_SEPARATOR!r})\n"
+        f"assert {TASK_SEPARATOR!r} in prompt or any(a.startswith('--resume=') for a in sys.argv)\n"
+        f"if {TASK_SEPARATOR!r} in prompt: assert prompt.split({TASK_SEPARATOR!r}, 1)[1].startswith(('Worker', '执行者'))\n"
         f"if {f'{PRIVATE_NOTE_HEADER}SLEEP'!r} in prompt or 'Private instruction for you only:\\nSLEEP' in prompt:\n"
         "    time.sleep(30)\n"
         "if 'FAIL_ONCE' in prompt and not os.path.exists('failed-once'):\n"
@@ -3583,8 +3584,8 @@ async def test_dispatch_brief_and_resume_at_fake_cli(tmp_path: Path, data_root: 
             done = await _wait_task(client, started["invocation_id"])
             assert _state(data_root, str(started["conversation_id"]))["tasks"][-1]["prompt"] == task
             received = str(json.loads(str(done["output"]))["prompt"])
-            assert received.startswith(task + TASK_SEPARATOR + "执行者\n")
-            assert "用户共享记忆" in received and "## Summary" not in received
+            assert received == task or received.startswith(task + TASK_SEPARATOR + "执行者\n")
+            assert "## Summary" not in received
             if channel:
                 assert (
                     "受控数据通道" in received
@@ -3597,11 +3598,20 @@ async def test_dispatch_brief_and_resume_at_fake_cli(tmp_path: Path, data_root: 
         session, first = await run(None, "read")
         _, resumed = await run(session, "read")
         _, changed = await run(session, "write")
-        assert "不再派发、开会、交接" in first and "不再派发、开会、交接" in changed
-        assert "不改文件" in first and "不改文件" in resumed and "不改文件" not in changed
-        assert "续接" in resumed and len(resumed) < len(first)
-        await run(session, "write", channel=True)
-        await run(session, "write")
+        assert "不再派发、开会、交接" in first and "用户共享记忆" in first
+        assert "不改文件" in first and "测试" in first and "临时文件" in first
+        suffix = TASK_SEPARATOR + "执行者\n"
+        assert resumed == task + suffix + "本轮仍只读，不改文件、不外发。"
+        assert changed == task + suffix + "本轮解除任务只读限制，仅在已授权范围内修改。"
+        _, unchanged = await run(session, "write")
+        assert unchanged == task
+        _, enabled = await run(session, "write", channel=True)
+        assert enabled.startswith(task + suffix + "仅本轮受控数据通道")
+        _, disabled = await run(session, "write")
+        assert disabled == task + suffix + "本轮受控通道已关闭，勿复用旧命令。"
+        _, read_again = await run(session, "read")
+        assert "不提交、不推送" in read_again and "缓存和临时文件" in read_again
+        assert "用户共享记忆" not in read_again
 
 
 @pytest.mark.asyncio

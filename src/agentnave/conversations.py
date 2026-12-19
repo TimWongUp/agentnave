@@ -953,7 +953,7 @@ class Conversations(ConversationStore):
                     isolation_requested=isolation_requested,
                     isolation_ref=isolation_ref,
                 )
-            request = startup.hold.request
+            request = replace(startup.hold.request, dispatch_role=role)
             if forwarded:
                 request = self._prepare_forward_delivery(
                     startup,
