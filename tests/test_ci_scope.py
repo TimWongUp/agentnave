@@ -164,6 +164,15 @@ def test_removing_a_file_along_with_its_map_entry_still_lists_the_whole_suite(go
     assert plan(script, renamed, removed)["local_tests"] == "tests"
 
 
+def test_a_mapped_test_that_is_missing_lists_the_whole_suite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = "src/agentnave/locks.py"
+    monkeypatch.setitem(ci_scope.PLATFORM_CODE, module, ("tests/test_gone.py",))
+    assert plan(("M", module))["local_tests"] == "tests"
+    assert plan(("M", module), ("M", "uv.toml"))["local_tests"] == "tests"
+
+
 def test_release_and_undecidable_diffs_run_everything() -> None:
     # A release push keeps the whole suite on every system: the release job waits for it.
     release = ci_scope.decide([("M", "docs/a.md")], "push", release=True)

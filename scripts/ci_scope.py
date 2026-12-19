@@ -323,8 +323,8 @@ def decide(changes: list[tuple[str, str]] | str, event: str, release: bool) -> d
 
 def on_pull_request(plan: Plan, changes: list[tuple[str, str]] | str) -> dict[str, str]:
     """Linux only. The macOS and Windows checks are listed for a run by hand, never run by CI."""
-    if not plan.full and not all((ROOT / test).is_file() for test in plan.platform_tests):
-        plan.full = "missing test"
+    if not all((ROOT / test).is_file() for test in plan.platform_tests):
+        plan.full = plan.full or "missing test"
         plan.local_full = True
     local_tests = "tests" if plan.local_full else " ".join(sorted(plan.platform_tests))
     if plan.full:
