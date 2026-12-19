@@ -134,8 +134,8 @@ v1.19.1 starts providing an update preflight. The first tray upgrade from v1.19.
 Then follow the [installation guide](docs/installation.md) to register the MCP server, install the
 [agentnave-manager](skills/agentnave-manager/SKILL.md) (or [agentnave-meeting](skills/agentnave-meeting/SKILL.md) for the Meetings only preset) and [agentnave-handover](skills/agentnave-handover/SKILL.md) Skills and verify both. The guide is written for Agents, so you
 can hand it straight to yours and let it check and install. **Headless Linux (no App)**: bots such as Grok Bot that run on Linux
-and connect only as an MCP connector follow the [Linux after-install guide](docs/linux-after-install.md) (in Chinese) to walk
-the user through setup; config file details are in the [headless Linux host guide](docs/linux-headless.md) (in Chinese).
+and connect only as an MCP connector load the [agentnave-setup](skills/agentnave-setup/SKILL.md) Skill (in Chinese) to handle
+first-time setup, upgrade checks, migration repair and config changes; config file details are in the [headless Linux host guide](docs/linux-headless.md) (in Chinese).
 
 Task and meeting history lives in `~/.agentnave/` (or the directory set by `AGENTNAVE_DATA_DIR`). Each CLI's login,
 configuration and native sessions stay with that CLI.

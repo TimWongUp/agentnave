@@ -498,7 +498,7 @@ scopes, its source/release, and all of
 
 If installing manually, set `AGENTNAVE_SKILLS_DIR` to the absolute Skill directory supported by
 that host and desired scope. The installed `agentnave` wheel already bundles `skills/agentnave-manager`,
-`skills/agentnave-meeting`, `skills/agentnave-handover` and `skills/agentnave-review`, so you can locate the bundled source directly from the runtime's
+`skills/agentnave-meeting`, `skills/agentnave-handover`, `skills/agentnave-review` and `skills/agentnave-setup`, so you can locate the bundled source directly from the runtime's
 Python environment (or fall back to a shallow checkout of the selected release tag):
 
 ```bash

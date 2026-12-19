@@ -201,13 +201,14 @@ Codex 在非 Git 目录也可直接派发，无需额外配置；1.0 忽略旧�
 
 ## 4. 安装自带 skill
 
-按档位安装 `agentnave-manager`（调用、开会、续接）或 `agentnave-meeting`（只开会）；`agentnave-review`（分级评审）可选。两者不同时装（ADR-0091）；切档时先备份并移走另一份。包里还带了 `agentnave-handover`（桌面 App 宿主交接工作区用），Linux 上不需要装。复制到 bot 的 skill 仓库读取的目录，每个 skill 一个目录，目录里有 `SKILL.md` 和 `references/`：
+按档位安装 `agentnave-manager`（调用、开会、续接）或 `agentnave-meeting`（只开会）；同时安装 `agentnave-setup`（新装、升级、迁移修复与配置修改指引）；`agentnave-review`（分级评审）可选。`agentnave-manager` 与 `agentnave-meeting` 不同时装（ADR-0091）；切档时先备份并移走另一份。包里还带了 `agentnave-handover`（桌面 App 宿主交接工作区用），Linux 上不需要装。复制到 bot 的 skill 仓库读取的目录，每个 skill 一个目录，目录里有 `SKILL.md`（部分还带 `references/`）：
 
 ```bash
-SRC=~/.local/share/uv/tools/agentnave/lib/python3.12/site-packages/agentnave/skills
+SRC="$("$(uv tool dir)/agentnave/bin/python" -c 'import agentnave, pathlib; print(pathlib.Path(agentnave.__file__).resolve().parent / "skills")')"
 DEST=<bot 的 skill 目录>          # Grok Bot 见 §6.5
 MAIN=agentnave-manager            # 只开会档改成 agentnave-meeting
-for s in "$MAIN" agentnave-review; do
+EXTRA="agentnave-review"          # 不装评审时设为空
+for s in "$MAIN" agentnave-setup $EXTRA; do
   [ -d "$DEST/$s" ] && cp -a "$DEST/$s" "/tmp/$s.bak.$(date +%s)"   # 先备份旧版
   rm -rf "$DEST/$s" && cp -a "$SRC/$s" "$DEST/$s"
 done
@@ -322,7 +323,8 @@ Grok Bot 的全局 skill 仓库在 `/home/box/agent-data/workflows/<name>/SKILL.
 TAG=v1.22.1; DEST="$HOME/agent-data/workflows"; TMP=$(mktemp -d)
 git clone -q --depth 1 --branch $TAG https://github.com/TimWongUp/agentnave.git "$TMP/an"
 MAIN=agentnave-manager            # 只开会档改成 agentnave-meeting
-for s in "$MAIN" agentnave-review; do
+EXTRA="agentnave-review"          # 不装评审时设为空
+for s in "$MAIN" agentnave-setup $EXTRA; do
   [ -d "$DEST/$s" ] && mv "$DEST/$s" "/workspace/$s-backup-$(date +%m%d%H%M)"
   cp -a "$TMP/an/skills/$s" "$DEST/$s"
 done
