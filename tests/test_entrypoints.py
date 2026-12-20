@@ -6880,12 +6880,13 @@ async def test_t3_child_thread_refuses_orchestration_tools_and_keeps_readonly_an
                 assert len(child_inst.encode("utf-8")) <= 3500
                 assert child_tools == main_tools, (host_name, preset, seats_cfg)
 
-        # Child thread refuses orchestration/handover tools both when T3 is active and inactive.
+        # Child thread always refuses start_agent, meetings, handover; when T3 is active
+        # (ADR-0161) recommend_seat is allowed for ordinary non-image seats/specialists but
+        # refuses nested sub_boss/review/image/remote; when T3 is inactive recommend_seat is refused.
         monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env", "codex"))
         monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:child-1")
         t3.reset_t3_mode_cache()
-        refused_calls: list[tuple[str, dict[str, Any]]] = [
-            ("recommend_seat", {"task": "check", "access": "read"}),
+        always_refused_calls: list[tuple[str, dict[str, Any]]] = [
             ("start_agent", {"tasks": [{"prompt": "hi"}], "cwd": str(tmp_path)}),
             ("run_round", {"prompt": "hi"}),
             ("decide_answers", {"round_id": "r1", "decisions": {"a": "publish"}}),
@@ -6898,12 +6899,35 @@ async def test_t3_child_thread_refuses_orchestration_tools_and_keeps_readonly_an
             (tmp_path / "t3-seats.json").write_text(
                 json.dumps({**active_seats, "enabled": enabled}), encoding="utf-8"
             )
+            refused_calls = list(always_refused_calls)
+            if not enabled:
+                refused_calls.append(("recommend_seat", {"task": "check", "access": "read"}))
             for name, args in refused_calls:
                 res = await client.call_tool(name, args)
                 assert res.is_error is True, (enabled, name)
                 msg = str(res.content)
                 assert "T3 Code delegated child thread" in msg
                 assert name in msg
+            if enabled:
+                rec_ok = await client.call_tool(
+                    "recommend_seat",
+                    {"tasks": [{"task": "check", "access": "read", "seat": "worker-easy"}]},
+                )
+                assert rec_ok.is_error is False
+                rec_sub = await client.call_tool(
+                    "recommend_seat",
+                    {
+                        "tasks": [
+                            {
+                                "task": "nested",
+                                "access": "read",
+                                "seat": "worker-easy",
+                                "swarm_role": "sub_boss",
+                            }
+                        ]
+                    },
+                )
+                assert rec_sub.is_error is True and "sub_boss" in str(rec_sub.content)
 
             # Read-only tools still work normally.
             listed = await client.call_tool("list", {"scope": "all"})

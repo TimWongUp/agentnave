@@ -23,12 +23,7 @@
 
 ## T3 Code 工作区与收尾
 
-- **本机混批互斥与远端边界**：T3 主线程调 `recommend_seat` 只选位不启动，本机混批按项互斥执行——普通项带 `target` 原样传 `delegate_task`，专业员工项带 `start_bot` 原样调 `start_bot` 并用 `wait` 收件（服务按员工的固定工位启动，绝不把员工项交给 `delegate_task` 或把 T3 目标交给 `start_bot`），阻塞项无执行目标即停并报告（员工没设固定工位时，报错指向 App 的专业员工设置）。派往远端（`remote=true`）不外带本机专业员工与记忆，按目标机模型列表直选。
-- **不主动切主线程 worktree**：主线程留在当前目录，不主动调用 `t3_worktree_handoff`（除非用户明确要求给主线程建 worktree）。
-- **单写与并写的 `isolation` 选择**：主目录上的写任务、并行写任务以及「先查后改」调查默认给子任务开 `isolation: "worktree"`；主线程已在目标任务 worktree 且仅单人写（或非 git 仓库、依赖未提交改动、用户要求原地改）时用 `shared`（或省略隔离）。并行写任务各自开独立 worktree，同一组文件同一时间只允许一个执行者写入。
-- **续接同一子任务**：追问或按验收意见整改时优先用 `t3_thread_send` 续接原线程，只写新增反馈、本步目标和验收标准。独立评审或复查仍新开 `delegate_task`。
-- **核对与合入**：使用 worktree 的子任务结束后，调 `t3_thread_read(childThreadId)` 获取权威 `worktreePath` 与 `branch`，核对提交与工作区改动后再合入或摘取到目标分支。
-- **清理或保留**：整合完成后尊重用户规则或 T3 清理策略决定清理或保留；安全底线是清理前必须确认改动已合入且目录干净、不加 `--force`，凡未合入或留有未提交改动的一律保留并向用户报告路径。
+T3 Code 混合路由、统一 `recommend_seat`、T3 子 Boss、先查后改及 worktree 收尾细则已移至 [T3 混合编排](t3.md)。
 
 ## 流水线
 
