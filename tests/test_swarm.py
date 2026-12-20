@@ -23,6 +23,7 @@ from agentnave.db import Database
 from agentnave.mcp_server import mcp
 from agentnave.models import Host, InvocationRequest
 from agentnave.store import TaskRecord
+from agentnave.swarm import SwarmCoordinator
 
 pytestmark = pytest.mark.asyncio
 
@@ -292,6 +293,32 @@ async def test_low_capacity_question_and_resume(swarm: Path) -> None:
         listed = await _call(client, "list_invocations")
         assert all(t["result_read"] for t in listed["invocations"])
         assert listed["restart_safe"], listed
+
+
+async def test_group_end_drops_worker_lineage(swarm: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    coordinators: list[SwarmCoordinator] = []
+    init = SwarmCoordinator.__init__
+
+    def capture(self: SwarmCoordinator, conversations: Any) -> None:
+        init(self, conversations)
+        coordinators.append(self)
+
+    monkeypatch.setattr(SwarmCoordinator, "__init__", capture)
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "boss-ok", manager_session_id="test-chat")
+        handle = start["invocation_id"]
+        result = await _result(client, handle)
+        child = result["swarm"]["children"][0]
+        assert child["status"] == "succeeded"
+        assert child["parent_invocation_id"] == handle
+        (coordinator,) = coordinators
+        assert not coordinator.is_child(child["invocation_id"])
+        assert not coordinator.parents and not coordinator.groups
+        assert coordinator.finished[handle]["children"] == result["swarm"]["children"]
+        assert coordinator.finished[handle]["phase"] == "finished"
+        # The sub-boss received the worker's result, so it must stay out of the top inbox.
+        inbox = await _call(client, "wait", wait_seconds=0, manager_session_id="test-chat")
+        assert inbox["all_finished"] and not inbox["updates"], inbox
 
 
 def _held_slots() -> int:

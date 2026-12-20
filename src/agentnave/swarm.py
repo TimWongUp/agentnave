@@ -498,8 +498,10 @@ class SwarmCoordinator:
             self.finished[handle] = {**snapshot, "phase": "finished"}
         self.groups.pop(handle, None)
         for child in group.children.values():
-            if not child.conversation:
-                self.parents.pop(child.id, None)
+            self.parents.pop(child.id, None)
+            if child.conversation:
+                # The sub-boss already received it; keep it out of the top boss's inbox.
+                self.conversations.delivered_tasks.add(child.id)
 
     async def _events(self, group: _Group) -> list[dict[str, object]]:
         events: list[dict[str, object]] = []
