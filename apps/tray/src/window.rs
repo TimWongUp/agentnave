@@ -26,11 +26,13 @@ const MAIN_SIZE: (f64, f64) = (1440.0, 900.0);
 const MAIN_MIN: (f64, f64) = (420.0, 480.0);
 /// A click on the tray icon first blurs the open panel; this keeps that click from reopening it.
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
+/// How long the main window must hold still before its size counts as the one it was left at.
+const SETTLE: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(crate) struct WindowState {
     panel_hidden: Mutex<Option<Instant>>,
-    placement: Mutex<Option<Placement>>,
+    placements: Mutex<Placements>,
 }
 
 /// What the page's top bar asks of its window. The bar is the title bar on every platform, so it
@@ -417,7 +419,38 @@ fn saved_placement(app: &AppHandle) -> Option<Placement> {
     Placement::parse(&std::fs::read_to_string(placement_file(app)?).ok()?)
 }
 
-pub(crate) fn remember_placement(window: &WebviewWindow) {
+/// The main window's placement: the last one it came to rest at, and the one it may be moving
+/// through. macOS animates zooming and leaving full screen, and the frames in between look like
+/// ordinary sizes, so a change counts only once nothing has followed it for `SETTLE`.
+#[derive(Default)]
+struct Placements {
+    settled: Option<Placement>,
+    moving: Option<((f64, f64), bool, Instant)>,
+    written: Option<Placement>,
+}
+
+impl Placements {
+    fn note(&mut self, size: (f64, f64), maximized: bool, now: Instant) {
+        if self
+            .moving
+            .is_some_and(|(at, full, _)| (at, full) == (size, maximized))
+        {
+            return;
+        }
+        self.settle(now, SETTLE);
+        self.moving = Some((size, maximized, now));
+    }
+
+    fn settle(&mut self, now: Instant, after: Duration) {
+        if let Some((size, maximized, at)) = self.moving
+            && now.duration_since(at) >= after
+        {
+            self.settled = Some(Placement::after(self.settled, size, maximized));
+        }
+    }
+}
+
+fn note_placement(window: &WebviewWindow) {
     let state = |check: tauri::Result<bool>| check.unwrap_or(false);
     if state(window.is_minimized()) {
         return;
@@ -432,33 +465,40 @@ pub(crate) fn remember_placement(window: &WebviewWindow) {
     let size = size.to_logical::<f64>(scale);
     let maximized = state(window.is_maximized()) || state(window.is_fullscreen());
     if let Some(tray) = window.app_handle().try_state::<crate::Tray>() {
-        let mut last = tray.windows.placement.lock().unwrap();
-        *last = Some(Placement::after(
-            *last,
+        tray.windows.placements.lock().unwrap().note(
             (size.width, size.height),
             maximized,
-        ));
+            Instant::now(),
+        );
     }
 }
 
-/// Writes the placement if it changed. Called while the app runs, not only as it ends: the
-/// Windows updater and a local install end the process without an exit event.
-pub(crate) fn save_placement(app: &AppHandle) {
+/// Writes the placement if it changed: from the poll once it has settled, and at once when the
+/// window closes or the app quits. The poll matters because the Windows updater and a local
+/// install end the process without an exit event.
+pub(crate) fn save_placement(app: &AppHandle, ending: bool) {
+    if let Some(window) = app.get_webview_window(TRAY) {
+        note_placement(&window);
+    }
     let (Some(path), Some(tray)) = (placement_file(app), app.try_state::<crate::Tray>()) else {
         return;
     };
     // Held while writing, so the poll thread and a closing window take turns.
-    let placement = tray.windows.placement.lock().unwrap();
-    let Some(text) = placement.map(Placement::text) else {
+    let mut placements = tray.windows.placements.lock().unwrap();
+    let after = if ending { Duration::ZERO } else { SETTLE };
+    placements.settle(Instant::now(), after);
+    let Some(placement) = placements.settled else {
         return;
     };
-    if std::fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
+    if placements.written == Some(placement) {
         return;
     }
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(path, text);
+    if std::fs::write(path, placement.text()).is_ok() {
+        placements.written = Some(placement);
+    }
 }
 
 /// Show `path` in the window `label`, creating it on first use.
@@ -509,7 +549,11 @@ fn build_main(app: &AppHandle, label: &str, target: Url, show: bool) {
     // and a first row of desks, with a margin to the screen's edges.
     let saved = saved_placement(app);
     if let (Some(placement), Some(tray)) = (saved, app.try_state::<crate::Tray>()) {
-        *tray.windows.placement.lock().unwrap() = Some(placement);
+        *tray.windows.placements.lock().unwrap() = Placements {
+            settled: Some(placement),
+            written: Some(placement),
+            moving: None,
+        };
     }
     let room = if saved.is_some() { 1.0 } else { 0.95 };
     let (width, height) = saved.map_or(MAIN_SIZE, |last| (last.width, last.height));
@@ -567,17 +611,13 @@ fn build_main(app: &AppHandle, label: &str, target: Url, show: bool) {
         })
         .build();
     if let Ok(window) = built {
-        // A saved placement stands until the window changes: macOS maximizes a moment later.
-        if saved.is_none() {
-            remember_placement(&window);
-        }
         if let Err(error) = preferences::runtime::zoom(&window) {
             eprintln!("无法设置窗口缩放：{error}");
         }
         let tracked = window.clone();
         window.on_window_event(move |event| match event {
             WindowEvent::Resized(_) => {
-                remember_placement(&tracked);
+                note_placement(&tracked);
                 sync_minimized(&tracked);
             }
             WindowEvent::Destroyed => voice::player::clear(tracked.app_handle()),
@@ -586,8 +626,7 @@ fn build_main(app: &AppHandle, label: &str, target: Url, show: bool) {
                 sync_minimized(&tracked);
             }
             WindowEvent::CloseRequested { api, .. } => {
-                remember_placement(&tracked);
-                save_placement(tracked.app_handle());
+                save_placement(tracked.app_handle(), true);
                 // Like other Mac apps, closing only hides the window; the Dock icon brings it back
                 // as it was.
                 #[cfg(target_os = "macos")]
@@ -729,6 +768,35 @@ mod tests {
         // The earlier format missed sizes, so it does not decide how the window opens.
         assert_eq!(Placement::parse(r#"{"height":894.0,"width":756.0}"#), None);
         assert_eq!(Placement::parse("{"), None);
+    }
+
+    #[test]
+    fn frames_of_a_zoom_animation_are_not_the_size_to_go_back_to() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut placements = Placements::default();
+        placements.note((1200.0, 800.0), false, at(0));
+        // Maximized a second later: the frames in between look unmaximized until the last.
+        placements.note((1600.0, 1000.0), false, at(1000));
+        placements.note((2300.0, 1300.0), false, at(1100));
+        placements.settle(at(1200), SETTLE);
+        placements.note((2560.0, 1400.0), true, at(1200));
+        placements.settle(at(3000), SETTLE);
+        let normal = Placement {
+            width: 1200.0,
+            height: 800.0,
+            maximized: true,
+        };
+        assert_eq!(placements.settled, Some(normal));
+        // Seeing the same placement again does not restart the wait.
+        placements.note((1000.0, 700.0), false, at(4000));
+        placements.note((1000.0, 700.0), false, at(4400));
+        placements.settle(at(4600), SETTLE);
+        assert_eq!(placements.settled.map(|last| last.width), Some(1000.0));
+        // Quitting does not wait.
+        placements.note((1100.0, 700.0), false, at(5000));
+        placements.settle(at(5000), Duration::ZERO);
+        assert_eq!(placements.settled.map(|last| last.width), Some(1100.0));
     }
 
     #[test]

@@ -236,10 +236,7 @@ fn main() {
             bots::shutdown(app);
             terminal::shutdown(app);
             preferences::runtime::shutdown(app);
-            if let Some(window) = app.get_webview_window(TRAY) {
-                window::remember_placement(&window);
-                window::save_placement(app);
-            }
+            window::save_placement(app, true);
             uninstall::exited(app);
         }
         // A click on the Dock icon brings the main window back where it was left.
@@ -263,7 +260,7 @@ fn poll(
     loop {
         thread::sleep(POLL);
         if !reader.uninstalling() {
-            window::save_placement(&app);
+            window::save_placement(&app, false);
         }
         let overview = reader.overview();
         if let Err(error) = preferences::runtime::refresh_working(&app, &overview) {
