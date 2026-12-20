@@ -152,7 +152,7 @@ fn now_ms() -> i64 {
 }
 
 /// The widest title in columns; the server holds a boss's titles to the same width.
-const TITLE_WIDTH: usize = 48;
+pub(crate) const TITLE_WIDTH: usize = 48;
 // Unicode 15.0 W/F intervals, shared with the MCP title validator.
 static TITLE_WIDE_RANGES: LazyLock<Vec<[u32; 2]>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../src/agentnave/title-width.json"))
@@ -160,7 +160,7 @@ static TITLE_WIDE_RANGES: LazyLock<Vec<[u32; 2]>> = LazyLock::new(|| {
 });
 
 /// Columns a title takes: East Asian wide and fullwidth characters count two, others one.
-fn title_width(title: &str) -> usize {
+pub(crate) fn title_width(title: &str) -> usize {
     title
         .chars()
         .map(|c| {

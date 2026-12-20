@@ -5,7 +5,7 @@ const vm = require("node:vm");
 
 const context = vm.createContext({ window: {}, Date });
 vm.runInContext(readFileSync(`${__dirname}/../chat-groups.js`, "utf8"), context);
-const { other, handover, caps, capSections } = context.window.ChatGroups;
+const { other, handover, running, recent, caps, capSections } = context.window.ChatGroups;
 // Results come from another realm; copy them so deepEqual compares plain values.
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const arrange = (...args) => plain(context.window.ChatGroups.arrange(...args));
@@ -19,7 +19,7 @@ const ws = (group, project, updated, status = "idle", extra = {}) => ({
   project_path: project === other ? null : project, ...extra,
 });
 
-test("projects follow their latest activity, work going on leads inside a group, other comes last", () => {
+test("projects follow their latest activity, work going on has a section of its own, other comes last", () => {
   const sections = arrange([
     ws("a", other, "2026-11-12T12:00:00Z"),
     ws("b", "/w/old", "2026-11-10T00:00:00Z", "running"),
@@ -27,9 +27,21 @@ test("projects follow their latest activity, work going on leads inside a group,
     ws("d", "/w/old", "2026-11-11T00:00:00Z"),
     ws("e", "/w/old", "2026-11-09T00:00:00Z", "review"),
   ], env);
-  assert.deepEqual(sections.map(s => s.key), ["/w/new", "/w/old", other]);
-  assert.deepEqual(sections[1].items.map(g => g.group), ["b", "e", "d"]);
-  assert.equal(sections[2].title, "其他");
+  assert.deepEqual(sections.map(s => s.key), [running, "/w/new", "/w/old", other]);
+  assert.deepEqual([sections[0].title, sections[0].items.map(g => g.group)], ["运行中", ["b", "e"]]);
+  assert.deepEqual(sections[2].items.map(g => g.group), ["d"]);
+  assert.equal(sections[3].title, "其他");
+});
+
+test("work shown under running still brings its project to the front, and the option puts it back in the project", () => {
+  const groups = [
+    ws("a", "/w/a", "2026-11-12T00:00:00Z"),
+    ws("b-old", "/w/b", "2026-11-01T00:00:00Z"),
+    ws("b-live", "/w/b", "2026-11-13T00:00:00Z", "idle", { live: true }),
+  ];
+  assert.deepEqual(arrange(groups, env).map(s => s.key), [running, "/w/b", "/w/a"]);
+  const inPlace = arrange(groups, { ...env, prefs: { urgentFirst: false } });
+  assert.deepEqual(inPlace.map(s => [s.key, s.items.map(g => g.group)]), [["/w/b", ["b-live", "b-old"]], ["/w/a", ["a"]]]);
 });
 
 test("projects that share a name show where they are", () => {
@@ -88,11 +100,11 @@ test("a group past the limit still shows what the cap may not hide", () => {
   const idle = ["idle", "idle", "idle", "idle", "idle", "idle", "idle", "idle"];
 
   // Work going on in a group past the limit keeps the group, at its own place in the order.
-  const running = cap(arrange([...ahead, ...deep([...idle.slice(1), "running"])], env),
+  const busy = cap(arrange([...ahead, ...deep([...idle.slice(1), "running"])], { ...env, prefs: { urgentFirst: false } }),
     { groupLimit: caps.groups, itemLimit: caps.items, must });
-  assert.deepEqual(running.sections.at(-1).key, "/w/deep");
-  assert.deepEqual(running.sections.at(-1).shown.map(g => g.group), ["deep7", "deep0", "deep1", "deep2", "deep3"]);
-  assert.equal(running.hiddenGroups, 0);
+  assert.deepEqual(busy.sections.at(-1).key, "/w/deep");
+  assert.deepEqual(busy.sections.at(-1).shown.map(g => g.group), ["deep0", "deep1", "deep2", "deep3", "deep4", "deep7"]);
+  assert.equal(busy.hiddenGroups, 0);
 
   // The agent already open comes along even when it sorts past the group's first entries.
   const opened = cap(arrange([...ahead, ...deep(idle)], env),
@@ -146,8 +158,8 @@ test("search supports multi-term AND, case-insensitivity, aliases, paths, previe
   );
   // Matches group ID and synthetic term-* pending items
   assert.deepEqual(
-    plain(arrangeFlat(groups, { ...env, projects, sidebar, query: "term-7 codex" })).map(g => g.group),
-    ["term-7"],
+    plain(arrangeFlat(groups, { ...env, projects, sidebar, query: "term-7 codex" })).map(s => [s.key, s.items.map(g => g.group)]),
+    [[running, ["term-7"]]],
   );
   // Matches empty manual project by name/path
   assert.deepEqual(
@@ -192,15 +204,16 @@ test("sorting, filtering, pinning, aliases, flat view, and folded status dot pri
   const nameSorted = arrange(groups, {
     ...env, projects, sidebar: { project_aliases: { "/w/z": "Beta", "/w/a": "Alpha" } }, prefs: { projectSort: "name", hideEmpty: true },
   });
-  assert.deepEqual(nameSorted.map(s => s.key), [handover, "/w/a", "/w/b", "/w/z"]);
+  assert.deepEqual(nameSorted.map(s => s.key), [handover, running, "/w/a", "/w/z"]);
 
   // Active filter keeps running, review, pending handover, and live items only
   const activeFlat = plain(arrangeFlat(groups, { ...env, projects, sidebar, prefs: { view: "flat", filter: "active" } }));
-  assert.deepEqual(activeFlat.map(g => g.group), ["g5", "g1", "g4"]);
+  const flat = sections => sections.map(s => [s.key, s.items.map(g => g.group)]);
+  assert.deepEqual(flat(activeFlat), [[handover, ["g5"]], [running, ["g1", "g4"]]]);
 
-  // Flat view pins pending handover first, then pinned_groups, then urgentFirst + updated
+  // Flat view: pending handovers, then what is running, then the rest with pinned agents first
   const allFlat = plain(arrangeFlat(groups, { ...env, projects, sidebar, prefs: { view: "flat" } }));
-  assert.deepEqual(allFlat.map(g => g.group), ["g5", "g2", "g1", "g3", "g4"]);
+  assert.deepEqual(flat(allFlat), [[handover, ["g5"]], [running, ["g1", "g4"]], [recent, ["g2", "g3"]]]);
 
   // Folded tone priority: pending/review > failed > running/live
   assert.equal(foldedTone([ws("1", "/p", "2026-11-10T00:00:00Z", "running"), ws("2", "/p", "2026-11-10T00:00:00Z", "failed"), ws("3", "/p", "2026-11-10T00:00:00Z", "review")]), "review");
@@ -280,9 +293,16 @@ test("ChatSidebar manages search keyboard navigation, Cmd/Ctrl+F, '/', and view 
 
   assert.equal(viewBtn.attributes["data-active"], undefined);
   ChatSidebar.setPrefs({ view: "flat" });
-  assert.equal(viewBtn.attributes["data-active"], "true");
+  assert.equal(viewBtn.attributes["data-active"], undefined, "another view hides nothing");
   assert.equal(JSON.parse(storage.get("agentnave.office.sidebarView")).view, "flat");
   assert.equal(renders, 1);
+  ChatSidebar.setPrefs({ filter: "active" });
+  assert.equal(viewBtn.attributes["data-active"], "true");
+  ChatSidebar.setPrefs({ filter: "all", hideEmpty: true });
+  assert.equal(viewBtn.attributes["data-active"], undefined, "the flat view has no empty projects to hide");
+  ChatSidebar.setPrefs({ view: "project" });
+  assert.equal(viewBtn.attributes["data-active"], "true");
+  ChatSidebar.setPrefs({ view: "flat", hideEmpty: false });
 
   // '/' focuses search when not in input or terminal; ignored in input or iframe
   let prevented = false;
