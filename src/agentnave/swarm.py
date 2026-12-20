@@ -8,7 +8,7 @@ from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from html import escape
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -455,6 +455,32 @@ class SwarmCoordinator:
         )
         return env, bot_context, project
 
+    async def _register_child_channel(
+        self,
+        child: _Child,
+        workspace: str | None,
+        request: InvocationRequest,
+        hold: Any,
+    ) -> tuple[InvocationRequest, Any, dict[str, str], BotProjectRecord | None]:
+        iso_root = Path(hold.info.path) if hold.info else None
+        if child.target.bot is not None:
+            env, bot_context, bot_project = await self._prepare_bot_child(
+                child.target, child.id, workspace, iso_root, child.request.session_id
+            )
+            return (
+                replace(request, bot_context=bot_context),
+                replace(hold, request=replace(hold.request, bot_context=bot_context)),
+                env,
+                bot_project,
+            )
+        env = await self.conversations.collab.register_worker_channel(
+            invocation_id=child.id,
+            workspace_id=workspace or "",
+            conversation_id="",
+            isolated_root=iso_root,
+        )
+        return request, hold, env, None
+
     async def _launch(self, group: _Group, child: _Child) -> None:
         conversations = self.conversations
         req, target = child.request, child.target
@@ -505,21 +531,9 @@ class SwarmCoordinator:
                         resumed_task=target.resumed,
                         manager_workspace=workspace,
                     )
-                iso_root = Path(hold.info.path) if hold.info else None
-                bot_project: BotProjectRecord | None = None
-                if target.bot is not None:
-                    env, bot_context, bot_project = await self._prepare_bot_child(
-                        target, child.id, workspace, iso_root, req.session_id
-                    )
-                    request = replace(request, bot_context=bot_context)
-                    hold = replace(hold, request=replace(hold.request, bot_context=bot_context))
-                else:
-                    env = await conversations.collab.register_worker_channel(
-                        invocation_id=child.id,
-                        workspace_id=workspace or "",
-                        conversation_id="",
-                        isolated_root=iso_root,
-                    )
+                request, hold, env, bot_project = await self._register_child_channel(
+                    child, workspace, request, hold
+                )
                 root = group.spec.root_invocation_id
                 parent_task = self._task(root)
                 cancel = self.manager.cancel_event_of(root)
