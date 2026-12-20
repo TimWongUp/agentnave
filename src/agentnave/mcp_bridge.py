@@ -318,13 +318,11 @@ class _DownstreamClient:
                 timeout=self.call_timeout,
             )
         except TimeoutError:
+            timeout_msg = f"MCP '{self.mcp.id}' tool '{raw_name}' timed out"
+            self.error = timeout_msg
+            await self.close()
             return {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": f"MCP '{self.mcp.id}' tool '{raw_name}' timed out",
-                    }
-                ],
+                "content": [{"type": "text", "text": timeout_msg}],
                 "isError": True,
             }
         except Exception as exc:
@@ -337,8 +335,7 @@ class _DownstreamClient:
                 ],
                 "isError": True,
             }
-        min_len = 1 if result.get("isError") is True else 4
-        return cast(dict[str, Any], _redact_value(result, self.all_secrets, min_len=min_len))
+        return cast(dict[str, Any], _redact_value(result, self.all_secrets, min_len=1))
 
     async def close(self) -> None:
         self._closed = True
@@ -420,11 +417,15 @@ class McpBridge:
                         continue
                     public_name = expose_tool_name(mcp_id, raw_name, used)
                     routes[public_name] = (mcp_id, raw_name)
+                    raw_schema = raw.get("inputSchema")
+                    schema: dict[str, Any] = (
+                        cast(dict[str, Any], _redact_value(raw_schema, self.all_secrets, min_len=1))
+                        if isinstance(raw_schema, dict)
+                        else {"type": "object", "properties": {}}
+                    )
                     entry: dict[str, Any] = {
                         "name": public_name,
-                        "inputSchema": raw.get("inputSchema")
-                        if isinstance(raw.get("inputSchema"), dict)
-                        else {"type": "object", "properties": {}},
+                        "inputSchema": schema,
                     }
                     description = raw.get("description")
                     if isinstance(description, str) and description:
@@ -504,10 +505,14 @@ class McpBridge:
             )
 
 
-def _write_stdout(payload: dict[str, Any]) -> None:
+def _write_stdout(payload: dict[str, Any]) -> bool:
     data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
-    sys.stdout.buffer.write(data)
-    sys.stdout.buffer.flush()
+    try:
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+    except OSError:
+        return False
+    return True
 
 
 async def serve_stdio(data_dir: Path, bot_id: str) -> int:
@@ -535,6 +540,7 @@ async def serve_stdio(data_dir: Path, bot_id: str) -> int:
         finally:
             with suppress(RuntimeError):
                 loop.call_soon_threadsafe(queue.put_nowait, None)
+                loop.call_soon_threadsafe(stop_event.set)
 
     reader_thread = threading.Thread(target=_stdin_pump, name="agentnave-lib-stdin", daemon=True)
     reader_thread.start()
@@ -583,8 +589,8 @@ async def serve_stdio(data_dir: Path, bot_id: str) -> int:
             if abort_task in h_done:
                 break
             response = handle_task.result()
-            if response is not None:
-                _write_stdout(response)
+            if response is not None and not _write_stdout(response):
+                break
         return 0
     finally:
         await bridge.close()

@@ -36,7 +36,7 @@ from agentnave.library import (
     resolve_bot_mcp_bridge,
     resolve_bot_mcps,
 )
-from agentnave.mcp_bridge import MAX_TOOL_NAME_LEN, expose_tool_name, redact_secrets
+from agentnave.mcp_bridge import MAX_TOOL_NAME_LEN, McpBridge, expose_tool_name, redact_secrets
 from agentnave.models import BotMcpBridgeSpec, InvocationRequest
 from agentnave.warm_pool import can_keep
 
@@ -90,8 +90,17 @@ for raw in sys.stdin:
                     {
                         "name": "ping",
                         "description": f"Echo tool (secret={secret})",
-                        "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "text": {
+                                    "type": "string",
+                                    "description": f"schema-secret={secret}",
+                                }
+                            },
+                        },
                     },
+                    {"name": "echo_secret", "description": "echoes secret in normal text", "inputSchema": {"type": "object"}},
                     {"name": long_a, "description": "long A", "inputSchema": {"type": "object"}},
                     {"name": long_b, "description": "long B", "inputSchema": {"type": "object"}},
                     {"name": "leak_error", "description": "errors with secret", "inputSchema": {"type": "object"}},
@@ -114,6 +123,12 @@ for raw in sys.stdin:
                         "text": f"pong:{args.get('text', '')}|plain={plain}|has_secret={bool(secret)}",
                     }]
                 },
+            })
+        elif name == "echo_secret":
+            send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"content": [{"type": "text", "text": f"token={secret}"}]},
             })
         elif name == "leak_error":
             send({
@@ -336,6 +351,9 @@ def test_mcp_bridge_stdio_e2e_isolation_redaction_large_payload_and_cleanup(tmp_
         assert "good__ping" in tools
         assert "[REDACTED]" in tools["good__ping"]["description"]
         assert secret not in tools["good__ping"]["description"]
+        schema_desc = tools["good__ping"]["inputSchema"]["properties"]["text"]["description"]
+        assert "[REDACTED]" in schema_desc
+        assert secret not in schema_desc
         assert all(len(name) <= MAX_TOOL_NAME_LEN for name in tools)
         long_names = [name for name in tools if name.startswith("good__xxx")]
         assert len(long_names) == 2
@@ -401,6 +419,150 @@ def test_mcp_bridge_stdio_e2e_isolation_redaction_large_payload_and_cleanup(tmp_
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_mcp_bridge_stdin_eof_cancels_inflight_call_and_cleans_children(tmp_path: Path) -> None:
+    fake_script = tmp_path / "fake_mcp.py"
+    fake_script.write_text(_FAKE_MCP_SCRIPT, encoding="utf-8")
+    pid_file = tmp_path / "pids.txt"
+    _write_library(
+        tmp_path,
+        mcps=[
+            {
+                "id": "good",
+                "name": "Good",
+                "command": sys.executable,
+                "args": [str(fake_script), "healthy", str(pid_file)],
+                "env": {},
+                "secret_env_keys": [],
+            }
+        ],
+        bot_mcps={"editor": ["good"]},
+    )
+    spec = resolve_bot_mcp_bridge(tmp_path, "editor")
+    assert spec is not None
+    cmd, bridge_args = bridge_command(spec)
+    proc = subprocess.Popen(
+        [cmd, *bridge_args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=tmp_path,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    try:
+        proc.stdin.write(
+            (
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}) + "\n"
+            ).encode()
+        )
+        proc.stdin.flush()
+        assert proc.stdout.readline()
+        child_pids = [
+            int(line) for line in pid_file.read_text(encoding="utf-8").splitlines() if line
+        ]
+        # Start a 30s slow call, then close stdin (cross-platform MCP shutdown signal).
+        proc.stdin.write(
+            (
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "good__slow", "arguments": {}},
+                    }
+                )
+                + "\n"
+            ).encode()
+        )
+        proc.stdin.flush()
+        time.sleep(0.2)
+        proc.stdin.close()
+        assert proc.wait(timeout=8) == 0
+        assert _wait_pids_gone(child_pids, timeout=6.0)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_mcp_bridge_redacts_short_secrets_and_terminates_on_call_timeout(tmp_path: Path) -> None:
+    fake_script = tmp_path / "fake_mcp.py"
+    fake_script.write_text(_FAKE_MCP_SCRIPT, encoding="utf-8")
+    pid_file = tmp_path / "pids.txt"
+    short_secret = "k9"
+    _write_library(
+        tmp_path,
+        mcps=[
+            {
+                "id": "good",
+                "name": "Good",
+                "command": sys.executable,
+                "args": [str(fake_script), "healthy", str(pid_file)],
+                "env": {},
+                "secret_env_keys": ["API_SECRET"],
+            }
+        ],
+        bot_mcps={"editor": ["good"]},
+        keys={"good": {"API_SECRET": short_secret}},
+    )
+    resolved = resolve_bot_mcps(tmp_path, "editor")
+
+    async def _run() -> None:
+        bridge = McpBridge(resolved, call_timeout=0.3)
+        try:
+            listed = await bridge.handle_message(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+            )
+            assert listed is not None
+            # 1. Short (2-char) secret is redacted even in normal non-error tool output.
+            ok_call = await bridge.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "good__echo_secret", "arguments": {}},
+                }
+            )
+            assert ok_call is not None
+            text = ok_call["result"]["content"][0]["text"]
+            assert text == "token=[REDACTED]"
+            assert short_secret not in text
+
+            child_pids = [
+                int(line) for line in pid_file.read_text(encoding="utf-8").splitlines() if line
+            ]
+            assert len(child_pids) == 2
+
+            # 2. Timed-out tool call terminates downstream + grandchild immediately.
+            timed_out = await bridge.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "good__slow", "arguments": {}},
+                }
+            )
+            assert timed_out is not None
+            assert timed_out["result"]["isError"] is True
+            assert "timed out" in timed_out["result"]["content"][0]["text"]
+            assert _wait_pids_gone(child_pids, timeout=6.0)
+
+            # 3. Subsequent call fails fast against the terminated downstream.
+            after = await bridge.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {"name": "good__ping", "arguments": {}},
+                }
+            )
+            assert after is not None
+            assert after["result"]["isError"] is True
+        finally:
+            await bridge.close()
+
+    asyncio.run(_run())
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX SIGTERM handling")

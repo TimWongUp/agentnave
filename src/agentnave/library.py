@@ -98,6 +98,10 @@ def _basename_lower(token: str) -> str:
     return token.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
 
 
+def _is_self_module(name: str) -> bool:
+    return name == "agentnave" or name.startswith("agentnave.")
+
+
 def _command_self_invokes(command: str, args: Sequence[str]) -> bool:
     self_names = {
         "agentnave",
@@ -112,11 +116,25 @@ def _command_self_invokes(command: str, args: Sequence[str]) -> bool:
         return False
     if _basename_lower(tokens[0]) in self_names:
         return True
-    for index, token in enumerate(tokens[:-1]):
-        nxt = tokens[index + 1]
-        if token in {"-m", "--module"} and (nxt == "agentnave" or nxt.startswith("agentnave.")):
+    for index, token in enumerate(tokens):
+        nxt = tokens[index + 1] if index + 1 < len(tokens) else None
+        if token == "--module" and nxt is not None and _is_self_module(nxt):
             return True
-        if token in {"run", "exec"} and _basename_lower(nxt) in self_names:
+        if token.startswith("--module=") and _is_self_module(token.removeprefix("--module=")):
+            return True
+        if token.startswith("-") and not token.startswith("--") and len(token) > 1:
+            flags = token[1:]
+            m_pos = flags.find("m")
+            if m_pos != -1 and all(ch.isascii() and ch.isalpha() for ch in flags[:m_pos]):
+                inline_mod = flags[m_pos + 1 :]
+                if inline_mod:
+                    if _is_self_module(inline_mod):
+                        return True
+                elif nxt is not None and _is_self_module(nxt):
+                    return True
+        if token in {"run", "exec"} and any(
+            _basename_lower(later) in self_names for later in tokens[index + 1 :]
+        ):
             return True
     return False
 
