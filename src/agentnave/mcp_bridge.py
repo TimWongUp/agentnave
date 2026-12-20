@@ -61,8 +61,10 @@ def _redact_value(value: Any, secrets: Sequence[str], *, min_len: int = 1) -> An
         return [_redact_value(item, secrets, min_len=min_len) for item in cast(list[Any], value)]
     if isinstance(value, dict):
         return {
-            key: _redact_value(item, secrets, min_len=min_len)
-            for key, item in cast(dict[str, Any], value).items()
+            (
+                redact_secrets(key, secrets, min_len=min_len) if isinstance(key, str) else key
+            ): _redact_value(item, secrets, min_len=min_len)
+            for key, item in cast(dict[Any, Any], value).items()
         }
     return value
 
@@ -354,12 +356,16 @@ class _DownstreamClient:
             if supervised.process.stdin is not None:
                 with suppress(OSError):
                     supervised.process.stdin.close()
-            with suppress(OSError, RuntimeError):
-                await terminate_process_tree(
-                    supervised.process,
-                    grace_seconds=1.5,
-                    completion=supervised.completion,
-                )
+            try:
+                with suppress(OSError, RuntimeError):
+                    await terminate_process_tree(
+                        supervised.process,
+                        grace_seconds=1.5,
+                        completion=supervised.completion,
+                    )
+            except BaseException:
+                self._supervised = supervised
+                raise
             if not supervised.completion.done():
                 supervised.completion.cancel()
             await asyncio.gather(supervised.completion, return_exceptions=True)
@@ -415,7 +421,8 @@ class McpBridge:
                     raw_name = raw.get("name")
                     if not isinstance(raw_name, str) or not raw_name:
                         continue
-                    public_name = expose_tool_name(mcp_id, raw_name, used)
+                    safe_name = redact_secrets(raw_name, self.all_secrets, min_len=1)
+                    public_name = expose_tool_name(mcp_id, safe_name, used)
                     routes[public_name] = (mcp_id, raw_name)
                     raw_schema = raw.get("inputSchema")
                     schema: dict[str, Any] = (

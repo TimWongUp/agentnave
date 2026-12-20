@@ -96,7 +96,8 @@ for raw in sys.stdin:
                                 "text": {
                                     "type": "string",
                                     "description": f"schema-secret={secret}",
-                                }
+                                },
+                                f"prop_{secret}": {"type": "string"},
                             },
                         },
                     },
@@ -128,7 +129,10 @@ for raw in sys.stdin:
             send({
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "result": {"content": [{"type": "text", "text": f"token={secret}"}]},
+                "result": {
+                    "content": [{"type": "text", "text": f"token={secret}"}],
+                    "structuredContent": {f"key_{secret}": f"val_{secret}"},
+                },
             })
         elif name == "leak_error":
             send({
@@ -351,9 +355,12 @@ def test_mcp_bridge_stdio_e2e_isolation_redaction_large_payload_and_cleanup(tmp_
         assert "good__ping" in tools
         assert "[REDACTED]" in tools["good__ping"]["description"]
         assert secret not in tools["good__ping"]["description"]
-        schema_desc = tools["good__ping"]["inputSchema"]["properties"]["text"]["description"]
+        schema_props = tools["good__ping"]["inputSchema"]["properties"]
+        schema_desc = schema_props["text"]["description"]
         assert "[REDACTED]" in schema_desc
         assert secret not in schema_desc
+        assert "prop_[REDACTED]" in schema_props
+        assert secret not in json.dumps(schema_props)
         assert all(len(name) <= MAX_TOOL_NAME_LEN for name in tools)
         long_names = [name for name in tools if name.startswith("good__xxx")]
         assert len(long_names) == 2
@@ -528,6 +535,9 @@ def test_mcp_bridge_redacts_short_secrets_and_terminates_on_call_timeout(tmp_pat
             text = ok_call["result"]["content"][0]["text"]
             assert text == "token=[REDACTED]"
             assert short_secret not in text
+            structured = ok_call["result"]["structuredContent"]
+            assert structured == {"key_[REDACTED]": "val_[REDACTED]"}
+            assert short_secret not in json.dumps(ok_call)
 
             child_pids = [
                 int(line) for line in pid_file.read_text(encoding="utf-8").splitlines() if line
