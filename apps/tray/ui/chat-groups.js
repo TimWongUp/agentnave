@@ -1,12 +1,14 @@
 "use strict";
-// How the sidebar list is grouped, filtered, sorted, and searched: by project (with pending
-// handovers pinned at top and "other" last) or flat by time. Manual projects also appear as empty
-// sections until they gain an agent, unless hidden by preferences or search.
+// How the sidebar list is grouped, filtered, sorted, and searched: by project ("other" last) or flat
+// by time, in both cases under the pending handovers and the agents running now. Manual projects also
+// appear as empty sections until they gain an agent, unless hidden by preferences or search.
 (() => {
   const OTHER = "other";
   const HANDOVER = ":handover";
+  const RUNNING = ":running";
+  const RECENT = ":recent"; // everything else in the flat view
   // How much of the list is shown before the reader asks for more, and how much one ask adds.
-  const CAPS = { groups: 10, groupStep: 10, items: 5, itemStep: 5 };
+  const CAPS = { groups: 10, groupStep: 10, items: 5, itemStep: 5, recent: 50 };
   const DEFAULT_PREFS = {
     view: "project",
     projectSort: "recent",
@@ -54,7 +56,12 @@
   }
 
   function isActiveGroup(g) {
-    return g.status === "running" || g.status === "review" || g.handover === "pending" || Boolean(g.live);
+    return isRunning(g) || g.handover === "pending";
+  }
+
+  // Work going on now, work waiting for review included.
+  function isRunning(g) {
+    return g.status === "running" || g.status === "review" || Boolean(g.live);
   }
 
   function parseQuery(query) {
@@ -101,14 +108,10 @@
     return "";
   }
 
-  function compareItems(a, b, { urgent, pinnedGroups, prefs }) {
+  function compareItems(a, b, { pinnedGroups, prefs }) {
     if (pinnedGroups.size) {
       const pinDiff = (pinnedGroups.has(a.group) ? 0 : 1) - (pinnedGroups.has(b.group) ? 0 : 1);
       if (pinDiff) return pinDiff;
-    }
-    if (prefs.urgentFirst) {
-      const urgDiff = (urgent(a.status) ? 0 : 1) - (urgent(b.status) ? 0 : 1);
-      if (urgDiff) return urgDiff;
     }
     if (prefs.itemSort === "created") {
       const createdDiff = createdAt(b) - createdAt(a);
@@ -152,21 +155,55 @@
     };
   }
 
-  function arrange(groups, { projects = [], urgent, L, sidebar = null, prefs = null, query = "" }) {
-    const ctx = buildContext(projects, sidebar, prefs, query);
+  function section(key, title, items) {
+    return {
+      key,
+      pinned: true,
+      items,
+      other: false,
+      manual: false,
+      latest: Math.max(...items.map(when)),
+      title,
+      path: "",
+      hint: "",
+    };
+  }
+
+  // The matching agents, with those awaiting a handover and those running now set apart.
+  function split(groups, ctx, L) {
     const pending = [];
-    const buckets = new Map();
-    for (const key of ctx.manualByKey.keys()) buckets.set(key, []);
+    const running = [];
+    const rest = [];
     for (const g of groups) {
       if (ctx.pf.filter === "active" && !isActiveGroup(g)) continue;
       if (!itemMatches(g, ctx.terms, ctx)) continue;
-      if (g.handover === "pending") {
-        pending.push(g);
-        continue;
-      }
+      if (g.handover === "pending") pending.push(g);
+      else if (ctx.pf.urgentFirst && isRunning(g)) running.push(g);
+      else rest.push(g);
+    }
+    for (const items of [pending, running, rest])
+      items.sort((a, b) => compareItems(a, b, { pinnedGroups: ctx.pinnedGroups, prefs: ctx.pf }));
+    const lead = [];
+    if (pending.length) lead.push(section(HANDOVER, L("待接手", "Awaiting handover"), pending));
+    if (running.length) lead.push(section(RUNNING, L("运行中", "Running"), running));
+    return { lead, rest, running };
+  }
+
+  function arrange(groups, { projects = [], L, sidebar = null, prefs = null, query = "" }) {
+    const ctx = buildContext(projects, sidebar, prefs, query);
+    const { lead, rest, running } = split(groups, ctx, L);
+    const buckets = new Map();
+    for (const key of ctx.manualByKey.keys()) buckets.set(key, []);
+    for (const g of rest) {
       const key = g.project_key || OTHER;
       if (!buckets.has(key)) buckets.set(key, []);
       buckets.get(key).push(g);
+    }
+    // Work shown under "running" still makes its project the latest one.
+    const ranAt = new Map();
+    for (const g of running) {
+      const key = g.project_key || OTHER;
+      ranAt.set(key, Math.max(ranAt.get(key) || 0, when(g)));
     }
     const sections = [];
     for (const [key, items] of buckets) {
@@ -179,9 +216,9 @@
       const path = other ? "" : items.find((g) => g.project_path)?.project_path || manual?.path || "";
       if (ctx.pf.hideEmpty && !items.length) continue;
       if (ctx.terms.length && !items.length && !matchesTerms([alias, rawTitle, path, key], ctx.terms)) continue;
-      items.sort((a, b) => compareItems(a, b, { urgent, pinnedGroups: ctx.pinnedGroups, prefs: ctx.pf }));
-      const latest = items.length ? Math.max(...items.map(when)) : Number(manual?.added_at) || 0;
-      const section = {
+      const ran = ranAt.get(key) || 0;
+      const latest = items.length || ran ? Math.max(ran, ...items.map(when)) : Number(manual?.added_at) || 0;
+      const entry = {
         key,
         items,
         other,
@@ -190,56 +227,25 @@
         title,
         path,
       };
-      if (alias) section.rawTitle = rawTitle;
-      if (!other && ctx.pinnedProjects.has(key)) section.pinnedProject = true;
-      sections.push(section);
+      if (alias) entry.rawTitle = rawTitle;
+      if (!other && ctx.pinnedProjects.has(key)) entry.pinnedProject = true;
+      sections.push(entry);
     }
     sortSections(sections, { projectSort: ctx.pf.projectSort, orderMap: ctx.orderMap });
     // Two places with one name are told apart by where they are.
     const names = new Map();
     for (const s of sections) names.set(s.title, (names.get(s.title) || 0) + 1);
     for (const s of sections) s.hint = names.get(s.title) > 1 ? s.path : "";
-    if (pending.length) {
-      pending.sort((a, b) => {
-        if (ctx.pinnedGroups.size) {
-          const pinDiff = (ctx.pinnedGroups.has(a.group) ? 0 : 1) - (ctx.pinnedGroups.has(b.group) ? 0 : 1);
-          if (pinDiff) return pinDiff;
-        }
-        if (ctx.pf.itemSort === "created") {
-          const createdDiff = createdAt(b) - createdAt(a);
-          if (createdDiff) return createdDiff;
-        }
-        return when(b) - when(a) || byText(a.group, b.group);
-      });
-      sections.unshift({
-        key: HANDOVER,
-        pinned: true,
-        items: pending,
-        other: false,
-        manual: false,
-        latest: Math.max(...pending.map(when)),
-        title: L("待接手", "Awaiting handover"),
-        path: "",
-        hint: "",
-      });
-    }
-    return sections;
+    return [...lead, ...sections];
   }
 
-  function arrangeFlat(groups, { projects = [], urgent, sidebar = null, prefs = null, query = "" }) {
+  // The flat view: the same two sections on top, then every other agent in one list.
+  function arrangeFlat(groups, { projects = [], L, sidebar = null, prefs = null, query = "" }) {
     const ctx = buildContext(projects, sidebar, prefs, query);
-    const items = [];
-    for (const g of groups) {
-      if (ctx.pf.filter === "active" && !isActiveGroup(g)) continue;
-      if (!itemMatches(g, ctx.terms, ctx)) continue;
-      items.push(g);
-    }
-    items.sort((a, b) => {
-      const handDiff = (a.handover === "pending" ? 0 : 1) - (b.handover === "pending" ? 0 : 1);
-      if (handDiff) return handDiff;
-      return compareItems(a, b, { urgent, pinnedGroups: ctx.pinnedGroups, prefs: ctx.pf });
-    });
-    return items;
+    const { lead, rest } = split(groups, ctx, L);
+    if (!rest.length) return lead;
+    const title = ctx.pf.itemSort === "created" ? L("最近创建", "Recently created") : L("最近", "Recent");
+    return [...lead, section(RECENT, title, rest)];
   }
 
   // The entries a cap keeps from one list: the first `limit`, plus every entry `must` marks as one
@@ -278,9 +284,12 @@
     normalizePrefs,
     isDefaultPrefs,
     isActiveGroup,
+    isRunning,
     defaultPrefs: DEFAULT_PREFS,
     caps: CAPS,
     other: OTHER,
     handover: HANDOVER,
+    running: RUNNING,
+    recent: RECENT,
   };
 })();

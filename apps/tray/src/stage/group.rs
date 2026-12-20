@@ -418,6 +418,7 @@ impl Group {
             self.first_id = Some((created, item.id.clone()));
         }
         if meaningful_title(&item.title)
+            && !cut_from_prompt(snapshot)
             && self
                 .first_title
                 .as_ref()
@@ -787,6 +788,18 @@ fn handover_card(id: String, time: &str, text: &str, detail: Value, status: Opti
         message["status"] = json!(status);
     }
     message
+}
+
+/// Whether a task's title is only the opening of its prompt: the service names an untitled dispatch
+/// by its first line, cut at 48 columns (at least 23 characters), which is no name of its own.
+fn cut_from_prompt(snapshot: &Snapshot) -> bool {
+    const SHORTEST_CUT: usize = 20;
+    let title = snapshot.item.title.trim();
+    title.chars().count() >= SHORTEST_CUT
+        && array(&snapshot.view["director"], "tasks").any(|task| {
+            let line = text(task, "prompt").trim().lines().next().unwrap_or("");
+            line.len() > title.len() && line.starts_with(title)
+        })
 }
 
 fn prompt_title(raw: &str) -> Option<String> {

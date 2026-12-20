@@ -69,7 +69,8 @@
 
   function syncUI() {
     const viewBtn = $("side-view-btn");
-    if (viewBtn) setAttr(viewBtn, "data-active", isDefaultPrefs(currentPrefs) ? null : "true");
+    // The dot says the list leaves something out, not that the reader prefers another view.
+    if (viewBtn) setAttr(viewBtn, "data-active", currentPrefs.filter === "active" || currentPrefs.hideEmpty ? "true" : null);
     const input = $("side-search-input");
     if (input) {
       const text = L("搜索", "Search");
@@ -191,7 +192,7 @@
       popoverRow(L("全部", "All"), p.filter === "all", () => setPrefs({ filter: "all" }), "filter:all"),
       popoverRow(L("仅活跃", "Active only"), p.filter === "active", () => setPrefs({ filter: "active" }), "filter:active"),
       h("div.side-pop-sep"),
-      popoverRow(L("运行中/待审置顶", "Urgent first"), p.urgentFirst, () => setPrefs({ urgentFirst: !p.urgentFirst }), "urgentFirst"),
+      popoverRow(L("运行中单独成栏", "Running on top"), p.urgentFirst, () => setPrefs({ urgentFirst: !p.urgentFirst }), "urgentFirst"),
       !flat && popoverRow(L("隐藏空项目", "Hide empty projects"), p.hideEmpty, () => setPrefs({ hideEmpty: !p.hideEmpty }), "hideEmpty"),
     ].filter(Boolean);
     popover.replaceChildren(...nodes);
@@ -352,10 +353,10 @@
     if (typeof state === "undefined") return null;
     const sections = ChatGroups.arrange(state.groupsData || [], {
       projects: state.projects || [],
-      urgent: AN.urgent,
       L,
       sidebar: state.sidebar,
-      prefs: { ...currentPrefs, view: "project", filter: "all", hideEmpty: false },
+      // A project whose agents are all running keeps its place in the order too.
+      prefs: { ...currentPrefs, view: "project", filter: "all", hideEmpty: false, urgentFirst: false },
       query: "",
     });
     const keys = sections.filter((s) => !s.pinned && !s.other).map((s) => s.key);

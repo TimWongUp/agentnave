@@ -18,6 +18,7 @@ const {
   avatar,
   colorClass,
   relTime,
+  shortAge,
   clock,
   fullTime,
   dayLabel,
@@ -117,8 +118,7 @@ const state = {
   folded: new Map(), // the same keys: whether the reader folded the project
   // A long list shows only its head until the reader asks for more; the amount is not stored.
   moreGroups: 0, // extra projects the reader asked for
-  moreItems: new Map(), // "project:key" -> extra entries that project shows
-  moreFlat: 0, // extra items shown in flat view
+  moreItems: new Map(), // "project:key" -> extra entries that section shows
   moreNodes: new Map(), // the "show more" buttons by id, reused across renders
   liveMore: new Set(), // the "show more" buttons this render put in the list
   chat: null,
@@ -267,6 +267,7 @@ function createItem(g) {
     label: h("b.gi-label"),
     pin: h("span.gi-pin", { "aria-hidden": "true", hidden: true }),
     meta: h("span.gi-meta"),
+    time: h("time"),
     iso: h("span.pill.tone-idle.act", { role: "button", tabindex: "0" }),
     tileKey: null,
   };
@@ -279,7 +280,7 @@ function createItem(g) {
       {},
       // an agent shows its title; a handover and isolated directories still waiting to be released
       // are the only things it adds
-      (rec.top = h("span.gi-top", {}, rec.label, rec.pin)),
+      (rec.top = h("span.gi-top", {}, rec.label, rec.pin, rec.time)),
       rec.meta,
       (rec.bottom = h("span.gi-bottom", {}, rec.iso)),
     ),
@@ -332,10 +333,16 @@ function updateItem(rec, g, flat = false) {
   );
   setAttr(rec.el, "href", href(`/chat/${g.group}`));
   setAttr(rec.el, "aria-current", on ? "true" : null);
+  // When it last ran; work still going on says so by its dot and section instead.
+  const age = ChatGroups.isRunning(g) ? "" : shortAge(g.updated);
+  const ran = age ? L(`最后运行 ${fullTime(g.updated)}`, `Last ran ${fullTime(g.updated)}`) : "";
+  rec.time.hidden = !age;
+  setText(rec.time, age);
+  setAttr(rec.time, "title", ran || null);
   setAttr(
     rec.el,
     "aria-label",
-    L(`${name}，${handoverWord(g)}boss 在 ${g.label}，${word}`, `${name}, ${handoverWord(g)}boss in ${g.label}, ${word}`),
+    L(`${name}，${handoverWord(g)}boss 在 ${g.label}，${word}${ran && `，${ran}`}`, `${name}, ${handoverWord(g)}boss in ${g.label}, ${word}${ran && `, ${ran}`}`),
   );
   const place = itemPlace(g);
   setAttr(rec.el, "title", `${name} · ${place}`);
@@ -351,14 +358,14 @@ function updateItem(rec, g, flat = false) {
   setText(rec.label, chatName(g));
   rec.pin.hidden = !pinned;
   setAttr(rec.pin, "title", pinned ? L("已置顶", "Pinned") : null);
-  // In flat view, .gi-meta also displays the owning project name when not "other".
+  // Outside its project's own section, .gi-meta also names the project when not "other".
   const handover = g.handover === "pending" || g.handover === "changed";
   setClass(rec.meta, "gi-meta");
   if (flat) {
     const project = projectTitleOf(g);
     const parts = [];
-    if (g.handover === "pending") parts.push(L("待接手", "Awaiting handover"));
-    else if (g.handover === "changed") parts.push(L("boss 已更换", "boss changed"));
+    if (g.status === "review") parts.push(GROUP.review[0]);
+    if (g.handover === "changed") parts.push(L("boss 已更换", "boss changed"));
     if (handover) parts.push(g.label);
     if (project) parts.push(project);
     const metaText = parts.filter(Boolean).join(" · ");
@@ -401,9 +408,7 @@ function renderList() {
   state.liveMore.clear();
   const prefs = sidebarPrefs();
   const query = sidebarQuery();
-  const nodes = prefs.view === "flat" && typeof ChatGroups.arrangeFlat === "function"
-    ? flatNodes(groups, { prefs, query })
-    : groupedNodes(groups, { prefs, query });
+  const nodes = sectionNodes(groups, { prefs, query });
   for (const id of state.moreNodes.keys()) if (!state.liveMore.has(id)) state.moreNodes.delete(id);
   // No "no agents yet" before the first load lands, or it flashes and then the list replaces it.
   if (!nodes.length && state.groupsLoaded) {
@@ -416,18 +421,14 @@ function renderList() {
     ChatSidebar.syncActiveHighlight?.();
   }
 }
-// The cap may never hide a pending handover, work waiting on the reader, a pinned agent, or the agent already open.
+// The cap may never hide a pending handover, work going on, a pinned agent, or the agent already open.
 function mustShow(g) {
   return (
     g.handover === "pending" ||
-    urgent(g.status) ||
+    ChatGroups.isRunning(g) ||
     g.group === state.selected ||
     isGroupPinned(g.group)
   );
-}
-// A folded project keeps only pending handovers, urgent work, and the open agent visible.
-function stayVisibleWhenFolded(g) {
-  return g.handover === "pending" || urgent(g.status) || g.group === state.selected;
 }
 function itemNode(g, folded, flat = false) {
   let rec = state.items.get(g.group);
@@ -449,13 +450,13 @@ function toggleFold(id) {
 function setAllFolded(folded) {
   const sections = ChatGroups.arrange(state.groupsData, {
     projects: state.projects,
-    urgent,
     L,
     sidebar: sidebarData(),
     prefs: sidebarPrefs(),
     query: sidebarQuery(),
   });
   for (const s of sections) {
+    if (folded && s.pinned) continue; // folding the projects leaves what is going on in view
     const id = `project:${s.key}`;
     state.folded.set(id, folded);
     store(`${FOLD_KEY}.${id}`, folded ? "1" : null);
@@ -492,12 +493,14 @@ function headNode(section, folded = false) {
     rec.el.addEventListener("click", () => toggleFold(id));
     rec.el.addEventListener("contextmenu", (e) => {
       if (e.target.closest?.(".gl-grp-add")) return;
-      if (rec.section && !rec.section.pinned && rec.section.key !== ChatGroups.handover) Actions.projectMenu(rec.section, e);
+      if (rec.section && !rec.section.pinned) Actions.projectMenu(rec.section, e);
     });
     state.heads.set(id, rec);
   }
   setAttr(rec.el, "aria-expanded", folded ? "false" : "true");
-  setAttr(rec.el, "data-kind", section.pinned ? "handover" : section.other ? "other" : null);
+  setAttr(rec.el, "data-kind", section.pinned ? section.key.slice(1) : section.other ? "other" : null);
+  // Folding hides the open agent too, so its header marks where it is.
+  rec.el.classList?.toggle?.("holds-on", folded && section.items.some(isItemOn));
   setAttr(rec.el, "title", section.path || section.title);
   setText(rec.name, section.title);
   setText(rec.hint, section.hint);
@@ -521,10 +524,10 @@ function headNode(section, folded = false) {
 }
 // A "show more" button, made once and reused: reconcile matches nodes, so it keeps its place and
 // the click handler reads whatever this render decided it opens.
-function moreNode(id, text, act, folded) {
+function moreNode(id, text, act, folded, less = false) {
   let rec = state.moreNodes.get(id);
   if (!rec) {
-    rec = { el: h("button.gl-more", { type: "button" }) };
+    rec = { el: h(`button.gl-more${less ? ".gl-less" : ""}`, { type: "button" }) };
     rec.el.addEventListener("click", () => rec.act?.());
     state.moreNodes.set(id, rec);
   }
@@ -534,70 +537,74 @@ function moreNode(id, text, act, folded) {
   state.liveMore.add(id);
   return rec.el;
 }
-function flatNodes(groups, { prefs, query }) {
-  const nodes = [];
-  const order = [];
-  const searching = Boolean(query && query.trim());
-  const items = ChatGroups.arrangeFlat(groups, { projects: state.projects, urgent, L, sidebar: sidebarData(), prefs, query });
-  const limit = searching ? Infinity : ChatGroups.caps.groups * ChatGroups.caps.items + state.moreFlat;
-  const shown = ChatGroups.capped ? ChatGroups.capped(items, limit, mustShow) : items;
-  for (const g of shown) {
-    nodes.push(itemNode(g, false, true));
-    order.push(g.group);
-  }
-  if (items.length > shown.length) {
-    nodes.push(
-      moreNode("flat:items", L("显示更多", "Show more"), () => {
-        state.moreFlat += ChatGroups.caps.groups * ChatGroups.caps.itemStep;
-        renderList();
-      }),
-    );
-  }
-  state.heads.clear();
-  state.order = order;
-  return nodes;
-}
-// Folded groups stay in the list (the narrow rail has no headers to open them) but are not shown.
-// A long list keeps only its first groups and first entries until the reader asks for more.
-function groupedNodes(groups, { prefs, query } = {}) {
+// The list itself: what awaits a handover, what is running, then the projects or the flat rest.
+// Folded entries stay in the list (the narrow rail has no headers to open them) but are not shown.
+// A long list keeps only its first groups and first entries until the reader asks for more, and
+// what was asked for can be put away again.
+function sectionNodes(groups, { prefs, query }) {
   const nodes = [];
   const order = [];
   const live = new Set();
+  const { caps } = ChatGroups;
   const searching = Boolean(query && query.trim());
-  const sections = ChatGroups.arrange(groups, { projects: state.projects, urgent, L, sidebar: sidebarData(), prefs, query });
+  const flat = prefs.view === "flat";
+  const arrange = flat ? ChatGroups.arrangeFlat : ChatGroups.arrange;
+  const sections = arrange(groups, { projects: state.projects, L, sidebar: sidebarData(), prefs, query });
+  const isRecent = (s) => s.key === ChatGroups.recent;
+  const baseOf = (s) => (isRecent(s) ? caps.recent : caps.items);
   const { sections: kept, hiddenGroups } = ChatGroups.capSections(sections, {
-    groupLimit: searching ? Infinity : ChatGroups.caps.groups + state.moreGroups,
-    itemLimit: (s) => (searching ? Infinity : ChatGroups.caps.items + (state.moreItems.get(`project:${s.key}`) || 0)),
+    groupLimit: searching ? Infinity : caps.groups + state.moreGroups,
+    itemLimit: (s) => (searching ? Infinity : baseOf(s) + (state.moreItems.get(`project:${s.key}`) || 0)),
     must: mustShow,
   });
   for (const section of kept) {
     const id = `project:${section.key}`;
-    live.add(id);
-    const folded = searching ? false : isFolded(id);
-    nodes.push(headNode(section, folded));
-    for (const g of section.shown) {
-      const hidden = folded && !stayVisibleWhenFolded(g);
-      nodes.push(itemNode(g, hidden, false));
-      if (!hidden) order.push(g.group);
+    const more = `items:${id}`;
+    // A flat list with nothing above it needs no header, and then has nothing to unfold it with.
+    const headed = !(isRecent(section) && kept.length === 1);
+    const folded = headed && !searching && isFolded(id);
+    if (headed) {
+      live.add(id);
+      nodes.push(headNode(section, folded));
     }
-    if (section.hidden)
+    for (const g of section.shown) {
+      nodes.push(itemNode(g, folded, flat || section.key === ChatGroups.running));
+      if (!folded) order.push(g.group);
+    }
+    if (section.hidden) {
+      const step = Math.min(isRecent(section) ? caps.recent : caps.itemStep, section.hidden);
       nodes.push(
-        moreNode(`items:${id}`, L(`再显示 ${ChatGroups.caps.itemStep} 条`, `Show ${ChatGroups.caps.itemStep} more`), () => {
-          state.moreItems.set(id, (state.moreItems.get(id) || 0) + ChatGroups.caps.itemStep);
+        moreNode(more, L(`再显示 ${step} 条`, `Show ${step} more`), () => {
+          state.moreItems.set(id, (state.moreItems.get(id) || 0) + step);
           renderList();
         }, folded),
       );
-  }
-  if (hiddenGroups)
-    nodes.push(
-      moreNode(
-        "groups:project",
-        L("更多项目", "More projects"),
-        () => {
-          state.moreGroups += ChatGroups.caps.groupStep;
+    }
+    if (!searching && state.moreItems.get(id) && section.shown.length > ChatGroups.capped(section.items, baseOf(section), mustShow).length)
+      nodes.push(
+        moreNode(`less:${id}`, L("收起", "Show less"), () => {
+          state.moreItems.delete(id);
           renderList();
-        },
-      ),
+          state.heads.get(id)?.el.scrollIntoView?.({ block: "nearest" });
+        }, folded, true),
+      );
+  }
+  if (hiddenGroups) {
+    const step = Math.min(caps.groupStep, hiddenGroups);
+    nodes.push(
+      moreNode("groups:project", L(`再显示 ${step} 个项目`, `Show ${step} more projects`), () => {
+        state.moreGroups += caps.groupStep;
+        renderList();
+      }),
+    );
+  }
+  if (!searching && !flat && state.moreGroups && sections.filter((s) => !s.pinned).length > caps.groups)
+    nodes.push(
+      moreNode("less:groups", hiddenGroups ? L("收起", "Show less") : L("收起项目", "Show fewer projects"), () => {
+        state.moreGroups = 0;
+        renderList();
+        el.list.lastElementChild?.scrollIntoView?.({ block: "nearest" });
+      }, false, true),
     );
   for (const id of state.heads.keys()) if (!live.has(id)) state.heads.delete(id);
   state.order = order;
@@ -612,7 +619,7 @@ function revealProject(key) {
     store(`${FOLD_KEY}.${id}`, null);
     dirty = true;
   }
-  const sections = ChatGroups.arrange(state.groupsData, { projects: state.projects, urgent, L, sidebar: sidebarData(), prefs: sidebarPrefs() });
+  const sections = ChatGroups.arrange(state.groupsData, { projects: state.projects, L, sidebar: sidebarData(), prefs: sidebarPrefs() });
   const regularIndex = sections.filter((s) => !s.pinned).findIndex((s) => s.key === key);
   if (regularIndex >= 0 && regularIndex >= ChatGroups.caps.groups + state.moreGroups) {
     const needed = regularIndex + 1 - ChatGroups.caps.groups;
