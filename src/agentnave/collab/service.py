@@ -86,7 +86,7 @@ def worker_channel_instruction(
     else:
         usage = f"`{worker_cli_command(exe, windows=is_win)} <{commands}>`"
     if sub_boss:
-        return f"Group channel {usage}. dispatch BRIEF --seat ID|auto --access read|write, or --session-id ID. See --help. Permission requests: deny or ask parent."
+        return f"Group channel {usage}. dispatch BRIEF --seat ID|auto|--bot ID --access read|write, or --session-id ID. See --help. Permission requests: deny or ask parent."
     if zh:
         return f"仅本轮受控数据通道（AGENTNAVE_WORKER_PYTHON） {usage}"
     return f"This turn's data-only channel (AGENTNAVE_WORKER_PYTHON) {usage}"

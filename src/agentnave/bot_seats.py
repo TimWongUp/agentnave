@@ -219,6 +219,7 @@ def resolve_bot_target(
     *,
     root: Path | None = None,
     tray_import: bool = False,
+    queued: bool = False,
 ) -> SpecialistTarget:
     """The first usable candidate of the specialist's own seat, in saved order.
 
@@ -230,23 +231,31 @@ def resolve_bot_target(
         raise ValueError(f"Specialist {bot.id!r} has no seat of its own yet. {SET_SEAT_HINT}")
     effective_root = data_root() if root is None else root
     document = read_members()
-    is_t3_main = current_t3_mode(host) == "main"
+    is_t3 = current_t3_mode(host) in ("main", "child")
 
     def installed(name: str) -> bool:
         return get_adapter(name).is_installed()
 
-    cli_only = tray_import or is_t3_main or orchestration_enabled(host)
+    cli_only = tray_import or is_t3 or orchestration_enabled(host)
     mode = _member_modes(document, excluded, installed, cli_only=cli_only)["task"]
     health = provider_health.active(effective_root)
     choices: list[SeatChoice] = [seat, *seat.fallbacks]
     accounts_doc = _accounts_for(choices, effective_root)
     # Resolve every account first so one snapshot covers all their concurrency limits.
     resolved = [
-        (choice, *_seat_account(choice, accounts_doc, host, skip_exempt=is_t3_main or tray_import))
+        (choice, *_seat_account(choice, accounts_doc, host, skip_exempt=is_t3 or tray_import))
         for choice in choices
     ]
-    full = account_limits.full_accounts(
-        [(choice.provider, account.id) for choice, account, _ in resolved if account is not None]
+    full = (
+        {}
+        if queued
+        else account_limits.full_accounts(
+            [
+                (choice.provider, account.id)
+                for choice, account, _ in resolved
+                if account is not None
+            ]
+        )
     )
     skipped: list[SkippedChoice] = []
     for position, (choice, account, reason) in enumerate(resolved):

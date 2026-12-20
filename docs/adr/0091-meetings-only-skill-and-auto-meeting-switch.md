@@ -1,6 +1,6 @@
 # ADR-0091：「只开会」档只用会议室，按档位互斥安装 Skill，主动开会改为默认关的开关
 
-- 状态：已接受
+- 状态：部分修订；`agentnave-manager` 瘦身为路由入口及 `agentnave-meeting` 负向净化约束见 [ADR-0161](0161-t3-sub-boss-specialist-and-routing-skill.md)
 - 日期：2026-11-14
 - 修订 [ADR-0083](0083-meetings-only-preset.md) 的「规则块授权 boss 主动开会」「用户点名 CLI 时的派发与『关闭』档相同」「这一档不提供『boss 可主动开会』开关」；修订 [ADR-0068](0068-rules-hold-authorization-skill-holds-method.md) 「归属」中编排方法只在 `agentnave-manager` 一份 Skill 的条款；扩展 [ADR-0036](0036-app-owns-service-skills.md) 中 App 管理的 Skill 集合。
 - 不改变：服务对「只开会」按未开启任务编排处理（[ADR-0083](0083-meetings-only-preset.md)）；服务不拦截派发调用，单向编排只写在派发指令与 Skill 里（[ADR-0031](0031-prompt-only-orchestration.md)）；会议席位与开会默认人数设置；`agentnave-handover` 与可选 Skill 的安装规则。

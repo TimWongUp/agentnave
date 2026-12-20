@@ -1,4 +1,4 @@
-"""Resolve ordinary seats for the controlled swarm channel, without caller-supplied CLI options."""
+"""Resolve ordinary seats and leaf specialists for the controlled swarm channel."""
 
 from __future__ import annotations
 
@@ -9,13 +9,39 @@ from typing import TYPE_CHECKING, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field
 
 from agentnave import accounts, provider_health
+from agentnave.bot_roots import check_bot_start
+from agentnave.bot_seats import check_session_seat, resolve_bot_target
+from agentnave.bots import (
+    STEWARD_BOT_ID,
+    BotConfig,
+    ResolvedBotSkill,
+    general_memory_authorized,
+    read_bots_safe,
+    resolve_bot_identifier,
+    verify_bot_skills,
+)
 from agentnave.collab.sidecar import SidecarError, SwarmSpec
-from agentnave.members import ProviderName, apply_seat, decision_picker, list_members, role_seat
+from agentnave.members import (
+    ProviderName,
+    apply_permission,
+    apply_seat,
+    auto_specialists_enabled,
+    decision_picker,
+    list_members,
+    read_members,
+    read_permissions,
+    role_seat,
+)
 from agentnave.models import ProviderOption
 from agentnave.orchestration_roles import IMAGE_KIND
 from agentnave.review_slots import resolve_review_slot_name
 from agentnave.seat_fallbacks import SeatFallback, select_with_group_fallback
-from agentnave.seat_recommendation import Recommendation, recommend
+from agentnave.seat_recommendation import (
+    Recommendation,
+    RecommendationError,
+    recommend,
+    specialist_options,
+)
 from agentnave.store import TaskRecord
 from agentnave.task_isolation import check_resumed_cwd_not_redirected
 from agentnave.task_start import (
@@ -36,6 +62,7 @@ class Brief(BaseModel):
     prompt: str = Field(min_length=1, max_length=32000)
     access: Literal["read", "write"]
     isolation: bool = False
+    bot: str | None = Field(None, min_length=1, max_length=128)
 
 
 class Dispatch(Brief):
@@ -48,10 +75,13 @@ class Target:
     provider: ProviderName
     account: str | None
     options: dict[str, ProviderOption]
-    seat: str
+    seat: str | None
     cwd: Path
     resumed: TaskRecord | None
     fallback: SeatFallback | None
+    bot: BotConfig | None = None
+    resolved_skills: tuple[ResolvedBotSkill, ...] = ()
+    include_general: bool = False
 
 
 def list_seats(spec: SwarmSpec) -> dict[str, object]:
@@ -71,7 +101,19 @@ def list_seats(spec: SwarmSpec) -> dict[str, object]:
         for key, card in catalog.candidates().items()
         if card.kind != IMAGE_KIND
     ]
-    return {"picker": catalog.picker, "allowed_access": spec.allowed_access, "seats": seats}
+    bots_doc, _bots_err = read_bots_safe()
+    bots = [
+        {"bot": b.id, "name": b.name or b.id, "description": b.description}
+        for b in (bots_doc.bots if bots_doc is not None else ())
+        if b.id != STEWARD_BOT_ID
+    ]
+    return {
+        "picker": catalog.picker,
+        "allowed_access": spec.allowed_access,
+        "auto_specialists": auto_specialists_enabled(),
+        "seats": seats,
+        "bots": bots,
+    }
 
 
 def check_access(spec: SwarmSpec, brief: Brief) -> None:
@@ -83,15 +125,38 @@ def check_access(spec: SwarmSpec, brief: Brief) -> None:
 
 async def choose(spec: SwarmSpec, brief: Brief) -> Recommendation:
     check_access(spec, brief)
+    if brief.bot is not None:
+        bot = resolve_bot_identifier(brief.bot)
+        options = specialist_options([bot], spec.host, spec.excluded_providers, queued=True)
+        [(_key, opt)] = options.items()
+        if opt.target is None:
+            raise RecommendationError(
+                "no_candidates", opt.blocked_reason or f"Specialist {bot.id!r} is unavailable"
+            )
+        return Recommendation(
+            seat="",
+            role=bot.name or bot.id,
+            confidence=None,
+            native=False,
+            decision_model_called=False,
+            candidates=[],
+            provider=opt.target.provider,
+            account=opt.target.account,
+            model=opt.target.model,
+            effort=opt.target.effort,
+            bot=bot.id,
+            bot_name=bot.name,
+            account_kind=opt.target.account_kind,
+        )
     if not decision_picker(spec.host):
-        raise ValueError("Use list-seats and choose an explicit seat with picker=boss")
+        raise ValueError("Use list-seats and choose an explicit seat or bot with picker=boss")
     return await recommend(
         brief.prompt,
         brief.access,
         spec.host,
         spec.excluded_providers,
         isolated=brief.isolation,
-        allow_bots=False,
+        allow_bots=auto_specialists_enabled(),
         allow_images=False,
         allow_native_subagent=False,
         queued=True,
@@ -121,7 +186,6 @@ def group_session(conversations: Conversations, spec: SwarmSpec, session_id: str
     task = conversations.resume_task(session_id, None, None, workspace=state.manager_session)
     if (
         not task
-        or task.bot
         or task.swarm_role != "worker"
         or task.delegation_depth != 2
         or task.parent_invocation_id not in parents
@@ -140,12 +204,86 @@ def group_session(conversations: Conversations, spec: SwarmSpec, session_id: str
     return task
 
 
+def _resolve_bot_swarm_target(
+    conversations: Conversations,
+    spec: SwarmSpec,
+    bot_id: str,
+    cwd: Path,
+    resumed: TaskRecord | None,
+) -> Target:
+    bot = resolve_bot_identifier(bot_id, root=conversations.root)
+    check_bot_start(bot, conversations.root, action="启动或续接专业员工")
+    resolved_skills = tuple(verify_bot_skills(bot))
+    include_general = general_memory_authorized(spec.host, conversations.root)
+    if resumed is not None:
+        if resumed.bot != bot.id:
+            raise ValueError(f"session_id belongs to another worker, not bot {bot.id!r}")
+        choice = check_session_seat(bot, resumed.provider, resumed.account)
+        if not include_general and resumed.bot_general_memory is not False:
+            raise ValueError(
+                "session_id may contain general memory that is no longer authorized for this host"
+            )
+        provider: ProviderName = choice.provider
+        account = resumed.account
+        model = resumed.model or choice.model
+        effort = (resumed.effort or "").strip() or None
+        fallback: SeatFallback | None = None
+    else:
+        picked = None
+        for queued in (False, True):
+            try:
+                picked = resolve_bot_target(
+                    bot,
+                    spec.host,
+                    spec.excluded_providers,
+                    root=conversations.root,
+                    queued=queued,
+                )
+                break
+            except ValueError:
+                if queued:
+                    raise
+        assert picked is not None
+        provider = picked.provider
+        account = picked.account
+        model = picked.model
+        effort = picked.effort
+        fallback = picked.seat_fallback
+    options: dict[str, ProviderOption] = {"model": model}
+    if effort:
+        options["effort"] = effort
+    applied: list[str] = []
+    if (members := read_members()) is not None:
+        members.add_model_options("task", provider, model, options, applied)
+    apply_permission(read_permissions(), provider, {}, options, applied)
+    provider_health.check(
+        conversations.root, [(provider, account, model)], resume=resumed is not None
+    )
+    return Target(
+        provider=provider,
+        account=account,
+        options=options,
+        seat=None,
+        cwd=cwd,
+        resumed=resumed,
+        fallback=fallback,
+        bot=bot,
+        resolved_skills=resolved_skills,
+        include_general=include_general,
+    )
+
+
 def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch) -> Target:
     check_access(spec, req)
-    if bool(req.seat) == bool(req.session_id) or (req.session_id and req.isolation):
-        raise ValueError("Pass seat for new work or session_id alone for rework")
+    selectors = sum(bool(x) for x in (req.seat, req.bot, req.session_id))
+    if selectors != 1 or (req.session_id and req.isolation):
+        raise ValueError("Pass seat or bot for new work, or session_id alone for rework")
     resumed = group_session(conversations, spec, req.session_id) if req.session_id else None
     cwd = Path(resumed.cwd) if resumed else spec.cwd_boundary
+    if req.bot is not None or (resumed is not None and resumed.bot is not None):
+        bot_id = req.bot if req.bot is not None else resumed.bot  # type: ignore[union-attr]
+        assert bot_id is not None
+        return _resolve_bot_swarm_target(conversations, spec, bot_id, cwd, resumed)
     args = StartArguments(None, str(cwd), None, req.seat, req.access)
     fallback = None
     if resumed:
@@ -155,11 +293,9 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
         name = req.seat
         assert name
         if is_image_seat(name) or resolve_review_slot_name(name):
-            raise ValueError("Swarm tasks require ordinary seats")
+            raise ValueError("Swarm tasks require ordinary seats or specialists")
         configured = role_seat(name, spec.host, required=True)
         assert configured
-        # Prefer a currently available fallback. If every valid account is busy, wait
-        # for a slot at launch. Health, quota, CLI and seat checks still apply.
         for queued in (False, True):
             args.selected, fallback = select_with_group_fallback(
                 name,

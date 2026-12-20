@@ -18,17 +18,16 @@ _MAX_ANCESTOR_DEPTH = 32
 
 T3_CHILD_REFUSED_TOOLS = frozenset(
     {
-        "recommend_seat",
         "score",
         "start_agent",
-        "start_bot",
         "bot_memory_action",
-        "send_to_agent",
         "run_round",
         "decide_answers",
         "handover",
     }
 )
+
+T3_CHILD_ACTIVE_TOOLS = frozenset({"recommend_seat", "start_bot", "send_to_agent"})
 
 T3_INACTIVE_CHILD_NOTE = (
     "In a T3 Code delegated child thread, complete only your assigned task and report directly to "
@@ -123,6 +122,13 @@ def reset_t3_mode_cache() -> None:
     """Clear the cached T3 mode (for tests)."""
     global _cached_mode
     _cached_mode = None
+
+
+def t3_child_session_id(env: Mapping[str, str] | None = None) -> str | None:
+    """Authoritative T3 delegated child thread ID from the server process environment."""
+    source = os.environ if env is None else env
+    thread_id = source.get("T3CODE_THREAD_ID", "").strip()
+    return thread_id if thread_id.startswith(DELEGATED_THREAD_PREFIX) else None
 
 
 def t3_child_refusal(tool_name: str) -> str:

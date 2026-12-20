@@ -25,6 +25,16 @@ const LEGACY_SHARED_ENTRY_TOOL_SEARCH: &str =
     "- 派活前必须按当前宿主的规则选位。Codex 用 `tool_search` 加载派发入口。入口仍不可用时报告。";
 /// The shared entry line before Codex lookup became reader-scoped (ADR-0151).
 const LEGACY_SHARED_ENTRY_CODEX_INLINE: &str = "- 派活前必须按当前宿主的规则选位。Codex 按确切工具名查派发入口，不整组列出。入口仍不可用时报告。";
+const LEGACY_SHARED_ENTRY_PRE_ROUTER: &str =
+    "- 派活前必须按当前宿主的规则选位。入口仍不可用时报告。";
+const LEGACY_SHARED_INTRO_PRE_LEAF: &str = "- 仅供直接与用户对话的主会话。子代理和会议席位只做自己的任务，不再派发或开会。冲突时以本文件其他规则为准。";
+const LEGACY_WHO_DOES_IT_PRE_ROUTER: &str = "- 谁来做：看上下文在谁手里，不看任务大小。独立且不卡下一步的优先派出。boss 已读过或一两个文件就能读懂、且卡住下一步或只剩这一块的自己做，刚收敛的讨论也由 boss 定稿。只有子代理读过就续接，要读很多文件就先派调查，其余派出。长时间构建、全量测试、界面实测、批量机械修改这类输出大的工作派出，定向验收除外。并发写入按「并行写入」一条。";
+const LEGACY_BOSS_CORE_PRE_ROUTER: &str = "- 谁来做（主干保守）：核心设计和主干代码 boss 自己写，不看任务大小。只读调查与调研、不碰主干的独立改动、专业员工与生图的活派出；只有子代理读过就续接，要读很多文件就先派调查。长时间构建、全量测试、界面实测、批量机械修改这类输出大的工作派出，定向验收除外。并发写入按「并行写入」一条。";
+const LEGACY_DELIVERABLE_PRE_ROUTER: &str = "- 一次派发交一个能单独验收的结果（含证明它的测试和文档）；有依赖的串行，要看前一步结论的先只做到能决定的那一步，「开会」一条允许时可以开会；先回能推进的（耗时不一的执行）逐个收，先回只能等的（多路探索、对比）整批等齐，混跑或拿不准逐个收。";
+const LEGACY_BRIEF_PRE_ROUTER: &str = "- 简报写清交付什么、完成标准、可改范围和不能碰的地方，不放密钥和个人信息；调查写明在哪些来源里找、答到什么就停；独立核查只给问题和原始证据，不写被核查的推断。";
+const LEGACY_PARALLEL_WRITES_WHEN_ASKED_PRE_ROUTER: &str = "- 并行写入：两个及以上可写任务（含 boss 自己改文件）同时进行，须用户本人对当前任务指明，同意 boss 的建议也算；还须互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。只读任务可自行并行。";
+const LEGACY_PARALLEL_WRITES_BY_BOSS_PRE_ROUTER: &str = "- 并行写入：两个及以上可写任务（含 boss 自己改文件）同时进行，由 boss 在计划确认后决定；须互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。只读任务可自行并行。";
+const LEGACY_T3_TAIL_MODEL_PRE_ROUTER: &str = "- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停。其他原因不可用时不换；点名员工不增权、冲突报。远程按点名、收藏、合用填 `providerInstanceId` 和 `model`，报候选或阻塞。";
 const LEGACY_WHO_DOES_IT: &str = "- 谁来做：按上下文在谁手里决定，不看任务大小。互相独立、能并行、不卡下一步的工作优先派出，不因冷启动或要写简报留给自己。只读任务（调查、调研、评审）可以同时派出；同时进行几个可写任务（含 boss 自己改文件）按「并行写入」一条，不能同时进行时先做卡着下一步的那块（都不卡时任选一块），其余等它完成后逐个进行。每一块由谁做：要改的内容 boss 自己读过、或读一两个文件就能弄清的，卡着下一步或只剩这一块时 boss 自己做，包括把刚收敛的讨论写成定稿；只有某个子代理读过时续接它（含先查后改的调查线程）；要读很多文件才能弄清的先派调查；其余派出；过程输出大、boss 之后只要结论的工作（长时间构建、全量测试、界面实测、大批量机械修改）不论上下文在谁手里都派出，验收时的定向检查除外。";
 const LEGACY_DELIVERABLE_PREV: &str = "- 一次派发交一个能单独验收的结果：实现连同证明它的测试和文档、必须合起来才能验证的几处改动算一个；各自能验收、boss 可以只收其一再定另一个的拆开；后一步要看前一步结论的（如先查后改、方案未定），先只做到能做决定的那一步；「开会」一条允许 boss 开会时，这一步也可以是一次会议。";
 /// The deliverable line before it said when to dispatch separately and when to gather.
@@ -144,6 +154,12 @@ fn lead_line(branch: &str) -> &'static str {
         .expect("lead_only line")
 }
 
+fn boss_core_line(branch: &str) -> &'static str {
+    super::catalog::catalog()["switches"]["boss_core"][branch]
+        .as_str()
+        .expect("boss_core line")
+}
+
 /// What replaced the old one-line "small tasks" rule: from the named-CLI sentence through the
 /// orchestration-only line.
 fn small_tasks() -> String {
@@ -243,9 +259,9 @@ fn migrate_current_generation(mut text: String) -> String {
         .find(|line| line.starts_with("- boss 核对子任务"))
         .expect("shared verify instruction");
     let brief_line = format!("- {}", shared_line(BRIEF_LINE_START));
-    let deliverable_line = section_line("shared", "- 一次派发");
     let shared_entry = section_line("shared", "- 派活前");
-    let intro_line = format!("{shared_entry}\n{}", section_line("shared", "- 仅供直接"));
+    let shared_intro = section_line("shared", "- 仅供直接");
+    let intro_line = format!("{shared_entry}\n{shared_intro}");
     let t3_pick = |name| {
         format!(
             "{}{}",
@@ -267,19 +283,34 @@ fn migrate_current_generation(mut text: String) -> String {
     let pairs = [
         (LEGACY_SHARED_ENTRY_TOOL_SEARCH, shared_entry),
         (LEGACY_SHARED_ENTRY_CODEX_INLINE, shared_entry),
+        (LEGACY_SHARED_INTRO_PRE_LEAF, shared_intro),
         (LEGACY_SHARED_INTRO_BASE, intro_line.as_str()),
         (LEGACY_SHARED_INTRO, intro_line.as_str()),
         (LEGACY_SHARED_INTRO_WITH_DERIVED, intro_line.as_str()),
         (LEGACY_WHO_DOES_IT, &format!("- {}", current_dispatch())),
+        (
+            LEGACY_WHO_DOES_IT_PRE_ROUTER,
+            &format!("- {}", current_dispatch()),
+        ),
+        (LEGACY_BOSS_CORE_PRE_ROUTER, boss_core_line("when_true")),
         (LEGACY_LEAD_ONLY_ON_PREV, lead_line("when_true")),
         (LEGACY_LEAD_ONLY_OFF_PREV, lead_line("when_false")),
+        (&format!("\n{LEGACY_DELIVERABLE_PRE_ROUTER}"), ""),
+        (LEGACY_DELIVERABLE_PRE_ROUTER, ""),
+        (
+            &format!("\n{LEGACY_DELIVERABLE_PREV}\n{LEGACY_SERIAL_PREV}"),
+            "",
+        ),
         (
             &format!("{LEGACY_DELIVERABLE_PREV}\n{LEGACY_SERIAL_PREV}"),
-            deliverable_line,
+            "",
         ),
-        (LEGACY_DELIVERABLE_PREV, deliverable_line),
-        (LEGACY_DELIVERABLE_UNGROUPED, deliverable_line),
-        (LEGACY_DELIVERABLE_GROUPED_OLD, deliverable_line),
+        (&format!("\n{LEGACY_DELIVERABLE_PREV}"), ""),
+        (LEGACY_DELIVERABLE_PREV, ""),
+        (&format!("\n{LEGACY_DELIVERABLE_UNGROUPED}"), ""),
+        (LEGACY_DELIVERABLE_UNGROUPED, ""),
+        (&format!("\n{LEGACY_DELIVERABLE_GROUPED_OLD}"), ""),
+        (LEGACY_DELIVERABLE_GROUPED_OLD, ""),
         (&format!("\n{LEGACY_SERIAL_PREV}"), ""),
         (LEGACY_SERIAL_PREV, ""),
         (
@@ -287,6 +318,7 @@ fn migrate_current_generation(mut text: String) -> String {
             &brief_line,
         ),
         (LEGACY_BRIEF_PREV, &brief_line),
+        (LEGACY_BRIEF_PRE_ROUTER, &brief_line),
         (&format!("\n{LEGACY_INVESTIGATION_STOP_PREV}"), ""),
         (LEGACY_INVESTIGATION_STOP_PREV, ""),
         (LEGACY_SUCCEEDED_VERIFY_PREV, wait_verify),
@@ -295,7 +327,15 @@ fn migrate_current_generation(mut text: String) -> String {
             super::catalog::section("parallel_writes_when_asked").trim_start(),
         ),
         (
+            LEGACY_PARALLEL_WRITES_WHEN_ASKED_PRE_ROUTER,
+            super::catalog::section("parallel_writes_when_asked").trim_start(),
+        ),
+        (
             LEGACY_PARALLEL_WRITES_BY_BOSS,
+            super::catalog::section("parallel_writes_by_boss").trim_start(),
+        ),
+        (
+            LEGACY_PARALLEL_WRITES_BY_BOSS_PRE_ROUTER,
             super::catalog::section("parallel_writes_by_boss").trim_start(),
         ),
         (
@@ -344,6 +384,7 @@ fn migrate_current_generation(mut text: String) -> String {
         (LEGACY_T3_TAIL_MODEL_PREV, t3_model),
         (LEGACY_T3_TAIL_MODEL_NO_FALLBACK, t3_model),
         (LEGACY_T3_TAIL_MODEL_PRE_SPECIALIST, t3_model),
+        (LEGACY_T3_TAIL_MODEL_PRE_ROUTER, t3_model),
         (LEGACY_T3_TAIL_MEETING, t3_meeting),
         (LEGACY_T3_TAIL_MEETING_PRE_SPECIALIST, t3_meeting),
     ];
@@ -433,8 +474,9 @@ pub(super) fn migrate_legacy(text: &str) -> String {
         .replace(LEGACY_AUTH_LOAD, CURRENT_AUTH);
     let text = migrate_current_generation(text);
     let review = section_line("shared_checks", "- 用户或规则要求时");
+    let shared_entry = section_line("shared", "- 派活前");
     let t3_entry = super::catalog::section("t3_entry").trim_start();
-    let entry_lines = [section_line("shared", "- 派活前"), t3_entry];
+    let entry_lines = [shared_entry, t3_entry];
     let mut seen = [false; 2];
     let mut retired = Vec::new();
     for role in crate::orchestration_roles::presets()
@@ -468,6 +510,8 @@ pub(super) fn migrate_legacy(text: &str) -> String {
             let (body, rewritten) =
                 if body == LEGACY_T3_ENTRY_PREV || body == LEGACY_T3_ENTRY_TARGET_ONLY {
                     (t3_entry, Some(format!("{t3_entry}{ending}")))
+                } else if body == LEGACY_SHARED_ENTRY_PRE_ROUTER {
+                    (shared_entry, Some(format!("{shared_entry}{ending}")))
                 } else {
                     (body, None)
                 };

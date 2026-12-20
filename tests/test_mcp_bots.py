@@ -452,13 +452,41 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
         assert [t.model_dump_json() for t in child_tools.tools] == [
             t.model_dump_json() for t in main_tools.tools
         ]
+        # Under active T3 orchestration (ADR-0161), delegated child may start a leaf specialist
+        # in its own T3CODE_THREAD_ID-pinned workspace; spoofing parent's manager_session_id to
+        # forward parent messages, steer/queue, or cancel parent's bot queue is refused.
+        child_bot = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "beta",
+                "prompt": "Child specialist leaf work",
+                "cwd": str(work_dir),
+                "manager_session_id": "t3-child-1",
+                "wait": True,
+            },
+        )
+        assert not child_bot.is_error, child_bot.content
+        assert _payload(child_bot.structured_content)["wait"]["updates"][0]["status"] == "succeeded"
+
+        spoofed_forward = await client.call_tool("start_bot", forward_args)
+        assert spoofed_forward.is_error
+
         for refused_tool, args in (
-            ("start_bot", forward_args),
             (
                 "send_to_agent",
                 {
                     "invocation_id": invocation_id,
-                    "mode": "cancel_queue",
+                    "mode": "queue",
+                    "message": "not allowed",
+                    "manager_session_id": "t3-main-1",
+                },
+            ),
+            (
+                "send_to_agent",
+                {
+                    "invocation_id": invocation_id,
+                    "mode": "steer",
+                    "message": "not allowed",
                     "manager_session_id": "t3-main-1",
                 },
             ),
@@ -473,6 +501,15 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
                 "child thread" in str(refused.content).lower()
                 or "delegated" in str(refused.content).lower()
             )
+        cross_cancel = await client.call_tool(
+            "send_to_agent",
+            {
+                "invocation_id": invocation_id,
+                "mode": "cancel_queue",
+                "manager_session_id": "t3-main-1",
+            },
+        )
+        assert cross_cancel.is_error
         gone_room = await client.call_tool(
             "run_bot_room",
             {"room_id": "dm-alpha", "prompt": "hi", "manager_session_id": "s"},

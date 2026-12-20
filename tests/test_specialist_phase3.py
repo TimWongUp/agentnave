@@ -1064,17 +1064,27 @@ async def test_t3_mixed_batch_same_host_exemption_and_start_bot_reverification(
             assert next(iter(extra)) in str(refused.content)
         assert len(_read_traces(trace_file)) == 1
 
-    # 4) T3 child thread hard refuses both recommend_seat and start_bot!
+    # 4) Under active T3 orchestration (ADR-0161), T3 child thread may call unified
+    # recommend_seat and start_bot for leaf work, while still hard-refusing nested sub_boss,
+    # remote tasks, start_agent, meetings, and handover.
     monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:child-1")
     t3.reset_t3_mode_cache()
     async with Client(mcp) as client:
+        child_rec = await client.call_tool(
+            "recommend_seat", {"tasks": [{"task": "t", "access": "read", "bot": "video"}]}
+        )
+        assert not child_rec.is_error, child_rec.content
         for tool_name, args in (
-            ("recommend_seat", {"tasks": [{"task": "t", "access": "read"}]}),
-            ("start_bot", {"bot": "video", "prompt": "p", "cwd": str(work_dir)}),
+            (
+                "recommend_seat",
+                {"tasks": [{"task": "t", "access": "read", "swarm_role": "sub_boss"}]},
+            ),
+            ("start_agent", {"tasks": [{"prompt": "p"}], "cwd": str(work_dir)}),
+            ("handover", {}),
         ):
             refused = await client.call_tool(tool_name, args)
             assert refused.is_error
-            assert "child thread" in str(refused.content)
+            assert "sub_boss" in str(refused.content) or "child thread" in str(refused.content)
 
 
 def test_explicit_no_specialist_match_option_when_no_normal_seats(

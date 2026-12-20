@@ -119,19 +119,26 @@ def _build_parser() -> argparse.ArgumentParser:
     recall.add_argument("--query", required=True, help="Search words; all words must match")
     recall.add_argument("--limit", type=int, help="Maximum number of facts to return")
 
-    sub.add_parser("list-seats", help="List available ordinary seats for sub-boss dispatch")
+    sub.add_parser(
+        "list-seats", help="List available ordinary seats and specialists for sub-boss dispatch"
+    )
 
     rec = sub.add_parser(
-        "recommend-seat", help="Ask the configured decision model to pick an ordinary seat"
+        "recommend-seat",
+        help="Ask the configured decision model to pick an ordinary seat or specialist",
     )
     rec.add_argument("prompt", help="Task brief for seat selection (omit secrets)")
     rec.add_argument("--access", choices=("read", "write"), required=True, help="Task access")
     rec.add_argument("--isolation", action="store_true", help="Whether task uses isolated dir")
+    rec.add_argument("--bot", default=None, help="Explicit specialist id or unique name")
 
-    disp = sub.add_parser("dispatch", help="Dispatch a depth-2 worker in this sub-boss group")
+    disp = sub.add_parser(
+        "dispatch", help="Dispatch a depth-2 worker or specialist in this sub-boss group"
+    )
     disp.add_argument("prompt", help="Self-contained worker brief")
     disp.add_argument("--access", choices=("read", "write"), required=True, help="Worker access")
     disp.add_argument("--seat", default=None, help="Seat id from list-seats, or 'auto'")
+    disp.add_argument("--bot", default=None, help="Specialist id or unique name from list-seats")
     disp.add_argument("--session-id", default=None, help="Resume a worker session from this group")
     disp.add_argument("--isolation", action="store_true", help="Request isolated git worktree")
 
@@ -191,17 +198,21 @@ def _payload_for_args(args: argparse.Namespace) -> tuple[dict[str, object], floa
     if cmd == "list-seats":
         return {"action": "list-seats"}, 30.0
     if cmd == "recommend-seat":
-        return {
+        payload = {
             "action": "recommend-seat",
             "prompt": args.prompt,
             "access": args.access,
             "isolation": bool(args.isolation),
-        }, 60.0
+        }
+        if args.bot is not None:
+            payload["bot"] = args.bot
+        return payload, 60.0
     if cmd == "dispatch":
         payload = {"action": "dispatch", "prompt": args.prompt}
         for key, value in (
             ("access", args.access),
             ("seat", args.seat),
+            ("bot", args.bot),
             ("session_id", args.session_id),
         ):
             if value is not None:

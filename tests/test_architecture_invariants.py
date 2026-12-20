@@ -800,3 +800,79 @@ def test_general_dream_prompt_never_exposes_raw_session_paths(tmp_path: Path) ->
         assert str(memory) not in prompt
     finally:
         finish(plan)
+
+
+def _strip_fences_and_inline_code(text: str) -> str:
+    lines: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            lines.append(line)
+    return re.sub(r"(`+)(?:(?!\1).)*?\1", " ", "\n".join(lines))
+
+
+def test_skills_relative_markdown_links_resolve() -> None:
+    """Every relative markdown link inside skills/**/*.md must resolve on disk (ADR-0161)."""
+    md_link = re.compile(r"\[[^\]]+\]\(([^)\n]+)\)")
+    url_scheme = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+    broken: list[str] = []
+    for path in sorted((ROOT / "skills").rglob("*.md")):
+        cleaned = _strip_fences_and_inline_code(path.read_text(encoding="utf-8"))
+        for match in md_link.finditer(cleaned):
+            raw = match.group(1).strip()
+            target = raw.split(None, 1)[0].split("#", 1)[0].strip()
+            if not target or url_scheme.match(target):
+                continue
+            if not (path.parent / target).resolve().exists():
+                broken.append(f"{path.relative_to(ROOT)} -> {target!r}")
+    assert not broken, f"Broken skill markdown links: {broken}"
+
+
+def test_agentnave_manager_routing_skill_budget_and_pointers() -> None:
+    """agentnave-manager/SKILL.md stays a <=6 KiB router with required references and gated pointers."""
+    manager_path = ROOT / "skills" / "agentnave-manager" / "SKILL.md"
+    raw = manager_path.read_bytes()
+    assert len(raw) <= 6144, f"agentnave-manager/SKILL.md is {len(raw)} bytes (limit 6144)"
+    text = raw.decode("utf-8")
+    for ref in (
+        "references/dispatch.md",
+        "references/briefs.md",
+        "references/workflows.md",
+        "references/studio.md",
+        "references/decision.md",
+        "references/fixed-seats.md",
+        "references/models.md",
+        "references/headless.md",
+        "references/t3.md",
+        "references/collab.md",
+        "references/bots.md",
+    ):
+        assert ref in text, f"agentnave-manager/SKILL.md missing route to {ref}"
+        assert (manager_path.parent / ref).is_file(), f"missing reference file {ref}"
+    for gated in ("agentnave-review", "agentnave-handover", "agentnave-score"):
+        assert gated in text, f"agentnave-manager/SKILL.md missing pointer to {gated}"
+    assert "review=true" in text, (
+        "agentnave-manager must clarify meeting review=true != code review"
+    )
+
+
+def test_agentnave_meeting_skill_excludes_swarm_bots_and_private_title() -> None:
+    """Meetings-only Skill must not leak sub_boss, start_bot, or private-chat title rules."""
+    text = (ROOT / "skills" / "agentnave-meeting" / "SKILL.md").read_text(encoding="utf-8")
+    for forbidden in ("sub_boss", "start_bot", "私聊可省略", "私聊省略"):
+        assert forbidden not in text, (
+            f"agentnave-meeting/SKILL.md leaked forbidden term {forbidden!r}"
+        )
+    assert "review=true" in text and "agentnave-review" in text
+
+
+def test_score_tool_description_points_to_score_skill() -> None:
+    """Published `score` MCP tool description points callers to the independent agentnave-score Skill."""
+    from agentnave.mcp_server import mcp
+
+    tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+    desc = tools["score"].description or ""
+    assert "agentnave-score" in desc, f"score tool description missing Skill pointer: {desc!r}"

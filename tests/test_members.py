@@ -163,6 +163,8 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
         "本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停"
         in rules["sections"]["t3_tail"]
     )
+    assert "agentnave-manager" in rules["sections"]["shared"]
+    assert "专业员工" in rules["sections"]["shared"] and "叶子" in rules["sections"]["shared"]
     assert all(not step.startswith("t3_") for steps in rules["order"].values() for step in steps)
     assert set(rules["meeting_defaults"]["provider_names"]) == set(get_args(ProviderName.__value__))
 

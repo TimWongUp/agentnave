@@ -321,6 +321,7 @@ class _Catalog:
     bots: tuple[BotConfig, ...] = ()
     host: Host | None = None
     excluded: frozenset[str] = frozenset()
+    queued: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,14 +354,18 @@ def specialist_label(bot: BotConfig) -> str:
 
 
 def specialist_options(
-    bots: Sequence[BotConfig], host: Host, excluded: frozenset[str]
+    bots: Sequence[BotConfig],
+    host: Host,
+    excluded: frozenset[str],
+    *,
+    queued: bool = False,
 ) -> dict[str, SpecialistOption]:
     """Every specialist under its direction key; a blocked one still matches, so the boss hears
     why instead of getting an ordinary seat in its place."""
     options: dict[str, SpecialistOption] = {}
     for bot in bots:
         try:
-            option = SpecialistOption(bot, resolve_bot_target(bot, host, excluded))
+            option = SpecialistOption(bot, resolve_bot_target(bot, host, excluded, queued=queued))
         except ValueError as exc:
             option = SpecialistOption(bot, None, str(exc))
         options[f"bot:{bot.id}"] = option
@@ -396,7 +401,7 @@ def _catalog(
         config = decision_config(document)
     except DecisionError as exc:
         raise RecommendationError(exc.code, exc.message) from exc
-    return _Catalog(config, seats, bots=bots, host=host, excluded=excluded)
+    return _Catalog(config, seats, bots=bots, host=host, excluded=excluded, queued=queued)
 
 
 def _matching(
@@ -434,7 +439,7 @@ def _options_for_task(
     usable_or_err = _usable(catalog, access, staged, allow_images=allow_images)
     usable_normal = {} if isinstance(usable_or_err, RecommendationError) else usable_or_err
     spec_opts = (
-        specialist_options(catalog.bots, catalog.host, catalog.excluded)
+        specialist_options(catalog.bots, catalog.host, catalog.excluded, queued=catalog.queued)
         if allow_bots and catalog.host is not None
         else {}
     )

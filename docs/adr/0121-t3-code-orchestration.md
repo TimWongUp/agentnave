@@ -3,6 +3,7 @@
 - [ADR-0043](0043-service-prompt-instructions.md) 修订了本文的「子线程附言措辞」约定。
 
 - 状态：部分修订；第 5 节 T3 规则句中的参数与隔离细则移到 `recommend_seat` 描述与回执，见 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md)；工位只对本机有效，派到其他机器时按那台的模型列表选，见 [ADR-0138](0138-t3-seats-are-per-machine.md)；T3 编排模式通常隐藏 `send_to_agent`，配置 Bot 时有专用入口；保留 `workspace_board` 给主线程使用且子线程拒绝写入，见 [ADR-0143](0143-layer2-controlled-collab-and-queue.md)
+- 由 [ADR-0161](0161-t3-sub-boss-specialist-and-routing-skill.md) 修订：T3 主线程 `recommend_seat` 支持显式 `swarm_role="sub_boss"`；T3 编排生效时子线程放行统一 `recommend_seat`（服务端硬拒嵌套 `sub_boss`、评审槽位、生图工位与远端）、受限 `start_bot` 与本工作区专业员工的 `send_to_agent(mode="reply"|"cancel_queue")`，其余编排与写入仍硬拒绝。
 - 由 [ADR-0155](0155-decision-model-in-front-and-one-seat-catalog.md) 修订：T3 里谁来挑工位改看全局开关，自定义档在 T3 也跟着开关走；第 8 节的 T3 工位页改为与 AgentNave 一侧相同的「通用 → 专项 → 自定义 → 生图」分段，每组一个开关（关掉即不保存该组），切换栏叫「AgentNave / T3 Code」。
 - 由 [ADR-0153](0153-specialist-identity-and-execution.md) 第三期修订：T3 主线程调 `recommend_seat` 只选位不启动，在本机同时考虑 T3 普通工位与 AGN 专业员工；混批逐项互斥输出 `target`（交 `delegate_task`）、`start_bot` 参数（原样交 `start_bot` 由服务复核）或阻塞（无执行目标），纯 T3 配置命中员工但缺本机 AGN 工位时指向 AGN 工位设置；远端（`remote=true`）排除本机专业员工与记忆并拒绝点名本机员工。
 - 由 [ADR-0150](0150-seat-pick-records-and-quota-aware-candidates.md) 修订：T3 模式下候选先按 T3 缓存判断，T3 缓存说可用或不知道时再按 `quota.json` 判断；T3 实例只在能确定对应哪个 AgentNave 账号时才查。

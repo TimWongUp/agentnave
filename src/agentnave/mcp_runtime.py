@@ -95,11 +95,13 @@ from agentnave.score_tasks import ScoreManager
 from agentnave.seats import safe_seats
 from agentnave.store import Review
 from agentnave.t3 import (
+    T3_CHILD_ACTIVE_TOOLS,
     T3_CHILD_REFUSED_TOOLS,
     T3_INACTIVE_CHILD_NOTE,
     T3Mode,
     current_t3_mode,
     t3_child_refusal,
+    t3_child_session_id,
 )
 from agentnave.t3_mcp import (
     T3_HIDDEN_DISPATCH_TOOLS,
@@ -692,6 +694,20 @@ def meetings_only_refusal(tool: str, *, mode: str | None = None) -> str | None:
     return None
 
 
+def _pin_t3_child_arguments(name: str, arguments: dict[str, Any], tool: Any) -> dict[str, Any]:
+    """Bind a T3 delegated child's workspace-scoped tool calls to its own T3CODE_THREAD_ID."""
+    child_session = t3_child_session_id()
+    if child_session is None and name in ("start_bot", "send_to_agent"):
+        raise ToolError(t3_child_refusal(name))
+    if (
+        child_session is not None
+        and tool is not None
+        and "manager_session_id" in tool.parameters.get("properties", {})
+    ):
+        return {**arguments, "manager_session_id": child_session}
+    return arguments
+
+
 class _Server(MCPServer[Runtime]):
     @scoped
     async def list_tools(self) -> list[Any]:
@@ -794,7 +810,8 @@ class _Server(MCPServer[Runtime]):
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Runtime, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
-        if current_t3_mode(HOST) == "child" and (
+        is_t3_child = current_t3_mode(HOST) == "child"
+        if is_t3_child and (
             name in T3_CHILD_REFUSED_TOOLS
             or (name == "workspace_board" and arguments.get("action") not in ("list", "get"))
         ):
@@ -809,6 +826,11 @@ class _Server(MCPServer[Runtime]):
                 raise ToolError(f"config_error: {t3_error}")
             if name in T3_HIDDEN_DISPATCH_TOOLS or name == "send_to_agent":
                 raise ToolError(str(t3_error))
+        if is_t3_child and (
+            (t3_doc is None and name in T3_CHILD_ACTIVE_TOOLS)
+            or (name == "send_to_agent" and arguments.get("mode") not in ("reply", "cancel_queue"))
+        ):
+            raise ToolError(t3_child_refusal(name))
         if t3_doc is not None and name in T3_HIDDEN_DISPATCH_TOOLS:
             raise ToolError(t3_dispatch_refusal(name, arguments))
         if t3_doc is not None and name in ("recommend_seat", "list_members"):
@@ -826,10 +848,13 @@ class _Server(MCPServer[Runtime]):
                 raise
         else:
             tool = self._tool_manager.get_tool(name)
+            effective_args = (
+                _pin_t3_child_arguments(name, arguments, tool) if is_t3_child else arguments
+            )
             if tool is not None:
-                _check_arguments(name, arguments, tool.parameters)
+                _check_arguments(name, effective_args, tool.parameters)
             try:
-                result = await super().call_tool(name, arguments, context)
+                result = await super().call_tool(name, effective_args, context)
             except ToolError as exc:
                 if isinstance(exc.__cause__, ValidationError):
                     raise ToolError(_validation_error(exc.__cause__)) from exc.__cause__

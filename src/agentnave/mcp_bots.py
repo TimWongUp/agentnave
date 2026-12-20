@@ -758,6 +758,15 @@ async def start_bot(
             )
         else:
             point_at_wait(ctx, payload, manager_session_id)
+            from agentnave.t3 import current_t3_mode
+
+            if current_t3_mode(conversations.host) == "child" and (
+                next_text := payload.get("next")
+            ):
+                payload["next"] = (
+                    f"{next_text} Collect and settle this specialist via wait "
+                    "(and answer_prompt or cancel if needed) before ending your current turn."
+                )
     return CallToolResult(content=[], structured_content=dict(payload))
 
 

@@ -327,6 +327,7 @@ async def score(
     Small text-only batches (up to 5 items) wait briefly inline and return the finished summary;
     larger or file batches return a score_id immediately. Collect finished stats, top_n, and
     the JSONL results_path with wait(ids=[score_id]), or stop early with cancel(id=score_id).
+    Follow the agentnave-score Skill.
     """
     return await _execute_score(
         title, items, checks, rules, top_n, rank_by, source, cwd, manager_session_id, ctx
