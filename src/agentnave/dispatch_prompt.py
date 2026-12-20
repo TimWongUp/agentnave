@@ -20,6 +20,7 @@ class DispatchState:
     read_only: bool
     can_ask: bool
     channel: bool
+    swarm_role: str | None = None
 
 
 def chinese_task(task: str) -> bool:

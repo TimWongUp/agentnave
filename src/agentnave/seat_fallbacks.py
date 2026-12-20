@@ -118,6 +118,7 @@ def statuses[Role: str](
     *,
     image_roles: frozenset[str] = frozenset(),
     full: Mapping[tuple[str, str | None], int] | None = None,
+    allow_native_subagent: bool = True,
 ) -> dict[Role, ReviewSeatStatus]:
     from agentnave.members import single_review_status
 
@@ -135,6 +136,7 @@ def statuses[Role: str](
                 health,
                 full,
                 image_roles=image_roles,
+                allow_native_subagent=allow_native_subagent,
             )[role]
             for choice in choices
         ]
@@ -180,6 +182,8 @@ def _evaluate_seat_choices(
     image: bool = False,
     randomize: bool = False,
     randrange: Callable[[int], int] | None = None,
+    allow_native_subagent: bool = True,
+    queued: bool = False,
 ) -> tuple[ReviewSeat | None, SeatFallback | None, list[SkippedChoice]]:
     """Evaluate a seat's configured choices; return (picked | None, receipt, skipped)."""
     from agentnave.account_limits import full_accounts
@@ -202,16 +206,24 @@ def _evaluate_seat_choices(
     ]
     health = provider_health.active(data_root())
     choices = [c.alone() for c in [seat, *seat.fallbacks]]
-    full = full_accounts((c.provider, c.account) for c in choices)
+    full = {} if queued else full_accounts((c.provider, c.account) for c in choices)
     skipped: list[SkippedChoice] = []
     usable: list[tuple[int, ReviewSeat]] = []
     for index, choice in enumerate(choices):
         status = single_review_status(
-            {"seat": choice}, mode, excluded, host, installed, document, health, full
+            {"seat": choice},
+            mode,
+            excluded,
+            host,
+            installed,
+            document,
+            health,
+            full,
+            allow_native_subagent=allow_native_subagent,
         )["seat"]
         if image and accounts.is_host_account(host, choice.provider, choice.account):
             status.reason = IMAGE_HOST_CLI_REASON
-        elif status.reason is None and status.native:
+        elif allow_native_subagent and status.reason is None and status.native:
             _, _, unmappable = native_seat_dispatch(host, choice.model, choice.effort or None)
             if unmappable is not None:
                 status.reason = unmappable
@@ -257,6 +269,7 @@ def select(
     image: bool = False,
     randomize: bool = False,
     randrange: Callable[[int], int] | None = None,
+    allow_native_subagent: bool = True,
 ) -> tuple[ReviewSeat, SeatFallback | None]:
     """Pick a usable configured choice; leave failures to the existing dispatch path."""
     if provider is not None:
@@ -268,6 +281,7 @@ def select(
         image=image,
         randomize=randomize,
         randrange=randrange,
+        allow_native_subagent=allow_native_subagent,
     )
     return (chosen, receipt) if chosen is not None else (seat, None)
 
@@ -282,6 +296,8 @@ def select_with_group_fallback(
     image: bool = False,
     randomize: bool = False,
     randrange: Callable[[int], int] | None = None,
+    allow_native_subagent: bool = True,
+    queued: bool = False,
 ) -> tuple[ReviewSeat | None, SeatFallback | None]:
     """Pick a usable choice of seat, or fall back to its same-difficulty general group (ADR-0151 §2)."""
     chosen, receipt, skipped = _evaluate_seat_choices(
@@ -291,6 +307,8 @@ def select_with_group_fallback(
         image=image,
         randomize=randomize,
         randrange=randrange,
+        allow_native_subagent=allow_native_subagent,
+        queued=queued,
     )
     if chosen is not None:
         return chosen, receipt
@@ -305,6 +323,8 @@ def select_with_group_fallback(
         image=False,
         randomize=randomize,
         randrange=randrange,
+        allow_native_subagent=allow_native_subagent,
+        queued=queued,
     )
     if fb_chosen is None:
         return None, None

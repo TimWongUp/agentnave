@@ -117,7 +117,7 @@ class StartTask(BaseModel):
         ForwardSpecs | None,
         Field(
             description=(
-                "Pass wait message_id as data (succeeded tasks/committed entries in workspace "
+                "Pass wait message_id as data (success/committed in workspace "
                 "or claimed source); works with session_id."
             )
         ),
@@ -126,6 +126,7 @@ class StartTask(BaseModel):
     board_keys: Annotated[list[str] | None, Field(max_length=64)] = None
     authorized_refs: Annotated[list[str] | None, Field(max_length=32)] = None
     enable_worker_channel: bool = False
+    swarm_role: Literal["worker", "sub_boss"] | None = None
 
 
 @dataclass(frozen=True)
@@ -157,6 +158,7 @@ class Dispatch:
             board_keys=task.board_keys,
             authorized_refs=task.authorized_refs,
             enable_worker_channel=task.enable_worker_channel,
+            sub_boss=task.swarm_role == "sub_boss",
             earlier_writers=self.earlier_writers,
         )
 
@@ -173,8 +175,8 @@ async def start_agent(
 ) -> Annotated[CallToolResult, dict[str, Any]]:
     """Dispatch 1-8 tasks (`prompt`, abs `cwd`).
     Set `access` + `seat` (picker=decision: `seat="auto"` uses external model; no secrets) or `bot`.
-    `session_id` resumes one non-bot; `forward` passes data (also on resume), prompt only deltas.
-    `isolation: {}`/concurrent writes isolate. `wait=true` gathers this batch (sync <=270s, or background wait/task/watch); or `wait=false` then `wait` / `wait(gather=true)`. More: `agentnave-manager`.
+    `session_id` resumes non-bots. `forward` passes data. Use `sub_boss` for swarm.
+    `isolation: {}` or concurrent writes isolate. `wait=true` gathers. Else use `wait` or `wait(gather=true)`. See `agentnave-manager`.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
@@ -182,6 +184,15 @@ async def start_agent(
         ensure_new_work_allowed(_conversations(ctx).root, action="启动或续接子代理")
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
+    for task in tasks:
+        if task.swarm_role == "sub_boss":
+            if (
+                runtime.current_t3_mode(runtime.HOST) != "none"
+                or runtime.orchestration_mode(runtime.HOST) == "meetings"
+            ):
+                raise ToolError("Swarm dispatch is unavailable in T3 or meetings-only mode")
+            if task.bot is not None or task.conversation_id is not None:
+                raise ToolError("sub_boss requires an ordinary task. Resume via session_id only.")
     dispatch = Dispatch(cwd, title, manager_model, manager_session_id)
     payload: TaskStartPayload | BatchStartPayload
     if len(tasks) == 1:
@@ -302,10 +313,12 @@ async def _start_one(
         if problem := _new_task_problem(task, where):
             raise ToolError(problem)
         _check_capacity(ctx, 1)
+        auto_kwargs = {"sub_boss": True} if task.swarm_role == "sub_boss" else {}
         recommendation = await choose_auto_seat(
             forwarded_decision_brief(ctx, task.prompt, task.forward, dispatch.manager_session_id),
             access,
             task.isolation is not None,
+            **auto_kwargs,
         )
         if recommendation.bot is not None:
             payload = await _launch_specialist_from_dispatch(
@@ -421,7 +434,13 @@ async def _recommended(
         return by_index
     try:
         found = await recommend_many(
-            briefed, runtime.HOST, runtime.task_excluded_providers(), indices=indices
+            briefed,
+            runtime.HOST,
+            runtime.task_excluded_providers(),
+            indices=indices,
+            sub_boss_positions=frozenset(
+                i for i, index in enumerate(indices) if tasks[index].swarm_role == "sub_boss"
+            ),
         )
     except RecommendationError as exc:
         raise ToolError(f"{exc.code}: {exc.message}") from None

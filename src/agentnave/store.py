@@ -137,14 +137,16 @@ type StoredBotMemoryMode = (
 
 @dataclass(frozen=True, slots=True)
 class TaskLineage:
-    """Where a task sits in a bot delegation tree (ADR-0144 §8); saved on its TaskRecord."""
+    """Where a task sits in a delegation or swarm tree (ADR-0144 §8, ADR-0160); saved on its TaskRecord."""
 
     invocation_id: str
     root_invocation_id: str
     delegation_depth: int
     parent_invocation_id: str | None = None
     dispatched_by: str | None = None
+    dispatched_by_invocation_id: str | None = None
     source_result_ids: tuple[str, ...] = ()
+    swarm_role: Literal["worker", "sub_boss"] | None = None
 
     def fields(self) -> dict[str, object]:
         return {
@@ -152,8 +154,10 @@ class TaskLineage:
             "parent_invocation_id": self.parent_invocation_id,
             "root_invocation_id": self.root_invocation_id,
             "dispatched_by": self.dispatched_by,
+            "dispatched_by_invocation_id": self.dispatched_by_invocation_id,
             "delegation_depth": self.delegation_depth,
             "source_result_ids": list(self.source_result_ids),
+            "swarm_role": self.swarm_role,
         }
 
 
@@ -197,12 +201,16 @@ class TaskRecord(BaseModel):
     # to (None: no verifiable project); None layout means legacy unscoped materials.
     bot_memory_layout: Literal[3] | None = None
     bot_project: BotProjectRecord | None = None
-    # Delegation tree lineage (ADR-0144 §8); None/empty on ordinary tasks.
+    # Delegation / swarm tree lineage (ADR-0144 §8, ADR-0160); None/empty on ordinary tasks.
     invocation_id: str | None = None
     parent_invocation_id: str | None = None
     root_invocation_id: str | None = None
     dispatched_by: str | None = None
+    dispatched_by_invocation_id: str | None = None
     delegation_depth: int | None = None
+    swarm_role: Literal["worker", "sub_boss"] | None = None
+    swarm_phase: Literal["waiting_children", "processing_updates"] | None = None
+    swarm_pending_asks: int | None = None
     source_result_ids: list[str] = Field(default_factory=lambda: [])
     # Turn of a run that goes on under one invocation id: 2, 3, ... (None: the first).
     turn_index: int | None = None
@@ -284,6 +292,8 @@ class Conversation(BaseModel):
         for task in self.tasks:
             if task.status == "running":
                 task.status = "interrupted"
+                task.swarm_phase = None
+                task.swarm_pending_asks = None
                 task.error = "server_restarted; previous invocation cannot resume"
 
     def commit_ended(self, round_: RoundRecord, unfinished: str | None = None) -> list[EntryRecord]:

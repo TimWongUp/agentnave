@@ -1287,9 +1287,9 @@ def test_worker_cli_subprocess_help() -> None:
         text=True,
         check=True,
     )
-    for cmd in ("ask", "milestone", "note", "fetch-ref"):
+    for cmd in ("ask", "milestone", "note", "fetch-ref", "dispatch", "answer-prompt", "cancel"):
         assert cmd in proc.stdout
-    for forbidden in ("start_agent", "run_round", "handover", "cancel"):
+    for forbidden in ("start_agent", "run_round", "handover"):
         assert forbidden not in proc.stdout
 
 

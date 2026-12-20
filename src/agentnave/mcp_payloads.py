@@ -152,6 +152,8 @@ class SectionReference(Section):
 class InvocationFields(DeliveryFields):
     """What a reply says about a CLI run; each field appears only when it applies."""
 
+    swarm: NotRequired[dict[str, object]]
+
     identity: NotRequired[ReplyIdentity]
     elapsed_ms: NotRequired[int]
     provider: NotRequired[str]
@@ -253,6 +255,7 @@ class BatchStartPayload(TypedDict):
 
 
 class InvocationListItem(TypedDict):
+    swarm: NotRequired[dict[str, object]]
     invocation_id: str
     provider: str
     cwd: str

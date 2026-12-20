@@ -12,7 +12,7 @@ description: AgentNave 会议室（仅开会档）：用户要求多 CLI 一起�
 **这一档只开会**：不调用 `start_agent`、`recommend_seat` 私聊派活，会上也不改代码。用户要让其他 CLI 做事时，告诉用户在 AgentNave App 的「编排」页把这个 boss 切换到其他档，重开会话后生效。
 
 <!-- shared:boundaries -->
-编排单向：boss 是宿主里的 Agent，由 boss 自己决定、或按用户指示编排其他 CLI。被 AgentNave 启动的子代理（含其自带子代理）不调用 AgentNave 的工具。这条约束只写在每次派发的指令里，服务端不禁用工具，也不构成权限隔离。
+编排按任务授权。普通子代理默认只完成自己的任务。用户显式要求 `start_agent` 某项传 `swarm_role="sub_boss"` 时，该项可在本轮受控通道内管理自己组里的普通执行者。子 Boss 不能调用主 MCP、派专业员工、开会或使用宿主原生子代理。普通执行者和第三级执行者不能再派发。服务端用通道令牌强制组归属、目录边界和读写上限。
 
 优先使用当前宿主的 AgentNave MCP，用户指定其他路线时遵从。工具不可用、CLI 被排除或连接里仍是旧版工具（如 `wait_agent`、`open_group`）时，报告具体限制并要求更新服务和重连，不静默换 Provider、调用路线或源码服务，不由 boss 复制答案模拟协作；Skill 更新不等于运行时升级。
 <!-- /shared:boundaries -->

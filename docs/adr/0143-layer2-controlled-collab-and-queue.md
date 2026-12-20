@@ -5,6 +5,7 @@
 - 由 [ADR-0146](0146-process-scoped-worker-channel-for-warm-reuse.md) 修订：受控通道凭据改为进程级槽位（`AGENTNAVE_WORKER_AUTH` 替代 `AGENTNAVE_WORKER_TOKEN`，去掉 `AGENTNAVE_WORKER_INVOCATION`），回合结束停用当前绑定、保活进程退出或非保活运行终态彻底销毁，以打通 `WarmPool` 复用并避开 Codex `*TOKEN*` 过滤。
 - 由 [ADR-0148](0148-pi-runs-over-rpc-with-live-steer.md) 补充：`PiAdapter` 改走 `pi --mode rpc` 并声明 `supports_steer=True`。
 - 由 [ADR-0153](0153-specialist-identity-and-execution.md) 第一期修订：员工不可再派下级；澄清、进度、笔记、授权引用、记忆查询与主助手的引导、排队续接保留。
+- 由 [ADR-0160](0160-task-scoped-three-tier-swarm.md) 修订：受控通道为按任务显式授权的子 Boss 新增组内只读与受控操作原语（`list-seats`、`recommend-seat`、`dispatch`、`status`、`reply`、`answer-prompt`、`cancel`）；第 3 层普通执行者保留向直属子 Boss 提 `ask` 的能力，绝不开放派发原语，专业员工仍不可再派下级。
 - 日期：2026-12-02
 - 修订 [ADR-0019](0019-no-running-messages.md)：新增受控的轮间授权队列与能力声明式实时 `steer`，不向单轮 stdin 硬塞字节。
 - 修订 [ADR-0024](0024-consolidated-tools-and-private-review.md)：新增 `send_to_agent` 与 `workspace_board` 两个 boss MCP 工具，净增工具数严格 ≤ 2。

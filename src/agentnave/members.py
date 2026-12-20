@@ -1051,14 +1051,20 @@ def _account_listings(
 
 
 @scoped  # one request: each App file is read once
-def list_members(excluded: frozenset[str], host: Host) -> MemberList:
+def list_members(
+    excluded: frozenset[str],
+    host: Host,
+    *,
+    allow_native_subagent: bool = True,
+    queued: bool = False,
+) -> MemberList:
     @cache
     def installed(provider: str) -> bool:
         return get_adapter(provider).is_installed()
 
     active_health = provider_health.active(data_root())
     document = read_members()
-    full = _full_accounts()
+    full = {} if queued else _full_accounts()
     roles = None
     catalog = None
     orchestration_error = None
@@ -1095,6 +1101,7 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
                 document,
                 active_health,
                 full=full,
+                allow_native_subagent=allow_native_subagent,
             )
             if configured_review
             else {}
@@ -1123,7 +1130,15 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
     orchestration = OrchestrationStatus(picker=catalog.picker if catalog else "boss")
     if enabled and catalog is not None:
         orchestration = _catalog().catalog_status(
-            catalog, task_mode, excluded, host, installed, document, active_health, full=full
+            catalog,
+            task_mode,
+            excluded,
+            host,
+            installed,
+            document,
+            active_health,
+            full=full,
+            allow_native_subagent=allow_native_subagent,
         )
     permissions: dict[ProviderName, PermissionTier] = {}
     permissions_error = None
@@ -1309,6 +1324,7 @@ def single_review_status[Role: str](
     full: Mapping[tuple[str, str | None], int] | None = None,
     *,
     image_roles: frozenset[str] = frozenset(),
+    allow_native_subagent: bool = True,
 ) -> dict[Role, ReviewSeatStatus]:
     """full: the accounts at their concurrency limit, as account_limits.full_accounts gives;
     image_roles: the roles that are image cards."""
@@ -1325,7 +1341,7 @@ def single_review_status[Role: str](
         )
         same_host = accounts.is_host_account(host, seat.provider, seat.account)
         host_choice = host_cli_mode(host) if same_host else None
-        native = same_host and host_choice == "subagent"
+        native = allow_native_subagent and same_host and host_choice == "subagent"
         pool_error = None
         try:
             check_cli_model(

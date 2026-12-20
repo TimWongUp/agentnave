@@ -29,6 +29,7 @@ from agentnave.collab.sidecar import (
     AllowedRef,
     AllowedRefMap,
     BotMemoryDirs,
+    SwarmSpec,
     WorkerBinding,
     WorkerSidecar,
 )
@@ -68,10 +69,15 @@ def worker_channel_instruction(
     windows: bool | None = None,
     allow_ask: bool = True,
     zh: bool = False,
+    sub_boss: bool = False,
 ) -> str:
     exe = (python_exe or sys.executable).strip()
     is_win = _IS_WINDOWS if windows is None else windows
     commands = "ask|milestone|note|fetch-ref" if allow_ask else "milestone|note|fetch-ref"
+    if sub_boss:
+        commands = (
+            "list-seats|recommend-seat|dispatch|status|reply|answer-prompt|cancel|ask|fetch-ref"
+        )
     if exe and is_win:
         usage = (
             f'PowerShell: `& "{exe}" -m agentnave.collab.worker_cli <{commands}>` '
@@ -79,6 +85,8 @@ def worker_channel_instruction(
         )
     else:
         usage = f"`{worker_cli_command(exe, windows=is_win)} <{commands}>`"
+    if sub_boss:
+        return f"Group channel {usage}. dispatch BRIEF --seat ID|auto --access read|write, or --session-id ID. See --help. Permission requests: deny or ask parent."
     if zh:
         return f"仅本轮受控数据通道（AGENTNAVE_WORKER_PYTHON） {usage}"
     return f"This turn's data-only channel (AGENTNAVE_WORKER_PYTHON) {usage}"
@@ -117,6 +125,9 @@ class CollabHub:
 
     def __init__(self, conversations: Conversations, root: Path) -> None:
         self._conversations = conversations
+        from agentnave.swarm import SwarmCoordinator
+
+        self.swarm = SwarmCoordinator(conversations)
         self.mail_db = MailDB(root)
         self.queue = TurnQueue()
         self.sidecar = WorkerSidecar(
@@ -124,6 +135,9 @@ class CollabHub:
             data_root=root,
             fetch_ref=self._fetch_authorized_ref,
             on_ask=self._on_worker_ask,
+            on_swarm_action=self.swarm.handle_action,
+            on_ask_wait_start=self.swarm.yield_child,
+            on_ask_wait_end=self.swarm.resume_child,
         )
         self.continuations: dict[str, dict[str, object]] = {}
         self.in_flight_steers: dict[str, tuple[int, asyncio.Event]] = {}
@@ -135,7 +149,8 @@ class CollabHub:
 
     def restart_safe(self) -> bool:
         return (
-            self.queue.restart_safe()
+            self.swarm.restart_safe()
+            and self.queue.restart_safe()
             and self.sidecar.restart_safe()
             and not self.in_flight_steers
             and not self._restarting_steers
@@ -185,6 +200,9 @@ class CollabHub:
             self.sidecar.detach_kept_process(token, kept)
 
     def _on_worker_ask(self, invocation_id: str, record: MailRecord) -> None:
+        if self.swarm.is_child(invocation_id):
+            return
+        self._conversations.set_swarm_phase(invocation_id, "waiting_children")
         question = str(record.payload.get("question", ""))
         context = record.payload.get("context")
         notice = WorkerAskNotice(
@@ -261,6 +279,7 @@ class CollabHub:
         bot_memory: BotMemoryDirs | None = None,
         allow_ask: bool = True,
         resume_session: tuple[str, str] | None = None,
+        swarm: SwarmSpec | None = None,
     ) -> dict[str, str]:
         """resume_session is the (provider, native session) this turn resumes: its kept
         process, if any, keeps its channel slot (ADR-0146)."""
@@ -278,6 +297,7 @@ class CollabHub:
             isolated_root=isolated_root,
             bot_memory=bot_memory,
             allow_ask=allow_ask,
+            swarm=swarm,
             reuse_token=reuse_token,
             defer_activate=reuse_token is not None,
         )
@@ -318,7 +338,7 @@ class CollabHub:
         boss_key = self._conversations.boss_key_of(manager_session_id) or session
         return record, task, session, boss_key
 
-    def _reply_ask(
+    def reply_ask(
         self,
         *,
         invocation_id: str,
@@ -363,6 +383,8 @@ class CollabHub:
         record, task, workspace_id, boss_key = self._require_task_owner(
             invocation_id, manager_session_id
         )
+        if self.swarm.is_child(invocation_id):
+            raise ValueError("Send guidance to the worker's sub-boss")
         restarting = invocation_id in self._restarting_steers
         if boss_bot_only:
             if not self.is_boss_bot_invocation(invocation_id):
@@ -385,7 +407,7 @@ class CollabHub:
         if not message or not message.strip():
             raise ValueError(f"send_to_agent(mode={mode!r}) requires a non-empty message")
         if mode == "reply":
-            return self._reply_ask(
+            return self.reply_ask(
                 invocation_id=invocation_id,
                 workspace_id=workspace_id,
                 boss_key=boss_key,
@@ -790,6 +812,7 @@ class CollabHub:
                 prompt=message,
                 session_id=session_id,
                 worker_channel=None,
+                swarm_role=None,
                 context_data="",
             )
         return InvocationRequest(

@@ -754,6 +754,8 @@ class ConversationStore(Groups):
         return list(history.values())
 
     def _save_prompts(self, invocation_id: str) -> None:
+        if self.manager.pending_prompts(invocation_id):
+            self.collab.swarm.yield_child(invocation_id)
         try:
             record, item = self._prompt_record(invocation_id)
         except ValueError:
@@ -779,9 +781,13 @@ class ConversationStore(Groups):
         if session is None or session != record.state.manager_session:
             raise ValueError(self._not_yours("Native prompt", record.state.manager_session))
         # Ownership is resolved live, so the previous boss loses access after handover.
+        if self.collab.swarm.is_child(invocation_id):
+            self.collab.swarm.queue_answer(invocation_id, prompt_id, decision, reason, answers)
+            return
         await self.manager.answer_prompt(invocation_id, prompt_id, decision, reason, answers)
 
     def _forget_invocation(self, invocation_id: str) -> None:
+        self.collab.swarm.forget(invocation_id)
         self.collab.forget_boss_bot_invocation(invocation_id)
         self.task_invocations.pop(invocation_id, None)
         self.delivered_tasks.discard(invocation_id)
