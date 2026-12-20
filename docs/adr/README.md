@@ -67,7 +67,7 @@
 | 0065 | [预置专项角色、独立开关与同难度兜底](0065-predefined-specialist-roles.md) | 部分修订 | 0068、0069、0151 |
 | 0066 | [统一十分钟等待窗口，用序号区分连续等待](0066-unified-wait-window-and-call-sequence.md) | 部分取代 | 0067、0142 |
 | 0067 | [按宿主后台与插话边界将等待窗口定为 270 秒](0067-wait-270s-window-and-host-background-limits.md) | 部分修订 | 0077、0114、0131、0149 |
-| 0068 | [规则块只放授权，编排方法进 Skill；两档按并行写入由谁拍板区分](0068-rules-hold-authorization-skill-holds-method.md) | 部分修订 | 0073、0074、0083、0087、0091、0117、0121、0122、0133、0137 |
+| 0068 | [规则块只放授权，编排方法进 Skill；两档按并行写入由谁拍板区分](0068-rules-hold-authorization-skill-holds-method.md) | 部分修订 | 0073、0074、0083、0087、0091、0117、0121、0122、0133、0137、0161 |
 | 0069 | [专项收敛为五个并带范围，界面制作改为普通专项，专项默认一个模型](0069-interface-seat-as-specialist-and-single-model-specialists.md) | 部分取代 | 0140 |
 | 0071 | [跨平台按配置行归属连接并展示读取者](0071-cross-platform-host-readers-and-receipts.md) | 部分修订 | 0103 |
 | 0072 | [Antigravity CLI 在权限放开时改用交互模式运行](0072-antigravity-interactive-runtime.md) | 部分修订 | 0078、0079、0102、0111、0114、0134、0136、0141 |
@@ -89,7 +89,7 @@
 | 0088 | [中继记录服务子进程的非预期退出，托盘据此提示宿主连接中断](0088-relay-records-service-exit-fault.md) | 部分修订 | 0096 |
 | 0089 | [App 工位可配备选顺位，服务派发时按顺位取第一个可用](0089-seat-fallback-order.md) | 部分修订 | 0090、0093、0107、0108、0121、0127、0135、0150、0151 |
 | 0090 | [配额按额度组冷却，宿主同类 CLI 按 boss 选择处理](0090-quota-group-cooldown-and-host-cli-choice.md) | 部分修订 | 0094、0096、0108、0121、0117、0144、0150 |
-| 0091 | [「只开会」档只用会议室，按档位互斥安装 Skill，主动开会改为默认关的开关](0091-meetings-only-skill-and-auto-meeting-switch.md) | 已接受 | — |
+| 0091 | [「只开会」档只用会议室，按档位互斥安装 Skill，主动开会改为默认关的开关](0091-meetings-only-skill-and-auto-meeting-switch.md) | 部分修订 | 0161 |
 | 0092 | [无改动的隔离目录在成功结算时自动释放，续接时原位重建](0092-auto-release-untouched-isolated-dirs.md) | 已接受 | 0115、0125、0142 |
 | 0093 | [「决策模型」档自定义任务工位支持同档可用候选随机选](0093-decision-seat-random-candidates.md) | 部分修订 | 0107、0108、0121、0117、0155 |
 | 0094 | [Antigravity 宿主的同类 CLI 私聊任务默认由 AgentNave 启动](0094-antigravity-host-cli-defaults-to-launch.md) | 已接受 | — |
@@ -97,7 +97,7 @@
 | 0096 | [清除宿主自身的遗留排除项，重连后消除连接中断提示](0096-auto-heal-legacy-self-exclusion-and-recovered-faults.md) | 已接受 | 0097 |
 | 0097 | [中继收到终止信号视为宿主关闭，已退出的加载回执仍作证据](0097-relay-termination-signal-and-exited-tool-receipts.md) | 已接受 | — |
 | 0098 | [托盘可在仓库锁与租约协议下手动删除隔离目录](0098-tray-deletes-isolated-dirs.md) | 部分修订 | 0115 |
-| 0099 | [接手改为建立关联，工作区不再转移](0099-handover-links-workspaces.md) | 已接受 | 0142 |
+| 0099 | [接手改为建立关联，工作区不再转移](0099-handover-links-workspaces.md) | 已接受 | 0142、0161 |
 | 0100 | [由 App 卸载并默认保留任务和会议记录](0100-app-uninstall.md) | 部分修订 | 0108 |
 | 0101 | [托盘逐条展示并在校验后向旧终端宿主进程发送 SIGTERM](0101-tray-stops-old-cli-copies.md) | 已接受 | — |
 | 0102 | [Antigravity 交互运行采用原生状态事件](0102-agy-native-status.md) | 部分修订 | 0141 |
@@ -110,11 +110,11 @@
 | 0114 | [Claude 与 agy 保持交互 TUI，boss 以用户身份驱动，结果靠宿主自己唤醒收取](0114-tui-runtime-like-a-user.md) | 部分修订 | 0121、0131、0133、0134、0136、0139、0141、0117 |
 | 0115 | [托盘显示 Git 与 PR 状态，并提供基础 Git 操作](0115-tray-git-status-and-basic-ops.md) | 部分修订 | 0126、0139 |
 | 0116 | [运行中任务长时间无实质进展时提醒 boss 一次](0116-progress-stall-reminder.md) | 部分修订 | 0139 |
-| 0117 | [普通私聊派发不必先读 Skill，用法放进工具描述与回执](0117-private-dispatch-without-skill.md) | 部分修订 | 0121、0122 |
+| 0117 | [普通私聊派发不必先读 Skill，用法放进工具描述与回执](0117-private-dispatch-without-skill.md) | 部分修订 | 0121、0122、0161 |
 | 0118 | [App 添加 Claude 账号可关联已有配置目录](0118-link-existing-claude-account-dirs.md) | 已接受 | — |
 | 0119 | [撤掉 Devin CLI 支持](0119-remove-devin.md) | 已接受 | — |
 | 0120 | [Provider 进程答完后保留一段时间，供续接复用](0120-idle-keep-for-resume.md) | 部分修订 | 0141、0146 |
-| 0121 | [接入 T3 Code：T3 里由 T3 执行单独指派，AgentNave 只选工位、开会和转交](0121-t3-code-orchestration.md) | 部分修订 | 0133、0137、0138、0139、0140、0143、0117、0144、0149、0150、0153、0155 |
+| 0121 | [接入 T3 Code：T3 里由 T3 执行单独指派，AgentNave 只选工位、开会和转交](0121-t3-code-orchestration.md) | 部分修订 | 0133、0137、0138、0139、0140、0143、0117、0144、0149、0150、0153、0155、0161 |
 | 0122 | [并行分工并入分工协作，两个派活档共用正文和三个开关](0122-merge-split-and-parallel-presets.md) | 部分修订 | 0133、0139、0117、0155 |
 | 0123 | [决策模型支持多平台与本机 System One 端点](0123-multi-decision-model-providers.md) | 部分修订 | 0149 |
 | 0125 | [建隔离目录和 git worktree add 一样执行仓库的 hooks、filter 与 LFS](0125-isolated-dirs-follow-git-worktree.md) | 已接受 | — |
@@ -140,7 +140,7 @@
 | 0146 | [受控通道凭据改为进程级槽位加轮间开关，并按父留子杀接通 WarmPool 复用](0146-process-scoped-worker-channel-for-warm-reuse.md) | 已接受 | — |
 | 0147 | [内置可开关的总管 Bot，只出建 Bot 提议卡并按全员名单转交](0147-steward-bot.md) | 部分取代 | 0153 |
 | 0148 | [Pi 员工派发改用 RPC 模式并支持运行中插话](0148-pi-runs-over-rpc-with-live-steer.md) | 已接受 | — |
-| 0149 | [决策模型做成通用打分器，供 agent、选工位与记忆分类共用](0149-generic-decision-scorer.md) | 部分修订 | 0150 |
+| 0149 | [决策模型做成通用打分器，供 agent、选工位与记忆分类共用](0149-generic-decision-scorer.md) | 部分修订 | 0150、0161 |
 | 0150 | [记录每次选位并在「打分」页可视化；候选按托盘查到的额度过滤](0150-seat-pick-records-and-quota-aware-candidates.md) | 部分修订 | 0155 |
 | 0151 | [将确定性编排规则下沉至后端并精简规则块与 Skill](0151-offload-deterministic-orchestration-rules-to-backend.md) | 部分修订 | 0155 |
 | 0152 | [通用记忆由 AgentNave 管理，固定页面按大小渐进披露；关于用户的事实只收用户本人的话，做梦只写通用记忆](0152-shared-memory-and-dreaming.md) | 部分修订 | 0153、0154 |
@@ -151,7 +151,8 @@
 | 0157 | [main 上的 macOS 检查改用维护者 Mac 上的自托管 runner](0157-self-hosted-macos-runner-for-main-checks.md) | 已接受 | — |
 | 0158 | [工位按方向与难度选，专业员工可关闭主动匹配](0158-direction-orthogonal-seat-picking-and-specialist-switch.md) | 部分修订 | 0159 |
 | 0159 | [专业员工只用自己的固定工位，与普通工位互不相通](0159-specialists-run-on-their-own-seat.md) | 已接受 | — |
-| 0160 | [按任务授权的三级蜂群核心](0160-task-scoped-three-tier-swarm.md) | 已接受 | — |
+| 0160 | [按任务授权的三级蜂群核心](0160-task-scoped-three-tier-swarm.md) | 部分修订 | 0161 |
+| 0161 | [T3 子 Boss 统一选位与专业员工叶子化，及路由 Skill 渐进披露](0161-t3-sub-boss-specialist-and-routing-skill.md) | 已接受 | — |
 
 ## 已取代或撤销
 
