@@ -10,7 +10,10 @@
 
 下一次在另一个项目做演示，制作师仍记得经过验证的录屏方法，但上个项目未发布的内容、素材路径和讨论记录不会跟过去。若用户说「让视频制作师看看这段交互」，即使界面设计工位也能做，仍由点名的员工接手。用户只让主助手自己做时，跳过匹配。
 
-## 用户做哪些选择
+## Skill 与 MCP 库（PR 1）
+
+专业员工设置页预留 Specialists、Skills、MCPs 三个标签。服务从数据根只读 `library.json` 与 `library-keys.json`，Agent 通过 `specialist_library` 读取安全快照或提交待用户确认的原子 proposal。Skill 绑定仍使用 `bots.json` 的 `bot.skills`，执行前核验路径，并把 `SKILL.md` frontmatter 的 `name` 与 `description` 摘要和绝对路径交给员工，正文由员工按需读取。当前只描述本地 stdio MCP 配置，PR 2 的 per-task bridge 尚未启用。
+
 
 | 入口 | 用户决定 | AgentNave 负责 |
 | --- | --- | --- |

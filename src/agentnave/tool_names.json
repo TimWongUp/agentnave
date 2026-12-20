@@ -11,6 +11,7 @@
   "run_round",
   "score",
   "send_to_agent",
+  "specialist_library",
   "start_agent",
   "wait",
   "workspace_board"

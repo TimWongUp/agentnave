@@ -1,0 +1,74 @@
+"""The public specialist skill and local MCP library tool."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+
+from mcp.server.mcpserver.context import Context
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
+
+from agentnave.library import (
+    LibraryConfigError,
+    LibraryMcp,
+    LibrarySkill,
+    ProposalBotAssignment,
+    create_proposal,
+    library_snapshot_for_agent,
+)
+from agentnave.mcp_runtime import HOST, Runtime
+from agentnave.members import data_root
+
+
+async def specialist_library(
+    action: Annotated[
+        Literal["list", "propose"], Field(description="list the library or submit a proposal")
+    ],
+    summary: Annotated[
+        str | None, Field(default=None, max_length=300, description="proposal summary")
+    ] = None,
+    skills: Annotated[
+        list[LibrarySkill] | None,
+        Field(default=None, max_length=256, description="skills to add or update"),
+    ] = None,
+    mcps: Annotated[
+        list[LibraryMcp] | None,
+        Field(default=None, max_length=128, description="local stdio MCPs without secret values"),
+    ] = None,
+    bot_assignments: Annotated[
+        list[ProposalBotAssignment] | None,
+        Field(default=None, max_length=256, description="specialist skill and MCP assignments"),
+    ] = None,
+    *,
+    ctx: Context[Runtime],
+) -> dict[str, Any]:
+    del ctx
+    root = data_root()
+    if action == "list":
+        if (
+            summary is not None
+            or skills is not None
+            or mcps is not None
+            or bot_assignments is not None
+        ):
+            raise ToolError("specialist_library list accepts only action=list")
+        try:
+            return library_snapshot_for_agent(root)
+        except LibraryConfigError as exc:
+            raise ToolError(str(exc)) from None
+    if not summary or not summary.strip():
+        raise ToolError("summary is required for specialist_library propose")
+    try:
+        return create_proposal(
+            root,
+            source_host=HOST.name or "agent",
+            summary=summary,
+            skills=skills,
+            mcps=mcps,
+            bot_assignments=bot_assignments,
+        )
+    except LibraryConfigError as exc:
+        raise ToolError(str(exc)) from None
+
+
+__all__ = ["specialist_library"]

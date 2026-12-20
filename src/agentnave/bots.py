@@ -834,6 +834,31 @@ def read_bot_persona(bot: BotConfig, *, legacy_persona_filename: str | None = No
     return ""
 
 
+def _skill_frontmatter_summary(skill: ResolvedBotSkill) -> str | None:
+    """Read only bounded frontmatter metadata from an already verified skill file."""
+    try:
+        with open(skill.entry_path, "rb") as handle:
+            text = handle.read(8192).decode("utf-8")
+    except (OSError, UnicodeError):
+        return None
+    lines = text.splitlines()
+    if not lines or lines[0].lstrip("\ufeff") != "---":
+        return None
+    values: dict[str, str] = {}
+    for line in lines[1:]:
+        if line.strip() in {"---", "..."}:
+            break
+        match = re.fullmatch(r"(name|description)\s*:\s*(.*)", line)
+        if match:
+            value = match.group(2).strip().strip("\\\"'")
+            value = " ".join(value.split())
+            if value and len(value) <= 500:
+                values[match.group(1)] = value
+    if "name" not in values or "description" not in values:
+        return None
+    return f"{values['name']}: {values['description'][:240]}"
+
+
 def build_bot_context(
     bot: BotConfig,
     *,
@@ -884,7 +909,13 @@ def build_bot_context(
         (
             "skills",
             "\n".join(
-                f"- {skill.entry_path} (library path: {skill.path})" for skill in resolved_skills
+                f"- {skill.entry_path} (library path: {skill.path})"
+                + (
+                    f" — {_skill_frontmatter_summary(skill)}"
+                    if _skill_frontmatter_summary(skill)
+                    else ""
+                )
+                for skill in resolved_skills
             ),
         ),
     ]

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "skills": [
+    {"id": "video-edit", "name": "Video Edit", "description": "Editing workflow", "root": "/Users/tim/skills", "path": "video/SKILL.md"}
+  ],
+  "mcps": [
+    {"id": "docs-tools", "name": "Docs tools", "command": "node", "args": ["server.js"], "env": {"MODE": "local"}, "secret_env_keys": ["API_KEY"], "cwd": "/Users/tim/mcp"}
+  ],
+  "bot_mcps": {"video-maker": ["docs-tools"]}
+}

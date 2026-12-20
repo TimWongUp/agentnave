@@ -24,6 +24,7 @@ T3_CHILD_REFUSED_TOOLS = frozenset(
         "run_round",
         "decide_answers",
         "handover",
+        "specialist_library",
     }
 )
 
