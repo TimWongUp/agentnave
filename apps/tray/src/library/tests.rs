@@ -1,0 +1,548 @@
+use super::*;
+use crate::bots::{BotConfig, BotsFile};
+use std::path::PathBuf;
+
+fn fixture(name: &str) -> Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/app-files/library")
+        .join(name);
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn golden_library_fixtures_match_python_contract() {
+    for name in ["valid-library.json", "valid-empty-library.json"] {
+        let file: LibraryFile = serde_json::from_value(fixture(name)).unwrap();
+        assert!(validate_library(&file).is_ok(), "{name}");
+    }
+    for name in [
+        "invalid-duplicate-skill-path.json",
+        "invalid-reserved-mcp.json",
+        "invalid-self-mcp.json",
+        "invalid-self-mcp-args.json",
+        "invalid-secret-overlap.json",
+        "invalid-unknown-bot-mcp-map.json",
+    ] {
+        let file: LibraryFile = serde_json::from_value(fixture(name)).unwrap();
+        assert!(validate_library(&file).is_err(), "{name}");
+    }
+    let keys: LibraryKeysFile = serde_json::from_value(fixture("valid-library-keys.json")).unwrap();
+    assert!(validate_keys(&keys).is_ok());
+
+    let proposal: LibraryProposal = serde_json::from_value(fixture("valid-proposal.json")).unwrap();
+    assert!(validate_proposal(&proposal).is_ok());
+    let empty_prop: LibraryProposal =
+        serde_json::from_value(fixture("invalid-empty-proposal.json")).unwrap();
+    assert!(validate_proposal(&empty_prop).is_err());
+}
+
+#[test]
+fn valid_text_counts_unicode_characters_not_bytes() {
+    // 100 Chinese characters = 300 UTF-8 bytes, must pass the 120-char name limit.
+    let chinese_100: String = "测".repeat(100);
+    assert!(valid_text(&chinese_100, 120, true));
+    let chinese_121: String = "测".repeat(121);
+    assert!(!valid_text(&chinese_121, 120, true));
+}
+
+#[test]
+fn scan_skill_folder_returns_relative_paths_and_frontmatter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let skills_root = tmp.path().join("skills");
+    fs::create_dir_all(skills_root.join("chatcut-edit")).unwrap();
+    fs::write(
+        skills_root.join("chatcut-edit/SKILL.md"),
+        "---\nname: ChatCut 剪辑\ndescription: 自动剪辑视频\n---\n# Body\n",
+    )
+    .unwrap();
+    fs::create_dir_all(skills_root.join("中文技能")).unwrap();
+    fs::write(
+        skills_root.join("中文技能/SKILL.md"),
+        "---\nname: 中文技能\n---\nBody",
+    )
+    .unwrap();
+    fs::create_dir_all(skills_root.join(".hidden")).unwrap();
+    fs::write(skills_root.join(".hidden/SKILL.md"), "# ignored").unwrap();
+
+    let empty = LibraryFile {
+        version: 1,
+        skills: vec![],
+        mcps: vec![],
+        bot_mcps: BTreeMap::new(),
+    };
+    let found = scan::scan_skill_folder(&skills_root, &empty);
+    assert_eq!(found.len(), 2);
+
+    let chatcut = found
+        .iter()
+        .find(|item| item["path"] == "chatcut-edit/SKILL.md")
+        .expect("chatcut skill");
+    assert_eq!(chatcut["suggested_id"], "chatcut-edit");
+    assert_eq!(chatcut["name"], "ChatCut 剪辑");
+    assert_eq!(chatcut["description"], "自动剪辑视频");
+    assert_eq!(chatcut["already_in_library"], false);
+
+    let zh = found
+        .iter()
+        .find(|item| item["path"] == "中文技能/SKILL.md")
+        .expect("zh skill");
+    assert!(valid_id(zh["suggested_id"].as_str().unwrap()));
+}
+
+#[test]
+fn scan_and_import_host_mcps_isolates_secrets_and_skips_remote() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let home = base.join("home");
+    let data = base.join("data");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::create_dir_all(home.join(".codex")).unwrap();
+    fs::create_dir_all(home.join(".zcode/cli")).unwrap();
+    fs::create_dir_all(home.join(".hermes")).unwrap();
+    fs::create_dir_all(&data).unwrap();
+
+    fs::write(
+        home.join(".claude.json"),
+        serde_json::to_string(&json!({
+            "mcpServers": {
+                "agentnave": { "command": "agentnave-mcp" },
+                "self_py": { "command": "python3", "args": ["-m", "agentnave.mcp_server"] },
+                "chatcut": {
+                    "command": "npx",
+                    "args": ["-y", "@chatcut/mcp"],
+                    "env": {
+                        "CHATCUT_MODE": "local",
+                        "CHATCUT_API_KEY": "sk-super-secret-value-9999"
+                    }
+                },
+                "remote_docs": {
+                    "type": "sse",
+                    "url": "https://example.com/mcp"
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        home.join(".codex/config.toml"),
+        "[mcp_servers.sqlite_local]\ncommand = \"uvx\"\nargs = [\"mcp-server-sqlite\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".zcode/cli/config.json"),
+        r#"{"mcp":{"servers":{"z_tool":{"command":"z-mcp","args":["--stdio"]}}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        home.join(".hermes/config.yaml"),
+        "mcp_servers:\n  hermes_tool:\n    command: \"h-mcp\"\n    args:\n      - \"--run\"\n",
+    )
+    .unwrap();
+
+    let empty = LibraryFile {
+        version: 1,
+        skills: vec![],
+        mcps: vec![],
+        bot_mcps: BTreeMap::new(),
+    };
+    let scanned = scan::scan_host_mcps(&home, &data, &empty);
+    let scanned_str = scanned.to_string();
+    assert!(
+        !scanned_str.contains("sk-super-secret-value-9999"),
+        "raw secret must never appear in scan response"
+    );
+    let hosts = scanned["hosts"].as_array().unwrap();
+    let claude = hosts.iter().find(|h| h["host_id"] == "claude").unwrap();
+    let importable = claude["importable"].as_array().unwrap();
+    assert_eq!(importable.len(), 1);
+    assert_eq!(importable[0]["raw_name"], "chatcut");
+    assert_eq!(importable[0]["secret_env_keys"], json!(["CHATCUT_API_KEY"]));
+    assert_eq!(
+        importable[0]["masked_secrets"]["CHATCUT_API_KEY"],
+        json!("sk-s…9999")
+    );
+    let skipped = claude["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0]["raw_name"], "remote_docs");
+
+    let names = scan::native_mcp_names(&home, &data);
+    assert!(names.contains(&"chatcut".to_owned()));
+    assert!(names.contains(&"sqlite_local".to_owned()));
+    assert!(names.contains(&"z_tool".to_owned()));
+    assert!(names.contains(&"hermes_tool".to_owned()));
+    assert!(!names.contains(&"agentnave".to_owned()));
+
+    // Import writes non-secret env to library.json and secret directly to library-keys.json.
+    let imported = scan::import_host_mcps(
+        &home,
+        &data,
+        &json!({
+            "items": [{
+                "source_host": "claude",
+                "raw_name": "chatcut",
+                "id": "chatcut",
+                "name": "ChatCut"
+            }]
+        }),
+    )
+    .unwrap();
+    assert!(!imported.to_string().contains("sk-super-secret-value-9999"));
+    let lib = read_library(&data).unwrap();
+    assert_eq!(lib.mcps.len(), 1);
+    assert_eq!(lib.mcps[0].env.get("CHATCUT_MODE").unwrap(), "local");
+    assert_eq!(lib.mcps[0].secret_env_keys, vec!["CHATCUT_API_KEY"]);
+    let keys = read_keys(&data).unwrap();
+    assert_eq!(
+        keys.mcps["chatcut"]["CHATCUT_API_KEY"],
+        "sk-super-secret-value-9999"
+    );
+}
+
+#[test]
+fn proposal_confirm_upserts_validates_conflict_and_reject_deletes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let bots_root = tmp.path().join("bots");
+    let skills_root = tmp.path().join("skills");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(bots_root.join("video")).unwrap();
+    fs::create_dir_all(skills_root.join("cut")).unwrap();
+    fs::write(skills_root.join("cut/SKILL.md"), "# cut").unwrap();
+
+    let bots_file = BotsFile {
+        version: 3,
+        root: Some(bots_root.display().to_string()),
+        steward_enabled: false,
+        bots: vec![BotConfig {
+            id: "video".into(),
+            name: Some("视频剪辑师".into()),
+            description: "剪辑视频".into(),
+            provider: None,
+            account: None,
+            model: None,
+            effort: None,
+            fallbacks: vec![],
+            retired_memory: None,
+            legacy_dir: None,
+            profile_limit_bytes: None,
+            log_window_bytes: None,
+            references: vec![],
+            skills: vec![],
+            team: vec![],
+        }],
+    };
+    crate::bots::store::save_bots_doc(&data, &bots_file).unwrap();
+
+    let proposals_dir = data.join("library-proposals");
+    fs::create_dir_all(&proposals_dir).unwrap();
+
+    let prop_path = proposals_dir.join("prop-1.json");
+    let proposal = LibraryProposal {
+        version: 1,
+        id: "prop-1".into(),
+        created_at: "2026-12-20T00:00:00Z".into(),
+        source_host: "claude".into(),
+        summary: "添加 ChatCut 技能与 MCP".into(),
+        base_sha256: String::new(),
+        skills: vec![LibrarySkill {
+            id: "cut".into(),
+            name: "剪辑技能".into(),
+            description: "用于视频剪辑".into(),
+            root: skills_root.display().to_string(),
+            path: "cut/SKILL.md".into(),
+        }],
+        mcps: vec![LibraryMcp {
+            id: "chatcut".into(),
+            name: "ChatCut".into(),
+            description: String::new(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "@chatcut/mcp".into()],
+            env: BTreeMap::new(),
+            secret_env_keys: vec!["CHATCUT_API_KEY".into()],
+            cwd: None,
+            source_host: None,
+        }],
+        bot_assignments: vec![ProposalBotAssignment {
+            bot: "video".into(),
+            add_skills: vec!["cut".into()],
+            remove_skills: vec![],
+            add_mcps: vec!["chatcut".into()],
+            remove_mcps: vec![],
+        }],
+    };
+    fs::write(&prop_path, serde_json::to_vec(&proposal).unwrap()).unwrap();
+
+    let res = proposals::confirm_proposal(
+        &data,
+        &json!({
+            "id": "prop-1",
+            "secret_values": { "chatcut": { "CHATCUT_API_KEY": "sk-confirm-secret" } }
+        }),
+    )
+    .unwrap();
+    assert_eq!(res["ok"], true);
+    assert!(!prop_path.exists());
+
+    let lib = read_library(&data).unwrap();
+    assert_eq!(lib.skills.len(), 1);
+    assert_eq!(lib.mcps.len(), 1);
+    assert_eq!(lib.bot_mcps["video"], vec!["chatcut"]);
+    let keys = read_keys(&data).unwrap();
+    assert_eq!(keys.mcps["chatcut"]["CHATCUT_API_KEY"], "sk-confirm-secret");
+    let updated_bots = crate::bots::store::read_bots(&data).unwrap();
+    assert_eq!(updated_bots.bots[0].skills.len(), 1);
+    assert_eq!(updated_bots.bots[0].skills[0].path, "cut/SKILL.md");
+
+    // Stale base_sha256 must return 409 conflict and leave proposal untouched.
+    let stale_path = proposals_dir.join("prop-stale.json");
+    let mut stale = proposal.clone();
+    stale.id = "prop-stale".into();
+    stale.base_sha256 = "0".repeat(64);
+    fs::write(&stale_path, serde_json::to_vec(&stale).unwrap()).unwrap();
+    let conflict = proposals::confirm_proposal(&data, &json!({ "id": "prop-stale" })).unwrap_err();
+    assert_eq!(conflict.0, 409);
+    assert!(stale_path.exists());
+
+    // Reject removes the proposal cleanly.
+    proposals::reject_proposal(&data, &json!({ "id": "prop-stale" })).unwrap();
+    assert!(!stale_path.exists());
+
+    // Confirming an update proposal with remove_skills removes by skill_id -> (root, path).
+    let cur_sha = read_library_sha(&data).unwrap();
+    let remove_prop = LibraryProposal {
+        version: 1,
+        id: "prop-rm".into(),
+        created_at: "2026-12-20T00:01:00Z".into(),
+        source_host: "claude".into(),
+        summary: "移除绑定并更新名称".into(),
+        base_sha256: cur_sha,
+        skills: vec![LibrarySkill {
+            id: "cut".into(),
+            name: "剪辑技能 v2".into(),
+            description: String::new(),
+            root: skills_root.display().to_string(),
+            path: "cut/SKILL.md".into(),
+        }],
+        mcps: vec![],
+        bot_assignments: vec![ProposalBotAssignment {
+            bot: "video".into(),
+            add_skills: vec![],
+            remove_skills: vec!["cut".into()],
+            add_mcps: vec![],
+            remove_mcps: vec!["chatcut".into()],
+        }],
+    };
+    fs::write(
+        proposals_dir.join("prop-rm.json"),
+        serde_json::to_vec(&remove_prop).unwrap(),
+    )
+    .unwrap();
+    proposals::confirm_proposal(&data, &json!({ "id": "prop-rm" })).unwrap();
+    let after_lib = read_library(&data).unwrap();
+    assert_eq!(after_lib.skills.len(), 1);
+    assert_eq!(after_lib.skills[0].name, "剪辑技能 v2");
+    assert!(!after_lib.bot_mcps.contains_key("video"));
+    let after_bots = crate::bots::store::read_bots(&data).unwrap();
+    assert!(after_bots.bots[0].skills.is_empty());
+}
+
+#[test]
+fn test_stdio_mcp_handshakes_and_warns_on_many_tools() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let script = r#"
+import json, os, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}}), flush=True)
+    elif m == "tools/list":
+        assert os.environ.get("TEST_SECRET") == "top-secret-val"
+        tools = [{"name": f"t{i}"} for i in range(31)]
+        print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":{"tools": tools}}), flush=True)
+"#;
+    let lib = LibraryFile {
+        version: 1,
+        skills: vec![],
+        mcps: vec![LibraryMcp {
+            id: "fake".into(),
+            name: "Fake".into(),
+            description: String::new(),
+            command: python.into(),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            env: BTreeMap::new(),
+            secret_env_keys: vec!["TEST_SECRET".into()],
+            cwd: None,
+            source_host: None,
+        }],
+        bot_mcps: BTreeMap::new(),
+    };
+    save_library(&data, &lib).unwrap();
+    let mut keys = LibraryKeysFile {
+        version: 1,
+        mcps: BTreeMap::new(),
+    };
+    keys.mcps
+        .entry("fake".into())
+        .or_default()
+        .insert("TEST_SECRET".into(), "top-secret-val".into());
+    save_keys(&data, &keys).unwrap();
+
+    let result = test_mcp::test_stdio_mcp(&data, &json!({ "id": "fake" })).unwrap();
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["tool_count"], 31);
+    assert!(result["warning"].is_string());
+    assert!(!result.to_string().contains("top-secret-val"));
+}
+
+#[test]
+fn test_stdio_mcp_redacts_secret_in_error_and_does_not_hang_on_grandchild() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let script = r#"
+import json, os, subprocess, sys
+# Spawn a sleeping grandchild that inherits stdout, then return an error echoing the secret.
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+line = sys.stdin.readline()
+msg = json.loads(line)
+secret = os.environ.get("TEST_SECRET", "")
+print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32000,"message":f"bad token {secret}"}}), flush=True)
+"#;
+    let lib = LibraryFile {
+        version: 1,
+        skills: vec![],
+        mcps: vec![LibraryMcp {
+            id: "leaky".into(),
+            name: "Leaky".into(),
+            description: String::new(),
+            command: python.into(),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            env: BTreeMap::new(),
+            secret_env_keys: vec!["TEST_SECRET".into()],
+            cwd: None,
+            source_host: None,
+        }],
+        bot_mcps: BTreeMap::new(),
+    };
+    save_library(&data, &lib).unwrap();
+    let mut keys = LibraryKeysFile {
+        version: 1,
+        mcps: BTreeMap::new(),
+    };
+    keys.mcps
+        .entry("leaky".into())
+        .or_default()
+        .insert("TEST_SECRET".into(), "super-secret-leak-123".into());
+    save_keys(&data, &keys).unwrap();
+
+    let started = std::time::Instant::now();
+    let result = test_mcp::test_stdio_mcp(&data, &json!({ "id": "leaky" })).unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "test_stdio_mcp must not hang waiting on grandchild stdout"
+    );
+    assert_eq!(result["ok"], false);
+    let err = result["error"].as_str().unwrap_or("");
+    assert!(
+        !err.contains("super-secret-leak-123"),
+        "secret leaked: {err}"
+    );
+    assert!(
+        err.contains("[REDACTED]"),
+        "expected redaction marker: {err}"
+    );
+}
+
+#[test]
+fn confirm_proposal_rejects_v1_bots_without_mutating_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let skills_root = tmp.path().join("skills");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(skills_root.join("cut")).unwrap();
+    fs::write(skills_root.join("cut/SKILL.md"), "# cut").unwrap();
+
+    let v1_bots = json!({
+        "version": 1,
+        "steward_enabled": false,
+        "bots": [{
+            "id": "video",
+            "name": "视频",
+            "description": "剪辑",
+            "provider": "claude",
+            "account": "c1",
+            "model": "opus",
+            "dir": tmp.path().join("video").display().to_string()
+        }]
+    });
+    fs::write(
+        data.join("bots.json"),
+        serde_json::to_vec(&v1_bots).unwrap(),
+    )
+    .unwrap();
+    let proposals_dir = data.join("library-proposals");
+    fs::create_dir_all(&proposals_dir).unwrap();
+    let prop = LibraryProposal {
+        version: 1,
+        id: "prop-v1".into(),
+        created_at: "2026-12-20T00:00:00Z".into(),
+        source_host: "claude".into(),
+        summary: "给 v1 员工加技能".into(),
+        base_sha256: String::new(),
+        skills: vec![LibrarySkill {
+            id: "cut".into(),
+            name: "剪辑".into(),
+            description: String::new(),
+            root: skills_root.display().to_string(),
+            path: "cut/SKILL.md".into(),
+        }],
+        mcps: vec![],
+        bot_assignments: vec![ProposalBotAssignment {
+            bot: "video".into(),
+            add_skills: vec!["cut".into()],
+            remove_skills: vec![],
+            add_mcps: vec![],
+            remove_mcps: vec![],
+        }],
+    };
+    fs::write(
+        proposals_dir.join("prop-v1.json"),
+        serde_json::to_vec(&prop).unwrap(),
+    )
+    .unwrap();
+    let err = proposals::confirm_proposal(&data, &json!({ "id": "prop-v1" })).unwrap_err();
+    assert_eq!(err.0, 400);
+    // library.json must NOT have been created on failure.
+    assert!(!data.join("library.json").exists());
+    assert!(proposals_dir.join("prop-v1.json").exists());
+}
+
+#[test]
+fn self_invocation_and_id_rules_match_across_platforms() {
+    assert!(command_self_invokes(r"C:\tools\agentnave.exe", &[]));
+    assert!(command_self_invokes(
+        r"C:\Program Files\AgentNave\agentnave.exe",
+        &[]
+    ));
+    assert!(command_self_invokes(
+        "/Applications/My Tools/agentnave-mcp",
+        &[]
+    ));
+    assert!(command_self_invokes(
+        "uv",
+        &["run".into(), "/usr/local/bin/agentnave-mcp".into()]
+    ));
+    assert!(command_self_invokes("uv run", &["agentnave".into()]));
+    assert!(!valid_id("Upper"));
+    assert!(!valid_id("_leading"));
+    assert!(!valid_id("-leading"));
+    assert!(valid_id("chatcut-1_a"));
+}

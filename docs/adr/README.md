@@ -144,15 +144,16 @@
 | 0150 | [记录每次选位并在「打分」页可视化；候选按托盘查到的额度过滤](0150-seat-pick-records-and-quota-aware-candidates.md) | 部分修订 | 0155 |
 | 0151 | [将确定性编排规则下沉至后端并精简规则块与 Skill](0151-offload-deterministic-orchestration-rules-to-backend.md) | 部分修订 | 0155 |
 | 0152 | [通用记忆由 AgentNave 管理，固定页面按大小渐进披露；关于用户的事实只收用户本人的话，做梦只写通用记忆](0152-shared-memory-and-dreaming.md) | 部分修订 | 0153、0154 |
-| 0153 | [专业员工跨模型保留经验，宿主负责对话](0153-specialist-identity-and-execution.md) | 部分修订 | 0154、0158、0159、0160 |
+| 0153 | [专业员工跨模型保留经验，宿主负责对话](0153-specialist-identity-and-execution.md) | 部分修订 | 0154、0158、0159、0160、0162 |
 | 0154 | [消息级真增量做梦、自然记忆写法、统一一层分层与托盘透明审计](0154-incremental-auditable-dreaming.md) | 已接受 | — |
 | 0155 | [决策模型前置为全局「谁来挑工位」，两张工位表合成一张，升级时工位按新用户重来](0155-decision-model-in-front-and-one-seat-catalog.md) | 部分修订 | 0158、0160 |
 | 0156 | [PR CI 只在 Linux 上跑，macOS 与 Windows 改为本机定向验证](0156-pr-ci-linux-only-local-platform-checks.md) | 已接受 | — |
 | 0157 | [main 上的 macOS 检查改用维护者 Mac 上的自托管 runner](0157-self-hosted-macos-runner-for-main-checks.md) | 已接受 | — |
 | 0158 | [工位按方向与难度选，专业员工可关闭主动匹配](0158-direction-orthogonal-seat-picking-and-specialist-switch.md) | 部分修订 | 0159 |
-| 0159 | [专业员工只用自己的固定工位，与普通工位互不相通](0159-specialists-run-on-their-own-seat.md) | 已接受 | — |
+| 0159 | [专业员工只用自己的固定工位，与普通工位互不相通](0159-specialists-run-on-their-own-seat.md) | 已接受 | 0162 |
 | 0160 | [按任务授权的三级蜂群核心](0160-task-scoped-three-tier-swarm.md) | 部分修订 | 0161 |
 | 0161 | [T3 子 Boss 统一选位与专业员工叶子化，及路由 Skill 渐进披露](0161-t3-sub-boss-specialist-and-routing-skill.md) | 已接受 | — |
+| 0162 | [专业员工 Skill 与本地 MCP 共享库](0162-specialist-skill-and-mcp-library.md) | 已接受 | — |
 
 ## 已取代或撤销
 

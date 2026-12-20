@@ -15,6 +15,7 @@ from agentnave.mcp_history import (
     read_conversation,
 )
 from agentnave.mcp_isolated import isolated_dirs
+from agentnave.mcp_library import specialist_library
 from agentnave.mcp_prompts import answer_prompt
 from agentnave.mcp_recommend import recommend_seat
 from agentnave.mcp_rounds import (
@@ -77,6 +78,7 @@ __all__ = [
     "clear_provider_cooldown",
     "handover",
     "isolated_dirs",
+    "specialist_library",
     "list_all",
     "list_members",
     "read_conversation",
@@ -237,6 +239,13 @@ mcp.tool(
         read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False
     ),
 )(isolated_dirs)
+
+mcp.tool(
+    title="List or propose specialist skills and local MCPs",
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+    ),
+)(specialist_library)
 
 mcp.tool(
     title="Queue, steer, reply to worker ask, or cancel queue on a running task",

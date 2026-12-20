@@ -356,7 +356,7 @@ pub(crate) fn read_rooms(root: &Path) -> Result<BotRoomsFile, StoreError> {
         .map_err(|err| StoreError::conflict(format!("{ROOMS_FILE} 损坏：{err}")))
 }
 
-pub(super) fn save_bots_doc(root: &Path, doc: &BotsFile) -> Result<(), StoreError> {
+pub(crate) fn save_bots_doc(root: &Path, doc: &BotsFile) -> Result<(), StoreError> {
     let value = serde_json::to_value(doc)
         .map_err(|err| StoreError::internal(format!("序列化 {BOTS_FILE} 失败：{err}")))?;
     let raw = serde_json::to_string_pretty(&value)
@@ -970,11 +970,27 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         })
         .collect();
     let legacy_clean_permissions = crate::memory::clean::legacy_permission_warnings(root, home);
+    let library = crate::library::read_library(root).unwrap_or(crate::library::LibraryFile {
+        version: 1,
+        skills: Vec::new(),
+        mcps: Vec::new(),
+        bot_mcps: Default::default(),
+    });
     let bots: Vec<Value> = bots_list
         .iter()
-        .map(|bot| bot_view(bot, &bots_root))
+        .map(|bot| {
+            let mut view = bot_view(bot, &bots_root);
+            if let Some(object) = view.as_object_mut() {
+                object.insert(
+                    "bot_mcps".into(),
+                    json!(library.bot_mcps.get(&bot.id).cloned().unwrap_or_default()),
+                );
+            }
+            view
+        })
         .collect();
     let history = room_conversations(root);
+    let pending_proposals_count = crate::library::pending_proposals(root).len();
     let of = |id: &str| history.iter().find(|(room, _)| room == id).map(|(_, h)| h);
     let rooms: Vec<Value> = rooms_list
         .iter()
@@ -1001,6 +1017,8 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         "models_by_provider": models_by_provider,
         "bots": bots,
         "rooms": rooms,
+        "bot_mcps": library.bot_mcps,
+        "pending_proposals_count": pending_proposals_count,
     })
 }
 
@@ -1557,6 +1575,11 @@ pub(crate) fn delete_bot(
     let removed = file.bots.remove(pos);
     team::forget(&mut file.bots, id);
     save_bots_doc(root, &file)?;
+    if let Ok(mut library) = crate::library::read_library(root)
+        && library.bot_mcps.remove(id).is_some()
+    {
+        crate::library::save_library(root, &library).map_err(StoreError::conflict)?;
+    }
 
     // A legacy `dir` lies outside the specialist root and is never deleted.
     let bots_root = file.bots_root(home);

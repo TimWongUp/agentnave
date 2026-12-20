@@ -728,6 +728,28 @@ fn app_file_samples_agree_with_the_server() {
             "decision-model" => crate::decision_model::validate,
             // An older App's file: this one only copies its decision model once (ADR-0155).
             "decision-seats" => continue,
+            "library" => |document| {
+                if document.get("base_sha256").is_some() {
+                    let proposal: crate::library::LibraryProposal =
+                        serde_json::from_value(document.clone())
+                            .map_err(|error| error.to_string())?;
+                    crate::library::validate_proposal(&proposal)
+                } else if document
+                    .get("mcps")
+                    .and_then(Value::as_object)
+                    .is_some_and(|mcps| mcps.values().all(Value::is_object))
+                {
+                    let keys: crate::library::LibraryKeysFile =
+                        serde_json::from_value(document.clone())
+                            .map_err(|error| error.to_string())?;
+                    crate::library::validate_keys(&keys)
+                } else {
+                    let file: crate::library::LibraryFile =
+                        serde_json::from_value(document.clone())
+                            .map_err(|error| error.to_string())?;
+                    crate::library::validate_library(&file)
+                }
+            },
             "t3-seats" => crate::t3_seats::validate,
             "settings" => |document| crate::settings::validate(document).map(drop),
             "accounts" => crate::accounts::validate,

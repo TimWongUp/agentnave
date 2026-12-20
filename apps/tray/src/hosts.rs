@@ -816,3 +816,69 @@ pub(super) fn backup_bytes(
     }
     Ok(())
 }
+
+pub(crate) struct DefaultHostServers {
+    pub host_id: String,
+    pub label: String,
+    pub servers: Vec<(String, Value)>,
+}
+
+/// Read-only scan of all MCP servers configured in the user's default CLI configs.
+/// Never spawns CLI processes or writes any file.
+pub(crate) fn read_default_host_mcps(home: &Path, data_root: &Path) -> Vec<DefaultHostServers> {
+    let env = if dirs::home_dir().as_deref() == Some(home) {
+        std::env::vars().collect()
+    } else {
+        BTreeMap::new()
+    };
+    let context = Context {
+        home: home.to_path_buf(),
+        app: data_root.to_path_buf(),
+        data: data_root.to_path_buf(),
+        project: PathBuf::new(),
+        env,
+        search: Vec::new(),
+        applications: Vec::new(),
+    };
+    let loaded = roots::load(&context);
+    let hosts = Hosts {
+        uninstalling: false,
+        context,
+        settings: loaded.unwrap_or_else(|_| json!({})),
+        settings_error: None,
+        shell: None,
+        tools: Arc::default(),
+        actions: HashMap::new(),
+        failures: HashMap::new(),
+        failed: HashMap::new(),
+        manual_roots: HashSet::new(),
+        codex_homes: Vec::new(),
+        t3_antigravity_homes: Vec::new(),
+        detected_at: String::new(),
+        cached: Value::Null,
+        processes: Mutex::default(),
+    };
+    let mut out = Vec::new();
+    for host in hosts.registry() {
+        if !IDS.contains(&host.id) {
+            continue;
+        }
+        if safe_path(&host.config, home).is_err() {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&host.config) else {
+            continue;
+        };
+        let Ok(servers) = Document::list_all_servers(&raw, host.format, host.key) else {
+            continue;
+        };
+        if !servers.is_empty() {
+            out.push(DefaultHostServers {
+                host_id: host.id.to_owned(),
+                label: host.label.to_owned(),
+                servers,
+            });
+        }
+    }
+    out
+}

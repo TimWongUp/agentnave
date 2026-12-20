@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from mcp import Client
+
+from agentnave import mcp_runtime
+from agentnave.bots import build_bot_context
+from agentnave.library import (
+    LibraryConfigError,
+    LibraryFile,
+    LibraryKeysFile,
+    LibraryProposal,
+    create_proposal,
+    library_snapshot_for_agent,
+)
+from agentnave.mcp_server import mcp
+from agentnave.models import Host
+
+FIXTURES = Path(__file__).parent / "fixtures" / "app-files" / "library"
+
+
+@pytest.mark.parametrize("name", ["valid-library.json", "valid-empty-library.json"])
+def test_valid_library_fixtures(name: str) -> None:
+    assert LibraryFile.model_validate_json((FIXTURES / name).read_text())
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "invalid-duplicate-skill-path.json",
+        "invalid-reserved-mcp.json",
+        "invalid-self-mcp.json",
+        "invalid-self-mcp-args.json",
+        "invalid-secret-overlap.json",
+        "invalid-unknown-bot-mcp-map.json",
+    ],
+)
+def test_invalid_library_fixtures(name: str) -> None:
+    with pytest.raises(ValueError):
+        LibraryFile.model_validate_json((FIXTURES / name).read_text())
+
+
+def test_proposal_structural_uniqueness_and_empty_assignment() -> None:
+    base: dict[str, Any] = {
+        "version": 1,
+        "id": "prop-0123456789abcdef",
+        "created_at": "2026-12-20T00:00:00Z",
+        "source_host": "codex",
+        "summary": "change",
+        "base_sha256": "",
+        "skills": [],
+        "mcps": [],
+        "bot_assignments": [],
+    }
+    with pytest.raises(ValueError):
+        LibraryProposal.model_validate({**base, "bot_assignments": [{"bot": "alpha"}]})
+
+
+def test_keys_and_proposal_fixtures() -> None:
+    assert LibraryKeysFile.model_validate_json((FIXTURES / "valid-library-keys.json").read_text())
+    assert LibraryProposal.model_validate_json((FIXTURES / "valid-proposal.json").read_text())
+    with pytest.raises(ValueError):
+        LibraryProposal.model_validate_json((FIXTURES / "invalid-empty-proposal.json").read_text())
+
+
+def test_snapshot_never_contains_secret(tmp_path: Path) -> None:
+    (tmp_path / "library.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "skills": [],
+                "mcps": [
+                    {"id": "mcp", "name": "MCP", "command": "node", "secret_env_keys": ["TOKEN"]}
+                ],
+                "bot_mcps": {},
+            }
+        )
+    )
+    (tmp_path / "library-keys.json").write_text(
+        json.dumps({"version": 1, "mcps": {"mcp": {"TOKEN": "super-secret"}}})
+    )
+    snapshot = library_snapshot_for_agent(tmp_path)
+    assert "super-secret" not in json.dumps(snapshot)
+    assert snapshot["mcps"][0]["configured_secret_keys"] == ["TOKEN"]
+
+
+def test_atomic_proposal_and_base_hash(tmp_path: Path) -> None:
+    raw = b'{"version":1,"skills":[],"mcps":[],"bot_mcps":{}}\n'
+    (tmp_path / "library.json").write_bytes(raw)
+    receipt = create_proposal(
+        tmp_path,
+        source_host="codex",
+        summary="Add a local MCP",
+        mcps=[{"id": "mcp", "name": "MCP", "command": "node"}],
+    )
+    path = tmp_path / "library-proposals" / f"{receipt['id']}.json"
+    assert path.is_file()
+    assert json.loads(path.read_text())["base_sha256"]
+    assert not list((tmp_path / "library-proposals").glob("*.tmp"))
+
+
+def test_config_error_does_not_echo_secret(tmp_path: Path) -> None:
+    secret = "top-secret-value"
+    (tmp_path / "library-keys.json").write_text(
+        json.dumps({"version": 1, "mcps": {"mcp": {"TOKEN": secret, "BAD": "\u0000"}}})
+    )
+    with pytest.raises(LibraryConfigError) as error:
+        from agentnave.library import load_library_keys
+
+        load_library_keys(tmp_path)
+    assert secret not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_specialist_library_mcp_list_and_propose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(mcp_runtime, "HOST", Host())
+    async with Client(mcp) as client:
+        listed = await client.call_tool("specialist_library", {"action": "list"})
+        assert listed.structured_content.get("skills", []) == []
+        proposed = await client.call_tool(
+            "specialist_library",
+            {
+                "action": "propose",
+                "summary": "Add MCP",
+                "mcps": [{"id": "mcp", "name": "MCP", "command": "node"}],
+            },
+        )
+        assert proposed.structured_content["status"] == "pending_confirmation"
+
+
+def test_skill_frontmatter_summary_is_concise(tmp_path: Path) -> None:
+    skill = tmp_path / "SKILL.md"
+    skill.write_text("---\nname: Demo\ndescription: Short summary\n---\nSECRET BODY\n")
+    from agentnave.bots import BotConfig, ResolvedBotSkill
+
+    bot = BotConfig(id="demo", description="Demo")
+    context = build_bot_context(
+        bot,
+        resolved_skills=[ResolvedBotSkill(str(tmp_path), "SKILL.md", str(skill), str(tmp_path))],
+    )
+    assert "Demo: Short summary" in context
+    assert "SECRET BODY" not in context
+
+
+def test_self_invocation_rejects_paths_with_spaces() -> None:
+    from pydantic import ValidationError
+
+    from agentnave.library import LibraryMcp
+
+    for cmd, args in [
+        (r"C:\Program Files\AgentNave\agentnave.exe", []),
+        ("/Applications/My Tools/agentnave-mcp", []),
+        ("uv", ["run", "/usr/local/bin/agentnave-mcp"]),
+        ("uv run", ["agentnave"]),
+    ]:
+        with pytest.raises(ValidationError):
+            LibraryMcp(id="bad", name="Bad", command=cmd, args=args)

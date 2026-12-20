@@ -97,6 +97,7 @@ fn routes_serve_views_and_reject_everything_else() {
         "/settings/voice-settings.js",
         "/settings/about-settings.js",
         "/settings/settings.css",
+        "/settings/bots-library.js",
         "/settings/bots-settings.js",
         "/settings/bots-settings.css",
         "/chat/",
