@@ -453,6 +453,77 @@ fn untitled_dispatches_fall_back_to_first_prompt_line_before_project_name() {
     assert_eq!(body_empty["groups"][0]["display_title"], "proj");
 }
 
+/// The service names an untitled dispatch by the cut first line of its prompt; a later dispatch's
+/// own title names the chat better, and without one the cut shows as a cut.
+#[test]
+fn a_title_cut_from_the_prompt_does_not_name_the_chat() {
+    use serde_json::{Value, json};
+
+    let snapshot = |id: &str, title: &str, prompt: &str, time: &str| {
+        let mut s = origin_snapshot(
+            id,
+            "task",
+            json!({"created": time, "tasks": [{"prompt": prompt, "cwd": "/work/proj", "time": time}]}),
+        );
+        s.item.title = title.to_owned();
+        s
+    };
+    let places = super::Places {
+        dirs: &[],
+        origins: &Default::default(),
+        projects: &Default::default(),
+        links: &[],
+        manual_projects: &[],
+        sidebar: &Default::default(),
+        titles: &Default::default(),
+        renamed: &Default::default(),
+    };
+    let shown = |snapshots: Vec<crate::data::snapshot::Snapshot>| {
+        let res = super::respond(
+            "/app/chats",
+            snapshots,
+            true,
+            8,
+            &Default::default(),
+            &Default::default(),
+            &places,
+        );
+        let body: Value = serde_json::from_slice(&res.body).unwrap();
+        body["groups"][0]["display_title"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let prompt = "你是国内热点采集员，只取数不写正式稿。业务窗（北京时间）：今天\n第二行";
+    let cut = "你是国内热点采集员，只取数不写正式稿。业务窗（北";
+    let first = || snapshot("c1", cut, prompt, "2026-12-18T00:00:00Z");
+    let named = snapshot("c2", "早间速递采集", "采集", "2026-12-18T00:00:01Z");
+    assert_eq!(shown(vec![first(), named]), "早间速递采集");
+    assert_eq!(
+        shown(vec![first()]),
+        "你是国内热点采集员，只取数不写正式稿。业务窗（北京时间）：今天"
+    );
+    // A short name the boss chose stays, even when the prompt opens with the same words.
+    let chosen = snapshot("c3", "修复登录", "修复登录页的跳转", "2026-12-18T00:00:00Z");
+    assert_eq!(shown(vec![chosen]), "修复登录");
+    let title = "Review the release notes";
+    let chosen = snapshot(
+        "c4",
+        title,
+        "Review the release notes for v1.22 and list every breaking change",
+        "2026-12-18T00:00:00Z",
+    );
+    assert_eq!(shown(vec![chosen]), title);
+    // The cut falls on a space, which the service trims.
+    let spaced = snapshot(
+        "c5",
+        "Read docs/context/architecture.md and report on",
+        "Read docs/context/architecture.md and report on each page",
+        "2026-12-18T00:00:00Z",
+    );
+    assert!(shown(vec![spaced]).ends_with("each page"));
+}
+
 #[test]
 fn chat_list_includes_earliest_created_and_falls_back_to_updated() {
     use serde_json::{Value, json};

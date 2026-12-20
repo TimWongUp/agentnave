@@ -183,6 +183,15 @@
     const d = new Date(at(iso));
     return `${d.getMonth() + 1}/${d.getDate()}`;
   }
+  // The same in a few characters, for a list's right edge: 5m, 3h, 2d.
+  function shortAge(iso) {
+    if (!at(iso)) return "";
+    const s = Math.max(0, (Date.now() - at(iso)) / 1000);
+    if (s < 60) return L("刚刚", "now");
+    if (s < 3600) return `${Math.floor(s / 60)}m`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h`;
+    return `${Math.floor(s / 86400)}d`;
+  }
   // Formatters are built once per interface language; a language switch picks another one.
   const formatters = new Map();
   const formatter = (kind, options) => {
@@ -1122,5 +1131,5 @@
   };
   const roleTag = (key) => h(`span.role-tag.${ROLES[key].required ? "is-required" : "is-optional"}`, {},
     ROLES[key].required ? L("必选", "Required") : L("可选", "Optional"));
-  window.AN = { h, $, L, ROLES, roleTag, setLanguage, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, deskState, avatar, colorClass, at, relTime, clock, fullTime, dayLabel, setText, setAttr, setClass, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, fullModelNames, setFullModelNames };
+  window.AN = { h, $, L, ROLES, roleTag, setLanguage, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, deskState, avatar, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, fullModelNames, setFullModelNames };
 }

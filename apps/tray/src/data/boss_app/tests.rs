@@ -821,6 +821,33 @@ fn workspaces_are_titled_by_their_clis_names_for_the_chats() {
     assert_eq!(titles.len(), 2);
 }
 
+/// Codex moves an archived chat's rollout away, but its index still names the chat.
+#[test]
+fn a_codex_chat_keeps_its_name_after_its_rollout_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let codex = dir.path().join("codex");
+    let connection = connection();
+    write(
+        &codex.join("session_index.jsonl"),
+        &format!("{{\"id\":\"{CODEX_SESSION}\",\"thread_name\":\"Codex chat\"}}\n"),
+    );
+    let gone = codex.join(format!(
+        "sessions/2026/11/19/rollout-2026-11-19T01-00-00-{CODEX_SESSION}.jsonl"
+    ));
+    connection
+        .execute(
+            "INSERT INTO workspaces VALUES ('s-codex', ?1, 'codex', ?2)",
+            rusqlite::params![boss_key("codex", CODEX_SESSION), gone.display().to_string()],
+        )
+        .unwrap();
+    let titles = BossApps::new().titles(&connection, || Homes {
+        codex: vec![codex],
+        ..Homes::default()
+    });
+    assert_eq!(titles.len(), 1);
+    assert_eq!(titles[0].1.text, "Codex chat");
+}
+
 /// A terminal's Claude chat is found by the ID the terminal chose, in whichever project folder
 /// Claude filed it; a Codex chat is found only when exactly one rollout in the terminal's folder
 /// began after it started.

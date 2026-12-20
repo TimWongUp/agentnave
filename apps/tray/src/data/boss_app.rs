@@ -213,10 +213,17 @@ impl BossApps {
                 if boss.host == "antigravity" {
                     return None;
                 }
-                let file = transcript(boss, &found)?;
                 let title = match boss.host.as_str() {
-                    "claude" => title::claude(file),
-                    _ => title::codex(&homes.codex, &rollout_id(file)?),
+                    "claude" => title::claude(transcript(boss, &found)?),
+                    // Codex's index still names a chat whose rollout was archived or deleted, and
+                    // the saved path carries its ID.
+                    _ => {
+                        let file = boss
+                            .file
+                            .as_ref()
+                            .or_else(|| found.transcripts.get(&boss.key))?;
+                        title::codex(&homes.codex, &rollout_id(file)?)
+                    }
                 }?;
                 Some((boss.workspace.clone(), title))
             })

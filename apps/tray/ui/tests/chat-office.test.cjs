@@ -1233,7 +1233,7 @@ test("sidebar ignores legacy groupBy storage, renders empty manual projects, rev
       h, $: id => els.get(id) || makeNode(id), L: zh => zh,
       load: async () => ({}), href: p => p, GROUP: { idle: ["空闲", "idle"] },
       pick: (_map, key) => ["空闲", key || "idle"], urgent: s => s === "running",
-      avatar: () => makeNode("span"), colorClass: () => "c0", relTime: () => "刚刚",
+      avatar: () => makeNode("span"), colorClass: () => "c0", shortAge: iso => (iso ? "2h" : ""), relTime: () => "刚刚",
       clock: () => "", fullTime: () => "", dayLabel: () => "",
       setText: (el, v) => { el.textContent = v == null ? "" : String(v); },
       setAttr: (el, k, v) => el.setAttribute(k, v),
@@ -1324,7 +1324,7 @@ test("sidebar ignores legacy groupBy storage, renders empty manual projects, rev
   assert.deepEqual(rowMenus, [["g-codex", 24, 48]]);
   assert.equal(menuEvents.length, 3);
 
-  // Pending handover items stay visible even when :handover is folded, and folded headers show status dots.
+  // Folding any section folds all of it; its header keeps the status dot and marks the open agent.
   storage.set("agentnave.office.fold.project::handover", "1");
   storage.set("agentnave.office.fold.project:/w/p0", "1");
   context.state.folded.set("project:/w/p0", true);
@@ -1334,7 +1334,13 @@ test("sidebar ignores legacy groupBy storage, renders empty manual projects, rev
     { ...agent("g-p0-bad", "/w/p0", "2026-11-11T01:00:00Z"), status: "failed" },
   ];
   context.renderList();
-  assert.equal(context.state.items.get("g-handover").el.attributes["data-folded"], undefined);
+  assert.equal(context.state.items.get("g-handover").el.attributes["data-folded"], "true");
+  context.state.selected = "g-p0";
+  context.renderList();
+  assert.equal(context.state.items.get("g-p0").el.attributes["data-folded"], "true");
+  assert.equal(context.state.heads.get("project:/w/p0").el.classList.contains("holds-on"), true);
+  assert.equal(context.state.heads.get("project:/w/app").el.classList.contains("holds-on"), false);
+  context.state.selected = null;
   assert.equal(context.state.heads.get("project::handover").dot.hidden, false);
   assert.equal(context.state.heads.get("project::handover").dot.attributes["data-tone"], "review");
   assert.equal(context.state.heads.get("project::handover").dot.attributes.title, "待审核/待接手");
@@ -1342,6 +1348,34 @@ test("sidebar ignores legacy groupBy storage, renders empty manual projects, rev
   assert.equal(context.state.heads.get("project:/w/p0").dot.attributes["data-tone"], "bad");
   assert.equal(context.state.heads.get("project:/w/p0").dot.attributes.title, "有失败");
 
+  // What "show more" opened can be put away again, for entries and for projects.
+  const texts = () => list.children.filter(n => n.tag.startsWith("button.gl-more")).map(n => n.textContent);
+  const press = text => list.children.find(n => n.textContent === text).listeners.click[0]();
+  const shownRows = () => list.children.filter(n => n.tag === "a.gi" && n.attributes["data-folded"] == null).length;
+  context.state.groupsData = Array.from({ length: 7 }, (_, i) => agent(`m${i}`, "/w/app", `2026-11-1${i}T00:00:00Z`));
+  context.state.projects = [];
+  context.renderList();
+  assert.deepEqual([texts(), shownRows()], [["再显示 2 条"], 5]);
+  press("再显示 2 条");
+  assert.deepEqual([texts(), shownRows()], [["收起"], 7]);
+  press("收起");
+  assert.deepEqual([texts(), shownRows()], [["再显示 2 条"], 5]);
+  // A row says when it last ran, unless it is running.
+  assert.deepEqual([context.state.items.get("m6").time.textContent, context.state.items.get("m6").time.hidden], ["2h", false]);
+  context.state.groupsData[6].live = true;
+  context.renderList();
+  assert.equal(context.state.items.get("m6").time.hidden, true);
+  context.state.groupsData = Array.from({ length: 12 }, (_, i) => agent(`q${i}`, `/w/q${i}`, "2026-11-10T00:00:00Z"));
+  context.renderList();
+  press("再显示 2 个项目");
+  assert.equal(list.children.filter(n => n.tag === "button.gl-grp").length, 12);
+  press("收起项目");
+  assert.equal(list.children.filter(n => n.tag === "button.gl-grp").length, 10);
+
+  context.state.groupsData = groups;
+  context.state.projects = [{ key: "/w/deep", label: "deep", path: "/w/deep", added_at: Date.parse("2026-10-01T00:00:00Z") }];
+  context.state.folded.set("project:/w/deep", true);
+  context.renderList();
   context.revealProject("/w/deep");
   assert.equal(storage.has("agentnave.office.fold.project:/w/deep"), false);
   assert.equal(context.state.heads.get("project:/w/deep").el.classList.contains("flash"), true);
