@@ -430,6 +430,16 @@ struct Placements {
 }
 
 impl Placements {
+    /// A window opened without a saved placement may be maximized before its size is noted, so
+    /// the size it opens at is the one to go back to.
+    fn opened(saved: Option<Placement>, size: (f64, f64)) -> Self {
+        Self {
+            settled: saved.or_else(|| Some(Placement::after(None, size, false))),
+            moving: None,
+            written: saved,
+        }
+    }
+
     fn note(&mut self, size: (f64, f64), maximized: bool, now: Instant) {
         // The last frame of a zoom may still say unmaximized, so the same size seen again only
         // corrects that: the frame must not settle as an ordinary size first.
@@ -550,13 +560,6 @@ fn build_main(app: &AppHandle, label: &str, target: Url, show: bool) {
     // As it was last left, within the screen; else large enough to show the boss office
     // and a first row of desks, with a margin to the screen's edges.
     let saved = saved_placement(app);
-    if let (Some(placement), Some(tray)) = (saved, app.try_state::<crate::Tray>()) {
-        *tray.windows.placements.lock().unwrap() = Placements {
-            settled: Some(placement),
-            written: Some(placement),
-            moving: None,
-        };
-    }
     let room = if saved.is_some() { 1.0 } else { 0.95 };
     let (width, height) = saved.map_or(MAIN_SIZE, |last| (last.width, last.height));
     let maximized = saved.is_some_and(|last| last.maximized);
@@ -572,12 +575,16 @@ fn build_main(app: &AppHandle, label: &str, target: Url, show: bool) {
             (area.width * room, area.height * room)
         })
         .unwrap_or(MAIN_SIZE);
+    let (width, height) = (
+        width.min(max_width).max(MAIN_MIN.0),
+        height.min(max_height).max(MAIN_MIN.1),
+    );
+    if let Some(tray) = app.try_state::<crate::Tray>() {
+        *tray.windows.placements.lock().unwrap() = Placements::opened(saved, (width, height));
+    }
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::CustomProtocol(target))
         .title(crate::APP_NAME)
-        .inner_size(
-            width.min(max_width).max(MAIN_MIN.0),
-            height.min(max_height).max(MAIN_MIN.1),
-        )
+        .inner_size(width, height)
         .min_inner_size(MAIN_MIN.0, MAIN_MIN.1)
         .maximized(maximized)
         .visible(show);
@@ -777,6 +784,24 @@ mod tests {
         // The earlier format missed sizes, so it does not decide how the window opens.
         assert_eq!(Placement::parse(r#"{"height":894.0,"width":756.0}"#), None);
         assert_eq!(Placement::parse("{"), None);
+    }
+
+    #[test]
+    fn maximizing_a_window_just_opened_keeps_the_size_it_opened_at() {
+        let start = Instant::now();
+        let mut placements = Placements::opened(None, (1440.0, 900.0));
+        placements.note((2560.0, 1400.0), true, start);
+        placements.settle(start + SETTLE, SETTLE);
+        let left = Placement {
+            width: 1440.0,
+            height: 900.0,
+            maximized: true,
+        };
+        assert_eq!(placements.settled, Some(left));
+        // Nothing is on disk yet; a saved placement is, and opening it again changes nothing.
+        assert_eq!(placements.written, None);
+        let again = Placements::opened(Some(left), (1440.0, 900.0));
+        assert_eq!((again.settled, again.written), (Some(left), Some(left)));
     }
 
     #[test]
