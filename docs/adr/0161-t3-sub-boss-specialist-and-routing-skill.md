@@ -28,7 +28,7 @@ ADR-0160 落地了非 T3 宿主的按任务三层蜂群核心，但存在三处�
 ### 2. T3 混合蜂群边界与生命周期
 
 - **统一 `recommend_seat`**：不新增 bot-only 推荐工具。T3 主线程可在 `T3RecommendTask` 显式传 `swarm_role="sub_boss"` 为普通非生图 T3 工位签发组长简报附言（禁止与 `bot`、评审槽位、生图工位或 `remote=true` 组合）。
-- **T3 派生子线程准入**：仅当当前连接处于有效 T3 编排模式时，放行统一 `recommend_seat`（受 `auto_specialists` 控制，服务端硬拒 `swarm_role="sub_boss"`、评审槽位、生图工位与 `remote=true`）、`start_bot` 以及针对本工作区活跃专业员工的 `send_to_agent(mode="reply"|"cancel_queue")`。普通执行者与子 Boss 的约束沿用 T3 简报附言与 T3 原生提示约定，不引入额外主线程登记调用，也不要求同步修改 T3 Code。
+- **T3 派生子线程准入**：仅当当前连接处于有效 T3 编排模式时，放行统一 `recommend_seat`（受 `auto_specialists` 控制，服务端硬拒 `swarm_role="sub_boss"`、评审槽位、生图工位与 `remote=true`）、`start_bot` 以及针对本工作区活跃专业员工的 `send_to_agent(mode="reply"|"cancel_queue")`。服务端在入口强制将 T3 子线程带 `manager_session_id` 的调用绑定到当前进程环境变量 `T3CODE_THREAD_ID`（缺失权威 `T3CODE_THREAD_ID` 时宁拒勿放），防止子线程伪造父线程或其他工作区的 `manager_session_id` 越权挂载、转发或操控他人专业员工。普通执行者与子 Boss 的约束沿用 T3 简报附言与 T3 原生提示约定，不引入额外主线程登记调用，也不要求同步修改 T3 Code。
 - **生命周期与状态真源**：T3 子线程通过 `start_bot` 启动的专业员工归属于该子线程 MCP 服务进程；第一版要求子 Boss 在结束当前 turn 前通过 `wait` / `answer_prompt` / `cancel` 收齐全部专业员工（回执 `next` 显式提醒）；当子 Boss 被取消或进程异常退出时，服务 `_lifespan` 清理路径同步终止其名下活跃专业员工，不留孤儿。T3 与 AGN 各自维持独立任务树，不互写父子 ID。
 
 ### 3. AGN 原生子 Boss 复用统一专业员工合同

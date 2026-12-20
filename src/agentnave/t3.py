@@ -124,6 +124,13 @@ def reset_t3_mode_cache() -> None:
     _cached_mode = None
 
 
+def t3_child_session_id(env: Mapping[str, str] | None = None) -> str | None:
+    """Authoritative T3 delegated child thread ID from the server process environment."""
+    source = os.environ if env is None else env
+    thread_id = source.get("T3CODE_THREAD_ID", "").strip()
+    return thread_id if thread_id.startswith(DELEGATED_THREAD_PREFIX) else None
+
+
 def t3_child_refusal(tool_name: str) -> str:
     """Error text when a T3 Code delegated child thread calls a disabled orchestration tool."""
     return (

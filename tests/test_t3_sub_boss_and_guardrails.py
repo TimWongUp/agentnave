@@ -384,6 +384,16 @@ async def test_t3_main_sub_boss_and_child_unified_recommend_seat(
             res = await client.call_tool("recommend_seat", {"tasks": [bad_item]})
             assert res.is_error and expected in str(res.content), (bad_item, res.content)
 
+        # Missing seat under picker=boss in a T3 child must not suggest review slots or image seats.
+        missing_seat = await client.call_tool(
+            "recommend_seat",
+            {"tasks": [{"task": "missing seat", "access": "write"}]},
+        )
+        assert missing_seat.is_error
+        missing_msg = str(missing_seat.content)
+        assert "image-generator" not in missing_msg
+        assert "review slots" not in missing_msg
+
 
 async def test_t3_child_auto_specialists_switch_controls_auto_not_explicit_bot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -721,3 +731,116 @@ async def test_agn_sub_boss_dispatches_specialist_leaf_under_low_concurrency(
         assert upd["status"] == "succeeded", upd
         assert "specialist-leaf-done:analyze-task" in upd["output"]
         assert "analyst" in upd["output"]
+
+
+async def test_t3_child_workspace_pinned_blocks_spoofed_manager_session_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A T3 delegated child cannot spoof another workspace's manager_session_id (ADR-0161)."""
+    _install_leaf_fake_claude(tmp_path, monkeypatch)
+    work = _write_t3_env(tmp_path, monkeypatch, enabled=True, picker="boss", auto_specialists=True)
+
+    # 1. Parent T3 main thread runs a specialist under workspace "t3-main-parent".
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-parent")
+    t3.reset_t3_mode_cache()
+    async with Client(mcp) as client:
+        parent_run = _payload(
+            (
+                await client.call_tool(
+                    "start_bot",
+                    {
+                        "bot": "analyst",
+                        "prompt": "parent-secret",
+                        "cwd": str(work),
+                        "manager_session_id": "t3-main-parent",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        parent_upd = parent_run["wait"]["updates"][0]
+        assert parent_upd["status"] == "succeeded"
+        parent_msg_id = parent_upd["message_id"]
+        parent_sess_id = parent_upd["session_id"]
+        parent_inv_id = parent_run["invocation_id"]
+        parent_conv_id = parent_run["conversation_id"]
+
+    # 2. T3 child thread attempts to spoof manager_session_id="t3-main-parent".
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:child-iso")
+    t3.reset_t3_mode_cache()
+    async with Client(mcp) as client:
+        # Cannot forward parent's message even when passing parent's manager_session_id.
+        spoof_fwd = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "analyst",
+                "prompt": "steal",
+                "cwd": str(work),
+                "forward": [parent_msg_id],
+                "manager_session_id": "t3-main-parent",
+                "wait": True,
+            },
+        )
+        assert spoof_fwd.is_error
+
+        # Cannot resume parent's specialist session even when passing parent's manager_session_id.
+        spoof_resume = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "analyst",
+                "prompt": "hijack",
+                "cwd": str(work),
+                "session_id": parent_sess_id,
+                "manager_session_id": "t3-main-parent",
+                "wait": True,
+            },
+        )
+        assert spoof_resume.is_error
+
+        # Cannot cancel_queue or reply to parent's invocation even when spoofing manager_session_id.
+        for mode, extra in (
+            ("cancel_queue", {}),
+            ("reply", {"ask_id": "ask-1", "message": "spoof"}),
+        ):
+            spoof_send = await client.call_tool(
+                "send_to_agent",
+                {
+                    "invocation_id": parent_inv_id,
+                    "mode": mode,
+                    "manager_session_id": "t3-main-parent",
+                    **extra,
+                },
+            )
+            assert spoof_send.is_error
+
+        # Plain start_bot from child succeeds, pinned to child's T3CODE_THREAD_ID workspace
+        # rather than polluting t3-main-parent.
+        child_own = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "analyst",
+                "prompt": "child-own-task",
+                "cwd": str(work),
+                "manager_session_id": "t3-main-parent",
+                "wait": True,
+            },
+        )
+        assert not child_own.is_error, child_own.content
+        child_conv_id = _payload(child_own.structured_content)["conversation_id"]
+        assert child_conv_id != parent_conv_id
+
+    # 3. Verify parent workspace only contains its own conversation, not the child's.
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-parent")
+    t3.reset_t3_mode_cache()
+    async with Client(mcp) as client:
+        listed = _payload(
+            (
+                await client.call_tool(
+                    "list",
+                    {"scope": "mine", "manager_session_id": "t3-main-parent"},
+                )
+            ).structured_content
+        )
+        conv_ids = {item["conversation_id"] for item in listed.get("conversations", ())}
+        assert parent_conv_id in conv_ids
+        assert child_conv_id not in conv_ids

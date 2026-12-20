@@ -525,13 +525,19 @@ def _seat_required_error(
     missing: Sequence[T3RecommendTask],
     doc: T3SeatsFile,
     t3_slots: Mapping[ReviewSlot, T3SlotConfig],
+    *,
+    child: bool = False,
 ) -> ToolError:
     needed_kinds = list(dict.fromkeys((item.access, item.may_implement) for item in missing))
     buckets: list[str] = []
     for access, staged in needed_kinds:
-        if staged:
+        if staged or child:
             entries = [_seat_choice_label(seat) for seat in doc.seats if _is_staged_candidate(seat)]
-            label = "access=read (may_implement=true, non-image seats)"
+            label = (
+                "access=read (may_implement=true, non-image seats)"
+                if staged
+                else f"access={access}"
+            )
         else:
             entries = [
                 _seat_choice_label(seat)
@@ -1107,7 +1113,7 @@ async def recommend_t3_seats(
             if (item.seat is None and item.bot is None) or item.seat == "auto"
         ]
         if missing:
-            raise _seat_required_error(missing, doc, _t3_review_slots_or_empty(doc))
+            raise _seat_required_error(missing, doc, _t3_review_slots_or_empty(doc), child=child)
     listings: dict[str, InstanceModels | None] = {}
     reader = instance_models if read_models is None else read_models
 

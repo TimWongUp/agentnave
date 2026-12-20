@@ -453,8 +453,8 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
             t.model_dump_json() for t in main_tools.tools
         ]
         # Under active T3 orchestration (ADR-0161), delegated child may start a leaf specialist
-        # in its own workspace, while cross-workspace forward/send_to_agent, queue/steer, and
-        # bot_memory_action remain refused.
+        # in its own T3CODE_THREAD_ID-pinned workspace; spoofing parent's manager_session_id to
+        # forward parent messages, steer/queue, or cancel parent's bot queue is refused.
         child_bot = await client.call_tool(
             "start_bot",
             {
@@ -468,6 +468,9 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
         assert not child_bot.is_error, child_bot.content
         assert _payload(child_bot.structured_content)["wait"]["updates"][0]["status"] == "succeeded"
 
+        spoofed_forward = await client.call_tool("start_bot", forward_args)
+        assert spoofed_forward.is_error
+
         for refused_tool, args in (
             (
                 "send_to_agent",
@@ -475,7 +478,16 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
                     "invocation_id": invocation_id,
                     "mode": "queue",
                     "message": "not allowed",
-                    "manager_session_id": "t3-child-1",
+                    "manager_session_id": "t3-main-1",
+                },
+            ),
+            (
+                "send_to_agent",
+                {
+                    "invocation_id": invocation_id,
+                    "mode": "steer",
+                    "message": "not allowed",
+                    "manager_session_id": "t3-main-1",
                 },
             ),
             (
@@ -494,7 +506,7 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
             {
                 "invocation_id": invocation_id,
                 "mode": "cancel_queue",
-                "manager_session_id": "t3-child-1",
+                "manager_session_id": "t3-main-1",
             },
         )
         assert cross_cancel.is_error
