@@ -791,14 +791,27 @@ fn handover_card(id: String, time: &str, text: &str, detail: Value, status: Opti
 }
 
 /// Whether a task's title is only the opening of its prompt: the service names an untitled dispatch
-/// by its first line, cut at 48 columns (at least 23 characters), which is no name of its own.
+/// by its first line, cut where the next character would pass the title limit (an untitled Bot's at
+/// 30 characters). A shorter title was chosen, even when the prompt opens with the same words.
 fn cut_from_prompt(snapshot: &Snapshot) -> bool {
-    const SHORTEST_CUT: usize = 20;
+    use crate::manage::{TITLE_WIDTH, title_width};
+    const BOT_TITLE: usize = 30;
     let title = snapshot.item.title.trim();
-    title.chars().count() >= SHORTEST_CUT
+    !title.is_empty()
         && array(&snapshot.view["director"], "tasks").any(|task| {
             let line = text(task, "prompt").trim().lines().next().unwrap_or("");
-            line.len() > title.len() && line.starts_with(title)
+            let Some(rest) = line.strip_prefix(title) else {
+                return false;
+            };
+            // The cut drops the spaces it ends on, so they count towards the limit too.
+            let gap = rest.len() - rest.trim_start().len();
+            let Some(next) = rest[gap..].chars().next() else {
+                return false;
+            };
+            let kept = &line[..title.len() + gap];
+            let cut = title_width(kept) + title_width(next.encode_utf8(&mut [0; 4])) > TITLE_WIDTH;
+            let bot_cut = title.chars().count() <= BOT_TITLE && kept.chars().count() >= BOT_TITLE;
+            cut || bot_cut
         })
 }
 

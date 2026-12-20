@@ -298,7 +298,11 @@ test("ChatSidebar manages search keyboard navigation, Cmd/Ctrl+F, '/', and view 
   assert.equal(renders, 1);
   ChatSidebar.setPrefs({ filter: "active" });
   assert.equal(viewBtn.attributes["data-active"], "true");
-  ChatSidebar.setPrefs({ filter: "all" });
+  ChatSidebar.setPrefs({ filter: "all", hideEmpty: true });
+  assert.equal(viewBtn.attributes["data-active"], undefined, "the flat view has no empty projects to hide");
+  ChatSidebar.setPrefs({ view: "project" });
+  assert.equal(viewBtn.attributes["data-active"], "true");
+  ChatSidebar.setPrefs({ view: "flat", hideEmpty: false });
 
   // '/' focuses search when not in input or terminal; ignored in input or iframe
   let prevented = false;

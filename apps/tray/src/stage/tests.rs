@@ -506,6 +506,22 @@ fn a_title_cut_from_the_prompt_does_not_name_the_chat() {
     // A short name the boss chose stays, even when the prompt opens with the same words.
     let chosen = snapshot("c3", "修复登录", "修复登录页的跳转", "2026-12-18T00:00:00Z");
     assert_eq!(shown(vec![chosen]), "修复登录");
+    let title = "Review the release notes";
+    let chosen = snapshot(
+        "c4",
+        title,
+        "Review the release notes for v1.22 and list every breaking change",
+        "2026-12-18T00:00:00Z",
+    );
+    assert_eq!(shown(vec![chosen]), title);
+    // The cut falls on a space, which the service trims.
+    let spaced = snapshot(
+        "c5",
+        "Read docs/context/architecture.md and report on",
+        "Read docs/context/architecture.md and report on each page",
+        "2026-12-18T00:00:00Z",
+    );
+    assert!(shown(vec![spaced]).ends_with("each page"));
 }
 
 #[test]

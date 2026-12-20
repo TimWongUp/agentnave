@@ -70,7 +70,7 @@
   function syncUI() {
     const viewBtn = $("side-view-btn");
     // The dot says the list leaves something out, not that the reader prefers another view.
-    if (viewBtn) setAttr(viewBtn, "data-active", currentPrefs.filter === "active" || currentPrefs.hideEmpty ? "true" : null);
+    if (viewBtn) setAttr(viewBtn, "data-active", currentPrefs.filter === "active" || (currentPrefs.hideEmpty && currentPrefs.view === "project") ? "true" : null);
     const input = $("side-search-input");
     if (input) {
       const text = L("搜索", "Search");

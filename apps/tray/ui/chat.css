@@ -82,7 +82,7 @@ body.chat-page { height: 100vh; display: flex; flex-direction: column; overflow:
 .gl-grp-n { margin-left: auto; flex: none; font-weight: 500; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--faint); }
 .gl-grp-pin + .gl-grp-n, .gl-grp-dot + .gl-grp-n { margin-left: auto; }
 /* The way out of a capped list: a quiet text button, aligned with what it follows. */
-.gl-more { display: inline-block; margin: 2px 0 4px; padding: 6px 10px; border: 0; background: transparent; text-align: left; font-size: 13px; font-weight: 500; color: var(--faint); cursor: pointer; }
+.gl-more { display: block; width: 100%; margin: 2px 0 4px; padding: 6px 10px; border: 0; background: transparent; text-align: left; font-size: 13px; font-weight: 500; color: var(--faint); cursor: pointer; }
 .gl-more:hover { color: var(--accent); }
 .gl-more:focus-visible { outline-offset: -2px; border-radius: 7px; }
 .gl-more[data-folded="true"] { display: none; }
@@ -156,7 +156,7 @@ body:has(:is(.office-settings, .office-usage, .office-score):not([hidden])) .bar
   .app[data-side="off"] .split-side { display: none; }
   .app[data-side="off"] :is(.side-head, .side-search, .gl-grp, .gi-body) { display: flex; }
   .app[data-side="off"] .gl-sec { display: block; }
-  .app[data-side="off"] .gl-more { display: inline-block; width: auto; padding: 6px 10px; text-align: left; font-size: 13px; }
+  .app[data-side="off"] .gl-more { display: block; padding: 6px 10px; text-align: left; font-size: 13px; }
   .app[data-side="off"] .gl-more::after { content: none; }
   .app[data-side="off"] :is(.gl-more, .gi)[data-folded="true"] { display: none; }
   .app[data-side="off"] .gi { justify-content: flex-start; padding: 5px 10px; }
@@ -181,8 +181,8 @@ body:has(:is(.office-settings, .office-usage, .office-score):not([hidden])) .bar
   .gi[data-folded="true"] { display: flex; }
   .gi { justify-content: center; padding: 9px 0; }
   /* the rail shows every group's entries, so the way to the rest stays, as a dot row */
-  .gl-less { display: none; }
-  .gl-more:not(.gl-less) { display: block; width: 100%; padding: 4px 0; text-align: center; font-size: 0; }
+  .gl-more, .gl-more[data-folded="true"] { display: block; padding: 4px 0; text-align: center; font-size: 0; }
+  .gl-more.gl-less { display: none; }
   .gl-more::after { content: "⋯"; font-size: 16px; line-height: 1; }
   .gi::before { left: 2px; }
   /* 761–1100px: the list is a 64px rail; its button lays the full list over the office and back, so the rail never disappears */
@@ -194,7 +194,7 @@ body:has(:is(.office-settings, .office-usage, .office-score):not([hidden])) .bar
   .app[data-side-peek] .split-side { display: none; }
   .app[data-side-peek] :is(.side-head, .side-search, .gl-grp, .gi-body) { display: flex; }
   .app[data-side-peek] .gl-sec { display: block; }
-  .app[data-side-peek] .gl-more { display: inline-block; width: auto; padding: 6px 10px; text-align: left; font-size: 13px; }
+  .app[data-side-peek] .gl-more { display: block; padding: 6px 10px; text-align: left; font-size: 13px; }
   .app[data-side-peek] .gl-more::after { content: none; }
   .app[data-side-peek] :is(.gl-more, .gi)[data-folded="true"] { display: none; }
   .app[data-side-peek] .gi { justify-content: flex-start; padding: 5px 10px; }
@@ -818,8 +818,8 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
   .side-head, .side-search, .gl-sec, .gl-grp, .gl-more, .gl-empty, .gi-body, .split { display: none; }
   .gi[data-folded="true"] { display: flex; }
   .gi { justify-content: center; padding: 9px 0; }
-  .gl-less { display: none; }
-  .gl-more:not(.gl-less) { display: block; width: 100%; padding: 4px 0; text-align: center; font-size: 0; }
+  .gl-more, .gl-more[data-folded="true"] { display: block; padding: 4px 0; text-align: center; font-size: 0; }
+  .gl-more.gl-less { display: none; }
   .gl-more::after { content: "⋯"; font-size: 16px; line-height: 1; }
   .conv { position: fixed; z-index: 30; top: 48px; right: 0; bottom: 0; width: min(760px, calc(100vw - 64px)); box-shadow: 0 22px 60px #0009; }
   .dr-close { display: grid; place-items: center; }
@@ -828,7 +828,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
   .app, .app:not(:has(.conv:not([hidden]))) { grid-template-columns: 1fr; }
   .side-head, .side-search, .gl-grp { display: flex; }
   .gl-sec, .gi-body, .gl-empty { display: revert; }
-  .gl-more.gl-more { display: inline-block; width: auto; padding: 6px 10px; text-align: left; font-size: 13px; }
+  .gl-more, .gl-more.gl-less { display: block; padding: 6px 10px; text-align: left; font-size: 13px; }
   .gl-more::after { content: none; }
   .gl-more.gl-more[data-folded="true"], .gi[data-folded="true"] { display: none; }
   .gi { justify-content: flex-start; padding: 5px 10px; }
