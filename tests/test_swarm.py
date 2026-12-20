@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -14,9 +16,13 @@ from fake_cli import write_fake_cli
 from mcp.client import Client
 
 from agentnave import mcp_runtime
+from agentnave.adapters.base import PreparedCommand
+from agentnave.adapters.claude import ClaudeAdapter, print_command
 from agentnave.core import TASK_SEPARATOR
+from agentnave.db import Database
 from agentnave.mcp_server import mcp
-from agentnave.models import Host
+from agentnave.models import Host, InvocationRequest
+from agentnave.store import TaskRecord
 
 pytestmark = pytest.mark.asyncio
 
@@ -25,7 +31,9 @@ _FAKE = r"""
 import json, os, sys, time, uuid, subprocess, html
 from pathlib import Path
 from agentnave.collab import worker_cli
-prompt=sys.stdin.buffer.read().decode()
+first=sys.stdin.readline()
+# Runs that can be answered get one JSON line on an open stdin; the others get the text and EOF.
+prompt=json.loads(first)['prompt'] if first.startswith('{"prompt"') else first+sys.stdin.read()
 task,_,note=prompt.partition(SEPARATOR)
 task=task.strip()
 session=next((arg.split('=',1)[1] for arg in sys.argv if arg.startswith('--resume=')),None)
@@ -36,6 +44,13 @@ def dispatch(prompt,**kwargs):
     data=call('dispatch',prompt=prompt,access='read',**kwargs)
     assert data.get('status')=='queued_for_launch',data
     return data['invocation_id']
+def until(name):
+    while not Path(name).exists():
+        time.sleep(.02)
+def emit(**event):
+    print(json.dumps(event),flush=True)
+def slots():
+    return sum(p.name!='gate.lock' for p in Path(DATA,'account-slots','claude').glob('*/*.lock'))
 def done(reply):
     print(json.dumps(dict(type='result',result=reply,session_id=session,num_turns=1,is_error=False)))
     sys.exit(0)
@@ -48,6 +63,33 @@ if '<swarm_updates>' in task:
     data=json.loads(html.unescape(task.split('<swarm_updates>',1)[1].split('</swarm_updates>',1)[0]))
     event=data['events'][0]
     handle=event['invocation_id']
+    if event['event']=='child_prompt':
+        Path('parent-slots').write_text(str(slots()))
+        target=dict(invocation_id=handle,prompt_id=event['prompt_id'])
+        mode=event['tool_input']
+        if mode=='hold':
+            Path('parent-holds').touch()
+            time.sleep(60)
+        if mode=='cancel':
+            assert call('cancel',invocation_id=handle)['ok']
+            done('cancelled it')
+        if mode=='escalate':
+            assert not call('answer-prompt',decision='allow',**target)['ok']
+            reply=call('ask',question=handle+' '+event['prompt_id'])
+            assert reply.get('reply')=='allowed',reply
+            done('escalated')
+        if mode=='ignored':
+            Path('parent-answered').touch()
+            until('parent-ends')
+            done('left open')
+        answer=dict(answers={'Which?':'B'}) if mode=='question' else dict(decision='deny',reason='not now')
+        receipt=call('answer-prompt',**target,**answer)
+        assert receipt.get('ok'),receipt
+        assert not call('answer-prompt',**target,**answer)['ok']
+        if mode=='closed':
+            Path('parent-answered').touch()
+            until('parent-ends')
+        done('answered')
     if event['event']=='child_ask':
         assert event['question']=='which?'
         reply=call('ask',question='Escalated?')
@@ -62,7 +104,10 @@ if '<swarm_updates>' in task:
 if task.startswith("boss-"):
     assert 'Sub-Boss' in note or '子 Boss' in note, note
     seats=call('list-seats')
-    assert seats['ok'] and any(s['seat']=='worker-easy' for s in seats['seats']),seats
+    assert seats['ok'] and [s['seat'] for s in seats['seats']]==['worker-easy'],seats
+    for review in ('review-main','review-quick','review-verify','security-reviewer'):
+        refused=call('dispatch',seat=review,prompt='x',access='read')
+        assert 'ordinary seats' in refused['error'],refused
     for field in ('cwd','account','provider_options','provider','forward','swarm_role','parent_invocation_id'):
         assert not call('dispatch',seat='worker-easy',prompt='x',access='read',**{field:'x'})['ok']
     assert not call('dispatch',seat='worker-easy',prompt='x',access='write')['ok']
@@ -87,6 +132,20 @@ assert not call('list-seats')['ok']
 if task=='ask':
     reply=call('ask',question='which?')
     done(reply['reply'])
+if task.startswith('native-'):
+    mode=task.partition('-')[2]
+    question=mode=='question'
+    emit(type='agentnave_prompt',prompt_id='d'*32,kind='question' if question else 'permission',
+         tool_name='AskUserQuestion' if question else 'Bash',tool_input=mode,
+         questions=[dict(question='Which?',options=[dict(label='A'),dict(label='B')])] if question else [])
+    if mode in ('closed','ignored'):
+        until('close-prompt')
+        emit(type='agentnave_prompt_closed',prompt_id='d'*32)
+        until('finish')
+        done('closed')
+    line=sys.stdin.readline()
+    assert line,'stdin closed without an answer'
+    done(json.dumps(dict(answer=json.loads(line),slots=slots())))
 if task=='slow':
     Path('ready').touch()
     time.sleep(60)
@@ -101,13 +160,29 @@ done(task)
 
 
 @pytest.fixture
+def native_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the same fake CLI with its stdin open, as a Claude run that can be answered."""
+
+    def prepare(self: ClaudeAdapter, request: InvocationRequest) -> PreparedCommand:
+        return replace(
+            print_command(self, request),
+            stdin=(json.dumps({"prompt": request.prompt}) + "\n").encode(),
+            keep_stdin_open=True,
+        )
+
+    monkeypatch.setattr(ClaudeAdapter, "prepare", prepare)
+
+
+@pytest.fixture
 def swarm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     root.mkdir(exist_ok=True)
     monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
     monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
-    write_fake_cli(tmp_path, "claude", f"SEPARATOR={TASK_SEPARATOR!r}\n" + _FAKE)
+    write_fake_cli(
+        tmp_path, "claude", f"SEPARATOR={TASK_SEPARATOR!r}\nDATA={str(root)!r}\n" + _FAKE
+    )
     write_group_seats(
         root / "orchestration.json",
         {
@@ -117,16 +192,23 @@ def swarm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             "worker": {"easy": {"provider": "claude", "model": "sonnet"}},
         },
     )
+    (root / "review-slots.json").write_text(
+        json.dumps(
+            {"version": 1, "local": {"review-main": {"provider": "claude", "model": "opus"}}}
+        )
+    )
     _limit(1)
     cwd = tmp_path / "work"
     cwd.mkdir()
     return cwd
 
 
-def _limit(n: int) -> None:
+def _limit(n: int, account: int | None = None) -> None:
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     (root / "settings.json").write_text(
-        json.dumps({"version": 1, "max_running": n, "account_concurrency": {"claude": n}})
+        json.dumps(
+            {"version": 1, "max_running": n, "account_concurrency": {"claude": account or n}}
+        )
     )
 
 
@@ -165,7 +247,7 @@ async def _result(client: Client, handle: str) -> dict[str, Any]:
     waited = await _call(client, "wait", ids=[handle])
     assert waited["all_finished"], waited
     update = waited["updates"][0]
-    assert update["status"] == "succeeded", update
+    assert update["status"] == "succeeded", json.dumps(update, ensure_ascii=False)
     return cast(dict[str, Any], update)
 
 
@@ -210,6 +292,166 @@ async def test_low_capacity_question_and_resume(swarm: Path) -> None:
         listed = await _call(client, "list_invocations")
         assert all(t["result_read"] for t in listed["invocations"])
         assert listed["restart_safe"], listed
+
+
+def _held_slots() -> int:
+    slots = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "account-slots" / "claude"
+    return sum(path.name != "gate.lock" for path in slots.glob("*/*.lock"))
+
+
+async def _until(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(15):
+        while not condition():
+            await asyncio.sleep(0.02)
+
+
+def _child_task(child: dict[str, Any]) -> TaskRecord:
+    """The saved record, whose prompt audit no public view shows."""
+    database = Database(Path(os.environ["AGENTNAVE_DATA_DIR"]))
+    try:
+        state, _ = database.load(child["conversation_id"])
+    finally:
+        database.close()
+    [task] = state.tasks  # one answered run, never settled or started twice
+    return task
+
+
+async def _assert_all_released(client: Client) -> None:
+    listed = await _call(client, "list_invocations")
+    assert listed["restart_safe"], listed
+    assert all(item["result_read"] for item in listed["invocations"])
+    assert _held_slots() == 0
+
+
+@pytest.mark.parametrize(
+    "max_running,account", [(1, 1), (1, 4), (4, 1)], ids=["both", "max_running", "account"]
+)
+@pytest.mark.parametrize("kind", ["permission", "question"])
+async def test_native_prompt_yields_the_only_slot_and_resumes(
+    swarm: Path, native_prompts: None, max_running: int, account: int, kind: str
+) -> None:
+    _limit(max_running, account)
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, f"boss-native-{kind}")
+        result = await _result(client, start["invocation_id"])
+        [event] = json.loads(result["output"])["events"]
+        assert event["event"] == "child_result" and event["status"] == "succeeded", event
+        output = json.loads(event["output"])
+        if kind == "permission":
+            assert output["answer"]["decision"] == "deny"
+            assert output["answer"]["message"] == "not now"
+        else:
+            assert output["answer"]["answers"] == {"Which?": "B"}
+        # The parent's turn ran while the worker waited, and the worker holds a slot again
+        # before it reads its answer.
+        assert json.loads((swarm / "parent-slots").read_text()) == 1
+        assert output["slots"] == 1
+
+        [child] = result["swarm"]["children"]
+        task = _child_task(child)
+        assert task.session_id == event["session_id"] and task.status == "succeeded"
+        [prompt] = task.prompts
+        assert prompt["status"] == "answered"
+        assert cast(dict[str, Any], prompt["answer"])["actor"] == "boss"
+        parent = await _call(client, "read_conversation", conversation_id=start["conversation_id"])
+        assert [t.get("turn_index", 1) for t in parent["tasks"]] == [1, 2, 3]
+        assert {t["session_id"] for t in parent["tasks"]} == {result["session_id"]}
+        assert (await _call(client, "wait", wait_seconds=0))["all_finished"]
+        await _assert_all_released(client)
+
+
+async def test_only_the_top_boss_can_allow_a_worker_permission(
+    swarm: Path, native_prompts: None
+) -> None:
+    async with Client(mcp) as client:
+        start = await _start(
+            client, swarm, "boss-native-escalate", manager_session_id="prompt-chat"
+        )
+        waiting = await _call(client, "wait", manager_session_id="prompt-chat")
+        [update] = waiting["updates"]
+        assert update["invocation_id"] == start["invocation_id"], update
+        assert update["reason"] == "worker_ask_pending", update
+        [ask] = update["worker_asks"]
+        handle, prompt_id = ask["question"].split()
+        await _call(
+            client,
+            "answer_prompt",
+            invocation_id=handle,
+            prompt_id=prompt_id,
+            decision="allow",
+            manager_session_id="prompt-chat",
+        )
+        await _call(
+            client,
+            "send_to_agent",
+            mode="reply",
+            invocation_id=start["invocation_id"],
+            ask_id=ask["ask_id"],
+            message="allowed",
+            manager_session_id="prompt-chat",
+        )
+        result = await _result(client, start["invocation_id"])
+        [event] = json.loads(result["output"])["events"]
+        assert json.loads(event["output"])["answer"]["decision"] == "allow"
+        await _assert_all_released(client)
+
+
+async def test_sub_boss_cancels_a_worker_waiting_on_a_prompt(
+    swarm: Path, native_prompts: None
+) -> None:
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "boss-native-cancel")
+        result = await _result(client, start["invocation_id"])
+        [event] = json.loads(result["output"])["events"]
+        assert event["event"] == "child_result" and event["status"] == "cancelled"
+        [child] = result["swarm"]["children"]
+        [prompt] = _child_task(child).prompts
+        answer = cast(dict[str, Any], prompt["answer"])
+        assert answer["decision"] == "deny" and answer["actor"] == "service_cancel"
+        await _assert_all_released(client)
+
+
+async def test_cancelling_the_group_closes_a_pending_prompt(
+    swarm: Path, native_prompts: None
+) -> None:
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "boss-native-hold")
+        await _until((swarm / "parent-holds").is_file)
+        result = await _call(client, "cancel", id=start["invocation_id"])
+        assert result["invocation"]["status"] == "cancelled"
+        [child] = result["invocation"]["swarm"]["children"]
+        assert child["status"] == "cancelled"
+        [prompt] = _child_task(child).prompts
+        assert cast(dict[str, Any], prompt["answer"])["actor"] == "service_cancel"
+        await _assert_all_released(client)
+
+
+@pytest.mark.parametrize("mode", ["closed", "ignored"])
+async def test_prompt_closed_by_the_cli_takes_the_slot_back(
+    swarm: Path, native_prompts: None, mode: str
+) -> None:
+    """The parent's answer comes too late (closed) or never (ignored): the group goes on and
+    the worker is counted again."""
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, f"boss-native-{mode}")
+        await _until((swarm / "parent-answered").is_file)
+        [before] = (await _call(client, "wait", wait_seconds=0))["updates"]
+        [child] = before["swarm"]["children"]
+        (swarm / "close-prompt").touch()
+        await _until(lambda: _child_task(child).prompts[0]["status"] == "closed")
+        assert _held_slots() == 1  # still the parent's
+        (swarm / "parent-ends").touch()
+        async with asyncio.timeout(15):
+            while True:
+                [now] = (await _call(client, "wait", wait_seconds=0))["updates"]
+                if now["swarm"]["phase"] == "waiting_children" and _held_slots() == 1:
+                    break
+                await asyncio.sleep(0.02)
+        (swarm / "finish").touch()
+        result = await _result(client, start["invocation_id"])
+        [event] = json.loads(result["output"])["events"]
+        assert event["status"] == "succeeded" and event["output"] == "closed"
+        await _assert_all_released(client)
 
 
 async def test_rework_group_boundary_and_role_exit(swarm: Path) -> None:
@@ -318,3 +560,31 @@ async def test_auto_decision_single_ordinary_seat(swarm: Path) -> None:
         start = await _start(client, swarm, "boss-auto", seat="auto")
         result = await _result(client, start["invocation_id"])
         assert result["swarm"]["children"][0]["seat"] == "worker-easy"
+
+
+async def test_review_slots_never_act_as_sub_boss(swarm: Path) -> None:
+    async def refused(client: Client, **kwargs: Any) -> str:
+        response = await client.call_tool(
+            "start_agent", {"tasks": [_task("boss-x", **kwargs)], "cwd": str(swarm)}
+        )
+        assert response.is_error, response.structured_content
+        return str(response.content)
+
+    async with Client(mcp) as client:
+        for seat in ("review-main", "review-verify", "security-reviewer"):
+            assert "Review slots cannot act as sub_boss" in await refused(client, seat=seat)
+        assert not (await _call(client, "list_invocations"))["invocations"]
+        # The boss's own reviews still work, and their session does not turn into a group leader.
+        review = await _start(
+            client,
+            swarm,
+            "plain review",
+            seat="review-main",
+            swarm_role=None,
+            enable_worker_channel=True,
+        )
+        result = await _result(client, review["invocation_id"])
+        assert result["output"] == "ordinary" and "swarm" not in result
+        assert "Review slots cannot act as sub_boss" in await refused(
+            client, seat=None, session_id=result["session_id"]
+        )

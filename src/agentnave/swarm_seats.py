@@ -13,6 +13,7 @@ from agentnave.collab.sidecar import SidecarError, SwarmSpec
 from agentnave.members import ProviderName, apply_seat, decision_picker, list_members, role_seat
 from agentnave.models import ProviderOption
 from agentnave.orchestration_roles import IMAGE_KIND
+from agentnave.review_slots import resolve_review_slot_name
 from agentnave.seat_fallbacks import SeatFallback, select_with_group_fallback
 from agentnave.seat_recommendation import Recommendation, recommend
 from agentnave.store import TaskRecord
@@ -70,16 +71,6 @@ def list_seats(spec: SwarmSpec) -> dict[str, object]:
         for key, card in catalog.candidates().items()
         if card.kind != IMAGE_KIND
     ]
-    for slot, status in members.review.items():
-        if status.configured:
-            seats.append(
-                {
-                    "seat": slot,
-                    "access": "read",
-                    "available": status.available is None,
-                    "reason": status.reason,
-                }
-            )
     return {"picker": catalog.picker, "allowed_access": spec.allowed_access, "seats": seats}
 
 
@@ -163,7 +154,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
     else:
         name = req.seat
         assert name
-        if is_image_seat(name):
+        if is_image_seat(name) or resolve_review_slot_name(name):
             raise ValueError("Swarm tasks require ordinary seats")
         configured = role_seat(name, spec.host, required=True)
         assert configured

@@ -113,6 +113,8 @@ from agentnave.transport.wait_delivery import (
 )
 from agentnave.wait_gather import WaitScope, still_running, until_gather_ready
 
+_SUB_BOSS_REVIEW = "Review slots cannot act as sub_boss; use an ordinary seat"
+
 
 @dataclass
 class TaskLaunch:
@@ -256,7 +258,7 @@ def _select_fallback(
         unavailable_review_message,
     )
 
-    if is_review_slot(seat_name) and cwd is not None and not sub_boss:
+    if is_review_slot(seat_name) and cwd is not None:
         slot = cast(ReviewSlot, seat_name)
         slot_cfg = resolve_local_slots()[slot]
         if problem := unavailable_review_message(
@@ -494,6 +496,8 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             account=launch.account,
         )
         seat_key, _legacy = resolve_requested_seat(requested, role)
+        if launch.sub_boss and is_review_slot(seat_key):
+            raise ValueError(_SUB_BOSS_REVIEW)
         arguments.selected, fallback = _select_fallback(
             seat_key,
             session_id,
@@ -515,6 +519,8 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             allow_native_subagent=not launch.sub_boss,
         )
         if launch.sub_boss:
+            if is_review_slot(arguments.seat):  # inherited from the resumed session
+                raise ValueError(_SUB_BOSS_REVIEW)
             if is_image_seat(arguments.seat):
                 raise ValueError("Image seats cannot act as sub_boss")
             if arguments.access is None:

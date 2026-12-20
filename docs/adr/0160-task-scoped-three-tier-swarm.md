@@ -19,7 +19,7 @@
 
 - `start_agent` 的单任务结构 `StartTask` 新增可选字段 `swarm_role: "worker" | "sub_boss"`，缺省为 `None`（与 `"worker"` 等价，默认行为完全不变）。服务端绝不从简报文本推断或授予子 Boss 权限。
 - 固定三层：`总 Boss（深度 0） → 子 Boss（深度 1） → 第 3 层普通执行者（深度 2）`。普通执行者和第 3 层均禁止再派；续接原会话（`session_id`）时不自动继承上一轮的 `sub_boss` 授权，显式传 `swarm_role="sub_boss"` 继续启用，省略或传 `"worker"` 即退出。
-- `swarm_role="sub_boss"` 仅适用于非 T3 普通派发（不能与 `bot`、生图工位、T3 编排或只开会档混用）；当 `seat="auto"` 时只从普通工位选择，不自动匹配专业员工。
+- `swarm_role="sub_boss"` 仅适用于非 T3 普通派发（不能与 `bot`、生图工位、评审槽位、T3 编排或只开会档混用）；当 `seat="auto"` 时只从普通工位选择，不自动匹配专业员工。第 3 层同样只用普通工位，子 Boss 的 `list-seats` 不列评审槽位。
 - 总 Boss 派子 Boss 与子 Boss 派第 3 层执行者，两次派发均经同一 AgentNave 服务启动，禁止走宿主原生子代理（`subagent` 策略按由服务直接启动处理；`skip` 策略仍尊重用户配置）。总 Boss 默认仅编排、协调与验收（允许用户显式要求自己做），通过仓库 Skill 轻量约定。
 
 ### 2. 受控通道、组归属与安全边界

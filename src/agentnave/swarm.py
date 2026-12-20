@@ -365,7 +365,24 @@ class SwarmCoordinator:
             child.yielded = False
         for prompt_id in list(child.answers):
             answer = child.answers.pop(prompt_id)
-            await self.manager.answer_prompt(child.id, prompt_id, *answer)
+            # The CLI may close a prompt or exit while its answer waits for a slot. The
+            # worker's own result tells the rest; the group must go on.
+            with suppress(ValueError):
+                await self.manager.answer_prompt(child.id, prompt_id, *answer)
+
+    def _sync_prompt_slot(self, child: _Child) -> None:
+        """Hold a slot exactly while the worker can run. A prompt can also close unanswered, or
+        stay open when the run takes its slot back after an ask."""
+        if child.id not in self.manager.active_ids():
+            return
+        if self.manager.pending_prompts(child.id):
+            self.yield_child(child.id)
+        elif (
+            child.yielded
+            and not self.conversations.collab.sidecar.pending_ask_count(child.id)
+            and self._claim(child.id)
+        ):
+            child.yielded = False
 
     async def _launch(self, group: _Group, child: _Child) -> None:
         conversations = self.conversations
@@ -507,6 +524,7 @@ class SwarmCoordinator:
                     if key not in child.notified:
                         events.append({"invocation_id": child.id, **item})
                         child.notified.add(key)
+                self._sync_prompt_slot(child)
                 continue
             await self.conversations.wait_settled(child.id)
             events.append({"event": "child_result", **self._detail(child, output=True)})
