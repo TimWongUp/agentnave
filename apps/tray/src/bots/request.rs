@@ -5,6 +5,7 @@ use super::trim;
 use crate::response::{self, Response};
 use crate::tool_dirs::ToolDirs;
 use serde_json::{Map, Value, json};
+use sha2::Digest;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
@@ -113,6 +114,30 @@ pub(crate) fn request_with(
         }
         (_, "/app/bots") => Response::error(405, "此路由只接受 GET"),
         ("GET", "/app/bots/memory") => get_memory(ctx, query),
+        ("GET", "/app/bots/library") => match crate::library::snapshot(ctx.root) {
+            Ok(value) => Response::json(&value),
+            Err(error) => Response::error(409, &error),
+        },
+        ("POST", "/app/bots/library/skills/save") => {
+            response::post(method, action, body, |payload| {
+                post_library_skill_save(ctx, &payload)
+            })
+        }
+        ("POST", "/app/bots/library/mcps/save") => {
+            response::post(method, action, body, |payload| {
+                post_library_mcp_save(ctx, &payload)
+            })
+        }
+        ("POST", "/app/bots/library/proposals/confirm") => {
+            response::post(method, action, body, |payload| {
+                post_library_proposal_confirm(ctx, &payload)
+            })
+        }
+        ("POST", "/app/bots/library/proposals/reject") => {
+            response::post(method, action, body, |payload| {
+                post_library_proposal_reject(ctx, &payload)
+            })
+        }
         (_, "/app/bots/memory") => Response::error(405, "此路由只接受 GET"),
         ("GET", "/app/bots/memory/recall") => get_recall(ctx, query),
         (_, "/app/bots/memory/recall") => Response::error(405, "此路由只接受 GET"),
@@ -155,6 +180,129 @@ pub(crate) fn request_with(
             | "/app/bots/rooms/answer-prompt",
         ) => Response::error(410, super::RETIRED),
         _ => Response::not_found(),
+    }
+}
+
+fn post_library_skill_save(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let skill: crate::library::LibrarySkill = match serde_json::from_value(payload.clone()) {
+        Ok(value) => value,
+        Err(_) => return Response::error(400, "技能库条目格式错误"),
+    };
+    let mut library = match crate::library::read_library(ctx.root) {
+        Ok(value) => value,
+        Err(error) => return Response::error(409, &error),
+    };
+    if let Some(existing) = library.skills.iter_mut().find(|item| item.id == skill.id) {
+        *existing = skill;
+    } else {
+        library.skills.push(skill);
+    }
+    match crate::library::save_library(ctx.root, &library) {
+        Ok(()) => Response::json(&json!({"ok": true, "library": library})),
+        Err(error) => Response::error(409, &error),
+    }
+}
+
+fn post_library_mcp_save(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let mcp: crate::library::LibraryMcp = match serde_json::from_value(payload.clone()) {
+        Ok(value) => value,
+        Err(_) => return Response::error(400, "MCP 库条目格式错误"),
+    };
+    let mut library = match crate::library::read_library(ctx.root) {
+        Ok(value) => value,
+        Err(error) => return Response::error(409, &error),
+    };
+    if let Some(existing) = library.mcps.iter_mut().find(|item| item.id == mcp.id) {
+        *existing = mcp;
+    } else {
+        library.mcps.push(mcp);
+    }
+    match crate::library::save_library(ctx.root, &library) {
+        Ok(()) => Response::json(&json!({"ok": true, "library": library})),
+        Err(error) => Response::error(409, &error),
+    }
+}
+
+fn post_library_proposal_confirm(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let Some(id) = payload
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| crate::data_files::valid_id(value))
+    else {
+        return Response::error(400, "缺少有效提议 ID");
+    };
+    let path = ctx
+        .root
+        .join("library-proposals")
+        .join(format!("{id}.json"));
+    let proposal: crate::library::LibraryProposal =
+        match serde_json::from_slice(&std::fs::read(&path).unwrap_or_default()) {
+            Ok(value) => value,
+            Err(_) => return Response::error(404, "提议不存在或格式错误"),
+        };
+    if let Err(error) = crate::library::validate_proposal(&proposal) {
+        return Response::error(400, &error);
+    }
+    let current_sha = std::fs::read(ctx.root.join("library.json"))
+        .map(|bytes| format!("{:x}", sha2::Sha256::digest(bytes)))
+        .unwrap_or_default();
+    if current_sha != proposal.base_sha256 {
+        return Response::error(409, "库配置已变化，请拒绝此提议并让主助手重新生成");
+    }
+    let mut library = match crate::library::read_library(ctx.root) {
+        Ok(value) => value,
+        Err(error) => return Response::error(409, &error),
+    };
+    library.skills.extend(proposal.skills);
+    library.mcps.extend(proposal.mcps);
+    if let Err(error) = crate::library::save_library(ctx.root, &library) {
+        return Response::error(409, &error);
+    }
+    if let Some(secret_values) = payload.get("secret_values") {
+        let mut keys = match crate::library::read_keys(ctx.root) {
+            Ok(value) => value,
+            Err(error) => return Response::error(409, &error),
+        };
+        if let Some(values) = secret_values.as_object() {
+            let target = keys.mcps.entry(id.to_owned()).or_default();
+            for (key, value) in values {
+                if let Some(value) = value.as_str() {
+                    if value.is_empty() {
+                        target.remove(key);
+                    } else {
+                        target.insert(key.clone(), value.to_owned());
+                    }
+                }
+            }
+        }
+        if let Err(error) = crate::library::save_keys(ctx.root, &keys) {
+            return Response::error(409, &error);
+        }
+    }
+    if std::fs::remove_file(&path).is_err() {
+        return Response::error(409, "无法删除已应用的提议");
+    }
+    Response::json(&json!({"ok": true, "library": library}))
+}
+
+fn post_library_proposal_reject(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let Some(id) = payload
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| crate::data_files::valid_id(value))
+    else {
+        return Response::error(400, "缺少有效提议 ID");
+    };
+    let path = ctx
+        .root
+        .join("library-proposals")
+        .join(format!("{id}.json"));
+    match std::fs::remove_file(path) {
+        Ok(()) => Response::json(&json!({"ok": true})),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Response::error(404, "提议不存在")
+        }
+        Err(_) => Response::error(409, "无法拒绝提议"),
     }
 }
 

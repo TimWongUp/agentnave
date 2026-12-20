@@ -1,7 +1,7 @@
 # ADR-0162：专业员工 Skill 与本地 MCP 共享库
 
 - 状态：已接受
-- 日期：2026-12-21
+- 日期：2026-12-20
 - 修订 [ADR-0153](0153-specialist-identity-and-execution.md) 与 [ADR-0159](0159-specialists-run-on-their-own-seat.md)
 
 ## 决定

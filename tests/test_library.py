@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from mcp import Client
@@ -33,12 +34,30 @@ def test_valid_library_fixtures(name: str) -> None:
         "invalid-duplicate-skill-path.json",
         "invalid-reserved-mcp.json",
         "invalid-self-mcp.json",
+        "invalid-self-mcp-args.json",
         "invalid-secret-overlap.json",
+        "invalid-unknown-bot-mcp-map.json",
     ],
 )
 def test_invalid_library_fixtures(name: str) -> None:
     with pytest.raises(ValueError):
         LibraryFile.model_validate_json((FIXTURES / name).read_text())
+
+
+def test_proposal_structural_uniqueness_and_empty_assignment() -> None:
+    base: dict[str, Any] = {
+        "version": 1,
+        "id": "prop-0123456789abcdef",
+        "created_at": "2026-12-20T00:00:00Z",
+        "source_host": "codex",
+        "summary": "change",
+        "base_sha256": "",
+        "skills": [],
+        "mcps": [],
+        "bot_assignments": [],
+    }
+    with pytest.raises(ValueError):
+        LibraryProposal.model_validate({**base, "bot_assignments": [{"bot": "alpha"}]})
 
 
 def test_keys_and_proposal_fixtures() -> None:

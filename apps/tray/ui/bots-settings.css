@@ -7,7 +7,13 @@
 .bot-env-manage { padding: 0; border: 0; background: transparent; color: var(--task); font-size: 12.5px; line-height: inherit; cursor: pointer; }
 .bot-env-manage:hover { text-decoration: underline; }
 
-/* Specialist list: one inset grouped card with hairline-separated rows (macOS System Settings / GitHub Desktop). */
+.bot-library-tabs { margin: 0 0 12px; }
+.bot-library-panel { margin: 0 0 12px; }
+.bot-library-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px var(--row-pad); border-top: 1px solid var(--line); }
+.bot-library-row:first-child { border-top: 0; }
+.bot-library-row code { font: 11.5px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.bot-library-actions { display: flex; gap: 8px; padding: 12px var(--row-pad); border-bottom: 1px solid var(--line); }
+.bot-library-empty { padding: 18px var(--row-pad); }
 .bot-list { overflow: hidden; }
 .bot-empty { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px var(--row-pad); }
 .bot-row { display: flex; align-items: center; gap: 14px; min-width: 0; padding: 14px var(--row-pad); border-top: 1px solid var(--line); transition: background-color var(--dur-hover) var(--ease-out); }

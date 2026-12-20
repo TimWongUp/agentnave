@@ -15,6 +15,7 @@ from agentnave.adapters.base import AdapterHooks
 from agentnave.bots import BotRoomsFile, BotsFile
 from agentnave.host import Host
 from agentnave.host_choice import default_host_cli_mode
+from agentnave.library import LibraryFile, LibraryKeysFile, LibraryProposal
 from agentnave.members import (
     MemberFile,
     MemberFileError,
@@ -65,6 +66,9 @@ APP_MODELS: dict[
         | BotsFile
         | BotRoomsFile
         | T3SeatsFile
+        | LibraryFile
+        | LibraryKeysFile
+        | LibraryProposal
     ],
 ] = {
     "accounts": AccountsFile,
@@ -78,6 +82,7 @@ APP_MODELS: dict[
     "orchestration": OrchestrationFile,
     "permissions": PermissionFile,
     "t3-seats": T3SeatsFile,
+    "library": LibraryFile,
 }
 
 
@@ -404,6 +409,15 @@ def test_app_file_samples_agree_with_the_tray(
                 read_memory_settings(),
                 days,
             )
+        if sample.parent.name == "library":
+            model = (
+                LibraryKeysFile
+                if "keys" in sample.name
+                else LibraryProposal
+                if "proposal" in sample.name
+                else LibraryFile
+            )
+            return model.model_validate_json(sample.read_bytes())
         return APP_MODELS[sample.parent.name].model_validate_json(sample.read_bytes())
 
     if sample.parent.name == "orchestration" and sample.stem in {

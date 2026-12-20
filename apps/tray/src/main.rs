@@ -18,6 +18,7 @@ mod endpoint;
 mod git_pr;
 mod hosts;
 mod isolated;
+mod library;
 mod manage;
 mod members;
 mod memory;
@@ -111,7 +112,11 @@ fn update_blocks_new_work(method: &str, path: &str) -> bool {
     method == "POST"
         && matches!(
             route,
-            "/app/bots/memory/import"
+            "/app/bots/library/skills/save"
+                | "/app/bots/library/mcps/save"
+                | "/app/bots/library/proposals/confirm"
+                | "/app/bots/library/proposals/reject"
+                | "/app/bots/memory/import"
                 | "/app/bots/memory/save-profile"
                 | "/app/memory/dream/run"
                 | "/app/memory/dream/adopt"
@@ -642,6 +647,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preview_build_refuses_library_writes() {
+        for path in [
+            "/app/bots/library/skills/save",
+            "/app/bots/library/mcps/save",
+            "/app/bots/library/proposals/confirm",
+            "/app/bots/library/proposals/reject",
+        ] {
+            assert!(preview_refuses(true, "POST", path));
+            assert!(!preview_refuses(true, "GET", "/app/bots/library"));
+        }
+    }
+
+    #[test]
     fn a_preview_build_refuses_every_write_but_moving_its_window() {
         for (method, path) in [
             ("POST", "/app/uninstall"),
@@ -788,6 +806,10 @@ mod tests {
         );
         for blocked in [
             "/app/bots/memory/import",
+            "/app/bots/library/skills/save",
+            "/app/bots/library/mcps/save",
+            "/app/bots/library/proposals/confirm",
+            "/app/bots/library/proposals/reject",
             "/app/memory/dream/run",
             "/app/memory/dream/adopt",
             "/app/memory/dream/dismiss",

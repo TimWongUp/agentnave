@@ -970,11 +970,35 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         })
         .collect();
     let legacy_clean_permissions = crate::memory::clean::legacy_permission_warnings(root, home);
+    let library = crate::library::read_library(root).unwrap_or(crate::library::LibraryFile {
+        version: 1,
+        skills: Vec::new(),
+        mcps: Vec::new(),
+        bot_mcps: Default::default(),
+    });
     let bots: Vec<Value> = bots_list
         .iter()
-        .map(|bot| bot_view(bot, &bots_root))
+        .map(|bot| {
+            let mut view = bot_view(bot, &bots_root);
+            if let Some(object) = view.as_object_mut() {
+                object.insert(
+                    "bot_mcps".into(),
+                    json!(library.bot_mcps.get(&bot.id).cloned().unwrap_or_default()),
+                );
+            }
+            view
+        })
         .collect();
     let history = room_conversations(root);
+    let pending_proposals_count = std::fs::read_dir(root.join("library-proposals"))
+        .ok()
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+                .count()
+        })
+        .unwrap_or(0);
     let of = |id: &str| history.iter().find(|(room, _)| room == id).map(|(_, h)| h);
     let rooms: Vec<Value> = rooms_list
         .iter()
@@ -1001,6 +1025,8 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         "models_by_provider": models_by_provider,
         "bots": bots,
         "rooms": rooms,
+        "bot_mcps": library.bot_mcps,
+        "pending_proposals_count": pending_proposals_count,
     })
 }
 

@@ -13,6 +13,8 @@
   const IMPORT_MAX = 100000; // characters, the service's own limit
 
   let data = null; // GET /app/bots
+  let library = null; // GET /app/bots/library
+  let activeLibraryTab = "specialists";
   let target = GENERAL; // memory center tab: GENERAL or a specialist id
   let memory = null; // { target, view }
   const drafts = new Map(); // specialist id -> { text, sha }: unsaved PROFILE.md edits
@@ -148,6 +150,8 @@
       bots: h("div.s-card.bot-list"),
       archiveSummary: h("summary.s-title.is-fold.bot-archive-summary"),
       archiveList: h("div.s-card.bot-archive-list"),
+      libraryTabs: h("div.bot-library-tabs.segment-control", { role: "tablist" }),
+      libraryPanel: h("div.bot-library-panel", {}),
       tabs: h("div.bot-tabs.segment-control", { role: "tablist" }),
       memoryError: h("p.s-muted.is-bad", { role: "alert", hidden: true }),
       jobs: h("div.s-card.bot-jobs"),
@@ -196,9 +200,10 @@
       h("header.s-head", {},
         h("h1.s-head-title", {}, L("专业员工", "Specialists")),
         h("div.s-head-actions", {}, v.newBot)),
-      v.alerts,
+      v.libraryTabs, v.alerts,
       v.envNote,
       h("div.s-group", {}, v.bots),
+      v.libraryPanel,
       h("div.s-group.bot-memory", {},
         h("div.bot-group-head", {}, h("h2.s-title", {}, L("记忆与档案", "Memory"))),
         v.tabs, v.memoryError, v.general, v.body),
@@ -214,6 +219,7 @@
     let next;
     try {
       next = await AN.load("/app/bots");
+      try { library = await AN.load("/app/bots/library"); } catch { library = null; }
     } catch (error) {
       if (seq !== loadSeq) return;
       view.alerts.replaceChildren(h("div.s-alert.is-bad", {},
@@ -227,7 +233,31 @@
     await loadMemory();
   }
 
+  function renderLibraryTabs() {
+    const labels = [["specialists", L("员工", "Specialists")], ["skills", L("技能库", "Skills")], ["mcps", L("MCP 库", "MCPs")]];
+    view.libraryTabs.replaceChildren(...labels.map(([id, label]) => {
+      const count = id === "specialists" && library?.proposals?.length ? ` (${library.proposals.length})` : "";
+      const node = button(`${label}${count}`, () => { activeLibraryTab = id; render(); }, { role: "tab", "aria-selected": String(activeLibraryTab === id) }, activeLibraryTab === id ? ".is-active" : "");
+      return node;
+    }));
+  }
+
+  function renderLibrary() {
+    renderLibraryTabs();
+    const isLibrary = activeLibraryTab !== "specialists";
+    view.bots.hidden = isLibrary;
+    view.libraryPanel.hidden = !isLibrary;
+    if (!isLibrary) { view.libraryPanel.replaceChildren(); return; }
+    const skills = library?.library?.skills || [];
+    const mcps = library?.library?.mcps || [];
+    const rows = activeLibraryTab === "skills" ? skills.map((skill) =>
+      h("article.bot-library-row", {}, h("b", {}, skill.name), h("span.s-muted", {}, skill.description || ""), h("code", {}, `${skill.root}/${skill.path}`), badge(L("可用", "Ready"), "ok")))
+      : mcps.map((mcp) => h("article.bot-library-row", {}, h("b", {}, mcp.name), h("code", {}, mcp.id), h("span.s-muted", {}, [mcp.command, ...(mcp.args || [])].join(" ")), h("span.s-muted", {}, (mcp.secret_env_keys || []).length ? L("待填写密钥", "Secrets needed") : L("无密钥", "No secrets"))));
+    view.libraryPanel.replaceChildren(h("div.s-card", {}, h("div.bot-library-actions", {}, button(activeLibraryTab === "skills" ? L("扫描文件夹导入", "Scan folder") : L("从已装 CLI 导入", "Import from installed CLIs"), () => say(L("此入口将在下一步打开导入器", "The importer will open in the next step")), {}, ".primary")), rows.length ? rows : h("p.s-muted.bot-library-empty", {}, L("库为空", "Library is empty"))));
+  }
+
   function render() {
+    renderLibrary();
     const errors = [data.bots_error].filter(Boolean)
       .map((message) => h("div.s-alert.is-bad", {}, h("div.s-alert-body", {}, message)));
     const migration = isMigrationBlocked()
@@ -292,6 +322,7 @@
         : h("span.is-warn.bot-seat-summary", {}, L("未设固定工位，暂时不能派活", "No seat set; cannot run yet")),
       seat?.account && !accountOf(seat.account) && h("span.is-warn", {}, L("账号已移除", "Account removed")),
       skillSummaryNode(bot),
+      (data?.bot_mcps?.[bot.id]?.length ? h("span.bot-skill-summary.is-ok", {}, `${data.bot_mcps[bot.id].length} 个 MCP`) : null),
     ].filter(Boolean);
     if (bot.dir_exists === false) {
       metaParts.push(h("span.is-warn", {}, L("目录缺失", "Folder missing")));

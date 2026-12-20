@@ -205,6 +205,26 @@ class LibraryMcp(_Document):
 
     @model_validator(mode="after")
     def no_secret_overlap(self) -> LibraryMcp:
+        tokens = [self.command, *self.args]
+        for index, token in enumerate(tokens[:-1]):
+            if token in {"-m", "--module"} and (
+                tokens[index + 1] == "agentnave" or tokens[index + 1].startswith("agentnave.")
+            ):
+                raise ValueError("command must not invoke AgentNave MCP")
+            if token in {"run", "exec"} and tokens[index + 1].lower() in {
+                "agentnave",
+                "agentnave-mcp",
+                "agentnave.exe",
+                "agentnave-mcp.exe",
+            }:
+                raise ValueError("command must not invoke AgentNave MCP")
+        if tokens[0].lower() in {
+            "agentnave",
+            "agentnave-mcp",
+            "agentnave.exe",
+            "agentnave-mcp.exe",
+        }:
+            raise ValueError("command must not invoke AgentNave MCP")
         if set(self.env).intersection(self.secret_env_keys):
             raise ValueError("secret_env_keys must not overlap env keys")
         return self
@@ -229,6 +249,8 @@ class LibraryFile(_Versioned):
             seen.add(key)
         known = {item.id for item in self.mcps}
         for bot, ids in self.bot_mcps.items():
+            if bot == STEWARD_BOT_ID:
+                raise ValueError("steward cannot receive MCP assignments")
             _bot_id(bot)
             if len(ids) > 32 or len(set(ids)) != len(ids):
                 raise ValueError("bot MCP assignments must be unique and contain at most 32 items")
@@ -276,6 +298,17 @@ class ProposalBotAssignment(_Document):
         if len(set(value)) != len(value):
             raise ValueError("assignment ids must be unique")
         return [_id(item) for item in value]
+
+    @model_validator(mode="after")
+    def has_change(self) -> ProposalBotAssignment:
+        if (
+            not self.add_skills
+            and not self.remove_skills
+            and not self.add_mcps
+            and not self.remove_mcps
+        ):
+            raise ValueError("assignment must contain at least one change")
+        return self
 
 
 class LibraryProposal(_Versioned):
@@ -327,6 +360,18 @@ class LibraryProposal(_Versioned):
     def has_change(self) -> LibraryProposal:
         if not self.skills and not self.mcps and not self.bot_assignments:
             raise ValueError("proposal must contain at least one change")
+        if len({item.id for item in self.skills}) != len(self.skills):
+            raise ValueError("proposal skill ids must be unique")
+        seen_skills: set[tuple[str, str]] = set()
+        for item in self.skills:
+            key = (_root_dedup_key(item.root), item.path)
+            if key in seen_skills:
+                raise ValueError("proposal skill root and path must be unique")
+            seen_skills.add(key)
+        if len({item.id for item in self.mcps}) != len(self.mcps):
+            raise ValueError("proposal MCP ids must be unique")
+        if len({item.bot for item in self.bot_assignments}) != len(self.bot_assignments):
+            raise ValueError("proposal bot assignments must be unique")
         return self
 
 
@@ -335,11 +380,19 @@ def _safe_bytes(path: Path, label: str) -> bytes:
         st = os.lstat(path)
         if not stat.S_ISREG(st.st_mode):
             raise LibraryConfigError(f"{label} must be a regular file")
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise LibraryConfigError(f"{label} must be a regular file")
-            raw = os.read(fd, 4 * 1024 * 1024 + 1)
+            chunks: list[bytes] = []
+            total = 0
+            while total <= 4 * 1024 * 1024:
+                chunk = os.read(fd, min(65536, 4 * 1024 * 1024 + 1 - total))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+            raw = b"".join(chunks)
         finally:
             os.close(fd)
         if len(raw) > 4 * 1024 * 1024:
@@ -360,12 +413,20 @@ class _SafeJSON:
             st = os.lstat(path)
             if not stat.S_ISREG(st.st_mode):
                 raise LibraryConfigError(f"{label} must be a regular file")
-            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(path, flags)
             try:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     raise LibraryConfigError(f"{label} must be a regular file")
-                raw = os.read(fd, 4 * 1024 * 1024 + 1)
+                chunks: list[bytes] = []
+                total = 0
+                while total <= 4 * 1024 * 1024:
+                    chunk = os.read(fd, min(65536, 4 * 1024 * 1024 + 1 - total))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                raw = b"".join(chunks)
             finally:
                 os.close(fd)
             if len(raw) > 4 * 1024 * 1024:
@@ -514,6 +575,11 @@ def create_proposal(
         if any(item not in known_mcps for item in assignment.add_mcps):
             raise LibraryConfigError("proposal assignment references an unknown MCP")
     directory = root / PROPOSALS_DIR
+    try:
+        if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+            raise LibraryConfigError("library-proposals must be a regular directory")
+    except OSError:
+        raise LibraryConfigError("Unable to inspect library-proposals") from None
     _mkdir_private(directory)
     payload = json.dumps(proposal.model_dump(), ensure_ascii=False, indent=2).encode("utf-8")
     temporary = directory / f".{proposal.id}.tmp"
