@@ -559,6 +559,7 @@ fn build_main(app: &AppHandle, label: &str, target: Url, show: bool) {
     }
     let room = if saved.is_some() { 1.0 } else { 0.95 };
     let (width, height) = saved.map_or(MAIN_SIZE, |last| (last.width, last.height));
+    let maximized = saved.is_some_and(|last| last.maximized);
     let (max_width, max_height) = app
         .primary_monitor()
         .ok()
@@ -578,9 +579,15 @@ fn build_main(app: &AppHandle, label: &str, target: Url, show: bool) {
             height.min(max_height).max(MAIN_MIN.1),
         )
         .min_inner_size(MAIN_MIN.0, MAIN_MIN.1)
-        .maximized(saved.is_some_and(|last| last.maximized))
-        .visible(show)
-        .center();
+        .maximized(maximized)
+        .visible(show);
+    // On macOS, Tauri moves a centred window once more after it is maximized: macOS then no longer
+    // counts it as maximized and forgets its ordinary size. Without a position it is created centred.
+    let builder = if cfg!(target_os = "macos") && maximized {
+        builder
+    } else {
+        builder.center()
+    };
     // The page's own top bar is the title bar: the window buttons sit in it and follow its theme.
     #[cfg(target_os = "macos")]
     let builder = builder
