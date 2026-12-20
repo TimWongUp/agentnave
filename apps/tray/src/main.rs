@@ -236,9 +236,7 @@ fn main() {
             bots::shutdown(app);
             terminal::shutdown(app);
             preferences::runtime::shutdown(app);
-            if let Some(window) = app.get_webview_window(TRAY) {
-                window::save_size(&window);
-            }
+            window::save_placement(app, true);
             uninstall::exited(app);
         }
         // A click on the Dock icon brings the main window back where it was left.
@@ -261,6 +259,9 @@ fn poll(
     let mut dream_poller = dream::AutoPoller::new();
     loop {
         thread::sleep(POLL);
+        if !reader.uninstalling() {
+            window::save_placement(&app, false);
+        }
         let overview = reader.overview();
         if let Err(error) = preferences::runtime::refresh_working(&app, &overview) {
             eprintln!("无法应用常规设置：{error}");
