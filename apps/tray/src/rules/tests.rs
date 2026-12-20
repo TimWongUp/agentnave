@@ -206,7 +206,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
                 .contains("开会默认")
         );
     }
-    let partial_seats = "\n- 开会默认 4 席，App 只配了部分席位；成员和人数以用户点名为准，超过 6 席须用户指定；两者都没点名时省略 `members` 和 `seats`，由服务按已配席位并从会议默认组员补齐，否则传完整的 `members`。";
+    let partial_seats = "\n- 开会默认 4 席（App 已配部分席位），成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agentnave-meeting`／`agentnave-manager`）。";
     let doc_partial = json!({
         "preset": "meetings",
         "custom": "用户自写规则",
@@ -241,7 +241,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
             .unwrap()
             .contains("开会默认")
     );
-    let all_seats = "\n- 开会成员和人数以用户点名为准，超过 6 席须用户指定；两者都没点名时省略 `members` 和 `seats`，按 App 配好的 2 席开会，否则传完整的 `members`。";
+    let all_seats = "\n- 开会默认按 App 配好的 2 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agentnave-meeting`／`agentnave-manager`）。";
     let doc_all = json!({
         "meeting": {
             "count": 2,
@@ -253,9 +253,9 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
     });
     for mode in ["meetings", "split", "decision"] {
         let generated = text_of(&doc_all, mode).unwrap();
-        assert!(generated.contains(all_seats) && !generated.contains("App 只配了部分席位"));
+        assert!(generated.contains(all_seats) && !generated.contains("App 已配部分席位"));
     }
-    let no_seats = "\n- 开会默认 5 席，成员和人数以用户点名为准，超过 6 席须用户指定；两者都没点名时省略 `members` 和 `seats`，由服务从会议默认组员补齐，否则传完整的 `members`。";
+    let no_seats = "\n- 开会默认 5 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agentnave-meeting`／`agentnave-manager`）。";
     for doc_none in [
         json!({"meeting": {"count": 5}}),
         json!({"meeting": {"count": 5, "seats": [null, null]}}),
@@ -704,7 +704,7 @@ fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
         "meeting": {"count": 2, "seats": [{"provider": "claude", "account": "a1"}, {"provider": "claude"}]}
     });
     let line = catalog::meeting_line(&meeting_doc).unwrap();
-    assert!(line.contains("按 App 配好的 2 席开会"));
+    assert!(line.contains("开会默认按 App 配好的 2 席"), "{line}");
     let fallback_meeting_doc = json!({
         "preset": "meetings",
         "meeting": {
@@ -720,7 +720,7 @@ fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
     });
     let fallback_line = catalog::meeting_line(&fallback_meeting_doc).unwrap();
     assert!(
-        fallback_line.contains("按 App 配好的 2 席开会"),
+        fallback_line.contains("开会默认按 App 配好的 2 席"),
         "{fallback_line}"
     );
     let partial_meeting_doc = json!({
@@ -730,7 +730,7 @@ fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
     assert!(
         catalog::meeting_line(&partial_meeting_doc)
             .unwrap()
-            .contains("开会默认 2 席，App 只配了部分席位")
+            .contains("开会默认 2 席（App 已配部分席位）")
     );
 
     let home = tempfile::tempdir().unwrap();
@@ -985,7 +985,7 @@ fn split_and_decision_share_body_and_switches_with_distinct_dispatch_tails() {
     assert!(text_of(&meeting, "split").unwrap().contains(&format!(
         "{}{}{}",
         section("meetings_when_asked"),
-        "\n- 开会默认 4 席，成员和人数以用户点名为准，超过 6 席须用户指定；两者都没点名时省略 `members` 和 `seats`，由服务从会议默认组员补齐，否则传完整的 `members`。",
+        "\n- 开会默认 4 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agentnave-meeting`／`agentnave-manager`）。",
         section("dispatch_decision"),
     )));
     // The meetings mode has no picker sentence, whoever picks.
@@ -1494,9 +1494,10 @@ fn every_line_a_rule_refers_to_is_in_each_switch_combination() {
                     .match_indices("」一条")
                     .filter_map(|(at, _)| text[..at].rsplit_once('「').map(|(_, name)| name))
                     .collect();
-                for name in ["并行写入", "开会"] {
-                    assert!(names.contains(&name), "{preset}: no reference to {name}");
-                }
+                assert!(
+                    names.contains(&"并行写入"),
+                    "{preset}: no reference to 并行写入"
+                );
                 for name in names {
                     assert!(
                         text.lines()
@@ -1538,7 +1539,7 @@ fn rules_leave_a_meeting_seat_of_a_removed_account_to_boss() {
         ])
     );
     let line = catalog::meeting_line(&scoped).unwrap();
-    assert!(line.contains("开会默认 4 席，App 只配了部分席位"), "{line}");
+    assert!(line.contains("开会默认 4 席（App 已配部分席位）"), "{line}");
     let payload = catalog::presets_payload(&scoped);
     let parts = payload["meeting_parts"].as_object().unwrap();
     let mut keys: Vec<&str> = parts.keys().map(String::as_str).collect();
@@ -1546,7 +1547,7 @@ fn rules_leave_a_meeting_seat_of_a_removed_account_to_boss() {
     assert_eq!(keys, ["all", "default_count", "none", "separator", "some"]);
 }
 
-const RULE_BLOCK_BYTE_LIMIT: usize = 4200;
+const RULE_BLOCK_BYTE_LIMIT: usize = 3600;
 const ROLE_LINE_BYTE_LIMIT: usize = 170;
 
 #[test]
@@ -1824,22 +1825,66 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
 }
 
 #[test]
-fn custom_deliverable_line_gains_the_dispatch_grouping_once() {
-    let current = catalog::section("shared")
-        .lines()
-        .find(|line| line.starts_with("- 一次派发"))
-        .unwrap();
-    assert!(current.contains("逐个收") && current.contains("整批等齐"));
+fn legacy_deliverable_lines_are_removed_idempotently_after_moving_to_router_skill() {
+    assert!(!catalog::section("shared").contains("- 一次派发"));
     for old in [
         "- 一次派发交一个能单独验收的结果（含证明它的测试和文档）；有依赖的串行，要看前一步结论的先只做到能决定的那一步，「开会」一条允许时可以开会。",
         "- 一次派发交一个能单独验收的结果（含证明它的测试和文档）；有依赖的串行，要看前一步结论的先只做到能决定的那一步，「开会」一条允许时可以开会；默认分开派，谁先完成谁先叫醒，只有结果要合在一起才能用（对比、汇总、择优）才整批派并等齐，拿不准就分开派。",
+        "- 一次派发交一个能单独验收的结果（含证明它的测试和文档）；有依赖的串行，要看前一步结论的先只做到能决定的那一步，「开会」一条允许时可以开会；先回能推进的（耗时不一的执行）逐个收，先回只能等的（多路探索、对比）整批等齐，混跑或拿不准逐个收。",
     ] {
         let custom = format!("用户正文\n{old}\n用户结尾");
         let migrated = roles::migrate_legacy(&custom);
-        assert_eq!(migrated, format!("用户正文\n{current}\n用户结尾"));
-        assert_eq!(migrated.matches("整批等齐").count(), 1);
+        assert_eq!(migrated, "用户正文\n用户结尾");
         assert_eq!(roles::migrate_legacy(&migrated), migrated);
     }
+
+    // Pre-router global rules lines (including boss_core) migrate cleanly to the slimmed wording.
+    let pre_router = [
+        "- 派活前必须按当前宿主的规则选位。入口仍不可用时报告。",
+        "- 仅供直接与用户对话的主会话。子代理和会议席位只做自己的任务，不再派发或开会。冲突时以本文件其他规则为准。",
+        "- 谁来做：看上下文在谁手里，不看任务大小。独立且不卡下一步的优先派出。boss 已读过或一两个文件就能读懂、且卡住下一步或只剩这一块的自己做，刚收敛的讨论也由 boss 定稿。只有子代理读过就续接，要读很多文件就先派调查，其余派出。长时间构建、全量测试、界面实测、批量机械修改这类输出大的工作派出，定向验收除外。并发写入按「并行写入」一条。",
+        "- 谁来做（主干保守）：核心设计和主干代码 boss 自己写，不看任务大小。只读调查与调研、不碰主干的独立改动、专业员工与生图的活派出；只有子代理读过就续接，要读很多文件就先派调查。长时间构建、全量测试、界面实测、批量机械修改这类输出大的工作派出，定向验收除外。并发写入按「并行写入」一条。",
+        "- 简报写清交付什么、完成标准、可改范围和不能碰的地方，不放密钥和个人信息；调查写明在哪些来源里找、答到什么就停；独立核查只给问题和原始证据，不写被核查的推断。",
+        "- 并行写入：两个及以上可写任务（含 boss 自己改文件）同时进行，须用户本人对当前任务指明，同意 boss 的建议也算；还须互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。只读任务可自行并行。",
+        "- 并行写入：两个及以上可写任务（含 boss 自己改文件）同时进行，由 boss 在计划确认后决定；还须互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。只读任务可自行并行。",
+        "- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停。其他原因不可用时不换；点名员工不增权、冲突报。远程按点名、收藏、合用填 `providerInstanceId` 和 `model`，报候选或阻塞。",
+    ]
+    .join("\n");
+    let migrated_pre_router = roles::migrate_legacy(&pre_router);
+    assert_eq!(
+        migrated_pre_router,
+        [
+            catalog::section("shared")
+                .lines()
+                .find(|line| line.starts_with("- 派活前"))
+                .unwrap(),
+            catalog::section("shared")
+                .lines()
+                .find(|line| line.starts_with("- 仅供直接"))
+                .unwrap(),
+            catalog::catalog()["switches"]["boss_core"]["when_false"]
+                .as_str()
+                .unwrap(),
+            catalog::catalog()["switches"]["boss_core"]["when_true"]
+                .as_str()
+                .unwrap(),
+            catalog::section("shared")
+                .lines()
+                .find(|line| line.starts_with("- 简报写清"))
+                .unwrap(),
+            catalog::section("parallel_writes_when_asked").trim_start(),
+            catalog::section("parallel_writes_by_boss").trim_start(),
+            catalog::section("t3_tail")
+                .lines()
+                .find(|line| line.starts_with("- 用户点名 CLI"))
+                .unwrap(),
+        ]
+        .join("\n")
+    );
+    assert_eq!(
+        roles::migrate_legacy(&migrated_pre_router),
+        migrated_pre_router
+    );
 }
 
 #[test]
