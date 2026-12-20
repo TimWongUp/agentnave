@@ -168,7 +168,7 @@ async def start_agent(
     cwd: Annotated[str | None, Field(min_length=1, description="Default task directory.")] = None,
     title: Annotated[
         str | None,
-        Field(description="New tasks: short name, <=48 cols (CJK=2)."),
+        Field(description="Short name, <=48 cols (CJK=2)."),
         AfterValidator(_short_title),
     ] = None,
     manager_session_id: ManagerSessionId = None,
