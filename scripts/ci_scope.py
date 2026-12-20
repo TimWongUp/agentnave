@@ -120,6 +120,7 @@ PLATFORM_CODE: dict[str, tuple[str, ...]] = {
     "src/agentnave/isolated/": ("tests/test_isolated_dirs.py",),
     "src/agentnave/library.py": ("tests/test_library.py",),
     "src/agentnave/locks.py": ("tests/test_locks.py", "tests/test_retention.py"),
+    "src/agentnave/mcp_bridge.py": ("tests/test_mcp_bridge.py",),
     "src/agentnave/mcp_runtime.py": ("tests/test_entrypoints.py",),
     "src/agentnave/native_sessions.py": ("tests/test_host.py",),
     "src/agentnave/process_info.py": (

@@ -147,7 +147,13 @@ def _scanned(folder: Path, pattern: str, *, follow: bool) -> list[tuple[object, 
     return [_stat(path, follow=follow) for path in paths]
 
 
-def _launch_inputs(cwd: Path, executable: str, env: Mapping[str, str]) -> tuple[object, ...]:
+def _launch_inputs(
+    cwd: Path,
+    executable: str,
+    env: Mapping[str, str],
+    *,
+    mcp_fingerprint: str | None = None,
+) -> tuple[object, ...]:
     """What Codex 0.171 reads permissions from for cwd, as types, permission bits, modification
     and change times and sizes (codex-rs/config/src/loader): the Codex executable, every
     top-level `*.toml` of the user, system and project config folders (plus the fixed names Codex
@@ -188,6 +194,7 @@ def _launch_inputs(cwd: Path, executable: str, env: Mapping[str, str]) -> tuple[
             found.append(_stat(folder / ".git" / "HEAD", follow=True))
         elif marker[1:2] == ("directory",):
             found.append(_stat(folder / ".git" / "HEAD", follow=True))
+    found.append(("mcp_bridge", mcp_fingerprint))
     return tuple(found)
 
 
@@ -364,6 +371,15 @@ class CodexAdapter(AdapterHooks):
         be kept, ends the process with its turn."""
         # Options are checked first, so a missing install never hides an invalid request.
         overrides = self.option_args(request)
+        mcp_fingerprint = request.mcp_bridge.fingerprint if request.mcp_bridge is not None else None
+        if request.mcp_bridge is not None:
+            cmd, bridge_args = request.mcp_bridge.bridge_command()
+            name = request.mcp_bridge.server_name
+            table = (
+                f"{{command={json.dumps(cmd, ensure_ascii=False)},"
+                f"args={json.dumps(list(bridge_args), ensure_ascii=False)}}}"
+            )
+            overrides = (*overrides, "--config", f"mcp_servers.{name}={table}")
         source = _source()
         executable = _codex_executable(source)
         if source is not None and executable == "codex":
@@ -403,7 +419,9 @@ class CodexAdapter(AdapterHooks):
             once,
             argv=(*argv, "--keep-alive", *server),
             keep_alive=True,
-            launch_inputs=partial(_launch_inputs, request.cwd, executable),
+            launch_inputs=partial(
+                _launch_inputs, request.cwd, executable, mcp_fingerprint=mcp_fingerprint
+            ),
             session_state=partial(_rollout_state, request.cwd),
             unkept=once,
         )

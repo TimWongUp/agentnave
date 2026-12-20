@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import uuid
@@ -64,16 +65,51 @@ class GrokAdapter(AdapterHooks):
 
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
         options = self.option_args(request)
+        if request.mcp_bridge is not None and "agent" in request.provider_options:
+            raise ValueError(
+                "grok specialist MCP bridge cannot be combined with provider option 'agent'"
+            )
         prompt = request.prompt.encode()
         fd, raw_path = tempfile.mkstemp(
             prefix="agentnave-prompt-", suffix=".txt", dir=usable_temp_dir()
         )
         path = Path(raw_path)
+        cleanup: list[Path] = [path]
         try:
             with os.fdopen(fd, "wb") as prompt_file:
                 prompt_file.write(prompt)
+            agent_args: list[str] = []
+            if request.mcp_bridge is not None:
+                cmd, bridge_args = request.mcp_bridge.bridge_command()
+                servers = json.dumps(
+                    [
+                        {
+                            "name": request.mcp_bridge.server_name,
+                            "command": cmd,
+                            "args": list(bridge_args),
+                            "env": [],
+                        }
+                    ],
+                    ensure_ascii=False,
+                )
+                agent_doc = (
+                    "---\n"
+                    f"name: {request.mcp_bridge.server_name}\n"
+                    "description: AgentNave specialist MCP bridge\n"
+                    f"mcpServers: {servers}\n"
+                    "---\n"
+                )
+                afd, raw_agent = tempfile.mkstemp(
+                    prefix="agentnave-grok-agent-", suffix=".md", dir=usable_temp_dir()
+                )
+                agent_path = Path(raw_agent)
+                cleanup.append(agent_path)
+                with os.fdopen(afd, "w", encoding="utf-8") as agent_file:
+                    agent_file.write(agent_doc)
+                agent_args = ["--agent", str(agent_path)]
         except Exception:
-            path.unlink(missing_ok=True)
+            for item in cleanup:
+                item.unlink(missing_ok=True)
             raise
         argv = [
             self.executable_path(),
@@ -93,10 +129,11 @@ class GrokAdapter(AdapterHooks):
         else:
             argv.append(f"--session-id={session_id}")
         argv.extend(options)
+        argv.extend(agent_args)
         return PreparedCommand(
             tuple(argv),
             request.cwd,
-            cleanup_paths=(path,),
+            cleanup_paths=tuple(cleanup),
             capture_line=_capture_line,
             session_id=session_id,
         )

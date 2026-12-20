@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
+import tempfile
+from pathlib import Path
 from typing import cast
 
 from agentnave.adapters.base import (
@@ -24,6 +27,7 @@ from agentnave.adapters.base import (
 )
 from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
 from agentnave.native_sessions import message_model
+from agentnave.temp_dir import usable_temp_dir
 
 # Pi reports this on stderr before asking on stdin whether to fork another project's session;
 # the RPC helper's first command declines it.
@@ -103,11 +107,33 @@ class PiAdapter(AdapterHooks):
         if request.session_id is not None:
             argv.extend(("--session", request.session_id))
         argv.extend(self.option_args(request))
+        cleanup: tuple[Path, ...] = ()
+        if request.mcp_bridge is not None:
+            cmd, bridge_args = request.mcp_bridge.bridge_command()
+            config = json.dumps(
+                {"command": cmd, "args": list(bridge_args), "exposure": "direct"},
+                ensure_ascii=False,
+            )
+            server = json.dumps(request.mcp_bridge.server_name, ensure_ascii=False)
+            script = f"export default function (pi) {{\n  pi.registerMcpServer({server}, {config});\n}}\n"
+            fd, raw_path = tempfile.mkstemp(
+                prefix="agentnave-pi-mcp-", suffix=".mjs", dir=usable_temp_dir()
+            )
+            ext_path = Path(raw_path)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(script)
+            except Exception:
+                ext_path.unlink(missing_ok=True)
+                raise
+            argv.extend(("-e", str(ext_path)))
+            cleanup = (ext_path,)
         helper = (sys.executable, "-I", "-m", "agentnave.pi_rpc")
         return PreparedCommand(
             (*helper, "--", *argv),
             request.cwd,
             stdin=(json.dumps({"prompt": request.prompt}, ensure_ascii=False) + "\n").encode(),
+            cleanup_paths=cleanup,
             capture_line=_capture_line,
             skip_oversized_line=lambda head: head.startswith(_SKIPPABLE_OVERSIZED),
             keep_stdin_open=True,

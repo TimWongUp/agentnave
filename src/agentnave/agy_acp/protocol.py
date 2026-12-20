@@ -24,6 +24,7 @@ def open_session(
     cwd: str,
     session_id: str | None,
     *,
+    mcp_servers: list[Message] | None = None,
     on_stdin: Callable[[Message], bool] | None = None,
 ) -> tuple[str, Message]:
     initialized = connection.call(
@@ -50,7 +51,7 @@ def open_session(
             f"AgentNave requires agy 1.5.1 or later, got {version!r}; update agy and retry"
         )
 
-    params: Message = {"cwd": cwd, "mcpServers": []}
+    params: Message = {"cwd": cwd, "mcpServers": list(mcp_servers) if mcp_servers else []}
     try:
         if session_id is None:
             session = connection.call("session/new", params, connection.reject, on_stdin=on_stdin)

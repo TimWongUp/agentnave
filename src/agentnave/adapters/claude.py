@@ -6,9 +6,11 @@ import json
 import os
 import re
 import sys
+import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from typing import cast
 
 from agentnave.adapters.base import (
@@ -31,9 +33,15 @@ from agentnave.adapters.base import (
 from agentnave.adapters.quota_reset import parse_reset
 from agentnave.adapters.usage_reset import claude_reset
 from agentnave.background_tasks import BackgroundTasksState, parse_background_tasks_event
-from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
+from agentnave.models import (
+    BotMcpBridgeSpec,
+    InvocationRequest,
+    InvocationStatus,
+    ProviderActivity,
+)
 from agentnave.native_prompts import NativePrompt, encode_answer, prompt_from_event
 from agentnave.native_sessions import assistant_model
+from agentnave.temp_dir import usable_temp_dir
 
 # CodeBuddy leaves permission_denials empty and reports a denial only in the tool result.
 _DENIED = re.compile(r"Error: Permission to use (\S{1,64}) has been denied")
@@ -115,6 +123,27 @@ def _result_capture() -> Callable[[bytes], bytes]:
     return capture
 
 
+def _write_mcp_config_file(spec: BotMcpBridgeSpec) -> Path:
+    cmd, bridge_args = spec.bridge_command()
+    payload = {
+        "mcpServers": {
+            spec.server_name: {
+                "command": cmd,
+                "args": list(bridge_args),
+            }
+        }
+    }
+    fd, raw_path = tempfile.mkstemp(prefix="agentnave-mcp-", suffix=".json", dir=usable_temp_dir())
+    path = Path(raw_path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
 def print_command(adapter: ClaudeAdapter, request: InvocationRequest) -> PreparedCommand:
     """One `--print` stream-json run, the contract CodeBuddy keeps; Claude itself only runs
     interactively (ADR-0056)."""
@@ -129,10 +158,16 @@ def print_command(adapter: ClaudeAdapter, request: InvocationRequest) -> Prepare
     if request.session_id is not None:
         argv.append(f"--resume={request.session_id}")
     argv.extend(adapter.option_args(request))
+    cleanup: tuple[Path, ...] = ()
+    if request.mcp_bridge is not None:
+        mcp_path = _write_mcp_config_file(request.mcp_bridge)
+        argv.extend(("--mcp-config", str(mcp_path)))
+        cleanup = (mcp_path,)
     return PreparedCommand(
         tuple(argv),
         request.cwd,
         request.prompt.encode(),
+        cleanup_paths=cleanup,
         capture_line=_result_capture(),
         unset_env=adapter.host_session_env,
     )
@@ -175,6 +210,11 @@ class ClaudeAdapter(AdapterHooks):
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
         options = self.option_args(request)
         fallback = request.provider_options.get("permission_fallback")
+        cleanup: tuple[Path, ...] = ()
+        if request.mcp_bridge is not None:
+            mcp_path = _write_mcp_config_file(request.mcp_bridge)
+            options = (*options, "--mcp-config", str(mcp_path))
+            cleanup = (mcp_path,)
         argv = [
             sys.executable,
             "-I",
@@ -193,6 +233,7 @@ class ClaudeAdapter(AdapterHooks):
             tuple(argv),
             request.cwd,
             (json.dumps({"prompt": request.prompt}, ensure_ascii=False) + "\n").encode(),
+            cleanup_paths=cleanup,
             capture_line=_result_capture(),
             keep_stdin_open=True,
             unset_env=self.host_session_env,

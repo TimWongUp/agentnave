@@ -10,6 +10,7 @@ import secrets
 import stat
 from collections.abc import Sequence
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -25,6 +26,7 @@ from agentnave.bots import (
     _skill_root,  # pyright: ignore[reportPrivateUsage]
     read_bots,
 )
+from agentnave.models import BotMcpBridgeSpec
 
 LIBRARY_FILE = "library.json"
 LIBRARY_KEYS_FILE = "library-keys.json"
@@ -609,6 +611,69 @@ def create_proposal(
     }
 
 
+@dataclass(frozen=True, slots=True)
+class ResolvedBotMcp:
+    mcp: LibraryMcp
+    secret_values: dict[str, str]
+
+
+def resolve_bot_mcps(data_dir: Path | str, bot_id: str) -> list[ResolvedBotMcp]:
+    """Return the bound local stdio MCPs and declared secret env values for one specialist."""
+    if bot_id == STEWARD_BOT_ID:
+        return []
+    library, _ = load_library(data_dir)
+    mcp_ids = library.bot_mcps.get(bot_id)
+    if not mcp_ids:
+        return []
+    keys = load_library_keys(data_dir)
+    by_id = {item.id: item for item in library.mcps}
+    resolved: list[ResolvedBotMcp] = []
+    for mcp_id in mcp_ids:
+        mcp = by_id.get(mcp_id)
+        if mcp is None:
+            raise LibraryConfigError(f"bot MCP assignment references an unknown MCP ({mcp_id})")
+        stored = keys.mcps.get(mcp.id, {})
+        secret_values = {
+            key: stored[key] for key in mcp.secret_env_keys if key in stored and stored[key]
+        }
+        resolved.append(ResolvedBotMcp(mcp=mcp, secret_values=secret_values))
+    return resolved
+
+
+def resolve_bot_mcp_bridge(data_dir: Path | str, bot_id: str) -> BotMcpBridgeSpec | None:
+    """Build a secret-free per-task bridge descriptor with a change-sensitive fingerprint."""
+    resolved = resolve_bot_mcps(data_dir, bot_id)
+    if not resolved:
+        return None
+    digest_input = [
+        {
+            "id": item.mcp.id,
+            "command": item.mcp.command,
+            "args": item.mcp.args,
+            "env": sorted(item.mcp.env.items()),
+            "cwd": item.mcp.cwd,
+            "secrets": sorted(
+                (key, hashlib.sha256(value.encode("utf-8")).hexdigest())
+                for key, value in item.secret_values.items()
+            ),
+        }
+        for item in resolved
+    ]
+    fingerprint = hashlib.sha256(
+        json.dumps(digest_input, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return BotMcpBridgeSpec(
+        bot_id=bot_id,
+        data_dir=Path(data_dir).resolve(),
+        fingerprint=fingerprint,
+    )
+
+
+def bridge_command(spec: BotMcpBridgeSpec) -> tuple[str, tuple[str, ...]]:
+    """Executable and arguments for launching the per-task local stdio MCP bridge."""
+    return spec.bridge_command()
+
+
 __all__ = [
     "LibraryConfigError",
     "LibraryFile",
@@ -617,10 +682,14 @@ __all__ = [
     "LibraryMcp",
     "LibraryProposal",
     "ProposalBotAssignment",
+    "ResolvedBotMcp",
     "MAX_PENDING_PROPOSALS",
     "load_library",
     "load_library_keys",
     "list_pending_proposals",
     "library_snapshot_for_agent",
     "create_proposal",
+    "resolve_bot_mcps",
+    "resolve_bot_mcp_bridge",
+    "bridge_command",
 ]

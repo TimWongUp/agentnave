@@ -268,6 +268,23 @@ class DeepSeekAdapter(AdapterHooks):
             options["stored_credentials"] = True
         request = replace(request, provider_options=options)
         rows = list(self.option_args(request))
+        if request.mcp_bridge is not None:
+            cmd, bridge_args = request.mcp_bridge.bridge_command()
+            config = json.dumps(
+                {
+                    "command": cmd,
+                    "args": list(bridge_args),
+                    "serverName": request.mcp_bridge.server_name,
+                    "transport": "stdio",
+                },
+                ensure_ascii=False,
+            )
+            rows.append(
+                "- insert:\n"
+                f"    - id: {_quote(f'mcp-{request.mcp_bridge.server_name}')}\n"
+                '      name: "@deepseek-ai/dsh-mcp-client"\n'
+                f"      config: {config}\n"
+            )
         argv = [
             self.executable(),
             "--profile",

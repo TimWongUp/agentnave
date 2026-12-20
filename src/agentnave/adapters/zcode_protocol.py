@@ -164,6 +164,8 @@ def _configure_session(connection: Connection, request: dict[str, Any]) -> None:
         "sessionId": request["session_id"],
         "workspace": {"workspacePath": request["cwd"], "workspaceKey": request["cwd"]},
     }
+    if mcp_servers := request.get("mcp_servers"):
+        params["mcpServers"] = mcp_servers
     options = request["options"]
     if not request["resume"] and options.get("permission_mode"):
         params["mode"] = options["permission_mode"]

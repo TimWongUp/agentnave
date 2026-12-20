@@ -14,7 +14,7 @@ Skill 绑定继续存于 `bots.json` 的 `bot.skills`，不修改 bots.json v3 s
 
 ## Phase 2：本地 stdio MCP bridge
 
-PR 2 另行实现按任务创建的本地 stdio bridge `agentnave-lib`。它随 CLI 退出回收，不开 daemon 或 HTTP 端口，禁止导入 `agentnave` 本身。bridge 只做单下游隔离和直接 `<server>__<tool>` passthrough，名称截断至 64 字符并保留后缀，不提供 `find_tools` 或 `call_tool`。WarmPool 使用 `launch_inputs` 指纹复用。UI 需要提示重复 MCP，并提示 ZCode override。上述边界属于 Phase 2，本 ADR 的 PR 1 不启用运行时 bridge。
+派发已绑定 MCP 的专业员工时，服务按任务通过八家 CLI 原生方式附加本地 stdio bridge `agentnave-lib`（`python -I -m agentnave.mcp_bridge --data-dir <dir> --bot <bot_id>`），不修改用户原生 CLI 配置，密钥仅由 bridge 直接从 `library-keys.json` 读取并注入下游子进程环境，不进入命令行参数或临时文件。bridge 随 CLI 退出通过既有进程树监督器回收，不开 daemon 或 HTTP 端口，禁止启动指向 `agentnave` 自身的命令。bridge 在 `initialize` 时即时返回、首次 `tools/list` / `tools/call` 时并发懒启动下游，提供单下游隔离与直接 `<mcp_id>__<tool>` passthrough（名称规范化并截断至 64 字符、冲突追加 `_2`/`_3` 后缀），对错误和元数据中的已注入密钥做 `[REDACTED]` 脱敏，不提供 `find_tools` 或 `call_tool`。Codex 与 Antigravity 通过 `launch_inputs` 指纹维持 WarmPool 复用并在 MCP 或密钥变更时自动失效。UI 提示重复 MCP 及 ZCode 的原生 MCP 覆盖行为。未绑定 MCP 的专业员工与非员工任务不启动 bridge。
 
 ## 取舍
 
