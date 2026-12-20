@@ -1,0 +1,20 @@
+[
+  {
+    "key": "thread:works", "kind": "task", "room": null, "provider": "codex", "model": "m", "role": "works", "status": "running",
+    "identity": null, "aliases": ["task:workers:works-0006"], "activities": [{"kind": "private", "status": "running", "conversation": "workers"}],
+    "first_seen": "2026-10-15T00:06:00.000000Z", "last_active": "2026-10-15T00:06:01.000000Z",
+    "swarm": {"lead": "thread:lead", "status": "running", "asking": 0}
+  },
+  {
+    "key": "thread:asks", "kind": "task", "room": null, "provider": "codex", "model": "m", "role": "asks", "status": "running",
+    "identity": null, "aliases": ["task:workers:asks-0005"], "activities": [{"kind": "private", "status": "running", "conversation": "workers"}],
+    "first_seen": "2026-10-15T00:05:00.000000Z", "last_active": "2026-10-15T00:05:01.000000Z",
+    "swarm": {"lead": "thread:lead", "status": "running", "asking": 3}
+  },
+  {
+    "key": "thread:lead", "kind": "task", "room": null, "provider": "codex", "model": "m", "role": "lead", "status": "idle",
+    "identity": null, "aliases": ["task:leads:lead-0000"], "activities": [],
+    "first_seen": "2026-10-15T00:00:00.000000Z", "last_active": "2026-10-15T00:00:01.000000Z",
+    "swarm": {"lead": null, "status": "succeeded", "asking": 0}
+  }
+]

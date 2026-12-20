@@ -3,6 +3,7 @@ use super::*;
 mod long_bodies;
 mod orphaned;
 mod prompts;
+mod swarm;
 
 fn snapshot(id: &str, status: &str) -> Value {
     json!({
@@ -104,6 +105,7 @@ fn routes_serve_views_and_reject_everything_else() {
         "/chat/message-body.js",
         "/chat/office-settings.js",
         "/chat/chat-topics.js",
+        "/chat/chat-swarm.js",
         "/chat/chat-groups.js",
         "/chat/chat-sidebar.js",
         "/chat/actions.js",

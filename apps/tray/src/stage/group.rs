@@ -1,6 +1,7 @@
 use super::*;
 
 mod delegation;
+mod swarm;
 mod tasks;
 
 pub(super) use delegation::{Delegation, RoomRun, room_lineage};
@@ -252,28 +253,48 @@ impl Group {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_micros() as i64);
+        let swarm = self.swarm();
+        // A worker with work left, waiting to start included, keeps its place in the office and its
+        // sub-boss beside it. The panel is a short list without teams, so its own limit stands.
+        let unfinished = |d: &Desk| d.active || d.status() == "pending";
+        let teamed: BTreeSet<&str> = swarm
+            .iter()
+            .filter(|(key, _)| !panel && unfinished(&self.desks[*key]))
+            .flat_map(|(key, seat)| [Some(key.as_str()), seat["lead"].as_str()])
+            .flatten()
+            .collect();
+        let busy = |d: &Desk| d.active || teamed.contains(d.key.as_str());
+        let value = |d: &Desk| {
+            let mut value = d.value();
+            value["swarm"] = swarm.get(&d.key).cloned().unwrap_or_default();
+            value
+        };
         let (mut rest, mut desks): (Vec<_>, Vec<_>) = self
             .desks
             .values()
-            .partition(|desk| !panel && desk.failure_settled(now));
+            .partition(|desk| !panel && !busy(desk) && desk.failure_settled(now));
         let recent = |d: &Desk| if panel { d.prompted() } else { d.last };
-        desks.sort_by_key(|d| (!d.active, Reverse(recent(d)), &d.key));
-        let busy = desks.iter().filter(|d| d.active).count();
-        let keep = if panel { busy + limit } else { limit.max(busy) };
+        desks.sort_by_key(|d| (!busy(d), Reverse(recent(d)), &d.key));
+        let working = desks.iter().filter(|d| busy(d)).count();
+        let keep = if panel {
+            working + limit
+        } else {
+            limit.max(working)
+        };
         rest.extend(desks.split_off(keep.min(desks.len())));
         rest.sort_by_key(|d| (Reverse(recent(d)), &d.key));
         if !panel {
             // Drawn desks put the newest first; the others keep their order as new ones arrive.
             desks.sort_by_key(|d| (Reverse(d.first.unwrap_or_default()), &d.key));
         }
-        let shown = desks.into_iter().map(|desk| desk.value()).collect();
+        let shown = desks.into_iter().map(value).collect();
         let optimized = json!({
             "count": rest.len(),
             "desks": rest
                 .iter()
                 .enumerate()
                 .filter(|(index, desk)| *index < listed || referenced.contains(&desk.key))
-                .map(|(_, desk)| desk.value())
+                .map(|(_, desk)| value(desk))
                 .collect::<Vec<_>>(),
         });
         (shown, optimized)

@@ -1,0 +1,205 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { createPage } = require("./helpers/dom.cjs");
+
+// The office drawn by the real common.js, chat-swarm.js and chat-office.js from an /app/chats/:id
+// payload; only figures, the conversation column and layout are stood in for.
+function office() {
+  const page = createPage({});
+  const { context, document } = page;
+  const proto = Object.getPrototypeOf(document.body);
+  // A browser drops the focus of a node that is taken out of the page, even to put it back at once.
+  const moves = [];
+  const { remove } = proto;
+  Object.assign(proto, {
+    focus() { document.activeElement = this; },
+    contains(node) { for (; node; node = node.parentNode) if (node === this) return true; return false; },
+    remove() {
+      if (this.parentNode) moves.push(this);
+      if (this.contains(document.activeElement)) document.activeElement = document.body;
+      remove.call(this);
+    },
+    getBoundingClientRect: () => ({ width: 0, height: 0 }),
+    scrollIntoView(options) { this.shown = options; },
+  });
+  Object.defineProperty(proto, "isConnected", { get() { return document.documentElement.contains(this); } });
+  Object.defineProperty(proto, "nextSibling", { get() { const all = this.parentNode?.children || []; return all[all.indexOf(this) + 1] || null; } });
+  document.activeElement = document.body;
+  const zone = (tag, cls) => page.add(tag, { class: cls });
+  const el = { boss: zone("section", "boss"), desks: zone("div", "desks"), rooms: zone("div", "rooms"), floor: zone("div", "floor"),
+    fx: zone("div", "fx"), office: zone("div", "office"), deskCount: zone("span", "count"), head: zone("header", "head") };
+  const state = { groupsData: [], drawer: { kind: "all" }, ready: true, bossRec: null, deskRecs: new Map(), roomRecs: new Map(), seatRecs: new Map(), away: new Map(), closing: new Map(), known: new Set() };
+  const figure = () => document.createElement("span");
+  Object.assign(context, context.AN, {
+    el, state, FIG: 100, DONE_FOR: 8000, UNKNOWN_MODEL_NOTE: "", deskChar: () => "c", reduceMotion: { matches: true },
+    ART: { ...context.AN.art, character: () => "c", figure, head: figure, lid: figure, url: (p) => p, version: () => 1 },
+    Laptop: { create: () => Object.assign(document.createElement("i"), { laptop: { dress() {} } }) },
+    ResizeObserver: class { observe() {} },
+    getComputedStyle: () => ({ getPropertyValue: () => "2", columnGap: "10px", gridTemplateColumns: "1fr" }),
+  });
+  let shown;
+  const draw = (chat = shown, newGroup = false) => {
+    shown = state.chat = chat;
+    const listed = [...chat.desks, ...(chat.optimized?.desks || [])];
+    const ctx = { c: chat, desks: new Map(listed.map((d) => [d.key, d])), drawn: new Set(chat.desks.map((d) => d.key)),
+      rooms: new Map(chat.rooms.map((r) => [r.id, r])), fullRooms: new Set(chat.rooms.filter((r) => r.status === "running").map((r) => r.id)) };
+    moves.length = 0;
+    context.renderOffice(chat, ctx, { running: 0, review: 0 }, newGroup);
+  };
+  context.renderAll = draw;
+  context.openScope = (scope, opener) => { state.drawer = scope; state.opener = opener; draw(); };
+  page.load("chat-swarm.js");
+  page.load("chat-office.js");
+  const desk = (key) => state.deskRecs.get(key)?.el;
+  return { page, el, state, document, draw, desk, moves, pods: () => el.desks.querySelectorAll(".pod"),
+    top: () => el.desks.children.map((n) => (n.classList.contains("pod") ? "pod" : [...state.deskRecs].find(([, r]) => r.el === n)?.[0])) };
+}
+
+const at = new Date().toISOString();
+const desk = (key, status = "idle", swarm = null, extra = {}) => ({
+  key, kind: "task", provider: "codex", model: "m", role: `职责 ${key}`, status, swarm, aliases: [], room: null,
+  identity: { handle: `@${key}`, handle_short: `@${key}`, cli: "Codex" },
+  activities: status === "running" ? [{ kind: "private", status }] : [], first_seen: at, last_active: at, ...extra,
+});
+const lead = (status = "idle", swarm = {}, extra) => desk("lead", status, { lead: null, status: "succeeded", asking: 0, ...swarm }, extra);
+const worker = (key, status, swarm = {}) =>
+  desk(key, status, { lead: "lead", status: status === "idle" ? "succeeded" : status, asking: 0, ...swarm });
+const chat = (desks, extra = {}) => ({ group: "ws", host: "pi", label: "Pi", desks, rooms: [], messages: [], optimized: { count: 0, desks: [] }, ...extra });
+// Newest first, as the payload orders drawn desks.
+const team = () => [desk("new"), worker("w2", "running"), worker("w1", "idle"), lead(), desk("old")];
+
+test("a team stands in one frame at its lead's place and ordinary desks stay as they are", () => {
+  const o = office();
+  o.draw(chat(team()), true);
+  assert.deepEqual(o.top(), ["new", "pod", "old"]);
+  const [pod] = o.pods();
+  const inside = pod.querySelector(".pod-grid").children;
+  assert.deepEqual(inside, ["lead", "w1", "w2"].map(o.desk), "the lead first, then workers as they joined");
+  assert.equal(pod.querySelector(".pod-name").textContent, "职责 lead");
+  assert.equal(pod.querySelector(".pod-tally").textContent, "1 进行中1 完成");
+  assert.equal(o.state.deskRecs.get("lead").say.textContent, "等 1 位");
+  assert.equal(o.state.deskRecs.get("lead").lead.hidden, false);
+  assert.equal(o.state.deskRecs.get("w1").lead.hidden, true);
+  assert.match(o.desk("w1").getAttribute("aria-label"), /由 @lead 派出/);
+  assert.doesNotMatch(o.desk("old").getAttribute("aria-label"), /派出/);
+
+  // The same desks without a swarm draw the plain office.
+  const plain = office();
+  plain.draw(chat(team().map((d) => ({ ...d, swarm: null }))), true);
+  assert.deepEqual(plain.top(), ["new", "w2", "w1", "lead", "old"]);
+  assert.equal(plain.pods().length, 0);
+});
+
+test("payloads without the field, absent leads and leads with nobody on the floor make no team and lose no desk", () => {
+  const o = office();
+  const legacy = team().map(({ swarm, ...d }) => d);
+  o.draw(chat(legacy), true);
+  assert.equal(o.pods().length, 0);
+  assert.equal(o.top().length, 5);
+  // The lead is past the running limit: its worker stands alone.
+  o.draw(chat([worker("w1", "idle"), desk("old")], { optimized: { count: 1, desks: [lead()] } }));
+  assert.deepEqual(o.top().slice(0, 2), ["w1", "old"]);
+  assert.equal(o.pods().length, 0);
+  // All its workers are: the lead is a plain desk, without a frame or a tag.
+  o.draw(chat([lead(), desk("old")], { optimized: { count: 1, desks: [worker("w1", "idle")] } }));
+  assert.equal(o.pods().length, 0);
+  assert.equal(o.state.deskRecs.get("lead").lead.hidden, true);
+});
+
+test("progress counts every worker by how its call really ended, also those past the running limit", () => {
+  const o = office();
+  const desks = [worker("stop", "idle", { status: "cancelled" }), worker("cut", "unknown", { status: "interrupted" }), worker("ask", "running", { asking: 2 }), lead()];
+  o.draw(chat(desks, { optimized: { count: 1, desks: [worker("gone", "idle")] } }), true);
+  const [pod] = o.pods();
+  assert.equal(pod.querySelector(".pod-tally").textContent, "1 完成2 未成功");
+  assert.equal(pod.querySelector(".pod-ask").textContent, "1 待答复");
+  assert.equal(o.state.deskRecs.get("ask").say.textContent, "待答复");
+  assert.equal(o.state.deskRecs.get("stop").say.textContent, "已取消");
+});
+
+test("unchanged polls move nothing, and a desk keeps its node and focus as it joins and leaves a team", () => {
+  const o = office();
+  const loose = team().map((d) => (d.key === "w2" ? { ...d, swarm: null } : d));
+  o.draw(chat(loose), true);
+  const node = o.desk("w2");
+  node.focus();
+  o.draw(chat(team()));
+  assert.equal(node.parentNode, o.pods()[0].querySelector(".pod-grid"));
+  assert.equal(o.document.activeElement, node);
+  const frame = o.pods()[0];
+  const chips = frame.querySelectorAll(".pod-n");
+  o.draw(chat(team()));
+  assert.equal(o.moves.length, 0, "an unchanged poll takes nothing out of the page");
+  assert.equal(o.pods()[0], frame);
+  assert.deepEqual(frame.querySelectorAll(".pod-n"), chips);
+  // A worker that joins is added behind the others.
+  o.draw(chat([worker("w3", "running"), ...team()]));
+  assert.equal(o.moves.length, 0);
+  assert.deepEqual(frame.querySelector(".pod-grid").children, ["lead", "w1", "w2", "w3"].map(o.desk));
+  // The session goes on with ordinary work: the team dissolves around the same desks.
+  o.draw(chat(team().map((d) => ({ ...d, swarm: null }))));
+  assert.equal(o.desk("w2"), node);
+  assert.equal(o.document.activeElement, node);
+  assert.deepEqual(o.top(), ["new", "w2", "w1", "lead", "old"]);
+});
+
+test("a folded team stays folded across polls and leads to each question in turn", () => {
+  const o = office();
+  const desks = () => [worker("b", "running", { asking: 1 }), worker("a", "running", { asking: 1 }), worker("w", "running"), lead()];
+  o.draw(chat(desks()), true);
+  const [pod] = o.pods();
+  const toggle = pod.querySelector(".pod-toggle"), grid = pod.querySelector(".pod-grid"), ask = pod.querySelector(".pod-ask");
+  toggle.focus();
+  toggle.click();
+  assert.equal(grid.hidden, true);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(pod.querySelector(".pod-heads").children.length, 4);
+  assert.equal(o.document.activeElement, toggle);
+  // Its session was named meanwhile: the desk has a new key and its old one as an alias.
+  o.draw(chat(desks()));
+  assert.equal(grid.hidden, true);
+  const renamed = desks().map((d) => (d.key === "lead" ? { ...d, key: "thread", aliases: ["lead"] } : { ...d, swarm: { ...d.swarm, lead: "thread" } }));
+  o.draw(chat(renamed));
+  assert.equal(o.pods()[0].querySelector(".pod-grid").hidden, true);
+  o.draw(chat(desks()));
+
+  assert.equal(ask.hidden, false);
+  o.pods()[0].querySelector(".pod-ask").click();
+  assert.equal(o.pods()[0].querySelector(".pod-grid").hidden, false);
+  assert.equal(o.state.drawer.key, "a");
+  assert.equal(o.state.opener, o.desk("a"));
+  assert.ok(o.desk("a").shown);
+  o.pods()[0].querySelector(".pod-ask").click();
+  assert.equal(o.state.drawer.key, "b");
+
+  // Folded around the open desk, the frame carries the selection; answered, the button goes and its focus stays near.
+  o.pods()[0].querySelector(".pod-toggle").click();
+  assert.equal(o.pods()[0].classList.contains("sel"), true);
+  o.pods()[0].querySelector(".pod-ask").focus();
+  o.draw(chat(desks().map((d) => ({ ...d, swarm: { ...d.swarm, asking: 0 } }))));
+  assert.equal(o.pods()[0].querySelector(".pod-ask").hidden, true);
+  assert.equal(o.document.activeElement, o.pods()[0].querySelector(".pod-toggle"));
+});
+
+test("a member sitting in a meeting still reads as in the meeting", () => {
+  const o = office();
+  const seated = { ...lead(), room: "r", activities: [{ kind: "meeting", room: "r", seat: "s", status: "running" }] };
+  o.draw(chat([worker("w", "running"), seated], { rooms: [{ id: "r", title: "评审", status: "running", seats: [{ seat: "s", desk: "lead" }], round: null }] }), true);
+  assert.equal(o.state.deskRecs.get("lead").say.textContent, "去开会了");
+  assert.equal(o.desk("lead").classList.contains("away"), true);
+  assert.equal(o.el.rooms.children.length, 1);
+});
+
+test("several questions from one desk count as that one desk, from the office's own answer", () => {
+  const o = office();
+  // The payload data/tests/swarm.rs holds the App to.
+  o.draw(chat(require("./fixtures/swarm-questions.json")), true);
+  const ask = o.pods()[0].querySelector(".pod-ask");
+  assert.equal(ask.textContent, "1 待答复");
+  assert.equal(ask.getAttribute("aria-label"), "1 个工位待答复，查看");
+  assert.equal(o.pods()[0].querySelector(".pod-tally").textContent, "1 进行中");
+  for (let press = 0; press < 2; press++) {
+    ask.click();
+    assert.equal(o.state.drawer.key, "thread:asks", "the one desk, however often it is pressed");
+  }
+});

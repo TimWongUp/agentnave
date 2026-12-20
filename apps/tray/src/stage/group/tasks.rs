@@ -136,6 +136,7 @@ impl Group {
             );
             if entry.labelled == Some(started_at) {
                 entry.bot = opt_text(task, "bot");
+                entry.invocation = opt_text(task, "invocation_id");
             }
             entry.identify(started_at, &task["identity"]);
             entry.seen(started_at);
@@ -154,6 +155,9 @@ impl Group {
             }
             if status == "running" {
                 entry.running += 1;
+                entry.asking += array(task, "prompts")
+                    .filter(|prompt| prompt["status"] == "pending")
+                    .count();
             }
         }
     }
