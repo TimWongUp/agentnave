@@ -431,10 +431,12 @@ struct Placements {
 
 impl Placements {
     fn note(&mut self, size: (f64, f64), maximized: bool, now: Instant) {
-        if self
-            .moving
-            .is_some_and(|(at, full, _)| (at, full) == (size, maximized))
+        // The last frame of a zoom may still say unmaximized, so the same size seen again only
+        // corrects that: the frame must not settle as an ordinary size first.
+        if let Some((last, full, _)) = &mut self.moving
+            && *last == size
         {
+            *full = maximized;
             return;
         }
         self.settle(now, SETTLE);
@@ -793,10 +795,29 @@ mod tests {
         placements.note((1000.0, 700.0), false, at(4400));
         placements.settle(at(4600), SETTLE);
         assert_eq!(placements.settled.map(|last| last.width), Some(1000.0));
-        // Quitting does not wait.
-        placements.note((1100.0, 700.0), false, at(5000));
-        placements.settle(at(5000), Duration::ZERO);
-        assert_eq!(placements.settled.map(|last| last.width), Some(1100.0));
+        // The last frame of this zoom never said maximized; the poll finds out a while later.
+        placements.note((2560.0, 1400.0), false, at(5000));
+        placements.note((2560.0, 1400.0), true, at(6500));
+        placements.settle(at(6500), SETTLE);
+        assert_eq!(
+            placements.settled,
+            Some(Placement {
+                width: 1000.0,
+                height: 700.0,
+                maximized: true,
+            })
+        );
+        // Restored and quit at once: quitting does not wait.
+        placements.note((1100.0, 700.0), false, at(8000));
+        placements.settle(at(8000), Duration::ZERO);
+        assert_eq!(
+            placements.settled,
+            Some(Placement {
+                width: 1100.0,
+                height: 700.0,
+                maximized: false,
+            })
+        );
     }
 
     #[test]
