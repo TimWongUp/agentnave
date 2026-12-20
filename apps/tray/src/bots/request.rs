@@ -224,8 +224,12 @@ fn post_library_skill_scan(ctx: &RequestContext<'_>, payload: &Value) -> Respons
             None => return Response::json(&json!({"cancelled": true, "skills": []})),
         },
     };
-    if !root.is_absolute() || !root.is_dir() {
-        return Response::error(400, "技能目录必须是绝对路径且为目录");
+    let root_meta = match std::fs::symlink_metadata(&root) {
+        Ok(meta) => meta,
+        Err(_) => return Response::error(400, "技能目录必须是绝对路径且为目录"),
+    };
+    if !root.is_absolute() || root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Response::error(400, "技能目录必须是普通绝对路径目录（不支持符号链接）");
     }
     let library = crate::library::read_library(ctx.root).unwrap_or(crate::library::LibraryFile {
         version: 1,
@@ -407,10 +411,11 @@ fn post_library_mcp_save(ctx: &RequestContext<'_>, payload: &Value) -> Response 
     } else {
         library.mcps.push(mcp.clone());
     }
-    if let Err(error) = crate::library::save_library(ctx.root, &library) {
-        return Response::error(409, &error);
+    if let Err(error) = crate::library::validate_library(&library) {
+        return Response::error(400, &error);
     }
-    if !crate::PREVIEW {
+
+    let keys_to_save = if !crate::PREVIEW {
         let mut keys = match crate::library::read_keys(ctx.root) {
             Ok(value) => value,
             Err(error) => return Response::error(409, &error),
@@ -434,9 +439,36 @@ fn post_library_mcp_save(ctx: &RequestContext<'_>, payload: &Value) -> Response 
         if target.is_empty() {
             keys.mcps.remove(&mcp.id);
         }
-        if let Err(error) = crate::library::save_keys(ctx.root, &keys) {
-            return Response::error(409, &error);
+        if let Err(error) = crate::library::validate_keys(&keys) {
+            return Response::error(400, &error);
         }
+        Some(keys)
+    } else {
+        None
+    };
+
+    let keys_path = ctx.root.join("library-keys.json");
+    let prev_keys = std::fs::symlink_metadata(&keys_path)
+        .ok()
+        .filter(|m| m.is_file() && !m.file_type().is_symlink())
+        .and_then(|_| std::fs::read(&keys_path).ok());
+    if let Some(keys) = keys_to_save.as_ref()
+        && let Err(error) = crate::library::save_keys(ctx.root, keys)
+    {
+        return Response::error(409, &error);
+    }
+    if let Err(error) = crate::library::save_library(ctx.root, &library) {
+        if keys_to_save.is_some() {
+            match prev_keys {
+                Some(bytes) => {
+                    let _ = std::fs::write(&keys_path, bytes);
+                }
+                None => {
+                    let _ = std::fs::remove_file(&keys_path);
+                }
+            }
+        }
+        return Response::error(409, &error);
     }
     let masked = crate::library::read_keys(ctx.root)
         .ok()

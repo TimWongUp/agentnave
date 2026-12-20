@@ -838,8 +838,8 @@ def _skill_frontmatter_summary(skill: ResolvedBotSkill) -> str | None:
     """Read only bounded frontmatter metadata from an already verified skill file."""
     try:
         with open(skill.entry_path, "rb") as handle:
-            text = handle.read(8192).decode("utf-8")
-    except (OSError, UnicodeError):
+            text = handle.read(8192).decode("utf-8", errors="ignore")
+    except OSError:
         return None
     lines = text.splitlines()
     if not lines or lines[0].lstrip("\ufeff") != "---":
@@ -910,11 +910,7 @@ def build_bot_context(
             "skills",
             "\n".join(
                 f"- {skill.entry_path} (library path: {skill.path})"
-                + (
-                    f" — {_skill_frontmatter_summary(skill)}"
-                    if _skill_frontmatter_summary(skill)
-                    else ""
-                )
+                + (f" — {summary}" if (summary := _skill_frontmatter_summary(skill)) else "")
                 for skill in resolved_skills
             ),
         ),

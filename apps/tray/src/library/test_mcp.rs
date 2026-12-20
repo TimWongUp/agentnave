@@ -17,7 +17,18 @@ struct TestTarget {
     command: String,
     args: Vec<String>,
     env: BTreeMap<String, String>,
+    secrets: Vec<String>,
     cwd: Option<String>,
+}
+
+fn redact_secrets(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_owned();
+    for secret in secrets {
+        if !secret.is_empty() {
+            out = out.replace(secret.as_str(), "[REDACTED]");
+        }
+    }
+    out
 }
 
 fn resolve_target(root: &Path, payload: &Value) -> Result<TestTarget, (u16, String)> {
@@ -29,11 +40,13 @@ fn resolve_target(root: &Path, payload: &Value) -> Result<TestTarget, (u16, Stri
             .map_err(|_| (400, "MCP 配置格式错误".to_owned()))?;
         valid_mcp(&mcp).map_err(|e| (400, e))?;
         let mut merged_env = mcp.env.clone();
+        let mut secrets = Vec::new();
         if !crate::PREVIEW {
             if let Some(stored) = keys.mcps.get(&mcp.id) {
                 for key in &mcp.secret_env_keys {
                     if let Some(val) = stored.get(key) {
                         merged_env.insert(key.clone(), val.clone());
+                        secrets.push(val.clone());
                     }
                 }
             }
@@ -45,6 +58,7 @@ fn resolve_target(root: &Path, payload: &Value) -> Result<TestTarget, (u16, Stri
                         .filter(|s| !s.is_empty() && !s.contains('\0'))
                     {
                         merged_env.insert(key.clone(), val.to_owned());
+                        secrets.push(val.to_owned());
                     }
                 }
             }
@@ -53,6 +67,7 @@ fn resolve_target(root: &Path, payload: &Value) -> Result<TestTarget, (u16, Stri
             command: mcp.command,
             args: mcp.args,
             env: merged_env,
+            secrets,
             cwd: mcp.cwd,
         });
     }
@@ -72,12 +87,14 @@ fn resolve_target(root: &Path, payload: &Value) -> Result<TestTarget, (u16, Stri
         return Err((400, "禁止测试指向 AgentNave 自身的命令".to_owned()));
     }
     let mut merged_env = mcp.env.clone();
+    let mut secrets = Vec::new();
     if !crate::PREVIEW
         && let Some(stored) = keys.mcps.get(&mcp.id)
     {
         for key in &mcp.secret_env_keys {
             if let Some(val) = stored.get(key) {
                 merged_env.insert(key.clone(), val.clone());
+                secrets.push(val.clone());
             }
         }
     }
@@ -85,6 +102,7 @@ fn resolve_target(root: &Path, payload: &Value) -> Result<TestTarget, (u16, Stri
         command: mcp.command.clone(),
         args: mcp.args.clone(),
         env: merged_env,
+        secrets,
         cwd: mcp.cwd.clone(),
     })
 }
@@ -93,6 +111,7 @@ fn recv_jsonrpc_response(
     rx: &mpsc::Receiver<Result<String, String>>,
     expected_id: u64,
     deadline: Instant,
+    secrets: &[String],
 ) -> Result<Value, String> {
     loop {
         let now = Instant::now();
@@ -111,11 +130,12 @@ fn recv_jsonrpc_response(
                 };
                 if msg.get("id").and_then(Value::as_u64) == Some(expected_id) {
                     if let Some(err) = msg.get("error") {
-                        let detail = err
+                        let raw_detail = err
                             .get("message")
                             .and_then(Value::as_str)
                             .unwrap_or("MCP 返回错误");
-                        return Err(format!("MCP 返回错误：{detail}"));
+                        let safe_detail = redact_secrets(raw_detail, secrets);
+                        return Err(format!("MCP 返回错误：{safe_detail}"));
                     }
                     return Ok(msg);
                 }
@@ -144,10 +164,11 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
     if let Some(cwd) = &target.cwd {
         cmd.current_dir(cwd);
     }
-    crate::process::hide_window(&mut cmd);
 
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
+    // Spawn inside a managed process tree (Unix process group / Windows suspended-create
+    // kill-on-close Job Object per AGENTS.md) so wrappers & grandchildren are always reaped.
+    let (mut child, mut tree) = match crate::process::spawn_process_tree(&mut cmd) {
+        Ok(pair) => pair,
         Err(err) => {
             return Ok(json!({
                 "ok": false,
@@ -160,8 +181,8 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
     };
 
     let Some(mut stdin) = child.stdin.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+        tree.terminate();
+        crate::process::stop(&mut child, true);
         return Ok(json!({
             "ok": false,
             "tool_count": 0,
@@ -171,8 +192,9 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
         }));
     };
     let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+        drop(stdin);
+        tree.terminate();
+        crate::process::stop(&mut child, true);
         return Ok(json!({
             "ok": false,
             "tool_count": 0,
@@ -183,7 +205,9 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
     };
 
     let (tx, rx) = mpsc::channel::<Result<String, String>>();
-    let reader_handle = thread::spawn(move || {
+    // Intentionally detached after cleanup: if any escaped grandchild still holds stdout, we must
+    // never block the tray request thread waiting on `join()`.
+    let _reader_handle = thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
         loop {
@@ -219,7 +243,7 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
         stdin
             .flush()
             .map_err(|_| "刷新 initialize 请求失败".to_owned())?;
-        let _ = recv_jsonrpc_response(&rx, 1, deadline)?;
+        let _ = recv_jsonrpc_response(&rx, 1, deadline, &target.secrets)?;
 
         let initialized = json!({
             "jsonrpc": "2.0",
@@ -236,7 +260,7 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
         stdin
             .flush()
             .map_err(|_| "刷新 tools/list 请求失败".to_owned())?;
-        let list_resp = recv_jsonrpc_response(&rx, 2, deadline)?;
+        let list_resp = recv_jsonrpc_response(&rx, 2, deadline, &target.secrets)?;
 
         let tools = list_resp
             .get("result")
@@ -245,7 +269,11 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
             .map(|items| {
                 items
                     .iter()
-                    .filter_map(|item| item.get("name").and_then(Value::as_str).map(str::to_owned))
+                    .filter_map(|item| {
+                        item.get("name")
+                            .and_then(Value::as_str)
+                            .map(|name| redact_secrets(name, &target.secrets))
+                    })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -253,9 +281,9 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
     })();
 
     drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = reader_handle.join();
+    drop(rx);
+    tree.terminate();
+    crate::process::stop(&mut child, true);
 
     match outcome {
         Ok(tools) => {
@@ -278,7 +306,7 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
             "tool_count": 0,
             "tools": [],
             "warning": null,
-            "error": error,
+            "error": redact_secrets(&error, &target.secrets),
         })),
     }
 }

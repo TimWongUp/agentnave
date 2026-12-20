@@ -598,6 +598,43 @@ test("specialists library 3-tabs: proposals approve/reject, CLI MCP import, test
   }]);
 });
 
+test("switching tab during async MCP test does not overwrite active tab, and failed bot-mcps still reloads saved bot", async () => {
+  let resolveTest;
+  const page = await settings({
+    "/app/bots/library": {
+      library: {
+        version: 1,
+        skills: [{ id: "cut", name: "剪辑技能", description: "", root: "/skills", path: "cut/SKILL.md" }],
+        mcps: [{ id: "chatcut", name: "ChatCut", description: "", command: "npx", args: [], env: {}, secret_env_keys: [], cwd: null, source_host: null }],
+        bot_mcps: {},
+      },
+      skill_statuses: [], configured_secret_keys: {}, masked_keys: {}, native_mcp_names: [], proposals: [],
+    },
+    "/app/bots/library/mcps/test": () => new Promise((resolve) => { resolveTest = resolve; }),
+    "/app/bots/library/bot-mcps": () => { throw { status: 409, error: "MCP 已删除" }; },
+  });
+
+  // Start async MCP test, then immediately switch to Skills tab; resolving test must keep Skills tab intact.
+  await page.click('[data-library-tab="mcps"]');
+  await page.click(".bot-lib-mcp-test");
+  await page.click('[data-library-tab="skills"]');
+  resolveTest({ ok: true, tool_count: 2, tools: ["a", "b"], warning: null, error: null });
+  await settle();
+  assert.ok(page.$(".bot-lib-skill-row"));
+  assert.equal(page.$(".bot-lib-mcp-row"), null);
+
+  // Saving a new bot when bot-mcps fails still closes dialog, reloads, and shows toast warning.
+  await page.click('[data-library-tab="specialists"]');
+  await page.click(".bot-new");
+  page.$("dialog [name=name]").type("New Bot");
+  page.$("dialog [name=description]").type("desc");
+  page.$('dialog input[data-pick-mcp="chatcut"]').check();
+  await settle();
+  await page.click(".bot-dialog-ok");
+  assert.equal(page.$("dialog"), null);
+  assert.match(page.$(".bot-toast").textContent, /MCP 绑定失败/);
+});
+
 test("a failed import is shown on the bot's page and dismissed by its bot, and deleting warns when the folder is kept", async () => {
   const page = await settings({
     "/app/bots/memory": {

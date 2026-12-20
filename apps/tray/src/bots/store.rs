@@ -990,15 +990,7 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         })
         .collect();
     let history = room_conversations(root);
-    let pending_proposals_count = std::fs::read_dir(root.join("library-proposals"))
-        .ok()
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-                .count()
-        })
-        .unwrap_or(0);
+    let pending_proposals_count = crate::library::pending_proposals(root).len();
     let of = |id: &str| history.iter().find(|(room, _)| room == id).map(|(_, h)| h);
     let rooms: Vec<Value> = rooms_list
         .iter()

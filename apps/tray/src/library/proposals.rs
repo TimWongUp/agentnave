@@ -2,7 +2,7 @@
 
 use super::{
     LibraryProposal, read_json, read_keys, read_library, read_library_sha, root_key, save_keys,
-    save_library, validate_keys, validate_library, validate_proposal,
+    save_library, valid_id, validate_keys, validate_library, validate_proposal,
 };
 use crate::bots::{self, BotSkillRef};
 use serde_json::{Value, json};
@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn safe_proposal_path(root: &Path, id: &str) -> Result<PathBuf, (u16, String)> {
-    if !crate::data_files::valid_id(id) {
+    if !valid_id(id) {
         return Err((400, "缺少有效提议 ID".to_owned()));
     }
     let dir = root.join("library-proposals");
@@ -24,6 +24,29 @@ fn safe_proposal_path(root: &Path, id: &str) -> Result<PathBuf, (u16, String)> {
         return Err((409, "提议文件不是普通文件".to_owned()));
     }
     Ok(path)
+}
+
+fn snapshot_file(path: &Path) -> Option<Vec<u8>> {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_file() && !m.file_type().is_symlink())
+        .and_then(|_| fs::read(path).ok())
+}
+
+fn restore_snapshot(path: &Path, previous: Option<&[u8]>) {
+    match previous {
+        Some(bytes) => {
+            if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(path)) {
+                use std::io::Write;
+                if tmp.write_all(bytes).is_ok() && tmp.as_file().sync_all().is_ok() {
+                    let _ = tmp.persist(path);
+                }
+            }
+        }
+        None => {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u16, String)> {
@@ -80,6 +103,13 @@ pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u
         let bots_file = bots_file_opt
             .as_mut()
             .expect("bots_file loaded when assignments non-empty");
+        if touches_bot_skills && bots_file.version < 2 && !assignment.add_skills.is_empty() {
+            return Err((
+                400,
+                "当前 bots.json 为旧版格式（v1），请先在「专业员工」页保存一次员工以升级格式"
+                    .to_owned(),
+            ));
+        }
         let Some(bot) = bots_file
             .bots
             .iter_mut()
@@ -162,15 +192,43 @@ pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u
         keys_to_save = Some(keys);
     }
 
-    // Validate all mutations in memory BEFORE writing any file to disk.
+    // Validate ALL target documents in memory BEFORE writing any file to disk.
     validate_library(&library).map_err(|e| (400, e))?;
+    if touches_bot_skills && let Some(bots_file) = bots_file_opt.as_ref() {
+        let encoded =
+            serde_json::to_string(bots_file).map_err(|_| (500, "无法编码 bots.json".to_owned()))?;
+        bots::validate(&encoded).map_err(|e| (400, e))?;
+    }
 
-    save_library(root, &library).map_err(|e| (409, e))?;
+    let keys_path = root.join("library-keys.json");
+    let bots_path = root.join("bots.json");
+    let prev_keys = snapshot_file(&keys_path);
+    let prev_bots = snapshot_file(&bots_path);
+    let mut wrote_keys = false;
+    let mut wrote_bots = false;
+
     if let Some(keys) = keys_to_save {
         save_keys(root, &keys).map_err(|e| (409, e))?;
+        wrote_keys = true;
     }
     if touches_bot_skills && let Some(bots_file) = bots_file_opt {
-        bots::store::save_bots_doc(root, &bots_file).map_err(|e| (e.status, e.message))?;
+        if let Err(err) = bots::store::save_bots_doc(root, &bots_file) {
+            if wrote_keys {
+                restore_snapshot(&keys_path, prev_keys.as_deref());
+            }
+            return Err((err.status, err.message));
+        }
+        wrote_bots = true;
+    }
+    // Commit library.json last (its SHA-256 is the proposal commit anchor).
+    if let Err(err) = save_library(root, &library) {
+        if wrote_bots {
+            restore_snapshot(&bots_path, prev_bots.as_deref());
+        }
+        if wrote_keys {
+            restore_snapshot(&keys_path, prev_keys.as_deref());
+        }
+        return Err((409, err));
     }
     fs::remove_file(&path).map_err(|_| (409, "已应用改动，但无法删除提议文件".to_owned()))?;
 

@@ -266,6 +266,27 @@ fn classify_host_server(raw_name: &str, entry: &Value) -> ClassifyResult {
             }
             parsed
         }
+        Some(Value::Object(map)) if map.len() == 1 && map.contains_key("$yaml") => {
+            let Some(raw_yaml) = map.get("$yaml").and_then(Value::as_str) else {
+                return ClassifyResult::Skipped("args 格式无效");
+            };
+            let mut parsed = Vec::new();
+            for line in raw_yaml.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let Some(rest) = trimmed.strip_prefix("- ") else {
+                    return ClassifyResult::Skipped("args 格式无效");
+                };
+                let val = rest.trim().trim_matches(['"', '\'']);
+                if val.contains('\0') {
+                    return ClassifyResult::Skipped("args 包含非法字符");
+                }
+                parsed.push(val.to_owned());
+            }
+            parsed
+        }
         Some(_) => return ClassifyResult::Skipped("args 格式无效"),
     };
     if command_self_invokes(&command, &args) {

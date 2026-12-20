@@ -243,6 +243,7 @@
     say,
     write,
     reload: load,
+    rerender: render,
     isMigrationBlocked,
   });
 
@@ -807,11 +808,21 @@
           body.fallbacks = seat?.fallbacks ?? [];
         }
         const res = await AN.post("/app/bots/save", body);
+        let mcpError = null;
         if (mcpsTouched) {
-          await AN.post("/app/bots/library/bot-mcps", { bot_id: botId, mcp_ids: draftMcps });
+          try {
+            await AN.post("/app/bots/library/bot-mcps", { bot_id: botId, mcp_ids: draftMcps });
+          } catch (err) {
+            mcpError = err;
+          }
         }
         await load();
-        if (Array.isArray(res?.failures) && res.failures.length > 0) {
+        if (mcpError) {
+          say(
+            L(`员工已保存，但 MCP 绑定失败：${mcpError.message}`, `Specialist saved, but MCP binding failed: ${mcpError.message}`),
+            true,
+          );
+        } else if (Array.isArray(res?.failures) && res.failures.length > 0) {
           say(
             res.failures[0]?.error || L("已保存，但部分宿主规则同步失败", "Saved, but some host rule updates failed"),
             true,

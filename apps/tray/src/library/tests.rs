@@ -399,3 +399,142 @@ for line in sys.stdin:
     assert!(result["warning"].is_string());
     assert!(!result.to_string().contains("top-secret-val"));
 }
+
+#[test]
+fn test_stdio_mcp_redacts_secret_in_error_and_does_not_hang_on_grandchild() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let script = r#"
+import json, os, subprocess, sys
+# Spawn a sleeping grandchild that inherits stdout, then return an error echoing the secret.
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+line = sys.stdin.readline()
+msg = json.loads(line)
+secret = os.environ.get("TEST_SECRET", "")
+print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32000,"message":f"bad token {secret}"}}), flush=True)
+"#;
+    let lib = LibraryFile {
+        version: 1,
+        skills: vec![],
+        mcps: vec![LibraryMcp {
+            id: "leaky".into(),
+            name: "Leaky".into(),
+            description: String::new(),
+            command: python.into(),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            env: BTreeMap::new(),
+            secret_env_keys: vec!["TEST_SECRET".into()],
+            cwd: None,
+            source_host: None,
+        }],
+        bot_mcps: BTreeMap::new(),
+    };
+    save_library(&data, &lib).unwrap();
+    let mut keys = LibraryKeysFile {
+        version: 1,
+        mcps: BTreeMap::new(),
+    };
+    keys.mcps
+        .entry("leaky".into())
+        .or_default()
+        .insert("TEST_SECRET".into(), "super-secret-leak-123".into());
+    save_keys(&data, &keys).unwrap();
+
+    let started = std::time::Instant::now();
+    let result = test_mcp::test_stdio_mcp(&data, &json!({ "id": "leaky" })).unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "test_stdio_mcp must not hang waiting on grandchild stdout"
+    );
+    assert_eq!(result["ok"], false);
+    let err = result["error"].as_str().unwrap_or("");
+    assert!(
+        !err.contains("super-secret-leak-123"),
+        "secret leaked: {err}"
+    );
+    assert!(
+        err.contains("[REDACTED]"),
+        "expected redaction marker: {err}"
+    );
+}
+
+#[test]
+fn confirm_proposal_rejects_v1_bots_without_mutating_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let skills_root = tmp.path().join("skills");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(skills_root.join("cut")).unwrap();
+    fs::write(skills_root.join("cut/SKILL.md"), "# cut").unwrap();
+
+    let v1_bots = json!({
+        "version": 1,
+        "steward_enabled": false,
+        "bots": [{
+            "id": "video",
+            "name": "视频",
+            "description": "剪辑",
+            "provider": "claude",
+            "account": "c1",
+            "model": "opus",
+            "dir": tmp.path().join("video").display().to_string()
+        }]
+    });
+    fs::write(
+        data.join("bots.json"),
+        serde_json::to_vec(&v1_bots).unwrap(),
+    )
+    .unwrap();
+    let proposals_dir = data.join("library-proposals");
+    fs::create_dir_all(&proposals_dir).unwrap();
+    let prop = LibraryProposal {
+        version: 1,
+        id: "prop-v1".into(),
+        created_at: "2026-12-20T00:00:00Z".into(),
+        source_host: "claude".into(),
+        summary: "给 v1 员工加技能".into(),
+        base_sha256: String::new(),
+        skills: vec![LibrarySkill {
+            id: "cut".into(),
+            name: "剪辑".into(),
+            description: String::new(),
+            root: skills_root.display().to_string(),
+            path: "cut/SKILL.md".into(),
+        }],
+        mcps: vec![],
+        bot_assignments: vec![ProposalBotAssignment {
+            bot: "video".into(),
+            add_skills: vec!["cut".into()],
+            remove_skills: vec![],
+            add_mcps: vec![],
+            remove_mcps: vec![],
+        }],
+    };
+    fs::write(
+        proposals_dir.join("prop-v1.json"),
+        serde_json::to_vec(&prop).unwrap(),
+    )
+    .unwrap();
+    let err = proposals::confirm_proposal(&data, &json!({ "id": "prop-v1" })).unwrap_err();
+    assert_eq!(err.0, 400);
+    // library.json must NOT have been created on failure.
+    assert!(!data.join("library.json").exists());
+    assert!(proposals_dir.join("prop-v1.json").exists());
+}
+
+#[test]
+fn self_invocation_and_id_rules_match_across_platforms() {
+    assert!(command_self_invokes(r"C:\tools\agentnave.exe", &[]));
+    assert!(command_self_invokes(
+        "uv",
+        &["run".into(), "/usr/local/bin/agentnave-mcp".into()]
+    ));
+    assert!(command_self_invokes("uv run", &["agentnave".into()]));
+    assert!(!valid_id("Upper"));
+    assert!(!valid_id("_leading"));
+    assert!(!valid_id("-leading"));
+    assert!(valid_id("chatcut-1_a"));
+}

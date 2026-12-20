@@ -559,11 +559,11 @@
 
           const runTest = () => {
             mcpTestResults.set(mcp.id, { testing: true });
-            renderMcpsTab(container, libState, bots, hooks);
+            hooks.rerender();
             void AN.post("/app/bots/library/mcps/test", { id: mcp.id })
               .then((res) => { mcpTestResults.set(mcp.id, res); })
               .catch((err) => { mcpTestResults.set(mcp.id, { ok: false, error: err.message }); })
-              .finally(() => { renderMcpsTab(container, libState, bots, hooks); });
+              .finally(() => { hooks.rerender(); });
           };
 
           return h("article.bot-row.bot-lib-mcp-row", { "data-lib-mcp": mcp.id },

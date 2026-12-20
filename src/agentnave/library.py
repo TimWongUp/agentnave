@@ -11,7 +11,7 @@ import stat
 from collections.abc import Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -92,19 +92,40 @@ def _no_nul(value: str) -> str:
     return value
 
 
+def _basename_lower(token: str) -> str:
+    return token.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+
+
+def _command_self_invokes(command: str, args: Sequence[str]) -> bool:
+    tokens = [*command.split(), *args]
+    if not tokens:
+        return False
+    if _basename_lower(tokens[0]) in {
+        "agentnave",
+        "agentnave-mcp",
+        "agentnave.exe",
+        "agentnave-mcp.exe",
+    }:
+        return True
+    for index, token in enumerate(tokens[:-1]):
+        nxt = tokens[index + 1]
+        if token in {"-m", "--module"} and (nxt == "agentnave" or nxt.startswith("agentnave.")):
+            return True
+        if token in {"run", "exec"} and _basename_lower(nxt) in {
+            "agentnave",
+            "agentnave-mcp",
+            "agentnave.exe",
+            "agentnave-mcp.exe",
+        }:
+            return True
+    return False
+
+
 def _command(value: str) -> str:
     if not _nonblank_bounded(value, 4096) or any(ch in value for ch in "\0\r\n"):
         raise ValueError("must be non-blank and contain no NUL or newlines")
-    parts = PureWindowsPath(value).parts if "\\" in value else PurePosixPath(value).parts
-    basename = (parts[-1] if parts else value).lower()
-    if basename in {"agentnave", "agentnave-mcp", "agentnave.exe", "agentnave-mcp.exe"}:
+    if _command_self_invokes(value, ()):
         raise ValueError("command must not invoke AgentNave MCP")
-    tokens = value.replace("\\", "/").split()
-    for index, token in enumerate(tokens[:-1]):
-        if token in {"-m", "--module"} and (
-            tokens[index + 1] == "agentnave" or tokens[index + 1].startswith("agentnave.")
-        ):
-            raise ValueError("command must not invoke AgentNave MCP")
     return value
 
 
@@ -205,25 +226,7 @@ class LibraryMcp(_Document):
 
     @model_validator(mode="after")
     def no_secret_overlap(self) -> LibraryMcp:
-        tokens = [self.command, *self.args]
-        for index, token in enumerate(tokens[:-1]):
-            if token in {"-m", "--module"} and (
-                tokens[index + 1] == "agentnave" or tokens[index + 1].startswith("agentnave.")
-            ):
-                raise ValueError("command must not invoke AgentNave MCP")
-            if token in {"run", "exec"} and tokens[index + 1].lower() in {
-                "agentnave",
-                "agentnave-mcp",
-                "agentnave.exe",
-                "agentnave-mcp.exe",
-            }:
-                raise ValueError("command must not invoke AgentNave MCP")
-        if tokens[0].lower() in {
-            "agentnave",
-            "agentnave-mcp",
-            "agentnave.exe",
-            "agentnave-mcp.exe",
-        }:
+        if _command_self_invokes(self.command, self.args):
             raise ValueError("command must not invoke AgentNave MCP")
         if set(self.env).intersection(self.secret_env_keys):
             raise ValueError("secret_env_keys must not overlap env keys")
@@ -570,6 +573,10 @@ def create_proposal(
     for assignment in proposal.bot_assignments:
         if assignment.bot not in known_bots:
             raise LibraryConfigError("proposal assignment references an unknown specialist")
+        if bots is not None and bots.version < 2 and assignment.add_skills:
+            raise LibraryConfigError(
+                "bots.json v1 does not support skills; upgrade in AgentNave App first"
+            )
         if any(item not in known_skills for item in assignment.add_skills):
             raise LibraryConfigError("proposal assignment references an unknown skill")
         if any(item not in known_mcps for item in assignment.add_mcps):

@@ -177,18 +177,26 @@ pub(crate) fn valid_skill(skill: &LibrarySkill) -> Result<(), String> {
     bots::skills::validate_skill_ref(&reference)
 }
 
+fn basename_lower(token: &str) -> String {
+    let normalized = token.replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    trimmed
+        .rsplit('/')
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase()
+}
+
 pub(crate) fn command_self_invokes(command: &str, args: &[String]) -> bool {
     let tokens: Vec<&str> = command
         .split_whitespace()
         .chain(args.iter().map(String::as_str))
         .collect();
-    let base = Path::new(command)
-        .file_name()
-        .and_then(|x| x.to_str())
-        .unwrap_or(command)
-        .to_ascii_lowercase();
+    let Some(first) = tokens.first() else {
+        return false;
+    };
     if matches!(
-        base.as_str(),
+        basename_lower(first).as_str(),
         "agentnave" | "agentnave-mcp" | "agentnave.exe" | "agentnave-mcp.exe"
     ) {
         return true;
@@ -198,7 +206,7 @@ pub(crate) fn command_self_invokes(command: &str, args: &[String]) -> bool {
             && (pair[1] == "agentnave" || pair[1].starts_with("agentnave.")))
             || (matches!(pair[0], "run" | "exec")
                 && matches!(
-                    pair[1].to_ascii_lowercase().as_str(),
+                    basename_lower(pair[1]).as_str(),
                     "agentnave" | "agentnave-mcp" | "agentnave.exe" | "agentnave-mcp.exe"
                 ))
     })
@@ -249,7 +257,11 @@ pub(crate) fn valid_mcp(mcp: &LibraryMcp) -> Result<(), String> {
 }
 
 pub(crate) fn validate_library(file: &LibraryFile) -> Result<(), String> {
-    if file.version != 1 || file.skills.len() > MAX_SKILLS || file.mcps.len() > MAX_MCPS {
+    if file.version != 1
+        || file.skills.len() > MAX_SKILLS
+        || file.mcps.len() > MAX_MCPS
+        || file.bot_mcps.len() > MAX_SKILLS
+    {
         return Err("invalid library version or count".into());
     }
     let mut skill_ids = HashSet::new();
@@ -283,7 +295,7 @@ pub(crate) fn validate_library(file: &LibraryFile) -> Result<(), String> {
 }
 
 pub(crate) fn validate_keys(file: &LibraryKeysFile) -> Result<(), String> {
-    if file.version != 1 {
+    if file.version != 1 || file.mcps.len() > MAX_MCPS {
         return Err("invalid library keys version".into());
     }
     for (id, values) in &file.mcps {
@@ -335,11 +347,26 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
             return Err("duplicate proposal MCP".into());
         }
     }
+    if proposal.skills.len() > MAX_SKILLS
+        || proposal.mcps.len() > MAX_MCPS
+        || proposal.bot_assignments.len() > MAX_SKILLS
+    {
+        return Err("proposal exceeds maximum item limits".into());
+    }
     let mut bots = HashSet::new();
+    let valid_list = |ids: &[String]| {
+        ids.len() <= MAX_ASSIGNMENTS
+            && ids.iter().all(|id| valid_id(id))
+            && ids.iter().collect::<HashSet<_>>().len() == ids.len()
+    };
     for assignment in &proposal.bot_assignments {
         if !valid_id(&assignment.bot)
             || assignment.bot == bots::STEWARD_BOT_ID
             || !bots.insert(assignment.bot.clone())
+            || !valid_list(&assignment.add_skills)
+            || !valid_list(&assignment.remove_skills)
+            || !valid_list(&assignment.add_mcps)
+            || !valid_list(&assignment.remove_mcps)
             || assignment.add_skills.is_empty()
                 && assignment.remove_skills.is_empty()
                 && assignment.add_mcps.is_empty()
