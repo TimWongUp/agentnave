@@ -30,7 +30,7 @@ const REOPEN_GUARD: Duration = Duration::from_millis(300);
 #[derive(Default)]
 pub(crate) struct WindowState {
     panel_hidden: Mutex<Option<Instant>>,
-    normal_size: Mutex<Option<(f64, f64)>>,
+    placement: Mutex<Option<Placement>>,
 }
 
 /// What the page's top bar asks of its window. The bar is the title bar on every platform, so it
@@ -367,21 +367,59 @@ pub(crate) fn restore(app: &AppHandle) {
     }
 }
 
-/// Where the main window's last size is kept: this app's own config folder, so the preview build
+/// How the main window was last left: its unmaximized size, and whether it filled the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Placement {
+    width: f64,
+    height: f64,
+    maximized: bool,
+}
+
+impl Placement {
+    /// A file without `maximized` is from a version that missed the last size whenever an update
+    /// ended the app, so what it holds is not trusted.
+    fn parse(text: &str) -> Option<Self> {
+        let saved: serde_json::Value = serde_json::from_str(text).ok()?;
+        Some(Self {
+            width: saved["width"].as_f64()?,
+            height: saved["height"].as_f64()?,
+            maximized: saved["maximized"].as_bool()?,
+        })
+    }
+
+    fn text(self) -> String {
+        serde_json::json!({
+            "width": self.width, "height": self.height, "maximized": self.maximized,
+        })
+        .to_string()
+    }
+
+    /// The placement after the window changed: filling the screen keeps the size to go back to.
+    fn after(last: Option<Self>, size: (f64, f64), maximized: bool) -> Self {
+        match last {
+            Some(last) if maximized => Self { maximized, ..last },
+            _ => Self {
+                width: size.0.round(),
+                height: size.1.round(),
+                maximized,
+            },
+        }
+    }
+}
+
+/// Where the main window's placement is kept: this app's own config folder, so the preview build
 /// keeps its own and never touches the installed app's.
-fn size_file(app: &AppHandle) -> Option<PathBuf> {
+fn placement_file(app: &AppHandle) -> Option<PathBuf> {
     Some(app.path().app_config_dir().ok()?.join("window-size.json"))
 }
 
-fn saved_size(app: &AppHandle) -> Option<(f64, f64)> {
-    let saved: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(size_file(app)?).ok()?).ok()?;
-    Some((saved["width"].as_f64()?, saved["height"].as_f64()?))
+fn saved_placement(app: &AppHandle) -> Option<Placement> {
+    Placement::parse(&std::fs::read_to_string(placement_file(app)?).ok()?)
 }
 
-fn remember_normal_size(window: &WebviewWindow) {
+pub(crate) fn remember_placement(window: &WebviewWindow) {
     let state = |check: tauri::Result<bool>| check.unwrap_or(false);
-    if state(window.is_maximized()) || state(window.is_fullscreen()) {
+    if state(window.is_minimized()) {
         return;
     }
     let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) else {
@@ -391,27 +429,29 @@ fn remember_normal_size(window: &WebviewWindow) {
     if size.width == 0 || size.height == 0 {
         return;
     }
-    let logical = size.to_logical::<f64>(scale);
+    let size = size.to_logical::<f64>(scale);
+    let maximized = state(window.is_maximized()) || state(window.is_fullscreen());
     if let Some(tray) = window.app_handle().try_state::<crate::Tray>() {
-        *tray.windows.normal_size.lock().unwrap() =
-            Some((logical.width.round(), logical.height.round()));
+        let mut last = tray.windows.placement.lock().unwrap();
+        *last = Some(Placement::after(
+            *last,
+            (size.width, size.height),
+            maximized,
+        ));
     }
 }
 
-/// Saved when the window closes or the app quits, keeping the last normal (unmaximized) size.
-pub(crate) fn save_size(window: &WebviewWindow) {
-    remember_normal_size(window);
-    let Some(path) = size_file(window.app_handle()) else {
+/// Writes the placement if it changed. Called while the app runs, not only as it ends: the
+/// Windows updater and a local install end the process without an exit event.
+pub(crate) fn save_placement(app: &AppHandle) {
+    let (Some(path), Some(tray)) = (placement_file(app), app.try_state::<crate::Tray>()) else {
         return;
     };
-    let Some((width, height)) = window
-        .app_handle()
-        .try_state::<crate::Tray>()
-        .and_then(|tray| *tray.windows.normal_size.lock().unwrap())
-    else {
+    // Held while writing, so the poll thread and a closing window take turns.
+    let placement = tray.windows.placement.lock().unwrap();
+    let Some(text) = placement.map(Placement::text) else {
         return;
     };
-    let text = serde_json::json!({"width": width.round(), "height": height.round()}).to_string();
     if std::fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
         return;
     }
@@ -465,14 +505,14 @@ pub(crate) fn open_office_hidden(app: &AppHandle) -> bool {
 }
 
 fn build_main(app: &AppHandle, label: &str, target: Url, show: bool) {
-    // The size it was last left at, within the screen; else large enough to show the boss office
+    // As it was last left, within the screen; else large enough to show the boss office
     // and a first row of desks, with a margin to the screen's edges.
-    let saved = saved_size(app);
-    if let (Some(size), Some(tray)) = (saved, app.try_state::<crate::Tray>()) {
-        *tray.windows.normal_size.lock().unwrap() = Some(size);
+    let saved = saved_placement(app);
+    if let (Some(placement), Some(tray)) = (saved, app.try_state::<crate::Tray>()) {
+        *tray.windows.placement.lock().unwrap() = Some(placement);
     }
     let room = if saved.is_some() { 1.0 } else { 0.95 };
-    let (width, height) = saved.unwrap_or(MAIN_SIZE);
+    let (width, height) = saved.map_or(MAIN_SIZE, |last| (last.width, last.height));
     let (max_width, max_height) = app
         .primary_monitor()
         .ok()
@@ -492,6 +532,7 @@ fn build_main(app: &AppHandle, label: &str, target: Url, show: bool) {
             height.min(max_height).max(MAIN_MIN.1),
         )
         .min_inner_size(MAIN_MIN.0, MAIN_MIN.1)
+        .maximized(saved.is_some_and(|last| last.maximized))
         .visible(show)
         .center();
     // The page's own top bar is the title bar: the window buttons sit in it and follow its theme.
@@ -526,14 +567,17 @@ fn build_main(app: &AppHandle, label: &str, target: Url, show: bool) {
         })
         .build();
     if let Ok(window) = built {
-        remember_normal_size(&window);
+        // A saved placement stands until the window changes: macOS maximizes a moment later.
+        if saved.is_none() {
+            remember_placement(&window);
+        }
         if let Err(error) = preferences::runtime::zoom(&window) {
             eprintln!("无法设置窗口缩放：{error}");
         }
         let tracked = window.clone();
         window.on_window_event(move |event| match event {
             WindowEvent::Resized(_) => {
-                remember_normal_size(&tracked);
+                remember_placement(&tracked);
                 sync_minimized(&tracked);
             }
             WindowEvent::Destroyed => voice::player::clear(tracked.app_handle()),
@@ -542,7 +586,8 @@ fn build_main(app: &AppHandle, label: &str, target: Url, show: bool) {
                 sync_minimized(&tracked);
             }
             WindowEvent::CloseRequested { api, .. } => {
-                save_size(&tracked);
+                remember_placement(&tracked);
+                save_placement(tracked.app_handle());
                 // Like other Mac apps, closing only hides the window; the Dock icon brings it back
                 // as it was.
                 #[cfg(target_os = "macos")]
@@ -659,6 +704,31 @@ mod tests {
         ] {
             assert_eq!(WindowAction::of(path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn a_window_comes_back_as_it_was_left() {
+        let left = Placement::after(None, (1439.6, 900.0), false);
+        assert_eq!(Placement::parse(&left.text()), Some(left));
+        assert_eq!((left.width, left.maximized), (1440.0, false));
+        // Filling the screen is kept beside the size to go back to.
+        let filled = Placement::after(Some(left), (2560.0, 1400.0), true);
+        assert_eq!(
+            filled,
+            Placement {
+                maximized: true,
+                ..left
+            }
+        );
+        assert_eq!(Placement::parse(&filled.text()), Some(filled));
+        let resized = Placement::after(Some(filled), (1200.0, 800.0), false);
+        assert_eq!(
+            (resized.width, resized.height, resized.maximized),
+            (1200.0, 800.0, false)
+        );
+        // The earlier format missed sizes, so it does not decide how the window opens.
+        assert_eq!(Placement::parse(r#"{"height":894.0,"width":756.0}"#), None);
+        assert_eq!(Placement::parse("{"), None);
     }
 
     #[test]
