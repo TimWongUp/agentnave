@@ -109,14 +109,16 @@ async def t3_recommend_seat(
         mode = t3_host_mode(runtime.HOST)
         if doc is None or mode is None:
             raise ToolError("not_enabled: T3 orchestration is not active for this connection.")
+        child = current_t3_mode(runtime.HOST) == "child"
         if not tasks:
-            return catalog_t3_seats(doc, mode=mode)
+            return catalog_t3_seats(doc, mode=mode, child=child)
         payload = await recommend_t3_seats(
             tasks,
             doc,
             host=runtime.HOST.name,
             host_obj=runtime.HOST,
             excluded=runtime.task_excluded_providers(),
+            child=child,
         )
         if runtime.HOST.name == "antigravity" and any(
             item["status"] == "selected" and "candidates" in item

@@ -95,6 +95,7 @@ from agentnave.score_tasks import ScoreManager
 from agentnave.seats import safe_seats
 from agentnave.store import Review
 from agentnave.t3 import (
+    T3_CHILD_ACTIVE_TOOLS,
     T3_CHILD_REFUSED_TOOLS,
     T3_INACTIVE_CHILD_NOTE,
     T3Mode,
@@ -794,7 +795,8 @@ class _Server(MCPServer[Runtime]):
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Runtime, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
-        if current_t3_mode(HOST) == "child" and (
+        is_t3_child = current_t3_mode(HOST) == "child"
+        if is_t3_child and (
             name in T3_CHILD_REFUSED_TOOLS
             or (name == "workspace_board" and arguments.get("action") not in ("list", "get"))
         ):
@@ -809,6 +811,11 @@ class _Server(MCPServer[Runtime]):
                 raise ToolError(f"config_error: {t3_error}")
             if name in T3_HIDDEN_DISPATCH_TOOLS or name == "send_to_agent":
                 raise ToolError(str(t3_error))
+        if is_t3_child and (
+            (t3_doc is None and name in T3_CHILD_ACTIVE_TOOLS)
+            or (name == "send_to_agent" and arguments.get("mode") not in ("reply", "cancel_queue"))
+        ):
+            raise ToolError(t3_child_refusal(name))
         if t3_doc is not None and name in T3_HIDDEN_DISPATCH_TOOLS:
             raise ToolError(t3_dispatch_refusal(name, arguments))
         if t3_doc is not None and name in ("recommend_seat", "list_members"):

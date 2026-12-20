@@ -79,6 +79,21 @@ T3_CHILD_ZH = (
     + "T3 执行者\n只做交办任务，不再派发、开会、交接或写用户共享记忆。需父线程决策、另行授权或拟做未获授权且难撤回的操作时，停下向父线程报告。"
 )
 
+T3_SUB_BOSS_SUFFIX = (
+    TASK_SEPARATOR + "T3 Code sub-boss\n"
+    "Within your assigned scope and access limit, you may use recommend_seat to dispatch direct "
+    "tier-3 ordinary workers (delegate_task) or local AGN specialists (start_bot). Do not create "
+    "another sub_boss, use review/image/remote seats, hold meetings, handover, score, escalate "
+    "read to write, or write shared user memory. Collect and settle every specialist you start "
+    "via wait/answer_prompt/cancel before ending your turn."
+)
+T3_SUB_BOSS_ZH = (
+    TASK_SEPARATOR
+    + "T3 子 Boss\n仅在交办范围与读写上限内，可经 recommend_seat 派发直属第三层普通执行者（delegate_task）或本机 AGN 专业员工（start_bot）。"
+    "禁止再建 sub_boss、使用评审/生图/远端工位、开会、交接、打分、把只读升级为可写或写用户共享记忆。"
+    "结束本轮前须经 wait/answer_prompt/cancel 收齐全部已启动的专业员工，再向父线程汇总。"
+)
+
 T3_STAGED_NOTE = (
     "access=read staged investigation (may continue into implementation in the same child "
     "thread), so a non-image seat was chosen; this first turn stays read-only."
@@ -155,6 +170,12 @@ T3_CATALOG_NEXT = (
     "call recommend_seat with tasks to get ordered delegate_task targets."
 )
 
+T3_CHILD_CATALOG_NEXT = (
+    "Nothing was started. Choose ordinary T3 task seat(s) or local specialist(s) from this "
+    "catalog and call recommend_seat with tasks (review slots, image seats, remote tasks, and "
+    "nested sub_boss are unavailable in a T3 delegated child)."
+)
+
 T3_ALL_UNAVAILABLE_NEXT = (
     "Nothing was started and no item has a usable T3 candidate right now. Tell the user the "
     "reasons and earliest reset times; do not substitute built-in subagents or start_agent."
@@ -164,6 +185,13 @@ T3_SPECIALIST_NEXT = (
     "For each specialist item (with `start_bot`), call `start_bot` with its `start_bot` fields "
     "verbatim (plus `prompt` and `cwd`), and track it via `wait`. Never send a specialist item "
     "to T3's `delegate_task`, and never send a T3 target item to `start_bot`."
+)
+
+T3_CHILD_SPECIALIST_NEXT = (
+    "For each specialist item (with `start_bot`), call `start_bot` with its `start_bot` fields "
+    "verbatim (plus `prompt` and `cwd`), and collect/settle every started specialist via `wait` "
+    "(and `answer_prompt`/`cancel` if needed) before ending your current turn. Never send a "
+    "specialist item to T3's `delegate_task`, and never send a T3 target item to `start_bot`."
 )
 
 
@@ -229,6 +257,17 @@ class T3RecommendTask(BaseModel):
             ),
         ),
     ] = False
+    swarm_role: Annotated[
+        Literal["worker", "sub_boss"] | None,
+        Field(
+            description=(
+                "Optional role for this delegated T3 task ('worker' default, or 'sub_boss' from "
+                "the T3 main thread only). A T3 sub-boss may recommend and dispatch direct tier-3 "
+                "workers or local AGN specialists; cannot combine with bot, review slot, image "
+                "seat, or remote=true."
+            ),
+        ),
+    ] = None
 
 
 class T3CandidateStatus(StrictModel):
@@ -568,6 +607,30 @@ def _resolve_review_slot(
     )
 
 
+def _validate_t3_task(item: T3RecommendTask, *, child: bool) -> None:
+    if item.may_implement and item.access != "read":
+        raise ToolError(
+            "may_implement=true is only valid with access='read' (use access='write' "
+            "directly for immediate edits)."
+        )
+    if child:
+        if item.swarm_role == "sub_boss":
+            raise ToolError(
+                "T3 delegated child threads cannot create another sub_boss; "
+                "tier-3 workers must remain leaf tasks."
+            )
+        if item.remote:
+            raise ToolError("T3 delegated child threads cannot recommend or dispatch remote tasks.")
+    elif item.swarm_role == "sub_boss":
+        if item.bot is not None:
+            raise ToolError(
+                "Specialists are always leaf workers and cannot act as sub_boss; "
+                "choose an ordinary non-image T3 task seat."
+            )
+        if item.remote:
+            raise ToolError("Remote tasks cannot act as sub_boss.")
+
+
 def _resolve_explicit_seat(
     item: T3RecommendTask,
     doc: T3SeatsFile,
@@ -575,10 +638,18 @@ def _resolve_explicit_seat(
     seats_by_id: Mapping[str, T3Seat],
     load_t3_slots: Callable[[], dict[ReviewSlot, T3SlotConfig]],
     probe: Callable[[str, str], InstanceAvailability],
+    *,
+    child: bool = False,
 ) -> _Selection | _Unavailable:
     assert item.seat is not None
     seat_name = item.seat
     if resolved_slot := resolve_review_slot_name(seat_name):
+        if child:
+            raise ToolError("T3 delegated child threads cannot use review slots.")
+        if item.swarm_role == "sub_boss":
+            raise ToolError(
+                "Review slots cannot act as sub_boss; choose an ordinary non-image T3 task seat."
+            )
         canonical_slot, legacy_role = resolved_slot
         return _resolve_review_slot(item, canonical_slot, legacy_role, load_t3_slots(), probe)
     seat_def = seats_by_name.get(seat_name) or seats_by_id.get(seat_name)
@@ -591,6 +662,12 @@ def _resolve_explicit_seat(
         raise ToolError(
             f"Unknown T3 seat {seat_name!r}. Configured task seats: {', '.join(task_ids) or 'none'}; "
             f"review slots: {', '.join(review_ids) or 'none'}."
+        )
+    if child and seat_def.kind == IMAGE_KIND:
+        raise ToolError("T3 delegated child threads cannot use image generation seats.")
+    if item.swarm_role == "sub_boss" and seat_def.kind == IMAGE_KIND:
+        raise ToolError(
+            "Image seats cannot act as sub_boss; choose an ordinary non-image T3 task seat."
         )
     staged = item.may_implement
     if item.access == "read" and seat_def.kind == IMAGE_KIND:
@@ -638,6 +715,7 @@ def _auto_candidates_for_access(
     probe: Callable[[str, str], InstanceAvailability],
     *,
     staged: bool = False,
+    allow_images: bool = True,
 ) -> tuple[
     dict[str, tuple[T3Seat, _CandidateFilter]], _Unavailable | None, tuple[_Considered, ...]
 ]:
@@ -656,7 +734,7 @@ def _auto_candidates_for_access(
         matching = [
             seat
             for seat in doc.seats
-            if seat.candidates and (access == "write" or seat.kind != IMAGE_KIND)
+            if seat.candidates and ((allow_images and access == "write") or seat.kind != IMAGE_KIND)
         ]
         if not matching:
             return (
@@ -956,7 +1034,10 @@ def _build_item_payload(
     if resolved.difficulty is not None:
         payload["difficulty"] = resolved.difficulty
     zh = chinese_task(item.task)
-    suffix = T3_CHILD_ZH if zh else T3_CHILD_IDENTITY_SUFFIX
+    if item.swarm_role == "sub_boss":
+        suffix = T3_SUB_BOSS_ZH if zh else T3_SUB_BOSS_SUFFIX
+    else:
+        suffix = T3_CHILD_ZH if zh else T3_CHILD_IDENTITY_SUFFIX
     if item.access == "read":
         if resolved.staged:
             extra = T3_STAGED_ZH if zh else T3_STAGED_READ_ONLY_INSTRUCTIONS
@@ -998,14 +1079,11 @@ async def recommend_t3_seats(
     host: str | None = None,
     host_obj: Host | None = None,
     excluded: frozenset[str] = frozenset(),
+    child: bool = False,
 ) -> T3RecommendSeatPayload:
     """Core T3 seat recommendation across 1-8 tasks (jointly evaluates T3 seats & local specialists)."""
     for item in tasks:
-        if item.may_implement and item.access != "read":
-            raise ToolError(
-                "may_implement=true is only valid with access='read' (use access='write' "
-                "directly for immediate edits)."
-            )
+        _validate_t3_task(item, child=child)
     effective_host = _effective_host(host, host_obj)
     try:
         catalog = read_seats()
@@ -1064,16 +1142,17 @@ async def recommend_t3_seats(
             continue
         if item.seat is not None:
             resolved[index] = _resolve_explicit_seat(
-                item, doc, seats_by_name, seats_by_id, load_t3_slots, probe
+                item, doc, seats_by_name, seats_by_id, load_t3_slots, probe, child=child
             )
             continue
         staged = item.access == "read" and item.may_implement
+        allow_images = not child and item.swarm_role != "sub_boss"
         usable_t3, unavailable_t3, considered[index] = _auto_candidates_for_access(
-            item.access, doc, probe, staged=staged
+            item.access, doc, probe, staged=staged, allow_images=allow_images
         )
         spec_opts = (
             specialist_options(discoverable_bots, effective_host, excluded)
-            if not item.remote and discoverable_bots
+            if not item.remote and item.swarm_role != "sub_boss" and discoverable_bots
             else {}
         )
         if not usable_t3 and not spec_opts:
@@ -1179,7 +1258,7 @@ async def recommend_t3_seats(
                 t3_part += T3_WRITE_NEXT
             parts.append(t3_part)
         if any_specialist_selected:
-            parts.append(T3_SPECIALIST_NEXT)
+            parts.append(T3_CHILD_SPECIALIST_NEXT if child else T3_SPECIALIST_NEXT)
         next_text = " ".join(parts)
     return {
         "results": results,
@@ -1304,6 +1383,7 @@ def catalog_t3_seats(
     *,
     mode: T3OrchestrationMode,
     probe_instance: Callable[[str, str], InstanceAvailability] | None = None,
+    child: bool = False,
 ) -> T3RecommendSeatPayload:
     """Return configured T3 task seats, review roles, and public specialist summaries."""
     try:
@@ -1320,6 +1400,8 @@ def catalog_t3_seats(
 
     seat_statuses: dict[str, T3SeatStatus] = {}
     for seat in doc.seats:
+        if child and seat.kind == IMAGE_KIND:
+            continue
         items, avail, reason = _candidate_statuses(seat.candidates, probe)
         seat_statuses[t3_seat_name(seat)] = T3SeatStatus(
             kind=seat.kind,
@@ -1333,33 +1415,34 @@ def catalog_t3_seats(
         )
     review_statuses: dict[ReviewSlot, T3ReviewRoleStatus] = {}
     review_error: str | None = None
-    try:
-        t3_slots = resolve_t3_slots(doc)
-    except MemberFileError as exc:
-        review_error = str(exc)
-    else:
-        for slot in REVIEW_SLOTS:
-            slot_cfg = t3_slots[slot]
-            if not slot_cfg.candidates:
-                review_statuses[slot] = T3ReviewRoleStatus(
-                    configured=False,
-                    source="not_configured",
-                    inherited_from=slot_cfg.inherited_from,
-                    candidates=[],
-                    available=False,
-                    reason=not_configured_message(slot, t3=True),
-                )
-            else:
-                items, avail, reason = _candidate_statuses(slot_cfg.candidates, probe)
-                review_statuses[slot] = T3ReviewRoleStatus(
-                    configured=True,
-                    source=slot_cfg.source,
-                    inherited_from=slot_cfg.inherited_from,
-                    derived_from=slot_cfg.derived_from,
-                    candidates=items,
-                    available=avail,
-                    reason=reason,
-                )
+    if not child:
+        try:
+            t3_slots = resolve_t3_slots(doc)
+        except MemberFileError as exc:
+            review_error = str(exc)
+        else:
+            for slot in REVIEW_SLOTS:
+                slot_cfg = t3_slots[slot]
+                if not slot_cfg.candidates:
+                    review_statuses[slot] = T3ReviewRoleStatus(
+                        configured=False,
+                        source="not_configured",
+                        inherited_from=slot_cfg.inherited_from,
+                        candidates=[],
+                        available=False,
+                        reason=not_configured_message(slot, t3=True),
+                    )
+                else:
+                    items, avail, reason = _candidate_statuses(slot_cfg.candidates, probe)
+                    review_statuses[slot] = T3ReviewRoleStatus(
+                        configured=True,
+                        source=slot_cfg.source,
+                        inherited_from=slot_cfg.inherited_from,
+                        derived_from=slot_cfg.derived_from,
+                        candidates=items,
+                        available=avail,
+                        reason=reason,
+                    )
     bots_doc, bots_error = read_bots_safe()
     listed_bots = [
         BotSummary.from_config(bot)
@@ -1371,9 +1454,10 @@ def catalog_t3_seats(
         "picker": catalog.picker,
         "random_candidates": catalog.random_candidates,
         "seats": seat_statuses,
-        "review": review_statuses,
-        "next": T3_CATALOG_NEXT,
+        "next": T3_CHILD_CATALOG_NEXT if child else T3_CATALOG_NEXT,
     }
+    if not child:
+        payload["review"] = review_statuses
     if listed_bots:
         payload["bots"] = listed_bots
     if bots_error is not None:
@@ -1384,7 +1468,7 @@ def catalog_t3_seats(
 
 
 def normalize_t3_recommend_args(arguments: dict[str, Any]) -> dict[str, Any]:
-    """Accept legacy `{task, access[, seat][, bot][, remote][, may_implement][, manager_session_id]}` as a single-item tasks list in T3."""
+    """Accept legacy `{task, access[, seat][, bot][, remote][, may_implement][, swarm_role][, manager_session_id]}` as a single-item tasks list in T3."""
     if "tasks" in arguments or not ("task" in arguments or "access" in arguments):
         return arguments
     if set(arguments) - {
@@ -1394,11 +1478,12 @@ def normalize_t3_recommend_args(arguments: dict[str, Any]) -> dict[str, Any]:
         "bot",
         "remote",
         "may_implement",
+        "swarm_role",
         "manager_session_id",
     }:
         return arguments
     one: dict[str, Any] = {}
-    for key in ("task", "access", "seat", "bot", "remote", "may_implement"):
+    for key in ("task", "access", "seat", "bot", "remote", "may_implement", "swarm_role"):
         if key in arguments:
             one[key] = arguments[key]
     return {"tasks": [one]}

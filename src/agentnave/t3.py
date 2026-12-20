@@ -18,17 +18,16 @@ _MAX_ANCESTOR_DEPTH = 32
 
 T3_CHILD_REFUSED_TOOLS = frozenset(
     {
-        "recommend_seat",
         "score",
         "start_agent",
-        "start_bot",
         "bot_memory_action",
-        "send_to_agent",
         "run_round",
         "decide_answers",
         "handover",
     }
 )
+
+T3_CHILD_ACTIVE_TOOLS = frozenset({"recommend_seat", "start_bot", "send_to_agent"})
 
 T3_INACTIVE_CHILD_NOTE = (
     "In a T3 Code delegated child thread, complete only your assigned task and report directly to "

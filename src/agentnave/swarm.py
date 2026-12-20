@@ -14,13 +14,18 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from agentnave.account_limits import acquire_slot
-from agentnave.collab.sidecar import AllowedRef, SidecarError, SwarmSpec, WorkerBinding
+from agentnave.adapters import get_adapter
+from agentnave.bot_projects import resolve_project
+from agentnave.bot_roots import BotAssetsBlocked
+from agentnave.bots import build_bot_context, memory_root
+from agentnave.collab.service import worker_cli_command
+from agentnave.collab.sidecar import ENV_PYTHON, AllowedRef, SidecarError, SwarmSpec, WorkerBinding
 from agentnave.core import TurnContinuation
 from agentnave.members import CapacityError
 from agentnave.models import InvocationError, InvocationRequest, InvocationResult, InvocationStatus
 from agentnave.native_prompts import mask_secrets, validate_answer
 from agentnave.seat_recommendation import RecommendationError
-from agentnave.store import TaskLineage
+from agentnave.store import BotProjectRecord, TaskLineage
 from agentnave.swarm_seats import (
     Brief,
     Dispatch,
@@ -138,6 +143,14 @@ class SwarmCoordinator:
                 return await self._dispatch(group, binding, Dispatch.model_validate(data))
             if action == "recommend-seat":
                 rec = await choose(group.spec, Brief.model_validate(data))
+                if rec.bot is not None:
+                    return {
+                        "ok": True,
+                        "bot": rec.bot,
+                        "bot_name": rec.bot_name,
+                        "role": rec.role,
+                        "decision_model_called": rec.decision_model_called,
+                    }
                 return {
                     "ok": True,
                     "seat": rec.seat,
@@ -182,7 +195,7 @@ class SwarmCoordinator:
             ) from exc
         except RecommendationError as exc:
             raise SidecarError(409, exc.code, exc.message) from exc
-        except (ValueError, KeyError, OSError, UpdateGuardError) as exc:
+        except (ValueError, KeyError, OSError, UpdateGuardError, BotAssetsBlocked) as exc:
             raise SidecarError(409, "swarm_request_failed", mask_secrets(str(exc))) from exc
         finally:
             self.in_flight -= 1
@@ -192,9 +205,14 @@ class SwarmCoordinator:
     ) -> dict[str, object]:
         ensure_new_work_allowed(self.conversations.root, action="派发蜂群任务")
         if req.seat == "auto":
-            if req.session_id:
-                raise ValueError("Omit seat when resuming a session")
-            req.seat = (await choose(group.spec, req)).seat
+            if req.session_id or req.bot:
+                raise ValueError("Omit seat when resuming a session or naming a bot")
+            rec = await choose(group.spec, req)
+            if rec.bot is not None:
+                req.bot = rec.bot
+                req.seat = None
+            else:
+                req.seat = rec.seat
         cancel = self.manager.cancel_event_of(binding.invocation_id)
         if not binding.active or binding.revoked.is_set() or cancel is None or cancel.is_set():
             raise SidecarError(409, "parent_stopping", "Sub-boss turn ended")
@@ -252,11 +270,14 @@ class SwarmCoordinator:
             "root_invocation_id": self.parents.get(child.id),
             "dispatched_by": _dispatcher_name(self._task(self.parents.get(child.id, ""))),
             "dispatched_by_invocation_id": self.parents.get(child.id),
-            "seat": child.target.seat,
             "provider": child.target.provider,
             "access": child.request.access,
             "status": status,
         }
+        if child.target.seat is not None:
+            info["seat"] = child.target.seat
+        if child.target.bot is not None:
+            info["bot"] = child.target.bot.id
         if child.target.fallback:
             info["seat_fallback"] = child.target.fallback
         if child.error:
@@ -384,6 +405,56 @@ class SwarmCoordinator:
         ):
             child.yielded = False
 
+    async def _prepare_bot_child(
+        self,
+        target: Target,
+        child_id: str,
+        workspace: str | None,
+        isolated_root: Path | None,
+        session_id: str | None,
+    ) -> tuple[dict[str, str], str, BotProjectRecord | None]:
+        assert target.bot is not None
+        bot = target.bot
+        project: BotProjectRecord | None = None
+        if bot.scoped_memory:
+            if target.resumed is not None and not target.cwd.is_dir():
+                project = target.resumed.bot_project
+            elif (scope := await asyncio.to_thread(resolve_project, str(target.cwd))) is not None:
+                project = BotProjectRecord(key=scope.key, identity=scope.identity, root=scope.root)
+        if target.resumed is not None:
+            layout = 3 if bot.scoped_memory else None
+            if target.resumed.bot_memory_layout != layout:
+                raise ValueError(f"session_id belongs to another memory layout of bot {bot.id!r}")
+            before = target.resumed.bot_project.key if target.resumed.bot_project else None
+            if before != (project.key if project else None):
+                raise ValueError(f"session_id belongs to another project of bot {bot.id!r}")
+        mem_dirs = self.conversations.bot_memory_dirs(
+            bot,
+            include_general=target.include_general,
+            project=project.key if project is not None else None,
+        )
+        # Specialist is strictly a depth-2 leaf: never attach SwarmSpec.
+        env = await self.conversations.collab.register_worker_channel(
+            invocation_id=child_id,
+            workspace_id=workspace or "",
+            conversation_id="",
+            isolated_root=isolated_root,
+            bot_memory=mem_dirs,
+            resume_session=(target.provider, session_id) if session_id else None,
+        )
+        legacy_persona = get_adapter(bot.provider).persona_filename if bot.provider else None
+        bot_context = build_bot_context(
+            bot,
+            persona_filename=legacy_persona,
+            general_memory_root=(
+                memory_root(self.conversations.root) if target.include_general else None
+            ),
+            worker_command=worker_cli_command(env.get(ENV_PYTHON)),
+            resolved_skills=list(target.resolved_skills),
+            project=project.key if project is not None else None,
+        )
+        return env, bot_context, project
+
     async def _launch(self, group: _Group, child: _Child) -> None:
         conversations = self.conversations
         req, target = child.request, child.target
@@ -434,27 +505,44 @@ class SwarmCoordinator:
                         resumed_task=target.resumed,
                         manager_workspace=workspace,
                     )
-                env = await conversations.collab.register_worker_channel(
-                    invocation_id=child.id,
-                    workspace_id=workspace or "",
-                    conversation_id="",
-                    isolated_root=Path(hold.info.path) if hold.info else None,
-                )
+                iso_root = Path(hold.info.path) if hold.info else None
+                bot_project: BotProjectRecord | None = None
+                if target.bot is not None:
+                    env, bot_context, bot_project = await self._prepare_bot_child(
+                        target, child.id, workspace, iso_root, req.session_id
+                    )
+                    request = replace(request, bot_context=bot_context)
+                    hold = replace(hold, request=replace(hold.request, bot_context=bot_context))
+                else:
+                    env = await conversations.collab.register_worker_channel(
+                        invocation_id=child.id,
+                        workspace_id=workspace or "",
+                        conversation_id="",
+                        isolated_root=iso_root,
+                    )
                 root = group.spec.root_invocation_id
                 parent_task = self._task(root)
                 cancel = self.manager.cancel_event_of(root)
                 if not cancel or cancel.is_set() or child.cancelled:
                     raise ValueError("Parent stopped")
+                bot = target.bot
                 started = conversations.start_task(
                     request,
                     req.prompt.splitlines()[0][:30],
                     None,
                     manager_workspace=workspace,
+                    role=(bot.name or bot.id) if bot is not None else None,
                     seat=target.seat,
                     access=req.access,
                     hold=hold,
                     reserved_id=child.id,
                     worker_channel_env=env,
+                    bot=bot.id if bot is not None else None,
+                    bot_dir=str(bot.local_dir()) if bot is not None else None,
+                    bot_memory_mode="auto" if bot is not None else None,
+                    bot_general_memory=target.include_general if bot is not None else None,
+                    bot_memory_layout=(3 if bot.scoped_memory else None) if bot else None,
+                    bot_project=bot_project,
                     keep_warm=False,
                     lineage=TaskLineage(
                         child.id,
