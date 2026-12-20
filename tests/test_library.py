@@ -147,3 +147,18 @@ def test_skill_frontmatter_summary_is_concise(tmp_path: Path) -> None:
     )
     assert "Demo: Short summary" in context
     assert "SECRET BODY" not in context
+
+
+def test_self_invocation_rejects_paths_with_spaces() -> None:
+    from pydantic import ValidationError
+
+    from agentnave.library import LibraryMcp
+
+    for cmd, args in [
+        (r"C:\Program Files\AgentNave\agentnave.exe", []),
+        ("/Applications/My Tools/agentnave-mcp", []),
+        ("uv", ["run", "/usr/local/bin/agentnave-mcp"]),
+        ("uv run", ["agentnave"]),
+    ]:
+        with pytest.raises(ValidationError):
+            LibraryMcp(id="bad", name="Bad", command=cmd, args=args)

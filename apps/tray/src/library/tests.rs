@@ -529,6 +529,14 @@ fn confirm_proposal_rejects_v1_bots_without_mutating_library() {
 fn self_invocation_and_id_rules_match_across_platforms() {
     assert!(command_self_invokes(r"C:\tools\agentnave.exe", &[]));
     assert!(command_self_invokes(
+        r"C:\Program Files\AgentNave\agentnave.exe",
+        &[]
+    ));
+    assert!(command_self_invokes(
+        "/Applications/My Tools/agentnave-mcp",
+        &[]
+    ));
+    assert!(command_self_invokes(
         "uv",
         &["run".into(), "/usr/local/bin/agentnave-mcp".into()]
     ));

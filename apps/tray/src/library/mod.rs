@@ -187,7 +187,17 @@ fn basename_lower(token: &str) -> String {
         .to_ascii_lowercase()
 }
 
+fn is_self_binary(token: &str) -> bool {
+    matches!(
+        basename_lower(token).as_str(),
+        "agentnave" | "agentnave-mcp" | "agentnave.exe" | "agentnave-mcp.exe"
+    )
+}
+
 pub(crate) fn command_self_invokes(command: &str, args: &[String]) -> bool {
+    if is_self_binary(command.trim()) {
+        return true;
+    }
     let tokens: Vec<&str> = command
         .split_whitespace()
         .chain(args.iter().map(String::as_str))
@@ -195,20 +205,13 @@ pub(crate) fn command_self_invokes(command: &str, args: &[String]) -> bool {
     let Some(first) = tokens.first() else {
         return false;
     };
-    if matches!(
-        basename_lower(first).as_str(),
-        "agentnave" | "agentnave-mcp" | "agentnave.exe" | "agentnave-mcp.exe"
-    ) {
+    if is_self_binary(first) {
         return true;
     }
     tokens.windows(2).any(|pair| {
         (matches!(pair[0], "-m" | "--module")
             && (pair[1] == "agentnave" || pair[1].starts_with("agentnave.")))
-            || (matches!(pair[0], "run" | "exec")
-                && matches!(
-                    basename_lower(pair[1]).as_str(),
-                    "agentnave" | "agentnave-mcp" | "agentnave.exe" | "agentnave-mcp.exe"
-                ))
+            || (matches!(pair[0], "run" | "exec") && is_self_binary(pair[1]))
     })
 }
 

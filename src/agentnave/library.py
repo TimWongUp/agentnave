@@ -97,26 +97,24 @@ def _basename_lower(token: str) -> str:
 
 
 def _command_self_invokes(command: str, args: Sequence[str]) -> bool:
-    tokens = [*command.split(), *args]
-    if not tokens:
-        return False
-    if _basename_lower(tokens[0]) in {
+    self_names = {
         "agentnave",
         "agentnave-mcp",
         "agentnave.exe",
         "agentnave-mcp.exe",
-    }:
+    }
+    if _basename_lower(command.strip()) in self_names:
+        return True
+    tokens = [*command.split(), *args]
+    if not tokens:
+        return False
+    if _basename_lower(tokens[0]) in self_names:
         return True
     for index, token in enumerate(tokens[:-1]):
         nxt = tokens[index + 1]
         if token in {"-m", "--module"} and (nxt == "agentnave" or nxt.startswith("agentnave.")):
             return True
-        if token in {"run", "exec"} and _basename_lower(nxt) in {
-            "agentnave",
-            "agentnave-mcp",
-            "agentnave.exe",
-            "agentnave-mcp.exe",
-        }:
+        if token in {"run", "exec"} and _basename_lower(nxt) in self_names:
             return True
     return False
 
