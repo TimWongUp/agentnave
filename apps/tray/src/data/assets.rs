@@ -322,6 +322,10 @@ fn settings_asset(resource: &str) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/skills.js").to_vec(),
         ),
+        "bots-library.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/bots-library.js").to_vec(),
+        ),
         "bots-settings.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/bots-settings.js").to_vec(),

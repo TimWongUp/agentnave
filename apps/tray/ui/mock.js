@@ -1080,9 +1080,21 @@ All checks passed!
     rooms: [],
   });
 
+  let mockLibrary = { version: 1, skills: [], mcps: [], bot_mcps: {} };
   function botFetch(path) {
     const url = new URL(path, "http://mock");
     if (url.pathname === "/app/bots") return botsView();
+    if (url.pathname === "/app/bots/library") {
+      return structuredClone({
+        library: mockLibrary,
+        skill_statuses: mockLibrary.skills.map((s) => ({ id: s.id, ok: true, status: "ok", resolved_path: `${s.root}/${s.path}`, reason: null })),
+        configured_secret_keys: {},
+        masked_keys: {},
+        native_mcp_names: [],
+        proposals: [],
+      });
+    }
+    if (url.pathname === "/app/bots/library/scan-mcps") return { hosts: [] };
     const bot = url.searchParams.get("bot");
     if (url.pathname === "/app/bots/memory") {
       const memory = memoryOf(bot);

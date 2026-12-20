@@ -140,6 +140,7 @@
     const root = document.getElementById("bots-settings");
     const v = {
       alerts: h("div"),
+      proposals: h("div.bot-proposals", { hidden: true }),
       envNote: h("div.s-muted.bot-env-note", {},
         h("span", {}, L(
           "每位员工只用自己的固定工位，与普通工位互不相通。默认账号会带上你的全局规则和记忆；要隔离，选独立运行环境。",
@@ -151,7 +152,7 @@
       archiveSummary: h("summary.s-title.is-fold.bot-archive-summary"),
       archiveList: h("div.s-card.bot-archive-list"),
       libraryTabs: h("div.bot-library-tabs.segment-control", { role: "tablist" }),
-      libraryPanel: h("div.bot-library-panel", {}),
+      libraryPanel: h("div.bot-library-panel", { hidden: true }),
       tabs: h("div.bot-tabs.segment-control", { role: "tablist" }),
       memoryError: h("p.s-muted.is-bad", { role: "alert", hidden: true }),
       jobs: h("div.s-card.bot-jobs"),
@@ -193,6 +194,10 @@
         h("div.bot-card-bar", {}, v.recall),
         v.facts));
     v.general.hidden = v.body.hidden = true;
+    v.botsGroup = h("div.s-group", {}, v.bots);
+    v.memoryGroup = h("div.s-group.bot-memory", {},
+      h("div.bot-group-head", {}, h("h2.s-title", {}, L("记忆与档案", "Memory"))),
+      v.tabs, v.memoryError, v.general, v.body);
     v.archiveGroup = h("details.s-group.bot-archive", {},
       v.archiveSummary,
       h("div.bot-archive-body", {}, v.archiveList));
@@ -200,13 +205,13 @@
       h("header.s-head", {},
         h("h1.s-head-title", {}, L("专业员工", "Specialists")),
         h("div.s-head-actions", {}, v.newBot)),
-      v.libraryTabs, v.alerts,
+      v.libraryTabs,
+      v.alerts,
+      v.proposals,
       v.envNote,
-      h("div.s-group", {}, v.bots),
+      v.botsGroup,
       v.libraryPanel,
-      h("div.s-group.bot-memory", {},
-        h("div.bot-group-head", {}, h("h2.s-title", {}, L("记忆与档案", "Memory"))),
-        v.tabs, v.memoryError, v.general, v.body),
+      v.memoryGroup,
       v.archiveGroup,
       v.toast);
     window.addEventListener("agentnave:accounts-changed", () => { if (data) void load(); });
@@ -233,27 +238,57 @@
     await loadMemory();
   }
 
+  const libraryHooks = () => ({
+    openDialog,
+    say,
+    write,
+    reload: load,
+    isMigrationBlocked,
+  });
+
   function renderLibraryTabs() {
-    const labels = [["specialists", L("员工", "Specialists")], ["skills", L("技能库", "Skills")], ["mcps", L("MCP 库", "MCPs")]];
+    const proposalsCount = library?.proposals?.length || data?.pending_proposals_count || 0;
+    const labels = [
+      ["specialists", L("员工", "Specialists")],
+      ["skills", L("技能库", "Skills")],
+      ["mcps", L("MCP 库", "MCPs")],
+    ];
     view.libraryTabs.replaceChildren(...labels.map(([id, label]) => {
-      const count = id === "specialists" && library?.proposals?.length ? ` (${library.proposals.length})` : "";
-      const node = button(`${label}${count}`, () => { activeLibraryTab = id; render(); }, { role: "tab", "aria-selected": String(activeLibraryTab === id) }, activeLibraryTab === id ? ".is-active" : "");
-      return node;
+      const count = id === "specialists" && proposalsCount ? ` (${proposalsCount})` : "";
+      return button(
+        `${label}${count}`,
+        () => { activeLibraryTab = id; render(); },
+        { role: "tab", "aria-selected": String(activeLibraryTab === id), "data-library-tab": id },
+        activeLibraryTab === id ? ".segment-btn.active" : ".segment-btn",
+      );
     }));
   }
 
   function renderLibrary() {
     renderLibraryTabs();
+    const lib = AN.botsLibrary;
+    if (lib) {
+      lib.renderProposals(view.proposals, library, libraryHooks());
+    } else {
+      view.proposals.hidden = true;
+    }
     const isLibrary = activeLibraryTab !== "specialists";
-    view.bots.hidden = isLibrary;
+    view.envNote.hidden = isLibrary;
+    view.botsGroup.hidden = isLibrary;
+    view.memoryGroup.hidden = isLibrary;
+    view.newBot.hidden = isLibrary;
     view.libraryPanel.hidden = !isLibrary;
-    if (!isLibrary) { view.libraryPanel.replaceChildren(); return; }
-    const skills = library?.library?.skills || [];
-    const mcps = library?.library?.mcps || [];
-    const rows = activeLibraryTab === "skills" ? skills.map((skill) =>
-      h("article.bot-library-row", {}, h("b", {}, skill.name), h("span.s-muted", {}, skill.description || ""), h("code", {}, `${skill.root}/${skill.path}`), badge(L("可用", "Ready"), "ok")))
-      : mcps.map((mcp) => h("article.bot-library-row", {}, h("b", {}, mcp.name), h("code", {}, mcp.id), h("span.s-muted", {}, [mcp.command, ...(mcp.args || [])].join(" ")), h("span.s-muted", {}, (mcp.secret_env_keys || []).length ? L("待填写密钥", "Secrets needed") : L("无密钥", "No secrets"))));
-    view.libraryPanel.replaceChildren(h("div.s-card", {}, h("div.bot-library-actions", {}, button(activeLibraryTab === "skills" ? L("扫描文件夹导入", "Scan folder") : L("从已装 CLI 导入", "Import from installed CLIs"), () => say(L("此入口将在下一步打开导入器", "The importer will open in the next step")), {}, ".primary")), rows.length ? rows : h("p.s-muted.bot-library-empty", {}, L("库为空", "Library is empty"))));
+    if (!isLibrary) {
+      view.libraryPanel.replaceChildren();
+      return;
+    }
+    if (lib) {
+      if (activeLibraryTab === "skills") {
+        lib.renderSkillsTab(view.libraryPanel, library, data?.bots || [], libraryHooks());
+      } else {
+        lib.renderMcpsTab(view.libraryPanel, library, data?.bots || [], libraryHooks());
+      }
+    }
   }
 
   function render() {
@@ -281,7 +316,7 @@
 
     // Subordinate read-only archive: legacy profile/memory stays readable without showing old
     // steward cards or promotional copy.
-    const hasArchive = Boolean(steward);
+    const hasArchive = Boolean(steward) && activeLibraryTab === "specialists";
     view.archiveGroup.hidden = !hasArchive;
     if (hasArchive) {
       view.archiveSummary.replaceChildren(L("历史归档（只读）", "History archive (read-only)"));
@@ -310,6 +345,16 @@
       L(`${entries.length} 项技能`, `${entries.length} skills`), " · ", `${names.join(", ")}${tail}`);
   }
 
+  function mcpSummaryNode(bot) {
+    const ids = library?.library?.bot_mcps?.[bot.id] || data?.bot_mcps?.[bot.id] || [];
+    if (!ids.length) return null;
+    const mcpMap = new Map((library?.library?.mcps || []).map((m) => [m.id, m.name || m.id]));
+    const names = ids.slice(0, 3).map((id) => mcpMap.get(id) || id);
+    const tail = ids.length > 3 ? ` +${ids.length - 3}` : "";
+    return h("span.bot-skill-summary.is-ok", { title: ids.join("\n") },
+      L(`${ids.length} 个 MCP`, `${ids.length} MCP${ids.length > 1 ? "s" : ""}`), " · ", `${names.join(", ")}${tail}`);
+  }
+
   function specialistRow(bot) {
     const entries = skillEntriesOf(bot);
     const hasMissingSkills = entries.some((item) => !item.ok);
@@ -322,7 +367,7 @@
         : h("span.is-warn.bot-seat-summary", {}, L("未设固定工位，暂时不能派活", "No seat set; cannot run yet")),
       seat?.account && !accountOf(seat.account) && h("span.is-warn", {}, L("账号已移除", "Account removed")),
       skillSummaryNode(bot),
-      (data?.bot_mcps?.[bot.id]?.length ? h("span.bot-skill-summary.is-ok", {}, `${data.bot_mcps[bot.id].length} 个 MCP`) : null),
+      mcpSummaryNode(bot),
     ].filter(Boolean);
     if (bot.dir_exists === false) {
       metaParts.push(h("span.is-warn", {}, L("目录缺失", "Folder missing")));
@@ -459,23 +504,27 @@
     });
     persona.value = bot?.persona_text ?? "";
 
-    // Skills draft state: untouched edit omits `skills` on save; any add/remove/relink marks touched
-    // so `[]` explicitly clears on save.
+    // Skills & MCPs draft state: untouched edit omits `skills` and skips bot-mcps POST; any
+    // toggle/relink/remove marks touched so empty arrays explicitly clear on save.
     let draftSkills = skillEntriesOf(bot);
     let skillsTouched = false;
     let pickingSkill = false;
+    const libSkills = library?.library?.skills || [];
+    const libMcps = library?.library?.mcps || [];
+    const nativeMcpNames = library?.native_mcp_names || [];
+    const configuredKeys = library?.configured_secret_keys || {};
+    const initialMcpIds = [...(library?.library?.bot_mcps?.[bot?.id] || data?.bot_mcps?.[bot?.id] || [])];
+    let draftMcps = [...initialMcpIds];
+    let mcpsTouched = false;
 
     const skillsList = h("div.bot-skill-list");
-    const addSameBtn = button(L("同库添加", "Add from library"), () => addSkillsFromLastRoot(), { hidden: true }, ".ghost.bot-skill-add-same");
-    const addSkillBtn = button(L("添加技能", "Add skill"), () => addSkills(), {}, ".bot-skill-add");
+    const mcpsList = h("div.bot-skill-list");
+    const zcodeWarn = h("p.bot-skill-reason.bot-zcode-warn", { hidden: true },
+      L("ZCode 会覆盖自带 MCP，仅使用这里勾选的库 MCP。", "ZCode replaces its own MCPs and only loads the checked library MCPs."));
 
-    const skillKey = (item) => `${item.root}\0${item.path}`;
-    const lastValidRoot = () => {
-      for (let i = draftSkills.length - 1; i >= 0; i -= 1) {
-        if (draftSkills[i].ok && draftSkills[i].root) return draftSkills[i].root;
-      }
-      return null;
-    };
+    const matchKey = (item) => AN.botsLibrary
+      ? AN.botsLibrary.skillMatchKey(item)
+      : `${String(item.root || "").replace(/[\\/]+$/, "").toLowerCase()}\0${item.path}`;
 
     function markSkillsChanged() {
       skillsTouched = true;
@@ -483,60 +532,10 @@
       renderSkillsEditor();
     }
 
-    async function pickFilesInRoot(rootPath) {
-      const res = await AN.post("/app/bots/skills/pick-file", { root: rootPath, multiple: true });
-      const picked = Array.isArray(res?.skills) ? res.skills : [];
-      const rejected = Array.isArray(res?.rejected) ? res.rejected : [];
-      if (rejected.length) open?.setError(rejected.join("；"));
-      if (!picked.length) return;
-      const existing = new Set(draftSkills.map(skillKey));
-      let added = 0;
-      for (const item of picked) {
-        const entry = {
-          root: item.root,
-          path: item.path,
-          ok: Boolean(item.ok),
-          status: item.status || "ok",
-          resolved_path: item.resolved_path || null,
-          reason: item.reason || null,
-        };
-        const key = skillKey(entry);
-        if (!existing.has(key)) {
-          existing.add(key);
-          draftSkills.push(entry);
-          added += 1;
-        }
-      }
-      if (added > 0) markSkillsChanged();
-    }
-
-    async function addSkills() {
-      if (pickingSkill || busy) return;
-      pickingSkill = true;
-      open?.setError("");
-      try {
-        const pickedRoot = await AN.post("/app/bots/skills/pick-root", {});
-        if (!pickedRoot?.root) return;
-        await pickFilesInRoot(pickedRoot.root);
-      } catch (error) {
-        open?.setError(error.message);
-      } finally {
-        pickingSkill = false;
-      }
-    }
-
-    async function addSkillsFromLastRoot() {
-      const rootPath = lastValidRoot();
-      if (!rootPath || pickingSkill || busy) return;
-      pickingSkill = true;
-      open?.setError("");
-      try {
-        await pickFilesInRoot(rootPath);
-      } catch (error) {
-        open?.setError(error.message);
-      } finally {
-        pickingSkill = false;
-      }
+    function markMcpsChanged() {
+      mcpsTouched = true;
+      if (open) open.dirty = true;
+      renderMcpsEditor();
     }
 
     async function relinkSkill(index) {
@@ -581,14 +580,48 @@
       markSkillsChanged();
     }
 
-    function renderSkillsEditor() {
-      addSameBtn.hidden = !lastValidRoot();
-      if (!draftSkills.length) {
-        skillsList.replaceChildren(h("p.s-muted.bot-skill-empty", {}, L("未关联技能", "No skills linked")));
-        return;
+    function toggleLibrarySkill(libSkill, checked) {
+      const key = matchKey(libSkill);
+      const idx = draftSkills.findIndex((item) => matchKey(item) === key);
+      if (checked && idx === -1) {
+        draftSkills.push({ root: libSkill.root, path: libSkill.path, ok: true, status: "ok", resolved_path: null, reason: null });
+        markSkillsChanged();
+      } else if (!checked && idx !== -1) {
+        draftSkills.splice(idx, 1);
+        markSkillsChanged();
       }
-      skillsList.replaceChildren(...draftSkills.map((item, idx) =>
-        h("div.bot-skill-item", { "data-skill-index": String(idx), "data-skill-status": item.status },
+    }
+
+    function toggleLibraryMcp(mcpId, checked) {
+      const idx = draftMcps.indexOf(mcpId);
+      if (checked && idx === -1) {
+        draftMcps.push(mcpId);
+        markMcpsChanged();
+      } else if (!checked && idx !== -1) {
+        draftMcps.splice(idx, 1);
+        markMcpsChanged();
+      }
+    }
+
+    function renderSkillsEditor() {
+      const libKeys = new Set(libSkills.map(matchKey));
+      const nodes = [];
+      for (const libSkill of libSkills) {
+        const key = matchKey(libSkill);
+        const checked = draftSkills.some((item) => matchKey(item) === key);
+        const cb = h("input", { type: "checkbox", "data-pick-skill": libSkill.id });
+        cb.checked = checked;
+        cb.addEventListener("change", () => toggleLibrarySkill(libSkill, cb.checked));
+        nodes.push(h("label.bot-lib-check-row", {},
+          cb,
+          h("span.bot-lib-check-main", {},
+            h("b", {}, libSkill.name),
+            libSkill.description && h("span.s-muted", {}, libSkill.description))));
+      }
+      // Keep any legacy/unlisted or missing skill refs visible so users can relink or remove them.
+      draftSkills.forEach((item, idx) => {
+        if (libKeys.has(matchKey(item)) && item.ok) return;
+        nodes.push(h("div.bot-skill-item", { "data-skill-index": String(idx), "data-skill-status": item.status },
           h("div.bot-skill-info", {},
             h("div.bot-skill-head", {},
               h("code.bot-skill-path", {}, item.path),
@@ -597,14 +630,63 @@
             !item.ok && item.reason && h("p.bot-skill-reason", {}, item.reason)),
           h("div.bot-skill-actions", {},
             !item.ok && button(L("重联", "Relink"), () => relinkSkill(idx), {}, ".bot-skill-relink"),
-            button(L("移除", "Remove"), () => removeSkill(idx), {}, ".danger.bot-skill-remove")))));
+            button(L("移除", "Remove"), () => removeSkill(idx), {}, ".danger.bot-skill-remove"))));
+      });
+      if (!nodes.length) {
+        skillsList.replaceChildren(h("p.s-muted.bot-skill-empty", {},
+          L("技能库暂无条目，可先在「技能库」标签导入。", "No skills in library yet. Import them in the Skills tab.")));
+        return;
+      }
+      skillsList.replaceChildren(...nodes);
     }
+
+    function renderMcpsEditor() {
+      const seatUsesZcode = seat?.provider === "zcode" || (seat?.fallbacks || []).some((f) => f.provider === "zcode");
+      zcodeWarn.hidden = !(seatUsesZcode && draftMcps.length > 0);
+      if (!libMcps.length) {
+        mcpsList.replaceChildren(h("p.s-muted.bot-skill-empty", {},
+          L("MCP 库暂无条目，可先在「MCP 库」标签导入。", "No MCPs in library yet. Import them in the MCPs tab.")));
+        return;
+      }
+      mcpsList.replaceChildren(...libMcps.map((mcp) => {
+        const cb = h("input", { type: "checkbox", "data-pick-mcp": mcp.id });
+        cb.checked = draftMcps.includes(mcp.id);
+        cb.addEventListener("change", () => toggleLibraryMcp(mcp.id, cb.checked));
+        const nativeDup = AN.botsLibrary?.isNativeMcp?.(mcp, nativeMcpNames);
+        const haveKeys = new Set(configuredKeys[mcp.id] || []);
+        const missingSecret = (mcp.secret_env_keys || []).some((k) => !haveKeys.has(k));
+        return h("label.bot-lib-check-row", {},
+          cb,
+          h("span.bot-lib-check-main", {},
+            h("b", {}, mcp.name),
+            nativeDup && h("span.badge.badge-muted", {}, L("默认账号已自带", "In default CLI")),
+            missingSecret && h("span.bot-skill-badge.is-warn", {}, L("待填密钥", "Secret needed"))));
+      }));
+    }
+
+    const goSkillsLib = button(L("管理技能库 ›", "Manage skills ›"), () => {
+      closeDialog();
+      activeLibraryTab = "skills";
+      render();
+    }, {}, ".ghost.bot-open-skills-lib");
+    const goMcpsLib = button(L("管理 MCP 库 ›", "Manage MCPs ›"), () => {
+      closeDialog();
+      activeLibraryTab = "mcps";
+      render();
+    }, {}, ".ghost.bot-open-mcps-lib");
 
     const skillsSection = h("div.bot-skills-section", {},
       h("div.bot-skills-bar", {},
         h("span.bot-skills-label", {}, L("技能", "Skills")),
-        h("div.bot-skills-btns", {}, addSameBtn, addSkillBtn)),
+        h("div.bot-skills-btns", {}, goSkillsLib)),
       skillsList);
+
+    const mcpsSection = h("div.bot-skills-section.bot-mcps-section", {},
+      h("div.bot-skills-bar", {},
+        h("span.bot-skills-label", {}, L("MCP 工具", "MCP tools")),
+        h("div.bot-skills-btns", {}, goMcpsLib)),
+      mcpsList,
+      zcodeWarn);
 
     // The seat only this specialist runs on, edited with the same rows as ordinary seats. Left
     // untouched, it is not sent, so a seat with a removed account survives other edits.
@@ -619,6 +701,7 @@
         seatTouched = true;
         if (open) open.dirty = true;
         renderSeat();
+        renderMcpsEditor();
       };
       seatBox.replaceChildren(S.seatBlock(
         h("div.s-row", {},
@@ -669,6 +752,7 @@
     description.addEventListener("input", ready);
 
     renderSkillsEditor();
+    renderMcpsEditor();
     renderSeat();
     syncAdvancedAside();
 
@@ -689,6 +773,7 @@
         field(L("职责", "Responsibility"), description),
         seatBox,
         skillsSection,
+        mcpsSection,
         h("label.bot-field.is-block", {}, h("span", {}, L("人设", "Persona")), persona),
         advancedSection,
       ],
@@ -699,8 +784,9 @@
         "After saving, older app versions can no longer write specialist experience.",
       )),
       submit: async () => {
+        const botId = bot ? bot.id : id.value;
         const body = {
-          id: bot ? bot.id : id.value,
+          id: botId,
           description: description.value.trim(),
           persona_text: persona.value,
         };
@@ -721,6 +807,9 @@
           body.fallbacks = seat?.fallbacks ?? [];
         }
         const res = await AN.post("/app/bots/save", body);
+        if (mcpsTouched) {
+          await AN.post("/app/bots/library/bot-mcps", { bot_id: botId, mcp_ids: draftMcps });
+        }
         await load();
         if (Array.isArray(res?.failures) && res.failures.length > 0) {
           say(

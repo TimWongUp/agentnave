@@ -41,6 +41,10 @@ const pick = async (page, key, value) => {
 async function settings(routes = {}) {
   const page = createPage({
     "/app/bots": botsView(), "/app/members": { ok: true },
+    "/app/bots/library": {
+      library: { version: 1, skills: [], mcps: [], bot_mcps: {} },
+      skill_statuses: [], configured_secret_keys: {}, masked_keys: {}, native_mcp_names: [], proposals: [],
+    },
     "/app/bots/memory": {
       bot: "reviewer", profile: "档案", profile_sha: "sha-1", profile_bytes: 6, profile_limit_bytes: 4096,
       facts: [{ date: "2026-12-01", fact_id: "f-1", text: "事实一", file: "a" }], export_prompt: "导出五类记忆", import_job: null,
@@ -62,6 +66,7 @@ async function settings(routes = {}) {
     clean: [{ id: "c1", provider: "claude", label: "干净 Claude", kind: "clean" }],
     refreshDirty() {},
   });
+  page.load("bots-library.js");
   page.load("bots-settings.js");
   const api = page.context.window.AgentNaveBotsSettings;
   await api.load();
@@ -450,14 +455,57 @@ test("skills can be added from multiple libraries, relinked when missing, omitte
   await page.click(".bot-dialog-ok");
   assert.equal("skills" in bodies(page, "/app/bots/save")[0], false);
 
-  // Relink missing skill + add from another library + add another from same library -> submits updated skills array.
-  await page.click('.bot-card[data-bot="editor"] .bot-relink-open');
-  await page.click('dialog .bot-skill-item[data-skill-index="0"] .bot-skill-relink');
-  assert.deepEqual(bodies(page, "/app/bots/skills/relink")[0], { mode: "root", path: "video/edit/SKILL.md" });
-  await page.click("dialog .bot-skill-add");
-  await page.click("dialog .bot-skill-add-same");
-  await page.click(".bot-dialog-ok");
-  assert.deepEqual(bodies(page, "/app/bots/save")[1].skills, [
+  // Relink missing skill + toggle library skills -> submits updated skills array.
+  const withLib = await settings({
+    "/app/bots": botsView({
+      bots: [bot("editor", "视频制作师", {
+        description: "产品宣传视频与剪辑",
+        skills: [
+          { root: "/old/skills", path: "video/edit/SKILL.md" },
+          { root: "/local/skills", path: "audio/mix/SKILL.md" },
+        ],
+        skill_statuses: [
+          { root: "/old/skills", path: "video/edit/SKILL.md", ok: false, status: "missing_root", reason: "技能库目录缺失，请重新关联" },
+          { root: "/local/skills", path: "audio/mix/SKILL.md", ok: true, status: "ok", resolved_path: "/local/skills/audio/mix/SKILL.md", reason: null },
+        ],
+      })],
+    }),
+    "/app/bots/library": {
+      library: {
+        version: 1,
+        skills: [
+          { id: "cover", name: "封面设计", description: "设计封面", root: "/lib-two", path: "design/cover/SKILL.md" },
+          { id: "motion", name: "动效制作", description: "", root: "/lib-two", path: "design/motion/SKILL.md" },
+        ],
+        mcps: [],
+        bot_mcps: {},
+      },
+      skill_statuses: [],
+      configured_secret_keys: {},
+      masked_keys: {},
+      native_mcp_names: [],
+      proposals: [],
+    },
+    "/app/bots/skills/relink": (body) => ({
+      cancelled: false,
+      skill: {
+        root: body.mode === "root" ? "/relinked/skills" : body.root,
+        path: body.mode === "root" ? body.path : "audio/relinked/SKILL.md",
+        ok: true,
+        status: "ok",
+        resolved_path: "/relinked/skills/video/edit/SKILL.md",
+        reason: null,
+      },
+    }),
+  });
+  await withLib.click('.bot-card[data-bot="editor"] .bot-relink-open');
+  await withLib.click('dialog .bot-skill-item[data-skill-index="0"] .bot-skill-relink');
+  assert.deepEqual(bodies(withLib, "/app/bots/skills/relink")[0], { mode: "root", path: "video/edit/SKILL.md" });
+  withLib.$('dialog input[data-pick-skill="cover"]').check();
+  withLib.$('dialog input[data-pick-skill="motion"]').check();
+  await settle();
+  await withLib.click(".bot-dialog-ok");
+  assert.deepEqual(bodies(withLib, "/app/bots/save")[0].skills, [
     { root: "/relinked/skills", path: "video/edit/SKILL.md" },
     { root: "/local/skills", path: "audio/mix/SKILL.md" },
     { root: "/lib-two", path: "design/cover/SKILL.md" },
@@ -469,15 +517,85 @@ test("skills can be added from multiple libraries, relinked when missing, omitte
   await page.click('dialog .bot-skill-item[data-skill-index="0"] .bot-skill-remove');
   await page.click('dialog .bot-skill-item[data-skill-index="0"] .bot-skill-remove');
   await page.click(".bot-dialog-ok");
-  assert.deepEqual(bodies(page, "/app/bots/save")[2].skills, []);
+  assert.deepEqual(bodies(page, "/app/bots/save")[1].skills, []);
 });
 
-test("preview refusal on skill picker surfaces the server error inside the dialog", async () => {
+test("preview refusal on skill library folder scan surfaces the server error", async () => {
   const refuse = () => { throw { status: 403, error: "预览版只读" }; };
-  const page = await settings({ "/app/bots/skills/pick-root": refuse });
-  await page.click(".bot-new");
-  await page.click("dialog .bot-skill-add");
-  assert.equal(page.$("dialog .upd-error").textContent, "预览版只读");
+  const page = await settings({ "/app/bots/library/skills/scan-folder": refuse });
+  await page.click('[data-library-tab="skills"]');
+  await page.click(".bot-lib-scan-skills");
+  assert.equal(page.$(".bot-toast").textContent, "预览版只读");
+});
+
+test("specialists library 3-tabs: proposals approve/reject, CLI MCP import, test connection, and bot MCP binding", async () => {
+  let libState = {
+    library: {
+      version: 1,
+      skills: [{ id: "cut", name: "剪辑技能", description: "剪辑", root: "/skills", path: "cut/SKILL.md" }],
+      mcps: [{
+        id: "chatcut", name: "ChatCut", description: "本地剪辑", command: "npx", args: ["-y", "@chatcut/mcp"],
+        env: {}, secret_env_keys: ["CHATCUT_API_KEY"], cwd: null, source_host: "claude",
+      }],
+      bot_mcps: { reviewer: ["chatcut"] },
+    },
+    skill_statuses: [{ id: "cut", ok: true, status: "ok", resolved_path: "/skills/cut/SKILL.md", reason: null }],
+    configured_secret_keys: { chatcut: ["CHATCUT_API_KEY"] },
+    masked_keys: { chatcut: { CHATCUT_API_KEY: "sk-s…9999" } },
+    native_mcp_names: ["chatcut"],
+    proposals: [{
+      id: "prop-1", created_at: "2026-12-20T00:00:00Z", source_host: "claude",
+      summary: "给老王加上 ChatCut", skills: [], mcps: [],
+      bot_assignments: [{ bot: "coder", add_skills: ["cut"], remove_skills: [], add_mcps: ["chatcut"], remove_mcps: [] }],
+    }],
+  };
+  const page = await settings({
+    "/app/bots/library": () => libState,
+    "/app/bots/library/proposals/confirm": () => { libState = { ...libState, proposals: [] }; return { ok: true }; },
+    "/app/bots/library/proposals/reject": () => { libState = { ...libState, proposals: [] }; return { ok: true }; },
+    "/app/bots/library/bot-mcps": () => ({ ok: true }),
+    "/app/bots/library/scan-mcps": {
+      hosts: [{
+        host_id: "claude", label: "Claude",
+        importable: [{
+          raw_name: "sqlite", suggested_id: "sqlite", name: "sqlite", command: "uvx", args: ["mcp-server-sqlite"],
+          env: {}, secret_env_keys: [], masked_secrets: {}, cwd: null, already_in_library: false,
+        }],
+        skipped: [{ raw_name: "remote", reason: "首版仅支持本机 stdio MCP" }],
+      }],
+    },
+    "/app/bots/library/mcps/import": () => ({ ok: true, imported: ["sqlite"] }),
+    "/app/bots/library/mcps/test": () => ({ ok: true, tool_count: 12, tools: ["cut"], warning: null, error: null }),
+  });
+
+  // Proposal card is visible at top and can be approved in one click.
+  assert.ok(page.$('.bot-proposal-card[data-proposal-id="prop-1"]'));
+  assert.match(page.$('.bot-card[data-bot="reviewer"] .bot-meta').textContent, /1 个 MCP · ChatCut/);
+  await page.click(".bot-proposal-confirm");
+  assert.deepEqual(bodies(page, "/app/bots/library/proposals/confirm"), [{ id: "prop-1" }]);
+  assert.equal(page.$(".bot-proposal-card"), null);
+
+  // Edit specialist: toggle MCP checkbox and save -> posts /app/bots/library/bot-mcps.
+  await page.click('.bot-card[data-bot="coder"] .bot-edit');
+  page.$('dialog input[data-pick-mcp="chatcut"]').check();
+  await settle();
+  await page.click(".bot-dialog-ok");
+  assert.deepEqual(bodies(page, "/app/bots/library/bot-mcps"), [{ bot_id: "coder", mcp_ids: ["chatcut"] }]);
+
+  // Switch to MCP tab: masked key & native hint shown, test connection & CLI import work.
+  await page.click('[data-library-tab="mcps"]');
+  assert.match(page.$('.bot-lib-mcp-row[data-lib-mcp="chatcut"]').textContent, /默认账号已自带/);
+  assert.match(page.$('.bot-lib-mcp-row[data-lib-mcp="chatcut"]').textContent, /sk-s…9999/);
+  await page.click(".bot-lib-mcp-test");
+  assert.deepEqual(bodies(page, "/app/bots/library/mcps/test"), [{ id: "chatcut" }]);
+  assert.match(page.$('.bot-lib-mcp-row[data-lib-mcp="chatcut"]').textContent, /已连接 · 12 个工具/);
+
+  await page.click(".bot-lib-scan-mcps");
+  assert.match(page.$("dialog").textContent, /首版仅支持本机 stdio MCP/);
+  await page.click(".bot-dialog-ok");
+  assert.deepEqual(bodies(page, "/app/bots/library/mcps/import"), [{
+    items: [{ source_host: "claude", raw_name: "sqlite", id: "sqlite", name: "sqlite" }],
+  }]);
 });
 
 test("a failed import is shown on the bot's page and dismissed by its bot, and deleting warns when the folder is kept", async () => {
