@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -106,6 +107,31 @@ def validate_invocation_inputs(
 
 
 @dataclass(frozen=True, slots=True)
+class BotMcpBridgeSpec:
+    """Per-task local stdio MCP bridge descriptor (ADR-0162); carries no secrets."""
+
+    bot_id: str
+    data_dir: Path
+    fingerprint: str
+    server_name: str = "agentnave-lib"
+
+    def bridge_command(self) -> tuple[str, tuple[str, ...]]:
+        """Executable and arguments for launching the per-task local stdio MCP bridge."""
+        return (
+            sys.executable,
+            (
+                "-I",
+                "-m",
+                "agentnave.mcp_bridge",
+                "--data-dir",
+                str(self.data_dir),
+                "--bot",
+                self.bot_id,
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class InvocationRequest:
     provider: str
     prompt: str
@@ -125,6 +151,7 @@ class InvocationRequest:
     )
     worker_channel: str | None = None  # Current turn only, never inherited by a queued turn.
     context_data: str = ""  # Labelled forwarding and board data, separate from the brief.
+    mcp_bridge: BotMcpBridgeSpec | None = None  # Per-task local stdio MCP bridge (ADR-0162).
 
     def __post_init__(self) -> None:
         provider, cwd = validate_invocation_inputs(

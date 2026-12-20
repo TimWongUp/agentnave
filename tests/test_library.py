@@ -159,6 +159,10 @@ def test_self_invocation_rejects_paths_with_spaces() -> None:
         ("/Applications/My Tools/agentnave-mcp", []),
         ("uv", ["run", "/usr/local/bin/agentnave-mcp"]),
         ("uv run", ["agentnave"]),
+        ("uv", ["run", "--quiet", "agentnave"]),
+        ("python3", ["-magentnave.mcp_bridge"]),
+        ("python3", ["-Im", "agentnave.mcp_bridge"]),
+        ("python3", ["--module=agentnave"]),
     ]:
         with pytest.raises(ValidationError):
             LibraryMcp(id="bad", name="Bad", command=cmd, args=args)

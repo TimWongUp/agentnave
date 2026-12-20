@@ -12,7 +12,7 @@ import os
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, cast
 
 from agentnave.agy_acp.background import (
     QUIET_SECONDS,
@@ -392,12 +392,25 @@ def _read_first_turn() -> Message:
     return obj(json.loads(line))
 
 
+def _turn_mcp_servers(turn: Message) -> list[Message]:
+    raw = turn.get("mcp_servers")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("Antigravity ACP mcp_servers must be a list of objects")
+    items = cast(list[object], raw)
+    if not all(isinstance(item, dict) for item in items):
+        raise ValueError("Antigravity ACP mcp_servers must be a list of objects")
+    return [obj(item) for item in items]
+
+
 def _check_turn(turn: Message, allowed: frozenset[str]) -> None:
     for key in ("prompt", "cwd"):
         if not isinstance(turn.get(key), str):
             raise ValueError(f"Antigravity ACP turn requires {key}")
     if frozenset(key for key in TURN_OPTIONS if isinstance(turn.get(key), str)) != allowed:
         raise ValueError("Antigravity ACP turn options differ from the launch signature")
+    _turn_mcp_servers(turn)
 
 
 def _next_turn(connection: Connection) -> Message | None:
@@ -428,15 +441,22 @@ def serve(command: list[str], allowed: frozenset[str], keep_alive: bool) -> int:
     _check_turn(data, allowed)
     connection = Connection(command, data["cwd"])
     sid, session = data.get("session_id"), None
+    initial_mcps = _turn_mcp_servers(data)
     turn = None
     turn_seq = 0
     try:
         while data is not None:
             _check_turn(data, allowed)
+            if _turn_mcp_servers(data) != initial_mcps:
+                raise ValueError("Antigravity ACP helper serves only its original MCP servers")
             turn_seq += 1
             if session is None:
                 sid, session = open_session(
-                    connection, data["cwd"], sid, on_stdin=_reject_startup_steer
+                    connection,
+                    data["cwd"],
+                    sid,
+                    mcp_servers=initial_mcps,
+                    on_stdin=_reject_startup_steer,
                 )
             if data.get("session_id") not in (None, sid):
                 raise ValueError("Antigravity ACP helper serves only its original session")

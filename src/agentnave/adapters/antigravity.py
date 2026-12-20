@@ -130,7 +130,13 @@ _LAUNCH_ENV_KEYS = frozenset(
 )
 
 
-def _launch_inputs(cwd: Path, executable: str, env: Mapping[str, str]) -> tuple[object, ...]:
+def _launch_inputs(
+    cwd: Path,
+    executable: str,
+    env: Mapping[str, str],
+    *,
+    mcp_fingerprint: str | None = None,
+) -> tuple[object, ...]:
     root = profile_root(env)
     config = root.parent / "config"
     resolved = Path(os.path.realpath(shutil.which(executable, path=env.get("PATH")) or executable))
@@ -154,7 +160,7 @@ def _launch_inputs(cwd: Path, executable: str, env: Mapping[str, str]) -> tuple[
     env_state = tuple(
         sorted((key, value) for key, value in env.items() if key.upper() in _LAUNCH_ENV_KEYS)
     )
-    return (*(_fingerprint(path) for path in paths), env_state)
+    return (*(_fingerprint(path) for path in paths), env_state, ("mcp_bridge", mcp_fingerprint))
 
 
 def _session_state(env: Mapping[str, str], session_id: str) -> tuple[object, ...]:
@@ -216,12 +222,23 @@ class AntigravityAdapter(AdapterHooks):
         helper = (sys.executable, "-I", "-m", "agentnave.agy_acp")
         executable = self.executable_path()
         argv = (*flags, "--", executable, "acp", *options)
-        turn = {
+        turn: dict[str, object] = {
             "prompt": request.prompt,
             "cwd": str(request.cwd),
             "session_id": request.session_id,
             **{name: selected[name] for name in TURN_OPTIONS if name in selected},
         }
+        mcp_fingerprint = request.mcp_bridge.fingerprint if request.mcp_bridge is not None else None
+        if request.mcp_bridge is not None:
+            cmd, bridge_args = request.mcp_bridge.bridge_command()
+            turn["mcp_servers"] = [
+                {
+                    "name": request.mcp_bridge.server_name,
+                    "command": cmd,
+                    "args": list(bridge_args),
+                    "env": [],
+                }
+            ]
         once = PreparedCommand(
             (*helper, "--one-shot", *argv),
             request.cwd,
@@ -237,7 +254,9 @@ class AntigravityAdapter(AdapterHooks):
             once,
             argv=(*helper, "--keep-alive", *argv),
             keep_alive=True,
-            launch_inputs=partial(_launch_inputs, request.cwd, executable),
+            launch_inputs=partial(
+                _launch_inputs, request.cwd, executable, mcp_fingerprint=mcp_fingerprint
+            ),
             session_state=_session_state,
             unkept=once,
         )

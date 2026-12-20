@@ -20,6 +20,7 @@ from agentnave.account_limits import (
 )
 from agentnave.adapters import get_adapter
 from agentnave.adapters.base import PreparedCommand
+from agentnave.bots import STEWARD_BOT_ID
 from agentnave.collab.dropbox import cleanup_invocation_dropbox
 from agentnave.collab.service import worker_channel_instruction
 from agentnave.collab.sidecar import ENV_PYTHON
@@ -65,6 +66,7 @@ from agentnave.handover import linked_source_prefix
 from agentnave.host import HostName, RetiredHostName
 from agentnave.isolated import ClaimedIsolation, CreatedIsolation, IsolationLease
 from agentnave.isolated.prompts import TaskIsolationInfo
+from agentnave.library import LibraryConfigError, resolve_bot_mcp_bridge
 from agentnave.locks import release_and_remove
 from agentnave.member_names import seat_identity, task_identity
 from agentnave.members import (
@@ -79,6 +81,7 @@ from agentnave.members import (
     validate_provider_options,
 )
 from agentnave.models import (
+    BotMcpBridgeSpec,
     InvocationRequest,
     InvocationResult,
     InvocationStatus,
@@ -176,6 +179,14 @@ class Conversations(ConversationStore):
     Writes take the conversation's OS lock; idle conversations release it once saved.
     Running processes never survive a restart.
     """
+
+    def _seat_mcp_bridge(self, seat: GroupSeat) -> BotMcpBridgeSpec | None:
+        if seat.bot_id is None or seat.bot_id == STEWARD_BOT_ID:
+            return None
+        try:
+            return resolve_bot_mcp_bridge(self.root, seat.bot_id)
+        except LibraryConfigError as exc:
+            raise ValueError(str(exc)) from None
 
     def open_show(
         self,
@@ -985,6 +996,18 @@ class Conversations(ConversationStore):
                     zh=chinese_task(request.prompt),
                 )
                 request = replace(request, worker_channel=instruction)
+            if (
+                bot is not None
+                and bot != STEWARD_BOT_ID
+                and bot_memory_mode != "import"
+                and request.mcp_bridge is None
+            ):
+                try:
+                    bridge = resolve_bot_mcp_bridge(self.root, bot)
+                except LibraryConfigError as exc:
+                    raise ValueError(str(exc)) from None
+                if bridge is not None:
+                    request = replace(request, mcp_bridge=bridge)
             prepared = self.manager.prepare(request)
             startup.cleanup_paths = tuple(Path(path) for path in prepared.cleanup_paths)
             # Held by the run until it ends: no other server can resume this session meanwhile.

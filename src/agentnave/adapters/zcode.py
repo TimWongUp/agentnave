@@ -48,13 +48,23 @@ class ZcodeAdapter(AdapterHooks):
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
         self.option_args(request)
         session_id = request.session_id or f"sess_{uuid4()}"
-        payload = {
+        payload: dict[str, object] = {
             "prompt": request.prompt,
             "cwd": str(request.cwd),
             "session_id": session_id,
             "resume": request.session_id is not None,
             "options": dict(request.provider_options),
         }
+        if request.mcp_bridge is not None:
+            cmd, bridge_args = request.mcp_bridge.bridge_command()
+            payload["mcp_servers"] = [
+                {
+                    "name": request.mcp_bridge.server_name,
+                    "command": cmd,
+                    "args": list(bridge_args),
+                    "env": [],
+                }
+            ]
         return PreparedCommand(
             (sys.executable, "-I", str(Path(__file__).with_name("zcode_protocol.py"))),
             request.cwd,

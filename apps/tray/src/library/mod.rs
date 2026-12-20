@@ -194,6 +194,10 @@ fn is_self_binary(token: &str) -> bool {
     )
 }
 
+fn is_self_module(name: &str) -> bool {
+    name == "agentnave" || name.starts_with("agentnave.")
+}
+
 pub(crate) fn command_self_invokes(command: &str, args: &[String]) -> bool {
     if is_self_binary(command.trim()) {
         return true;
@@ -208,11 +212,40 @@ pub(crate) fn command_self_invokes(command: &str, args: &[String]) -> bool {
     if is_self_binary(first) {
         return true;
     }
-    tokens.windows(2).any(|pair| {
-        (matches!(pair[0], "-m" | "--module")
-            && (pair[1] == "agentnave" || pair[1].starts_with("agentnave.")))
-            || (matches!(pair[0], "run" | "exec") && is_self_binary(pair[1]))
-    })
+    for (index, token) in tokens.iter().enumerate() {
+        let next = tokens.get(index + 1).copied();
+        if *token == "--module" && next.is_some_and(is_self_module) {
+            return true;
+        }
+        if let Some(mod_name) = token.strip_prefix("--module=")
+            && is_self_module(mod_name)
+        {
+            return true;
+        }
+        if let Some(flags) = token.strip_prefix('-')
+            && !token.starts_with("--")
+            && !flags.is_empty()
+            && let Some(m_pos) = flags.find('m')
+            && flags[..m_pos].bytes().all(|b| b.is_ascii_alphabetic())
+        {
+            let inline_mod = &flags[m_pos + 1..];
+            if !inline_mod.is_empty() {
+                if is_self_module(inline_mod) {
+                    return true;
+                }
+            } else if next.is_some_and(is_self_module) {
+                return true;
+            }
+        }
+        if matches!(*token, "run" | "exec")
+            && tokens[index + 1..]
+                .iter()
+                .any(|later| is_self_binary(later))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn valid_mcp(mcp: &LibraryMcp) -> Result<(), String> {

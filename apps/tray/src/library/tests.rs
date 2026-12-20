@@ -541,6 +541,22 @@ fn self_invocation_and_id_rules_match_across_platforms() {
         &["run".into(), "/usr/local/bin/agentnave-mcp".into()]
     ));
     assert!(command_self_invokes("uv run", &["agentnave".into()]));
+    assert!(command_self_invokes(
+        "uv",
+        &["run".into(), "--quiet".into(), "agentnave".into()]
+    ));
+    assert!(command_self_invokes(
+        "python3",
+        &["-magentnave.mcp_bridge".into()]
+    ));
+    assert!(command_self_invokes(
+        "python3",
+        &["-Im".into(), "agentnave.mcp_bridge".into()]
+    ));
+    assert!(command_self_invokes(
+        "python3",
+        &["--module=agentnave".into()]
+    ));
     assert!(!valid_id("Upper"));
     assert!(!valid_id("_leading"));
     assert!(!valid_id("-leading"));

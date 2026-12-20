@@ -18,6 +18,7 @@ from agentnave.core import InvocationManager, TurnCompleteCallback, WorkerAskNot
 from agentnave.isolated.manager import ClaimedIsolation, IsolatedDirs
 from agentnave.isolated.repo import WORKTREES_DIR_NAME
 from agentnave.models import (
+    BotMcpBridgeSpec,
     InvocationError,
     InvocationRequest,
     InvocationResult,
@@ -278,6 +279,9 @@ class Groups:
         self._groups: dict[str, Group] = {}
         self._rounds: dict[str, Round] = {}
         self.on_inbox_change: Callable[[], None] | None = None
+
+    def _seat_mcp_bridge(self, seat: GroupSeat) -> BotMcpBridgeSpec | None:
+        return None
 
     def open(self, cwd: Path, seats: list[GroupSeat], group_id: str | None = None) -> Group:
         if not cwd.is_absolute() or not cwd.is_dir():
@@ -776,6 +780,7 @@ class Groups:
                 account=seat.account,
                 bot_context=seat.bot_context,
                 user_direct=seat.room_id is not None,
+                mcp_bridge=self._seat_mcp_bridge(seat),
             )
             if slot is None:
                 slot = self._claim_accounts([seat])[0]
