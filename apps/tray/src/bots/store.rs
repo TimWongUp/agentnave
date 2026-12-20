@@ -356,7 +356,7 @@ pub(crate) fn read_rooms(root: &Path) -> Result<BotRoomsFile, StoreError> {
         .map_err(|err| StoreError::conflict(format!("{ROOMS_FILE} 损坏：{err}")))
 }
 
-pub(super) fn save_bots_doc(root: &Path, doc: &BotsFile) -> Result<(), StoreError> {
+pub(crate) fn save_bots_doc(root: &Path, doc: &BotsFile) -> Result<(), StoreError> {
     let value = serde_json::to_value(doc)
         .map_err(|err| StoreError::internal(format!("序列化 {BOTS_FILE} 失败：{err}")))?;
     let raw = serde_json::to_string_pretty(&value)

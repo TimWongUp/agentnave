@@ -1,18 +1,25 @@
 //! Specialist Skill and local stdio MCP library (ADR-0162).
 
+pub(crate) mod proposals;
+pub(crate) mod scan;
+pub(crate) mod test_mcp;
+#[cfg(test)]
+mod tests;
+
 use crate::bots::{self, BotSkillRef};
 use crate::data_files::write_atomic;
-use crate::private_keys::write_private_json;
+use crate::private_keys::{mask_key, write_private_json};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::collections::HashSet;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-const MAX_SKILLS: usize = 256;
-const MAX_MCPS: usize = 128;
-const MAX_ASSIGNMENTS: usize = 32;
-const RESERVED_MCP_IDS: [&str; 3] = ["agentnave", "agentnave-lib", "agn"];
+pub(crate) const MAX_SKILLS: usize = 256;
+pub(crate) const MAX_MCPS: usize = 128;
+pub(crate) const MAX_ASSIGNMENTS: usize = 32;
+pub(crate) const RESERVED_MCP_IDS: [&str; 3] = ["agentnave", "agentnave-lib", "agn"];
 const ID_MAX: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,7 +44,7 @@ pub(crate) struct LibraryMcp {
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
-    pub env: std::collections::BTreeMap<String, String>,
+    pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub secret_env_keys: Vec<String>,
     #[serde(default)]
@@ -55,7 +62,7 @@ pub(crate) struct LibraryFile {
     #[serde(default)]
     pub mcps: Vec<LibraryMcp>,
     #[serde(default)]
-    pub bot_mcps: std::collections::BTreeMap<String, Vec<String>>,
+    pub bot_mcps: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,7 +70,7 @@ pub(crate) struct LibraryFile {
 pub(crate) struct LibraryKeysFile {
     pub version: u8,
     #[serde(default)]
-    pub mcps: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    pub mcps: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,7 +104,7 @@ pub(crate) struct LibraryProposal {
     pub bot_assignments: Vec<ProposalBotAssignment>,
 }
 
-fn valid_id(value: &str) -> bool {
+pub(crate) fn valid_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= ID_MAX
         && value.bytes().enumerate().all(|(idx, byte)| {
@@ -107,19 +114,56 @@ fn valid_id(value: &str) -> bool {
         })
 }
 
-fn valid_env_key(value: &str) -> bool {
+pub(crate) fn slug_id(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if matches!(ch, '_' | '-') && !out.is_empty() && !prev_dash {
+            out.push(if ch == '_' { '_' } else { '-' });
+            prev_dash = true;
+        } else if !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches(['-', '_']);
+    let bounded: String = trimmed.chars().take(ID_MAX).collect();
+    let bounded = bounded.trim_end_matches(['-', '_']).to_owned();
+    valid_id(&bounded).then_some(bounded)
+}
+
+pub(crate) fn is_secret_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASS",
+        "AUTH",
+        "COOKIE",
+        "CREDENTIAL",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle))
+}
+
+pub(crate) fn valid_env_key(value: &str) -> bool {
     !value.is_empty() && !value.contains(['=', '\0', '\r', '\n'])
 }
 
-fn valid_absolute(value: &str) -> bool {
+pub(crate) fn valid_absolute(value: &str) -> bool {
     bots::absolute(value) && !value.contains(['\r', '\n'])
 }
 
-fn valid_text(value: &str, max: usize, nonblank: bool) -> bool {
-    value.chars().count() <= max && (!nonblank || !value.trim().is_empty())
+pub(crate) fn valid_text(value: &str, max_chars: usize, nonblank: bool) -> bool {
+    value.chars().count() <= max_chars && (!nonblank || !value.trim().is_empty())
 }
 
-fn valid_skill(skill: &LibrarySkill) -> Result<(), String> {
+pub(crate) fn valid_skill(skill: &LibrarySkill) -> Result<(), String> {
     if !valid_id(&skill.id)
         || !valid_text(&skill.name, 120, true)
         || !valid_text(&skill.description, 500, false)
@@ -133,7 +177,7 @@ fn valid_skill(skill: &LibrarySkill) -> Result<(), String> {
     bots::skills::validate_skill_ref(&reference)
 }
 
-fn command_self_invokes(command: &str, args: &[String]) -> bool {
+pub(crate) fn command_self_invokes(command: &str, args: &[String]) -> bool {
     let tokens: Vec<&str> = command
         .split_whitespace()
         .chain(args.iter().map(String::as_str))
@@ -154,13 +198,13 @@ fn command_self_invokes(command: &str, args: &[String]) -> bool {
             && (pair[1] == "agentnave" || pair[1].starts_with("agentnave.")))
             || (matches!(pair[0], "run" | "exec")
                 && matches!(
-                    pair[1],
+                    pair[1].to_ascii_lowercase().as_str(),
                     "agentnave" | "agentnave-mcp" | "agentnave.exe" | "agentnave-mcp.exe"
                 ))
     })
 }
 
-fn valid_mcp(mcp: &LibraryMcp) -> Result<(), String> {
+pub(crate) fn valid_mcp(mcp: &LibraryMcp) -> Result<(), String> {
     if !valid_id(&mcp.id)
         || RESERVED_MCP_IDS.contains(&mcp.id.as_str())
         || !valid_text(&mcp.name, 120, true)
@@ -171,7 +215,10 @@ fn valid_mcp(mcp: &LibraryMcp) -> Result<(), String> {
     {
         return Err("invalid MCP metadata or self-invoking command".into());
     }
-    if mcp.args.iter().any(|arg| arg.contains('\0'))
+    if mcp.args.len() > 64
+        || mcp.env.len() > 64
+        || mcp.secret_env_keys.len() > 64
+        || mcp.args.iter().any(|arg| arg.contains('\0'))
         || mcp
             .env
             .iter()
@@ -260,7 +307,10 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
         || !valid_text(&proposal.summary, 300, true)
         || (!proposal.base_sha256.is_empty()
             && (proposal.base_sha256.len() != 64
-                || !proposal.base_sha256.bytes().all(|b| b.is_ascii_hexdigit())))
+                || !proposal
+                    .base_sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))))
     {
         return Err("invalid proposal metadata".into());
     }
@@ -301,15 +351,16 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
     Ok(())
 }
 
-fn root_key(root: &str) -> String {
-    let mut value = root.trim_end_matches(['/', '\\']).to_owned();
+pub(crate) fn root_key(root: &str) -> String {
+    let cleaned = bots::skills::clean_root_string(root);
     if cfg!(any(target_os = "macos", windows)) {
-        value.make_ascii_lowercase();
+        cleaned.to_lowercase()
+    } else {
+        cleaned
     }
-    value
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
+pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
     let meta = fs::symlink_metadata(path).map_err(|_| "文件不存在".to_owned())?;
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err("文件必须是普通文件".into());
@@ -318,14 +369,29 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
     serde_json::from_slice(&data).map_err(|_| "库文件格式错误".into())
 }
 
+pub(crate) fn read_library_sha(root: &Path) -> Result<String, String> {
+    let path = root.join("library.json");
+    match fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(_) => Err("无法读取 library.json".into()),
+        Ok(meta) => {
+            if !meta.is_file() || meta.file_type().is_symlink() {
+                return Err("library.json 必须是普通文件".into());
+            }
+            let bytes = fs::read(&path).map_err(|_| "无法读取 library.json".to_owned())?;
+            Ok(format!("{:x}", Sha256::digest(bytes)))
+        }
+    }
+}
+
 pub(crate) fn read_library(root: &Path) -> Result<LibraryFile, String> {
     let path = root.join("library.json");
-    if !path.exists() {
+    if fs::symlink_metadata(&path).is_err() {
         return Ok(LibraryFile {
             version: 1,
             skills: vec![],
             mcps: vec![],
-            bot_mcps: Default::default(),
+            bot_mcps: BTreeMap::new(),
         });
     }
     let file: LibraryFile = read_json(&path)?;
@@ -337,14 +403,14 @@ pub(crate) fn read_keys(root: &Path) -> Result<LibraryKeysFile, String> {
     if crate::PREVIEW {
         return Ok(LibraryKeysFile {
             version: 1,
-            mcps: Default::default(),
+            mcps: BTreeMap::new(),
         });
     }
     let path = root.join("library-keys.json");
-    if !path.exists() {
+    if fs::symlink_metadata(&path).is_err() {
         return Ok(LibraryKeysFile {
             version: 1,
-            mcps: Default::default(),
+            mcps: BTreeMap::new(),
         });
     }
     let file: LibraryKeysFile = read_json(&path)?;
@@ -375,16 +441,33 @@ pub(crate) fn save_keys(root: &Path, file: &LibraryKeysFile) -> Result<(), Strin
 
 pub(crate) fn pending_proposals(root: &Path) -> Vec<Value> {
     let directory = root.join("library-proposals");
-    let Ok(entries) = fs::read_dir(directory) else {
+    let Ok(dir_meta) = fs::symlink_metadata(&directory) else {
         return Vec::new();
     };
-    entries
+    if !dir_meta.is_dir() || dir_meta.file_type().is_symlink() {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return Vec::new();
+    };
+    let mut parsed: Vec<LibraryProposal> = entries
         .filter_map(Result::ok)
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            !name.starts_with('.') && name.ends_with(".json") && !name.contains(".tmp")
+        })
         .filter_map(|entry| {
             let proposal: LibraryProposal = read_json(&entry.path()).ok()?;
             validate_proposal(&proposal).ok()?;
-            Some(json!({
+            Some(proposal)
+        })
+        .collect();
+    parsed.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    parsed
+        .into_iter()
+        .map(|proposal| {
+            json!({
                 "id": proposal.id,
                 "created_at": proposal.created_at,
                 "source_host": proposal.source_host,
@@ -392,59 +475,55 @@ pub(crate) fn pending_proposals(root: &Path) -> Vec<Value> {
                 "skills": proposal.skills,
                 "mcps": proposal.mcps,
                 "bot_assignments": proposal.bot_assignments,
-            }))
+            })
         })
         .collect()
 }
 
-pub(crate) fn snapshot(root: &Path) -> Result<Value, String> {
+pub(crate) fn snapshot(root: &Path, home: &Path) -> Result<Value, String> {
     let library = read_library(root)?;
     let keys = read_keys(root)?;
     let proposals = pending_proposals(root);
-    let configured: serde_json::Map<String, Value> = library
-        .mcps
+    let skill_statuses: Vec<Value> = library
+        .skills
         .iter()
-        .map(|mcp| {
-            let names = keys
-                .mcps
-                .get(&mcp.id)
-                .map(|values| values.keys().cloned().map(Value::String).collect())
-                .unwrap_or_else(Vec::new);
-            (mcp.id.clone(), Value::Array(names))
+        .map(|skill| {
+            let st = bots::skills::inspect_skill(&BotSkillRef {
+                root: skill.root.clone(),
+                path: skill.path.clone(),
+            });
+            json!({
+                "id": skill.id,
+                "ok": st.ok,
+                "status": st.status,
+                "resolved_path": st.resolved_path,
+                "reason": st.reason,
+            })
         })
         .collect();
-    Ok(
-        json!({ "library": library, "configured_secret_keys": configured, "proposals": proposals, "skill_statuses": [], "native_mcp_names": [], "masked_keys": {} }),
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    fn fixture(name: &str) -> Value {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/app-files/library")
-            .join(name);
-        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn golden_library_fixtures_match_python_contract() {
-        for name in ["valid-library.json", "valid-empty-library.json"] {
-            let file: LibraryFile = serde_json::from_value(fixture(name)).unwrap();
-            assert!(validate_library(&file).is_ok(), "{name}");
+    let mut configured = Map::new();
+    let mut masked_keys = Map::new();
+    for mcp in &library.mcps {
+        let mut names = Vec::new();
+        let mut masked_map = Map::new();
+        if let Some(values) = keys.mcps.get(&mcp.id) {
+            for (k, v) in values {
+                if !v.is_empty() {
+                    names.push(Value::String(k.clone()));
+                    masked_map.insert(k.clone(), Value::String(mask_key(v)));
+                }
+            }
         }
-        for name in [
-            "invalid-duplicate-skill-path.json",
-            "invalid-reserved-mcp.json",
-            "invalid-self-mcp.json",
-            "invalid-self-mcp-args.json",
-            "invalid-secret-overlap.json",
-        ] {
-            let file: LibraryFile = serde_json::from_value(fixture(name)).unwrap();
-            assert!(validate_library(&file).is_err(), "{name}");
-        }
+        configured.insert(mcp.id.clone(), Value::Array(names));
+        masked_keys.insert(mcp.id.clone(), Value::Object(masked_map));
     }
+    let native_names = scan::native_mcp_names(home, root);
+    Ok(json!({
+        "library": library,
+        "skill_statuses": skill_statuses,
+        "configured_secret_keys": configured,
+        "masked_keys": masked_keys,
+        "native_mcp_names": native_names,
+        "proposals": proposals,
+    }))
 }

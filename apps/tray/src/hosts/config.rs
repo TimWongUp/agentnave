@@ -390,6 +390,145 @@ impl Document {
         }
         Ok(())
     }
+
+    /// Read-only listing of all MCP server entries in a host config file (used by the specialist
+    /// MCP library scanner/importer). Never modifies the file.
+    pub(crate) fn list_all_servers(
+        raw: &str,
+        format: Format,
+        key: &'static str,
+    ) -> Result<Vec<(String, Value)>, String> {
+        if raw.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        match format {
+            Format::Json => {
+                let value: Value = serde_json::from_str(&clean_json(raw)?)
+                    .map_err(|_| "配置文件的 JSON 格式有误")?;
+                Ok(value
+                    .get(key)
+                    .and_then(Value::as_object)
+                    .map(|map| map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                    .unwrap_or_default())
+            }
+            Format::Zcode => {
+                let value: Value = serde_json::from_str(&clean_json(raw)?)
+                    .map_err(|_| "配置文件的 JSON 格式有误")?;
+                Ok(value
+                    .get("mcp")
+                    .and_then(|mcp| mcp.get("servers"))
+                    .and_then(Value::as_object)
+                    .map(|map| map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                    .unwrap_or_default())
+            }
+            Format::Toml => {
+                let parsed: toml::Value =
+                    toml::from_str(raw).map_err(|_| "配置文件的 TOML 格式有误")?;
+                let value = serde_json::to_value(parsed).map_err(|_| "无法读取 TOML 内容")?;
+                Ok(value
+                    .get(key)
+                    .and_then(Value::as_object)
+                    .map(|map| map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                    .unwrap_or_default())
+            }
+            Format::Yaml => {
+                let root = yaml_fields(raw, 0)?;
+                let Some(parent) = root.iter().find(|f| f.key == key) else {
+                    return Ok(Vec::new());
+                };
+                if !parent.value.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let block = &raw[parent.body.clone()];
+                let block_indent = yaml_indent(block, parent.indent + 2);
+                if block_indent <= parent.indent {
+                    return Ok(Vec::new());
+                }
+                let fields = yaml_fields(block, block_indent)?;
+                let mut out = Vec::new();
+                for field in fields {
+                    if !field.value.is_empty() {
+                        continue;
+                    }
+                    let entry_body = &block[field.body.clone()];
+                    let entry_indent = yaml_indent(entry_body, field.indent + 2);
+                    if entry_indent <= field.indent {
+                        continue;
+                    }
+                    if let Ok(entry) = yaml_entry(entry_body, entry_indent) {
+                        out.push((field.key, entry));
+                    }
+                }
+                Ok(out)
+            }
+            Format::DshPatch => {
+                let mut out = Vec::new();
+                for item in dsh_items(raw)? {
+                    let text = &raw[item];
+                    let (head, body) = text.split_at(text.find('\n').map_or(text.len(), |i| i + 1));
+                    if yaml_value_text(head).ok() != Some("- insert:") {
+                        continue;
+                    }
+                    let indent = yaml_indent(body, 4);
+                    let mut rows = Vec::new();
+                    let mut offset = head.len();
+                    for line in body.split_inclusive('\n') {
+                        let content =
+                            !line.trim().is_empty() && !line.trim_start().starts_with('#');
+                        if content && line.len() - line.trim_start_matches(' ').len() == indent {
+                            if !line[indent..].starts_with("- ") {
+                                rows.clear();
+                                break;
+                            }
+                            rows.push(offset..text.len());
+                            if let Some(previous) = rows.iter_mut().rev().nth(1) {
+                                previous.end = offset;
+                            }
+                        }
+                        offset += line.len();
+                    }
+                    for row in rows {
+                        let masked = format!(
+                            "{}  {}",
+                            " ".repeat(indent),
+                            &text[row.start + indent + 2..row.end]
+                        );
+                        let Ok(fields) = yaml_fields(&masked, indent + 2) else {
+                            continue;
+                        };
+                        let Some(id) = fields
+                            .iter()
+                            .find(|f| f.key == "id")
+                            .and_then(|f| yaml_scalar(&f.value).ok())
+                            .and_then(|v| v.as_str().map(str::to_owned))
+                        else {
+                            continue;
+                        };
+                        let is_mcp = fields
+                            .iter()
+                            .find(|f| f.key == "name")
+                            .and_then(|f| yaml_scalar(&f.value).ok())
+                            .is_some_and(|name| name == DSH_MCP_CLIENT);
+                        if !is_mcp {
+                            continue;
+                        }
+                        let Some(cfg) = fields
+                            .iter()
+                            .find(|f| f.key == "config" && f.value.is_empty())
+                        else {
+                            continue;
+                        };
+                        let config_body = &masked[cfg.body.clone()];
+                        let cfg_indent = yaml_indent(config_body, indent + 4);
+                        if let Ok(entry) = yaml_entry(config_body, cfg_indent) {
+                            out.push((id, entry));
+                        }
+                    }
+                }
+                Ok(out)
+            }
+        }
+    }
 }
 
 fn toml_item(value: &Value, inline: bool) -> Result<toml_edit::Item, String> {
