@@ -6,6 +6,7 @@ use crate::response::{self, Response};
 use crate::tool_dirs::ToolDirs;
 use serde_json::{Map, Value, json};
 use sha2::Digest;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
@@ -118,6 +119,35 @@ pub(crate) fn request_with(
             Ok(value) => Response::json(&value),
             Err(error) => Response::error(409, &error),
         },
+        ("POST", "/app/bots/library/skills/scan-folder") => {
+            response::post(method, action, body, |payload| {
+                post_library_skill_scan(ctx, &payload)
+            })
+        }
+        ("POST", "/app/bots/library/skills/delete") => {
+            response::post(method, action, body, |payload| {
+                post_library_skill_delete(ctx, &payload)
+            })
+        }
+        ("POST", "/app/bots/library/mcps/delete") => {
+            response::post(method, action, body, |payload| {
+                post_library_mcp_delete(ctx, &payload)
+            })
+        }
+        ("POST", "/app/bots/library/bot-mcps") => response::post(method, action, body, |payload| {
+            post_library_bot_mcps(ctx, &payload)
+        }),
+        ("GET", "/app/bots/library/scan-mcps") => get_library_scan_mcps(ctx),
+        ("POST", "/app/bots/library/mcps/test") => {
+            response::post(method, action, body, |payload| {
+                post_library_mcp_test(ctx, &payload)
+            })
+        }
+        ("POST", "/app/bots/library/mcps/import") => {
+            response::post(method, action, body, |payload| {
+                post_library_mcp_import(ctx, &payload)
+            })
+        }
         ("POST", "/app/bots/library/skills/save") => {
             response::post(method, action, body, |payload| {
                 post_library_skill_save(ctx, &payload)
@@ -183,19 +213,249 @@ pub(crate) fn request_with(
     }
 }
 
-fn post_library_skill_save(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    let skill: crate::library::LibrarySkill = match serde_json::from_value(payload.clone()) {
-        Ok(value) => value,
-        Err(_) => return Response::error(400, "技能库条目格式错误"),
+fn post_library_skill_scan(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let root = match payload.get("root").and_then(Value::as_str) {
+        Some(value) => PathBuf::from(value),
+        None => match ctx
+            .picker
+            .and_then(|picker| picker.pick_root().ok())
+            .flatten()
+        {
+            Some(value) => value,
+            None => return Response::json(&json!({"cancelled": true, "skills": []})),
+        },
+    };
+    if !root.is_absolute() || !root.is_dir() {
+        return Response::error(400, "技能目录必须是绝对路径且为目录");
+    }
+    let library = crate::library::read_library(ctx.root).unwrap_or(crate::library::LibraryFile {
+        version: 1,
+        skills: Vec::new(),
+        mcps: Vec::new(),
+        bot_mcps: Default::default(),
+    });
+    let mut found = Vec::new();
+    scan_skill_dir(&root, 0, &mut found, &library);
+    Response::json(&json!({"cancelled": false, "root": root, "skills": found}))
+}
+
+fn scan_skill_dir(
+    root: &Path,
+    depth: usize,
+    found: &mut Vec<Value>,
+    library: &crate::library::LibraryFile,
+) {
+    if depth > 4 || found.len() >= 256 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if found.len() >= 256 {
+            break;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == ".git" || name == "node_modules" || name.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            scan_skill_dir(&path, depth + 1, found, library);
+            continue;
+        }
+        if name != "SKILL.md" || !meta.is_file() {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let text = text.chars().take(8193).collect::<String>();
+        let (skill_name, description) = parse_skill_frontmatter(&text);
+        let skill_name = skill_name.unwrap_or_else(|| {
+            path.parent()
+                .and_then(Path::file_name)
+                .map(|v| v.to_string_lossy().to_string())
+                .unwrap_or_default()
+        });
+        let root_text = root.display().to_string();
+        let path_text = path.display().to_string();
+        let suggested_id = skill_name
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() {
+                    ch.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>()
+            .trim_matches('-')
+            .chars()
+            .take(64)
+            .collect::<String>();
+        let already = library
+            .skills
+            .iter()
+            .any(|skill| skill.root == root_text && skill.path == path_text);
+        found.push(json!({"suggested_id": suggested_id, "name": skill_name, "description": description.unwrap_or_default(), "root": root_text, "path": path_text, "already_in_library": already}));
+    }
+}
+
+fn parse_skill_frontmatter(text: &str) -> (Option<String>, Option<String>) {
+    let Some(rest) = text.strip_prefix("---") else {
+        return (None, None);
+    };
+    let Some(end) = rest.find("\n---") else {
+        return (None, None);
+    };
+    let mut name = None;
+    let mut description = None;
+    for line in rest[..end].lines().skip(1) {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim().trim_matches(['\'', '"']);
+        match key.trim() {
+            "name" => name = Some(value.to_string()),
+            "description" => description = Some(value.to_string()),
+            _ => {}
+        }
+    }
+    (name, description)
+}
+
+fn post_library_skill_delete(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let Some(id) = payload.get("id").and_then(Value::as_str) else {
+        return Response::error(400, "缺少技能 ID");
     };
     let mut library = match crate::library::read_library(ctx.root) {
         Ok(value) => value,
         Err(error) => return Response::error(409, &error),
     };
-    if let Some(existing) = library.skills.iter_mut().find(|item| item.id == skill.id) {
-        *existing = skill;
-    } else {
-        library.skills.push(skill);
+    let old = library.skills.len();
+    library.skills.retain(|skill| skill.id != id);
+    if old == library.skills.len() {
+        return Response::error(404, "找不到技能");
+    }
+    match crate::library::save_library(ctx.root, &library) {
+        Ok(()) => Response::json(&json!({"ok": true, "library": library})),
+        Err(error) => Response::error(409, &error),
+    }
+}
+
+fn post_library_mcp_delete(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let Some(id) = payload.get("id").and_then(Value::as_str) else {
+        return Response::error(400, "缺少 MCP ID");
+    };
+    let mut library = match crate::library::read_library(ctx.root) {
+        Ok(value) => value,
+        Err(error) => return Response::error(409, &error),
+    };
+    let old = library.mcps.len();
+    library.mcps.retain(|mcp| mcp.id != id);
+    if old == library.mcps.len() {
+        return Response::error(404, "找不到 MCP");
+    }
+    for ids in library.bot_mcps.values_mut() {
+        ids.retain(|value| value != id);
+    }
+    if let Err(error) = crate::library::save_library(ctx.root, &library) {
+        return Response::error(409, &error);
+    }
+    if !crate::PREVIEW
+        && let Ok(mut keys) = crate::library::read_keys(ctx.root)
+    {
+        keys.mcps.remove(id);
+        let _ = crate::library::save_keys(ctx.root, &keys);
+    }
+    Response::json(&json!({"ok": true, "library": library}))
+}
+
+fn post_library_bot_mcps(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let Some(bot_id) = payload.get("bot_id").and_then(Value::as_str) else {
+        return Response::error(400, "缺少 Bot ID");
+    };
+    let ids = payload
+        .get("mcp_ids")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if bot_id == crate::bots::STEWARD_BOT_ID
+        || ids.len() > 32
+        || ids.iter().any(|id| !id.is_string())
+    {
+        return Response::error(400, "Bot MCP 绑定无效");
+    }
+    if store::find_bot(ctx.root, bot_id).is_err() {
+        return Response::error(404, "找不到 Bot");
+    }
+    let mut library = match crate::library::read_library(ctx.root) {
+        Ok(value) => value,
+        Err(error) => return Response::error(409, &error),
+    };
+    let valid: HashSet<String> = library.mcps.iter().map(|mcp| mcp.id.clone()).collect();
+    let values: Vec<String> = ids
+        .into_iter()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect();
+    if values.iter().any(|id| !valid.contains(id))
+        || values.iter().collect::<HashSet<_>>().len() != values.len()
+    {
+        return Response::error(400, "Bot MCP 绑定包含未知或重复 ID");
+    }
+    library.bot_mcps.insert(bot_id.to_owned(), values);
+    match crate::library::save_library(ctx.root, &library) {
+        Ok(()) => Response::json(&json!({"ok": true, "library": library})),
+        Err(error) => Response::error(409, &error),
+    }
+}
+
+fn get_library_scan_mcps(_ctx: &RequestContext<'_>) -> Response {
+    Response::json(&json!({"hosts": []}))
+}
+fn post_library_mcp_import(_ctx: &RequestContext<'_>, _payload: &Value) -> Response {
+    Response::error(501, "MCP 配置导入尚未实现")
+}
+fn post_library_mcp_test(_ctx: &RequestContext<'_>, _payload: &Value) -> Response {
+    Response::error(501, "MCP 测试尚未实现")
+}
+fn post_library_skill_save(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let values = payload
+        .get("skills")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_else(|| {
+            vec![
+                payload
+                    .get("skill")
+                    .cloned()
+                    .unwrap_or_else(|| payload.clone()),
+            ]
+        });
+    let mut incoming: Vec<crate::library::LibrarySkill> = Vec::new();
+    for value in values {
+        match serde_json::from_value(value) {
+            Ok(skill) => incoming.push(skill),
+            Err(_) => return Response::error(400, "技能库条目格式错误"),
+        }
+    }
+    let mut library = match crate::library::read_library(ctx.root) {
+        Ok(value) => value,
+        Err(error) => return Response::error(409, &error),
+    };
+    for skill in incoming {
+        if let Some(existing) = library.skills.iter_mut().find(|item| item.id == skill.id) {
+            *existing = skill;
+        } else {
+            library.skills.push(skill);
+        }
     }
     match crate::library::save_library(ctx.root, &library) {
         Ok(()) => Response::json(&json!({"ok": true, "library": library})),
@@ -204,23 +464,68 @@ fn post_library_skill_save(ctx: &RequestContext<'_>, payload: &Value) -> Respons
 }
 
 fn post_library_mcp_save(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    let mcp: crate::library::LibraryMcp = match serde_json::from_value(payload.clone()) {
-        Ok(value) => value,
-        Err(_) => return Response::error(400, "MCP 库条目格式错误"),
-    };
+    let mcp: crate::library::LibraryMcp =
+        match serde_json::from_value(payload.get("mcp").unwrap_or(payload).clone()) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "MCP 库条目格式错误"),
+        };
     let mut library = match crate::library::read_library(ctx.root) {
         Ok(value) => value,
         Err(error) => return Response::error(409, &error),
     };
     if let Some(existing) = library.mcps.iter_mut().find(|item| item.id == mcp.id) {
-        *existing = mcp;
+        *existing = mcp.clone();
     } else {
-        library.mcps.push(mcp);
+        library.mcps.push(mcp.clone());
     }
-    match crate::library::save_library(ctx.root, &library) {
-        Ok(()) => Response::json(&json!({"ok": true, "library": library})),
-        Err(error) => Response::error(409, &error),
+    if let Err(error) = crate::library::save_library(ctx.root, &library) {
+        return Response::error(409, &error);
     }
+    if !crate::PREVIEW {
+        let mut keys = match crate::library::read_keys(ctx.root) {
+            Ok(value) => value,
+            Err(error) => return Response::error(409, &error),
+        };
+        let target = keys.mcps.entry(mcp.id.clone()).or_default();
+        if let Some(values) = payload.get("secret_values").and_then(Value::as_object) {
+            for key in &mcp.secret_env_keys {
+                match values.get(key).and_then(Value::as_str) {
+                    Some(value) if !value.is_empty() => {
+                        target.insert(key.clone(), value.to_owned());
+                    }
+                    Some(_) | None => {
+                        if values.contains_key(key) {
+                            target.remove(key);
+                        }
+                    }
+                }
+            }
+        }
+        target.retain(|key, _| mcp.secret_env_keys.contains(key));
+        if target.is_empty() {
+            keys.mcps.remove(&mcp.id);
+        }
+        if let Err(error) = crate::library::save_keys(ctx.root, &keys) {
+            return Response::error(409, &error);
+        }
+    }
+    let masked = crate::library::read_keys(ctx.root)
+        .ok()
+        .and_then(|keys| {
+            keys.mcps.get(&mcp.id).map(|values| {
+                values
+                    .keys()
+                    .map(|key| {
+                        (
+                            key.clone(),
+                            crate::private_keys::mask_key(values[key].as_str()),
+                        )
+                    })
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            })
+        })
+        .unwrap_or_default();
+    Response::json(&json!({"ok": true, "library": library, "masked_secrets": masked}))
 }
 
 fn post_library_proposal_confirm(ctx: &RequestContext<'_>, payload: &Value) -> Response {
@@ -253,10 +558,62 @@ fn post_library_proposal_confirm(ctx: &RequestContext<'_>, payload: &Value) -> R
         Ok(value) => value,
         Err(error) => return Response::error(409, &error),
     };
-    library.skills.extend(proposal.skills);
-    library.mcps.extend(proposal.mcps);
+    library.skills.extend(proposal.skills.clone());
+    library.mcps.extend(proposal.mcps.clone());
     if let Err(error) = crate::library::save_library(ctx.root, &library) {
         return Response::error(409, &error);
+    }
+    if !proposal.bot_assignments.is_empty() {
+        let mut bots_file = match store::read_bots(ctx.root) {
+            Ok(value) => value,
+            Err(error) => return store_error(error),
+        };
+        for assignment in &proposal.bot_assignments {
+            let Some(bot) = bots_file
+                .bots
+                .iter_mut()
+                .find(|bot| bot.id == assignment.bot)
+            else {
+                return Response::error(404, "提议包含不存在的 Bot");
+            };
+            for skill_id in &assignment.remove_skills {
+                bot.skills.retain(|skill| skill.path != *skill_id);
+            }
+            for skill_id in &assignment.add_skills {
+                let Some(skill) = library.skills.iter().find(|skill| skill.id == *skill_id) else {
+                    return Response::error(400, "提议包含不存在的技能");
+                };
+                bot.skills.push(crate::bots::BotSkillRef {
+                    root: skill.root.clone(),
+                    path: skill.path.clone(),
+                });
+            }
+            bot.skills
+                .sort_by(|a, b| a.path.cmp(&b.path).then(a.root.cmp(&b.root)));
+            bot.skills
+                .dedup_by(|a, b| a.root == b.root && a.path == b.path);
+            if let Err(error) = crate::bots::skills::validate_skills(&bot.id, &bot.skills) {
+                return Response::error(400, &error);
+            }
+            let current = library.bot_mcps.entry(bot.id.clone()).or_default();
+            for id in &assignment.remove_mcps {
+                current.retain(|value| value != id);
+            }
+            for id in &assignment.add_mcps {
+                if !library.mcps.iter().any(|mcp| mcp.id == *id) {
+                    return Response::error(400, "提议包含不存在的 MCP");
+                }
+                if !current.contains(id) {
+                    current.push(id.clone());
+                }
+            }
+        }
+        if let Err(error) = store::save_bots_doc(ctx.root, &bots_file) {
+            return store_error(error);
+        }
+        if let Err(error) = crate::library::save_library(ctx.root, &library) {
+            return Response::error(409, &error);
+        }
     }
     if let Some(secret_values) = payload.get("secret_values") {
         let mut keys = match crate::library::read_keys(ctx.root) {
@@ -264,13 +621,19 @@ fn post_library_proposal_confirm(ctx: &RequestContext<'_>, payload: &Value) -> R
             Err(error) => return Response::error(409, &error),
         };
         if let Some(values) = secret_values.as_object() {
-            let target = keys.mcps.entry(id.to_owned()).or_default();
-            for (key, value) in values {
-                if let Some(value) = value.as_str() {
-                    if value.is_empty() {
-                        target.remove(key);
-                    } else {
-                        target.insert(key.clone(), value.to_owned());
+            for (mcp_id, entries) in values {
+                let Some(mcp) = library.mcps.iter().find(|mcp| mcp.id == *mcp_id) else {
+                    return Response::error(400, "提议包含未知 MCP 密钥");
+                };
+                let target = keys.mcps.entry(mcp.id.clone()).or_default();
+                if let Some(entries) = entries.as_object() {
+                    for (key, value) in entries {
+                        if !mcp.secret_env_keys.contains(key) {
+                            return Response::error(400, "提议包含未声明的密钥");
+                        }
+                        if let Some(value) = value.as_str().filter(|value| !value.is_empty()) {
+                            target.insert(key.clone(), value.to_owned());
+                        }
                     }
                 }
             }

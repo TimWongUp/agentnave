@@ -113,7 +113,13 @@ fn update_blocks_new_work(method: &str, path: &str) -> bool {
         && matches!(
             route,
             "/app/bots/library/skills/save"
+                | "/app/bots/library/skills/scan-folder"
+                | "/app/bots/library/skills/delete"
                 | "/app/bots/library/mcps/save"
+                | "/app/bots/library/mcps/delete"
+                | "/app/bots/library/mcps/test"
+                | "/app/bots/library/mcps/import"
+                | "/app/bots/library/bot-mcps"
                 | "/app/bots/library/proposals/confirm"
                 | "/app/bots/library/proposals/reject"
                 | "/app/bots/memory/import"

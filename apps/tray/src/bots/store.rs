@@ -1583,6 +1583,11 @@ pub(crate) fn delete_bot(
     let removed = file.bots.remove(pos);
     team::forget(&mut file.bots, id);
     save_bots_doc(root, &file)?;
+    if let Ok(mut library) = crate::library::read_library(root)
+        && library.bot_mcps.remove(id).is_some()
+    {
+        crate::library::save_library(root, &library).map_err(StoreError::conflict)?;
+    }
 
     // A legacy `dir` lies outside the specialist root and is never deleted.
     let bots_root = file.bots_root(home);
