@@ -1096,6 +1096,8 @@ def update_payload(
     """Final result, or a running snapshot that reports the given blocker."""
     if isinstance(update, InvocationResult):
         response = finished_payload(invocation_id, update)
+        if swarm := conversations.collab.swarm.snapshot(invocation_id):
+            response["swarm"] = swarm
         if extra_warnings := conversations.settlement_warnings.get(invocation_id):
             existing = response.get("warnings")
             response["warnings"] = (
@@ -1136,6 +1138,8 @@ def update_payload(
         "elapsed_ms": snapshot.elapsed_ms,
         "supports_steer": manager.supports_steer(invocation_id),
     }
+    if swarm := conversations.collab.swarm.snapshot(invocation_id):
+        response["swarm"] = swarm
     if identity := conversations.task_identity(invocation_id):
         response["identity"] = identity
     if milestone := conversations.collab.sidecar.latest_milestone(invocation_id):

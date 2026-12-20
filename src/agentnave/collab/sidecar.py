@@ -10,11 +10,11 @@ import secrets
 import sys
 import threading
 import uuid
-from collections.abc import Callable, Coroutine, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from agentnave.bot_memory import DEFAULT_RECALL_LIMIT, BotMemoryScope, recall_memories
 from agentnave.collab.dropbox import (
@@ -27,6 +27,7 @@ from agentnave.collab.dropbox import (
     write_dropbox_response,
 )
 from agentnave.collab.mail_db import MailDB, MailRecord
+from agentnave.models import Host
 from agentnave.native_prompts import (
     mask_secrets,
     register_ephemeral_secret,
@@ -55,12 +56,47 @@ ENV_AUTH = "AGENTNAVE_WORKER_AUTH"
 ENV_DROPBOX = "AGENTNAVE_WORKER_DROPBOX"
 ENV_PYTHON = "AGENTNAVE_WORKER_PYTHON"
 
+MAX_SWARM_DEPTH = 2
+SWARM_ACTIONS = frozenset(
+    {
+        "list-seats",
+        "recommend-seat",
+        "dispatch",
+        "status",
+        "reply",
+        "answer-prompt",
+        "cancel",
+    }
+)
+
 type AllowedRefMap = Mapping[str, tuple[AllowedRef, ...]]
 type FetchRefCallback = Callable[[WorkerBinding, str, AllowedRef], dict[str, object]]
 type AskNotifyCallback = Callable[[str, MailRecord], None]
+type SwarmActionCallback = Callable[
+    [WorkerBinding, str, dict[str, object]], Awaitable[dict[str, object]]
+]
+type AskWaitStartCallback = Callable[[str], None]
+type AskWaitEndCallback = Callable[[str], Awaitable[None]]
 # A Bot's home and, when it reads the user's shared memory, the memory root (ADR-0152).
 # Under bots.json v3 a BotMemoryScope also carries the bound project (ADR-0153).
 type BotMemoryDirs = BotMemoryScope | _BoundBotMemory | tuple[Path, Path | None]
+
+
+@dataclass(frozen=True, slots=True)
+class SwarmSpec:
+    """Server-owned authority of one sub-boss turn (ADR-0160). Never trust caller claims."""
+
+    depth: int
+    root_invocation_id: str
+    group_conversation_id: str
+    allowed_access: Literal["read", "write"]
+    cwd_boundary: Path
+    isolated: bool
+    host: Host
+    excluded_providers: frozenset[str] = frozenset()
+
+    def scope_key(self) -> tuple[int, str, Literal["read", "write"], Path]:
+        return (self.depth, self.group_conversation_id, self.allowed_access, self.cwd_boundary)
 
 
 class _BoundBotMemory(NamedTuple):
@@ -180,6 +216,7 @@ class ChannelSpec:
     isolated_root: Path | None
     bot_memory: _BoundBotMemory | None = None
     allow_ask: bool = True
+    swarm: SwarmSpec | None = None
 
 
 @dataclass
@@ -194,6 +231,7 @@ class WorkerBinding:
     isolated_root: Path | None = None
     bot_memory: _BoundBotMemory | None = None
     allow_ask: bool = True
+    swarm: SwarmSpec | None = None
     note_count: int = 0
     ask_count: int = 0
     pending_ask_slots: int = 0
@@ -225,6 +263,7 @@ class _ChannelSlot:
     workspace_id: str
     bot_memory: _BoundBotMemory | None
     isolated_root: Path | None
+    swarm_scope: tuple[int, str, Literal["read", "write"], Path] | None = None
     active_binding: WorkerBinding | None = None
     kept_owner: object | None = None
     dropbox_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -259,6 +298,7 @@ def _spec_of(binding: WorkerBinding) -> ChannelSpec:
         binding.isolated_root,
         binding.bot_memory,
         binding.allow_ask,
+        binding.swarm,
     )
 
 
@@ -272,11 +312,17 @@ class WorkerSidecar:
         data_root: Path,
         fetch_ref: FetchRefCallback,
         on_ask: AskNotifyCallback | None = None,
+        on_swarm_action: SwarmActionCallback | None = None,
+        on_ask_wait_start: AskWaitStartCallback | None = None,
+        on_ask_wait_end: AskWaitEndCallback | None = None,
     ) -> None:
         self.mail_db = mail_db
         self.data_root = data_root
         self._fetch_ref = fetch_ref
         self._on_ask = on_ask
+        self._on_swarm_action = on_swarm_action
+        self._on_ask_wait_start = on_ask_wait_start
+        self._on_ask_wait_end = on_ask_wait_end
         # Active turns only: restart_safe and polling look at these, never at idle slots.
         self._bindings: dict[str, WorkerBinding] = {}
         self._slots: dict[str, _ChannelSlot] = {}
@@ -315,6 +361,10 @@ class WorkerSidecar:
             and not binding.revoked.is_set()
             and ask_id in binding.ask_ids
         )
+
+    def pending_ask_count(self, invocation_id: str) -> int:
+        binding = self._bindings.get(invocation_id)
+        return binding.pending_ask_slots if binding and binding.active else 0
 
     def has_active_asks(self, invocation_id: str) -> bool:
         binding = self._bindings.get(invocation_id)
@@ -423,6 +473,7 @@ class WorkerSidecar:
         isolated_root: Path | None = None,
         bot_memory: BotMemoryDirs | None = None,
         allow_ask: bool = True,
+        swarm: SwarmSpec | None = None,
         reuse_token: str | None = None,
         defer_activate: bool = False,
     ) -> dict[str, str]:
@@ -454,6 +505,7 @@ class WorkerSidecar:
             if allowed_refs is not None
             else build_allowed_refs(authorized_refs)
         )
+        swarm_scope = swarm.scope_key() if swarm is not None else None
         slot = await self._try_reuse_slot(
             reuse_token=reuse_token,
             invocation_id=invocation_id,
@@ -463,6 +515,8 @@ class WorkerSidecar:
             isolated_root=isolated_root,
             memory_dirs=memory_dirs,
             allow_ask=allow_ask,
+            swarm=swarm,
+            swarm_scope=swarm_scope,
             defer_activate=defer_activate,
         )
         if slot is None:
@@ -488,6 +542,7 @@ class WorkerSidecar:
                 workspace_id=workspace_id,
                 bot_memory=memory_dirs,
                 isolated_root=isolated_root,
+                swarm_scope=swarm_scope,
             )
             self._slots[channel_id] = slot
             self._token_to_slot[token] = slot
@@ -502,6 +557,7 @@ class WorkerSidecar:
                 isolated_root=isolated_root,
                 bot_memory=memory_dirs,
                 allow_ask=allow_ask,
+                swarm=swarm,
             )
             slot.active_binding = binding
             self._bindings[invocation_id] = binding
@@ -524,9 +580,13 @@ class WorkerSidecar:
         isolated_root: Path | None,
         memory_dirs: _BoundBotMemory | None,
         allow_ask: bool,
+        swarm: SwarmSpec | None,
+        swarm_scope: tuple[int, str, Literal["read", "write"], Path] | None,
         defer_activate: bool,
     ) -> _ChannelSlot | None:
-        candidate = self._reusable_slot(reuse_token, workspace_id, memory_dirs, isolated_root)
+        candidate = self._reusable_slot(
+            reuse_token, workspace_id, memory_dirs, isolated_root, swarm_scope
+        )
         if candidate is None:
             return None
         # Wait briefly for any in-flight prior-turn dropbox poller or cleanup thread on this slot;
@@ -551,7 +611,9 @@ class WorkerSidecar:
 
         try:
             if (
-                self._reusable_slot(reuse_token, workspace_id, memory_dirs, isolated_root)
+                self._reusable_slot(
+                    reuse_token, workspace_id, memory_dirs, isolated_root, swarm_scope
+                )
                 is not candidate
             ):
                 return None
@@ -561,7 +623,9 @@ class WorkerSidecar:
             clear_task.add_done_callback(self._bg_tasks.discard)
             cleaned = await asyncio.shield(clear_task)
             if not cleaned or (
-                self._reusable_slot(reuse_token, workspace_id, memory_dirs, isolated_root)
+                self._reusable_slot(
+                    reuse_token, workspace_id, memory_dirs, isolated_root, swarm_scope
+                )
                 is not candidate
             ):
                 return None
@@ -576,6 +640,7 @@ class WorkerSidecar:
                 isolated_root=isolated_root,
                 bot_memory=memory_dirs,
                 allow_ask=allow_ask,
+                swarm=swarm,
                 active=not defer_activate,
             )
             candidate.active_binding = binding
@@ -595,6 +660,7 @@ class WorkerSidecar:
         workspace_id: str,
         bot_memory: _BoundBotMemory | None,
         isolated_root: Path | None,
+        swarm_scope: tuple[int, str, Literal["read", "write"], Path] | None,
     ) -> _ChannelSlot | None:
         slot = self._token_to_slot.get(token) if token else None
         if (
@@ -605,6 +671,7 @@ class WorkerSidecar:
             or isolated_root is not None
             or slot.workspace_id != workspace_id
             or slot.bot_memory != bot_memory
+            or slot.swarm_scope != swarm_scope
             or not validate_dropbox_tree(slot.dropbox_dir, slot.managed_parent)
         ):
             return None
@@ -626,6 +693,11 @@ class WorkerSidecar:
             return
         if conversation_id:
             binding.conversation_id = conversation_id
+            if binding.swarm is not None and not binding.swarm.group_conversation_id:
+                binding.swarm = replace(binding.swarm, group_conversation_id=conversation_id)
+                slot = self._slot_of(binding)
+                if slot is not None:
+                    slot.swarm_scope = binding.swarm.scope_key()
         if workspace_id:
             binding.workspace_id = workspace_id
             slot = self._slot_of(binding)
@@ -842,6 +914,18 @@ class WorkerSidecar:
             return self._handle_fetch_ref(binding, payload)
         if action == "recall-memory":
             return await self._handle_recall_memory(binding, payload)
+        if isinstance(action, str) and action in SWARM_ACTIONS and binding.swarm is not None:
+            if binding.swarm.depth >= MAX_SWARM_DEPTH or self._on_swarm_action is None:
+                raise SidecarError(
+                    403,
+                    "swarm_not_authorized",
+                    "This invocation is not authorized for swarm sub-boss actions",
+                )
+            if token in json.dumps(payload, ensure_ascii=False):
+                raise SidecarError(
+                    403, "private_channel", "Never forward this channel's credentials"
+                )
+            return await self._on_swarm_action(binding, action, payload)
         raise SidecarError(400, "unsupported_action", f"Unsupported worker action: {action!r}")
 
     async def _handle_recall_memory(
@@ -967,6 +1051,10 @@ class WorkerSidecar:
             if isinstance(raw_timeout, (int, float)) and 0 < float(raw_timeout) <= 3600
             else DEFAULT_ASK_WAIT_SECONDS
         )
+        wait_started = False
+        if self._on_ask_wait_start is not None:
+            self._on_ask_wait_start(binding.invocation_id)
+            wait_started = True
         try:
             reply = await asyncio.wait_for(asyncio.shield(waiter), timeout=timeout)
         except TimeoutError:
@@ -974,6 +1062,8 @@ class WorkerSidecar:
         finally:
             if waiter.done() and binding.ask_waiters.pop(record.id, None) is not None:
                 binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
+            if wait_started and self._on_ask_wait_end is not None:
+                await self._on_ask_wait_end(binding.invocation_id)
         if not reply and not binding.active:
             return {"ok": True, "ask_id": record.id, "status": "closed"}
         return {"ok": True, "ask_id": record.id, "status": "replied", "reply": reply}

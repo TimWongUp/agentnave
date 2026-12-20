@@ -389,7 +389,11 @@ class StartArguments:
             self.review_notes.append(note)
 
     def resolve_seat(
-        self, host: Host, provider_options: Mapping[str, ProviderOption] | None = None
+        self,
+        host: Host,
+        provider_options: Mapping[str, ProviderOption] | None = None,
+        *,
+        allow_native_subagent: bool = True,
     ) -> None:
         resolved_name, legacy_alias = resolve_requested_seat(self.seat, self.role)
         if resolved_name is not None and not is_review_slot(resolved_name):
@@ -451,7 +455,7 @@ class StartArguments:
         if image and own:
             raise ValueError(IMAGE_HOST_CLI_REASON)
         choice = host_cli_mode(host)
-        if seat is not None and own and choice == "subagent":
+        if allow_native_subagent and seat is not None and own and choice == "subagent":
             options, _ = apply_seat(seat, seat.provider, provider_options or {})
             model = options.get("model", seat.model)
             effort = options.get("effort", "")
@@ -512,6 +516,8 @@ def resolve_start(
     session_id: str | None,
     manager_session_id: str | None,
     provider_options: Mapping[str, ProviderOption] | None = None,
+    *,
+    allow_native_subagent: bool = True,
 ) -> StartArguments:
     explicit_seat = arguments.seat
     if session_id is not None:
@@ -541,7 +547,7 @@ def resolve_start(
             arguments.provider,
             arguments.account,
         )
-    arguments.resolve_seat(host, provider_options)
+    arguments.resolve_seat(host, provider_options, allow_native_subagent=allow_native_subagent)
     if arguments.access == "read":
         arguments.defaults.append(READ_ONLY_APPLIED)
     return arguments

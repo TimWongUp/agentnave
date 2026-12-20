@@ -120,6 +120,9 @@ class InvocationRequest:
     # A turn the user started in a Bot room; every other run is a task handed out (ADR-0152).
     user_direct: bool = False
     dispatch_role: str | None = None  # Identity change invalidates ordinary dispatch notes.
+    swarm_role: Literal["worker", "sub_boss"] | None = (
+        None  # Task-scoped swarm authority (ADR-0160).
+    )
     worker_channel: str | None = None  # Current turn only, never inherited by a queued turn.
     context_data: str = ""  # Labelled forwarding and board data, separate from the brief.
 

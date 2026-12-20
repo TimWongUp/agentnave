@@ -144,6 +144,7 @@ def collect_inbox_state(
                 or record.state.manager_session != workspace
                 or listing is None
                 or handle in conversations.delivered_tasks
+                or conversations.collab.swarm.is_child(handle)
                 or handle in cancelling
             ):
                 continue
