@@ -847,6 +847,14 @@ pub(crate) fn read_default_host_mcps(home: &Path, data_root: &Path) -> Vec<Defau
     scan_places(context, settings, None, None)
 }
 
+/// A config's text. A FIFO or other special file is not opened: reading it would wait forever.
+fn read_config(path: &Path) -> std::io::Result<String> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    fs::read_to_string(path)
+}
+
 /// What these rows resolve the CLIs' folders from (the App's environment, the login shell's
 /// answer and the folders the user chose), copied so a scan runs without holding the rows.
 pub(crate) struct HostRoots {
@@ -938,7 +946,7 @@ fn scan_places(
         }
         let servers = safe_path(&host.config, home)
             .ok()
-            .and_then(|()| fs::read_to_string(&host.config).ok())
+            .and_then(|()| read_config(&host.config).ok())
             .and_then(|raw| Document::list_all_servers(&raw, host.format, host.key).ok())
             .unwrap_or_default();
         let skills = host

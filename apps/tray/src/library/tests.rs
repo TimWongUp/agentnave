@@ -859,7 +859,10 @@ fn inventory_reads_unquoted_yaml_remote_servers() {
            odd:\n    transport: websocket\n    url: https://example.com/odd\n  \
            noted:\n    'type': 'sse' # streaming\n    url: https://example.com/docs # prod\n  \
            folded_a:\n    url: >-\n      https://example.com/a\n  \
-           folded_b:\n    url: >-\n      https://example.com/b\n",
+           folded_b:\n    url: |-\n      https://example.com/b\n  \
+           next_line:\n    url:\n      https://example.com/next\n  \
+           flow_a:\n    command: npx\n    args: [-y, package-a]\n  \
+           flow_b:\n    command: npx\n    args: [-y, package-b]\n",
     )
     .unwrap();
 
@@ -884,4 +887,39 @@ fn inventory_reads_unquoted_yaml_remote_servers() {
         named(mcps, "folded_a")["versions"][0]["fingerprint"],
         named(mcps, "folded_b")["versions"][0]["fingerprint"]
     );
+    assert_eq!(named(mcps, "next_line")["versions"][0]["transport"], "http");
+    // Inline argument lists are read, so two packages stay two versions.
+    assert_ne!(
+        named(mcps, "flow_a")["versions"][0]["fingerprint"],
+        named(mcps, "flow_b")["versions"][0]["fingerprint"]
+    );
+    assert!(!text.contains("package-"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_skips_a_config_that_is_not_a_regular_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let home = base.join("home");
+    let data = base.join("data");
+    fs::create_dir_all(home.join(".hermes")).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    let fifo = home.join(".hermes/config.yaml");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    // Reading a FIFO with no writer would wait forever and stall every later refresh.
+    let (sent, got) = std::sync::mpsc::channel();
+    let (h, d) = (home.clone(), data.clone());
+    std::thread::spawn(move || {
+        let list = inventory::build(&h, &default_places(&h, &d), &[]);
+        sent.send(list).unwrap();
+    });
+    let list = got
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("scan blocked on a FIFO");
+    assert_eq!(list["mcps"], json!([]));
 }

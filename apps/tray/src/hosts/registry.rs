@@ -168,11 +168,9 @@ impl Hosts {
                     if safe_path(p, &self.context.home).is_err() {
                         return p.exists() || p.is_symlink();
                     }
-                    fs::read_to_string(p).is_ok_and(|raw| {
-                        match Document::parse(&raw, format, key) {
-                            Ok(d) => d.entry.is_some(),
-                            Err(_) => true,
-                        }
+                    read_config(p).is_ok_and(|raw| match Document::parse(&raw, format, key) {
+                        Ok(d) => d.entry.is_some(),
+                        Err(_) => true,
                     })
                 })
                 .unwrap_or_else(|| paths.last().unwrap())

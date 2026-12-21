@@ -419,14 +419,32 @@ fn args_of(entry: &Value) -> Vec<String> {
             .iter()
             .map(|item| item.as_str().unwrap_or_default().to_owned())
             .collect(),
-        Some(Value::Object(map)) => map
-            .get("$yaml")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("- "))
-            .map(|value| value.trim().trim_matches(['"', '\'']).to_owned())
-            .collect(),
+        Some(Value::Object(map)) => {
+            let raw = map.get("$yaml").and_then(Value::as_str).unwrap_or_default();
+            let inline = raw
+                .split_once(':')
+                .map(|(_, value)| without_comment(value.lines().next().unwrap_or_default()))
+                .unwrap_or_default();
+            let items: Vec<String> = if let Some(list) = inline.strip_prefix('[') {
+                // `args: [-y, package]`
+                list.trim_end_matches(']')
+                    .split(',')
+                    .map(|item| unquoted(item).to_owned())
+                    .filter(|item| !item.is_empty())
+                    .collect()
+            } else {
+                raw.lines()
+                    .filter_map(|line| line.trim().strip_prefix("- "))
+                    .map(|value| unquoted(without_comment(value)).to_owned())
+                    .collect()
+            };
+            // Unread YAML still tells servers apart.
+            if items.is_empty() && !raw.trim().is_empty() {
+                vec![raw.trim().to_owned()]
+            } else {
+                items
+            }
+        }
         _ => Vec::new(),
     }
 }
