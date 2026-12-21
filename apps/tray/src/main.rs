@@ -486,7 +486,10 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
         }
     });
     usage::start(reader.clone());
-    library::inventory::start(reader.clone());
+    // The preview never writes the real data root.
+    if !PREVIEW {
+        library::inventory::start(reader.clone());
+    }
     isolated::cleanup::start(handle.clone(), reader.clone());
     dream::settle_interrupted(reader.root());
     alerts::start(handle.clone(), reader.clone());

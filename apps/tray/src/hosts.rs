@@ -847,17 +847,46 @@ pub(crate) fn read_default_host_mcps(home: &Path, data_root: &Path) -> Vec<Defau
     scan_places(context, settings, None, None)
 }
 
+/// What these rows resolve the CLIs' folders from (the App's environment, the login shell's
+/// answer and the folders the user chose), copied so a scan runs without holding the rows.
+pub(crate) struct HostRoots {
+    home: PathBuf,
+    app: PathBuf,
+    data: PathBuf,
+    env: BTreeMap<String, String>,
+    settings: Value,
+    shell: Option<Shell>,
+}
+
 impl Hosts {
-    /// The same scan of the CLIs as these rows see them (the login shell's roots and the folders
-    /// the user chose), or of one CLI run from an account folder: the variable that CLI reads its
-    /// folder from (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`), or `HOME` for Antigravity.
-    pub(crate) fn places(&self, account: Option<(&str, &Path)>) -> Vec<DefaultHostServers> {
-        let mut context = Context {
+    pub(crate) fn roots(&self) -> HostRoots {
+        HostRoots {
             home: self.context.home.clone(),
             app: self.context.app.clone(),
             data: self.context.data.clone(),
-            project: PathBuf::new(),
             env: self.context.env.clone(),
+            settings: self.settings.clone(),
+            shell: self.shell.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn places(&self, account: Option<(&str, &Path)>) -> Vec<DefaultHostServers> {
+        self.roots().places(account)
+    }
+}
+
+impl HostRoots {
+    /// The same scan of the CLIs as the rows see them, or of one CLI run from an account folder:
+    /// the variable that CLI reads its folder from (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`), or `HOME`
+    /// for Antigravity.
+    pub(crate) fn places(&self, account: Option<(&str, &Path)>) -> Vec<DefaultHostServers> {
+        let mut context = Context {
+            home: self.home.clone(),
+            app: self.app.clone(),
+            data: self.data.clone(),
+            project: PathBuf::new(),
+            env: self.env.clone(),
             search: Vec::new(),
             applications: Vec::new(),
         };

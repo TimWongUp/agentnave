@@ -121,7 +121,10 @@ fn refresh(reader: &Reader) -> Option<()> {
         failures.push(format!("accounts: {error}"));
         Vec::new()
     });
-    let places = reader.with_hosts(|hosts| {
+    // Copied under the rows' lock, read without it: the CLIs' configs can be large.
+    let roots = reader.with_hosts(crate::hosts::Hosts::roots)?;
+    let places = {
+        let hosts = &roots;
         let mut places: Vec<Place> = hosts
             .places(None)
             .into_iter()
@@ -141,7 +144,7 @@ fn refresh(reader: &Reader) -> Option<()> {
             }
         }
         places
-    })?;
+    };
     let specialists = match bots::store::read_bots(root) {
         Ok(file) => file
             .bots
