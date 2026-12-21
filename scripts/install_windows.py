@@ -2,7 +2,7 @@
 
 A build from CI carries the plain release number, so the tray never replaces a service already
 installed under that number. This builds the tray with the commit as its build number, puts its
-service in a slot of its own, switches the service, then installs the App over the old one.
+service in a slot of its own, installs the App over the old one, then switches the service.
 Formal builds only: there is no trial build and no rollback.
 
     uv run --no-project --python 3.12 python scripts/install_windows.py install --ref main [--dry-run]
