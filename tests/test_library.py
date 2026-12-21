@@ -97,9 +97,20 @@ def test_snapshot_passes_the_app_inventory_through(tmp_path: Path) -> None:
         "specialists": [],
         "failures": [],
     }
-    (tmp_path / "library-inventory.json").write_text(json.dumps(listed))
-    assert library_snapshot_for_agent(tmp_path)["inventory"] == listed
-    (tmp_path / "library-inventory.json").write_text(json.dumps({"version": 2}))
+    listed["skills"] = [{"name": "notes", "versions": []}]
+    listed["failures"] = ["accounts: unreadable"]
+    path = tmp_path / "library-inventory.json"
+    path.write_text(json.dumps(listed))
+    # Only where the list is and what it holds: the list runs to tens of KB.
+    assert library_snapshot_for_agent(tmp_path)["inventory"] == {
+        "path": str(path),
+        "generated_at": None,
+        "specialists": 0,
+        "skills": 1,
+        "mcps": 0,
+        "failures": ["accounts: unreadable"],
+    }
+    path.write_text(json.dumps({"version": 2}))
     assert "error" in library_snapshot_for_agent(tmp_path)["inventory"]
 
 

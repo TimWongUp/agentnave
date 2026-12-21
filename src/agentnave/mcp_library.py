@@ -44,10 +44,10 @@ async def specialist_library(
 ) -> dict[str, Any]:
     """List the specialist library or propose additions the user confirms in the App.
 
-    `list` also returns `inventory`: the App's list, refreshed every half hour, of the skills and
-    MCP servers each CLI and account already has (versions told apart by fingerprint) and where
-    each specialist seat's CLI keeps its own skills folder and MCP config. Only a list: read the
-    files themselves before acting. For what a specialist needs: 1) its seat's CLI and account
+    `list` also returns `inventory`: the path and counts of the App's JSON list, refreshed every
+    half hour, of the skills and MCP servers each CLI and account already has (versions told
+    apart by fingerprint) and where each specialist seat's CLI keeps its own skills folder and
+    MCP config. Read or search that file, then the files it names, before acting. For what a specialist needs: 1) its seat's CLI and account
     already has a fitting version: nothing to do; 2) missing, for this specialist only, and a
     local skill or local stdio MCP the same on every CLI: propose it; 3) shared by the whole
     account, a remote MCP, or a version or config one CLI needs: ask the user, then install it

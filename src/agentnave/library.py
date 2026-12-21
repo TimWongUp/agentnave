@@ -515,16 +515,31 @@ def list_pending_proposals(data_dir: Path | str) -> list[LibraryProposal]:
 
 
 def load_library_inventory(data_dir: Path | str) -> dict[str, Any] | None:
-    """The App's list of the skills and MCP servers the CLIs have, None before it first wrote it."""
+    """Where the App's list of the skills and MCP servers the CLIs have is, with its counts; None
+    before the App first wrote it. The list itself is read from the file: it runs to tens of KB."""
+    path = _root(data_dir) / LIBRARY_INVENTORY_FILE
     try:
-        raw = _SafeJSON.read(_root(data_dir) / LIBRARY_INVENTORY_FILE, LIBRARY_INVENTORY_FILE)
+        raw = _SafeJSON.read(path, LIBRARY_INVENTORY_FILE)
     except FileNotFoundError:
         return None
     except LibraryConfigError as exc:
-        return {"error": str(exc)}
-    if not isinstance(raw, dict) or cast(dict[str, Any], raw).get("version") != 1:
-        return {"error": f"Unsupported {LIBRARY_INVENTORY_FILE}"}
-    return cast(dict[str, Any], raw)
+        return {"path": str(path), "error": str(exc)}
+    document = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
+    if document.get("version") != 1:
+        return {"path": str(path), "error": f"Unsupported {LIBRARY_INVENTORY_FILE}"}
+
+    def count(key: str) -> int:
+        items = document.get(key)
+        return len(cast(list[Any], items)) if isinstance(items, list) else 0
+
+    return {
+        "path": str(path),
+        "generated_at": document.get("generated_at"),
+        "specialists": count("specialists"),
+        "skills": count("skills"),
+        "mcps": count("mcps"),
+        "failures": document.get("failures", []),
+    }
 
 
 def library_snapshot_for_agent(data_dir: Path | str) -> dict[str, Any]:

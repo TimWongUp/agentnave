@@ -6,7 +6,7 @@
 
 ## 决定
 
-托盘不再在设置页列出各 CLI 已有的 Skill 与 MCP 供一键收录，也不再提供从 CLI 配置导入 MCP 的入口。托盘改为写一份本机清单 `library-inventory.json` v1，服务在 `specialist_library list` 的 `inventory` 中原样只读返回。托盘仍是唯一写者，ADR-0162 的单写者边界不变。
+托盘不再在设置页列出各 CLI 已有的 Skill 与 MCP 供一键收录，也不再提供从 CLI 配置导入 MCP 的入口。托盘改为写一份本机清单 `library-inventory.json` v1。服务在 `specialist_library list` 的 `inventory` 中只返回该文件的路径、生成时间、条目数和失败项。清单本身有几十 KB，整份放进工具回执会超出客户端的单次返回上限，所以由 Agent 自己读取或搜索这个文件。托盘仍是唯一写者，ADR-0162 的单写者边界不变。
 
 清单在托盘启动后、每 30 分钟以及打开或保存专业员工与库设置时刷新，只是目录，内容包括：
 
