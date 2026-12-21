@@ -114,8 +114,6 @@ def build(layout: Layout, commit: str, workspace: Path) -> tuple[Path, Path]:
         "--ci",
         "--bundles",
         "nsis",
-        "--config",
-        json.dumps({"identifier": APP_ID}),
         cwd=source / "apps/tray",
         env=build_env(dict(os.environ), commit, target),
     )
@@ -125,11 +123,23 @@ def build(layout: Layout, commit: str, workspace: Path) -> tuple[Path, Path]:
     return target / "release" / TRAY, installers[0]
 
 
+def tray(binary: Path, *args: str | Path) -> str:
+    """Run the tray's installer entry. A GUI-subsystem exe has no console: errors come by pipe."""
+    done = subprocess.run(
+        [str(binary), *(str(arg) for arg in args)],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if done.returncode != 0:
+        raise InstallError(
+            f"{binary.name} {args[0]} 失败：{done.stderr.strip() or done.returncode}"
+        )
+    return done.stdout
+
+
 def install_info(binary: Path) -> dict[str, object]:
-    output = subprocess.run(
-        [str(binary), "--local-install-info"], check=True, capture_output=True, text=True
-    ).stdout
-    return json.loads(output)
+    return json.loads(tray(binary, "--local-install-info"))
 
 
 def check_info(info: dict[str, object], commit: str) -> str:
@@ -140,18 +150,18 @@ def check_info(info: dict[str, object], commit: str) -> str:
 
 
 def tray_running() -> bool:
+    # Bytes: the "no tasks" line is in the system's code page.
     rows = subprocess.run(
         ["tasklist", "/FI", f"IMAGENAME eq {TRAY}", "/FO", "CSV", "/NH"],
         check=True,
         capture_output=True,
-        text=True,
     ).stdout
-    return TRAY.lower() in rows.lower()
+    return TRAY.lower().encode() in rows.lower()
 
 
-def stop_tray() -> bool:
+def stop_tray() -> None:
     if not tray_running():
-        return False
+        return
     # The tray only hides its window on close; the updater ends it the same hard way.
     subprocess.run(["taskkill", "/F", "/IM", TRAY], check=False, capture_output=True)
     deadline = time.monotonic() + STOP_WAIT
@@ -159,7 +169,6 @@ def stop_tray() -> bool:
         if time.monotonic() >= deadline:
             raise InstallError("AgentNave 未退出，请从托盘菜单退出后重试")
         time.sleep(0.2)
-    return True
 
 
 def start_tray(layout: Layout) -> None:
@@ -197,20 +206,23 @@ def install(layout: Layout, ref: str, dry_run: bool) -> None:
         )
         return
     refuse_live_work(layout)
-    with tempfile.TemporaryDirectory(prefix="agentnave-install-") as workspace:
+    with tempfile.TemporaryDirectory(
+        prefix="agentnave-install-", ignore_cleanup_errors=True
+    ) as workspace:
         binary, installer = build(layout, commit, Path(workspace))
         version = check_info(install_info(binary), commit)
         # Its own slot: nothing running uses it yet.
-        run(binary, "--prepare-embedded-service", layout.app_data)
+        tray(binary, "--prepare-embedded-service", layout.app_data)
         stop_tray()
         try:
             refuse_live_work(layout)
-            run(binary, "--activate-embedded-service", layout.app_data)
+            # The App first: if it fails, the old App keeps the service it was running with.
             run(installer, "/S")
             if check_info(install_info(layout.app), commit) != version:
                 raise InstallError("安装后的 App 与构建产物版本不一致")
+            tray(layout.app, "--activate-embedded-service", layout.app_data)
         finally:
-            # Back up even when a step failed: the old App, or the new one with its service.
+            # Back up even when a step failed.
             start_tray(layout)
     print(
         json.dumps(
