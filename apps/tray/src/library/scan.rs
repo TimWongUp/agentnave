@@ -390,7 +390,9 @@ fn app_owned(host_id: &str, command: &str) -> bool {
 }
 
 struct McpVariant {
-    key: (String, Vec<String>, BTreeMap<String, String>),
+    /// The program and its arguments. Env is left out: CLIs tell a server who they are by it
+    /// (`CHATCUT_MCP_CLIENT=claude`), which doesn't make it another server.
+    key: (String, Vec<String>),
     /// The entry it is brought in from: one spelled with a full path when any CLI has one.
     source: (String, String),
     parsed: ParsedHostMcp,
@@ -417,11 +419,7 @@ fn discover_mcps(hosts: &[DefaultHostServers], library: &LibraryFile) -> (Vec<Va
                     if app_owned(&host.host_id, &parsed.command) {
                         continue;
                     }
-                    let key = (
-                        program_key(&parsed.command),
-                        parsed.args.clone(),
-                        parsed.env.clone(),
-                    );
+                    let key = (program_key(&parsed.command), parsed.args.clone());
                     let variants = groups.entry(name_key).or_default();
                     match variants.iter_mut().find(|v| v.key == key) {
                         Some(variant) => {
@@ -447,6 +445,7 @@ fn discover_mcps(hosts: &[DefaultHostServers], library: &LibraryFile) -> (Vec<Va
         }
     }
     let mut used_ids: HashSet<String> = library.mcps.iter().map(|m| m.id.clone()).collect();
+    let found_names: HashSet<String> = groups.keys().cloned().collect();
     let mut found = Vec::new();
     for (name_key, mut variants) in groups {
         let in_library = library.mcps.iter().any(|m| {
@@ -489,14 +488,17 @@ fn discover_mcps(hosts: &[DefaultHostServers], library: &LibraryFile) -> (Vec<Va
             "others": others,
         }));
     }
+    // A name some CLI has as a local server is offered as that one.
     let unsupported = unsupported
-        .into_values()
-        .filter(|(name, _, _)| {
-            !library
-                .mcps
-                .iter()
-                .any(|m| m.name.trim().eq_ignore_ascii_case(name))
+        .into_iter()
+        .filter(|(name_key, (name, _, _))| {
+            !found_names.contains(name_key)
+                && !library
+                    .mcps
+                    .iter()
+                    .any(|m| m.name.trim().eq_ignore_ascii_case(name))
         })
+        .map(|(_, value)| value)
         .map(|(name, reason, hosts)| json!({"name": name, "reason": reason, "hosts": hosts}))
         .collect();
     (found, unsupported)

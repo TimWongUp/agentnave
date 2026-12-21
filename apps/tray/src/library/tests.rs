@@ -583,15 +583,17 @@ fn discovery_lists_each_mcp_once_across_clis() {
     fs::write(
         home.join(".claude.json"),
         json!({"mcpServers": {
-            "codegraph": {"command": full, "args": ["serve", "--mcp"]},
-            "Tavily": {"command": "npx", "args": ["-y", "tavily-mcp"]}
+            "codegraph": {"command": full, "args": ["serve", "--mcp"], "env": {"CLIENT": "claude"}},
+            "Tavily": {"command": "npx", "args": ["-y", "tavily-mcp"]},
+            "maps": {"type": "http", "url": "https://example.com/maps"}
         }})
         .to_string(),
     )
     .unwrap();
     fs::write(
         home.join(".codex/config.toml"),
-        "[mcp_servers.codegraph]\ncommand = \"codegraph\"\nargs = [\"serve\", \"--mcp\"]\n\
+        "[mcp_servers.codegraph]\ncommand = \"codegraph\"\nargs = [\"serve\", \"--mcp\"]\nenv = { CLIENT = \"codex\" }\n\
+         [mcp_servers.maps]\ncommand = \"maps-mcp\"\n\
          [mcp_servers.node_repl]\ncommand = \"/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl\"\n",
     )
     .unwrap();
@@ -615,7 +617,9 @@ fn discovery_lists_each_mcp_once_across_clis() {
     let hosts = crate::hosts::read_default_host_mcps(&home, &data);
     let found = scan::discover(&home, &hosts, &empty);
     let mcps = found["mcps"].as_array().unwrap();
-    assert_eq!(mcps.len(), 2, "{mcps:?}");
+    assert_eq!(mcps.len(), 3, "{mcps:?}");
+    // Offered as the local server some CLI has, not also as unsupported.
+    assert_eq!(found["unsupported_mcps"], json!([]));
     let codegraph = mcps.iter().find(|m| m["name"] == "codegraph").unwrap();
     assert_eq!(codegraph["command"], full);
     assert_eq!(codegraph["source_host"], "claude");
