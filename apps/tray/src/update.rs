@@ -24,7 +24,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 mod cleanup;
 pub(crate) use cleanup::prune;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod local;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
