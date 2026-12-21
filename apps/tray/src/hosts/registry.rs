@@ -10,7 +10,7 @@ fn active_hermes_profile(root: &Root) -> Option<PathBuf> {
     {
         return None;
     }
-    let name = fs::read_to_string(root.path.join("active_profile")).ok()?;
+    let name = read_regular(&root.path.join("active_profile")).ok()?;
     let name = name.trim().trim_start_matches('\u{feff}');
     if name == "default"
         || name.is_empty()
@@ -168,7 +168,7 @@ impl Hosts {
                     if safe_path(p, &self.context.home).is_err() {
                         return p.exists() || p.is_symlink();
                     }
-                    read_config(p).is_ok_and(|raw| match Document::parse(&raw, format, key) {
+                    read_regular(p).is_ok_and(|raw| match Document::parse(&raw, format, key) {
                         Ok(d) => d.entry.is_some(),
                         Err(_) => true,
                     })

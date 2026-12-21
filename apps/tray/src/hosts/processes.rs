@@ -257,7 +257,7 @@ fn path_key(path: &Path) -> String {
 }
 #[cfg(windows)]
 fn shim_script(shim: &Path) -> Option<std::path::PathBuf> {
-    let text = std::fs::read_to_string(shim).ok()?;
+    let text = super::read_regular(shim).ok()?;
     let dir = shim.parent()?;
     // npm also launches extensionless scripts (CodeBuddy). Preserve spaces in quoted paths,
     // resolve only shim-relative tokens, and reject the bundled node executable itself.

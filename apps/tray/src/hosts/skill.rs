@@ -151,7 +151,7 @@ pub(super) fn state(path: &Path, home: &Path, embedded: Files) -> Value {
     let marker = path.join(MARKER);
     let version = crate::config_paths::safe_path(&marker, home)
         .ok()
-        .and_then(|_| fs::read_to_string(marker).ok());
+        .and_then(|_| super::read_regular(&marker).ok());
     let state = if !path.exists() {
         "missing"
     } else if path.is_dir()

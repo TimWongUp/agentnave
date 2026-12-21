@@ -167,7 +167,7 @@ impl Hosts {
         }
         if host.boss == "claude"
             && safe_path(&host.config, &self.context.home).is_ok()
-            && let Ok(raw) = fs::read_to_string(&host.config)
+            && let Ok(raw) = read_regular(&host.config)
             && let Ok(value) = serde_json::from_str::<Value>(&raw)
             && value["projects"][self.context.project.to_string_lossy().as_ref()]["mcpServers"]
                 .get("agentnave")

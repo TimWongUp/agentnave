@@ -260,7 +260,7 @@ impl Host {
     }
     fn read_at(&self, path: &Path) -> Result<Document, String> {
         safe_path(path, &self.home)?;
-        let raw = match fs::read_to_string(path) {
+        let raw = match read_regular(path) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(_) => return Err("无法读取宿主配置".into()),
@@ -640,8 +640,7 @@ fn zcode_fallback(home: &Path, before: &Document) -> Option<PathBuf> {
         return None;
     }
     let path = home.join(".agents/mcp.json");
-    let fallback =
-        Document::parse(&fs::read_to_string(&path).ok()?, Format::Json, "mcpServers").ok()?;
+    let fallback = Document::parse(&read_regular(&path).ok()?, Format::Json, "mcpServers").ok()?;
     fallback.rest["mcpServers"]
         .as_object()
         .is_some_and(|servers| !servers.is_empty())
@@ -847,8 +846,9 @@ pub(crate) fn read_default_host_mcps(home: &Path, data_root: &Path) -> Vec<Defau
     scan_places(context, settings, None, None)
 }
 
-/// A config's text. A FIFO or other special file is not opened: reading it would wait forever.
-fn read_config(path: &Path) -> std::io::Result<String> {
+/// A file's text. A FIFO or other special file is not opened: reading it would wait forever,
+/// and the host probe with it.
+fn read_regular(path: &Path) -> std::io::Result<String> {
     if !fs::metadata(path)?.is_file() {
         return Err(std::io::Error::other("not a regular file"));
     }
@@ -946,7 +946,7 @@ fn scan_places(
         }
         let servers = safe_path(&host.config, home)
             .ok()
-            .and_then(|()| read_config(&host.config).ok())
+            .and_then(|()| read_regular(&host.config).ok())
             .and_then(|raw| Document::list_all_servers(&raw, host.format, host.key).ok())
             .unwrap_or_default();
         let skills = host
