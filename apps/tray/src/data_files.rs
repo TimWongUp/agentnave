@@ -48,11 +48,16 @@ pub(crate) fn write_atomic(root: &Path, name: &str, document: &Value) -> Result<
     let mut bytes =
         serde_json::to_vec_pretty(document).map_err(|error| format!("无法保存 {name}：{error}"))?;
     bytes.push(b'\n');
+    write_atomic_bytes(root, name, &bytes)
+}
+
+/// `write_atomic` for bytes already made, such as compact JSON a program reads.
+pub(crate) fn write_atomic_bytes(root: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     let write = || -> Result<(), Box<dyn std::error::Error>> {
         create_private_dir(root)?;
         // Dropping the temporary file cleans it up on failure, leaving the old file intact.
         let mut temporary = tempfile::NamedTempFile::new_in(root)?;
-        temporary.write_all(&bytes)?;
+        temporary.write_all(bytes)?;
         temporary.as_file().sync_all()?;
         temporary.persist(root.join(name))?;
         Ok(())

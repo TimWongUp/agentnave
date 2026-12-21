@@ -1,5 +1,5 @@
 "use strict";
-// Settings → Specialists: Skill library, local stdio MCP library, CLI import, and Agent proposal
+// Settings → Specialists: Skill library, local stdio MCP library, what the CLIs already have, and Agent proposal
 // confirmation UI (ADR-0162). Loaded before bots-settings.js.
 {
   const { h, L } = AN;
@@ -286,16 +286,15 @@
     };
 
     const bar = h("div.bot-lib-bar", {},
-      btn(L("扫描文件夹导入", "Scan folder"), () => openScanSkillsFlow(hooks), {}, ".primary.bot-lib-scan-skills"),
+      btn(L("从其他文件夹添加", "Add from folder"), () => openScanSkillsFlow(hooks), {}, ".bot-lib-scan-skills"),
       btn(L("手动添加", "Add manually"), () => openSkillModal(null, libState, hooks), {}, ".bot-lib-add-skill"));
-
     const list = h("div.s-card.bot-list");
     if (!skills.length) {
       list.replaceChildren(
         h("div.bot-empty", {},
           h("span.s-muted", {}, L(
-            "技能库还是空的。点「扫描文件夹导入」批量收录 SKILL.md，随后在员工卡片直接按名称勾选。",
-            "No skills in library yet. Scan a folder to import SKILL.md files, then check them per specialist.",
+            "技能库还是空的。让 agent 从本机 CLI 已有的技能里挑合适的提议进来，或从文件夹添加。",
+            "No skills in library yet. Ask an agent to propose fitting ones your CLIs already have, or add from a folder.",
           ))));
     } else {
       list.replaceChildren(
@@ -433,80 +432,6 @@
     guardImeEnter(name, () => dlg?.ok?.click?.());
   }
 
-  async function openScanMcpsFlow(hooks) {
-    let scanned;
-    try {
-      scanned = await AN.load("/app/bots/library/scan-mcps");
-    } catch (error) {
-      hooks.say(error.message, true);
-      return;
-    }
-    const hosts = Array.isArray(scanned?.hosts) ? scanned.hosts : [];
-    const importableCount = hosts.reduce((n, g) => n + (g.importable?.length || 0), 0);
-    if (!hosts.length) {
-      hooks.say(L("未在已安装的 CLI 配置中发现可导入的 MCP", "No MCP servers found in installed CLI configs"));
-      return;
-    }
-    const checks = [];
-    const sections = hosts.map((host) => {
-      const rows = [];
-      for (const item of host.importable || []) {
-        const cb = h("input", { type: "checkbox" });
-        cb.checked = !item.already_in_library;
-        checks.push({ host_id: host.host_id, item, cb });
-        const cmd = [item.command, ...(item.args || [])].join(" ");
-        const secretNote = item.secret_env_keys?.length
-          ? L(`含密钥：${item.secret_env_keys.map((k) => `${k} (${item.masked_secrets?.[k] || "••••"})`).join(", ")}`,
-            `Secrets: ${item.secret_env_keys.join(", ")}`)
-          : "";
-        rows.push(h("label.bot-lib-pick-row", {},
-          cb,
-          h("div.bot-lib-pick-main", {},
-            h("div.bot-lib-pick-head", {},
-              h("b", {}, item.name || item.raw_name),
-              h("code", {}, item.suggested_id),
-              item.already_in_library && h("span.bot-skill-badge.is-ok", {}, L("已在库中", "In library"))),
-            h("code.bot-skill-root", {}, cmd),
-            secretNote && h("p.s-muted", {}, secretNote))));
-      }
-      for (const skip of host.skipped || []) {
-        rows.push(h("div.bot-lib-pick-row.is-skipped", {},
-          h("span.bot-skill-badge.is-warn", {}, L("暂不支持", "Skipped")),
-          h("span", {}, `${skip.raw_name} · ${skip.reason}`)));
-      }
-      return h("div.bot-lib-scan-group", {},
-        h("strong.bot-lib-scan-host", {}, host.label || host.host_id),
-        ...rows);
-    });
-
-    hooks.openDialog({
-      title: L("从已装 CLI 导入本地 MCP", "Import local MCPs from CLIs"),
-      body: [
-        h("p.s-muted", {}, L(
-          "密钥会在本机后台直接写入私有密钥文件，不会在界面明文展示。",
-          "Secret env values are written directly to private local storage and never exposed here.",
-        )),
-        h("div.bot-lib-pick-list", {}, ...sections),
-      ],
-      confirm: importableCount ? L("导入所选", "Import selected") : L("关闭", "Close"),
-      submit: async () => {
-        if (!importableCount) return;
-        const selected = checks
-          .filter(({ cb }) => cb.checked)
-          .map(({ host_id, item }) => ({
-            source_host: host_id,
-            raw_name: item.raw_name,
-            id: item.suggested_id,
-            name: item.name || item.raw_name,
-          }));
-        if (!selected.length) throw new Error(L("请至少勾选一个 MCP", "Select at least one MCP"));
-        await AN.post("/app/bots/library/mcps/import", { items: selected });
-        await hooks.reload();
-        hooks.say(L(`已导入 ${selected.length} 个 MCP`, `Imported ${selected.length} MCP(s)`));
-      },
-    });
-  }
-
   function renderMcpsTab(container, libState, bots, hooks) {
     const mcps = libState?.library?.mcps || [];
     const botMcps = libState?.library?.bot_mcps || {};
@@ -515,16 +440,14 @@
     const nativeNames = libState?.native_mcp_names || [];
 
     const bar = h("div.bot-lib-bar", {},
-      btn(L("从已装 CLI 导入", "Import from CLIs"), () => openScanMcpsFlow(hooks), {}, ".primary.bot-lib-scan-mcps"),
       btn(L("新增 MCP", "Add MCP"), () => openMcpModal(null, libState, hooks), {}, ".bot-lib-add-mcp"));
-
     const list = h("div.s-card.bot-list");
     if (!mcps.length) {
       list.replaceChildren(
         h("div.bot-empty", {},
           h("span.s-muted", {}, L(
-            "MCP 库还是空的。点「从已装 CLI 导入」一键收录本机 stdio MCP，或手动新增。首版仅支持本机 stdio。",
-            "No MCP servers yet. Import local stdio MCPs from installed CLIs or add one manually.",
+            "MCP 库还是空的。让 agent 从本机 CLI 已有的 MCP 里挑合适的提议进来，或手动新增。",
+            "No MCP servers yet. Ask an agent to propose fitting ones your CLIs already have, or add one manually.",
           ))));
     } else {
       list.replaceChildren(
@@ -600,6 +523,5 @@
     renderSkillsTab,
     renderMcpsTab,
     openScanSkillsFlow,
-    openScanMcpsFlow,
   };
 }

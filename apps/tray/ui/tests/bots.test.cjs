@@ -528,7 +528,7 @@ test("preview refusal on skill library folder scan surfaces the server error", a
   assert.equal(page.$(".bot-toast").textContent, "预览版只读");
 });
 
-test("specialists library 3-tabs: proposals approve/reject, CLI MCP import, test connection, and bot MCP binding", async () => {
+test("specialists library 3-tabs: proposals approve/reject, test connection, and bot MCP binding", async () => {
   let libState = {
     library: {
       version: 1,
@@ -554,17 +554,6 @@ test("specialists library 3-tabs: proposals approve/reject, CLI MCP import, test
     "/app/bots/library/proposals/confirm": () => { libState = { ...libState, proposals: [] }; return { ok: true }; },
     "/app/bots/library/proposals/reject": () => { libState = { ...libState, proposals: [] }; return { ok: true }; },
     "/app/bots/library/bot-mcps": () => ({ ok: true }),
-    "/app/bots/library/scan-mcps": {
-      hosts: [{
-        host_id: "claude", label: "Claude",
-        importable: [{
-          raw_name: "sqlite", suggested_id: "sqlite", name: "sqlite", command: "uvx", args: ["mcp-server-sqlite"],
-          env: {}, secret_env_keys: [], masked_secrets: {}, cwd: null, already_in_library: false,
-        }],
-        skipped: [{ raw_name: "remote", reason: "首版仅支持本机 stdio MCP" }],
-      }],
-    },
-    "/app/bots/library/mcps/import": () => ({ ok: true, imported: ["sqlite"] }),
     "/app/bots/library/mcps/test": () => ({ ok: true, tool_count: 12, tools: ["cut"], warning: null, error: null }),
   });
 
@@ -582,7 +571,7 @@ test("specialists library 3-tabs: proposals approve/reject, CLI MCP import, test
   await page.click(".bot-dialog-ok");
   assert.deepEqual(bodies(page, "/app/bots/library/bot-mcps"), [{ bot_id: "coder", mcp_ids: ["chatcut"] }]);
 
-  // Switch to MCP tab: masked key & native hint shown, test connection & CLI import work.
+  // Switch to MCP tab: masked key & native hint shown, test connection works.
   await page.click('[data-library-tab="mcps"]');
   assert.match(page.$('.bot-lib-mcp-row[data-lib-mcp="chatcut"]').textContent, /默认账号已自带/);
   assert.match(page.$('.bot-lib-mcp-row[data-lib-mcp="chatcut"]').textContent, /sk-s…9999/);
@@ -590,12 +579,6 @@ test("specialists library 3-tabs: proposals approve/reject, CLI MCP import, test
   assert.deepEqual(bodies(page, "/app/bots/library/mcps/test"), [{ id: "chatcut" }]);
   assert.match(page.$('.bot-lib-mcp-row[data-lib-mcp="chatcut"]').textContent, /已连接 · 12 个工具/);
 
-  await page.click(".bot-lib-scan-mcps");
-  assert.match(page.$("dialog").textContent, /首版仅支持本机 stdio MCP/);
-  await page.click(".bot-dialog-ok");
-  assert.deepEqual(bodies(page, "/app/bots/library/mcps/import"), [{
-    items: [{ source_host: "claude", raw_name: "sqlite", id: "sqlite", name: "sqlite" }],
-  }]);
 });
 
 test("switching tab during async MCP test does not overwrite active tab, and failed bot-mcps still reloads saved bot", async () => {

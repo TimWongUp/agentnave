@@ -88,6 +88,32 @@ def test_snapshot_never_contains_secret(tmp_path: Path) -> None:
     assert snapshot["mcps"][0]["configured_secret_keys"] == ["TOKEN"]
 
 
+def test_snapshot_passes_the_app_inventory_through(tmp_path: Path) -> None:
+    assert library_snapshot_for_agent(tmp_path)["inventory"] is None
+    listed: dict[str, object] = {
+        "version": 1,
+        "skills": [],
+        "mcps": [],
+        "specialists": [],
+        "failures": [],
+    }
+    listed["skills"] = [{"name": "notes", "versions": []}]
+    listed["failures"] = ["accounts: unreadable"]
+    path = tmp_path / "library-inventory.json"
+    path.write_text(json.dumps(listed))
+    # Only where the list is and what it holds: the list runs to tens of KB.
+    assert library_snapshot_for_agent(tmp_path)["inventory"] == {
+        "path": str(path),
+        "generated_at": None,
+        "specialists": 0,
+        "skills": 1,
+        "mcps": 0,
+        "failures": ["accounts: unreadable"],
+    }
+    path.write_text(json.dumps({"version": 2}))
+    assert "error" in library_snapshot_for_agent(tmp_path)["inventory"]
+
+
 def test_atomic_proposal_and_base_hash(tmp_path: Path) -> None:
     raw = b'{"version":1,"skills":[],"mcps":[],"bot_mcps":{}}\n'
     (tmp_path / "library.json").write_bytes(raw)

@@ -819,12 +819,15 @@ pub(super) fn backup_bytes(
 
 pub(crate) struct DefaultHostServers {
     pub host_id: String,
-    pub label: String,
     pub servers: Vec<(String, Value)>,
+    /// The CLI's user-wide skills folder; it may not exist.
+    pub skills: PathBuf,
+    /// The config file the servers are read from; it may not exist.
+    pub config: PathBuf,
 }
 
-/// Read-only scan of all MCP servers configured in the user's default CLI configs.
-/// Never spawns CLI processes or writes any file.
+/// Read-only scan of the MCP servers and skills folder of each default CLI config, installed or
+/// not. Never spawns CLI processes or writes any file.
 pub(crate) fn read_default_host_mcps(home: &Path, data_root: &Path) -> Vec<DefaultHostServers> {
     let env = if dirs::home_dir().as_deref() == Some(home) {
         std::env::vars().collect()
@@ -840,13 +843,91 @@ pub(crate) fn read_default_host_mcps(home: &Path, data_root: &Path) -> Vec<Defau
         search: Vec::new(),
         applications: Vec::new(),
     };
-    let loaded = roots::load(&context);
+    let settings = roots::load(&context).unwrap_or_else(|_| json!({}));
+    scan_places(context, settings, None, None)
+}
+
+/// A config's text. A FIFO or other special file is not opened: reading it would wait forever.
+fn read_config(path: &Path) -> std::io::Result<String> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    fs::read_to_string(path)
+}
+
+/// What these rows resolve the CLIs' folders from (the App's environment, the login shell's
+/// answer and the folders the user chose), copied so a scan runs without holding the rows.
+pub(crate) struct HostRoots {
+    home: PathBuf,
+    app: PathBuf,
+    data: PathBuf,
+    env: BTreeMap<String, String>,
+    settings: Value,
+    shell: Option<Shell>,
+}
+
+impl Hosts {
+    pub(crate) fn roots(&self) -> HostRoots {
+        HostRoots {
+            home: self.context.home.clone(),
+            app: self.context.app.clone(),
+            data: self.context.data.clone(),
+            env: self.context.env.clone(),
+            settings: self.settings.clone(),
+            shell: self.shell.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn places(&self, account: Option<(&str, &Path)>) -> Vec<DefaultHostServers> {
+        self.roots().places(account)
+    }
+}
+
+impl HostRoots {
+    /// The same scan of the CLIs as the rows see them, or of one CLI run from an account folder:
+    /// the variable that CLI reads its folder from (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`), or `HOME`
+    /// for Antigravity.
+    pub(crate) fn places(&self, account: Option<(&str, &Path)>) -> Vec<DefaultHostServers> {
+        let mut context = Context {
+            home: self.home.clone(),
+            app: self.app.clone(),
+            data: self.data.clone(),
+            project: PathBuf::new(),
+            env: self.env.clone(),
+            search: Vec::new(),
+            applications: Vec::new(),
+        };
+        let mut settings = self.settings.clone();
+        if let Some((provider, dir)) = account {
+            // An account's folder is the CLI's root whatever the user chose for the default one.
+            settings = json!({});
+            let dir = dir.display().to_string();
+            match provider {
+                "claude" => drop(context.env.insert("CLAUDE_CONFIG_DIR".into(), dir)),
+                "codex" => drop(context.env.insert("CODEX_HOME".into(), dir)),
+                "antigravity" => context.home = PathBuf::from(dir),
+                _ => return Vec::new(),
+            }
+        }
+        scan_places(context, settings, self.shell.clone(), account)
+    }
+}
+
+fn scan_places(
+    context: Context,
+    settings: Value,
+    shell: Option<Shell>,
+    account: Option<(&str, &Path)>,
+) -> Vec<DefaultHostServers> {
+    let home = context.home.clone();
+    let home = home.as_path();
     let hosts = Hosts {
         uninstalling: false,
         context,
-        settings: loaded.unwrap_or_else(|_| json!({})),
+        settings,
         settings_error: None,
-        shell: None,
+        shell,
         tools: Arc::default(),
         actions: HashMap::new(),
         failures: HashMap::new(),
@@ -860,25 +941,25 @@ pub(crate) fn read_default_host_mcps(home: &Path, data_root: &Path) -> Vec<Defau
     };
     let mut out = Vec::new();
     for host in hosts.registry() {
-        if !IDS.contains(&host.id) {
+        if !IDS.contains(&host.id) || account.is_some_and(|(provider, _)| provider != host.id) {
             continue;
         }
-        if safe_path(&host.config, home).is_err() {
-            continue;
-        }
-        let Ok(raw) = fs::read_to_string(&host.config) else {
-            continue;
-        };
-        let Ok(servers) = Document::list_all_servers(&raw, host.format, host.key) else {
-            continue;
-        };
-        if !servers.is_empty() {
-            out.push(DefaultHostServers {
-                host_id: host.id.to_owned(),
-                label: host.label.to_owned(),
-                servers,
-            });
-        }
+        let servers = safe_path(&host.config, home)
+            .ok()
+            .and_then(|()| read_config(&host.config).ok())
+            .and_then(|raw| Document::list_all_servers(&raw, host.format, host.key).ok())
+            .unwrap_or_default();
+        let skills = host
+            .skill
+            .as_ref()
+            .and_then(|skill| skill.parent())
+            .map_or_else(|| host.root.path.join("skills"), Path::to_path_buf);
+        out.push(DefaultHostServers {
+            host_id: host.id.to_owned(),
+            servers,
+            skills,
+            config: host.config.clone(),
+        });
     }
     out
 }

@@ -425,6 +425,16 @@ impl Reader {
         self.update_boss_homes(&hosts);
         *guard = Some(hosts);
     }
+    /// Runs `read` on the host rows once they are probed; None before that or while a refresh
+    /// holds them.
+    pub(crate) fn with_hosts<T>(&self, read: impl FnOnce(&crate::hosts::Hosts) -> T) -> Option<T> {
+        let guard = match self.hosts.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        guard.as_ref().map(read)
+    }
     pub fn prepare_members(&self) {
         // Probe before taking the lock: probing runs every CLI and would hold up the host page.
         let detected = crate::detect::detected(false, crate::members::codex_source);

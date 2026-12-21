@@ -42,6 +42,7 @@ tar = "0.4"
 toml = "1.1"
 toml_edit = "0.25"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
+yaml-rust2 = { version = "0.13", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = "1"

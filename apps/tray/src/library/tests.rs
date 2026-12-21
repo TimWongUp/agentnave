@@ -1,5 +1,6 @@
 use super::*;
 use crate::bots::{BotConfig, BotsFile};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 fn fixture(name: &str) -> Value {
@@ -89,8 +90,28 @@ fn scan_skill_folder_returns_relative_paths_and_frontmatter() {
     assert!(valid_id(zh["suggested_id"].as_str().unwrap()));
 }
 
+fn default_places(home: &Path, data: &Path) -> Vec<inventory::Place> {
+    crate::hosts::read_default_host_mcps(home, data)
+        .into_iter()
+        .map(|found| inventory::Place {
+            provider: found.host_id.clone(),
+            account: None,
+            found,
+        })
+        .collect()
+}
+
+fn named<'a>(items: &'a Value, name: &str) -> &'a Value {
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"].as_str().unwrap().eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("{name} not in {items}"))
+}
+
 #[test]
-fn scan_and_import_host_mcps_isolates_secrets_and_skips_remote() {
+fn inventory_lists_mcps_by_name_and_env_keys_only() {
     let tmp = tempfile::tempdir().unwrap();
     let base = fs::canonicalize(tmp.path()).unwrap();
     let home = base.join("home");
@@ -140,63 +161,57 @@ fn scan_and_import_host_mcps_isolates_secrets_and_skips_remote() {
     )
     .unwrap();
 
-    let empty = LibraryFile {
-        version: 1,
-        skills: vec![],
-        mcps: vec![],
-        bot_mcps: BTreeMap::new(),
-    };
-    let scanned = scan::scan_host_mcps(&home, &data, &empty);
-    let scanned_str = scanned.to_string();
-    assert!(
-        !scanned_str.contains("sk-super-secret-value-9999"),
-        "raw secret must never appear in scan response"
-    );
-    let hosts = scanned["hosts"].as_array().unwrap();
-    let claude = hosts.iter().find(|h| h["host_id"] == "claude").unwrap();
-    let importable = claude["importable"].as_array().unwrap();
-    assert_eq!(importable.len(), 1);
-    assert_eq!(importable[0]["raw_name"], "chatcut");
-    assert_eq!(importable[0]["secret_env_keys"], json!(["CHATCUT_API_KEY"]));
+    let hosts = crate::hosts::read_default_host_mcps(&home, &data);
+    let list = inventory::build(&home, &default_places(&home, &data), &[]);
+    let text = list.to_string();
+    // Only names: no command, argument, URL or value of any server.
+    for hidden in [
+        "sk-super-secret-value-9999",
+        "\"local\"",
+        "npx",
+        "@chatcut/mcp",
+        "https://example.com/mcp",
+        "uvx",
+    ] {
+        assert!(!text.contains(hidden), "{hidden} in {text}");
+    }
+    let mcps = &list["mcps"];
+    let chatcut = named(mcps, "chatcut");
+    assert_eq!(chatcut["versions"][0]["transport"], "stdio");
     assert_eq!(
-        importable[0]["masked_secrets"]["CHATCUT_API_KEY"],
-        json!("sk-s…9999")
+        chatcut["versions"][0]["env_keys"],
+        json!(["CHATCUT_API_KEY", "CHATCUT_MODE"])
     );
-    let skipped = claude["skipped"].as_array().unwrap();
-    assert_eq!(skipped.len(), 1);
-    assert_eq!(skipped[0]["raw_name"], "remote_docs");
+    assert_eq!(chatcut["versions"][0]["in"], json!(["claude"]));
+    // Each CLI's files are named once, by its label.
+    assert_eq!(
+        list["places"]["claude"]["mcp_config"],
+        home.join(".claude.json").display().to_string()
+    );
+    assert!(
+        !mcps
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "agentnave" || m["name"] == "self_py")
+    );
+    assert_eq!(
+        named(mcps, "remote_docs")["versions"][0]["transport"],
+        "sse"
+    );
+    assert_eq!(
+        named(mcps, "hermes_tool")["versions"][0]["in"],
+        json!(["hermes"])
+    );
+    assert_eq!(named(mcps, "z_tool")["versions"][0]["in"], json!(["zcode"]));
+    assert_eq!(list["version"], 1);
 
-    let names = scan::native_mcp_names(&home, &data);
+    let names = scan::native_mcp_names(&hosts);
     assert!(names.contains(&"chatcut".to_owned()));
     assert!(names.contains(&"sqlite_local".to_owned()));
     assert!(names.contains(&"z_tool".to_owned()));
     assert!(names.contains(&"hermes_tool".to_owned()));
     assert!(!names.contains(&"agentnave".to_owned()));
-
-    // Import writes non-secret env to library.json and secret directly to library-keys.json.
-    let imported = scan::import_host_mcps(
-        &home,
-        &data,
-        &json!({
-            "items": [{
-                "source_host": "claude",
-                "raw_name": "chatcut",
-                "id": "chatcut",
-                "name": "ChatCut"
-            }]
-        }),
-    )
-    .unwrap();
-    assert!(!imported.to_string().contains("sk-super-secret-value-9999"));
-    let lib = read_library(&data).unwrap();
-    assert_eq!(lib.mcps.len(), 1);
-    assert_eq!(lib.mcps[0].env.get("CHATCUT_MODE").unwrap(), "local");
-    assert_eq!(lib.mcps[0].secret_env_keys, vec!["CHATCUT_API_KEY"]);
-    let keys = read_keys(&data).unwrap();
-    assert_eq!(
-        keys.mcps["chatcut"]["CHATCUT_API_KEY"],
-        "sk-super-secret-value-9999"
-    );
 }
 
 #[test]
@@ -561,4 +576,411 @@ fn self_invocation_and_id_rules_match_across_platforms() {
     assert!(!valid_id("_leading"));
     assert!(!valid_id("-leading"));
     assert!(valid_id("chatcut-1_a"));
+}
+
+#[test]
+fn inventory_groups_mcp_versions_across_clis() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let home = base.join("home");
+    let data = base.join("data");
+    fs::create_dir_all(home.join(".codex")).unwrap();
+    fs::create_dir_all(home.join(".grok")).unwrap();
+    fs::create_dir_all(home.join(".pi/agent")).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    let full = "/Users/x/.local/bin/codegraph";
+    // Claude spells the program by its full path, Codex by its name on PATH: one server.
+    fs::write(
+        home.join(".claude.json"),
+        json!({"mcpServers": {
+            "codegraph": {"command": full, "args": ["serve", "--mcp"], "env": {"CLIENT": "claude"}},
+            "Tavily": {"command": "npx", "args": ["-y", "tavily-mcp"]},
+            "maps": {"type": "http", "url": "https://example.com/maps"}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        home.join(".codex/config.toml"),
+        "[mcp_servers.codegraph]\ncommand = \"codegraph\"\nargs = [\"serve\", \"--mcp\"]\nenv = { CLIENT = \"codex\" }\n\
+         [mcp_servers.maps]\ncommand = \"maps-mcp\"\n\
+         [mcp_servers.node_repl]\ncommand = \"/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl\"\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".grok/config.toml"),
+        "[mcp_servers.codegraph]\ncommand = \"codegraph\"\nargs = [\"serve\", \"--mcp\"]\n",
+    )
+    .unwrap();
+    // Another server by a name the others use (case aside), started differently.
+    fs::write(
+        home.join(".pi/agent/mcp.json"),
+        json!({"mcpServers": {"tavily": {"command": "uvx", "args": ["tavily-other"]}}}).to_string(),
+    )
+    .unwrap();
+    let list = inventory::build(&home, &default_places(&home, &data), &[]);
+    let mcps = &list["mcps"];
+    assert_eq!(mcps.as_array().unwrap().len(), 3, "{mcps}");
+    // The full path and the name on PATH, with another client id in env: one version.
+    let codegraph = named(mcps, "codegraph")["versions"].as_array().unwrap();
+    assert_eq!(codegraph.len(), 1);
+    assert_eq!(codegraph[0]["in"], json!(["codex", "claude", "grok"]));
+    // Started differently under the same name (case aside): two versions.
+    assert_eq!(
+        named(mcps, "tavily")["versions"].as_array().unwrap().len(),
+        2
+    );
+    let maps = named(mcps, "maps")["versions"].as_array().unwrap();
+    let transports: BTreeSet<_> = maps
+        .iter()
+        .map(|v| v["transport"].as_str().unwrap())
+        .collect();
+    assert_eq!(transports, BTreeSet::from(["http", "stdio"]));
+    // Codex's own app servers are not the user's.
+    assert!(!list.to_string().contains("node_repl"));
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_groups_skill_versions_by_folder_contents() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let home = base.join("home");
+    let data = base.join("data");
+    let vault = base.join("vault/skills");
+    let write_skill = |dir: &Path, name: &str, body: &str| {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {body}\n---\n{body}\n"),
+        )
+        .unwrap();
+    };
+    write_skill(&vault.join("notes"), "notes", "Vault notes");
+    for cli in [
+        ".claude/skills",
+        ".codex/skills",
+        ".grok/skills",
+        ".pi/agent/skills",
+        ".agents/skills",
+    ] {
+        fs::create_dir_all(home.join(cli)).unwrap();
+    }
+    fs::create_dir_all(&data).unwrap();
+    // One folder linked into two CLIs, and a copy of the whole folder in a third.
+    symlink(vault.join("notes"), home.join(".claude/skills/notes")).unwrap();
+    symlink(vault.join("notes"), home.join(".codex/skills/notes")).unwrap();
+    write_skill(&home.join(".grok/skills/notes"), "notes", "Vault notes");
+    // The same SKILL.md with one more file is another version.
+    write_skill(&home.join(".pi/agent/skills/notes"), "notes", "Vault notes");
+    fs::write(home.join(".pi/agent/skills/notes/run.sh"), "echo").unwrap();
+    // A hidden file is not part of the skill.
+    fs::write(home.join(".grok/skills/notes/.DS_Store"), "x").unwrap();
+    write_skill(&home.join(".agents/skills/solo"), "solo", "Shared");
+    // AgentNave's own and hidden folders are never listed.
+    write_skill(
+        &home.join(".claude/skills/agentnave-manager"),
+        "agentnave-manager",
+        "x",
+    );
+    fs::write(
+        home.join(".claude/skills/agentnave-manager/.agentnave-app"),
+        "",
+    )
+    .unwrap();
+    write_skill(&home.join(".codex/skills/.system/inner"), "inner", "x");
+
+    let list = inventory::build(&home, &default_places(&home, &data), &[]);
+    let skills = &list["skills"];
+    assert_eq!(skills.as_array().unwrap().len(), 2, "{skills}");
+    let notes = named(skills, "notes")["versions"].as_array().unwrap();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert_eq!(notes[0]["in"], json!(["codex", "claude", "grok"]));
+    assert_eq!(notes[1]["in"], json!(["pi"]));
+    assert_eq!(named(skills, "notes")["description"], "Vault notes");
+    assert_ne!(notes[0]["fingerprint"], notes[1]["fingerprint"]);
+    // A version's path in a place is that place's skills folder and the version's folder.
+    assert_eq!(notes[1]["folder"], "notes");
+    assert_eq!(
+        list["places"]["pi"]["skills_dir"],
+        home.join(".pi")
+            .join("agent")
+            .join("skills")
+            .display()
+            .to_string()
+    );
+    assert_eq!(
+        named(skills, "solo")["versions"][0]["in"],
+        json!(["~/.agents"])
+    );
+    assert_eq!(
+        list["places"]["~/.agents"]["skills_dir"],
+        home.join(".agents").join("skills").display().to_string()
+    );
+}
+
+#[test]
+fn inventory_names_where_each_specialist_seat_keeps_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let home = base.join("home");
+    let data = base.join("data");
+    let work = home.join(".agentnave-accounts/claude/work");
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    let hosts = crate::hosts::Hosts::new(crate::hosts::Context {
+        home: home.clone(),
+        app: data.clone(),
+        data: data.clone(),
+        project: PathBuf::new(),
+        env: BTreeMap::new(),
+        search: Vec::new(),
+        applications: Vec::new(),
+    });
+    let mut places: Vec<inventory::Place> = hosts
+        .places(None)
+        .into_iter()
+        .map(|found| inventory::Place {
+            provider: found.host_id.clone(),
+            account: None,
+            found,
+        })
+        .collect();
+    for found in hosts.places(Some(("claude", &work))) {
+        places.push(inventory::Place {
+            provider: found.host_id.clone(),
+            account: Some("work".into()),
+            found,
+        });
+    }
+    let seat = |provider: &str, account: Option<&str>| inventory::Seat {
+        provider: provider.into(),
+        account: account.map(str::to_owned),
+    };
+    let list = inventory::build(
+        &home,
+        &places,
+        &[inventory::Specialist {
+            id: "editor".into(),
+            name: "Editor".into(),
+            seats: vec![
+                seat("claude", Some("work")),
+                seat("codex", None),
+                seat("claude", Some("gone")),
+            ],
+        }],
+    );
+    assert_eq!(
+        list["specialists"][0]["seats"],
+        json!(["claude@work", "codex", "claude@gone"])
+    );
+    let at = &list["places"];
+    assert_eq!(
+        at["claude@work"]["skills_dir"],
+        work.join("skills").display().to_string()
+    );
+    assert_eq!(
+        at["claude@work"]["mcp_config"],
+        work.join(".claude.json").display().to_string()
+    );
+    assert_eq!(
+        at["codex"]["skills_dir"],
+        home.join(".codex").join("skills").display().to_string()
+    );
+    assert_eq!(
+        at["codex"]["mcp_config"],
+        home.join(".codex")
+            .join("config.toml")
+            .display()
+            .to_string()
+    );
+    // An account the App no longer has: where it would be is unknown.
+    assert_eq!(at["claude@gone"], Value::Null);
+}
+
+#[test]
+fn inventory_places_follow_the_login_shell_roots() {
+    // Opened from the Dock, the App's own environment has no CLAUDE_CONFIG_DIR the shell sets.
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let home = base.join("home");
+    let personal = home.join(".claude_personal");
+    fs::create_dir_all(&personal).unwrap();
+    let hosts = crate::hosts::Hosts::from_probe(
+        crate::hosts::Context {
+            home: home.clone(),
+            app: base.join("app"),
+            data: base.join("data"),
+            project: PathBuf::new(),
+            env: BTreeMap::new(),
+            search: Vec::new(),
+            applications: Vec::new(),
+        },
+        Some(Ok(BTreeMap::from([(
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            personal.display().to_string(),
+        )]))),
+        Default::default(),
+    );
+    let claude = hosts
+        .places(None)
+        .into_iter()
+        .find(|p| p.host_id == "claude")
+        .unwrap();
+    assert_eq!(claude.skills, personal.join("skills"));
+    assert_eq!(claude.config, personal.join(".claude.json"));
+}
+
+#[test]
+fn skill_frontmatter_reads_block_scalar_description() {
+    let (name, description) = scan::parse_skill_frontmatter(
+        "---\nname: promo\ndescription: |\n  First line.\n\n  Second line.\nlicense: MIT\n---\nbody\n",
+    );
+    assert_eq!(name.as_deref(), Some("promo"));
+    assert_eq!(description.as_deref(), Some("First line. Second line."));
+    let (_, folded) = scan::parse_skill_frontmatter("---\ndescription: >-\n  Folded\n---\n");
+    assert_eq!(folded.as_deref(), Some("Folded"));
+}
+
+#[test]
+fn inventory_reads_unquoted_yaml_remote_servers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let home = base.join("home");
+    let data = base.join("data");
+    fs::create_dir_all(home.join(".hermes")).unwrap();
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::write(
+        home.join(".claude.json"),
+        r#"{"mcpServers":{
+            "dashed":{"command":"npx","args":["-y","package-a"]},
+            "octal":{"command":"npx","args":["8"]},
+            "word":{"command":"npx","args":["yes"]},
+            "typed":{"command":"npx","args":[1]},
+            "texted":{"command":"npx","args":["1"]}
+        }}"#,
+    )
+    .unwrap();
+    fs::write(
+        home.join(".hermes/config.yaml"),
+        "mcp_servers:\n  \
+           docs:\n    type: sse\n    url: https://example.com/docs\n  \
+           maps:\n    url: https://example.com/maps\n  \
+           odd:\n    transport: websocket\n    url: https://example.com/odd\n  \
+           noted:\n    'type': 'sse' # streaming\n    url: https://example.com/docs # prod\n  \
+           folded_a:\n    url: >-\n      https://example.com/a\n  \
+           folded_b:\n    url: |-\n      https://example.com/b\n  \
+           next_line:\n    url:\n      https://example.com/next\n  \
+           flow_a:\n    command: npx\n    args: [-y, package-a]\n  \
+           flow_b:\n    command: npx\n    args: [-y, package-b]\n  \
+           quoted_comma:\n    command: npx\n    args: [\"a,b\", c]\n  \
+           three:\n    command: npx\n    args: [a,b,c]\n  \
+           wrapped_a:\n    command: npx\n    args: [-y,\n      package-a]\n  \
+           wrapped_b:\n    command: npx\n    args: [-y,\n      package-b]\n  \
+           dashed:\n    command: npx\n    args:\n      - -y # flag\n      - package-a\n  \
+           below:\n    type:\n      sse # streaming\n    url:\n      https://example.com/docs # prod\n  \
+           nested:\n    command: npx\n    args:\n      - -y\n        - package-a\n  \
+           commented:\n    url: |-\n      https://example.com/a\n    # b\n  \
+           literal:\n    url: |-\n      https://example.com/a\n      # b\n  \
+           spelled:\n    command: npx\n    args: [\"\", \"yaml\", \"args: [-y, package-a]\"]\n  \
+           blank:\n    url:\n    command: npx\n    args: [-y, package-a]\n  \
+           typeless:\n    type:\n    transport: sse\n    url: https://example.com/docs\n  \
+           octal:\n    command: npx\n    args:\n      - 08\n  \
+           word:\n    command: npx\n    args:\n      - yes\n",
+    )
+    .unwrap();
+
+    let list = inventory::build(&home, &default_places(&home, &data), &[]);
+    let text = list.to_string();
+    assert!(!text.contains("example.com"), "{text}");
+    let mcps = &list["mcps"];
+    let docs = &named(mcps, "docs")["versions"][0];
+    let maps = &named(mcps, "maps")["versions"][0];
+    assert_eq!(docs["transport"], "sse");
+    assert_eq!(maps["transport"], "http");
+    // A transport no agent can act on is not copied through.
+    assert_eq!(named(mcps, "odd")["versions"][0]["transport"], "remote");
+    // Two servers at different URLs are not one version.
+    assert_ne!(docs["fingerprint"], maps["fingerprint"]);
+    // A trailing comment is not part of the value, and quoted keys are still read.
+    let noted = &named(mcps, "noted")["versions"][0];
+    assert_eq!(noted["transport"], "sse");
+    assert_eq!(noted["fingerprint"], docs["fingerprint"]);
+    // A folded URL is read whole, not as its `>-` marker.
+    assert_ne!(
+        named(mcps, "folded_a")["versions"][0]["fingerprint"],
+        named(mcps, "folded_b")["versions"][0]["fingerprint"]
+    );
+    assert_eq!(named(mcps, "next_line")["versions"][0]["transport"], "http");
+    // Inline argument lists are read, so two packages stay two versions.
+    assert_ne!(
+        named(mcps, "flow_a")["versions"][0]["fingerprint"],
+        named(mcps, "flow_b")["versions"][0]["fingerprint"]
+    );
+    assert!(!text.contains("package-"), "{text}");
+    let print = |name: &str| named(mcps, name)["versions"][0]["fingerprint"].clone();
+    // A quoted comma is not a separator, and lines after a wrapped list are not lost.
+    assert_ne!(print("quoted_comma"), print("three"));
+    assert_ne!(print("wrapped_a"), print("wrapped_b"));
+    // Equal lists in either YAML form are one version.
+    assert_eq!(print("dashed"), print("flow_a"));
+    // …and the same server in a JSON config is that version too.
+    assert_eq!(
+        named(mcps, "dashed")["versions"],
+        json!([{"fingerprint": print("flow_a"), "transport": "stdio", "env_keys": [], "in": ["claude", "hermes"]}])
+    );
+    // A value on the next line reads like one on the key's line.
+    assert_eq!(named(mcps, "below")["versions"][0]["transport"], "sse");
+    assert_eq!(print("below"), print("docs"));
+    // A continuation line is part of the item above it, not an item of its own.
+    assert_ne!(print("nested"), print("flow_a"));
+    // A comment after a block is not its text; a `#` line inside it is.
+    assert_ne!(print("commented"), print("literal"));
+    // No list of arguments spells out another.
+    assert_ne!(print("spelled"), print("flow_a"));
+    // An empty `url:` is no URL, and an empty `type:` does not hide `transport`.
+    assert_eq!(named(mcps, "blank")["versions"][0]["transport"], "stdio");
+    assert_eq!(print("blank"), print("flow_a"));
+    assert_eq!(named(mcps, "typeless")["versions"][0]["transport"], "sse");
+    // Hermes reads YAML 1.1: `08` and `yes` there are not the strings "8" and "yes".
+    assert_eq!(
+        named(mcps, "octal")["versions"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(named(mcps, "word")["versions"].as_array().unwrap().len(), 2);
+    // Nor is a JSON number its text.
+    assert_ne!(
+        named(mcps, "typed")["versions"][0]["fingerprint"],
+        named(mcps, "texted")["versions"][0]["fingerprint"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_skips_a_config_that_is_not_a_regular_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let home = base.join("home");
+    let data = base.join("data");
+    fs::create_dir_all(home.join(".hermes")).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    let fifo = home.join(".hermes/config.yaml");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    // Reading a FIFO with no writer would wait forever and stall every later refresh.
+    let (sent, got) = std::sync::mpsc::channel();
+    let (h, d) = (home.clone(), data.clone());
+    std::thread::spawn(move || {
+        let list = inventory::build(&h, &default_places(&h, &d), &[]);
+        sent.send(list).unwrap();
+    });
+    let list = got
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("scan blocked on a FIFO");
+    assert_eq!(list["mcps"], json!([]));
 }

@@ -1094,7 +1094,6 @@ All checks passed!
         proposals: [],
       });
     }
-    if (url.pathname === "/app/bots/library/scan-mcps") return { hosts: [] };
     const bot = url.searchParams.get("bot");
     if (url.pathname === "/app/bots/memory") {
       const memory = memoryOf(bot);
