@@ -421,60 +421,114 @@ fn args_of(entry: &Value) -> Vec<String> {
             .collect(),
         Some(Value::Object(map)) => {
             let raw = map.get("$yaml").and_then(Value::as_str).unwrap_or_default();
-            let inline = raw
-                .split_once(':')
-                .map(|(_, value)| without_comment(value.lines().next().unwrap_or_default()))
-                .unwrap_or_default();
-            let items: Vec<String> = if let Some(list) = inline.strip_prefix('[') {
-                // `args: [-y, package]`
-                list.trim_end_matches(']')
-                    .split(',')
-                    .map(|item| unquoted(item).to_owned())
-                    .filter(|item| !item.is_empty())
-                    .collect()
-            } else {
-                raw.lines()
-                    .filter_map(|line| line.trim().strip_prefix("- "))
-                    .map(|value| unquoted(without_comment(value)).to_owned())
-                    .collect()
-            };
-            // Unread YAML still tells servers apart.
-            if items.is_empty() && !raw.trim().is_empty() {
-                vec![raw.trim().to_owned()]
-            } else {
-                items
-            }
+            yaml_list(raw).unwrap_or_else(|| vec![opaque(raw)])
         }
         _ => Vec::new(),
     }
 }
 
-/// A field's text, also when a YAML config kept it unparsed (`{"$yaml": "url: https://…"}`):
-/// quotes and trailing comments dropped, a block value (`url: >-` and indented lines) joined.
+// YAML a config kept unparsed (`{"$yaml": "url: https://…"}`) is read only where its meaning is
+// certain: plain or simply quoted scalars, one-line flow lists and `- item` lists. Anything else
+// is fingerprinted as its whole text, which may keep one server apart across CLIs but never
+// makes two servers one.
+
+/// A field's text: a string as is, unparsed YAML as read above.
 fn field(entry: &Value, key: &str) -> Option<String> {
     let text = match entry.get(key)? {
         Value::String(text) => text.trim().to_owned(),
-        Value::Object(map) => yaml_text(map.get("$yaml")?.as_str()?)?,
+        Value::Object(map) => {
+            let raw = map.get("$yaml")?.as_str()?;
+            yaml_scalar(raw).unwrap_or_else(|| opaque(raw))
+        }
         _ => return None,
     };
     (!text.is_empty()).then_some(text)
 }
 
-fn yaml_text(raw: &str) -> Option<String> {
-    let mut lines = raw.lines();
-    let first = lines.find(|line| !line.trim().is_empty())?;
-    let (_, value) = first.split_once(':')?;
-    let value = without_comment(value);
-    let literal = value.starts_with('|');
-    if !value.is_empty() && !value.starts_with(['|', '>']) {
-        return Some(unquoted(value).to_owned());
-    }
-    let rest: Vec<&str> = lines
+fn opaque(raw: &str) -> String {
+    format!("\0yaml\0{}", raw.trim())
+}
+
+/// The value after `key:` and the lines below it.
+fn yaml_value(raw: &str) -> Option<(&str, Vec<&str>)> {
+    let mut lines = raw.lines().skip_while(|line| line.trim().is_empty());
+    let (_, value) = lines.next()?.split_once(':')?;
+    let rest = lines
         .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter(|line| !line.is_empty())
         .collect();
-    let joined = rest.join(if literal { "\n" } else { " " });
-    Some(unquoted(&joined).to_owned())
+    Some((value, rest))
+}
+
+fn yaml_scalar(raw: &str) -> Option<String> {
+    let (value, rest) = yaml_value(raw)?;
+    let value = value.trim();
+    // `url: >-` / `url: |` with the text on the lines below: no comments inside.
+    if let Some(indicator) = value.chars().next().filter(|c| matches!(c, '|' | '>')) {
+        if !matches!(&value[1..], "" | "-" | "+") || rest.is_empty() {
+            return None;
+        }
+        return Some(rest.join(if indicator == '|' { "\n" } else { " " }));
+    }
+    let rest: Vec<&str> = rest
+        .into_iter()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    let value = without_comment(value);
+    if !value.is_empty() {
+        return rest.is_empty().then(|| plain(value)).flatten();
+    }
+    // `url:` with the value alone on the next line.
+    match rest.as_slice() {
+        [line] => plain(without_comment(line)),
+        _ => None,
+    }
+}
+
+fn yaml_list(raw: &str) -> Option<Vec<String>> {
+    let (value, rest) = yaml_value(raw)?;
+    let rest: Vec<&str> = rest
+        .into_iter()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    let value = without_comment(value);
+    if let Some(list) = value.strip_prefix('[') {
+        // One line, nothing quoted: a comma can only separate items.
+        let list = list.strip_suffix(']')?;
+        if !rest.is_empty() || list.contains(['"', '\'', '[', '{']) {
+            return None;
+        }
+        return list
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(plain)
+            .collect();
+    }
+    if !value.is_empty() {
+        return None;
+    }
+    rest.iter()
+        .map(|line| {
+            let item = line.strip_prefix('-')?;
+            item.starts_with(' ')
+                .then(|| plain(without_comment(item)))
+                .flatten()
+        })
+        .collect()
+}
+
+/// A scalar whose meaning is certain: plain, or quoted without escapes.
+fn plain(text: &str) -> Option<String> {
+    let text = text.trim();
+    for quote in ['"', '\''] {
+        if let Some(inner) = text.strip_prefix(quote) {
+            let inner = inner.strip_suffix(quote)?;
+            return (!inner.contains([quote, '\\'])).then(|| inner.to_owned());
+        }
+    }
+    let special = text.starts_with(['[', '{', '&', '*', '!', '|', '>', '%', '@', '`']);
+    (!text.is_empty() && !special).then(|| text.to_owned())
 }
 
 /// Text before a ` #` comment that is not inside quotes.
@@ -492,10 +546,6 @@ fn without_comment(text: &str) -> &str {
         previous = char;
     }
     text.trim()
-}
-
-fn unquoted(text: &str) -> &str {
-    text.trim().trim_matches(['"', '\'']).trim()
 }
 
 /// Only the transports agents can act on are named; anything else a config says is "remote".

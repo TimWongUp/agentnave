@@ -862,7 +862,13 @@ fn inventory_reads_unquoted_yaml_remote_servers() {
            folded_b:\n    url: |-\n      https://example.com/b\n  \
            next_line:\n    url:\n      https://example.com/next\n  \
            flow_a:\n    command: npx\n    args: [-y, package-a]\n  \
-           flow_b:\n    command: npx\n    args: [-y, package-b]\n",
+           flow_b:\n    command: npx\n    args: [-y, package-b]\n  \
+           quoted_comma:\n    command: npx\n    args: [\"a,b\", c]\n  \
+           three:\n    command: npx\n    args: [a,b,c]\n  \
+           wrapped_a:\n    command: npx\n    args: [-y,\n      package-a]\n  \
+           wrapped_b:\n    command: npx\n    args: [-y,\n      package-b]\n  \
+           dashed:\n    command: npx\n    args:\n      - -y # flag\n      - package-a\n  \
+           below:\n    type:\n      sse # streaming\n    url:\n      https://example.com/docs # prod\n",
     )
     .unwrap();
 
@@ -894,6 +900,15 @@ fn inventory_reads_unquoted_yaml_remote_servers() {
         named(mcps, "flow_b")["versions"][0]["fingerprint"]
     );
     assert!(!text.contains("package-"), "{text}");
+    let print = |name: &str| named(mcps, name)["versions"][0]["fingerprint"].clone();
+    // A quoted comma is not a separator, and lines after a wrapped list are not lost.
+    assert_ne!(print("quoted_comma"), print("three"));
+    assert_ne!(print("wrapped_a"), print("wrapped_b"));
+    // Equal lists in either YAML form are one version.
+    assert_eq!(print("dashed"), print("flow_a"));
+    // A value on the next line reads like one on the key's line.
+    assert_eq!(named(mcps, "below")["versions"][0]["transport"], "sse");
+    assert_eq!(print("below"), print("docs"));
 }
 
 #[cfg(unix)]
