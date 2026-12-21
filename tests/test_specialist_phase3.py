@@ -905,12 +905,11 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
     assert "start_bot" not in item
     assert "AgentNave App" in item.get("reason", "")
 
-    # Remote tasks and disabled auto-matching both exclude local specialists.
-    def normal(_key: str, choice: Choice) -> ChoiceAnswer:
-        assert set(choice.options) == {"general:worker", "general:explorer"}
-        return ChoiceAnswer("general:worker")
+    # Remote tasks skip local seats, specialists, and decision model (peer-boss brief_suffix only).
+    def must_not_decide(_key: str, _choice: Choice) -> ChoiceAnswer:
+        raise AssertionError("remote=True must not call the local decision model")
 
-    _patch_decision_client(monkeypatch, _FakeDecisionClient(normal))
+    _patch_decision_client(monkeypatch, _FakeDecisionClient(must_not_decide))
     remote_res = await recommend_t3_seats(
         [T3RecommendTask(task="远端修 bug", access="write", remote=True)],
         doc,
@@ -921,9 +920,18 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
     )
     remote_item = remote_res.get("results", [])[0]
     assert remote_item["status"] == "selected"
-    assert "candidates" in remote_item
+    assert "candidates" not in remote_item
     assert "start_bot" not in remote_item
+    assert "clientRequestId" in remote_item
+    assert "T3 跨机主 Boss" in remote_item.get("brief_suffix", "")
+    assert "orchestrator_capabilities(environmentId)" in remote_res["next"]
 
+    # Disabled auto-matching excludes local specialists while explicit bot still resolves.
+    def normal(_key: str, choice: Choice) -> ChoiceAnswer:
+        assert set(choice.options) == {"general:worker", "general:explorer"}
+        return ChoiceAnswer("general:worker")
+
+    _patch_decision_client(monkeypatch, _FakeDecisionClient(normal))
     (data_dir / "orchestration.json").write_text('{"version":1,"auto_specialists":false}')
     local = await recommend_t3_seats(
         [
@@ -939,16 +947,27 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
     assert plain.get("seat") == "worker-easy"
     assert named.get("bot") == "video" and named["status"] == "unavailable"
 
-    # Naming a local specialist with remote=True is rejected!
-    with pytest.raises(Exception, match="remote"):
-        await recommend_t3_seats(
-            [T3RecommendTask(task="远端做视频", access="write", bot="video", remote=True)],
-            doc,
-            probe_instance=probe,
-            read_models=read_models,
-            host="claude",
-            host_obj=Host(name="claude", source="env"),
-        )
+    # Naming a local specialist, local seat, or swarm_role with remote=True is rejected!
+    for bad_remote, pattern in (
+        (T3RecommendTask(task="远端做视频", access="write", bot="video", remote=True), "remote"),
+        (
+            T3RecommendTask(task="远端修 bug", access="write", seat="worker-easy", remote=True),
+            "remote=true",
+        ),
+        (
+            T3RecommendTask(task="远端修 bug", access="write", swarm_role="worker", remote=True),
+            "swarm_role",
+        ),
+    ):
+        with pytest.raises(Exception, match=pattern):
+            await recommend_t3_seats(
+                [bad_remote],
+                doc,
+                probe_instance=probe,
+                read_models=read_models,
+                host="claude",
+                host_obj=Host(name="claude", source="env"),
+            )
 
 
 @pytest.mark.asyncio

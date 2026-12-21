@@ -23,9 +23,13 @@ from agentnave.t3_cache import InstanceAvailability
 from agentnave.t3_recommend import (
     T3_CHILD_IDENTITY_SUFFIX,
     T3_RECOMMEND_NEXT,
+    T3_REMOTE_PEER_BOSS_NEXT,
+    T3_REMOTE_PEER_BOSS_SUFFIX,
+    T3_REMOTE_PEER_BOSS_ZH,
     T3_STAGED_NEXT,
     T3_STAGED_NOTE,
     T3_STAGED_READ_ONLY_INSTRUCTIONS,
+    T3_STAGED_ZH,
     T3_WRITE_NEXT,
     T3RecommendTask,
     antigravity_delegate_next,
@@ -484,6 +488,142 @@ def test_t3_next_switches_candidates_on_quota_failure_but_not_when_state_is_uncl
     assert "new clientRequestId" in quota and "worktree is clean" in quota
     assert "or the blockage" in quota
     assert "orchestrator_capabilities" not in T3_RECOMMEND_NEXT
+
+
+@pytest.mark.asyncio
+async def test_t3_remote_peer_boss_skips_local_seats_decision_and_validates_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uuid
+
+    from mcp.client import Client
+
+    from agentnave import mcp_runtime, t3
+    from agentnave.dispatch_prompt import READ_ONLY_INSTRUCTIONS, READ_ONLY_ZH
+    from agentnave.host import Host
+    from agentnave.mcp_server import mcp
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+
+    def fail_probe(_inst: str, _model: str) -> InstanceAvailability:
+        raise AssertionError("remote=True must not probe local instances")
+
+    def fail_models(_inst: str) -> Any:
+        raise AssertionError("remote=True must not read local instance model caches")
+
+    def fail_decision(_cfg: Any) -> Any:
+        raise AssertionError("remote=True must not invoke the local decision model")
+
+    monkeypatch.setattr(decision_engine, "client_for_config", fail_decision)
+
+    # Works identically under picker=boss and picker=decision without touching local seats.
+    for picker in ("boss", "decision"):
+        (tmp_path / "seats.json").write_text(json.dumps({"version": 1, "picker": picker}))
+        res = await recommend_t3_seats(
+            [
+                T3RecommendTask(task="在 Windows 上跑定向测试", access="read", remote=True),
+                T3RecommendTask(task="Fix remote installer script", access="write", remote=True),
+                T3RecommendTask(
+                    task="先排查远端构建再决定是否修改",
+                    access="read",
+                    remote=True,
+                    may_implement=True,
+                ),
+            ],
+            _t3_doc(),
+            probe_instance=fail_probe,
+            read_models=fail_models,
+        )
+        items = res.get("results", [])
+        assert len(items) == 3
+        zh_read, en_write, zh_staged = items
+        for item in items:
+            assert item["status"] == "selected"
+            assert "candidates" not in item
+            assert "seat" not in item
+            assert "role" not in item
+            assert "start_bot" not in item
+            uuid.UUID(item.get("clientRequestId", ""))
+        assert zh_read.get("brief_suffix") == f"{T3_REMOTE_PEER_BOSS_ZH} {READ_ONLY_ZH}"
+        assert en_write.get("brief_suffix") == T3_REMOTE_PEER_BOSS_SUFFIX
+        assert zh_staged.get("brief_suffix") == f"{T3_REMOTE_PEER_BOSS_ZH} {T3_STAGED_ZH}"
+        assert "orchestrator_capabilities(environmentId)" in res["next"]
+        assert 'isolation="worktree"' in res["next"]
+        assert res["next"] == T3_REMOTE_PEER_BOSS_NEXT
+        assert T3_RECOMMEND_NEXT not in res["next"]
+        assert T3_STAGED_NEXT not in res["next"]
+        assert T3_WRITE_NEXT not in res["next"]
+
+    # Remote-only calls must not write bogus unavailable rows into seat-picks.
+    assert not list((tmp_path / "seat-picks").glob("*.jsonl"))
+
+    # English read-only remote task appends English READ_ONLY_INSTRUCTIONS.
+    en_read = await recommend_t3_seats(
+        [T3RecommendTask(task="Run targeted tests on remote host", access="read", remote=True)],
+        _t3_doc(),
+        probe_instance=fail_probe,
+        read_models=fail_models,
+    )
+    assert en_read.get("results", [])[0].get("brief_suffix") == (
+        f"{T3_REMOTE_PEER_BOSS_SUFFIX} {READ_ONLY_INSTRUCTIONS}"
+    )
+
+    # Reject local seat, review slot, auto, bot, and both swarm_role values with remote=True.
+    for bad_task, match in (
+        (T3RecommendTask(task="x", access="write", remote=True, seat="worker-easy"), "remote=true"),
+        (T3RecommendTask(task="x", access="read", remote=True, seat="review-main"), "remote=true"),
+        (T3RecommendTask(task="x", access="write", remote=True, seat="auto"), "remote=true"),
+        (T3RecommendTask(task="x", access="write", remote=True, bot="video"), "remote"),
+        (
+            T3RecommendTask(task="x", access="write", remote=True, swarm_role="sub_boss"),
+            "omit swarm_role",
+        ),
+        (
+            T3RecommendTask(task="x", access="write", remote=True, swarm_role="worker"),
+            "omit swarm_role",
+        ),
+    ):
+        with pytest.raises(ToolError, match=match):
+            await recommend_t3_seats(
+                [bad_task], _t3_doc(), probe_instance=fail_probe, read_models=fail_models
+            )
+
+    # Mixed local + remote batch returns local candidates for local item and peer-boss for remote.
+    (tmp_path / "seats.json").write_text(json.dumps({"version": 1, "picker": "boss"}))
+    mixed = await recommend_t3_seats(
+        [
+            T3RecommendTask(task="local edit", access="write", seat="worker-easy"),
+            T3RecommendTask(task="remote check", access="read", remote=True),
+        ],
+        _t3_doc(),
+        probe_instance=lambda _i, _m: InstanceAvailability(available=True),
+        read_models=lambda _i: None,
+    )
+    local_item, remote_item = mixed.get("results", [])
+    assert "candidates" in local_item and local_item.get("seat") == "worker-easy"
+    assert "candidates" not in remote_item and "seat" not in remote_item
+    assert T3_RECOMMEND_NEXT in mixed["next"]
+    assert T3_WRITE_NEXT in mixed["next"]
+    assert T3_REMOTE_PEER_BOSS_NEXT in mixed["next"]
+
+    # Antigravity host still receives its delegate_task bridge hint on remote-only batches.
+    (tmp_path / "orchestration.json").write_text('{"version": 1, "preset": "split"}')
+    doc = _t3_doc().model_copy(update={"bosses": ["antigravity"]})
+    (tmp_path / "t3-seats.json").write_text(doc.model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("antigravity", "env"))
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-agy")
+    t3.reset_t3_mode_cache()
+    async with Client(mcp) as client:
+        raw = await client.call_tool(
+            "recommend_seat",
+            {"tasks": [{"task": "remote verify", "access": "read", "remote": True}]},
+        )
+        assert not raw.is_error
+        structured = raw.structured_content
+        assert structured is not None
+        payload = structured.get("result", structured)
+        assert T3_REMOTE_PEER_BOSS_NEXT in payload["next"]
+        assert "call delegate_task directly" in payload["next"]
 
 
 def test_non_t3_staged_usable_excludes_image_seats() -> None:

@@ -1549,6 +1549,25 @@ _CHILD = "delegated-task:command%3Amcp%3Aabc%3Adelegate-task%3Adef"
             None,
             "上下文交接摘要",
         ),
+        (
+            "请按 Issue #724 实现\n\n---\nAgentNave · T3 跨机主 Boss\n"
+            "你是目标环境处理本简报的对等主 Boss。",
+            None,
+            "AgentNave 派发简报",
+        ),
+        (
+            "Run Windows checks\r\n\r\n---\r\nAgentNave · T3 Code remote peer boss\r\n"
+            "You are the target machine's peer boss for this brief.",
+            None,
+            "AgentNave 派发简报",
+        ),
+        (
+            "<t3_code_instructions>Rules</t3_code_instructions>\n\n<user_request>\n"
+            "Check PR #724\n\n---\nAgentNave · T3 Code child\nStay within the brief."
+            "\n</user_request><runtime_info>info</runtime_info>",
+            None,
+            "AgentNave 派发简报",
+        ),
     ],
 )
 def test_non_user_text_in_user_role_is_relayed(
@@ -1588,6 +1607,10 @@ def test_user_text_keeps_command_args_and_plain_words() -> None:
     words = "我贴一下：Delegated task node:delegated-task:x (t) [completed]: 这段要不要记"
     assert ds.classify_user_text(words, {"kind": "human"}) == ("user", words)
     assert ds.classify_user_text("[Request interrupted by user] 然后继续", None)[0] == "user"
+    plain_mention = "我觉得 AgentNave · T3 跨机主 Boss 这个文案不错"
+    assert ds.classify_user_text(plain_mention, None) == ("user", plain_mention)
+    plain_hr = "问题如下\n\n---\n第一点：检查配置"
+    assert ds.classify_user_text(plain_hr, None) == ("user", plain_hr)
 
 
 def test_claude_reads_queued_human_commands_once_and_skips_relays(tmp_path: Path) -> None:
@@ -1953,6 +1976,179 @@ def test_t3_statev2_excludes_delegated_and_scheduled_but_keeps_human_interventio
     assert [(t.role, t.text) for t in delta.turns] == [("USER", "小改动只跑定向测试")]
     t3_delta = ds.extract_session_delta(by_id["t3:t-user-t3only"], None, WINDOW)
     assert [(t.role, t.text) for t in t3_delta.turns] == [("USER", "纯 T3 会话")]
+
+
+def test_t3_statev2_delegated_from_excluded_and_manual_followup_relays_initial_brief(
+    tmp_path: Path,
+) -> None:
+    from agentnave.t3_recommend import T3_REMOTE_PEER_BOSS_ZH
+
+    root = tmp_path / "data"
+    root.mkdir()
+    home = tmp_path / "home"
+    t3_db = home / ".t3" / "userdata" / "statev2.sqlite"
+    t3_db.parent.mkdir(parents=True, exist_ok=True)
+    initial_brief = "请按 Issue #724 在 Mac 上实现 PR" + T3_REMOTE_PEER_BOSS_ZH
+    conn = sqlite3.connect(t3_db)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE projection_projects (project_id TEXT, workspace_root TEXT);
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT, project_id TEXT, payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_provider_threads (
+                provider_thread_id TEXT, thread_id TEXT, payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_messages (
+                message_id TEXT, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT
+            );
+            """
+        )
+        conn.execute("INSERT INTO projection_projects VALUES ('p1', ?)", (str(home / "proj"),))
+        conn.executemany(
+            "INSERT INTO orchestration_v2_projection_threads VALUES (?, 'p1', ?)",
+            [
+                # Pure remote-delegated mcp:launch:* thread (no human intervention): must be excluded
+                # via payload.delegatedFrom even when createdBy is user/absent.
+                (
+                    "mcp:launch:remote-only",
+                    json.dumps(
+                        {
+                            "createdBy": "user",
+                            "delegatedFrom": {"environmentId": "env-win", "threadId": "t-win-1"},
+                        }
+                    ),
+                ),
+                # Remote-delegated thread where user manually intervened later (native transcript).
+                (
+                    "mcp:launch:remote-intervened-native",
+                    json.dumps(
+                        {
+                            "createdBy": "user",
+                            "delegatedFrom": {"environmentId": "env-win", "threadId": "t-win-2"},
+                        }
+                    ),
+                ),
+                # Remote-delegated thread where user manually intervened later (T3-only messages).
+                (
+                    "mcp:launch:remote-intervened-t3only",
+                    json.dumps(
+                        {
+                            "delegatedFrom": {"environmentId": "env-win", "threadId": "t-win-3"},
+                        }
+                    ),
+                ),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?)",
+            [
+                (
+                    "pt-remote-only",
+                    "mcp:launch:remote-only",
+                    json.dumps({"nativeThreadRef": {"nativeId": "claude-remote-only"}}),
+                ),
+                (
+                    "pt-remote-int",
+                    "mcp:launch:remote-intervened-native",
+                    json.dumps({"nativeThreadRef": {"nativeId": "claude-remote-intervened"}}),
+                ),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?, ?)",
+            [
+                (
+                    "m-only-1",
+                    "mcp:launch:remote-only",
+                    "2026-12-14T02:00:00Z",
+                    json.dumps({"createdBy": "user", "text": initial_brief}),
+                ),
+                (
+                    "m-int-1",
+                    "mcp:launch:remote-intervened-native",
+                    "2026-12-14T02:00:00Z",
+                    json.dumps({"createdBy": "user", "text": initial_brief}),
+                ),
+                (
+                    "m-int-2",
+                    "mcp:launch:remote-intervened-native",
+                    "2026-12-14T02:05:00Z",
+                    json.dumps({"createdBy": "user", "text": "顺便补下跨机回归测试"}),
+                ),
+                (
+                    "m-t3-1",
+                    "mcp:launch:remote-intervened-t3only",
+                    "2026-12-14T02:00:00Z",
+                    json.dumps({"createdBy": "user", "text": initial_brief}),
+                ),
+                (
+                    "m-t3-2",
+                    "mcp:launch:remote-intervened-t3only",
+                    "2026-12-14T02:05:00Z",
+                    json.dumps({"createdBy": "user", "text": "记住回复先给结论"}),
+                ),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    proj = home / ".claude" / "projects" / "p"
+    _write_jsonl(
+        proj / "claude-remote-only.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "claude-remote-only",
+                "timestamp": "2026-12-14T02:00:00Z",
+                "message": {"role": "user", "content": initial_brief},
+            }
+        ],
+    )
+    _write_jsonl(
+        proj / "claude-remote-intervened.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "claude-remote-intervened",
+                "timestamp": "2026-12-14T02:00:00Z",
+                "message": {"role": "user", "content": initial_brief},
+            },
+            {
+                "type": "user",
+                "sessionId": "claude-remote-intervened",
+                "timestamp": "2026-12-14T02:05:00Z",
+                "message": {"role": "user", "content": "顺便补下跨机回归测试"},
+            },
+        ],
+    )
+
+    items = ds._collect_dream_sources(root, date(2026, 12, 14), home=home, env={}, tz=UTC)
+    by_id = {str(item["id"]): item for item in items}
+    assert set(by_id) == {
+        "claude:claude-remote-intervened",
+        "t3:mcp:launch:remote-intervened-t3only",
+    }
+
+    native_delta = ds.extract_session_delta(by_id["claude:claude-remote-intervened"], None, WINDOW)
+    assert [(t.role, t.relayed) for t in native_delta.turns] == [
+        ("AGENT", True),
+        ("USER", False),
+    ]
+    assert native_delta.turns[0].text.startswith("〔AgentNave 派发简报，不是用户原话〕")
+    assert native_delta.turns[1].text == "顺便补下跨机回归测试"
+
+    t3_delta = ds.extract_session_delta(
+        by_id["t3:mcp:launch:remote-intervened-t3only"], None, WINDOW
+    )
+    assert [(t.role, t.relayed) for t in t3_delta.turns] == [
+        ("AGENT", True),
+        ("USER", False),
+    ]
+    assert t3_delta.turns[0].text.startswith("〔AgentNave 派发简报，不是用户原话〕")
+    assert t3_delta.turns[1].text == "记住回复先给结论"
 
 
 def test_tray_wakeups_desktop_handoffs_orca_briefs_and_shell_echoes_are_not_user_words() -> None:

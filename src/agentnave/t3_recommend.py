@@ -94,6 +94,22 @@ T3_SUB_BOSS_ZH = (
     "结束本轮前须经 wait/answer_prompt/cancel 收齐全部已启动的专业员工，再向父线程汇总。"
 )
 
+T3_REMOTE_PEER_BOSS_SUFFIX = (
+    TASK_SEPARATOR + "T3 Code remote peer boss\n"
+    "You are the target machine's peer boss for this brief. Within the assigned scope and "
+    "access limit, you may use local T3 seats, local specialists, review slots, and authorized "
+    "meetings on this machine. Work only on this machine; if another machine is needed, report "
+    "back to the caller instead of dispatching cross-machine. Do not write shared user memory "
+    "or call handover, and do not assume authority to merge, release, push, or send externally "
+    "unless explicitly authorized in the brief."
+)
+T3_REMOTE_PEER_BOSS_ZH = (
+    TASK_SEPARATOR
+    + "T3 跨机主 Boss\n你是目标环境处理本简报的对等主 Boss。在交办范围与读写上限内，可使用本机工位、专业员工、评审槽位及授权内会议。"
+    "只做目标机本地工作，如需另一台机器配合请回报发起方，不要反向跨机派发。"
+    "禁止擅自写用户共享记忆，禁止调用 handover；除非简报明确授权，不自动获得合并、发版、推送或对外发送授权。"
+)
+
 T3_STAGED_NOTE = (
     "access=read staged investigation (may continue into implementation in the same child "
     "thread), so a non-image seat was chosen; this first turn stays read-only."
@@ -136,6 +152,17 @@ T3_WRITE_NEXT = (
     '("shared"). After it finishes, use t3_thread_read(childThreadId) to find the branch and '
     "worktree, verify and integrate the changes. Leave dirty or unmerged directories and report "
     "the path. Clean up per user or T3 rules, without --force or unasked t3_worktree_handoff."
+)
+
+T3_REMOTE_PEER_BOSS_NEXT = (
+    "For each remote item (no local candidates), pick a target from the target machine's "
+    "orchestrator_capabilities(environmentId) model list (user-named model first, then "
+    "favorite: true, then a model suited to the task), and call delegate_task with explicit "
+    "environmentId, providerInstanceId, model, and the returned clientRequestId verbatim. "
+    "Append brief_suffix verbatim after the brief, keeping the separator. Do not pass "
+    'isolation="worktree" (unsupported for cross-machine delegate_task). Remote tasks run '
+    "as the target environment's peer boss with no local seat fallback; report the model used "
+    "or the blockage."
 )
 
 
@@ -221,8 +248,9 @@ class T3RecommendTask(BaseModel):
             description=(
                 "T3 seat name from the catalog returned by recommend_seat(): fixed role name "
                 "(e.g. worker-easy), custom seat id, or review slot "
-                "(review-main, review-quick, review-verify). Required with picker=boss when bot is "
-                "omitted; optional with picker=decision. Not with bot."
+                "(review-main, review-quick, review-verify). Required with picker=boss for local "
+                "tasks when bot is omitted; optional with picker=decision. Not with bot or "
+                "remote=true."
             ),
         ),
     ] = None
@@ -242,8 +270,9 @@ class T3RecommendTask(BaseModel):
         bool,
         Field(
             description=(
-                "Set true when this task targets a remote machine. Local AGN specialists and "
-                "local memory are excluded for remote tasks and cannot be named with remote=true."
+                "Set true when this task targets a remote machine. Skips local seats, specialists, "
+                "and decision model (rejects seat, bot, and swarm_role) and returns "
+                "clientRequestId, a peer-boss brief_suffix, and target-machine model guidance."
             ),
         ),
     ] = False
@@ -261,10 +290,11 @@ class T3RecommendTask(BaseModel):
         Literal["worker", "sub_boss"] | None,
         Field(
             description=(
-                "Optional role for this delegated T3 task ('worker' default, or 'sub_boss' from "
-                "the T3 main thread only). A T3 sub-boss may recommend and dispatch direct tier-3 "
-                "workers or local AGN specialists; cannot combine with bot, review slot, image "
-                "seat, or remote=true."
+                "Optional role for a local delegated T3 task ('worker' default, or 'sub_boss' "
+                "from the T3 main thread only). A T3 sub-boss may recommend and dispatch direct "
+                "tier-3 workers or local AGN specialists; omit for remote=true (remote tasks "
+                "always run as target peer boss) and cannot combine with bot, review slot, or "
+                "image seat."
             ),
         ),
     ] = None
@@ -420,8 +450,13 @@ class _T3NoMatchEntry:
     earliest_reset: datetime | None = None
 
 
+@dataclass(frozen=True)
+class _RemotePeerBossSelection:
+    staged: bool = False
+
+
 type _JointOption = _T3OptionEntry | SpecialistOption | _T3NoMatchEntry
-type _Outcome = _Selection | _SpecialistSelection | _Unavailable
+type _Outcome = _Selection | _SpecialistSelection | _RemotePeerBossSelection | _Unavailable
 
 
 class _DecisionFailed(Exception):
@@ -627,14 +662,31 @@ def _validate_t3_task(item: T3RecommendTask, *, child: bool) -> None:
             )
         if item.remote:
             raise ToolError("T3 delegated child threads cannot recommend or dispatch remote tasks.")
-    elif item.swarm_role == "sub_boss":
+        return
+    if item.remote:
         if item.bot is not None:
             raise ToolError(
-                "Specialists are always leaf workers and cannot act as sub_boss; "
-                "choose an ordinary non-image T3 task seat."
+                f"Specialist {item.bot!r} cannot run on a remote machine (remote=true); local "
+                "specialists and local memory stay on this machine."
             )
-        if item.remote:
-            raise ToolError("Remote tasks cannot act as sub_boss.")
+        if item.swarm_role is not None:
+            raise ToolError(
+                "Remote tasks always run as the target environment's peer boss and do not "
+                "accept swarm_role (including 'worker' or 'sub_boss'); omit swarm_role when "
+                "remote=true."
+            )
+        if item.seat is not None:
+            raise ToolError(
+                f"Local seat {item.seat!r} cannot be combined with remote=true; remote tasks "
+                "do not use local T3 seats or review slots—pick a model from the target "
+                "machine's orchestrator_capabilities(environmentId) and omit seat."
+            )
+        return
+    if item.swarm_role == "sub_boss" and item.bot is not None:
+        raise ToolError(
+            "Specialists are always leaf workers and cannot act as sub_boss; "
+            "choose an ordinary non-image T3 task seat."
+        )
 
 
 def _resolve_explicit_seat(
@@ -998,6 +1050,22 @@ def _build_item_payload(
         if resolved.note is not None:
             payload["note"] = resolved.note
         return payload, []
+    if isinstance(resolved, _RemotePeerBossSelection):
+        zh = chinese_task(item.task)
+        suffix = T3_REMOTE_PEER_BOSS_ZH if zh else T3_REMOTE_PEER_BOSS_SUFFIX
+        if item.access == "read":
+            if resolved.staged:
+                extra = T3_STAGED_ZH if zh else T3_STAGED_READ_ONLY_INSTRUCTIONS
+            else:
+                extra = READ_ONLY_ZH if zh else READ_ONLY_INSTRUCTIONS
+            suffix += " " + extra
+        payload = {
+            "task": summary,
+            "status": "selected",
+            "clientRequestId": str(uuid.uuid4()),
+            "brief_suffix": suffix,
+        }
+        return payload, []
     if isinstance(resolved, _SpecialistSelection):
         payload = {
             "task": summary,
@@ -1091,12 +1159,19 @@ async def recommend_t3_seats(
     for item in tasks:
         _validate_t3_task(item, child=child)
     effective_host = _effective_host(host, host_obj)
-    try:
-        catalog = read_seats()
-        decision = catalog.picker == "decision"
-        discoverable_bots = list_discoverable_bots() if auto_specialists_enabled() else []
-    except ValueError as exc:
-        raise ToolError(f"config_error: {exc}") from None
+    has_local = any(not item.remote for item in tasks)
+    if has_local:
+        try:
+            catalog = read_seats()
+            decision = catalog.picker == "decision"
+            discoverable_bots = list_discoverable_bots() if auto_specialists_enabled() else []
+        except ValueError as exc:
+            raise ToolError(f"config_error: {exc}") from None
+        randomize = catalog.random_candidates
+    else:
+        decision = False
+        discoverable_bots = []
+        randomize = False
 
     t3_slots_cache: dict[ReviewSlot, T3SlotConfig] | None = None
 
@@ -1106,11 +1181,11 @@ async def recommend_t3_seats(
             t3_slots_cache = _t3_review_slots(doc)
         return t3_slots_cache
 
-    if not decision:
+    if has_local and not decision:
         missing = [
             item
             for item in tasks
-            if (item.seat is None and item.bot is None) or item.seat == "auto"
+            if not item.remote and ((item.seat is None and item.bot is None) or item.seat == "auto")
         ]
         if missing:
             raise _seat_required_error(missing, doc, _t3_review_slots_or_empty(doc), child=child)
@@ -1126,10 +1201,13 @@ async def recommend_t3_seats(
         return spelled(candidate.instance, candidate.model)
 
     cache: dict[tuple[str, str], InstanceAvailability] = {}
-    base_probe = probe_for() if probe_instance is None else probe_instance
+    base_probe: Callable[[str, str], InstanceAvailability] | None = (
+        (probe_for() if probe_instance is None else probe_instance) if has_local else None
+    )
 
     def probe(instance: str, model: str) -> InstanceAvailability:
         # Quota windows name the model as the instance lists it, like the target T3 receives.
+        assert base_probe is not None
         if (instance, model) not in cache:
             cache[instance, model] = base_probe(instance, spelled(instance, model))
         return cache[instance, model]
@@ -1140,6 +1218,12 @@ async def recommend_t3_seats(
     pending: list[tuple[int, T3RecommendTask, dict[str, _JointOption]]] = []
     considered: dict[int, tuple[_Considered, ...]] = {}
     for index, item in enumerate(tasks):
+        if item.remote:
+            considered[index] = ()
+            resolved[index] = _RemotePeerBossSelection(
+                staged=item.access == "read" and item.may_implement
+            )
+            continue
         if item.bot is not None:
             considered[index] = ()
             resolved[index] = _resolve_explicit_specialist(
@@ -1158,7 +1242,7 @@ async def recommend_t3_seats(
         )
         spec_opts = (
             specialist_options(discoverable_bots, effective_host, excluded)
-            if not item.remote and item.swarm_role != "sub_boss" and discoverable_bots
+            if item.swarm_role != "sub_boss" and discoverable_bots
             else {}
         )
         if not usable_t3 and not spec_opts:
@@ -1236,16 +1320,23 @@ async def recommend_t3_seats(
             item,
             outcome,
             target_model=target_model,
-            randomize=catalog.random_candidates,
+            randomize=randomize,
             randrange=randrange,
         )
         results.append(entry)
-        _record(
-            host, item, outcome, ordered, lambda c: listings.get(c.instance), pick_ids.get(index)
-        )
+        if not isinstance(outcome, _RemotePeerBossSelection):
+            _record(
+                host,
+                item,
+                outcome,
+                ordered,
+                lambda c: listings.get(c.instance),
+                pick_ids.get(index),
+            )
     any_t3_selected = any("candidates" in entry for entry in results)
+    any_remote_selected = any(isinstance(outcome, _RemotePeerBossSelection) for outcome in resolved)
     any_specialist_selected = any("start_bot" in entry for entry in results)
-    if not any_t3_selected and not any_specialist_selected:
+    if not any_t3_selected and not any_remote_selected and not any_specialist_selected:
         next_text = T3_ALL_UNAVAILABLE_NEXT
     else:
         parts: list[str] = []
@@ -1263,6 +1354,8 @@ async def recommend_t3_seats(
             if any_write or any_staged:
                 t3_part += T3_WRITE_NEXT
             parts.append(t3_part)
+        if any_remote_selected:
+            parts.append(T3_REMOTE_PEER_BOSS_NEXT)
         if any_specialist_selected:
             parts.append(T3_CHILD_SPECIALIST_NEXT if child else T3_SPECIALIST_NEXT)
         next_text = " ".join(parts)
@@ -1275,7 +1368,7 @@ async def recommend_t3_seats(
 def _record(
     host: str | None,
     item: T3RecommendTask,
-    outcome: _Outcome,
+    outcome: _Selection | _SpecialistSelection | _Unavailable,
     ordered: Sequence[T3Candidate],
     listing: Callable[[T3Candidate], InstanceModels | None],
     pick_id: str | None,
