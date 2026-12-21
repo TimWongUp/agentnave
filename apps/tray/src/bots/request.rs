@@ -136,7 +136,6 @@ pub(crate) fn request_with(
         ("POST", "/app/bots/library/bot-mcps") => response::post(method, action, body, |payload| {
             post_library_bot_mcps(ctx, &payload)
         }),
-        ("GET", "/app/bots/library/scan-mcps") => get_library_scan_mcps(ctx),
         ("POST", "/app/bots/library/mcps/test") => {
             response::post(method, action, body, |payload| {
                 post_library_mcp_test(ctx, &payload)
@@ -332,18 +331,6 @@ fn post_library_bot_mcps(ctx: &RequestContext<'_>, payload: &Value) -> Response 
         Ok(()) => Response::json(&json!({"ok": true, "library": library})),
         Err(error) => Response::error(409, &error),
     }
-}
-
-fn get_library_scan_mcps(ctx: &RequestContext<'_>) -> Response {
-    let library = crate::library::read_library(ctx.root).unwrap_or(crate::library::LibraryFile {
-        version: 1,
-        skills: Vec::new(),
-        mcps: Vec::new(),
-        bot_mcps: Default::default(),
-    });
-    Response::json(&crate::library::scan::scan_host_mcps(
-        &ctx.home, ctx.root, &library,
-    ))
 }
 
 fn post_library_mcp_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {

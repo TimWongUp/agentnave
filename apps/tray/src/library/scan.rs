@@ -1,10 +1,12 @@
-//! Skill folder scanning and default-CLI MCP scanning/importing (ADR-0162).
+//! Skill folder scanning, discovery of the skills and MCP servers the CLIs already have, and
+//! importing those servers (ADR-0162).
 
 use super::{
     LibraryFile, LibraryMcp, command_self_invokes, is_secret_env_key, read_keys, read_library,
     root_key, save_keys, save_library, slug_id, valid_env_key, valid_id,
 };
 use crate::bots::{self, BotSkillRef};
+use crate::hosts::DefaultHostServers;
 use crate::private_keys::mask_key;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -273,7 +275,8 @@ fn classify_host_server(raw_name: &str, entry: &Value) -> ClassifyResult {
             let mut parsed = Vec::new();
             for line in raw_yaml.lines() {
                 let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') {
+                // The block comes with its own `args:` line.
+                if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "args:" {
                     continue;
                 }
                 let Some(rest) = trimmed.strip_prefix("- ") else {
@@ -333,10 +336,11 @@ fn classify_host_server(raw_name: &str, entry: &Value) -> ClassifyResult {
     })
 }
 
-pub(crate) fn native_mcp_names(home: &Path, data_root: &Path) -> Vec<String> {
+/// Names of the MCP servers the default CLI configs already have (lowercase).
+pub(crate) fn native_mcp_names(hosts: &[DefaultHostServers]) -> Vec<String> {
     let mut names = BTreeSet::new();
-    for host in crate::hosts::read_default_host_mcps(home, data_root) {
-        for (raw_name, _) in host.servers {
+    for host in hosts {
+        for (raw_name, _) in &host.servers {
             let trimmed = raw_name.trim();
             if !trimmed.is_empty()
                 && !super::RESERVED_MCP_IDS.contains(&trimmed.to_ascii_lowercase().as_str())
@@ -348,64 +352,317 @@ pub(crate) fn native_mcp_names(home: &Path, data_root: &Path) -> Vec<String> {
     names.into_iter().collect()
 }
 
-pub(crate) fn scan_host_mcps(home: &Path, data_root: &Path, library: &LibraryFile) -> Value {
-    let existing_ids: HashSet<String> = library.mcps.iter().map(|m| m.id.clone()).collect();
-    let mut used_ids = existing_ids.clone();
-    let mut hosts_out = Vec::new();
-    for host in crate::hosts::read_default_host_mcps(home, data_root) {
-        let mut importable = Vec::new();
-        let mut skipped = Vec::new();
-        for (raw_name, entry) in host.servers {
-            match classify_host_server(&raw_name, &entry) {
+/// What the CLIs have that the library doesn't, found on every read of the page (no scan step),
+/// each server or skill once however many CLIs have it (after magpie's `foundServers` and
+/// `foundSkills`, MIT).
+pub(crate) fn discover(home: &Path, hosts: &[DefaultHostServers], library: &LibraryFile) -> Value {
+    let (mcps, unsupported) = discover_mcps(hosts, library);
+    json!({
+        "skills": discover_skills(home, hosts, library),
+        "mcps": mcps,
+        "unsupported_mcps": unsupported,
+    })
+}
+
+/// The program a command starts, by its file name: `codegraph` on PATH and
+/// `/Users/x/.local/bin/codegraph` are one program, which CLIs spell either way.
+fn program_key(command: &str) -> String {
+    let base = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    let lower = base.to_ascii_lowercase();
+    [".exe", ".cmd", ".bat"]
+        .iter()
+        .find_map(|ext| lower.strip_suffix(ext).map(str::to_owned))
+        .unwrap_or(lower)
+}
+
+fn absolute_command(command: &str) -> bool {
+    Path::new(command).is_absolute()
+}
+
+/// Servers a CLI's own app puts in its config itself each start (Codex's `node_repl` and
+/// Computer Use): not the user's to bring in.
+fn app_owned(host_id: &str, command: &str) -> bool {
+    let lower = command.replace('\\', "/").to_ascii_lowercase();
+    host_id.starts_with("codex")
+        && (lower.contains("/cua_node/")
+            || lower.contains("/openai/codex/runtimes/")
+            || lower.contains("codex computer use.app"))
+}
+
+struct McpVariant {
+    key: (String, Vec<String>, BTreeMap<String, String>),
+    /// The entry it is brought in from: one spelled with a full path when any CLI has one.
+    source: (String, String),
+    parsed: ParsedHostMcp,
+    hosts: Vec<String>,
+}
+
+fn discover_mcps(hosts: &[DefaultHostServers], library: &LibraryFile) -> (Vec<Value>, Vec<Value>) {
+    let mut groups: BTreeMap<String, Vec<McpVariant>> = BTreeMap::new();
+    let mut unsupported: BTreeMap<String, (String, &'static str, Vec<String>)> = BTreeMap::new();
+    for host in hosts {
+        for (raw_name, entry) in &host.servers {
+            let name_key = raw_name.trim().to_ascii_lowercase();
+            match classify_host_server(raw_name, entry) {
                 ClassifyResult::Ignore => {}
                 ClassifyResult::Skipped(reason) => {
-                    skipped.push(json!({ "raw_name": raw_name, "reason": reason }));
+                    let slot = unsupported
+                        .entry(name_key)
+                        .or_insert_with(|| (raw_name.trim().to_owned(), reason, Vec::new()));
+                    if !slot.2.contains(&host.label) {
+                        slot.2.push(host.label.clone());
+                    }
                 }
                 ClassifyResult::Stdio(parsed) => {
-                    let base_slug = slug_id(&raw_name).unwrap_or_else(|| "mcp".to_owned());
-                    let already_in_library = existing_ids.contains(&base_slug)
-                        || library
-                            .mcps
-                            .iter()
-                            .any(|m| m.command == parsed.command && m.args == parsed.args);
-                    let suggested_id = if existing_ids.contains(&base_slug) {
-                        base_slug.clone()
-                    } else {
-                        let id = next_free_id(&base_slug, &used_ids);
-                        used_ids.insert(id.clone());
-                        id
-                    };
-                    let secret_env_keys: Vec<String> = parsed.secrets.keys().cloned().collect();
-                    let masked_secrets: Map<String, Value> = parsed
-                        .secrets
-                        .iter()
-                        .map(|(k, v)| (k.clone(), Value::String(mask_key(v))))
-                        .collect();
-                    importable.push(json!({
-                        "raw_name": raw_name,
-                        "suggested_id": suggested_id,
-                        "name": raw_name,
-                        "command": parsed.command,
-                        "args": parsed.args,
-                        "env": parsed.env,
-                        "secret_env_keys": secret_env_keys,
-                        "masked_secrets": masked_secrets,
-                        "cwd": parsed.cwd,
-                        "already_in_library": already_in_library,
-                    }));
+                    if app_owned(&host.host_id, &parsed.command) {
+                        continue;
+                    }
+                    let key = (
+                        program_key(&parsed.command),
+                        parsed.args.clone(),
+                        parsed.env.clone(),
+                    );
+                    let variants = groups.entry(name_key).or_default();
+                    match variants.iter_mut().find(|v| v.key == key) {
+                        Some(variant) => {
+                            if !variant.hosts.contains(&host.label) {
+                                variant.hosts.push(host.label.clone());
+                            }
+                            if !absolute_command(&variant.parsed.command)
+                                && absolute_command(&parsed.command)
+                            {
+                                variant.source = (host.host_id.clone(), raw_name.clone());
+                                variant.parsed = parsed;
+                            }
+                        }
+                        None => variants.push(McpVariant {
+                            key,
+                            source: (host.host_id.clone(), raw_name.clone()),
+                            parsed,
+                            hosts: vec![host.label.clone()],
+                        }),
+                    }
                 }
             }
         }
-        if !importable.is_empty() || !skipped.is_empty() {
-            hosts_out.push(json!({
-                "host_id": host.host_id,
-                "label": host.label,
-                "importable": importable,
-                "skipped": skipped,
-            }));
+    }
+    let mut used_ids: HashSet<String> = library.mcps.iter().map(|m| m.id.clone()).collect();
+    let mut found = Vec::new();
+    for (name_key, mut variants) in groups {
+        let in_library = library.mcps.iter().any(|m| {
+            m.name.trim().eq_ignore_ascii_case(&name_key)
+                || slug_id(&name_key).is_some_and(|slug| slug == m.id)
+                || variants
+                    .iter()
+                    .any(|v| v.key.0 == program_key(&m.command) && v.key.1 == m.args)
+        });
+        if in_library {
+            continue;
+        }
+        // The definition most CLIs share is the one brought in; the others are named beside it.
+        variants.sort_by_key(|v| std::cmp::Reverse(v.hosts.len()));
+        let primary = variants.remove(0);
+        let others: Vec<String> = variants.into_iter().flat_map(|v| v.hosts).collect();
+        let (source_host, raw_name) = primary.source;
+        let parsed = primary.parsed;
+        let suggested_id = next_free_id(
+            &slug_id(&raw_name).unwrap_or_else(|| "mcp".to_owned()),
+            &used_ids,
+        );
+        used_ids.insert(suggested_id.clone());
+        let masked_secrets: Map<String, Value> = parsed
+            .secrets
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::String(mask_key(v))))
+            .collect();
+        found.push(json!({
+            "name": raw_name.trim(),
+            "raw_name": raw_name,
+            "source_host": source_host,
+            "suggested_id": suggested_id,
+            "command": parsed.command,
+            "args": parsed.args,
+            "env": parsed.env,
+            "secret_env_keys": parsed.secrets.keys().collect::<Vec<_>>(),
+            "masked_secrets": masked_secrets,
+            "hosts": primary.hosts,
+            "others": others,
+        }));
+    }
+    let unsupported = unsupported
+        .into_values()
+        .filter(|(name, _, _)| {
+            !library
+                .mcps
+                .iter()
+                .any(|m| m.name.trim().eq_ignore_ascii_case(name))
+        })
+        .map(|(name, reason, hosts)| json!({"name": name, "reason": reason, "hosts": hosts}))
+        .collect();
+    (found, unsupported)
+}
+
+const MAX_SKILLS_PER_FOLDER: usize = 512;
+const MAX_COMPARED_SKILL_BYTES: u64 = 1024 * 1024;
+
+struct SkillVariant {
+    /// The skill's folder with links followed: the same folder linked into several CLIs is one.
+    real: std::path::PathBuf,
+    /// Its folder and those of its copies.
+    reals: Vec<std::path::PathBuf>,
+    entry_name: String,
+    name: String,
+    description: String,
+    hosts: Vec<String>,
+}
+
+fn skill_text(dir: &Path) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    fs::File::open(dir.join(bots::skills::SKILL_FILENAME))
+        .ok()?
+        .take(MAX_COMPARED_SKILL_BYTES)
+        .read_to_end(&mut buf)
+        .ok()?;
+    Some(buf)
+}
+
+fn discover_skills(home: &Path, hosts: &[DefaultHostServers], library: &LibraryFile) -> Vec<Value> {
+    // The user-wide shared folder first, so the CLIs that link into it join its row.
+    let mut places: Vec<(std::path::PathBuf, Vec<String>)> = Vec::new();
+    let mut seen_dirs: Vec<std::path::PathBuf> = Vec::new();
+    let shared = home.join(".agents/skills");
+    for (dir, label) in std::iter::once((shared, "~/.agents".to_owned()))
+        .chain(hosts.iter().map(|h| (h.skills.clone(), h.label.clone())))
+    {
+        let Ok(real) = fs::canonicalize(&dir) else {
+            continue;
+        };
+        if !real.is_dir() {
+            continue;
+        }
+        match seen_dirs.iter().position(|d| *d == real) {
+            Some(i) => places[i].1.push(label),
+            None => {
+                seen_dirs.push(real.clone());
+                places.push((real, vec![label]));
+            }
         }
     }
-    json!({ "hosts": hosts_out })
+    let library_dirs: HashSet<std::path::PathBuf> = library
+        .skills
+        .iter()
+        .filter_map(|skill| {
+            let mut path = std::path::PathBuf::from(&skill.root);
+            path.extend(skill.path.split('/'));
+            fs::canonicalize(path).ok()?.parent().map(Path::to_path_buf)
+        })
+        .collect();
+    let mut groups: BTreeMap<String, Vec<SkillVariant>> = BTreeMap::new();
+    let mut texts: BTreeMap<std::path::PathBuf, Option<Vec<u8>>> = BTreeMap::new();
+    for (dir, labels) in &places {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        let mut items: Vec<_> = entries.flatten().collect();
+        items.sort_by_key(|e| e.file_name());
+        for entry in items.into_iter().take(MAX_SKILLS_PER_FOLDER) {
+            let entry_name = entry.file_name().to_string_lossy().into_owned();
+            if entry_name.starts_with('.') {
+                continue;
+            }
+            let Ok(real) = fs::canonicalize(entry.path()) else {
+                continue;
+            };
+            // AgentNave's own Skills, which the App installs into every CLI itself.
+            if !real.is_dir()
+                || real.join(".agentnave-app").exists()
+                || !real.join(bots::skills::SKILL_FILENAME).is_file()
+            {
+                continue;
+            }
+            let text =
+                read_bounded_utf8(&real.join(bots::skills::SKILL_FILENAME)).unwrap_or_default();
+            let (fm_name, fm_desc) = parse_skill_frontmatter(&text);
+            let name = fm_name.unwrap_or_else(|| entry_name.clone());
+            let variants = groups.entry(name.to_lowercase()).or_default();
+            let index = match variants.iter().position(|v| v.reals.contains(&real)) {
+                Some(i) => Some(i),
+                // A copy with the very same SKILL.md (a tool that copies a skill into each CLI).
+                None => {
+                    let mine = skill_text(&real);
+                    texts.insert(real.clone(), mine.clone());
+                    variants.iter().position(|v| {
+                        mine.is_some()
+                            && texts
+                                .entry(v.real.clone())
+                                .or_insert_with(|| skill_text(&v.real))
+                                .as_ref()
+                                == mine.as_ref()
+                    })
+                }
+            };
+            match index {
+                Some(i) => {
+                    if !variants[i].reals.contains(&real) {
+                        variants[i].reals.push(real);
+                    }
+                    for label in labels {
+                        if !variants[i].hosts.contains(label) {
+                            variants[i].hosts.push(label.clone());
+                        }
+                    }
+                }
+                None => variants.push(SkillVariant {
+                    reals: vec![real.clone()],
+                    real,
+                    entry_name,
+                    name,
+                    description: fm_desc.unwrap_or_default(),
+                    hosts: labels.clone(),
+                }),
+            }
+        }
+    }
+    let mut used_ids: HashSet<String> = library.skills.iter().map(|s| s.id.clone()).collect();
+    let mut found = Vec::new();
+    for (name_key, mut variants) in groups {
+        // Brought in already, from any of its folders or by its name.
+        if library
+            .skills
+            .iter()
+            .any(|s| s.name.to_lowercase() == name_key)
+            || variants
+                .iter()
+                .any(|v| v.reals.iter().any(|r| library_dirs.contains(r)))
+        {
+            continue;
+        }
+        variants.sort_by_key(|v| std::cmp::Reverse(v.hosts.len()));
+        let primary = variants.remove(0);
+        let others: Vec<String> = variants.into_iter().flat_map(|v| v.hosts).collect();
+        let (Some(parent), Some(folder)) = (primary.real.parent(), primary.real.file_name()) else {
+            continue;
+        };
+        let root = bots::skills::clean_root_string(&bots::picker::strip_verbatim_prefix(
+            &parent.display().to_string(),
+        ));
+        let folder = folder.to_string_lossy();
+        let suggested_id = next_free_id(
+            &slug_id(&primary.entry_name).unwrap_or_else(|| "skill".to_owned()),
+            &used_ids,
+        );
+        used_ids.insert(suggested_id.clone());
+        found.push(json!({
+            "suggested_id": suggested_id,
+            "name": primary.name,
+            "description": primary.description,
+            "root": root,
+            "path": format!("{folder}/{}", bots::skills::SKILL_FILENAME),
+            "hosts": primary.hosts,
+            "others": others,
+        }));
+    }
+    found
 }
 
 pub(crate) fn import_host_mcps(

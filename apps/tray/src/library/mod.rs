@@ -580,13 +580,16 @@ pub(crate) fn snapshot(root: &Path, home: &Path) -> Result<Value, String> {
         configured.insert(mcp.id.clone(), Value::Array(names));
         masked_keys.insert(mcp.id.clone(), Value::Object(masked_map));
     }
-    let native_names = scan::native_mcp_names(home, root);
+    let hosts = crate::hosts::read_default_host_mcps(home, root);
+    let native_names = scan::native_mcp_names(&hosts);
+    let found = scan::discover(home, &hosts, &library);
     Ok(json!({
         "library": library,
         "skill_statuses": skill_statuses,
         "configured_secret_keys": configured,
         "masked_keys": masked_keys,
         "native_mcp_names": native_names,
+        "found": found,
         "proposals": proposals,
     }))
 }

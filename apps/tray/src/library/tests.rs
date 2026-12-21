@@ -90,7 +90,7 @@ fn scan_skill_folder_returns_relative_paths_and_frontmatter() {
 }
 
 #[test]
-fn scan_and_import_host_mcps_isolates_secrets_and_skips_remote() {
+fn discover_and_import_host_mcps_isolates_secrets_and_skips_remote() {
     let tmp = tempfile::tempdir().unwrap();
     let base = fs::canonicalize(tmp.path()).unwrap();
     let home = base.join("home");
@@ -146,27 +146,32 @@ fn scan_and_import_host_mcps_isolates_secrets_and_skips_remote() {
         mcps: vec![],
         bot_mcps: BTreeMap::new(),
     };
-    let scanned = scan::scan_host_mcps(&home, &data, &empty);
-    let scanned_str = scanned.to_string();
+    let hosts = crate::hosts::read_default_host_mcps(&home, &data);
+    let found = scan::discover(&home, &hosts, &empty);
     assert!(
-        !scanned_str.contains("sk-super-secret-value-9999"),
-        "raw secret must never appear in scan response"
+        !found.to_string().contains("sk-super-secret-value-9999"),
+        "raw secret must never appear in discovery"
     );
-    let hosts = scanned["hosts"].as_array().unwrap();
-    let claude = hosts.iter().find(|h| h["host_id"] == "claude").unwrap();
-    let importable = claude["importable"].as_array().unwrap();
-    assert_eq!(importable.len(), 1);
-    assert_eq!(importable[0]["raw_name"], "chatcut");
-    assert_eq!(importable[0]["secret_env_keys"], json!(["CHATCUT_API_KEY"]));
+    let mcps = found["mcps"].as_array().unwrap();
+    let chatcut = mcps.iter().find(|m| m["name"] == "chatcut").unwrap();
+    assert_eq!(chatcut["source_host"], "claude");
+    assert_eq!(chatcut["secret_env_keys"], json!(["CHATCUT_API_KEY"]));
     assert_eq!(
-        importable[0]["masked_secrets"]["CHATCUT_API_KEY"],
+        chatcut["masked_secrets"]["CHATCUT_API_KEY"],
         json!("sk-s…9999")
     );
-    let skipped = claude["skipped"].as_array().unwrap();
-    assert_eq!(skipped.len(), 1);
-    assert_eq!(skipped[0]["raw_name"], "remote_docs");
+    assert!(
+        !mcps
+            .iter()
+            .any(|m| m["name"] == "agentnave" || m["name"] == "self_py")
+    );
+    let hermes = mcps.iter().find(|m| m["name"] == "hermes_tool").unwrap();
+    assert_eq!(hermes["args"], json!(["--run"]));
+    let unsupported = found["unsupported_mcps"].as_array().unwrap();
+    assert_eq!(unsupported.len(), 1, "{unsupported:?}");
+    assert_eq!(unsupported[0]["name"], "remote_docs");
 
-    let names = scan::native_mcp_names(&home, &data);
+    let names = scan::native_mcp_names(&hosts);
     assert!(names.contains(&"chatcut".to_owned()));
     assert!(names.contains(&"sqlite_local".to_owned()));
     assert!(names.contains(&"z_tool".to_owned()));
@@ -561,4 +566,182 @@ fn self_invocation_and_id_rules_match_across_platforms() {
     assert!(!valid_id("_leading"));
     assert!(!valid_id("-leading"));
     assert!(valid_id("chatcut-1_a"));
+}
+
+#[test]
+fn discovery_lists_each_mcp_once_across_clis() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let home = base.join("home");
+    let data = base.join("data");
+    fs::create_dir_all(home.join(".codex")).unwrap();
+    fs::create_dir_all(home.join(".grok")).unwrap();
+    fs::create_dir_all(home.join(".pi/agent")).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    let full = "/Users/x/.local/bin/codegraph";
+    // Claude spells the program by its full path, Codex by its name on PATH: one server.
+    fs::write(
+        home.join(".claude.json"),
+        json!({"mcpServers": {
+            "codegraph": {"command": full, "args": ["serve", "--mcp"]},
+            "Tavily": {"command": "npx", "args": ["-y", "tavily-mcp"]}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        home.join(".codex/config.toml"),
+        "[mcp_servers.codegraph]\ncommand = \"codegraph\"\nargs = [\"serve\", \"--mcp\"]\n\
+         [mcp_servers.node_repl]\ncommand = \"/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl\"\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".grok/config.toml"),
+        "[mcp_servers.codegraph]\ncommand = \"codegraph\"\nargs = [\"serve\", \"--mcp\"]\n",
+    )
+    .unwrap();
+    // Another server by a name the others use (case aside), started differently.
+    fs::write(
+        home.join(".pi/agent/mcp.json"),
+        json!({"mcpServers": {"tavily": {"command": "uvx", "args": ["tavily-other"]}}}).to_string(),
+    )
+    .unwrap();
+    let empty = LibraryFile {
+        version: 1,
+        skills: vec![],
+        mcps: vec![],
+        bot_mcps: BTreeMap::new(),
+    };
+    let hosts = crate::hosts::read_default_host_mcps(&home, &data);
+    let found = scan::discover(&home, &hosts, &empty);
+    let mcps = found["mcps"].as_array().unwrap();
+    assert_eq!(mcps.len(), 2, "{mcps:?}");
+    let codegraph = mcps.iter().find(|m| m["name"] == "codegraph").unwrap();
+    assert_eq!(codegraph["command"], full);
+    assert_eq!(codegraph["source_host"], "claude");
+    assert_eq!(codegraph["suggested_id"], "codegraph");
+    assert_eq!(codegraph["hosts"].as_array().unwrap().len(), 3);
+    assert_eq!(codegraph["others"], json!([]));
+    let tavily = mcps
+        .iter()
+        .find(|m| m["name"].as_str().unwrap().eq_ignore_ascii_case("tavily"))
+        .unwrap();
+    assert_eq!(tavily["others"].as_array().unwrap().len(), 1);
+
+    // Once in the library, however it was spelled there, it is no longer offered.
+    let with = LibraryFile {
+        version: 1,
+        skills: vec![],
+        mcps: vec![LibraryMcp {
+            id: "graph".into(),
+            name: "Graph".into(),
+            description: String::new(),
+            command: "codegraph".into(),
+            args: vec!["serve".into(), "--mcp".into()],
+            env: BTreeMap::new(),
+            secret_env_keys: vec![],
+            cwd: None,
+            source_host: None,
+        }],
+        bot_mcps: BTreeMap::new(),
+    };
+    let found = scan::discover(&home, &hosts, &with);
+    assert!(
+        !found["mcps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "codegraph")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_lists_each_skill_once_across_clis() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let home = base.join("home");
+    let data = base.join("data");
+    let vault = base.join("vault/skills");
+    let write_skill = |dir: &Path, name: &str, body: &str| {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {body}\n---\n{body}\n"),
+        )
+        .unwrap();
+    };
+    write_skill(&vault.join("notes"), "notes", "Vault notes");
+    for cli in [
+        ".claude/skills",
+        ".codex/skills",
+        ".grok/skills",
+        ".pi/agent/skills",
+    ] {
+        fs::create_dir_all(home.join(cli)).unwrap();
+    }
+    fs::create_dir_all(&data).unwrap();
+    // One folder linked into two CLIs, and a copy with the very same SKILL.md in a third.
+    symlink(vault.join("notes"), home.join(".claude/skills/notes")).unwrap();
+    symlink(vault.join("notes"), home.join(".codex/skills/notes")).unwrap();
+    write_skill(&home.join(".grok/skills/notes"), "notes", "Vault notes");
+    // Another skill by that name, with other text.
+    write_skill(
+        &home.join(".pi/agent/skills/notes"),
+        "notes",
+        "Something else",
+    );
+    // AgentNave's own and hidden folders are never offered.
+    write_skill(
+        &home.join(".claude/skills/agentnave-manager"),
+        "agentnave-manager",
+        "x",
+    );
+    fs::write(
+        home.join(".claude/skills/agentnave-manager/.agentnave-app"),
+        "",
+    )
+    .unwrap();
+    write_skill(&home.join(".codex/skills/.system/inner"), "inner", "x");
+
+    let empty = LibraryFile {
+        version: 1,
+        skills: vec![],
+        mcps: vec![],
+        bot_mcps: BTreeMap::new(),
+    };
+    let hosts = crate::hosts::read_default_host_mcps(&home, &data);
+    let found = scan::discover(&home, &hosts, &empty);
+    let skills = found["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), 1, "{skills:?}");
+    let notes = &skills[0];
+    assert_eq!(notes["root"], vault.display().to_string());
+    assert_eq!(notes["path"], "notes/SKILL.md");
+    assert_eq!(notes["hosts"].as_array().unwrap().len(), 3);
+    assert_eq!(notes["others"].as_array().unwrap().len(), 1);
+    let entry = LibrarySkill {
+        id: notes["suggested_id"].as_str().unwrap().into(),
+        name: "notes".into(),
+        description: String::new(),
+        root: notes["root"].as_str().unwrap().into(),
+        path: notes["path"].as_str().unwrap().into(),
+    };
+    assert!(
+        bots::skills::inspect_skill(&BotSkillRef {
+            root: entry.root.clone(),
+            path: entry.path.clone()
+        })
+        .ok
+    );
+
+    // Brought in, it is no longer offered.
+    let with = LibraryFile {
+        version: 1,
+        skills: vec![entry],
+        mcps: vec![],
+        bot_mcps: BTreeMap::new(),
+    };
+    let found = scan::discover(&home, &hosts, &with);
+    assert_eq!(found["skills"], json!([]));
 }

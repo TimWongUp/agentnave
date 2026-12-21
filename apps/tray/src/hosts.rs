@@ -821,10 +821,12 @@ pub(crate) struct DefaultHostServers {
     pub host_id: String,
     pub label: String,
     pub servers: Vec<(String, Value)>,
+    /// The CLI's user-wide skills folder; it may not exist.
+    pub skills: PathBuf,
 }
 
-/// Read-only scan of all MCP servers configured in the user's default CLI configs.
-/// Never spawns CLI processes or writes any file.
+/// Read-only scan of the MCP servers and skills folder of each default CLI config, installed or
+/// not. Never spawns CLI processes or writes any file.
 pub(crate) fn read_default_host_mcps(home: &Path, data_root: &Path) -> Vec<DefaultHostServers> {
     let env = if dirs::home_dir().as_deref() == Some(home) {
         std::env::vars().collect()
@@ -863,22 +865,22 @@ pub(crate) fn read_default_host_mcps(home: &Path, data_root: &Path) -> Vec<Defau
         if !IDS.contains(&host.id) {
             continue;
         }
-        if safe_path(&host.config, home).is_err() {
-            continue;
-        }
-        let Ok(raw) = fs::read_to_string(&host.config) else {
-            continue;
-        };
-        let Ok(servers) = Document::list_all_servers(&raw, host.format, host.key) else {
-            continue;
-        };
-        if !servers.is_empty() {
-            out.push(DefaultHostServers {
-                host_id: host.id.to_owned(),
-                label: host.label.to_owned(),
-                servers,
-            });
-        }
+        let servers = safe_path(&host.config, home)
+            .ok()
+            .and_then(|()| fs::read_to_string(&host.config).ok())
+            .and_then(|raw| Document::list_all_servers(&raw, host.format, host.key).ok())
+            .unwrap_or_default();
+        let skills = host
+            .skill
+            .as_ref()
+            .and_then(|skill| skill.parent())
+            .map_or_else(|| host.root.path.join("skills"), Path::to_path_buf);
+        out.push(DefaultHostServers {
+            host_id: host.id.to_owned(),
+            label: host.label.to_owned(),
+            servers,
+            skills,
+        });
     }
     out
 }
