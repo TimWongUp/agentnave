@@ -528,7 +528,7 @@ test("preview refusal on skill library folder scan surfaces the server error", a
   assert.equal(page.$(".bot-toast").textContent, "预览版只读");
 });
 
-test("specialists library 3-tabs: proposals approve/reject, found-in-CLIs add, test connection, and bot MCP binding", async () => {
+test("specialists library 3-tabs: proposals approve/reject, test connection, and bot MCP binding", async () => {
   let libState = {
     library: {
       version: 1,
@@ -543,18 +543,6 @@ test("specialists library 3-tabs: proposals approve/reject, found-in-CLIs add, t
     configured_secret_keys: { chatcut: ["CHATCUT_API_KEY"] },
     masked_keys: { chatcut: { CHATCUT_API_KEY: "sk-s…9999" } },
     native_mcp_names: ["chatcut"],
-    found: {
-      skills: [{
-        suggested_id: "notes", name: "notes", description: "Vault 笔记", root: "/vault/skills", path: "notes/SKILL.md",
-        hosts: ["Claude", "Codex"], others: [],
-      }],
-      mcps: [{
-        name: "sqlite", raw_name: "sqlite", source_host: "codex", suggested_id: "sqlite", command: "/bin/uvx",
-        args: ["mcp-server-sqlite"], env: {}, secret_env_keys: [], masked_secrets: {},
-        hosts: ["Claude", "Codex", "Grok CLI"], others: ["Pi"],
-      }],
-      unsupported_mcps: [{ name: "remote", reason: "首版仅支持本机 stdio MCP", hosts: ["Claude"] }],
-    },
     proposals: [{
       id: "prop-1", created_at: "2026-12-20T00:00:00Z", source_host: "claude",
       summary: "给老王加上 ChatCut", skills: [], mcps: [],
@@ -566,8 +554,6 @@ test("specialists library 3-tabs: proposals approve/reject, found-in-CLIs add, t
     "/app/bots/library/proposals/confirm": () => { libState = { ...libState, proposals: [] }; return { ok: true }; },
     "/app/bots/library/proposals/reject": () => { libState = { ...libState, proposals: [] }; return { ok: true }; },
     "/app/bots/library/bot-mcps": () => ({ ok: true }),
-    "/app/bots/library/skills/save": () => ({ ok: true }),
-    "/app/bots/library/mcps/import": () => ({ ok: true, imported: ["sqlite"] }),
     "/app/bots/library/mcps/test": () => ({ ok: true, tool_count: 12, tools: ["cut"], warning: null, error: null }),
   });
 
@@ -585,7 +571,7 @@ test("specialists library 3-tabs: proposals approve/reject, found-in-CLIs add, t
   await page.click(".bot-dialog-ok");
   assert.deepEqual(bodies(page, "/app/bots/library/bot-mcps"), [{ bot_id: "coder", mcp_ids: ["chatcut"] }]);
 
-  // Switch to MCP tab: masked key & native hint shown, test connection & CLI import work.
+  // Switch to MCP tab: masked key & native hint shown, test connection works.
   await page.click('[data-library-tab="mcps"]');
   assert.match(page.$('.bot-lib-mcp-row[data-lib-mcp="chatcut"]').textContent, /默认账号已自带/);
   assert.match(page.$('.bot-lib-mcp-row[data-lib-mcp="chatcut"]').textContent, /sk-s…9999/);
@@ -593,22 +579,6 @@ test("specialists library 3-tabs: proposals approve/reject, found-in-CLIs add, t
   assert.deepEqual(bodies(page, "/app/bots/library/mcps/test"), [{ id: "chatcut" }]);
   assert.match(page.$('.bot-lib-mcp-row[data-lib-mcp="chatcut"]').textContent, /已连接 · 12 个工具/);
 
-  // What the CLIs have is listed without a scan, once across CLIs, and added in one click.
-  const foundMcp = page.$('.bot-lib-found-row[data-found-mcp="sqlite"]');
-  assert.match(foundMcp.textContent, /Claude.*Codex.*Grok CLI/);
-  assert.match(foundMcp.textContent, /Pi 里的同名 MCP 配置不同/);
-  assert.match(page.$(".bot-lib-unsupported").textContent, /remote（首版仅支持本机 stdio MCP）/);
-  await page.click('.bot-lib-found-row[data-found-mcp="sqlite"] .bot-lib-found-add');
-  assert.deepEqual(bodies(page, "/app/bots/library/mcps/import"), [{
-    items: [{ source_host: "codex", raw_name: "sqlite", id: "sqlite", name: "sqlite" }],
-  }]);
-
-  await page.click('[data-library-tab="skills"]');
-  assert.match(page.$('.bot-lib-found-row[data-found-skill="notes"]').textContent, /Claude.*Codex/);
-  await page.click('.bot-lib-found-row[data-found-skill="notes"] .bot-lib-found-add');
-  assert.deepEqual(bodies(page, "/app/bots/library/skills/save"), [{
-    skills: [{ id: "notes", name: "notes", description: "Vault 笔记", root: "/vault/skills", path: "notes/SKILL.md" }],
-  }]);
 });
 
 test("switching tab during async MCP test does not overwrite active tab, and failed bot-mcps still reloads saved bot", async () => {

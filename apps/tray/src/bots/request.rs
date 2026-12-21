@@ -61,6 +61,8 @@ pub(crate) fn request(
         .map(Path::to_path_buf)
         .unwrap_or_default();
     let picker = AppSkillPicker { app };
+    // The specialists and library pages: the agents' list of what the CLIs have follows them.
+    crate::library::inventory::nudge();
     let ctx = RequestContext {
         root: reader.root(),
         home,
@@ -139,11 +141,6 @@ pub(crate) fn request_with(
         ("POST", "/app/bots/library/mcps/test") => {
             response::post(method, action, body, |payload| {
                 post_library_mcp_test(ctx, &payload)
-            })
-        }
-        ("POST", "/app/bots/library/mcps/import") => {
-            response::post(method, action, body, |payload| {
-                post_library_mcp_import(ctx, &payload)
             })
         }
         ("POST", "/app/bots/library/skills/save") => {
@@ -330,13 +327,6 @@ fn post_library_bot_mcps(ctx: &RequestContext<'_>, payload: &Value) -> Response 
     match crate::library::save_library(ctx.root, &library) {
         Ok(()) => Response::json(&json!({"ok": true, "library": library})),
         Err(error) => Response::error(409, &error),
-    }
-}
-
-fn post_library_mcp_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    match crate::library::scan::import_host_mcps(&ctx.home, ctx.root, payload) {
-        Ok(value) => Response::json(&value),
-        Err((status, msg)) => Response::error(status, &msg),
     }
 }
 

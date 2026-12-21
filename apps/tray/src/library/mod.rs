@@ -1,5 +1,6 @@
 //! Specialist Skill and local stdio MCP library (ADR-0162).
 
+pub(crate) mod inventory;
 pub(crate) mod proposals;
 pub(crate) mod scan;
 pub(crate) mod test_mcp;
@@ -133,22 +134,6 @@ pub(crate) fn slug_id(raw: &str) -> Option<String> {
     let bounded: String = trimmed.chars().take(ID_MAX).collect();
     let bounded = bounded.trim_end_matches(['-', '_']).to_owned();
     valid_id(&bounded).then_some(bounded)
-}
-
-pub(crate) fn is_secret_env_key(key: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
-    [
-        "KEY",
-        "TOKEN",
-        "SECRET",
-        "PASSWORD",
-        "PASS",
-        "AUTH",
-        "COOKIE",
-        "CREDENTIAL",
-    ]
-    .iter()
-    .any(|needle| upper.contains(needle))
 }
 
 pub(crate) fn valid_env_key(value: &str) -> bool {
@@ -582,14 +567,12 @@ pub(crate) fn snapshot(root: &Path, home: &Path) -> Result<Value, String> {
     }
     let hosts = crate::hosts::read_default_host_mcps(home, root);
     let native_names = scan::native_mcp_names(&hosts);
-    let found = scan::discover(home, &hosts, &library);
     Ok(json!({
         "library": library,
         "skill_statuses": skill_statuses,
         "configured_secret_keys": configured,
         "masked_keys": masked_keys,
         "native_mcp_names": native_names,
-        "found": found,
         "proposals": proposals,
     }))
 }

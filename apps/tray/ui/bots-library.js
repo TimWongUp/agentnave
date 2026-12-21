@@ -275,39 +275,6 @@
     });
   }
 
-  // What the CLIs already have, listed on every read (no scan step) and each item once however many
-  // CLIs have it; one click brings an item in (after magpie's "In your agents", MIT).
-  function renderFound(kind, items, extra, bringIn, hooks) {
-    if (!items.length && !extra) return null;
-    const rows = items.map((item) =>
-      h("article.bot-row.bot-lib-found-row", { [`data-found-${kind}`]: item.suggested_id },
-        h("div.bot-row-main", {},
-          h("div.bot-name-row", {},
-            h("b.bot-name", {}, item.name),
-            ...(item.hosts || []).map((host) => h("span.badge.badge-muted", {}, host))),
-          item.detail,
-          item.others?.length > 0 && h("p.bot-meta", {}, h("span.is-warn", {}, L(
-            `${item.others.join("、")} 里的同名${kind === "skill" ? "技能内容" : " MCP 配置"}不同，未合并`,
-            `Differs in ${item.others.join(", ")}; not merged`,
-          )))),
-        h("div.bot-row-actions", {},
-          btn(L("收录", "Add"), () => hooks.write(async () => {
-            await bringIn([item]);
-            await hooks.reload();
-            hooks.say(L(`已收录 ${item.name}`, `Added ${item.name}`));
-          }), {}, ".ghost.bot-lib-found-add"))));
-    return h("section.bot-lib-found", {},
-      h("div.bot-lib-found-head", {},
-        h("strong", {}, L(`在你的 CLI 里发现 ${items.length} 项`, `Found in your CLIs: ${items.length}`)),
-        items.length > 1 && btn(L("全部收录", "Add all"), () => hooks.write(async () => {
-          await bringIn(items);
-          await hooks.reload();
-          hooks.say(L(`已收录 ${items.length} 项`, `Added ${items.length}`));
-        }), {}, ".bot-lib-found-all")),
-      items.length > 0 && h("div.s-card.bot-list", {}, ...rows),
-      extra);
-  }
-
   function renderSkillsTab(container, libState, bots, hooks) {
     const skills = libState?.library?.skills || [];
     const statusMap = new Map((libState?.skill_statuses || []).map((s) => [s.id, s]));
@@ -321,28 +288,13 @@
     const bar = h("div.bot-lib-bar", {},
       btn(L("从其他文件夹添加", "Add from folder"), () => openScanSkillsFlow(hooks), {}, ".bot-lib-scan-skills"),
       btn(L("手动添加", "Add manually"), () => openSkillModal(null, libState, hooks), {}, ".bot-lib-add-skill"));
-    const foundSkills = (libState?.found?.skills || []).map((item) => ({
-      ...item,
-      detail: item.description && h("p.bot-desc", { title: item.description }, item.description),
-    }));
-    const found = renderFound("skill", foundSkills, null, (items) =>
-      AN.post("/app/bots/library/skills/save", {
-        skills: items.map((item) => ({
-          id: item.suggested_id,
-          name: item.name,
-          description: item.description || "",
-          root: item.root,
-          path: item.path,
-        })),
-      }), hooks);
-
     const list = h("div.s-card.bot-list");
     if (!skills.length) {
       list.replaceChildren(
         h("div.bot-empty", {},
           h("span.s-muted", {}, L(
-            "技能库还是空的。收录下方 CLI 里已有的技能，随后在员工卡片直接按名称勾选。",
-            "No skills in library yet. Add the ones your CLIs already have below, then check them per specialist.",
+            "技能库还是空的。让 agent 从本机 CLI 已有的技能里挑合适的提议进来，或从文件夹添加。",
+            "No skills in library yet. Ask an agent to propose fitting ones your CLIs already have, or add from a folder.",
           ))));
     } else {
       list.replaceChildren(
@@ -371,7 +323,7 @@
         }),
       );
     }
-    container.replaceChildren(...[bar, list, found].filter(Boolean));
+    container.replaceChildren(bar, list);
   }
 
   // ---------------------------------------------------------------- MCP Library tab
@@ -489,39 +441,13 @@
 
     const bar = h("div.bot-lib-bar", {},
       btn(L("新增 MCP", "Add MCP"), () => openMcpModal(null, libState, hooks), {}, ".bot-lib-add-mcp"));
-    const foundMcps = (libState?.found?.mcps || []).map((item) => {
-      const cmd = [item.command, ...(item.args || [])].join(" ");
-      const secrets = (item.secret_env_keys || []).map((k) => `${k} (${item.masked_secrets?.[k] || "••••"})`);
-      return {
-        ...item,
-        detail: h("p.bot-meta", {},
-          h("code", { title: cmd }, cmd),
-          secrets.length > 0 && h("span.bot-sep", {}, "·"),
-          secrets.length > 0 && h("span", {}, L(`密钥一并收录：${secrets.join("、")}`, `Keys come along: ${secrets.join(", ")}`))),
-      };
-    });
-    const unsupported = libState?.found?.unsupported_mcps || [];
-    const unsupportedNote = unsupported.length > 0 && h("p.s-muted.bot-lib-unsupported", {}, L(
-      `暂不支持：${unsupported.map((u) => `${u.name}（${u.reason}）`).join("、")}`,
-      `Not supported: ${unsupported.map((u) => `${u.name} (${u.reason})`).join(", ")}`,
-    ));
-    const found = renderFound("mcp", foundMcps, unsupportedNote || null, (items) =>
-      AN.post("/app/bots/library/mcps/import", {
-        items: items.map((item) => ({
-          source_host: item.source_host,
-          raw_name: item.raw_name,
-          id: item.suggested_id,
-          name: item.name,
-        })),
-      }), hooks);
-
     const list = h("div.s-card.bot-list");
     if (!mcps.length) {
       list.replaceChildren(
         h("div.bot-empty", {},
           h("span.s-muted", {}, L(
-            "MCP 库还是空的。收录下方 CLI 里已有的本机 stdio MCP，或手动新增。",
-            "No MCP servers yet. Add the local stdio MCPs your CLIs already have below, or add one manually.",
+            "MCP 库还是空的。让 agent 从本机 CLI 已有的 MCP 里挑合适的提议进来，或手动新增。",
+            "No MCP servers yet. Ask an agent to propose fitting ones your CLIs already have, or add one manually.",
           ))));
     } else {
       list.replaceChildren(
@@ -587,7 +513,7 @@
         }),
       );
     }
-    container.replaceChildren(...[bar, list, found].filter(Boolean));
+    container.replaceChildren(bar, list);
   }
 
   AN.botsLibrary = {

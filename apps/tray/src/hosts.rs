@@ -819,10 +819,11 @@ pub(super) fn backup_bytes(
 
 pub(crate) struct DefaultHostServers {
     pub host_id: String,
-    pub label: String,
     pub servers: Vec<(String, Value)>,
     /// The CLI's user-wide skills folder; it may not exist.
     pub skills: PathBuf,
+    /// The config file the servers are read from; it may not exist.
+    pub config: PathBuf,
 }
 
 /// Read-only scan of the MCP servers and skills folder of each default CLI config, installed or
@@ -842,13 +843,54 @@ pub(crate) fn read_default_host_mcps(home: &Path, data_root: &Path) -> Vec<Defau
         search: Vec::new(),
         applications: Vec::new(),
     };
-    let loaded = roots::load(&context);
+    let settings = roots::load(&context).unwrap_or_else(|_| json!({}));
+    scan_places(context, settings, None, None)
+}
+
+impl Hosts {
+    /// The same scan of the CLIs as these rows see them (the login shell's roots and the folders
+    /// the user chose), or of one CLI run from an account folder: the variable that CLI reads its
+    /// folder from (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`), or `HOME` for Antigravity.
+    pub(crate) fn places(&self, account: Option<(&str, &Path)>) -> Vec<DefaultHostServers> {
+        let mut context = Context {
+            home: self.context.home.clone(),
+            app: self.context.app.clone(),
+            data: self.context.data.clone(),
+            project: PathBuf::new(),
+            env: self.context.env.clone(),
+            search: Vec::new(),
+            applications: Vec::new(),
+        };
+        let mut settings = self.settings.clone();
+        if let Some((provider, dir)) = account {
+            // An account's folder is the CLI's root whatever the user chose for the default one.
+            settings = json!({});
+            let dir = dir.display().to_string();
+            match provider {
+                "claude" => drop(context.env.insert("CLAUDE_CONFIG_DIR".into(), dir)),
+                "codex" => drop(context.env.insert("CODEX_HOME".into(), dir)),
+                "antigravity" => context.home = PathBuf::from(dir),
+                _ => return Vec::new(),
+            }
+        }
+        scan_places(context, settings, self.shell.clone(), account)
+    }
+}
+
+fn scan_places(
+    context: Context,
+    settings: Value,
+    shell: Option<Shell>,
+    account: Option<(&str, &Path)>,
+) -> Vec<DefaultHostServers> {
+    let home = context.home.clone();
+    let home = home.as_path();
     let hosts = Hosts {
         uninstalling: false,
         context,
-        settings: loaded.unwrap_or_else(|_| json!({})),
+        settings,
         settings_error: None,
-        shell: None,
+        shell,
         tools: Arc::default(),
         actions: HashMap::new(),
         failures: HashMap::new(),
@@ -862,7 +904,7 @@ pub(crate) fn read_default_host_mcps(home: &Path, data_root: &Path) -> Vec<Defau
     };
     let mut out = Vec::new();
     for host in hosts.registry() {
-        if !IDS.contains(&host.id) {
+        if !IDS.contains(&host.id) || account.is_some_and(|(provider, _)| provider != host.id) {
             continue;
         }
         let servers = safe_path(&host.config, home)
@@ -877,9 +919,9 @@ pub(crate) fn read_default_host_mcps(home: &Path, data_root: &Path) -> Vec<Defau
             .map_or_else(|| host.root.path.join("skills"), Path::to_path_buf);
         out.push(DefaultHostServers {
             host_id: host.id.to_owned(),
-            label: host.label.to_owned(),
             servers,
             skills,
+            config: host.config.clone(),
         });
     }
     out

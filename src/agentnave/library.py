@@ -13,7 +13,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -30,6 +30,8 @@ from agentnave.models import BotMcpBridgeSpec
 
 LIBRARY_FILE = "library.json"
 LIBRARY_KEYS_FILE = "library-keys.json"
+# The App's list of what the CLIs already have, for agents; only ever read here.
+LIBRARY_INVENTORY_FILE = "library-inventory.json"
 PROPOSALS_DIR = "library-proposals"
 MAX_PENDING_PROPOSALS = 32
 _RESERVED_MCP_IDS = {"agentnave", "agentnave-lib", "agn"}
@@ -512,6 +514,19 @@ def list_pending_proposals(data_dir: Path | str) -> list[LibraryProposal]:
     return sorted(result, key=lambda item: item.created_at)
 
 
+def load_library_inventory(data_dir: Path | str) -> dict[str, Any] | None:
+    """The App's list of the skills and MCP servers the CLIs have, None before it first wrote it."""
+    try:
+        raw = _SafeJSON.read(_root(data_dir) / LIBRARY_INVENTORY_FILE, LIBRARY_INVENTORY_FILE)
+    except FileNotFoundError:
+        return None
+    except LibraryConfigError as exc:
+        return {"error": str(exc)}
+    if not isinstance(raw, dict) or cast(dict[str, Any], raw).get("version") != 1:
+        return {"error": f"Unsupported {LIBRARY_INVENTORY_FILE}"}
+    return cast(dict[str, Any], raw)
+
+
 def library_snapshot_for_agent(data_dir: Path | str) -> dict[str, Any]:
     library, _ = load_library(data_dir)
     keys = load_library_keys(data_dir)
@@ -533,6 +548,7 @@ def library_snapshot_for_agent(data_dir: Path | str) -> dict[str, Any]:
             {"id": item.id, "created_at": item.created_at, "summary": item.summary}
             for item in list_pending_proposals(data_dir)
         ],
+        "inventory": load_library_inventory(data_dir),
     }
 
 

@@ -1,0 +1,497 @@
+//! The machine's list of the skills and MCP servers the CLIs have, and where each specialist's
+//! CLI keeps its own, for agents to read through `specialist_library list` (ADR-0162). Only a
+//! list: which version a specialist should get, and whether it goes into the library or into a
+//! CLI's own settings, is the agent's call after reading the files themselves. No command,
+//! argument, URL, header or value of a server is written, only its environment variable names.
+
+use super::{RESERVED_MCP_IDS, command_self_invokes, valid_env_key};
+use crate::bots;
+use crate::data::Reader;
+use crate::hosts::DefaultHostServers;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+pub(crate) const FILE: &str = "library-inventory.json";
+const REFRESH: Duration = Duration::from_secs(30 * 60);
+/// A page opened again soon after does not scan again.
+const MIN_GAP: Duration = Duration::from_secs(60);
+/// Before the host rows are probed, the first list waits this long between tries.
+const NOT_READY: Duration = Duration::from_secs(15);
+const MAX_SKILLS_PER_FOLDER: usize = 512;
+const MAX_DESCRIPTION_CHARS: usize = 160;
+/// A folder past these is told apart by its location instead of its contents.
+const MAX_FINGERPRINT_FILES: usize = 2000;
+const MAX_FINGERPRINT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_FINGERPRINT_DEPTH: usize = 8;
+
+/// One CLI as one of its accounts runs it.
+pub(crate) struct Place {
+    pub provider: String,
+    /// None for the CLI's default account.
+    pub account: Option<String>,
+    pub found: DefaultHostServers,
+}
+
+impl Place {
+    fn label(&self) -> String {
+        match &self.account {
+            Some(account) => format!("{}@{account}", self.provider),
+            None => self.provider.clone(),
+        }
+    }
+}
+
+/// One specialist seat: its CLI and account (None: the default one).
+pub(crate) struct Seat {
+    pub provider: String,
+    pub account: Option<String>,
+}
+
+pub(crate) struct Specialist {
+    pub id: String,
+    pub name: String,
+    /// Its own seat first, then its fallbacks.
+    pub seats: Vec<Seat>,
+}
+
+static NUDGE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Asks the background list to refresh soon (a settings page was opened or saved).
+pub(crate) fn nudge() {
+    let (wanted, signal) = &NUDGE;
+    *wanted.lock().unwrap_or_else(|p| p.into_inner()) = true;
+    signal.notify_one();
+}
+
+/// Keeps the list current: once the host rows are probed, then every half hour or when nudged.
+pub(crate) fn start(reader: Arc<Reader>) {
+    std::thread::spawn(move || {
+        let mut last: Option<Instant> = None;
+        loop {
+            let due = last.is_none_or(|at| at.elapsed() >= MIN_GAP);
+            if due {
+                match refresh(&reader) {
+                    Some(()) => last = Some(Instant::now()),
+                    None => {
+                        std::thread::sleep(NOT_READY);
+                        continue;
+                    }
+                }
+            }
+            let (wanted, signal) = &NUDGE;
+            let mut guard = wanted.lock().unwrap_or_else(|p| p.into_inner());
+            if !*guard {
+                guard = signal
+                    .wait_timeout(guard, REFRESH)
+                    .unwrap_or_else(|p| p.into_inner())
+                    .0;
+            }
+            // Woken by the timer: due again regardless of the gap.
+            if !*guard {
+                last = None;
+            }
+            *guard = false;
+        }
+    });
+}
+
+/// Writes the list; None while the host rows are not probed yet.
+fn refresh(reader: &Reader) -> Option<()> {
+    let root = reader.root();
+    let home = dirs::home_dir().unwrap_or_default();
+    let mut failures = Vec::new();
+    let accounts = crate::accounts::read(root).unwrap_or_else(|error| {
+        failures.push(format!("accounts: {error}"));
+        Vec::new()
+    });
+    let places = reader.with_hosts(|hosts| {
+        let mut places: Vec<Place> = hosts
+            .places(None)
+            .into_iter()
+            .map(|found| Place {
+                provider: found.host_id.clone(),
+                account: None,
+                found,
+            })
+            .collect();
+        for account in &accounts {
+            for found in hosts.places(Some((&account.provider, &account.dir))) {
+                places.push(Place {
+                    provider: found.host_id.clone(),
+                    account: Some(account.id.clone()),
+                    found,
+                });
+            }
+        }
+        places
+    })?;
+    let specialists = match bots::store::read_bots(root) {
+        Ok(file) => file
+            .bots
+            .iter()
+            .filter_map(|bot| {
+                let mut seats = vec![Seat {
+                    provider: bot.provider?.as_str().to_owned(),
+                    account: bot.account.clone(),
+                }];
+                seats.extend(bot.fallbacks.iter().filter_map(|fallback| {
+                    Some(Seat {
+                        provider: fallback["provider"].as_str()?.to_owned(),
+                        account: fallback["account"].as_str().map(str::to_owned),
+                    })
+                }));
+                Some(Specialist {
+                    id: bot.id.clone(),
+                    name: bot.name.clone().unwrap_or_else(|| bot.id.clone()),
+                    seats,
+                })
+            })
+            .collect(),
+        Err(error) => {
+            failures.push(format!("bots.json: {}", error.message));
+            Vec::new()
+        }
+    };
+    let mut document = build(&home, &places, &specialists);
+    document["failures"] = json!(failures);
+    if let Err(error) = crate::data_files::write_atomic(root, FILE, &document) {
+        eprintln!("无法写入本机技能与 MCP 清单：{error}");
+    }
+    Some(())
+}
+
+/// The list itself, without its failures.
+pub(crate) fn build(home: &Path, places: &[Place], specialists: &[Specialist]) -> Value {
+    let seat = |seat: &Seat| {
+        let found = places
+            .iter()
+            .find(|p| p.provider == seat.provider && p.account == seat.account);
+        json!({
+            "cli": seat.provider,
+            "account": seat.account.as_deref().unwrap_or("default"),
+            "skills_dir": found.map(|p| p.found.skills.display().to_string()),
+            "mcp_config": found.map(|p| p.found.config.display().to_string()),
+        })
+    };
+    let specialists: Vec<Value> = specialists
+        .iter()
+        .map(|s| json!({"id": s.id, "name": s.name, "seats": s.seats.iter().map(seat).collect::<Vec<_>>()}))
+        .collect();
+    json!({
+        "version": 1,
+        "generated_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "specialists": specialists,
+        "skills": skills(home, places),
+        "mcps": mcps(places),
+    })
+}
+
+fn short_hash(hasher: Sha256) -> String {
+    hasher.finalize()[..6]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The skill folder's contents (links followed, hidden entries left out), or its location when
+/// it is too big to read.
+fn fingerprint(real: &Path) -> String {
+    fn walk(
+        dir: &Path,
+        rel: &str,
+        depth: usize,
+        files: &mut Vec<(String, PathBuf)>,
+        bytes: &mut u64,
+    ) -> bool {
+        if depth > MAX_FINGERPRINT_DEPTH {
+            return false;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return false;
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let child = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                if !walk(&path, &child, depth + 1, files, bytes) {
+                    return false;
+                }
+            } else if meta.is_file() {
+                *bytes += meta.len();
+                files.push((child, path));
+                if files.len() > MAX_FINGERPRINT_FILES || *bytes > MAX_FINGERPRINT_BYTES {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    let mut files = Vec::new();
+    let mut bytes = 0;
+    let mut hasher = Sha256::new();
+    if walk(real, "", 0, &mut files, &mut bytes) {
+        for (rel, path) in files {
+            let Ok(content) = fs::read(&path) else {
+                continue;
+            };
+            hasher.update(rel.as_bytes());
+            hasher.update([0]);
+            hasher.update((content.len() as u64).to_le_bytes());
+            hasher.update(&content);
+        }
+        short_hash(hasher)
+    } else {
+        hasher.update(b"location\0");
+        hasher.update(real.display().to_string().as_bytes());
+        format!("at-{}", short_hash(hasher))
+    }
+}
+
+fn skills(home: &Path, places: &[Place]) -> Vec<Value> {
+    // The shared folder Codex and others read, then each CLI's own; one folder linked into
+    // several is read once and named for each.
+    let mut folders: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    let shared = std::iter::once((home.join(".agents/skills"), "~/.agents".to_owned()));
+    for (dir, label) in shared.chain(places.iter().map(|p| (p.found.skills.clone(), p.label()))) {
+        let Ok(real) = fs::canonicalize(&dir) else {
+            continue;
+        };
+        if !real.is_dir() {
+            continue;
+        }
+        match folders.iter_mut().find(|(d, _)| *d == real) {
+            Some((_, labels)) => labels.push(label),
+            None => folders.push((real, vec![label])),
+        }
+    }
+    struct Version {
+        fingerprint: String,
+        description: String,
+        places: Vec<Value>,
+    }
+    let mut names: BTreeMap<String, (String, Vec<Version>)> = BTreeMap::new();
+    let mut prints: BTreeMap<PathBuf, String> = BTreeMap::new();
+    for (dir, labels) in &folders {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries.into_iter().take(MAX_SKILLS_PER_FOLDER) {
+            let entry_name = entry.file_name().to_string_lossy().into_owned();
+            if entry_name.starts_with('.') {
+                continue;
+            }
+            let Ok(real) = fs::canonicalize(entry.path()) else {
+                continue;
+            };
+            // AgentNave's own Skills, which the App installs into every CLI itself.
+            if !real.is_dir()
+                || real.join(".agentnave-app").exists()
+                || !real.join(bots::skills::SKILL_FILENAME).is_file()
+            {
+                continue;
+            }
+            let text = super::scan::read_bounded_utf8(&real.join(bots::skills::SKILL_FILENAME))
+                .unwrap_or_default();
+            let (name, description) = super::scan::parse_skill_frontmatter(&text);
+            let name = name.unwrap_or_else(|| entry_name.clone());
+            let print = prints
+                .entry(real.clone())
+                .or_insert_with(|| fingerprint(&real))
+                .clone();
+            let (_, versions) = names
+                .entry(name.to_lowercase())
+                .or_insert_with(|| (name.clone(), Vec::new()));
+            let index = match versions.iter().position(|v| v.fingerprint == print) {
+                Some(index) => index,
+                None => {
+                    versions.push(Version {
+                        fingerprint: print,
+                        description: description
+                            .unwrap_or_default()
+                            .chars()
+                            .take(MAX_DESCRIPTION_CHARS)
+                            .collect(),
+                        places: Vec::new(),
+                    });
+                    versions.len() - 1
+                }
+            };
+            let path = dir.join(&entry_name).display().to_string();
+            for label in labels {
+                versions[index]
+                    .places
+                    .push(json!({"where": label, "path": path}));
+            }
+        }
+    }
+    names
+        .into_values()
+        .map(|(name, mut versions)| {
+            versions.sort_by_key(|v| std::cmp::Reverse(v.places.len()));
+            json!({
+                "name": name,
+                "versions": versions
+                    .into_iter()
+                    .map(|v| json!({"fingerprint": v.fingerprint, "description": v.description, "places": v.places}))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
+/// The program a command starts, by its file name: `codegraph` on PATH and
+/// `/Users/x/.local/bin/codegraph` are one program, which CLIs spell either way.
+fn program_key(command: &str) -> String {
+    let base = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    let lower = base.to_ascii_lowercase();
+    [".exe", ".cmd", ".bat"]
+        .iter()
+        .find_map(|ext| lower.strip_suffix(ext).map(str::to_owned))
+        .unwrap_or(lower)
+}
+
+/// Servers a CLI's own app puts in its config itself each start (Codex's `node_repl` and
+/// Computer Use): not the user's.
+fn app_owned(host_id: &str, command: &str) -> bool {
+    let lower = command.replace('\\', "/").to_ascii_lowercase();
+    host_id.starts_with("codex")
+        && (lower.contains("/cua_node/")
+            || lower.contains("/openai/codex/runtimes/")
+            || lower.contains("codex computer use.app"))
+}
+
+/// A server's arguments: a list, or Hermes's YAML block that comes with its own `args:` line.
+fn args_of(entry: &Value) -> Vec<String> {
+    match entry.get("args") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().unwrap_or_default().to_owned())
+            .collect(),
+        Some(Value::Object(map)) => map
+            .get("$yaml")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("- "))
+            .map(|value| value.trim().trim_matches(['"', '\'']).to_owned())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn mcps(places: &[Place]) -> Vec<Value> {
+    struct Version {
+        fingerprint: String,
+        transport: String,
+        env_keys: BTreeSet<String>,
+        places: Vec<Value>,
+    }
+    let mut names: BTreeMap<String, (String, Vec<Version>)> = BTreeMap::new();
+    for place in places {
+        for (raw_name, entry) in &place.found.servers {
+            let name = raw_name.trim();
+            if name.is_empty() || RESERVED_MCP_IDS.contains(&name.to_ascii_lowercase().as_str()) {
+                continue;
+            }
+            let url = ["url", "serverUrl", "httpUrl"]
+                .iter()
+                .find_map(|key| entry.get(*key).and_then(Value::as_str))
+                .filter(|url| !url.trim().is_empty());
+            let command = entry.get("command").and_then(Value::as_str);
+            let args = args_of(entry);
+            let mut hasher = Sha256::new();
+            // Env is left out: CLIs tell a server who they are by it (`CHATCUT_MCP_CLIENT=claude`),
+            // which doesn't make it another server.
+            let transport = if let Some(url) = url {
+                hasher.update(b"url\0");
+                hasher.update(url.trim().as_bytes());
+                entry
+                    .get("type")
+                    .or_else(|| entry.get("transport"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("http")
+                    .to_ascii_lowercase()
+            } else if let Some(command) = command.map(str::trim).filter(|c| !c.is_empty()) {
+                if command_self_invokes(command, &args) || app_owned(&place.provider, command) {
+                    continue;
+                }
+                hasher.update(b"stdio\0");
+                hasher.update(program_key(command).as_bytes());
+                for arg in &args {
+                    hasher.update([0]);
+                    hasher.update(arg.as_bytes());
+                }
+                "stdio".to_owned()
+            } else {
+                hasher.update(b"unknown\0");
+                "unknown".to_owned()
+            };
+            let print = short_hash(hasher);
+            let env_keys = entry
+                .get("env")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(|env| env.keys())
+                .filter(|key| valid_env_key(key))
+                .cloned();
+            let (_, versions) = names
+                .entry(name.to_lowercase())
+                .or_insert_with(|| (name.to_owned(), Vec::new()));
+            let index = match versions.iter().position(|v| v.fingerprint == print) {
+                Some(index) => index,
+                None => {
+                    versions.push(Version {
+                        fingerprint: print,
+                        transport,
+                        env_keys: BTreeSet::new(),
+                        places: Vec::new(),
+                    });
+                    versions.len() - 1
+                }
+            };
+            versions[index].env_keys.extend(env_keys);
+            versions[index].places.push(json!({
+                "where": place.label(),
+                "config": place.found.config.display().to_string(),
+            }));
+        }
+    }
+    names
+        .into_values()
+        .map(|(name, mut versions)| {
+            versions.sort_by_key(|v| std::cmp::Reverse(v.places.len()));
+            json!({
+                "name": name,
+                "versions": versions
+                    .into_iter()
+                    .map(|v| json!({
+                        "fingerprint": v.fingerprint,
+                        "transport": v.transport,
+                        "env_keys": v.env_keys,
+                        "places": v.places,
+                    }))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}

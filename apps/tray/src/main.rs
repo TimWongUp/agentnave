@@ -118,7 +118,6 @@ fn update_blocks_new_work(method: &str, path: &str) -> bool {
                 | "/app/bots/library/mcps/save"
                 | "/app/bots/library/mcps/delete"
                 | "/app/bots/library/mcps/test"
-                | "/app/bots/library/mcps/import"
                 | "/app/bots/library/bot-mcps"
                 | "/app/bots/library/proposals/confirm"
                 | "/app/bots/library/proposals/reject"
@@ -487,6 +486,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
         }
     });
     usage::start(reader.clone());
+    library::inventory::start(reader.clone());
     isolated::cleanup::start(handle.clone(), reader.clone());
     dream::settle_interrupted(reader.root());
     alerts::start(handle.clone(), reader.clone());
