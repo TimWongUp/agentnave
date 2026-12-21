@@ -749,3 +749,14 @@ fn discovery_lists_each_skill_once_across_clis() {
     let found = scan::discover(&home, &hosts, &with);
     assert_eq!(found["skills"], json!([]));
 }
+
+#[test]
+fn skill_frontmatter_reads_block_scalar_description() {
+    let (name, description) = scan::parse_skill_frontmatter(
+        "---\nname: promo\ndescription: |\n  First line.\n\n  Second line.\nlicense: MIT\n---\nbody\n",
+    );
+    assert_eq!(name.as_deref(), Some("promo"));
+    assert_eq!(description.as_deref(), Some("First line. Second line."));
+    let (_, folded) = scan::parse_skill_frontmatter("---\ndescription: >-\n  Folded\n---\n");
+    assert_eq!(folded.as_deref(), Some("Folded"));
+}

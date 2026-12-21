@@ -28,7 +28,8 @@ pub(crate) fn parse_skill_frontmatter(text: &str) -> (Option<String>, Option<Str
     };
     let mut name = None;
     let mut description = None;
-    for line in rest.lines() {
+    let mut lines = rest.lines().peekable();
+    while let Some(line) = lines.next() {
         let bare = line.trim_end_matches('\r');
         if bare == "---" || bare == "..." {
             break;
@@ -39,10 +40,25 @@ pub(crate) fn parse_skill_frontmatter(text: &str) -> (Option<String>, Option<Str
         let Some((key, raw_val)) = bare.split_once(':') else {
             continue;
         };
-        let value = raw_val
+        let mut value = raw_val
             .trim()
             .trim_matches(['\'', '"'])
             .replace(['\r', '\n'], " ");
+        // A block scalar (`description: |` or `>`) is the indented lines under it.
+        if matches!(value.as_str(), "|" | ">" | "|-" | ">-" | "|+" | ">+") {
+            let mut parts = Vec::new();
+            while let Some(next) = lines.peek() {
+                let next = next.trim_end_matches('\r');
+                if !next.is_empty() && !next.starts_with([' ', '\t']) {
+                    break;
+                }
+                if !next.trim().is_empty() {
+                    parts.push(next.trim().to_owned());
+                }
+                lines.next();
+            }
+            value = parts.join(" ");
+        }
         if value.is_empty() {
             continue;
         }
