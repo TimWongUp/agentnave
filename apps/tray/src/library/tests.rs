@@ -854,7 +854,13 @@ fn inventory_reads_unquoted_yaml_remote_servers() {
     fs::create_dir_all(&data).unwrap();
     fs::write(
         home.join(".claude.json"),
-        r#"{"mcpServers":{"dashed":{"command":"npx","args":["-y","package-a"]}}}"#,
+        r#"{"mcpServers":{
+            "dashed":{"command":"npx","args":["-y","package-a"]},
+            "octal":{"command":"npx","args":["8"]},
+            "word":{"command":"npx","args":["yes"]},
+            "typed":{"command":"npx","args":[1]},
+            "texted":{"command":"npx","args":["1"]}
+        }}"#,
     )
     .unwrap();
     fs::write(
@@ -879,7 +885,10 @@ fn inventory_reads_unquoted_yaml_remote_servers() {
            commented:\n    url: |-\n      https://example.com/a\n    # b\n  \
            literal:\n    url: |-\n      https://example.com/a\n      # b\n  \
            spelled:\n    command: npx\n    args: [\"\", \"yaml\", \"args: [-y, package-a]\"]\n  \
-           blank:\n    url:\n    type:\n    transport: sse\n    command: npx\n    args: [-y, package-a]\n",
+           blank:\n    url:\n    command: npx\n    args: [-y, package-a]\n  \
+           typeless:\n    type:\n    transport: sse\n    url: https://example.com/docs\n  \
+           octal:\n    command: npx\n    args:\n      - 08\n  \
+           word:\n    command: npx\n    args:\n      - yes\n",
     )
     .unwrap();
 
@@ -934,6 +943,18 @@ fn inventory_reads_unquoted_yaml_remote_servers() {
     // An empty `url:` is no URL, and an empty `type:` does not hide `transport`.
     assert_eq!(named(mcps, "blank")["versions"][0]["transport"], "stdio");
     assert_eq!(print("blank"), print("flow_a"));
+    assert_eq!(named(mcps, "typeless")["versions"][0]["transport"], "sse");
+    // Hermes reads YAML 1.1: `08` and `yes` there are not the strings "8" and "yes".
+    assert_eq!(
+        named(mcps, "octal")["versions"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(named(mcps, "word")["versions"].as_array().unwrap().len(), 2);
+    // Nor is a JSON number its text.
+    assert_ne!(
+        named(mcps, "typed")["versions"][0]["fingerprint"],
+        named(mcps, "texted")["versions"][0]["fingerprint"]
+    );
 }
 
 #[cfg(unix)]

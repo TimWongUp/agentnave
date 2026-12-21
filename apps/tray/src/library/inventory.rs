@@ -413,11 +413,11 @@ fn app_owned(host_id: &str, command: &str) -> bool {
             || lower.contains("codex computer use.app"))
 }
 
-/// A server's arguments: a list, or Hermes's YAML block that comes with its own `args:` line.
 /// A server's arguments as a list of strings, or the unparsed YAML when it is not one.
 fn args_of(entry: &Value) -> Value {
     match entry.get("args") {
-        Some(Value::Array(items)) => items.iter().map(|item| json!(text_of(item))).collect(),
+        // Kept as typed: `[1]` is not `["1"]`.
+        Some(Value::Array(items)) => Value::Array(items.clone()),
         Some(Value::Object(map)) => {
             let Some(raw) = map.get("$yaml").and_then(Value::as_str) else {
                 return json!([]);
@@ -479,13 +479,21 @@ fn yaml(raw: &str) -> Option<Yaml> {
     values.next().is_none().then(|| value.clone())
 }
 
+/// A string the CLI reads as that same string. Hermes reads YAML 1.1, the parser 1.2, so plain
+/// text either could take for a number, a flag or nothing (`08`, `0o17`, `yes`, `~`) is not
+/// read here, nor is any other scalar: those stay unread.
 fn yaml_text(value: &Yaml) -> Option<String> {
-    match value {
-        Yaml::String(text) | Yaml::Real(text) => Some(text.clone()),
-        Yaml::Integer(number) => Some(number.to_string()),
-        Yaml::Boolean(flag) => Some(flag.to_string()),
-        _ => None,
-    }
+    let Yaml::String(text) = value else {
+        return None;
+    };
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let numeric = unsigned.starts_with(|c: char| c.is_ascii_digit())
+        || unsigned.starts_with('.') && unsigned.len() > 1;
+    let word = matches!(
+        text.to_ascii_lowercase().as_str(),
+        "y" | "n" | "yes" | "no" | "on" | "off" | "true" | "false" | "null" | "~" | "<<" | "="
+    );
+    (!numeric && !word).then(|| text.clone())
 }
 
 /// Only the transports agents can act on are named; anything else a config says is "remote".
