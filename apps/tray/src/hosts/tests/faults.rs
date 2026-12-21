@@ -226,3 +226,29 @@ fn broken_hosts_json_names_file_and_recovers_on_refresh_after_fix() {
     );
     assert!(hosts.state(&host(&hosts, "pi"))["attention"].is_null());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_config_that_is_a_fifo_does_not_hang_the_probe() {
+    let (_temp, hosts) = fixture();
+    let config = hosts.context.home.join(".hermes/config.yaml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&config)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    // With no writer, reading the FIFO would wait forever and the tray would never list a host.
+    let (sent, got) = std::sync::mpsc::channel();
+    let context = hosts.context;
+    std::thread::spawn(move || {
+        let hosts = Hosts::new(context);
+        sent.send(hosts.state(&host(&hosts, "hermes"))["status"].clone())
+            .unwrap();
+    });
+    let status = got
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("host probe blocked on a FIFO config");
+    // Unreadable, so the row asks for attention instead of passing as configured.
+    assert_eq!(status, "needs_attention");
+}

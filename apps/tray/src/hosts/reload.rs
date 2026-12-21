@@ -435,7 +435,7 @@ pub(super) fn read_record(
     let meta = entry.metadata().ok()?;
     let modified = meta.modified().ok()?;
     let age = now.duration_since(modified).ok()?.as_secs();
-    if meta.len() > 16_384 || age > max_age {
+    if !meta.is_file() || meta.len() > 16_384 || age > max_age {
         return None;
     }
     let value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;

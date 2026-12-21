@@ -151,7 +151,7 @@ pub(super) fn state(path: &Path, home: &Path, embedded: Files) -> Value {
     let marker = path.join(MARKER);
     let version = crate::config_paths::safe_path(&marker, home)
         .ok()
-        .and_then(|_| fs::read_to_string(marker).ok());
+        .and_then(|_| super::read_regular(&marker).ok());
     let state = if !path.exists() {
         "missing"
     } else if path.is_dir()
@@ -168,10 +168,10 @@ fn owned(path: &Path, version: &str, embedded: Files) -> bool {
     let Ok(found) = fingerprint(path) else {
         return false;
     };
-    let Ok(bytes) = fs::read(path.join(MANIFEST)) else {
+    let Ok(text) = super::read_regular(&path.join(MANIFEST)) else {
         return false;
     };
-    let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) else {
+    let Ok(manifest) = serde_json::from_str::<Value>(&text) else {
         return false;
     };
     if manifest["version"] != version.trim() {
