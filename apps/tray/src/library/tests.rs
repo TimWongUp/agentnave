@@ -850,7 +850,13 @@ fn inventory_reads_unquoted_yaml_remote_servers() {
     let home = base.join("home");
     let data = base.join("data");
     fs::create_dir_all(home.join(".hermes")).unwrap();
+    fs::create_dir_all(home.join(".claude")).unwrap();
     fs::create_dir_all(&data).unwrap();
+    fs::write(
+        home.join(".claude.json"),
+        r#"{"mcpServers":{"dashed":{"command":"npx","args":["-y","package-a"]}}}"#,
+    )
+    .unwrap();
     fs::write(
         home.join(".hermes/config.yaml"),
         "mcp_servers:\n  \
@@ -868,7 +874,11 @@ fn inventory_reads_unquoted_yaml_remote_servers() {
            wrapped_a:\n    command: npx\n    args: [-y,\n      package-a]\n  \
            wrapped_b:\n    command: npx\n    args: [-y,\n      package-b]\n  \
            dashed:\n    command: npx\n    args:\n      - -y # flag\n      - package-a\n  \
-           below:\n    type:\n      sse # streaming\n    url:\n      https://example.com/docs # prod\n",
+           below:\n    type:\n      sse # streaming\n    url:\n      https://example.com/docs # prod\n  \
+           nested:\n    command: npx\n    args:\n      - -y\n        - package-a\n  \
+           commented:\n    url: |-\n      https://example.com/a\n    # b\n  \
+           literal:\n    url: |-\n      https://example.com/a\n      # b\n  \
+           spelled:\n    command: npx\n    args: [\"\", \"yaml\", \"args: [-y, package-a]\"]\n",
     )
     .unwrap();
 
@@ -906,9 +916,20 @@ fn inventory_reads_unquoted_yaml_remote_servers() {
     assert_ne!(print("wrapped_a"), print("wrapped_b"));
     // Equal lists in either YAML form are one version.
     assert_eq!(print("dashed"), print("flow_a"));
+    // …and the same server in a JSON config is that version too.
+    assert_eq!(
+        named(mcps, "dashed")["versions"],
+        json!([{"fingerprint": print("flow_a"), "transport": "stdio", "env_keys": [], "in": ["claude", "hermes"]}])
+    );
     // A value on the next line reads like one on the key's line.
     assert_eq!(named(mcps, "below")["versions"][0]["transport"], "sse");
     assert_eq!(print("below"), print("docs"));
+    // A continuation line is part of the item above it, not an item of its own.
+    assert_ne!(print("nested"), print("flow_a"));
+    // A comment after a block is not its text; a `#` line inside it is.
+    assert_ne!(print("commented"), print("literal"));
+    // No list of arguments spells out another.
+    assert_ne!(print("spelled"), print("flow_a"));
 }
 
 #[cfg(unix)]

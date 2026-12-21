@@ -15,6 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+use yaml_rust2::{Yaml, YamlLoader};
 
 pub(crate) const FILE: &str = "library-inventory.json";
 const REFRESH: Duration = Duration::from_secs(30 * 60);
@@ -413,150 +414,91 @@ fn app_owned(host_id: &str, command: &str) -> bool {
 }
 
 /// A server's arguments: a list, or Hermes's YAML block that comes with its own `args:` line.
-fn args_of(entry: &Value) -> Vec<String> {
+/// A server's arguments as a list of strings, or the unparsed YAML when it is not one.
+fn args_of(entry: &Value) -> Value {
     match entry.get("args") {
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| item.as_str().unwrap_or_default().to_owned())
-            .collect(),
+        Some(Value::Array(items)) => items.iter().map(|item| json!(text_of(item))).collect(),
         Some(Value::Object(map)) => {
-            let raw = map.get("$yaml").and_then(Value::as_str).unwrap_or_default();
-            yaml_list(raw).unwrap_or_else(|| vec![opaque(raw)])
+            let Some(raw) = map.get("$yaml").and_then(Value::as_str) else {
+                return json!([]);
+            };
+            match yaml(raw) {
+                Some(Yaml::Null) => json!([]),
+                Some(Yaml::Array(items)) => items
+                    .iter()
+                    .map(yaml_text)
+                    .collect::<Option<Vec<_>>>()
+                    .map_or_else(|| unread(raw), |items| json!(items)),
+                _ => unread(raw),
+            }
         }
-        _ => Vec::new(),
+        _ => json!([]),
     }
 }
 
-// YAML a config kept unparsed (`{"$yaml": "url: https://…"}`) is read only where its meaning is
-// certain: plain or simply quoted scalars, one-line flow lists and `- item` lists. Anything else
-// is fingerprinted as its whole text, which may keep one server apart across CLIs but never
-// makes two servers one.
+fn text_of(value: &Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
+}
 
-/// A field's text: a string as is, unparsed YAML as read above.
-fn field(entry: &Value, key: &str) -> Option<String> {
+/// A field's text, or the unparsed YAML when it is not one plain value.
+fn field(entry: &Value, key: &str) -> Option<Value> {
     let text = match entry.get(key)? {
         Value::String(text) => text.trim().to_owned(),
         Value::Object(map) => {
             let raw = map.get("$yaml")?.as_str()?;
-            yaml_scalar(raw).unwrap_or_else(|| opaque(raw))
+            match yaml(raw) {
+                Some(Yaml::Null) => return None,
+                Some(value) => match yaml_text(&value) {
+                    Some(text) => text.trim().to_owned(),
+                    None => return Some(unread(raw)),
+                },
+                None => return Some(unread(raw)),
+            }
         }
         _ => return None,
     };
-    (!text.is_empty()).then_some(text)
+    (!text.is_empty()).then(|| json!(text))
 }
 
-fn opaque(raw: &str) -> String {
-    format!("\0yaml\0{}", raw.trim())
+/// YAML that could not be read stays apart by its whole text: it may keep one server apart
+/// across CLIs, but never makes two servers one.
+fn unread(raw: &str) -> Value {
+    json!({ "$yaml": raw.trim() })
 }
 
-/// The value after `key:` and the lines below it.
-fn yaml_value(raw: &str) -> Option<(&str, Vec<&str>)> {
-    let mut lines = raw.lines().skip_while(|line| line.trim().is_empty());
-    let (_, value) = lines.next()?.split_once(':')?;
-    let rest = lines
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    Some((value, rest))
+/// The value of the one field a YAML config kept unparsed (`url: >-` and the lines below).
+fn yaml(raw: &str) -> Option<Yaml> {
+    let docs = YamlLoader::load_from_str(raw).ok()?;
+    let [Yaml::Hash(field)] = docs.as_slice() else {
+        return None;
+    };
+    let mut values = field.values();
+    let value = values.next()?;
+    values.next().is_none().then(|| value.clone())
 }
 
-fn yaml_scalar(raw: &str) -> Option<String> {
-    let (value, rest) = yaml_value(raw)?;
-    let value = value.trim();
-    // `url: >-` / `url: |` with the text on the lines below: no comments inside.
-    if let Some(indicator) = value.chars().next().filter(|c| matches!(c, '|' | '>')) {
-        if !matches!(&value[1..], "" | "-" | "+") || rest.is_empty() {
-            return None;
-        }
-        return Some(rest.join(if indicator == '|' { "\n" } else { " " }));
-    }
-    let rest: Vec<&str> = rest
-        .into_iter()
-        .filter(|line| !line.starts_with('#'))
-        .collect();
-    let value = without_comment(value);
-    if !value.is_empty() {
-        return rest.is_empty().then(|| plain(value)).flatten();
-    }
-    // `url:` with the value alone on the next line.
-    match rest.as_slice() {
-        [line] => plain(without_comment(line)),
+fn yaml_text(value: &Yaml) -> Option<String> {
+    match value {
+        Yaml::String(text) | Yaml::Real(text) => Some(text.clone()),
+        Yaml::Integer(number) => Some(number.to_string()),
+        Yaml::Boolean(flag) => Some(flag.to_string()),
         _ => None,
     }
-}
-
-fn yaml_list(raw: &str) -> Option<Vec<String>> {
-    let (value, rest) = yaml_value(raw)?;
-    let rest: Vec<&str> = rest
-        .into_iter()
-        .filter(|line| !line.starts_with('#'))
-        .collect();
-    let value = without_comment(value);
-    if let Some(list) = value.strip_prefix('[') {
-        // One line, nothing quoted: a comma can only separate items.
-        let list = list.strip_suffix(']')?;
-        if !rest.is_empty() || list.contains(['"', '\'', '[', '{']) {
-            return None;
-        }
-        return list
-            .split(',')
-            .map(str::trim)
-            .filter(|item| !item.is_empty())
-            .map(plain)
-            .collect();
-    }
-    if !value.is_empty() {
-        return None;
-    }
-    rest.iter()
-        .map(|line| {
-            let item = line.strip_prefix('-')?;
-            item.starts_with(' ')
-                .then(|| plain(without_comment(item)))
-                .flatten()
-        })
-        .collect()
-}
-
-/// A scalar whose meaning is certain: plain, or quoted without escapes.
-fn plain(text: &str) -> Option<String> {
-    let text = text.trim();
-    for quote in ['"', '\''] {
-        if let Some(inner) = text.strip_prefix(quote) {
-            let inner = inner.strip_suffix(quote)?;
-            return (!inner.contains([quote, '\\'])).then(|| inner.to_owned());
-        }
-    }
-    let special = text.starts_with(['[', '{', '&', '*', '!', '|', '>', '%', '@', '`']);
-    (!text.is_empty() && !special).then(|| text.to_owned())
-}
-
-/// Text before a ` #` comment that is not inside quotes.
-fn without_comment(text: &str) -> &str {
-    let mut quote = None;
-    let mut previous = ' ';
-    for (at, char) in text.char_indices() {
-        match quote {
-            Some(open) if char == open => quote = None,
-            Some(_) => {}
-            None if char == '"' || char == '\'' => quote = Some(char),
-            None if char == '#' && previous.is_whitespace() => return text[..at].trim(),
-            None => {}
-        }
-        previous = char;
-    }
-    text.trim()
 }
 
 /// Only the transports agents can act on are named; anything else a config says is "remote".
 fn remote_transport(entry: &Value) -> String {
     let named = field(entry, "type").or_else(|| field(entry, "transport"));
-    match named.map(|name| name.to_ascii_lowercase()).as_deref() {
-        None => "http".to_owned(),
+    let Some(named) = named else {
+        return "http".to_owned();
+    };
+    match named.as_str().map(str::to_ascii_lowercase).as_deref() {
         Some(
             name @ ("http" | "sse" | "streamable-http" | "streamable_http" | "streamablehttp"),
         ) => name.to_owned(),
-        Some(_) => "remote".to_owned(),
+        _ => "remote".to_owned(),
     }
 }
 
@@ -579,34 +521,33 @@ fn mcps(places: &[Place]) -> Vec<Value> {
                 .find_map(|key| field(entry, key));
             let command = field(entry, "command");
             let args = args_of(entry);
-            let mut hasher = Sha256::new();
+            // Hashed as typed JSON, so no list of arguments can spell out another.
             // Env is left out: CLIs tell a server who they are by it (`CHATCUT_MCP_CLIENT=claude`),
             // which doesn't make it another server.
-            let transport = if let Some(url) = url {
-                hasher.update(b"url\0");
-                hasher.update(url.as_bytes());
-                remote_transport(entry)
-            } else if let Some(command) = command {
-                if command_self_invokes(&command, &args) || app_owned(&place.provider, &command) {
+            let (transport, key) = if let Some(url) = url {
+                (remote_transport(entry), json!(["url", url]))
+            } else if let Some(command) = command.as_ref().and_then(Value::as_str) {
+                let words: Vec<String> = args
+                    .as_array()
+                    .map(|items| items.iter().map(text_of).collect())
+                    .unwrap_or_default();
+                if command_self_invokes(command, &words) || app_owned(&place.provider, command) {
                     continue;
                 }
-                hasher.update(b"stdio\0");
-                hasher.update(program_key(&command).as_bytes());
-                for arg in &args {
-                    hasher.update([0]);
-                    hasher.update(arg.as_bytes());
-                }
-                "stdio".to_owned()
+                (
+                    "stdio".to_owned(),
+                    json!(["stdio", program_key(command), args]),
+                )
             } else {
                 // Neither a URL nor a command: told apart by the rest of the entry, still not by env.
-                hasher.update(b"unknown\0");
                 let mut rest = entry.clone();
                 if let Some(map) = rest.as_object_mut() {
                     map.remove("env");
                 }
-                hasher.update(rest.to_string().as_bytes());
-                "unknown".to_owned()
+                ("unknown".to_owned(), json!(["unknown", rest]))
             };
+            let mut hasher = Sha256::new();
+            hasher.update(key.to_string().as_bytes());
             let print = short_hash(hasher);
             let env_keys = entry
                 .get("env")
