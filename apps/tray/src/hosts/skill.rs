@@ -168,10 +168,10 @@ fn owned(path: &Path, version: &str, embedded: Files) -> bool {
     let Ok(found) = fingerprint(path) else {
         return false;
     };
-    let Ok(bytes) = fs::read(path.join(MANIFEST)) else {
+    let Ok(text) = super::read_regular(&path.join(MANIFEST)) else {
         return false;
     };
-    let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) else {
+    let Ok(manifest) = serde_json::from_str::<Value>(&text) else {
         return false;
     };
     if manifest["version"] != version.trim() {

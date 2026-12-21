@@ -246,6 +246,9 @@ fn a_config_that_is_a_fifo_does_not_hang_the_probe() {
         sent.send(hosts.state(&host(&hosts, "hermes"))["status"].clone())
             .unwrap();
     });
-    got.recv_timeout(std::time::Duration::from_secs(20))
+    let status = got
+        .recv_timeout(std::time::Duration::from_secs(20))
         .expect("host probe blocked on a FIFO config");
+    // Unreadable, so the row asks for attention instead of passing as configured.
+    assert_eq!(status, "needs_attention");
 }
