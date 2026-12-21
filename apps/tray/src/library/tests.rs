@@ -878,7 +878,8 @@ fn inventory_reads_unquoted_yaml_remote_servers() {
            nested:\n    command: npx\n    args:\n      - -y\n        - package-a\n  \
            commented:\n    url: |-\n      https://example.com/a\n    # b\n  \
            literal:\n    url: |-\n      https://example.com/a\n      # b\n  \
-           spelled:\n    command: npx\n    args: [\"\", \"yaml\", \"args: [-y, package-a]\"]\n",
+           spelled:\n    command: npx\n    args: [\"\", \"yaml\", \"args: [-y, package-a]\"]\n  \
+           blank:\n    url:\n    type:\n    transport: sse\n    command: npx\n    args: [-y, package-a]\n",
     )
     .unwrap();
 
@@ -930,6 +931,9 @@ fn inventory_reads_unquoted_yaml_remote_servers() {
     assert_ne!(print("commented"), print("literal"));
     // No list of arguments spells out another.
     assert_ne!(print("spelled"), print("flow_a"));
+    // An empty `url:` is no URL, and an empty `type:` does not hide `transport`.
+    assert_eq!(named(mcps, "blank")["versions"][0]["transport"], "stdio");
+    assert_eq!(print("blank"), print("flow_a"));
 }
 
 #[cfg(unix)]
