@@ -32,6 +32,7 @@
 - 2026-11-29 自身修订：T3 页的 boss 勾选只列第 1 节认得出的 Claude、Codex、Antigravity 和 CodeBuddy（第 2、5 节）。Grok、Pi 在 T3 里只作会议席位和 T3 子代理，不进勾选，规则块不再写「按 T3 自己的规则派」一节，T3 专用块也不再为它们生成；`t3-seats.json` 里已存的 `grok`、`pi` 读取时忽略，下次保存时去掉。11-25 修订里「认不出的 Grok、Pi 写另一节」作废。
 - 2026-11-29 自身修订：评审角色与生图工位一样始终按保存的顺位排候选，不参与同档候选随机（第 4 节；同批避重已由 ADR-0093 2026-12-18 修订取消）；随机开关只作用于 T3 任务工位，与 [ADR-0093](0093-decision-seat-random-candidates.md) 排除评审工位一致。原第 4 节只排除生图工位，评审角色也被打乱，复核时可能换到另一个候选。
 - 2026-12-13 自身修订：核对 T3 Code `packages/provider-pi` 与 Pi 1.10.0 `@earendil-works/pi-mcp` 源码，T3 启动 Pi 时已注入 `T3CODE_THREAD_ID`（子线程以 `thread:delegated-task:` 开头），Pi 拉起 stdio MCP 时默认继承 `process.env`，且通过扩展直接暴露 `orchestrator_capabilities`、`delegate_task`、`task_status`。因此将 Pi 纳入第 1 节已识别宿主和第 2、5 节 `T3_BOSSES`（五家：Claude、Codex、Antigravity、CodeBuddy、Pi）；旧文件保留忽略列表只留 `grok`；Pi 共享 `~/.pi/agent/mcp.json`，T3 选中时切为直出 `recommend_seat`（与 CodeBuddy 同理）；第 3 节推理档补认 `select` 类型的 `thinking`（Pi 的思考档位字段，Claude 的布尔型 `thinking` 仍跳过）；第 6 节 Pi 在 T3 主线程与 CodeBuddy 同样保持阻塞 `wait`。11-29 修订中把 Pi 排除在 `T3_BOSSES` 外的部分作废。
+- 2026-12-21 自身修订（Issue #724）：明确跨机派发在目标机默认按**目标环境对等主 Boss（Peer Boss）**运作。第 1 节锁定接收端 `mcp:launch:*`（含跨机派发线程）维持解析为 `"main"`，不读取 T3 SQLite，不做跨机硬拦截；第 4 节收口发起端 `recommend_seat(remote=true)`：不查本机工位、不调本机决策模型、不返回本机 `candidates`，拒绝本机 `seat`、`bot` 与 `swarm_role`（`sub_boss` 与 `worker` 一并拒绝，远端不保留两档开关），仅返回 `clientRequestId`、中英文跨机主 Boss `brief_suffix` 与目标机 `orchestrator_capabilities(environmentId)` 选模指引（注明跨机 `delegate_task` 不支持 `isolation="worktree"`）。
 - 修订（仅在 T3 主线程且用户开启 T3 编排时）：
   - [ADR-0037](0037-app-writes-orchestration-rules.md)、[ADR-0041](0041-orchestration-mode-per-boss.md)、[ADR-0068](0068-rules-hold-authorization-skill-holds-method.md)、[ADR-0074](0074-app-seat-model-source-and-claude-family-aliases.md)：T3 编排的对象由 T3 页单独勾选，写什么跟该 boss 的编排档位；开启时勾选的 boss 在分工协作、决策模型、自定义三档的规则块多一节 T3 派法，通用页关闭的 boss 在开启 T3 并勾选时也写块，内容是 T3 专用块（第 2、5 节）。
   - [ADR-0087](0087-decision-model-recommends-seats.md)、[ADR-0089](0089-seat-fallback-order.md)、[ADR-0093](0093-decision-seat-random-candidates.md)：T3 主线程用单独的工位目录；选工位时当场定好候选顺序，由 boss 交给 T3 执行（第 3、4 节）。
@@ -71,7 +72,7 @@ T3 支持的提供方远多于 AgentNave（含 ACP Registry 里的 CodeBuddy 等
    - 若 `TERM_PROGRAM` 忽略大小写为 `t3code`（T3 内置终端），一律返回普通连接，不按 T3 主／子线程处理。
    - Claude：宿主是 Claude，`CLAUDE_CODE_ENTRYPOINT=t3-code` 且 `T3CODE_THREAD_ID` 非空，并且祖先进程里没有第二个 `claude`（嵌套 `claude -p` 会继承这两个变量）。Windows 不查祖先，接受罕见误判。
    - Codex、Antigravity、CodeBuddy、Pi：宿主是 Codex、Antigravity、CodeBuddy 或 Pi 且 `T3CODE_THREAD_ID` 非空，不查祖先进程。Grok 不识别：它的进程（含它拉起的服务）都没有 `T3CODE_THREAD_ID`，分不清主线程和子线程。
-   - 线程 ID 以 `thread:delegated-task:` 开头是 T3 派出的子线程（子线程里嵌套的 `claude` 也是），其余是主线程。
+   - 线程 ID 以 `thread:delegated-task:` 开头是 T3 派出的子线程（子线程里嵌套的 `claude` 也是），其余（含 `mcp:launch:*` 跨机对等主 Boss 与普通顶层启动线程）均为 `"main"`，服务不读取 T3 SQLite 做二次拦截。
    - 服务启动的 Provider 进程与托盘终端剥离 `T3CODE_` 开头的变量，避免误判。`T3CODE_HOME` 由服务自己读取后再剥离。
    - 其他宿主不识别。
 2. **T3 的写法跟随编排档位，对象单独勾选**。档位决定谁选工位、三个开关决定授权（[ADR-0122](0122-merge-split-and-parallel-presets.md)），T3 开关只决定在 T3 主线程里由谁执行：分工协作和自定义由 boss 选 T3 工位，决策模型由决策模型选；只开会档没有 T3 模式，在 T3 里和别处一样。不识别、开关没开、该 boss 没勾选、当前 boss 的档位没有 T3 模式或 T3 工位目录没有可用工位时，除第 6 节的后台等与同宿主 MCP 发现一致性外一切照旧。T3 内置终端、桌面端、命令行、派生会话都按普通连接处理。子线程在运行调用入口始终受第 4 节硬拒绝约束（不受开关影响），但其对外发布的 MCP 说明与工具定义按同一宿主的当前配置与主线程保持逐字节一致，防止共享 MCP 发现缓存的宿主（如 Antigravity）在主／子线程间互相覆写。

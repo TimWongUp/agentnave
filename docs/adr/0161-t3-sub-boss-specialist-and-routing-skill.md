@@ -1,7 +1,8 @@
 # ADR-0161：T3 子 Boss 统一选位与专业员工叶子化，及路由 Skill 渐进披露
 
-- 状态：已接受
+- 状态：部分修订
 - 日期：2026-12-20
+- 2026-12-21 修订（Issue #724）：明确跨机派发（`remote=true`）统一按目标环境对等主 Boss（Peer Boss）运作，不设“主 Boss / 远端叶子”两档开关。接收端 `t3.py` 维持 `mcp:launch:* -> "main"`（不读 T3 SQLite）；发起端 `recommend_seat(remote=true)` 不查本机工位或决策模型、不返回本机 `candidates`，拒绝本机 `seat`、`bot` 与 `swarm_role`（`sub_boss` 与 `worker` 一并拒绝，调用时省略），仅返回 `clientRequestId`、中英文跨机主 Boss `brief_suffix` 与目标机 `orchestrator_capabilities(environmentId)` 选模指引（注明跨机 `delegate_task` 不支持 `isolation="worktree"`）。T3 派生子线程（`thread:delegated-task:*`）仍硬拒绝 `remote=true`。
 - 修订 [ADR-0121](0121-t3-code-orchestration.md)：开启 T3 编排时，T3 主线程调 `recommend_seat` 支持显式 `swarm_role="sub_boss"` 为第 2 层子 Boss 生成组长简报附言（排除专业员工、生图工位、评审槽位与远端任务）；T3 派生子线程在 T3 编排生效时放行统一 `recommend_seat`（普通 T3 工位与本机 AGN 专业员工一起参与，仍受 `auto_specialists` 控制）、受限 `start_bot` 以及针对本工作区活跃专业员工的 `send_to_agent(mode="reply"|"cancel_queue")`，同时在调用入口继续硬拒绝嵌套 `sub_boss`、评审槽位、生图工位、远端任务、`start_agent`、`score`、`bot_memory_action`、`run_round`、`decide_answers`、`handover`、`send_to_agent(mode="queue"|"steer")` 与 `workspace_board` 写入。普通 T3 执行者与 T3 子 Boss 的职责区分沿用简报附言约定（不新增额外主线程登记工具或 T3 环境变量协议）。
 - 修订 [ADR-0160](0160-task-scoped-three-tier-swarm.md)：三层角色边界统一为「总 Boss → 子 Boss → 普通 worker / 专业员工」，专业员工无论由总 Boss、AGN 子 Boss 还是 T3 子 Boss 启动，始终为严格叶子执行者（不附加 `SwarmSpec`，剥离 `T3CODE_*` 环境变量，通道绝不开放派发原语）；AGN 原生子 Boss 的受控通道同步复用统一选位合同与 `auto_specialists` 开关支持选择和派发专业员工。
 - 修订 [ADR-0068](0068-rules-hold-authorization-skill-holds-method.md)、[ADR-0091](0091-meetings-only-skill-and-auto-meeting-switch.md)、[ADR-0117](0117-private-dispatch-without-skill.md)、[ADR-0137](0137-rule-block-budget-and-on-demand-members.md)：`agentnave-manager/SKILL.md` 瘦身为渐进披露路由入口（硬上限 6 KiB），抽出 `references/t3.md`、`references/collab.md`、`references/bots.md` 按场景延迟加载；同步精简全局规则块真源 `orchestration_rules.json`（将「谁来做」例举、单次派发拆分与收法、简报细则、开会参数说明与 T3 远端候选细则下沉到路由 Skill 对应参考，在规则块内保留最小强制合同、三类 Skill 路由指针与专业员工叶子声明，最坏组合字节上限由 4,200 B 收紧至 3,600 B，旧生成句经托盘迁移无缝升级）；普通简单派发继续遵循零 Skill 快路径；`agentnave-review`、`agentnave-handover`、`agentnave-score` 保持独立触发与独立门控，不物理并入路由正文；`agentnave-meeting` 清理泄漏的 `sub_boss`、`start_bot` 与私聊 `title` 描述；安全与权限底线继续留在全局规则与服务端代码，不依赖延迟加载的 Skill。
@@ -27,7 +28,7 @@ ADR-0160 落地了非 T3 宿主的按任务三层蜂群核心，但存在三处�
 
 ### 2. T3 混合蜂群边界与生命周期
 
-- **统一 `recommend_seat`**：不新增 bot-only 推荐工具。T3 主线程可在 `T3RecommendTask` 显式传 `swarm_role="sub_boss"` 为普通非生图 T3 工位签发组长简报附言（禁止与 `bot`、评审槽位、生图工位或 `remote=true` 组合）。
+- **统一 `recommend_seat`**：不新增 bot-only 推荐工具。T3 主线程可在本地任务项的 `T3RecommendTask` 显式传 `swarm_role="sub_boss"` 为普通非生图 T3 工位签发组长简报附言（禁止与 `bot`、评审槽位、生图工位组合）；跨机任务（`remote=true`）统一按目标环境对等主 Boss 处理，拒绝本机 `seat`、`bot` 与 `swarm_role`（`sub_boss` 与 `worker` 一并拒绝），不查本机工位或决策模型、不返回本机 `candidates`，仅签发 `clientRequestId`、跨机主 Boss `brief_suffix` 与目标机选模 `next`。
 - **T3 派生子线程准入**：仅当当前连接处于有效 T3 编排模式时，放行统一 `recommend_seat`（受 `auto_specialists` 控制，服务端硬拒 `swarm_role="sub_boss"`、评审槽位、生图工位与 `remote=true`）、`start_bot` 以及针对本工作区活跃专业员工的 `send_to_agent(mode="reply"|"cancel_queue")`。服务端在入口强制将 T3 子线程带 `manager_session_id` 的调用绑定到当前进程环境变量 `T3CODE_THREAD_ID`（缺失权威 `T3CODE_THREAD_ID` 时宁拒勿放），防止子线程伪造父线程或其他工作区的 `manager_session_id` 越权挂载、转发或操控他人专业员工。普通执行者与子 Boss 的约束沿用 T3 简报附言与 T3 原生提示约定，不引入额外主线程登记调用，也不要求同步修改 T3 Code。
 - **生命周期与状态真源**：T3 子线程通过 `start_bot` 启动的专业员工归属于该子线程 MCP 服务进程；第一版要求子 Boss 在结束当前 turn 前通过 `wait` / `answer_prompt` / `cancel` 收齐全部专业员工（回执 `next` 显式提醒）；当子 Boss 被取消或进程异常退出时，服务 `_lifespan` 清理路径同步终止其名下活跃专业员工，不留孤儿。T3 与 AGN 各自维持独立任务树，不互写父子 ID。
 

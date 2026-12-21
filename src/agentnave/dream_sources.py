@@ -30,6 +30,7 @@ from urllib.parse import unquote
 
 from agentnave.accounts import AccountsFile, normal_dir
 from agentnave.db import NAME as AGN_DB_NAME
+from agentnave.dispatch_prompt import TASK_SEPARATOR
 from agentnave.native_sessions import object_dict, parse_json_object, zcode_database
 from agentnave.store import BOT_ROOM_HOST
 from agentnave.t3 import DELEGATED_THREAD_PREFIX, t3_home
@@ -824,6 +825,7 @@ def _t3_v2_human_intervened(conn: sqlite3.Connection, tables: set[str]) -> set[s
             and isinstance(text, str)
             and text.strip()
             and not _is_t3_automated(text)
+            and classify_user_text(text)[0] == "user"
         ):
             human_tids.add(tid)
     return human_tids
@@ -956,6 +958,7 @@ def _scan_t3_v2(
             tid.startswith(DELEGATED_THREAD_PREFIX)
             or created_by in _NON_USER_MARKERS
             or (isinstance(parent_tid, str) and bool(parent_tid.strip()))
+            or bool(payload.get("delegatedFrom"))
             or tid in scheduled_tids
         )
         if tid in subagent_child_tids or (is_automated and tid not in human_intervened):
@@ -999,7 +1002,12 @@ def _scan_t3_v2(
         if created_by in _NON_USER_MARKERS:
             continue
         text = payload.get("text")
-        if not isinstance(text, str) or not text.strip() or _is_t3_automated(text):
+        if (
+            not isinstance(text, str)
+            or not text.strip()
+            or _is_t3_automated(text)
+            or classify_user_text(text)[0] != "user"
+        ):
             continue
         is_user = created_by in _USER_MARKERS or (not created_by and kept[tid][0] in _USER_MARKERS)
         prev = per_thread.get(tid)
@@ -2031,10 +2039,12 @@ _PASTED = re.compile(r"<pasted_content\b[^>]*>(.*?)</pasted_content\b[^>]*>", re
 _USER_REQUEST = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.S)
 _TAG_LIKE_LINE = re.compile(r"^(\[|<|===|---)")
 # Text that arrives in the user role but is not the user's own words. This is the one list,
-# shared by Claude discovery and every provider's turn parsing; only fixed, observed openings are
-# matched. A relay keeps its body as a labelled AGENT block (it can still back a repository
-# lesson); a delegated report has no end marker, so the whole message is relayed. Command
-# metadata, command output and interrupt markers are skipped; `<command-args>` stays the user's.
+# shared by Claude discovery and every provider's turn parsing; only fixed, observed openings
+# (and trailing AgentNave `TASK_SEPARATOR` dispatch suffixes) are matched. A relay keeps its body
+# as a labelled AGENT block (it can still back a repository lesson); a delegated report has no end
+# marker, so the whole message is relayed. Command metadata, command output and interrupt markers
+# are skipped; `<command-args>` stays the user's.
+_TASK_SEPARATOR_RE = r"\r?\n".join(re.escape(part) for part in TASK_SEPARATOR.split("\n"))
 _RELAYS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
@@ -2067,6 +2077,10 @@ _RELAYS: tuple[tuple[re.Pattern[str], str], ...] = (
             r"You are working inside Orca, a multi-agent IDE\. You are a dispatched worker\."
         ),
         "Orca 派工说明",
+    ),
+    (
+        re.compile(rf"[\s\S]*{_TASK_SEPARATOR_RE}[^\r\n]+\r?\n"),
+        "AgentNave 派发简报",
     ),
 )
 # Claude `origin.kind` values other than `human` (task notifications, peer sessions, channels).

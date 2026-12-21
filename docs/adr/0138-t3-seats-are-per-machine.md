@@ -8,6 +8,7 @@
 - 2026-12-04 修订：本地与远程的入口选择统一写入 T3 全局规则。
 - 2026-12-13 修订：第 3 条不再禁止或强制宿主调用 `orchestrator_capabilities`，该工具的调用时机由宿主自行管理；规则块仅规定本机未点名选位以 `recommend_seat` 回执 `target` 为准，用户点名与远端按目标机模型列表。
 - 由 [ADR-0153](0153-specialist-identity-and-execution.md) 第三期修订：本机 `recommend_seat` 混批逐项互斥输出 `target`/`start_bot`/阻塞（仅选位不启动），远端（`remote=true`）不外带本机专业员工与记忆并拒绝点名本机员工；第 3 条规则块同步更新（仍保持在 4.2 KB 上限内）。
+- 2026-12-21 修订（Issue #724）：跨机派发在目标机默认按目标环境对等主 Boss（Peer Boss）运作。`recommend_seat(remote=true)` 收口为仅签发 `clientRequestId`、中英文跨机主 Boss `brief_suffix` 与目标机 `orchestrator_capabilities(environmentId)` 选模指引（注明跨机 `delegate_task` 不支持 `isolation="worktree"`）；不查本机工位、不调本机决策模型、不返回本机 `candidates`，并拒绝本机 `seat`、`bot` 与 `swarm_role`（`sub_boss` 与 `worker` 一并拒绝，调用时省略）。第 2 条仍坚持目标机模型从 `orchestrator_capabilities(environmentId)` 选出、不借用本机工位。
 
 ## 背景
 
@@ -20,7 +21,7 @@ AgentNave 的 T3 工位（`t3-seats.json`）只存 T3 账号实例 ID、模型�
 ## 决定
 
 1. **工位只对本机有效。** `recommend_seat` 的候选与回执只用于本机的 `delegate_task`，不给它们加 `target.environmentId`；工具描述说明作用范围，回执要求照用目标。
-2. **派到其他机器时不调 `recommend_seat`。** boss 从 `orchestrator_capabilities(environmentId)` 的模型列表里选，依次取用户点名的模型、那台机器上标为收藏的模型、按任务难度合用的模型，显式写出 `providerInstanceId` 和 `model`，并告诉用户用了哪个。
+2. **派到其他机器时绝不使用本机工位。** 调用 `recommend_seat(remote=true)`（省略 `seat`/`bot`/`swarm_role`）时，服务不查本机工位或决策模型、不返回本机 `candidates`，只返回 `clientRequestId`、跨机主 Boss `brief_suffix` 与目标机选模 `next`；boss 从 `orchestrator_capabilities(environmentId)` 的模型列表里选，依次取用户点名的模型、那台机器上标为收藏的模型、按任务难度合用的模型，显式写出 `environmentId`、`providerInstanceId` 和 `model`（不传 `isolation="worktree"`），并告诉用户用了哪个。
 3. **规则块写明这条例外。** 首条仅规定本机未点名的模型选择以 `recommend_seat` 回执 `target` 为准并原样传 `delegate_task`，用户点名与远端按目标机模型列表，不禁止或强制宿主调用 `orchestrator_capabilities`（由宿主自行管理）；正式文案以 `src/agentnave/orchestration_rules.json` 为准。远程候选顺序在同一节。
 
 ## 取舍

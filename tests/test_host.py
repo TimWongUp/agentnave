@@ -636,6 +636,26 @@ def test_t3_mode_detection_rules_ancestors_platform_and_cache(
     assert t3.detect_t3_mode(pi, env={"T3CODE_THREAD_ID": "thread:delegated-task:x"}) == "child"
     assert t3.detect_t3_mode(pi, env={}) == "none"
 
+    # Cross-machine peer-boss and top-level `mcp:launch:*` threads intentionally resolve to
+    # "main" across all recognized T3 hosts without consulting T3 SQLite (Issue #724).
+    launch_tid = "mcp:launch:11111111-2222-3333-4444-555555555555"
+    assert t3.t3_child_session_id({"T3CODE_THREAD_ID": launch_tid}) is None
+    for recognized_host in (claude, codex, agy, buddy, pi):
+        assert (
+            t3.detect_t3_mode(
+                recognized_host,
+                env={
+                    "CLAUDE_CODE_ENTRYPOINT": "t3-code",
+                    "T3CODE_THREAD_ID": launch_tid,
+                },
+                parent_pid=40,
+                read_parent=single_claude_parents.__getitem__,
+                read_argv=single_claude_argv.__getitem__,
+                platform="darwin",
+            )
+            == "main"
+        )
+
     # T3 built-in terminal (TERM_PROGRAM=t3code, case-insensitive) always returns "none"
     # regardless of T3CODE_THREAD_ID (main or child) and across all recognized hosts.
     for term_val in ("t3code", "T3Code", "  T3CODE  "):

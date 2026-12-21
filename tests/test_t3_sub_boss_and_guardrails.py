@@ -332,9 +332,51 @@ async def test_t3_main_sub_boss_and_child_unified_recommend_seat(
                 },
                 "Remote tasks",
             ),
+            (
+                {
+                    "task": "x",
+                    "access": "write",
+                    "remote": True,
+                    "swarm_role": "worker",
+                },
+                "Remote tasks",
+            ),
+            (
+                {
+                    "task": "x",
+                    "access": "write",
+                    "seat": "worker-easy",
+                    "remote": True,
+                },
+                "remote=true",
+            ),
+            (
+                {
+                    "task": "x",
+                    "access": "read",
+                    "bot": "analyst",
+                    "remote": True,
+                },
+                "remote=true",
+            ),
         ):
             res = await client.call_tool("recommend_seat", {"tasks": [bad_item]})
             assert res.is_error and expected in str(res.content), (bad_item, res.content)
+
+        # Remote peer-boss dispatch succeeds without seat/bot/swarm_role even under picker=boss.
+        remote_ok = _payload(
+            (
+                await client.call_tool(
+                    "recommend_seat",
+                    {"tasks": [{"task": "在目标机跑校验", "access": "write", "remote": True}]},
+                )
+            ).structured_content
+        )
+        remote_item = remote_ok["results"][0]
+        assert remote_item["status"] == "selected"
+        assert "candidates" not in remote_item and "seat" not in remote_item
+        assert remote_item["brief_suffix"] == t3_recommend.T3_REMOTE_PEER_BOSS_ZH
+        assert remote_ok["next"] == t3_recommend.T3_REMOTE_PEER_BOSS_NEXT
 
     # 2. T3 child thread: unified recommend_seat (ordinary T3 seat + specialist), hard refusals on forbidden scopes.
     monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:sub-boss-1")

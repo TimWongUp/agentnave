@@ -52,7 +52,8 @@ T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent"})
 _RECOMMEND_DESC = (
     "Omit tasks to list T3 seats, review slots, and specialists. Pass 1–8 tasks to get "
     "delegate_task targets or start_bot args without starting. {selection} Use bot for a "
-    "specialist, remote=true for remote tasks, may_implement on read for staged writes."
+    "specialist, remote=true for cross-machine peer-boss dispatch, may_implement on read "
+    "for staged writes."
 )
 
 _LIST_MEMBERS_DESC = (
@@ -121,7 +122,7 @@ async def t3_recommend_seat(
             child=child,
         )
         if runtime.HOST.name == "antigravity" and any(
-            item["status"] == "selected" and "candidates" in item
+            item["status"] == "selected" and "clientRequestId" in item
             for item in payload.get("results", ())
         ):
             payload["next"] += antigravity_delegate_next()

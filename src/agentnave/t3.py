@@ -93,6 +93,8 @@ def detect_t3_mode(
     thread_id = source.get("T3CODE_THREAD_ID", "").strip()
     if not thread_id:
         return "none"
+    # Only local delegated-task threads are children; `mcp:launch:*` (including cross-machine
+    # peer-boss threads) intentionally resolves to "main" without reading T3 SQLite.
     child = thread_id.startswith(DELEGATED_THREAD_PREFIX)
     if host.name == "claude":
         if source.get("CLAUDE_CODE_ENTRYPOINT") != "t3-code":
