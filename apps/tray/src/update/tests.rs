@@ -204,14 +204,33 @@ fn extracts_embedded_wheel_from_gzip_archive_and_parses_proxy() {
         format!("agentnave-{INSTALL_VERSION}.dist-info/METADATA"),
         format!("Version: {INSTALL_VERSION}\n"),
         format!("__version__ = \"{INSTALL_VERSION}\""),
-        // The service reads this Skill at run time, so the embedded wheel must carry it like
-        // the published one does.
-        "agentnave/skills/agentnave-dream/SKILL.md".to_owned(),
     ] {
         assert!(
             wheel
                 .windows(entry.len())
-                .any(|bytes| bytes == entry.as_bytes())
+                .any(|bytes| bytes == entry.as_bytes()),
+            "embedded wheel missing {entry}"
+        );
+    }
+    let skills_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+    let mut bundled_skills: Vec<String> = std::fs::read_dir(&skills_dir)
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            path.join("SKILL.md")
+                .is_file()
+                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .collect();
+    bundled_skills.sort();
+    assert!(!bundled_skills.is_empty());
+    for skill in bundled_skills {
+        let entry = format!("agentnave/skills/{skill}/SKILL.md");
+        assert!(
+            wheel
+                .windows(entry.len())
+                .any(|bytes| bytes == entry.as_bytes()),
+            "embedded wheel missing {entry}"
         );
     }
     if INSTALL_VERSION != VERSION {

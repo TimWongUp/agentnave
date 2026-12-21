@@ -876,3 +876,61 @@ def test_score_tool_description_points_to_score_skill() -> None:
     tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
     desc = tools["score"].description or ""
     assert "agentnave-score" in desc, f"score tool description missing Skill pointer: {desc!r}"
+
+
+def test_bundled_and_host_skill_lists_stay_in_sync() -> None:
+    """Every Skill in skills/ is bundled in pyproject.toml, verify_install.py, and tray build.rs."""
+    disk_skills = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
+    assert disk_skills, "no skills found under skills/"
+
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    force_include = cast(
+        dict[str, str],
+        pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"],
+    )
+    pyproject_skills: set[str] = set()
+    for src, dst in force_include.items():
+        if src.startswith("skills/"):
+            name = src.removeprefix("skills/")
+            assert dst == f"agentnave/skills/{name}", (
+                f"pyproject force-include mismatch: {src!r} -> {dst!r}"
+            )
+            pyproject_skills.add(name)
+    assert pyproject_skills == disk_skills, (
+        f"pyproject.toml skills {sorted(pyproject_skills)} != disk {sorted(disk_skills)}"
+    )
+
+    verify_text = (ROOT / "scripts" / "verify_install.py").read_text(encoding="utf-8")
+    verify_skills = set(re.findall(r'skills\s*/\s*"([^"]+)/SKILL\.md"', verify_text))
+    assert verify_skills == disk_skills, (
+        f"scripts/verify_install.py skills {sorted(verify_skills)} != disk {sorted(disk_skills)}"
+    )
+
+    build_rs = _strip_rust_comments(
+        (ROOT / "apps" / "tray" / "build.rs").read_text(encoding="utf-8")
+    )
+    wheel_match = re.search(
+        r"fn\s+write_embedded_wheel\b.*?for\s+skill\s+in\s*\[(.*?)\]", build_rs, re.S
+    )
+    assert wheel_match is not None, "for skill in [...] not found in apps/tray/build.rs"
+    wheel_skills = set(re.findall(r'"([^"]+)"', wheel_match.group(1)))
+    assert wheel_skills == disk_skills, (
+        f"apps/tray/build.rs embedded wheel skills {sorted(wheel_skills)} != disk {sorted(disk_skills)}"
+    )
+
+    host_match = re.search(r"for\s*\(\s*constant\s*,\s*name\s*\)\s*in\s*\[(.*?)\]", build_rs, re.S)
+    assert host_match is not None, "host skill tuple list not found in apps/tray/build.rs"
+    host_pairs = re.findall(r'\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)', host_match.group(1))
+    host_skills = {name for _, name in host_pairs}
+    # Service-internal (`agentnave-dream`) and headless-only (`agentnave-setup`) Skills ship in
+    # the runtime wheel but are never installed into desktop hosts by the tray App.
+    non_host_skills = {"agentnave-dream", "agentnave-setup"}
+    assert host_skills == disk_skills - non_host_skills, (
+        f"apps/tray/build.rs host skills {sorted(host_skills)} != "
+        f"expected {sorted(disk_skills - non_host_skills)}"
+    )
+    skill_rs = _strip_rust_comments((TRAY_SRC / "hosts" / "skill.rs").read_text(encoding="utf-8"))
+    for constant, name in host_pairs:
+        assert re.search(rf"\b{re.escape(constant)}\b", skill_rs), (
+            f"apps/tray/build.rs embeds {constant} ({name}) not referenced in hosts/skill.rs"
+        )
