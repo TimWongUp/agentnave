@@ -174,6 +174,10 @@ fn refresh(reader: &Reader) -> Option<()> {
     document["failures"] = json!(failures);
     // Compact: agents read it, and indenting it doubles its size.
     let bytes = serde_json::to_vec(&document).unwrap_or_default();
+    // An uninstall may have started while the CLIs were read.
+    if reader.uninstalling() {
+        return Some(());
+    }
     if let Err(error) = crate::data_files::write_atomic_bytes(root, FILE, &bytes) {
         eprintln!("无法写入本机技能与 MCP 清单：{error}");
     }
@@ -427,23 +431,53 @@ fn args_of(entry: &Value) -> Vec<String> {
     }
 }
 
-/// A field's text, also when a YAML config kept it unparsed (`{"$yaml": "url: https://…"}`).
+/// A field's text, also when a YAML config kept it unparsed (`{"$yaml": "url: https://…"}`):
+/// quotes and trailing comments dropped, a block value (`url: >-` and indented lines) joined.
 fn field(entry: &Value, key: &str) -> Option<String> {
     let text = match entry.get(key)? {
         Value::String(text) => text.trim().to_owned(),
-        Value::Object(map) => {
-            let raw = map.get("$yaml")?.as_str()?;
-            let line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
-            let value = line
-                .strip_prefix(key)?
-                .trim_start()
-                .strip_prefix(':')?
-                .trim();
-            value.trim_matches(['"', '\'']).trim().to_owned()
-        }
+        Value::Object(map) => yaml_text(map.get("$yaml")?.as_str()?)?,
         _ => return None,
     };
     (!text.is_empty()).then_some(text)
+}
+
+fn yaml_text(raw: &str) -> Option<String> {
+    let mut lines = raw.lines();
+    let first = lines.find(|line| !line.trim().is_empty())?;
+    let (_, value) = first.split_once(':')?;
+    let value = without_comment(value);
+    let literal = value.starts_with('|');
+    if !value.is_empty() && !value.starts_with(['|', '>']) {
+        return Some(unquoted(value).to_owned());
+    }
+    let rest: Vec<&str> = lines
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    let joined = rest.join(if literal { "\n" } else { " " });
+    Some(unquoted(&joined).to_owned())
+}
+
+/// Text before a ` #` comment that is not inside quotes.
+fn without_comment(text: &str) -> &str {
+    let mut quote = None;
+    let mut previous = ' ';
+    for (at, char) in text.char_indices() {
+        match quote {
+            Some(open) if char == open => quote = None,
+            Some(_) => {}
+            None if char == '"' || char == '\'' => quote = Some(char),
+            None if char == '#' && previous.is_whitespace() => return text[..at].trim(),
+            None => {}
+        }
+        previous = char;
+    }
+    text.trim()
+}
+
+fn unquoted(text: &str) -> &str {
+    text.trim().trim_matches(['"', '\'']).trim()
 }
 
 /// Only the transports agents can act on are named; anything else a config says is "remote".

@@ -704,7 +704,11 @@ fn inventory_groups_skill_versions_by_folder_contents() {
     assert_eq!(notes[1]["folder"], "notes");
     assert_eq!(
         list["places"]["pi"]["skills_dir"],
-        home.join(".pi/agent/skills").display().to_string()
+        home.join(".pi")
+            .join("agent")
+            .join("skills")
+            .display()
+            .to_string()
     );
     assert_eq!(
         named(skills, "solo")["versions"][0]["in"],
@@ -712,7 +716,7 @@ fn inventory_groups_skill_versions_by_folder_contents() {
     );
     assert_eq!(
         list["places"]["~/.agents"]["skills_dir"],
-        home.join(".agents/skills").display().to_string()
+        home.join(".agents").join("skills").display().to_string()
     );
 }
 
@@ -782,11 +786,14 @@ fn inventory_names_where_each_specialist_seat_keeps_its_own() {
     );
     assert_eq!(
         at["codex"]["skills_dir"],
-        home.join(".codex/skills").display().to_string()
+        home.join(".codex").join("skills").display().to_string()
     );
     assert_eq!(
         at["codex"]["mcp_config"],
-        home.join(".codex/config.toml").display().to_string()
+        home.join(".codex")
+            .join("config.toml")
+            .display()
+            .to_string()
     );
     // An account the App no longer has: where it would be is unknown.
     assert_eq!(at["claude@gone"], Value::Null);
@@ -849,7 +856,10 @@ fn inventory_reads_unquoted_yaml_remote_servers() {
         "mcp_servers:\n  \
            docs:\n    type: sse\n    url: https://example.com/docs\n  \
            maps:\n    url: https://example.com/maps\n  \
-           odd:\n    transport: websocket\n    url: https://example.com/odd\n",
+           odd:\n    transport: websocket\n    url: https://example.com/odd\n  \
+           noted:\n    'type': 'sse' # streaming\n    url: https://example.com/docs # prod\n  \
+           folded_a:\n    url: >-\n      https://example.com/a\n  \
+           folded_b:\n    url: >-\n      https://example.com/b\n",
     )
     .unwrap();
 
@@ -865,4 +875,13 @@ fn inventory_reads_unquoted_yaml_remote_servers() {
     assert_eq!(named(mcps, "odd")["versions"][0]["transport"], "remote");
     // Two servers at different URLs are not one version.
     assert_ne!(docs["fingerprint"], maps["fingerprint"]);
+    // A trailing comment is not part of the value, and quoted keys are still read.
+    let noted = &named(mcps, "noted")["versions"][0];
+    assert_eq!(noted["transport"], "sse");
+    assert_eq!(noted["fingerprint"], docs["fingerprint"]);
+    // A folded URL is read whole, not as its `>-` marker.
+    assert_ne!(
+        named(mcps, "folded_a")["versions"][0]["fingerprint"],
+        named(mcps, "folded_b")["versions"][0]["fingerprint"]
+    );
 }
