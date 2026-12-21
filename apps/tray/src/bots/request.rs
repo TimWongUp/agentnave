@@ -61,8 +61,6 @@ pub(crate) fn request(
         .map(Path::to_path_buf)
         .unwrap_or_default();
     let picker = AppSkillPicker { app };
-    // The specialists and library pages: the agents' list of what the CLIs have follows them.
-    crate::library::inventory::nudge();
     let ctx = RequestContext {
         root: reader.root(),
         home,
@@ -73,7 +71,11 @@ pub(crate) fn request(
         picker: Some(&picker),
         sync_rules: &|| reader.sync_specialist_rules(),
     };
-    request_with(&ctx, method, path, action, body)
+    let response = request_with(&ctx, method, path, action, body);
+    // The specialists and library pages: the agents' list of what the CLIs have follows them,
+    // asked for after a save has landed.
+    crate::library::inventory::nudge();
+    response
 }
 
 fn update_roster(ctx: &RequestContext<'_>, change: impl FnOnce() -> Response) -> Response {

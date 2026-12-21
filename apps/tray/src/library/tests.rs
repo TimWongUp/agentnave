@@ -835,3 +835,34 @@ fn skill_frontmatter_reads_block_scalar_description() {
     let (_, folded) = scan::parse_skill_frontmatter("---\ndescription: >-\n  Folded\n---\n");
     assert_eq!(folded.as_deref(), Some("Folded"));
 }
+
+#[test]
+fn inventory_reads_unquoted_yaml_remote_servers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let home = base.join("home");
+    let data = base.join("data");
+    fs::create_dir_all(home.join(".hermes")).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::write(
+        home.join(".hermes/config.yaml"),
+        "mcp_servers:\n  \
+           docs:\n    type: sse\n    url: https://example.com/docs\n  \
+           maps:\n    url: https://example.com/maps\n  \
+           odd:\n    transport: websocket\n    url: https://example.com/odd\n",
+    )
+    .unwrap();
+
+    let list = inventory::build(&home, &default_places(&home, &data), &[]);
+    let text = list.to_string();
+    assert!(!text.contains("example.com"), "{text}");
+    let mcps = &list["mcps"];
+    let docs = &named(mcps, "docs")["versions"][0];
+    let maps = &named(mcps, "maps")["versions"][0];
+    assert_eq!(docs["transport"], "sse");
+    assert_eq!(maps["transport"], "http");
+    // A transport no agent can act on is not copied through.
+    assert_eq!(named(mcps, "odd")["versions"][0]["transport"], "remote");
+    // Two servers at different URLs are not one version.
+    assert_ne!(docs["fingerprint"], maps["fingerprint"]);
+}

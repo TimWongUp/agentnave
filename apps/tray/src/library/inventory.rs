@@ -1,5 +1,5 @@
 //! The machine's list of the skills and MCP servers the CLIs have, and where each specialist's
-//! CLI keeps its own, for agents to read through `specialist_library list` (ADR-0162). Only a
+//! CLI keeps its own, for agents to read through `specialist_library list` (ADR-0163). Only a
 //! list: which version a specialist should get, and whether it goes into the library or into a
 //! CLI's own settings, is the agent's call after reading the files themselves. No command,
 //! argument, URL, header or value of a server is written, only its environment variable names.
@@ -85,16 +85,14 @@ pub(crate) fn start(reader: Arc<Reader>) {
     std::thread::spawn(move || {
         let mut last: Option<Instant> = None;
         loop {
-            let due = last.is_none_or(|at| at.elapsed() >= MIN_GAP);
-            if due {
-                match refresh(&reader) {
-                    Some(()) => last = Some(Instant::now()),
-                    None => {
-                        std::thread::sleep(NOT_READY);
-                        continue;
-                    }
-                }
+            // A nudge inside the gap is kept and served once the gap is over.
+            if let Some(at) = last {
+                std::thread::sleep(MIN_GAP.saturating_sub(at.elapsed()));
             }
+            while refresh(&reader).is_none() {
+                std::thread::sleep(NOT_READY);
+            }
+            last = Some(Instant::now());
             let (wanted, signal) = &NUDGE;
             let mut guard = wanted.lock().unwrap_or_else(|p| p.into_inner());
             if !*guard {
@@ -103,10 +101,6 @@ pub(crate) fn start(reader: Arc<Reader>) {
                     .unwrap_or_else(|p| p.into_inner())
                     .0;
             }
-            // Woken by the timer: due again regardless of the gap.
-            if !*guard {
-                last = None;
-            }
             *guard = false;
         }
     });
@@ -114,6 +108,10 @@ pub(crate) fn start(reader: Arc<Reader>) {
 
 /// Writes the list; None while the host rows are not probed yet.
 fn refresh(reader: &Reader) -> Option<()> {
+    // Uninstall removes the data root; writing now would leave the file behind.
+    if reader.uninstalling() {
+        return Some(());
+    }
     let root = reader.root();
     let home = dirs::home_dir().unwrap_or_default();
     let mut failures = Vec::new();
@@ -188,7 +186,7 @@ pub(crate) fn build(home: &Path, places: &[Place], specialists: &[Specialist]) -
     let mut where_ = serde_json::Map::new();
     where_.insert(
         SHARED.into(),
-        json!({"skills_dir": home.join(".agents/skills").display().to_string()}),
+        json!({"skills_dir": home.join(".agents").join("skills").display().to_string()}),
     );
     for place in places {
         where_.insert(
@@ -294,7 +292,7 @@ fn skills(home: &Path, places: &[Place]) -> Vec<Value> {
     // The shared folder Codex and others read, then each CLI's own; one folder linked into
     // several is read once and named for each.
     let mut folders: Vec<(PathBuf, Vec<String>)> = Vec::new();
-    let shared = std::iter::once((home.join(".agents/skills"), SHARED.to_owned()));
+    let shared = std::iter::once((home.join(".agents").join("skills"), SHARED.to_owned()));
     for (dir, label) in shared.chain(places.iter().map(|p| (p.found.skills.clone(), p.label()))) {
         let Ok(real) = fs::canonicalize(&dir) else {
             continue;
@@ -429,6 +427,37 @@ fn args_of(entry: &Value) -> Vec<String> {
     }
 }
 
+/// A field's text, also when a YAML config kept it unparsed (`{"$yaml": "url: https://…"}`).
+fn field(entry: &Value, key: &str) -> Option<String> {
+    let text = match entry.get(key)? {
+        Value::String(text) => text.trim().to_owned(),
+        Value::Object(map) => {
+            let raw = map.get("$yaml")?.as_str()?;
+            let line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+            let value = line
+                .strip_prefix(key)?
+                .trim_start()
+                .strip_prefix(':')?
+                .trim();
+            value.trim_matches(['"', '\'']).trim().to_owned()
+        }
+        _ => return None,
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+/// Only the transports agents can act on are named; anything else a config says is "remote".
+fn remote_transport(entry: &Value) -> String {
+    let named = field(entry, "type").or_else(|| field(entry, "transport"));
+    match named.map(|name| name.to_ascii_lowercase()).as_deref() {
+        None => "http".to_owned(),
+        Some(
+            name @ ("http" | "sse" | "streamable-http" | "streamable_http" | "streamablehttp"),
+        ) => name.to_owned(),
+        Some(_) => "remote".to_owned(),
+    }
+}
+
 fn mcps(places: &[Place]) -> Vec<Value> {
     struct Version {
         fingerprint: String,
@@ -445,35 +474,35 @@ fn mcps(places: &[Place]) -> Vec<Value> {
             }
             let url = ["url", "serverUrl", "httpUrl"]
                 .iter()
-                .find_map(|key| entry.get(*key).and_then(Value::as_str))
-                .filter(|url| !url.trim().is_empty());
-            let command = entry.get("command").and_then(Value::as_str);
+                .find_map(|key| field(entry, key));
+            let command = field(entry, "command");
             let args = args_of(entry);
             let mut hasher = Sha256::new();
             // Env is left out: CLIs tell a server who they are by it (`CHATCUT_MCP_CLIENT=claude`),
             // which doesn't make it another server.
             let transport = if let Some(url) = url {
                 hasher.update(b"url\0");
-                hasher.update(url.trim().as_bytes());
-                entry
-                    .get("type")
-                    .or_else(|| entry.get("transport"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("http")
-                    .to_ascii_lowercase()
-            } else if let Some(command) = command.map(str::trim).filter(|c| !c.is_empty()) {
-                if command_self_invokes(command, &args) || app_owned(&place.provider, command) {
+                hasher.update(url.as_bytes());
+                remote_transport(entry)
+            } else if let Some(command) = command {
+                if command_self_invokes(&command, &args) || app_owned(&place.provider, &command) {
                     continue;
                 }
                 hasher.update(b"stdio\0");
-                hasher.update(program_key(command).as_bytes());
+                hasher.update(program_key(&command).as_bytes());
                 for arg in &args {
                     hasher.update([0]);
                     hasher.update(arg.as_bytes());
                 }
                 "stdio".to_owned()
             } else {
+                // Neither a URL nor a command: told apart by the rest of the entry, still not by env.
                 hasher.update(b"unknown\0");
+                let mut rest = entry.clone();
+                if let Some(map) = rest.as_object_mut() {
+                    map.remove("env");
+                }
+                hasher.update(rest.to_string().as_bytes());
                 "unknown".to_owned()
             };
             let print = short_hash(hasher);
