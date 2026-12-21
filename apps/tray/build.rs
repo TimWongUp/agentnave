@@ -167,6 +167,8 @@ fn write_embedded_wheel(skills: &std::path::Path, version: &str) {
         "agentnave-score",
         // Read only by the service (`dream_run`), never installed into a host.
         "agentnave-dream",
+        // Headless Linux setup guide shipped in the runtime wheel, never installed into a host.
+        "agentnave-setup",
     ] {
         let root = skills.join(skill);
         println!("cargo:rerun-if-changed={}", root.display());
