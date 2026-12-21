@@ -23,7 +23,7 @@ const MIN_GAP: Duration = Duration::from_secs(60);
 /// Before the host rows are probed, the first list waits this long between tries.
 const NOT_READY: Duration = Duration::from_secs(15);
 const MAX_SKILLS_PER_FOLDER: usize = 512;
-const MAX_DESCRIPTION_CHARS: usize = 160;
+const MAX_DESCRIPTION_CHARS: usize = 100;
 /// A folder past these is told apart by its location instead of its contents.
 const MAX_FINGERPRINT_FILES: usize = 2000;
 const MAX_FINGERPRINT_BYTES: u64 = 32 * 1024 * 1024;
@@ -51,6 +51,18 @@ pub(crate) struct Seat {
     pub provider: String,
     pub account: Option<String>,
 }
+
+impl Seat {
+    fn label(&self) -> String {
+        match &self.account {
+            Some(account) => format!("{}@{account}", self.provider),
+            None => self.provider.clone(),
+        }
+    }
+}
+
+/// The label of the user-wide skills folder Codex and others read.
+const SHARED: &str = "~/.agents";
 
 pub(crate) struct Specialist {
     pub id: String,
@@ -159,7 +171,9 @@ fn refresh(reader: &Reader) -> Option<()> {
     };
     let mut document = build(&home, &places, &specialists);
     document["failures"] = json!(failures);
-    if let Err(error) = crate::data_files::write_atomic(root, FILE, &document) {
+    // Compact: agents read it, and indenting it doubles its size.
+    let bytes = serde_json::to_vec(&document).unwrap_or_default();
+    if let Err(error) = crate::data_files::write_atomic_bytes(root, FILE, &bytes) {
         eprintln!("无法写入本机技能与 MCP 清单：{error}");
     }
     Some(())
@@ -167,24 +181,32 @@ fn refresh(reader: &Reader) -> Option<()> {
 
 /// The list itself, without its failures.
 pub(crate) fn build(home: &Path, places: &[Place], specialists: &[Specialist]) -> Value {
-    let seat = |seat: &Seat| {
-        let found = places
-            .iter()
-            .find(|p| p.provider == seat.provider && p.account == seat.account);
-        json!({
-            "cli": seat.provider,
-            "account": seat.account.as_deref().unwrap_or("default"),
-            "skills_dir": found.map(|p| p.found.skills.display().to_string()),
-            "mcp_config": found.map(|p| p.found.config.display().to_string()),
-        })
-    };
+    // Each CLI account's folders once; everything below names them by label.
+    let mut where_ = serde_json::Map::new();
+    where_.insert(
+        SHARED.into(),
+        json!({"skills_dir": home.join(".agents/skills").display().to_string()}),
+    );
+    for place in places {
+        where_.insert(
+            place.label(),
+            json!({
+                "skills_dir": place.found.skills.display().to_string(),
+                "mcp_config": place.found.config.display().to_string(),
+            }),
+        );
+    }
     let specialists: Vec<Value> = specialists
         .iter()
-        .map(|s| json!({"id": s.id, "name": s.name, "seats": s.seats.iter().map(seat).collect::<Vec<_>>()}))
+        .map(|s| {
+            let seats: Vec<String> = s.seats.iter().map(Seat::label).collect();
+            json!({"id": s.id, "name": s.name, "seats": seats})
+        })
         .collect();
     json!({
         "version": 1,
         "generated_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "places": where_,
         "specialists": specialists,
         "skills": skills(home, places),
         "mcps": mcps(places),
@@ -269,7 +291,7 @@ fn skills(home: &Path, places: &[Place]) -> Vec<Value> {
     // The shared folder Codex and others read, then each CLI's own; one folder linked into
     // several is read once and named for each.
     let mut folders: Vec<(PathBuf, Vec<String>)> = Vec::new();
-    let shared = std::iter::once((home.join(".agents/skills"), "~/.agents".to_owned()));
+    let shared = std::iter::once((home.join(".agents/skills"), SHARED.to_owned()));
     for (dir, label) in shared.chain(places.iter().map(|p| (p.found.skills.clone(), p.label()))) {
         let Ok(real) = fs::canonicalize(&dir) else {
             continue;
@@ -284,10 +306,11 @@ fn skills(home: &Path, places: &[Place]) -> Vec<Value> {
     }
     struct Version {
         fingerprint: String,
-        description: String,
-        places: Vec<Value>,
+        folder: String,
+        labels: Vec<String>,
     }
-    let mut names: BTreeMap<String, (String, Vec<Version>)> = BTreeMap::new();
+    // Name, its description (the first one met), its versions.
+    let mut names: BTreeMap<String, (String, String, Vec<Version>)> = BTreeMap::new();
     let mut prints: BTreeMap<PathBuf, String> = BTreeMap::new();
     for (dir, labels) in &folders {
         let Ok(entries) = fs::read_dir(dir) else {
@@ -318,41 +341,45 @@ fn skills(home: &Path, places: &[Place]) -> Vec<Value> {
                 .entry(real.clone())
                 .or_insert_with(|| fingerprint(&real))
                 .clone();
-            let (_, versions) = names
+            let (_, first, versions) = names
                 .entry(name.to_lowercase())
-                .or_insert_with(|| (name.clone(), Vec::new()));
-            let index = match versions.iter().position(|v| v.fingerprint == print) {
+                .or_insert_with(|| (name.clone(), String::new(), Vec::new()));
+            if first.is_empty() {
+                *first = description
+                    .unwrap_or_default()
+                    .chars()
+                    .take(MAX_DESCRIPTION_CHARS)
+                    .collect();
+            }
+            // One version is one content in one folder name: its path in a place is that
+            // place's skills folder joined with the name.
+            let index = match versions
+                .iter()
+                .position(|v| v.fingerprint == print && v.folder == entry_name)
+            {
                 Some(index) => index,
                 None => {
                     versions.push(Version {
                         fingerprint: print,
-                        description: description
-                            .unwrap_or_default()
-                            .chars()
-                            .take(MAX_DESCRIPTION_CHARS)
-                            .collect(),
-                        places: Vec::new(),
+                        folder: entry_name.clone(),
+                        labels: Vec::new(),
                     });
                     versions.len() - 1
                 }
             };
-            let path = dir.join(&entry_name).display().to_string();
-            for label in labels {
-                versions[index]
-                    .places
-                    .push(json!({"where": label, "path": path}));
-            }
+            versions[index].labels.extend(labels.iter().cloned());
         }
     }
     names
         .into_values()
-        .map(|(name, mut versions)| {
-            versions.sort_by_key(|v| std::cmp::Reverse(v.places.len()));
+        .map(|(name, description, mut versions)| {
+            versions.sort_by_key(|v| std::cmp::Reverse(v.labels.len()));
             json!({
                 "name": name,
+                "description": description,
                 "versions": versions
                     .into_iter()
-                    .map(|v| json!({"fingerprint": v.fingerprint, "description": v.description, "places": v.places}))
+                    .map(|v| json!({"fingerprint": v.fingerprint, "folder": v.folder, "in": v.labels}))
                     .collect::<Vec<_>>(),
             })
         })
@@ -404,7 +431,7 @@ fn mcps(places: &[Place]) -> Vec<Value> {
         fingerprint: String,
         transport: String,
         env_keys: BTreeSet<String>,
-        places: Vec<Value>,
+        labels: Vec<String>,
     }
     let mut names: BTreeMap<String, (String, Vec<Version>)> = BTreeMap::new();
     for place in places {
@@ -464,22 +491,19 @@ fn mcps(places: &[Place]) -> Vec<Value> {
                         fingerprint: print,
                         transport,
                         env_keys: BTreeSet::new(),
-                        places: Vec::new(),
+                        labels: Vec::new(),
                     });
                     versions.len() - 1
                 }
             };
             versions[index].env_keys.extend(env_keys);
-            versions[index].places.push(json!({
-                "where": place.label(),
-                "config": place.found.config.display().to_string(),
-            }));
+            versions[index].labels.push(place.label());
         }
     }
     names
         .into_values()
         .map(|(name, mut versions)| {
-            versions.sort_by_key(|v| std::cmp::Reverse(v.places.len()));
+            versions.sort_by_key(|v| std::cmp::Reverse(v.labels.len()));
             json!({
                 "name": name,
                 "versions": versions
@@ -488,7 +512,7 @@ fn mcps(places: &[Place]) -> Vec<Value> {
                         "fingerprint": v.fingerprint,
                         "transport": v.transport,
                         "env_keys": v.env_keys,
-                        "places": v.places,
+                        "in": v.labels,
                     }))
                     .collect::<Vec<_>>(),
             })

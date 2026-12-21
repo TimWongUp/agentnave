@@ -182,9 +182,10 @@ fn inventory_lists_mcps_by_name_and_env_keys_only() {
         chatcut["versions"][0]["env_keys"],
         json!(["CHATCUT_API_KEY", "CHATCUT_MODE"])
     );
-    assert_eq!(chatcut["versions"][0]["places"][0]["where"], "claude");
+    assert_eq!(chatcut["versions"][0]["in"], json!(["claude"]));
+    // Each CLI's files are named once, by its label.
     assert_eq!(
-        chatcut["versions"][0]["places"][0]["config"],
+        list["places"]["claude"]["mcp_config"],
         home.join(".claude.json").display().to_string()
     );
     assert!(
@@ -199,13 +200,10 @@ fn inventory_lists_mcps_by_name_and_env_keys_only() {
         "sse"
     );
     assert_eq!(
-        named(mcps, "hermes_tool")["versions"][0]["places"][0]["where"],
-        "hermes"
+        named(mcps, "hermes_tool")["versions"][0]["in"],
+        json!(["hermes"])
     );
-    assert_eq!(
-        named(mcps, "z_tool")["versions"][0]["places"][0]["where"],
-        "zcode"
-    );
+    assert_eq!(named(mcps, "z_tool")["versions"][0]["in"], json!(["zcode"]));
     assert_eq!(list["version"], 1);
 
     let names = scan::native_mcp_names(&hosts);
@@ -626,13 +624,7 @@ fn inventory_groups_mcp_versions_across_clis() {
     // The full path and the name on PATH, with another client id in env: one version.
     let codegraph = named(mcps, "codegraph")["versions"].as_array().unwrap();
     assert_eq!(codegraph.len(), 1);
-    let wheres: Vec<_> = codegraph[0]["places"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["where"].as_str().unwrap())
-        .collect();
-    assert_eq!(wheres, ["codex", "claude", "grok"]);
+    assert_eq!(codegraph[0]["in"], json!(["codex", "claude", "grok"]));
     // Started differently under the same name (case aside): two versions.
     assert_eq!(
         named(mcps, "tavily")["versions"].as_array().unwrap().len(),
@@ -704,25 +696,23 @@ fn inventory_groups_skill_versions_by_folder_contents() {
     assert_eq!(skills.as_array().unwrap().len(), 2, "{skills}");
     let notes = named(skills, "notes")["versions"].as_array().unwrap();
     assert_eq!(notes.len(), 2, "{notes:?}");
-    let wheres = |version: &Value| -> Vec<String> {
-        version["places"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| p["where"].as_str().unwrap().to_owned())
-            .collect()
-    };
-    assert_eq!(wheres(&notes[0]), ["codex", "claude", "grok"]);
-    assert_eq!(wheres(&notes[1]), ["pi"]);
-    assert_eq!(notes[0]["description"], "Vault notes");
+    assert_eq!(notes[0]["in"], json!(["codex", "claude", "grok"]));
+    assert_eq!(notes[1]["in"], json!(["pi"]));
+    assert_eq!(named(skills, "notes")["description"], "Vault notes");
     assert_ne!(notes[0]["fingerprint"], notes[1]["fingerprint"]);
+    // A version's path in a place is that place's skills folder and the version's folder.
+    assert_eq!(notes[1]["folder"], "notes");
     assert_eq!(
-        notes[1]["places"][0]["path"],
-        home.join(".pi/agent/skills/notes").display().to_string()
+        list["places"]["pi"]["skills_dir"],
+        home.join(".pi/agent/skills").display().to_string()
     );
     assert_eq!(
-        named(skills, "solo")["versions"][0]["places"][0]["where"],
-        "~/.agents"
+        named(skills, "solo")["versions"][0]["in"],
+        json!(["~/.agents"])
+    );
+    assert_eq!(
+        list["places"]["~/.agents"]["skills_dir"],
+        home.join(".agents/skills").display().to_string()
     );
 }
 
@@ -777,27 +767,29 @@ fn inventory_names_where_each_specialist_seat_keeps_its_own() {
             ],
         }],
     );
-    let seats = list["specialists"][0]["seats"].as_array().unwrap();
-    assert_eq!(seats[0]["account"], "work");
     assert_eq!(
-        seats[0]["skills_dir"],
+        list["specialists"][0]["seats"],
+        json!(["claude@work", "codex", "claude@gone"])
+    );
+    let at = &list["places"];
+    assert_eq!(
+        at["claude@work"]["skills_dir"],
         work.join("skills").display().to_string()
     );
     assert_eq!(
-        seats[0]["mcp_config"],
+        at["claude@work"]["mcp_config"],
         work.join(".claude.json").display().to_string()
     );
-    assert_eq!(seats[1]["account"], "default");
     assert_eq!(
-        seats[1]["skills_dir"],
+        at["codex"]["skills_dir"],
         home.join(".codex/skills").display().to_string()
     );
     assert_eq!(
-        seats[1]["mcp_config"],
+        at["codex"]["mcp_config"],
         home.join(".codex/config.toml").display().to_string()
     );
     // An account the App no longer has: where it would be is unknown.
-    assert_eq!(seats[2]["skills_dir"], Value::Null);
+    assert_eq!(at["claude@gone"], Value::Null);
 }
 
 #[test]
