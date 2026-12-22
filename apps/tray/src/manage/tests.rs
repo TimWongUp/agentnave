@@ -1000,7 +1000,15 @@ fn cancel_handoff_keeps_notes_until_claimed_and_refuses_non_pending_or_boss_only
     };
     let mark = || post("/app/workspaces/mark-taken-over", boss_only)["status"].clone();
     assert_eq!(mark(), "marked");
-    assert_eq!(row(boss_only), (0, Some("solo".to_owned()), None));
+    // The release time stays: without conversations it is what dates the workspace in the list.
+    assert_eq!(
+        row(boss_only),
+        (
+            0,
+            Some("solo".to_owned()),
+            Some("2026-11-14T00:00:00Z".to_owned())
+        )
+    );
     assert_eq!(marks(), 1);
     assert_eq!(mark(), "not_pending");
     forget_emptied(&crate::db::write(root.path()).unwrap().unwrap(), None).unwrap();

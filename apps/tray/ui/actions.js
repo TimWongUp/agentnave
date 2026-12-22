@@ -304,24 +304,21 @@ const Actions = {};
     await refresh();
   }
   // An agent with no conversation exists only as its handoff, with nothing else to delete.
-  async function forgetGroups(ids, cancelling = false) {
+  async function forgetGroups(ids) {
     const answer = await ask({
-      title: cancelling ? L(`取消 agent“${groupName(ids[0])}”的交接？`, `Cancel the handoff of agent "${groupName(ids[0])}"?`) : ids.length > 1 ? L(`删除 ${ids.length} 个只有主管的 agent？`, `Delete ${ids.length} agents with only a supervisor?`) : L(`删除 agent“${groupName(ids[0])}”？`, `Delete agent "${groupName(ids[0])}"?`),
+      title: ids.length > 1 ? L(`删除 ${ids.length} 个只有主管的 agent？`, `Delete ${ids.length} agents with only a supervisor?`) : L(`删除 agent“${groupName(ids[0])}”？`, `Delete agent "${groupName(ids[0])}"?`),
       body: [
         ids.length > 1 && h("ul.act-list", {}, ids.map((id) => h("li", {}, groupName(id)))),
-        cancelling && h("p.act-note", {}, L("这个 agent 没有会话，取消后会从列表消失。", "This agent has no conversations, so it leaves the list once cancelled.")),
         h("p.act-note", {}, L("交接文档会一起删除，删除后不能恢复；各 CLI 自己的会话文件不受影响。", "Handoff notes will also be deleted and cannot be recovered; each CLI's own session files are not affected.")),
       ].filter(Boolean),
-      buttons: cancelling
-        ? [{ label: L("返回", "Back") }, { label: L("取消交接", "Cancel handoff"), danger: true, primary: true, value: "delete" }]
-        : [{ label: L("取消", "Cancel") }, { label: L("删除", "Delete"), danger: true, primary: true, value: "delete" }],
+      buttons: [{ label: L("取消", "Cancel") }, { label: L("删除", "Delete"), danger: true, primary: true, value: "delete" }],
     });
     if (!answer) return;
     try {
       const results = await Promise.all(ids.map((group) => AN.post("/app/workspaces/forget", { group })));
       const failed = results.filter((r) => r.status !== "deleted");
       if (failed.length) say(L(`${failed.length} 个 agent 未删除：${failed[0].message}`, `${failed.length} agent(s) not deleted: ${failed[0].message}`), true);
-      else say(cancelling ? L("已取消交接", "Handoff cancelled") : L(`已删除 ${ids.length} 个 agent`, `Deleted ${ids.length} agent(s)`));
+      else say(L(`已删除 ${ids.length} 个 agent`, `Deleted ${ids.length} agent(s)`));
     } catch (error) {
       say(L(`删除没有完成：${error.message}。刷新后核对再试。`, `Deletion incomplete: ${error.message}. Refresh and check before trying again.`), true);
     }
@@ -342,6 +339,10 @@ const Actions = {};
     }
     for (const id of ids) picked.delete(id);
     renderList();
+    leaveGone(ids);
+  }
+  // The office on screen may be the one just removed.
+  function leaveGone(ids) {
     if (ids.includes(state.selected) && !state.groupsData.some((g) => g.group === state.selected)) go("/chat/");
   }
   async function removeRoom(id, title) {
@@ -514,21 +515,29 @@ const Actions = {};
     await refresh();
   }
   async function cancelHandoff(id) {
-    // With no conversation the agent exists only as this handoff, so cancelling removes it.
-    const group = state.groupsData.find((g) => g.group === id);
-    if (group && !group.conversations) return forgetGroups([id], true);
     try {
-      const data = await AN.post("/app/workspaces/cancel-handoff", { group: id });
+      let data = await AN.post("/app/workspaces/cancel-handoff", { group: id });
+      if (data.status === "only_boss") {
+        // It exists only as this handoff, so cancelling removes it, note included.
+        const answer = await ask({
+          title: L(`取消 agent“${groupName(id)}”的交接？`, `Cancel the handoff of agent "${groupName(id)}"?`),
+          body: [h("p.act-note", {}, L("这个 agent 没有会话，取消后会从列表消失，交接文档一起删除，不能恢复。", "This agent has no conversations: cancelling removes it from the list and deletes its handoff notes, which cannot be recovered."))],
+          buttons: [{ label: L("返回", "Back") }, { label: L("取消交接", "Cancel handoff"), danger: true, primary: true, value: "cancel" }],
+        });
+        if (!answer) return;
+        data = await AN.post("/app/workspaces/forget", { group: id });
+        if (data.status === "deleted") data.status = "cancelled";
+      }
       const text = {
         cancelled: L("已取消交接", "Handoff cancelled"),
         not_pending: L("已被接手或已取消，刷新后再看", "Already taken over or cancelled; refresh to check"),
-        only_boss: L("这个 agent 没有会话，取消后会从列表消失；不需要时请删除这个 agent", "This agent has no conversations and would disappear if cancelled; delete the agent instead"),
       }[data.status];
       say(text || data.message || L("未能取消交接", "Failed to cancel handoff"), data.status !== "cancelled");
     } catch (error) {
       say(L(`未能取消交接：${error.message}`, `Failed to cancel handoff: ${error.message}`), true);
     }
     await refresh();
+    leaveGone([id]);
   }
 
   // ---- clean up quiet workspaces -----------------------------------------------------------

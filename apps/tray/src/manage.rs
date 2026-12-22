@@ -422,13 +422,15 @@ pub fn forget_before(root: &Path, group: &str, cutoff: i64) -> Value {
 /// Mark a workspace as waiting for another boss (ADR-0033). Its boss keeps it until a new chat
 /// takes it over, so this needs no conversation lock.
 pub fn handoff(root: &Path, group: &str) -> Value {
-    let connection = match crate::db::write(root) {
+    let mut connection = match crate::db::write(root) {
         Ok(Some(connection)) => connection,
         Ok(None) => return result(group, "missing", "工作区已不存在"),
         Err(e) => return result(group, "error", &e),
     };
     let marked = (|| -> rusqlite::Result<bool> {
-        let found: bool = connection.query_row(
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let found: bool = transaction.query_row(
             "SELECT EXISTS (SELECT 1 FROM conversations WHERE manager_session = ?1) \
              OR EXISTS (SELECT 1 FROM workspaces WHERE id = ?1 AND title IS NOT NULL)",
             [group],
@@ -437,22 +439,25 @@ pub fn handoff(root: &Path, group: &str) -> Value {
         if !found {
             return Ok(false);
         }
-        connection.execute(
+        // A note goes stale once a chat claims it, not when the user only marked it taken over.
+        transaction.execute(
             "INSERT INTO workspaces (id, owner, owner_host, pending, released) \
              VALUES (?1, ?1, (SELECT host FROM conversations WHERE manager_session = ?1 \
              ORDER BY created DESC, id DESC LIMIT 1), 1, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')) \
              ON CONFLICT (id) DO UPDATE SET pending = 1, \
              note = CASE WHEN workspaces.pending = 1 OR workspaces.released IS NULL \
+             OR EXISTS (SELECT 1 FROM workspace_links \
+             WHERE source_workspace = ?1 AND target_boss = ?2) \
              THEN workspaces.note ELSE NULL END, \
              released = excluded.released, \
              owner_host = coalesce(workspaces.owner_host, excluded.owner_host)",
-            [group],
+            [group, MARKED_BY_USER],
         )?;
-        // Waiting again takes back a mark the user set by hand.
-        connection.execute(
+        transaction.execute(
             "DELETE FROM workspace_links WHERE source_workspace = ?1 AND target_boss = ?2",
             [group, MARKED_BY_USER],
         )?;
+        transaction.commit()?;
         Ok(true)
     })();
     match marked {
@@ -481,9 +486,8 @@ pub fn mark_taken_over(root: &Path, group: &str) -> Value {
     let marked = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .and_then(|transaction| {
-            // Without a release time, handing off again keeps the note.
             let updated = transaction.execute(
-                "UPDATE workspaces SET pending = 0, released = NULL WHERE id = ?1 AND pending = 1",
+                "UPDATE workspaces SET pending = 0 WHERE id = ?1 AND pending = 1",
                 [group],
             )?;
             if updated == 1 {

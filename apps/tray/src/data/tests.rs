@@ -974,6 +974,7 @@ fn a_handoff_closed_by_hand_names_no_claimer_and_keeps_its_note() {
     let reader = Reader::new(dir.path().to_path_buf());
     let list = state(&reader, "/app/chats");
     assert_eq!(list["groups"][0]["handoff"], Value::Null);
+    assert_eq!(list["groups"][0]["updated"], "2026-01-02T00:00:00Z");
     let office = state(&reader, &format!("/app/chats/{MANAGER}"));
     assert_eq!(office["handoff_to"][0]["status"], "marked");
     let card = office["messages"].as_array().unwrap().last().unwrap();
