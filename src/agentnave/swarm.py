@@ -91,8 +91,8 @@ class _Group:
 
 def _dispatcher_name(task: TaskRecord | None) -> str:
     if task is None:
-        return "子 Boss"
-    return task.role or task.bot or task.seat or "子 Boss"
+        return "组长"
+    return task.role or task.bot or task.seat or "组长"
 
 
 class SwarmCoordinator:
@@ -135,7 +135,7 @@ class SwarmCoordinator:
     ) -> dict[str, object]:
         group = self.groups.get(binding.invocation_id)
         if not group or group.spec != binding.swarm or group.sleeping or not binding.active:
-            raise SidecarError(403, "swarm_not_authorized", "No active sub-boss turn")
+            raise SidecarError(403, "swarm_not_authorized", "No active team lead turn")
         self.in_flight += 1
         try:
             data = {k: v for k, v in payload.items() if k != "action"}
@@ -203,7 +203,7 @@ class SwarmCoordinator:
     async def _dispatch(
         self, group: _Group, binding: WorkerBinding, req: Dispatch
     ) -> dict[str, object]:
-        ensure_new_work_allowed(self.conversations.root, action="派发蜂群任务")
+        ensure_new_work_allowed(self.conversations.root, action="派发舰队模式任务")
         if req.seat == "auto":
             if req.session_id or req.bot:
                 raise ValueError("Omit seat when resuming a session or naming a bot")
@@ -215,7 +215,7 @@ class SwarmCoordinator:
                 req.seat = rec.seat
         cancel = self.manager.cancel_event_of(binding.invocation_id)
         if not binding.active or binding.revoked.is_set() or cancel is None or cancel.is_set():
-            raise SidecarError(409, "parent_stopping", "Sub-boss turn ended")
+            raise SidecarError(409, "parent_stopping", "Team lead turn ended")
         target = resolve_target(self.conversations, group.spec, req)
         child = _Child(str(uuid4()), req, target)
         group.children[child.id] = child

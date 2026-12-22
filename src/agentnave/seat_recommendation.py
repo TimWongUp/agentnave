@@ -214,7 +214,7 @@ def sub_boss_seats(seats: Mapping[str, CustomSeatStatus | SeatMetadata]) -> set[
 def sub_boss_note(difficulty: CustomSeatDifficulty | None) -> str | None:
     if difficulty is None or difficulty == "hard":
         return None
-    return f"No usable hard seat in this direction. Selected {difficulty} for the sub-boss."
+    return f"No usable hard seat in this direction. Selected {difficulty} for the team lead."
 
 
 def specialist_direction(bot: BotConfig) -> Direction:
@@ -424,7 +424,7 @@ def _catalog(
         if not status.enabled or status.picker != "decision":
             raise RecommendationError(
                 "not_enabled",
-                "Seat recommendation is not enabled for this boss; choose a seat from list_members yourself.",
+                "Seat recommendation is not enabled for this supervisor; choose a seat from list_members yourself.",
             )
         seats = status.candidates()
         document = read_decision_model()

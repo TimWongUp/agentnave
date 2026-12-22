@@ -80,7 +80,7 @@ def handover_dispatch_warning(
                     previous_us.append(ts)
     if current_us is None or current_us < claimed_us or any(ts >= claimed_us for ts in previous_us):
         return []
-    who = f"the {claim.target_host} boss" if claim.target_host else "another boss"
+    who = f"the {claim.target_host} supervisor" if claim.target_host else "another supervisor"
     return [
         f"Workspace {workspace_id} was claimed by {who} ({claim.claimed_at}); "
         "check the working tree and git status before making overlapping changes."

@@ -32,7 +32,7 @@ T3_CHILD_ACTIVE_TOOLS = frozenset({"recommend_seat", "start_bot", "send_to_agent
 
 T3_INACTIVE_CHILD_NOTE = (
     "T3 delegated children report to their parent. No meetings or handover. Only an explicitly "
-    "assigned sub-boss may use active T3 delegation within the parent's brief. "
+    "assigned team lead may use active T3 delegation within the parent's brief. "
 )
 
 _cached_mode: T3Mode | None = None

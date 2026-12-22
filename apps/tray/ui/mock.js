@@ -249,19 +249,19 @@
         default_count: 3, separator: "、",
         all: "\n- 开会成员和人数以用户点名为准，超过 6 席须用户指定；两者都没点名时省略 `members` 和 `seats`，按 App 配好的 {count} 席开会，否则传完整的 `members`。",
         some: "\n- 开会默认 {count} 席，App 只配了部分席位：从 `list_members` 的 `meeting` 取已配席位（含备选）补齐后传 `members`；成员和人数以用户点名为准，超过 6 席须用户指定。",
-        none: "\n- 开会默认 {count} 席，成员由 boss 选；成员和人数以用户点名为准，超过 6 席须用户指定。",
+        none: "\n- 开会默认 {count} 席，成员由主管选；成员和人数以用户点名为准，超过 6 席须用户指定。",
       },
       split_parts: {
-        base: "## AgentNave 编排偏好\n\n- （示例）分工协作的规则", parallel_writes_asked: "\n- 并行写入须用户本人指明。", parallel_writes_own: "\n- 并行写入由 boss 判断。",
+        base: "## AgentNave 编排偏好\n\n- （示例）分工协作的规则", parallel_writes_asked: "\n- 并行写入须用户本人指明。", parallel_writes_own: "\n- 并行写入由主管判断。",
         checks: "\n- （示例）评审与验收。",
-        meetings_asked: "\n- 只在用户要求时开会。", meetings_own: "\n- boss 可以主动开会。", tail: "\n- （示例）按固定工位派发。",
+        meetings_asked: "\n- 只在用户要求时开会。", meetings_own: "\n- 主管可以主动开会。", tail: "\n- （示例）按固定工位派发。",
       },
       picker: "boss",
       picker_lines: { boss: ["- （示例）按固定工位派发。", "- （示例）T3 里按工位派发。"], decision: ["- （示例）由决策模型选工位。", "- （示例）T3 里由决策模型选工位。"] },
       decision_parts: {
-        base: "## AgentNave 编排偏好\n\n- （示例）决策模型的规则", parallel_writes_asked: "\n- 并行写入须用户本人指明。", parallel_writes_own: "\n- 并行写入由 boss 判断。",
+        base: "## AgentNave 编排偏好\n\n- （示例）决策模型的规则", parallel_writes_asked: "\n- 并行写入须用户本人指明。", parallel_writes_own: "\n- 并行写入由主管判断。",
         checks: "\n- （示例）评审与验收。",
-        meetings_asked: "\n- 只在用户要求时开会。", meetings_own: "\n- boss 可以主动开会。", tail: "\n- （示例）由决策模型选工位。",
+        meetings_asked: "\n- 只在用户要求时开会。", meetings_own: "\n- 主管可以主动开会。", tail: "\n- （示例）由决策模型选工位。",
       },
       meetings: "## AgentNave 编排偏好\n\n- （示例）只开会的规则", split: "## AgentNave 编排偏好\n\n- （示例）分工协作的规则" },
     roles: [
@@ -357,7 +357,7 @@ All checks passed!
 3. relay 重启后 \`live/\` 快照未清理，托盘会短暂显示已退出的会话。`;
   const OUT_GEMINI = `发布前评审通过。三点建议：安装文档补上升级后需重启宿主一次的说明；Release 说明把托盘与服务端改动分开写；更新包签名密钥说明放进内部文档而不是公开 README。`;
   const OUT_BUDDY = `文档已更新：docs/context/architecture.md 新增“空闲换进程”一节，说明判定条件、等待上限与已知限制。`;
-  const OUT_NAME = `我倾向叫“舞台”：它直观表达“boss 在左、组员在右、中间是 AgentNave”，也与办公室页的“工作区”形成一对。\n\n风险是“舞台”暗示表演，和“节目”概念重叠；建议菜单面板叫“舞台”，App 里的会话叫“工作区”，会议保持原名。`;
+  const OUT_NAME = `我倾向叫“舞台”：它直观表达“主管在左、组员在右、中间是 AgentNave”，也与办公室页的“工作区”形成一对。\n\n风险是“舞台”暗示表演，和“节目”概念重叠；建议菜单面板叫“舞台”，App 里的会话叫“工作区”，会议保持原名。`;
 
   // ---- scenario specs ---------------------------------------------------------------------
   // One spec = one member's work inside one conversation (a task, or a seat of a show).
@@ -682,7 +682,7 @@ All checks passed!
 
   const lineOf = (e) => {
     if (e.status === "running") return clip(plain(e.lines[e.lines.length - 1]).join(" "));
-    if (e.status === "review") return "待审核：请在 boss 中决定";
+    if (e.status === "review") return "待审核：请在主管对话中决定";
     if (e.status === "succeeded") return clip(plain(e.out)[0] || "");
     return clip(`${STATE_WORD[e.status] || e.status}：${e.err || ""}`);
   };
@@ -713,7 +713,7 @@ All checks passed!
     const latest = [...members].sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated))[0];
     return latest && FAILED.includes(latest.status) ? "failed" : "idle";
   }
-  const label = (g) => (g.host ? HOSTS[g.app || g.host] : "未记录 boss");
+  const label = (g) => (g.host ? HOSTS[g.app || g.host] : "未记录主管");
   const convStatus = (conv, w) => {
     const es = conv.specs.map((sp) => evalSpec(sp, w)).filter(Boolean);
     if (es.some((e) => e.status === "running")) return "running";
@@ -783,7 +783,7 @@ All checks passed!
       for (const f of conv.forwards || [])
         if (w.s >= f.at)
           out.push(office(
-            { id: `f:${conv.id}:${f.at}`, time: stamp(w, f.at), conversation: conv.id, kind: "forward", speaker: { role: "manager", provider: g.host, model: null, label: "boss 转发" }, to: [], text: f.text, status: "succeeded", detail: null },
+            { id: `f:${conv.id}:${f.at}`, time: stamp(w, f.at), conversation: conv.id, kind: "forward", speaker: { role: "manager", provider: g.host, model: null, label: "主管转发" }, to: [], text: f.text, status: "succeeded", detail: null },
             { visibility: "public", thread: room, message_id: `m-fw-${Math.abs(f.at)}`, forward: { message_id: midOf(f.from, f.spec), source: f.source } },
           ));
       for (const sp of conv.specs) {
@@ -826,7 +826,7 @@ All checks passed!
           ));
         else if (e.status === "review")
           out.push(office(
-            { ...base, id: `n:review:${conv.id}:${e.key}`, kind: "notice", text: "待审核，请在 boss 中决定", status: "review", detail: null },
+            { ...base, id: `n:review:${conv.id}:${e.key}`, kind: "notice", text: "待审核，请在主管对话中决定", status: "review", detail: null },
             { visibility: "private", thread, desk },
           ));
         else

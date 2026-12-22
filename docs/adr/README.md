@@ -151,13 +151,14 @@
 | 0157 | [main 上的 macOS 检查改用维护者 Mac 上的自托管 runner](0157-self-hosted-macos-runner-for-main-checks.md) | 已接受 | — |
 | 0158 | [工位按方向与难度选，专业员工可关闭主动匹配](0158-direction-orthogonal-seat-picking-and-specialist-switch.md) | 部分修订 | 0159 |
 | 0159 | [专业员工只用自己的固定工位，与普通工位互不相通](0159-specialists-run-on-their-own-seat.md) | 已接受 | 0162 |
-| 0160 | [按任务授权的三级蜂群核心](0160-task-scoped-three-tier-swarm.md) | 部分修订 | 0161 |
-| 0161 | [T3 子 Boss 统一选位与专业员工叶子化，及路由 Skill 渐进披露](0161-t3-sub-boss-specialist-and-routing-skill.md) | 部分修订 | — |
+| 0160 | [按任务授权的三级蜂群核心](0160-task-scoped-three-tier-swarm.md) | 部分修订 | 0161、0167 |
+| 0161 | [T3 子 Boss 统一选位与专业员工叶子化，及路由 Skill 渐进披露](0161-t3-sub-boss-specialist-and-routing-skill.md) | 部分修订 | 0167 |
 | 0162 | [专业员工 Skill 与本地 MCP 共享库](0162-specialist-skill-and-mcp-library.md) | 已接受 | 0163 |
 | 0163 | [Agent 按本机清单为专业员工挑选 CLI 已有的 Skill 与 MCP](0163-agents-pick-cli-skills-and-mcps-from-app-inventory.md) | 已接受 | — |
 | 0164 | [中继跟随 App 当前版本，宿主会话不重连也能换用新服务](0164-relay-follows-active-version.md) | 已接受 | — |
-| 0165 | [合并「主助手」与「客户端与环境」为「应用」页，并将新手引导减为两步](0165-merge-apps-settings-and-two-step-onboarding.md) | 已接受 | — |
-| 0166 | [开会席位可固定模型，编排相关设置并成一页并改完即存](0166-orchestration-page-and-pinned-meeting-seats.md) | 已接受 | — |
+| 0165 | [合并「主助手」与「客户端与环境」为「应用」页，并将新手引导减为两步](0165-merge-apps-settings-and-two-step-onboarding.md) | 已接受 | 0167 |
+| 0166 | [开会席位可固定模型，编排相关设置并成一页并改完即存](0166-orchestration-page-and-pinned-meeting-seats.md) | 已接受 | 0167 |
+| 0167 | [统一主管、组长、员工称呼和舰队模式入口](0167-supervisor-team-lead-and-fleet-mode.md) | 已接受 | — |
 
 ## 已取代或撤销
 

@@ -21,7 +21,7 @@ _SESSION_ID_SHELL_ENV = {
 def session_id_description(host: Host) -> str:
     """The manager_session_id field description, for hosts that do not show MCP instructions."""
     variable = _SESSION_ID_SHELL_ENV.get(host.name or "")
-    return f"Boss chat ID: this chat's {variable or 'native session ID'}."
+    return f"Supervisor chat ID: this chat's {variable or 'native session ID'}."
 
 
 def session_id_instructions(host: Host) -> str:
@@ -77,6 +77,6 @@ def model_warnings(
         else "read this chat's native session ID"
     )
     return [
-        f"Boss model unknown: {hint} and pass it as manager_session_id, or pass "
+        f"Supervisor model unknown: {hint} and pass it as manager_session_id, or pass "
         "manager_model. Do not repeat this call; wait for work already started."
     ]

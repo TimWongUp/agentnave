@@ -344,7 +344,7 @@ function scopeHead(c, ctx, shown) {
   return {
     key: `all|${c.host}|${c.label}`,
     ico: () => hostTile(c.app || c.host, c.label),
-    title: "boss",
+    title: L("主管", "Supervisor"),
     sub: L(`${c.label} · 全部消息 ${real} 条`, `${c.label} · ${real} messages`),
   };
 }
@@ -685,11 +685,11 @@ function showBlank(kind) {
   const text = {
     nogroups: [
       L("还没有 agent", "No agents yet"),
-      L("在 boss（Claude Code、Codex CLI 等宿主里的 Agent）里派出任务或开始会议，对应的办公室会自动出现在这里。", "Dispatch a task or start a meeting from boss (your agent in Claude Code, Codex CLI, or another host) and its office will appear here automatically."),
+      L("让主管（Claude Code、Codex CLI 等宿主里的 Agent）派出任务或开始会议，对应的办公室会自动出现在这里。", "Dispatch a task or start a meeting from the supervisor (your agent in Claude Code, Codex CLI, or another host) and its office will appear here automatically."),
     ],
     pick: [
       L("选一个 agent 开始查看", "Select an agent"),
-      L("左侧按项目列出每个 boss 会话的 agent，进行中的排在最前面。", "Agents for each boss session are listed by project on the left, with active ones first."),
+      L("左侧按项目列出每个主管会话的 agent，进行中的排在最前面。", "Agents for each supervisor session are listed by project on the left, with active ones first."),
     ],
     missing: [L("找不到这个 agent", "Agent not found"), L("它可能已被删除。", "It may have been deleted.")],
     loading: [L("正在读取办公室…", "Loading office…"), ""],

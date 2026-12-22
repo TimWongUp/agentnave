@@ -92,7 +92,7 @@ test("a dispatched task names the bot that sent it and sits one level in", () =>
   assert.doesNotMatch(rec.el.className, /\bboss\b/);
   const plain = office.show("c:task:plain:prompt");
   assert.equal(plain.tree.hidden, true);
-  assert.equal(plain.name.textContent, "boss");
+  assert.equal(plain.name.textContent, "主管");
 });
 
 test("a bot woken twice shows its tree once, under the turn that dispatched", () => {

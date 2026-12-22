@@ -346,7 +346,7 @@ async def test_t3_main_sub_boss_and_child_unified_recommend_seat(
         for bad_item, expected in (
             (
                 {"task": "x", "access": "read", "bot": "analyst", "swarm_role": "sub_boss"},
-                "leaf workers",
+                "Specialists cannot delegate",
             ),
             (
                 {

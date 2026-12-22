@@ -17,10 +17,10 @@
   // read. The App writes the modes into the connected boss apps' global rules. The rules files are
   // listed one row per file with every app that reads it.
   const ORCHESTRATION_EFFECTS = {
-    off: AN.L("不写入全局规则，主助手按自己的习惯派发。", "Does not write global rules; the main assistant dispatches in its own way."),
-    meetings: AN.L("写入主助手的全局规则：只用 AgentNave 会议室，不私聊派活。", "Writes to the main assistants' global rules: they only use AgentNave meeting rooms and do not delegate privately."),
-    split: AN.L("写入主助手的全局规则：没被点名也会把活派给已开启的工位，会用到它们的额度。", "Writes to the main assistants' global rules: even when not named, they delegate to the seats turned on, using their quota."),
-    custom: AN.L("把「高级」里你自己写的规则写入主助手的全局规则。", "Writes the rules you wrote under Advanced to the main assistants' global rules."),
+    off: AN.L("不写入全局规则，主管按自己的习惯派发。", "Does not write global rules; the supervisor dispatches in its own way."),
+    meetings: AN.L("写入主管的全局规则：只用 AgentNave 会议室，不私聊派活。", "Writes to the supervisors' global rules: they only use AgentNave meeting rooms and do not delegate privately."),
+    split: AN.L("写入主管的全局规则：没被点名也会把活派给已开启的工位，会用到它们的额度。", "Writes to the supervisors' global rules: even when not named, they delegate to the seats turned on, using their quota."),
+    custom: AN.L("把「高级」里你自己写的规则写入主管的全局规则。", "Writes the rules you wrote under Advanced to the supervisors' global rules."),
   };
   // Medium is optional: a group without it leaves the row unset and its rules line without it.
   const DIFFICULTIES = [["easy", AN.L("简单", "Easy")], ["medium", AN.L("中等", "Medium")], ["hard", AN.L("困难", "Hard")]];
@@ -299,7 +299,7 @@
         Object.entries(ORCHESTRATION_NAMES).map(([value, text]) => [value, text, value === "custom" && !written && mode !== value]), (next) => setBossMode(keys, next)));
     box.replaceChildren(...orchestration.bosses.map((boss) => row(boss.keys[0], boss.labels.join(AN.L("、", ", ")),
       AN.hostTile ? AN.hostTile(boss.mark, boss.labels[0]) : null, bossMode(shown, boss), boss.keys)),
-    row(LATER, AN.L("之后新接入的主助手", "Main assistants connected later"), null, shown.preset, [LATER]));
+    row(LATER, AN.L("之后新接入的主管", "Supervisors connected later"), null, shown.preset, [LATER]));
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
   // The bosses that are not on the mode shown, named beside it.
@@ -347,7 +347,7 @@
     const on = orchestration && !orchestration.error
       ? orchestration.bosses.filter((boss) => usesSeats(bossMode(orchestration.document, boss))) : [];
     const names = on.flatMap((boss) => boss.labels).join(AN.L("、", ", "));
-    return on.length ? AN.L(`${names} 已启用编排，用“编排”里的工位派活；单独干活只提供给未启用编排的主助手。`, `${names} use orchestration and dispatch through the seats in Orchestration; solo tasks are offered only to main assistants without orchestration.`) : "";
+    return on.length ? AN.L(`${names} 已启用编排，用“编排”里的工位派活；单独干活只提供给未启用编排的主管。`, `${names} use orchestration and dispatch through the seats in Orchestration; solo tasks are offered only to supervisors without orchestration.`) : "";
   }
 
   function seatRow(group, label, name, seat, onSet, unset = SEAT_UNSET, scene = "task", sub = false, weighted = false) {
@@ -394,12 +394,12 @@
   }
 
   function shareRow(shown) {
-    const label = AN.L("主助手参与多少", "Main assistant’s share");
+    const label = AN.L("主管参与多少", "Supervisor’s share");
     const choices = [["lead_only", AN.L("只编排", "Only orchestrate")], ["auto", AN.L("自动", "Auto")], ["boss_core", AN.L("亲自写主干", "Write the core")]];
     return el("div", { className: "s-row" },
       el("span", { className: "s-label" }, label, settingTip(AN.L(
-        "只编排：主助手只拆分、写简报和验收，活都交给员工，更慢，也更费员工额度。自动：手里已有上下文的小块工作自己做，其余派出。亲自写主干：核心设计和主干代码自己写，只派出调查、独立改动和杂活，更稳，也更费主助手的额度。用蜂群模式时，主助手一律只编排，「亲自写主干」对它不起作用。",
-        "Only orchestrate: the main assistant splits work, writes briefs and checks results, and employees do all of it; slower, and uses more of their quota. Auto: it does small pieces it already holds the context for and hands out the rest. Write the core: it writes the core design and main code itself and hands out only investigation, independent changes and chores; steadier, and uses more of its own quota. In swarm mode the main assistant always only orchestrates, and “Write the core” has no effect."))),
+        "只编排：主管只拆分、写简报和验收，活都交给员工，更慢，也更费员工额度。自动：手里已有上下文的小块工作自己做，其余派出。亲自写主干：核心设计和主干代码自己写，只派出调查、独立改动和杂活，更稳，也更费主管的额度。用舰队模式时，主管一律只编排，「亲自写主干」对它不起作用。",
+        "Only orchestrate: the supervisor splits work, writes briefs and checks results, and workers do all of it; slower, and uses more of their quota. Auto: it does small pieces it already holds the context for and hands out the rest. Write the core: it writes the core design and main code itself and hands out only investigation, independent changes and chores; steadier, and uses more of its own quota. In Fleet mode the supervisor always only orchestrates, and “Write the core” has no effect."))),
       el("div", { className: "segment-control", role: "radiogroup", "aria-label": label }, ...choices.map(([value, text]) => el("button", {
         type: "button", className: `segment-btn${shareOf(shown) === value ? " active" : ""}`, role: "radio", dataset: { focusKey: `share/${value}` },
         "aria-checked": String(shareOf(shown) === value), onClick: () => setShare(value),
@@ -412,7 +412,7 @@
     if (box.hidden) return box.replaceChildren();
     const shown = orchestrationShown();
     const meetingsLabel = AN.L("有分歧时主动开会", "Meet on disagreement");
-    const meetingsTip = AN.L("打开后遇到有实质取舍或分歧的问题，主助手会自己召集几个员工开会讨论再定，会用到他们的额度；关闭时只在你要求时开会。", "On: when a choice has real trade-offs or disagreement, the main assistant calls a few employees into a meeting before deciding, using their quota. Off: meetings happen only when you ask.");
+    const meetingsTip = AN.L("打开后遇到有实质取舍或分歧的问题，主管会自己召集几个员工开会讨论再定，会用到他们的额度；关闭时只在你要求时开会。", "On: when a choice has real trade-offs or disagreement, the supervisor calls a few workers into a meeting before deciding, using their quota. Off: meetings happen only when you ask.");
     if (preset === "meetings") {
       box.replaceChildren(switchRow("meetings/meetings", meetingsOnlyOn(shown), (on) => setOption("meetings_options", on ? { meetings: true } : undefined), meetingsLabel, meetingsTip));
       return;
@@ -422,12 +422,12 @@
       shareRow(shown),
       switchRow("split/parallel-writes", splitOptionOn(shown, "parallel_writes"), (on) => setSplitOption("parallel_writes", on),
         AN.L("允许同时改多处代码", "Parallel code changes"),
-        AN.L("打开后，计划确认后互不依赖的写入任务（含主助手自己改文件）由主助手决定是否同时进行；关闭时须你对当前任务指明，否则一次只进行一个。", "On: once the plan is confirmed, the main assistant decides whether independent write tasks, its own edits included, run at the same time. Off: they run one at a time unless you say so for the task.")),
+        AN.L("打开后，计划确认后互不依赖的写入任务（含主管自己改文件）由主管决定是否同时进行；关闭时须你对当前任务指明，否则一次只进行一个。", "On: once the plan is confirmed, the supervisor decides whether independent write tasks, its own edits included, run at the same time. Off: they run one at a time unless you say so for the task.")),
       switchRow("split/meetings", splitOptionOn(shown, "meetings"), (on) => setSplitOption("meetings", on), meetingsLabel, meetingsTip),
       switchRow("auto-specialists", shown.auto_specialists !== false,
         (on) => setOption("auto_specialists", on ? undefined : false),
         AN.L("主动使用专业员工", "Auto-use specialists"),
-        AN.L("开启后，自动选位与主助手会按职责主动匹配已配置的专业员工。关闭后，仅在你明确点名时调用。未配置专业员工时等同关闭。", "When on, automatic selection and the main assistant match configured specialists by responsibility. When off, only specialists you name are used. With no specialists configured, this has no effect.")));
+        AN.L("开启后，自动选位与主管会按职责主动匹配已配置的专业员工。关闭后，仅在你明确点名时调用。未配置专业员工时等同关闭。", "When on, automatic selection and the supervisor match configured specialists by responsibility. When off, only specialists you name are used. With no specialists configured, this has no effect.")));
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
 
@@ -529,7 +529,7 @@
         AN.L(`${S.reviewError}。请修复数据目录里的这个文件（删除会恢复默认、丢失原有设置）后重新打开设置。`, `${S.reviewError}. Fix this file in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`)),
       S.refusedSave("t3") && alert(AN.L("T3 Code 工位没有保存", "T3 Code seats were not saved"), S.refusedSave("t3")),
       window.AgentNaveT3Seats?.problem?.() && alert(AN.L("T3 Code 工位没有保存", "T3 Code seats were not saved"), window.AgentNaveT3Seats.problem()),
-      unwritten.length && alert(AN.L("主助手的规则文件没有写入", "Some main assistants’ rules files were not written"), ...unwritten.map((file) => `${file.path}${AN.L("：", ": ")}${fileState(file)[1]}`)),
+      unwritten.length && alert(AN.L("主管的规则文件没有写入", "Some supervisors’ rules files were not written"), ...unwritten.map((file) => `${file.path}${AN.L("：", ": ")}${fileState(file)[1]}`)),
       residueAlert(),
     ].filter(Boolean));
   }
@@ -538,7 +538,7 @@
   function residueAlert() {
     const lines = $("orchestration-custom").hidden ? [] : autoResidue($("custom-text").value || "");
     return lines.length ? el("div", { id: "custom-residue", className: "s-alert is-bad", role: "note" }, el("div", { className: "s-alert-body" },
-      el("p", {}, AN.L("主助手自己挑工位时，自定义规则里这几行的 seat=\"auto\" 不会生效：", "While the main assistant picks seats, seat=\"auto\" in these lines of the custom rules does nothing:")),
+      el("p", {}, AN.L("主管自己挑工位时，自定义规则里这几行的 seat=\"auto\" 不会生效：", "While the supervisor picks seats, seat=\"auto\" in these lines of the custom rules does nothing:")),
       ...lines.map((line) => el("code", { className: "is-bad" }, line.trim())))) : null;
   }
 

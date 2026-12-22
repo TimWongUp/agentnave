@@ -859,6 +859,14 @@ def test_agentnave_manager_routing_skill_budget_and_pointers() -> None:
     )
 
 
+def test_fleet_shortcut_is_user_invoked_and_routes_to_manager() -> None:
+    text = (ROOT / "skills/agentnave-fleet/SKILL.md").read_text(encoding="utf-8")
+    _, metadata, body = text.split("---", 2)
+    assert "disable-model-invocation: true" in metadata.splitlines()
+    assert "只在用户点选或点名时使用" in metadata
+    assert "agentnave-manager" in body and "只对当前任务有效，不改设置" in body
+
+
 def test_agentnave_meeting_skill_excludes_swarm_bots_and_private_title() -> None:
     """Meetings-only Skill must not leak sub_boss, start_bot, or private-chat title rules."""
     text = (ROOT / "skills" / "agentnave-meeting" / "SKILL.md").read_text(encoding="utf-8")

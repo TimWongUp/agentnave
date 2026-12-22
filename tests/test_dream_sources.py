@@ -1550,6 +1550,16 @@ _CHILD = "delegated-task:command%3Amcp%3Aabc%3Adelegate-task%3Adef"
             "上下文交接摘要",
         ),
         (
+            "核对结果\n\n---\nAgentNave · T3 组长\n按主管简报交付。",
+            None,
+            "AgentNave 派发简报",
+        ),
+        (
+            "Check results\n\n---\nAgentNave · T3 Code remote supervisor\nFollow the brief.",
+            None,
+            "AgentNave 派发简报",
+        ),
+        (
             "请按 Issue #724 实现\n\n---\nAgentNave · T3 跨机主 Boss\n"
             "你是目标环境处理本简报的对等主 Boss。",
             None,

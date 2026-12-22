@@ -1,4 +1,4 @@
-# 无头 Linux 宿主接入指引（v1.22.1，bot 作 boss）
+# 无头 Linux 宿主接入指引（v1.22.1，bot 作主管）
 
 > 草稿。适用对象：跑在无图形界面 Linux 上的 bot（例如 Grok Bot），只能通过 **MCP stdio 连接器** 和 **shell** 接入 AgentNave，没有托盘 App。
 > 托盘 App 平时替你写的配置文件，本文教你手写；每个字段都注明出处（适用于 1.22.1）。
@@ -147,7 +147,7 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 - 工位（`ReviewSeat`）必须有 `provider`、非空的 `model`，`effort` 可选。工位不能写“默认模型”，要填 CLI 实际的模型 ID。
 - 工位可写 `fallbacks`，最多 3 项，每项含 `provider`、`model` 和可选 `effort`；新线程启动前主选不可用时按顺位尝试，显式指定 CLI 或模型、续接及启动后失败不切换。配额硬阻断按 CLI 声明的额度组冷却，无法对应时按模型或 CLI 冷却。
 
-**decision-model.json** 供选位和打分共用。即使由 boss 点名，也可以配置。示例使用默认来源与模型。
+**decision-model.json** 供选位和打分共用。即使由主管点名，也可以配置。示例使用默认来源与模型。
 
 ```json
 {"version":1,"decision_provider":"gemini","decision_model":"gemini-decision-2"}
@@ -159,7 +159,7 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 - 角色键只有通用组 `explorer`、`worker`，专项用 `kind=custom` 的卡片写。每个角色管什么写在 `src/agentnave/orchestration_roles.json` 的 `scope_zh`，`list_members.orchestration.scopes` 会列出开启角色的范围。`worker_code`、`worker_data` 已删除，写了会被 App 拒绝。
 - 每个分组可另写可选的 `medium`，结构同 `easy`/`hard`，派发用连字符形式的工位前缀加 `-medium`（如 `worker-medium`、`explorer-medium`）；没写的分组不提供中等档，派发 `-medium` 会报错。
 - 没有卡片的档位视为未配置。已配置专项所有顺位都不可用时，服务只退到同难度通用工位并返回 `seat_fallback`。自建卡片只读退到探索，可写退到执行。停用分组不能点名。
-- 各档规则文字与拼装顺序随 Python 包发在 `agentnave/orchestration_rules.json`（用 `"$(uv tool dir)/agentnave/bin/python" -c 'from pathlib import Path; import agentnave; print(Path(agentnave.__file__).with_name("orchestration_rules.json"))'` 查看路径；角色目录数据在同目录 `orchestration_roles.json`）。有 App 时由 App 按其中的 `order.<档位>` 把正文写进宿主的全局规则文件；bot 宿主没有这一步：非只开会档安装 `agentnave-manager` 后，没有规则块时的默认行为见该 skill 的 [`references/headless.md`](../skills/agentnave-manager/references/headless.md)；只开会档安装 `agentnave-meeting`，它没有这个参考文件，须按下述方法手写规则。要让决策模型选位、并行写入由 boss 判断、有分歧时主动开会、`lead_only`（boss 只负责编排）、`boss_core`（主干保守）、「只开会」（`meetings`，对服务算 `orchestration.enabled=false`）或 `meeting`（`count` 为 2–6，`seats` 可选且长度不超过 `count`，每席为 `{"provider": ...}` 或 `null`，模型与档位由服务按开会场景的员工设置补上）默认席位时，须经用户确认后，按 `orchestration_rules.json` 的 `order.<档位>` 从 `sections`、`switches`、`meeting_defaults`、`enabled_roles` 拼出对应文字放进 bot 的指令入口；`orchestration.json` 里的开关字段和 `meeting` 只供 App 生成规则块，bot 不读这些字段，只按指令入口里的文字执行。旧配置里的 `preset: "parallel"` 服务仍可读，行为等同 `split`。只开会档的「boss 可主动开会」默认关闭，升级后不再主动开会；要恢复，在 `orchestration.json` 设 `"meetings_options": {"meetings": true}`，并按 `order.meetings` 将对应的开启文字写入 bot 指令入口。
+- 各档规则文字与拼装顺序随 Python 包发在 `agentnave/orchestration_rules.json`（用 `"$(uv tool dir)/agentnave/bin/python" -c 'from pathlib import Path; import agentnave; print(Path(agentnave.__file__).with_name("orchestration_rules.json"))'` 查看路径；角色目录数据在同目录 `orchestration_roles.json`）。有 App 时由 App 按其中的 `order.<档位>` 把正文写进宿主的全局规则文件；bot 宿主没有这一步：非只开会档安装 `agentnave-manager` 后，没有规则块时的默认行为见该 skill 的 [`references/headless.md`](../skills/agentnave-manager/references/headless.md)；只开会档安装 `agentnave-meeting`，它没有这个参考文件，须按下述方法手写规则。要让决策模型选位、并行写入由主管判断、有分歧时主动开会、`lead_only`（主管只负责编排）、`boss_core`（主干保守）、「只开会」（`meetings`，对服务算 `orchestration.enabled=false`）或 `meeting`（`count` 为 2–6，`seats` 可选且长度不超过 `count`，每席为 `{"provider": ...}` 或 `null`，模型与档位由服务按开会场景的员工设置补上）默认席位时，须经用户确认后，按 `orchestration_rules.json` 的 `order.<档位>` 从 `sections`、`switches`、`meeting_defaults`、`enabled_roles` 拼出对应文字放进 bot 的指令入口；`orchestration.json` 里的开关字段和 `meeting` 只供 App 生成规则块，bot 不读这些字段，只按指令入口里的文字执行。旧配置里的 `preset: "parallel"` 服务仍可读，行为等同 `split`。只开会档的「主管可主动开会」默认关闭，升级后不再主动开会；要恢复，在 `orchestration.json` 设 `"meetings_options": {"meetings": true}`，并按 `order.meetings` 将对应的开启文字写入 bot 指令入口。
 - 派发：`start_agent(tasks=[{"seat": "explorer-easy", "role": "具体职责", "prompt": ...}], cwd=...)`，不传 `provider`、`access` 和模型，由服务补齐（Explorer 自动 `access=read`）。
 
 ### 3.3 review-slots.json：agentnave-review 评审槽位（ADR-0140）
@@ -188,7 +188,7 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 ```
 
 - 只有 `auto` 和 `full` 两档，没写的 CLI 按 `full`。用户要求把某个 CLI 改为自动时才写 `auto`。
-- CodeBuddy、DeepSeek、ZCode 的 `auto` 等同完全放开，`list_members` 显示 `full`。Claude、Grok、Codex 和 Antigravity 支持独立的自动档。Antigravity 用 ACP 原生 `auto`，权限请求与原生提问由 boss 代答。Pi 没有档位。
+- CodeBuddy、DeepSeek、ZCode 的 `auto` 等同完全放开，`list_members` 显示 `full`。Claude、Grok、Codex 和 Antigravity 支持独立的自动档。Antigravity 用 ACP 原生 `auto`，权限请求与原生提问由主管代答。Pi 没有档位。
 - `list_members.permissions` 返回全部 7 个有档位的 CLI（claude、grok、codex、codebuddy、deepseek、antigravity、zcode），不按已选组员过滤，也不含 Pi。
 - 调用方传了 `PERMISSION_KEYS` 里的任何参数，档位就不再生效，所以 bot 不要自己追加权限参数。
 
@@ -203,7 +203,7 @@ Codex 在非 Git 目录也可直接派发，无需额外配置；1.0 忽略旧�
 
 ## 4. 安装自带 skill
 
-按档位安装 `agentnave-manager`（调用、开会、续接）或 `agentnave-meeting`（只开会）；同时安装 `agentnave-setup`（新装、升级、迁移修复与配置修改指引）；`agentnave-review`（分级评审）可选。`agentnave-manager` 与 `agentnave-meeting` 不同时装（ADR-0091）；切档时先备份并移走另一份。包里还带了 `agentnave-handover`（桌面 App 宿主交接工作区用），Linux 上不需要装。复制到 bot 的 skill 仓库读取的目录，每个 skill 一个目录，目录里有 `SKILL.md`（部分还带 `references/`）：
+按档位安装 `agentnave-manager`（调用、开会、续接）和 `agentnave-fleet`（用户点选舰队模式）或 `agentnave-meeting`（只开会）；同时安装 `agentnave-setup`（新装、升级、迁移修复与配置修改指引）；`agentnave-review`（分级评审）可选。`agentnave-manager` 与 `agentnave-meeting` 不同时装（ADR-0091）；切档时先备份并移走另一份。包里还带了 `agentnave-handover`（桌面 App 宿主交接工作区用），Linux 上不需要装。复制到 bot 的 skill 仓库读取的目录，每个 skill 一个目录，目录里有 `SKILL.md`（部分还带 `references/`）：
 
 ```bash
 SRC="$("$(uv tool dir)/agentnave/bin/python" -c 'import agentnave, pathlib; print(pathlib.Path(agentnave.__file__).resolve().parent / "skills")')"
@@ -212,7 +212,9 @@ MAIN=agentnave-manager            # 只开会档改成 agentnave-meeting
 EXTRA="agentnave-review"          # 不装评审时设为空
 mkdir -p "$DEST"
 BAK="$(mktemp -d "$HOME/agentnave-skill-backup-$(date +%Y%m%d)-XXXXXX")"   # 每次一个新目录
-for s in "$MAIN" agentnave-setup $EXTRA; do
+FLEET=""
+[ "$MAIN" = agentnave-manager ] && FLEET=agentnave-fleet
+for s in "$MAIN" $FLEET agentnave-setup $EXTRA; do
   # 先确认新版存在再动旧版：较早的版本没有随附 agentnave-setup
   [ -f "$SRC/$s/SKILL.md" ] || { echo "跳过 $s：这个版本没有随附"; continue; }
   [ -d "$DEST/$s" ] && mv "$DEST/$s" "$BAK/"
@@ -221,6 +223,9 @@ done
 # agentnave-manager 与 agentnave-meeting 互斥：新的装好后，备份并移走另一份
 OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-manager
 [ -d "$DEST/$MAIN" ] && [ -d "$DEST/$OTHER" ] && mv "$DEST/$OTHER" "$BAK/"
+if [ "$MAIN" = agentnave-meeting ] && [ -d "$DEST/$MAIN" ] && [ -d "$DEST/agentnave-fleet" ]; then
+  mv "$DEST/agentnave-fleet" "$BAK/"
+fi
 echo "旧版 Skill 备份: $BAK"
 ```
 
@@ -324,7 +329,7 @@ Grok Bot 的 box 是一台 Linux 机器，同一用户的所有 bot 共用它，
 
 ### 6.4 manager_session_id
 - Grok Bot 不在 `AGENTNAVE_HOST` 的取值范围里，也没有原生会话 ID 的环境变量。所以**每个 bot 聊天生成一个 UUID，长期复用**，写进该 bot 的记忆或 skill。
-- `start_agent` 会返回 `Boss model unknown` 警告，原因见 §8.4。不想看到它，就同时传 `manager_model`；它不影响执行，也不要因为它重复调用。
+- `start_agent` 会返回 `Supervisor model unknown` 警告，原因见 §8.4。不想看到它，就同时传 `manager_model`；它不影响执行，也不要因为它重复调用。
 
 ### 6.5 安装 skill
 Grok Bot 的全局 skill 仓库在 `/home/box/agent-data/workflows/<name>/SKILL.md`，所有 bot 共用。从 v1.22.1 标签安装：
@@ -337,7 +342,9 @@ MAIN=agentnave-manager            # 只开会档改成 agentnave-meeting
 EXTRA="agentnave-review"          # 不装评审时设为空
 mkdir -p "$DEST"
 BAK="$(mktemp -d "$HOME/agentnave-skill-backup-$(date +%Y%m%d)-XXXXXX")"   # 每次一个新目录
-for s in "$MAIN" agentnave-setup $EXTRA; do
+FLEET=""
+[ "$MAIN" = agentnave-manager ] && FLEET=agentnave-fleet
+for s in "$MAIN" $FLEET agentnave-setup $EXTRA; do
   # 先确认新版存在再动旧版：较早的版本没有随附 agentnave-setup
   [ -f "$SRC/$s/SKILL.md" ] || { echo "跳过 $s：这个版本没有随附"; continue; }
   [ -d "$DEST/$s" ] && mv "$DEST/$s" "$BAK/"
@@ -346,6 +353,9 @@ done
 # agentnave-manager 与 agentnave-meeting 互斥：新的装好后，备份并移走另一份
 OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-manager
 [ -d "$DEST/$MAIN" ] && [ -d "$DEST/$OTHER" ] && mv "$DEST/$OTHER" "$BAK/"
+if [ "$MAIN" = agentnave-meeting ] && [ -d "$DEST/$MAIN" ] && [ -d "$DEST/agentnave-fleet" ]; then
+  mv "$DEST/agentnave-fleet" "$BAK/"
+fi
 echo "旧版 Skill 备份: $BAK"
 rm -rf "$TMP"
 ```
@@ -353,7 +363,7 @@ rm -rf "$TMP"
 （已经有本地仓库的话，也可以用 `git -C <repo> archive v1.22.1 skills/ | tar -x -C "$TMP"` 导出，或者直接从 §4 的 uv 安装目录复制。）
 
 ### 6.6 编排
-只用默认的分工协作时，不需要另写宿主规则：按 §3.2 写好 `seats.json` 和 `orchestration.json`（`preset` 设为 `split`，且不写 `apps` 和 `effective_apps`），再装上 `agentnave-manager`（§6.5），bot 在看不到规则块时会按 `agentnave-manager` 的 [`references/headless.md`](../skills/agentnave-manager/references/headless.md) 执行，从 `list_members.orchestration` 选工位传 `seat`。要用决策模型、只开会、并行写入由 boss 判断、主动开会、`lead_only`、`boss_core` 或开会默认席位时，在用户确认后按 `orchestration_rules.json` 的 `order` 拼出规则文字放进 bot 的指令入口（§3.2）。
+只用默认的分工协作时，不需要另写宿主规则：按 §3.2 写好 `seats.json` 和 `orchestration.json`（`preset` 设为 `split`，且不写 `apps` 和 `effective_apps`），再装上 `agentnave-manager`（§6.5），bot 在看不到规则块时会按 `agentnave-manager` 的 [`references/headless.md`](../skills/agentnave-manager/references/headless.md) 执行，从 `list_members.orchestration` 选工位传 `seat`。要用决策模型、只开会、并行写入由主管判断、主动开会、`lead_only`、`boss_core` 或开会默认席位时，在用户确认后按 `orchestration_rules.json` 的 `order` 拼出规则文字放进 bot 的指令入口（§3.2）。
 
 ### 6.7 一个连接里完成 start 和 wait
 - 派出的 CLI 只在它所属的 MCP 连接里存活（§0、§8.6）。
@@ -399,7 +409,7 @@ mv members.json.tmp members.json                             # 3) 原子替换
 | 员工、各模式白名单、默认模型 | `members.json`：`clis.<cli>.models`、`modes.{task,discussion}.<cli>.{models,default,overrides}`、`defaults` | `members.py` 的 `MemberFile`；`apps/tray/src/members.rs` | `list_members.members`/`restricted` | 不需要 |
 | 某个模型的默认档位和参数 | `members.json`：`clis.<cli>.models.<m>.{efforts,effort,options,notes}` | `MemberConfig`（`options` 里不能放 model/effort） | `list_members` 的组员 `options`/`effort` | 不需要 |
 | 每个 CLI 的权限档位 | `permissions.json`：`clis.<cli>` = `auto`/`full` | `PermissionFile`、`PERMISSION_TIERS` | `list_members.permissions`（auto 本身就是全权限的 CLI 会显示为 full） | 不需要 |
-| 编排档位（关闭/只开会/分工协作/自定义） | `orchestration.json`：`preset`（旧值 `parallel` 仍可读、等同 `split`）、`custom`（自定义正文）、`split_options`（分工协作的 `parallel_writes` 与 `meetings` 开关，默认都关）、`meetings_options.meetings`（只开会档下 boss 可主动开会，默认关）、`lead_only`（默认关；打开后 boss 自己做的那块单块工作也派出）、`boss_core`（默认关；打开后核心设计和主干代码 boss 自己写，与 `lead_only` 不能同时打开）、`meeting`（开会默认人数与席位）、`apps`/`effective_apps` | `OrchestrationFile`；`orchestration_rules.json`；`members.rs` 的 `validate_orchestration`；ADR-0041/0073/0083/0122/0133 | `list_members.orchestration.enabled`（`off` 与 `meetings` 为 `false`） | 不需要；**不要写 `apps` 和 `effective_apps`**（§3.2）；开关、`meeting` 和 `meetings` 正文只影响 App 写出的规则块，无头宿主按 `orchestration_rules.json` 与 `references/headless.md`（§3.2）写指令入口 |
+| 编排档位（关闭/只开会/分工协作/自定义） | `orchestration.json`：`preset`（旧值 `parallel` 仍可读、等同 `split`）、`custom`（自定义正文）、`split_options`（分工协作的 `parallel_writes` 与 `meetings` 开关，默认都关）、`meetings_options.meetings`（只开会档下主管可主动开会，默认关）、`lead_only`（默认关；打开后主管自己做的那块单块工作也派出）、`boss_core`（默认关；打开后核心设计和主干代码主管自己写，与 `lead_only` 不能同时打开）、`meeting`（开会默认人数与席位）、`apps`/`effective_apps` | `OrchestrationFile`；`orchestration_rules.json`；`members.rs` 的 `validate_orchestration`；ADR-0041/0073/0083/0122/0133 | `list_members.orchestration.enabled`（`off` 与 `meetings` 为 `false`） | 不需要；**不要写 `apps` 和 `effective_apps`**（§3.2）；开关、`meeting` 和 `meetings` 正文只影响 App 写出的规则块，无头宿主按 `orchestration_rules.json` 与 `references/headless.md`（§3.2）写指令入口 |
 | 工位与选位 | `seats.json`、`decision-model.json`、`decision-keys.json`（§3.2） | `SeatsFile`、`DecisionModelFile` | `list_members.orchestration` | 不需要 |
 | 评审槽位（评审设置） | `review-slots.json`：`local` 下的三个槽位（§3.3） | `review_seats.json`（槽位定义）；ADR-0140 | `list_members.review`/`review_error` | 不需要 |
 | 评审门（是否启用 agentnave-review） | **没有对应的服务配置文件**。App 会把这个 skill 按宿主开关（`ui/skills.js`，`/app/hosts/skill`），bot 这边就是装或卸 skill 目录（§6.5） | `apps/tray/src/hosts.rs` | 看 bot 的 skill 列表 | bot 下次读 skill 时生效 |
@@ -408,7 +418,7 @@ mv members.json.tmp members.json                             # 3) 原子替换
 | 历史自动清理 | `settings.json`：`history_retention_days`，取 `null`/30/90/180 | `settings.rs`；`retention.py`（服务启动时执行一次，之后每 24 小时一次） | `version`、`max_running` 或 `account_concurrency` 非法会阻止派发并关闭清理；仅保留天数非法时关闭清理、记录 warning，派发仍可用 | 下一轮清理时生效，最长要等 24 小时；想立刻生效就重启服务 |
 | 手动清理或重命名对话 | 没有对应文件。App 直接改 `agentnave.db`，同时持有对话锁（`manage.rs`，ADR-0012/0026） | — | — | ⚠️ 不建议手改数据库 |
 | CLI 默认模型检测 | `cli-defaults.json`（App 检测到后写入，可以不写） | `detect.rs` 的 `NATIVE_FILE`；`members.py` 的 `cli_default_model` | `defaults_applied` | 不需要 |
-| boss 全局规则文件 | 有 App 时按 `orchestration_rules.json` 写进各宿主的规则文件；无头宿主默认见 `agentnave-manager` 的 `references/headless.md`，其他档位按 `orchestration_rules.json` 写进 bot 指令入口（§3.2、§6.6） | `orchestration_rules.json` | — | — |
+| 主管全局规则文件 | 有 App 时按 `orchestration_rules.json` 写进各宿主的规则文件；无头宿主默认见 `agentnave-manager` 的 `references/headless.md`，其他档位按 `orchestration_rules.json` 写进 bot 指令入口（§3.2、§6.6） | `orchestration_rules.json` | — | — |
 | 宿主接入（MCP 配置、skill 开关） | App 会改各宿主自己的配置文件（`hosts.rs`）。bot 这边就是 §6.2 和 §6.5 | — | — | 重新添加连接器 |
 | 语言、外观、模型名称显示（简短/完整）、头像、提醒、语音、开机自启 | 只给 App 自己用：`preferences.json`、`avatars.json` 放在 App 的配置目录（`preferences.rs`、`avatars.rs`、`ui/*-settings.js`），**服务不读** | — | — | 无头环境下没有效果 |
 | 版本与更新 | App 自带的更新器（`update.rs`）。bot 这边就是 §1.1 的 `uv tool install --force` | — | `list_members` 能正常调用 | App 安装需重连；uv 原地升级空闲切换；跨 1.0 升级先断开旧服务（§2.2） |
@@ -466,8 +476,8 @@ Codex 用 ChatGPT 账号登录后，会去后台查询账号所属的工作区�
 ### 8.3 Antigravity：`User location is not supported`
 机器出口 IP 所在的地区不在服务范围内，改 AgentNave 配置解决不了。在 `members.json` 的 `modes` 里不写它，或者设置 `AGENTNAVE_EXCLUDED_PROVIDERS=antigravity`。
 
-### 8.4 `Boss model unknown` 警告
-`start_agent` 返回 `warnings: ["Boss model unknown: ..."]`（`manager_identity.py` `model_warnings`）。这是因为服务从会话记录里推断不出 boss 用的是什么模型。bot 宿主**即使传了固定的 manager_session_id 也会出现这条警告**（实测）。它只是提醒，任务照常运行；想消掉它就同时传 `manager_model="<bot 名称>"`。**不要因为这条警告重复调用**，提示原文也说了 “Do not repeat this call”。
+### 8.4 `Supervisor model unknown` 警告
+`start_agent` 返回 `warnings: ["Supervisor model unknown: ..."]`（`manager_identity.py` `model_warnings`）。这是因为服务从会话记录里推断不出主管用的是什么模型。bot 宿主**即使传了固定的 manager_session_id 也会出现这条警告**（实测）。它只是提醒，任务照常运行；想消掉它就同时传 `manager_model="<bot 名称>"`。**不要因为这条警告重复调用**，提示原文也说了 “Do not repeat this call”。
 
 ### 8.5 OpenAI 网络安全过滤
 Codex 会返回 `provider_error`，内容是 cyber-risk 拦截。原因是任务内容（例如复现漏洞、写利用代码）被 OpenAI 判为网络安全风险，和 AgentNave 无关。不要改写 prompt 去绕过拦截，把任务交给别的 CLI（例如 Pi）或者 bot 自己做。

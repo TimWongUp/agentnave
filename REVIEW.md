@@ -4,8 +4,8 @@
 
 ## 失败定义（人工/评审聚焦）
 
-- **文档撒谎**：面向用户或 boss 的文档/Skill/工具描述与实际行为不符，或改了行为未同步对应文档。
-- **权限与参数越界**：调用路径把权限或默认值下沉到 Adapter，或 boss 未授权追加权限类参数。
+- **文档撒谎**：面向用户或主管的文档/Skill/工具描述与实际行为不符，或改了行为未同步对应文档。
+- **权限与参数越界**：调用路径把权限或默认值下沉到 Adapter，或主管未授权追加权限类参数。
 - **跨端行为漂移**：服务与托盘共用配置文件、锁顺序或夹具（`tests/fixtures/app-files/`）一端改了另一端没跟上。
 - **预览版污染正式态**：预览版写入正式数据根、宿主配置/Skill 或读取正式 `decision-keys.json`。
 - **凭据与环境泄漏**：环境变量、账号目录、API Key 跨 Provider/账号/进程泄漏，或落入日志/历史/回执。
@@ -24,7 +24,7 @@
 | 凭据/环境变量隔离、账号目录 | 传入 Provider 的环境、登录态或配置目录 | 深审 | 信任与数据、平台 |
 | 数据根文件、SQLite schema 与迁移 | 字段、版本、迁移、写入方或锁顺序 | 深审 | 契约与兼容、并发与状态 |
 | `apps/tray/src/hosts/`、`apps/tray/src/update/` | 宿主接管写入事务、Skill/规则块正文与替换、更新回滚 | 深审 | 信任与数据、并发与状态、平台、架构与文档 |
-| Adapter 权限/参数映射；MCP schema、回执与 Skill 正文 | CLI 参数映射、公开字段或 boss 可见指令 | 标准 | 契约与兼容、规格与范围 |
+| Adapter 权限/参数映射；MCP schema、回执与 Skill 正文 | CLI 参数映射、公开字段或主管可见指令 | 标准 | 契约与兼容、规格与范围 |
 | `tests/test_architecture_invariants.py`、`scripts/review_checks.py`、`scripts/ci_scope.py`（含 `PLATFORM_CODE`）、`docs/testing/dispatch-baseline.json` | 放宽断言、新增豁免、调宽阈值、缩小扫描或本机补跑范围、修改基准；普通新增测试或重构不自动抬级 | 标准（改变检查机制本身为深审） | 规格与范围、测试 |
 
 ## 不报

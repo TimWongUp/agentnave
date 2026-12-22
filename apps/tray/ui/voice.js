@@ -223,7 +223,7 @@
     const original = ctx.c.messages?.findLast(o => o.message_id === id);
     if (!original) return { name: "原发言人", role: "" };
     if (original.kind === "forward") return source(original, ctx);
-    if (original.speaker?.role === "manager") return { name: "boss", role: "" };
+    if (original.speaker?.role === "manager") return { name: L("主管", "Supervisor"), role: "" };
     return person(original.speaker || {}, ctx, original);
   }
   // Who takes part in an album, whichever of its messages asks: the bosses and members who spoke
@@ -270,8 +270,8 @@
     return { id: m.id, group: ctx.c?.group ?? null, place: AN.chatName?.(ctx.c) || "", album: album(m, room, ctx), room, desk: m.desk,
       kind: m.kind, conversation: m.conversation, round: m.round,
       boss, family: Avatars.family(provider, model) || (provider === "deepseek" ? "deepseek" : null),
-      provider, model, role: boss ? "" : m.speaker?.identity?.role || "", label: boss ? "boss" : AN.deskName(m.speaker || {}),
-      name: boss ? "boss" : m.speaker?.identity?.spoken_name || "", to: listeners(m, ctx, boss),
+      provider, model, role: boss ? "" : m.speaker?.identity?.role || "", label: boss ? L("主管", "Supervisor") : AN.deskName(m.speaker || {}),
+      name: boss ? L("主管", "Supervisor") : m.speaker?.identity?.spoken_name || "", to: listeners(m, ctx, boss),
       private: m.thread?.kind !== "room" || m.kind === "instruction" || m.kept_private === true,
       forward: boss && m.kind === "forward" ? source(m, ctx) : null,
       text: m.text, bodyPath: AN.messageBody?.path(m), excerpt: (AN.plain?.(m.text) ?? m.text ?? "").replace(/\s+/g, " ").slice(0, EXCERPT_CHARS),
@@ -777,7 +777,7 @@
       && (roomView ? current.room === roomView.id : privateView ? current.desk === privateView : true) ? current : null;
     const boss = here?.boss ? here : bossIdentity(said || null, c || {});
     let speaking = null;
-    const people = [{ key: "@boss", provider: boss.provider, model: boss.model, label: "boss", host: true }];
+    const people = [{ key: "@boss", provider: boss.provider, model: boss.model, label: L("主管", "Supervisor"), host: true }];
     const room = roomView && ctx?.rooms?.get(roomView.id);
     const desks = room ? room.seats.map(s => ctx.desks.get(s.desk)).filter(Boolean)
       : privateView ? [ctx?.desks.get(privateView)].filter(Boolean) : [];
@@ -795,7 +795,7 @@
       }
       if (rec.character !== character) { rec.head.replaceChildren(AN.art.head(character)); rec.character = character; }
       const active = here && (person.host ? here.boss : !here.boss && person.key === (here.desk || here.id));
-      const name = person.host ? "boss" : person.role || person.label;
+      const name = person.role || person.label;
       if (active) speaking = person.key;
       rec.el.dataset.speaking = String(Boolean(active && here.speaking));
       rec.el.dataset.preparing = String(Boolean(active && !here.speaking));
@@ -807,7 +807,7 @@
     const shown = people.length <= ROSTER_LIMIT ? people : people.slice(0, ROSTER_LIMIT - 1);
     if (speaking && !shown.some(p => p.key === speaking)) shown[shown.length - 1] = people.find(p => p.key === speaking);
     more.textContent = `+${people.length - shown.length}`;
-    more.title = people.filter(p => !shown.includes(p)).map(p => p.host ? "boss" : p.role || p.label).join(L("、", ", "));
+    more.title = people.filter(p => !shown.includes(p)).map(p => p.role || p.label).join(L("、", ", "));
     AN.reconcile(roster, [...shown.map(p => participants.get(p.key).el), ...people.length > shown.length ? [more] : []]);
     actions.hidden = !channelVisible || !config?.enabled || !(roomView || privateView);
     actions.dataset.live = String(Boolean(here?.speaking));

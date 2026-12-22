@@ -8,6 +8,28 @@ fn switches_main_skill_and_removes_both_on_disconnect() {
     hosts.action("connect", &json!({"id":"pi"})).unwrap();
     let manager = h.skill.as_ref().unwrap();
     let meeting = h.optional("agentnave-meeting").unwrap();
+    let fleet = h.optional(skill::FLEET.0).unwrap();
+    let fleet_state = || skill::state(&fleet, &hosts.context.home, skill::FLEET.1);
+    assert_eq!(fleet_state()["state"], "app");
+    // Upgrading an existing manager adds the shortcut without reconnecting.
+    skill::remove(
+        &fleet,
+        &hosts.context.app,
+        "pi",
+        &hosts.context.home,
+        skill::FLEET.1,
+    )
+    .unwrap();
+    assert!(hosts.ensure_skill(&h, false).unwrap());
+    assert_eq!(fleet_state()["state"], "app");
+    save(&fleet.join(".agentnave-app"), "0.1.0");
+    let manifest = fleet.join(".agentnave-app-manifest.json");
+    let mut value: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    value["version"] = json!("0.1.0");
+    save(&manifest, &value.to_string());
+    assert_eq!(fleet_state()["state"], "app");
+    assert!(hosts.ensure_skill(&h, false).unwrap());
+    assert_eq!(fleet_state()["version"], VERSION);
     assert_eq!(
         skill::state(manager, &hosts.context.home, skill::MANAGER)["state"],
         "app"
@@ -27,6 +49,7 @@ fn switches_main_skill_and_removes_both_on_disconnect() {
         "missing"
     );
     assert_eq!(hosts.state(&h)["skill"]["state"], "app");
+    assert!(!fleet.exists());
     // A damaged orchestration file switches nothing: the meeting Skill stays.
     let file = hosts.context.data.join("orchestration.json");
     let saved = std::fs::read(&file).unwrap();
@@ -52,6 +75,7 @@ fn switches_main_skill_and_removes_both_on_disconnect() {
     .unwrap();
     hosts.ensure_skill(&h, true).unwrap();
     assert!(!manager.exists() && !meeting.exists());
+    assert!(!fleet.exists());
     std::fs::write(&file, saved).unwrap();
     hosts.ensure_skill(&h, true).unwrap();
     crate::members::save_orchestration(
@@ -76,7 +100,9 @@ fn switches_main_skill_and_removes_both_on_disconnect() {
         skill::MEETING,
     )
     .unwrap();
+    assert_eq!(fleet_state()["state"], "app");
     hosts.action("remove", &json!({"id":"pi"})).unwrap();
+    assert!(!fleet.exists());
     assert!(!manager.exists() && !meeting.exists());
 }
 
@@ -110,4 +136,8 @@ fn shared_directory_prefers_manager_for_a_connected_non_meeting_row() {
         "app"
     );
     assert!(!h.optional("agentnave-meeting").unwrap().exists());
+    let fleet = h.optional(skill::FLEET.0).unwrap();
+    assert!(fleet.join("SKILL.md").is_file());
+    hosts.action("remove", &json!({"id":"codebuddy"})).unwrap();
+    assert!(fleet.join("SKILL.md").is_file());
 }

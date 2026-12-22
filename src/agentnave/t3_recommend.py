@@ -70,17 +70,17 @@ from agentnave.t3_seats import (
 MAX_T3_TASKS = 8
 
 T3_CHILD_IDENTITY_SUFFIX = (
-    TASK_SEPARATOR + "T3 Code child\n"
+    TASK_SEPARATOR + "T3 Code worker\n"
     "Stay within the brief. No delegation, meetings, handover or shared memory writes. Stop and report to the parent "
     "only for decisions, missing authority or unapproved hard-to-undo actions."
 )
 T3_CHILD_ZH = (
     TASK_SEPARATOR
-    + "T3 执行者\n只做交办任务，不再派发、开会、交接或写用户共享记忆。需父线程决策、另行授权或拟做未获授权且难撤回的操作时，停下向父线程报告。"
+    + "T3 员工\n只做交办任务，不再派发、开会、交接或写用户共享记忆。需父线程决策、另行授权或拟做未获授权且难撤回的操作时，停下向父线程报告。"
 )
 
 T3_SUB_BOSS_SUFFIX = (
-    TASK_SEPARATOR + "T3 Code sub-boss\n"
+    TASK_SEPARATOR + "T3 Code team lead\n"
     "Own delivery within the parent's brief, orchestration settings and access cap. Implement if "
     "allowed or use recommend_seat for workers, fresh read-only reviewers (delegate_task) or "
     "local specialists (start_bot). Arrange required independent review, rework, recheck and verify. "
@@ -90,15 +90,15 @@ T3_SUB_BOSS_SUFFIX = (
 )
 T3_SUB_BOSS_ZH = (
     TASK_SEPARATOR
-    + "T3 子 Boss\n按主 Boss 简报的编排设置、范围和权限负责整组交付。按设置自行实现或经 recommend_seat "
-    "派直属执行者、只读新会话评审者（delegate_task）或本机专业员工（start_bot）。按要求独立评审、返工、复核、验收，"
+    + "T3 组长\n按主管简报的编排设置、范围和权限负责整组交付。按设置自行实现或经 recommend_seat "
+    "派直属员工、只读新会话评审者（delegate_task）或本机专业员工（start_bot）。按要求独立评审、返工、复核、验收，"
     "交付产物和评审记录，重大分歧、阻塞或需授权时上报。禁嵌套 sub_boss、生图、跨机、开会、交接、打分、增权或写用户共享记忆。"
     "结束本轮前经 wait/answer_prompt/cancel 收齐全部专业员工。"
 )
 
 T3_REMOTE_PEER_BOSS_SUFFIX = (
-    TASK_SEPARATOR + "T3 Code remote peer boss\n"
-    "You are the target machine's peer boss for this brief. Within the assigned scope and "
+    TASK_SEPARATOR + "T3 Code remote supervisor\n"
+    "You are the target machine's supervisor for this brief. Within the assigned scope and "
     "access limit, you may use local T3 seats, local specialists, review slots, and authorized "
     "meetings on this machine. Work only on this machine; if another machine is needed, report "
     "back to the caller instead of dispatching cross-machine. Do not write shared user memory "
@@ -107,7 +107,7 @@ T3_REMOTE_PEER_BOSS_SUFFIX = (
 )
 T3_REMOTE_PEER_BOSS_ZH = (
     TASK_SEPARATOR
-    + "T3 跨机主 Boss\n你是目标环境处理本简报的对等主 Boss。在交办范围与读写上限内，可使用本机工位、专业员工、评审槽位及授权内会议。"
+    + "T3 跨机主管\n你是目标机负责本任务的主管。在交办范围与读写上限内，可使用本机工位、专业员工、评审槽位及授权内会议。"
     "只做目标机本地工作，如需另一台机器配合请回报发起方，不要反向跨机派发。"
     "禁止擅自写用户共享记忆，禁止调用 handover；除非简报明确授权，不自动获得合并、发版、推送或对外发送授权。"
 )
@@ -163,7 +163,7 @@ T3_REMOTE_PEER_BOSS_NEXT = (
     "environmentId, providerInstanceId, model, and the returned clientRequestId verbatim. "
     "Append brief_suffix verbatim after the brief, keeping the separator. Do not pass "
     'isolation="worktree" (unsupported for cross-machine delegate_task). Remote tasks run '
-    "as the target environment's peer boss with no local seat fallback; report the model used "
+    "as the target environment's supervisor with no local seat fallback; report the model used "
     "or the blockage."
 )
 
@@ -273,7 +273,7 @@ class T3RecommendTask(BaseModel):
             description=(
                 "Set true when this task targets a remote machine. Skips local seats, specialists, "
                 "and decision model (rejects seat, bot, and swarm_role) and returns "
-                "clientRequestId, a peer-boss brief_suffix, and target-machine model guidance."
+                "clientRequestId, a supervisor brief_suffix, and target-machine model guidance."
             ),
         ),
     ] = False
@@ -292,9 +292,9 @@ class T3RecommendTask(BaseModel):
         Field(
             description=(
                 "Optional role for a local delegated T3 task ('worker' default, or 'sub_boss' "
-                "from the T3 main thread only). A T3 sub-boss may recommend and dispatch direct "
+                "from the T3 main thread only). A T3 team lead may recommend and dispatch direct "
                 "tier-3 workers, read-only reviewers or local AGN specialists. Omit for remote=true (remote tasks "
-                "always run as target peer boss) and cannot combine with bot, review slot, or "
+                "always run as the target supervisor) and cannot combine with bot, review slot, or "
                 "image seat."
             ),
         ),
@@ -656,7 +656,7 @@ def _validate_t3_task(item: T3RecommendTask, *, child: bool) -> None:
         if item.swarm_role == "sub_boss":
             raise ToolError(
                 "T3 delegated child threads cannot create another sub_boss; "
-                "tier-3 workers must remain leaf tasks."
+                "tier-3 workers cannot delegate."
             )
         if item.remote:
             raise ToolError("T3 delegated child threads cannot recommend or dispatch remote tasks.")
@@ -669,7 +669,7 @@ def _validate_t3_task(item: T3RecommendTask, *, child: bool) -> None:
             )
         if item.swarm_role is not None:
             raise ToolError(
-                "Remote tasks always run as the target environment's peer boss and do not "
+                "Remote tasks always run as the target environment's supervisor and do not "
                 "accept swarm_role (including 'worker' or 'sub_boss'); omit swarm_role when "
                 "remote=true."
             )
@@ -682,7 +682,7 @@ def _validate_t3_task(item: T3RecommendTask, *, child: bool) -> None:
         return
     if item.swarm_role == "sub_boss" and item.bot is not None:
         raise ToolError(
-            "Specialists are always leaf workers and cannot act as sub_boss; "
+            "Specialists cannot delegate or act as sub_boss; "
             "choose an ordinary non-image T3 task seat."
         )
 

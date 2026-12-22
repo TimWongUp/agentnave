@@ -1,7 +1,7 @@
 """Minimal stdlib-only worker client for AgentNave's controlled primitives (ADR-0143, ADR-0160).
 
 Physically exposes only data primitives (ask, milestone, note, fetch-ref, recall-memory) and
-server-authorized sub-boss group primitives (list-seats, recommend-seat, dispatch, status,
+server-authorized operations for team leads (list-seats, recommend-seat, dispatch, status,
 reply, answer-prompt, cancel). Imports zero orchestration, MCP, or management code.
 """
 
@@ -94,7 +94,7 @@ def call_channel(payload: dict[str, object], *, timeout: float = 310.0) -> dict[
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m agentnave.collab.worker_cli",
-        description="Controlled worker channel. Group actions require a sub-boss turn.",
+        description="Controlled worker channel. Group actions require a team lead turn.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
     ask = sub.add_parser("ask", help="Ask your parent a non-permission clarification question")
@@ -121,7 +121,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser(
         "list-seats",
-        help="List ordinary seats, read-only review slots and specialists for sub-boss dispatch",
+        help="List ordinary seats, read-only review slots and specialists for team lead dispatch",
     )
 
     rec = sub.add_parser(
@@ -134,7 +134,8 @@ def _build_parser() -> argparse.ArgumentParser:
     rec.add_argument("--bot", default=None, help="Explicit specialist id or unique name")
 
     disp = sub.add_parser(
-        "dispatch", help="Dispatch a depth-2 worker, reviewer or specialist in this sub-boss group"
+        "dispatch",
+        help="Dispatch a depth-2 worker, reviewer or specialist in this team lead's group",
     )
     disp.add_argument("prompt", help="Self-contained worker brief")
     disp.add_argument("--access", choices=("read", "write"), required=True, help="Worker access")
@@ -147,7 +148,7 @@ def _build_parser() -> argparse.ArgumentParser:
     disp.add_argument("--session-id", default=None, help="Resume a worker session from this group")
     disp.add_argument("--isolation", action="store_true", help="Request isolated git worktree")
 
-    st = sub.add_parser("status", help="Inspect children of this sub-boss group")
+    st = sub.add_parser("status", help="Inspect children of this team lead's group")
     st.add_argument("--invocation", default=None, help="Inspect one child invocation_id in detail")
 
     rep = sub.add_parser("reply", help="Answer a pending ask from a child in this group")
@@ -161,7 +162,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ans.add_argument("--invocation", required=True, help="Child invocation_id")
     ans.add_argument("--prompt-id", required=True, help="Pending prompt_id")
     ans.add_argument(
-        "--decision", choices=("deny",), help="Only the top boss can approve permissions"
+        "--decision", choices=("deny",), help="Only the supervisor can approve permissions"
     )
     ans.add_argument("--reason", default=None, help="Optional short reason")
     ans.add_argument("--answers-json", default=None, help="JSON object for multi-question answers")

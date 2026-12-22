@@ -165,6 +165,25 @@ impl Hosts {
             )?;
             changed = true;
         }
+        let (name, embedded) = skill::FLEET;
+        let fleet = host.optional(name).unwrap();
+        if !meeting && (decided.is_some() || manager_app) {
+            changed |= self.ensure_one(host, &fleet, embedded, active && decided.is_some())?;
+        } else if meeting
+            && active
+            && decided.is_some()
+            && skill::state(&fleet, &self.context.home, embedded)["state"] == "app"
+        {
+            skill::remove_with(
+                &fleet,
+                &self.context.app,
+                host.id,
+                &self.context.home,
+                embedded,
+                true,
+            )?;
+            changed = true;
+        }
         for (name, embedded) in skill::REQUIRED {
             if let Some(path) = host.optional(name) {
                 changed |= self.ensure_one(host, &path, embedded, install_missing || connected)?;
@@ -517,6 +536,9 @@ impl Hosts {
         if !shared {
             if let Some(path) = &host.skill {
                 self.remove_skill(path, id, skill::MANAGER)?;
+            }
+            if let Some(path) = host.optional(skill::FLEET.0) {
+                self.remove_skill(&path, id, skill::FLEET.1)?;
             }
             if let Some(path) = host.optional("agentnave-meeting") {
                 self.remove_skill(&path, id, skill::MEETING)?;

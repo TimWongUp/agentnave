@@ -360,7 +360,7 @@ fn persona_for(settings: &Value, family: &str, boss: bool) -> String {
         .filter(|s| !s.is_empty());
     match (character, boss_role) {
         (Some(character), Some(role)) => format!(
-            "{character}\n作为 boss 时的角色设定补充（只补充当前作为 boss 的定位，不覆盖上面的角色人设与口吻）：{role}"
+            "{character}\n作为主管时的角色设定补充（只补充当前作为主管的定位，不覆盖上面的角色人设与口吻）：{role}"
         ),
         (Some(character), None) => character.to_string(),
         (None, Some(role)) => role.to_string(),

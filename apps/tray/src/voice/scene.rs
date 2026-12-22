@@ -85,7 +85,7 @@ impl Scene {
     /// Who the speaker is and who hears it, so the model speaks as itself, to its listeners.
     pub(super) fn identity(&self) -> String {
         let who = if self.boss {
-            "你是这个工作区的 boss。".to_string()
+            "你是这个工作区的主管。".to_string()
         } else if self.me.name.is_empty() {
             "你是这个工作区的一名员工。".to_string()
         } else if self.me.role.is_empty() {
@@ -103,8 +103,8 @@ impl Scene {
             ),
             (true, true, _, true) => "现在你在会议上对所有参会员工说话。".to_string(),
             (true, false, _, _) => "现在你在对员工说话。".to_string(),
-            (false, true, false, _) => "现在你在会议上发言，boss 和其他员工都听得到。".to_string(),
-            (false, _, _, _) => "现在你私下回复 boss。".to_string(),
+            (false, true, false, _) => "现在你在会议上发言，主管和其他员工都听得到。".to_string(),
+            (false, _, _, _) => "现在你私下回复主管。".to_string(),
         };
         let relay = self.forward.as_ref().map_or(String::new(), |from| {
             format!(
@@ -147,12 +147,12 @@ mod tests {
         let member = json!({"scene":{"name":"Gemini","role":"探索派","room":true}});
         let member = Scene::of(&member, false).identity();
         assert!(member.starts_with("你是员工 Gemini，职责是「探索派」"));
-        assert!(member.contains("boss 和其他员工都听得到"));
+        assert!(member.contains("主管和其他员工都听得到"));
         let private = json!({"scene":{"name":"Gemini","private":true}});
         assert!(
             Scene::of(&private, false)
                 .identity()
-                .contains("私下回复 boss")
+                .contains("私下回复主管")
         );
     }
 

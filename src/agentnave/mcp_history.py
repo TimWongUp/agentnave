@@ -103,7 +103,7 @@ async def list_all(
     *,
     ctx: Context[Runtime],
 ) -> ListPayload:
-    """List this boss's runs and saved conversations, newest first.
+    """List this supervisor's runs and saved conversations, newest first.
     writable=false: continue at the owning server or when idle. Private: never send to seats.
     """
     conversations = _conversations(ctx)
@@ -117,7 +117,7 @@ async def list_all(
         )
     if scope == "mine" and workspace_id is None and workspace is None:
         raise ToolError(
-            "list needs manager_session_id for this boss chat, or scope='all'. Correct the "
+            "list needs manager_session_id for this supervisor chat, or scope='all'. Correct the "
             "request and retry."
         )
     shown = workspace_id or workspace if scope == "mine" else None
@@ -234,7 +234,7 @@ def _workspace_summary(
 def _boss_invocations(
     ctx: Context[Runtime], conversations: Conversations, workspace: str | None
 ) -> tuple[list[InvocationListItem], int]:
-    """This boss's runs on this server, none without a boss identity: all running ones and
+    """This supervisor's runs on this server, none without a supervisor identity: all running ones and
     the finished ones started last, with how many finished ones were left out."""
     if workspace is None:
         return [], 0
@@ -369,7 +369,7 @@ async def clear_provider_cooldown(
 
 
 def _workspace_label(item: Workspace, records: list[Record]) -> dict[str, Any]:
-    """What tells a waiting workspace apart: its name and where its boss worked."""
+    """What tells a waiting workspace apart: its name and where its supervisor worked."""
     return {
         "title": records[0].state.title if records else item.title,
         "cwd": views.conversation_cwd(records[-1].state) if records else item.cwd,
@@ -412,7 +412,7 @@ _HANDOVER_CLAIM_NEXT = (
     "repository first. Read saved history with read_conversation, start new tasks or "
     "meetings in your own workspace, and pass forward to inject succeeded tasks or "
     "committed entries from the source workspace; running work finishes in the previous "
-    "boss's server. Do not enter or write inside any isolated_dirs entry marked "
+    "supervisor's server. Do not enter or write inside any isolated_dirs entry marked "
     "in_use=true; branch committed work with a new isolation(ref=...) or copy clean "
     "diffs into a new isolated directory after old writes stop."
 )
@@ -428,7 +428,7 @@ async def handover(
         Field(
             min_length=1,
             max_length=20000,
-            description="With release: next steps and references for the next boss; saved in the App, so exclude secrets and sensitive personal data.",
+            description="With release: next steps and references for the next supervisor; saved in the App, so exclude secrets and sensitive personal data.",
         ),
     ] = None,
     title: Annotated[
@@ -459,8 +459,8 @@ async def handover(
 ) -> dict[str, Any]:
     """Link a chat workspace for handover only on user request; no arguments lists waiting
     workspaces. release=true marks this workspace as waiting; workspace_id links a waiting
-    workspace (any boss chat may claim) so this chat can forward its succeeded tasks and
-    committed entries without transferring ownership or refusing the previous boss. Claiming
+    workspace (any supervisor chat may claim) so this chat can forward its succeeded tasks and
+    committed entries without transferring ownership or refusing the previous supervisor. Claiming
     your own waiting workspace withdraws it. Running work finishes on the old server; read
     saved results with read_conversation and start new threads in your own workspace. Private:
     never send to seats. Follow the agentnave-handover Skill.
@@ -480,7 +480,7 @@ async def handover(
                 "workspace_id": released,
                 "status": "waiting",
                 "conversations": count,
-                "next": "Tell the user to ask a boss chat in any host to take over "
+                "next": "Tell the user to ask a supervisor chat in any host to take over "
                 "this workspace. Work still running here finishes and lands in history. To "
                 "withdraw, claim workspace_id from this chat, or have the user cancel it in "
                 "the App.",

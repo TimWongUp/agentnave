@@ -231,7 +231,7 @@ pub fn delete(root: &Path, id: &str) -> Value {
         Err(report) => return report,
     };
     if state.pending {
-        return result(id, "pending_review", "有待审回答，请先由 boss 处理");
+        return result(id, "pending_review", "有待审回答，请先由主管处理");
     }
     // One transaction, so the workspace's handover never outlives its last conversation.
     let deleted = connection
@@ -710,7 +710,7 @@ pub fn list(root: &Path, overview: Overview) -> Value {
         let reason = if let Some(error) = error {
             error
         } else if state.pending {
-            "有待审回答，请先由 boss 处理".to_owned()
+            "有待审回答，请先由主管处理".to_owned()
         } else if !held {
             "正在被某个宿主使用，请空闲后重试".to_owned()
         } else {

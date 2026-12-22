@@ -616,7 +616,7 @@ class Database:
                 (workspace_id, boss, boss, host, file, note, released, title, cwd, account),
             )
             if cursor.rowcount != 1:
-                raise ValueError("this workspace was just taken over by another boss")
+                raise ValueError("this workspace was just taken over by another supervisor")
             after = _workspace(connection, "id", workspace_id)
             if after is not None and after.title:
                 _bind_target_workspace(connection, boss, workspace_id, host)
@@ -634,10 +634,12 @@ class Database:
         with self._write() as connection:
             before = _workspace(connection, "id", workspace_id)
             if before is None:
-                raise ValueError(f"workspace {workspace_id} is not waiting for a new boss")
+                raise ValueError(f"workspace {workspace_id} is not waiting for a new supervisor")
             if before.owner == boss:
                 if not before.pending and not _handed_over(before):
-                    raise ValueError(f"workspace {workspace_id} is not waiting for a new boss")
+                    raise ValueError(
+                        f"workspace {workspace_id} is not waiting for a new supervisor"
+                    )
                 # Only a withdrawal clears the note: asking again keeps what a legacy boss took over.
                 connection.execute(
                     "UPDATE workspaces SET note = CASE pending WHEN 1 THEN NULL ELSE note END, "
@@ -671,7 +673,9 @@ class Database:
                         (workspace_id, boss),
                     ).fetchone()
                     if existing is None:
-                        raise ValueError(f"workspace {workspace_id} is not waiting for a new boss")
+                        raise ValueError(
+                            f"workspace {workspace_id} is not waiting for a new supervisor"
+                        )
                     connection.execute(
                         "UPDATE workspace_links SET "
                         "target_workspace = coalesce(?, target_workspace), "

@@ -81,7 +81,7 @@
       return isNative(m) ? L(`${name}（CLI 当前设置）`, `${name} (CLI current)`) : name;
     };
     const scope = S.taskScopeNote?.();
-    const tip = scene === "discussion" ? null : settingTip(L("单独干活只用于没开编排的主助手，开会始终按这里设置。可在下方「高级」里分开设置两者的默认模型和档位。", "Solo tasks only serve main assistants without orchestration; meetings always use these settings. Split them under “Advanced” below to use different defaults.") + (scope ? ` ${scope}` : ""));
+    const tip = scene === "discussion" ? null : settingTip(L("单独干活只用于没开编排的主管，开会始终按这里设置。可在下方「高级」里分开设置两者的默认模型和档位。", "Solo tasks only serve supervisors without orchestration; meetings always use these settings. Split them under “Advanced” below to use different defaults.") + (scope ? ` ${scope}` : ""));
     const label = el("span", { className: "s-label" }, split ? [SCENES[scene], tip]
       : [L("默认模型", "Default model"), tip]);
     const pick = (change) => changeSlot(provider, scene, change);
@@ -508,7 +508,7 @@
       const host = hosts[0];
       connectionNodes.push(el("div", { className: "s-row host-row", dataset: { host: host.id } },
         el("span", { className: "s-label" },
-          L("作为主助手接入", "Connect as main assistant"),
+          L("作为主管接入", "Connect as supervisor"),
           !host.tested ? el("span", { className: "badge badge-muted", title: L("还没有经过真实接入验证：写入逻辑按官方文档实现，遇到问题请反馈。", "Not verified with a live connection yet: implemented per official docs; please report any issues.") }, L("未实测", "Untested")) : null),
         el("div", { className: "s-control" }, ...(AN.hosts?.renderHostConnectButton?.(host) || []))));
     } else if (multiHosts) {

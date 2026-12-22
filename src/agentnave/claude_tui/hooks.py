@@ -178,7 +178,7 @@ def hook_reply(event: dict[str, object], answer: dict[str, object]) -> dict[str,
     if name == "PermissionRequest":
         decision: dict[str, object] = {"behavior": "allow" if allowed else "deny"}
         if not allowed:
-            decision["message"] = str(answer.get("message") or "Denied by the boss")
+            decision["message"] = str(answer.get("message") or "Denied by the supervisor")
         output: dict[str, object] = {"hookEventName": name, "decision": decision}
     else:
         output = {"hookEventName": name, "permissionDecision": "allow" if allowed else "deny"}
@@ -189,7 +189,9 @@ def hook_reply(event: dict[str, object], answer: dict[str, object]) -> dict[str,
                 updated["answers"] = object_dict(answer.get("answers"))
             output["updatedInput"] = updated
         else:
-            output["permissionDecisionReason"] = str(answer.get("message") or "Denied by the boss")
+            output["permissionDecisionReason"] = str(
+                answer.get("message") or "Denied by the supervisor"
+            )
     return {"hookSpecificOutput": output}
 
 

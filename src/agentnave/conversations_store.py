@@ -222,7 +222,7 @@ def forwarded_prompt(forwarded: list[Forwarded], prompt: str) -> str:
 
 
 def _host_label(host: str | None) -> str:
-    return f"the {host} boss" if host else "another boss"
+    return f"the {host} supervisor" if host else "another supervisor"
 
 
 def _task_source(task: TaskRecord, identity: MemberIdentity) -> str:
@@ -841,8 +841,8 @@ class ConversationStore(Groups):
         if away is not None:
             if strict:
                 raise ValueError(
-                    f"this boss chat handed its workspace {away.id} over to "
-                    f"{_host_label(away.owner_host)}; continue there, or have that boss hand "
+                    f"this supervisor chat handed its workspace {away.id} over to "
+                    f"{_host_label(away.owner_host)}; continue there, or have that supervisor hand "
                     "it back with handover"
                 )
         else:
@@ -889,7 +889,7 @@ class ConversationStore(Groups):
         ):
             return (
                 f"{what} belongs to workspace {found.id}, led by {_host_label(found.owner_host)} "
-                "since a handover; continue there, or have that boss hand it over with handover"
+                "since a handover; continue there, or have that supervisor hand it over with handover"
             )
         return f"{what} belongs to a different manager session"
 
@@ -939,7 +939,7 @@ class ConversationStore(Groups):
         boss = self._boss(session_id)
         workspace = self._manager_session(session_id)
         if boss is None or workspace is None:
-            raise ValueError("handover needs manager_session_id for this boss chat")
+            raise ValueError("handover needs manager_session_id for this supervisor chat")
         if cwd is not None and not Path(cwd).is_absolute():
             raise ValueError("handover cwd must be an absolute directory")
         records = self.workspace_records(workspace)
@@ -948,7 +948,7 @@ class ConversationStore(Groups):
         if records:
             title, cwd = None, None
         elif not (title or (row and row.title)) or not (cwd or (row and row.cwd)):
-            raise ValueError("this boss chat has no conversations yet: pass title and cwd")
+            raise ValueError("this supervisor chat has no conversations yet: pass title and cwd")
         self.db.release(
             workspace,
             boss[0],
@@ -976,7 +976,7 @@ class ConversationStore(Groups):
         """Link a waiting workspace (or withdraw one's own); the rows, status, and conversations."""
         boss = self._boss(session_id)
         if boss is None:
-            raise ValueError("handover needs manager_session_id for this boss chat")
+            raise ValueError("handover needs manager_session_id for this supervisor chat")
         records = self.workspace_records(workspace_id)
         row = self.db.workspace(workspace_id)
         if not records and (row is None or not row.title):

@@ -1195,7 +1195,7 @@
   // The three kinds of member, in one place: the first-run guide and the Settings pages both read it.
   // Notes are read when drawn, so a language switch without a reload reaches them.
   const ROLES = {
-    boss: { required: true, get note() { return L("你平时聊天的 AI 应用（boss），由它决定把活派给谁。", "The AI app you chat in (the boss). It decides who gets the work."); } },
+    boss: { required: true, get note() { return L("你自己打开的对话是主管，由它决定把活派给谁。", "The chat you open is the supervisor. It decides who gets the work."); } },
     employee: { required: true, get note() { return L("本机执行任务的 CLI，各用自己的账号、登录和额度；独立运行环境也在这里添加和登录。", "CLIs on this computer that run the work, each with its own account, sign-in and quota. Isolated environments are added and signed in here too."); } },
     bot: { required: false, get note() { return L("可被点名、跨项目积累经验的长期成员，换模型或账号后仍是同一位。", "Long-term members you can call on by name. They build experience across projects and stay the same member when the model or account changes."); } },
   };

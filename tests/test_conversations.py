@@ -66,7 +66,7 @@ def data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "prompt = sys.stdin.buffer.read().decode('utf-8')\n"
         f"assert not prompt.startswith({TASK_SEPARATOR!r})\n"
         f"assert {TASK_SEPARATOR!r} in prompt or any(a.startswith('--resume=') for a in sys.argv)\n"
-        f"if {TASK_SEPARATOR!r} in prompt: assert prompt.split({TASK_SEPARATOR!r}, 1)[1].startswith(('Worker', '执行者'))\n"
+        f"if {TASK_SEPARATOR!r} in prompt: assert prompt.split({TASK_SEPARATOR!r}, 1)[1].startswith(('Worker', '员工'))\n"
         f"if {f'{PRIVATE_NOTE_HEADER}SLEEP'!r} in prompt or 'Private instruction for you only:\\nSLEEP' in prompt:\n"
         "    time.sleep(30)\n"
         "if 'FAIL_ONCE' in prompt and not os.path.exists('failed-once'):\n"
@@ -2028,7 +2028,7 @@ async def test_write_receipts_are_small_and_list_reads_old_history(
             "run_round",
             {"group_id": show["group_id"], "prompt": "PRIVATE-HISTORY-" * 200},
         )
-        assert "Boss model unknown" in str(posted.pop("warnings"))
+        assert "Supervisor model unknown" in str(posted.pop("warnings"))
         assert posted == {
             "group_id": show["group_id"],
             "entries": [{"message_id": f"{show['group_id']}:e:0", "kind": "host", "round": 0}],
@@ -2671,7 +2671,7 @@ def test_only_one_boss_wins_a_claim_race(data_root: Path) -> None:
         assert len(claims) == 1 and claims[0].target_boss == winners[0]
         assert db.claim("w", winners[0], "codex", None)[2] == "claimed"
         loser = next(boss for boss in ("a", "b", "c", "d") if boss != winners[0])
-        with pytest.raises(ValueError, match="not waiting for a new boss"):
+        with pytest.raises(ValueError, match="not waiting for a new supervisor"):
             db.claim("w", loser, "codex", None)
     finally:
         db.close()
@@ -3585,7 +3585,7 @@ async def test_dispatch_brief_and_resume_at_fake_cli(tmp_path: Path, data_root: 
             done = await _wait_task(client, started["invocation_id"])
             assert _state(data_root, str(started["conversation_id"]))["tasks"][-1]["prompt"] == task
             received = str(json.loads(str(done["output"]))["prompt"])
-            assert received == task or received.startswith(task + TASK_SEPARATOR + "执行者\n")
+            assert received == task or received.startswith(task + TASK_SEPARATOR + "员工\n")
             assert "## Summary" not in received
             if channel:
                 assert (
@@ -3601,7 +3601,7 @@ async def test_dispatch_brief_and_resume_at_fake_cli(tmp_path: Path, data_root: 
         _, changed = await run(session, "write")
         assert "不再派发、开会、交接" in first and "用户共享记忆" in first
         assert "不改文件" in first and "测试" in first and "临时文件" in first
-        suffix = TASK_SEPARATOR + "执行者\n"
+        suffix = TASK_SEPARATOR + "员工\n"
         assert resumed == task + suffix + "本轮仍只读，不改文件、不外发。"
         assert changed == task + suffix + "本轮解除任务只读限制，仅在已授权范围内修改。"
         _, unchanged = await run(session, "write")

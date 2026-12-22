@@ -306,7 +306,7 @@ const Actions = {};
   // An agent with no conversation exists only as its handover, with nothing else to delete.
   async function forgetGroups(ids) {
     const answer = await ask({
-      title: ids.length > 1 ? L(`删除 ${ids.length} 个只有 boss 的 agent？`, `Delete ${ids.length} boss-only agents?`) : L(`删除 agent“${groupName(ids[0])}”？`, `Delete agent "${groupName(ids[0])}"?`),
+      title: ids.length > 1 ? L(`删除 ${ids.length} 个只有主管的 agent？`, `Delete ${ids.length} agents with only a supervisor?`) : L(`删除 agent“${groupName(ids[0])}”？`, `Delete agent "${groupName(ids[0])}"?`),
       body: [
         ids.length > 1 && h("ul.act-list", {}, ids.map((id) => h("li", {}, groupName(id)))),
         h("p.act-note", {}, L("交接文档会一起删除，删除后不能恢复；各 CLI 自己的会话文件不受影响。", "Handover notes will also be deleted and cannot be recovered; each CLI's own session files are not affected.")),
@@ -480,12 +480,12 @@ const Actions = {};
   // For a boss that can no longer call tools: the workspace waits until a new chat takes it over.
   async function handOver(id) {
     const answer = await ask({
-      title: L(`把 agent“${groupName(id)}”交给其他 boss？`, `Hand over agent "${groupName(id)}" to another boss?`),
+      title: L(`把 agent“${groupName(id)}”交给其他主管？`, `Hand over agent "${groupName(id)}" to another supervisor?`),
       body: [
-        h("p.act-note", {}, L("boss 还能回话时，直接对它说「转交这个会话」，它会写好交接文档；这里用于 boss 已经用不了的情况。", "When the current boss can still reply, tell it \"Hand over this session\" directly so it writes handover notes; use this when that boss can no longer be used.")),
-        h("p.act-note", {}, L("这个 agent 会标为待接手。之后在任意宿主的聊天里请它接手这个 agent：接手会在两个 agent 之间建立关联，新 boss 可以在自己的 agent 里引用这里的已完成结果，原 agent 和原来的 boss 仍可继续使用；还在跑的任务会留在原处跑完。", "Marks the agent as awaiting handover. Ask a chat in any host to take over this agent: claiming links the agents so the new boss can forward finished results from here into its own agent, while this agent and its current boss remain usable and running tasks finish here.")),
+        h("p.act-note", {}, L("主管还能回话时，直接对它说「转交这个会话」，它会写好交接文档；这里用于主管已经用不了的情况。", "When the current supervisor can still reply, tell it \"Hand over this session\" directly so it writes handover notes; use this when that supervisor can no longer be used.")),
+        h("p.act-note", {}, L("这个 agent 会标为待接手。之后在任意宿主的聊天里请它接手这个 agent：接手会在两个 agent 之间建立关联，新主管可以在自己的 agent 里引用这里的已完成结果，原 agent 和原来的主管仍可继续使用；还在跑的任务会留在原处跑完。", "Marks the agent as awaiting handover. Ask a chat in any host to take over this agent: claiming links the agents so the new supervisor can forward finished results from here into its own agent, while this agent and its current supervisor remain usable and running tasks finish here.")),
       ],
-      buttons: [{ label: L("取消", "Cancel") }, { label: L("交给其他 boss", "Hand over"), primary: true, value: "handover" }],
+      buttons: [{ label: L("取消", "Cancel") }, { label: L("交给其他主管", "Hand over"), primary: true, value: "handover" }],
     });
     if (!answer) return;
     try {
@@ -725,7 +725,7 @@ const Actions = {};
     return [
       g.handover === "pending"
         ? g.conversations && { label: L("取消交接", "Cancel handover"), run: () => cancelHandover(id) }
-        : { label: L("交给其他 boss 接手…", "Hand over to another boss…"), run: () => handOver(id) },
+        : { label: L("交给其他主管接手…", "Hand over to another supervisor…"), run: () => handOver(id) },
       { label: L("删除 agent…", "Delete agent…"), danger: true, run: () => removeGroups([id]) },
     ].filter(Boolean);
   }

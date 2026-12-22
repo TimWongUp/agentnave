@@ -436,7 +436,7 @@ function renderBanner() {
           `检测到 ${available.length} 个应用${untested > 0 && available.length > 1 ? `（其中 ${untested} 个未实测，可单独接入）` : ""}。点下方按钮一次完成安装本机服务与接入。`,
           `Detected ${available.length} ${available.length === 1 ? "app" : "apps"}${untested > 0 && available.length > 1 ? ` (${untested} untested, connect individually)` : ""}. One click installs the local service and connects them.`,
         )
-      : L("主助手通过 agentnave-mcp 启动 AgentNave，保存任务与协作历史。旧版服务需要先升级。", "Main assistants start AgentNave via agentnave-mcp to save task and collaboration history. Older services must be upgraded first.");
+      : L("主管通过 agentnave-mcp 启动 AgentNave，保存任务与协作历史。旧版服务需要先升级。", "Supervisors start AgentNave via agentnave-mcp to save task and collaboration history. Older services must be upgraded first.");
     const primaryLabel = available.length === 1
       ? L(`安装服务并接入 ${available[0].label}`, `Install & connect ${available[0].label}`)
       : untested === 0
@@ -887,7 +887,7 @@ function renderHostAlerts(host, multi = false) {
 // What a connected main assistant does with a task whose CLI is its own; a choice equal to the
 // host's default stays out of the file. Rows that share rules files share the choice.
 const HOST_CLI_CHOICES = [
-  ["subagent", L("用主助手自己的子代理", "Main assistant's own subagent")],
+  ["subagent", L("用主管自己的子代理", "Supervisor's own subagent")],
   ["launch", L("由 AgentNave 另开", "Started by AgentNave")],
   ["skip", L("改用其他应用", "Use another app")],
 ];
@@ -902,8 +902,8 @@ function renderHostCliRow(host, opts = {}) {
     ? L(`同款 CLI 的任务（${opts.entryLabel}）`, `Tasks for its own CLI (${opts.entryLabel})`)
     : L("同款 CLI 的任务", "Tasks for its own CLI");
   const tip = L(
-    "工位或任务用的 CLI 和当前主助手相同时（比如在 Claude Code 里派给 Claude 的任务）怎么执行。用主助手自己的子代理：主助手用自带的子代理完成，不经过 AgentNave。由 AgentNave 另开：另启动一个同款 CLI，和主助手共用账号额度。改用其他应用：跳过它，换用备选或其他应用。开会不受影响。",
-    "How a task runs when its seat or CLI matches the main assistant (say, a Claude task sent from Claude Code). Main assistant's own subagent: finishes it with its built-in subagent, without AgentNave. Started by AgentNave: another copy of the CLI starts, sharing account quota. Use another app: skipped for a fallback or another app. Meetings are not affected.",
+    "工位或任务用的 CLI 和当前主管相同时（比如在 Claude Code 里派给 Claude 的任务）怎么执行。用主管自己的子代理：主管用自带的子代理完成，不经过 AgentNave。由 AgentNave 另开：另启动一个同款 CLI，和主管共用账号额度。改用其他应用：跳过它，换用备选或其他应用。开会不受影响。",
+    "How a task runs when its seat or CLI matches the supervisor (say, a Claude task sent from Claude Code). Supervisor's own subagent: finishes it with its built-in subagent, without AgentNave. Started by AgentNave: another copy of the CLI starts, sharing account quota. Use another app: skipped for a fallback or another app. Meetings are not affected.",
   );
   const select = h("select.member-model", { "aria-label": label, "data-act": "host-cli", disabled: Boolean(S.busy.get(host.id)) },
     HOST_CLI_CHOICES.map(([value, text]) => h("option", { value, selected: value === choice }, text)));

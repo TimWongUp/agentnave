@@ -1406,7 +1406,7 @@ test("each boss is named by its own saved orchestration mode", () => {
   app.run(`orchestration = { error: null, files: [], document: { version: 1, preset: "off", apps: { codex: "split" } }, bosses: [
     { keys: ["codex"], labels: ["Codex CLI"] }, { keys: ["grok"], labels: ["Grok CLI"] },
   ] }; `);
-  assert.match(app.run("taskScopeNote()"), /^Codex CLI 已启用编排.*单独干活只提供给未启用编排的主助手/);
+  assert.match(app.run("taskScopeNote()"), /^Codex CLI 已启用编排.*单独干活只提供给未启用编排的主管/);
   app.run('orchestration.document.apps = {}');
   assert.equal(app.run("taskScopeNote()"), "");
 });
@@ -1431,7 +1431,7 @@ test("split work's switches and the three-way share hold whoever picks the seats
   const sw = (i) => () => app.run(`$("orchestration-split").children[${i}].children[1]`);
   const [parallelWrites, meetings, specialists] = [sw(1), sw(2), sw(3)];
   assert.deepEqual(Array.from([0, 1, 2, 3], (i) => app.run(`$("orchestration-split").children[${i}].children[0].children[0]`)),
-    ["主助手参与多少", "允许同时改多处代码", "有分歧时主动开会", "主动使用专业员工"]);
+    ["主管参与多少", "允许同时改多处代码", "有分歧时主动开会", "主动使用专业员工"]);
   assert.ok(Object.hasOwn(specialists().attrs, "checked"));
   specialists().listeners.change({ target: { checked: false } });
   assert.equal(app.run("orchestrationWanted().auto_specialists"), false);
@@ -3099,8 +3099,8 @@ test("decision key supports Enter-to-save and exposes hasKeyDraft/discardKeyDraf
   const { app, calls, decision } = decisionEditor("split", PLATFORM_FILE(null, { gemini: false }));
   await decision((d) => d.load());
   const leadRow = app.run('$("orchestration-split").children[0]');
-  assert.equal(leadRow.children[0].children[0], "主助手参与多少");
-  assert.match(leadRow.children[0].children[1].attrs["aria-label"], /用蜂群模式时，主助手一律只编排，「亲自写主干」对它不起作用/);
+  assert.equal(leadRow.children[0].children[0], "主管参与多少");
+  assert.match(leadRow.children[0].children[1].attrs["aria-label"], /用舰队模式时，主管一律只编排，「亲自写主干」对它不起作用/);
   assert.match(leadRow.children[0].children[1].attrs["aria-label"], /只拆分、写简报和验收/);
 
   assert.equal(decision((d) => d.hasKeyDraft()), false);

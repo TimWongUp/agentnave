@@ -60,10 +60,7 @@ pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u
 
     let current_sha = read_library_sha(root).map_err(|e| (409, e))?;
     if current_sha != proposal.base_sha256 {
-        return Err((
-            409,
-            "库配置已变化，请拒绝此提议并让主助手重新生成".to_owned(),
-        ));
+        return Err((409, "库配置已变化，请拒绝此提议并让主管重新生成".to_owned()));
     }
 
     let touches_bot_skills = proposal

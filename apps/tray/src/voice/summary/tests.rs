@@ -618,7 +618,9 @@ fn boss_and_member_prompts_only_change_summary_speech_style() {
         assert!(system.contains("你是热心而幽默的同事。"));
         assert_eq!(system.contains("你是一位冷静果断的主持人。"), is_boss);
         assert_eq!(
-            system.contains("作为 boss 时的角色设定补充（只补充当前作为 boss 的定位，不覆盖上面的角色人设与口吻）"),
+            system.contains(
+                "作为主管时的角色设定补充（只补充当前作为主管的定位，不覆盖上面的角色人设与口吻）"
+            ),
             is_boss
         );
         // Messages differ only after the fixed head, which providers can then cache.
@@ -628,10 +630,10 @@ fn boss_and_member_prompts_only_change_summary_speech_style() {
         assert!(system.contains("code=mention") && system.contains("原话含代码提示时保留该提示"));
         assert!(system.contains("保留主要结论。"));
         assert!(system.contains("不替自己回答") && system.contains("不说成已完成"));
-        assert!(system.contains("不看你是 boss 还是员工"));
+        assert!(system.contains("不看你是主管还是员工"));
         assert!(system.contains("你的人设（性格、措辞与口吻）"));
         assert!(system.contains(if index == 1 {
-            "你是这个工作区的 boss"
+            "你是这个工作区的主管"
         } else {
             "你是员工 GPT，职责是「探索派」"
         }));

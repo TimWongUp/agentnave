@@ -401,7 +401,7 @@
     if (!bosses.length) {
       return [
         h("div.s-row", {},
-          h("span.s-muted", {}, L("暂无已接入的 boss", "No connected bosses")),
+          h("span.s-muted", {}, L("暂无已接入的主管", "No connected supervisors")),
         ),
       ];
     }
@@ -467,7 +467,7 @@
       renderPagesGroup(disabled),
       h("div.s-group", {},
         h("h2.s-title", {},
-          L("接入的 boss", "Connected bosses"),
+          L("接入的主管", "Connected supervisors"),
           bosses.length
             ? h("span.s-title-aside", {}, L(`已开启 ${enabledCount} / ${bosses.length}`, `${enabledCount} / ${bosses.length} on`))
             : null,

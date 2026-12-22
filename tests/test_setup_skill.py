@@ -67,7 +67,7 @@ def test_skill_install_never_loses_an_installed_skill(
 ) -> None:
     source, home, dest = tmp_path / "src", tmp_path / "home", tmp_path / "home/skills"
     home.mkdir()
-    shipped = ["agentnave-manager", "agentnave-meeting", "agentnave-review"]
+    shipped = ["agentnave-manager", "agentnave-fleet", "agentnave-meeting", "agentnave-review"]
     for name in [*shipped, *(["agentnave-setup"] if ships_setup else [])]:
         (source / name).mkdir(parents=True)
         (source / name / "SKILL.md").write_text("new")
@@ -81,6 +81,7 @@ def test_skill_install_never_loses_an_installed_skill(
 
     install("agentnave-manager")
     assert (dest / "agentnave-manager/SKILL.md").read_text() == "new"
+    assert (dest / "agentnave-fleet/SKILL.md").read_text() == "new"
     (dest / "agentnave-setup").mkdir(exist_ok=True)
     (dest / "agentnave-setup/SKILL.md").write_text("mine")
     for _ in range(3):  # at once: backups must not share a name
@@ -91,6 +92,7 @@ def test_skill_install_never_loses_an_installed_skill(
     assert ("mine" in [path.read_text() for path in backups]) == ships_setup
 
     install("agentnave-meeting")
+    assert not (dest / "agentnave-fleet").exists()
     assert (dest / "agentnave-meeting").is_dir() and not (dest / "agentnave-manager").exists()
 
 

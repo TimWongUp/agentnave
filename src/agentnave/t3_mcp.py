@@ -47,7 +47,7 @@ T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent"})
 _RECOMMEND_DESC = (
     "Omit tasks to list T3 seats, review slots, and specialists. Pass 1–8 tasks to get "
     "delegate_task targets or start_bot args without starting. {selection} Use bot for a "
-    "specialist, remote=true for cross-machine peer-boss dispatch, may_implement on read "
+    "specialist, remote=true for dispatch to a remote supervisor, may_implement on read "
     "for staged writes."
 )
 

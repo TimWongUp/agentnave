@@ -128,20 +128,18 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
     let connected = [claude, grok, codex];
     let split = json!({"preset": "split"});
     let text = text_of(&split, "split").unwrap();
-    assert!(text.contains("只在用户要求时开会") && !text.contains("boss 可以开 AgentNave 会议室"));
-    assert!(
-        text.contains("须用户本人对当前任务指明") && !text.contains("由 boss 在计划确认后决定")
-    );
+    assert!(text.contains("只在用户要求时开会") && !text.contains("主管可以开 AgentNave 会议室"));
+    assert!(text.contains("须用户本人对当前任务指明") && !text.contains("由主管在计划确认后决定"));
     let meetings = json!({"preset": "split", "split_options": {"meetings": true}});
     let meetings = text_of(&meetings, "split").unwrap();
     assert!(
-        meetings.contains("boss 可以开 AgentNave 会议室")
+        meetings.contains("主管可以开 AgentNave 会议室")
             && !meetings.contains("只在用户要求时开会")
     );
     let parallel_writes = json!({"preset": "split", "split_options": {"parallel_writes": true}});
     let parallel_writes = text_of(&parallel_writes, "split").unwrap();
     assert!(
-        parallel_writes.contains("由 boss 在计划确认后决定")
+        parallel_writes.contains("由主管在计划确认后决定")
             && !parallel_writes.contains("须用户本人对当前任务指明")
     );
     let lead = &catalog::catalog()["switches"]["lead_only"];
@@ -335,6 +333,13 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
         std::fs::read_to_string(h.join(".codex/AGENTS.md")).unwrap(),
         broken
     );
+
+    let own = "我称主管为 boss，组长为子 Boss，舰队模式为蜂群。\n";
+    let legacy = splice(own, Some("旧规则：子 Boss 和普通子代理")).unwrap();
+    let updated = splice(&legacy, Some(&text)).unwrap();
+    assert_eq!(updated, splice(own, Some(&text)).unwrap());
+    assert_eq!(splice(&updated, None).unwrap(), own);
+    assert_eq!(roles::migrate_legacy(own), own);
 
     // Adding and removing the block leaves the user's own spacing as it was.
     for own in ["我的规则\n\n\n", "我的规则\n", "我的规则\r\n"] {
@@ -1860,7 +1865,7 @@ fn legacy_deliverable_lines_are_removed_idempotently_after_moving_to_router_skil
                 .unwrap(),
             catalog::section("shared")
                 .lines()
-                .find(|line| line.starts_with("- 仅供直接"))
+                .find(|line| line.starts_with("- 仅供主管"))
                 .unwrap(),
             catalog::catalog()["switches"]["boss_core"]["when_false"]
                 .as_str()
@@ -1950,7 +1955,7 @@ fn t3_named_model_line_without_quota_fallback_migrates_to_current_wording() {
 fn derived_terminal_clause_in_shared_intro_migrates_to_current_intro() {
     let expected_intro = catalog::section("shared")
         .lines()
-        .filter(|line| line.starts_with("- 派活前") || line.starts_with("- 仅供直接"))
+        .filter(|line| line.starts_with("- 派活前") || line.starts_with("- 仅供主管"))
         .collect::<Vec<_>>()
         .join("\n");
     let old_shared = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和子代理只做自己的任务，不再派发或开会。与本文件其他规则冲突时以其他规则为准。";
@@ -2323,6 +2328,29 @@ fn custom_text_and_t3_only_take_the_sentence_of_whoever_picks_the_seats() {
         catalog::t3_additions(&json!({"picker": "decision"}), "meetings", true),
         None
     );
+}
+
+#[test]
+fn copied_pre_fleet_generated_lines_still_switch_picker_and_keep_one_t3_suffix() {
+    let own = "我写的 boss、子 Boss 和蜂群规则，点名员工走我的流程。";
+    let old = r#"- 决策模型一次匹配工位与专业员工：单项 `seat` 用 `auto` 时传 `access`，命中直派；点名员工走 `start_bot`（不增权、缺失或重名报）。点名与指定范围优先；失败或阻塞不回落，选错或无匹配再改选、自做或报，不静默换模型或顶替生图。
+
+### 在 T3 Code 里：不用上面的派法和工位
+
+- 本机 `recommend_seat` 只选不启，逐项互斥：`target` 传 `delegate_task`，`start_bot` 调 `start_bot`，阻塞即停报；点名与远端按目标机列表，远端不带本机员工与记忆。
+- 本机不带任务先取 T3 工位与员工简介，按类型难度填 `seat`（员工传 `bot`），评审用槽位，同 CLI 也按工位派发。
+- 选位工具没列出时先加载或稍等，不跳过选位或自行完成。
+- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停。其他原因不可用时不换；点名员工不增权、冲突报（远端与换候选细则见 `agentnave-manager`）。
+- 开会仍用 AgentNave，员工同走它。不主动调 `t3_worktree_handoff`。"#;
+    let mut doc = json!({"preset": "custom", "custom": format!("{own}\n{old}")});
+    migrate_custom(&mut doc, "decision");
+    let current = doc["custom"].as_str().unwrap();
+    assert!(current.starts_with(own));
+    assert!(current.contains(catalog::section("t3_pick_decision").trim()));
+    assert!(current.contains("点名专业员工走"));
+    let suffix = catalog::t3_additions(&doc, "custom", true).unwrap();
+    assert_eq!(append_custom_t3(current.into(), &suffix), current);
+    assert_eq!(roles::migrate_legacy(current), current);
 }
 
 #[test]

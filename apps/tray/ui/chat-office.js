@@ -225,7 +225,7 @@ function createBoss() {
   });
   const usage = typeof ChatUsage !== "undefined" ? ChatUsage.mount() : null;
   el.boss.replaceChildren(
-    h("h2.zone-h", {}, L("boss 办公室", "boss office"), rec.state, allMessages, AN.voice?.workspaceListen),
+    h("h2.zone-h", {}, L("主管办公室", "Supervisor’s office"), rec.state, allMessages, AN.voice?.workspaceListen),
     (rec.row = h(
       "div.boss-row",
       {},
@@ -366,8 +366,8 @@ function updateBoss(rec, c, n) {
     el.boss,
     "aria-label",
     hasTerm
-      ? L(`boss 办公室，${zhNote}${rec.st.textContent}，查看终端`, `boss office, ${enNote}${rec.st.textContent}, view terminal`)
-      : L(`boss 办公室，${zhNote}${rec.st.textContent}，查看全部消息`, `boss office, ${enNote}${rec.st.textContent}, view all messages`),
+      ? L(`主管办公室，${zhNote}${rec.st.textContent}，查看终端`, `Supervisor’s office, ${enNote}${rec.st.textContent}, view terminal`)
+      : L(`主管办公室，${zhNote}${rec.st.textContent}，查看全部消息`, `Supervisor’s office, ${enNote}${rec.st.textContent}, view all messages`),
   );
   el.boss.classList.toggle("sel", activeSelection()?.kind === "boss");
   if (typeof ChatUsage !== "undefined") ChatUsage.show(c.group);
@@ -481,7 +481,7 @@ function createDesk(d) {
     specialist: h("span.tag.tag-specialist", { hidden: true }, L("专业员工", "Specialist")),
     access: h("span.tag.tag-access", {
       hidden: true,
-      title: L("boss 声明的访问等级，只是约定，不改变 CLI 的实际权限", "Access level declared by boss; advisory only, does not change actual CLI permissions"),
+      title: L("主管声明的访问等级，只是约定，不改变 CLI 的实际权限", "Access level declared by the supervisor; advisory only, does not change actual CLI permissions"),
     }),
   };
   const idx = deskHash(d.key || "");
@@ -858,7 +858,7 @@ function renderOffice(c, ctx, n, newGroup) {
   const meetsCount = renderSides(state.bossRec, c, ctx);
   if (el.desksZone) el.desksZone.hidden = false;
   if (!deskNodes.length)
-    deskNodes.push(h("div.zone-empty", {}, L("boss 派活后，工位出现在这里", "Desks appear here once boss dispatches work")));
+    deskNodes.push(h("div.zone-empty", {}, L("主管派活后，工位出现在这里", "Desks appear here once the supervisor dispatches work")));
   if (c.optimized?.count) deskNodes.push(optimizedNode(c.optimized, ctx));
   reconcile(el.desks, deskNodes);
   if (focused && focused !== document.body && document.activeElement === document.body && el.desks.contains(focused)) focused.focus({ preventScroll: true });
