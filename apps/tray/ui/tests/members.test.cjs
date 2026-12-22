@@ -3008,7 +3008,7 @@ test("employees auto-save serializes rapid edits, skips invalid drafts, reverts 
   await new Promise(setImmediate);
   assert.equal(app.run("dirty"), false);
 
-  // Backend error preserves the user's draft (dirty=true) instead of silently discarding edits.
+  // Backend error reverts currentDoc back to savedSnapshot.
   app.run('writePool("codex", ["a", "b"]);');
   assert.equal(pending.length, 1);
   pending.shift().resolve({ ok: true, json: async () => ({ saved: true }) });
@@ -3017,8 +3017,8 @@ test("employees auto-save serializes rapid edits, skips invalid drafts, reverts 
   assert.equal(pending.length, 1);
   pending.shift().resolve({ ok: false, status: 500, json: async () => ({ error: "写盘失败" }) });
   await new Promise(setImmediate);
-  assert.equal(app.doc().modes.task.codex.default, "a");
-  assert.equal(app.run("dirty"), true);
+  assert.equal(app.doc().modes.task.codex.default, "b");
+  assert.equal(app.run("dirty"), false);
   assert.match(app.run("$('notice').textContent"), /写盘失败/);
 });
 

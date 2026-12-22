@@ -84,11 +84,39 @@
   // on Windows, whose WebView2 has no custom schemes. Both are the App; a browser preview is neither.
   const inApp = () => location.protocol === "agentnave:" || location.hostname === "agentnave.localhost";
 
-  async function load(path) {
-    const response = await fetch(path, { cache: "no-store" });
-    if (!response.ok) throw Object.assign(new Error(String(response.status)), { status: response.status });
-    const data = await response.json();
-    return root.lang.startsWith("en") ? englishLabels(data) : data;
+  async function load(path, { timeoutMs = 0 } = {}) {
+    const canTimeout = timeoutMs > 0 && typeof setTimeout === "function";
+    let ctrl = null;
+    let timer = null;
+    let aborted = false;
+    const opts = { cache: "no-store" };
+    const timeoutErr = () => Object.assign(new Error("timeout"), { name: "AbortError", timedOut: true });
+    if (canTimeout && typeof AbortController === "function") {
+      ctrl = new AbortController();
+      opts.signal = ctrl.signal;
+    }
+    try {
+      const req = fetch(path, opts);
+      const response = canTimeout
+        ? await Promise.race([
+          req,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              aborted = true;
+              try { ctrl?.abort(); } catch {}
+              reject(timeoutErr());
+            }, timeoutMs);
+          }),
+        ])
+        : await req;
+      if (aborted) throw timeoutErr();
+      if (!response.ok) throw Object.assign(new Error(String(response.status)), { status: response.status });
+      const data = await response.json();
+      if (aborted) throw timeoutErr();
+      return root.lang.startsWith("en") ? englishLabels(data) : data;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
   // The tray names desktop hosts in Chinese ("Claude 桌面"); the English interface shows "Claude Desktop".
   function englishLabels(value) {

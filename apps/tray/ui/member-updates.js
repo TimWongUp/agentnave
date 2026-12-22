@@ -191,15 +191,19 @@
       // Only the newest read made after the last update has finished describes every CLI.
       if (read === cliRead && !cliUpdating.size) {
         S.detected = data.detected || {};
-        // A save made during this read is newer than what it returned.
-        if (!S.dirty && !S.busy && S.savedSnapshot === before && S.reviewSaves === seatsBefore) {
+        // A save made during this read is newer than what it returned, and error payloads never replace the baseline.
+        if (data.error) {
+          S.documentError = data.error;
+          S.documentLoadFailed = false;
+          S.renderErrorBanner();
+        } else if (!S.dirty && !S.busy && !S.hasToggling?.() && S.savedSnapshot === before && S.reviewSaves === seatsBefore) {
           if (typeof S.applyServerMembers === "function") {
             S.applyServerMembers(data.document || S.currentDoc, data.disabled_members);
           } else {
             S.currentDoc = data.document || S.currentDoc;
             markSaved();
           }
-          S.documentError = data.error || null;
+          S.documentError = null;
           takeReview(data);
           S.renderErrorBanner();
         }

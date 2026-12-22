@@ -158,13 +158,46 @@
   let operatedControl = null;
   let pendingDisable = null;
 
+  const DEFAULT_READ_TIMEOUT_MS = 5000;
+
   // API Helpers
   async function apiGetMembers(refresh = false) {
-    // Re-probing the CLIs changes state, so it is an action; a plain read stays a GET.
-    const res = await fetch("/settings/members", refresh
-      ? { method: "POST", headers: { "X-AgentNave-Action": "1" }, cache: "no-store" } : { cache: "no-store" });
-    if (!res.ok) throw new Error(L(`获取成员配置失败（${res.status}）`, `Failed to load employee settings (${res.status})`));
-    const data = await res.json();
+    // Re-probing the CLIs changes state and can take several seconds, so only plain reads use a timeout.
+    const opts = refresh
+      ? { method: "POST", headers: { "X-AgentNave-Action": "1" }, cache: "no-store" }
+      : { cache: "no-store" };
+    const timeoutMs = refresh ? 0 : (S.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS);
+    const canTimeout = timeoutMs > 0 && typeof setTimeout === "function";
+    let ctrl = null;
+    let timer = null;
+    let aborted = false;
+    const timeoutErr = () => Object.assign(new Error(L("读取配置超时", "Loading settings timed out")), { name: "AbortError", timedOut: true });
+    if (canTimeout && typeof AbortController === "function") {
+      ctrl = new AbortController();
+      opts.signal = ctrl.signal;
+    }
+    let data;
+    try {
+      const req = fetch("/settings/members", opts);
+      const res = canTimeout
+        ? await Promise.race([
+          req,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              aborted = true;
+              try { ctrl?.abort(); } catch {}
+              reject(timeoutErr());
+            }, timeoutMs);
+          }),
+        ])
+        : await req;
+      if (aborted) throw timeoutErr();
+      if (!res.ok) throw new Error(L(`获取成员配置失败（${res.status}）`, `Failed to load employee settings (${res.status})`));
+      data = await res.json();
+      if (aborted) throw timeoutErr();
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     permissionKeys = data.permission_keys && typeof data.permission_keys === "object" ? data.permission_keys : null;
     accounts = data.accounts?.accounts || [];
     cleanAccounts = data.accounts?.clean || [];
@@ -262,7 +295,7 @@
   }
 
   async function setPermissionTier(provider, tier) {
-    if (S.isProviderToggling?.(provider)) return;
+    if (S.isProviderLocked?.(provider)) return;
     if (permissionsError) return showNotice(L(`${permissionsError}；请先修复或删除这个文件`, `${permissionsError}; fix or delete this file first`), true);
     if (busy) return showNotice(L("正在保存，请稍后再选", "Saving in progress; please try again shortly"), true);
     const clis = { ...(permissionTiers || {}), [provider]: tier };
@@ -607,6 +640,7 @@
   // that was skipped or overtaken retries by itself with the latest hosts.
   let membersHostsKey = "";
   let membersHostsReading = false;
+  let membersHostsPromise = null;
   let membersHosts = null;
   let membersHostsRetry = null;
   const hostsKey = (hosts) => JSON.stringify((hosts?.hosts || [])
@@ -619,12 +653,20 @@
     return syncHosts();
   });
 
-  function syncHosts() {
+  // Single synchronization path after host changes (both event-driven and awaited by connect()).
+  // Because apiGetMembers(false) enforces its own AbortController timeout, this queued read
+  // cannot wedge enqueueMemberOp, and error payloads never clobber the existing baseline or draft.
+  function syncHosts({ awaitInFlight = false } = {}) {
     const key = hostsKey(membersHosts);
-    if (key === membersHostsKey || membersHostsReading) return;
-    if (!savedSnapshot) return retryHosts();
+    if (key === membersHostsKey) return awaitInFlight ? Promise.resolve() : undefined;
+    if (membersHostsReading) return awaitInFlight ? (membersHostsPromise || Promise.resolve()) : undefined;
+    if (!savedSnapshot) {
+      retryHosts();
+      return awaitInFlight ? Promise.resolve() : undefined;
+    }
     membersHostsReading = true;
-    return enqueueMemberOp(async () => {
+    let done = false;
+    const p = enqueueMemberOp(async () => {
       try {
         if (!savedSnapshot) {
           retryHosts();
@@ -632,70 +674,45 @@
         }
         const before = docVersion;
         const snapshot = savedSnapshot;
-        const data = await apiGetMembers();
+        const data = await apiGetMembers(false);
         if (savedSnapshot !== snapshot) {
+          retryHosts();
+          return;
+        }
+        if (data.error) {
+          documentError = data.error;
+          documentLoadFailed = false;
+          S.renderErrorBanner();
+          S.updateControls();
           retryHosts();
           return;
         }
         const serverDoc = data.document || { version: 1, clis: {}, modes: {} };
         const prevDocStr = JSON.stringify(currentDoc);
         const prevDisabledStr = JSON.stringify(disabledMembers);
+        const hadDocError = Boolean(documentError);
         applyServerMembers(serverDoc, data.disabled_members, { docVersionAtStart: before });
-        if (!dirty && docVersion === before) {
+        if (hadDocError || (!dirty && docVersion === before)) {
           documentError = data.error || null;
           documentLoadFailed = false;
           S.renderErrorBanner();
         }
         membersHostsKey = key;
-        if (JSON.stringify(currentDoc) !== prevDocStr || JSON.stringify(disabledMembers) !== prevDisabledStr || (!dirty && docVersion === before)) {
+        if (hadDocError || JSON.stringify(currentDoc) !== prevDocStr || JSON.stringify(disabledMembers) !== prevDisabledStr || (!dirty && docVersion === before)) {
           S.renderCards();
         }
       } catch {
         retryHosts();
       } finally {
+        done = true;
         membersHostsReading = false;
+        membersHostsPromise = null;
         // Hosts published during the read are read again now.
         if (hostsKey(membersHosts) !== key) void syncHosts();
       }
     });
-  }
-
-  // One-shot bounded sync called after connect() finishes reload(true), so the app's switch
-  // unlocks with confirm_host already reflected, yet never loops or deadlocks on slow/failing reads.
-  async function syncMembersAfterConnect(timeoutMs = S.connectSyncTimeoutMs ?? 5000) {
-    if (!savedSnapshot) return;
-    const before = docVersion;
-    const snapshot = savedSnapshot;
-    const key = hostsKey(membersHosts);
-    let timer = null;
-    const timedOut = Symbol("timeout");
-    try {
-      const readP = apiGetMembers();
-      const data = timeoutMs > 0
-        ? await Promise.race([
-          readP,
-          new Promise((resolve) => { timer = setTimeout(() => resolve(timedOut), timeoutMs); }),
-        ])
-        : await readP;
-      if (data === timedOut || !data) {
-        retryHosts();
-        return;
-      }
-      if (savedSnapshot !== snapshot) return;
-      const serverDoc = data.document || { version: 1, clis: {}, modes: {} };
-      applyServerMembers(serverDoc, data.disabled_members, { docVersionAtStart: before });
-      if (!dirty && docVersion === before) {
-        documentError = data.error || null;
-        documentLoadFailed = false;
-        S.renderErrorBanner();
-      }
-      membersHostsKey = key;
-      S.renderCards?.();
-    } catch {
-      retryHosts();
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    if (!done) membersHostsPromise = p;
+    return p;
   }
 
   // Count permission-related options across entire document
@@ -846,7 +863,7 @@
     if (typeof document.querySelectorAll === "function") {
       for (const sw of document.querySelectorAll(".app-exec-switch")) {
         const provider = sw.dataset?.provider || sw.dataset?.focusKey?.split("/")?.[0];
-        sw.disabled = busy || Boolean(S.isProviderToggling?.(provider)) || Boolean(AN.hosts?.isAppConnecting?.(provider)) || Boolean(documentError) || !savedSnapshot;
+        sw.disabled = busy || Boolean(S.isProviderLocked?.(provider)) || Boolean(documentError) || !savedSnapshot;
       }
     }
     const hostsRefreshing = Boolean(AN.hosts?.isRefreshing?.());
@@ -1050,7 +1067,7 @@
     $, L, el, textNode, settingTip, PROVIDERS, PROVIDER_NAMES, apiGetMembers,
     apiGetReviewSlots, apiPostReviewSlots, takeReview, renderPermission, apiPostMembers, apiPostMemberToggle, apiGetStatus, apiCheckUpdate, SCENES,
     bossMode, withModes, apiPostOrchestration, memberValidationError,
-    showNotice, enqueueMemberOp, isMemberOpBusy, rebaseMembers, applyServerMembers, formatDroppedNotice, deferIfPressed, isPointerPressed, syncMembersAfterConnect, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
+    showNotice, enqueueMemberOp, isMemberOpBusy, rebaseMembers, applyServerMembers, formatDroppedNotice, deferIfPressed, isPointerPressed, syncHosts, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
     updateControls, countPermissionOptions, grantsPermission, limitChanged, loadLimit, saveLimit, saveLimitImmediate, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF
   });
   S.share({

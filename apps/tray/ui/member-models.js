@@ -217,7 +217,7 @@
 
   // Editing the pool takes over from the scene lists, so they cannot narrow it a second time.
   function writePool(provider, picked) {
-    if (S.isProviderToggling?.(provider)) return;
+    if (S.isProviderLocked?.(provider)) return;
     const allowed = picked && [...new Set(picked.map((m) => savedName(provider, m)))];
     for (const m of allowed || []) ensureCliModel(provider, m);
     const cli = ((S.currentDoc.clis ||= {})[provider] ||= { models: {} });
@@ -290,7 +290,7 @@
 
   // Authentication is an explicit per-model choice shared by scenes and seats.
   function setDeepSeekRoute(modelId, route) {
-    if (S.isProviderToggling?.("deepseek")) return;
+    if (S.isProviderLocked?.("deepseek")) return;
     if (!["account", "official", "default"].includes(route)) return;
     ensureCliModel("deepseek", modelId);
     const model = S.currentDoc.clis.deepseek.models[modelId];
@@ -311,7 +311,7 @@
 
   // Change one scene, or both while the card is not split.
   function changeSlot(provider, scene, change) {
-    if (S.isProviderToggling?.(provider)) return;
+    if (S.isProviderLocked?.(provider)) return;
     if (S.pendingDisable === provider) S.pendingDisable = null;
     const scenes = scene ? [scene] : SCENE_IDS;
     // A joined card shows the private-task row, so both scenes take it.
@@ -351,6 +351,7 @@
   }
 
   function setProviderEnabled(provider, enabled) {
+    if (S.isProviderLocked?.(provider)) return;
     S.pendingDisable = null;
     useProvider(provider, enabled);
     edited();
@@ -358,7 +359,7 @@
 
   // Joining the scenes again gives meetings what private tasks have.
   function setSplit(provider, split) {
-    if (S.isProviderToggling?.(provider)) return;
+    if (S.isProviderLocked?.(provider)) return;
     if (split) {
       splitCards.add(provider);
       return S.renderCards();

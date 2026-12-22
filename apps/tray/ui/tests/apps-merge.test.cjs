@@ -291,6 +291,7 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
     setInterval: () => 1,
     clearInterval() {},
     queueMicrotask: (fn) => fn(),
+    AbortController: globalThis.AbortController,
     structuredClone,
   });
   context.AN = {
@@ -1836,13 +1837,13 @@ test("r4 #1: connecting an app locks its switch until synced, and toggling an ap
   const piDetailBtn = app.context.AN.hosts.renderHostConnectButton(app.currentHosts().hosts[1]).find((n) => n.tagName === "BUTTON");
   assert.equal(piDetailBtn.disabled, true, "pi detail connect button must lock while pi toggle is in flight");
 
-  connectGate.resolve();
-  await connectP;
   await app.context.AN.hosts.connectAll(["pi"]);
   assert.equal(connectedIds.includes("pi"), false, "batch connect must skip provider whose toggle is in flight");
 
   toggleGate.resolve();
   await togglePiP;
+  connectGate.resolve();
+  await connectP;
 });
 
 test("r4 #1b: switch unlocks cleanly even when post-connect members read fails or hangs past timeout", async () => {
@@ -1905,12 +1906,398 @@ test("r4 #1b: switch unlocks cleanly even when post-connect members read fails o
   assert.equal(Boolean(codexSw.disabled), false, "codex switch must unlock after read failure");
 
   // Case 2: post-connect members read hangs indefinitely -> bounded timeout releases connect and unlocks switch.
-  app.context.AN.settings.connectSyncTimeoutMs = 20;
+  app.context.AN.settings.readTimeoutMs = 20;
   mode = "hang";
   await app.context.AN.hosts.connect(app.currentHosts().hosts[1]);
   assert.equal(app.context.AN.hosts.isAppConnecting("pi"), false, "connecting lock must clear on hung read timeout");
   const piSw = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
   assert.equal(Boolean(piSw.disabled), false, "pi switch must unlock after bounded timeout");
+});
+
+test("r5 #1a: connectAll locks every queued app (switch & scene controls) upfront and unlocks all on mid-batch failure", async () => {
+  const firstGate = deferred();
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        { id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "available", tested: true, installed: true, has_host_env: true, config_path: "/c", root: { path: "/c", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } },
+        { id: "pi", boss: "pi", label: "Pi", mark: "pi", status: "available", tested: true, installed: true, has_host_env: true, config_path: "/p", root: { path: "/p", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } },
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: { pi: { models: { "pi-1": {}, "pi-2": {} } } },
+        modes: {
+          task: { codex: { models: [], overrides: {} }, pi: { models: [], default: "pi-1", overrides: {} } },
+          discussion: { codex: { models: [], overrides: {} }, pi: { models: [], default: "pi-1", overrides: {} } },
+        },
+      },
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] },
+        pi: { installed: true, models: [{ id: "pi-1" }, { id: "pi-2" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+    onPost: async (url, body) => {
+      if (url === "/app/hosts/connect" && body.id === "codex") {
+        await firstGate.promise;
+        return { __fail: true, status: 500, error: "connect boom" };
+      }
+      if (url === "/app/hosts/connect" && body.id === "pi") {
+        return { __fail: true, status: 500, error: "pi boom" };
+      }
+      return undefined;
+    },
+  });
+
+  // Expand Pi so its scene controls render.
+  const piPick = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:pi")[0];
+  piPick.listeners.click[0]();
+
+  app.posts.length = 0;
+  const batchP = app.context.AN.hosts.connectAll(["codex", "pi"]);
+  await new Promise(setImmediate);
+
+  // While codex (first) is still pending, queued Pi must ALREADY have its switch AND model select disabled!
+  const piSw = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
+  const piModelSel = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/both/model")[0];
+  assert.equal(piSw.disabled, true, "queued second app switch must be disabled during connectAll");
+  assert.equal(piModelSel.disabled, true, "queued second app model select must be disabled during connectAll");
+
+  // Directly invoking their event handlers must NOT fire any save or toggle POST.
+  await piSw.listeners.change[0]({ target: { checked: false } });
+  piModelSel.listeners.change[0]({ target: { value: "pi-2" } });
+  await new Promise(setImmediate);
+  assert.equal(app.posts.filter((p) => p.url === "/app/members/toggle" || p.url === "/app/members").length, 0, "handlers on locked queued app must send no member requests");
+
+  // Failing mid-batch must unlock both apps cleanly.
+  firstGate.resolve();
+  await batchP;
+  assert.equal(app.context.AN.settings.isProviderLocked?.("codex"), false);
+  assert.equal(app.context.AN.settings.isProviderLocked?.("pi"), false);
+  const piSwAfter = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
+  assert.equal(Boolean(piSwAfter.disabled), false, "queued app switch must unlock after batch failure");
+});
+
+test("r5 #1b: single connect in flight blocks scene Off select and split toggle handlers without firing POST", async () => {
+  const connectGate = deferred();
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        { id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "available", tested: true, installed: true, has_host_env: true, config_path: "/c", root: { path: "/c", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } },
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: { codex: { models: { "gpt-6": {}, "gpt-7": {} } } },
+        modes: {
+          task: { codex: { models: [], default: "gpt-6", overrides: {} } },
+          discussion: { codex: { models: [], default: "gpt-7", overrides: {} } },
+        },
+      },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6" }, { id: "gpt-7" }], efforts: [] } },
+      disabled_members: {},
+    },
+    onPost: async (url, body, state) => {
+      if (url === "/app/hosts/connect") {
+        await connectGate.promise;
+        state.currentHosts.hosts[0].status = "connected";
+        state.currentHosts.hosts[0].last_action = { ok: true, message: "ok", at: "2026-12-22T09:10:00Z" };
+        return { ok: true, message: "ok" };
+      }
+      return undefined;
+    },
+  });
+
+  // Open Advanced so split toggle button renders.
+  const advBtn = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/adv")[0];
+  advBtn.listeners.click[0]();
+
+  app.posts.length = 0;
+  const connectP = app.context.AN.hosts.connect(app.currentHosts().hosts[0]);
+  await new Promise(setImmediate);
+
+  const taskSel = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/task/model")[0];
+  const joinBtn = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/split/false")[0];
+  assert.equal(taskSel.disabled, true, "scene select must be disabled during connect");
+  assert.equal(joinBtn.disabled, true, "split toggle button must be disabled during connect");
+
+  // Directly invoking handlers must NOT mutate doc or send /app/members POST.
+  taskSel.listeners.change[0]({ target: { value: app.context.AN.settings.OFF } });
+  joinBtn.listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.equal(app.posts.filter((p) => p.url === "/app/members").length, 0, "locked scene handlers must not POST /app/members");
+  assert.ok(app.context.AN.settings.currentDoc.modes.task.codex, "task scene must stay intact");
+  assert.equal(app.context.AN.settings.isSplit("codex"), true, "split state must stay intact");
+
+  connectGate.resolve();
+  await connectP;
+});
+
+test("r5 #2: hung post-connect members read times out inside apiGetMembers, frees queue, and real switch click posts toggle", async () => {
+  let hangMembers = false;
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        { id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "available", tested: true, installed: true, has_host_env: true, config_path: "/c", root: { path: "/c", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } },
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: {},
+        modes: {
+          task: { codex: { models: [], overrides: {} } },
+          discussion: { codex: { models: [], overrides: {} } },
+        },
+      },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] } },
+      disabled_members: {},
+    },
+    onGet: async (url) => {
+      if (url === "/settings/members" && hangMembers) return new Promise(() => {});
+      return undefined;
+    },
+    onPost: async (url, body, state) => {
+      if (url === "/app/hosts/connect") {
+        state.currentHosts.hosts[0].status = "connected";
+        state.currentHosts.hosts[0].last_action = { ok: true, message: "ok", at: "2026-12-22T09:20:00Z" };
+        return { ok: true, message: "connected" };
+      }
+      return undefined;
+    },
+  });
+
+  app.context.AN.settings.readTimeoutMs = 20;
+  hangMembers = true;
+  await app.context.AN.hosts.connect(app.currentHosts().hosts[0]);
+
+  // Now real switch event must actually send /app/members/toggle (queue is NOT wedged by hung syncHosts!).
+  app.posts.length = 0;
+  const sw = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/membership")[0];
+  assert.equal(Boolean(sw.disabled), false, "switch must unlock after timed-out read");
+  await sw.listeners.change[0]({ target: { checked: false } });
+  await new Promise(setImmediate);
+  assert.equal(app.posts.filter((p) => p.url === "/app/members/toggle").length, 1, "toggle POST must fire immediately after read timeout");
+});
+
+test("r5 #3: 500 and network failures revert clean draft to savedSnapshot, while 400 validation error keeps draft", async () => {
+  let postBehavior = "500";
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        { id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true, config_path: "/c", root: { path: "/c", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } },
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: { codex: { models: { "gpt-6": {}, "gpt-7": {} } } },
+        modes: {
+          task: { codex: { models: [], default: "gpt-6", overrides: {} } },
+          discussion: { codex: { models: [], default: "gpt-6", overrides: {} } },
+        },
+      },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6" }, { id: "gpt-7" }], efforts: [] } },
+      disabled_members: {},
+    },
+    onPost: async (url) => {
+      if (url === "/app/members") {
+        if (postBehavior === "500") return { __fail: true, status: 500, error: "磁盘写入失败" };
+        if (postBehavior === "net") throw new Error("network disconnected");
+        if (postBehavior === "400") return { __fail: true, status: 400, error: "默认模型不在允许范围内" };
+      }
+      return undefined;
+    },
+  });
+
+  // 1) 500 -> reverts to savedSnapshot ("gpt-6"), dirty=false
+  postBehavior = "500";
+  const sel1 = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/both/model")[0];
+  sel1.listeners.change[0]({ target: { value: "gpt-7" } });
+  await new Promise(setImmediate);
+  assert.equal(app.context.AN.settings.currentDoc.modes.task.codex.default, "gpt-6", "500 must revert to savedSnapshot");
+  assert.equal(app.context.AN.settings.dirty, false, "500 revert must clear dirty");
+
+  // 2) Network failure -> reverts to savedSnapshot ("gpt-6"), dirty=false
+  postBehavior = "net";
+  const sel2 = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/both/model")[0];
+  sel2.listeners.change[0]({ target: { value: "gpt-7" } });
+  await new Promise(setImmediate);
+  assert.equal(app.context.AN.settings.currentDoc.modes.task.codex.default, "gpt-6", "network error must revert to savedSnapshot");
+  assert.equal(app.context.AN.settings.dirty, false, "network revert must clear dirty");
+
+  // 3) 400 validation failure -> keeps user's draft ("gpt-7"), dirty=true
+  postBehavior = "400";
+  const sel3 = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/both/model")[0];
+  sel3.listeners.change[0]({ target: { value: "gpt-7" } });
+  await new Promise(setImmediate);
+  assert.equal(app.context.AN.settings.currentDoc.modes.task.codex.default, "gpt-7", "400 validation error must preserve user draft");
+  assert.equal(app.context.AN.settings.dirty, true, "400 validation error must keep dirty=true");
+});
+
+test("r5 #4: HTTP 200 read with error + empty document preserves baseline and draft, and recovers once file is healthy", async () => {
+  let brokenRead = false;
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        { id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true, config_path: "/c", root: { path: "/c", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } },
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: { codex: { models: { "gpt-6": {}, "gpt-7": {} } } },
+        modes: {
+          task: { codex: { models: [], default: "gpt-6", overrides: {} } },
+          discussion: { codex: { models: [], default: "gpt-6", overrides: {} } },
+        },
+      },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6" }, { id: "gpt-7" }], efforts: [] } },
+      disabled_members: { claude: { task: { models: [], overrides: {} } } },
+    },
+    onGet: async (url) => {
+      if (url === "/settings/members" && brokenRead) {
+        return { error: "members.json 解析失败", document: { version: 1, clis: {}, modes: {} }, detected: {}, disabled_members: {} };
+      }
+      return undefined;
+    },
+  });
+
+  // Create an invalid draft on codex (so it stays unsaved in currentDoc).
+  const S = app.context.AN.settings;
+  const savedBefore = S.savedSnapshot;
+  S.writePool("codex", []);
+  assert.equal(S.dirty, true);
+
+  // Trigger host publish -> syncHosts reads HTTP 200 with error + empty document.
+  brokenRead = true;
+  const h = structuredClone(app.currentHosts());
+  h.hosts[0].last_action = { ok: true, message: "reconnected", at: "2026-12-22T09:30:00Z" };
+  app.context.window.dispatchEvent({ type: "agentnave:hosts", detail: h });
+  await new Promise(setImmediate);
+
+  assert.equal(S.savedSnapshot, savedBefore, "error payload must NOT clobber savedSnapshot with empty doc");
+  assert.deepEqual(Array.from(S.currentDoc.clis.codex.allowed_models), [], "error payload must NOT wipe local draft");
+  assert.ok(S.disabledMembers.claude, "error payload must NOT wipe disabledMembers");
+  assert.match(S.documentError || "", /解析失败/);
+
+  // Once file recovers, syncHosts succeeds, clears documentError, and fixing draft saves cleanly.
+  brokenRead = false;
+  await S.syncHosts();
+  assert.equal(S.documentError, null, "documentError must clear after healthy sync");
+  S.writePool("codex", ["gpt-6", "gpt-7"]);
+  await new Promise(setImmediate);
+  assert.equal(S.dirty, false, "draft must save cleanly after recovery");
+});
+
+test("r5 #5: back-to-back saves preserve dropped_providers notice from the first save", async () => {
+  const firstSave = deferred();
+  let saveCalls = 0;
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        { id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true, config_path: "/c", root: { path: "/c", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } },
+        { id: "claude", boss: "claude", label: "Claude", mark: "claude", status: "connected", tested: true, installed: true, has_host_env: true, config_path: "/cl", root: { path: "/cl", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } },
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: { codex: { models: { "gpt-6": {}, "gpt-7": {}, "gpt-8": {} } }, claude: { models: { sonnet: {}, opus: {} } } },
+        modes: {
+          task: { codex: { models: [], default: "gpt-6", overrides: {} }, claude: { models: [], default: "sonnet", overrides: {} } },
+          discussion: { codex: { models: [], default: "gpt-6", overrides: {} }, claude: { models: [], default: "sonnet", overrides: {} } },
+        },
+      },
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-6" }, { id: "gpt-7" }, { id: "gpt-8" }], efforts: [] },
+        claude: { installed: true, models: [{ id: "sonnet" }, { id: "opus" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+    onPost: async (url, body, state) => {
+      if (url === "/app/members") {
+        saveCalls += 1;
+        const merged = structuredClone(body.document);
+        delete merged.modes.task.claude;
+        delete merged.modes.discussion.claude;
+        state.currentMembers.document = merged;
+        if (saveCalls === 1) {
+          await firstSave.promise;
+          return { saved: true, document: structuredClone(merged), disabled_members: {}, dropped_providers: ["claude"] };
+        }
+        return { saved: true, document: structuredClone(merged), disabled_members: {}, dropped_providers: [] };
+      }
+      return undefined;
+    },
+  });
+
+  // First edit triggers first POST (held on firstSave)
+  const sel1 = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/both/model")[0];
+  sel1.listeners.change[0]({ target: { value: "gpt-7" } });
+  // Second edit queues follow-up save in same saveMembers loop
+  const sel2 = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/both/model")[0];
+  sel2.listeners.change[0]({ target: { value: "gpt-8" } });
+
+  firstSave.resolve();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(saveCalls, 2, "both queued saves should run");
+  assert.match(app.getEl("notice").textContent, /Claude.*已在其他位置关闭/, "final notice must keep dropped_providers from first save");
+});
+
+test("r5 #6: unconnected app never flashes a switch when /app/hosts arrives later than /settings/members", async () => {
+  const hostsGate = deferred();
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        { id: "pi", boss: "pi", label: "Pi", mark: "pi", status: "available", tested: true, installed: true, has_host_env: true, config_path: "/p", root: { path: "/p", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } },
+      ],
+    },
+    membersPayload: {
+      document: { version: 1, clis: {}, modes: { task: {}, discussion: {} } },
+      detected: { pi: { installed: true, models: [{ id: "pi-1" }], efforts: [] } },
+      disabled_members: {},
+    },
+    onGet: async (url) => {
+      if (url === "/app/hosts") {
+        await hostsGate.promise;
+        return undefined;
+      }
+      return undefined;
+    },
+  });
+
+  // /settings/members has already loaded while /app/hosts is still pending!
+  const piSwBeforeHosts = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
+  assert.equal(piSwBeforeHosts, undefined, "unconnected app must NOT flash a switch before /app/hosts resolves");
+
+  hostsGate.resolve();
+  await new Promise((r) => setTimeout(r, 10));
+  const piSwAfterHosts = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
+  assert.equal(piSwAfterHosts, undefined, "unconnected app still has no switch after /app/hosts resolves");
 });
 
 test("r4 #2: dropped_providers keeps closed scene closed, notifies user, and lets other edits & re-enabling proceed", async () => {

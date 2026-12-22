@@ -206,11 +206,14 @@ function applyReload(next, roles, force = false) {
   if (dataChanged) setData(next);
   else if (rolesChanged || force) renderAll();
 }
+const DEFAULT_READ_TIMEOUT_MS = 5000;
+const readTimeoutMs = () => AN.hosts?.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
+
 async function reload(force = false) {
   if (force) pendingForce = true;
   const seq = ++reloadSeq;
   try {
-    const [next, roles] = await Promise.all([load("/app/hosts"), loadHostCli()]);
+    const [next, roles] = await Promise.all([load("/app/hosts", { timeoutMs: readTimeoutMs() }), loadHostCli()]);
     if (seq !== reloadSeq) return;
     const mustApply = force || pendingForce;
     pendingForce = false;
@@ -226,7 +229,7 @@ async function reload(force = false) {
 // A file that cannot be read shows no choice rather than a wrong one.
 async function loadHostCli() {
   try {
-    const roles = await load("/app/orchestration");
+    const roles = await load("/app/orchestration", { timeoutMs: readTimeoutMs() });
     return roles.error ? null : { choices: roles.document.host_cli || {}, bosses: roles.bosses || [] };
   } catch {
     return null;
@@ -272,7 +275,7 @@ async function connect(host) {
     if (r?.ok) {
       markSeen([host.id]);
       renderAll();
-      await AN.settings?.syncMembersAfterConnect?.();
+      await AN.settings?.syncHosts?.({ awaitInFlight: true });
     }
     return r;
   } finally {
@@ -345,23 +348,40 @@ async function installSvc() {
   window.dispatchEvent(new CustomEvent("agentnave:service-installed"));
 }
 async function connectAll(ids) {
-  S.batch = true;
-  renderAll();
-  if (!S.data?.service?.installed) {
-    const ok = await ensureServiceInstalled();
-    if (!ok) {
-      S.batch = false;
-      renderAll();
-      return;
-    }
-  }
+  const lockedKeys = [];
+  const targetIds = [];
   for (const id of ids) {
-    const host = S.data.hosts.find((x) => x.id === id);
-    if (!host || AN.settings?.isProviderToggling?.(appKeyOfHost(host))) continue;
-    await connect(host);
+    const host = S.data?.hosts?.find((x) => x.id === id);
+    if (!host) continue;
+    const appKey = appKeyOfHost(host);
+    if (AN.settings?.isProviderToggling?.(appKey)) continue;
+    targetIds.push(id);
+    if (!lockedKeys.includes(appKey)) lockedKeys.push(appKey);
   }
-  S.batch = false;
+  S.batch = true;
+  for (const appKey of lockedKeys) {
+    connectingApps.set(appKey, (connectingApps.get(appKey) || 0) + 1);
+  }
   renderAll();
+  try {
+    if (!S.data?.service?.installed) {
+      const ok = await ensureServiceInstalled();
+      if (!ok) return;
+    }
+    for (const id of targetIds) {
+      const host = S.data?.hosts?.find((x) => x.id === id);
+      if (!host || AN.settings?.isProviderToggling?.(appKeyOfHost(host))) continue;
+      await connect(host);
+    }
+  } finally {
+    for (const appKey of lockedKeys) {
+      const left = (connectingApps.get(appKey) || 1) - 1;
+      if (left <= 0) connectingApps.delete(appKey);
+      else connectingApps.set(appKey, left);
+    }
+    S.batch = false;
+    renderAll();
+  }
 }
 
 // ---------------------------------------------------------------- page chrome

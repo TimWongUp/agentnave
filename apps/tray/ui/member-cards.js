@@ -18,6 +18,7 @@
   let pendingFocusKey = null; // Control focusKey restored across async busy/disabled round-trips (e.g. switch toggle).
   const togglingProviders = new Map(); // provider -> target enabled state while queued/in-flight.
   const isProviderToggling = (provider) => Boolean(provider && togglingProviders.has(provider));
+  const isProviderLocked = (provider) => Boolean(provider && (isProviderToggling(provider) || AN.hosts?.isAppConnecting?.(provider)));
   const hasToggling = () => togglingProviders.size > 0;
 
   function disableControls(node) {
@@ -415,12 +416,12 @@
 
   // Whether this app row displays the "Can run tasks" switch (Rule 1 & 2, #10):
   // shown for connected apps, legacy already-enabled apps, legacy unconnected apps with stashed
-  // settings (so turning OFF still lets the user turn ON again), or standalone tests without hosts.
+  // settings (so turning OFF still lets the user turn ON again), or standalone tests without hosts.js.
   const hasSwitch = (group) => group.executable && (
     group.connectedCount > 0
     || group.enabled
     || Boolean(S.disabledMembers?.[group.provider])
-    || !AN.hosts?.data
+    || !AN.hosts
   );
 
   function subtitleText(group, alerts = []) {
@@ -635,7 +636,7 @@
         AN.hosts?.handleEscape?.(hosts.map((h) => h.id));
       }
     });
-    if (isProviderToggling(provider)) disableControls(detail);
+    if (isProviderLocked(provider)) disableControls(detail);
     return detail;
   }
 
@@ -658,8 +659,7 @@
 
     const showSwitch = hasSwitch(group);
     const toggling = isProviderToggling(provider);
-    const connecting = Boolean(AN.hosts?.isAppConnecting?.(key));
-    const locked = toggling || connecting;
+    const locked = isProviderLocked(provider);
     const connectHost = connectedCount === 0 && availableHosts.length >= 1
       ? (availableHosts.length === 1 ? availableHosts[0] : (availableHosts.find((h) => h.tested) || availableHosts[0]))
       : null;
@@ -796,8 +796,8 @@
     }
 
     // When hosts.js is absent (standalone unit tests), fall back to renderMissingClis inside cli-cards.
-    if (AN.hosts?.data) {
-      AN.hosts.renderOthers(missing);
+    if (AN.hosts) {
+      if (AN.hosts.data) AN.hosts.renderOthers(missing);
     } else if (missing.length) {
       cards.appendChild(renderMissingClis(missing));
     }
@@ -844,13 +844,13 @@
     return (S.configurationErrors?.() || []).some((e) => e.provider === provider);
   }
 
-  async function flushWholeDocOnce() {
-    if (!S.savedSnapshot || S.documentError) return { saved: false, sourceChanged: false };
+  async function flushWholeDocOnce({ deferNotice = false } = {}) {
+    if (!S.savedSnapshot || S.documentError) return { saved: false, sourceChanged: false, dropped: [] };
     const invalid = S.memberValidationError();
     if (invalid) {
       showNotice(invalid, true);
       S.updateControls();
-      return { saved: false, sourceChanged: false };
+      return { saved: false, sourceChanged: false, dropped: [] };
     }
     const baseDoc = confirmScenes(JSON.parse(S.savedSnapshot));
     const savingDoc = confirmScenes(structuredClone(S.currentDoc));
@@ -858,7 +858,7 @@
     if (saving === S.savedSnapshot) {
       S.markSaved(S.savedSnapshot);
       S.updateControls();
-      return { saved: true, sourceChanged: false };
+      return { saved: true, sourceChanged: false, dropped: [] };
     }
     const versionAtStart = S.docVersion;
     const sourceChanged = S.currentDoc.clis?.codex?.executable_source !== baseDoc.clis?.codex?.executable_source;
@@ -867,22 +867,31 @@
     try {
       const resp = await apiPostMembers(savingDoc, baseDoc);
       S.busy = false;
+      const dropped = Array.isArray(resp?.dropped_providers) ? resp.dropped_providers : [];
       S.applyServerMembers(resp?.document || savingDoc, resp?.disabled_members, {
         baseDoc: savingDoc,
         docVersionAtStart: versionAtStart,
       });
-      if (!saveQueued) {
+      if (!saveQueued && !deferNotice) {
         S.renderCards();
-        const droppedMsg = S.formatDroppedNotice?.(resp?.dropped_providers);
+        const droppedMsg = S.formatDroppedNotice?.(dropped);
         showNotice(droppedMsg || L("设置已保存", "Settings saved"));
       }
-      return { saved: true, sourceChanged };
+      return { saved: true, sourceChanged, dropped };
     } catch (err) {
       S.busy = false;
-      S.refreshDirty();
-      S.renderCards();
+      // 400 validation conflicts keep the draft so the user can fix it; 500/network errors
+      // revert to savedSnapshot when no newer edit arrived (auto-save has no retry/discard bar).
+      if (err.status !== 400 && !saveQueued && S.docVersion === versionAtStart && S.savedSnapshot) {
+        S.currentDoc = JSON.parse(S.savedSnapshot);
+        S.markSaved(S.savedSnapshot);
+        S.renderCards();
+      } else {
+        S.refreshDirty();
+        S.renderCards();
+      }
       showNotice(err.message, true);
-      return { saved: false, sourceChanged: false };
+      return { saved: false, sourceChanged: false, dropped: [] };
     } finally {
       S.busy = false;
       S.updateControls();
@@ -890,7 +899,7 @@
   }
 
   function toggleProvider(provider, enabled) {
-    if (isProviderToggling(provider) || AN.hosts?.isAppConnecting?.(provider)) return Promise.resolve();
+    if (isProviderLocked(provider)) return Promise.resolve();
     const switchFocusKey = `${provider}/membership`;
     const hadFocus = document.activeElement?.dataset?.focusKey === switchFocusKey
       || S.operatedControl?.dataset?.focusKey === switchFocusKey;
@@ -970,12 +979,23 @@
     memberSaving = true;
     activeSavePromise = enqueueOp(async () => {
       let anySourceChanged = false;
+      let lastSaved = false;
+      const allDropped = [];
       try {
         do {
           saveQueued = false;
-          const { sourceChanged } = await flushWholeDocOnce();
+          const { saved, sourceChanged, dropped } = await flushWholeDocOnce({ deferNotice: true });
+          lastSaved = saved;
           anySourceChanged ||= sourceChanged;
+          for (const p of dropped || []) {
+            if (!allDropped.includes(p)) allDropped.push(p);
+          }
         } while (saveQueued);
+        if (lastSaved) {
+          S.renderCards();
+          const droppedMsg = S.formatDroppedNotice?.(allDropped);
+          showNotice(droppedMsg || L("设置已保存", "Settings saved"));
+        }
       } finally {
         memberSaving = false;
         activeSavePromise = null;
@@ -1032,11 +1052,21 @@
       const tiersChanged = JSON.stringify([S.permissionTiers, S.permissionsError]) !== tiersBefore;
       const fileDoc = data.document || { version: 1, clis: {}, modes: {} };
       const fresh = !S.dirty && !S.busy && !hasToggling() && S.savedSnapshot === before;
-      const reloaded = fresh && JSON.stringify(fileDoc) !== S.savedSnapshot;
-      if (fresh) {
-        S.applyServerMembers(fileDoc, data.disabled_members);
-        S.documentError = data.error || null;
+      const reloaded = !data.error && fresh && JSON.stringify(fileDoc) !== S.savedSnapshot;
+      if (data.error) {
+        S.documentError = data.error;
+        S.documentLoadFailed = false;
         S.renderErrorBanner();
+      } else {
+        if (S.documentError) {
+          S.documentError = null;
+          S.documentLoadFailed = false;
+          S.renderErrorBanner();
+        }
+        if (fresh) {
+          S.applyServerMembers(fileDoc, data.disabled_members);
+          S.renderErrorBanner();
+        }
       }
       if (!quiet) showNotice(L("检测结果已刷新", "Detection refreshed"));
       else if (changed && S.currentTab === "apps") showNotice(L("检测到应用或模型列表有变化，已自动刷新", "Detected changes in apps or models; refreshed automatically"));
@@ -1133,7 +1163,7 @@
 
   Object.assign(S, {
     slotRows, poolSummary, poolRows, poolConflicts, renderConcurrency, deepSeekRouteRows, renderCards, saveMembers, toggleProvider,
-    isProviderToggling, hasToggling, renderErrorBanner, refreshDetection, refreshAllApps, probeWhenStale, loadMembers, refreshClaudeFlags,
+    isProviderToggling, isProviderLocked, hasToggling, renderErrorBanner, refreshDetection, refreshAllApps, probeWhenStale, loadMembers, refreshClaudeFlags,
     openClientEnvironment, openApp, openAppByHost, appKeyOfHost, buildAppGroups,
   });
   S.share({
