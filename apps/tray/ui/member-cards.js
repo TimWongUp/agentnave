@@ -4,7 +4,7 @@
   const {
     $, L, OFF, PROVIDERS, PROVIDER_NAMES, SCENES, SCENE_IDS, apiGetMembers,
     apiPostMembers, changeSlot, cliBusy, cliEffort, confirmScenes, effortLevels, el,
-    getAllModelIds, hasModel, hasPool, isSplit, known, limitChanged, loadCliInstallCommands, loadCliUpdates, markSaved, modelText,
+    getAllModelIds, hasModel, hasPool, isSplit, known, limitChanged, loadCliInstallCommands, loadCliUpdates, markSaved, modelChoice, modelText,
     nativeDefault, outOfPool, renderCliInstallations, renderCliUpdate, renderCliUpdateError,
     renderCliUpdateSummary, renderCliVersion, renderCodexSource, renderMissingClis, renderPermission,
     sameJson, sameModel, saveLimit, savedEffort, sceneEffort, setAccountConcurrency, setDeepSeekRoute, setProviderEnabled, setSplit, settingTip,
@@ -38,7 +38,7 @@
     const offered = current.allowed ? all.filter((m) => hasModel(provider, current.allowed, m)) : all;
     const isNative = (m) => sameModel(provider, m, native.model);
     const optionText = (m) => {
-      const name = modelText(provider, m);
+      const name = modelChoice(provider, m);
       return isNative(m) ? L(`${name}（CLI 当前设置）`, `${name} (CLI current)`) : name;
     };
     const scope = S.taskScopeNote?.();
@@ -171,7 +171,7 @@
             checked: !chosen || hasModel(provider, chosen, m),
             onChange: (e) => toggle(m, e.target.checked),
           }),
-          el("span", { className: "member-option-id", title: m }, modelText(provider, m)),
+          el("span", { className: "member-option-id", title: m }, modelChoice(provider, m)),
           unlisted(provider, m) ? el("span", { className: "badge badge-warning" }, L("CLI 未列出", "Not listed by CLI")) : null,
           hasModel(provider, defaults, m) ? el("span", { className: "badge badge-muted" }, L("默认", "Default")) : null))));
     }
@@ -182,8 +182,9 @@
   // named on its CLI's card until changed.
   function poolConflicts(provider) {
     const unlistedPool = (cleanPool(shownPool(provider)) || []).filter((id) => unlisted(provider, id));
+    const unlistedNames = unlistedPool.map((id) => modelText(provider, id));
     const pool = unlistedPool.length
-      ? [L(`可用模型 ${unlistedPool.join("、")} 不在 CLI 列出的模型里`, `Available models not listed by CLI: ${unlistedPool.join(", ")}`)]
+      ? [L(`可用模型 ${unlistedNames.join("、")} 不在 CLI 列出的模型里`, `Available models not listed by CLI: ${unlistedNames.join(", ")}`)]
       : [];
     const scenes = SCENE_IDS.map((s) => [SCENES[s], slot(s, provider)])
       .filter(([, current]) => current.enabled && current.model && (outOfPool(provider, current.model) || unlisted(provider, current.model)))
@@ -233,7 +234,7 @@
         const route = options.provider === "deepseek-account" && options.stored_credentials === true ? "account"
           : options.provider === "deepseek-official" && !Object.hasOwn(options, "stored_credentials") ? "official"
           : !Object.hasOwn(options, "provider") && !Object.hasOwn(options, "stored_credentials") ? "default" : "custom";
-        const label = L(`${model} 的连接方式`, `Connection for ${model}`);
+        const label = L(`${modelText("deepseek", model)} 的连接方式`, `Connection for ${modelText("deepseek", model)}`);
         const tip = L("仅指定此模型时生效，适用于任务、会议和工位；场景自定义参数或调用方显式参数优先。账号方式使用 DeepSeek Harness 已登录的账号。", "Applies when this model is selected for tasks, meetings and seats. Scene overrides and explicit call options take precedence. Account uses the signed-in DeepSeek Harness account.");
         return el("div", { className: "s-row" },
           el("span", { className: "s-label" }, label, settingTip(tip)),

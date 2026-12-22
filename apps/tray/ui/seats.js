@@ -631,8 +631,10 @@
       el("div", { className: "s-field" }, input));
   }
 
+  // The shared name; an ID it cannot read goes by the platform's own name for it.
+  const listedName = ({ id, name }) => (AN.modelChoice ? AN.modelChoice(id, AN.listedModel(id, name)) : name || id);
   function modelOption(model, typing) {
-    return el("option", { value: model.id, selected: !typing && model.id === source().model }, model.name && model.name !== model.id ? `${model.name} · ${model.id}` : model.id);
+    return el("option", { value: model.id, title: model.id, selected: !typing && model.id === source().model }, listedName(model));
   }
 
   const MANUAL = "__manual__";
@@ -646,7 +648,7 @@
     if (meta.fixed_model) {
       return el("div", { className: "s-row" },
         el("span", { className: "s-label" }, L("决策模型", "Decision model")),
-        el("code", { className: "s-value is-mono" }, meta.default_model));
+        el("span", { className: "s-value", title: meta.default_model }, listedName({ id: meta.default_model })));
     }
     const listed = catalogOf(current);
     const recommended = meta.models || [];
@@ -832,7 +834,7 @@
     return S.seatBlock(el("div", { className: "s-row is-sub" }, el("span", { className: "s-label" }, label), el("div", { className: "s-seat" }, ...row)), key, `${title} · ${label}`, seat, set, "task", randomCandidates());
   }
 
-  const modelDisplay = (seat) => (seat?.model ? (AN.modelName ? AN.modelName(S.modelText(seat.provider, seat.model)) : S.modelText(seat.provider, seat.model)) : "");
+  const modelDisplay = (seat) => (seat?.model ? S.modelText(seat.provider, seat.model) : "");
   const seatPicks = (seat) => (seat?.provider ? [seat, ...(seat.fallbacks || []).filter((pick) => Boolean(pick?.provider))] : []);
   function cardStatus(card) {
     if (!S.seatPickIssue || !S.summarizeCardHealth) return null;

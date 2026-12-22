@@ -72,10 +72,8 @@
 
   const providers = () => S.PROVIDERS || [];
   const providerName = (p) => S.PROVIDER_NAMES?.[p] || p;
-  const modelText = (p, id) => {
-    const name = S.modelText?.(p, id) ?? id;
-    return AN.modelName ? AN.modelName(name) : name;
-  };
+  const modelText = (p, id) => S.modelText?.(p, id) ?? (AN.modelName ? AN.modelName(id) : id);
+  const modelChoice = (p, id) => S.modelChoice?.(p, id) ?? modelText(p, id);
   const catalogReady = () => Boolean(S.detected && Object.keys(S.detected).length > 0);
   const isInstalled = (p) => S.detected?.[p]?.installed === true;
 
@@ -495,7 +493,7 @@
       } else if (!currentModel) {
         modelOptions.push(["", L("请选择模型", "Choose model")]);
       }
-      for (const id of models) modelOptions.push([id, modelText(currentProvider, id), false]);
+      for (const id of models) modelOptions.push([id, modelChoice(currentProvider, id), false]);
     }
 
     const levels = currentProvider && currentModel ? effortLevelsOf(currentProvider, currentModel) : [];

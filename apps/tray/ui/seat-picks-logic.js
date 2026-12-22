@@ -79,10 +79,11 @@ window.SeatPickLogic = (() => {
     }
     return instance;
   }
-  const modelText = candidate => [candidate?.model, candidate?.effort].filter(Boolean).join(" · ");
+  const named = model => globalThis.AN?.modelName?.(model) ?? model;
+  const modelText = candidate => [named(candidate?.model), candidate?.effort].filter(Boolean).join(" · ");
   const candidateName = (candidate, cli) => [who(candidate, cli), modelText(candidate)].filter(Boolean).join(" · ");
 
-  const deciderName = decider => (decider ? decider.model || decider.source || "" : "");
+  const deciderName = decider => (decider ? named(decider.model) || decider.source || "" : "");
   const pickedSeat = record => (record.picked ? (record.seats || []).find(seat => seat.id === record.picked) || null : null);
   const pickedCandidate = record => (pickedSeat(record)?.candidates || []).find(candidate => candidate.status === "first") || null;
   const percent = probability => (number(probability) == null ? "" : `${Math.round(probability * 100)}%`);

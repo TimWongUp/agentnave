@@ -340,7 +340,7 @@
       const subs = [...subMap.entries()].map(([sk, list]) => ({
         ...mergeAgg(list), kind: isFam ? "model" : "tool",
         provider: isFam ? null : sk, family: g.family,
-        name: isFam ? (sk === "__unknown__" ? L("未知模型", "Unknown model") : sk) : providerName(sk),
+        name: isFam ? (sk === "__unknown__" ? L("未知模型", "Unknown model") : AN.modelName(sk)) : providerName(sk),
       }));
       const provNames = [...new Set(g.entries.map(e => providerName(e.provider)).filter(Boolean))];
       const vendor = isFam ? "" : provNames.length > 1
@@ -349,7 +349,7 @@
       return {
         id: g.id, gid: `${isFam ? "f" : "m"}_${g.id.replace(/[^a-z0-9]/gi, "_")}`,
         family: g.family, ci: famColorIdx(g.family),
-        name: isFam ? familyName(g.family) : (g.base || L("未知模型", "Unknown model")),
+        name: isFam ? familyName(g.family) : modelLabel(g.base),
         vendor, raw, values, value, price: pricePerM(raw), delta: change(value, prevVal(g.id)),
         hit: raw.cache_hit_rate, calls: raw.calls, subs,
       };

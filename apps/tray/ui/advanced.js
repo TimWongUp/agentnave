@@ -7,7 +7,7 @@
   const S = AN.settings ||= {};
   const {
     $, PROVIDERS, PROVIDER_NAMES, SCENE_IDS, apiGetReviewSlots, apiPostMembers, apiPostOrchestration, apiPostReviewSlots, bossMode, withModes, cliEffort, configurationErrors,
-    confirmScenes, effortLevels, el, findModel, getAllModelIds, hasModel, isRestricted, known, listedPool, modelKey, modelText,
+    confirmScenes, effortLevels, el, findModel, getAllModelIds, hasModel, isRestricted, known, listedPool, modelKey, modelChoice, modelText,
     nativeDefault, outOfPool, sameJson, sameModel, savedEffort, sceneEffort, settingTip, showNotice, slot, unlisted
   } = S;
   // Orchestration lives in orchestration.json: the rules text each boss gets, by mode (`apps`, with
@@ -458,7 +458,7 @@
     const on = enabledGroups(doc).includes(group);
     const tiers = DIFFICULTIES.map(([difficulty, label]) => [label, orchestrationSeat(doc, group, difficulty)]);
     const summary = S.summarizeTiers(tiers.map(([label, seat]) =>
-      [label, seat?.model && (AN.modelName ? AN.modelName(modelText(seat.provider, seat.model)) : modelText(seat.provider, seat.model))]), true);
+      [label, seat?.model && modelText(seat.provider, seat.model)]), true);
     const status = on ? S.summarizeCardHealth(tiers.map(([label, seat]) => {
       const picks = seat ? [seat, ...(seat.fallbacks || [])] : [];
       return { label, total: picks.length, broken: picks.filter((pick) => seatPickIssue(pick)).length };
@@ -876,7 +876,7 @@
     return [
       reviewSelect(`${key}/cli`, AN.L(`${name}的 CLI`, `CLI for ${name}`), shownCli, [...(unset === null ? [] : [["", unset]]), ...clis], pickCli),
       reviewSelect(`${key}/model`, modelLabel, shownModel,
-        seat ? [...(excluded ? [[seat.model, AN.L(`${modelText(provider, seat.model)}（不在可用模型里）`, `${modelText(provider, seat.model)} (not available)`), true]] : []), ...models.map((m) => [m, modelText(provider, m), taken.has(pairKey(provider, m, seat.account)) && !sameModel(provider, m, seat.model)])] : [["", "—"]], pickModel, !seat),
+        seat ? [...(excluded ? [[seat.model, AN.L(`${modelText(provider, seat.model)}（不在可用模型里）`, `${modelText(provider, seat.model)} (not available)`), true]] : []), ...models.map((m) => [m, modelChoice(provider, m), taken.has(pairKey(provider, m, seat.account)) && !sameModel(provider, m, seat.model)])] : [["", "—"]], pickModel, !seat),
       reviewSelect(`${key}/effort`, AN.L(`${name}的思考档位`, `Effort for ${name}`), seat?.effort || "", efforts, pickEffort, !seat || !levels.length),
     ];
   }

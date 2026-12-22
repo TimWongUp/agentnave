@@ -113,7 +113,7 @@ test("a finished task shows each object in its own state, the source and the che
   await settle();
   const states = cells(p).map(cell => cell.getAttribute("data-v"));
   assert.deepEqual(states, ["keep", "drop", "keep", "review"]);
-  assert.match(p.document.querySelector(".s-source").textContent, /gemini · gemini-x/);
+  assert.match(p.document.querySelector(".s-source").textContent, /gemini · Gemini X/);
   assert.match(cells(p)[1].textContent, /quality: score 1.00 < 3/); // the reason a dropped object shows
   assert.match(cells(p)[3].textContent, /IMG_2041\.jpg/); // an image shows its file name, no thumbnail
   assert.equal(p.document.querySelectorAll("img").length, 0);
@@ -209,7 +209,7 @@ test("choosing another task loads it from the start", async () => {
   select.emit("change");
   await settle();
   assert.equal(cells(p).length, 2);
-  assert.match(p.document.querySelector(".s-source").textContent, /openai · gpt-x/);
+  assert.match(p.document.querySelector(".s-source").textContent, /openai · GPT-X/);
   assert.ok(p.log.includes("score-cccccccccccc?from=0"));
 });
 
@@ -273,7 +273,7 @@ test("the preview mock draws a running, three finished and an interrupted task, 
   select.value = "score-dddddddddddd";
   select.emit("change");
   await settle();
-  assert.match(p.document.querySelector(".s-title").textContent, /\d+-\d+ \d+:\d+ · gemini-decision-1/);
+  assert.match(p.document.querySelector(".s-title").textContent, /\d+-\d+ \d+:\d+ · Gemini Decision 1/);
   // An image object shows its file name.
   select.value = "score-cccccccccccc";
   select.emit("change");
@@ -564,7 +564,7 @@ test("title, checks metadata from from=0, two-line options, theoretical levels a
   assert.equal(p.document.querySelector(".s-title").textContent, "教程质量初筛");
   assert.match(p.document.querySelector(".s-task option").textContent, /^教程质量初筛 · .* · 2\/3 · 进行中$/);
   assert.equal(p.document.querySelector(".s-chip"), null);
-  assert.equal(p.document.querySelector(".s-source").textContent, "gemini · gemini-x");
+  assert.equal(p.document.querySelector(".s-source").textContent, "gemini · Gemini X");
   assert.equal(p.document.querySelector('.s-seg[aria-label="视图"] button[data-value="top"]').textContent, "排行");
 
   // Theoretical levels histogram (0..4) starts at rule.min_score = 1.50.

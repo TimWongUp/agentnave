@@ -21,4 +21,6 @@
 
 ## 修订（2026-12-22）
 
-Claude 的列表同时有别名和完整 ID，界面直接写 `opus` 时看不出是哪一版。设置页改为显示 Claude 选单里的名字（如「Opus 5.6」），鼠标停在可用模型上可看到 ID；保存、匹配和派发仍用 ID，选 `opus` 就继续跟随 Claude 当前指向的版本。
+同一个模型在各处的写法不一（`opus`、`claude-opus-5-5`、`codex/gpt-6.3-astra`），各 CLI 自己给的显示名也不一致。界面上的模型名统一由 `common.js` 的 `modelName` 从 ID 得出，如「Opus 5.5」「GPT-6.3-Astra」「Gemini 4 Neon」；认不出的 ID 用来源给的名字，没有就显示原 ID。选择列表里带路由的模型在名字后注明路由。Claude 别名显示 Claude 选单里它当前指向的版本。常规设置的「模型名称」选「完整」时全部显示原始 ID。
+
+保存、匹配、派发、给 agent 的回执和 `@` 称呼仍用 ID；选 `opus` 就继续跟随 Claude 当前指向的版本。

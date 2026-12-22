@@ -609,12 +609,12 @@
     if (!candidate) {
       modelOptions.push(["", "—", false]);
     } else if (!curInst) {
-      modelOptions.push([curModelSlug, unlistedText(curModelSlug), false]);
+      modelOptions.push([curModelSlug, unlistedText(slugChoice(curModelSlug)), false]);
     } else {
-      if (!curModelMeta) modelOptions.push([curModelSlug, unlistedText(curModelSlug), false]);
+      if (!curModelMeta) modelOptions.push([curModelSlug, unlistedText(slugChoice(curModelSlug)), false]);
       for (const m of visibleModelsOf(curInst, curModelSlug)) {
         const disabled = taken.has(pairKey(curInst.instance, m.slug)) && m.slug !== curModelSlug;
-        modelOptions.push([m.slug, m.name || m.slug, disabled]);
+        modelOptions.push([m.slug, slugChoice(m.slug, m.name), disabled]);
       }
     }
 
@@ -717,12 +717,16 @@
     return el("div", { className: "s-wrap" }, primaryRow, ...fallbackRows);
   }
 
+  // Named as on every other page; a slug that says nothing goes by the name T3 lists.
+  const slugText = (slug, name) => (AN.listedModel ? AN.listedModel(slug, name) : name || slug);
+  const slugChoice = (slug, name) => (AN.modelChoice ? AN.modelChoice(slug, slugText(slug, name)) : name || slug);
+
   function primaryModelName(seat) {
     const first = seat?.candidates?.[0];
     if (!first) return "";
     const inst = instances().find((x) => x.instance === first.instance);
     const meta = modelOf(inst, first.model);
-    return meta?.name || (AN.modelName ? AN.modelName(first.model) : first.model);
+    return slugText(meta?.slug || first.model, meta?.name);
   }
 
   function cardSummary(card) {

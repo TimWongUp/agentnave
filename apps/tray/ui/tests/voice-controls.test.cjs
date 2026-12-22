@@ -390,7 +390,7 @@ test("the panel shows eight running desks and still announces a seat that disapp
   assert.equal(cells.children.length, 8, "past four working desks, at most eight show and no idle one");
   await app.feed([manager("workspace", desks.map(item => ({ ...item, activities: [], status: "succeeded" })))]);
   assert.equal(app.elements.get("groups").children.length, 1, "the office that worked last stays a card");
-  assert.match(app.elements.get("announce").textContent, /gpt-x succeeded/,
+  assert.match(app.elements.get("announce").textContent, /GPT-X succeeded/,
     "the completed seat is announced by its service identity even though it was never a visible cell");
   assert.match(app.elements.get("announce").textContent, /未记录身份 succeeded/,
     "old desks without identity remain unknown instead of being named from their key or raw model");

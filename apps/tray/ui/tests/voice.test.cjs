@@ -638,7 +638,7 @@ test("a private album is titled by the role and its model line goes to the messa
   assert.equal(app.published.at(-1).jobs[0].album.title, "评审");
   const bar = app.nodes.find(n => n.tag === "button.bar-voice");
   bar.listeners.click();
-  assert.equal(app.nodes.find(n => n.tag === "button.voice-album-who").textContent, "gpt-x");
+  assert.equal(app.nodes.find(n => n.tag === "button.voice-album-who").textContent, "GPT-X");
   app.nodes.find(n => n.tag === "button.voice-album-who").listeners.click();
   assert.equal(app.located[0].id, "said");
   assert.equal(app.navigations.length, 0, "the office decides how to reach it, so the conversation's end does not win");

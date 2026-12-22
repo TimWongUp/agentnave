@@ -42,7 +42,7 @@
   const pickText = (pick) => [
     AN.cliName(pick.provider),
     pick.account && (accountOf(pick.account)?.label || pick.account),
-    AN.modelName(S.modelText?.(pick.provider, pick.model) ?? pick.model),
+    S.modelText?.(pick.provider, pick.model) ?? AN.modelName(pick.model),
     pick.effort,
   ].filter(Boolean).join(" · ");
   const openClientEnv = () => {
