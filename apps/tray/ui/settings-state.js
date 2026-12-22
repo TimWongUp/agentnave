@@ -477,11 +477,12 @@
           out.clis[provider] = sCli;
         }
       }
+      const normScene = (s) => (s ? { overrides: {}, ...s } : null);
       for (const scene of SCENE_IDS) {
         if (!Object.hasOwn(out.modes, scene)) continue;
         const bScene = base?.modes?.[scene]?.[provider] ?? null;
         const lScene = local?.modes?.[scene]?.[provider] ?? null;
-        if (!sameJson(lScene, bScene)) {
+        if (!sameJson(normScene(lScene), normScene(bScene))) {
           if (lScene) out.modes[scene][provider] = structuredClone(lScene);
           else delete out.modes[scene][provider];
         }

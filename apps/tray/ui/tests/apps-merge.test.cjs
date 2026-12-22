@@ -1735,4 +1735,15 @@ test("r3 #4: out-of-order older reload() response never overwrites newer reload(
   slowGate.resolve();
   await slowP;
   assert.equal(app.context.AN.hosts.data.hosts[0].last_action?.message, "fresh", "late stale reload must not overwrite newer reload(true)");
+
+  // Even if a background reload(false) overtakes an in-flight reload(true) while a text input is focused,
+  // the pending force must still apply once the newest reload resolves.
+  app.context.document.activeElement = { tagName: "INPUT", type: "text" };
+  const afterForce = structuredClone(app.currentHosts());
+  afterForce.hosts[0].last_action = { ok: true, message: "after-force-poll", at: "2026-12-22T07:50:00Z" };
+  app.setCurrentHosts(afterForce);
+  const pForce = app.context.AN.hosts.reload(true);
+  const pPoll = app.context.AN.hosts.reload(false);
+  await Promise.all([pForce, pPoll]);
+  assert.equal(app.context.AN.hosts.data.hosts[0].last_action?.message, "after-force-poll", "overtaking background poll must preserve pending force");
 });

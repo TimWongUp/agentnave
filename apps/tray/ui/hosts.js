@@ -171,6 +171,7 @@ function setData(data) {
   renderAll();
 }
 let reloadSeq = 0;
+let pendingForce = false;
 let pointerDown = false;
 let selectActive = null;
 let selectActiveUntil = 0;
@@ -208,13 +209,20 @@ function applyReload(next, roles, force = false) {
   else if (rolesChanged || force) renderAll();
 }
 async function reload(force = false) {
+  if (force) pendingForce = true;
   const seq = ++reloadSeq;
   try {
     const [next, roles] = await Promise.all([load("/app/hosts"), loadHostCli()]);
     if (seq !== reloadSeq) return;
-    if (force || isPollIdle()) applyReload(next, roles, force);
+    const mustApply = force || pendingForce;
+    pendingForce = false;
+    if (mustApply || isPollIdle()) applyReload(next, roles, mustApply);
   } catch {
-    if (force && seq === reloadSeq) renderAll();
+    if (seq === reloadSeq) {
+      const mustApply = force || pendingForce;
+      pendingForce = false;
+      if (mustApply) renderAll();
+    }
   }
 }
 // A file that cannot be read shows no choice rather than a wrong one.
@@ -304,6 +312,7 @@ async function refreshAll() {
   }
   S.refreshing = false;
   reloadSeq += 1;
+  pendingForce = false;
   setData(S.data);
 }
 async function installSvc() {
