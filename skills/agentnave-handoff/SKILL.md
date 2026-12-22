@@ -1,36 +1,36 @@
 ---
-name: agentnave-handover
+name: agentnave-handoff
 description: 转交或接手主管会话：用户要求转交、取消/撤回转交，或接手待交工作区/本机老会话时使用（额度耗尽或离线也适用）。
 ---
 
 # 转交与接手
 
-`handover` 在转交（`release=true`）和认领（传 `workspace_id`）时必传当前聊天的 `manager_session_id`（取法见工具参数说明或当前宿主上下文提供的会话 ID）；只列出待接手工作区（不传参调 `handover()`）时可以不传。看不到 `handover` 工具时，直接按「接手」第 2 步读本机老会话，或请用户重连 AgentNave MCP。
+`handoff` 在转交（`release=true`）和认领（传 `workspace_id`）时必传当前聊天的 `manager_session_id`（取法见工具参数说明或当前宿主上下文提供的会话 ID）；只列出待接手工作区（不传参调 `handoff()`）时可以不传。看不到 `handoff` 工具时，直接按「接手」第 2 步读本机老会话，或请用户重连 AgentNave MCP。
 
 ## 转交
 
 用户要求转交这个会话时：
 
 1. 写交接文档，写给下一位主管：为什么转交、目标、已完成、决定及理由、未决事项、在用的工位、要先读的会话和 worktree、未提交的改动、建议加载的 Skill。已有材料只给出处（会话 ID、PR、ADR），不写密钥和敏感个人信息，因为文档会保存并显示在 App 里。
-2. 调 `handover(release=true, note=文档, manager_session_id=...)`。这个聊天还没有 AgentNave 会话时，同时传 `title`（工作区名）和 `cwd`（当前目录的绝对路径），服务会新建一个只有主管的工作区；已有会话时不传。
+2. 调 `handoff(release=true, note=文档, manager_session_id=...)`。这个聊天还没有 AgentNave 会话时，同时传 `title`（工作区名）和 `cwd`（当前目录的绝对路径），服务会新建一个只有主管的工作区；已有会话时不传。
 3. 回执 `status` 为 `waiting` 后，告诉用户：App 里已标为待接手，在任意宿主找个聊天说「接手」即可；改主意时在 App 里右键该工作区选「取消交接」，或回到本聊天说取消转交。
 
 ## 撤回
 
 用户要求取消转交时：
 
-1. 取本聊天的工作区 ID：上下文里有转交回执的 `workspace_id` 就直接用；没有就调 `handover(manager_session_id=...)`，取 `waiting` 里标了 `yours` 的那一项。
-2. 调 `handover(workspace_id=..., manager_session_id=...)`。
+1. 取本聊天的工作区 ID：上下文里有转交回执的 `workspace_id` 就直接用；没有就调 `handoff(manager_session_id=...)`，取 `waiting` 里标了 `yours` 的那一项。
+2. 调 `handoff(workspace_id=..., manager_session_id=...)`。
 3. 回执 `status` 为 `withdrawn` 即已撤回，交接文档随之清除；被拒绝说明已经不再待接手（已被其他主管接手或已在 App 取消），原工作区仍可由本聊天继续使用。用户自己也可以在 App 里右键该工作区选「取消交接」。
 
 ## 接手
 
 用户要求接手时，按顺序做到能开工为止：
 
-1. **看待接手标记。** 有 `handover` 工具时（列表里的 `title` 是工作区首次派发时的名字，老工作区后续的会议或任务标题在认领后的 `conversations` 里）：
-   - 用户给出了工作区 ID（`s-` 开头，App 复制的口令里带）：直接调 `handover(workspace_id=..., manager_session_id=...)` 认领，不再按时间和目录筛。
-   - 其余情况先调 `handover()`。用户点名了某个宿主或工作区时，只看与之相符的：`from_host` 用内部名——`codex`（Codex）、`claude`（Claude Code／Claude 桌面）、`codebuddy`（CodeBuddy Code）、`workbuddy`（WorkBuddy）、`grok`（Grok CLI）、`antigravity`（Antigravity／agy）、`pi`（Pi）、`deepseek`（DeepSeek Harness／dsh）、`hermes`（Hermes）、`zcode`（ZCode），旧记录可能有 `gemini`、`opencode`、`devin`；`from_host` 为空的待接手项不要筛掉，`cwd` 相符就列为候选让用户确认。
-   - 只有一个待接手，`released` 在一天内，`cwd` 与当前目录相同，且与用户的说法不矛盾：调 `handover(workspace_id=..., manager_session_id=...)` 认领。
+1. **看待接手标记。** 有 `handoff` 工具时（列表里的 `title` 是工作区首次派发时的名字，老工作区后续的会议或任务标题在认领后的 `conversations` 里）：
+   - 用户给出了工作区 ID（`s-` 开头，App 复制的口令里带）：直接调 `handoff(workspace_id=..., manager_session_id=...)` 认领，不再按时间和目录筛。
+   - 其余情况先调 `handoff()`。用户点名了某个宿主或工作区时，只看与之相符的：`from_host` 用内部名——`codex`（Codex）、`claude`（Claude Code／Claude 桌面）、`codebuddy`（CodeBuddy Code）、`workbuddy`（WorkBuddy）、`grok`（Grok CLI）、`antigravity`（Antigravity／agy）、`pi`（Pi）、`deepseek`（DeepSeek Harness／dsh）、`hermes`（Hermes）、`zcode`（ZCode），旧记录可能有 `gemini`、`opencode`、`devin`；`from_host` 为空的待接手项不要筛掉，`cwd` 相符就列为候选让用户确认。
+   - 只有一个待接手，`released` 在一天内，`cwd` 与当前目录相同，且与用户的说法不矛盾：调 `handoff(workspace_id=..., manager_session_id=...)` 认领。
    - 仍有多个或不相符：列出每一个的 `title`、`from_host`、`cwd`、`released`，让用户选。
 2. **没有可接手的标记时找老会话。** 用户点名了宿主，按 [各宿主的会话位置](references/sessions.md) 找，排除本聊天自己的记录（本聊天的会话 ID 即传给 `manager_session_id` 的那个原生 ID；拿不到原生 ID 时，最近一条记录如果就是本聊天刚发的请求就跳过）；同一目录有多个候选时只列最近几个（时间和标题或首句摘要）让用户选。没点名就问用户接手哪个宿主的会话。找不到时，告诉用户查过哪些位置。
 3. **读历史。** 按下面的顺序读 `note` 和老会话，直到说得清目标、已完成、未完成和停在哪里：

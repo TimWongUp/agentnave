@@ -4,7 +4,7 @@
 
 ## 派发限制与固定工位
 
-- **不得再派人**：专业员工无论由主管、AGN 组长还是 T3 组长启动，都不获得 `SwarmSpec`，服务端剥离 `T3CODE_*`，绝不能调用 `delegate_task`、`start_agent`、`start_bot`、`recommend_seat`、`run_round`、`handover`、`score` 或任何下派原语。
+- **不得再派人**：专业员工无论由主管、AGN 组长还是 T3 组长启动，都不获得 `SwarmSpec`，服务端剥离 `T3CODE_*`，绝不能调用 `delegate_task`、`start_agent`、`start_bot`、`recommend_seat`、`run_round`、`handoff`、`score` 或任何下派原语。
 - **固定工位互不相通**：员工只运行在 App 里为它保存的固定工位上，按备选顺位取第一个可用（不随机）。派发时禁止传 `seat`、`provider`、`account`、`provider_options`；没设固定工位或全部候选不可用时直接报错，把原因告知用户，绝不拿普通工位顶替。
 - **缺少 MCP 时停下报告**：员工因客户端缺少所需 MCP 无法完成时，应停下报告并请用户在 App 调整该员工的固定工位。
 

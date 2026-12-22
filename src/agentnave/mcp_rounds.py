@@ -20,7 +20,7 @@ from agentnave.conversations import (
     entry_message_id,
 )
 from agentnave.group import GroupSeat, Round
-from agentnave.handover import handover_dispatch_warning
+from agentnave.handoff import handoff_dispatch_warning
 from agentnave.host import Host
 from agentnave.manager_identity import model_warnings
 from agentnave.mcp_payloads import (
@@ -83,7 +83,7 @@ def _add_started(
     conversations: Conversations,
     round_: Round,
     *,
-    warn_handover: bool = True,
+    warn_handoff: bool = True,
 ) -> None:
     manager_session_id = conversations.records[round_.group.id].state.manager_session
     payload["round"] = round_payload(
@@ -104,9 +104,9 @@ def _add_started(
     warnings = model_warnings(
         conversations.host, message, manager_session_id, conversations.model_warned
     )
-    if warn_handover:
+    if warn_handoff:
         warnings.extend(
-            handover_dispatch_warning(
+            handoff_dispatch_warning(
                 conversations, manager_session_id, current_round=(round_.group.id, round_.number)
             )
         )
@@ -144,7 +144,7 @@ async def _retry_seats(
             raise ToolError(str(exc)) from exc
         raise _rejected(exc) from exc
     payload: ShowRunPayload = {"group_id": group_id}
-    _add_started(payload, conversations, round_, warn_handover=False)
+    _add_started(payload, conversations, round_, warn_handoff=False)
     return payload, round_.id
 
 
@@ -527,7 +527,7 @@ async def run_round(
         Field(
             description=(
                 "Up to 20 unique message_ids of succeeded tasks or committed entries in this "
-                "workspace or a linked handover workspace, committed as data before this round; "
+                "workspace or a linked handoff workspace, committed as data before this round; "
                 "requires seats."
             )
         ),

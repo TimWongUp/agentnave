@@ -735,7 +735,7 @@ async def test_dispatch_wait_becomes_a_task_that_gathers_every_task(
         await asyncio.sleep(0.2)
         partial = await _raw(client, "tasks/get", {"taskId": task_id})
         assert partial["status"] == "working"
-        # The status line shows who still works, not a handover that has not begun.
+        # The status line shows who still works, not a handoff that has not begun.
         assert partial["statusMessage"] == "💻 Claude Code is typing away…"
         body = "字" * 2600
         second.write_text(f"RESULT:{body}", encoding="utf-8")

@@ -836,9 +836,9 @@ All checks passed!
           ));
       }
     }
-    const ho = handoverOf(g);
+    const ho = handoffOf(g);
     if (ho) out.push({
-      id: `${g.group}:handover`, time: stamp(w, w.s - 1), conversation: "", kind: "handover",
+      id: `${g.group}:handoff`, time: stamp(w, w.s - 1), conversation: "", kind: "handoff",
       speaker: { role: "system", label: "agent 交接" },
       text: ho === "pending" ? `${label(g)} 交出 agent，等待接手` : ho === "changed" ? `${label(g)} 交出 agent，Codex 已接手` : `${label(g)} 交出 agent，已由 Codex 接手`,
       detail: "下一步：评审三个 PR 后统一发版。\n说明按纯文本显示：<script>alert(1)</script>\n\n" + "保留已有改动，核对 CI 与正式发布产物。\n".repeat(25),
@@ -961,9 +961,9 @@ All checks passed!
   ];
   const placeOf = (g, w) => SCENE === "worst" ? WORST_PLACES[w.groups.indexOf(g) % WORST_PLACES.length] : PLACES[w.groups.indexOf(g) % PLACES.length];
 
-  const mockHandovers = new Map();
+  const mockHandoffs = new Map();
   const mockProjects = [];
-  const handoverOf = (g) => mockHandovers.has(g.group) ? mockHandovers.get(g.group) : (g.group.startsWith("s-") ? q.get("handover") || null : null);
+  const handoffOf = (g) => mockHandoffs.has(g.group) ? mockHandoffs.get(g.group) : (g.group.startsWith("s-") ? q.get("handoff") || null : null);
 
   const displayTitleOf = (g) => g.convs.find((c) => c.mode === "task")?.title || g.convs[0]?.title || "";
 
@@ -982,14 +982,14 @@ All checks passed!
         return {
           group: g.group, host: g.host, app: g.app || null, label: label(g), color: g.color, live: g.live, status, updated,
           cli_session: !g.app || !String(g.app).endsWith("-desktop"),
-          handover: handoverOf(g), title: conv.title, display_title, title_id: conv.id, conversations: g.convs.length, preview,
+          handoff: handoffOf(g), title: conv.title, display_title, title_id: conv.id, conversations: g.convs.length, preview,
           desks_count: desks.length,
           rooms_count: roomsOf(g, w).length,
           isolated_count: isolatedOf(g, w).length,
           ...placeOf(g, w), boss_key: `${g.host}|${label(g)}`,
         };
       })
-      .sort((a, b) => (a.handover === "pending" ? -1 : URGENCY[a.status] ?? 2) - (b.handover === "pending" ? -1 : URGENCY[b.status] ?? 2) || Date.parse(b.updated) - Date.parse(a.updated));
+      .sort((a, b) => (a.handoff === "pending" ? -1 : URGENCY[a.status] ?? 2) - (b.handoff === "pending" ? -1 : URGENCY[b.status] ?? 2) || Date.parse(b.updated) - Date.parse(a.updated));
     return { groups: rows, projects: structuredClone(mockProjects) };
   }
 
@@ -998,14 +998,14 @@ All checks passed!
     const g = w.groups.find((x) => x.group === group);
     if (!g || !summaryOf(g, w).members.length) throw Object.assign(new Error("404"), { status: 404 });
     const { members, status } = summaryOf(g, w);
-    const ho = handoverOf(g);
+    const ho = handoffOf(g);
     const place = placeOf(g, w);
     const display_title = displayTitleOf(g);
     return {
       group: g.group, host: g.host, app: g.app || null, label: label(g), color: g.color, live: g.live, status,
       cli_session: !g.app || !String(g.app).endsWith("-desktop"),
       title: g.convs[0]?.title || "", display_title, title_id: g.convs[0]?.id || null, project: place.project_label,
-      handover: ho,
+      handoff: ho,
       took_over: ho === "changed" ? `${label(g)} 接手了 Claude Code` : null,
       previous_host: ho === "changed" ? "claude" : null,
       previous_label: ho === "changed" ? "Claude Code" : null,
@@ -1669,7 +1669,7 @@ All checks passed!
       updated_at: Date.now(),
     };
   };
-  if (q.has("handover")) mockTerminals.shift();
+  if (q.has("handoff")) mockTerminals.shift();
   function terminalPost(path, body) {
     const query = new URLSearchParams(path.split("?")[1] || "");
     const id = Number(query.get("session"));
@@ -2049,13 +2049,13 @@ All checks passed!
     }
     if (path === "/app/alerts/test") return { sent: true };
     if (path === "/app/storage/open") return { opened: true };
-    if (path === "/app/workspaces/handover") {
-      mockHandovers.set(body.group, "pending");
+    if (path === "/app/workspaces/handoff") {
+      mockHandoffs.set(body.group, "pending");
       return { id: body.group, status: "waiting", message: "已标为待接手。在任意宿主开一个新聊天，请它接手这个 agent" };
     }
-    if (path === "/app/workspaces/cancel-handover") {
-      if (handoverOf({ group: body.group }) !== "pending") return { id: body.group, status: "not_pending", message: "已被接手或已取消，刷新后再看" };
-      mockHandovers.set(body.group, null);
+    if (path === "/app/workspaces/cancel-handoff") {
+      if (handoffOf({ group: body.group }) !== "pending") return { id: body.group, status: "not_pending", message: "已被接手或已取消，刷新后再看" };
+      mockHandoffs.set(body.group, null);
       return { id: body.group, status: "cancelled", message: "已取消交接" };
     }
     if (path === "/app/settings") {

@@ -256,7 +256,7 @@ const Actions = {};
       ? L(`将删除 ${free.length} 个会话与 ${emptyIds.length} 个已过期空 agent 的记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。`, `Deletes history for ${free.length} conversation(s) and ${emptyIds.length} expired empty agent(s). This cannot be undone; each CLI's own session files are not affected.`)
       : free.length
         ? L(`将删除 ${free.length} 个会话的历史记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。`, `Deletes history for ${free.length} conversation(s). This cannot be undone; each CLI's own session files are not affected.`)
-        : L("交接文档与 agent 记录会一起删除，删除后不能恢复；各 CLI 自己的会话文件不受影响。", "Handover notes and agent records will also be deleted and cannot be recovered; each CLI's own session files are not affected.");
+        : L("交接文档与 agent 记录会一起删除，删除后不能恢复；各 CLI 自己的会话文件不受影响。", "Handoff notes and agent records will also be deleted and cannot be recovered; each CLI's own session files are not affected.");
     const answer = await ask({
       title: L(`删除${what}？`, `Delete ${what}?`),
       body: [
@@ -303,13 +303,13 @@ const Actions = {};
     for (const id of picked) if (!state.groupsData.some((g) => g.group === id)) picked.delete(id);
     await refresh();
   }
-  // An agent with no conversation exists only as its handover, with nothing else to delete.
+  // An agent with no conversation exists only as its handoff, with nothing else to delete.
   async function forgetGroups(ids) {
     const answer = await ask({
       title: ids.length > 1 ? L(`删除 ${ids.length} 个只有主管的 agent？`, `Delete ${ids.length} agents with only a supervisor?`) : L(`删除 agent“${groupName(ids[0])}”？`, `Delete agent "${groupName(ids[0])}"?`),
       body: [
         ids.length > 1 && h("ul.act-list", {}, ids.map((id) => h("li", {}, groupName(id)))),
-        h("p.act-note", {}, L("交接文档会一起删除，删除后不能恢复；各 CLI 自己的会话文件不受影响。", "Handover notes will also be deleted and cannot be recovered; each CLI's own session files are not affected.")),
+        h("p.act-note", {}, L("交接文档会一起删除，删除后不能恢复；各 CLI 自己的会话文件不受影响。", "Handoff notes will also be deleted and cannot be recovered; each CLI's own session files are not affected.")),
       ].filter(Boolean),
       buttons: [{ label: L("取消", "Cancel") }, { label: L("删除", "Delete"), danger: true, primary: true, value: "delete" }],
     });
@@ -476,37 +476,37 @@ const Actions = {};
     }
   }
 
-  // ---- hand over --------------------------------------------------------------------------
+  // ---- hand off ---------------------------------------------------------------------------
   // For a boss that can no longer call tools: the workspace waits until a new chat takes it over.
-  async function handOver(id) {
+  async function handOff(id) {
     const answer = await ask({
-      title: L(`把 agent“${groupName(id)}”交给其他主管？`, `Hand over agent "${groupName(id)}" to another supervisor?`),
+      title: L(`把 agent“${groupName(id)}”交给其他主管？`, `Hand off agent "${groupName(id)}" to another supervisor?`),
       body: [
-        h("p.act-note", {}, L("主管还能回话时，直接对它说「转交这个会话」，它会写好交接文档；这里用于主管已经用不了的情况。", "When the current supervisor can still reply, tell it \"Hand over this session\" directly so it writes handover notes; use this when that supervisor can no longer be used.")),
-        h("p.act-note", {}, L("这个 agent 会标为待接手。之后在任意宿主的聊天里请它接手这个 agent：接手会在两个 agent 之间建立关联，新主管可以在自己的 agent 里引用这里的已完成结果，原 agent 和原来的主管仍可继续使用；还在跑的任务会留在原处跑完。", "Marks the agent as awaiting handover. Ask a chat in any host to take over this agent: claiming links the agents so the new supervisor can forward finished results from here into its own agent, while this agent and its current supervisor remain usable and running tasks finish here.")),
+        h("p.act-note", {}, L("主管还能回话时，直接对它说「转交这个会话」，它会写好交接文档；这里用于主管已经用不了的情况。", "When the current supervisor can still reply, tell it \"Hand off this session\" directly so it writes handoff notes; use this when that supervisor can no longer be used.")),
+        h("p.act-note", {}, L("这个 agent 会标为待接手。之后在任意宿主的聊天里请它接手这个 agent：接手会在两个 agent 之间建立关联，新主管可以在自己的 agent 里引用这里的已完成结果，原 agent 和原来的主管仍可继续使用；还在跑的任务会留在原处跑完。", "Marks the agent as awaiting handoff. Ask a chat in any host to take over this agent: claiming links the agents so the new supervisor can forward finished results from here into its own agent, while this agent and its current supervisor remain usable and running tasks finish here.")),
       ],
-      buttons: [{ label: L("取消", "Cancel") }, { label: L("交给其他主管", "Hand over"), primary: true, value: "handover" }],
+      buttons: [{ label: L("取消", "Cancel") }, { label: L("交给其他主管", "Hand off"), primary: true, value: "handoff" }],
     });
     if (!answer) return;
     try {
-      const data = await AN.post("/app/workspaces/handover", { group: id });
-      say(data.message || L("已标为待接手", "Marked as awaiting handover"), data.status !== "waiting");
+      const data = await AN.post("/app/workspaces/handoff", { group: id });
+      say(data.message || L("已标为待接手", "Marked as awaiting handoff"), data.status !== "waiting");
     } catch (error) {
-      say(L(`没有交接：${error.message}`, `Handover failed: ${error.message}`), true);
+      say(L(`没有交接：${error.message}`, `Handoff failed: ${error.message}`), true);
     }
     await refresh();
   }
-  async function cancelHandover(id) {
+  async function cancelHandoff(id) {
     try {
-      const data = await AN.post("/app/workspaces/cancel-handover", { group: id });
+      const data = await AN.post("/app/workspaces/cancel-handoff", { group: id });
       const text = {
-        cancelled: L("已取消交接", "Handover cancelled"),
+        cancelled: L("已取消交接", "Handoff cancelled"),
         not_pending: L("已被接手或已取消，刷新后再看", "Already taken over or cancelled; refresh to check"),
         only_boss: L("这个 agent 没有会话，取消后会从列表消失；不需要时请删除这个 agent", "This agent has no conversations and would disappear if cancelled; delete the agent instead"),
       }[data.status];
-      say(text || data.message || L("未能取消交接", "Failed to cancel handover"), data.status !== "cancelled");
+      say(text || data.message || L("未能取消交接", "Failed to cancel handoff"), data.status !== "cancelled");
     } catch (error) {
-      say(L(`未能取消交接：${error.message}`, `Failed to cancel handover: ${error.message}`), true);
+      say(L(`未能取消交接：${error.message}`, `Failed to cancel handoff: ${error.message}`), true);
     }
     await refresh();
   }
@@ -538,13 +538,13 @@ const Actions = {};
         .filter(([id, records]) => {
           const ws = wsMap.get(id);
           if (ws?.pending) return false;
-          if (ws?.handover_ms != null && !(Number.isFinite(ws.handover_ms) && ws.handover_ms < cutoff)) return false;
+          if (ws?.handoff_ms != null && !(Number.isFinite(ws.handoff_ms) && ws.handoff_ms < cutoff)) return false;
           return records.every((i) => i.deletable && expired(AN.at(i.updated)));
         })
         .map(([id, records]) => ({ id, records, ws: wsMap.get(id) || null, empty: false }));
       for (const ws of workspaces || []) {
-        if (convGroups.has(ws.id) || !ws.empty_claimed || ws.handover_ms == null) continue;
-        if (Number.isFinite(ws.handover_ms) && ws.handover_ms < cutoff) found.push({ id: ws.id, records: [], ws, empty: true });
+        if (convGroups.has(ws.id) || !ws.empty_claimed || ws.handoff_ms == null) continue;
+        if (Number.isFinite(ws.handoff_ms) && ws.handoff_ms < cutoff) found.push({ id: ws.id, records: [], ws, empty: true });
       }
       return found;
     };
@@ -723,9 +723,9 @@ const Actions = {};
   function workspaceLifecycleItems(id, g) {
     if (!g) return [];
     return [
-      g.handover === "pending"
-        ? g.conversations && { label: L("取消交接", "Cancel handover"), run: () => cancelHandover(id) }
-        : { label: L("交给其他主管接手…", "Hand over to another supervisor…"), run: () => handOver(id) },
+      g.handoff === "pending"
+        ? g.conversations && { label: L("取消交接", "Cancel handoff"), run: () => cancelHandoff(id) }
+        : { label: L("交给其他主管接手…", "Hand off to another supervisor…"), run: () => handOff(id) },
       { label: L("删除 agent…", "Delete agent…"), danger: true, run: () => removeGroups([id]) },
     ].filter(Boolean);
   }
@@ -757,7 +757,7 @@ const Actions = {};
     ].filter(Boolean));
   }
   function projectMenu(section, e) {
-    if (!section || section.pinned || section.key === ":handover") return;
+    if (!section || section.pinned || section.key === ":handoff") return;
     const pinned = isProjectPinned(section.key);
     openMenu(e, [
       !section.other && { label: pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin"), run: () => pinProject(section.key, !pinned) },
@@ -779,5 +779,5 @@ const Actions = {};
   $("cleanup")?.addEventListener("click", cleanup);
   $("add-project")?.addEventListener("click", addProject);
 
-  Object.assign(Actions, { picked, pick, ask, workspaceManageItems, workspaceMenu, projectMenu, roomMenu, cancelHandover, deleteIsolated, openMenu, say, cleanup, pinProject, pinGroup, reorderProjects, renameProject });
+  Object.assign(Actions, { picked, pick, ask, workspaceManageItems, workspaceMenu, projectMenu, roomMenu, cancelHandoff, deleteIsolated, openMenu, say, cleanup, pinProject, pinGroup, reorderProjects, renameProject });
 }

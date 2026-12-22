@@ -908,7 +908,7 @@ def _output_limit_error(
 
 
 SUBAGENT_INSTRUCTIONS = (
-    "Stay within the task and existing permissions. No delegation, meetings, handover or "
+    "Stay within the task and existing permissions. No delegation, meetings, handoff or "
     "AgentNave MCP. Stop and report only when the parent must decide or grant permission, "
     "or before a hard-to-undo action that was not authorized."
 )
@@ -917,7 +917,7 @@ SUB_BOSS_INSTRUCTIONS = (
     "or delegate only via this turn's controlled channel. End your turn after dispatch to wake "
     "on updates. Arrange required independent review (fresh read-only review slots), rework, "
     "recheck and verify. Return artifacts and review record. Escalate disputes, blockers and "
-    "authorization needs via ask. No main MCP, native subagents, meetings or handover."
+    "authorization needs via ask. No main MCP, native subagents, meetings or handoff."
 )
 SUB_BOSS_INSTRUCTIONS_ZH = (
     "按主管简报的编排设置、范围和权限负责整组交付。按设置自行实现或仅经本轮受控通道派发，派出后结束本轮等待唤醒。"

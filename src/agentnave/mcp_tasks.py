@@ -24,7 +24,7 @@ from agentnave.conversations import (
 )
 from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
 from agentnave.group import Round
-from agentnave.handover import handover_dispatch_warning
+from agentnave.handoff import handoff_dispatch_warning
 from agentnave.inbox_events import review_event_key
 from agentnave.isolated import ISOLATED_APPLIED
 from agentnave.manager_identity import model_warnings
@@ -648,7 +648,7 @@ async def _task_start_payload(
         conversations.model_warned,
     )
     warnings.extend(
-        handover_dispatch_warning(
+        handoff_dispatch_warning(
             conversations, record_state.manager_session, current_task=record_state.tasks[-1]
         )
     )

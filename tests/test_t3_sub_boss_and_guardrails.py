@@ -1,5 +1,5 @@
 """Tests for ADR-0161: T3 sub-boss unified recommend_seat, specialist leaf boundaries,
-lifecycle cleanup, AGN sub-boss specialist dispatch, and handover/score guardrails."""
+lifecycle cleanup, AGN sub-boss specialist dispatch, and handoff/score guardrails."""
 
 from __future__ import annotations
 
@@ -212,7 +212,7 @@ def _install_leaf_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(ClaudeAdapter, "prepare", prepare)
 
 
-async def test_handover_waiting_list_and_claim_guardrails(
+async def test_handoff_waiting_list_and_claim_guardrails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
@@ -223,14 +223,14 @@ async def test_handover_waiting_list_and_claim_guardrails(
     work.mkdir()
 
     async with Client(mcp) as client:
-        empty = _payload((await client.call_tool("handover", {})).structured_content)
+        empty = _payload((await client.call_tool("handoff", {})).structured_content)
         assert empty["waiting"] == []
-        assert "agentnave-handover" in empty["next"]
+        assert "agentnave-handoff" in empty["next"]
 
         released = _payload(
             (
                 await client.call_tool(
-                    "handover",
+                    "handoff",
                     {
                         "release": True,
                         "title": "Handoff Demo",
@@ -243,16 +243,16 @@ async def test_handover_waiting_list_and_claim_guardrails(
         )
         ws_id = released["workspace_id"]
 
-        waiting = _payload((await client.call_tool("handover", {})).structured_content)
+        waiting = _payload((await client.call_tool("handoff", {})).structured_content)
         assert len(waiting["waiting"]) == 1
-        assert "agentnave-handover" in waiting["next"]
+        assert "agentnave-handoff" in waiting["next"]
         assert "multiple candidates" in waiting["next"]
         assert "cwd" in waiting["next"]
 
         claimed = _payload(
             (
                 await client.call_tool(
-                    "handover",
+                    "handoff",
                     {"workspace_id": ws_id, "manager_session_id": "boss-new"},
                 )
             ).structured_content

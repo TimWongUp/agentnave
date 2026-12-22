@@ -62,7 +62,7 @@ from agentnave.group import (
     Round,
     SeatState,
 )
-from agentnave.handover import linked_source_prefix
+from agentnave.handoff import linked_source_prefix
 from agentnave.host import HostName, RetiredHostName
 from agentnave.isolated import ClaimedIsolation, CreatedIsolation, IsolationLease
 from agentnave.isolated.prompts import TaskIsolationInfo

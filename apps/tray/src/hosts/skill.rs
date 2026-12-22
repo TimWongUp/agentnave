@@ -17,7 +17,10 @@ pub(super) const MEETING: Files = MEETING_FILES;
 /// User-invoked shortcut, installed only alongside the manager.
 pub(super) const FLEET: (&str, Files) = ("agentnave-fleet", FLEET_FILES);
 /// Installed alongside either main Skill.
-pub(super) const REQUIRED: &[(&str, Files)] = &[("agentnave-handover", HANDOVER_FILES)];
+pub(super) const REQUIRED: &[(&str, Files)] = &[("agentnave-handoff", HANDOFF_FILES)];
+/// Former names of required Skills: any copy left there is moved to the App's backups, so a host
+/// never lists the same Skill twice.
+pub(super) const RETIRED: &[&str] = &["agentnave-handover"];
 /// Installed beside the manager while the decision model is ready, removed once it is not.
 pub(super) const SCORE: (&str, Files) = ("agentnave-score", SCORE_FILES);
 /// Skills the user installs per host from the 评审设置 page; add a tree here and in build.rs.

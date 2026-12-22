@@ -13,7 +13,7 @@ impl Group {
             id,
             latest_end: None,
             host: None,
-            handover: Handover::default(),
+            handoff: Handoff::default(),
             app: None,
             cli_title: None,
             renamed: false,
@@ -39,23 +39,23 @@ impl Group {
             sources: Vec::new(),
             include_messages: false,
             isolated: Vec::new(),
-            handover_to: Vec::new(),
-            handover_from: Vec::new(),
-            handover_links: Vec::new(),
+            handoff_to: Vec::new(),
+            handoff_from: Vec::new(),
+            handoff_links: Vec::new(),
             delegations: BTreeMap::new(),
         }
     }
     /// A workspace a boss opened by handing over: only that boss, no desks or conversations yet.
-    pub(super) fn only_boss(id: String, handover: &Handover) -> Self {
+    pub(super) fn only_boss(id: String, handoff: &Handoff) -> Self {
         let mut group = Self::new(id);
-        group.host.clone_from(&handover.host);
-        group.title = handover.title.clone().unwrap_or_default();
-        group.project_name = handover.cwd.as_deref().and_then(project_name);
-        group.origin = handover
+        group.host.clone_from(&handoff.host);
+        group.title = handoff.title.clone().unwrap_or_default();
+        group.project_name = handoff.cwd.as_deref().and_then(project_name);
+        group.origin = handoff
             .cwd
             .clone()
             .map(|cwd| (i64::MIN, String::new(), 0, cwd));
-        if let Some(released) = &handover.released {
+        if let Some(released) = &handoff.released {
             group.updated.clone_from(released);
             group.at = timestamp(released).unwrap_or_default();
             group.consider_created(released);
@@ -117,39 +117,39 @@ impl Group {
     }
 
     pub(super) fn header(&self) -> Value {
-        let host = match &self.handover.host {
-            Some(host) if self.handover.changed => Some(host.as_str()),
+        let host = match &self.handoff.host {
+            Some(host) if self.handoff.changed => Some(host.as_str()),
             _ => self.host.as_deref(),
         };
         let app = boss_name(host, self.app).0;
         let previous = self
-            .handover
+            .handoff
             .previous_host
             .as_deref()
             .map(|host| boss_label(Some(host), None))
             .unwrap_or("这个工作区");
         let label = boss_label(host, self.app);
-        let handover = if self.handover.pending {
+        let handoff = if self.handoff.pending {
             Some("pending")
         } else {
-            self.handover.changed.then_some("changed")
+            self.handoff.changed.then_some("changed")
         };
-        let took_over = (handover == Some("changed")).then(|| format!("{label} 接手了 {previous}"));
+        let took_over = (handoff == Some("changed")).then(|| format!("{label} 接手了 {previous}"));
         // A workspace handed on again keeps its former boss while it waits for the next one.
         let previous_host = self
-            .handover
+            .handoff
             .previous_host
             .as_deref()
-            .filter(|_| self.handover.changed);
+            .filter(|_| self.handoff.changed);
         let project = self
             .project
             .as_ref()
             .filter(|p| p.key != crate::projects::OTHER);
-        json!({"group": self.id, "host": host, "app": app, "label": label, "handover": handover,
+        json!({"group": self.id, "host": host, "app": app, "label": label, "handoff": handoff,
             "cli_session": crate::git_pr::is_cli_boss(host, self.app),
             "took_over": took_over, "previous_host": previous_host,
             "previous_label": previous_host.map(|_| previous),
-            "handover_to": self.handover_to, "handover_from": self.handover_from,
+            "handoff_to": self.handoff_to, "handoff_from": self.handoff_from,
             "project": self.project_name, "title": self.title,
             "display_title": self.display_title(),
             "cli_title": self.cli_title.as_ref().map(|title| &title.text),
@@ -197,12 +197,12 @@ impl Group {
             .collect()
     }
     /// Office identities survive the message window without sending older prompt bodies.
-    /// Keep each host's latest activity and last known model on either side of the handover.
+    /// Keep each host's latest activity and last known model on either side of the handoff.
     pub(super) fn boss_messages(&self) -> Vec<Value> {
         let boundary = self
-            .handover
+            .handoff
             .changed
-            .then(|| self.handover.released.as_deref().and_then(timestamp))
+            .then(|| self.handoff.released.as_deref().and_then(timestamp))
             .flatten();
         let mut prompts: Vec<_> = self
             .messages
@@ -223,14 +223,14 @@ impl Group {
             }
         }
         let mut messages: Vec<_> = identities.into_values().collect();
-        if self.handover.changed {
+        if self.handoff.changed {
             messages.extend(
                 self.messages
                     .iter()
                     .filter(|m| {
-                        m["kind"] == "handover" && !text(m, "id").contains(":handover:claim:")
+                        m["kind"] == "handoff" && !text(m, "id").contains(":handoff:claim:")
                     })
-                    .map(|m| json!({"kind": "handover", "time": m["time"]})),
+                    .map(|m| json!({"kind": "handoff", "time": m["time"]})),
             );
         }
         messages.sort_by_key(|m| timestamp(text(m, "time")));
@@ -471,7 +471,7 @@ impl Group {
         self.name_delegators();
         self.finish_messages();
         if include_messages {
-            self.push_handover_messages();
+            self.push_handoff_messages();
         }
         if !active(self.status) {
             self.status = if self
@@ -485,33 +485,33 @@ impl Group {
             };
         }
     }
-    fn push_handover_messages(&mut self) {
-        let own_from = self.handover.host.as_deref().or(self.host.as_deref());
+    fn push_handoff_messages(&mut self) {
+        let own_from = self.handoff.host.as_deref().or(self.host.as_deref());
         let from_label = boss_label(own_from, self.app).to_owned();
-        if self.handover.changed && !self.handover.pending && self.handover_links.is_empty() {
-            let Some(released) = self.handover.released.as_deref() else {
+        if self.handoff.changed && !self.handoff.pending && self.handoff_links.is_empty() {
+            let Some(released) = self.handoff.released.as_deref() else {
                 return;
             };
-            let to_label = boss_label(self.handover.host.as_deref(), self.app);
-            let text = match self.handover.previous_host.as_deref() {
+            let to_label = boss_label(self.handoff.host.as_deref(), self.app);
+            let text = match self.handoff.previous_host.as_deref() {
                 Some(from) => format!(
                     "{} 交出工作区，{to_label} 已接手",
                     boss_label(Some(from), None)
                 ),
                 None => format!("工作区已交出，{to_label} 已接手"),
             };
-            self.messages.push(handover_card(
-                format!("{}:handover:{released}", self.id),
+            self.messages.push(handoff_card(
+                format!("{}:handoff:{released}", self.id),
                 released,
                 &text,
-                json!(self.handover.note),
+                json!(self.handoff.note),
                 None,
             ));
             return;
         }
-        let latest_claim = (!self.handover.pending)
+        let latest_claim = (!self.handoff.pending)
             .then(|| {
-                self.handover_links
+                self.handoff_links
                     .iter()
                     .enumerate()
                     .max_by_key(|(_, link)| {
@@ -523,30 +523,30 @@ impl Group {
                     .map(|(index, _)| index)
             })
             .flatten();
-        for (index, link) in self.handover_links.iter().enumerate() {
+        for (index, link) in self.handoff_links.iter().enumerate() {
             let text = format!("{from_label} 交出工作区，已由 {} 接手", link.label);
             let detail = if latest_claim == Some(index) {
-                json!(self.handover.note)
+                json!(self.handoff.note)
             } else {
                 Value::Null
             };
-            self.messages.push(handover_card(
-                format!("{}:handover:claim:{}", self.id, link.target_boss),
+            self.messages.push(handoff_card(
+                format!("{}:handoff:claim:{}", self.id, link.target_boss),
                 &link.claimed_at,
                 &text,
                 detail,
                 Some("claimed"),
             ));
         }
-        if self.handover.pending
-            && let Some(released) = self.handover.released.as_deref()
+        if self.handoff.pending
+            && let Some(released) = self.handoff.released.as_deref()
         {
             let text = format!("{from_label} 交出工作区，等待接手");
-            self.messages.push(handover_card(
-                format!("{}:handover:pending", self.id),
+            self.messages.push(handoff_card(
+                format!("{}:handoff:pending", self.id),
                 released,
                 &text,
-                json!(self.handover.note),
+                json!(self.handoff.note),
                 Some("pending"),
             ));
         }
@@ -774,12 +774,12 @@ fn finish_message(msg: &mut Value, prompts: &BTreeMap<(String, String), Value>) 
     }
 }
 
-fn handover_card(id: String, time: &str, text: &str, detail: Value, status: Option<&str>) -> Value {
+fn handoff_card(id: String, time: &str, text: &str, detail: Value, status: Option<&str>) -> Value {
     let mut message = Group::message(
         id,
         time,
         "",
-        "handover",
+        "handoff",
         json!({"role": "system", "label": "工作区交接"}),
         text,
     );

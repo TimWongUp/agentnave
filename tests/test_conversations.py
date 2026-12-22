@@ -2061,7 +2061,7 @@ async def test_write_receipts_are_small_and_list_reads_old_history(
             "clear_provider_cooldown",
             "decide_answers",
             "answer_prompt",
-            "handover",
+            "handoff",
             "read_conversation",
             "isolated_dirs",
             "send_to_agent",
@@ -2572,50 +2572,50 @@ async def test_preupgrade_shared_session_belongs_only_to_earliest_recording_work
 
 
 @pytest.mark.asyncio
-async def test_handover_opens_a_workspace_for_a_chat_that_never_dispatched(
+async def test_handoff_opens_a_workspace_for_a_chat_that_never_dispatched(
     data_root: Path, tmp_path: Path
 ) -> None:
     async with Client(mcp) as client:
         release = {"release": True, "manager_session_id": "chat-a"}
         for partial in ({}, {"title": "Ship"}, {"title": " ", "cwd": str(tmp_path)}):
-            unnamed = await client.call_tool("handover", {**release, **partial})
+            unnamed = await client.call_tool("handoff", {**release, **partial})
             assert unnamed.is_error and "pass title and cwd" in str(unnamed.content)
         released = await _call(
-            client, "handover", {**release, "note": "next", "title": "Ship", "cwd": str(tmp_path)}
+            client, "handoff", {**release, "note": "next", "title": "Ship", "cwd": str(tmp_path)}
         )
         workspace = released["workspace_id"]
-        waiting = cast(list[dict[str, object]], (await _call(client, "handover", {}))["waiting"])
+        waiting = cast(list[dict[str, object]], (await _call(client, "handoff", {}))["waiting"])
         assert [(w["workspace_id"], w["title"], w["cwd"], w["conversations"]) for w in waiting] == [
             (workspace, "Ship", str(tmp_path), 0)
         ]
 
         claimed = await _call(
-            client, "handover", {"workspace_id": workspace, "manager_session_id": "chat-b"}
+            client, "handoff", {"workspace_id": workspace, "manager_session_id": "chat-b"}
         )
         assert claimed["status"] == "claimed" and claimed["note"] == "next"
         assert claimed["conversations"] == []
         # Repeat claim by the same boss is idempotent and preserves the note.
         again = await _call(
-            client, "handover", {"workspace_id": workspace, "manager_session_id": "chat-b"}
+            client, "handoff", {"workspace_id": workspace, "manager_session_id": "chat-b"}
         )
         assert again["status"] == "claimed" and again["note"] == "next"
         # A boss may claim multiple waiting workspaces, even after opening its own workspace.
         other = await _call(
             client,
-            "handover",
+            "handoff",
             {"release": True, "title": "Other", "cwd": str(tmp_path), "manager_session_id": "chat-c"},
         )  # fmt: skip
         withdrawn = await _call(
-            client, "handover", {"workspace_id": other["workspace_id"], "manager_session_id": "chat-c"}
+            client, "handoff", {"workspace_id": other["workspace_id"], "manager_session_id": "chat-c"}
         )  # fmt: skip
         assert withdrawn["status"] == "withdrawn"
         third = await _call(
             client,
-            "handover",
+            "handoff",
             {"release": True, "title": "Third", "cwd": str(tmp_path), "manager_session_id": "chat-d"},
         )  # fmt: skip
         taken = await _call(
-            client, "handover", {"workspace_id": third["workspace_id"], "manager_session_id": "chat-b"}
+            client, "handoff", {"workspace_id": third["workspace_id"], "manager_session_id": "chat-b"}
         )  # fmt: skip
         assert taken["status"] == "claimed"
 
@@ -2635,12 +2635,12 @@ async def test_handover_opens_a_workspace_for_a_chat_that_never_dispatched(
             # Chat with an existing workspace can still claim another pending workspace.
             fourth = await _call(
                 client,
-                "handover",
+                "handoff",
                 {"release": True, "title": "Fourth", "cwd": str(tmp_path), "manager_session_id": "chat-e"},
             )  # fmt: skip
             claimed_existing = await _call(
                 client,
-                "handover",
+                "handoff",
                 {"workspace_id": fourth["workspace_id"], "manager_session_id": "chat-b"},
             )
             assert claimed_existing["status"] == "claimed"
@@ -2678,14 +2678,14 @@ def test_only_one_boss_wins_a_claim_race(data_root: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_handover_links_workspaces_allows_direct_forward_and_warns_old_boss_once(
+async def test_handoff_links_workspaces_allows_direct_forward_and_warns_old_boss_once(
     data_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with Client(mcp) as client:
         show = await _open(
             client,
             {
-                "title": "Handover",
+                "title": "Handoff",
                 "manager_session_id": "chat-a",
                 "cwd": str(tmp_path),
                 "seats": [{"id": "a", "provider": "claude"}, {"id": "b", "provider": "claude"}],
@@ -2711,32 +2711,32 @@ async def test_handover_links_workspaces_allows_direct_forward_and_warns_old_bos
         bad_conv = str(bad_task["conversation_id"])
         bad_msg_id = f"{bad_conv}:t:{_state(data_root, bad_conv)['tasks'][0]['id']}"
 
-        assert (await _call(client, "handover", {}))["waiting"] == []
+        assert (await _call(client, "handoff", {}))["waiting"] == []
         released = await _call(
             client,
-            "handover",
+            "handoff",
             {"release": True, "note": "goal: ship", "manager_session_id": "chat-a"},
         )
         assert released["workspace_id"] == workspace
         assert "withdraw" in str(released["next"]) and "App" in str(released["next"])
-        waiting = cast(list[dict[str, object]], (await _call(client, "handover", {}))["waiting"])
+        waiting = cast(list[dict[str, object]], (await _call(client, "handoff", {}))["waiting"])
         assert [
             (w["workspace_id"], w["note"], w["conversations"], "yours" in w) for w in waiting
         ] == [(workspace, "goal: ship", 3, False)]
         own_waiting = cast(
             list[dict[str, object]],
-            (await _call(client, "handover", {"manager_session_id": "chat-a"}))["waiting"],
+            (await _call(client, "handoff", {"manager_session_id": "chat-a"}))["waiting"],
         )
         assert [w.get("yours") for w in own_waiting] == [True]
         monkeypatch.setenv("AGENTNAVE_HOST_SESSION_ID", "chat-a")
         injected_waiting = cast(
-            list[dict[str, object]], (await _call(client, "handover", {}))["waiting"]
+            list[dict[str, object]], (await _call(client, "handoff", {}))["waiting"]
         )
         monkeypatch.delenv("AGENTNAVE_HOST_SESSION_ID")
         assert [w.get("yours") for w in injected_waiting] == [True]
         blank_waiting = cast(
             list[dict[str, object]],
-            (await _call(client, "handover", {"manager_session_id": "   "}))["waiting"],
+            (await _call(client, "handoff", {"manager_session_id": "   "}))["waiting"],
         )
         assert ["yours" in w for w in blank_waiting] == [False]
 
@@ -2750,7 +2750,7 @@ async def test_handover_links_workspaces_allows_direct_forward_and_warns_old_bos
             }
             assert busy_ids[group] is False
             claimed = await _call(
-                client, "handover", {"workspace_id": workspace, "manager_session_id": "chat-b"}
+                client, "handoff", {"workspace_id": workspace, "manager_session_id": "chat-b"}
             )
             assert claimed["status"] == "claimed" and claimed["note"] == "goal: ship"
             claimed_ids = {
@@ -2761,7 +2761,7 @@ async def test_handover_links_workspaces_allows_direct_forward_and_warns_old_bos
         finally:
             holder.release()
             holder.db.close()
-        assert (await _call(client, "handover", {}))["waiting"] == []
+        assert (await _call(client, "handoff", {}))["waiting"] == []
 
         # Claiming links workspaces without transferring conversations or write access.
         crossed = await client.call_tool(
@@ -2812,10 +2812,10 @@ async def test_handover_links_workspaces_allows_direct_forward_and_warns_old_bos
             },
         )
         assert reverse_fwd.is_error and "not in this manager workspace" in str(reverse_fwd.content)
-        rel_b = await _call(client, "handover", {"release": True, "manager_session_id": "chat-b"})
+        rel_b = await _call(client, "handoff", {"release": True, "manager_session_id": "chat-b"})
         await _call(
             client,
-            "handover",
+            "handoff",
             {"workspace_id": rel_b["workspace_id"], "manager_session_id": "chat-c"},
         )
         transitive_fwd = await client.call_tool(
@@ -2847,8 +2847,8 @@ async def test_handover_links_workspaces_allows_direct_forward_and_warns_old_bos
         await _wait_task(client, second_dispatch["invocation_id"])
 
         # Re-releasing and claiming again warns once on the next start_agent, then clears again.
-        await _call(client, "handover", {"release": True, "manager_session_id": "chat-a"})
-        await _call(client, "handover", {"workspace_id": workspace, "manager_session_id": "chat-d"})
+        await _call(client, "handoff", {"release": True, "manager_session_id": "chat-a"})
+        await _call(client, "handoff", {"workspace_id": workspace, "manager_session_id": "chat-d"})
         warned_task = await _call(
             client,
             "start_agent",
@@ -2920,8 +2920,8 @@ async def test_legacy_transferred_workspace_stays_compatible_without_affecting_n
         assert new_a_ws != legacy_ws
 
         # A new ADR-0099 claim on new_a_ws does NOT set _handed_over or write former_bosses.
-        await _call(client, "handover", {"release": True, "manager_session_id": "chat-a"})
-        await _call(client, "handover", {"workspace_id": new_a_ws, "manager_session_id": "chat-c"})
+        await _call(client, "handoff", {"release": True, "manager_session_id": "chat-a"})
+        await _call(client, "handoff", {"workspace_id": new_a_ws, "manager_session_id": "chat-c"})
         db = Database(data_root)
         try:
             linked_row = db.workspace(new_a_ws)
@@ -4265,10 +4265,10 @@ async def test_native_prompt_inbox_validation_ownership_and_audit(
             response = await client.call_tool("answer_prompt", args)
             assert response.is_error and expected in str(response.content)
         # Claiming links workspaces without transferring run control (ADR-0099).
-        release = await _call(client, "handover", {"release": True, "manager_session_id": "owner"})
+        release = await _call(client, "handoff", {"release": True, "manager_session_id": "owner"})
         await _call(
             client,
-            "handover",
+            "handoff",
             {"workspace_id": release["workspace_id"], "manager_session_id": "new-owner"},
         )
         foreign = await client.call_tool(
@@ -5940,7 +5940,7 @@ def _seed_transport_show(
 
 
 @pytest.mark.asyncio
-async def test_transport_search_and_refs_only_cover_direct_handover_public_items(
+async def test_transport_search_and_refs_only_cover_direct_handoff_public_items(
     tmp_path: Path,
     data_root: Path,
 ) -> None:
@@ -6468,7 +6468,7 @@ async def test_read_conversation_cursor_omits_conversation_id_and_timeline_keeps
         )
         priv_kinds = [row["kind"] for row in cast(list[dict[str, object]], priv["messages"])]
         assert "instruction" in priv_kinds
-        # Direct handover consumer still cannot see owner's pending_answer or private timeline.
+        # Direct handoff consumer still cannot see owner's pending_answer or private timeline.
         handed = await _call(
             client,
             "read_conversation",

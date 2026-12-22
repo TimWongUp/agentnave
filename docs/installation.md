@@ -498,7 +498,7 @@ scopes, its source/release, and all of
 
 If installing manually, set `AGENTNAVE_SKILLS_DIR` to the absolute Skill directory supported by
 that host and desired scope. The installed `agentnave` wheel already bundles `skills/agentnave-manager`,
-`skills/agentnave-meeting`, `skills/agentnave-handover`, `skills/agentnave-review` and `skills/agentnave-setup`.
+`skills/agentnave-meeting`, `skills/agentnave-handoff`, `skills/agentnave-review` and `skills/agentnave-setup`.
 Releases with Fleet mode support also bundle `skills/agentnave-fleet`. You can locate the bundled source directly from the runtime's
 Python environment (or fall back to a shallow checkout of the selected release tag):
 
@@ -522,7 +522,7 @@ else
 fi
 ```
 
-Then copy the selected main Skill and handover Skill if missing, or leave identical content unchanged.
+Then copy the selected main Skill and handoff Skill if missing, or leave identical content unchanged.
 Before switching presets, inspect and move the other main Skill out of discovery after backing it up.
 Differing content is reported for the update procedure instead of being overwritten:
 
@@ -550,7 +550,7 @@ Differing content is reported for the update procedure instead of being overwrit
   elif ! test -f "$AGENTNAVE_SOURCE/skills/$fleet/SKILL.md"; then
     fleet=  # Older releases do not include the shortcut.
   fi
-  for skill in "$AGENTNAVE_MAIN_SKILL" $fleet agentnave-handover; do
+  for skill in "$AGENTNAVE_MAIN_SKILL" $fleet agentnave-handoff; do
     test -f "$AGENTNAVE_SOURCE/skills/$skill/SKILL.md"
     test "$skill" = agentnave-fleet || test -d "$AGENTNAVE_SOURCE/skills/$skill/references"
     if test -e "$AGENTNAVE_SKILLS_DIR/$skill" ||
@@ -593,10 +593,10 @@ After registration or upgrade:
 
 1. Use the host's MCP list/get interface to verify the command and environment.
 2. Restart the server/session and confirm `start_agent`, `wait`, `answer_prompt`, `cancel`, `list`,
-   `list_members`, `clear_provider_cooldown`, `run_round`, `decide_answers`, `handover` and
+   `list_members`, `clear_provider_cooldown`, `run_round`, `decide_answers`, `handoff` and
    `read_conversation` are visible (11 total).
    Confirm the host discovers the selected `agentnave-manager` or `agentnave-meeting` and
-   `agentnave-handover` in the intended scope and can read the selected Skill's nine CLI reference
+   `agentnave-handoff` in the intended scope and can read the selected Skill's nine CLI reference
    files. With `agentnave-manager`, also verify `agentnave-fleet` when bundled.
    Check for older or mutually exclusive user/project copies that could shadow it. For hosts without Skill support, record the installation as MCP-only.
 3. Call `list_members(provider=...)` only for the selected CLI to confirm its permitted status and supported
@@ -677,7 +677,7 @@ cleanup deletes whole workspaces whose last activity is older than the limit and
 Invalid `version`, `max_running` or `account_concurrency` makes calls fail with the file's path and disables history
 cleanup until fixed. Invalid `history_retention_days` only disables history cleanup and logs a
 service warning; calls still work. Orphan resource cleanup and expiration of empty pending
-handovers after 90 days run independently of the history retention setting. For hand-written
+handoffs after 90 days run independently of the history retention setting. For hand-written
 `seats.json`, `decision-model.json`, `members.json`, `orchestration.json`, `review-slots.json` and `permissions.json` on a headless host
 without the App, see [linux-headless.md](linux-headless.md).
 
@@ -697,7 +697,8 @@ uv tool install --force --python 3.12 \
 
 Then update the Skill from that same tag through its installer or deployment manager. For a manual
 copy, stage the new Skill outside the discovered directory, preserve user-authored additions, and
-replace the selected main Skill (`agentnave-manager` or `agentnave-meeting`) and `agentnave-handover`, including their `references/` directories.
+replace the selected main Skill (`agentnave-manager` or `agentnave-meeting`) and `agentnave-handoff`, including their `references/` directories.
+The handoff Skill was called `agentnave-handover` before the `handover` tool became `handoff`: back up that directory and move it out of discovery, then reconnect MCP. The App does the first part itself.
 Update `agentnave-fleet` alongside `agentnave-manager` when bundled. Back up and move the shortcut out of discovery when switching to meetings only or rolling back to a release without it.
 Replace each tree in full to avoid leaving stale references behind. A managed symlink is updated through its source
 registration, without deleting the source directory, then repeat step 5. Agents read the updated
@@ -755,7 +756,7 @@ described below if you want specialist experience recording. See the
 v1.20.1 removes chat from the tray: new, resumed and handed-over CLI chat
 terminals, the Bot coaching terminal, the steward and its proposals, sending in Bot rooms, team
 rosters and multi-level dispatch. Account sign-in terminals, `start_bot`, `start_agent`, memory
-import, ordinary meetings and workspace handover stay. Old room history and the steward's assets
+import, ordinary meetings and workspace handoff stay. Old room history and the steward's assets
 stay on disk and are not deleted, but the office no longer shows old Bot or steward rooms. Old Bot
 configuration files still load.
 
@@ -840,7 +841,7 @@ cannot uninstall AgentNave.
 
    For other hosts, use their documented removal interface. Project-level entries must be
    removed separately in the corresponding project.
-2. Remove `agentnave-manager` with `agentnave-fleet` (if present) or `agentnave-meeting`, `agentnave-handover` and other installed
+2. Remove `agentnave-manager` with `agentnave-fleet` (if present) or `agentnave-meeting`, `agentnave-handoff` and other installed
    companion Skills through their deployment manager. When removing directories or symlinks
    manually, preserve user-authored additions. Remove only the marked `AGENTNAVE` rules blocks
    and agy's `agentnave-interactive` key in `~/.gemini/config/hooks.json`; keep unrelated entries.

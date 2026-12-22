@@ -25,7 +25,7 @@ fn main() {
         ("FILES", "agentnave-manager"),
         ("FLEET_FILES", "agentnave-fleet"),
         ("MEETING_FILES", "agentnave-meeting"),
-        ("HANDOVER_FILES", "agentnave-handover"),
+        ("HANDOFF_FILES", "agentnave-handoff"),
         ("REVIEW_FILES", "agentnave-review"),
         ("SCORE_FILES", "agentnave-score"),
     ] {
@@ -164,7 +164,7 @@ fn write_embedded_wheel(skills: &std::path::Path, version: &str) {
         "agentnave-manager",
         "agentnave-fleet",
         "agentnave-meeting",
-        "agentnave-handover",
+        "agentnave-handoff",
         "agentnave-review",
         "agentnave-score",
         // Read only by the service (`dream_run`), never installed into a host.

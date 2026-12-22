@@ -47,7 +47,7 @@ EXPECTED_TOOLS = [
     "clear_provider_cooldown",
     "run_round",
     "decide_answers",
-    "handover",
+    "handoff",
     "read_conversation",
     "isolated_dirs",
     "specialist_library",
@@ -1042,7 +1042,7 @@ async def test_mcp_empty_replies_keep_required_containers() -> None:
             ("list", {}, ("invocations", "conversations", "unavailable")),
             ("list_invocations", {}, ("invocations",)),
             ("wait", {}, ("pending_ids", "updates", "rounds")),
-            ("handover", {}, ("waiting",)),
+            ("handoff", {}, ("waiting",)),
             ("isolated_dirs", {"action": "list", "manager_session_id": "empty-chat"}, ("items",)),
         ):
             result = await client.call_tool(name, args)
@@ -3075,7 +3075,7 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
         rel = _payload(
             (
                 await client.call_tool(
-                    "handover",
+                    "handoff",
                     {"release": True, "note": "check wt", "manager_session_id": "chat-1"},
                 )
             ).structured_content
@@ -3083,7 +3083,7 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
         claimed = _payload(
             (
                 await client.call_tool(
-                    "handover",
+                    "handoff",
                     {"workspace_id": rel["workspace_id"], "manager_session_id": "chat-2"},
                 )
             ).structured_content
@@ -6881,7 +6881,7 @@ async def test_t3_child_thread_refuses_orchestration_tools_and_keeps_readonly_an
                 assert len(child_inst.encode("utf-8")) <= 3500
                 assert child_tools == main_tools, (host_name, preset, seats_cfg)
 
-        # Child thread always refuses start_agent, meetings, handover; when T3 is active
+        # Child thread always refuses start_agent, meetings, handoff; when T3 is active
         # (ADR-0161) recommend_seat is allowed for ordinary non-image seats/specialists but
         # allows explicit read-only reviews and refuses nested sub_boss/image/remote; when T3 is inactive recommend_seat is refused.
         monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env", "codex"))
@@ -6891,7 +6891,7 @@ async def test_t3_child_thread_refuses_orchestration_tools_and_keeps_readonly_an
             ("start_agent", {"tasks": [{"prompt": "hi"}], "cwd": str(tmp_path)}),
             ("run_round", {"prompt": "hi"}),
             ("decide_answers", {"round_id": "r1", "decisions": {"a": "publish"}}),
-            ("handover", {}),
+            ("handoff", {}),
         ]
         for enabled in (True, False):
             (tmp_path / "orchestration.json").write_text(
@@ -7403,7 +7403,7 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
             res = await client.call_tool(name, args)
             assert res.is_error is True
             msg = str(res.content)
-            assert "recommend_seat" in msg and "delegate_task" in msg and "handover" in msg
+            assert "recommend_seat" in msg and "delegate_task" in msg and "handoff" in msg
 
         # 3. list_members lists meeting members only (no T3 seats); recommend_seat() without tasks
         #    returns T3 seats and review roles (no auth email, no decision model call).

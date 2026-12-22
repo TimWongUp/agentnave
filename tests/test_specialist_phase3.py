@@ -1085,7 +1085,7 @@ async def test_t3_mixed_batch_same_host_exemption_and_start_bot_reverification(
 
     # 4) Under active T3 orchestration (ADR-0161), T3 child thread may call unified
     # recommend_seat and start_bot for leaf work, while still hard-refusing nested sub_boss,
-    # remote tasks, start_agent, meetings, and handover.
+    # remote tasks, start_agent, meetings, and handoff.
     monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:child-1")
     t3.reset_t3_mode_cache()
     async with Client(mcp) as client:
@@ -1099,7 +1099,7 @@ async def test_t3_mixed_batch_same_host_exemption_and_start_bot_reverification(
                 {"tasks": [{"task": "t", "access": "read", "swarm_role": "sub_boss"}]},
             ),
             ("start_agent", {"tasks": [{"prompt": "p"}], "cwd": str(work_dir)}),
-            ("handover", {}),
+            ("handoff", {}),
         ):
             refused = await client.call_tool(tool_name, args)
             assert refused.is_error

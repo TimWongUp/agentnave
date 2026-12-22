@@ -1781,6 +1781,45 @@ fn refresh_adds_a_required_skill_to_a_host_connected_before_it_existed() {
 }
 
 #[test]
+fn a_required_skill_under_its_former_name_moves_to_backups() {
+    let (_temp, mut hosts) = fixture();
+    let h = host(&hosts, "pi");
+    let former = h.optional(skill::RETIRED[0]).unwrap();
+    let required = h.optional(skill::REQUIRED[0].0).unwrap();
+    executable_file(&hosts.context.search[0].join("pi"), "#!/bin/sh\nexit 99\n");
+    save(&former.join("SKILL.md"), "former copy");
+    // A host this App never connected keeps its folders as they are.
+    hosts.refresh();
+    assert!(former.is_dir());
+
+    skill::install(
+        h.skill.as_ref().unwrap(),
+        &hosts.context.app,
+        "pi",
+        &hosts.context.home,
+        skill::MANAGER,
+    )
+    .unwrap();
+    hosts.refresh();
+    assert!(!former.exists());
+    assert!(required.join("SKILL.md").is_file());
+    let kept = fs::read_dir(hosts.context.app.join("backups"))
+        .unwrap()
+        .filter_map(|entry| {
+            fs::read(
+                entry
+                    .unwrap()
+                    .path()
+                    .join(skill::RETIRED[0])
+                    .join("SKILL.md"),
+            )
+            .ok()
+        })
+        .any(|text| text == b"former copy");
+    assert!(kept, "the former copy is kept in backups");
+}
+
+#[test]
 #[cfg(unix)]
 fn connect_skill_failure_keeps_manual_root_for_refresh_retry() {
     let (_temp, mut hosts) = fixture();

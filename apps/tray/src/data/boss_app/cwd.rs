@@ -53,7 +53,7 @@ pub(super) fn of(
 }
 
 /// The creating boss of each workspace (and older conversations before `workspaces`), skipping
-/// legacy handovers whose original boss was overwritten without saving `previous_host`.
+/// legacy handoffs whose original boss was overwritten without saving `previous_host`.
 fn bosses(connection: &Connection) -> Vec<Boss> {
     let mut bosses = HashMap::new();
     let has_origin = has_column(connection, "workspaces", "origin");

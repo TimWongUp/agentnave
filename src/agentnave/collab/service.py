@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Literal, cast
 
 from agentnave.collab.board import (
     confirm_fact,
-    handover_board_overview,
+    handoff_board_overview,
     list_board,
     mount_confirmed_facts,
     propose_fact,
@@ -314,8 +314,8 @@ class CollabHub:
             self.mail_db, workspace_id=workspace_id, board_keys=board_keys, zh=zh
         )
 
-    def handover_overview(self, source_workspace: str) -> dict[str, object] | None:
-        return handover_board_overview(self.mail_db, source_workspace)
+    def handoff_overview(self, source_workspace: str) -> dict[str, object] | None:
+        return handoff_board_overview(self.mail_db, source_workspace)
 
     def _require_task_owner(
         self, invocation_id: str, manager_session_id: str

@@ -5,7 +5,7 @@ const vm = require("node:vm");
 
 const context = vm.createContext({ window: {}, Date });
 vm.runInContext(readFileSync(`${__dirname}/../chat-groups.js`, "utf8"), context);
-const { other, handover, running, recent, caps, capSections } = context.window.ChatGroups;
+const { other, handoff, running, recent, caps, capSections } = context.window.ChatGroups;
 // Results come from another realm; copy them so deepEqual compares plain values.
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const arrange = (...args) => plain(context.window.ChatGroups.arrange(...args));
@@ -118,23 +118,23 @@ test("a group past the limit still shows what the cap may not hide", () => {
   assert.equal(hidden.hiddenGroups, 1);
 });
 
-test("pending handovers move into a pinned top section without counting against the group cap", () => {
-  assert.equal(arrange([ws("a", "/w/app", "2026-11-12T00:00:00Z")], env).some(s => s.key === handover), false);
+test("pending handoffs move into a pinned top section without counting against the group cap", () => {
+  assert.equal(arrange([ws("a", "/w/app", "2026-11-12T00:00:00Z")], env).some(s => s.key === handoff), false);
 
   const byProject = arrange([
-    ws("a", "/w/app", "2026-11-10T00:00:00Z", "idle", { handover: "pending" }),
+    ws("a", "/w/app", "2026-11-10T00:00:00Z", "idle", { handoff: "pending" }),
     ws("b", "/w/app", "2026-11-12T00:00:00Z"),
-    ws("c", "/w/solo", "2026-11-13T00:00:00Z", "running", { handover: "pending" }),
+    ws("c", "/w/solo", "2026-11-13T00:00:00Z", "running", { handoff: "pending" }),
   ], env);
   assert.deepEqual(byProject.map(s => [s.key, s.title, s.items.map(g => g.group)]), [
-    [handover, "待接手", ["c", "a"]],
+    [handoff, "待接手", ["c", "a"]],
     ["/w/app", "app", ["b"]],
   ]);
 
   const ahead = Array.from({ length: caps.groups }, (_, p) => ws(`p${p}`, `/w/p${p}`, `2026-11-${String(20 - p).padStart(2, "0")}T00:00:00Z`));
-  const pending = Array.from({ length: caps.items + 2 }, (_, i) => ws(`h${i}`, "/w/h", `2026-11-0${9 - i}T00:00:00Z`, "idle", { handover: "pending" }));
+  const pending = Array.from({ length: caps.items + 2 }, (_, i) => ws(`h${i}`, "/w/h", `2026-11-0${9 - i}T00:00:00Z`, "idle", { handoff: "pending" }));
   const capped = cap(arrange([...ahead, ...pending], env), {
-    groupLimit: caps.groups, itemLimit: caps.items, must: g => g.handover === "pending" || must(g),
+    groupLimit: caps.groups, itemLimit: caps.items, must: g => g.handoff === "pending" || must(g),
   });
   assert.equal(capped.sections.length, caps.groups + 1);
   assert.equal(capped.hiddenGroups, 0);
@@ -184,7 +184,7 @@ test("sorting, filtering, pinning, aliases, flat view, and folded status dot pri
     ws("g2", "/w/a", "2026-11-10T00:00:00Z", "idle", { created: "2026-11-12T05:00:00Z" }),
     ws("g3", "/w/z", "2026-11-11T00:00:00Z", "failed", { created: "2026-11-11T00:00:00Z" }),
     ws("g4", "/w/b", "2026-11-09T00:00:00Z", "idle", { live: true, created: "2026-11-09T00:00:00Z" }),
-    ws("g5", other, "2026-11-13T00:00:00Z", "idle", { handover: "pending", created: "2026-11-08T00:00:00Z" }),
+    ws("g5", other, "2026-11-13T00:00:00Z", "idle", { handoff: "pending", created: "2026-11-08T00:00:00Z" }),
   ];
 
   // Pinned project leads regular sections, other stays last, aliases disambiguate duplicate titles
@@ -192,7 +192,7 @@ test("sorting, filtering, pinning, aliases, flat view, and folded status dot pri
     ...env, projects, sidebar, prefs: { projectSort: "manual", itemSort: "created", urgentFirst: false, hideEmpty: true },
   });
   assert.deepEqual(manualSorted.map(s => [s.key, s.title, s.hint, Boolean(s.pinnedProject)]), [
-    [handover, "待接手", "", false],
+    [handoff, "待接手", "", false],
     ["/w/b", "b", "", true],
     ["/w/a", "AlphaAlias", "/w/a", false],
     ["/w/z", "AlphaAlias", "/w/z", false],
@@ -204,20 +204,20 @@ test("sorting, filtering, pinning, aliases, flat view, and folded status dot pri
   const nameSorted = arrange(groups, {
     ...env, projects, sidebar: { project_aliases: { "/w/z": "Beta", "/w/a": "Alpha" } }, prefs: { projectSort: "name", hideEmpty: true },
   });
-  assert.deepEqual(nameSorted.map(s => s.key), [handover, running, "/w/a", "/w/z"]);
+  assert.deepEqual(nameSorted.map(s => s.key), [handoff, running, "/w/a", "/w/z"]);
 
-  // Active filter keeps running, review, pending handover, and live items only
+  // Active filter keeps running, review, pending handoff, and live items only
   const activeFlat = plain(arrangeFlat(groups, { ...env, projects, sidebar, prefs: { view: "flat", filter: "active" } }));
   const flat = sections => sections.map(s => [s.key, s.items.map(g => g.group)]);
-  assert.deepEqual(flat(activeFlat), [[handover, ["g5"]], [running, ["g1", "g4"]]]);
+  assert.deepEqual(flat(activeFlat), [[handoff, ["g5"]], [running, ["g1", "g4"]]]);
 
-  // Flat view: pending handovers, then what is running, then the rest with pinned agents first
+  // Flat view: pending handoffs, then what is running, then the rest with pinned agents first
   const allFlat = plain(arrangeFlat(groups, { ...env, projects, sidebar, prefs: { view: "flat" } }));
-  assert.deepEqual(flat(allFlat), [[handover, ["g5"]], [running, ["g1", "g4"]], [recent, ["g2", "g3"]]]);
+  assert.deepEqual(flat(allFlat), [[handoff, ["g5"]], [running, ["g1", "g4"]], [recent, ["g2", "g3"]]]);
 
   // Folded tone priority: pending/review > failed > running/live
   assert.equal(foldedTone([ws("1", "/p", "2026-11-10T00:00:00Z", "running"), ws("2", "/p", "2026-11-10T00:00:00Z", "failed"), ws("3", "/p", "2026-11-10T00:00:00Z", "review")]), "review");
-  assert.equal(foldedTone([ws("1", "/p", "2026-11-10T00:00:00Z", "idle", { handover: "pending" }), ws("2", "/p", "2026-11-10T00:00:00Z", "failed")]), "review");
+  assert.equal(foldedTone([ws("1", "/p", "2026-11-10T00:00:00Z", "idle", { handoff: "pending" }), ws("2", "/p", "2026-11-10T00:00:00Z", "failed")]), "review");
   assert.equal(foldedTone([ws("1", "/p", "2026-11-10T00:00:00Z", "running"), ws("2", "/p", "2026-11-10T00:00:00Z", "failed")]), "bad");
   assert.equal(foldedTone([ws("1", "/p", "2026-11-10T00:00:00Z", "idle", { live: true })]), "run");
   assert.equal(foldedTone([ws("1", "/p", "2026-11-10T00:00:00Z", "idle")]), "");
@@ -342,7 +342,7 @@ test("the office offers no new-chat entry: chats start in the host (ADR-0153)", 
   const sidebar = readFileSync(`${__dirname}/../chat-sidebar.js`, "utf8");
   assert.doesNotMatch(sidebar, /newChat|ChatTerminal/);
   const terminal = readFileSync(`${__dirname}/../chat-terminal.js`, "utf8");
-  assert.doesNotMatch(terminal, /\/app\/terminal\/(start|resume|restart|handover|pick)|terminal\/clis/);
+  assert.doesNotMatch(terminal, /\/app\/terminal\/(start|resume|restart|handoff|pick)|terminal\/clis/);
   const actions = readFileSync(`${__dirname}/../actions.js`, "utf8");
   assert.doesNotMatch(actions, /newAgent|新开 agent/);
 });

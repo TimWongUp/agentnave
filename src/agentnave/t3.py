@@ -23,7 +23,7 @@ T3_CHILD_REFUSED_TOOLS = frozenset(
         "bot_memory_action",
         "run_round",
         "decide_answers",
-        "handover",
+        "handoff",
         "specialist_library",
     }
 )
@@ -31,7 +31,7 @@ T3_CHILD_REFUSED_TOOLS = frozenset(
 T3_CHILD_ACTIVE_TOOLS = frozenset({"recommend_seat", "start_bot", "send_to_agent"})
 
 T3_INACTIVE_CHILD_NOTE = (
-    "T3 delegated children report to their parent. No meetings or handover. Only an explicitly "
+    "T3 delegated children report to their parent. No meetings or handoff. Only an explicitly "
     "assigned team lead may use active T3 delegation within the parent's brief. "
 )
 

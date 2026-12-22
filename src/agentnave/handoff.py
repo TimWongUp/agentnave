@@ -1,4 +1,4 @@
-"""Workspace handover links: forward source labels and one-time old-boss warning (ADR-0099)."""
+"""Workspace handoff links: forward source labels and one-time old-boss warning (ADR-0099)."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def _latest_claim(claims: list[WorkspaceLink]) -> tuple[WorkspaceLink, int] | No
     return max(dated, key=lambda item: item[1], default=None)
 
 
-def handover_dispatch_warning(
+def handoff_dispatch_warning(
     conversations: Conversations,
     workspace_id: str | None,
     *,

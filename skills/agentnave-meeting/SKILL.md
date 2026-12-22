@@ -17,7 +17,7 @@ description: AgentNave 会议室（仅开会档）：用户要求多 CLI 一起�
 
 ## 工具与参考
 
-会议室用 `run_round`（答案在席位间共享），用 `wait` 收结果。其余工具：`answer_prompt` 代答弹框，`cancel` 取消席位，`decide_answers` 审核会议答案，`list`、`read_conversation` 读历史，`list_members` 查会议组员，`clear_provider_cooldown` 解除冷却，`handover` 转交和接手。
+会议室用 `run_round`（答案在席位间共享），用 `wait` 收结果。其余工具：`answer_prompt` 代答弹框，`cancel` 取消席位，`decide_answers` 审核会议答案，`list`、`read_conversation` 读历史，`list_members` 查会议组员，`clear_provider_cooldown` 解除冷却，`handoff` 转交和接手。
 
 下面的情况先读对应参考，同一上下文只读一次：
 
@@ -25,7 +25,7 @@ description: AgentNave 会议室（仅开会档）：用户要求多 CLI 一起�
 | --- | --- |
 | 开会议室、审核、补跑席位、回读保存的会话 | [会话与审核](references/studio.md)，开第一场会前必读 |
 | 宿主专属的等待做法；席位用到某个 CLI（模型写法、代答弹框） | 下表里该 CLI 的参考，只读会议用得上的部分 |
-| 用户要求转交或接手会话 | `agentnave-handover` Skill，不在新聊天里主动查待接手 |
+| 用户要求转交或接手会话 | `agentnave-handoff` Skill，不在新聊天里主动查待接手 |
 
 <!-- shared:cli-refs -->
 | CLI | `provider` | 参考 |

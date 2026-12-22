@@ -6,10 +6,10 @@ from agentnave.mcp_bots import bot_memory_action, start_bot
 from agentnave.mcp_collab import send_to_agent, workspace_board
 from agentnave.mcp_dispatch import start_agent
 from agentnave.mcp_history import (
-    _handover_conversations,
+    _handoff_conversations,
     _workspace_label,
     clear_provider_cooldown,
-    handover,
+    handoff,
     list_all,
     list_members,
     read_conversation,
@@ -73,10 +73,10 @@ from agentnave.mcp_tasks import (
 )
 
 __all__ = [
-    "_handover_conversations",
+    "_handoff_conversations",
     "_workspace_label",
     "clear_provider_cooldown",
-    "handover",
+    "handoff",
     "isolated_dirs",
     "specialist_library",
     "list_all",
@@ -220,11 +220,11 @@ mcp.tool(
 )(decide_answers)
 
 mcp.tool(
-    title="Hand a workspace over to another supervisor",
+    title="Hand off a workspace to another supervisor",
     annotations=ToolAnnotations(
         read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
     ),
-)(handover)
+)(handoff)
 
 mcp.tool(
     title="Read a saved conversation",

@@ -604,9 +604,9 @@ async def test_start_bot_forward_checks_workspace_status_and_delivery(
         )
         await reject({**receiving_args, "forward": [{"message_id": entry, "extra": True}]}, "extra")
 
-        released = await call("handover", {"release": True, "manager_session_id": "source"})
+        released = await call("handoff", {"release": True, "manager_session_id": "source"})
         await call(
-            "handover", {"workspace_id": released["workspace_id"], "manager_session_id": "receiver"}
+            "handoff", {"workspace_id": released["workspace_id"], "manager_session_id": "receiver"}
         )
         inline = await call(
             "start_bot",

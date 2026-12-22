@@ -233,7 +233,7 @@ pub fn delete(root: &Path, id: &str) -> Value {
     if state.pending {
         return result(id, "pending_review", "有待审回答，请先由主管处理");
     }
-    // One transaction, so the workspace's handover never outlives its last conversation.
+    // One transaction, so the workspace's handoff never outlives its last conversation.
     let deleted = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .and_then(|transaction| {
@@ -309,7 +309,7 @@ fn prune_workspace_links(connection: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Drop the handover of a workspace whose last conversation is gone, so its bosses are free
+/// Drop the handoff of a workspace whose last conversation is gone, so its bosses are free
 /// again (ADR-0033). Other workspaces a boss opened by handing over never had a conversation
 /// to lose, so they stay while the App shows them.
 fn forget_emptied(connection: &Connection, emptied: Option<&str>) -> rusqlite::Result<()> {
@@ -328,7 +328,7 @@ fn forget_emptied(connection: &Connection, emptied: Option<&str>) -> rusqlite::R
     prune_workspace_links(connection)
 }
 
-/// Delete a workspace that has no conversation, which only exists as its handover row.
+/// Delete a workspace that has no conversation, which only exists as its handoff row.
 pub fn forget(root: &Path, group: &str) -> Value {
     let mut connection = match crate::db::write(root) {
         Ok(Some(connection)) => connection,
@@ -388,7 +388,7 @@ pub fn forget_before(root: &Path, group: &str, cutoff: i64) -> Value {
         if !exists {
             return Ok("missing");
         }
-        if !retention::handover_before(&transaction, Some(group), cutoff, true)? {
+        if !retention::handoff_before(&transaction, Some(group), cutoff, true)? {
             return Ok("changed");
         }
         transaction
@@ -421,7 +421,7 @@ pub fn forget_before(root: &Path, group: &str, cutoff: i64) -> Value {
 
 /// Mark a workspace as waiting for another boss (ADR-0033). Its boss keeps it until a new chat
 /// takes it over, so this needs no conversation lock.
-pub fn handover(root: &Path, group: &str) -> Value {
+pub fn handoff(root: &Path, group: &str) -> Value {
     let connection = match crate::db::write(root) {
         Ok(Some(connection)) => connection,
         Ok(None) => return result(group, "missing", "工作区已不存在"),
@@ -461,8 +461,8 @@ pub fn handover(root: &Path, group: &str) -> Value {
     }
 }
 
-/// Cancel a pending handover for a workspace with conversations, keeping any handover notes.
-pub fn cancel_handover(root: &Path, group: &str) -> Value {
+/// Cancel a pending handoff for a workspace with conversations, keeping any handoff notes.
+pub fn cancel_handoff(root: &Path, group: &str) -> Value {
     let mut connection = match crate::db::write(root) {
         Ok(Some(connection)) => connection,
         Ok(None) => return result(group, "not_pending", "已被接手或已取消，刷新后再看"),
@@ -569,7 +569,7 @@ pub fn cleanup(root: &Path, ids: &[String], cutoff: i64) -> Vec<Value> {
             return Ok(None);
         }
         let group = conversation_group(&transaction, anchor).map_err(|e| e.to_string())?;
-        if !retention::handover_before(&transaction, group.as_deref(), cutoff, false)? {
+        if !retention::handoff_before(&transaction, group.as_deref(), cutoff, false)? {
             return Ok(None);
         }
         for id in &expected {

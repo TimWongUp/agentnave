@@ -109,7 +109,7 @@ def isolated_item_payload(item: IsolatedListItem) -> IsolatedDirItemPayload:
     return payload
 
 
-async def attach_handover_isolated_dirs(
+async def attach_handoff_isolated_dirs(
     result: dict[str, Any],
     conversations: Conversations,
     workspace_id: str,
@@ -226,7 +226,7 @@ async def isolated_dirs(
 
 __all__ = [
     "IsolationInput",
-    "attach_handover_isolated_dirs",
+    "attach_handoff_isolated_dirs",
     "attach_unreleased_count",
     "isolated_dirs",
     "isolated_item_payload",

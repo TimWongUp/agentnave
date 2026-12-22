@@ -59,7 +59,7 @@ fn list_keeps_pending_workspaces_beyond_the_other_workspace_limit() {
     let mut groups: Vec<_> = (0..202)
         .map(|i| super::Group::new(format!("workspace-{i}")))
         .collect();
-    groups[201].handover.pending = true;
+    groups[201].handoff.pending = true;
     let response = super::list_response(groups, &[], &[], &Default::default());
     let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
     let listed = body["groups"].as_array().unwrap();
@@ -67,7 +67,7 @@ fn list_keeps_pending_workspaces_beyond_the_other_workspace_limit() {
     assert!(
         listed
             .iter()
-            .any(|g| g["group"] == "workspace-201" && g["handover"] == "pending")
+            .any(|g| g["group"] == "workspace-201" && g["handoff"] == "pending")
     );
     assert!(!listed.iter().any(|g| g["group"] == "workspace-200"));
 }
@@ -175,11 +175,11 @@ fn a_workspace_begins_where_its_earliest_surviving_dispatch_worked() {
 }
 
 #[test]
-fn a_handed_over_workspace_without_sessions_uses_the_handover_directory() {
-    let mut handovers = std::collections::HashMap::new();
-    handovers.insert(
+fn a_handed_over_workspace_without_sessions_uses_the_handoff_directory() {
+    let mut handoffs = std::collections::HashMap::new();
+    handoffs.insert(
         "s-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
-        super::Handover {
+        super::Handoff {
             title: Some("发版".to_owned()),
             cwd: Some("/work/handed".to_owned()),
             ..Default::default()
@@ -189,7 +189,7 @@ fn a_handed_over_workspace_without_sessions_uses_the_handover_directory() {
         "s-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
         "/work/ignored-boss".to_owned(),
     )]);
-    let cwds = super::origin_cwds(&[], &handovers, &boss_cwds);
+    let cwds = super::origin_cwds(&[], &handoffs, &boss_cwds);
     assert_eq!(cwds["s-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"], "/work/handed");
 }
 
@@ -554,9 +554,9 @@ fn chat_list_includes_earliest_created_and_falls_back_to_updated() {
     fallback.item.manager_session = Some("s-cccccccccccccccccccccccccccccccc".to_owned());
     fallback.item.updated = "2026-11-11T05:00:00Z".to_owned();
 
-    let handovers = std::collections::HashMap::from([(
+    let handoffs = std::collections::HashMap::from([(
         "s-dddddddddddddddddddddddddddddddd".to_owned(),
-        super::Handover {
+        super::Handoff {
             title: Some("交接".to_owned()),
             released: Some("2026-11-11T06:00:00Z".to_owned()),
             ..Default::default()
@@ -581,7 +581,7 @@ fn chat_list_includes_earliest_created_and_falls_back_to_updated() {
         vec![early_task, show, fallback],
         true,
         8,
-        &handovers,
+        &handoffs,
         &Default::default(),
         &places,
     );

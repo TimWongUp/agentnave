@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::HashSet;
 
-pub(super) fn handover_before(
+pub(super) fn handoff_before(
     connection: &Connection,
     workspace: Option<&str>,
     cutoff: i64,
@@ -60,7 +60,7 @@ pub(super) fn handover_before(
 
 fn eligible(connection: &Connection, ids: &[String], cutoff: i64) -> Result<bool, String> {
     let group = conversation_group(connection, &ids[0]).map_err(|e| e.to_string())?;
-    if !handover_before(connection, group.as_deref(), cutoff, false)? {
+    if !handoff_before(connection, group.as_deref(), cutoff, false)? {
         return Ok(false);
     }
     for id in ids {
@@ -130,7 +130,7 @@ fn claimed_empty_count(connection: &Connection, cutoff: i64) -> Result<usize, St
         .map_err(|e| e.to_string())?;
     let mut count = 0;
     for id in ids {
-        if crate::data_files::valid_id(&id) && handover_before(connection, Some(&id), cutoff, true)?
+        if crate::data_files::valid_id(&id) && handoff_before(connection, Some(&id), cutoff, true)?
         {
             count += 1;
         }
@@ -275,7 +275,7 @@ pub(super) fn workspace_states(connection: &Connection) -> Vec<Value> {
         {
             raw_times.extend(found);
         }
-        let handover_ms = if raw_times.is_empty() {
+        let handoff_ms = if raw_times.is_empty() {
             None
         } else {
             let mut latest = i64::MIN;
@@ -293,7 +293,7 @@ pub(super) fn workspace_states(connection: &Connection) -> Vec<Value> {
             "title": title,
             "pending": pending,
             "empty_claimed": !has_conv && !pending && title.is_some() && claimed,
-            "handover_ms": handover_ms,
+            "handoff_ms": handoff_ms,
         }));
     }
     out

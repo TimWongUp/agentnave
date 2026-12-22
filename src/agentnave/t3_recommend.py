@@ -71,7 +71,7 @@ MAX_T3_TASKS = 8
 
 T3_CHILD_IDENTITY_SUFFIX = (
     TASK_SEPARATOR + "T3 Code worker\n"
-    "Stay within the brief. No delegation, meetings, handover or shared memory writes. Stop and report to the parent "
+    "Stay within the brief. No delegation, meetings, handoff or shared memory writes. Stop and report to the parent "
     "only for decisions, missing authority or unapproved hard-to-undo actions."
 )
 T3_CHILD_ZH = (
@@ -85,7 +85,7 @@ T3_SUB_BOSS_SUFFIX = (
     "allowed or use recommend_seat for workers, fresh read-only reviewers (delegate_task) or "
     "local specialists (start_bot). Arrange required independent review, rework, recheck and verify. "
     "Return artifacts and review record. Escalate disputes, blockers and permission needs. No sub_boss, image, "
-    "remote, meetings, handover, scoring, access escalation or shared memory writes. Settle all "
+    "remote, meetings, handoff, scoring, access escalation or shared memory writes. Settle all "
     "specialists via wait/answer_prompt/cancel before ending your turn."
 )
 T3_SUB_BOSS_ZH = (
@@ -102,14 +102,14 @@ T3_REMOTE_PEER_BOSS_SUFFIX = (
     "access limit, you may use local T3 seats, local specialists, review slots, and authorized "
     "meetings on this machine. Work only on this machine; if another machine is needed, report "
     "back to the caller instead of dispatching cross-machine. Do not write shared user memory "
-    "or call handover, and do not assume authority to merge, release, push, or send externally "
+    "or call handoff, and do not assume authority to merge, release, push, or send externally "
     "unless explicitly authorized in the brief."
 )
 T3_REMOTE_PEER_BOSS_ZH = (
     TASK_SEPARATOR
     + "T3 跨机主管\n你是目标机负责本任务的主管。在交办范围与读写上限内，可使用本机工位、专业员工、评审槽位及授权内会议。"
     "只做目标机本地工作，如需另一台机器配合请回报发起方，不要反向跨机派发。"
-    "禁止擅自写用户共享记忆，禁止调用 handover；除非简报明确授权，不自动获得合并、发版、推送或对外发送授权。"
+    "禁止擅自写用户共享记忆，禁止调用 handoff；除非简报明确授权，不自动获得合并、发版、推送或对外发送授权。"
 )
 
 T3_STAGED_NOTE = (

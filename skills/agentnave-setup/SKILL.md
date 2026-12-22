@@ -248,7 +248,7 @@ fi
 echo "旧版 Skill 备份: $BAK"
 ```
 
-`agentnave-handover` 供桌面 App 交接工作区用，无头 Linux 上通常不需要安装。
+`agentnave-handoff` 供桌面 App 交接工作区用，无头 Linux 上通常不需要安装。
 
 ## 写后校验与总结
 

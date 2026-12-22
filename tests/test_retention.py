@@ -332,7 +332,7 @@ def test_orphan_sweep_rechecks_database_after_acquiring_lock(
     assert "racing" in remaining(tmp_path)
 
 
-def test_empty_pending_handovers_expire_at_ninety_days_even_without_history_retention(
+def test_empty_pending_handoffs_expire_at_ninety_days_even_without_history_retention(
     tmp_path: Path,
 ) -> None:
     fixture(tmp_path, "saved", group="nonempty")
@@ -347,7 +347,7 @@ def test_empty_pending_handovers_expire_at_ninety_days_even_without_history_rete
             ("nonempty", _OLD),
             ("bad-time", "yesterday"),
         ]:
-            db.release(id_, id_, "codex", None, "handover", released, "title", str(tmp_path))
+            db.release(id_, id_, "codex", None, "handoff", released, "title", str(tmp_path))
         db.claim("claimed", "next-boss", "codex", None)
         with sqlite3.connect(tmp_path / "agentnave.db") as connection:
             connection.executemany(
@@ -437,7 +437,7 @@ async def test_worker_does_not_block_loop_and_shutdown_joins_inflight_pass(
         await worker.close()
 
 
-@pytest.mark.parametrize("change", ["activity", "sibling", "handover"])
+@pytest.mark.parametrize("change", ["activity", "sibling", "handoff"])
 def test_cleanup_rereads_after_taking_conversation_locks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -451,7 +451,7 @@ def test_cleanup_rereads_after_taking_conversation_locks(
         if path.name == "old.lock":
             if change == "sibling":
                 fixture(tmp_path, "new-sibling")
-            elif change == "handover":
+            elif change == "handoff":
                 db = Database(tmp_path)
                 try:
                     db.release(
@@ -648,18 +648,18 @@ def test_v1_migration_rereads_identity_under_locks(
         database.close()
 
 
-def test_pending_and_claimed_handover_retention_clock(tmp_path: Path) -> None:
+def test_pending_and_claimed_handoff_retention_clock(tmp_path: Path) -> None:
     settings(tmp_path)
     fixture(tmp_path, "old")
     db = Database(tmp_path)
     try:
         # Old conversation + old release, still protected while pending (up to 90d if boss-only).
         db.release(
-            _WORKSPACE, _WORKSPACE, "codex", None, "new handover note", "2026-09-01T00:00:00Z"
+            _WORKSPACE, _WORKSPACE, "codex", None, "new handoff note", "2026-09-01T00:00:00Z"
         )
         assert cleanup(tmp_path, now=_NOW) == 0
         waiting = db.workspace(_WORKSPACE)
-        assert waiting is not None and waiting.pending and waiting.note == "new handover note"
+        assert waiting is not None and waiting.pending and waiting.note == "new handoff note"
 
         empty_pending = "s-" + "b" * 32
         db.release(

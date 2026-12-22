@@ -763,7 +763,7 @@ fn only_boss_row(root: &Path) {
 }
 
 #[test]
-fn workspace_with_only_a_boss_shows_its_title_and_handover_note() {
+fn workspace_with_only_a_boss_shows_its_title_and_handoff_note() {
     let dir = tempfile::tempdir().unwrap();
     only_boss_row(dir.path());
     let reader = Reader::new(dir.path().to_path_buf());
@@ -773,12 +773,12 @@ fn workspace_with_only_a_boss_shows_its_title_and_handover_note() {
     assert_eq!(group["group"], MANAGER);
     assert_eq!(group["title"], "发版");
     assert_eq!(group["project"], "agentnave");
-    assert_eq!(group["handover"], "pending");
+    assert_eq!(group["handoff"], "pending");
     assert_eq!(group["conversations"], 0);
 
     let chat = state(&reader, &format!("/app/chats/{MANAGER}"));
     let message = chat["messages"].as_array().unwrap().last().unwrap();
-    assert_eq!(message["kind"], "handover");
+    assert_eq!(message["kind"], "handoff");
     assert_eq!(message["detail"], "下一步");
 
     let stage = state(&reader, "/app/stage");
@@ -786,11 +786,11 @@ fn workspace_with_only_a_boss_shows_its_title_and_handover_note() {
 }
 
 #[test]
-fn workspace_handover_is_read_into_chat_and_refreshes_without_new_tasks() {
+fn workspace_handoff_is_read_into_chat_and_refreshes_without_new_tasks() {
     let dir = tempfile::tempdir().unwrap();
     save(
         dir.path(),
-        &task_snapshot("handover-task", "succeeded", "2026-01-01T00:00:00Z"),
+        &task_snapshot("handoff-task", "succeeded", "2026-01-01T00:00:00Z"),
     );
     let connection = crate::db::write(dir.path()).unwrap().unwrap();
     connection.execute(
@@ -808,7 +808,7 @@ fn workspace_handover_is_read_into_chat_and_refreshes_without_new_tasks() {
     );
     let waiting = state(&reader, &path);
     let message = waiting["messages"].as_array().unwrap().last().unwrap();
-    assert_eq!(message["kind"], "handover");
+    assert_eq!(message["kind"], "handoff");
     assert_eq!(message["text"], "Claude 交出工作区，等待接手");
     assert_eq!(message["detail"], "<script>untrusted</script>\n下一步");
     assert_eq!(message["time"], "2026-01-02T00:00:00Z");
@@ -849,7 +849,7 @@ fn workspace_handover_is_read_into_chat_and_refreshes_without_new_tasks() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|m| m["kind"] != "handover")
+            .all(|m| m["kind"] != "handoff")
     );
     connection
         .execute(
@@ -862,12 +862,12 @@ fn workspace_handover_is_read_into_chat_and_refreshes_without_new_tasks() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|m| m["kind"] != "handover")
+            .all(|m| m["kind"] != "handoff")
     );
 }
 
 #[test]
-fn handover_links_show_claimed_then_bidirectional_links_then_cleaned() {
+fn handoff_links_show_claimed_then_bidirectional_links_then_cleaned() {
     let dir = tempfile::tempdir().unwrap();
     let target = "s-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let mut source_snap = task_snapshot("src-task", "succeeded", "2026-01-01T00:00:00Z");
@@ -900,10 +900,10 @@ fn handover_links_show_claimed_then_bidirectional_links_then_cleaned() {
     let list_before = state(&reader, "/app/chats");
     assert_eq!(list_before["groups"].as_array().unwrap().len(), 1);
     let source_claimed = state(&reader, &format!("/app/chats/{MANAGER}"));
-    assert_eq!(source_claimed["handover"], Value::Null);
+    assert_eq!(source_claimed["handoff"], Value::Null);
     assert_eq!(source_claimed["took_over"], Value::Null);
     assert_eq!(
-        source_claimed["handover_to"],
+        source_claimed["handoff_to"],
         json!([{"status": "claimed", "host": "codex", "label": "Codex", "claimed_at": "2026-01-02T01:00:00Z"}])
     );
     let last_msg = source_claimed["messages"]
@@ -911,7 +911,7 @@ fn handover_links_show_claimed_then_bidirectional_links_then_cleaned() {
         .unwrap()
         .last()
         .unwrap();
-    assert_eq!(last_msg["kind"], "handover");
+    assert_eq!(last_msg["kind"], "handoff");
     assert_eq!(last_msg["text"], "Claude 交出工作区，已由 Codex 接手");
     assert_eq!(last_msg["detail"], "handoff details");
     assert!(
@@ -919,7 +919,7 @@ fn handover_links_show_claimed_then_bidirectional_links_then_cleaned() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|m| m["kind"] != "handover")
+            .all(|m| m["kind"] != "handoff")
     );
 
     // Once target dispatches, both offices carry mutual links.
@@ -942,13 +942,13 @@ fn handover_links_show_claimed_then_bidirectional_links_then_cleaned() {
         .unwrap();
     let source_linked = state(&reader, &format!("/app/chats/{MANAGER}"));
     assert_eq!(
-        source_linked["handover_to"],
+        source_linked["handoff_to"],
         json!([{"status": "linked", "group": target, "host": "codex", "label": "Codex", "title": "接手继续", "claimed_at": "2026-01-02T01:00:00Z"}])
     );
     let target_linked = state(&reader, &format!("/app/chats/{target}"));
-    assert_eq!(target_linked["handover"], Value::Null);
+    assert_eq!(target_linked["handoff"], Value::Null);
     assert_eq!(
-        target_linked["handover_from"],
+        target_linked["handoff_from"],
         json!([{"status": "linked", "group": MANAGER, "host": "claude", "label": "Claude", "title": "来源任务", "claimed_at": "2026-01-02T01:00:00Z"}])
     );
 
@@ -960,13 +960,13 @@ fn handover_links_show_claimed_then_bidirectional_links_then_cleaned() {
     );
     let target_cleaned = state(&reader, &format!("/app/chats/{target}"));
     assert_eq!(
-        target_cleaned["handover_from"],
+        target_cleaned["handoff_from"],
         json!([{"status": "cleaned", "claimed_at": "2026-01-02T01:00:00Z"}])
     );
 }
 
 #[test]
-fn repeated_handovers_emit_separate_cards_with_unique_ids_latest_note_and_matching_host_names() {
+fn repeated_handoffs_emit_separate_cards_with_unique_ids_latest_note_and_matching_host_names() {
     let dir = tempfile::tempdir().unwrap();
     let first_target = "s-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let second_target = "s-cccccccccccccccccccccccccccccccc";
@@ -1003,17 +1003,17 @@ fn repeated_handovers_emit_separate_cards_with_unique_ids_latest_note_and_matchi
         .as_array()
         .unwrap()
         .iter()
-        .filter(|m| m["kind"] == "handover")
+        .filter(|m| m["kind"] == "handoff")
         .collect();
     assert_eq!(cards.len(), 2);
     assert_eq!(
         cards[0]["id"],
-        format!("{MANAGER}:handover:claim:{first_target}")
+        format!("{MANAGER}:handoff:claim:{first_target}")
     );
     assert_eq!(cards[0]["time"], "2026-01-02T01:00:00Z");
     assert_eq!(cards[0]["text"], "Claude 交出工作区，已由 Codex 接手");
     assert_eq!(cards[0]["detail"], Value::Null);
-    assert_eq!(cards[1]["id"], format!("{MANAGER}:handover:pending"));
+    assert_eq!(cards[1]["id"], format!("{MANAGER}:handoff:pending"));
     assert_eq!(cards[1]["time"], "2026-01-03T00:00:00Z");
     assert_eq!(cards[1]["text"], "Claude 交出工作区，等待接手");
     assert_eq!(cards[1]["detail"], "second note");
@@ -1033,28 +1033,28 @@ fn repeated_handovers_emit_separate_cards_with_unique_ids_latest_note_and_matchi
         )
         .unwrap();
     let after_second = state(&reader, &format!("/app/chats/{MANAGER}"));
-    assert_eq!(after_second["handover_to"][1]["label"], "Claude");
+    assert_eq!(after_second["handoff_to"][1]["label"], "Claude");
     let cards: Vec<_> = after_second["messages"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|m| m["kind"] == "handover")
+        .filter(|m| m["kind"] == "handoff")
         .collect();
     assert_eq!(cards.len(), 2);
     assert_eq!(
         cards[0]["id"],
-        format!("{MANAGER}:handover:claim:{first_target}")
+        format!("{MANAGER}:handoff:claim:{first_target}")
     );
     assert_eq!(cards[0]["detail"], Value::Null);
     assert_eq!(
         cards[1]["id"],
-        format!("{MANAGER}:handover:claim:{second_target}")
+        format!("{MANAGER}:handoff:claim:{second_target}")
     );
     assert_eq!(cards[1]["time"], "2026-01-04T00:00:00Z");
     assert_eq!(cards[1]["text"], "Claude 交出工作区，已由 Claude 接手");
     assert_eq!(cards[1]["detail"], "second note");
 
-    // Source transcript resolving to Claude Desktop updates office header, mutual link, and handover cards together.
+    // Source transcript resolving to Claude Desktop updates office header, mutual link, and handoff cards together.
     let desktop_file = dir.path().join("claude-desktop.jsonl");
     fs::write(
         &desktop_file,
@@ -1087,12 +1087,12 @@ fn repeated_handovers_emit_separate_cards_with_unique_ids_latest_note_and_matchi
     let target_office = state(&reader, &format!("/app/chats/{second_target}"));
     assert_eq!(source_desktop["label"], "Claude 桌面");
     assert_eq!(target_office["label"], "Claude");
-    assert_eq!(target_office["handover_from"][0]["label"], "Claude 桌面");
+    assert_eq!(target_office["handoff_from"][0]["label"], "Claude 桌面");
     let desktop_cards: Vec<_> = source_desktop["messages"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|m| m["kind"] == "handover")
+        .filter(|m| m["kind"] == "handoff")
         .collect();
     assert_eq!(
         desktop_cards[0]["text"],
@@ -1143,13 +1143,13 @@ fn boss_identity_survives_the_chat_message_window_without_retaining_prompt_bodie
             .as_array()
             .unwrap()
             .iter()
-            .all(|m| m["speaker"]["provider"] != "claude" && m["kind"] != "handover")
+            .all(|m| m["speaker"]["provider"] != "claude" && m["kind"] != "handoff")
     );
     let identities = chat["boss_messages"].as_array().unwrap();
     assert_eq!(identities.len(), 3);
     assert!(identities.iter().all(|m| m.get("text").is_none()));
     assert_eq!(identities[0]["speaker"]["model"], "claude-opus-5-5");
-    assert_eq!(identities[1]["kind"], "handover");
+    assert_eq!(identities[1]["kind"], "handoff");
     assert_eq!(identities[2]["speaker"]["model"], "gpt-6.1-sol");
 }
 
