@@ -2360,12 +2360,18 @@ fn copied_shared_entry_follows_the_renamed_handoff_skill() {
         .find(|line| line.starts_with("- 派活前"))
         .unwrap();
     assert!(current.contains("`agentnave-handoff`"));
-    let old = current.replace("agentnave-handoff", "agentnave-handover");
     let own = "- 我自己写的：交接用 `agentnave-handover`。";
-    assert_eq!(
-        roles::migrate_legacy(&format!("{own}\n{old}\n")),
-        format!("{own}\n{current}\n")
-    );
+    // A Codex rules file carries its lookup clause inside the same line.
+    for codex_reader in [false, true] {
+        let old = apply_reader_clauses(
+            current.replace("agentnave-handoff", "agentnave-handover"),
+            codex_reader,
+        );
+        assert_eq!(
+            roles::migrate_legacy(&format!("{own}\n{old}\n")),
+            format!("{own}\n{current}\n")
+        );
+    }
 }
 
 #[test]

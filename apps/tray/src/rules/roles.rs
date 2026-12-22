@@ -29,6 +29,8 @@ const LEGACY_SHARED_ENTRY_PRE_ROUTER: &str =
     "- 派活前必须按当前宿主的规则选位。入口仍不可用时报告。";
 /// The shared entry line before the handover Skill became agentnave-handoff.
 const LEGACY_SHARED_ENTRY_HANDOVER: &str = "- 派活前必须按当前宿主的规则选位。入口仍不可用时报告。复杂编排按需加载 `agentnave-manager`，交接用 `agentnave-handover`，批量打分用 `agentnave-score`。";
+/// The same line as Codex read it, with its lookup clause inserted.
+const LEGACY_SHARED_ENTRY_HANDOVER_CODEX: &str = "- 派活前必须按当前宿主的规则选位。Codex 按确切工具名查派发入口，不整组列出。入口仍不可用时报告。复杂编排按需加载 `agentnave-manager`，交接用 `agentnave-handover`，批量打分用 `agentnave-score`。";
 const LEGACY_SHARED_INTRO_PRE_LEAF: &str = "- 仅供直接与用户对话的主会话。子代理和会议席位只做自己的任务，不再派发或开会。冲突时以本文件其他规则为准。";
 const LEGACY_WHO_DOES_IT_PRE_ROUTER: &str = "- 谁来做：看上下文在谁手里，不看任务大小。独立且不卡下一步的优先派出。boss 已读过或一两个文件就能读懂、且卡住下一步或只剩这一块的自己做，刚收敛的讨论也由 boss 定稿。只有子代理读过就续接，要读很多文件就先派调查，其余派出。长时间构建、全量测试、界面实测、批量机械修改这类输出大的工作派出，定向验收除外。并发写入按「并行写入」一条。";
 const LEGACY_BOSS_CORE_PRE_ROUTER: &str = "- 谁来做（主干保守）：核心设计和主干代码 boss 自己写，不看任务大小。只读调查与调研、不碰主干的独立改动、专业员工与生图的活派出；只有子代理读过就续接，要读很多文件就先派调查。长时间构建、全量测试、界面实测、批量机械修改这类输出大的工作派出，定向验收除外。并发写入按「并行写入」一条。";
@@ -284,7 +286,6 @@ fn migrate_current_generation(mut text: String) -> String {
         .expect("t3 meeting instruction");
     let pairs = [
         (LEGACY_SHARED_ENTRY_TOOL_SEARCH, shared_entry),
-        (LEGACY_SHARED_ENTRY_CODEX_INLINE, shared_entry),
         (LEGACY_SHARED_INTRO_PRE_LEAF, shared_intro),
         (LEGACY_SHARED_INTRO_BASE, intro_line.as_str()),
         (LEGACY_SHARED_INTRO, intro_line.as_str()),
@@ -500,7 +501,10 @@ pub(super) fn migrate_legacy(text: &str) -> String {
             "- 开会仍用 AgentNave，员工同走它。不主动调 `t3_worktree_handoff`。",
             section_line("t3_tail", "- 开会仍用 AgentNave"),
         ),
+        // Later lines start with this one, so only the whole line counts.
+        (LEGACY_SHARED_ENTRY_CODEX_INLINE, shared_entry),
         (LEGACY_SHARED_ENTRY_HANDOVER, shared_entry),
+        (LEGACY_SHARED_ENTRY_HANDOVER_CODEX, shared_entry),
     ];
     let entry_lines = [shared_entry, t3_entry];
     let mut seen = [false; 2];
