@@ -79,6 +79,8 @@ test("a team stands in one frame at its lead's place and ordinary desks stay as 
   assert.equal(pod.querySelector(".pod-tally").textContent, "1 进行中1 完成");
   assert.equal(o.state.deskRecs.get("lead").say.textContent, "等 1 位");
   assert.equal(o.state.deskRecs.get("lead").lead.hidden, false);
+  assert.equal(o.state.deskRecs.get("lead").lead.textContent, "组长");
+  assert.match(pod.querySelector(".pod-toggle").getAttribute("aria-label"), /组长 @lead · 2 位员工/);
   assert.equal(o.state.deskRecs.get("w1").lead.hidden, true);
   assert.match(o.desk("w1").getAttribute("aria-label"), /由 @lead 派出/);
   assert.doesNotMatch(o.desk("old").getAttribute("aria-label"), /派出/);

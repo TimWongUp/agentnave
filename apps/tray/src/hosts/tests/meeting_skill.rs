@@ -107,6 +107,39 @@ fn switches_main_skill_and_removes_both_on_disconnect() {
 }
 
 #[test]
+fn disconnected_row_cannot_switch_a_shared_meeting_directory_to_manager_and_fleet() {
+    let (temp, mut hosts) = fixture();
+    let shared = temp.path().canonicalize().unwrap().join("buddy");
+    for key in ["CODEBUDDY_CONFIG_DIR", "WORKBUDDY_CONFIG_DIR"] {
+        hosts
+            .context
+            .env
+            .insert(key.into(), shared.display().to_string());
+    }
+    let connected = host(&hosts, "codebuddy");
+    let other = host(&hosts, "workbuddy");
+    assert_eq!(connected.skill, other.skill);
+    executable_file(
+        &hosts.context.search[0].join(connected.binary),
+        "#!/bin/sh\nexit 99\n",
+    );
+    crate::members::save_orchestration(
+        &hosts.context.data,
+        &json!({"version":1,"preset":"meetings","effective_apps":{"codebuddy":"meetings"}}),
+    )
+    .unwrap();
+    hosts.action("connect", &json!({"id":"codebuddy"})).unwrap();
+    assert!(!hosts.has_managed_entry(&other).unwrap());
+    let fleet = other.optional(skill::FLEET.0).unwrap();
+    let own = fleet.join("SKILL.md");
+    save(&own, "user-owned");
+    hosts.ensure_skill(&other, false).unwrap();
+    assert_eq!(fs::read_to_string(own).unwrap(), "user-owned");
+    assert!(other.optional("agentnave-meeting").unwrap().is_dir());
+    assert!(!other.skill.unwrap().exists());
+}
+
+#[test]
 fn shared_directory_prefers_manager_for_a_connected_non_meeting_row() {
     let (temp, mut hosts) = fixture();
     let shared = temp.path().canonicalize().unwrap().join("buddy");

@@ -129,6 +129,10 @@ impl Hosts {
         let Some(path) = &host.skill else {
             return Ok(false);
         };
+        // A detected but disconnected host must not change another host's shared Skill set.
+        if !install_missing && self.shares_managed_skills(host) {
+            return Ok(false);
+        }
         let meeting_path = host.optional("agentnave-meeting").unwrap();
         let manager_app = skill::state(path, &self.context.home, skill::MANAGER)["state"] == "app";
         let meeting_app =
@@ -252,6 +256,14 @@ impl Hosts {
         }
         failures
     }
+    fn shares_managed_skills(&self, host: &Host) -> bool {
+        self.registry().iter().any(|other| {
+            other.id != host.id
+                && other.skill == host.skill
+                && self.has_managed_entry(other).unwrap_or(false)
+        })
+    }
+
     /// Shared directories take manager if any connected row using them is not meetings-only.
     /// None when the orchestration file cannot be read, so nothing is switched on a guess.
     pub(super) fn main_skill_is_meeting(&self, host: &Host) -> Option<bool> {
@@ -528,12 +540,7 @@ impl Hosts {
                 removed.push(path.display().to_string());
             }
         }
-        let shared = self.registry().iter().any(|other| {
-            other.id != host.id
-                && other.skill == host.skill
-                && self.has_managed_entry(other).unwrap_or(false)
-        });
-        if !shared {
+        if !self.shares_managed_skills(host) {
             if let Some(path) = &host.skill {
                 self.remove_skill(path, id, skill::MANAGER)?;
             }
@@ -543,8 +550,6 @@ impl Hosts {
             if let Some(path) = host.optional("agentnave-meeting") {
                 self.remove_skill(&path, id, skill::MEETING)?;
             }
-        }
-        if !shared {
             for (name, embedded) in skill::REQUIRED {
                 if let Some(path) = host.optional(name) {
                     self.remove_skill(&path, id, embedded)?;

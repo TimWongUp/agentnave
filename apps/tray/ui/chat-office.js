@@ -477,7 +477,7 @@ function createDesk(d) {
     cliText: h("span"),
     role: h("div.role"),
     effort: h("span.tag.tag-effort", { hidden: true, title: L("努力程度", "Effort level") }),
-    lead: h("span.tag.tag-role", { hidden: true }, L("带队", "Lead")),
+    lead: h("span.tag.tag-role", { hidden: true }, L("组长", "Team lead")),
     specialist: h("span.tag.tag-specialist", { hidden: true }, L("专业员工", "Specialist")),
     access: h("span.tag.tag-access", {
       hidden: true,

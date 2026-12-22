@@ -171,8 +171,8 @@ CLI's directory first, then the inherited `PATH`, then those directories. Deskto
 different environment from your terminal; set an explicit `PATH` in the server's host configuration
 if a CLI or its runtime lives elsewhere, or on Windows.
 AgentNave does not install providers or change their login. The App can maintain an AgentNave
-rules block in host configuration. Antigravity employees use native ACP with agy 1.5.1 or later.
-Full access is the default. Select Auto in Employees to let agy review operations and relay
+rules block in host configuration. Antigravity workers use native ACP with agy 1.5.1 or later.
+Full access is the default. Select Auto in Apps to let agy review operations and relay
 remaining permission requests to the supervisor. Both tiers relay native questions. AgentNave uses
 the CLI's existing login and queries quota with `agy -p /usage` when an error omits the reset time.
 
@@ -498,7 +498,8 @@ scopes, its source/release, and all of
 
 If installing manually, set `AGENTNAVE_SKILLS_DIR` to the absolute Skill directory supported by
 that host and desired scope. The installed `agentnave` wheel already bundles `skills/agentnave-manager`,
-`skills/agentnave-meeting`, `skills/agentnave-handover`, `skills/agentnave-review` and `skills/agentnave-setup`, so you can locate the bundled source directly from the runtime's
+`skills/agentnave-meeting`, `skills/agentnave-handover`, `skills/agentnave-review` and `skills/agentnave-setup`.
+Releases with Fleet mode support also bundle `skills/agentnave-fleet`. You can locate the bundled source directly from the runtime's
 Python environment (or fall back to a shallow checkout of the selected release tag):
 
 ```bash
@@ -596,7 +597,8 @@ After registration or upgrade:
    `read_conversation` are visible (11 total).
    Confirm the host discovers the selected `agentnave-manager` or `agentnave-meeting` and
    `agentnave-handover` in the intended scope and can read the selected Skill's nine CLI reference
-   files. Check for older or mutually exclusive user/project copies that could shadow it. For hosts without Skill support, record the installation as MCP-only.
+   files. With `agentnave-manager`, also verify `agentnave-fleet` when bundled.
+   Check for older or mutually exclusive user/project copies that could shadow it. For hosts without Skill support, record the installation as MCP-only.
 3. Call `list_members(provider=...)` only for the selected CLI to confirm its permitted status and supported
    options. This read does not launch a CLI.
 4. A `start_agent` call selecting an excluded provider must return a Tool error without starting a CLI.
@@ -695,8 +697,9 @@ uv tool install --force --python 3.12 \
 
 Then update the Skill from that same tag through its installer or deployment manager. For a manual
 copy, stage the new Skill outside the discovered directory, preserve user-authored additions, and
-replace only the selected `agentnave-manager` or `agentnave-meeting` and `agentnave-handover` trees, including `references/`; do not merge new files
-over old files and leave stale references behind. A managed symlink is updated through its source
+replace the selected main Skill (`agentnave-manager` or `agentnave-meeting`) and `agentnave-handover`, including their `references/` directories.
+Update `agentnave-fleet` alongside `agentnave-manager` when bundled. Back up and move the shortcut out of discovery when switching to meetings only or rolling back to a release without it.
+Replace each tree in full to avoid leaving stale references behind. A managed symlink is updated through its source
 registration, without deleting the source directory, then repeat step 5. Agents read the updated
 Skill from disk on use, so a Skill update needs no restart. The launcher relays switch to a
 reinstalled runtime on their own when idle; reconnect MCP only when the tool interface changed.
