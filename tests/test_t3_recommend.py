@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
@@ -66,6 +67,84 @@ def _t3_doc() -> T3SeatsFile:
             ],
         }
     )
+
+
+@pytest.mark.asyncio
+async def test_t3_auto_leader_uses_highest_available_and_respects_named_seat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "seats.json").write_text('{"version":1,"picker":"decision"}')
+    doc = _t3_doc()
+    doc.seats.append(doc.seats[0].model_copy(update={"id": "w-medium", "difficulty": "medium"}))
+    task = T3RecommendTask(task="lead", access="write", swarm_role="sub_boss")
+    monkeypatch.setattr(
+        decision_engine,
+        "client_for_config",
+        Mock(side_effect=AssertionError("unexpected decision")),
+    )
+
+    def probe(instance: str, model: str) -> InstanceAvailability:
+        if instance == "i-2":
+            return InstanceAvailability(available=False, reason="quota exhausted", by="quota")
+        return InstanceAvailability(available=True)
+
+    payload = await recommend_t3_seats([task], doc, probe_instance=probe)
+    [result] = payload.get("results", [])
+    assert result.get("seat") == "worker-medium"
+    assert "medium" in result.get("note", "") and "hard" in result.get("note", "")
+    [pick] = [
+        json.loads(line)
+        for path in (tmp_path / "seat-picks").glob("*.jsonl")
+        for line in path.read_text().splitlines()
+    ]
+    assert pick["picked"] == "worker-medium" and pick["decider"] is None
+    assert {seat["id"] for seat in pick["seats"]} == {"worker-easy", "worker-medium", "worker-hard"}
+    payload = await recommend_t3_seats(
+        [task, task.model_copy(update={"seat": "worker-easy"})],
+        doc,
+        probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
+    )
+    auto, named = payload.get("results", [])
+    assert auto.get("seat") == "worker-hard"
+    assert named.get("seat") == "worker-easy" and "note" not in named
+
+
+@pytest.mark.asyncio
+async def test_t3_mixed_leader_direction_only_and_worker_grading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "seats.json").write_text('{"version":1,"picker":"decision"}')
+    doc = _t3_doc()
+    doc.seats.append(doc.seats[0].model_copy(update={"id": "art", "kind": "custom", "role": "art"}))
+
+    class Decider:
+        def evaluate(self, request: DecisionRequest) -> Answers:
+            assert set(request.questions) == {"role1", "role2", "difficulty2", "role3"}
+            assert isinstance(request.input, str) and "Judge difficulty" not in request.input
+            return {
+                "role1": ChoiceAnswer("general:worker"),
+                "role2": ChoiceAnswer("general:worker"),
+                "difficulty2": ScoreAnswer(0),
+                "role3": ChoiceAnswer("custom:art"),
+            }
+
+    monkeypatch.setattr(decision_engine, "client_for_config", Mock(return_value=Decider()))
+    payload = await recommend_t3_seats(
+        [
+            T3RecommendTask(task="lead", access="write", swarm_role="sub_boss"),
+            T3RecommendTask(task="edit", access="write"),
+            T3RecommendTask(task="art", access="read", may_implement=True, swarm_role="sub_boss"),
+        ],
+        doc,
+        probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
+    )
+    lead, worker, art = payload.get("results", [])
+    assert lead.get("seat") == "worker-hard"
+    assert worker.get("seat") == "worker-easy"
+    assert art.get("seat") == "art" and "easy" in art.get("note", "")
+    assert T3_STAGED_NOTE in art.get("note", "")
 
 
 class _LocalSystemOne:

@@ -80,9 +80,7 @@ async def recommend_or_raise(
     access: Literal["read", "write"],
     *,
     isolated: bool = False,
-    allow_bots: bool = True,
-    allow_native_subagent: bool = True,
-    allow_images: bool = True,
+    sub_boss: bool = False,
 ) -> Recommendation:
     """The recommendation for the running host; failures become coded tool errors."""
     try:
@@ -92,9 +90,7 @@ async def recommend_or_raise(
             runtime.HOST,
             runtime.task_excluded_providers(),
             isolated=isolated,
-            allow_bots=allow_bots,
-            allow_native_subagent=allow_native_subagent,
-            allow_images=allow_images,
+            sub_boss=sub_boss,
         )
     except RecommendationError as exc:
         raise ToolError(f"{exc.code}: {exc.message}") from None
@@ -250,7 +246,5 @@ async def choose_auto_seat(
         prompt,
         access,
         isolated=isolated,
-        allow_bots=not sub_boss,
-        allow_native_subagent=not sub_boss,
-        allow_images=not sub_boss,
+        sub_boss=sub_boss,
     )
