@@ -673,6 +673,7 @@ mod tests {
         for (method, path) in [
             ("POST", "/app/uninstall"),
             ("POST", "/app/members"),
+            ("POST", "/app/members/toggle"),
             ("POST", "/app/seats"),
             ("POST", "/app/decision-key"),
             ("POST", "/app/t3-seats"),

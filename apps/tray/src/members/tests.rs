@@ -378,6 +378,19 @@ fn corrupt_disabled_stash_is_preserved_and_backed_up_before_overwriting() {
         fs::read(root.join("members-disabled.corrupt.json")).unwrap(),
         broken_bytes
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(root.join("members-disabled.corrupt.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "corrupt stash backup must use private 0o600 permissions"
+        );
+    }
     assert_eq!(
         read_disabled(root)["codex"],
         json!({"task": edited["modes"]["task"]["codex"]})
@@ -392,10 +405,214 @@ fn corrupt_disabled_stash_is_preserved_and_backed_up_before_overwriting() {
         fs::read(root.join("members-disabled.corrupt.json")).unwrap(),
         broken_bytes
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(root.join("members-disabled.corrupt.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "corrupt stash backup must use private 0o600 permissions"
+        );
+    }
     assert_eq!(
         fs::read(root.join("members-disabled.corrupt.1.json")).unwrap(),
         broken_bytes_2
     );
+}
+
+#[test]
+fn review_4_save_and_confirm_host_serialize_on_controlled_interleaving() {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let original = document();
+    save(&root, &original).unwrap();
+
+    let mut disable_codex = original.clone();
+    disable_codex["modes"]["task"] = json!({});
+
+    let (tx_entered, rx_entered) = mpsc::channel();
+    let (tx_proceed, rx_proceed) = mpsc::channel();
+    let (tx_b_started, rx_b_started) = mpsc::channel();
+    let (tx_b_done, rx_b_done) = mpsc::channel();
+
+    let root_a = root.clone();
+    let handle_a = thread::spawn(move || {
+        save_with(
+            &root_a,
+            &disable_codex,
+            |r, doc| {
+                tx_entered.send(()).unwrap();
+                let _ = rx_proceed.recv_timeout(Duration::from_secs(2));
+                write_atomic(r, FILE, doc)
+            },
+            save_disabled,
+        )
+        .unwrap();
+    });
+
+    rx_entered.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    let root_b = root.clone();
+    let handle_b = thread::spawn(move || {
+        tx_b_started.send(()).unwrap();
+        confirm_host(&root_b, "claude", false).unwrap();
+        tx_b_done.send(()).unwrap();
+    });
+
+    rx_b_started.recv_timeout(Duration::from_secs(2)).unwrap();
+    // Wait briefly: on unlocked code Thread B races ahead and finishes here; on locked code it
+    // stays blocked on MEMBERS_LOCK until Thread A commits and releases the lock.
+    let _ = rx_b_done.recv_timeout(Duration::from_millis(80));
+    tx_proceed.send(()).unwrap();
+
+    handle_a.join().unwrap();
+    handle_b.join().unwrap();
+
+    let after = read(&root).unwrap().unwrap();
+    assert!(
+        after["modes"]["task"].get("claude").is_some(),
+        "newly connected claude must not be lost by interleaved save"
+    );
+    assert!(
+        after["modes"]["task"].get("codex").is_none(),
+        "disabled codex must stay disabled"
+    );
+    assert_eq!(
+        read_disabled(&root).get("codex"),
+        Some(&json!({"task": original["modes"]["task"]["codex"]})),
+        "codex disabled stash must remain intact"
+    );
+}
+
+#[test]
+fn review_5_read_errors_on_members_or_disabled_refuse_writes_without_data_loss() {
+    // 5a. Corrupt members.json must make save() fail instead of silently overwriting without stashing.
+    let dir1 = tempfile::tempdir().unwrap();
+    let root1 = dir1.path();
+    fs::write(root1.join(FILE), b"{corrupt").unwrap();
+    let mut disabled = document();
+    disabled["modes"]["task"] = json!({});
+    assert!(
+        save(root1, &disabled).is_err(),
+        "save() must refuse when existing members.json cannot be read/parsed"
+    );
+    assert_eq!(fs::read(root1.join(FILE)).unwrap(), b"{corrupt");
+
+    // 5b. IoError reading members-disabled.json (simulated cross-platform by a directory at that
+    // path) must fail both save() and confirm_host() without mutating members.json.
+    let dir2 = tempfile::tempdir().unwrap();
+    let root2 = dir2.path();
+    let original = document();
+    save(root2, &original).unwrap();
+    fs::create_dir(root2.join(DISABLED_FILE)).unwrap();
+
+    // confirm_host on an unconfirmed provider must fail instead of enabling with empty scenes.
+    assert!(
+        confirm_host(root2, "claude", false).is_err(),
+        "confirm_host must fail on members-disabled.json IoError"
+    );
+    assert_eq!(read(root2).unwrap().unwrap(), original);
+
+    // save() when only editing (no newly disabled provider) must also fail rather than ignoring IoError.
+    let mut edited = original.clone();
+    edited["clis"]["codex"]["models"]["gpt-6.1-sol"]["notes"] = json!("new note");
+    assert!(
+        save(root2, &edited).is_err(),
+        "save() must fail on members-disabled.json IoError even when no provider is newly disabled"
+    );
+    assert_eq!(read(root2).unwrap().unwrap(), original);
+}
+
+#[test]
+fn toggle_provider_route_stashes_and_restores_exact_scenes_and_validates_payload() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let reader = Reader::new(root.clone());
+
+    // Discussion-only codex with custom default & override.
+    let mut initial = document();
+    initial["modes"]["discussion"] = json!({
+        "codex": {
+            "models": ["gpt-6-luna"],
+            "default": "gpt-6-luna",
+            "overrides": {"gpt-6-luna": {"notes": "只开会"}}
+        }
+    });
+    initial["modes"]["task"] = json!({});
+    save(&root, &initial).unwrap();
+
+    // Method, action header, and payload validation.
+    assert_eq!(
+        reader
+            .request("GET", "/app/members/toggle", Some("1"), b"{}")
+            .status,
+        405
+    );
+    assert_eq!(
+        reader
+            .request(
+                "POST",
+                "/app/members/toggle",
+                None,
+                br#"{"provider":"codex","enabled":false}"#,
+            )
+            .status,
+        403
+    );
+    assert_eq!(
+        reader
+            .request(
+                "POST",
+                "/app/members/toggle",
+                Some("1"),
+                br#"{"provider":"unknown","enabled":false}"#,
+            )
+            .status,
+        400
+    );
+
+    // Toggle OFF via HTTP route -> stashes discussion-only config & returns updated doc + disabled_members.
+    let off = reader.request(
+        "POST",
+        "/app/members/toggle",
+        Some("1"),
+        br#"{"provider":"codex","enabled":false}"#,
+    );
+    assert_eq!(off.status, 200);
+    let off_json: Value = serde_json::from_slice(&off.body).unwrap();
+    assert_eq!(
+        off_json["document"]["modes"],
+        json!({"task": {}, "discussion": {}})
+    );
+    assert_eq!(
+        off_json["disabled_members"]["codex"]["discussion"]["default"],
+        "gpt-6-luna"
+    );
+
+    // Toggle ON via HTTP route -> restores ONLY discussion (task stays empty) and clears stash.
+    let on = reader.request(
+        "POST",
+        "/app/members/toggle",
+        Some("1"),
+        br#"{"provider":"codex","enabled":true}"#,
+    );
+    assert_eq!(on.status, 200);
+    let on_json: Value = serde_json::from_slice(&on.body).unwrap();
+    assert!(on_json["document"]["modes"]["task"].get("codex").is_none());
+    assert_eq!(
+        on_json["document"]["modes"]["discussion"]["codex"],
+        initial["modes"]["discussion"]["codex"]
+    );
+    assert_eq!(on_json["disabled_members"], json!({}));
+    assert!(!root.join(DISABLED_FILE).exists());
 }
 
 #[test]

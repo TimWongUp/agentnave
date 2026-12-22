@@ -19,12 +19,12 @@
    - 页面只留一个「刷新」按钮，同时刷新宿主接入检测与 CLI 模型列表；同时执行的任务上限、备份、未安装的应用与接入提示词等页面级项放到应用列表之后。
 3. **停用不丢设置（`members-disabled.json`）**：
    - 保持 `members.json` 现有严格 Schema 完全不变，避免新版托盘搭配旧版 Python 服务运行时因未知字段导致整个 `members.json` 拒读（沿用 `review.json`、`permissions.json` 的独立文件先例）。
-   - 在数据根新增托盘独占的 `members-disabled.json`（`{"version": 1, "providers": {<provider>: {"task"?: ModeCLI, "discussion"?: ModeCLI}}}`），只存当前在 `members.json` 两个场景都已关闭的 CLI 场景快照；共享模型池与模型参数仍留在 `members.json` 的 `clis` 中。写入采用三阶段顺序：先写入新增停用的暂存、再原子写入 `members.json`、最后清理已重新启用的暂存并在为空时删除文件；暂存文件损坏时不覆盖原文件，待需要写入新暂存前先另存为 `members-disabled.corrupt*.json` 备份，确保任一步失败都不丢设置且界面与磁盘状态一致。
+   - 在数据根新增托盘独占的 `members-disabled.json`（`{"version": 1, "providers": {<provider>: {"task"?: ModeCLI, "discussion"?: ModeCLI}}}`），只存当前在 `members.json` 两个场景都已关闭的 CLI 场景快照；共享模型池与模型参数仍留在 `members.json` 的 `clis` 中。总开关通过 `POST /app/members/toggle`（仅传 `provider` 与 `enabled`）交由 `members.rs` 统一完成暂存与恢复，前端不自维护暂存副本；`save`、`toggle_provider`、`confirm_host` 与启动迁移共用同一把 `MEMBERS_LOCK`（固定先于或晚于 `Reader.hosts` 的单向锁序：`Reader.hosts` → `MEMBERS_LOCK`，锁内不做 CLI 探测）。写入采用三阶段顺序：先写入新增停用的暂存、再原子写入 `members.json`、最后清理已重新启用的暂存并在为空时删除文件；读失败（`NotFound` 除外）一律报错不写盘；暂存文件损坏时不覆盖原文件，待需要写入新暂存前先以私有权限（Unix `0o600`）另存为 `members-disabled.corrupt*.json` 备份，确保任一步失败都不丢设置且界面与磁盘状态一致。
    - Python 服务不读取 `members-disabled.json`，关闭的 CLI 仍不在 `members.json` 的 `modes` 名单中，在服务侧继续不可派、不可当工位（保持 ADR-0053、ADR-0063 语义不变）。老用户升级不做任何改变可用范围的迁移；关闭开关不再弹「会清除」确认，且允许关闭最后一个可执行 CLI。
    - 断开接入不影响「可执行任务」开关；已有「未接入但可执行」的老用户状态保持不变并保留接入入口。
 4. **新手引导减为两步**：去掉独立的「谁来当员工」与总结步骤，保留第 1 步「你要用哪些应用？」（沿用默认勾选规则，能查到未登录时标「要登录」但不拦继续，主按钮一次完成安装本机服务、接入与开启可执行）和第 2 步「怎么协作？」（沿用选项与分工协作默认，仅有一个应用时提示再加一个即可分工，点「完成」直接保存并结束回到办公室）。本批碰到的界面统一使用「主助手」和「应用」。
 
 ## 取舍
 
-- 选择托盘独占的 `members-disabled.json` 而非向 `members.json` 新增 `disabled` 字段，换来新旧服务混跑零兼容风险与 Python 侧零改动；代价是数据根多了一个仅在存在已停用 CLI 时才出现的轻量辅助文件。若该文件损坏，托盘记录日志并按空暂存处理，写入新暂存前先另存备份，绝不阻断 `members.json` 的正常读写。
+- 选择托盘独占的 `members-disabled.json` 而非向 `members.json` 新增 `disabled` 字段，换来新旧服务混跑零兼容风险与 Python 侧零改动；代价是数据根多了一个仅在存在已停用 CLI 时才出现的轻量辅助文件。若该文件损坏，托盘记录日志并按空暂存处理，写入新暂存前先以私有权限另存备份，绝不阻断 `members.json` 的正常读写。若用户先停用某 CLI、退回旧版修改其设置后再升级，重新开启时可能恢复较早留在 `members-disabled.json` 中的暂存快照；该边界极少出现，不为此增加跨版本关联机制。
 - 合并后的列表改用展开行而非左右分栏，既让所有应用的状态、告警和「可执行任务」开关在一屏可扫，又在 390px 窄屏上天然无横向滚动。
