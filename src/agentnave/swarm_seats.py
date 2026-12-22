@@ -316,6 +316,19 @@ def _review_seat(spec: SwarmSpec, args: StartArguments) -> tuple[ReviewSeat, str
     return cfg.seat, cfg.inherited_from
 
 
+def _resumed_reviewer(
+    configured: ReviewSeat, resumed: TaskRecord
+) -> tuple[ReviewSeat, SeatFallback | None]:
+    """A recheck keeps its actual reviewer, including an ordered fallback on the same CLI."""
+    for index, choice in enumerate([configured, *configured.fallbacks]):
+        if choice.key() == (resumed.provider, resumed.account, resumed.model):
+            fallback = (
+                SeatFallback(position=index, skipped=[], note="Resumed reviewer") if index else None
+            )
+            return choice.alone(), fallback
+    raise ValueError("Resumed reviewer is no longer configured for this slot")
+
+
 def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch) -> Target:
     check_access(spec, req)
     selectors = sum(bool(x) for x in (req.seat, req.bot, req.session_id))
@@ -335,15 +348,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
     review = _review_seat(spec, args)
     configured, inherited_from = review or (None, None)
     if resumed and configured:
-        # A recheck keeps its actual reviewer, including an ordered fallback on the same CLI.
-        for index, choice in enumerate([configured, *configured.fallbacks]):
-            if choice.key() == (resumed.provider, resumed.account, resumed.model):
-                args.selected = choice.alone()
-                if index:
-                    fallback = SeatFallback(position=index, skipped=[], note="Resumed reviewer")
-                break
-        else:
-            raise ValueError("Resumed reviewer is no longer configured for this slot")
+        args.selected, fallback = _resumed_reviewer(configured, resumed)
     if not resumed:
         name = req.seat
         assert name
