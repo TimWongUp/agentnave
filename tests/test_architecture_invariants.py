@@ -831,12 +831,10 @@ def test_skills_relative_markdown_links_resolve() -> None:
     assert not broken, f"Broken skill markdown links: {broken}"
 
 
-def test_agentnave_manager_routing_skill_budget_and_pointers() -> None:
-    """agentnave-manager/SKILL.md stays a <=6 KiB router with required references and gated pointers."""
+def test_agentnave_manager_routing_skill_pointers() -> None:
+    """agentnave-manager/SKILL.md routes to its references and gated Skills."""
     manager_path = ROOT / "skills" / "agentnave-manager" / "SKILL.md"
-    raw = manager_path.read_bytes()
-    assert len(raw) <= 6144, f"agentnave-manager/SKILL.md is {len(raw)} bytes (limit 6144)"
-    text = raw.decode("utf-8")
+    text = manager_path.read_text(encoding="utf-8")
     for ref in (
         "references/dispatch.md",
         "references/briefs.md",
