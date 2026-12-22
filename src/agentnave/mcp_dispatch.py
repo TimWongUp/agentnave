@@ -190,11 +190,12 @@ async def start_agent(
         raise ToolError(str(exc)) from exc
     for task in tasks:
         if task.swarm_role == "sub_boss":
-            if (
-                runtime.current_t3_mode(runtime.HOST) != "none"
-                or runtime.orchestration_mode(runtime.HOST) == "meetings"
+            if runtime.current_t3_mode(runtime.HOST) != "none" or not orchestration_enabled(
+                runtime.HOST
             ):
-                raise ToolError("Swarm dispatch is unavailable in T3 or meetings-only mode")
+                raise ToolError(
+                    "sub_boss requires active non-T3 dispatch (unavailable when off or meetings-only)"
+                )
             if task.bot is not None or task.conversation_id is not None:
                 raise ToolError("sub_boss requires an ordinary task. Resume via session_id only.")
     dispatch = Dispatch(cwd, title, manager_model, manager_session_id)

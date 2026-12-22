@@ -3,7 +3,7 @@
 Separate from `seats.json` and `review.json`: T3 orchestration follows the host's
 orchestration preset (split/parallel, custom) for the bosses the App selected in
 `bosses`, and applies to T3 Code main and child connections alike for byte-identical MCP
-discovery (child threads remain hard-refused at tool-call entry), never affecting non-T3
+discovery (delegated calls have separate limits, ADR-0161), never affecting non-T3
 connections. A selected boss whose preset is off dispatches like split inside T3 only; meetings
 has no T3 mode.
 """
@@ -130,16 +130,19 @@ def _row_cli(key: str) -> str:
     return "claude" if cli == "claude-desktop" else cli
 
 
+def _orchestration_rows(roles: OrchestrationFile | None) -> dict[str, str]:
+    if roles is None:
+        return {}
+    if roles.effective_apps is not None:
+        return dict(roles.effective_apps)
+    return {**dict.fromkeys(T3_BOSS_IDS, roles.preset), **roles.apps}
+
+
 def _followed_clis(roles: OrchestrationFile | None) -> frozenset[str]:
     """The supported CLIs with any row not off, as the App derives them while `bosses` is unsaved."""
-    if roles is None:
-        return frozenset()
-    rows = (
-        roles.effective_apps
-        if roles.effective_apps is not None
-        else {**dict.fromkeys(T3_BOSS_IDS, roles.preset), **roles.apps}
+    return frozenset(
+        _row_cli(key) for key, mode in _orchestration_rows(roles).items() if mode != "off"
     )
-    return frozenset(_row_cli(key) for key, mode in rows.items() if mode != "off")
 
 
 def _orchestration_state(host: Host) -> tuple[str | None, frozenset[str]]:
@@ -197,8 +200,8 @@ def effective_t3_seats(host: Host) -> T3SeatsFile | None:
     """Return the active T3 catalog for a T3 connection (main or child) the App selected, else None.
 
     Both main and child threads resolve the same catalog so MCP discovery stays byte-identical
-    across shared host caches; child threads remain hard-refused at tool-call entry. Non-T3
-    connections, unselected bosses, and meetings/unreadable modes never touch t3-seats.json. A
+    across shared host caches. Child dispatch is checked separately at call time. Non-T3
+    connections and meetings/unreadable modes never touch t3-seats.json here. A
     broken file on a split/custom T3 connection raises T3SeatsFileError; for an off boss
     it reads as not selected.
     """
@@ -223,16 +226,60 @@ def effective_t3_seats(host: Host) -> T3SeatsFile | None:
     return document
 
 
-def t3_active_mode(host: Host) -> T3OrchestrationMode | None:
-    """Active T3 orchestration mode for this connection; broken files read as inactive here."""
-    try:
-        if effective_t3_seats(host) is None:
-            return None
-    except T3SeatsFileError:
+def _delegated_mode(document: T3SeatsFile) -> T3OrchestrationMode | None:
+    """Only a selected main CLI can enable delegated calls. Its exact identity isn't known."""
+    roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
+    followed = _followed_clis(roles)
+    rows = _orchestration_rows(roles)
+    modes: set[str] = set()
+    for boss in T3_BOSS_IDS:
+        if document.selects(boss, followed):
+            # A selected CLI without a local row is off outside T3 and split inside it.
+            modes.update({mode for key, mode in rows.items() if _row_cli(key) == boss} or {"off"})
+    modes.discard("meetings")
+    if not modes:
         return None
-    return t3_host_mode(host)
+    # The catalog is shared. Report custom only when all possible parents use it.
+    return "custom" if modes == {"custom"} else "split"
+
+
+type _T3State = tuple[T3SeatsFile | None, T3OrchestrationMode | None, T3SeatsFileError | None]
+
+
+def t3_state_for_host(host: Host) -> _T3State:
+    """Host-specific discovery stays identical for main and child threads."""
+    if current_t3_mode(host) not in ("main", "child"):
+        return None, None, None
+    mode = t3_host_mode(host)
+    if mode is None:
+        return None, None, None
+    try:
+        doc = effective_t3_seats(host)
+    except T3SeatsFileError as exc:
+        return None, mode, exc
+    return (doc, mode, None) if doc is not None else (None, None, None)
+
+
+def t3_call_state(host: Host) -> _T3State:
+    """Use the machine's enabled catalog for delegated calls across CLI boundaries."""
+    doc, mode, error = t3_state_for_host(host)
+    if doc is not None or error is not None or current_t3_mode(host) != "child":
+        return doc, mode, error
+    try:
+        doc = read_t3_seats()
+        if doc and doc.is_active() and (mode := _delegated_mode(doc)):
+            return doc, mode, None
+    except MemberFileError as exc:
+        return None, None, T3SeatsFileError(str(exc))
+    return None, None, None
+
+
+def t3_active_mode(host: Host) -> T3OrchestrationMode | None:
+    """Mode for MCP discovery. A broken catalog is inactive."""
+    doc, mode, _ = t3_state_for_host(host)
+    return mode if doc is not None else None
 
 
 def t3_orchestration_active(host: Host) -> bool:
     """Whether T3 orchestration is active on this connection; broken files read as inactive here."""
-    return t3_active_mode(host) is not None
+    return t3_call_state(host)[0] is not None

@@ -261,6 +261,50 @@ async def test_handover_waiting_list_and_claim_guardrails(
         assert "in_use=true" in claimed["next"]
 
 
+async def test_t3_child_can_call_selected_catalog_from_an_unselected_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_t3_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("pi", "env", "pi"))
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main")
+    t3.reset_t3_mode_cache()
+    async with Client(mcp) as client:
+        main_tools = (await client.list_tools(cache_mode="refresh")).tools
+        assert mcp_runtime.t3_active_mode() is None
+        assert (await client.call_tool("recommend_seat", {})).is_error
+        monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:pi")
+        t3.reset_t3_mode_cache()
+        assert (await client.list_tools(cache_mode="refresh")).tools == main_tools
+        assert mcp_runtime.t3_active_mode() is None
+        response = await client.call_tool("recommend_seat", {})
+        assert not response.is_error, response.content
+        assert "worker-easy" in _payload(response.structured_content)["seats"]
+        listed = await client.call_tool("list_members", {})
+        assert "task" in _payload(listed.structured_content)["restricted"]
+        for preset, allowed in (("meetings", False), ("off", True)):
+            (tmp_path / "orchestration.json").write_text(
+                json.dumps({"version": 1, "preset": preset})
+            )
+            result = await client.call_tool("recommend_seat", {})
+            assert result.is_error is not allowed
+        # A followed account can be the only active parent, even with the child CLI off.
+        followed = _t3_seats_doc().model_copy(update={"bosses": None})
+        (tmp_path / "t3-seats.json").write_text(followed.model_dump_json())
+        (tmp_path / "orchestration.json").write_text(
+            json.dumps({"version": 1, "effective_apps": {"codex@work": "custom", "pi": "off"}})
+        )
+        catalog = await client.call_tool("recommend_seat", {})
+        assert _payload(catalog.structured_content)["mode"] == "custom"
+        selected = await client.call_tool(
+            "recommend_seat",
+            {"tasks": [{"task": "review", "access": "read", "seat": "review-quick"}]},
+        )
+        assert _payload(selected.structured_content)["results"][0]["seat"] == "review-quick"
+        disabled = _t3_seats_doc().model_copy(update={"bosses": []})
+        (tmp_path / "t3-seats.json").write_text(disabled.model_dump_json())
+        assert (await client.call_tool("recommend_seat", {})).is_error
+
+
 async def test_t3_main_sub_boss_and_child_unified_recommend_seat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -385,7 +429,17 @@ async def test_t3_main_sub_boss_and_child_unified_recommend_seat(
         catalog = _payload((await client.call_tool("recommend_seat", {})).structured_content)
         assert "worker-easy" in catalog["seats"]
         assert "image-generator" not in catalog["seats"]
-        assert "review" not in catalog
+        assert set(catalog["review"]) == {"review-main", "review-quick", "review-verify"}
+        assert catalog["review"]["review-quick"]["inherited_from"] == "review-main"
+        review_task = {"task": "review", "access": "read", "seat": "review-main"}
+        for slot in catalog["review"]:
+            task = dict(review_task, seat=slot)
+            review = await client.call_tool("recommend_seat", {"tasks": [task]})
+            assert not review.is_error, review.content
+            picked = _payload(review.structured_content)["results"][0]
+            assert picked["candidates"][0]["target"]["model"] == "m-rev"
+            assert "No delegation" in picked["brief_suffix"]
+            assert t3_recommend.READ_ONLY_INSTRUCTIONS in picked["brief_suffix"]
         assert any(b["id"] == "analyst" for b in catalog["bots"])
 
         mixed = _payload(
@@ -416,7 +470,10 @@ async def test_t3_main_sub_boss_and_child_unified_recommend_seat(
                 },
                 "another sub_boss",
             ),
-            ({"task": "rev", "access": "read", "seat": "review-main"}, "review slots"),
+            ({"task": "rev", "access": "write", "seat": "review-main"}, "read-only"),
+            ({"task": "rev", "access": "read", "seat": "security-reviewer"}, "review-verify"),
+            (dict(review_task, may_implement=True), "may_implement"),
+            (dict(review_task, swarm_role="sub_boss"), "another sub_boss"),
             ({"task": "img", "access": "write", "seat": "image-generator"}, "image generation"),
             (
                 {"task": "rem", "access": "read", "seat": "explorer-easy", "remote": True},
@@ -426,7 +483,14 @@ async def test_t3_main_sub_boss_and_child_unified_recommend_seat(
             res = await client.call_tool("recommend_seat", {"tasks": [bad_item]})
             assert res.is_error and expected in str(res.content), (bad_item, res.content)
 
-        # Missing seat under picker=boss in a T3 child must not suggest review slots or image seats.
+        # Only an unstaged read may suggest review slots. Child calls never suggest images.
+        for staged in (False, True):
+            missing = await client.call_tool(
+                "recommend_seat",
+                {"tasks": [{"task": "missing", "access": "read", "may_implement": staged}]},
+            )
+            assert missing.is_error and "image-generator" not in str(missing.content)
+            assert ("review-main" in str(missing.content)) is not staged
         missing_seat = await client.call_tool(
             "recommend_seat",
             {"tasks": [{"task": "missing seat", "access": "write"}]},
@@ -508,6 +572,18 @@ async def test_t3_child_auto_specialists_switch_controls_auto_not_explicit_bot(
         )
         assert res_on["results"][0]["start_bot"] == {"bot": "analyst", "access": "read"}
         assert any("bot:analyst" in opts for opts in seen_options)
+        assert not any(key.startswith("review-") for opts in seen_options for key in opts)
+
+        # Even with a configured review slot as the only seat, auto cannot choose it.
+        doc = _t3_seats_doc().model_copy(update={"seats": []})
+        (tmp_path / "t3-seats.json").write_text(doc.model_dump_json())
+        (tmp_path / "orchestration.json").write_text(
+            json.dumps({"version": 1, "preset": "split", "auto_specialists": False})
+        )
+        automatic = await client.call_tool(
+            "recommend_seat", {"tasks": [{"task": "review", "access": "read"}]}
+        )
+        assert _payload(automatic.structured_content)["results"][0]["status"] == "unavailable"
 
 
 async def test_t3_child_start_bot_prompt_cancel_and_shutdown_cleanup(

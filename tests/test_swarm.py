@@ -99,6 +99,13 @@ if '<swarm_updates>' in task:
         assert reply.get('reply')=='blue',reply
         assert call('reply',invocation_id=handle,ask_id=event['ask_id'],message='blue')['ok']
         done("clarified")
+    if event.get('output')=='reviewed':
+        target=dict(session_id=event['session_id'],prompt='again')
+        refused=call('dispatch',access='write',**target)
+        assert 'read-only' in refused['error'],refused
+        resumed=call('dispatch',access='read',**target)
+        assert resumed['model']==event['model'],resumed
+        done('recheck')
     if event.get('output')=='first':
         dispatch('again',session_id=event['session_id'])
         done('rework')
@@ -110,14 +117,26 @@ if task in ('lead-only', 'lead-only named', 'lead-only art'):
 if task=="lead-auto":
     dispatch("leaf",seat="auto")
     done("delegated")
+if task.startswith('review-group '):
+    slot=task.split()[1]
+    seats=call('list-seats')
+    assert set(seats['review'])=={'review-main','review-quick','review-verify'},seats
+    assert all(s['access']=='read' for s in seats['review'].values())
+    refused=call('dispatch',seat=slot,prompt='write',access='write')
+    assert 'read-only' in refused['error'],refused
+    reply=call('dispatch',seat=slot,prompt='reviewed',access='read')
+    if not reply['ok']:
+        assert not seats['review'][slot]['available'],seats
+        done(reply['error'])
+    assert reply['seat']==slot and reply['access']=='read' and reply['model']=='opus',reply
+    done('sent')
 if task.startswith("boss-"):
     assert 'Sub-Boss' in note or '子 Boss' in note, note
     seats=call('list-seats')
     assert seats['ok'] and [s['seat'] for s in seats['seats']]==['worker-easy'],seats
-    for review in ('review-main','review-quick','review-verify','security-reviewer'):
-        refused=call('dispatch',seat=review,prompt='x',access='read')
-        assert 'ordinary seats' in refused['error'],refused
-    for field in ('cwd','account','provider_options','provider','forward','swarm_role','parent_invocation_id'):
+    refused=call('dispatch',seat='security-reviewer',prompt='x',access='read')
+    assert 'review-verify' in refused['error'],refused
+    for field in ('cwd','account','provider_options','provider','model','forward','swarm_role','parent_invocation_id'):
         assert not call('dispatch',seat='worker-easy',prompt='x',access='read',**{field:'x'})['ok']
     assert not call('dispatch',seat='worker-easy',prompt='x',access='write')['ok']
     assert not call('dispatch',seat='worker-easy',prompt=os.environ['AGENTNAVE_WORKER_AUTH'],access='read')['ok']
@@ -138,6 +157,8 @@ if task.startswith('foreign '):
     done('denied')
 assert not call('dispatch',seat='worker-easy',prompt='x',access='read')['ok']
 assert not call('list-seats')['ok']
+if task=='reviewed':
+    assert 'Read-only:' in note and 'No delegation' in note,note
 if task=='ask':
     reply=call('ask',question='which?')
     done(reply['reply'])
@@ -730,6 +751,71 @@ async def test_auto_decision_single_ordinary_seat(swarm: Path) -> None:
         )
         result = await _result(client, start["invocation_id"])
         assert result["swarm"]["children"][0]["seat"] == "worker-easy"
+
+
+@pytest.mark.parametrize("slot", ["review-main", "review-quick", "review-verify"])
+async def test_swarm_reviews_stay_read_only_on_resume(swarm: Path, slot: str) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    main = {
+        "provider": "claude",
+        "model": "unavailable",
+        "fallbacks": [{"provider": "claude", "model": "opus"}],
+    }
+    (root / "review-slots.json").write_text(
+        json.dumps({"version": 1, "local": {"review-main": main}})
+    )
+    provider_health.record(root, "claude", "auth", "unavailable")
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, f"review-group {slot}", access="write")
+        result = await _result(client, start["invocation_id"])
+        first, resumed = result["swarm"]["children"]
+        assert first["session_id"] == resumed["session_id"]
+        assert first["seat_fallback"]["position"] == 1
+        for child in (first, resumed):
+            assert child["access"] == "read" and child["seat"] == slot
+            assert child["model"] == "opus" and child["status"] == "succeeded"
+            assert child.get("inherited_from") == (None if slot == "review-main" else "review-main")
+        assert json.loads(result["output"])["events"][0]["output"] == "again"
+
+
+async def test_swarm_review_blocks_without_config_or_usable_slot(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    slots = root / "review-slots.json"
+    async with Client(mcp) as client:
+        slots.write_text(
+            '{"version":1,"local":{"review-quick":{"provider":"claude","model":"opus"}}}'
+        )
+        start = await _start(client, swarm, "review-group review-quick", access="write")
+        missing = await _result(client, start["invocation_id"])
+        assert "not_configured" in missing["output"] and "provider" not in missing["output"]
+        slots.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "local": {
+                        "review-main": {"provider": "claude", "model": "opus"},
+                        "review-verify": {"provider": "claude", "model": "blocked"},
+                    },
+                }
+            )
+        )
+        provider_health.record(root, "claude", "auth", "blocked")
+        start = await _start(client, swarm, "review-group review-verify", access="write")
+        blocked = await _result(client, start["invocation_id"])
+        assert "no fallback to review-main" in blocked["output"]
+        assert "claude/blocked" in blocked["output"]
+
+
+async def test_swarm_off_rejects_sub_boss_before_start(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    (root / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "off"}))
+    async with Client(mcp) as client:
+        task = _task(
+            "lead-only", seat=None, provider="claude", provider_options={"model": "sonnet"}
+        )
+        res = await client.call_tool("start_agent", {"tasks": [task], "cwd": str(swarm)})
+        assert res.is_error and "off" in str(res.content), res
+        assert not (await _call(client, "list_invocations"))["invocations"]
 
 
 async def test_review_slots_never_act_as_sub_boss(swarm: Path) -> None:

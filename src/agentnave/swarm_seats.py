@@ -1,4 +1,4 @@
-"""Resolve ordinary seats and leaf specialists for the controlled swarm channel."""
+"""Resolve ordinary seats, explicit read-only reviews and leaf specialists for the controlled swarm channel."""
 
 from __future__ import annotations
 
@@ -33,9 +33,13 @@ from agentnave.members import (
     role_seat,
 )
 from agentnave.models import ProviderOption
-from agentnave.orchestration_roles import IMAGE_KIND
-from agentnave.review_slots import resolve_review_slot_name
-from agentnave.seat_fallbacks import SeatFallback, select_with_group_fallback
+from agentnave.orchestration_roles import IMAGE_KIND, ReviewSeat
+from agentnave.review_slots import resolve_local_slots, resolve_review_slot_name
+from agentnave.seat_fallbacks import (
+    SeatFallback,
+    select_with_group_fallback,
+    unavailable_review_message,
+)
 from agentnave.seat_recommendation import (
     Recommendation,
     RecommendationError,
@@ -82,12 +86,15 @@ class Target:
     bot: BotConfig | None = None
     resolved_skills: tuple[ResolvedBotSkill, ...] = ()
     include_general: bool = False
+    inherited_from: str | None = None
 
 
 def list_seats(spec: SwarmSpec) -> dict[str, object]:
     members = list_members(
         spec.excluded_providers, spec.host, allow_native_subagent=False, queued=True
     )
+    main = members.review.get("review-main")
+    review_enabled = main is not None and main.configured
     catalog = members.orchestration
     seats: list[dict[str, object]] = [
         {
@@ -112,6 +119,16 @@ def list_seats(spec: SwarmSpec) -> dict[str, object]:
         "allowed_access": spec.allowed_access,
         "auto_specialists": auto_specialists_enabled(),
         "seats": seats,
+        "review": {
+            slot: {
+                "access": "read",
+                "available": review_enabled and status.available is None,
+                "inherited_from": status.inherited_from,
+                "reason": status.reason if review_enabled else _REVIEW_MISSING,
+            }
+            for slot, status in members.review.items()
+        },
+        "review_error": members.review_error,
         "bots": bots,
     }
 
@@ -273,6 +290,25 @@ def _resolve_bot_swarm_target(
     )
 
 
+_REVIEW_MISSING = "not_configured: review-main is missing. Report to the parent boss."
+
+
+def _review_seat(args: StartArguments) -> tuple[ReviewSeat, str | None] | None:
+    resolved = resolve_review_slot_name(args.seat)
+    if not resolved:
+        return None
+    slot, alias = resolved
+    if alias:
+        raise ValueError(f"Explicitly name the review slot {slot!r}")
+    if args.access != "read":
+        raise ValueError(f"Review slot {slot!r} is read-only")
+    slots = resolve_local_slots()
+    cfg = slots[slot]
+    if slots["review-main"].seat is None or cfg.seat is None:
+        raise ValueError(_REVIEW_MISSING)
+    return cfg.seat, cfg.inherited_from
+
+
 def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch) -> Target:
     check_access(spec, req)
     selectors = sum(bool(x) for x in (req.seat, req.bot, req.session_id))
@@ -289,12 +325,24 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
     if resumed:
         args.resumed_task = resumed
         args.inherit(resumed)
-    else:
+    review = _review_seat(args)
+    configured, inherited_from = review or (None, None)
+    if resumed and configured:
+        # A recheck keeps its actual reviewer, including an ordered fallback on the same CLI.
+        for index, choice in enumerate([configured, *configured.fallbacks]):
+            if choice.key() == (resumed.provider, resumed.account, resumed.model):
+                args.selected = choice.alone()
+                if index:
+                    fallback = SeatFallback(position=index, skipped=[], note="Resumed reviewer")
+                break
+        else:
+            raise ValueError("Resumed reviewer is no longer configured for this slot")
+    if not resumed:
         name = req.seat
         assert name
-        if is_image_seat(name) or resolve_review_slot_name(name):
-            raise ValueError("Swarm tasks require ordinary seats or specialists")
-        configured = role_seat(name, spec.host, required=True)
+        if is_image_seat(name):
+            raise ValueError("Swarm tasks cannot use image seats")
+        configured = configured or role_seat(name, spec.host, required=True)
         assert configured
         for queued in (False, True):
             args.selected, fallback = select_with_group_fallback(
@@ -310,6 +358,18 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
             if args.selected:
                 break
         if not args.selected:
+            if review and (
+                problem := unavailable_review_message(
+                    name,
+                    configured,
+                    spec.host,
+                    spec.excluded_providers,
+                    inherited_from=inherited_from,
+                    queued=True,
+                    allow_native_subagent=False,
+                )
+            ):
+                raise ValueError(problem)
             raise ValueError(f"No usable candidate for {name!r}")
     args.resolve_seat(spec.host, allow_native_subagent=False)
     assert args.provider and args.seat
@@ -331,4 +391,13 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
         [(args.provider, args.account, provider_health.model_option(options))],
         resume=resumed is not None,
     )
-    return Target(args.provider, args.account, options, args.seat, cwd, resumed, fallback)
+    return Target(
+        args.provider,
+        args.account,
+        options,
+        args.seat,
+        cwd,
+        resumed,
+        fallback,
+        inherited_from=inherited_from,
+    )

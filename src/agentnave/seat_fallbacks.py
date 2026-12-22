@@ -381,6 +381,8 @@ def unavailable_review_message(
     excluded: frozenset[str],
     *,
     inherited_from: str | None = None,
+    queued: bool = False,
+    allow_native_subagent: bool = True,
 ) -> str | None:
     """Return a diagnostic message when every candidate of a configured review slot is unusable."""
     from agentnave.account_limits import full_accounts
@@ -402,7 +404,7 @@ def unavailable_review_message(
     ]
     health = provider_health.active(data_root())
     choices = [c.alone() for c in [seat, *seat.fallbacks]]
-    full = full_accounts((c.provider, c.account) for c in choices)
+    full = {} if queued else full_accounts((c.provider, c.account) for c in choices)
     slot_status = statuses(
         {slot: seat},
         mode,
@@ -412,6 +414,7 @@ def unavailable_review_message(
         document,
         health,
         full=full,
+        allow_native_subagent=allow_native_subagent,
     )[slot]
     if slot_status.reason is None:
         return None
