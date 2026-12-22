@@ -8,7 +8,7 @@
 - 双入口和核心内存组固定旧进程条款由 [ADR-0016](0016-single-core-and-mcp-entrypoint.md) 取代；原地重装的空闲升级机制继续沿用。
 - 一键升级与只在用户点击后执行的范围由 [ADR-0014](0014-tray-members-and-one-click-update.md) 修订
 - 工作室看板随切换更换地址的条款由 [ADR-0045](0045-remove-browser-dashboard.md) 取代
-- App 安装新版本的生效时机由 [ADR-0047](0047-versioned-service-install.md) 修订：App 按版本安装后宿主重连才生效；热切换只适用原地重装。
+- App 安装新版本的生效时机由 [ADR-0047](0047-versioned-service-install.md) 修订：App 按版本安装后宿主重连才生效；热切换只适用原地重装。这一限制由 [ADR-0164](0164-relay-follows-active-version.md) 解除。
 
 ## 背景
 

@@ -1,6 +1,5 @@
 use super::*;
 mod history;
-#[cfg(unix)]
 mod launcher;
 pub(crate) use history::{has_tool_history, tool_change};
 
@@ -376,18 +375,23 @@ pub(crate) fn active_launcher(app_data: &Path) -> Option<PathBuf> {
             return Some(fixed);
         }
     }
+    // A copy that could not be brought up to date starts another version; point past it.
+    #[cfg(windows)]
+    {
+        let base = app_data.join("service");
+        if launcher::matches(&base, &bin) {
+            return Some(base.join("bin/agentnave-mcp.exe"));
+        }
+    }
     Some(bin)
 }
 
 /// Keep the fixed launcher on the active version: a missing script, a failed rollback or an
 /// older app that only rewrote the manifest all leave it behind. Unchanged bytes are not rewritten.
 pub(crate) fn ensure_active_launcher(app_data: &Path) -> Result<(), String> {
-    #[cfg(unix)]
     if let Some((_, bin)) = active_entry(app_data) {
         launcher::write(&app_data.join("service"), &bin)?;
     }
-    #[cfg(not(unix))]
-    let _ = app_data;
     Ok(())
 }
 
@@ -469,6 +473,10 @@ pub(super) fn activate_slot(app_data: &Path, version: &str, dirs: &ToolDirs) -> 
         &dirs.tools.join("agentnave"),
         switched_at,
     );
+    // POSIX already switched it with the manifest. Here an old copy still works, as its relay
+    // moves to the active version, and the next host refresh retries.
+    #[cfg(windows)]
+    let _ = ensure_active_launcher(app_data);
     Ok(())
 }
 

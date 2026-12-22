@@ -3,14 +3,15 @@ use super::*;
 #[test]
 fn existing_versioned_launchers_follow_active_manifest_across_host_formats() {
     let (_temp, mut hosts) = fixture();
+    let app = hosts.context.app.clone();
     let install = |version: &str| {
-        let root = hosts.context.app.join("service").join(version);
+        let root = app.join("service").join(version);
         let bin = root.join(if cfg!(windows) {
             "bin/agentnave-mcp.exe"
         } else {
             "bin/agentnave-mcp"
         });
-        save(&bin, "launcher");
+        save(&bin, &format!("launcher {version}"));
         save(
             &root
                 .join("tools/agentnave/Lib/site-packages")
@@ -34,11 +35,11 @@ fn existing_versioned_launchers_follow_active_manifest_across_host_formats() {
         &json!({"version":"0.58.0","bin":new}).to_string(),
     );
     hosts.refresh_probed();
-    let expected = if cfg!(unix) {
-        hosts.context.app.join("service/bin/agentnave-mcp")
+    let expected = hosts.context.app.join(if cfg!(windows) {
+        "service/bin/agentnave-mcp.exe"
     } else {
-        new.clone()
-    };
+        "service/bin/agentnave-mcp"
+    });
     assert!(old.is_file(), "old launcher stays valid during migration");
     for id in ["deepseek", "codex", "claude"] {
         let h = host(&hosts, id);
@@ -51,58 +52,33 @@ fn existing_versioned_launchers_follow_active_manifest_across_host_formats() {
         assert_eq!(entry["args"], json!([]));
         assert_eq!(entry["env"]["AGENTNAVE_HOST"], h.boss);
     }
-    #[cfg(unix)]
-    {
-        let configs: Vec<_> = ["deepseek", "codex", "claude"]
-            .into_iter()
-            .map(|id| {
-                (
-                    host(&hosts, id).config.clone(),
-                    fs::read(host(&hosts, id).config).unwrap(),
-                )
-            })
-            .collect();
-        let next = install_next(&hosts, "0.59.0");
-        crate::update::write_active_manifest(
-            &hosts.context.app.join("service"),
-            &json!({"version":"0.59.0","bin":next}),
-        )
-        .unwrap();
-        hosts.refresh_probed();
-        for (path, before) in configs {
-            assert_eq!(fs::read(path).unwrap(), before);
-        }
-        assert!(
-            fs::read_to_string(&expected)
-                .unwrap()
-                .contains("0.59.0/bin/agentnave-mcp")
-        );
-        // An older app that only rewrites the manifest must not leave the script behind.
-        save(
-            &hosts.context.app.join("service/active.json"),
-            &json!({"version":"0.58.0","bin":new}).to_string(),
-        );
-        hosts.refresh_probed();
-        assert!(
-            fs::read_to_string(&expected)
-                .unwrap()
-                .contains("0.58.0/bin/agentnave-mcp")
-        );
+    let configs: Vec<_> = ["deepseek", "codex", "claude"]
+        .into_iter()
+        .map(|id| {
+            (
+                host(&hosts, id).config.clone(),
+                fs::read(host(&hosts, id).config).unwrap(),
+            )
+        })
+        .collect();
+    let next = install("0.59.0");
+    crate::update::write_active_manifest(
+        &hosts.context.app.join("service"),
+        &json!({"version":"0.59.0","bin":next}),
+    )
+    .unwrap();
+    hosts.refresh_probed();
+    for (path, before) in configs {
+        assert_eq!(fs::read(path).unwrap(), before);
     }
-}
-
-#[cfg(unix)]
-fn install_next(hosts: &Hosts, version: &str) -> PathBuf {
-    let root = hosts.context.app.join("service").join(version);
-    let bin = root.join("bin/agentnave-mcp");
-    executable_file(&bin, "#!/bin/sh\nexit 99\n");
+    assert!(fs::read_to_string(&expected).unwrap().contains("0.59.0"));
+    // An older app that only rewrites the manifest must not leave the launcher behind.
     save(
-        &root
-            .join("tools/agentnave/Lib/site-packages")
-            .join(format!("agentnave-{version}.dist-info/entry_points.txt")),
-        "[console_scripts]\nagentnave-mcp = agentnave.relay:main\n",
+        &hosts.context.app.join("service/active.json"),
+        &json!({"version":"0.58.0","bin":new}).to_string(),
     );
-    bin
+    hosts.refresh_probed();
+    assert!(fs::read_to_string(&expected).unwrap().contains("0.58.0"));
 }
 
 #[cfg(unix)]

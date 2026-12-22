@@ -1,6 +1,40 @@
 use super::*;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 
+/// `ping` stands in for the launcher a host keeps running: it is copied, then replaced.
+#[cfg(windows)]
+#[test]
+fn a_running_launcher_is_replaced_and_its_old_copy_removed_later() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    let (old, new) = (system.join("PING.EXE"), system.join("whoami.exe"));
+    write(base, &old).unwrap();
+    assert!(matches(base, &old) && !matches(base, &new));
+    let fixed = base.join("bin/agentnave-mcp.exe");
+    let mut running = std::process::Command::new(&fixed)
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    write(base, &new).unwrap();
+    assert!(matches(base, &new));
+    assert!(
+        running.try_wait().unwrap().is_none(),
+        "the host's process keeps running"
+    );
+    running.kill().unwrap();
+    running.wait().unwrap();
+    // The next call sweeps what the running copy kept in place.
+    write(base, &new).unwrap();
+    assert_eq!(fs::read_dir(base.join("bin")).unwrap().count(), 1);
+    // A version without its launcher leaves the working one alone.
+    assert!(write(base, &base.join("missing.exe")).is_err());
+    assert!(matches(base, &new));
+}
+
+#[cfg(unix)]
 #[test]
 fn fixed_script_executes_versioned_target_and_preserves_arguments() {
     let temp = tempfile::tempdir().unwrap();
@@ -42,6 +76,7 @@ fn fixed_script_executes_versioned_target_and_preserves_arguments() {
     assert_eq!(fs::read_dir(fixed.parent().unwrap()).unwrap().count(), 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn failed_manifest_swap_restores_the_previous_fixed_script() {
     let temp = tempfile::tempdir().unwrap();

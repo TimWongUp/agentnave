@@ -12,7 +12,7 @@
 | 0006 | [核心收敛为子代理与协作轮次，节目、历史与看板拆为工作室包](0006-core-rounds-and-studio-split.md) | 部分取代 | 0009、0013、0016、0024、0025、0045、0136 |
 | 0007 | [`wait_any` 返回就绪子集并只消费回复中的阻塞](0007-wait-any-ready-subset.md) | 部分取代 | 0024、0039、0049、0057、0064、0066、0067、0104、0131、0142 |
 | 0008 | [托盘应用只读展示工作室数据，工作室写出视图快照与运行文件](0008-tray-app-reads-studio-snapshots.md) | 部分取代 | 0010、0012、0018、0026、0044、0045、0050、0060 |
-| 0010 | [入口经中继启动，升级后在空闲时自动换用新服务](0010-launcher-relay-swaps-upgraded-server.md) | 部分取代 | 0014、0016、0045、0047、0131 |
+| 0010 | [入口经中继启动，升级后在空闲时自动换用新服务](0010-launcher-relay-swaps-upgraded-server.md) | 部分取代 | 0014、0016、0045、0047、0131、0164 |
 | 0012 | [托盘在原生会话锁下清理记录](0012-tray-conversation-cleanup.md) | 部分取代 | 0013、0014、0024、0026、0045、0046、0088、0096、0098、0100、0106、0142、0143 |
 | 0013 | [App 组员默认值、模式强制与宿主归属](0013-members-defaults-and-host-identity.md) | 部分取代 | 0016、0017、0018、0020、0021、0024、0028、0032、0038、0090、0136 |
 | 0014 | [托盘维护组员配置、探测 CLI 模型，并一键全部更新](0014-tray-members-and-one-click-update.md) | 部分取代 | 0029、0034、0047、0050 |
@@ -22,7 +22,7 @@
 | 0018 | [主控工作区、工位与会议室](0018-office-workspace-desks-and-meeting-rooms.md) | 部分取代 | 0023、0024、0025、0038、0050 |
 | 0019 | [不提供运行中消息](0019-no-running-messages.md) | 部分取代 | 0024、0056、0057、0143 |
 | 0021 | [关闭自选时保留各 CLI 的默认模型](0021-keep-default-models-when-unrestricted.md) | 部分取代 | 0028、0035、0054 |
-| 0022 | [新会话自动消除宿主重新加载提醒](0022-auto-clear-host-reload.md) | 部分修订 | 0097、0118 |
+| 0022 | [新会话自动消除宿主重新加载提醒](0022-auto-clear-host-reload.md) | 部分修订 | 0097、0118、0164 |
 | 0024 | [工具收敛为 8 个，审核改为公开／不公开](0024-consolidated-tools-and-private-review.md) | 部分取代 | 0033、0037、0038、0045、0057、0081、0142、0143、0144、0149 |
 | 0025 | [工位即原生线程，并发上限决定显示上限](0025-session-desks-and-running-limit.md) | 部分取代 | 0038、0062、0109、0127、0139 |
 | 0026 | [会话存储改为 SQLite](0026-sqlite-conversation-store.md) | 部分取代 | 0033、0048、0060、0142 |
@@ -46,7 +46,7 @@
 | 0044 | [会议语音使用云端引擎并允许配置摘要接口](0044-meeting-voice-cloud-and-key-input.md) | 部分修订 | 0123 |
 | 0045 | [去掉浏览器看板](0045-remove-browser-dashboard.md) | 已接受 | 0046 |
 | 0046 | [历史自动清理由服务执行](0046-service-history-retention.md) | 部分修订 | 0099、0142、0143、0144、0149、0150 |
-| 0047 | [App 按版本安装服务并在启动时跟进](0047-versioned-service-install.md) | 部分取代 | 0061 |
+| 0047 | [App 按版本安装服务并在启动时跟进](0047-versioned-service-install.md) | 部分取代 | 0061、0164 |
 | 0048 | [SQLite schema 演进与迁移归属](0048-sqlite-schema-evolution.md) | 已接受 | 0142 |
 | 0049 | [服务主动终止任务的情形](0049-service-initiated-termination.md) | 已接受 | 0095、0116 |
 | 0050 | [1.0 兼容基线](0050-v1-compatibility-baseline.md) | 已接受 | — |
@@ -60,7 +60,7 @@
 | 0058 | [Claude 子代理统一用 Claude Code 自己存的登录](0058-claude-stored-login.md) | 已接受 | — |
 | 0059 | [Claude 的两个权限档位互为退路](0059-claude-tier-fallback.md) | 部分修订 | 0136 |
 | 0060 | [托盘识别无人持有的运行记录](0060-tray-detects-orphaned-running-work.md) | 已接受 | — |
-| 0061 | [宿主配置指向固定启动器，升级不再改写宿主配置](0061-fixed-service-launcher.md) | 已接受 | — |
+| 0061 | [宿主配置指向固定启动器，升级不再改写宿主配置](0061-fixed-service-launcher.md) | 部分修订 | 0164 |
 | 0062 | [服务统一生成成员称呼](0062-service-owned-member-names.md) | 部分修订 | 0108、0114 |
 | 0063 | [CLI 共用模型池，编排替代普通任务目录](0063-cli-model-pool-and-orchestration-precedence.md) | 已接受 | 0083 |
 | 0064 | [派发回执引导收取，可选派发后先等](0064-dispatch-receipts-steer-to-wait.md) | 部分修订 | 0104、0114、0131 |
@@ -155,6 +155,7 @@
 | 0161 | [T3 子 Boss 统一选位与专业员工叶子化，及路由 Skill 渐进披露](0161-t3-sub-boss-specialist-and-routing-skill.md) | 部分修订 | — |
 | 0162 | [专业员工 Skill 与本地 MCP 共享库](0162-specialist-skill-and-mcp-library.md) | 已接受 | 0163 |
 | 0163 | [Agent 按本机清单为专业员工挑选 CLI 已有的 Skill 与 MCP](0163-agents-pick-cli-skills-and-mcps-from-app-inventory.md) | 已接受 | — |
+| 0164 | [中继跟随 App 当前版本，宿主会话不重连也能换用新服务](0164-relay-follows-active-version.md) | 已接受 | — |
 
 ## 已取代或撤销
 

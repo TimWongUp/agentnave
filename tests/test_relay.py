@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import venv
 from collections.abc import Generator
 from pathlib import Path
 from typing import Any, cast
@@ -61,7 +62,8 @@ for line in sys.stdin:
     elif not ready:
         result = {"isError": True, "content": [{"type": "text", "text": "not initialized"}]}
     elif method == "tools/list":
-        result = {"tools":[{"name":"probe", "inputSchema":schema}] if schema is not None else []}
+        name = Path(sys.argv[1] + ".tool").read_text() if Path(sys.argv[1] + ".tool").exists() else "probe"
+        result = {"tools":[{"name":name, "inputSchema":schema}] if schema is not None else []}
     elif message["params"]["name"] == "list_invocations":
         busy = [{"status": "succeeded", "result_read": False}] if os.path.exists(sys.argv[1]) else []
         result = {"structuredContent": {"invocations": busy, "restart_safe": True, "bots_version": 3}}
@@ -415,21 +417,30 @@ def test_relay_observes_delivered_interfaces_across_updates_and_reconnects(
             '{"type":"object","properties":{"new":{"type":"string"}}}'
         )
         host.install("1.2")
-        changed = observed("1.2")
+        # Changed parameters are announced, but a host that keeps the old list needs no reload.
+        redefined = observed("1.2")
+        assert redefined["runtime_tools_hash"] == redefined["host_tools_hash"]
+        host.call("tools/list")
+        assert len(host.notifications) == 1
+
+        host.busy.with_suffix(".tool").write_text("renamed")
+        host.install("1.3")
+        changed = observed("1.3")
         assert changed["runtime_tools_hash"] != changed["host_tools_hash"]
         host.call("tools/list")
-        refreshed = observed("1.2")
+        refreshed = observed("1.3")
         deadline = time.monotonic() + 5
         while (
             refreshed["runtime_tools_hash"] != refreshed["host_tools_hash"]
             and time.monotonic() < deadline
         ):
             time.sleep(0.02)
-            refreshed = observed("1.2")
+            refreshed = observed("1.3")
         assert refreshed["runtime_tools_hash"] == refreshed["host_tools_hash"]
-        assert host.notifications == [
-            {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
-        ]
+        assert (
+            host.notifications
+            == [{"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}] * 2
+        )
     finally:
         host.writer.close()
         host.thread.join(10)
@@ -932,7 +943,7 @@ def test_relay_recovers_after_long_capped_backoff(
         elapsed += seconds
         return relay.stopped.is_set()
 
-    def swap() -> str:
+    def swap(_target: launcher.Install) -> str:
         attempts.append(elapsed)
         if len(attempts) > 1100:
             relay.stopped.set()
@@ -1217,3 +1228,130 @@ def test_relay_passes_wait_tasks_through_and_swaps_only_after_they_end(tmp_path:
         host.writer.close()
         host.thread.join(10)
     assert host.code == [0]
+
+
+def _slot(service: Path, version: str, *, broken: bool = False) -> Path:
+    """An App-installed version whose own interpreter runs the code under test."""
+    root = service / version
+    env = root / "tools" / "agentnave"
+    venv.create(env, with_pip=False, symlinks=os.name != "nt")
+    site = env / "Lib/site-packages" if os.name == "nt" else next(env.glob("lib/*/site-packages"))
+    dist = site / f"agentnave-{version}.dist-info"
+    dist.mkdir()
+    (dist / "RECORD").touch()
+    if not broken:
+        source = Path(launcher.__file__).parent.parent
+        paths = [str(source), *(p for p in sys.path if p.endswith("site-packages"))]
+        (site / "code.pth").write_text("\n".join(paths))
+    (service / ".leases").mkdir(exist_ok=True)
+    (service / ".leases" / f"{version}.lock").touch()
+    (root / "gc-v1").write_text("1")
+    return env
+
+
+def _activate(service: Path, version: str) -> None:
+    staging = service / "active.tmp"
+    staging.write_text(json.dumps({"version": version, "bin": "unused"}))
+    os.replace(staging, service / "active.json")
+
+
+def test_a_live_connection_moves_to_the_version_the_app_activates(tmp_path: Path) -> None:
+    service, data = tmp_path / "service", tmp_path / "data"
+    one = _slot(service, "1.0.0")
+    _slot(service, "1.1.0", broken=True)
+    _slot(service, "1.2.0")
+    _activate(service, "1.0.0")
+    python = one / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    relay = subprocess.Popen(
+        [
+            python,
+            "-c",
+            "from agentnave import relay; relay.serve.__kwdefaults__['interval'] = 0.1; relay.main()",
+        ],
+        env={**os.environ, "AGENTNAVE_HOST": "codex", "AGENTNAVE_DATA_DIR": str(data)},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    assert relay.stdin is not None and relay.stdout is not None
+    stdin, stdout = relay.stdin, relay.stdout
+    sequence = 0
+
+    def send(message: dict[str, Any]) -> None:
+        stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+        stdin.flush()
+
+    def call(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        nonlocal sequence
+        sequence += 1
+        send({"id": sequence, "method": method, "params": params})
+        while (reply := json.loads(stdout.readline())).get("id") != sequence:
+            pass
+        return reply["result"]
+
+    def receipt(**wanted: object) -> dict[str, Any]:
+        deadline = time.monotonic() + 30
+        seen: dict[str, Any] = {}
+        while time.monotonic() < deadline:
+            for path in data.glob("connections/*.json"):
+                with contextlib.suppress(OSError):
+                    seen = json.loads(path.read_bytes())
+                    if all(seen.get(key) == value for key, value in wanted.items()):
+                        return seen
+            time.sleep(0.05)
+        raise AssertionError(f"no receipt with {wanted}: {seen}")
+
+    def leased(version: str) -> bool:
+        """Whether a collector is kept off this version; probed from another process."""
+        probe = """
+import os, sys
+with open(sys.argv[1], "r+b") as lock:
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+"""
+        lock = service / ".leases" / f"{version}.lock"
+        done = subprocess.run([sys.executable, "-c", probe, lock], check=False, capture_output=True)
+        return done.returncode != 0
+
+    def servers() -> set[str]:
+        """The versions whose interpreters currently run a server."""
+        return {v for v in ("1.0.0", "1.1.0", "1.2.0") if leased(v)}
+
+    try:
+        call(
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            },
+        )
+        send({"method": "notifications/initialized"})
+        tools = call("tools/list", {})
+        assert receipt(follows_active=True).get("update_failed") is None
+        assert servers() == {"1.0.0"}
+
+        # A version that cannot start leaves the session on the old one and asks for the user.
+        _activate(service, "1.1.0")
+        receipt(update_failed=True)
+        assert call("tools/list", {}) == tools
+        assert servers() == {"1.0.0"}
+
+        # Once a working version is active the same connection moves over.
+        _activate(service, "1.2.0")
+        deadline = time.monotonic() + 30
+        while "1.2.0" not in servers() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        receipt(update_failed=None, runtime_tools_hash=receipt()["host_tools_hash"])
+        assert call("tools/list", {}) == tools
+        assert servers() == {"1.0.0", "1.2.0"}  # the relay itself still runs from the first
+        assert relay.poll() is None
+    finally:
+        stdin.close()
+        relay.wait(30)
+        stdout.close()
+    assert relay.returncode == 0
+    assert servers() == set()

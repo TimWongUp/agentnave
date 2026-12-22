@@ -991,6 +991,16 @@ fn connection_receipts_confirm_interfaces_and_fresh_sessions_without_hiding_stal
     receipt["runtime_version"] = json!("0.22.0+told");
     save(&dir.join("new.json"), &receipt.to_string());
     assert_eq!(hosts.state(&h)["reload"]["reason"], "stale");
+    // A relay that switches versions by itself only needs the user once that has failed.
+    receipt["follows_active"] = json!(true);
+    save(&dir.join("new.json"), &receipt.to_string());
+    assert_eq!(hosts.state(&h)["reload"]["state"], "current");
+    receipt["update_failed"] = json!(true);
+    save(&dir.join("new.json"), &receipt.to_string());
+    assert_eq!(hosts.state(&h)["reload"]["reason"], "stale");
+    let record = receipt.as_object_mut().unwrap();
+    record.remove("follows_active");
+    record.remove("update_failed");
     receipt["runtime_version"] = json!("0.22.0+tnew");
     save(&dir.join("new.json"), &receipt.to_string());
     assert_eq!(hosts.state(&h)["reload"]["state"], "current");

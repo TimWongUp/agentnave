@@ -1,8 +1,9 @@
 # ADR-0061：宿主配置指向固定启动器，升级不再改写宿主配置
 
-- 状态：已接受
+- 状态：部分修订
 - 日期：2026-11-06
 - 修订 [ADR-0047](0047-versioned-service-install.md)「生效时机」：macOS／Linux 上宿主配置的 `command` 不再随版本变化。
+- Windows 保留带版本号路径的做法由 [ADR-0164](0164-relay-follows-active-version.md) 修订。
 
 ADR-0047 让宿主配置直接指向 `service/<版本>/bin/agentnave-mcp`，每次升级都要改写所有宿主的 MCP 条目。WorkBuddy 按 `command`、参数、env 键名和 `cwd` 算信任哈希，条目一变就自动停用，用户每次升级都得到它的「MCP 服务管理」里重新点信任；其他宿主虽不校验，也因此每次升级都多一次配置变化。
 
