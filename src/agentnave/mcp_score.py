@@ -30,7 +30,7 @@ from agentnave.mcp_runtime import (
     _short_title,
 )
 from agentnave.members import data_root
-from agentnave.score_paths import ScorePathError, check_local_file
+from agentnave.score_paths import ScorePathError, check_local_file, read_items_file
 from agentnave.score_rules import (
     MAX_SCORE_ITEMS,
     MAX_TOP_N,
@@ -39,6 +39,7 @@ from agentnave.score_rules import (
     ScoreRuleInput,
     checks_document,
     normalize_items,
+    parse_items_jsonl,
     validate_checks_and_rules,
 )
 from agentnave.score_tasks import PreparedScoreItem
@@ -143,9 +144,16 @@ def _prepare_items(
     return prepared
 
 
+def _load_items_manifest(items_path: str, cwd: str | None) -> list[ScoreItemInput]:
+    """Read and strictly parse an items_path JSONL manifest on a worker thread."""
+    raw_items = read_items_file(items_path, cwd, data_dir=data_root())
+    return parse_items_jsonl(raw_items, caller_path=items_path)
+
+
 async def _execute_score(
     title: str,
-    items: list[ScoreItemInput],
+    items: list[ScoreItemInput] | None,
+    items_path: str | None,
     checks: dict[str, ScoreCheckInput],
     rules: dict[str, ScoreRuleInput] | None,
     top_n: int | None,
@@ -161,8 +169,25 @@ async def _execute_score(
         ensure_new_work_allowed(_conversations(ctx).root, action="发起批量打分")
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
+
+    if items is not None and items_path is not None:
+        raise ToolError("Pass either items or items_path, not both. Correct the request and retry.")
+    if items is None and items_path is None:
+        raise ToolError("Pass either items or items_path. Correct the request and retry.")
+
+    if items_path is not None:
+        try:
+            resolved_items = await asyncio.to_thread(_load_items_manifest, items_path, cwd)
+        except ScorePathError as exc:
+            raise ToolError(str(exc)) from None
+        except ValueError as exc:
+            raise ToolError(f"{exc}. Correct the request and retry.") from None
+    else:
+        assert items is not None
+        resolved_items = items
+
     try:
-        normalized = normalize_items(items)
+        normalized = normalize_items(resolved_items)
         questions, validated_rules, resolved_rank_by = validate_checks_and_rules(
             checks, rules, top_n=top_n, rank_by=rank_by
         )
@@ -244,20 +269,6 @@ async def score(
         ),
         AfterValidator(_score_title),
     ],
-    items: Annotated[
-        list[ScoreItemInput],
-        Field(
-            min_length=1,
-            max_length=MAX_SCORE_ITEMS,
-            description=(
-                "Objects to evaluate: {kind:'text', text:...} or {kind:'image'|'audio'|'video'|"
-                "'pdf', path:...} (optional id). Format is read from the file header and must "
-                "match kind; AgentNave's own data and system credential directories are refused. "
-                "audio/video/pdf need source gemini (Files API; up to 2 GiB, PDF 50 MiB). URLs "
-                "are not supported."
-            ),
-        ),
-    ],
     checks: Annotated[
         dict[str, ScoreCheckInput],
         Field(
@@ -271,6 +282,31 @@ async def score(
             ),
         ),
     ],
+    items: Annotated[
+        list[ScoreItemInput] | None,
+        Field(
+            min_length=1,
+            max_length=MAX_SCORE_ITEMS,
+            description=(
+                "Inline objects (mutually exclusive with items_path): {kind:'text', text:...} or "
+                "{kind:'image'|'audio'|'video'|'pdf', path:...} (optional id). Format is read from "
+                "the file header and must match kind; AgentNave's own data and system credential "
+                "directories are refused. audio/video/pdf need source gemini (Files API; up to "
+                "2 GiB, PDF 50 MiB). URLs are not supported."
+            ),
+        ),
+    ] = None,
+    items_path: Annotated[
+        str | None,
+        Field(
+            min_length=1,
+            description=(
+                "Local UTF-8 JSONL manifest path (up to 16 MiB, mutually exclusive with items), "
+                "one ScoreItemInput JSON object per non-empty line; prefer this for large text "
+                "batches. Relative paths resolve against cwd."
+            ),
+        ),
+    ] = None,
     rules: Annotated[
         dict[str, ScoreRuleInput] | None,
         Field(
@@ -324,11 +360,22 @@ async def score(
     """Evaluate a batch of text or local image, audio, video or PDF items with the decision
     engine and classify each as keep, drop, or review.
 
-    Small text-only batches (up to 5 items) wait briefly inline and return the finished summary;
-    larger or file batches return a score_id immediately. Collect finished stats, top_n, and
-    the JSONL results_path with wait(ids=[score_id]), or stop early with cancel(id=score_id).
-    Follow the agentnave-score Skill.
+    Pass either inline items or a local JSONL manifest via items_path. Small text-only batches
+    (up to 5 items) wait briefly inline and return the finished summary; larger or file batches
+    return a score_id immediately. Collect finished stats, top_n, and the JSONL results_path
+    with wait(ids=[score_id]), or stop early with cancel(id=score_id). Follow the
+    agentnave-score Skill.
     """
     return await _execute_score(
-        title, items, checks, rules, top_n, rank_by, source, cwd, manager_session_id, ctx
+        title,
+        items,
+        items_path,
+        checks,
+        rules,
+        top_n,
+        rank_by,
+        source,
+        cwd,
+        manager_session_id,
+        ctx,
     )

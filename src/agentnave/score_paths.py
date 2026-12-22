@@ -31,13 +31,23 @@ from agentnave.decision_model import ImageInput
 type FileIdentity = tuple[int, int]  # (st_dev, st_ino)
 type StatFn = Callable[[str], os.stat_result]
 type LocalFileKind = Literal["image", "audio", "video", "pdf"]
+type _CheckedKind = LocalFileKind | Literal["items"]
 
 _HEADER_BYTES = 64
-_LABELS: dict[LocalFileKind, str] = {
+MAX_ITEMS_FILE_BYTES = 16 * 1024 * 1024
+_LABELS: dict[_CheckedKind, str] = {
     "image": "Image",
     "audio": "Audio",
     "video": "Video",
     "pdf": "PDF",
+    "items": "Items",
+}
+_NOUNS: dict[_CheckedKind, str] = {
+    "image": "image",
+    "audio": "audio",
+    "video": "video",
+    "pdf": "PDF",
+    "items": "items",
 }
 _CHUNK_BYTES = 64 * 1024
 
@@ -345,14 +355,14 @@ def _resolve_verified_path(
     caller_path: str,
     workspace_dir: str | None,
     *,
-    kind: LocalFileKind,
+    kind: _CheckedKind,
     data_dir: Path,
     home_dir: Path | None,
     is_windows: bool | None,
     stat_fn: StatFn = os.stat,
 ) -> str:
     windows = os.name == "nt" if is_windows is None else is_windows
-    noun = _LABELS[kind] if kind == "pdf" else kind
+    noun = _NOUNS[kind]
     _check_path_syntax(caller_path, is_windows=windows, label=f"{noun} path {caller_path!r}")
     if os.path.isabs(caller_path):
         raw_abs = os.path.abspath(caller_path)
@@ -386,9 +396,9 @@ def _open_checked(
     checked_path: str,
     caller_path: str,
     *,
-    kind: LocalFileKind,
+    kind: _CheckedKind,
     max_bytes: int,
-    source_name: str,
+    source_name: str | None,
 ) -> tuple[int, os.stat_result]:
     """Open with O_NOFOLLOW; fstat a non-empty regular file within max_bytes; (fd, fstat)."""
     label = _LABELS[kind]
@@ -400,9 +410,10 @@ def _open_checked(
         if st.st_size <= 0:
             raise ScorePathError(f"{label} file is empty: {caller_path!r}.")
         if st.st_size > max_bytes:
+            suffix = f" for source {source_name!r}" if source_name is not None else ""
             raise ScorePathError(
-                f"{label} file {caller_path!r} exceeds the {_format_size_mb(max_bytes)} limit "
-                f"for source {source_name!r}."
+                f"{label} file {caller_path!r} exceeds the {_format_size_mb(max_bytes)} "
+                f"limit{suffix}."
             )
     except BaseException:
         os.close(fd)
@@ -509,6 +520,44 @@ def _reopen(
         source_name=source_name,
     )
     return fd, st, checked_path
+
+
+def read_items_file(
+    caller_path: str,
+    workspace_dir: str | None,
+    *,
+    data_dir: Path,
+    max_bytes: int = MAX_ITEMS_FILE_BYTES,
+    home_dir: Path | None = None,
+    is_windows: bool | None = None,
+    stat_fn: StatFn = os.stat,
+) -> bytes:
+    """Verify caller_path with the same path guardrails as media files and read bounded bytes."""
+    checked_path = _resolve_verified_path(
+        caller_path,
+        workspace_dir,
+        kind="items",
+        data_dir=data_dir,
+        home_dir=home_dir,
+        is_windows=is_windows,
+        stat_fn=stat_fn,
+    )
+    fd, _st = _open_checked(
+        checked_path, caller_path, kind="items", max_bytes=max_bytes, source_name=None
+    )
+    try:
+        data = _read_fd_bounded(fd, max_bytes + 1)
+    except OSError:
+        raise ScorePathError(f"Items file cannot be read: {caller_path!r}.") from None
+    finally:
+        os.close(fd)
+    if not data:
+        raise ScorePathError(f"Items file is empty: {caller_path!r}.")
+    if len(data) > max_bytes:
+        raise ScorePathError(
+            f"Items file {caller_path!r} exceeds the {_format_size_mb(max_bytes)} limit."
+        )
+    return data
 
 
 def read_checked_image(
