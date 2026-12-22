@@ -249,6 +249,156 @@ fn invalid_disabled_settings_never_block_members_and_retired_clis_are_ignored() 
 }
 
 #[test]
+fn save_writes_stash_before_members_and_prunes_reenabled_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut original = document();
+    original["modes"]["discussion"] = json!({"claude": {"models": []}});
+    save(root, &original).unwrap();
+
+    // Disable claude first so it sits in the stash.
+    let mut claude_off = original.clone();
+    claude_off["modes"]["discussion"] = json!({});
+    save(root, &claude_off).unwrap();
+    assert!(read_disabled(root).contains_key("claude"));
+
+    // Now simultaneously disable codex and re-enable claude, recording exact write sequence.
+    let mut swapped = claude_off.clone();
+    swapped["modes"]["task"] = json!({});
+    swapped["modes"]["discussion"] = json!({"claude": {"models": []}});
+    let events = std::cell::RefCell::new(Vec::<String>::new());
+    save_with(
+        root,
+        &swapped,
+        |r, doc| {
+            events.borrow_mut().push("members".into());
+            write_atomic(r, FILE, doc)
+        },
+        |r, providers| {
+            let mut keys: Vec<String> = providers.keys().cloned().collect();
+            keys.sort();
+            events
+                .borrow_mut()
+                .push(format!("disabled:{}", keys.join(",")));
+            save_disabled(r, providers)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        events.into_inner(),
+        vec!["disabled:claude,codex", "members", "disabled:codex"]
+    );
+    assert_eq!(read(root).unwrap().unwrap(), swapped);
+    assert_eq!(
+        read_disabled(root)["codex"],
+        json!({"task": original["modes"]["task"]["codex"]})
+    );
+    assert!(!read_disabled(root).contains_key("claude"));
+}
+
+#[test]
+fn save_failure_paths_never_lose_settings_or_desync_ui() {
+    // 1. Phase 1 stash write fails -> save returns Err and members.json stays untouched.
+    let dir1 = tempfile::tempdir().unwrap();
+    let root1 = dir1.path();
+    let original = document();
+    save(root1, &original).unwrap();
+    let mut disabled = original.clone();
+    disabled["modes"]["task"] = json!({});
+    let err = save_with(
+        root1,
+        &disabled,
+        |r, doc| write_atomic(r, FILE, doc),
+        |_, _| Err("disk full".into()),
+    )
+    .unwrap_err();
+    assert!(err.contains("disk full"));
+    assert_eq!(read(root1).unwrap().unwrap(), original);
+    assert!(!root1.join(DISABLED_FILE).exists());
+
+    // 2. Phase 2 members.json write fails -> save returns Err, original members.json stays
+    // intact, and Phase 1 stash is rolled back cleanly.
+    let dir2 = tempfile::tempdir().unwrap();
+    let root2 = dir2.path();
+    save(root2, &original).unwrap();
+    let err = save_with(
+        root2,
+        &disabled,
+        |_, _| Err("members write failed".into()),
+        save_disabled,
+    )
+    .unwrap_err();
+    assert!(err.contains("members write failed"));
+    assert_eq!(read(root2).unwrap().unwrap(), original);
+    assert!(!root2.join(DISABLED_FILE).exists());
+
+    // 3. Phase 3 prune fails after members.json committed -> save returns Ok (UI matches disk),
+    // state() hides the stale entry for the enabled provider, and the next save cleans it up.
+    let dir3 = tempfile::tempdir().unwrap();
+    let root3 = dir3.path();
+    save(root3, &original).unwrap();
+    save(root3, &disabled).unwrap();
+    assert!(read_disabled(root3).contains_key("codex"));
+    save_with(
+        root3,
+        &original,
+        |r, doc| write_atomic(r, FILE, doc),
+        |_, _| Err("prune failed".into()),
+    )
+    .unwrap();
+    assert_eq!(read(root3).unwrap().unwrap(), original);
+    assert_eq!(state(root3, false)["disabled_members"], json!({}));
+    save(root3, &original).unwrap();
+    assert!(!root3.join(DISABLED_FILE).exists());
+}
+
+#[test]
+fn corrupt_disabled_stash_is_preserved_and_backed_up_before_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let original = document();
+    save(root, &original).unwrap();
+
+    let stash = root.join(DISABLED_FILE);
+    let broken_bytes = b"{\"version\": 1, \"providers\": BROKEN";
+    fs::write(&stash, broken_bytes).unwrap();
+
+    // Saving without disabling any provider must NOT overwrite the corrupt stash.
+    let mut edited = original.clone();
+    edited["clis"]["codex"]["models"]["gpt-6.1-sol"]["notes"] = json!("修改说明");
+    save(root, &edited).unwrap();
+    assert_eq!(fs::read(&stash).unwrap(), broken_bytes);
+    assert!(!root.join("members-disabled.corrupt.json").exists());
+
+    // Disabling a provider backs up the corrupt file first, then writes a valid new stash.
+    let mut disabled = edited.clone();
+    disabled["modes"]["task"] = json!({});
+    save(root, &disabled).unwrap();
+    assert_eq!(
+        fs::read(root.join("members-disabled.corrupt.json")).unwrap(),
+        broken_bytes
+    );
+    assert_eq!(
+        read_disabled(root)["codex"],
+        json!({"task": edited["modes"]["task"]["codex"]})
+    );
+
+    // A second corruption uses a non-clobbering numbered backup filename.
+    let broken_bytes_2 = b"{still broken}";
+    fs::write(&stash, broken_bytes_2).unwrap();
+    save(root, &edited).unwrap();
+    save(root, &disabled).unwrap();
+    assert_eq!(
+        fs::read(root.join("members-disabled.corrupt.json")).unwrap(),
+        broken_bytes
+    );
+    assert_eq!(
+        fs::read(root.join("members-disabled.corrupt.1.json")).unwrap(),
+        broken_bytes_2
+    );
+}
+
+#[test]
 fn codex_source_accepts_only_known_installations() {
     for source in ["desktop", "standalone"] {
         let mut doc = document();

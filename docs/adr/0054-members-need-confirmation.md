@@ -3,7 +3,7 @@
 - 状态：部分修订
 - 日期：2026-11-04
 - 修订 [ADR-0021](0021-keep-default-models-when-unrestricted.md)：App 不再写出不受限的场景，也不再写 `defaults`；[ADR-0053](0053-disabled-cli-runs-for-no-seat.md) 中「CLI 默认装了就能用」只对没有 App 的宿主成立。
-- 由 [ADR-0164](0164-merge-apps-settings-and-two-step-onboarding.md) 修订：托盘将接入与执行确认合并为「应用」页单一「可执行任务」开关，并在关闭开关时把原场景配置暂存到 `members-disabled.json` 以便重新启用或重接时恢复（`members.json` 语义与未确认不可派发规则不变）。
+- 由 [ADR-0165](0165-merge-apps-settings-and-two-step-onboarding.md) 修订：托盘将接入与执行确认合并为「应用」页单一「可执行任务」开关，并在关闭开关时把原场景配置暂存到 `members-disabled.json` 以便重新启用或重接时恢复（`members.json` 语义与未确认不可派发规则不变）。
 
 ## 背景
 

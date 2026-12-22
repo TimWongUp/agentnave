@@ -5,8 +5,8 @@
 use crate::data_files::write_atomic;
 use crate::providers::PROVIDERS;
 use std::fs;
-use std::io::ErrorKind;
-use std::path::Path;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -265,14 +265,18 @@ fn validate_disabled(document: &Value) -> Result<(), String> {
     validate(&scratch)
 }
 
-fn read_disabled(root: &Path) -> Map<String, Value> {
+enum DisabledRead {
+    Missing,
+    Valid(Map<String, Value>),
+    Corrupt { raw: Vec<u8>, reason: String },
+    IoError(String),
+}
+
+fn read_disabled_status(root: &Path) -> DisabledRead {
     let content = match fs::read(root.join(DISABLED_FILE)) {
         Ok(content) => content,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Map::new(),
-        Err(error) => {
-            eprintln!("无法读取 {DISABLED_FILE}：{error}");
-            return Map::new();
-        }
+        Err(error) if error.kind() == ErrorKind::NotFound => return DisabledRead::Missing,
+        Err(error) => return DisabledRead::IoError(format!("无法读取 {DISABLED_FILE}：{error}")),
     };
     let parse = || -> Result<Map<String, Value>, String> {
         let mut document: Value =
@@ -283,10 +287,59 @@ fn read_disabled(root: &Path) -> Map<String, Value> {
             document["providers"].as_object_mut().unwrap(),
         ))
     };
-    parse().unwrap_or_else(|error| {
-        eprintln!("{DISABLED_FILE} 损坏：{error}");
-        Map::new()
-    })
+    match parse() {
+        Ok(providers) => DisabledRead::Valid(providers),
+        Err(reason) => DisabledRead::Corrupt {
+            raw: content,
+            reason,
+        },
+    }
+}
+
+fn read_disabled(root: &Path) -> Map<String, Value> {
+    match read_disabled_status(root) {
+        DisabledRead::Missing => Map::new(),
+        DisabledRead::Valid(providers) => providers,
+        DisabledRead::Corrupt { reason, .. } => {
+            eprintln!("{DISABLED_FILE} 损坏：{reason}");
+            Map::new()
+        }
+        DisabledRead::IoError(error) => {
+            eprintln!("{error}");
+            Map::new()
+        }
+    }
+}
+
+fn backup_corrupt_disabled(root: &Path, raw: &[u8]) -> Result<PathBuf, String> {
+    crate::data_files::create_private_dir(root)
+        .map_err(|error| format!("无法备份损坏的 {DISABLED_FILE}：{error}"))?;
+    for index in 0u32..1000 {
+        let name = if index == 0 {
+            "members-disabled.corrupt.json".to_owned()
+        } else {
+            format!("members-disabled.corrupt.{index}.json")
+        };
+        let path = root.join(name);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(raw).and_then(|()| file.sync_all()) {
+                    let _ = fs::remove_file(&path);
+                    return Err(format!("无法备份损坏的 {DISABLED_FILE}：{error}"));
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!("无法备份损坏的 {DISABLED_FILE}：{error}"));
+            }
+        }
+    }
+    Err(format!("无法备份损坏的 {DISABLED_FILE}：备份文件过多"))
 }
 
 fn save_disabled(root: &Path, providers: &Map<String, Value>) -> Result<(), String> {
@@ -311,34 +364,104 @@ fn enabled(document: &Value, provider: &str) -> bool {
         .any(|mode| document["modes"][mode].get(provider).is_some())
 }
 
-pub fn save(root: &Path, document: &Value) -> Result<(), String> {
+fn save_with<WM, WD>(
+    root: &Path,
+    document: &Value,
+    mut write_members: WM,
+    mut write_disabled: WD,
+) -> Result<(), String>
+where
+    WM: FnMut(&Path, &Value) -> Result<(), String>,
+    WD: FnMut(&Path, &Map<String, Value>) -> Result<(), String>,
+{
     validate(document)?;
-    let previous = read(root).ok().flatten();
-    write_atomic(root, FILE, document)?;
     if crate::PREVIEW {
-        return Ok(());
+        return write_members(root, document);
     }
-    let mut stashed = read_disabled(root);
-    let before = stashed.clone();
-    for provider in PROVIDERS {
-        if enabled(document, provider) {
-            stashed.remove(provider);
-        } else if let Some(previous) = &previous
-            && enabled(previous, provider)
-        {
-            let mut scenes = Map::new();
-            for mode in MODES {
-                if let Some(scene) = previous["modes"][mode].get(provider) {
-                    scenes.insert(mode.into(), scene.clone());
+    let previous = read(root).ok().flatten();
+    let mut newly_disabled = Map::new();
+    if let Some(previous) = &previous {
+        for provider in PROVIDERS {
+            if !enabled(document, provider) && enabled(previous, provider) {
+                let mut scenes = Map::new();
+                for mode in MODES {
+                    if let Some(scene) = previous["modes"][mode].get(provider) {
+                        scenes.insert(mode.into(), scene.clone());
+                    }
                 }
+                newly_disabled.insert(provider.into(), Value::Object(scenes));
             }
-            stashed.insert(provider.into(), Value::Object(scenes));
         }
     }
-    if stashed != before {
-        save_disabled(root, &stashed)?;
+
+    let (existing, corrupt) = match read_disabled_status(root) {
+        DisabledRead::Missing => (Map::new(), None),
+        DisabledRead::Valid(providers) => (providers, None),
+        DisabledRead::Corrupt { raw, reason } => (Map::new(), Some((raw, reason))),
+        DisabledRead::IoError(error) => {
+            if !newly_disabled.is_empty() {
+                return Err(error);
+            }
+            eprintln!("{error}");
+            (Map::new(), None)
+        }
+    };
+
+    let re_enabled: Vec<&str> = PROVIDERS
+        .iter()
+        .copied()
+        .filter(|provider| enabled(document, provider) && existing.contains_key(*provider))
+        .collect();
+
+    // Phase 1: persist newly disabled settings before mutating members.json so no model config
+    // can be lost on a crash or write failure. If the stash file is corrupt, back it up first.
+    let mut after_phase1 = existing.clone();
+    let phase1_written = if !newly_disabled.is_empty() {
+        if let Some((raw, reason)) = &corrupt {
+            eprintln!("{DISABLED_FILE} 损坏，写入前先备份：{reason}");
+            backup_corrupt_disabled(root, raw)?;
+        }
+        for (provider, scenes) in newly_disabled {
+            after_phase1.insert(provider, scenes);
+        }
+        write_disabled(root, &after_phase1)?;
+        true
+    } else {
+        false
+    };
+
+    // Phase 2: commit members.json. On failure, best-effort restore the stash so disk matches
+    // the untouched members.json (and state() also filters enabled providers if a crash beats
+    // this rollback).
+    if let Err(error) = write_members(root, document) {
+        if phase1_written {
+            let _ = write_disabled(root, &existing);
+        }
+        return Err(error);
+    }
+
+    // Phase 3: prune providers that are now re-enabled in members.json. Because members.json is
+    // already committed, a prune failure logs and succeeds so the UI stays consistent with disk;
+    // state() ignores stashed entries for enabled providers and the next save retries pruning.
+    if !re_enabled.is_empty() {
+        let mut after_phase3 = after_phase1;
+        for provider in re_enabled {
+            after_phase3.remove(provider);
+        }
+        if let Err(error) = write_disabled(root, &after_phase3) {
+            eprintln!("无法清理已重新启用的 {DISABLED_FILE}：{error}");
+        }
     }
     Ok(())
+}
+
+pub fn save(root: &Path, document: &Value) -> Result<(), String> {
+    save_with(
+        root,
+        document,
+        |root, doc| write_atomic(root, FILE, doc),
+        save_disabled,
+    )
 }
 
 /// review.json: `{"version": 1, "seats": {role: {provider, model, effort?}}}`. Kept out of
@@ -1086,9 +1209,13 @@ pub fn state(root: &Path, refresh: bool) -> Value {
         Ok(permissions) => (permissions.unwrap_or(Value::Null), Value::Null),
         Err(error) => (Value::Null, json!(error)),
     };
+    let mut disabled_members = read_disabled(root);
+    if error.is_null() {
+        disabled_members.retain(|provider, _| !enabled(&document, provider));
+    }
     json!({
         "document": document,
-        "disabled_members": Value::Object(read_disabled(root)),
+        "disabled_members": Value::Object(disabled_members),
         "error": error,
         "review": review,
         "review_error": review_error,
