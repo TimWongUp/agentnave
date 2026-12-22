@@ -193,7 +193,7 @@ class _Child:
         # A child that is not yet serving, or no longer, may exit without ending the relay.
         self.retiring = retiring
         self.gone = False  # its output ended; guarded by the relay's lock
-        # Listen streams handed over in a swap: the host must not see their extra ack or end.
+        # Listen streams handed over in a swap whose extra ack the host must not see.
         self.muted: set[str] = set()
         # Its own session: suspending the host stops the host's process group, this relay with
         # it, and work already started must go on; the server ends when its stdin closes.
@@ -791,7 +791,7 @@ class Relay:
             rewritten = False
             delivered = None
             completed: list[str] = []
-            if child.muted:
+            if child.muted or child is not self.child:
                 kept = [m for m in messages if not self._muted(child, m)]
                 if not kept:
                     return
@@ -850,7 +850,9 @@ class Relay:
 
     def _muted(self, child: _Child, message: Message) -> bool:
         if "method" not in message:
-            return _key(message.get("id")) in child.muted  # the retired child's end of a stream
+            # Only the serving child answers the host. A child on its way in or out ends the
+            # streams it holds as it closes, while the host's own go on with the other one.
+            return child is not self.child
         if message["method"] != "notifications/subscriptions/acknowledged":
             return False
         meta = _object((_object(message.get("params")) or {}).get("_meta")) or {}
@@ -964,7 +966,6 @@ class Relay:
                     return "busy"
                 if new.gone:
                     return "failed"
-                old.muted.update(self.listens)
                 old.retiring, new.retiring = True, False
                 self.child, new = new, None
                 self.lease, lease = lease, self.lease

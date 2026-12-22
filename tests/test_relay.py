@@ -68,6 +68,8 @@ for line in sys.stdin:
             time.sleep(0.01)
         name = Path(sys.argv[1] + ".tool").read_text() if Path(sys.argv[1] + ".tool").exists() else "probe"
         result = {"tools":[{"name":name, "inputSchema":schema}] if schema is not None else []}
+        if os.path.exists(sys.argv[1] + ".refuses"):
+            result = {"isError": True, "content": []}
     elif message["params"]["name"] == "list_invocations":
         busy = [{"status": "succeeded", "result_read": False}] if os.path.exists(sys.argv[1]) else []
         result = {"structuredContent": {"invocations": busy, "restart_safe": True, "bots_version": 3}}
@@ -322,6 +324,65 @@ def test_a_new_server_that_dies_before_taking_over_leaves_the_old_one_serving(
         while host.pid() == first and time.monotonic() < deadline:
             time.sleep(0.02)
         assert host.pid() != first
+    finally:
+        host.writer.close()
+        host.thread.join(10)
+    assert host.code == [0]
+
+
+@pytest.mark.parametrize("obstacle", ["no_tools", "rolled_back"])
+def test_a_new_server_that_does_not_take_over_leaves_the_hosts_streams_open(
+    tmp_path: Path, obstacle: str
+) -> None:
+    host = Host(tmp_path)
+    relay = host.relay
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "modern", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+
+    def whoami() -> dict[str, Any]:
+        # Also fails on the stream's end, which would arrive as an answer nobody asked for.
+        result = host.call("tools/call", {"name": "whoami", "_meta": meta})
+        return result["structuredContent"]
+
+    attempts: list[bool] = []
+    refuses = host.busy.with_suffix(".refuses")
+    try:
+        host.call("server/discover", {"_meta": meta})
+        host.call("tools/list", {"_meta": meta})
+        listen = {"_meta": meta, "notifications": {"toolsListChanged": True}}
+        host.send(
+            {"jsonrpc": "2.0", "id": "listen:0", "method": "subscriptions/listen", "params": listen}
+        )
+        first = whoami()
+        if obstacle == "no_tools":
+            refuses.touch()
+        else:
+
+            def follow() -> launcher.Install:
+                if not relay.paused:
+                    return relay.install
+                attempts.append(True)  # asked again just before taking over: the App moved on
+                return launcher.Install((), tmp_path / "elsewhere", None)
+
+            relay.follow = follow
+        host.install("1.1")
+        deadline = time.monotonic() + 10
+        while not (relay.update_failed or len(attempts) > 1) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert relay.update_failed or len(attempts) > 1
+        assert whoami() == first
+        relay.follow = None
+        refuses.unlink(missing_ok=True)
+        while (second := whoami())["pid"] == first["pid"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert second["pid"] != first["pid"]
+        assert second["listens"] == 1
+        assert [note["method"] for note in host.notifications] == [
+            "notifications/subscriptions/acknowledged"
+        ]
     finally:
         host.writer.close()
         host.thread.join(10)
