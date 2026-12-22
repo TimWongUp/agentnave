@@ -710,6 +710,7 @@ mod tests {
             ("POST", "/app/storage/cleanup"),
             ("POST", "/app/conversations/c/body/entry/0"),
             ("POST", "/app/workspaces/cancel-handoff"),
+            ("POST", "/app/workspaces/mark-taken-over"),
             ("POST", "/app/isolated/inspect"),
             ("POST", "/app/isolated/delete"),
             ("POST", "/app/isolated/cleanup/run"),

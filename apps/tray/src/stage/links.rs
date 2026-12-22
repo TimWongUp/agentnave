@@ -80,6 +80,9 @@ pub(super) fn attach_links(groups: &mut [Group], links: &[WorkspaceLink]) {
 }
 
 fn outgoing_json(link: &WorkspaceLink, peers: &HashMap<String, Peer>) -> Value {
+    if link.target_boss == crate::manage::MARKED_BY_USER {
+        return json!({"status": "marked", "claimed_at": link.claimed_at});
+    }
     let fallback_label = boss_label(link.target_host.as_deref(), None);
     match link.target.as_deref() {
         None => json!({

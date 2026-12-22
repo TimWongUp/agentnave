@@ -2053,6 +2053,11 @@ All checks passed!
       mockHandoffs.set(body.group, "pending");
       return { id: body.group, status: "waiting", message: "已标为待接手。在任意宿主开一个新聊天，请它接手这个 agent" };
     }
+    if (path === "/app/workspaces/mark-taken-over") {
+      if (handoffOf({ group: body.group }) !== "pending") return { id: body.group, status: "not_pending", message: "已被接手或已取消，刷新后再看" };
+      mockHandoffs.set(body.group, null);
+      return { id: body.group, status: "marked", message: "已标为已接手" };
+    }
     if (path === "/app/workspaces/cancel-handoff") {
       if (handoffOf({ group: body.group }) !== "pending") return { id: body.group, status: "not_pending", message: "已被接手或已取消，刷新后再看" };
       mockHandoffs.set(body.group, null);

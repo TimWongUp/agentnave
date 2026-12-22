@@ -97,6 +97,25 @@ test("a dialog with a danger button focuses Cancel unless a button asks for the 
   await plain;
 });
 
+test("a pending handoff can be marked as taken over, and cancelling one without conversations asks first", async () => {
+  const posts = [];
+  const app = loadActions({
+    groupsData: [{ group: "g", title: "排查", handoff: "pending", conversations: 0 }],
+    post: async (path, body) => { posts.push([path, body.group]); return { status: path.endsWith("forget") ? "deleted" : "marked" }; },
+  });
+  app.choose("标为已接手");
+  await new Promise(setImmediate);
+  assert.deepEqual(posts, [["/app/workspaces/mark-taken-over", "g"]]);
+
+  app.choose("取消交接…");
+  assert.equal(posts.length, 1, "nothing is removed before the answer");
+  const [back, confirm] = app.row().children;
+  assert.equal(back.textContent, "返回");
+  confirm.listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(posts[1], ["/app/workspaces/forget", "g"]);
+});
+
 test("renaming checks the width while typing and holds every button while it saves", async () => {
   let finish;
   const posts = [];

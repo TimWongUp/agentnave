@@ -966,6 +966,22 @@ fn handoff_links_show_claimed_then_bidirectional_links_then_cleaned() {
 }
 
 #[test]
+fn a_handoff_closed_by_hand_names_no_claimer_and_keeps_its_note() {
+    let dir = tempfile::tempdir().unwrap();
+    only_boss_row(dir.path());
+    let marked = crate::manage::mark_taken_over(dir.path(), MANAGER);
+    assert_eq!(marked["status"], "marked");
+    let reader = Reader::new(dir.path().to_path_buf());
+    let list = state(&reader, "/app/chats");
+    assert_eq!(list["groups"][0]["handoff"], Value::Null);
+    let office = state(&reader, &format!("/app/chats/{MANAGER}"));
+    assert_eq!(office["handoff_to"][0]["status"], "marked");
+    let card = office["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(card["text"], "Codex 交出工作区，已标为已接手");
+    assert_eq!(card["detail"], "下一步");
+}
+
+#[test]
 fn repeated_handoffs_emit_separate_cards_with_unique_ids_latest_note_and_matching_host_names() {
     let dir = tempfile::tempdir().unwrap();
     let first_target = "s-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

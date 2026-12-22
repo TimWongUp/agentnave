@@ -388,6 +388,7 @@ impl Reader {
                 | "/app/conversations/delete"
                 | "/app/workspaces/handoff"
                 | "/app/workspaces/cancel-handoff"
+                | "/app/workspaces/mark-taken-over"
                 | "/app/workspaces/forget"
         ) {
             return crate::manage::request(

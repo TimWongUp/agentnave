@@ -524,7 +524,11 @@ impl Group {
             })
             .flatten();
         for (index, link) in self.handoff_links.iter().enumerate() {
-            let text = format!("{from_label} 交出工作区，已由 {} 接手", link.label);
+            let text = if link.target_boss == crate::manage::MARKED_BY_USER {
+                format!("{from_label} 交出工作区，已标为已接手")
+            } else {
+                format!("{from_label} 交出工作区，已由 {} 接手", link.label)
+            };
             let detail = if latest_claim == Some(index) {
                 json!(self.handoff.note)
             } else {

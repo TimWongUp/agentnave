@@ -304,21 +304,24 @@ const Actions = {};
     await refresh();
   }
   // An agent with no conversation exists only as its handoff, with nothing else to delete.
-  async function forgetGroups(ids) {
+  async function forgetGroups(ids, cancelling = false) {
     const answer = await ask({
-      title: ids.length > 1 ? L(`删除 ${ids.length} 个只有主管的 agent？`, `Delete ${ids.length} agents with only a supervisor?`) : L(`删除 agent“${groupName(ids[0])}”？`, `Delete agent "${groupName(ids[0])}"?`),
+      title: cancelling ? L(`取消 agent“${groupName(ids[0])}”的交接？`, `Cancel the handoff of agent "${groupName(ids[0])}"?`) : ids.length > 1 ? L(`删除 ${ids.length} 个只有主管的 agent？`, `Delete ${ids.length} agents with only a supervisor?`) : L(`删除 agent“${groupName(ids[0])}”？`, `Delete agent "${groupName(ids[0])}"?`),
       body: [
         ids.length > 1 && h("ul.act-list", {}, ids.map((id) => h("li", {}, groupName(id)))),
+        cancelling && h("p.act-note", {}, L("这个 agent 没有会话，取消后会从列表消失。", "This agent has no conversations, so it leaves the list once cancelled.")),
         h("p.act-note", {}, L("交接文档会一起删除，删除后不能恢复；各 CLI 自己的会话文件不受影响。", "Handoff notes will also be deleted and cannot be recovered; each CLI's own session files are not affected.")),
       ].filter(Boolean),
-      buttons: [{ label: L("取消", "Cancel") }, { label: L("删除", "Delete"), danger: true, primary: true, value: "delete" }],
+      buttons: cancelling
+        ? [{ label: L("返回", "Back") }, { label: L("取消交接", "Cancel handoff"), danger: true, primary: true, value: "delete" }]
+        : [{ label: L("取消", "Cancel") }, { label: L("删除", "Delete"), danger: true, primary: true, value: "delete" }],
     });
     if (!answer) return;
     try {
       const results = await Promise.all(ids.map((group) => AN.post("/app/workspaces/forget", { group })));
       const failed = results.filter((r) => r.status !== "deleted");
       if (failed.length) say(L(`${failed.length} 个 agent 未删除：${failed[0].message}`, `${failed.length} agent(s) not deleted: ${failed[0].message}`), true);
-      else say(L(`已删除 ${ids.length} 个 agent`, `Deleted ${ids.length} agent(s)`));
+      else say(cancelling ? L("已取消交接", "Handoff cancelled") : L(`已删除 ${ids.length} 个 agent`, `Deleted ${ids.length} agent(s)`));
     } catch (error) {
       say(L(`删除没有完成：${error.message}。刷新后核对再试。`, `Deletion incomplete: ${error.message}. Refresh and check before trying again.`), true);
     }
@@ -496,7 +499,24 @@ const Actions = {};
     }
     await refresh();
   }
+  // For work another chat already took on without claiming it.
+  async function markTakenOver(id) {
+    try {
+      const data = await AN.post("/app/workspaces/mark-taken-over", { group: id });
+      const text = {
+        marked: L("已标为已接手", "Marked as taken over"),
+        not_pending: L("已被接手或已取消，刷新后再看", "Already taken over or cancelled; refresh to check"),
+      }[data.status];
+      say(text || data.message || L("未能标为已接手", "Failed to mark as taken over"), data.status !== "marked");
+    } catch (error) {
+      say(L(`未能标为已接手：${error.message}`, `Failed to mark as taken over: ${error.message}`), true);
+    }
+    await refresh();
+  }
   async function cancelHandoff(id) {
+    // With no conversation the agent exists only as this handoff, so cancelling removes it.
+    const group = state.groupsData.find((g) => g.group === id);
+    if (group && !group.conversations) return forgetGroups([id], true);
     try {
       const data = await AN.post("/app/workspaces/cancel-handoff", { group: id });
       const text = {
@@ -723,8 +743,9 @@ const Actions = {};
   function workspaceLifecycleItems(id, g) {
     if (!g) return [];
     return [
+      g.handoff === "pending" && { label: L("标为已接手", "Mark as taken over"), run: () => markTakenOver(id) },
       g.handoff === "pending"
-        ? g.conversations && { label: L("取消交接", "Cancel handoff"), run: () => cancelHandoff(id) }
+        ? { label: g.conversations ? L("取消交接", "Cancel handoff") : L("取消交接…", "Cancel handoff…"), run: () => cancelHandoff(id) }
         : { label: L("交给其他主管接手…", "Hand off to another supervisor…"), run: () => handOff(id) },
       { label: L("删除 agent…", "Delete agent…"), danger: true, run: () => removeGroups([id]) },
     ].filter(Boolean);
@@ -779,5 +800,5 @@ const Actions = {};
   $("cleanup")?.addEventListener("click", cleanup);
   $("add-project")?.addEventListener("click", addProject);
 
-  Object.assign(Actions, { picked, pick, ask, workspaceManageItems, workspaceMenu, projectMenu, roomMenu, cancelHandoff, deleteIsolated, openMenu, say, cleanup, pinProject, pinGroup, reorderProjects, renameProject });
+  Object.assign(Actions, { picked, pick, ask, workspaceManageItems, workspaceMenu, projectMenu, roomMenu, cancelHandoff, markTakenOver, deleteIsolated, openMenu, say, cleanup, pinProject, pinGroup, reorderProjects, renameProject });
 }
