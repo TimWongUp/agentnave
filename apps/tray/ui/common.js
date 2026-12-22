@@ -1083,15 +1083,19 @@
     return name + rest.split("-").map(upperFirst).join(/^(gpt|glm)$/i.test(family) ? "-" : " ") + tail;
   }
   const modelName = (model) => (model && !fullModelNames() ? readableModel(model.split("/").pop() || model) : model);
-  // In a list to pick from, one model may come through several routes: the route follows the name.
+  // In a list to pick from, one name may stand for several entries: the context window, the dated
+  // snapshot and the route the ID carries follow it, unless the name already says them.
   // An ID modelName cannot read goes by the name its source gives it, if any.
   const listedModel = (model, name) => {
+    if (!model) return name || "";
     const shown = modelName(model);
     return !fullModelNames() && shown === model.split("/").pop() ? name || shown : shown;
   };
   const modelChoice = (model, name = modelName(model)) => {
-    const route = model && !fullModelNames() ? model.split("/").slice(0, -1).join("/") : "";
-    return route ? `${name} · ${route}` : name;
+    if (!model || fullModelNames()) return name;
+    const marks = [model.match(/\[(\d+[km])\]$/i)?.[1].toUpperCase(), model.match(/-(20\d{6})(?!\d)/)?.[1]]
+      .filter((mark) => mark && !name.toUpperCase().includes(mark));
+    return [name, ...marks, model.split("/").slice(0, -1).join("/")].filter(Boolean).join(" · ");
   };
   // Member names come from the service, as `identity` on a desk, seat, speaker or addressee; a view
   // it has not rebuilt yet has none and reads as unknown. These only pick from what it produced.

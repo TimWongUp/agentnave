@@ -1260,7 +1260,7 @@ test("Claude models show the name in Claude's own picker and are saved by ID", (
   assert.deepEqual(options('seatSelects("seat", "工位", { provider: "claude", model: "opus" }, () => {})[1]'),
     [["opus", "Opus 5.6"], ["claude-opus-5-5", "Opus 5.5"]]);
   assert.equal(app.run('modelText("claude", "claude-opus-4")'), "claude-opus-4", "a model Claude no longer lists keeps its ID");
-  assert.equal(app.run('modelText("codex", "gpt-6.2-sol")'), "gpt-6.2-sol", "other CLIs keep their IDs");
+  assert.equal(app.run('modelText("codex", "gpt-6.2-sol")'), "gpt-6.2-sol", "only Claude goes by its own picker's name here");
 });
 
 test("every model lifts a scene list an older file kept", () => {

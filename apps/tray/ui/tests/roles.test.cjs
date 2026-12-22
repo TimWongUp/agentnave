@@ -27,6 +27,13 @@ test("one model reads the same whichever CLI, route or date its ID carries", () 
   ]) assert.equal(AN.modelName(id), name, id);
   assert.equal(AN.modelChoice("google-ai-ultra/gemini-4-neon"), "Gemini 4 Neon · google-ai-ultra", "a list to pick from tells routes apart");
   assert.equal(AN.modelChoice("claude-opus-5-5"), "Opus 5.5");
+  assert.equal(AN.modelChoice("claude-opus-5-5[1m]"), "Opus 5.5 · 1M", "the long-context entry is not the plain one");
+  assert.equal(AN.modelChoice("sonnet[1m]", AN.listedModel("sonnet[1m]", "Sonnet (1M context)")), "Sonnet · 1M");
+  assert.equal(AN.modelChoice("anthropic/claude-3-5-sonnet-20241022"), "Sonnet 3.5 · 20241022 · anthropic");
+  assert.notEqual(AN.modelChoice("claude-3-5-sonnet-20240620"), AN.modelChoice("claude-3-5-sonnet-20241022"));
+  assert.equal(AN.modelChoice("hy4-20260101"), "hy4-20260101", "an ID shown whole does not repeat its date");
+  assert.equal(AN.listedModel(undefined, undefined), "");
+  assert.equal(AN.listedModel(null, "Named"), "Named");
   assert.equal(AN.listedModel("space-bunny", "Space Bunny"), "Space Bunny", "an unreadable ID goes by its source's name");
   assert.equal(AN.listedModel("claude-opus-5-5", "Claude Opus 5.5"), "Opus 5.5");
   assert.deepEqual({ ...AN.deskParts({ identity: { provider: "antigravity", model_short: "gemini-4-neon-xhigh", model_source: "native" } }) },
