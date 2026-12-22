@@ -1,10 +1,10 @@
 "use strict";
 // First-run guide: a modal over the office that asks one thing per step. It opens for a user with no
-// boss connected or no employee confirmed, and again from 设置 → 关于; only the user ends it. Every
-// step reads its state live from the App and saves the way the settings pages do.
+// app connected, and again from 设置 → 关于; only the user ends it. Every step reads its state live from
+// the App and saves the way the settings pages do.
 (() => {
   const { h, L, load, post, installService, href } = AN;
-  const { evaluate, autoOpen, startStep, modeChanges } = window.ANOnboarding;
+  const { evaluate, autoOpen, startStep, modeChanges, claudeAccount } = window.ANOnboarding;
   const S = AN.settings;
   const SOURCES = {
     status: "/app/status",
@@ -12,13 +12,13 @@
     members: "/settings/members",
     orchestration: "/app/orchestration",
     prefs: "/app/preferences",
-    bots: "/app/bots",
   };
   const POLL_MS = 5000;
   const STARTUP_TRIES = 12; // The App answers within a minute of starting, or not in this window.
-  const LAST = 3;
+  const LAST = 1;
   const data = {};
-  const picks = { bosses: new Map(), employees: new Map(), mode: null }; // What the user ticked.
+  const picks = { apps: new Map(), mode: null }; // What the user ticked.
+  const signIns = new Map(); // Each Claude account asked about in this opening, and its answer.
   let dialog = null;
   let shown = false; // The guide is on in this window, though settings may be covering it.
   let covered = false;
@@ -57,6 +57,7 @@
         try {
           data[key] = await load(path);
           render();
+          if (key === "hosts") askSignIns();
         } catch {
           /* keep what was last known */
         }
@@ -64,6 +65,23 @@
       pending -= 1;
     });
     return reading;
+  }
+
+  // Asks once per opening whether each Claude account found here is signed in. Nothing waits for it,
+  // and an account that cannot be read says nothing.
+  function askSignIns() {
+    if (!shown) return;
+    const mine = session;
+    for (const row of data.hosts?.hosts || []) {
+      const account = claudeAccount(row.id);
+      if (!account || signIns.has(account)) continue;
+      signIns.set(account, null);
+      load(`/app/accounts/status?id=${encodeURIComponent(account)}`).then((state) => {
+        if (!shown || mine !== session) return;
+        signIns.set(account, state);
+        render();
+      }).catch(() => {});
+    }
   }
 
   function watch() {
@@ -82,11 +100,12 @@
     problem = null;
     drawn = "";
     drawnStep = null;
-    picks.bosses.clear();
-    picks.employees.clear();
+    picks.apps.clear();
+    signIns.clear();
     picks.mode = null;
     watch();
     render();
+    askSignIns();
   }
 
   function end(state) {
@@ -103,8 +122,8 @@
     render();
   }
 
-  // One press of the primary button: busy until it answers, then on to the next step or the reason.
-  async function advance(run) {
+  // One press of the primary button: busy until it answers, then `next` or the reason.
+  async function advance(run, next) {
     const mine = session;
     const current = () => shown && mine === session;
     busy = true;
@@ -114,7 +133,7 @@
       await run(current);
       if (!current()) return;
       busy = false;
-      goTo(step + 1);
+      next();
     } catch (error) {
       if (!current()) return;
       busy = false;
@@ -125,16 +144,17 @@
 
   // ---- step 1: apps -------------------------------------------------------------------
   // The first default stays for this opening, so connecting one app never ticks another.
-  function bossPicked(row) {
+  function appPicked(row) {
     if (row.status !== "available") return row.status === "connected";
-    if (!picks.bosses.has(row.id)) picks.bosses.set(row.id, row.checked);
-    return picks.bosses.get(row.id);
+    if (!picks.apps.has(row.id)) picks.apps.set(row.id, row.checked);
+    return picks.apps.get(row.id);
   }
-  const toConnect = (boss) => boss.rows.filter((row) => row.status === "available" && bossPicked(row));
+  const toConnect = (apps) => apps.rows.filter((row) => row.status === "available" && appPicked(row));
 
-  async function connectBosses(boss, current) {
-    const wanted = toConnect(boss);
-    if (boss.service.state !== "done") await installService();
+  // Connecting an app also confirms its CLI, so there is nothing else to tick.
+  async function connectApps(apps, current) {
+    const wanted = toConnect(apps);
+    if (apps.service.state !== "done") await installService();
     const failures = [];
     for (const row of wanted) {
       if (!current()) return;
@@ -147,15 +167,15 @@
     await read();
     if (!failures.length) return;
     throw new Error(failures.length === 1 ? failures[0] : L(
-      `${failures.length} 个 boss 接入失败：${failures.join("、")}`,
-      `${failures.length} bosses failed to connect: ${failures.join(", ")}`,
+      `${failures.length} 个应用接入失败：${failures.join("、")}`,
+      `${failures.length} apps failed to connect: ${failures.join(", ")}`,
     ));
   }
 
   const settingsLink = (hash, text) =>
     h("a.ob-link", { href: href(`/settings/${hash}`), draggable: "false", "data-key": `link/${hash}/${text}` }, text);
 
-  function choiceRow(key, mark, label, { checked, disabled, onChange }, side) {
+  function choiceRow(key, mark, label, { checked, disabled, onChange }, ...side) {
     const box = h("input", { type: "checkbox", "data-key": key, checked, disabled: disabled || busy });
     box.checked = checked;
     box.addEventListener("change", () => {
@@ -165,7 +185,7 @@
     });
     return h("li.ob-row", {},
       h("label.ob-pick", {}, box, h("span.ob-icon", { "aria-hidden": "true" }, AN.hostTile(mark, label)), h("span.ob-name", {}, label)),
-      side);
+      ...side);
   }
 
   // Labels are built when drawn: the office can switch language without reloading.
@@ -174,116 +194,58 @@
     orphaned: L("已卸载但仍有条目", "Uninstalled (entry remains)"),
   })[status];
 
+  // A reminder only: the app can still be ticked, connected and passed by.
+  function signInPill(row) {
+    const needed = row.signedOut || signIns.get(claudeAccount(row.id))?.logged_in === false;
+    return needed ? h("span.ob-pill.is-warn", {}, L("要登录", "Sign-in needed")) : null;
+  }
+
   function appRow(row) {
     const other = otherStatus(row.status);
     if (other) {
       return h("li.ob-row", {},
         h("span.ob-pick.is-off", {}, h("span.ob-box"), h("span.ob-icon", { "aria-hidden": "true" }, AN.hostTile(row.mark, row.label)), h("span.ob-name", {}, row.label)),
-        settingsLink("#hosts", `${other} ›`));
+        signInPill(row),
+        settingsLink("#apps", `${other} ›`));
     }
     const connected = row.status === "connected";
-    return choiceRow(`boss/${row.id}`, row.mark, row.label,
-      { checked: bossPicked(row), disabled: connected, onChange: (on) => picks.bosses.set(row.id, on) },
+    return choiceRow(`app/${row.id}`, row.mark, row.label,
+      { checked: appPicked(row), disabled: connected, onChange: (on) => picks.apps.set(row.id, on) },
+      signInPill(row),
       connected ? h("span.ob-pill.is-ok", {}, L("已接入", "Connected")) : null);
   }
 
   function appsStep(steps) {
-    const title = L("你在哪些应用里用 AI？", "Which apps do you use AI in?");
-    const boss = steps?.[0];
-    if (!boss) return { title, role: "boss", body: [loading()], primary: { label: L("继续", "Continue") } };
-    const installing = boss.service.state === "busy";
-    const failure = problem || (boss.service.state === "failed" && (boss.service.error || L("安装失败", "Installation failed")));
+    const title = L("你要用哪些应用？", "Which apps do you want to use?");
+    const apps = steps?.[0];
+    if (!apps) return { title, body: [loading()], primary: { label: L("继续", "Continue") } };
+    const installing = apps.service.state === "busy";
+    const failure = problem || (apps.service.state === "failed" && (apps.service.error || L("安装失败", "Installation failed")));
     const body = [
-      boss.rows.length
-        ? h("ul.ob-list", {}, ...boss.rows.map(appRow))
-        : h("p.ob-note", {}, L("没有检测到支持的应用。", "No supported app detected."), " ", settingsLink("#hosts", L("去设置里查看", "Check in Settings"))),
-      boss.service.state !== "done"
+      apps.rows.length
+        ? h("ul.ob-list", {}, ...apps.rows.map(appRow))
+        : h("p.ob-note", {}, L("没有检测到支持的应用。", "No supported app detected."), " ", settingsLink("#apps", L("去设置里查看", "Check in Settings"))),
+      apps.service.state !== "done"
         ? h("p.ob-note", { role: "status" }, installing || busy
           ? L("正在安装本机服务，大约需要一分钟…", "Installing the local service, about a minute…")
           : L("继续时会先安装本机服务。", "Continuing installs the local service first."))
         : null,
     ];
-    const label = boss.service.state === "failed" || problem ? L("重试", "Retry")
-      : toConnect(boss).length ? L("接入并继续", "Connect and continue") : L("继续", "Continue");
+    const label = apps.service.state === "failed" || problem ? L("重试", "Retry")
+      : toConnect(apps).length ? L("接入并继续", "Connect and continue") : L("继续", "Continue");
     return {
       title,
-      role: "boss",
       body,
       failure,
       primary: {
         label,
         busy: installing,
-        run: () => advance((current) => connectBosses(boss, current)),
+        run: () => advance((current) => connectApps(apps, current), () => goTo(LAST)),
       },
     };
   }
 
-  // ---- step 2: employees --------------------------------------------------------------
-  const employeePicked = (row) => picks.employees.get(row.id) ?? row.confirmed;
-
-  // The settings page's document edits and save, applied to a fresh read of the file.
-  async function saveEmployees() {
-    const wanted = [...picks.employees];
-    if (!wanted.length) return;
-    const fresh = await S.apiGetMembers();
-    if (fresh.error) throw new Error(fresh.error);
-    S.detected = fresh.detected || {};
-    S.currentDoc = fresh.document;
-    S.documentError = null;
-    const confirmed = (id) => S.SCENE_IDS.some((scene) => S.currentDoc.modes?.[scene]?.[id]);
-    const changed = wanted.filter(([id, on]) => confirmed(id) !== on);
-    if (!changed.length) return;
-    for (const [id, on] of changed) S.useProvider(id, on);
-    S.confirmScenes();
-    const invalid = S.memberValidationError();
-    if (invalid) throw new Error(invalid);
-    await S.apiPostMembers(S.currentDoc);
-    picks.employees.clear();
-    await read();
-  }
-
-  function employeePill(row) {
-    const blocked = AN.providerHealth.rows(data.members.provider_health)
-      .find((entry) => entry.provider === row.id && !entry.account && !entry.model && !entry.quotaGroup);
-    const [text, tone] = !row.installed ? [L("未安装", "Not installed"), "bad"]
-      : blocked?.item.code === "auth" ? [L("要登录", "Sign-in needed"), "warn"]
-      : blocked ? [L("暂停派活", "Dispatch paused"), "warn"]
-      : row.error ? [L("读取失败", "Error"), "bad"]
-      : row.confirmed ? [L("已确认", "Confirmed"), "ok"]
-      : [L("未确认", "Not confirmed"), "idle"];
-    return h(`span.ob-pill.is-${tone}`, { title: row.error }, text);
-  }
-
-  function employeesStep(steps) {
-    const title = L("谁来当员工？", "Who will be your employees?");
-    const failure = problem || data.members?.error;
-    const next = { label: L("继续", "Continue"), run: () => advance(saveEmployees) };
-    if (!steps?.[1]) {
-      // A broken file can only be passed by; one still being read is waited for.
-      const broken = Boolean(data.members?.error);
-      return { title, role: "employee", body: broken ? [] : [loading()], failure, primary: broken ? next : { label: next.label } };
-    }
-    const order = (row) => S.PROVIDERS.indexOf(row.id);
-    const rows = [...steps[1].rows].sort((a, b) => order(a) - order(b));
-    const name = (id) => AN.providerHealth.names[id] || id;
-    const dropped = rows.filter((row) => !employeePicked(row) && S.dropsSettings(row.id, data.members.document));
-    return {
-      title,
-      role: "employee",
-      failure,
-      primary: next,
-      body: rows.length ? [
-        h("ul.ob-list", {}, ...rows.map((row) => choiceRow(`employee/${row.id}`, row.id, name(row.id),
-          { checked: employeePicked(row), onChange: (on) => picks.employees.set(row.id, on) }, employeePill(row)))),
-        dropped.length ? h("p.ob-note.is-warn", {}, L(
-          `取消勾选会清除 ${dropped.map((row) => name(row.id)).join("、")} 的默认模型，重新勾选不会恢复。`,
-          `Unticking clears default models for ${dropped.map((row) => name(row.id)).join(", ")}; ticking again will not restore them.`)) : null,
-        h("p.ob-note", {}, L("模型先跟着各 CLI 自己的设置。", "Models follow each CLI’s own settings for now.")),
-      ] : [h("p.ob-note", {}, L("没有检测到 CLI。", "No CLI detected."), " ", settingsLink("#members", L("去设置里查看", "Check in Settings")))],
-    };
-  }
-
-  // ---- step 3: how the boss uses them -------------------------------------------------
+  // ---- step 2: how they work together --------------------------------------------------
   const modeName = (mode) => ({
     split: L("分工协作", "Split work"),
     meetings: L("只开会", "Meetings only"),
@@ -292,9 +254,9 @@
     custom: L("自定义", "Custom"),
   })[mode];
   const modeNote = (mode) => ({
-    split: L("boss 会主动把活派给员工，用到它们的额度", "The boss hands work to employees on its own, using their quota"),
-    meetings: L("boss 只拉员工开会，不私下派活", "The boss only holds meetings, with no private delegation"),
-    off: L("boss 按自己的习惯做事", "The boss works its own way"),
+    split: L("主助手会主动把任务派给其他应用，用到它们的额度", "The main assistant delegates tasks to other apps on its own, using their quota"),
+    meetings: L("主助手只拉其他应用一起讨论，不私下派活", "The main assistant only holds discussions with other apps, with no private delegation"),
+    off: L("主助手按自己的习惯做事", "The main assistant works on its own"),
   })[mode];
 
   // Saved through the orchestration route, which also writes the bosses' rules, and only when some
@@ -304,7 +266,7 @@
     const fresh = await load(SOURCES.orchestration);
     if (fresh.error) throw new Error(fresh.error);
     data.orchestration = fresh;
-    const now = evaluate(data)?.[2];
+    const now = evaluate(data)?.[1];
     const mode = picks.mode;
     if (!now || now.locked || !mode) return;
     if (!modeChanges(fresh, mode)) {
@@ -341,10 +303,10 @@
   }
 
   function modesStep(steps) {
-    const title = L("boss 怎么用员工？", "How should the boss use employees?");
-    const mode = steps?.[2];
+    const title = L("怎么协作？", "How should they collaborate?");
+    const mode = steps?.[1];
     const failure = problem || data.orchestration?.error;
-    if (!mode || !data.orchestration) return { title, body: [loading()], failure, primary: { label: L("继续", "Continue") } };
+    if (!mode || !data.orchestration) return { title, body: [loading()], failure, primary: { label: L("完成", "Finish") } };
     const picked = mode.locked ? null : picks.mode ?? mode.picked;
     const cards = ["split", "meetings", "off", ...(mode.keep ? [mode.keep] : [])];
     return {
@@ -353,50 +315,23 @@
       body: [
         h("div.ob-cards", { role: "radiogroup", "aria-labelledby": "ob-title" }, ...cards.map((card) => modeCard(card, picked, mode.locked))),
         h("p.ob-note", {}, !steps[0].connected
-          ? L("先接入一个 boss 才能设置。", "Connect a boss first.")
-          : L("所选方式会写进 boss 的全局规则文件。", "Your choice is written into the boss apps’ global rules files.")),
+          ? L("先接入一个应用才能设置。", "Connect an app first.")
+          : steps[0].connectedApps === 1
+            ? L("当前只有一个应用，再加一个应用就能分工协作。", "You only have one app so far — add another app anytime to split work.")
+            : L("所选方式会写进主助手的全局规则文件。", "Your choice is written into the main assistants’ global rules files.")),
       ],
       primary: {
-        label: L("继续", "Continue"),
+        label: L("完成", "Finish"),
         run: () => {
           picks.mode = picked;
-          return advance(saveMode);
+          return advance(saveMode, () => end("done"));
         },
       },
     };
   }
 
-  // ---- step 4: done -------------------------------------------------------------------
-  function specialistSummaryLink() {
-    if (data.bots && !data.bots.bots_error && Array.isArray(data.bots.bots)) {
-      const count = data.bots.bots.filter((bot) => bot.id !== "steward").length;
-      if (count > 0) {
-        return settingsLink("#bots", L(`已建 ${count} 位 · 管理 ›`, `${count} created · Manage ›`));
-      }
-      return settingsLink("#bots", L("新建专业员工 ›", "Create specialist ›"));
-    }
-    return settingsLink("#bots", L("去设置 ›", "Open Settings ›"));
-  }
-
-  function doneStep(steps) {
-    const title = L("好了", "All set");
-    const line = (label, value, tag) => h("div.ob-sum", {}, h("dt", {}, label, tag), h("dd", {}, value));
-    return {
-      title,
-      body: [
-        steps?.[1] ? h("dl.ob-summary", {},
-          line("boss", L(`已接入 ${steps[0].connected} 个`, `${steps[0].connected} connected`)),
-          line(L("员工", "Employees"), L(`已确认 ${steps[1].count} 个`, `${steps[1].count} confirmed`)),
-          line(L("协作方式", "Collaboration"), steps[2].current === "off" ? L("未开启", "Off") : modeName(steps[2].current)),
-          line(L("专业员工", "Specialists"), specialistSummaryLink(), AN.roleTag("bot"))) : loading(),
-        h("p.ob-note", {}, L("角色形象、语音也在设置里随时开。", "Characters and voice are also in Settings any time.")),
-      ],
-      primary: { label: L("去办公室", "Go to the office"), run: () => end("done") },
-    };
-  }
-
   // ---- the dialog ---------------------------------------------------------------------
-  const STEPS = [appsStep, employeesStep, modesStep, doneStep];
+  const STEPS = [appsStep, modesStep];
   const loading = () => h("p.ob-note", { role: "status" }, h("i.ob-spin", { "aria-hidden": "true" }), L("正在检测…", "Detecting…"));
 
   function button(cls, key, label, run, disabled) {
@@ -425,11 +360,10 @@
     return h("div.ob-frame", {},
       h("div.ob-progress", { role: "img", "aria-label": L(`第 ${step + 1} 步，共 ${STEPS.length} 步`, `Step ${step + 1} of ${STEPS.length}`) },
         ...STEPS.map((_, i) => h(i <= step ? "i.is-on" : "i"))),
-      h("div.ob-head", {}, h("h2", { id: "ob-title", tabindex: "-1" }, view.title), view.role ? AN.roleTag(view.role) : null),
-      view.role ? h("p.ob-role", {}, AN.ROLES[view.role].note) : null,
+      h("div.ob-head", {}, h("h2", { id: "ob-title", tabindex: "-1" }, view.title)),
       h("div.ob-body", {}, ...view.body, view.failure ? h("p.ob-error", { role: "alert" }, view.failure) : null),
       h("div.ob-foot", {},
-        step < LAST ? button(".ob-later", "later", L("以后再设置", "Set up later"), () => end("skipped")) : null,
+        button(".ob-later", "later", L("以后再设置", "Set up later"), () => end("skipped")),
         h("span.ob-gap"),
         step > 0 ? button(".ob-back", "back", L("上一步", "Back"), () => goTo(step - 1), busy) : null,
         primary));

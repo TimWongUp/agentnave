@@ -2,11 +2,25 @@
 // The first-run guide's rules, read from what the pages already load: when it opens, where it starts
 // and what each of its steps offers. No text and no DOM: onboarding.js draws it.
 window.ANOnboarding = (() => {
-  const SCENES = ["task", "discussion"];
-  // Connecting a boss confirms its CLI, so a confirmed employee is any CLI in a scene's list.
-  const employeeNames = (document) => [
-    ...new Set(SCENES.flatMap((scene) => Object.keys(document?.modes?.[scene] || {}))),
-  ];
+  // A row's product: one app has a row for each entry, account and folder it reads.
+  const ALIASES = { workbuddy: "codebuddy", "claude-desktop": "claude" };
+  const productOf = (id) => {
+    const base = id.split("@")[0];
+    return ALIASES[base] || base;
+  };
+
+  // The account whose sign-in a Claude row uses, or null for every other app.
+  function claudeAccount(id) {
+    if (productOf(id) !== "claude") return null;
+    return id.startsWith("claude@") ? id.slice("claude@".length) : "default";
+  }
+
+  // Whether a dispatch already found this row's CLI signed out.
+  function signedOut(id, members) {
+    const account = id.startsWith("claude@") ? claudeAccount(id) : undefined;
+    return (AN.providerHealth?.rows?.(members?.provider_health) || []).some((entry) =>
+      entry.item?.code === "auth" && entry.provider === productOf(id) && (entry.account || undefined) === account);
+  }
 
   // One available app connects as it is; several only when the App has tested them.
   function connectTargets(available) {
@@ -21,36 +35,30 @@ window.ANOnboarding = (() => {
     return { state: "todo" };
   }
 
-  // Step 1: the local service and the bosses found here. `checked` is what the guide ticks to start.
-  function bossStep(hosts, status) {
+  // Step 1: the local service and the apps found here. `checked` is what the guide ticks to start.
+  function appsStep(hosts, status, members) {
     const targets = connectTargets(hosts.hosts.filter((host) => host.status === "available"));
     const rows = hosts.hosts.map((host) => ({
       id: host.id,
+      boss: host.boss || productOf(host.id),
       mark: host.mark || host.id,
       label: host.label,
       status: host.status,
       checked: host.status === "connected" || targets.includes(host),
+      signedOut: signedOut(host.id, members),
     }));
     const service = serviceState(hosts, status);
-    const connected = rows.filter((row) => row.status === "connected").length;
-    return { done: service.state === "done" && connected > 0, service, rows, connected };
+    const connected = rows.filter((row) => row.status === "connected");
+    return {
+      done: service.state === "done" && connected.length > 0,
+      service,
+      rows,
+      connected: connected.length,
+      connectedApps: new Set(connected.map((row) => productOf(row.id))).size,
+    };
   }
 
-  // Step 2: the CLIs installed here, and any confirmed one that has since gone.
-  function employeeStep(members) {
-    const confirmed = employeeNames(members.document);
-    const detected = members.detected || {};
-    const installed = Object.keys(detected).filter((id) => detected[id]?.installed);
-    const rows = [...new Set([...installed, ...confirmed])].map((id) => ({
-      id,
-      confirmed: confirmed.includes(id),
-      installed: installed.includes(id),
-      error: detected[id]?.error || null,
-    }));
-    return { done: confirmed.length > 0, rows, count: confirmed.length };
-  }
-
-  // Step 3: how the bosses use the employees now. A decision-model or custom setup is offered back as
+  // Step 2: how the connected apps work together now. A decision-model or custom setup is offered back as
   // it is; with nothing on yet, splitting work is picked.
   function modeStep(orchestration, connected) {
     const document = orchestration?.document;
@@ -69,16 +77,14 @@ window.ANOnboarding = (() => {
     };
   }
 
-  // The three steps that ask something, or null while the hosts could not be read. The employee step
-  // is null while the employees cannot be.
+  // Both steps, or null while the hosts could not be read.
   function evaluate({ status, hosts, members, orchestration }) {
     if (!hosts?.hosts) return null;
-    const boss = bossStep(hosts, status);
-    const employees = members && !members.error ? employeeStep(members) : null;
-    return [boss, employees, modeStep(orchestration, boss.connected)];
+    const apps = appsStep(hosts, status, members);
+    return [apps, modeStep(orchestration, apps.connected)];
   }
 
-  // Whether saving `mode` on step 3 changes anything: "keep current" keeps every boss as it is, and a
+  // Whether saving `mode` on step 2 changes anything: "keep current" keeps every boss as it is, and a
   // mode every boss is already on needs no write. Mixed bosses are brought onto the pick.
   function modeChanges(orchestration, mode) {
     const document = orchestration?.document;
@@ -89,8 +95,8 @@ window.ANOnboarding = (() => {
       : document.preset !== mode;
   }
 
-  // A user who connected a boss and confirmed an employee is already set up.
-  const isNewUser = ([boss, employees]) => !boss.connected || !employees.count;
+  // A user who connected an app is already set up.
+  const isNewUser = ([apps]) => !apps.connected;
 
   // Whether the guide opens by itself: "show", "start" (show and remember it started), "no", or null
   // while that cannot be told. Only the user ends it, so a started guide opens again however much of
@@ -99,15 +105,15 @@ window.ANOnboarding = (() => {
     if (saved === null) return null;
     if (saved === "active") return "show";
     if (saved) return "no";
-    if (!steps?.[1]) return null;
+    if (!steps?.[0]) return null;
     return isNewUser(steps) ? "start" : "no";
   }
 
-  // The first step still open, else the summary after them.
+  // The first step still open, else the last one.
   function startStep(steps) {
     const open = steps.findIndex((step) => !step?.done);
-    return open < 0 ? steps.length : open;
+    return open < 0 ? steps.length - 1 : open;
   }
 
-  return { evaluate, autoOpen, startStep, modeChanges };
+  return { evaluate, autoOpen, startStep, modeChanges, claudeAccount };
 })();

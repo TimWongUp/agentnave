@@ -25,7 +25,7 @@ dialog.ob::backdrop {
 }
 .ob-progress {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 6px;
 }
 .ob-progress i {
@@ -51,27 +51,6 @@ dialog.ob::backdrop {
   gap: 10px;
   margin: 22px 0 16px;
 }
-.ob-head:has(+ .ob-role) {
-  margin-bottom: 6px;
-}
-.ob-role {
-  margin: 0 0 16px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--muted);
-}
-/* The note and the tag take what the heading's margin gave, so every step keeps one height. */
-.ob-role + .ob-body {
-  height: 310.5px;
-}
-/* English notes can run to two lines; every step reserves both. */
-:root:lang(en) .ob-role {
-  min-height: 39px;
-}
-:root:lang(en) .ob-role + .ob-body {
-  height: 291px;
-}
-
 .ob-body {
   display: flex;
   flex-direction: column;
@@ -164,9 +143,6 @@ dialog.ob::backdrop {
   line-height: 1.6;
   color: var(--muted);
 }
-.ob-note.is-warn {
-  color: var(--warn);
-}
 .ob-note .ob-spin {
   margin-right: 8px;
 }
@@ -232,31 +208,6 @@ dialog.ob::backdrop {
   background: color-mix(in srgb, var(--run) 18%, transparent);
   color: var(--run);
   font-size: 11px;
-  font-weight: 600;
-}
-.ob-summary {
-  margin: 0;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-}
-.ob-sum {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 16px;
-  border-top: 1px solid var(--line);
-}
-.ob-sum:first-child {
-  border-top: 0;
-}
-.ob-sum dt {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted);
-}
-.ob-sum dd {
-  margin: 0;
   font-weight: 600;
 }
 .ob-foot {
