@@ -476,6 +476,12 @@ def test_relay_observes_delivered_interfaces_across_updates_and_reconnects(
         os.utime(dead, (time.time() - 7200, time.time() - 7200))
         host.call("tools/list")
         initial = observed("1.0")
+        # A server slow to start is first probed before the handshake; wait for one that answered.
+        deadline = time.monotonic() + 10
+        while not initial.get("activity", {}).get("verified") and time.monotonic() < deadline:
+            time.sleep(0.02)
+            initial = observed("1.0")
+        assert initial["activity"]["verified"] is True
         assert not dead.exists() and alive.exists()
         alive.unlink()
         assert initial["runtime_tools_hash"] == initial["host_tools_hash"]
@@ -1376,8 +1382,11 @@ def _slot(service: Path, version: str, *, broken: bool = False) -> Path:
     if not broken:
         (dist / "RECORD").touch()
         source = Path(launcher.__file__).parent.parent
-        paths = [str(source), *(p for p in sys.path if p.endswith("site-packages"))]
-        (site / "code.pth").write_text("\n".join(paths))
+        # Not as plain paths: those skip the .pth files inside, which pywin32 needs on Windows.
+        nested = [
+            f"import site; site.addsitedir({p!r})" for p in sys.path if p.endswith("site-packages")
+        ]
+        (site / "code.pth").write_text("\n".join([str(source), *nested]))
     (service / ".leases").mkdir(exist_ok=True)
     (service / ".leases" / f"{version}.lock").touch()
     (root / "gc-v1").write_text("1")
