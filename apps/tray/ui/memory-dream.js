@@ -72,7 +72,10 @@
 
   const providers = () => S.PROVIDERS || [];
   const providerName = (p) => S.PROVIDER_NAMES?.[p] || p;
-  const modelText = (id) => (AN.modelName ? AN.modelName(id) : id);
+  const modelText = (p, id) => {
+    const name = S.modelText?.(p, id) ?? id;
+    return AN.modelName ? AN.modelName(name) : name;
+  };
   const catalogReady = () => Boolean(S.detected && Object.keys(S.detected).length > 0);
   const isInstalled = (p) => S.detected?.[p]?.installed === true;
 
@@ -173,7 +176,7 @@
           issue: L(`旧工位「${s.seat}」已不可用，不会自动替换；请改选上方模型`, `Legacy seat “${s.seat}” is unavailable and will not be replaced; choose a model above`),
         };
       }
-      const desc = entry.model ? `${entry.label || entry.id} · ${modelText(entry.model)}` : (entry.label || entry.id);
+      const desc = entry.model ? `${entry.label || entry.id} · ${modelText(entry.provider, entry.model)}` : (entry.label || entry.id);
       return {
         kind: "legacy",
         runnable: true,
@@ -213,9 +216,9 @@
       if (!known.length && detectErr) {
         issues.push(L(`无法获取「${providerName(s.provider)}」的模型列表：${detectErr}`, `Could not load models for “${providerName(s.provider)}”: ${detectErr}`));
       } else if (S.hasModel?.(s.provider, known, s.model)) {
-        issues.push(L(`模型「${modelText(s.model)}」不在该客户端的可用模型中，未自动替换`, `Model “${modelText(s.model)}” is not in this client’s available models; kept as saved`));
+        issues.push(L(`模型「${modelText(s.provider, s.model)}」不在该客户端的可用模型中，未自动替换`, `Model “${modelText(s.provider, s.model)}” is not in this client’s available models; kept as saved`));
       } else {
-        issues.push(L(`模型「${modelText(s.model)}」当前不可用，未自动替换`, `Model “${modelText(s.model)}” is currently unavailable; kept as saved`));
+        issues.push(L(`模型「${modelText(s.provider, s.model)}」当前不可用，未自动替换`, `Model “${modelText(s.provider, s.model)}” is currently unavailable; kept as saved`));
       }
     }
     const levels = effortLevelsOf(s.provider, s.model);
@@ -488,11 +491,11 @@
     } else {
       if (currentModel && !matchedModel) {
         const suffix = ready ? L("（不可用）", " (unavailable)") : "";
-        modelOptions.push([currentModel, modelText(currentModel) + suffix, ready]);
+        modelOptions.push([currentModel, modelText(currentProvider, currentModel) + suffix, ready]);
       } else if (!currentModel) {
         modelOptions.push(["", L("请选择模型", "Choose model")]);
       }
-      for (const id of models) modelOptions.push([id, modelText(id), false]);
+      for (const id of models) modelOptions.push([id, modelText(currentProvider, id), false]);
     }
 
     const levels = currentProvider && currentModel ? effortLevelsOf(currentProvider, currentModel) : [];

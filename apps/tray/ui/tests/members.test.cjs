@@ -1241,6 +1241,28 @@ test("a model saved under its other Codex name is listed, chosen and kept as sav
   assert.equal(app.run('outOfPool("codex", "trae-cn/deepseek-v4")'), true);
 });
 
+test("Claude models show the name in Claude's own picker and are saved by ID", () => {
+  const app = poolEditor();
+  app.run(`
+    detected.claude = { installed: true, native: { model: "opus" }, models: [
+      { id: "opus", label: "Opus 5.6", resolved: "claude-opus-5-6" },
+      { id: "claude-opus-5-5", label: "Opus 5.5" },
+    ] };
+    detected.codex = { installed: true, native: {}, models: [{ id: "gpt-6.2-sol", label: "GPT-6.2 Sol" }] };
+    currentDoc.clis.claude = { models: { opus: {} } };
+    currentDoc.modes.task.claude = { models: [], overrides: {}, default: "opus" };
+    markSaved();
+    pickerOpen = "claude/pool";
+  `);
+  const options = (code) => JSON.parse(app.run(`JSON.stringify(${code}.children.flat().map((o) => [o.attrs.value, o.children.flat().join("")]))`));
+  assert.deepEqual(options('findKey(slotRows("claude", "task", true), "claude/task/model")').slice(1),
+    [["opus", "Opus 5.6（CLI 当前设置）"], ["claude-opus-5-5", "Opus 5.5"]]);
+  assert.deepEqual(options('seatSelects("seat", "工位", { provider: "claude", model: "opus" }, () => {})[1]'),
+    [["opus", "Opus 5.6"], ["claude-opus-5-5", "Opus 5.5"]]);
+  assert.equal(app.run('modelText("claude", "claude-opus-4")'), "claude-opus-4", "a model Claude no longer lists keeps its ID");
+  assert.equal(app.run('modelText("codex", "gpt-6.2-sol")'), "gpt-6.2-sol", "other CLIs keep their IDs");
+});
+
 test("every model lifts a scene list an older file kept", () => {
   const app = poolEditor(async (_url, options) => ({ ok: true, json: async () => ({ saved: true, document: JSON.parse(options?.body || "{}") }) }));
   app.run(`

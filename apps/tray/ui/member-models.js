@@ -18,6 +18,9 @@
   };
   // The listed name of a model; a name the listing lacks stands for itself.
   const modelKey = (provider, id) => (id && listedEntry(provider, id)?.id) || id;
+  // What to call a model on screen. Claude lists aliases (`opus`) beside full IDs, so it goes by the
+  // name in Claude's own picker (`Opus 5.6`); what is saved stays the ID.
+  const modelText = (provider, id) => (provider === "claude" && listedEntry(provider, id)?.label) || id;
   const sameModel = (provider, a, b) => a === b || (Boolean(a) && Boolean(b) && modelKey(provider, a) === modelKey(provider, b));
   // The list's own spelling of `id`, if it has the model.
   const findModel = (provider, list, id) => (list || []).find((m) => sameModel(provider, m, id));
@@ -371,7 +374,7 @@
   let pickerOpen = null; // "provider/pool" whose model list is open
 
   Object.assign(S, {
-    isRestricted, hasPool, listedPool, outOfPool, unlisted, modelKey, sameModel, findModel, hasModel, nativeDefault, cliEffort, effortLevels,
+    isRestricted, hasPool, listedPool, outOfPool, unlisted, modelKey, modelText, sameModel, findModel, hasModel, nativeDefault, cliEffort, effortLevels,
     savedEffort, getAllModelIds, sceneEffort, slot, shownPool, isSplit, known, restrict,
     confirmScenes, writePool, edited, setDeepSeekRoute, changeSlot, dropsSettings, useProvider, setProviderEnabled, setSplit
   });

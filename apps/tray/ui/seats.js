@@ -832,7 +832,7 @@
     return S.seatBlock(el("div", { className: "s-row is-sub" }, el("span", { className: "s-label" }, label), el("div", { className: "s-seat" }, ...row)), key, `${title} · ${label}`, seat, set, "task", randomCandidates());
   }
 
-  const modelDisplay = (seat) => (seat?.model ? (AN.modelName ? AN.modelName(seat.model) : seat.model) : "");
+  const modelDisplay = (seat) => (seat?.model ? (AN.modelName ? AN.modelName(S.modelText(seat.provider, seat.model)) : S.modelText(seat.provider, seat.model)) : "");
   const seatPicks = (seat) => (seat?.provider ? [seat, ...(seat.fallbacks || []).filter((pick) => Boolean(pick?.provider))] : []);
   function cardStatus(card) {
     if (!S.seatPickIssue || !S.summarizeCardHealth) return null;

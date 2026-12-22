@@ -19,6 +19,10 @@ fn native_and_desktop_installations() {
     let temp = TempDir::new().unwrap();
     for (provider, relative) in [
         ("claude", ".local/share/claude/versions/2.0.0"),
+        (
+            "claude",
+            ".local/share/claude/versions/bundles/2.1.354@b8afcb8ba871.a7c0e7e3/claude.app/Contents/MacOS/claude",
+        ),
         ("codex", ".codex/packages/standalone/1.0.0/bin/codex"),
         ("grok", ".grok/bin/grok"),
         ("grok", ".grok/downloads/1.0/grok"),
