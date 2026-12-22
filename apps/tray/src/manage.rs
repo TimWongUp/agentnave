@@ -422,13 +422,15 @@ pub fn forget_before(root: &Path, group: &str, cutoff: i64) -> Value {
 /// Mark a workspace as waiting for another boss (ADR-0033). Its boss keeps it until a new chat
 /// takes it over, so this needs no conversation lock.
 pub fn handoff(root: &Path, group: &str) -> Value {
-    let connection = match crate::db::write(root) {
+    let mut connection = match crate::db::write(root) {
         Ok(Some(connection)) => connection,
         Ok(None) => return result(group, "missing", "工作区已不存在"),
         Err(e) => return result(group, "error", &e),
     };
     let marked = (|| -> rusqlite::Result<bool> {
-        let found: bool = connection.query_row(
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let found: bool = transaction.query_row(
             "SELECT EXISTS (SELECT 1 FROM conversations WHERE manager_session = ?1) \
              OR EXISTS (SELECT 1 FROM workspaces WHERE id = ?1 AND title IS NOT NULL)",
             [group],
@@ -437,17 +439,25 @@ pub fn handoff(root: &Path, group: &str) -> Value {
         if !found {
             return Ok(false);
         }
-        connection.execute(
+        // A note goes stale once a chat claims it, not when the user only marked it taken over.
+        transaction.execute(
             "INSERT INTO workspaces (id, owner, owner_host, pending, released) \
              VALUES (?1, ?1, (SELECT host FROM conversations WHERE manager_session = ?1 \
              ORDER BY created DESC, id DESC LIMIT 1), 1, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')) \
              ON CONFLICT (id) DO UPDATE SET pending = 1, \
              note = CASE WHEN workspaces.pending = 1 OR workspaces.released IS NULL \
+             OR EXISTS (SELECT 1 FROM workspace_links \
+             WHERE source_workspace = ?1 AND target_boss = ?2) \
              THEN workspaces.note ELSE NULL END, \
              released = excluded.released, \
              owner_host = coalesce(workspaces.owner_host, excluded.owner_host)",
-            [group],
+            [group, MARKED_BY_USER],
         )?;
+        transaction.execute(
+            "DELETE FROM workspace_links WHERE source_workspace = ?1 AND target_boss = ?2",
+            [group, MARKED_BY_USER],
+        )?;
+        transaction.commit()?;
         Ok(true)
     })();
     match marked {
@@ -458,6 +468,44 @@ pub fn handoff(root: &Path, group: &str) -> Value {
         ),
         Ok(false) => result(group, "missing", "工作区已不存在"),
         Err(ref err) => result(group, "error", &db_write_error(err, "发起交接")),
+    }
+}
+
+/// The claimer of a handoff the user closed by hand: no chat claimed it, so it links nowhere.
+pub(crate) const MARKED_BY_USER: &str = "app:user";
+
+/// Close a pending handoff whose work another chat already took on without claiming it. The note
+/// stays, and the link keeps a workspace without conversations until its retention ends.
+pub fn mark_taken_over(root: &Path, group: &str) -> Value {
+    let not_pending = || result(group, "not_pending", "已被接手或已取消，刷新后再看");
+    let mut connection = match crate::db::write(root) {
+        Ok(Some(connection)) => connection,
+        Ok(None) => return not_pending(),
+        Err(e) => return result(group, "error", &e),
+    };
+    let marked = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .and_then(|transaction| {
+            let updated = transaction.execute(
+                "UPDATE workspaces SET pending = 0 WHERE id = ?1 AND pending = 1",
+                [group],
+            )?;
+            if updated == 1 {
+                transaction.execute(
+                    "INSERT INTO workspace_links (source_workspace, target_boss, claimed_at) \
+                     VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')) \
+                     ON CONFLICT (source_workspace, target_boss) \
+                     DO UPDATE SET claimed_at = excluded.claimed_at",
+                    [group, MARKED_BY_USER],
+                )?;
+            }
+            transaction.commit()?;
+            Ok(updated == 1)
+        });
+    match marked {
+        Ok(true) => result(group, "marked", "已标为已接手"),
+        Ok(false) => not_pending(),
+        Err(ref err) => result(group, "error", &db_write_error(err, "标为已接手")),
     }
 }
 

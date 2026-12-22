@@ -376,6 +376,13 @@ def _workspace_label(item: Workspace, records: list[Record]) -> dict[str, Any]:
     }
 
 
+def _note_excerpt(note: str | None) -> str | None:
+    """The start of a note, enough to tell waiting workspaces apart; a claim returns all of it."""
+    if note is None or len(note) <= _NOTE_EXCERPT_CHARS:
+        return note
+    return f"{note[:_NOTE_EXCERPT_CHARS]}… (excerpt; claiming returns the full note)"
+
+
 def _handoff_conversations(
     conversations: Conversations, records: list[Record]
 ) -> list[dict[str, Any]]:
@@ -394,6 +401,7 @@ def _handoff_conversations(
     ]
 
 
+_NOTE_EXCERPT_CHARS = 200
 _HANDOFF_WAITING_EMPTY_NEXT = (
     "No workspaces are currently marked waiting for handoff. Follow the "
     "agentnave-handoff Skill (step 2) if the user wants to resume an older local "
@@ -497,7 +505,7 @@ async def handoff(
                     "from_host": item.owner_host or (records[-1].state.host if records else None),
                     "released": item.released,
                     "conversations": len(records),
-                    "note": item.note,
+                    "note": _note_excerpt(item.note),
                     **({"yours": True} if item.id == mine else {}),
                 }
                 for item, records in conversations.waiting()

@@ -2723,6 +2723,15 @@ async def test_handoff_links_workspaces_allows_direct_forward_and_warns_old_boss
         assert [
             (w["workspace_id"], w["note"], w["conversations"], "yours" in w) for w in waiting
         ] == [(workspace, "goal: ship", 3, False)]
+        long_note = "x" * 5_000
+        await _call(
+            client,
+            "handoff",
+            {"release": True, "note": long_note, "manager_session_id": "chat-a"},
+        )
+        listed = cast(list[dict[str, object]], (await _call(client, "handoff", {}))["waiting"])
+        excerpt = str(listed[0]["note"])
+        assert excerpt.startswith("x" * 200 + "…") and len(excerpt) < 300
         own_waiting = cast(
             list[dict[str, object]],
             (await _call(client, "handoff", {"manager_session_id": "chat-a"}))["waiting"],
@@ -2752,7 +2761,7 @@ async def test_handoff_links_workspaces_allows_direct_forward_and_warns_old_boss
             claimed = await _call(
                 client, "handoff", {"workspace_id": workspace, "manager_session_id": "chat-b"}
             )
-            assert claimed["status"] == "claimed" and claimed["note"] == "goal: ship"
+            assert claimed["status"] == "claimed" and claimed["note"] == long_note
             claimed_ids = {
                 item["conversation_id"]: item["writable"]
                 for item in cast(list[dict[str, object]], claimed["conversations"])

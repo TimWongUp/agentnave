@@ -47,7 +47,7 @@ function dom() {
   return { h, focused };
 }
 
-function loadActions({ post, load, groupsData = [] } = {}) {
+function loadActions({ post, load, groupsData = [], selected, go = () => {} } = {}) {
   const { h, focused } = dom();
   const body = {};
   const context = vm.createContext({
@@ -57,8 +57,8 @@ function loadActions({ post, load, groupsData = [] } = {}) {
     },
     document: { body: { append(...nodes) { for (const node of nodes) body[node.tag] = node; } }, addEventListener() {} },
     window: { addEventListener() {} },
-    state: { groupsData, order: [] },
-    refresh: async () => {}, renderList() {}, go() {}, openScope() {},
+    state: { groupsData, order: [], selected },
+    refresh: async () => {}, renderList() {}, go, openScope() {},
     setTimeout, clearTimeout, innerWidth: 1000, innerHeight: 800,
   });
   vm.runInContext(`${source("actions.js")}\nglobalThis.Actions = Actions;`, context);
@@ -66,7 +66,7 @@ function loadActions({ post, load, groupsData = [] } = {}) {
   const dialog = () => body["dialog.act"];
   const event = { clientX: 1, clientY: 1, preventDefault() {}, stopPropagation() {} };
   return {
-    Actions, focused, dialog, event,
+    Actions, focused, dialog, event, state: context.state,
     row: () => dialog().children.at(-1),
     error: () => dialog().children.at(-2),
     // right-click an agent row, then choose the menu entry
@@ -95,6 +95,34 @@ test("a dialog with a danger button focuses Cancel unless a button asks for the 
   assert.equal(app.focused.at(-1), app.row().children[1], "without a danger button the primary one keeps the focus");
   app.row().children[0].listeners.click[0]();
   await plain;
+});
+
+test("a pending handoff can be marked as taken over, and cancelling one without conversations asks first", async () => {
+  const posts = [], routes = [];
+  const app = loadActions({
+    groupsData: [{ group: "g", title: "排查", handoff: "pending", conversations: 0 }],
+    selected: "g", go: (path) => routes.push(path),
+    post: async (path, body) => {
+      posts.push([path, body.group]);
+      if (path.endsWith("cancel-handoff")) return { status: "only_boss" };
+      if (path.endsWith("forget")) app.state.groupsData = [];
+      return { status: path.endsWith("forget") ? "deleted" : "marked" };
+    },
+  });
+  app.choose("标为已接手");
+  await new Promise(setImmediate);
+  assert.deepEqual(posts.splice(0), [["/app/workspaces/mark-taken-over", "g"]]);
+  assert.deepEqual(routes, []);
+
+  app.choose("取消交接…");
+  await new Promise(setImmediate);
+  assert.deepEqual(posts.splice(0), [["/app/workspaces/cancel-handoff", "g"]], "nothing is removed before the answer");
+  const [back, confirm] = app.row().children;
+  assert.equal(back.textContent, "返回");
+  confirm.listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(posts, [["/app/workspaces/forget", "g"]]);
+  assert.deepEqual(routes, ["/chat/"], "the removed office is left");
 });
 
 test("renaming checks the width while typing and holds every button while it saves", async () => {

@@ -282,7 +282,7 @@ test("the same character stays off the wall across model variants and reappears 
 
 
 function auditUI(english = false) {
-  const cancelled = [];
+  const cancelled = [], marked = [];
   const deletedIsolated = [];
   const h = (tag, attributes = {}, ...children) => ({
     tag, attributes, children: children.flat(Infinity).filter(x => x != null && x !== false), dataset: {}, listeners: {}, textContent: "",
@@ -292,7 +292,7 @@ function auditUI(english = false) {
   });
   const AN = common(english);
   const context = vm.createContext({
-    AN, Actions: { cancelHandoff: id => cancelled.push(id), deleteIsolated: (group, d) => deletedIsolated.push([group, d.id]) }, state: { peers: new Set(), expanded: new Set() }, h,
+    AN, Actions: { cancelHandoff: id => cancelled.push(id), markTakenOver: id => marked.push(id), deleteIsolated: (group, d) => deletedIsolated.push([group, d.id]) }, state: { peers: new Set(), expanded: new Set() }, h,
     L: (zh, en) => english ? en : zh,
     ART: { version: () => 1, character: () => "claude", head: () => h("img") },
     deskChar: () => "claude",
@@ -307,7 +307,7 @@ function auditUI(english = false) {
   vm.runInContext(readFileSync(`${__dirname}/../chat-topics.js`, "utf8"), context);
   const ctx = { c: {}, desks: new Map(), rooms: new Map() };
   return {
-    AN, cancelled, deletedIsolated, context,
+    AN, cancelled, marked, deletedIsolated, context,
     show(approval, existing) {
       const m = { id: "audit", kind: "approval", approval, time: "2026-11-05T00:00:00Z", speaker: { role: "member", provider: "claude" } };
       const rec = existing || context.createMessage(m);
@@ -846,7 +846,7 @@ test("the folded-column breakpoints in the stylesheet are the complements of the
   assert.match(css, /@media not all and \(max-width: 760px\)/);
 });
 
-test("pending handoff card shows takeover command, copy, and cancel only while pending and cancelable", async () => {
+test("pending handoff card shows takeover command, copy, mark and cancel only while pending", async () => {
   const ui = auditUI();
   const ctx = { desks: new Map(), rooms: new Map() };
   const msg = { id: "h1", kind: "handoff", time: "2026-11-14T12:00:00Z", text: "Claude Code 交出工作区，等待接手", detail: "note" };
@@ -854,14 +854,16 @@ test("pending handoff card shows takeover command, copy, and cancel only while p
   const next = card.children.find(n => n?.tag === "div.tp-handoff-next");
   assert.equal(next.children[0].children[0], "到任意主管的聊天里说：");
   assert.equal(next.children[1].children[0], "接手 AgentNave 工作区「发版」（s-abc）");
-  const [copyBtn, cancelBtn] = next.children[2].children;
+  const [copyBtn, markBtn, cancelBtn] = next.children[2].children;
   await copyBtn.listeners.click();
   assert.deepEqual(ui.AN.copied, ["接手 AgentNave 工作区「发版」（s-abc）"]);
+  markBtn.listeners.click();
+  assert.deepEqual([ui.marked, ui.cancelled], [["s-abc"], []]);
   cancelBtn.listeners.click();
   assert.deepEqual(ui.cancelled, ["s-abc"]);
 
   const [bossOnly] = ui.context.tpDirectory({ group: "s-empty", title: "空工作区", label: "Claude Code", handoff: "pending", conversations: [], messages: [msg] }, ctx);
-  assert.equal(bossOnly.children.find(n => n?.tag === "div.tp-handoff-next").children[2].children.length, 1);
+  assert.equal(bossOnly.children.find(n => n?.tag === "div.tp-handoff-next").children[2].children.length, 3);
 
   const [taken] = ui.context.tpDirectory({ group: "s-abc", title: "发版", label: "Codex", handoff: "changed", conversations: [{ id: "c1" }], messages: [msg] }, ctx);
   assert.equal(taken.children.find(n => n?.tag === "div.tp-handoff-next"), undefined);
@@ -999,6 +1001,9 @@ test("linked handoff workspaces keep boss character intact and render plain stat
   assert.equal(app.rec.char, old.speaker.model);
   assert.equal(app.rec.portrait.hidden, true);
   assert.deepEqual(app.rec.state.children, ["已由 Codex 接手", " · ", old.speaker.model]);
+
+  app.update({ ...srcClaimed, handoff_to: [{ status: "marked" }] });
+  assert.deepEqual(app.rec.state.children, ["已标为已接手", " · ", old.speaker.model]);
 
   app.update({
     ...srcClaimed,

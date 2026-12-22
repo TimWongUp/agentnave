@@ -984,6 +984,41 @@ fn cancel_handoff_keeps_notes_until_claimed_and_refuses_non_pending_or_boss_only
         "only_boss"
     );
     assert_eq!(row(boss_only).0, 1);
+
+    // Closing it by hand keeps the row and its note, and handing off again takes the mark back.
+    let marks = || -> i64 {
+        crate::db::read(root.path())
+            .unwrap()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM workspace_links WHERE source_workspace = ?1 \
+                 AND target_boss = ?2 AND target_workspace IS NULL",
+                [boss_only, MARKED_BY_USER],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let mark = || post("/app/workspaces/mark-taken-over", boss_only)["status"].clone();
+    assert_eq!(mark(), "marked");
+    // The release time stays: without conversations it is what dates the workspace in the list.
+    assert_eq!(
+        row(boss_only),
+        (
+            0,
+            Some("solo".to_owned()),
+            Some("2026-11-14T00:00:00Z".to_owned())
+        )
+    );
+    assert_eq!(marks(), 1);
+    assert_eq!(mark(), "not_pending");
+    forget_emptied(&crate::db::write(root.path()).unwrap().unwrap(), None).unwrap();
+    assert_eq!(row(boss_only).1.as_deref(), Some("solo"));
+    assert_eq!(
+        post("/app/workspaces/handoff", boss_only)["status"],
+        "waiting"
+    );
+    assert_eq!(row(boss_only).1.as_deref(), Some("solo"));
+    assert_eq!(marks(), 0);
 }
 
 #[test]

@@ -155,18 +155,19 @@ function tpDirectory(c, ctx) {
 function handoffNext(c) {
   const name = AN.chatName(c);
   const cmd = AN.L(`接手 AgentNave 工作区「${name}」（${c.group}）`, `Take over AgentNave workspace "${name}" (${c.group})`);
-  const hasConv = Array.isArray(c.conversations) ? c.conversations.length > 0 : Boolean(c.conversations);
-  let cancel = null;
-  if (hasConv) {
-    cancel = h("button.tp-btn", { type: "button" }, AN.L("取消交接", "Cancel handoff"));
-    cancel.addEventListener("click", () => Actions.cancelHandoff(c.group));
-  }
+  const button = (label, run) => {
+    const node = h("button.tp-btn", { type: "button" }, label);
+    node.addEventListener("click", () => run(c.group));
+    return node;
+  };
   return h(
     "div.tp-handoff-next",
     {},
     h("span.tp-handoff-hint", {}, AN.L("到任意主管的聊天里说：", "In a chat with any supervisor, say:")),
     h("code.tp-handoff-cmd", {}, cmd),
-    h("div.tp-handoff-actions", {}, AN.copyButton(cmd, "tp-btn"), cancel),
+    h("div.tp-handoff-actions", {}, AN.copyButton(cmd, "tp-btn"),
+      button(AN.L("标为已接手", "Mark as taken over"), Actions.markTakenOver),
+      button(AN.L("取消交接", "Cancel handoff"), Actions.cancelHandoff)),
   );
 }
 // The fold survives the list being drawn again.

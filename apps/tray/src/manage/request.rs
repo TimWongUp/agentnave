@@ -48,6 +48,7 @@ pub(crate) fn request(
     let op: Option<fn(&Path, &str) -> Value> = match path {
         "/app/workspaces/handoff" => Some(crate::manage::handoff),
         "/app/workspaces/cancel-handoff" => Some(crate::manage::cancel_handoff),
+        "/app/workspaces/mark-taken-over" => Some(crate::manage::mark_taken_over),
         _ => None,
     };
     if let Some(op) = op {

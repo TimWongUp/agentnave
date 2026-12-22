@@ -339,6 +339,10 @@ const Actions = {};
     }
     for (const id of ids) picked.delete(id);
     renderList();
+    leaveGone(ids);
+  }
+  // The office on screen may be the one just removed.
+  function leaveGone(ids) {
     if (ids.includes(state.selected) && !state.groupsData.some((g) => g.group === state.selected)) go("/chat/");
   }
   async function removeRoom(id, title) {
@@ -496,19 +500,44 @@ const Actions = {};
     }
     await refresh();
   }
+  // For work another chat already took on without claiming it.
+  async function markTakenOver(id) {
+    try {
+      const data = await AN.post("/app/workspaces/mark-taken-over", { group: id });
+      const text = {
+        marked: L("已标为已接手", "Marked as taken over"),
+        not_pending: L("已被接手或已取消，刷新后再看", "Already taken over or cancelled; refresh to check"),
+      }[data.status];
+      say(text || data.message || L("未能标为已接手", "Failed to mark as taken over"), data.status !== "marked");
+    } catch (error) {
+      say(L(`未能标为已接手：${error.message}`, `Failed to mark as taken over: ${error.message}`), true);
+    }
+    await refresh();
+  }
   async function cancelHandoff(id) {
     try {
-      const data = await AN.post("/app/workspaces/cancel-handoff", { group: id });
+      let data = await AN.post("/app/workspaces/cancel-handoff", { group: id });
+      if (data.status === "only_boss") {
+        // It exists only as this handoff, so cancelling removes it, note included.
+        const answer = await ask({
+          title: L(`取消 agent“${groupName(id)}”的交接？`, `Cancel the handoff of agent "${groupName(id)}"?`),
+          body: [h("p.act-note", {}, L("这个 agent 没有会话，取消后会从列表消失，交接文档一起删除，不能恢复。", "This agent has no conversations: cancelling removes it from the list and deletes its handoff notes, which cannot be recovered."))],
+          buttons: [{ label: L("返回", "Back") }, { label: L("取消交接", "Cancel handoff"), danger: true, primary: true, value: "cancel" }],
+        });
+        if (!answer) return;
+        data = await AN.post("/app/workspaces/forget", { group: id });
+        if (data.status === "deleted") data.status = "cancelled";
+      }
       const text = {
         cancelled: L("已取消交接", "Handoff cancelled"),
         not_pending: L("已被接手或已取消，刷新后再看", "Already taken over or cancelled; refresh to check"),
-        only_boss: L("这个 agent 没有会话，取消后会从列表消失；不需要时请删除这个 agent", "This agent has no conversations and would disappear if cancelled; delete the agent instead"),
       }[data.status];
       say(text || data.message || L("未能取消交接", "Failed to cancel handoff"), data.status !== "cancelled");
     } catch (error) {
       say(L(`未能取消交接：${error.message}`, `Failed to cancel handoff: ${error.message}`), true);
     }
     await refresh();
+    leaveGone([id]);
   }
 
   // ---- clean up quiet workspaces -----------------------------------------------------------
@@ -723,8 +752,9 @@ const Actions = {};
   function workspaceLifecycleItems(id, g) {
     if (!g) return [];
     return [
+      g.handoff === "pending" && { label: L("标为已接手", "Mark as taken over"), run: () => markTakenOver(id) },
       g.handoff === "pending"
-        ? g.conversations && { label: L("取消交接", "Cancel handoff"), run: () => cancelHandoff(id) }
+        ? { label: g.conversations ? L("取消交接", "Cancel handoff") : L("取消交接…", "Cancel handoff…"), run: () => cancelHandoff(id) }
         : { label: L("交给其他主管接手…", "Hand off to another supervisor…"), run: () => handOff(id) },
       { label: L("删除 agent…", "Delete agent…"), danger: true, run: () => removeGroups([id]) },
     ].filter(Boolean);
@@ -779,5 +809,5 @@ const Actions = {};
   $("cleanup")?.addEventListener("click", cleanup);
   $("add-project")?.addEventListener("click", addProject);
 
-  Object.assign(Actions, { picked, pick, ask, workspaceManageItems, workspaceMenu, projectMenu, roomMenu, cancelHandoff, deleteIsolated, openMenu, say, cleanup, pinProject, pinGroup, reorderProjects, renameProject });
+  Object.assign(Actions, { picked, pick, ask, workspaceManageItems, workspaceMenu, projectMenu, roomMenu, cancelHandoff, markTakenOver, deleteIsolated, openMenu, say, cleanup, pinProject, pinGroup, reorderProjects, renameProject });
 }

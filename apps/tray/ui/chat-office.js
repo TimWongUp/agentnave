@@ -269,7 +269,9 @@ function handoffParts(c) {
     }
   }
   for (const item of c.handoff_to || []) {
-    if (item.status === "claimed") {
+    if (item.status === "marked") {
+      parts.push({ text: L("已标为已接手", "Marked as taken over") });
+    } else if (item.status === "claimed") {
       parts.push({ text: L(`已由 ${item.label} 接手`, `Taken over by ${item.label}`) });
     } else if (item.status === "linked" && item.group) {
       parts.push({

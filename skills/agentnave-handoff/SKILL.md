@@ -1,6 +1,6 @@
 ---
 name: agentnave-handoff
-description: 转交或接手主管会话：用户要求转交、取消/撤回转交，或接手待交工作区/本机老会话时使用（额度耗尽或离线也适用）。
+description: 转交或接手主管会话：用户要求转交、取消/撤回转交，或接手待交工作区/本机老会话时使用（额度耗尽或离线也适用）。T3 同一会话换模型后说“接手”不用。
 ---
 
 # 转交与接手
@@ -13,7 +13,7 @@ description: 转交或接手主管会话：用户要求转交、取消/撤回转
 
 1. 写交接文档，写给下一位主管：为什么转交、目标、已完成、决定及理由、未决事项、在用的工位、要先读的会话和 worktree、未提交的改动、建议加载的 Skill。已有材料只给出处（会话 ID、PR、ADR），不写密钥和敏感个人信息，因为文档会保存并显示在 App 里。
 2. 调 `handoff(release=true, note=文档, manager_session_id=...)`。这个聊天还没有 AgentNave 会话时，同时传 `title`（工作区名）和 `cwd`（当前目录的绝对路径），服务会新建一个只有主管的工作区；已有会话时不传。
-3. 回执 `status` 为 `waiting` 后，告诉用户：App 里已标为待接手，在任意宿主找个聊天说「接手」即可；改主意时在 App 里右键该工作区选「取消交接」，或回到本聊天说取消转交。
+3. 回执 `status` 为 `waiting` 后，告诉用户：App 里已标为待接手，在任意宿主找个聊天说「接手」即可；改主意时在 App 里右键该工作区选「取消交接」，或回到本聊天说取消转交；活已经有人接着做、标记却还在时，选「标为已接手」。
 
 ## 撤回
 
@@ -25,9 +25,11 @@ description: 转交或接手主管会话：用户要求转交、取消/撤回转
 
 ## 接手
 
-用户要求接手时，按顺序做到能开工为止：
+**同一会话换了模型时不走这里。** 上下文里已经带着本会话之前的记录（如 T3 的 `Context handoff`），用户只说「你来接手」又没点名别的工作区或会话，就是让你接着聊：直接继续，不调 `handoff`，也不找老会话。
 
-1. **看待接手标记。** 有 `handoff` 工具时（列表里的 `title` 是工作区首次派发时的名字，老工作区后续的会议或任务标题在认领后的 `conversations` 里）：
+其余情况按顺序做到能开工为止：
+
+1. **看待接手标记。** 有 `handoff` 工具时（列表里的 `note` 只有开头，认领后才给全文；`title` 是工作区首次派发时的名字，老工作区后续的会议或任务标题在认领后的 `conversations` 里）：
    - 用户给出了工作区 ID（`s-` 开头，App 复制的口令里带）：直接调 `handoff(workspace_id=..., manager_session_id=...)` 认领，不再按时间和目录筛。
    - 其余情况先调 `handoff()`。用户点名了某个宿主或工作区时，只看与之相符的：`from_host` 用内部名——`codex`（Codex）、`claude`（Claude Code／Claude 桌面）、`codebuddy`（CodeBuddy Code）、`workbuddy`（WorkBuddy）、`grok`（Grok CLI）、`antigravity`（Antigravity／agy）、`pi`（Pi）、`deepseek`（DeepSeek Harness／dsh）、`hermes`（Hermes）、`zcode`（ZCode），旧记录可能有 `gemini`、`opencode`、`devin`；`from_host` 为空的待接手项不要筛掉，`cwd` 相符就列为候选让用户确认。
    - 只有一个待接手，`released` 在一天内，`cwd` 与当前目录相同，且与用户的说法不矛盾：调 `handoff(workspace_id=..., manager_session_id=...)` 认领。
