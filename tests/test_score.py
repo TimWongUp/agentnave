@@ -57,8 +57,15 @@ from agentnave.score_paths import (
     detect_media_mime,
     open_checked_file,
     read_checked_image,
+    read_items_file,
 )
-from agentnave.score_rules import ScoreRuleInput, evaluate_check, evaluate_item
+from agentnave.score_rules import (
+    MAX_SCORE_ITEMS,
+    ScoreRuleInput,
+    evaluate_check,
+    evaluate_item,
+    parse_items_jsonl,
+)
 from agentnave.score_tasks import ScoreManager, mark_orphaned_scores_interrupted
 from agentnave.transport.wait_delivery import WAIT_BYTES
 
@@ -2107,3 +2114,224 @@ def test_symlinked_cwd_parent_relative_path_matches_os_resolution(tmp_path: Path
     ) as opened:
         assert Path(opened.path) == expected
         assert os.read(opened.fd, 1024) == os_bytes
+
+
+def test_parse_items_jsonl_strict_validation_and_no_content_leak() -> None:
+    bom_crlf = (
+        b"\xef\xbb\xbf"
+        + json.dumps({"id": "a", "kind": "text", "text": "line\u2028kept"}).encode("utf-8")
+        + b"\r\n\r\n"
+        + json.dumps({"kind": "image", "path": "shot.png"}).encode("utf-8")
+        + b"\r\n"
+    )
+    items = parse_items_jsonl(bom_crlf, caller_path="cands.jsonl")
+    assert len(items) == 2
+    assert items[0].id == "a" and items[0].text == "line\u2028kept"
+    assert items[1].kind == "image" and items[1].path == "shot.png"
+
+    secret = "SUPER_SECRET_VALUE_999"
+    bad_payloads = [
+        (f"API_KEY={secret}\n".encode(), "line 1 is not valid JSON"),
+        (f'["{secret}"]\n'.encode(), "line 1 must be a JSON object"),
+        (
+            json.dumps({"kind": "text", "text": "ok", "LEAK_KEY": secret}).encode(),
+            "extra fields are not permitted",
+        ),
+        (
+            json.dumps({"kind": "url", "url": f"https://example.com/{secret}"}).encode(),
+            "暂不支持网址",
+        ),
+        (b"\xff\xfeinvalid", "valid UTF-8 JSONL"),
+        (b"\xef\xbb\xbf\r\n   \n", "at least one object"),
+    ]
+    for raw, expected in bad_payloads:
+        with pytest.raises(ValueError, match=expected) as exc_info:
+            parse_items_jsonl(raw, caller_path="bad.jsonl")
+        msg = str(exc_info.value)
+        assert secret not in msg
+        assert "LEAK_KEY" not in msg
+
+    too_many = (
+        "\n".join(json.dumps({"kind": "text", "text": "x"}) for _ in range(MAX_SCORE_ITEMS + 1))
+    ).encode()
+    with pytest.raises(ValueError, match=f"at most {MAX_SCORE_ITEMS}"):
+        parse_items_jsonl(too_many, caller_path="many.jsonl")
+
+
+def test_read_items_file_enforces_path_boundaries(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    home_dir = tmp_path / "home"
+    work_dir = tmp_path / "work"
+    ssh_dir = home_dir / ".ssh"
+    for d in (data_dir, ssh_dir, work_dir):
+        d.mkdir(parents=True)
+
+    valid = work_dir / "items.jsonl"
+    valid.write_bytes(b'{"kind":"text","text":"hi"}\n')
+    assert (
+        read_items_file(str(valid), None, data_dir=data_dir, home_dir=home_dir)
+        == valid.read_bytes()
+    )
+    assert (
+        read_items_file("items.jsonl", str(work_dir), data_dir=data_dir, home_dir=home_dir)
+        == valid.read_bytes()
+    )
+
+    with pytest.raises(ScorePathError, match="is relative; pass cwd"):
+        read_items_file("items.jsonl", None, data_dir=data_dir, home_dir=home_dir)
+    with pytest.raises(ScorePathError, match="not a regular file"):
+        read_items_file(str(work_dir), None, data_dir=data_dir, home_dir=home_dir)
+
+    empty = work_dir / "empty.jsonl"
+    empty.write_bytes(b"")
+    with pytest.raises(ScorePathError, match="is empty"):
+        read_items_file(str(empty), None, data_dir=data_dir, home_dir=home_dir)
+
+    with pytest.raises(ScorePathError, match="exceeds the"):
+        read_items_file(str(valid), None, data_dir=data_dir, max_bytes=4, home_dir=home_dir)
+
+    for forbidden in (data_dir / "secret.jsonl", ssh_dir / "keys.jsonl"):
+        forbidden.write_bytes(b'{"kind":"text","text":"no"}\n')
+        with pytest.raises(ScorePathError, match="Access denied"):
+            read_items_file(str(forbidden), None, data_dir=data_dir, home_dir=home_dir)
+
+    with pytest.raises(ScorePathError, match="UNC and device"):
+        read_items_file(
+            r"\\srv\share\a.jsonl", None, data_dir=data_dir, home_dir=home_dir, is_windows=True
+        )
+    with pytest.raises(ScorePathError, match="reserved device"):
+        read_items_file(
+            "CON.jsonl", r"C:\work", data_dir=data_dir, home_dir=home_dir, is_windows=True
+        )
+
+    link = work_dir / "link.jsonl"
+    try:
+        link.symlink_to(valid)
+    except OSError:
+        return
+    # Symlink whose target is allowed resolves to target; verify symlink into denied dir is refused.
+    bad_link = work_dir / "bad_link.jsonl"
+    bad_link.symlink_to(ssh_dir / "keys.jsonl")
+    with pytest.raises(ScorePathError, match="Access denied"):
+        read_items_file(str(bad_link), None, data_dir=data_dir, home_dir=home_dir)
+
+
+@pytest.mark.asyncio
+async def test_score_mcp_items_path_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_texts: list[str] = []
+
+    class _FakeClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            if isinstance(request.input, str):
+                seen_texts.append(request.input)
+                val = 2.0 if "high" in request.input else 0.5
+            else:
+                val = 2.5
+            return {"imp": ScoreAnswer(val, confidence=0.8)}
+
+    def make_client(_cfg: DecisionModelConfig) -> _FakeClient:
+        return _FakeClient()
+
+    monkeypatch.setattr(decision_engine, "client_for_config", make_client)
+
+    work_dir = tmp_path / "batch"
+    work_dir.mkdir()
+    small = work_dir / "small.jsonl"
+    small.write_bytes(
+        b'{"id":"hi","kind":"text","text":"high value"}\r\n'
+        b'{"id":"lo","kind":"text","text":"low noise"}\r\n'
+    )
+    large = work_dir / "large.jsonl"
+    large.write_bytes(
+        "\n".join(
+            json.dumps({"id": f"n{i}", "kind": "text", "text": f"high item {i}"}) for i in range(6)
+        ).encode()
+    )
+    shot = work_dir / "shot.png"
+    shot.write_bytes(PNG_BYTES)
+    mixed = work_dir / "mixed.jsonl"
+    mixed.write_bytes(
+        b'{"id":"t1","kind":"text","text":"high text"}\n'
+        b'{"id":"img1","kind":"image","path":"shot.png"}\n'
+    )
+    dotenv = work_dir / ".env"
+    dotenv.write_bytes(b"SECRET_TOKEN=do-not-leak-me\n")
+
+    checks = {
+        "imp": {
+            "type": "score",
+            "instructions": "rate importance",
+            "levels": ["low", "mid", "high"],
+        }
+    }
+    rules = {"imp": {"min_score": 1.0}}
+
+    async with Client(mcp) as client:
+        # Mutual exclusivity checks.
+        both = await client.call_tool(
+            "score",
+            {
+                "title": "T",
+                "checks": checks,
+                "items": [{"kind": "text", "text": "a"}],
+                "items_path": str(small),
+            },
+        )
+        assert both.is_error and "not both" in str(both.content)
+        neither = await client.call_tool("score", {"title": "T", "checks": checks})
+        assert neither.is_error and "items or items_path" in str(neither.content)
+
+        # Small text-only JSONL finishes inline and ranks kept items.
+        res = await client.call_tool(
+            "score",
+            {
+                "title": "Small JSONL",
+                "checks": checks,
+                "items_path": str(small),
+                "rules": rules,
+                "top_n": 2,
+            },
+        )
+        assert not res.is_error, res.content
+        payload = _payload(res.structured_content)
+        assert payload["status"] == "finished"
+        assert payload["counts"] == {"keep": 1, "drop": 1, "review": 0}
+        assert [row["id"] for row in payload["top"]] == ["hi"]
+        assert set(seen_texts) == {"high value", "low noise"}
+
+        # Larger batch (>5 items) runs in background and completes via wait.
+        bg = await client.call_tool(
+            "score",
+            {"title": "Large JSONL", "checks": checks, "items_path": str(large), "rules": rules},
+        )
+        assert not bg.is_error, bg.content
+        bg_payload = _payload(bg.structured_content)
+        assert bg_payload["status"] == "running"
+        waited = _payload(
+            (await client.call_tool("wait", {"ids": [bg_payload["score_id"]]})).structured_content
+        )
+        assert waited["scores"][0]["counts"]["keep"] == 6
+
+        # Relative items_path + relative image path both resolve against cwd.
+        mix_res = await client.call_tool(
+            "score",
+            {"title": "Mixed", "checks": checks, "items_path": "mixed.jsonl", "cwd": str(work_dir)},
+        )
+        assert not mix_res.is_error, mix_res.content
+        mix_id = _payload(mix_res.structured_content)["score_id"]
+        mix_waited = _payload(
+            (await client.call_tool("wait", {"ids": [mix_id]})).structured_content
+        )
+        assert mix_waited["scores"][0]["counts"]["keep"] == 2
+
+        # Non-JSONL file (such as .env) is rejected without leaking content.
+        bad = await client.call_tool(
+            "score", {"title": "Bad", "checks": checks, "items_path": str(dotenv)}
+        )
+        assert bad.is_error
+        err_text = str(bad.content)
+        assert "not valid JSON" in err_text
+        assert "do-not-leak-me" not in err_text
+        assert "SECRET_TOKEN" not in err_text

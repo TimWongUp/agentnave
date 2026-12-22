@@ -7,12 +7,13 @@ unreadable answer never becomes keep or drop; it always forces review.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from agentnave.decision_model import (
     MAX_LEVELS,
@@ -158,6 +159,55 @@ class ItemEvaluation:
     score: float | None
     has_error: bool
     why: tuple[dict[str, Any], ...] = ()
+
+
+def _format_item_validation_error(exc: ValidationError) -> str:
+    """Summarize Pydantic item errors without echoing raw input values or unknown keys."""
+    parts: list[str] = []
+    for err in exc.errors(include_input=False):
+        if err.get("type") == "extra_forbidden":
+            parts.append("extra fields are not permitted")
+            continue
+        loc = ".".join(str(part) for part in err.get("loc", ()))
+        msg = str(err.get("msg", "invalid item"))
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    return "; ".join(parts) or "invalid item"
+
+
+def parse_items_jsonl(raw: bytes, *, caller_path: str) -> list[ScoreItemInput]:
+    """Parse a strict UTF-8 JSONL manifest of ScoreItemInput objects without echoing content."""
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError(f"Items file {caller_path!r} must be valid UTF-8 JSONL") from None
+
+    parsed: list[ScoreItemInput] = []
+    # Split strictly on LF (handling CRLF via strip) so JSON strings containing U+2028/U+2029 stay intact.
+    for line_no, raw_line in enumerate(text.split("\n"), 1):
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if len(parsed) >= MAX_SCORE_ITEMS:
+            raise ValueError(
+                f"Items file {caller_path!r} supports at most {MAX_SCORE_ITEMS} objects per task"
+            )
+        try:
+            record = json.loads(stripped)
+        except json.JSONDecodeError:
+            raise ValueError(
+                f"Items file {caller_path!r} line {line_no} is not valid JSON"
+            ) from None
+        if not isinstance(record, dict):
+            raise ValueError(f"Items file {caller_path!r} line {line_no} must be a JSON object")
+        try:
+            parsed.append(ScoreItemInput.model_validate(record))
+        except ValidationError as exc:
+            detail = _format_item_validation_error(exc)
+            raise ValueError(f"Items file {caller_path!r} line {line_no}: {detail}") from None
+
+    if not parsed:
+        raise ValueError(f"Items file {caller_path!r} must contain at least one object")
+    return parsed
 
 
 def normalize_items(items: Sequence[ScoreItemInput]) -> list[tuple[str, ScoreItemInput]]:
