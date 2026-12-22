@@ -81,17 +81,19 @@ T3_CHILD_ZH = (
 
 T3_SUB_BOSS_SUFFIX = (
     TASK_SEPARATOR + "T3 Code sub-boss\n"
-    "Within your assigned scope and access limit, you may use recommend_seat to dispatch direct "
-    "tier-3 ordinary workers (delegate_task) or local AGN specialists (start_bot). Do not create "
-    "another sub_boss, use review/image/remote seats, hold meetings, handover, score, escalate "
-    "read to write, or write shared user memory. Collect and settle every specialist you start "
-    "via wait/answer_prompt/cancel before ending your turn."
+    "Own delivery within the parent's brief, orchestration settings and access cap. Implement if "
+    "allowed or use recommend_seat for workers, fresh read-only reviewers (delegate_task) or "
+    "local specialists (start_bot). Arrange required independent review, rework, recheck and verify. "
+    "Return artifacts and review record. Escalate disputes, blockers and permission needs. No sub_boss, image, "
+    "remote, meetings, handover, scoring, access escalation or shared memory writes. Settle all "
+    "specialists via wait/answer_prompt/cancel before ending your turn."
 )
 T3_SUB_BOSS_ZH = (
     TASK_SEPARATOR
-    + "T3 子 Boss\n仅在交办范围与读写上限内，可经 recommend_seat 派发直属第三层普通执行者（delegate_task）或本机 AGN 专业员工（start_bot）。"
-    "禁止再建 sub_boss、使用评审/生图/远端工位、开会、交接、打分、把只读升级为可写或写用户共享记忆。"
-    "结束本轮前须经 wait/answer_prompt/cancel 收齐全部已启动的专业员工，再向父线程汇总。"
+    + "T3 子 Boss\n按主 Boss 简报的编排设置、范围和权限负责整组交付。按设置自行实现或经 recommend_seat "
+    "派直属执行者、只读新会话评审者（delegate_task）或本机专业员工（start_bot）。按要求独立评审、返工、复核、验收，"
+    "交付产物和评审记录，重大分歧、阻塞或需授权时上报。禁嵌套 sub_boss、生图、跨机、开会、交接、打分、增权或写用户共享记忆。"
+    "结束本轮前经 wait/answer_prompt/cancel 收齐全部专业员工。"
 )
 
 T3_REMOTE_PEER_BOSS_SUFFIX = (
@@ -198,9 +200,8 @@ T3_CATALOG_NEXT = (
 )
 
 T3_CHILD_CATALOG_NEXT = (
-    "Nothing was started. Choose ordinary T3 task seat(s) or local specialist(s) from this "
-    "catalog and call recommend_seat with tasks (review slots, image seats, remote tasks, and "
-    "nested sub_boss are unavailable in a T3 delegated child)."
+    "Nothing was started. Call recommend_seat with an ordinary task seat, a local specialist "
+    "or an explicit review slot (read-only, no may_implement). No image, remote or nested sub_boss."
 )
 
 T3_ALL_UNAVAILABLE_NEXT = (
@@ -292,7 +293,7 @@ class T3RecommendTask(BaseModel):
             description=(
                 "Optional role for a local delegated T3 task ('worker' default, or 'sub_boss' "
                 "from the T3 main thread only). A T3 sub-boss may recommend and dispatch direct "
-                "tier-3 workers or local AGN specialists; omit for remote=true (remote tasks "
+                "tier-3 workers, read-only reviewers or local AGN specialists. Omit for remote=true (remote tasks "
                 "always run as target peer boss) and cannot combine with bot, review slot, or "
                 "image seat."
             ),
@@ -566,18 +567,15 @@ def _seat_required_error(
     needed_kinds = list(dict.fromkeys((item.access, item.may_implement) for item in missing))
     buckets: list[str] = []
     for access, staged in needed_kinds:
-        if staged or child:
+        if staged:
             entries = [_seat_choice_label(seat) for seat in doc.seats if _is_staged_candidate(seat)]
-            label = (
-                "access=read (may_implement=true, non-image seats)"
-                if staged
-                else f"access={access}"
-            )
+            label = "access=read (may_implement=true, non-image seats)"
         else:
             entries = [
                 _seat_choice_label(seat)
                 for seat in doc.seats
-                if seat.candidates and (access == "write" or seat.kind != IMAGE_KIND)
+                if seat.candidates
+                and ((not child and access == "write") or seat.kind != IMAGE_KIND)
             ]
             if access == "read":
                 reviews = [
@@ -702,8 +700,8 @@ def _resolve_explicit_seat(
     assert item.seat is not None
     seat_name = item.seat
     if resolved_slot := resolve_review_slot_name(seat_name):
-        if child:
-            raise ToolError("T3 delegated child threads cannot use review slots.")
+        if child and resolved_slot[1] is not None:
+            raise ToolError(f"Explicitly name the review slot {resolved_slot[0]!r}.")
         if item.swarm_role == "sub_boss":
             raise ToolError(
                 "Review slots cannot act as sub_boss; choose an ordinary non-image T3 task seat."
@@ -1527,34 +1525,33 @@ def catalog_t3_seats(
         )
     review_statuses: dict[ReviewSlot, T3ReviewRoleStatus] = {}
     review_error: str | None = None
-    if not child:
-        try:
-            t3_slots = resolve_t3_slots(doc)
-        except MemberFileError as exc:
-            review_error = str(exc)
-        else:
-            for slot in REVIEW_SLOTS:
-                slot_cfg = t3_slots[slot]
-                if not slot_cfg.candidates:
-                    review_statuses[slot] = T3ReviewRoleStatus(
-                        configured=False,
-                        source="not_configured",
-                        inherited_from=slot_cfg.inherited_from,
-                        candidates=[],
-                        available=False,
-                        reason=not_configured_message(slot, t3=True),
-                    )
-                else:
-                    items, avail, reason = _candidate_statuses(slot_cfg.candidates, probe)
-                    review_statuses[slot] = T3ReviewRoleStatus(
-                        configured=True,
-                        source=slot_cfg.source,
-                        inherited_from=slot_cfg.inherited_from,
-                        derived_from=slot_cfg.derived_from,
-                        candidates=items,
-                        available=avail,
-                        reason=reason,
-                    )
+    try:
+        t3_slots = resolve_t3_slots(doc)
+    except MemberFileError as exc:
+        review_error = str(exc)
+    else:
+        for slot in REVIEW_SLOTS:
+            slot_cfg = t3_slots[slot]
+            if not slot_cfg.candidates:
+                review_statuses[slot] = T3ReviewRoleStatus(
+                    configured=False,
+                    source="not_configured",
+                    inherited_from=slot_cfg.inherited_from,
+                    candidates=[],
+                    available=False,
+                    reason=not_configured_message(slot, t3=True),
+                )
+            else:
+                items, avail, reason = _candidate_statuses(slot_cfg.candidates, probe)
+                review_statuses[slot] = T3ReviewRoleStatus(
+                    configured=True,
+                    source=slot_cfg.source,
+                    inherited_from=slot_cfg.inherited_from,
+                    derived_from=slot_cfg.derived_from,
+                    candidates=items,
+                    available=avail,
+                    reason=reason,
+                )
     bots_doc, bots_error = read_bots_safe()
     listed_bots = [
         BotSummary.from_config(bot)
@@ -1568,8 +1565,7 @@ def catalog_t3_seats(
         "seats": seat_statuses,
         "next": T3_CHILD_CATALOG_NEXT if child else T3_CATALOG_NEXT,
     }
-    if not child:
-        payload["review"] = review_statuses
+    payload["review"] = review_statuses
     if listed_bots:
         payload["bots"] = listed_bots
     if bots_error is not None:

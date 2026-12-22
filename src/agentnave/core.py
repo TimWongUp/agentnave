@@ -913,17 +913,16 @@ SUBAGENT_INSTRUCTIONS = (
     "or before a hard-to-undo action that was not authorized."
 )
 SUB_BOSS_INSTRUCTIONS = (
-    "Stay within the task and existing permissions. Never call AgentNave main MCP or native "
-    "subagents; no meetings or handover. Work directly or use this turn's controlled channel "
-    "to list seats, dispatch workers, answer their asks/prompts, verify, and resume them "
-    "in-session; end your turn after dispatching to wake with child updates, then report to "
-    "your parent. Stop or use channel ask when parent decisions, extra authorization, or "
-    "unauthorized hard-to-undo actions are needed."
+    "Own delivery under the parent's brief, orchestration settings and permissions. Implement if allowed "
+    "or delegate only via this turn's controlled channel. End your turn after dispatch to wake "
+    "on updates. Arrange required independent review (fresh read-only review slots), rework, "
+    "recheck and verify. Return artifacts and review record. Escalate disputes, blockers and "
+    "authorization needs via ask. No main MCP, native subagents, meetings or handover."
 )
 SUB_BOSS_INSTRUCTIONS_ZH = (
-    "仅在任务与现有权限内执行，不调用 AgentNave 主 MCP，不使用宿主原生子代理，不开会、不交接。"
-    "可自己完成，或仅经本轮受控通道向普通执行者派发、问答、验收与原会话返工，派发后结束本轮即等待下级结果唤醒，"
-    "完成后交付直属上级。需上级决策、额外授权或拟做未获授权且难撤回的操作时，停下或经通道 ask 请示。"
+    "按主 Boss 简报的编排设置、范围和权限负责整组交付。按设置自行实现或仅经本轮受控通道派发，派出后结束本轮等待唤醒。"
+    "按要求另派只读评审槽位新会话独立评审，返工、复核、验收，交付产物和评审记录。重大分歧、阻塞或需授权时用 ask 上报。"
+    "禁用主 MCP 和宿主原生子代理，不开会、不交接。"
 )
 QUESTIONS_ALLOWED_INSTRUCTIONS = "Native questions available."
 NO_QUESTIONS_INSTRUCTIONS = "No native question tools."

@@ -120,7 +120,8 @@ def _build_parser() -> argparse.ArgumentParser:
     recall.add_argument("--limit", type=int, help="Maximum number of facts to return")
 
     sub.add_parser(
-        "list-seats", help="List available ordinary seats and specialists for sub-boss dispatch"
+        "list-seats",
+        help="List ordinary seats, read-only review slots and specialists for sub-boss dispatch",
     )
 
     rec = sub.add_parser(
@@ -133,11 +134,15 @@ def _build_parser() -> argparse.ArgumentParser:
     rec.add_argument("--bot", default=None, help="Explicit specialist id or unique name")
 
     disp = sub.add_parser(
-        "dispatch", help="Dispatch a depth-2 worker or specialist in this sub-boss group"
+        "dispatch", help="Dispatch a depth-2 worker, reviewer or specialist in this sub-boss group"
     )
     disp.add_argument("prompt", help="Self-contained worker brief")
     disp.add_argument("--access", choices=("read", "write"), required=True, help="Worker access")
-    disp.add_argument("--seat", default=None, help="Seat id from list-seats, or 'auto'")
+    disp.add_argument(
+        "--seat",
+        default=None,
+        help="Seat id from list-seats, explicit review slot (read only), or 'auto' for ordinary work",
+    )
     disp.add_argument("--bot", default=None, help="Specialist id or unique name from list-seats")
     disp.add_argument("--session-id", default=None, help="Resume a worker session from this group")
     disp.add_argument("--isolation", action="store_true", help="Request isolated git worktree")
