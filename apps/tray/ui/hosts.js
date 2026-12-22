@@ -206,7 +206,10 @@ function applyReload(next, roles, force = false) {
   if (dataChanged) setData(next);
   else if (rolesChanged || force) renderAll();
 }
-const DEFAULT_READ_TIMEOUT_MS = 5000;
+// GET /app/hosts and /app/orchestration wait on Rust `self.hosts` Mutex:
+// reload-copy holds it up to 30s (hosts/reopen.rs:175), refresh shell probe up to 3s (hosts/roots.rs:105).
+// 35s clears legitimate lock contention without letting a wedged read hold connect locks forever.
+const DEFAULT_READ_TIMEOUT_MS = 35000;
 const readTimeoutMs = () => AN.hosts?.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
 
 async function reload(force = false) {
@@ -226,13 +229,13 @@ async function reload(force = false) {
     }
   }
 }
-// A file that cannot be read shows no choice rather than a wrong one.
+// A file that cannot be read shows no choice rather than a wrong one; a transient timeout keeps previous choices.
 async function loadHostCli() {
   try {
     const roles = await load("/app/orchestration", { timeoutMs: readTimeoutMs() });
     return roles.error ? null : { choices: roles.document.host_cli || {}, bosses: roles.bosses || [] };
-  } catch {
-    return null;
+  } catch (err) {
+    return err?.timedOut ? S.hostCli : null;
   }
 }
 async function run(id, kind, request) {

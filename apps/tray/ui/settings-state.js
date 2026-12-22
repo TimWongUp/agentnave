@@ -158,45 +158,28 @@
   let operatedControl = null;
   let pendingDisable = null;
 
-  const DEFAULT_READ_TIMEOUT_MS = 5000;
+  const DEFAULT_SYNC_TIMEOUT_MS = 5000;
 
   // API Helpers
-  async function apiGetMembers(refresh = false) {
-    // Re-probing the CLIs changes state and can take several seconds, so only plain reads use a timeout.
+  // No default short timeout: cold-start loadMembers() may wait for prepare (up to 60s) and CLI
+  // probing (up to 45s per CLI). Only callers holding enqueueMemberOp (syncHosts) pass timeoutMs.
+  async function apiGetMembers(refresh = false, { timeoutMs = 0 } = {}) {
     const opts = refresh
       ? { method: "POST", headers: { "X-AgentNave-Action": "1" }, cache: "no-store" }
       : { cache: "no-store" };
-    const timeoutMs = refresh ? 0 : (S.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS);
-    const canTimeout = timeoutMs > 0 && typeof setTimeout === "function";
-    let ctrl = null;
-    let timer = null;
-    let aborted = false;
-    const timeoutErr = () => Object.assign(new Error(L("读取配置超时", "Loading settings timed out")), { name: "AbortError", timedOut: true });
-    if (canTimeout && typeof AbortController === "function") {
-      ctrl = new AbortController();
-      opts.signal = ctrl.signal;
-    }
+    const formatStatus = (status) => L(`获取成员配置失败（${status}）`, `Failed to load employee settings (${status})`);
     let data;
-    try {
-      const req = fetch("/settings/members", opts);
-      const res = canTimeout
-        ? await Promise.race([
-          req,
-          new Promise((_, reject) => {
-            timer = setTimeout(() => {
-              aborted = true;
-              try { ctrl?.abort(); } catch {}
-              reject(timeoutErr());
-            }, timeoutMs);
-          }),
-        ])
-        : await req;
-      if (aborted) throw timeoutErr();
-      if (!res.ok) throw new Error(L(`获取成员配置失败（${res.status}）`, `Failed to load employee settings (${res.status})`));
+    if (typeof AN.fetchJson === "function") {
+      data = await AN.fetchJson("/settings/members", {
+        ...opts,
+        timeoutMs: refresh ? 0 : timeoutMs,
+        timeoutMessage: L("读取配置超时", "Loading settings timed out"),
+        formatStatus,
+      });
+    } else {
+      const res = await fetch("/settings/members", opts);
+      if (!res.ok) throw new Error(formatStatus(res.status));
       data = await res.json();
-      if (aborted) throw timeoutErr();
-    } finally {
-      if (timer) clearTimeout(timer);
     }
     permissionKeys = data.permission_keys && typeof data.permission_keys === "object" ? data.permission_keys : null;
     accounts = data.accounts?.accounts || [];
@@ -654,8 +637,8 @@
   });
 
   // Single synchronization path after host changes (both event-driven and awaited by connect()).
-  // Because apiGetMembers(false) enforces its own AbortController timeout, this queued read
-  // cannot wedge enqueueMemberOp, and error payloads never clobber the existing baseline or draft.
+  // Passes an explicit timeout because this queued read runs only after initial loadMembers() has
+  // populated savedSnapshot, and must never wedge enqueueMemberOp or keep a connect lock stuck.
   function syncHosts({ awaitInFlight = false } = {}) {
     const key = hostsKey(membersHosts);
     if (key === membersHostsKey) return awaitInFlight ? Promise.resolve() : undefined;
@@ -674,7 +657,7 @@
         }
         const before = docVersion;
         const snapshot = savedSnapshot;
-        const data = await apiGetMembers(false);
+        const data = await apiGetMembers(false, { timeoutMs: S.readTimeoutMs ?? DEFAULT_SYNC_TIMEOUT_MS });
         if (savedSnapshot !== snapshot) {
           retryHosts();
           return;

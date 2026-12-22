@@ -85,7 +85,7 @@ function textOf(node) {
   return [node.textContent, ...(node.children || []).map(textOf)].filter(Boolean).join(" ");
 }
 
-async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload, statusPayload, onPost, onGet, deferMembersGet = false, installServiceImpl } = {}) {
+async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload, statusPayload, onPost, onGet, deferMembersGet = false, installServiceImpl, beforeLoad } = {}) {
   const els = new Map();
   const getEl = (id) => {
     if (!els.has(id)) {
@@ -294,12 +294,28 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
     AbortController: globalThis.AbortController,
     structuredClone,
   });
+  const commonCtx = vm.createContext({
+    document: { documentElement: { lang: "zh", dataset: {}, classList: { toggle() {} } }, querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
+    navigator: { clipboard: { writeText: async () => {} } },
+    window: { ANAppearance: { applyTheme() {}, reducedMotion: { matches: true } }, addEventListener() {}, dispatchEvent() {} },
+    CustomEvent: class { constructor(type, opt) { this.type = type; this.detail = opt?.detail; } },
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: fetchMock,
+    AbortController: globalThis.AbortController,
+    setTimeout: context.setTimeout,
+    clearTimeout: context.clearTimeout,
+    setInterval: () => 1,
+    clearInterval() {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../common.js`, "utf8"), commonCtx, { filename: "common.js" });
+
   context.AN = {
     h,
     $: getEl,
     L: (zh) => zh,
     relTime: () => "1 分钟前",
-    load: async (path) => (await fetchMock(path)).json(),
+    fetchJson: commonCtx.window.AN.fetchJson,
+    load: commonCtx.window.AN.load,
     post: async (path, body) => (await fetchMock(path, { method: "POST", body: JSON.stringify(body || {}) })).json(),
     installService: installServiceImpl || (async () => {
       installCalls += 1;
@@ -339,6 +355,7 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
   context.AN.settings.advancedChanges = () => [];
   mirrorSettings(context);
 
+  if (typeof beforeLoad === "function") beforeLoad(context);
   const loadPromise = context.AN.settings.loadMembers();
   if (!deferMembersGet) {
     await loadPromise;
@@ -2298,6 +2315,91 @@ test("r5 #6: unconnected app never flashes a switch when /app/hosts arrives late
   await new Promise((r) => setTimeout(r, 10));
   const piSwAfterHosts = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
   assert.equal(piSwAfterHosts, undefined, "unconnected app still has no switch after /app/hosts resolves");
+});
+
+test("r6 #1: initial loadMembers waits past short sync timeout without showing load error and stays editable", async () => {
+  const slowInitial = deferred();
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        { id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true, config_path: "/c", root: { path: "/c", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } },
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: { codex: { models: { "gpt-6": {}, "gpt-7": {} } } },
+        modes: {
+          task: { codex: { models: [], default: "gpt-6", overrides: {} } },
+          discussion: { codex: { models: [], default: "gpt-6", overrides: {} } },
+        },
+      },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6" }, { id: "gpt-7" }], efforts: [] } },
+      disabled_members: {},
+    },
+    beforeLoad: (ctx) => {
+      ctx.AN.settings.readTimeoutMs = 15;
+    },
+    onGet: async (url, state) => {
+      if (url === "/settings/members") {
+        setTimeout(() => slowInitial.resolve(), 45);
+        await slowInitial.promise;
+        return state.currentMembers;
+      }
+      return undefined;
+    },
+  });
+
+  assert.equal(app.context.AN.settings.documentError, null, "initial loadMembers must not abort on short sync timeout");
+  assert.equal(app.context.AN.settings.documentLoadFailed, false, "initial loadMembers must not enter load-failed read-only mode");
+  const sw = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/membership")[0];
+  assert.equal(Boolean(sw.disabled), false, "app switch must be editable after slow initial load");
+  const sel = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/both/model")[0];
+  sel.listeners.change[0]({ target: { value: "gpt-7" } });
+  await new Promise(setImmediate);
+  assert.equal(app.context.AN.settings.currentDoc.modes.task.codex.default, "gpt-7", "model edit must work after slow initial load");
+});
+
+test("r6 #2: /app/hosts timeout keeps existing data without error banner and recovers on next poll", async () => {
+  let hangHosts = false;
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        { id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true, config_path: "/c", root: { path: "/c", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] }, last_action: { ok: true, message: "v1", at: "2026-12-22T09:00:00Z" } },
+      ],
+    },
+    membersPayload: {
+      document: { version: 1, clis: {}, modes: { task: { codex: { models: [], overrides: {} } }, discussion: { codex: { models: [], overrides: {} } } } },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] } },
+      disabled_members: {},
+    },
+    onGet: async (url) => {
+      if (url === "/app/hosts" && hangHosts) return new Promise(() => {});
+      return undefined;
+    },
+  });
+
+  app.context.AN.hosts.readTimeoutMs = 20;
+  hangHosts = true;
+  await app.context.AN.hosts.reload(false);
+
+  // Timed-out reload keeps existing data and does NOT show an error notice.
+  assert.equal(app.context.AN.hosts.data.hosts[0].last_action.message, "v1", "timeout must preserve previous hosts data");
+  assert.equal(String(app.getEl("notice").className || "").includes("error"), false, "timeout must not flash error notice");
+
+  // Next poll recovers cleanly with fresh data.
+  hangHosts = false;
+  const updated = structuredClone(app.currentHosts());
+  updated.hosts[0].last_action = { ok: true, message: "v2", at: "2026-12-22T09:10:00Z" };
+  app.setCurrentHosts(updated);
+  await app.context.AN.hosts.reload(false);
+  assert.equal(app.context.AN.hosts.data.hosts[0].last_action.message, "v2", "next reload after timeout must update data");
 });
 
 test("r4 #2: dropped_providers keeps closed scene closed, notifies user, and lets other edits & re-enabling proceed", async () => {
