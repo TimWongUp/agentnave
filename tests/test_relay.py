@@ -30,7 +30,7 @@ from agentnave.native_sessions import boss_key
 # Like the real one, a first request carrying the 2026-07-28 envelope makes every request need it;
 # listen streams are acknowledged at once and end with an error when stdin closes.
 FAKE_SERVER = """
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 if os.path.exists(sys.argv[1] + ".broken"):
     sys.exit(1)
@@ -62,6 +62,10 @@ for line in sys.stdin:
     elif not ready:
         result = {"isError": True, "content": [{"type": "text", "text": "not initialized"}]}
     elif method == "tools/list":
+        if os.path.exists(sys.argv[1] + ".dies"):
+            sys.exit(9)
+        while os.path.exists(sys.argv[1] + ".stalled"):
+            time.sleep(0.01)
         name = Path(sys.argv[1] + ".tool").read_text() if Path(sys.argv[1] + ".tool").exists() else "probe"
         result = {"tools":[{"name":name, "inputSchema":schema}] if schema is not None else []}
     elif message["params"]["name"] == "list_invocations":
@@ -282,6 +286,75 @@ def test_relay_retries_a_failed_start_and_keeps_the_session(tmp_path: Path) -> N
 
     host.writer.close()
     host.thread.join(10)
+
+
+def _connected(tmp_path: Path) -> Host:
+    host = Host(tmp_path)
+    host.call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
+    host.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    host.call("tools/list")
+    return host
+
+
+def test_a_new_server_that_dies_before_taking_over_leaves_the_old_one_serving(
+    tmp_path: Path,
+) -> None:
+    host = _connected(tmp_path)
+    try:
+        first = host.pid()
+        dies = host.busy.with_suffix(".dies")
+        dies.touch()
+        host.install("1.1")
+        deadline = time.monotonic() + 10
+        while not host.relay.update_failed and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert host.relay.update_failed
+        assert host.pid() == first
+        # Another install starts over: no longer failed while it is only waiting for its turn.
+        host.busy.touch()
+        dies.unlink()
+        host.install("1.2")
+        while host.relay.update_failed and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not host.relay.update_failed
+        assert host.pid() == first
+        host.busy.unlink()
+        while host.pid() == first and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert host.pid() != first
+    finally:
+        host.writer.close()
+        host.thread.join(10)
+    assert host.code == [0]
+
+
+def test_requests_sent_during_a_swap_are_answered_in_order_even_if_the_host_leaves(
+    tmp_path: Path,
+) -> None:
+    host = _connected(tmp_path)
+    stalled = host.busy.with_suffix(".stalled")
+    try:
+        stalled.touch()
+        host.install("1.1")
+        deadline = time.monotonic() + 10
+        # Its version file is read once the candidate runs; by then the relay holds messages.
+        while not (host.relay.paused and host.relay.sequence >= 3) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert host.relay.paused
+        for ident in range(100, 120):
+            call = {"name": "whoami"}
+            host.send({"jsonrpc": "2.0", "id": ident, "method": "tools/call", "params": call})
+        while len(host.relay.held) < 20 and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        host.writer.close()
+        stalled.unlink(missing_ok=True)
+        host.thread.join(20)
+    # Everything the relay wrote is in the pipe by now; close its end so reading stops there.
+    host.relay.stdout.close()
+    replies = [json.loads(line) for line in host.reader]
+    assert [reply["id"] for reply in replies if "id" in reply] == list(range(100, 120))
+    assert host.code == [0]
 
 
 def _marker(kind: str) -> str:
@@ -1082,6 +1155,7 @@ class _StandIn:
 
     def __init__(self, process: subprocess.Popen[bytes]) -> None:
         self.retiring = True
+        self.gone = False
         self.muted: set[str] = set()
         self.process = process
 
@@ -1238,8 +1312,8 @@ def _slot(service: Path, version: str, *, broken: bool = False) -> Path:
     site = env / "Lib/site-packages" if os.name == "nt" else next(env.glob("lib/*/site-packages"))
     dist = site / f"agentnave-{version}.dist-info"
     dist.mkdir()
-    (dist / "RECORD").touch()
     if not broken:
+        (dist / "RECORD").touch()
         source = Path(launcher.__file__).parent.parent
         paths = [str(source), *(p for p in sys.path if p.endswith("site-packages"))]
         (site / "code.pth").write_text("\n".join(paths))
@@ -1348,6 +1422,14 @@ with open(sys.argv[1], "r+b") as lock:
         receipt(update_failed=None, runtime_tools_hash=receipt()["host_tools_hash"])
         assert call("tools/list", {}) == tools
         assert servers() == {"1.0.0", "1.2.0"}  # the relay itself still runs from the first
+
+        # Going back frees the version it leaves.
+        _activate(service, "1.0.0")
+        deadline = time.monotonic() + 30
+        while "1.2.0" in servers() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert call("tools/list", {}) == tools
+        assert servers() == {"1.0.0"}
         assert relay.poll() is None
     finally:
         stdin.close()

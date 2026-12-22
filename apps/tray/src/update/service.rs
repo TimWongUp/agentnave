@@ -390,7 +390,12 @@ pub(crate) fn active_launcher(app_data: &Path) -> Option<PathBuf> {
 /// older app that only rewrote the manifest all leave it behind. Unchanged bytes are not rewritten.
 pub(crate) fn ensure_active_launcher(app_data: &Path) -> Result<(), String> {
     if let Some((_, bin)) = active_entry(app_data) {
-        launcher::write(&app_data.join("service"), &bin)?;
+        let written = launcher::write(&app_data.join("service"), &bin);
+        // Windows may hold the file for a moment. Hosts then use the version's own launcher
+        // (`active_launcher`), and the next refresh tries again.
+        if cfg!(unix) {
+            written?;
+        }
     }
     Ok(())
 }

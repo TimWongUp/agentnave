@@ -81,6 +81,38 @@ fn existing_versioned_launchers_follow_active_manifest_across_host_formats() {
     assert!(fs::read_to_string(&expected).unwrap().contains("0.58.0"));
 }
 
+/// Something else holding `service/bin` must not keep hosts from starting the new version.
+#[cfg(windows)]
+#[test]
+fn a_fixed_launcher_that_cannot_be_written_leaves_hosts_on_the_versioned_one() {
+    let (_temp, mut hosts) = fixture();
+    let service = hosts.context.app.join("service");
+    let bin = service.join("0.58.0/bin/agentnave-mcp.exe");
+    save(&bin, "launcher");
+    save(
+        &service.join(
+            "0.58.0/tools/agentnave/Lib/site-packages/agentnave-0.58.0.dist-info/entry_points.txt",
+        ),
+        "[console_scripts]\nagentnave-mcp = agentnave.relay:main\n",
+    );
+    save(
+        &service.join("active.json"),
+        &json!({"version":"0.58.0","bin":bin}).to_string(),
+    );
+    save(&service.join("bin"), "in the way");
+    let h = host(&hosts, "codex");
+    executable_file(&hosts.context.search[0].join(h.binary), "cli");
+    hosts.action("connect", &json!({"id":"codex"})).unwrap();
+    let command = |h: &Host| {
+        let entry = h.read().unwrap().entry.unwrap();
+        PathBuf::from(h.command(&entry).unwrap())
+    };
+    assert_eq!(command(&h), bin);
+    fs::remove_file(service.join("bin")).unwrap();
+    hosts.refresh_probed();
+    assert_eq!(command(&h), service.join("bin/agentnave-mcp.exe"));
+}
+
 #[cfg(unix)]
 #[test]
 fn existing_hand_edited_launchers_are_not_repointed() {
