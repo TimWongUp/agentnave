@@ -282,33 +282,44 @@
   // Collect all alerts for one app group so they stay visible outside the Advanced fold (Rule 6).
   function collectAlerts(group) {
     const pills = [];
+    const seen = new Set();
+    const add = (text, tone) => {
+      if (seen.has(text)) return;
+      seen.add(text);
+      pills.push({ text, tone });
+    };
     const hosts = group.hosts || [];
     if (hosts.some((h) => h.status === "needs_attention" || Boolean(h.attention) || (h.last_action && !h.last_action.ok))) {
-      pills.push({ text: L("需要处理", "Needs attention"), tone: "bad" });
+      add(L("需要处理", "Needs attention"), "bad");
     }
     if (hosts.some((h) => h.fault)) {
-      pills.push({ text: L("连接中断", "Connection lost"), tone: "bad" });
+      add(L("连接中断", "Connection lost"), "bad");
     }
     if (hosts.some((h) => AN.hosts?.reloadPending?.(h))) {
-      pills.push({ text: L("待重开", "Restart pending"), tone: "warn" });
+      add(L("待重开", "Restart pending"), "warn");
     }
     if (hosts.some((h) => h.launcher?.stale)) {
-      pills.push({ text: L("启动器过期", "Launcher outdated"), tone: "warn" });
+      add(L("启动器过期", "Launcher outdated"), "warn");
+    }
+    for (const host of hosts) {
+      for (const issue of AN.hosts?.hostSkillIssues?.(host) || []) {
+        add(issue.pill, "warn");
+      }
     }
     if (group.provider) {
       const health = providerHealthRows(group.provider);
       if (health.some((r) => r.item?.code === "auth")) {
-        pills.push({ text: L("登录失效", "Sign-in expired"), tone: "warn" });
+        add(L("登录失效", "Sign-in expired"), "warn");
       } else if (health.length) {
-        pills.push({ text: L("冷却中", "Cooldown"), tone: "warn" });
+        add(L("冷却中", "Cooldown"), "warn");
       }
       if (S.hasCliUpdate?.(group.provider)) {
-        pills.push({ text: L("有更新", "Update available"), tone: "warn" });
+        add(L("有更新", "Update available"), "warn");
       }
       if (poolConflicts(group.provider).length) {
-        pills.push({ text: L("模型冲突", "Model conflict"), tone: "bad" });
+        add(L("模型冲突", "Model conflict"), "bad");
       } else if (cliErrors(group.provider, group.info).length || Boolean(S.cliUpdateErrors?.[group.provider])) {
-        pills.push({ text: L("有错误", "Error"), tone: "bad" });
+        add(L("有错误", "Error"), "bad");
       }
     }
     return pills;
@@ -387,7 +398,12 @@
     return { groups, missing };
   }
 
-  function subtitleText(group) {
+  // Whether this app row displays the "Can run tasks" switch (Rule 1 & 2):
+  // shown for connected apps, legacy already-enabled apps, or standalone CLI rows without host entries.
+  const hasSwitch = (group) => group.executable && (group.connectedCount > 0 || group.enabled || !AN.hosts?.data);
+
+  function subtitleText(group, alerts = []) {
+    const alertTexts = new Set(alerts.map((a) => a.text));
     const parts = [];
     const hosts = group.hosts;
     if (hosts.length > 1) {
@@ -411,7 +427,7 @@
     if (group.executable && group.connectedCount > 0 && !group.enabled) {
       parts.push(L("执行已关", "Execution off"));
     }
-    return parts.filter(Boolean).join(" · ");
+    return parts.filter((text) => text && !alertTexts.has(text)).join(" · ");
   }
 
   function renderProviderCooldownAlerts(provider) {
@@ -508,10 +524,10 @@
         commonNodes.push(...slotList);
         const perm = renderPermission(provider);
         if (perm) commonNodes.push(perm);
-      } else if (info.installed) {
+      } else if (group.connectedCount > 0 && info.installed) {
         commonNodes.push(el("div", { className: "s-row is-compact" },
           el("span", { className: "s-muted" }, L("已关闭执行任务；打开上方开关可恢复原有模型和档位设置。", "Task execution is off; switch on above to restore saved model and effort settings."))));
-      } else {
+      } else if (!info.installed && group.connectedCount > 0) {
         commonNodes.push(el("div", { className: "s-row is-compact" },
           el("span", { className: "s-muted" }, L("未检测到对应的本机 CLI，暂不能执行任务。", "Local CLI not detected; cannot run tasks yet."))));
       }
@@ -554,12 +570,8 @@
         }
       }
       for (const host of hosts) {
-        if (multiHosts) {
-          advNodes.push(el("div", { className: "app-adv-host-head" }, host.label));
-        }
-        advNodes.push(...(AN.hosts?.renderHostDetails?.(host) || []));
-        const disconnect = AN.hosts?.renderHostDisconnect?.(host, multiHosts);
-        if (disconnect) advNodes.push(disconnect);
+        const entry = AN.hosts?.renderHostAdvancedEntry?.(host);
+        if (entry) advNodes.push(entry);
       }
     }
 
@@ -613,17 +625,21 @@
       renderCards();
     };
 
-    const quickConnect = connectedCount === 0 && availableHosts.length === 1 && AN.hosts?.data?.service?.installed
+    const showSwitch = hasSwitch(group);
+    const connectHost = connectedCount === 0 && availableHosts.length >= 1
+      ? (availableHosts.length === 1 ? availableHosts[0] : (availableHosts.find((h) => h.tested) || availableHosts[0]))
+      : null;
+    const quickConnect = connectHost
       ? el("button", {
         type: "button",
-        className: "app-quick-connect",
-        disabled: Boolean(AN.hosts?.isBusy?.(availableHosts[0].id)) || Boolean(AN.hosts?.isBatch?.()),
-        dataset: { focusKey: `${key}/quick-connect`, host: availableHosts[0].id, act: "connect" },
-        onClick: () => AN.hosts.connect(availableHosts[0]),
-      }, AN.hosts?.isBusy?.(availableHosts[0].id) ? L("接入中…", "Connecting…") : L("接入", "Connect"))
+        className: `app-quick-connect${!showSwitch && executable ? " primary" : ""}`,
+        disabled: Boolean(AN.hosts?.isBusy?.(connectHost.id)) || Boolean(AN.hosts?.isBatch?.()) || Boolean(AN.hosts?.isInstallBusy?.()),
+        dataset: { focusKey: `${key}/quick-connect`, host: connectHost.id, act: "connect" },
+        onClick: () => AN.hosts.connect(connectHost),
+      }, AN.hosts?.isBusy?.(connectHost.id) ? L("接入中…", "Connecting…") : L("接入", "Connect"))
       : null;
 
-    const rightControl = executable
+    const rightControl = showSwitch
       ? el("input", {
         type: "checkbox",
         className: "switch-input app-exec-switch",
@@ -633,15 +649,18 @@
         disabled: S.busy || Boolean(S.documentError),
         onChange: (e) => setProviderEnabled(provider, e.target.checked),
       })
-      : el("span", { className: "app-chat-only" }, L("仅聊天", "Chat only"));
+      : !executable
+        ? el("span", { className: "app-chat-only" }, L("仅聊天", "Chat only"))
+        : null;
 
     const isDirty = provider
       ? (providerDirty(provider, confirmScenes(structuredClone(S.currentDoc)), confirmScenes(JSON.parse(S.savedSnapshot || JSON.stringify(S.currentDoc))))
         || (provider === "claude" && Boolean(S.accountHasDirty?.())))
       : false;
-    const hasError = alerts.some((a) => a.tone === "bad")
-      || (provider === "claude" && Boolean(S.accountHasError?.()));
+    const hasBadPill = alerts.some((a) => a.tone === "bad");
+    const hasUnlabeledError = !hasBadPill && provider === "claude" && Boolean(S.accountHasError?.());
     const focusSelect = provider ? `select/cli:${provider}` : `select/${key}`;
+    const sub = subtitleText(group, alerts);
     return el("div", {
       className: `app-item${isOpen ? " is-open" : ""}${executable && !enabled && connectedCount === 0 ? " is-muted" : ""}`,
       dataset: { app: key, ...(provider ? { provider, memberKey: `cli:${provider}` } : {}) },
@@ -659,11 +678,11 @@
         el("span", { className: "app-row-top" },
           el("span", { className: "app-row-name", title: name }, name),
           version ? el("span", { className: "cli-version" }, version) : null,
-          hasError ? el("span", { className: "member-item-flag is-error", title: L("有配置错误", "Configuration error"), "aria-label": L("有配置错误", "Configuration error") }, "!") : null,
+          hasUnlabeledError ? el("span", { className: "member-item-flag is-error", title: L("有配置错误", "Configuration error"), "aria-label": L("有配置错误", "Configuration error") }, "!") : null,
           isDirty ? el("span", { className: "member-item-flag is-dirty", title: L("有未保存的修改", "Unsaved changes"), "aria-label": L("有未保存的修改", "Unsaved changes") }) : null,
           untestedOnly ? el("span", { className: "badge badge-muted" }, L("未实测", "Untested")) : null,
-          ...alerts.map((a) => el("span", { className: `badge badge-${a.tone === "bad" ? "bad" : "warning"}` }, a.text))),
-        el("span", { className: "app-row-sub" }, subtitleText(group)))),
+          ...alerts.map((a) => el("span", { className: `badge badge-${a.tone === "bad" ? "bad is-error" : "warning"}` }, a.text))),
+        sub ? el("span", { className: "app-row-sub" }, sub) : null)),
       el("div", { className: "app-row-actions" },
         quickConnect,
         rightControl,
@@ -707,9 +726,10 @@
     const openKey = keyToApp(selectedMember);
 
     if (groups.length) {
+      const anySwitch = groups.some(hasSwitch);
       const card = el("div", { className: "s-card apps-card" },
-        el("div", { className: "apps-cap" },
-          el("span", { className: "apps-cap-label" }, L("可执行任务", "Can run tasks"))),
+        anySwitch ? el("div", { className: "apps-cap" },
+          el("span", { className: "apps-cap-label" }, L("可执行任务", "Can run tasks"))) : null,
         ...groups.map((g) => renderAppItem(g, g.key === openKey)));
       cards.appendChild(card);
     } else {

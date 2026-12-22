@@ -1400,7 +1400,7 @@ All checks passed!
     ? ["claude", "codex", "hermes", "workbuddy", "pi"]
     : q.has("accounts")
       ? ["codex", "codex@.codex-work", "claude", "claude-desktop", "claude@a1", "antigravity", "antigravity@t3-a1b2c3d4", "codebuddy", "workbuddy", "pi", "hermes"]
-      : ["codex", "claude", "pi", "workbuddy", "hermes"];
+      : ["codex", "claude", "antigravity", "pi", "workbuddy", "hermes"];
   const hostRows = hostIds.map((id, index) => {
     const boss = id === "claude-desktop" ? "claude" : id.split("@")[0];
     const root = `/preview/${id}`;

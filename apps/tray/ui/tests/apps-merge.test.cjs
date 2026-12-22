@@ -22,6 +22,7 @@ function createNode(tag, attrs = {}, ...children) {
       toggle() {},
       add() {},
       remove() {},
+      replace() {},
     },
     setAttribute(k, v) {
       if (k === "class") this.className = String(v);
@@ -100,6 +101,9 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
   let currentHosts = structuredClone(hostsPayload);
   let currentMembers = structuredClone(membersPayload);
 
+  let serviceInstalled = statusPayload?.service?.state !== "idle";
+  let installCalls = 0;
+
   const h = (tag, props = {}, ...kids) => createNode(tag, props, ...kids);
   const fetchMock = async (url, options = {}) => {
     const method = options.method || "GET";
@@ -176,7 +180,11 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
     relTime: () => "1 分钟前",
     load: async (path) => (await fetchMock(path)).json(),
     post: async (path, body) => (await fetchMock(path, { method: "POST", body: JSON.stringify(body || {}) })).json(),
-    installService: async () => {},
+    installService: async () => {
+      installCalls += 1;
+      serviceInstalled = true;
+      currentHosts.service = { ...(currentHosts.service || {}), installed: true, launcher: "/bin/agentnave-mcp" };
+    },
     hostTile: (mark, label) => h("span.tile", { "data-mark": mark }, label),
     providerHealth: {
       names: { codex: "Codex CLI", claude: "Claude Code", codebuddy: "CodeBuddy Code", grok: "Grok CLI", antigravity: "Antigravity CLI", pi: "Pi Coding Agent", deepseek: "DeepSeek Harness", zcode: "ZCode" },
@@ -214,7 +222,7 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
   await new Promise(setImmediate);
   await new Promise(setImmediate);
 
-  return { context, getEl, posts, gets, currentHosts: () => currentHosts, currentMembers: () => currentMembers };
+  return { context, getEl, posts, gets, installCalls: () => installCalls, currentHosts: () => currentHosts, currentMembers: () => currentMembers };
 }
 
 test("multi-row products group under one app with one switch, WorkBuddy shares CodeBuddy switch, Hermes shows chat-only", async () => {
@@ -411,4 +419,133 @@ test("Rule 4 & Rule 6 & Rule 7: disconnect lives in Advanced with confirmation, 
   await app.context.AN.settings.refreshAllApps();
   assert.ok(app.posts.some((p) => p.url === "/app/hosts/refresh"));
   assert.ok(app.posts.some((p) => p.url === "/settings/members"));
+});
+
+test("Round 2 #1 & #2: fresh unconnected apps show Connect button only (no switch, no disabled note), and one-click installs service before connecting", async () => {
+  const host = (id, boss, label, tested = true) => ({
+    id, boss, label, mark: boss, status: "available", tested, installed: true,
+    config_path: `/home/.${id}/config.json`,
+    root: { path: `/home/.${id}`, source: "default" },
+    layers: [{ path: `/home/.${id}/config.json`, scope: "user", has_entry: false }],
+    skill: { state: "missing", path: `/home/.${id}/skills`, version: null },
+    reload: { state: "not_connected", copies: [] },
+  });
+  const app = await bootAppsPage({
+    statusPayload: { version: "1.22.1", service: { state: "idle" } },
+    hostsPayload: {
+      service: { installed: false, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        host("codex", "codex", "Codex", true),
+        host("claude", "claude", "Claude Code", true),
+        host("pi", "pi", "Pi", false),
+      ],
+    },
+    membersPayload: {
+      document: { version: 1, clis: {}, modes: { task: {}, discussion: {} } },
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] },
+        claude: { installed: true, models: [{ id: "sonnet" }], efforts: [] },
+        pi: { installed: true, models: [{ id: "pi-1" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+    onPost: async (url, body, state) => {
+      if (url === "/app/hosts/connect") {
+        const h = state.currentHosts.hosts.find((x) => x.id === body.id);
+        if (h) h.status = "connected";
+        state.currentMembers.document.modes.task[body.id] = { models: [], overrides: {} };
+        state.currentMembers.document.modes.discussion[body.id] = { models: [], overrides: {} };
+        return state.currentHosts;
+      }
+      return undefined;
+    },
+  });
+
+  // No switches, no switch column header, every row has a clickable Connect button even before service is installed.
+  assert.equal(walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-exec-switch")).length, 0);
+  assert.equal(walk(app.getEl("cli-cards"), (n) => n.className?.includes("apps-cap")).length, 0);
+  const quickBtns = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey?.endsWith("/quick-connect"));
+  assert.equal(quickBtns.length, 3);
+  assert.ok(quickBtns.every((b) => !b.disabled));
+
+  // Never-connected app detail does NOT show "已关闭执行任务".
+  assert.doesNotMatch(textOf(app.getEl("cli-cards")), /已关闭执行任务/);
+
+  // Top banner offers one-click install + connect for tested apps (excluding untested Pi).
+  const bannerInstallConnect = walk(app.getEl("svc-banner"), (n) => n.attrs?.["data-act"] === "install-connect")[0];
+  assert.ok(bannerInstallConnect, "one-click install+connect button shown in #svc-banner");
+
+  // Clicking row Connect on Codex installs service first, then connects Codex.
+  const codexBtn = quickBtns.find((b) => b.dataset.focusKey === "codex/quick-connect");
+  await codexBtn.listeners.click[0]({ stopPropagation() {} });
+  assert.equal(app.installCalls(), 1);
+  assert.ok(app.posts.some((p) => p.url === "/app/hosts/connect" && p.body.id === "codex"));
+});
+
+test("Round 2 #3 & #4: Advanced host entries collapse technical details by default, surface Skill issues outside folds, and deduplicate row error markers", async () => {
+  const host = (id, boss, label, extra = {}) => ({
+    id, boss, label, mark: boss, status: "connected", tested: true, installed: true, has_host_env: true,
+    config_path: `/home/.${id}/config.json`,
+    root: { path: `/home/.${id}`, source: "default" },
+    layers: [{ path: `/home/.${id}/config.json`, scope: "user", has_entry: true, command: "/bin/agentnave-mcp" }],
+    skill: { state: "app", path: `/home/.${id}/skills`, version: "1.22.1" },
+    reload: { state: "ok", copies: [] },
+    ...extra,
+  });
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        host("claude", "claude", "Claude Code", { skill: { state: "blocked", reason: "目录只读", path: "/home/.claude/skills" } }),
+        host("claude-desktop", "claude", "Claude 桌面"),
+        host("claude@work", "claude", "Claude（工作）"),
+        host("codebuddy", "codebuddy", "CodeBuddy Code", { status: "needs_attention", problem: "JSON 损坏" }),
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: {},
+        modes: {
+          task: { claude: { models: [], overrides: {} }, codebuddy: { models: [], overrides: {} } },
+          discussion: { claude: { models: [], overrides: {} }, codebuddy: { models: [], overrides: {} } },
+        },
+      },
+      detected: {
+        claude: { installed: true, models: [{ id: "sonnet" }], efforts: [] },
+        codebuddy: { installed: true, models: [{ id: "cb-1" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+  });
+
+  // #3: Blocked Skill alert is visible OUTSIDE Advanced on the Claude card and in alerts.
+  const claudeItem = walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-item") && n.dataset.app === "claude")[0];
+  assert.match(textOf(claudeItem), /Skill 无法安装/);
+  assert.match(textOf(claudeItem), /符号链接/);
+
+  // Open Advanced -> 3 compact host rows, each with collapsed "接入详情" (aria-expanded="false"), technical metadata hidden until expanded.
+  walk(claudeItem, (n) => n.dataset?.focusKey === "claude/adv")[0].listeners.click[0]();
+  const detailToggles = walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-adv-detail-toggle"));
+  assert.equal(detailToggles.length, 3);
+  assert.ok(detailToggles.every((btn) => btn.getAttribute("aria-expanded") === "false"));
+  assert.equal(walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-adv-host-details")).length, 0);
+
+  // Expanding one entry's "接入详情" reveals its config path and root.
+  detailToggles[0].listeners.click[0]();
+  const expandedDetails = walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-adv-host-details"));
+  assert.equal(expandedDetails.length, 1);
+  assert.match(textOf(expandedDetails[0]), /config\.json/);
+  assert.match(textOf(expandedDetails[0]), /已写入的配置/);
+
+  // #4: CodeBuddy has "需要处理" badge -> NO duplicate red "!" icon and NO duplicate "需要处理" in subtitle.
+  const cbItem = walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-item") && n.dataset.app === "codebuddy")[0];
+  const cbMain = walk(cbItem, (n) => n.className?.includes("app-row-main"))[0];
+  assert.equal(walk(cbMain, (n) => n.className?.includes("app-err-dot")).length, 0);
+  const cbSub = walk(cbMain, (n) => n.className?.includes("app-sub"))[0];
+  assert.doesNotMatch(textOf(cbSub), /需要处理/);
 });
