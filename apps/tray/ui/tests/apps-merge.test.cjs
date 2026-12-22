@@ -85,7 +85,7 @@ function textOf(node) {
   return [node.textContent, ...(node.children || []).map(textOf)].filter(Boolean).join(" ");
 }
 
-async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload, statusPayload, onPost, deferMembersGet = false, installServiceImpl } = {}) {
+async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload, statusPayload, onPost, onGet, deferMembersGet = false, installServiceImpl } = {}) {
   const els = new Map();
   const getEl = (id) => {
     if (!els.has(id)) {
@@ -111,6 +111,15 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
     const body = options.body ? JSON.parse(options.body) : undefined;
     if (method === "POST") posts.push({ url, body });
     else gets.push(url);
+    if (onGet && method === "GET") {
+      const custom = await onGet(url, { currentHosts, currentMembers });
+      if (custom !== undefined) {
+        if (custom && typeof custom === "object" && custom.__fail) {
+          return { ok: false, status: custom.status || 500, json: async () => ({ error: custom.error || "读取失败" }) };
+        }
+        return { ok: true, status: 200, json: async () => structuredClone(custom) };
+      }
+    }
     if (onPost && method === "POST") {
       const custom = await onPost(url, body, { currentHosts, currentMembers });
       if (custom !== undefined) {
@@ -922,4 +931,530 @@ test("review #10 & #11: legacy unconnected app keeps switch after toggling OFF (
   const labels = hostCliRows.map((r) => textOf(r));
   assert.ok(labels.some((t) => t.includes("同款 CLI 的任务（Claude Code）")));
   assert.ok(labels.some((t) => t.includes("同款 CLI 的任务（Claude（工作））")));
+});
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+test("r2 A.1: toggling Pi OFF while editing Codex model before toggle returns keeps both Pi OFF and Codex new model", async () => {
+  const host = (id, boss, label) => ({
+    id, boss, label, mark: boss, status: "connected", tested: true, installed: true, has_host_env: true,
+    config_path: `/home/.${id}/config.json`, root: { path: `/home/.${id}`, source: "default" },
+    layers: [{ path: `/home/.${id}/config.json`, scope: "user", has_entry: true }],
+    skill: { state: "app", path: `/home/.${id}/skills`, version: "1.22.1" }, reload: { state: "ok", copies: [] },
+  });
+  const toggleGate = deferred();
+  const order = [];
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [host("codex", "codex", "Codex"), host("pi", "pi", "Pi")],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: { codex: { models: { "gpt-6": {}, "gpt-5": {} } } },
+        modes: {
+          task: { codex: { models: [], default: "gpt-6", overrides: {} }, pi: { models: [], overrides: {} } },
+          discussion: { codex: { models: [], default: "gpt-6", overrides: {} }, pi: { models: [], overrides: {} } },
+        },
+      },
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-6" }, { id: "gpt-5" }], efforts: [] },
+        pi: { installed: true, models: [{ id: "pi-1" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+    onPost: async (url, body) => {
+      order.push(`start:${url}`);
+      if (url === "/app/members/toggle") {
+        await toggleGate.promise;
+        order.push(`done:${url}`);
+        return undefined;
+      }
+      order.push(`done:${url}`);
+      return undefined;
+    },
+  });
+
+  // Start toggling Pi OFF (paused in flight), then immediately edit Codex's model.
+  const piSw = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
+  const toggleP = piSw.listeners.change[0]({ target: { checked: false } });
+  await new Promise(setImmediate);
+  app.context.AN.settings.changeSlot("codex", null, { model: "gpt-5" });
+  await new Promise(setImmediate);
+
+  // /app/members MUST NOT have fired while /app/members/toggle is still in flight!
+  assert.deepEqual(order, ["start:/app/members/toggle"], "saveMembers must wait in serial queue behind toggle");
+
+  toggleGate.resolve();
+  await toggleP;
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+
+  assert.deepEqual(order, [
+    "start:/app/members/toggle",
+    "done:/app/members/toggle",
+    "start:/app/members",
+    "done:/app/members",
+  ]);
+  const disk = app.currentMembers().document;
+  assert.equal(disk.modes.task.pi, undefined, "disk must have Pi OFF");
+  assert.equal(disk.modes.discussion.pi, undefined, "disk must have Pi OFF in discussion");
+  assert.equal(disk.modes.task.codex.default, "gpt-5", "disk must keep Codex's new model");
+  assert.equal(app.context.AN.settings.currentDoc.modes.task.pi, undefined, "UI doc must match disk (Pi OFF)");
+  assert.equal(app.context.AN.settings.currentDoc.modes.task.codex.default, "gpt-5", "UI doc must match disk (Codex gpt-5)");
+  assert.equal(app.context.AN.settings.dirty, false, "dirty must be false when synced");
+});
+
+test("r2 A.2: connecting Pi while Codex has an invalid draft merges Pi so completing Codex draft keeps Pi", async () => {
+  const host = (id, boss, label, status = "connected") => ({
+    id, boss, label, mark: boss, status, tested: true, installed: true, has_host_env: status === "connected",
+    config_path: `/home/.${id}/config.json`, root: { path: `/home/.${id}`, source: "default" },
+    layers: [{ path: `/home/.${id}/config.json`, scope: "user", has_entry: status === "connected" }],
+    skill: { state: status === "connected" ? "app" : "missing", path: `/home/.${id}/skills`, version: "1.22.1" },
+    reload: { state: "ok", copies: [] },
+  });
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [host("codex", "codex", "Codex", "connected"), host("pi", "pi", "Pi", "available")],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: { codex: { models: { "gpt-6": {} } } },
+        modes: {
+          task: { codex: { models: [], default: "gpt-6", overrides: {} } },
+          discussion: { codex: { models: [], default: "gpt-6", overrides: {} } },
+        },
+      },
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] },
+        pi: { installed: true, models: [{ id: "pi-1" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+    onPost: async (url, body, state) => {
+      if (url === "/app/hosts/connect" && body.id === "pi") {
+        const pi = state.currentHosts.hosts.find((x) => x.id === "pi");
+        pi.status = "connected";
+        pi.last_action = { ok: true, message: "已接入 Pi", at: "2026-12-22T07:00:00Z" };
+        state.currentMembers.document.modes.task.pi = { models: [], overrides: {} };
+        state.currentMembers.document.modes.discussion.pi = { models: [], overrides: {} };
+        return { ok: true, message: "已接入 Pi", host: pi };
+      }
+      return undefined;
+    },
+  });
+
+  // Ensure initial agentnave:hosts sync has settled (as in real app after boot).
+  app.context.window.dispatchEvent(new app.context.CustomEvent("agentnave:hosts", { detail: app.context.AN.hosts.data }));
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+
+  // Create an invalid draft on Codex (empty allowed_models pool -> dirty=true, save blocked).
+  app.context.AN.settings.writePool("codex", []);
+  await new Promise(setImmediate);
+  assert.equal(app.context.AN.settings.dirty, true);
+
+  // Connect Pi while Codex draft is invalid.
+  await app.context.AN.hosts.connect(app.currentHosts().hosts.find((h) => h.id === "pi"));
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+
+  assert.equal(app.context.AN.hosts.data.hosts.find((h) => h.id === "pi").status, "connected", "hosts.data must reflect connected Pi");
+  assert.ok(app.context.AN.settings.currentDoc.modes.task.pi, "Pi must be merged into currentDoc after connect");
+  assert.equal(app.context.AN.settings.dirty, true, "Codex's invalid draft must still be preserved");
+
+  // Fix Codex's draft -> auto-save commits BOTH Codex fix AND newly connected Pi!
+  app.context.AN.settings.writePool("codex", ["gpt-6"]);
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+
+  assert.ok(app.currentMembers().document.modes.task.pi, "disk must KEEP Pi after Codex draft is completed and saved");
+  assert.ok(app.currentMembers().document.modes.discussion.pi, "disk must KEEP Pi in discussion too");
+  assert.equal(app.context.AN.settings.dirty, false);
+});
+
+test("r2 A.3: toggling an app with unsaved changes is refused without losing draft while unrelated clean app still toggles", async () => {
+  const host = (id, boss, label) => ({
+    id, boss, label, mark: boss, status: "connected", tested: true, installed: true, has_host_env: true,
+    config_path: `/home/.${id}/config.json`, root: { path: `/home/.${id}`, source: "default" },
+    layers: [{ path: `/home/.${id}/config.json`, scope: "user", has_entry: true }],
+    skill: { state: "app", path: `/home/.${id}/skills`, version: "1.22.1" }, reload: { state: "ok", copies: [] },
+  });
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [host("codex", "codex", "Codex"), host("pi", "pi", "Pi"), host("claude", "claude", "Claude Code")],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: { codex: { models: { "gpt-6": {} } } },
+        modes: {
+          task: { codex: { models: [], default: "gpt-6", overrides: {} }, pi: { models: [], overrides: {} }, claude: { models: [], overrides: {} } },
+          discussion: { codex: { models: [], default: "gpt-6", overrides: {} }, pi: { models: [], overrides: {} }, claude: { models: [], overrides: {} } },
+        },
+      },
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] },
+        pi: { installed: true, models: [{ id: "pi-1" }], efforts: [] },
+        claude: { installed: true, models: [{ id: "sonnet" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+  });
+
+  // Make Codex invalid (blocking whole-doc save) AND change Pi to discussion-only (unsaved!).
+  app.context.AN.settings.writePool("codex", []);
+  app.context.AN.settings.changeSlot("pi", "task", { enabled: false });
+  await new Promise(setImmediate);
+  assert.equal(app.context.AN.settings.currentDoc.modes.task.pi, undefined, "Pi draft is discussion-only");
+
+  // Attempting to toggle Pi OFF MUST be refused, preserving Pi's unsaved discussion-only draft.
+  app.posts.length = 0;
+  const piSw = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
+  await piSw.listeners.change[0]({ target: { checked: false } });
+  await new Promise(setImmediate);
+  assert.equal(app.posts.filter((p) => p.url === "/app/members/toggle").length, 0, "must not toggle Pi while Pi has unsaved draft");
+  assert.equal(app.context.AN.settings.currentDoc.modes.task.pi, undefined, "Pi's discussion-only draft must stay intact");
+  assert.ok(app.context.AN.settings.currentDoc.modes.discussion.pi, "Pi must remain enabled in discussion");
+  assert.match(textOf(app.getEl("notice")), /未保存|先补完/);
+
+  // Also verify same-app invalid draft (model picked without required effort) refuses toggle without losing model.
+  app.context.AN.settings.detected.pi.efforts = ["low", "high"];
+  app.context.AN.settings.changeSlot("pi", "discussion", { model: "pi-1", effort: "" });
+  await new Promise(setImmediate);
+  app.posts.length = 0;
+  const piSw2 = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
+  await piSw2.listeners.change[0]({ target: { checked: false } });
+  await new Promise(setImmediate);
+  assert.equal(app.posts.filter((p) => p.url === "/app/members/toggle").length, 0, "must refuse toggle when same app has invalid draft");
+  assert.equal(app.context.AN.settings.currentDoc.modes.discussion.pi?.default, "pi-1", "picked model must stay intact");
+
+  // Meanwhile unrelated clean Claude CAN still toggle OFF cleanly without dropping Codex's or Pi's drafts!
+  const claudeSw = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "claude/membership")[0];
+  await claudeSw.listeners.change[0]({ target: { checked: false } });
+  await new Promise(setImmediate);
+  assert.equal(app.currentMembers().document.modes.task.claude, undefined, "unrelated Claude toggled OFF on disk");
+  assert.equal(app.context.AN.settings.currentDoc.modes.task.claude, undefined, "Claude OFF in UI doc");
+  assert.equal(app.context.AN.settings.currentDoc.modes.task.pi, undefined, "Pi's draft still intact");
+  assert.deepEqual(Array.from(app.context.AN.settings.currentDoc.clis.codex.allowed_models), [], "Codex's draft still intact");
+});
+
+test("r2 A-interleaving: controllable request ordering across toggle, model edit, connect, and draft completion keeps disk/UI/dirty consistent", async () => {
+  const host = (id, boss, label, status = "connected") => ({
+    id, boss, label, mark: boss, status, tested: true, installed: true, has_host_env: status === "connected",
+    config_path: `/home/.${id}/config.json`, root: { path: `/home/.${id}`, source: "default" },
+    layers: [{ path: `/home/.${id}/config.json`, scope: "user", has_entry: status === "connected" }],
+    skill: { state: status === "connected" ? "app" : "missing", path: `/home/.${id}/skills`, version: "1.22.1" },
+    reload: { state: "ok", copies: [] },
+  });
+  const saveGate = deferred();
+  let gateSave = false;
+  const syncGetGate = deferred();
+  let gateNextMembersGet = false;
+
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        host("codex", "codex", "Codex", "connected"),
+        host("claude", "claude", "Claude Code", "connected"),
+        host("pi", "pi", "Pi", "available"),
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: { codex: { models: { "gpt-6": {}, "gpt-5": {} } } },
+        modes: {
+          task: { codex: { models: [], default: "gpt-6", overrides: {} }, claude: { models: [], overrides: {} } },
+          discussion: { codex: { models: [], default: "gpt-6", overrides: {} }, claude: { models: [], overrides: {} } },
+        },
+      },
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-6" }, { id: "gpt-5" }], efforts: [] },
+        claude: { installed: true, models: [{ id: "sonnet" }], efforts: [] },
+        pi: { installed: true, models: [{ id: "pi-1" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+    onGet: async (url) => {
+      if (url === "/settings/members" && gateNextMembersGet) {
+        gateNextMembersGet = false;
+        await syncGetGate.promise;
+      }
+      return undefined;
+    },
+    onPost: async (url, body, state) => {
+      if (url === "/app/members" && gateSave) {
+        gateSave = false;
+        await saveGate.promise;
+        return undefined;
+      }
+      if (url === "/app/hosts/connect" && body.id === "pi") {
+        const pi = state.currentHosts.hosts.find((x) => x.id === "pi");
+        pi.status = "connected";
+        pi.last_action = { ok: true, message: "已接入 Pi", at: "2026-12-22T07:05:00Z" };
+        state.currentMembers.document.modes.task.pi = { models: [], overrides: {} };
+        state.currentMembers.document.modes.discussion.pi = { models: [], overrides: {} };
+        return { ok: true, message: "已接入 Pi", host: pi };
+      }
+      return undefined;
+    },
+  });
+
+  // Reverse order: Codex model save starts first (gated), then Claude toggle OFF is triggered mid-flight.
+  gateSave = true;
+  app.context.AN.settings.changeSlot("codex", null, { model: "gpt-5" });
+  await new Promise(setImmediate);
+  const toggleClaudeP = app.context.AN.settings.toggleProvider("claude", false);
+  await new Promise(setImmediate);
+  saveGate.resolve();
+  await toggleClaudeP;
+  await new Promise(setImmediate);
+  assert.equal(app.currentMembers().document.modes.task.codex.default, "gpt-5");
+  assert.equal(app.currentMembers().document.modes.task.claude, undefined);
+  assert.equal(app.context.AN.settings.dirty, false);
+
+  // Interleave connect (syncHosts GET gated) with Codex invalid draft completion!
+  app.context.AN.settings.writePool("codex", []);
+  await new Promise(setImmediate);
+  gateNextMembersGet = true;
+  const connectP = app.context.AN.hosts.connect(app.currentHosts().hosts.find((h) => h.id === "pi"));
+  await new Promise(setImmediate);
+  // Complete Codex draft BEFORE syncHosts GET returns!
+  app.context.AN.settings.writePool("codex", ["gpt-5"]);
+  await new Promise(setImmediate);
+  syncGetGate.resolve();
+  await connectP;
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+
+  const finalDisk = app.currentMembers().document;
+  assert.ok(finalDisk.modes.task.pi, "disk must have Pi connected");
+  assert.equal(finalDisk.modes.task.claude, undefined, "disk must keep Claude OFF");
+  assert.deepEqual(finalDisk.clis.codex.allowed_models, ["gpt-5"], "disk must have completed Codex pool");
+  assert.deepEqual(app.context.AN.settings.currentDoc, finalDisk, "UI currentDoc must match disk exactly");
+  assert.equal(app.context.AN.settings.dirty, false, "dirty must be false after all ops settle");
+});
+
+test("r2 B.4: active host action forces host refresh even while model picker is open or settings are dirty, keeping drafts intact", async () => {
+  const host = (id, boss, label) => ({
+    id, boss, label, mark: boss, status: "connected", tested: true, installed: true, has_host_env: true,
+    config_path: `/home/.${id}/config.json`, root: { path: `/home/.${id}`, source: "default" },
+    layers: [{ path: `/home/.${id}/config.json`, scope: "user", has_entry: true }],
+    skill: { state: "app", path: `/home/.${id}/skills`, version: "1.22.1" }, reload: { state: "ok", copies: [] },
+  });
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [host("codex", "codex", "Codex"), host("claude", "claude", "Claude Code")],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: { codex: { models: { "gpt-6": {} } } },
+        modes: {
+          task: { codex: { models: [], default: "gpt-6", overrides: {} }, claude: { models: [], overrides: {} } },
+          discussion: { codex: { models: [], default: "gpt-6", overrides: {} }, claude: { models: [], overrides: {} } },
+        },
+      },
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] },
+        claude: { installed: true, models: [{ id: "sonnet" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+    onPost: async (url, body, state) => {
+      if (url === "/app/hosts/remove" && body.id === "claude") {
+        const c = state.currentHosts.hosts.find((x) => x.id === "claude");
+        c.status = "available";
+        c.last_action = { ok: true, message: "已断开 Claude Code", at: "2026-12-22T07:10:00Z" };
+        return { ok: true, message: "已断开 Claude Code", host: c };
+      }
+      return undefined;
+    },
+  });
+
+  // Open model picker AND leave an invalid draft on Codex, then actively disconnect Claude.
+  app.context.AN.settings.pickerOpen = "codex/pool";
+  app.context.AN.settings.writePool("codex", []);
+  await app.context.AN.hosts.removeEntry(app.currentHosts().hosts.find((h) => h.id === "claude"));
+  await new Promise(setImmediate);
+
+  assert.equal(app.context.AN.hosts.data.hosts.find((h) => h.id === "claude").status, "available", "active disconnect MUST update host state immediately");
+  assert.equal(app.context.AN.settings.pickerOpen, "codex/pool", "open model picker state must be preserved");
+  assert.deepEqual(Array.from(app.context.AN.settings.currentDoc.clis.codex.allowed_models), [], "unsaved Codex draft must be preserved");
+});
+
+test("r2 B.5: background poll does not block on focused switch, defers on focused select, and replays on blur", async () => {
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [{
+        id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true,
+        config_path: "/home/.codex/config.toml", root: { path: "/home/.codex", source: "default" },
+        layers: [{ path: "/home/.codex/config.toml", scope: "user", has_entry: true }],
+        skill: { state: "app", path: "/home/.codex/skills", version: "1.22.1" }, reload: { state: "ok", copies: [] },
+      }],
+    },
+    membersPayload: {
+      document: { version: 1, clis: {}, modes: { task: { codex: { models: [], overrides: {} } }, discussion: { codex: { models: [], overrides: {} } } } },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] } },
+      disabled_members: {},
+    },
+  });
+
+  // 1) Focus resting on a checkbox switch MUST NOT block background poll.
+  app.context.document.activeElement = {
+    tagName: "INPUT",
+    type: "checkbox",
+    getAttribute: (k) => (k === "type" ? "checkbox" : null),
+    closest: (sel) => sel.includes("#pane-apps input"),
+  };
+  const next1 = structuredClone(app.currentHosts());
+  next1.hosts[0].last_action = { ok: true, message: "poll1", at: "2026-12-22T07:11:00Z" };
+  app.setCurrentHosts(next1);
+  await app.context.AN.hosts.reload();
+  assert.equal(app.context.AN.hosts.data.hosts[0].last_action?.message, "poll1", "focused checkbox switch must not block poll");
+
+  // 2) Focus resting on a <select> defers poll, then blur/flush replays the deferred update!
+  app.context.document.activeElement = {
+    tagName: "SELECT",
+    closest: (sel) => sel.includes("#pane-apps select") || sel.includes(".member-model"),
+  };
+  const next2 = structuredClone(app.currentHosts());
+  next2.hosts[0].last_action = { ok: true, message: "poll2", at: "2026-12-22T07:12:00Z" };
+  app.setCurrentHosts(next2);
+  await app.context.AN.hosts.reload();
+  assert.equal(app.context.AN.hosts.data.hosts[0].last_action?.message, "poll1", "focused select must defer poll");
+
+  app.context.document.activeElement = null;
+  app.context.AN.hosts.flushPendingReload?.();
+  assert.equal(app.context.AN.hosts.data.hosts[0].last_action?.message, "poll2", "deferred poll update must replay once control blurs");
+});
+
+test("r2 B.6: agentnave:status install failed exits installing banner and re-enables Connect buttons even when /app/hosts is unchanged", async () => {
+  const app = await bootAppsPage({
+    statusPayload: { version: "1.22.1", service: { state: "installing" } },
+    hostsPayload: {
+      service: { installed: false, launcher: null },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [{
+        id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "available", tested: true, installed: true, has_host_env: false,
+        config_path: "/home/.codex/config.toml", root: { path: "/home/.codex", source: "default" },
+        layers: [{ path: "/home/.codex/config.toml", scope: "user", has_entry: false }],
+        skill: { state: "missing", path: "/home/.codex/skills", version: null }, reload: { state: "not_connected", copies: [] },
+      }],
+    },
+    membersPayload: {
+      document: { version: 1, clis: {}, modes: { task: {}, discussion: {} } },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] } },
+      disabled_members: {},
+    },
+  });
+
+  // Push failed install via agentnave:status while /app/hosts returns unchanged payload.
+  app.context.window.dispatchEvent(new app.context.CustomEvent("agentnave:status", {
+    detail: { version: "1.22.1", service: { state: "failed", error: "下载超时" } },
+  }));
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+
+  const bannerText = textOf(app.getEl("svc-banner"));
+  assert.match(bannerText, /下载超时/, "banner must display pushed install error");
+  assert.doesNotMatch(bannerText, /安装中…/, "banner must exit installing state");
+  const btn = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/quick-connect")[0];
+  assert.equal(btn.disabled, false, "Connect button must re-enable after pushed install failure");
+});
+
+test("r2 C.7 & C.8: switch restores keyboard focus on success & failure, and stashed-only undetected provider stays out of missing", async () => {
+  let failSecond = false;
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [{
+        id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true,
+        config_path: "/home/.codex/config.toml", root: { path: "/home/.codex", source: "default" },
+        layers: [{ path: "/home/.codex/config.toml", scope: "user", has_entry: true }],
+        skill: { state: "app", path: "/home/.codex/skills", version: "1.22.1" }, reload: { state: "ok", copies: [] },
+      }],
+    },
+    membersPayload: {
+      document: { version: 1, clis: {}, modes: { task: { codex: { models: [], overrides: {} } }, discussion: { codex: { models: [], overrides: {} } } } },
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] },
+        grok: { installed: false, models: [], efforts: [] },
+      },
+      disabled_members: {
+        grok: { task: { models: [], default: "grok-3", overrides: {} } },
+      },
+    },
+    onPost: async (url) => {
+      if (url === "/app/members/toggle" && failSecond) {
+        failSecond = false;
+        return { __fail: true, status: 500, error: "模拟失败" };
+      }
+      return undefined;
+    },
+  });
+
+  // C.8: Stashed-only undetected Grok stays in main app list with an OFF switch (NOT missing!).
+  const grokSw = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "grok/membership")[0];
+  assert.ok(grokSw, "stashed undetected provider must keep its row and switch so user can re-enable it");
+  assert.equal(grokSw.checked, false);
+
+  // C.7: Simulate real browser focus loss when switch becomes disabled during toggle (activeElement -> body).
+  const cards = app.getEl("cli-cards");
+  let focusedKey = null;
+  cards.querySelectorAll = (sel) => {
+    if (sel !== "[data-focus-key]") return [];
+    const found = walk(cards, (n) => n.dataset?.focusKey);
+    for (const node of found) {
+      node.focus = () => { focusedKey = node.dataset.focusKey; };
+    }
+    return found;
+  };
+
+  const codexSw = walk(cards, (n) => n.dataset?.focusKey === "codex/membership")[0];
+  app.context.document.activeElement = codexSw;
+  const pOff = codexSw.listeners.change[0]({ target: { checked: false } });
+  // Browser blurs disabled control -> activeElement drops to body while request is in flight!
+  app.context.document.activeElement = null;
+  await pOff;
+  await new Promise(setImmediate);
+  assert.equal(focusedKey, "codex/membership", "focus must return to switch after toggle succeeds");
+
+  // Also test focus restore when toggle FAILS!
+  focusedKey = null;
+  failSecond = true;
+  const codexSwOff = walk(cards, (n) => n.dataset?.focusKey === "codex/membership")[0];
+  app.context.document.activeElement = codexSwOff;
+  const pFail = codexSwOff.listeners.change[0]({ target: { checked: true } });
+  app.context.document.activeElement = null;
+  await pFail;
+  await new Promise(setImmediate);
+  assert.equal(focusedKey, "codex/membership", "focus must return to switch after toggle fails");
 });

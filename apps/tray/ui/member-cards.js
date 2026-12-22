@@ -15,6 +15,7 @@
   let userToggled = false;
   const advancedOpen = new Set(); // App keys whose "高级" fold is expanded.
   let pendingCleanFocus = null; // Provider whose isolated-environment section should be focused after render.
+  let pendingFocusKey = null; // Control focusKey restored across async busy/disabled round-trips (e.g. switch toggle).
 
   const keyToApp = (key) => (typeof key === "string" && key.startsWith("cli:") ? key.slice(4) : key);
   const appKeyOfHost = (host) => AN.hosts?.appKeyOfHost?.(host) || (() => {
@@ -346,8 +347,9 @@
       const hosts = byApp.get(provider) || [];
       const enabled = SCENE_IDS.some((s) => slot(s, provider).enabled);
       const listed = known(provider, saved);
+      const stashed = Boolean(S.disabledMembers?.[provider]);
       const clean = (S.clean || []).some((account) => account.provider === provider);
-      if (!info.installed && !listed && !hosts.length && !(provider === "claude" && accounts.length) && !clean) {
+      if (!info.installed && !listed && !stashed && !hosts.length && !(provider === "claude" && accounts.length) && !clean) {
         missing.push(provider);
         continue;
       }
@@ -736,6 +738,7 @@
     };
     syncFlag("is-error", hasErr, { title: L("有配置错误", "Configuration error"), "aria-label": L("有配置错误", "Configuration error") }, "!");
     syncFlag("is-dirty", isDirty, { title: L("有未保存的修改", "Unsaved changes"), "aria-label": L("有未保存的修改", "Unsaved changes") }, null);
+    if (!S.accountHasDirty?.()) Promise.resolve().then(() => AN.hosts?.flushPendingReload?.());
   }
 
   function renderCards() {
@@ -782,6 +785,8 @@
 
     container.replaceChildren(cards);
     S.updateControls();
+    const effectiveFocusKey = focusKey || pendingFocusKey;
+    pendingFocusKey = null;
     if (pendingCleanFocus) {
       const target = pendingCleanFocus;
       pendingCleanFocus = null;
@@ -790,9 +795,9 @@
         cleanRow?.scrollIntoView?.({ block: "nearest" });
         cleanRow?.querySelector?.(".accounts-add-btn, .account-item-toggle")?.focus?.({ preventScroll: true });
       }
-    } else if (focusKey && typeof container.querySelectorAll === "function") {
+    } else if (effectiveFocusKey && typeof container.querySelectorAll === "function") {
       const controls = [...container.querySelectorAll("[data-focus-key]")];
-      const replacement = controls.find((control) => control.dataset.focusKey === focusKey);
+      const replacement = controls.find((control) => control.dataset.focusKey === effectiveFocusKey);
       if (replacement && !replacement.disabled) {
         replacement.focus({ preventScroll: true });
         if (selectionRange && typeof replacement.setSelectionRange === "function") {
@@ -812,120 +817,144 @@
   let activeSavePromise = null;
   let saveQueued = false;
 
-  async function toggleProvider(provider, enabled) {
-    if (!S.savedSnapshot || S.busy || S.documentError) {
-      S.renderCards();
-      return;
+  const enqueueOp = (fn) => (typeof S.enqueueMemberOp === "function" ? S.enqueueMemberOp(fn) : fn());
+
+  function providerHasDraft(provider) {
+    const saved = confirmScenes(JSON.parse(S.savedSnapshot || JSON.stringify(S.currentDoc)));
+    if (providerDirty(provider, confirmScenes(structuredClone(S.currentDoc)), saved)) return true;
+    return (S.configurationErrors?.() || []).some((e) => e.provider === provider);
+  }
+
+  async function flushWholeDocOnce() {
+    if (!S.savedSnapshot || S.documentError) return { saved: false, sourceChanged: false };
+    const invalid = S.memberValidationError();
+    if (invalid) {
+      showNotice(invalid, true);
+      S.updateControls();
+      return { saved: false, sourceChanged: false };
     }
-    if (S.dirty && !S.memberValidationError()) {
-      await saveMembers();
-      if (S.dirty) {
-        S.renderCards();
-        return;
-      }
+    const savingDoc = confirmScenes(structuredClone(S.currentDoc));
+    const saving = JSON.stringify(savingDoc);
+    if (saving === S.savedSnapshot) {
+      S.markSaved(S.savedSnapshot);
+      S.updateControls();
+      return { saved: true, sourceChanged: false };
     }
-    S.pendingDisable = null;
+    const versionAtStart = S.docVersion;
+    const savedObj = JSON.parse(S.savedSnapshot || "{}");
+    const sourceChanged = S.currentDoc.clis?.codex?.executable_source !== savedObj.clis?.codex?.executable_source;
     S.busy = true;
     S.updateControls();
     try {
-      const data = await S.apiPostMemberToggle(provider, enabled);
-      const serverDoc = data.document || { version: 1, clis: {}, modes: { task: {}, discussion: {} } };
-      if (data.disabled_members && typeof data.disabled_members === "object") {
-        S.disabledMembers = structuredClone(data.disabled_members);
+      const resp = await apiPostMembers(savingDoc);
+      if (resp?.disabled_members && typeof resp.disabled_members === "object") {
+        S.disabledMembers = structuredClone(resp.disabled_members);
       }
-      if (!S.dirty) {
-        S.currentDoc = structuredClone(serverDoc);
-        S.busy = false;
-        S.markSaved(JSON.stringify(S.currentDoc));
-      } else {
-        for (const scene of SCENE_IDS) {
-          const sel = S.restrict(scene);
-          const nextConf = serverDoc.modes?.[scene]?.[provider];
-          if (nextConf) sel[provider] = structuredClone(nextConf);
-          else delete sel[provider];
-        }
-        if (serverDoc.clis?.[provider]?.models) {
-          S.currentDoc.clis ||= {};
-          S.currentDoc.clis[provider] ||= { models: {} };
-          S.currentDoc.clis[provider].models ||= {};
-          for (const [m, cfg] of Object.entries(serverDoc.clis[provider].models)) {
-            if (!Object.hasOwn(S.currentDoc.clis[provider].models, m)) {
-              S.currentDoc.clis[provider].models[m] = structuredClone(cfg);
-            }
-          }
-        }
-        S.savedSnapshot = JSON.stringify(serverDoc);
-        S.busy = false;
-        S.refreshDirty();
+      S.busy = false;
+      S.markSaved(saving, versionAtStart);
+      if (!saveQueued) {
+        S.renderCards();
+        showNotice(L("设置已保存", "Settings saved"));
       }
-      S.renderCards();
-      showNotice(L("设置已保存", "Settings saved"));
+      return { saved: true, sourceChanged };
     } catch (err) {
       S.busy = false;
-      S.renderCards();
+      if (!saveQueued && S.docVersion === versionAtStart && S.savedSnapshot) {
+        S.currentDoc = JSON.parse(S.savedSnapshot);
+        S.markSaved(S.savedSnapshot);
+        S.renderCards();
+      } else {
+        S.refreshDirty();
+      }
       showNotice(err.message, true);
+      return { saved: false, sourceChanged: false };
     } finally {
       S.busy = false;
       S.updateControls();
     }
   }
 
-  async function flushMemberSaves() {
-    let anySourceChanged = false;
-    try {
-      do {
-        saveQueued = false;
-        if (!S.savedSnapshot || S.documentError) continue;
-        const invalid = S.memberValidationError();
-        if (invalid) {
-          showNotice(invalid, true);
-          S.updateControls();
-          continue;
+  function toggleProvider(provider, enabled) {
+    const switchFocusKey = `${provider}/membership`;
+    const hadFocus = document.activeElement?.dataset?.focusKey === switchFocusKey
+      || S.operatedControl?.dataset?.focusKey === switchFocusKey;
+    const restoreSwitchFocus = () => {
+      if (!hadFocus) return;
+      const active = document.activeElement;
+      if (!active || active === document.body || active.dataset?.focusKey === switchFocusKey) {
+        pendingFocusKey = switchFocusKey;
+      }
+    };
+    return enqueueOp(async () => {
+      if (!S.savedSnapshot || S.documentError) {
+        restoreSwitchFocus();
+        S.renderCards();
+        return;
+      }
+      if (S.dirty && !S.memberValidationError()) {
+        const { sourceChanged } = await flushWholeDocOnce();
+        if (sourceChanged) void refreshDetection(true);
+      }
+      // Refuse toggling a provider whose own draft cannot be saved yet, rather than overwriting
+      // its unsaved edits with stale disk scenes. Unrelated providers remain toggleable.
+      if (S.dirty && providerHasDraft(provider)) {
+        restoreSwitchFocus();
+        S.renderCards();
+        showNotice(L(
+          `${PROVIDER_NAMES[provider] || provider} 有未保存的修改，请先补完并保存后再切换开关`,
+          `${PROVIDER_NAMES[provider] || provider} has unsaved changes; finish and save them before toggling`,
+        ), true);
+        return;
+      }
+      S.pendingDisable = null;
+      const versionAtStart = S.docVersion;
+      S.busy = true;
+      S.updateControls();
+      try {
+        const data = await S.apiPostMemberToggle(provider, enabled);
+        const serverDoc = data.document || { version: 1, clis: {}, modes: { task: {}, discussion: {} } };
+        if (data.disabled_members && typeof data.disabled_members === "object") {
+          S.disabledMembers = structuredClone(data.disabled_members);
         }
-        const savingDoc = confirmScenes(structuredClone(S.currentDoc));
-        const saving = JSON.stringify(savingDoc);
-        if (saving === S.savedSnapshot) {
-          S.markSaved(S.savedSnapshot);
-          S.updateControls();
-          continue;
+        if (!S.dirty && S.docVersion === versionAtStart) {
+          S.currentDoc = structuredClone(serverDoc);
+          S.busy = false;
+          S.markSaved(JSON.stringify(S.currentDoc));
+        } else {
+          for (const scene of SCENE_IDS) {
+            const sel = S.restrict(scene);
+            const nextConf = serverDoc.modes?.[scene]?.[provider];
+            if (nextConf) sel[provider] = structuredClone(nextConf);
+            else delete sel[provider];
+          }
+          if (serverDoc.clis?.[provider]?.models) {
+            S.currentDoc.clis ||= {};
+            S.currentDoc.clis[provider] ||= { models: {} };
+            S.currentDoc.clis[provider].models ||= {};
+            for (const [m, cfg] of Object.entries(serverDoc.clis[provider].models)) {
+              if (!Object.hasOwn(S.currentDoc.clis[provider].models, m)) {
+                S.currentDoc.clis[provider].models[m] = structuredClone(cfg);
+              }
+            }
+          }
+          S.savedSnapshot = JSON.stringify(serverDoc);
+          S.busy = false;
+          S.refreshDirty();
         }
-        const versionAtStart = S.docVersion;
-        const savedObj = JSON.parse(S.savedSnapshot || "{}");
-        const sourceChanged = S.currentDoc.clis?.codex?.executable_source !== savedObj.clis?.codex?.executable_source;
-        S.busy = true;
+        restoreSwitchFocus();
+        S.renderCards();
+        showNotice(L("设置已保存", "Settings saved"));
+      } catch (err) {
+        S.busy = false;
+        restoreSwitchFocus();
+        S.renderCards();
+        showNotice(err.message, true);
+      } finally {
+        S.busy = false;
         S.updateControls();
-        try {
-          const resp = await apiPostMembers(savingDoc);
-          if (resp?.disabled_members && typeof resp.disabled_members === "object") {
-            S.disabledMembers = structuredClone(resp.disabled_members);
-          }
-          S.busy = false;
-          S.markSaved(saving, versionAtStart);
-          anySourceChanged ||= sourceChanged;
-          if (!saveQueued) {
-            S.renderCards();
-            showNotice(L("设置已保存", "Settings saved"));
-          }
-        } catch (err) {
-          S.busy = false;
-          if (!saveQueued && S.docVersion === versionAtStart && S.savedSnapshot) {
-            S.currentDoc = JSON.parse(S.savedSnapshot);
-            S.markSaved(S.savedSnapshot);
-            S.renderCards();
-          } else {
-            S.refreshDirty();
-          }
-          showNotice(err.message, true);
-        } finally {
-          S.busy = false;
-          S.updateControls();
-        }
-      } while (saveQueued);
-    } finally {
-      memberSaving = false;
-      activeSavePromise = null;
-      if (anySourceChanged) void refreshDetection(true);
-    }
+        if (!S.dirty && !S.busy) Promise.resolve().then(() => AN.hosts?.flushPendingReload?.());
+      }
+    });
   }
 
   function saveMembers() {
@@ -933,8 +962,33 @@
       saveQueued = true;
       return activeSavePromise;
     }
+    // When nothing is in flight and the draft cannot be saved yet, report immediately without
+    // occupying the serial queue so a synchronous follow-up fix can start saving right away.
+    if (!S.isMemberOpBusy?.()) {
+      if (!S.savedSnapshot || S.documentError) return Promise.resolve();
+      const invalid = S.memberValidationError();
+      if (invalid) {
+        showNotice(invalid, true);
+        S.updateControls();
+        return Promise.resolve();
+      }
+    }
     memberSaving = true;
-    activeSavePromise = flushMemberSaves();
+    activeSavePromise = enqueueOp(async () => {
+      let anySourceChanged = false;
+      try {
+        do {
+          saveQueued = false;
+          const { sourceChanged } = await flushWholeDocOnce();
+          anySourceChanged ||= sourceChanged;
+        } while (saveQueued);
+      } finally {
+        memberSaving = false;
+        activeSavePromise = null;
+        if (!S.dirty && !S.busy) Promise.resolve().then(() => AN.hosts?.flushPendingReload?.());
+        if (anySourceChanged) void refreshDetection(true);
+      }
+    });
     return activeSavePromise;
   }
 

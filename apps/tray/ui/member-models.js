@@ -382,6 +382,9 @@
     confirmScenes, writePool, edited, setDeepSeekRoute, changeSlot, dropsSettings, useProvider, setProviderEnabled, setSplit
   });
   S.share({
-    pickerOpen: [() => pickerOpen, (v) => { pickerOpen = v; }],
+    pickerOpen: [() => pickerOpen, (v) => {
+      pickerOpen = v;
+      if (!v) Promise.resolve().then(() => AN.hosts?.flushPendingReload?.());
+    }],
   });
 }

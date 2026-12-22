@@ -36,6 +36,7 @@ const S = {
   hostCli: null, // { choices, bosses } from GET /app/orchestration: what each boss does with its own CLI
   updating: false,
   refreshResult: "",
+  pendingReload: null, // Deferred background poll { next, roles } replayed once controls settle.
 };
 
 // ---------------------------------------------------------------- small helpers
@@ -170,27 +171,58 @@ function setData(data) {
   );
   renderAll();
 }
+function isTextOrSelectControl(el) {
+  if (!el) return false;
+  const tag = String(el.tagName || "").toUpperCase();
+  if (tag === "SELECT" || tag === "TEXTAREA") return true;
+  if (tag === "INPUT") {
+    const type = String(el.type || el.getAttribute?.("type") || "text").toLowerCase();
+    return !["checkbox", "radio", "button", "submit", "reset"].includes(type);
+  }
+  return Boolean(
+    el.closest?.(
+      "#pane-apps select, #pane-apps textarea, .member-model, .account-detail-input, .hc-hostcli select",
+    ),
+  );
+}
+function isPollIdle() {
+  const editingSettings = Boolean(
+    AN.settings?.busy
+    || AN.settings?.dirty
+    || AN.settings?.pickerOpen
+    || AN.settings?.accountHasDirty?.(),
+  );
+  return !S.busy.size && !S.confirm && !S.copyConfirm && !editingSettings && !isTextOrSelectControl(document.activeElement);
+}
+function applyReload(next, roles, force = false) {
+  const dataChanged = JSON.stringify(next) !== JSON.stringify(S.data);
+  const rolesChanged = JSON.stringify(roles) !== JSON.stringify(S.hostCli);
+  S.hostCli = roles;
+  if (dataChanged) setData(next);
+  else if (rolesChanged || force) renderAll();
+}
+function flushPendingReload() {
+  if (!S.pendingReload || !isPollIdle()) return;
+  const { next, roles } = S.pendingReload;
+  S.pendingReload = null;
+  applyReload(next, roles, false);
+}
 async function reload(force = false) {
   try {
     const [next, roles] = await Promise.all([load("/app/hosts"), loadHostCli()]);
-    const editingSettings = Boolean(
-      AN.settings?.busy
-      || AN.settings?.dirty
-      || AN.settings?.pickerOpen
-      || AN.settings?.accountHasDirty?.(),
-    );
-    const activeInForm = Boolean(
-      document.activeElement?.closest?.(
-        "#pane-apps select, #pane-apps input, #pane-apps textarea, .member-model, .account-detail-input, .app-adv-body, .hc-hostcli",
-      ),
-    );
-    const idle = force || (!S.busy.size && !S.confirm && !S.copyConfirm && !editingSettings && !activeInForm);
-    const rolesChanged = JSON.stringify(roles) !== JSON.stringify(S.hostCli);
-    if (idle) S.hostCli = roles;
-    if (idle && JSON.stringify(next) !== JSON.stringify(S.data)) setData(next);
-    else if (idle && rolesChanged) renderAll();
+    if (force) {
+      S.pendingReload = null;
+      applyReload(next, roles, true);
+      return;
+    }
+    if (isPollIdle()) {
+      S.pendingReload = null;
+      applyReload(next, roles, false);
+    } else if (JSON.stringify(next) !== JSON.stringify(S.data) || JSON.stringify(roles) !== JSON.stringify(S.hostCli)) {
+      S.pendingReload = { next, roles };
+    }
   } catch {
-    /* keep what is shown */
+    if (force) renderAll();
   }
 }
 // A file that cannot be read shows no choice rather than a wrong one.
@@ -220,7 +252,7 @@ async function run(id, kind, request) {
   S.busy.delete(id);
   if (result) say(result.message, !result.ok);
   else renderAll();
-  await reload();
+  await reload(true);
   return result;
 }
 async function ensureServiceInstalled() {
@@ -1104,6 +1136,9 @@ $("reload-notice")?.querySelector?.("a")?.addEventListener("click", (e) => {
   e.preventDefault();
   showHost(reloadPending);
 });
+($("pane-apps") || $("pane-hosts"))?.addEventListener("focusout", () => {
+  Promise.resolve().then(flushPendingReload);
+});
 setInterval(() => {
   const hidden = AN.isHidden ? AN.isHidden() : document.hidden;
   const pane = $("pane-apps") || $("pane-hosts");
@@ -1123,7 +1158,7 @@ window.addEventListener("agentnave:status", ({ detail }) => {
   S.install.busy = installing;
   S.install.error = state?.state === "failed" ? state.error : null;
   if (installing) renderAll();
-  else reload();
+  else void reload(true);
 });
 
 AN.hosts = {
@@ -1142,6 +1177,7 @@ AN.hosts = {
   connectAll,
   refreshAll,
   reload,
+  flushPendingReload,
   clearTransientConfirm: () => { S.confirm = null; S.copyConfirm = null; },
   handleEscape: (hostIds) => {
     if (S.confirm && hostIds.includes(S.confirm)) {

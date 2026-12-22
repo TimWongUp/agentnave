@@ -396,10 +396,34 @@
 
   let validationNoticeShown = false;
 
+  // Single serial queue for every frontend operation that reads/merges/writes members.json:
+  // saveMembers, toggleProvider, syncHosts, and advanced.js listPickModel. When idle, starts
+  // synchronously up to its first await so callers see immediate state transitions.
+  let memberOpTail = null;
+  const isMemberOpBusy = () => Boolean(memberOpTail);
+  function enqueueMemberOp(fn) {
+    let run;
+    if (!memberOpTail) {
+      try {
+        run = Promise.resolve(fn());
+      } catch (err) {
+        run = Promise.reject(err);
+      }
+    } else {
+      run = memberOpTail.then(fn, fn);
+    }
+    const tail = run.then(() => {}, () => {}).finally(() => {
+      if (memberOpTail === tail) memberOpTail = null;
+    });
+    memberOpTail = tail;
+    return run;
+  }
+
   function markSaved(snapshot = JSON.stringify(currentDoc), version = docVersion) {
     savedSnapshot = snapshot;
     savedVersion = version;
     S.refreshDirty();
+    if (!dirty && !busy) Promise.resolve().then(() => AN.hosts?.flushPendingReload?.());
   }
 
   function discardMembersDraft() {
@@ -409,6 +433,7 @@
     validationNoticeShown = false;
     S.refreshDirty();
     S.renderCards?.();
+    if (!dirty && !busy) Promise.resolve().then(() => AN.hosts?.flushPendingReload?.());
   }
 
   // Key order carries no meaning: turning a CLI off and on again moves it to the end of its scene.
@@ -449,59 +474,81 @@
     return syncHosts();
   });
 
-  async function syncHosts() {
+  function syncHosts() {
     const key = hostsKey(membersHosts);
     if (key === membersHostsKey || membersHostsReading) return;
-    if (!savedSnapshot || busy) return retryHosts();
-    const before = docVersion;
-    const snapshot = savedSnapshot;
+    if (!savedSnapshot) return retryHosts();
     membersHostsReading = true;
-    try {
-      const data = await apiGetMembers();
-      if (busy || savedSnapshot !== snapshot) return retryHosts();
-      if (!dirty && docVersion === before) {
-        currentDoc = data.document || { version: 1, clis: {}, modes: {} };
+    return enqueueMemberOp(async () => {
+      try {
+        if (!savedSnapshot) {
+          retryHosts();
+          return;
+        }
+        const before = docVersion;
+        const snapshot = savedSnapshot;
+        const data = await apiGetMembers();
+        if (savedSnapshot !== snapshot) {
+          retryHosts();
+          return;
+        }
+        if (!dirty && docVersion === before) {
+          currentDoc = data.document || { version: 1, clis: {}, modes: {} };
+          if (data.disabled_members && typeof data.disabled_members === "object") {
+            disabledMembers = structuredClone(data.disabled_members);
+          }
+          documentError = data.error || null;
+          documentLoadFailed = false;
+          membersHostsKey = key;
+          markSaved();
+          S.renderErrorBanner();
+          S.renderCards();
+          return;
+        }
+        // Expand open scenes the way edited() expanded the editor, so a CLI the user just turned off
+        // still counts as saved and is not merged back.
+        const saved = S.confirmScenes(JSON.parse(savedSnapshot));
+        let added = false;
+        for (const scene of SCENE_IDS) {
+          for (const [provider, conf] of Object.entries(data.document?.modes?.[scene] || {})) {
+            if (saved.modes?.[scene]?.[provider]) continue;
+            ((saved.modes ||= {})[scene] ||= {})[provider] = structuredClone(conf);
+            S.restrict(scene)[provider] ||= structuredClone(conf);
+            added = true;
+          }
+        }
+        for (const [provider, cli] of Object.entries(data.document?.clis || {})) {
+          for (const [m, cfg] of Object.entries(cli?.models || {})) {
+            if (Object.hasOwn(saved.clis?.[provider]?.models || {}, m)) continue;
+            ((saved.clis ||= {})[provider] ||= { models: {} }).models ||= {};
+            saved.clis[provider].models[m] = structuredClone(cfg);
+            ((currentDoc.clis ||= {})[provider] ||= { models: {} }).models ||= {};
+            if (!Object.hasOwn(currentDoc.clis[provider].models, m)) {
+              currentDoc.clis[provider].models[m] = structuredClone(cfg);
+            }
+            added = true;
+          }
+        }
+        let disabledChanged = false;
         if (data.disabled_members && typeof data.disabled_members === "object") {
-          disabledMembers = structuredClone(data.disabled_members);
+          const nextDisabled = structuredClone(data.disabled_members);
+          disabledChanged = !sameJson(disabledMembers, nextDisabled);
+          disabledMembers = nextDisabled;
         }
-        documentError = data.error || null;
-        documentLoadFailed = false;
         membersHostsKey = key;
-        markSaved();
-        S.renderErrorBanner();
-        S.renderCards();
-        return;
-      }
-      // Expand open scenes the way edited() expanded the editor, so a CLI the user just turned off
-      // still counts as saved and is not merged back.
-      const saved = S.confirmScenes(JSON.parse(savedSnapshot));
-      let added = false;
-      for (const scene of SCENE_IDS) {
-        for (const [provider, conf] of Object.entries(data.document?.modes?.[scene] || {})) {
-          if (saved.modes?.[scene]?.[provider]) continue;
-          ((saved.modes ||= {})[scene] ||= {})[provider] = structuredClone(conf);
-          S.restrict(scene)[provider] ||= structuredClone(conf);
-          added = true;
+        if (added) {
+          savedSnapshot = JSON.stringify(saved);
+          S.refreshDirty();
         }
+        if (added || disabledChanged) S.renderCards();
+      } catch {
+        retryHosts();
+      } finally {
+        membersHostsReading = false;
+        // Hosts published during the read are read again now.
+        if (hostsKey(membersHosts) !== key) void syncHosts();
       }
-      if (data.disabled_members && typeof data.disabled_members === "object") {
-        disabledMembers = structuredClone(data.disabled_members);
-      }
-      membersHostsKey = key;
-      if (!added) {
-        S.renderCards();
-        return;
-      }
-      savedSnapshot = JSON.stringify(saved);
-      S.refreshDirty();
-      S.renderCards();
-    } catch {
-      retryHosts();
-    } finally {
-      membersHostsReading = false;
-      // Hosts published during the read are read again now.
-      if (hostsKey(membersHosts) !== key) void syncHosts();
-    }
+    });
   }
 
   // Count permission-related options across entire document
@@ -855,7 +902,7 @@
     $, L, el, textNode, settingTip, PROVIDERS, PROVIDER_NAMES, apiGetMembers,
     apiGetReviewSlots, apiPostReviewSlots, takeReview, renderPermission, apiPostMembers, apiPostMemberToggle, apiGetStatus, apiCheckUpdate, SCENES,
     bossMode, withModes, apiPostOrchestration, memberValidationError,
-    showNotice, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
+    showNotice, enqueueMemberOp, isMemberOpBusy, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
     updateControls, countPermissionOptions, grantsPermission, limitChanged, loadLimit, saveLimit, saveLimitImmediate, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF
   });
   S.share({
