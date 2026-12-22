@@ -35,7 +35,7 @@
   function scoreParts(task) {
     const running = task.status === "running";
     const tone = running ? "running" : task.status === "error" ? "failed" : "done";
-    return [tone, [modelMark(task.source?.provider, task.source?.model), h("b", {}, task.source?.model || ""),
+    return [tone, [modelMark(task.source?.provider, task.source?.model), h("b", {}, AN.modelName(task.source?.model) || ""),
       h("span.decision-count", {}, `${task.completed}/${task.total}`),
       h("span.decision-note", {}, running ? L("打分中…", "scoring…") : SCORE_STATUS()[task.status] || task.status)]];
   }
@@ -43,7 +43,7 @@
   function scoreTitle(task) {
     if (task?.title) return task.title;
     const at = Date.parse(task?.created_at);
-    return [Number.isFinite(at) ? Logic.stamp(at) : "", task?.source?.model].filter(Boolean).join(" · ");
+    return [Number.isFinite(at) ? Logic.stamp(at) : "", AN.modelName(task?.source?.model)].filter(Boolean).join(" · ");
   }
 
   // The newest two, the newer at the bottom; a scoring task counts from when it was created.

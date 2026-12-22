@@ -1047,8 +1047,9 @@
   // The boss tile and CLI badges show the CLI's mark, or its initial. A boss in a desktop app keeps the
   // claude or codex host and passes its app, claude-desktop or codex-desktop, for the mark.
   const hostTile = (host, label) => cliMark(host) || h("span.host-letter", {}, (label || cliName(host) || "?").slice(0, 1));
-  // Model names drop the routing prefix ("opencode-go/deepseek-v4.1-flash" -> "deepseek-v4.1-flash")
-  // unless the user chose full names in Settings; shared by every window through localStorage.
+  // Every page names a model through modelName: "claude-opus-5-5" reads "Opus 5.5" and
+  // "opencode-go/deepseek-v4.1-flash" reads "DeepSeek V4.1 Flash", whichever CLI runs it. The user
+  // can choose the raw IDs in Settings; shared by every window through localStorage.
   const MODEL_NAMES_KEY = "agentnave.model-names";
   const fullModelNames = () => {
     try { return localStorage.getItem(MODEL_NAMES_KEY) === "full"; } catch { return false; }
@@ -1060,7 +1061,42 @@
     announceModelNames(full);
   };
   window.addEventListener("storage", (event) => { if (event.key === MODEL_NAMES_KEY) announceModelNames(event.newValue === "full"); });
-  const modelName = (model) => (model && !fullModelNames() ? model.split("/").pop() || model : model);
+  // Families whose IDs spell their name out; any other ID is shown as it is.
+  const FAMILIES = { gpt: "GPT", glm: "GLM", gemini: "Gemini", grok: "Grok", deepseek: "DeepSeek", kimi: "Kimi",
+    minimax: "MiniMax", qwen: "Qwen", doubao: "Doubao" };
+  const upperFirst = (word) => word.charAt(0).toUpperCase() + word.slice(1);
+  function readableModel(id) {
+    const level = id.match(/-(low|medium|high|xhigh)$/i);
+    const bare = (level ? id.slice(0, level.index) : id).replace(/\[\d+[km]\]$/i, "").replace(/-20\d{6}$/, "");
+    const tail = level ? ` (${level[1].toLowerCase() === "xhigh" ? "XHigh" : upperFirst(level[1].toLowerCase())})` : "";
+    if (/^(opus|sonnet|haiku|fable)$/i.test(bare)) return upperFirst(bare.toLowerCase()) + tail;
+    // claude-opus-5-5, claude-opus-5.5, claude-sonnet-5, and the older claude-3-5-haiku.
+    const claude = bare.match(/^claude-([a-z]+)-(\d+)(?:[-.](\d+))?$/i);
+    const older = !claude && bare.match(/^claude-(\d+)(?:[-.](\d+))?-([a-z]+)$/i);
+    if (claude || older) {
+      const [family, major, minor] = claude ? claude.slice(1) : [older[3], older[1], older[2]];
+      return `${upperFirst(family.toLowerCase())} ${major}${minor ? `.${minor}` : ""}${tail}`;
+    }
+    const [, family, rest] = bare.match(/^([a-z]+)([\w.-]*)$/i) || [];
+    const name = Object.hasOwn(FAMILIES, family?.toLowerCase() ?? "") && FAMILIES[family.toLowerCase()];
+    if (!name || !rest) return id;
+    return name + rest.split("-").map(upperFirst).join(/^(gpt|glm)$/i.test(family) ? "-" : " ") + tail;
+  }
+  const modelName = (model) => (model && !fullModelNames() ? readableModel(model.split("/").pop() || model) : model);
+  // In a list to pick from, one name may stand for several entries: the context window, the dated
+  // snapshot and the route the ID carries follow it, unless the name already says them.
+  // An ID modelName cannot read goes by the name its source gives it, if any.
+  const listedModel = (model, name) => {
+    if (!model) return name || "";
+    const shown = modelName(model);
+    return !fullModelNames() && shown === model.split("/").pop() ? name || shown : shown;
+  };
+  const modelChoice = (model, name = modelName(model)) => {
+    if (!model || fullModelNames()) return name;
+    const marks = [model.match(/\[(\d+[km])\]$/i)?.[1].toUpperCase(), model.match(/-(20\d{6})(?!\d)/)?.[1]]
+      .filter((mark) => mark && !name.toUpperCase().includes(mark));
+    return [name, ...marks, model.split("/").slice(0, -1).join("/")].filter(Boolean).join(" · ");
+  };
   // Member names come from the service, as `identity` on a desk, seat, speaker or addressee; a view
   // it has not rebuilt yet has none and reads as unknown. These only pick from what it produced.
   // Antigravity has no effort option: each model it lists ends in its level, as in gemini-4-argon-high.
@@ -1068,11 +1104,9 @@
   const deskParts = (who) => {
     const id = who.identity;
     if (!id) return { name: L("未记录身份", "Identity not recorded"), effort: who.effort || "" };
-    const name = id.model_source === "unknown"
-      ? L("未记录模型", "Model not recorded")
-      : (fullModelNames() && id.model) || id.model_short;
-    const level = id.provider === "antigravity" ? name.match(/-(low|medium|high)$/) : null;
-    const bare = level ? name.slice(0, level.index) : name;
+    const model = id.model_source === "unknown" ? "" : (fullModelNames() && id.model) || id.model_short || "";
+    const level = id.provider === "antigravity" ? model.match(/-(low|medium|high|xhigh)$/) : null;
+    const bare = model ? modelName(level ? model.slice(0, level.index) : model) : L("未记录模型", "Model not recorded");
     return { name: id.numbered ? `${bare} #${id.ordinal}` : bare, effort: who.effort || level?.[1] || "" };
   };
   const deskName = (who) => {
@@ -1131,5 +1165,5 @@
   };
   const roleTag = (key) => h(`span.role-tag.${ROLES[key].required ? "is-required" : "is-optional"}`, {},
     ROLES[key].required ? L("必选", "Required") : L("可选", "Optional"));
-  window.AN = { h, $, L, ROLES, roleTag, setLanguage, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, deskState, avatar, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, fullModelNames, setFullModelNames };
+  window.AN = { h, $, L, ROLES, roleTag, setLanguage, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, deskState, avatar, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames };
 }

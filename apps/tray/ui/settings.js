@@ -154,8 +154,8 @@
         button.setAttribute("aria-checked", on ? "true" : "false");
       }
       document.getElementById("model-names-example").setAttribute("aria-label", full
-        ? L("显示为 opencode-go/deepseek-v4.1-flash，带上前面的路由", "Shown as opencode-go/deepseek-v4.1-flash, with the routing prefix")
-        : L("显示为 deepseek-v4.1-flash，省去前面的路由 opencode-go/", "Shown as deepseek-v4.1-flash, without the opencode-go/ prefix"));
+        ? L("显示原始 ID，如 claude-opus-5-5、opencode-go/deepseek-v4.1-flash", "Shows the raw ID, as in claude-opus-5-5 or opencode-go/deepseek-v4.1-flash")
+        : L("显示易读的名字，如 Opus 5.5、DeepSeek V4.1 Flash", "Shows readable names, as in Opus 5.5 or DeepSeek V4.1 Flash"));
     }
     for (const [key, button] of Object.entries(buttons))
       button.addEventListener("click", () => { AN.setFullModelNames(key === "full"); show(); });

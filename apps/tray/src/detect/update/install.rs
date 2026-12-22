@@ -11,16 +11,19 @@ pub(super) fn package(provider: &str) -> Option<&'static str> {
     }
 }
 
+/// Where Claude's own installer keeps the versions it updates itself.
+const CLAUDE_VERSIONS: &str = "/.local/share/claude/versions/";
+
 pub(super) fn desktop(provider: &str, path: &Path) -> bool {
     if provider == "codex" && super::super::locate::codex_desktop_app(path).is_some() {
         return true;
     }
-    if path
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_lowercase()
-        .contains(".app/contents/")
-    {
+    let text = path.to_string_lossy().replace('\\', "/");
+    // Claude's own macOS installer wraps each version in a `claude.app` of its own.
+    if provider == "claude" && text.contains(CLAUDE_VERSIONS) {
+        return false;
+    }
+    if text.to_lowercase().contains(".app/contents/") {
         return true;
     }
     #[cfg(windows)]
@@ -107,7 +110,7 @@ pub(super) fn classify(provider: &str, real: &Path, windows: bool) -> Option<Pla
     let normalized = real.to_string_lossy().replace('\\', "/");
     let native = match provider {
         "claude" => {
-            normalized.contains("/.local/share/claude/versions/")
+            normalized.contains(CLAUDE_VERSIONS)
                 || (windows
                     && normalized
                         .to_lowercase()

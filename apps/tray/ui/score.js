@@ -429,7 +429,7 @@
     const running = item.status === "running" ? ` · ${STATUS_TEXT().running}` : "";
     return item.title
       ? `${item.title} · ${stamp(item.created_at)} · ${item.completed}/${item.total}${running}`
-      : `${stamp(item.created_at)} · ${item.source.model} · ${item.completed}/${item.total}${running}`;
+      : `${stamp(item.created_at)} · ${AN.modelName(item.source.model)} · ${item.completed}/${item.total}${running}`;
   };
   function renderHead() {
     const tasks = state.tasks || [];
@@ -442,8 +442,8 @@
     const current = task();
     ui.headRest.hidden = !current;
     if (!current) return;
-    ui.title.textContent = current.title || `${stamp(current.created_at)} · ${current.source.model}`;
-    ui.source.textContent = `${current.source.provider} · ${current.source.model}`;
+    ui.title.textContent = current.title || `${stamp(current.created_at)} · ${AN.modelName(current.source.model)}`;
+    ui.source.textContent = `${current.source.provider} · ${AN.modelName(current.source.model)}`;
     ui.status.textContent = STATUS_TEXT()[current.status] || current.status;
     ui.status.dataset.status = current.status;
     ui.progress.replaceChildren(bar(current.total ? current.completed / current.total : 0, current.status), h("span.s-count", {}, `${current.completed}/${current.total}`));

@@ -19,6 +19,10 @@ fn native_and_desktop_installations() {
     let temp = TempDir::new().unwrap();
     for (provider, relative) in [
         ("claude", ".local/share/claude/versions/2.0.0"),
+        (
+            "claude",
+            ".local/share/claude/versions/bundles/2.1.354@b8afcb8ba871.a7c0e7e3/claude.app/Contents/MacOS/claude",
+        ),
         ("codex", ".codex/packages/standalone/1.0.0/bin/codex"),
         ("grok", ".grok/bin/grok"),
         ("grok", ".grok/downloads/1.0/grok"),
@@ -467,9 +471,10 @@ fn windows_npm_falls_back_to_the_detected_command_and_strips_drive_prefixes() {
 #[test]
 fn snapshot_checks_multiple_channels_in_parallel() {
     let temp = TempDir::new().unwrap();
-    let a = file(temp.path(), ".codex/packages/standalone/1/codex");
+    // Not Codex: its state also runs the copies really installed on this machine, however slow.
+    let a = file(temp.path(), ".grok/bin/grok");
     let b = file(temp.path(), ".local/share/claude/versions/1");
-    let all = json!({"codex": {"installed": true, "path": a, "version": "1.0.0"},
+    let all = json!({"grok": {"installed": true, "path": a, "version": "1.0.0"},
         "claude": {"installed": true, "path": b, "version": "1.0.0"}});
     let started = Mutex::new(0);
     let wake = std::sync::Condvar::new();
@@ -483,7 +488,7 @@ fn snapshot_checks_multiple_channels_in_parallel() {
         assert_eq!(*count, 2, "both queries must start before either finishes");
         Some("2.0.0".into())
     });
-    assert_eq!(state["clis"]["codex"]["update"], true);
+    assert_eq!(state["clis"]["grok"]["update"], true);
     assert_eq!(state["clis"]["claude"]["update"], true);
 }
 

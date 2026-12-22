@@ -284,7 +284,7 @@ function handoverParts(c) {
 }
 function renderBossState(rec, parts, tookOver, model) {
   const linkTexts = parts.map((p) => p.text);
-  const allTexts = [...linkTexts, tookOver, model].filter(Boolean);
+  const allTexts = [...linkTexts, tookOver, modelName(model)].filter(Boolean);
   const full = allTexts.join(" · ");
   if (!parts.length) {
     if (rec.stateKey) {
@@ -293,13 +293,13 @@ function renderBossState(rec, parts, tookOver, model) {
     }
     setText(rec.state, full);
   } else {
-    const key = JSON.stringify([parts, tookOver || "", model || ""]);
+    const key = JSON.stringify([parts, tookOver || "", modelName(model) || ""]);
     if (rec.stateKey !== key) {
       rec.stateKey = key;
       const items = [
         ...parts,
         ...(tookOver ? [{ text: tookOver }] : []),
-        ...(model ? [{ text: model }] : []),
+        ...(model ? [{ text: modelName(model) }] : []),
       ];
       const nodes = [];
       items.forEach((item, index) => {

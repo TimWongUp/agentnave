@@ -385,7 +385,7 @@ test("the panel's decision strip shows only in decision mode, the newest two thi
   const window = { Avatars };
   let again = null;
   const AN = {
-    h, L: (zh) => zh, href: (path) => path, cliName: (p) => ({ claude: "Claude Code" })[p] || p,
+    h, L: (zh) => zh, href: (path) => path, cliName: (p) => ({ claude: "Claude Code" })[p] || p, modelName: (model) => model,
     hostTile: (p) => { tileCalls++; return h(`span.avatar.${p}`); }, isHidden: () => false, onVisibility: (fn) => { again = fn; },
     load: (path) => new Promise((resolve) => answers.push({ path, resolve })),
   };

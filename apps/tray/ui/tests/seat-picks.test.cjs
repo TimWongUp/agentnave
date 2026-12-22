@@ -221,7 +221,7 @@ test("the 打分 | 选位 switch remembers the last choice and the stage follows
   assert.equal(items[0].getAttribute("aria-current"), "true");
   assert.equal(items[0].querySelector(".sp-picked").textContent, "通用执行 · 简单");
   assert.equal(items[0].querySelector(".sp-picked").getAttribute("title"), "worker-easy");
-  assert.match(p.document.querySelector(".sp-hub").textContent, /^gemini-decision-1AgentNave选位$/);
+  assert.match(p.document.querySelector(".sp-hub").textContent, /^Gemini Decision 1AgentNave选位$/);
   assert.equal(p.document.querySelector(".sp-cap span").textContent, "跳过 Codex，推荐 Claude Code。");
   // One row per kind of seat, its tiers as pills; the picked kind is marked, its first candidate tagged.
   const seatNodes = p.document.querySelectorAll(".sp-seat");
@@ -253,7 +253,7 @@ test("the 打分 | 选位 switch remembers the last choice and the stage follows
   assert.equal(p.document.querySelector(".sp-item .sp-mark").getAttribute("data-tone"), "running");
   assert.ok(p.document.querySelector(".sp-hub.busy"));
   assert.equal(p.document.querySelector(".sp-hub i").textContent, "打分中");
-  assert.equal(p.document.querySelector(".sp-cap span").textContent, "Claude Code 要派一个可写任务，gemini-decision-1 正在给 3 个工位打分…");
+  assert.equal(p.document.querySelector(".sp-cap span").textContent, "Claude Code 要派一个可写任务，Gemini Decision 1 正在给 3 个工位打分…");
   assert.equal(p.document.querySelector(".sp-seat[data-picked]"), null);
   data.records = [{ ...data.records[1], id: "p4", task: "Live pick" }, ...data.records.slice(1)];
   await p.next();
@@ -324,6 +324,6 @@ test("empty state and preview mock render cleanly for seat picks", async () => {
   assert.equal(mockPopulated.document.querySelectorAll('.sp-seat[data-blocked="1"] .sp-why').length, 2);
   assert.deepEqual(mockPopulated.document.querySelectorAll('.sp-seat[data-seat="image"] .sp-tier').map(t => t.textContent), ["写实风格", "二次元风格"]);
   // The hub still names the decision model, and says this pick did not ask it.
-  assert.match(mockPopulated.document.querySelector(".sp-hub.solo").textContent, /^gemini-decision-1未调用决策模型/);
+  assert.match(mockPopulated.document.querySelector(".sp-hub.solo").textContent, /^Gemini Decision 1未调用决策模型/);
   assert.equal(mockPopulated.document.querySelector(".sp-cap span").textContent, "所有工位的候选都用不了，这次没有选出工位。");
 });

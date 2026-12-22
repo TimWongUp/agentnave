@@ -7,7 +7,7 @@
   const S = AN.settings ||= {};
   const {
     $, PROVIDERS, PROVIDER_NAMES, SCENE_IDS, apiGetReviewSlots, apiPostMembers, apiPostOrchestration, apiPostReviewSlots, bossMode, withModes, cliEffort, configurationErrors,
-    confirmScenes, effortLevels, el, findModel, getAllModelIds, hasModel, isRestricted, known, listedPool, modelKey,
+    confirmScenes, effortLevels, el, findModel, getAllModelIds, hasModel, isRestricted, known, listedPool, modelKey, modelChoice, modelText,
     nativeDefault, outOfPool, sameJson, sameModel, savedEffort, sceneEffort, settingTip, showNotice, slot, unlisted
   } = S;
   // Orchestration lives in orchestration.json: the rules text each boss gets, by mode (`apps`, with
@@ -458,7 +458,7 @@
     const on = enabledGroups(doc).includes(group);
     const tiers = DIFFICULTIES.map(([difficulty, label]) => [label, orchestrationSeat(doc, group, difficulty)]);
     const summary = S.summarizeTiers(tiers.map(([label, seat]) =>
-      [label, seat?.model && (AN.modelName ? AN.modelName(seat.model) : seat.model)]), true);
+      [label, seat?.model && modelText(seat.provider, seat.model)]), true);
     const status = on ? S.summarizeCardHealth(tiers.map(([label, seat]) => {
       const picks = seat ? [seat, ...(seat.fallbacks || [])] : [];
       return { label, total: picks.length, broken: picks.filter((pick) => seatPickIssue(pick)).length };
@@ -614,7 +614,7 @@
       .filter(({ seat }) => seat && (outOfPool(seat.provider, seat.model) || unlisted(seat.provider, seat.model)))
       .map((conflict) => ({ ...conflict, blocking: outOfPool(conflict.seat.provider, conflict.seat.model) }));
   }
-  const seatConflictText = ({ name, seat }) => AN.L(`${name} 用的 ${seat.model} 不在 ${PROVIDER_NAMES[seat.provider]} 的可用模型里`, `${name} uses ${seat.model}, which is not in the available models of ${PROVIDER_NAMES[seat.provider]}`);
+  const seatConflictText = ({ name, seat }) => AN.L(`${name} 用的 ${modelText(seat.provider, seat.model)} 不在 ${PROVIDER_NAMES[seat.provider]} 的可用模型里`, `${name} uses ${modelText(seat.provider, seat.model)}, which is not in the available models of ${PROVIDER_NAMES[seat.provider]}`);
   const memberSaveErrors = () => configurationErrors();
 
   // A picked model missing from that CLI's configured models is added to the last saved
@@ -635,7 +635,7 @@
     if (!S.savedSnapshot && !S.documentError) throw new Error(AN.L("客户端配置还在读取，请稍后再保存", "Client settings are still loading; please save in a moment"));
     const saved = JSON.parse(S.savedSnapshot || JSON.stringify({ version: 1, clis: {}, modes: {} }));
     const pool = saved.clis?.[seat.provider]?.allowed_models;
-    if (pool && !hasModel(seat.provider, pool, seat.model)) throw new Error(AN.L(`${seat.model} 不在 ${PROVIDER_NAMES[seat.provider]} 的可用模型里`, `${seat.model} is not in the available models of ${PROVIDER_NAMES[seat.provider]}`));
+    if (pool && !hasModel(seat.provider, pool, seat.model)) throw new Error(AN.L(`${modelText(seat.provider, seat.model)} 不在 ${PROVIDER_NAMES[seat.provider]} 的可用模型里`, `${modelText(seat.provider, seat.model)} is not in the available models of ${PROVIDER_NAMES[seat.provider]}`));
     if (hasModel(seat.provider, Object.keys(saved.clis?.[seat.provider]?.models || {}), seat.model)) return;
     if (S.documentError) throw new Error(AN.L("配置文件有错误，请先在“客户端与环境”里修复", "Configuration file has errors; fix them in “Clients & environments” first"));
     await apiPostMembers(add(saved));
@@ -849,7 +849,7 @@
       };
       return [
         reviewSelect(`${key}/cli`, AN.L(`${name}的 CLI`, `CLI for ${name}`), shownCli, [...(unset === null ? [] : [["", unset]]), ...clis], pickMeeting),
-        readonlySeat(`${key}/model`, modelLabel, model),
+        readonlySeat(`${key}/model`, modelLabel, modelText(provider, model)),
         readonlySeat(`${key}/effort`, AN.L(`${name}的思考档位`, `Effort for ${name}`), effort),
       ];
     }
@@ -876,7 +876,7 @@
     return [
       reviewSelect(`${key}/cli`, AN.L(`${name}的 CLI`, `CLI for ${name}`), shownCli, [...(unset === null ? [] : [["", unset]]), ...clis], pickCli),
       reviewSelect(`${key}/model`, modelLabel, shownModel,
-        seat ? [...(excluded ? [[seat.model, AN.L(`${seat.model}（不在可用模型里）`, `${seat.model} (not available)`), true]] : []), ...models.map((m) => [m, m, taken.has(pairKey(provider, m, seat.account)) && !sameModel(provider, m, seat.model)])] : [["", "—"]], pickModel, !seat),
+        seat ? [...(excluded ? [[seat.model, AN.L(`${modelText(provider, seat.model)}（不在可用模型里）`, `${modelText(provider, seat.model)} (not available)`), true]] : []), ...models.map((m) => [m, modelChoice(provider, m), taken.has(pairKey(provider, m, seat.account)) && !sameModel(provider, m, seat.model)])] : [["", "—"]], pickModel, !seat),
       reviewSelect(`${key}/effort`, AN.L(`${name}的思考档位`, `Effort for ${name}`), seat?.effort || "", efforts, pickEffort, !seat || !levels.length),
     ];
   }

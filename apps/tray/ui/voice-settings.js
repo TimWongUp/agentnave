@@ -410,7 +410,7 @@
       catch (failure) { status(failure.message); }
       finally { busy = false; render(); }
     });
-    const choices = summaryModels.map(model => ({ id: model.id, name: summaryModelLabel(model) }));
+    const choices = summaryModels.map(model => ({ id: model.id, name: AN.modelChoice ? AN.modelChoice(summaryModelLabel(model)) : summaryModelLabel(model) }));
     // Magpie's model is only chosen from its catalog.
     const typable = provider !== "magpie";
     if (typable && !choices.length) {

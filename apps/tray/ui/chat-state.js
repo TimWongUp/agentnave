@@ -33,6 +33,7 @@ const {
   hostTile,
   deskName,
   deskParts,
+  modelName,
   handleOf,
   fullHandle,
   cliOf,

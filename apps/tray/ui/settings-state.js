@@ -551,7 +551,7 @@
   function configurationErrors() {
     const errors = [];
     const add = (provider, model, scope, message) => {
-      if (message) errors.push({ provider, model, scope, message: L(`${scope} / ${provider} / ${model}：${message}`, `${scope} / ${provider} / ${model}: ${message}`) });
+      if (message) errors.push({ provider, model, scope, message: L(`${scope} / ${provider} / ${S.modelText(provider, model)}：${message}`, `${scope} / ${provider} / ${S.modelText(provider, model)}: ${message}`) });
     };
     const check = (config, provider, model, scope) => {
       add(provider, model, scope, effortError(config));

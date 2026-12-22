@@ -4,7 +4,7 @@
   const {
     $, L, OFF, PROVIDERS, PROVIDER_NAMES, SCENES, SCENE_IDS, apiGetMembers,
     apiPostMembers, changeSlot, cliBusy, cliEffort, confirmScenes, effortLevels, el,
-    getAllModelIds, hasModel, hasPool, isSplit, known, limitChanged, loadCliInstallCommands, loadCliUpdates, markSaved,
+    getAllModelIds, hasModel, hasPool, isSplit, known, limitChanged, loadCliInstallCommands, loadCliUpdates, markSaved, modelChoice, modelText,
     nativeDefault, outOfPool, renderCliInstallations, renderCliUpdate, renderCliUpdateError,
     renderCliUpdateSummary, renderCliVersion, renderCodexSource, renderMissingClis, renderPermission,
     sameJson, sameModel, saveLimit, savedEffort, sceneEffort, setAccountConcurrency, setDeepSeekRoute, setProviderEnabled, setSplit, settingTip,
@@ -37,6 +37,10 @@
     const all = getAllModelIds(provider);
     const offered = current.allowed ? all.filter((m) => hasModel(provider, current.allowed, m)) : all;
     const isNative = (m) => sameModel(provider, m, native.model);
+    const optionText = (m) => {
+      const name = modelChoice(provider, m);
+      return isNative(m) ? L(`${name}（CLI 当前设置）`, `${name} (CLI current)`) : name;
+    };
     const scope = S.taskScopeNote?.();
     const tip = scene === "discussion" ? null : settingTip(L("单独干活只用于没开编排的 boss，开会始终按这里设置。分开设置可以给两者选不同的默认模型和档位，或只停用其中一个。", "Solo tasks only serve bosses without orchestration; meetings always use these settings. Separate lets the two use different default models and efforts, or turns off just one.") + (scope ? ` ${scope}` : ""));
     const label = el("span", { className: "s-label" }, split ? [SCENES[scene], tip]
@@ -54,7 +58,7 @@
           onChange: (e) => pick({ enabled: true, model: e.target.value, effort: savedEffort(provider, e.target.value || native.model, "") }),
         }, el("option", { value: OFF, selected: true }, L("不用", "Off")),
         ...(native.model || current.allowed ? [] : [el("option", { value: "" }, L("CLI 自己决定", "Follow CLI"))]),
-        ...offered.map((m) => el("option", { value: m }, isNative(m) ? L(`${m}（CLI 当前设置）`, `${m} (CLI current)`) : m))), el("span", { className: "member-reset-slot" })))];
+        ...offered.map((m) => el("option", { value: m }, optionText(m)))), el("span", { className: "member-reset-slot" })))];
     }
 
     const model = current.model || (current.allowed ? "" : native.model) || "";
@@ -62,8 +66,8 @@
       el("option", { value: OFF }, L("不用", "Off")),
       ...(current.allowed && !model ? [el("option", { value: "", selected: true, disabled: true }, L("选一个默认模型", "Choose default model"))]
         : native.model ? [] : [el("option", { value: "", selected: !model }, L("CLI 自己决定", "Follow CLI"))]),
-      ...(model && !hasModel(provider, offered, model) ? [el("option", { value: model, selected: true, disabled: true }, L(`${model}（不在可用模型里）`, `${model} (not available)`))] : []),
-      ...offered.map((m) => el("option", { value: m, selected: sameModel(provider, m, model) }, isNative(m) ? L(`${m}（CLI 当前设置）`, `${m} (CLI current)`) : m)),
+      ...(model && !hasModel(provider, offered, model) ? [el("option", { value: model, selected: true, disabled: true }, L(`${modelText(provider, model)}（不在可用模型里）`, `${modelText(provider, model)} (not available)`))] : []),
+      ...offered.map((m) => el("option", { value: m, selected: sameModel(provider, m, model) }, optionText(m))),
     ];
     const modelLine = el("div", { className: "s-control" },
       el("select", {
@@ -82,7 +86,7 @@
           type: "button",
           className: "member-reset",
           dataset: { focusKey: `${key}/model-reset` },
-          title: L(`改回 CLI 当前设置（${native.model}）`, `Reset to CLI current (${native.model})`),
+          title: L(`改回 CLI 当前设置（${modelText(provider, native.model)}）`, `Reset to CLI current (${modelText(provider, native.model)})`),
           "aria-label": L("改回 CLI 当前设置", "Reset to CLI current"),
           onClick: () => pick({ model: native.model, effort: savedEffort(provider, native.model, sceneEffort(scene || "task", provider, native.model)) }),
         }, "↺")
@@ -105,7 +109,7 @@
     if (!pool) return L("全部（含以后新出的）", "All, including future ones");
     const shown = visible(pool);
     if (!shown.length) return L("未选择", "None selected");
-    const names = shown.slice(0, 3).join(L("、", ", "));
+    const names = shown.slice(0, 3).map((m) => modelText(provider, m)).join(L("、", ", "));
     return L(`${shown.length} 个：${names}${shown.length > 3 ? " 等" : ""}`, `${shown.length}: ${names}${shown.length > 3 ? ", etc." : ""}`);
   }
 
@@ -167,7 +171,7 @@
             checked: !chosen || hasModel(provider, chosen, m),
             onChange: (e) => toggle(m, e.target.checked),
           }),
-          el("span", { className: "member-option-id" }, m),
+          el("span", { className: "member-option-id", title: m }, modelChoice(provider, m)),
           unlisted(provider, m) ? el("span", { className: "badge badge-warning" }, L("CLI 未列出", "Not listed by CLI")) : null,
           hasModel(provider, defaults, m) ? el("span", { className: "badge badge-muted" }, L("默认", "Default")) : null))));
     }
@@ -178,12 +182,13 @@
   // named on its CLI's card until changed.
   function poolConflicts(provider) {
     const unlistedPool = (cleanPool(shownPool(provider)) || []).filter((id) => unlisted(provider, id));
+    const unlistedNames = unlistedPool.map((id) => modelText(provider, id));
     const pool = unlistedPool.length
-      ? [L(`可用模型 ${unlistedPool.join("、")} 不在 CLI 列出的模型里`, `Available models not listed by CLI: ${unlistedPool.join(", ")}`)]
+      ? [L(`可用模型 ${unlistedNames.join("、")} 不在 CLI 列出的模型里`, `Available models not listed by CLI: ${unlistedNames.join(", ")}`)]
       : [];
     const scenes = SCENE_IDS.map((s) => [SCENES[s], slot(s, provider)])
       .filter(([, current]) => current.enabled && current.model && (outOfPool(provider, current.model) || unlisted(provider, current.model)))
-      .map(([name, current]) => L(`${name}的默认模型 ${current.model} 不在可用模型里`, `${name} default model ${current.model} is not in the available models`));
+      .map(([name, current]) => L(`${name}的默认模型 ${modelText(provider, current.model)} 不在可用模型里`, `${name} default model ${modelText(provider, current.model)} is not in the available models`));
     const seats = S.seatConflicts().filter(({ seat }) => seat.provider === provider).map(S.seatConflictText);
     return [...pool, ...scenes, ...seats].map((text) => el("p", { className: "member-error" }, text));
   }
@@ -229,7 +234,7 @@
         const route = options.provider === "deepseek-account" && options.stored_credentials === true ? "account"
           : options.provider === "deepseek-official" && !Object.hasOwn(options, "stored_credentials") ? "official"
           : !Object.hasOwn(options, "provider") && !Object.hasOwn(options, "stored_credentials") ? "default" : "custom";
-        const label = L(`${model} 的连接方式`, `Connection for ${model}`);
+        const label = L(`${modelText("deepseek", model)} 的连接方式`, `Connection for ${modelText("deepseek", model)}`);
         const tip = L("仅指定此模型时生效，适用于任务、会议和工位；场景自定义参数或调用方显式参数优先。账号方式使用 DeepSeek Harness 已登录的账号。", "Applies when this model is selected for tasks, meetings and seats. Scene overrides and explicit call options take precedence. Account uses the signed-in DeepSeek Harness account.");
         return el("div", { className: "s-row" },
           el("span", { className: "s-label" }, label, settingTip(tip)),
