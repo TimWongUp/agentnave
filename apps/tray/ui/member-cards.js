@@ -16,7 +16,7 @@
   const advancedOpen = new Set(); // App keys whose "高级" fold is expanded.
   let pendingCleanFocus = null; // Provider whose isolated-environment section should be focused after render.
   let pendingFocusKey = null; // Control focusKey restored across async busy/disabled round-trips (e.g. switch toggle).
-  const togglingProviders = new Set(); // Providers whose toggle request is in flight (only that app's controls lock).
+  const togglingProviders = new Map(); // provider -> target enabled state while queued/in-flight.
   const isProviderToggling = (provider) => Boolean(provider && togglingProviders.has(provider));
   const hasToggling = () => togglingProviders.size > 0;
 
@@ -657,6 +657,9 @@
     };
 
     const showSwitch = hasSwitch(group);
+    const toggling = isProviderToggling(provider);
+    const connecting = Boolean(AN.hosts?.isAppConnecting?.(key));
+    const locked = toggling || connecting;
     const connectHost = connectedCount === 0 && availableHosts.length >= 1
       ? (availableHosts.length === 1 ? availableHosts[0] : (availableHosts.find((h) => h.tested) || availableHosts[0]))
       : null;
@@ -664,20 +667,20 @@
       ? el("button", {
         type: "button",
         className: `app-quick-connect${!showSwitch && executable ? " primary" : ""}`,
-        disabled: Boolean(AN.hosts?.isBusy?.(connectHost.id)) || Boolean(AN.hosts?.isBatch?.()) || Boolean(AN.hosts?.isInstallBusy?.()),
+        disabled: Boolean(AN.hosts?.isBusy?.(connectHost.id)) || Boolean(AN.hosts?.isBatch?.()) || Boolean(AN.hosts?.isInstallBusy?.()) || toggling,
         dataset: { focusKey: `${key}/quick-connect`, host: connectHost.id, act: "connect" },
         onClick: () => AN.hosts.connect(connectHost),
       }, AN.hosts?.isBusy?.(connectHost.id) ? L("接入中…", "Connecting…") : L("接入", "Connect"))
       : null;
 
-    const locked = isProviderToggling(provider);
+    const shownEnabled = toggling ? togglingProviders.get(provider) : enabled;
     const rightControl = showSwitch
       ? el("input", {
         type: "checkbox",
         className: "switch-input app-exec-switch",
         "aria-label": L(`${name} 可执行任务`, `${name} can run tasks`),
         dataset: { focusKey: `${provider}/membership`, provider },
-        checked: enabled,
+        checked: shownEnabled,
         disabled: S.busy || locked || Boolean(S.documentError) || !S.savedSnapshot,
         onChange: (e) => toggleProvider(provider, e.target.checked),
       })
@@ -757,6 +760,7 @@
   }
 
   function renderCards() {
+    if (S.deferIfPressed?.("cards", renderCards)) return;
     const container = $("cli-cards");
     if (!container) return;
     const active = S.operatedControl?.isConnected ? S.operatedControl : document.activeElement;
@@ -869,19 +873,14 @@
       });
       if (!saveQueued) {
         S.renderCards();
-        showNotice(L("设置已保存", "Settings saved"));
+        const droppedMsg = S.formatDroppedNotice?.(resp?.dropped_providers);
+        showNotice(droppedMsg || L("设置已保存", "Settings saved"));
       }
       return { saved: true, sourceChanged };
     } catch (err) {
       S.busy = false;
-      if (err.status !== 409 && !saveQueued && S.docVersion === versionAtStart && S.savedSnapshot) {
-        S.currentDoc = JSON.parse(S.savedSnapshot);
-        S.markSaved(S.savedSnapshot);
-        S.renderCards();
-      } else {
-        S.refreshDirty();
-        S.renderCards();
-      }
+      S.refreshDirty();
+      S.renderCards();
       showNotice(err.message, true);
       return { saved: false, sourceChanged: false };
     } finally {
@@ -891,7 +890,7 @@
   }
 
   function toggleProvider(provider, enabled) {
-    if (isProviderToggling(provider)) return Promise.resolve();
+    if (isProviderToggling(provider) || AN.hosts?.isAppConnecting?.(provider)) return Promise.resolve();
     const switchFocusKey = `${provider}/membership`;
     const hadFocus = document.activeElement?.dataset?.focusKey === switchFocusKey
       || S.operatedControl?.dataset?.focusKey === switchFocusKey;
@@ -902,33 +901,36 @@
         pendingFocusKey = switchFocusKey;
       }
     };
+    // Lock and hold the user's chosen toggle state synchronously before queuing so back-to-back
+    // toggles on multiple apps never snap back or leave connect buttons unlocked while queued.
+    togglingProviders.set(provider, Boolean(enabled));
+    S.renderCards();
     return enqueueOp(async () => {
-      if (!S.savedSnapshot || S.documentError) {
-        restoreSwitchFocus();
-        S.renderCards();
-        return;
-      }
-      if (S.dirty && !S.memberValidationError()) {
-        const { sourceChanged } = await flushWholeDocOnce();
-        if (sourceChanged) void refreshDetection(true);
-      }
-      // Refuse toggling a provider whose own draft cannot be saved yet, rather than overwriting
-      // its unsaved edits with stale disk scenes. Unrelated providers remain toggleable.
-      if (S.dirty && providerHasDraft(provider)) {
-        restoreSwitchFocus();
-        S.renderCards();
-        showNotice(L(
-          `${PROVIDER_NAMES[provider] || provider} 有未保存的修改，请先补完并保存后再切换开关`,
-          `${PROVIDER_NAMES[provider] || provider} has unsaved changes; finish and save them before toggling`,
-        ), true);
-        return;
-      }
-      S.pendingDisable = null;
-      const versionAtStart = S.docVersion;
-      // Lock ONLY this provider's controls during the toggle request; other apps stay editable.
-      togglingProviders.add(provider);
-      S.renderCards();
       try {
+        if (!S.savedSnapshot || S.documentError) {
+          togglingProviders.delete(provider);
+          restoreSwitchFocus();
+          S.renderCards();
+          return;
+        }
+        if (S.dirty && !S.memberValidationError()) {
+          const { sourceChanged } = await flushWholeDocOnce();
+          if (sourceChanged) void refreshDetection(true);
+        }
+        // Refuse toggling a provider whose own draft cannot be saved yet, rather than overwriting
+        // its unsaved edits with stale disk scenes. Unrelated providers remain toggleable.
+        if (S.dirty && providerHasDraft(provider)) {
+          togglingProviders.delete(provider);
+          restoreSwitchFocus();
+          S.renderCards();
+          showNotice(L(
+            `${PROVIDER_NAMES[provider] || provider} 有未保存的修改，请先补完并保存后再切换开关`,
+            `${PROVIDER_NAMES[provider] || provider} has unsaved changes; finish and save them before toggling`,
+          ), true);
+          return;
+        }
+        S.pendingDisable = null;
+        const versionAtStart = S.docVersion;
         const data = await S.apiPostMemberToggle(provider, enabled);
         togglingProviders.delete(provider);
         S.applyServerMembers(data.document, data.disabled_members, { docVersionAtStart: versionAtStart });
@@ -941,8 +943,10 @@
         S.renderCards();
         showNotice(err.message, true);
       } finally {
-        togglingProviders.delete(provider);
-        S.updateControls();
+        if (togglingProviders.has(provider)) {
+          togglingProviders.delete(provider);
+          S.updateControls();
+        }
       }
     });
   }

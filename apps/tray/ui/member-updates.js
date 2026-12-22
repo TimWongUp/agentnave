@@ -193,8 +193,12 @@
         S.detected = data.detected || {};
         // A save made during this read is newer than what it returned.
         if (!S.dirty && !S.busy && S.savedSnapshot === before && S.reviewSaves === seatsBefore) {
-          S.currentDoc = data.document || S.currentDoc;
-          markSaved();
+          if (typeof S.applyServerMembers === "function") {
+            S.applyServerMembers(data.document || S.currentDoc, data.disabled_members);
+          } else {
+            S.currentDoc = data.document || S.currentDoc;
+            markSaved();
+          }
           S.documentError = data.error || null;
           takeReview(data);
           S.renderErrorBanner();

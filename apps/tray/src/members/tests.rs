@@ -842,7 +842,7 @@ fn three_way_merge_table_covers_concurrent_changes_open_scenes_and_conflicts() {
         setup_disk: fn(&Path, &Value),
         edit_doc: fn(&Value) -> Value,
         expect_ok: bool,
-        assert_result: fn(&Path, &Value),
+        assert_result: fn(&Path, &Value, &[String]),
     }
 
     let cases: &[Case] = &[
@@ -858,11 +858,12 @@ fn three_way_merge_table_covers_concurrent_changes_open_scenes_and_conflicts() {
                 d
             },
             expect_ok: true,
-            assert_result: |root, merged| {
+            assert_result: |root, merged, dropped| {
                 assert!(merged["modes"]["task"].get("pi").is_some());
                 assert!(merged["modes"]["discussion"].get("pi").is_some());
                 assert_eq!(merged["modes"]["task"]["codex"]["default"], "gpt-6-luna");
                 assert_eq!(read(root).unwrap().unwrap(), *merged);
+                assert!(dropped.is_empty());
             },
         },
         Case {
@@ -877,15 +878,16 @@ fn three_way_merge_table_covers_concurrent_changes_open_scenes_and_conflicts() {
                 d
             },
             expect_ok: true,
-            assert_result: |root, merged| {
+            assert_result: |root, merged, dropped| {
                 assert!(merged["modes"]["task"].get("claude").is_none());
                 assert!(merged["modes"]["discussion"].get("claude").is_none());
                 assert_eq!(merged["modes"]["task"]["codex"]["default"], "gpt-6-luna");
                 assert_eq!(read_disabled(root)["claude"]["task"]["default"], "sonnet");
+                assert!(dropped.is_empty());
             },
         },
         Case {
-            name: "other disabled claude + I edited claude scene -> refused without re-enabling claude",
+            name: "other disabled claude + I edited claude & codex -> claude stays disabled & stashed, codex saves, claude reported dropped",
             setup_disk: |root, base| {
                 save(root, base).unwrap();
                 toggle_provider(root, "claude", false).unwrap();
@@ -893,13 +895,58 @@ fn three_way_merge_table_covers_concurrent_changes_open_scenes_and_conflicts() {
             edit_doc: |base| {
                 let mut d = base.clone();
                 d["modes"]["task"]["claude"]["default"] = json!("opus");
+                d["modes"]["task"]["codex"]["default"] = json!("gpt-6-luna");
                 d
             },
-            expect_ok: false,
-            assert_result: |root, _| {
-                let disk = read(root).unwrap().unwrap();
-                assert!(disk["modes"]["task"].get("claude").is_none());
+            expect_ok: true,
+            assert_result: |root, merged, dropped| {
+                assert!(merged["modes"]["task"].get("claude").is_none());
+                assert!(merged["modes"]["discussion"].get("claude").is_none());
+                assert_eq!(merged["modes"]["task"]["codex"]["default"], "gpt-6-luna");
+                assert_eq!(dropped, &["claude"]);
                 assert_eq!(read_disabled(root)["claude"]["task"]["default"], "sonnet");
+            },
+        },
+        Case {
+            name: "other disabled only claude task scene + I edited claude task & codex -> claude task stays closed, discussion kept, codex saves",
+            setup_disk: |root, base| {
+                let mut disk = base.clone();
+                disk["modes"]["task"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("claude");
+                save(root, &disk).unwrap();
+            },
+            edit_doc: |base| {
+                let mut d = base.clone();
+                d["modes"]["task"]["claude"]["default"] = json!("opus");
+                d["modes"]["task"]["codex"]["default"] = json!("gpt-6-luna");
+                d
+            },
+            expect_ok: true,
+            assert_result: |_root, merged, dropped| {
+                assert!(merged["modes"]["task"].get("claude").is_none());
+                assert_eq!(merged["modes"]["discussion"]["claude"]["default"], "sonnet");
+                assert_eq!(merged["modes"]["task"]["codex"]["default"], "gpt-6-luna");
+                assert_eq!(dropped, &["claude"]);
+            },
+        },
+        Case {
+            name: "user explicitly enables a scene absent from base -> writes normally with no dropped providers",
+            setup_disk: |root, base| {
+                save(root, base).unwrap();
+            },
+            edit_doc: |base| {
+                let mut d = base.clone();
+                d["clis"]["pi"] = json!({"models": {"pi-1": {}}});
+                d["modes"]["task"]["pi"] =
+                    json!({"models": [], "default": "pi-1", "overrides": {}});
+                d
+            },
+            expect_ok: true,
+            assert_result: |_root, merged, dropped| {
+                assert_eq!(merged["modes"]["task"]["pi"]["default"], "pi-1");
+                assert!(dropped.is_empty());
             },
         },
         Case {
@@ -915,9 +962,10 @@ fn three_way_merge_table_covers_concurrent_changes_open_scenes_and_conflicts() {
             },
             edit_doc: |base| base.clone(),
             expect_ok: true,
-            assert_result: |_root, merged| {
+            assert_result: |_root, merged, dropped| {
                 assert!(merged["modes"]["task"].get("pi").is_none());
                 assert_eq!(merged["modes"]["discussion"]["pi"]["default"], "pi-1");
+                assert!(dropped.is_empty());
             },
         },
         Case {
@@ -934,13 +982,14 @@ fn three_way_merge_table_covers_concurrent_changes_open_scenes_and_conflicts() {
                 d
             },
             expect_ok: true,
-            assert_result: |_root, merged| {
+            assert_result: |_root, merged, dropped| {
                 assert_eq!(merged["modes"]["task"]["codex"]["default"], "gpt-6-luna");
                 assert!(
                     merged["clis"]["codex"]["models"]
                         .get("gpt-7-extra")
                         .is_some()
                 );
+                assert!(dropped.is_empty());
             },
         },
         Case {
@@ -959,7 +1008,7 @@ fn three_way_merge_table_covers_concurrent_changes_open_scenes_and_conflicts() {
                 d
             },
             expect_ok: false,
-            assert_result: |root, _| {
+            assert_result: |root, _, _| {
                 let disk = read(root).unwrap().unwrap();
                 assert!(disk["clis"]["codex"]["models"].get("gpt-6-luna").is_some());
                 assert_eq!(
@@ -983,11 +1032,15 @@ fn three_way_merge_table_covers_concurrent_changes_open_scenes_and_conflicts() {
             "case `{}` got {result:?}",
             case.name
         );
-        let merged = result.map(|(m, _)| m).unwrap_or(Value::Null);
-        (case.assert_result)(root, &merged);
+        let (merged, dropped) = match result {
+            Ok(saved) => (saved.document, saved.dropped_providers),
+            Err(_) => (Value::Null, Vec::new()),
+        };
+        (case.assert_result)(root, &merged, &dropped);
     }
 
-    // Open-scene base: missing `discussion` in base is NOT treated as user removing disk's `pi`.
+    // Open-scene base: missing `discussion` in base is NOT treated as user removing disk's `pi`,
+    // and open-scene disk (missing `discussion` on disk) is NOT treated as closed elsewhere.
     let dir_open = tempfile::tempdir().unwrap();
     let root_open = dir_open.path();
     let mut open_base = base_doc();
@@ -1000,16 +1053,30 @@ fn three_way_merge_table_covers_concurrent_changes_open_scenes_and_conflicts() {
     save(root_open, &disk_migrated).unwrap();
     let mut edited_from_open = base_doc();
     edited_from_open["modes"]["task"]["codex"]["default"] = json!("gpt-6-luna");
-    let (merged_open, _) =
-        save_merged_with_disabled(root_open, &open_base, &edited_from_open).unwrap();
+    let saved_open = save_merged_with_disabled(root_open, &open_base, &edited_from_open).unwrap();
     assert!(
-        merged_open["modes"]["discussion"].get("pi").is_some(),
+        saved_open.document["modes"]["discussion"]
+            .get("pi")
+            .is_some(),
         "open-scene base must preserve disk's pi in discussion"
     );
     assert_eq!(
-        merged_open["modes"]["task"]["codex"]["default"],
+        saved_open.document["modes"]["task"]["codex"]["default"],
         "gpt-6-luna"
     );
+    assert!(saved_open.dropped_providers.is_empty());
+
+    let dir_open_disk = tempfile::tempdir().unwrap();
+    save(dir_open_disk.path(), &open_base).unwrap();
+    let mut edited_open_disk = base_doc();
+    edited_open_disk["modes"]["discussion"]["codex"]["default"] = json!("gpt-6-luna");
+    let saved_open_disk =
+        save_merged_with_disabled(dir_open_disk.path(), &open_base, &edited_open_disk).unwrap();
+    assert_eq!(
+        saved_open_disk.document["modes"]["discussion"]["codex"]["default"],
+        "gpt-6-luna"
+    );
+    assert!(saved_open_disk.dropped_providers.is_empty());
 
     // Corrupt members.json & unreadable members-disabled.json still refuse writes cleanly.
     let dir_bad = tempfile::tempdir().unwrap();
@@ -1022,6 +1089,125 @@ fn three_way_merge_table_covers_concurrent_changes_open_scenes_and_conflicts() {
     fs::create_dir(dir_io.path().join(DISABLED_FILE)).unwrap();
     assert!(save_merged_with_disabled(dir_io.path(), &base_doc(), &base_doc()).is_err());
     assert_eq!(read(dir_io.path()).unwrap().unwrap(), base_doc());
+}
+
+#[test]
+fn r4_2_closed_elsewhere_keeps_closed_and_returns_dropped_providers_and_status_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let reader = Reader::new(root.clone());
+    let base = json!({
+        "version": 1,
+        "clis": {
+            "codex": {"models": {"gpt-6": {}, "gpt-7": {}}},
+            "claude": {"models": {"sonnet": {}, "opus": {}}}
+        },
+        "modes": {
+            "task": {
+                "codex": {"models": [], "default": "gpt-6", "overrides": {}},
+                "claude": {"models": [], "default": "sonnet", "overrides": {}}
+            },
+            "discussion": {
+                "codex": {"models": [], "default": "gpt-6", "overrides": {}},
+                "claude": {"models": [], "default": "sonnet", "overrides": {}}
+            }
+        }
+    });
+    save(&root, &base).unwrap();
+
+    // Case A: Only claude's `task` scene was closed on disk; user edits claude `task` + codex `task`.
+    // -> claude `task` stays closed, claude `discussion` stays open, codex `task` saves, dropped_providers = ["claude"], status = 200.
+    let mut disk_single_scene = base.clone();
+    disk_single_scene["modes"]["task"]
+        .as_object_mut()
+        .unwrap()
+        .remove("claude");
+    save(&root, &disk_single_scene).unwrap();
+    let mut edited = base.clone();
+    edited["modes"]["task"]["claude"]["default"] = json!("opus");
+    edited["modes"]["task"]["codex"]["default"] = json!("gpt-7");
+    let body = serde_json::to_vec(&json!({"base": base, "document": edited})).unwrap();
+    let resp = reader.request("POST", "/app/members", Some("1"), &body);
+    assert_eq!(
+        resp.status,
+        200,
+        "single-scene closed elsewhere must not 409: {}",
+        String::from_utf8_lossy(&resp.body)
+    );
+    let payload: Value = serde_json::from_slice(&resp.body).unwrap();
+    assert!(payload["document"]["modes"]["task"].get("claude").is_none());
+    assert_eq!(
+        payload["document"]["modes"]["discussion"]["claude"]["default"],
+        "sonnet"
+    );
+    assert_eq!(
+        payload["document"]["modes"]["task"]["codex"]["default"],
+        "gpt-7"
+    );
+    assert_eq!(payload["dropped_providers"], json!(["claude"]));
+
+    // Case B: Whole claude closed on disk; user edits claude & codex -> claude stays closed, codex saves, dropped = ["claude"].
+    save(&root, &base).unwrap();
+    toggle_provider(&root, "claude", false).unwrap();
+    let resp2 = reader.request("POST", "/app/members", Some("1"), &body);
+    assert_eq!(resp2.status, 200);
+    let p2: Value = serde_json::from_slice(&resp2.body).unwrap();
+    assert!(p2["document"]["modes"]["task"].get("claude").is_none());
+    assert!(
+        p2["document"]["modes"]["discussion"]
+            .get("claude")
+            .is_none()
+    );
+    assert_eq!(p2["document"]["modes"]["task"]["codex"]["default"], "gpt-7");
+    assert_eq!(p2["dropped_providers"], json!(["claude"]));
+
+    // Case C: User explicitly re-enables a scene that was NOT in base -> writes normally with dropped_providers = [].
+    let mut base_off = base.clone();
+    base_off["modes"]["task"]
+        .as_object_mut()
+        .unwrap()
+        .remove("claude");
+    base_off["modes"]["discussion"]
+        .as_object_mut()
+        .unwrap()
+        .remove("claude");
+    let mut doc_reenable = base_off.clone();
+    doc_reenable["modes"]["task"]["claude"] =
+        json!({"models": [], "default": "opus", "overrides": {}});
+    let body_reenable =
+        serde_json::to_vec(&json!({"base": base_off, "document": doc_reenable})).unwrap();
+    let resp3 = reader.request("POST", "/app/members", Some("1"), &body_reenable);
+    assert_eq!(resp3.status, 200);
+    let p3: Value = serde_json::from_slice(&resp3.body).unwrap();
+    assert_eq!(p3["document"]["modes"]["task"]["claude"]["default"], "opus");
+    assert_eq!(p3["dropped_providers"], json!([]));
+
+    // Case D: Validation failure after merge returns 400 (not 409) and leaves disk untouched.
+    save(&root, &base).unwrap();
+    let mut disk_ref = base.clone();
+    disk_ref["modes"]["discussion"]["codex"]["default"] = json!("gpt-7");
+    save(&root, &disk_ref).unwrap();
+    let mut doc_remove_model = base.clone();
+    doc_remove_model["clis"]["codex"]["models"]
+        .as_object_mut()
+        .unwrap()
+        .remove("gpt-7");
+    let body_val =
+        serde_json::to_vec(&json!({"base": base, "document": doc_remove_model})).unwrap();
+    let resp4 = reader.request("POST", "/app/members", Some("1"), &body_val);
+    assert_eq!(
+        resp4.status, 400,
+        "merged validation failure must return 400"
+    );
+
+    // Case E: Disk read error returns 500 (not 409) and leaves disk untouched.
+    let dir_io2 = tempfile::tempdir().unwrap();
+    let root_io2 = dir_io2.path().to_path_buf();
+    fs::write(root_io2.join(FILE), b"{bad").unwrap();
+    let reader_io2 = Reader::new(root_io2.clone());
+    let body_ok = serde_json::to_vec(&json!({"base": base, "document": base})).unwrap();
+    let resp5 = reader_io2.request("POST", "/app/members", Some("1"), &body_ok);
+    assert_eq!(resp5.status, 500, "disk read/write failure must return 500");
 }
 
 #[test]

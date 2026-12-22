@@ -479,6 +479,19 @@ where
     save_locked_with(root, document, write_members, write_disabled)
 }
 
+#[derive(Debug)]
+enum SaveError {
+    Validation(String),
+    Io(String),
+}
+
+#[derive(Debug)]
+struct MergedSave {
+    document: Value,
+    disabled_members: Map<String, Value>,
+    dropped_providers: Vec<String>,
+}
+
 fn normalize_scene_entry(entry: Option<&Value>) -> Option<Value> {
     let entry = entry?;
     let mut obj = entry.as_object()?.clone();
@@ -488,35 +501,22 @@ fn normalize_scene_entry(entry: Option<&Value>) -> Option<Value> {
     Some(Value::Object(obj))
 }
 
-fn enabled_in_base(base: &Value, provider: &str) -> bool {
-    enabled(base, provider)
-        || MODES
-            .iter()
-            .any(|mode| base["defaults"][mode].get(provider).is_some())
-}
-
 fn base_scene_entry(
     base: &Value,
     mode: &str,
     provider: &str,
-    current: &Value,
     doc_entry: Option<&Value>,
 ) -> Option<Value> {
     if let Some(selection) = base["modes"].get(mode).and_then(Value::as_object) {
         return normalize_scene_entry(selection.get(provider));
     }
-    // Older open-scene base (modes[mode] omitted): treat defaults[mode][provider] or plain
-    // confirmScenes normalization as unchanged rather than a user edit.
+    // Older open-scene base (modes[mode] omitted): defaults[mode][provider] was the explicit
+    // baseline; otherwise an absent doc_entry means the old UI never tracked that provider
+    // (preserve disk), while a present doc_entry compares against plain confirmScenes normalization.
     if let Some(model) = base["defaults"][mode].get(provider).and_then(Value::as_str) {
         return Some(json!({"models": [], "default": model, "overrides": {}}));
     }
-    let normalized_doc = normalize_scene_entry(doc_entry)?;
-    if normalized_doc == json!({"models": [], "overrides": {}})
-        && current["modes"][mode].get(provider).is_some()
-    {
-        return Some(normalized_doc);
-    }
-    None
+    doc_entry.map(|_| json!({"models": [], "overrides": {}}))
 }
 
 /// Three-way merge of `members.json` under `MEMBERS_LOCK`:
@@ -524,37 +524,23 @@ fn base_scene_entry(
 /// - `clis` merges by `provider`, then by top-level field (`allowed_models`, `executable_source`)
 ///   and per-model entry in `models`;
 /// - unchanged items (`document == base`) keep `current`; changed items take `document`.
-/// - Special case: a provider enabled in `base` whose scene was edited in `document` while
-///   `current` already disabled it is refused with a clear error rather than silently re-enabled.
-fn merge_members(base: &Value, document: &Value, current: Option<&Value>) -> Result<Value, String> {
+/// - Single rule for closed-elsewhere scenes: if `(mode, provider)` existed in `base` and is
+///   absent in `current` (while `current.modes` has `mode`), edits to it are dropped instead of
+///   re-opening it, other edits in the same save proceed, and the provider is returned in
+///   `dropped_providers`.
+fn merge_members(
+    base: &Value,
+    document: &Value,
+    current: Option<&Value>,
+) -> Result<(Value, Vec<String>), SaveError> {
     let Some(current) = current else {
         let mut out = document.clone();
         if let Some(obj) = out.as_object_mut() {
             obj.remove("defaults");
         }
-        validate(&out)?;
-        return Ok(out);
+        validate(&out).map_err(SaveError::Validation)?;
+        return Ok((out, Vec::new()));
     };
-
-    // Guard: never silently re-enable a provider that was enabled in base, edited in document,
-    // and already disabled on disk.
-    for provider in PROVIDERS {
-        if enabled_in_base(base, provider)
-            && !enabled(current, provider)
-            && enabled(document, provider)
-        {
-            let scene_edited = MODES.iter().any(|mode| {
-                let doc_entry = document["modes"].get(*mode).and_then(|m| m.get(provider));
-                let b = base_scene_entry(base, mode, provider, current, doc_entry);
-                normalize_scene_entry(doc_entry) != b
-            });
-            if scene_edited {
-                return Err(format!(
-                    "{provider} 已在其他位置关闭，未保存本次场景修改；请先重新开启后再修改"
-                ));
-            }
-        }
-    }
 
     let mut merged = current.clone();
     if let Some(obj) = merged.as_object_mut() {
@@ -638,6 +624,7 @@ fn merge_members(base: &Value, document: &Value, current: Option<&Value>) -> Res
     merged["clis"] = Value::Object(merged_clis);
 
     // Merge `modes` by (mode, provider).
+    let mut dropped_providers: Vec<String> = Vec::new();
     let mut merged_modes = merged["modes"].as_object().cloned().unwrap_or_default();
     for mode in MODES {
         if !current["modes"]
@@ -656,9 +643,16 @@ fn merge_members(base: &Value, document: &Value, current: Option<&Value>) -> Res
             .unwrap_or_default();
         for provider in PROVIDERS {
             let doc_entry = document["modes"].get(mode).and_then(|m| m.get(provider));
-            let b_entry = base_scene_entry(base, mode, provider, current, doc_entry);
+            let b_entry = base_scene_entry(base, mode, provider, doc_entry);
             let d_entry = normalize_scene_entry(doc_entry);
             if d_entry == b_entry {
+                continue;
+            }
+            let cur_has = current["modes"][mode].get(provider).is_some();
+            if b_entry.is_some() && !cur_has {
+                if doc_entry.is_some() && !dropped_providers.iter().any(|p| p == provider) {
+                    dropped_providers.push((*provider).into());
+                }
                 continue;
             }
             match doc_entry {
@@ -674,28 +668,33 @@ fn merge_members(base: &Value, document: &Value, current: Option<&Value>) -> Res
     }
     merged["modes"] = Value::Object(merged_modes);
 
-    validate(&merged)?;
-    Ok(merged)
+    validate(&merged).map_err(SaveError::Validation)?;
+    Ok((merged, dropped_providers))
 }
 
 fn save_merged_with_disabled(
     root: &Path,
     base: &Value,
     document: &Value,
-) -> Result<(Value, Map<String, Value>), String> {
-    validate(base)?;
-    validate(document)?;
+) -> Result<MergedSave, SaveError> {
+    validate(base).map_err(SaveError::Validation)?;
+    validate(document).map_err(SaveError::Validation)?;
     let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let current = read(root)?;
-    let merged = merge_members(base, document, current.as_ref())?;
+    let current = read(root).map_err(SaveError::Io)?;
+    let (merged, dropped_providers) = merge_members(base, document, current.as_ref())?;
     save_locked_with(
         root,
         &merged,
         |root, doc| write_atomic(root, FILE, doc),
         save_disabled,
-    )?;
-    let disabled = filtered_disabled(root, &merged);
-    Ok((merged, disabled))
+    )
+    .map_err(SaveError::Io)?;
+    let disabled_members = filtered_disabled(root, &merged);
+    Ok(MergedSave {
+        document: merged,
+        disabled_members,
+        dropped_providers,
+    })
 }
 
 #[cfg(test)]
@@ -1707,12 +1706,14 @@ pub(crate) fn request(
                 return crate::response::Response::error(400, &error);
             }
             match save_merged_with_disabled(root, base, document) {
-                Ok((merged, disabled_members)) => crate::response::Response::json(&json!({
+                Ok(saved) => crate::response::Response::json(&json!({
                     "saved": true,
-                    "document": merged,
-                    "disabled_members": Value::Object(disabled_members),
+                    "document": saved.document,
+                    "disabled_members": Value::Object(saved.disabled_members),
+                    "dropped_providers": saved.dropped_providers,
                 })),
-                Err(error) => crate::response::Response::error(409, &error),
+                Err(SaveError::Validation(error)) => crate::response::Response::error(400, &error),
+                Err(SaveError::Io(error)) => crate::response::Response::error(500, &error),
             }
         });
     }

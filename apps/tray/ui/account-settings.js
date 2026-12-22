@@ -840,7 +840,7 @@
         S.refreshClaudeFlags?.();
       },
       onKeydown: (event) => {
-        if (event.key === "Enter") {
+        if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
           event.preventDefault();
           void commitRename(account, event.target);
         } else if (event.key === "Escape") {

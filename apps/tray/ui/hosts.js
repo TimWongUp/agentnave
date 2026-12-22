@@ -172,15 +172,13 @@ function setData(data) {
 }
 let reloadSeq = 0;
 let pendingForce = false;
-let pointerDown = false;
 let selectActive = null;
 let selectActiveUntil = 0;
+const connectingApps = new Map(); // appKey -> in-flight connect count (locks that app's switch until synced).
+const isAppConnecting = (appKey) => Boolean(appKey && (connectingApps.get(appKey) || 0) > 0);
 
 if (typeof window?.addEventListener === "function") {
-  window.addEventListener("pointerdown", () => { pointerDown = true; }, true);
-  window.addEventListener("pointerup", () => { pointerDown = false; }, true);
-  window.addEventListener("pointercancel", () => { pointerDown = false; }, true);
-  window.addEventListener("blur", () => { pointerDown = false; selectActive = null; selectActiveUntil = 0; });
+  window.addEventListener("blur", () => { selectActive = null; selectActiveUntil = 0; });
 }
 
 function isTextInput(el) {
@@ -194,7 +192,7 @@ function isTextInput(el) {
   return Boolean(el.closest?.("#pane-apps textarea, .account-detail-input"));
 }
 function isPollIdle() {
-  if (pointerDown || S.busy.size || S.confirm || S.copyConfirm) return false;
+  if (AN.settings?.isPointerPressed?.() || S.busy.size || S.confirm || S.copyConfirm) return false;
   if (AN.settings?.busy || AN.settings?.hasToggling?.() || AN.settings?.accountHasDirty?.()) return false;
   const active = document.activeElement;
   if (isTextInput(active)) return false;
@@ -261,16 +259,28 @@ async function ensureServiceInstalled() {
   return Boolean(S.data?.service?.installed);
 }
 async function connect(host) {
-  if (!S.data?.service?.installed) {
-    const ok = await ensureServiceInstalled();
-    if (!ok) return null;
-  }
-  const r = await run(host.id, "connect", () => post("/app/hosts/connect", { id: host.id }));
-  if (r?.ok) {
-    markSeen([host.id]);
+  const appKey = appKeyOfHost(host);
+  if (AN.settings?.isProviderToggling?.(appKey)) return null;
+  connectingApps.set(appKey, (connectingApps.get(appKey) || 0) + 1);
+  renderAll();
+  try {
+    if (!S.data?.service?.installed) {
+      const ok = await ensureServiceInstalled();
+      if (!ok) return null;
+    }
+    const r = await run(host.id, "connect", () => post("/app/hosts/connect", { id: host.id }));
+    if (r?.ok) {
+      markSeen([host.id]);
+      renderAll();
+      await AN.settings?.syncMembersAfterConnect?.();
+    }
+    return r;
+  } finally {
+    const left = (connectingApps.get(appKey) || 1) - 1;
+    if (left <= 0) connectingApps.delete(appKey);
+    else connectingApps.set(appKey, left);
     renderAll();
   }
-  return r;
 }
 const removeEntry = (host) =>
   run(host.id, "remove", () => post("/app/hosts/remove", { id: host.id }));
@@ -286,6 +296,7 @@ async function refreshAll() {
   S.refreshing = true;
   renderAll();
   const before = new Map((S.data?.hosts || []).map((x) => [x.id, x.last_action?.at]));
+  let ok = false;
   try {
     const next = await post("/app/hosts/refresh");
     S.data = {
@@ -306,14 +317,18 @@ async function refreshAll() {
     ].filter(Boolean);
     S.refreshResult = parts.length ? L(`检测完成：${parts.join("，")}。`, `Detection complete: ${parts.join(", ")}.`) : L("检测完成，没有变化。", "Detection complete, no changes.");
     say(S.refreshResult);
+    ok = true;
   } catch (e) {
     S.refreshResult = L(`刷新检测失败：${e.message || "未知错误"}`, `Refresh detection failed: ${e.message || "Unknown error"}`);
     say(S.refreshResult, true);
   }
   S.refreshing = false;
-  reloadSeq += 1;
-  pendingForce = false;
-  setData(S.data);
+  if (ok) {
+    setData(S.data);
+    void reload(true);
+  } else {
+    renderAll();
+  }
 }
 async function installSvc() {
   S.install = { busy: true, error: null };
@@ -342,7 +357,8 @@ async function connectAll(ids) {
   }
   for (const id of ids) {
     const host = S.data.hosts.find((x) => x.id === id);
-    if (host) await connect(host);
+    if (!host || AN.settings?.isProviderToggling?.(appKeyOfHost(host))) continue;
+    await connect(host);
   }
   S.batch = false;
   renderAll();
@@ -749,7 +765,8 @@ function renderHostConnectButton(host, { primary = true } = {}) {
   const id = host.id;
   const busy = S.busy.get(id);
   const svcOk = S.data?.service?.installed;
-  const dis = !!busy || S.install.busy;
+  const toggling = Boolean(AN.settings?.isProviderToggling?.(appKeyOfHost(host)));
+  const dis = !!busy || S.install.busy || toggling;
   const out = [];
   if (host.status === "available") {
     if (!svcOk) out.push(h("span.fine", {}, S.install.busy ? L("正在安装本机服务…", "Installing local service…") : L("接入时会先安装本机服务", "Installs local service first")));
@@ -872,9 +889,9 @@ function renderHostCliRow(host, opts = {}) {
     S.localErr.delete(host.id);
     try {
       const saved = await post("/app/orchestration/host-cli", { keys: boss.keys, choice: select.value });
-      reloadSeq += 1;
       S.hostCli.choices = saved.host_cli;
       window.dispatchEvent(new CustomEvent("agentnave:host-cli", { detail: saved.host_cli }));
+      void reload(true);
     } catch (e) {
       S.localErr.set(host.id, L(`没有保存（${e.message || "未知错误"}）`, `Not saved (${e.message || "Unknown error"})`));
     }
@@ -1106,6 +1123,7 @@ function renderOthers(missingProviders = []) {
 function renderAll() {
   if (!S.data) return;
   window.dispatchEvent(new CustomEvent("agentnave:hosts", { detail: S.data }));
+  if (AN.settings?.deferIfPressed?.("hosts", renderAll)) return;
   renderBanner();
   renderCallout();
   renderSummary();
@@ -1188,6 +1206,7 @@ AN.hosts = {
   isBatch: () => S.batch,
   isInstallBusy: () => S.install.busy,
   isBusy: (id) => S.busy.has(id),
+  isAppConnecting,
   appKeyOfHost,
   reloadPending,
   hostState,

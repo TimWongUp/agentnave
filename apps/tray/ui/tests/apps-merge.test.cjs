@@ -266,7 +266,9 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
       createDocumentFragment: () => ({ children: [], appendChild(c) { this.children.push(c); } }),
       addEventListener() {},
       querySelector: () => null,
-      querySelectorAll: () => [],
+      querySelectorAll: (sel) => (sel === ".app-exec-switch"
+        ? walk(getEl("cli-cards"), (n) => String(n.className || "").split(/\s+/).includes("app-exec-switch"))
+        : []),
     },
     window: {
       addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
@@ -275,8 +277,17 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
       scrollBy() {},
     },
     CustomEvent: class { constructor(type, opt) { this.type = type; this.detail = opt?.detail; } },
-    setTimeout: () => 1,
-    clearTimeout() {},
+    setTimeout: (fn, ms = 0) => {
+      if (ms <= 50) {
+        const t = globalThis.setTimeout(fn, ms);
+        t.unref?.();
+        return t;
+      }
+      return 1;
+    },
+    clearTimeout: (id) => {
+      if (id && typeof id === "object") globalThis.clearTimeout(id);
+    },
     setInterval: () => 1,
     clearInterval() {},
     queueMicrotask: (fn) => fn(),
@@ -1746,4 +1757,373 @@ test("r3 #4: out-of-order older reload() response never overwrites newer reload(
   const pPoll = app.context.AN.hosts.reload(false);
   await Promise.all([pForce, pPoll]);
   assert.equal(app.context.AN.hosts.data.hosts[0].last_action?.message, "after-force-poll", "overtaking background poll must preserve pending force");
+});
+
+test("r4 #1: connecting an app locks its switch until synced, and toggling an app locks its connect buttons & skips batch connect", async () => {
+  const connectGate = deferred();
+  const toggleGate = deferred();
+  const connectedIds = [];
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        {
+          id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "available", tested: true, installed: true, has_host_env: true,
+          config_path: "/home/.codex/config.toml", root: { path: "/home/.codex", source: "default" },
+          layers: [{ path: "/home/.codex/config.toml", scope: "user", has_entry: false }],
+          skill: { state: "app", path: "/home/.codex/skills", version: "1.22.1" }, reload: { state: "ok", copies: [] },
+        },
+        {
+          id: "pi", boss: "pi", label: "Pi", mark: "pi", status: "available", tested: true, installed: true, has_host_env: true,
+          config_path: "/home/.pi/config.json", root: { path: "/home/.pi", source: "default" },
+          layers: [{ path: "/home/.pi/config.json", scope: "user", has_entry: false }],
+          skill: { state: "app", path: "/home/.pi/skills", version: "1.22.1" }, reload: { state: "ok", copies: [] },
+        },
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: {},
+        modes: {
+          task: { codex: { models: [], overrides: {} }, pi: { models: [], overrides: {} } },
+          discussion: { codex: { models: [], overrides: {} }, pi: { models: [], overrides: {} } },
+        },
+      },
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] },
+        pi: { installed: true, models: [{ id: "pi-1" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+    onPost: async (url, body, state) => {
+      if (url === "/app/hosts/connect") {
+        connectedIds.push(body.id);
+        if (body.id === "codex") await connectGate.promise;
+        const h = state.currentHosts.hosts.find((x) => x.id === body.id);
+        if (h) {
+          h.status = "connected";
+          h.last_action = { ok: true, message: "ok", at: "2026-12-22T08:00:00Z" };
+        }
+        return { ok: true, message: "connected" };
+      }
+      if (url === "/app/members/toggle") {
+        await toggleGate.promise;
+        delete state.currentMembers.document.modes.task[body.provider];
+        delete state.currentMembers.document.modes.discussion[body.provider];
+        state.currentMembers.disabled_members[body.provider] = { task: { models: [], overrides: {} } };
+        return { saved: true, document: structuredClone(state.currentMembers.document), disabled_members: structuredClone(state.currentMembers.disabled_members) };
+      }
+      return undefined;
+    },
+  });
+
+  // Part A: While codex connect is in flight, codex switch is disabled & blocked, while pi switch stays usable.
+  const codexHost = app.currentHosts().hosts[0];
+  const connectP = app.context.AN.hosts.connect(codexHost);
+  await new Promise(setImmediate);
+  const codexSwitchDuringConnect = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/membership")[0];
+  const piSwitchDuringConnect = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
+  assert.equal(codexSwitchDuringConnect.disabled, true, "codex switch must lock while connecting codex");
+  assert.equal(Boolean(piSwitchDuringConnect.disabled), false, "unrelated pi switch must stay enabled");
+
+  // Part B: While pi toggle is in flight, pi's quick-connect and detail connect buttons are disabled, and connectAll skips pi.
+  const togglePiP = app.context.AN.settings.toggleProvider("pi", false);
+  const piQuickBtn = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/quick-connect")[0];
+  assert.equal(piQuickBtn.disabled, true, "pi quick-connect must lock while pi toggle is in flight");
+  const piDetailBtn = app.context.AN.hosts.renderHostConnectButton(app.currentHosts().hosts[1]).find((n) => n.tagName === "BUTTON");
+  assert.equal(piDetailBtn.disabled, true, "pi detail connect button must lock while pi toggle is in flight");
+
+  connectGate.resolve();
+  await connectP;
+  await app.context.AN.hosts.connectAll(["pi"]);
+  assert.equal(connectedIds.includes("pi"), false, "batch connect must skip provider whose toggle is in flight");
+
+  toggleGate.resolve();
+  await togglePiP;
+});
+
+test("r4 #1b: switch unlocks cleanly even when post-connect members read fails or hangs past timeout", async () => {
+  let mode = "ok";
+  const neverRead = new Promise(() => {});
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        {
+          id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "available", tested: true, installed: true, has_host_env: true,
+          config_path: "/c", root: { path: "/c", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] },
+        },
+        {
+          id: "pi", boss: "pi", label: "Pi", mark: "pi", status: "available", tested: true, installed: true, has_host_env: true,
+          config_path: "/p", root: { path: "/p", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] },
+        },
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: {},
+        modes: {
+          task: { codex: { models: [], overrides: {} }, pi: { models: [], overrides: {} } },
+          discussion: { codex: { models: [], overrides: {} }, pi: { models: [], overrides: {} } },
+        },
+      },
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] },
+        pi: { installed: true, models: [{ id: "pi-1" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+    onGet: async (url) => {
+      if (url === "/settings/members" && mode === "fail") return { __fail: true, status: 500, error: "read down" };
+      if (url === "/settings/members" && mode === "hang") return neverRead;
+      return undefined;
+    },
+    onPost: async (url, body, state) => {
+      if (url === "/app/hosts/connect") {
+        const h = state.currentHosts.hosts.find((x) => x.id === body.id);
+        if (h) {
+          h.status = "connected";
+          h.last_action = { ok: true, message: "ok", at: `2026-12-22T08:0${body.id === "pi" ? 2 : 1}:00Z` };
+        }
+        return { ok: true, message: "connected" };
+      }
+      return undefined;
+    },
+  });
+
+  // Case 1: post-connect members read returns 500 -> connect resolves and unlocks switch.
+  mode = "fail";
+  await app.context.AN.hosts.connect(app.currentHosts().hosts[0]);
+  assert.equal(app.context.AN.hosts.isAppConnecting("codex"), false, "connecting lock must clear on read failure");
+  const codexSw = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/membership")[0];
+  assert.equal(Boolean(codexSw.disabled), false, "codex switch must unlock after read failure");
+
+  // Case 2: post-connect members read hangs indefinitely -> bounded timeout releases connect and unlocks switch.
+  app.context.AN.settings.connectSyncTimeoutMs = 20;
+  mode = "hang";
+  await app.context.AN.hosts.connect(app.currentHosts().hosts[1]);
+  assert.equal(app.context.AN.hosts.isAppConnecting("pi"), false, "connecting lock must clear on hung read timeout");
+  const piSw = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
+  assert.equal(Boolean(piSw.disabled), false, "pi switch must unlock after bounded timeout");
+});
+
+test("r4 #2: dropped_providers keeps closed scene closed, notifies user, and lets other edits & re-enabling proceed", async () => {
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        { id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true, config_path: "/c", root: { path: "/c", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } },
+        { id: "claude", boss: "claude", label: "Claude", mark: "claude", status: "connected", tested: true, installed: true, has_host_env: true, config_path: "/cl", root: { path: "/cl", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } },
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: {
+          codex: { models: { "gpt-6": {}, "gpt-7": {} } },
+          claude: { models: { sonnet: {}, opus: {} } },
+        },
+        modes: {
+          task: {
+            codex: { models: [], default: "gpt-6", overrides: {} },
+            claude: { models: [], default: "sonnet", overrides: {} },
+          },
+          discussion: {
+            codex: { models: [], default: "gpt-6", overrides: {} },
+            claude: { models: [], default: "sonnet", overrides: {} },
+          },
+        },
+      },
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-6" }, { id: "gpt-7" }], efforts: [] },
+        claude: { installed: true, models: [{ id: "sonnet" }, { id: "opus" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+    onPost: async (url, body, state) => {
+      if (url === "/app/members") {
+        const merged = structuredClone(body.document);
+        delete merged.modes.task.claude;
+        delete merged.modes.discussion.claude;
+        state.currentMembers.document = merged;
+        state.currentMembers.disabled_members.claude = {
+          task: { models: [], default: "sonnet", overrides: {} },
+          discussion: { models: [], default: "sonnet", overrides: {} },
+        };
+        return {
+          saved: true,
+          document: structuredClone(merged),
+          disabled_members: structuredClone(state.currentMembers.disabled_members),
+          dropped_providers: ["claude"],
+        };
+      }
+      return undefined;
+    },
+  });
+
+  const S = app.context.AN.settings;
+  S.currentDoc.modes.task.claude.default = "opus";
+  S.currentDoc.modes.task.codex.default = "gpt-7";
+  S.incDocVersion();
+  await S.saveMembers();
+
+  assert.equal(S.currentDoc.modes.task.codex.default, "gpt-7", "unrelated codex change must be saved");
+  assert.equal(S.currentDoc.modes.task.claude, undefined, "claude closed elsewhere must remain closed");
+  assert.equal(S.dirty, false, "page should not stay stuck dirty after partial drop");
+  assert.match(app.getEl("notice").textContent, /已在其他位置关闭/, "notice must report dropped provider");
+
+  // Local draft rebase must also refuse re-inserting a scene deleted on server.
+  const base = { version: 1, clis: {}, modes: { task: { claude: { models: [], default: "sonnet", overrides: {} } }, discussion: {} } };
+  const local = { version: 1, clis: {}, modes: { task: { claude: { models: [], default: "opus", overrides: {} } }, discussion: {} } };
+  const server = { version: 1, clis: {}, modes: { task: {}, discussion: {} } };
+  const rebased = S.rebaseMembers(base, local, server);
+  assert.equal(rebased.modes.task.claude, undefined, "rebaseMembers must not re-insert a scene deleted on server");
+});
+
+test("r4 #3: renderCards/renderAll defer while primary pointer is pressed (and through pointerup microtasks) without blocking selects", async () => {
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [{ id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true, config_path: "/c", root: { path: "/c", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } }],
+    },
+    membersPayload: {
+      document: { version: 1, clis: {}, modes: { task: { codex: { models: [], overrides: {} } }, discussion: { codex: { models: [], overrides: {} } } } },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] } },
+      disabled_members: {},
+    },
+  });
+
+  const btnBefore = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:codex")[0];
+  assert.ok(btnBefore);
+
+  app.context.window.dispatchEvent({ type: "pointerdown", button: 0, target: btnBefore });
+  app.context.AN.settings.renderCards();
+  const btnDuringPress = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:codex")[0];
+  assert.equal(btnDuringPress, btnBefore, "renderCards must defer while primary pointer is down");
+
+  app.context.window.dispatchEvent({ type: "pointerup", button: 0, target: btnBefore });
+  await Promise.resolve();
+  const btnInMicrotask = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:codex")[0];
+  assert.equal(btnInMicrotask, btnBefore, "microtask right after pointerup must still wait for click dispatch");
+
+  await new Promise((r) => setTimeout(r, 10));
+  const btnAfterClick = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:codex")[0];
+  assert.notEqual(btnAfterClick, btnBefore, "deferred render must flush after click finishes");
+
+  const selectTarget = { tagName: "SELECT", closest: (s) => (s.includes("select") ? {} : null) };
+  app.context.window.dispatchEvent({ type: "pointerdown", button: 0, target: selectTarget });
+  app.context.AN.settings.renderCards();
+  const btnAfterSelectDown = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:codex")[0];
+  assert.notEqual(btnAfterSelectDown, btnAfterClick, "pointerdown on <select> must not block renders");
+});
+
+test("r4 #4: failed refreshAll and host-cli change do not drop an in-flight reload(true)", async () => {
+  const reloadGate = deferred();
+  let gateHostsGet = false;
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [{ id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true, config_path: "/c", root: { path: "/c", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } }],
+    },
+    membersPayload: {
+      document: { version: 1, clis: {}, modes: { task: { codex: { models: [], overrides: {} } }, discussion: { codex: { models: [], overrides: {} } } } },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] } },
+      disabled_members: {},
+    },
+    onGet: async (url, state) => {
+      if (url === "/app/hosts" && gateHostsGet) {
+        gateHostsGet = false;
+        await reloadGate.promise;
+        const updated = structuredClone(state.currentHosts);
+        updated.hosts[0].last_action = { ok: true, message: "from-in-flight-force", at: "2026-12-22T09:00:00Z" };
+        return updated;
+      }
+      return undefined;
+    },
+    onPost: async (url) => {
+      if (url === "/app/hosts/refresh") throw new Error("network down");
+      return undefined;
+    },
+  });
+
+  gateHostsGet = true;
+  const forceP = app.context.AN.hosts.reload(true);
+  await new Promise(setImmediate);
+
+  await app.context.AN.hosts.refreshAll();
+  reloadGate.resolve();
+  await forceP;
+  assert.equal(app.context.AN.hosts.data.hosts[0].last_action?.message, "from-in-flight-force", "failed refreshAll must not drop in-flight reload(true)");
+});
+
+test("r4 #5: toggling two apps back-to-back locks and keeps target checked state for the queued second app immediately", async () => {
+  const firstGate = deferred();
+  const secondGate = deferred();
+  let calls = 0;
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        { id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true, config_path: "/c", root: { path: "/c", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } },
+        { id: "claude", boss: "claude", label: "Claude", mark: "claude", status: "connected", tested: true, installed: true, has_host_env: true, config_path: "/cl", root: { path: "/cl", source: "default" }, layers: [], skill: { state: "app", path: "/s", version: "1.22.1" }, reload: { state: "ok", copies: [] } },
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: {},
+        modes: {
+          task: { codex: { models: [], overrides: {} }, claude: { models: [], overrides: {} } },
+          discussion: { codex: { models: [], overrides: {} }, claude: { models: [], overrides: {} } },
+        },
+      },
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] },
+        claude: { installed: true, models: [{ id: "sonnet" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+    onPost: async (url, body, state) => {
+      if (url === "/app/members/toggle") {
+        calls += 1;
+        await (calls === 1 ? firstGate.promise : secondGate.promise);
+        delete state.currentMembers.document.modes.task[body.provider];
+        delete state.currentMembers.document.modes.discussion[body.provider];
+        state.currentMembers.disabled_members[body.provider] = { task: { models: [], overrides: {} } };
+        return { saved: true, document: structuredClone(state.currentMembers.document), disabled_members: structuredClone(state.currentMembers.disabled_members) };
+      }
+      return undefined;
+    },
+  });
+
+  const p1 = app.context.AN.settings.toggleProvider("codex", false);
+  const p2 = app.context.AN.settings.toggleProvider("claude", false);
+
+  assert.equal(app.context.AN.settings.isProviderToggling("claude"), true, "queued second app must be marked toggling synchronously");
+  const claudeSwitch = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "claude/membership")[0];
+  assert.equal(claudeSwitch.disabled, true, "queued second app switch must be disabled immediately");
+  assert.equal(claudeSwitch.checked, false, "queued second app switch must keep user-selected target state");
+
+  firstGate.resolve();
+  await p1;
+  const claudeSwitchMid = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "claude/membership")[0];
+  assert.equal(claudeSwitchMid.disabled, true);
+  assert.equal(claudeSwitchMid.checked, false);
+
+  secondGate.resolve();
+  await p2;
 });

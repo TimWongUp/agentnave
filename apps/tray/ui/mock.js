@@ -1900,24 +1900,25 @@ All checks passed!
     if (path === "/app/members") {
       const base = body?.base;
       const doc = body?.document;
-      if (!base || !doc) throw new Error("请求体必须含 base 与 document");
+      if (!base || !doc) throw Object.assign(new Error("请求体必须含 base 与 document"), { status: 400 });
       const cur = structuredClone(mockMembersData.document || { version: 1, clis: {}, modes: { task: {}, discussion: {} } });
       cur.clis ||= {};
       cur.modes ||= {};
-      const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+      const canonical = (v) => (Array.isArray(v) ? v.map(canonical)
+        : v && typeof v === "object"
+          ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])]))
+          : v);
+      const same = (a, b) => JSON.stringify(canonical(a ?? null)) === JSON.stringify(canonical(b ?? null));
       const normScene = (s) => (s ? { overrides: {}, ...s } : null);
+      const baseSceneEntry = (b, s, p, docEntry) => {
+        if (b.modes && Object.hasOwn(b.modes, s)) return normScene(b.modes[s]?.[p]);
+        if (b.defaults?.[s]?.[p]) return { models: [], default: b.defaults[s][p], overrides: {} };
+        return docEntry ? { models: [], overrides: {} } : null;
+      };
       const providers = ["codex", "claude", "codebuddy", "grok", "antigravity", "pi", "deepseek", "zcode"];
-      for (const p of providers) {
-        const baseOn = Boolean(base.modes?.task?.[p] || base.modes?.discussion?.[p]);
-        const curOn = Boolean(cur.modes?.task?.[p] || cur.modes?.discussion?.[p]);
-        const docOn = Boolean(doc.modes?.task?.[p] || doc.modes?.discussion?.[p]);
-        if (baseOn && !curOn && docOn) {
-          const edited = ["task", "discussion"].some((s) => !same(normScene(doc.modes?.[s]?.[p]), normScene(base.modes?.[s]?.[p])));
-          if (edited) throw new Error(`${p} 已在其他位置关闭，未保存本次场景修改；请先重新开启后再修改`);
-        }
-      }
       const merged = structuredClone(cur);
       delete merged.defaults;
+      const droppedProviders = [];
       for (const p of providers) {
         const bCli = base.clis?.[p] ?? null;
         const dCli = doc.clis?.[p] ?? null;
@@ -1945,18 +1946,25 @@ All checks passed!
             merged.clis[p] = nextCli;
           }
         }
-        for (const s of ["task", "discussion"]) {
-          if (!Object.hasOwn(cur.modes, s)) {
-            merged.modes[s] = structuredClone(doc.modes?.[s] || {});
+      }
+      for (const s of ["task", "discussion"]) {
+        if (!Object.hasOwn(cur.modes, s)) {
+          if (doc.modes && Object.hasOwn(doc.modes, s)) merged.modes[s] = structuredClone(doc.modes[s]);
+          continue;
+        }
+        merged.modes[s] ||= {};
+        for (const p of providers) {
+          const docEntry = doc.modes?.[s]?.[p] ?? null;
+          const bs = baseSceneEntry(base, s, p, docEntry);
+          const ds = normScene(docEntry);
+          if (same(ds, bs)) continue;
+          const curHas = Object.hasOwn(cur.modes[s], p);
+          if (bs && !curHas) {
+            if (docEntry && !droppedProviders.includes(p)) droppedProviders.push(p);
             continue;
           }
-          merged.modes[s] ||= {};
-          const bs = normScene(base.modes?.[s]?.[p]);
-          const ds = normScene(doc.modes?.[s]?.[p]);
-          if (!same(ds, bs)) {
-            if (doc.modes?.[s]?.[p]) merged.modes[s][p] = structuredClone(doc.modes[s][p]);
-            else delete merged.modes[s][p];
-          }
+          if (docEntry) merged.modes[s][p] = structuredClone(docEntry);
+          else delete merged.modes[s][p];
         }
       }
       for (const provider of providers) {
@@ -1972,7 +1980,7 @@ All checks passed!
       }
       mockMembersData.document = structuredClone(merged);
       mockMembersData.disabled_members = structuredClone(mockDisabledMembers);
-      return { saved: true, document: structuredClone(merged), disabled_members: structuredClone(mockDisabledMembers) };
+      return { saved: true, document: structuredClone(merged), disabled_members: structuredClone(mockDisabledMembers), dropped_providers: droppedProviders };
     }
     if (path === "/app/review") { mockMembersData.review = structuredClone(body); return { saved: true }; }
     if (path === "/app/review-slots") { mockReviewSlots.document = structuredClone(body); return { saved: true }; }

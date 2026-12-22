@@ -643,6 +643,8 @@
       const resp = await apiPostMembers(next, base);
       if (typeof S.applyServerMembers === "function") {
         S.applyServerMembers(resp?.document || next, resp?.disabled_members);
+        const droppedMsg = S.formatDroppedNotice?.(resp?.dropped_providers);
+        if (droppedMsg) S.showNotice?.(droppedMsg);
       } else {
         S.savedSnapshot = JSON.stringify(resp?.document || next);
         add(S.currentDoc);
