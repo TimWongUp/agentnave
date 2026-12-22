@@ -144,6 +144,12 @@ def _prepare_items(
     return prepared
 
 
+def _load_items_manifest(items_path: str, cwd: str | None) -> list[ScoreItemInput]:
+    """Read and strictly parse an items_path JSONL manifest on a worker thread."""
+    raw_items = read_items_file(items_path, cwd, data_dir=data_root())
+    return parse_items_jsonl(raw_items, caller_path=items_path)
+
+
 async def _execute_score(
     title: str,
     items: list[ScoreItemInput] | None,
@@ -171,13 +177,9 @@ async def _execute_score(
 
     if items_path is not None:
         try:
-            raw_items = await asyncio.to_thread(
-                read_items_file, items_path, cwd, data_dir=data_root()
-            )
+            resolved_items = await asyncio.to_thread(_load_items_manifest, items_path, cwd)
         except ScorePathError as exc:
             raise ToolError(str(exc)) from None
-        try:
-            resolved_items = parse_items_jsonl(raw_items, caller_path=items_path)
         except ValueError as exc:
             raise ToolError(f"{exc}. Correct the request and retry.") from None
     else:

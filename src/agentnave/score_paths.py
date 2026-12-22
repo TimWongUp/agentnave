@@ -547,6 +547,8 @@ def read_items_file(
     )
     try:
         data = _read_fd_bounded(fd, max_bytes + 1)
+    except OSError:
+        raise ScorePathError(f"Items file cannot be read: {caller_path!r}.") from None
     finally:
         os.close(fd)
     if not data:

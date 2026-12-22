@@ -2116,7 +2116,9 @@ def test_symlinked_cwd_parent_relative_path_matches_os_resolution(tmp_path: Path
         assert os.read(opened.fd, 1024) == os_bytes
 
 
-def test_parse_items_jsonl_strict_validation_and_no_content_leak() -> None:
+def test_parse_items_jsonl_strict_validation_and_no_content_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     bom_crlf = (
         b"\xef\xbb\xbf"
         + json.dumps({"id": "a", "kind": "text", "text": "line\u2028kept"}).encode("utf-8")
@@ -2156,6 +2158,44 @@ def test_parse_items_jsonl_strict_validation_and_no_content_leak() -> None:
     ).encode()
     with pytest.raises(ValueError, match=f"at most {MAX_SCORE_ITEMS}"):
         parse_items_jsonl(too_many, caller_path="many.jsonl")
+
+    # Oversized integer literals (bare ValueError) and RecursionError from deeply nested JSON
+    # must normalize to line-level JSON errors without leaking payload details.
+    huge_int = b'{"kind":"text","text":"ok","n":' + (b"9" * 5000) + b"}\n"
+    with pytest.raises(ValueError, match="line 1 is not valid JSON") as huge_exc:
+        parse_items_jsonl(huge_int, caller_path="int.jsonl")
+    assert "5000" not in str(huge_exc.value)
+
+    from agentnave import score_rules
+
+    def raise_recursion(_raw: str) -> object:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(score_rules.json, "loads", raise_recursion)
+        with pytest.raises(ValueError, match="line 1 is not valid JSON"):
+            parse_items_jsonl(b'{"kind":"text","text":"ok"}\n', caller_path="deep.jsonl")
+
+    # Massive unknown keys must deduplicate validation errors so error size stays bounded.
+    many_keys: dict[str, str] = {f"secret_key_{i}": "v" for i in range(500)}
+    many_keys["kind"] = "text"
+    many_keys["text"] = "ok"
+    with pytest.raises(ValueError, match="extra fields are not permitted") as keys_exc:
+        parse_items_jsonl((json.dumps(many_keys) + "\n").encode(), caller_path="keys.jsonl")
+    keys_msg = str(keys_exc.value)
+    assert keys_msg.count("extra fields are not permitted") == 1
+    assert "secret_key_" not in keys_msg
+
+    # Duplicate ids fail with line number and without echoing the duplicate id value.
+    dup_jsonl = (
+        json.dumps({"id": secret, "kind": "text", "text": "a"})
+        + "\n"
+        + json.dumps({"id": secret, "kind": "text", "text": "b"})
+        + "\n"
+    ).encode()
+    with pytest.raises(ValueError, match="line 2 duplicates an earlier item id") as dup_exc:
+        parse_items_jsonl(dup_jsonl, caller_path="dup.jsonl")
+    assert secret not in str(dup_exc.value)
 
 
 def test_read_items_file_enforces_path_boundaries(tmp_path: Path) -> None:
@@ -2210,6 +2250,9 @@ def test_read_items_file_enforces_path_boundaries(tmp_path: Path) -> None:
     except OSError:
         return
     # Symlink whose target is allowed resolves to target; verify symlink into denied dir is refused.
+    assert (
+        read_items_file(str(link), None, data_dir=data_dir, home_dir=home_dir) == valid.read_bytes()
+    )
     bad_link = work_dir / "bad_link.jsonl"
     bad_link.symlink_to(ssh_dir / "keys.jsonl")
     with pytest.raises(ScorePathError, match="Access denied"):
