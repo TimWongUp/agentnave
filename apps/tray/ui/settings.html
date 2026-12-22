@@ -30,6 +30,8 @@
 <script src="./member-models.js" defer></script>
 <script src="./member-updates.js" defer></script>
 <script src="./account-settings.js" defer></script>
+<script src="./host-copies.js" defer></script>
+<script src="./hosts.js" defer></script>
 <script src="./member-cards.js" defer></script>
 <script src="./seat-rows.js" defer></script>
 <script src="./advanced.js" defer></script>
@@ -44,8 +46,6 @@
 <script src="./settings.js" defer></script>
 <script src="./about-settings.js" defer></script>
 <script src="./uninstall-settings.js" defer></script>
-<script src="./host-copies.js" defer></script>
-<script src="./hosts.js" defer></script>
 <script src="./skills.js" defer></script>
 <script src="./storage-settings.js" defer></script>
 <script src="./isolated-cleanup-settings.js" defer></script>
@@ -65,9 +65,8 @@
 <nav class="nav subnav" aria-label="设置分区" data-en-label="Settings sections">
   <div class="subnav-set" role="group" aria-labelledby="nav-set-team">
     <span id="nav-set-team" class="subnav-title" data-en="Assistants">助手与执行</span>
-    <a draggable="false" id="nav-hosts" href="#hosts" data-en="Main assistant">主助手<span id="hosts-badge" class="badge-dot" hidden></span></a>
+    <a draggable="false" id="nav-apps" href="#apps" data-en="Apps">应用<span id="apps-badge" class="badge-dot" hidden></span></a>
     <a draggable="false" id="nav-bots" href="#bots" data-en="Specialists">专业员工</a>
-    <a draggable="false" id="nav-members" href="#members" data-en="Clients & environments">客户端与环境</a>
     <a draggable="false" id="nav-decision" href="#decision" data-en="Decision model">决策模型<span id="decision-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
     <a draggable="false" id="nav-memory" href="#memory" data-en="General memory">通用记忆</a>
   </div>
@@ -99,24 +98,41 @@
     </div>
   </div>
 
-  <!-- 分区：客户端与独立运行环境（执行端） -->
-  <section id="pane-members" class="tab-pane" hidden aria-labelledby="nav-members">
+  <!-- 分区：应用（接入与执行端） -->
+  <section id="pane-apps" class="tab-pane" hidden aria-labelledby="nav-apps">
     <header class="s-head">
-      <h1 class="s-head-title" data-en="Clients & environments">客户端与环境</h1>
-      <span data-role="employee"></span>
-      <div class="s-head-actions"><button id="refresh-detection" type="button" title="重新查找本机工具与模型列表；不会发起 AI 任务。回到设置页时也会自动检测" data-en="Refresh models" data-en-title="Re-scan local tools and models without starting AI tasks. Also runs automatically when returning to Settings">刷新模型列表</button></div>
-      <p class="s-head-note" data-role-note="employee"></p>
+      <h1 class="s-head-title" data-en="Apps">应用</h1>
+      <div class="s-head-actions">
+        <span id="refresh-result" class="s-head-status" role="status"></span>
+        <button id="refresh-apps" type="button" title="重新检测应用接入状态与模型列表；不会发起 AI 任务。回到设置页时也会自动检测" data-en="Refresh" data-en-title="Re-scan app connections and models without starting AI tasks. Also runs automatically when returning to Settings">刷新</button>
+      </div>
+      <div id="hosts-summary" class="s-head-sub" aria-live="polite"></div>
       <div id="cli-update-info" class="s-head-sub" aria-live="polite"></div>
     </header>
 
-    <div class="s-group"><div class="s-card"><div class="s-row">
+    <div id="svc-banner" class="s-alert" hidden></div>
+
+    <div id="reload-notice" class="s-alert is-warn" role="note" hidden>
+      <div class="s-alert-body">
+        <strong data-en="Connection changes pending restart">有接入配置待重开</strong>
+        <p data-en=" to restart or reconnect the highlighted app."><a href="#cli-cards" data-en="Select a highlighted app below and follow the steps">点下方带提示的应用</a>，按详情重开或重连。</p>
+      </div>
+    </div>
+
+    <div id="provider-health-section" class="s-group" hidden><h2 class="s-title" data-en="Dispatch paused">暂停派活</h2><div id="provider-health" class="s-card" aria-live="polite"></div></div>
+
+    <div id="new-callout" class="s-alert is-info" hidden></div>
+
+    <div id="cli-cards" class="apps-cards"></div>
+
+    <div class="s-group apps-page-level"><div class="s-card"><div class="s-row">
       <label class="s-label" for="max-running" data-en="Max concurrent tasks">同时执行的任务上限<span class="setting-tip" tabindex="0" role="note" aria-label="到上限后，主助手要等有任务做完才能再派" data-en-label="Once reached, the main assistant waits for a task to finish before dispatching more">?</span></label>
       <select id="max-running"></select>
     </div></div></div>
 
-    <div id="provider-health-section" class="s-group" hidden><h2 class="s-title" data-en="Dispatch paused">暂停派活</h2><div id="provider-health" class="s-card" aria-live="polite"></div></div>
+    <div class="s-group apps-page-level"><div id="backups-line" class="s-card"></div></div>
 
-    <div id="cli-cards"></div>
+    <div id="host-others" class="host-others apps-page-level"></div>
   </section>
 
   <section id="pane-bots" class="tab-pane" hidden aria-labelledby="nav-bots">
@@ -217,34 +233,6 @@
   <section id="pane-advanced" class="tab-pane" hidden aria-labelledby="nav-advanced">
     <header class="s-head"><h1 class="s-head-title" data-en="Review rules">评审规则</h1><span class="s-save-mode" data-en="Applies after saving">保存后生效</span></header>
     <div id="skill-list" aria-live="polite"></div>
-  </section>
-
-  <section id="pane-hosts" class="tab-pane" hidden aria-labelledby="nav-hosts">
-    <header class="s-head">
-      <h1 class="s-head-title" data-en="Main assistant">主助手</h1>
-      <span data-role="boss"></span>
-      <div class="s-head-actions">
-        <span id="refresh-result" class="s-head-status" role="status"></span>
-        <button id="refresh-hosts" type="button" data-en="Refresh detection">刷新检测</button>
-      </div>
-      <p class="s-head-note" data-role-note="boss"></p>
-      <div id="hosts-summary" class="s-head-sub" aria-live="polite"></div>
-    </header>
-
-    <div id="svc-banner" class="s-alert" hidden></div>
-
-    <div id="reload-notice" class="s-alert is-warn" role="note" hidden>
-      <div class="s-alert-body">
-        <strong data-en="Connection changes pending restart">有接入配置待重开</strong>
-        <p data-en=" to restart or reconnect the highlighted app."><a href="#host-cards" data-en="Select a highlighted app below and follow the steps">点下方带提示的应用</a>，按详情重开或重连。</p>
-      </div>
-    </div>
-
-    <div id="new-callout" class="s-alert is-info" hidden></div>
-
-    <div id="host-cards" class="host-cards"></div>
-    <div id="host-others" class="host-others"></div>
-    <div class="s-group"><div id="backups-line" class="s-card"></div></div>
   </section>
 
   <section id="pane-about" class="tab-pane" hidden aria-labelledby="nav-about">

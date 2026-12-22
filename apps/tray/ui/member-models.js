@@ -335,19 +335,50 @@
     return conf && (conf.models?.length || conf.default || Object.keys(conf.overrides || {}).length);
   }) || SCENE_IDS.some((s) => doc.defaults?.[s]?.[provider]);
 
-  // The CLI joins or leaves both scenes of the document; nothing is saved here.
+  // The CLI joins or leaves the document's scenes. Turning it off stashes the active scene
+  // settings in memory (and members-disabled.json on save) so turning it back on restores them.
   function useProvider(provider, enabled) {
+    if (!enabled) {
+      const stashed = {};
+      for (const scene of SCENE_IDS) {
+        const conf = restrict(scene)[provider];
+        if (conf) {
+          stashed[scene] = structuredClone(conf);
+          delete restrict(scene)[provider];
+        }
+      }
+      if (Object.keys(stashed).length) {
+        S.disabledMembers = { ...(S.disabledMembers || {}), [provider]: stashed };
+      }
+      return;
+    }
+    const stashed = S.disabledMembers?.[provider];
+    const restoredScenes = stashed ? SCENE_IDS.filter((scene) => stashed[scene]) : [];
+    if (restoredScenes.length) {
+      for (const scene of restoredScenes) {
+        const conf = structuredClone(stashed[scene]);
+        conf.models = Array.isArray(conf.models) ? conf.models : [];
+        conf.overrides = conf.overrides && typeof conf.overrides === "object" ? conf.overrides : {};
+        for (const m of [conf.default, ...conf.models, ...Object.keys(conf.overrides)]) {
+          if (m) ensureCliModel(provider, m);
+        }
+        if (!hasPool(provider) && conf.models.length && conf.default && !conf.models.includes(conf.default)) {
+          conf.models.push(conf.default);
+        }
+        restrict(scene)[provider] = conf;
+        pinFollowed(provider, conf);
+      }
+      const next = { ...(S.disabledMembers || {}) };
+      delete next[provider];
+      S.disabledMembers = next;
+      return;
+    }
     for (const scene of SCENE_IDS) {
-      if (!enabled) delete restrict(scene)[provider];
-      else pinFollowed(provider, restrict(scene)[provider] ||= { models: [], overrides: {} });
+      pinFollowed(provider, restrict(scene)[provider] ||= { models: [], overrides: {} });
     }
   }
 
-  function setProviderEnabled(provider, enabled, confirmed = false) {
-    if (!enabled && !confirmed && dropsSettings(provider)) {
-      S.pendingDisable = provider;
-      return S.renderCards();
-    }
+  function setProviderEnabled(provider, enabled) {
     S.pendingDisable = null;
     useProvider(provider, enabled);
     edited();

@@ -4,30 +4,54 @@
   const {
     $, L, OFF, PROVIDERS, PROVIDER_NAMES, SCENES, SCENE_IDS, apiGetMembers,
     apiPostMembers, changeSlot, cliBusy, cliEffort, confirmScenes, effortLevels, el,
-    getAllModelIds, hasModel, hasPool, isSplit, known, limitChanged, loadCliInstallCommands, loadCliUpdates, markSaved, modelChoice, modelText,
+    getAllModelIds, hasModel, hasPool, isSplit, known, loadCliInstallCommands, loadCliUpdates, markSaved, modelChoice, modelText,
     nativeDefault, outOfPool, renderCliInstallations, renderCliUpdate, renderCliUpdateError,
     renderCliUpdateSummary, renderCliVersion, renderCodexSource, renderMissingClis, renderPermission,
-    sameJson, sameModel, saveLimit, savedEffort, sceneEffort, setAccountConcurrency, setDeepSeekRoute, setProviderEnabled, setSplit, settingTip,
+    sameJson, sameModel, savedEffort, sceneEffort, setAccountConcurrency, setDeepSeekRoute, setProviderEnabled, setSplit, settingTip,
     showNotice, shownPool, slot, takeReview, textNode, unlisted, writePool
   } = S;
 
-  let selectedMember = null; // "cli:<provider>"
-  let pendingCleanFocus = null; // provider whose isolated-environment section should be focused after render
+  let selectedMember = null; // Currently expanded app key, e.g. "codex" or "hermes" (or "cli:<provider>" for legacy helpers).
+  let userToggled = false;
+  const advancedOpen = new Set(); // App keys whose "高级" fold is expanded.
+  let pendingCleanFocus = null; // Provider whose isolated-environment section should be focused after render.
+
+  const keyToApp = (key) => (typeof key === "string" && key.startsWith("cli:") ? key.slice(4) : key);
+  const appKeyOfHost = (host) => AN.hosts?.appKeyOfHost?.(host) || (() => {
+    const id = String(host?.id || "");
+    const boss = host?.boss || (id === "claude-desktop" ? "claude" : id.split("@")[0]);
+    return boss === "workbuddy" ? "codebuddy" : boss;
+  })();
+
+  function openApp(key, { focusClean = false } = {}) {
+    const target = keyToApp(key);
+    if (target) {
+      selectedMember = target;
+      userToggled = true;
+      if (focusClean) pendingCleanFocus = target;
+    }
+    if (S.currentTab !== "apps" && typeof S.setTab === "function") {
+      S.setTab("apps");
+    }
+    if (location.hash !== "#apps") location.hash = "apps";
+    renderCards();
+    const row = typeof document.querySelector === "function"
+      ? document.querySelector(`.app-item[data-app="${target}"]`)
+      : null;
+    row?.scrollIntoView?.({ block: "nearest", behavior: globalThis.ANMotion?.scrollBehavior?.() || "smooth" });
+  }
+
+  function openAppByHost(host) {
+    if (!host) return;
+    openApp(appKeyOfHost(host));
+  }
 
   function openClientEnvironment(provider = null) {
     const cleanProviders = S.cleanProviders || [];
     const target = (provider && cleanProviders.includes(provider))
       ? provider
       : cleanProviders.find((id) => S.detected?.[id]?.installed) || cleanProviders[0] || null;
-    if (target) {
-      selectedMember = `cli:${target}`;
-      pendingCleanFocus = target;
-    }
-    if (S.currentTab !== "members" && typeof S.setTab === "function") {
-      S.setTab("members");
-    }
-    if (location.hash !== "#members") location.hash = "members";
-    renderCards();
+    openApp(target, { focusClean: Boolean(target) });
   }
 
   function slotRows(provider, scene, split) {
@@ -42,11 +66,10 @@
       return isNative(m) ? L(`${name}（CLI 当前设置）`, `${name} (CLI current)`) : name;
     };
     const scope = S.taskScopeNote?.();
-    const tip = scene === "discussion" ? null : settingTip(L("单独干活只用于没开编排的 boss，开会始终按这里设置。分开设置可以给两者选不同的默认模型和档位，或只停用其中一个。", "Solo tasks only serve bosses without orchestration; meetings always use these settings. Separate lets the two use different default models and efforts, or turns off just one.") + (scope ? ` ${scope}` : ""));
+    const tip = scene === "discussion" ? null : settingTip(L("单独干活只用于没开编排的主助手，开会始终按这里设置。可在下方「高级」里分开设置两者的默认模型和档位。", "Solo tasks only serve main assistants without orchestration; meetings always use these settings. Split them under “Advanced” below to use different defaults.") + (scope ? ` ${scope}` : ""));
     const label = el("span", { className: "s-label" }, split ? [SCENES[scene], tip]
-      : [L(`${SCENES.task}、${SCENES.discussion}`, `${SCENES.task}, ${SCENES.discussion}`), tip]);
+      : [L("默认模型", "Default model"), tip]);
     const pick = (change) => changeSlot(provider, scene, change);
-    // Turning a CLI off for both scenes asks first when it drops settings.
     const off = () => (scene ? pick({ enabled: false }) : setProviderEnabled(provider, false));
 
     if (!current.enabled) {
@@ -63,7 +86,8 @@
 
     const model = current.model || (current.allowed ? "" : native.model) || "";
     const options = [
-      el("option", { value: OFF }, L("不用", "Off")),
+      // In split mode each individual scene can still be turned off; in combined mode the row switch controls it.
+      ...(split ? [el("option", { value: OFF }, L("不用", "Off"))] : []),
       ...(current.allowed && !model ? [el("option", { value: "", selected: true, disabled: true }, L("选一个默认模型", "Choose default model"))]
         : native.model ? [] : [el("option", { value: "", selected: !model }, L("CLI 自己决定", "Follow CLI"))]),
       ...(model && !hasModel(provider, offered, model) ? [el("option", { value: model, selected: true, disabled: true }, L(`${modelText(provider, model)}（不在可用模型里）`, `${modelText(provider, model)} (not available)`))] : []),
@@ -97,7 +121,6 @@
 
   const cleanPool = (list) => (list ? [...new Set(list.filter((id) => typeof id === "string" && id.trim()))] : null);
 
-  // What the pool row reads: scenes of an older file can still hold lists of their own.
   function poolSummary(provider, all, pool) {
     const visible = (list) => cleanPool(list);
     const count = (list) => (list ? L(`${list.length} 个`, `${list.length}`) : L(`全部 ${all.length} 个`, `All ${all.length}`));
@@ -113,12 +136,10 @@
     return L(`${shown.length} 个：${names}${shown.length > 3 ? " 等" : ""}`, `${shown.length}: ${names}${shown.length > 3 ? ", etc." : ""}`);
   }
 
-  // One list per CLI; every scene and seat of the CLI picks its model from it.
   function poolRows(provider) {
     const key = `${provider}/pool`;
     const all = getAllModelIds(provider);
     const pool = shownPool(provider);
-    // Keep every configured pool entry (even ones the CLI no longer lists) until the user unticks it.
     const chosen = cleanPool(pool);
     const extra = chosen ? chosen.filter((id) => !hasModel(provider, all, id)) : [];
     const options = [...all, ...extra];
@@ -134,21 +155,14 @@
         onClick: () => { S.pickerOpen = open ? null : key; S.renderCards(); },
       }, el("span", {}, poolSummary(provider, all, pool)), el("span", { className: "member-muted" }, open ? "▴" : "▾")))];
     if (open) {
-      // With every model on, unticking one leaves the rest ticked, so the saved list names them.
       const toggle = (m, on) => {
         if (!chosen && on) return;
         const list = chosen || all;
         writePool(provider, on ? (hasModel(provider, list, m) ? list : [...list, m]) : list.filter((x) => !sameModel(provider, x, m)));
       };
-      // An older file may still limit one scene by its own list; every model lifts that too.
       const sceneLimited = !hasPool(provider) && SCENE_IDS.some((s) => slot(s, provider).allowed);
-      const useAll = () => {
-        if (!chosen && !sceneLimited) return;
-        writePool(provider, null);
-      };
-      const useTicked = () => {
-        if (!chosen) writePool(provider, all);
-      };
+      const useAll = () => { if (!chosen && !sceneLimited) return; writePool(provider, null); };
+      const useTicked = () => { if (!chosen) writePool(provider, all); };
       const tier = (active, text, onClick, focus, disabled) => el("button", {
         type: "button", className: `segment-btn${active ? " active" : ""}`, role: "radio",
         dataset: { focusKey: `${key}/${focus}` }, "aria-checked": String(active), disabled, onClick,
@@ -159,9 +173,7 @@
           el("div", { className: "segment-control", role: "radiogroup", "aria-label": L("可用模型", "Available models") },
             tier(!chosen && !sceneLimited, L("全部模型（含以后新出的）", "All models, including future ones"), useAll, "all"),
             tier(Boolean(chosen), L("只用勾选的", "Only the ticked"), useTicked, "ticked", !options.length)),
-          chosen ? el("button", { type: "button", dataset: { focusKey: `${key}/none` },
-            onClick: () => writePool(provider, []),
-          }, L("全不选", "Clear all")) : null,
+          chosen ? el("button", { type: "button", dataset: { focusKey: `${key}/none` }, onClick: () => writePool(provider, []) }, L("全不选", "Clear all")) : null,
           el("span", {}, L(`已选 ${chosen ? chosen.length : all.length}`, `Selected ${chosen ? chosen.length : all.length}`)),
           chosen ? el("span", { className: "member-muted" }, L("建议每个 CLI 不超过 10 个模型", "Up to 10 models per CLI recommended")) : null),
         ...options.map((m) => el("label", { className: "member-option" },
@@ -178,8 +190,6 @@
     return rows;
   }
 
-  // Bindings the pool no longer has and pool entries the CLI no longer lists stay as saved, each
-  // named on its CLI's card until changed.
   function poolConflicts(provider) {
     const unlistedPool = (cleanPool(shownPool(provider)) || []).filter((id) => unlisted(provider, id));
     const unlistedNames = unlistedPool.map((id) => modelText(provider, id));
@@ -193,19 +203,8 @@
     return [...pool, ...scenes, ...seats].map((text) => el("p", { className: "member-error" }, text));
   }
 
-  function renderMembership(provider, enabled) {
-    return el("button", {
-      type: "button",
-      className: enabled ? "member-toggle danger" : "member-toggle",
-      dataset: { focusKey: `${provider}/membership` },
-      onClick: () => setProviderEnabled(provider, !enabled),
-    }, enabled ? L("移除", "Remove") : L("启用", "Enable"));
-  }
-
-  // CLIs whose per-account concurrency defaults to 5; all other CLIs default to unlimited (ADR-0127).
   const DEFAULT_CONCURRENCY_CLIS = new Set(["codex", "antigravity", "claude"]);
 
-  // Runs at once on one account of a CLI: null is no limit.
   function renderConcurrency(provider) {
     const hasDefaultFive = DEFAULT_CONCURRENCY_CLIS.has(provider);
     const saved = S.limitDoc?.account_concurrency?.[provider];
@@ -268,258 +267,489 @@
     const config = (S.configurationErrors?.() || [])
       .filter((e) => e.provider === provider && !/不在可用模型里|Not in the available models/.test(e.message))
       .map((e) => el("p", { className: "member-error" }, e.message));
-    const listErr = info.error ? [el("p", { className: "member-error" }, L(`读取模型列表失败：${info.error}`, `Failed to load model list: ${info.error}`))] : [];
+    const listErr = info.installed && info.error ? [el("p", { className: "member-error" }, L(`读取模型列表失败：${info.error}`, `Failed to load model list: ${info.error}`))] : [];
     const accountsErr = provider === "claude" && S.accountsError ? [el("p", { className: "member-error" }, S.accountsError)] : [];
-    return [...conflicts, ...config, ...listErr, ...accountsErr];
+    const sourceErr = provider === "codex" && codexSourceUnavailable()
+      ? [el("p", { className: "member-error" }, L("所选 Codex 运行来源不可用，请在下方「高级」里更换。", "Selected Codex CLI source is unavailable; change it under “Advanced” below."))]
+      : [];
+    return [...conflicts, ...config, ...listErr, ...accountsErr, ...sourceErr];
   }
 
-  function cliStatus(provider, info, enabled) {
-    const healthRows = (AN.providerHealth?.rows?.(S.providerHealth || {}) || [])
-      .filter((row) => row.provider === provider && !row.account);
-    const updating = S.isCliUpdating?.(provider) || false;
-    const hasUpdate = S.hasCliUpdate?.(provider) || false;
-    const updateErr = Boolean(S.cliUpdateErrors?.[provider]);
-    if (!info.installed) return { text: L("未安装", "Not installed"), tone: "bad" };
-    if (updating) return { text: L("更新中…", "Updating…"), tone: "run" };
-    if (healthRows.length) {
-      const tip = healthRows
-        .map((row) => [row.model || row.quotaGroup, AN.providerHealth.reason(row.item, L), AN.providerHealth.recovery(row.item, L)].filter(Boolean).join(" · "))
-        .join("\n");
-      return { text: L("冷却中", "Cooldown"), title: tip, tone: "warn" };
-    }
-    if (info.error || updateErr) return { text: L("读取失败", "Error"), title: info.error || S.cliUpdateErrors?.[provider] || "", tone: "bad" };
-    if (!enabled) return { text: hasUpdate ? L("已停用 · 有更新", "Disabled · Update available") : L("已停用", "Disabled"), tone: hasUpdate ? "warn" : "muted" };
-    if (hasUpdate) return { text: L("有更新", "Update available"), tone: "warn" };
-    if (provider === "claude") {
-      const auth = S.claudeDefaultListStatus?.(info);
-      if (auth) return auth;
-    }
-    return { text: L("已启用", "Enabled"), tone: "run" };
+  function providerHealthRows(provider) {
+    return (AN.providerHealth?.rows?.(S.providerHealth || {}) || []).filter((row) => row.provider === provider);
   }
 
-  function renderListRow(item, selected) {
-    const provider = item.provider;
-    const name = PROVIDER_NAMES[provider] || provider;
-    const version = S.cliListVersion?.(provider, item.info) || "";
-    const status = cliStatus(provider, item.info, item.enabled);
-    const dimmed = !item.enabled && !selected;
+  // Collect all alerts for one app group so they stay visible outside the Advanced fold (Rule 6).
+  function collectAlerts(group) {
+    const pills = [];
+    const hosts = group.hosts || [];
+    if (hosts.some((h) => h.status === "needs_attention" || Boolean(h.attention) || (h.last_action && !h.last_action.ok))) {
+      pills.push({ text: L("需要处理", "Needs attention"), tone: "bad" });
+    }
+    if (hosts.some((h) => h.fault)) {
+      pills.push({ text: L("连接中断", "Connection lost"), tone: "bad" });
+    }
+    if (hosts.some((h) => AN.hosts?.reloadPending?.(h))) {
+      pills.push({ text: L("待重开", "Restart pending"), tone: "warn" });
+    }
+    if (hosts.some((h) => h.launcher?.stale)) {
+      pills.push({ text: L("启动器过期", "Launcher outdated"), tone: "warn" });
+    }
+    if (group.provider) {
+      const health = providerHealthRows(group.provider);
+      if (health.some((r) => r.item?.code === "auth")) {
+        pills.push({ text: L("登录失效", "Sign-in expired"), tone: "warn" });
+      } else if (health.length) {
+        pills.push({ text: L("冷却中", "Cooldown"), tone: "warn" });
+      }
+      if (S.hasCliUpdate?.(group.provider)) {
+        pills.push({ text: L("有更新", "Update available"), tone: "warn" });
+      }
+      if (poolConflicts(group.provider).length) {
+        pills.push({ text: L("模型冲突", "Model conflict"), tone: "bad" });
+      } else if (cliErrors(group.provider, group.info).length || Boolean(S.cliUpdateErrors?.[group.provider])) {
+        pills.push({ text: L("有错误", "Error"), tone: "bad" });
+      }
+    }
+    return pills;
+  }
 
-    return el("button", {
-      type: "button",
-      className: `member-list-item${selected ? " is-selected" : ""}${dimmed ? " is-off" : ""}`,
-      "aria-pressed": String(selected),
-      dataset: {
-        focusKey: `select/${item.key}`,
-        memberKey: item.key,
+  // Build unified App Groups from /app/hosts and /settings/members.
+  function buildAppGroups() {
+    const hostsList = AN.hosts?.data?.hosts || [];
+    const byApp = new Map();
+    for (const host of hostsList) {
+      const key = appKeyOfHost(host);
+      if (!byApp.has(key)) byApp.set(key, []);
+      byApp.get(key).push(host);
+    }
+
+    const saved = confirmScenes(JSON.parse(S.savedSnapshot || JSON.stringify(S.currentDoc)));
+    const accounts = S.accounts || [];
+    const groups = [];
+    const missing = [];
+    const handled = new Set();
+
+    for (const provider of PROVIDERS) {
+      const info = S.detected[provider] || { installed: false, source: "none", path: null, error: null, models: [], efforts: [] };
+      const hosts = byApp.get(provider) || [];
+      const enabled = SCENE_IDS.some((s) => slot(s, provider).enabled);
+      const listed = known(provider, saved);
+      const clean = (S.clean || []).some((account) => account.provider === provider);
+      if (!info.installed && !listed && !hosts.length && !(provider === "claude" && accounts.length) && !clean) {
+        missing.push(provider);
+        continue;
+      }
+      handled.add(provider);
+      const onlyWorkbuddy = provider === "codebuddy" && !info.installed && hosts.length > 0 && hosts.every((h) => h.id === "workbuddy");
+      const name = onlyWorkbuddy ? hosts[0].label : (PROVIDER_NAMES[provider] || hosts[0]?.label || provider);
+      const mark = onlyWorkbuddy ? (hosts[0].mark || "workbuddy") : provider;
+      const connectedCount = hosts.filter((h) => h.status === "connected").length;
+      const availableHosts = hosts.filter((h) => h.status === "available");
+      groups.push({
+        key: provider,
         provider,
-      },
+        executable: true,
+        hosts,
+        mark,
+        name,
+        info,
+        enabled,
+        connectedCount,
+        availableHosts,
+        onlyOrphan: hosts.length > 0 && hosts.every((h) => h.status === "orphaned") && !info.installed && !enabled,
+      });
+    }
+
+    // Non-executable host-only apps (e.g. Hermes).
+    for (const [key, hosts] of byApp.entries()) {
+      if (handled.has(key)) continue;
+      const connectedCount = hosts.filter((h) => h.status === "connected").length;
+      const availableHosts = hosts.filter((h) => h.status === "available");
+      groups.push({
+        key,
+        provider: null,
+        executable: false,
+        hosts,
+        mark: hosts[0]?.mark || key,
+        name: hosts[0]?.label || key,
+        info: { installed: true, models: [], efforts: [] },
+        enabled: false,
+        connectedCount,
+        availableHosts,
+        onlyOrphan: hosts.every((h) => h.status === "orphaned"),
+      });
+    }
+
+    // Sort: active (connected or enabled) first, then available/unconnected, then orphaned-only.
+    const rank = (g) => (g.connectedCount > 0 || g.enabled ? 0 : g.onlyOrphan ? 2 : 1);
+    groups.sort((a, b) => rank(a) - rank(b));
+    return { groups, missing };
+  }
+
+  function subtitleText(group) {
+    const parts = [];
+    const hosts = group.hosts;
+    if (hosts.length > 1) {
+      if (group.connectedCount === hosts.length) parts.push(L(`已接入 · ${hosts.length} 个入口`, `Connected · ${hosts.length} entries`));
+      else if (group.connectedCount > 0) parts.push(L(`已接入 ${group.connectedCount}/${hosts.length}`, `Connected ${group.connectedCount}/${hosts.length}`));
+      else parts.push(L(`未接入 · ${hosts.length} 个入口`, `Not connected · ${hosts.length} entries`));
+    } else if (hosts.length === 1) {
+      const h = hosts[0];
+      if (h.status === "connected") parts.push(L("已接入", "Connected"));
+      else if (h.status === "available") parts.push(L("未接入", "Not connected"));
+      else if (h.status === "needs_attention") parts.push(L("需要处理", "Needs attention"));
+      else if (h.status === "orphaned") parts.push(L("已卸载但仍有条目", "Uninstalled (entry remains)"));
+    } else if (group.provider) {
+      parts.push(group.info.installed ? L("未接入", "Not connected") : L("CLI 未安装", "CLI not installed"));
+    }
+
+    if (group.provider === "claude" && group.info.installed) {
+      const auth = S.claudeDefaultListStatus?.(group.info);
+      if (auth?.text) parts.push(auth.text);
+    }
+    if (group.executable && group.connectedCount > 0 && !group.enabled) {
+      parts.push(L("执行已关", "Execution off"));
+    }
+    return parts.filter(Boolean).join(" · ");
+  }
+
+  function renderProviderCooldownAlerts(provider) {
+    const rows = providerHealthRows(provider);
+    if (!rows.length) return [];
+    const labels = Object.fromEntries([...(S.accounts || []), ...(S.clean || [])].map((account) => [account.id, account.label]));
+    return rows.map((row) => el("div", { className: "hc-note info hc-reload" },
+      el("div", { className: "hc-reload-head" },
+        el("div", {},
+          el("strong", {}, AN.providerHealth.reason(row.item, L)),
+          el("p", {}, [AN.providerHealth.name(row, labels), row.model || row.quotaGroup, AN.providerHealth.recovery(row.item, L)].filter(Boolean).join(" · "))),
+        el("button", {
+          type: "button",
+          onClick: async () => {
+            try {
+              const res = await fetch("/app/provider-health/clear", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "X-AgentNave-Action": "1" },
+                body: JSON.stringify({ provider: row.provider, account: row.account, model: row.model, group: row.quotaGroup }),
+              });
+              const data = await res.json();
+              if (!res.ok || data.error) throw new Error(data.error || res.status);
+              await apiGetMembers();
+              renderCards();
+            } catch (error) {
+              showNotice(L(`解除失败：${error.message}`, `Could not clear cooldown: ${error.message}`), true);
+            }
+          },
+        }, L("立即恢复", "Resume now")))));
+  }
+
+  function renderAppDetail(group) {
+    const { key, provider, executable, hosts, info, enabled } = group;
+    const isAdvOpen = advancedOpen.has(key);
+    const multiHosts = hosts.length > 1;
+    const alertNodes = [
+      ...hosts.flatMap((host) => AN.hosts?.renderHostAlerts?.(host, multiHosts) || []),
+      ...(provider ? renderProviderCooldownAlerts(provider) : []),
+      ...(provider ? cliErrors(provider, info) : []),
+    ].filter(Boolean);
+
+    // CLI update row outside Advanced so updates are never hidden (Rule 6).
+    const cliUpdateNode = provider && (S.hasCliUpdate?.(provider) || S.isCliUpdating?.(provider) || S.cliUpdateErrors?.[provider])
+      ? el("div", { className: "s-row is-compact" },
+        el("span", { className: "s-label" }, L("版本更新", "CLI update"), renderCliVersion(provider, info)),
+        el("div", { className: "s-control" },
+          renderCliUpdate(provider) || (S.cliUpdates?.clis?.[provider]?.installations || []).filter((i) => i.id === "standalone").map((i) => renderCliInstallations(provider)),
+          S.cliUpdateErrors?.[provider] ? renderCliUpdateError(provider) : null))
+      : null;
+
+    // Connection rows: single available host gets a clean Connect row; multiple host entries each get their own row.
+    const connectionNodes = [];
+    if (hosts.length === 1 && hosts[0].status === "available") {
+      const host = hosts[0];
+      connectionNodes.push(el("div", { className: "s-row host-row", dataset: { host: host.id } },
+        el("span", { className: "s-label" },
+          L("作为主助手接入", "Connect as main assistant"),
+          !host.tested ? el("span", { className: "badge badge-muted", title: L("还没有经过真实接入验证：写入逻辑按官方文档实现，遇到问题请反馈。", "Not verified with a live connection yet: implemented per official docs; please report any issues.") }, L("未实测", "Untested")) : null),
+        el("div", { className: "s-control" }, ...(AN.hosts?.renderHostConnectButton?.(host) || []))));
+    } else if (multiHosts) {
+      connectionNodes.push(el("div", { className: "app-connections" },
+        el("div", { className: "app-sub-title" }, L("接入入口", "Connections")),
+        ...hosts.map((host) => {
+          const state = AN.hosts?.hostState?.(host) || { text: host.status, tone: "muted" };
+          const readers = AN.hosts?.readersText?.(host) || "";
+          const actions = AN.hosts?.renderHostConnectButton?.(host, { primary: host.status !== "available" }) || [];
+          return el("div", { className: "s-row is-compact app-conn-row", dataset: { host: host.id } },
+            el("span", { className: "s-label" },
+              el("span", { className: "app-conn-name", title: host.label }, host.label),
+              readers ? el("span", { className: "badge badge-muted" }, readers) : null,
+              !host.tested && host.status === "available" ? el("span", { className: "badge badge-muted" }, L("未实测", "Untested")) : null),
+            el("div", { className: "s-control app-conn-ctrl" },
+              el("span", { className: `hc-status tone-${state.tone}${state.busy ? " is-busy" : ""}` },
+                el("i", { className: "dot", "aria-hidden": "true" }),
+                state.text),
+              ...actions));
+        })));
+    }
+
+    // Common items (Rule 6): Accounts & Isolated Environments, Default Model & Effort, Permissions.
+    const split = executable && enabled && isSplit(provider);
+    const commonNodes = [];
+    if (executable) {
+      if (provider === "claude") {
+        const top = S.renderClaudeTopStatus?.(info);
+        if (top) commonNodes.push(top);
+        const acc = S.renderClaudeAccountsSection?.();
+        if (acc) commonNodes.push(acc);
+      }
+      const cleanSec = S.renderCleanAccountsSection?.(provider);
+      if (cleanSec) commonNodes.push(cleanSec);
+      if (enabled) {
+        const slotList = split ? SCENE_IDS.flatMap((s) => slotRows(provider, s, true)) : slotRows(provider, null, false);
+        commonNodes.push(...slotList);
+        const perm = renderPermission(provider);
+        if (perm) commonNodes.push(perm);
+      } else if (info.installed) {
+        commonNodes.push(el("div", { className: "s-row is-compact" },
+          el("span", { className: "s-muted" }, L("已关闭执行任务；打开上方开关可恢复原有模型和档位设置。", "Task execution is off; switch on above to restore saved model and effort settings."))));
+      } else {
+        commonNodes.push(el("div", { className: "s-row is-compact" },
+          el("span", { className: "s-muted" }, L("未检测到对应的本机 CLI，暂不能执行任务。", "Local CLI not detected; cannot run tasks yet."))));
+      }
+    }
+
+    // Advanced disclosure (Rule 6): Available models, Split scenes, Per-account concurrency,
+    // Same-CLI tasks, Codex source, DeepSeek route, Host connection details, Disconnect.
+    const advNodes = [];
+    if (isAdvOpen) {
+      if (executable && enabled) {
+        advNodes.push(...poolRows(provider));
+        advNodes.push(el("div", { className: "s-row" },
+          el("span", { className: "s-label" }, L("场景设置", "Scenes")),
+          el("div", { className: "s-control" },
+            el("div", { className: "segment-control", role: "radiogroup", "aria-label": L(`${group.name} 的两个场景`, `Two scenes for ${group.name}`) },
+              [[false, L("一起设置", "Together")], [true, L("分开设置", "Separate")]].map(([value, text]) => el("button", {
+                type: "button",
+                role: "radio",
+                className: `segment-btn${value === split ? " active" : ""}`,
+                "aria-checked": String(value === split),
+                dataset: { focusKey: `${provider}/split/${value}` },
+                onClick: () => value !== split && setSplit(provider, value),
+              }, text))))));
+        advNodes.push(renderConcurrency(provider));
+      }
+      if (provider === "codex") {
+        const installs = renderCliInstallations("codex");
+        if (installs) advNodes.push(installs);
+        advNodes.push(renderCodexSource());
+      }
+      if (provider === "deepseek" && enabled) {
+        advNodes.push(...deepSeekRouteRows());
+      }
+      const seenBossKeys = new Set();
+      for (const host of hosts) {
+        const cliRow = AN.hosts?.renderHostCliRow?.(host);
+        if (cliRow && !seenBossKeys.has(cliRow.bossKey)) {
+          seenBossKeys.add(cliRow.bossKey);
+          advNodes.push(cliRow.node);
+        }
+      }
+      for (const host of hosts) {
+        if (multiHosts) {
+          advNodes.push(el("div", { className: "app-adv-host-head" }, host.label));
+        }
+        advNodes.push(...(AN.hosts?.renderHostDetails?.(host) || []));
+        const disconnect = AN.hosts?.renderHostDisconnect?.(host, multiHosts);
+        if (disconnect) advNodes.push(disconnect);
+      }
+    }
+
+    const advToggle = el("button", {
+      type: "button",
+      className: "app-adv-toggle",
+      "aria-expanded": String(isAdvOpen),
+      dataset: { focusKey: `${key}/adv` },
       onClick: () => {
-        if (selectedMember === item.key) return;
-        selectedMember = item.key;
-        S.pendingDisable = null;
-        S.clearAccountPending?.();
-        S.renderCards();
+        if (isAdvOpen) advancedOpen.delete(key);
+        else advancedOpen.add(key);
+        renderCards();
       },
+    }, el("span", { className: "cli-chevron", "aria-hidden": "true" }), L("高级", "Advanced"));
+
+    const detail = el("div", {
+      className: `app-detail detail-panel${executable && !enabled ? " off" : ""}`,
+      dataset: provider ? { provider } : { app: key },
     },
-    el("span", { className: "cli-icon", "aria-hidden": "true" }, AN.hostTile(provider, name)),
-    el("span", { className: "member-item-body" },
-      el("span", { className: "member-item-top" },
-        el("span", { className: "member-item-name", title: name }, name),
-        version ? el("span", { className: "member-item-version" }, version) : null,
-        item.hasError ? el("span", { className: "member-item-flag is-error", title: L("有配置错误", "Configuration error"), "aria-label": L("有配置错误", "Configuration error") }, "!") : null,
-        item.isDirty ? el("span", { className: "member-item-flag is-dirty", title: L("有未保存的修改", "Unsaved changes"), "aria-label": L("有未保存的修改", "Unsaved changes") }) : null),
-      el("span", { className: "member-item-status" },
-        el("span", { className: `member-status-dot tone-${status.tone}`, "aria-hidden": "true" }),
-        el("span", { className: "member-item-status-text", title: status.title || status.text }, status.text))));
+    alertNodes.length ? el("div", { className: "app-alerts" }, ...alertNodes) : null,
+    el("div", { className: "detail-rows" },
+      cliUpdateNode,
+      ...connectionNodes,
+      ...commonNodes),
+    el("div", { className: "app-adv-wrap" },
+      advToggle,
+      isAdvOpen ? el("div", { className: "app-adv-body detail-rows" }, ...advNodes) : null));
+
+    detail.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        AN.hosts?.handleEscape?.(hosts.map((h) => h.id));
+      }
+    });
+    return detail;
+  }
+
+  function renderAppItem(group, isOpen) {
+    const { key, provider, executable, hosts, mark, name, info, enabled, connectedCount, availableHosts } = group;
+    const version = provider ? (S.cliListVersion?.(provider, info) || "") : "";
+    const alerts = collectAlerts(group);
+    const untestedOnly = connectedCount === 0 && availableHosts.length > 0 && availableHosts.every((h) => !h.tested);
+    const toggleOpen = () => {
+      userToggled = true;
+      if (isOpen) {
+        selectedMember = null;
+      } else {
+        selectedMember = key;
+        S.clearAccountPending?.();
+      }
+      AN.hosts?.clearTransientConfirm?.();
+      renderCards();
+    };
+
+    const quickConnect = connectedCount === 0 && availableHosts.length === 1 && AN.hosts?.data?.service?.installed
+      ? el("button", {
+        type: "button",
+        className: "app-quick-connect",
+        disabled: Boolean(AN.hosts?.isBusy?.(availableHosts[0].id)) || Boolean(AN.hosts?.isBatch?.()),
+        dataset: { focusKey: `${key}/quick-connect`, host: availableHosts[0].id, act: "connect" },
+        onClick: () => AN.hosts.connect(availableHosts[0]),
+      }, AN.hosts?.isBusy?.(availableHosts[0].id) ? L("接入中…", "Connecting…") : L("接入", "Connect"))
+      : null;
+
+    const rightControl = executable
+      ? el("input", {
+        type: "checkbox",
+        className: "switch-input app-exec-switch",
+        "aria-label": L(`${name} 可执行任务`, `${name} can run tasks`),
+        dataset: { focusKey: `${provider}/membership` },
+        checked: enabled,
+        disabled: S.busy || Boolean(S.documentError),
+        onChange: (e) => setProviderEnabled(provider, e.target.checked),
+      })
+      : el("span", { className: "app-chat-only" }, L("仅聊天", "Chat only"));
+
+    const isDirty = provider
+      ? (providerDirty(provider, confirmScenes(structuredClone(S.currentDoc)), confirmScenes(JSON.parse(S.savedSnapshot || JSON.stringify(S.currentDoc))))
+        || (provider === "claude" && Boolean(S.accountHasDirty?.())))
+      : false;
+    const hasError = alerts.some((a) => a.tone === "bad")
+      || (provider === "claude" && Boolean(S.accountHasError?.()));
+    const focusSelect = provider ? `select/cli:${provider}` : `select/${key}`;
+    return el("div", {
+      className: `app-item${isOpen ? " is-open" : ""}${executable && !enabled && connectedCount === 0 ? " is-muted" : ""}`,
+      dataset: { app: key, ...(provider ? { provider, memberKey: `cli:${provider}` } : {}) },
+    },
+    el("div", { className: "app-row" },
+      el("button", {
+        type: "button",
+        className: "app-row-pick",
+        "aria-expanded": String(isOpen),
+        dataset: { focusKey: focusSelect, ...(provider ? { memberKey: `cli:${provider}`, provider } : { app: key }) },
+        onClick: toggleOpen,
+      },
+      el("span", { className: "cli-icon app-row-icon", "aria-hidden": "true" }, AN.hostTile(mark, name)),
+      el("span", { className: "app-row-main" },
+        el("span", { className: "app-row-top" },
+          el("span", { className: "app-row-name", title: name }, name),
+          version ? el("span", { className: "cli-version" }, version) : null,
+          hasError ? el("span", { className: "member-item-flag is-error", title: L("有配置错误", "Configuration error"), "aria-label": L("有配置错误", "Configuration error") }, "!") : null,
+          isDirty ? el("span", { className: "member-item-flag is-dirty", title: L("有未保存的修改", "Unsaved changes"), "aria-label": L("有未保存的修改", "Unsaved changes") }) : null,
+          untestedOnly ? el("span", { className: "badge badge-muted" }, L("未实测", "Untested")) : null,
+          ...alerts.map((a) => el("span", { className: `badge badge-${a.tone === "bad" ? "bad" : "warning"}` }, a.text))),
+        el("span", { className: "app-row-sub" }, subtitleText(group)))),
+      el("div", { className: "app-row-actions" },
+        quickConnect,
+        rightControl,
+        el("button", {
+          type: "button",
+          className: "app-row-chev",
+          "aria-expanded": String(isOpen),
+          "aria-label": isOpen ? L(`收起 ${name}`, `Collapse ${name}`) : L(`展开 ${name}`, `Expand ${name}`),
+          onClick: toggleOpen,
+        }, el("span", { className: "cli-chevron", "aria-hidden": "true" })))),
+    isOpen ? renderAppDetail(group) : null);
   }
 
   function refreshClaudeFlags() {
     if (typeof document.querySelector !== "function") return;
-    const row = document.querySelector('[data-member-key="cli:claude"]');
-    if (!row) return;
-    const info = S.detected.claude || { installed: false, source: "none", path: null, error: null, models: [], efforts: [] };
-    const saved = confirmScenes(JSON.parse(S.savedSnapshot || JSON.stringify(S.currentDoc)));
-    const current = confirmScenes(structuredClone(S.currentDoc));
-    const hasError = cliErrors("claude", info).length > 0
-      || Boolean(S.cliUpdateErrors?.claude)
-      || Boolean(S.accountHasError?.());
-    const isDirty = providerDirty("claude", current, saved)
-      || Boolean(S.accountHasDirty?.());
-    const top = row.querySelector(".member-item-top");
-    if (top) {
-      let errFlag = top.querySelector(".is-error");
-      if (hasError && !errFlag) {
-        errFlag = el("span", { className: "member-item-flag is-error", title: L("有配置错误", "Configuration error"), "aria-label": L("有配置错误", "Configuration error") }, "!");
-        top.appendChild(errFlag);
-      } else if (!hasError && errFlag) {
-        errFlag.remove();
-      }
-      let dirtyFlag = top.querySelector(".is-dirty");
-      if (isDirty && !dirtyFlag) {
-        dirtyFlag = el("span", { className: "member-item-flag is-dirty", title: L("有未保存的修改", "Unsaved changes"), "aria-label": L("有未保存的修改", "Unsaved changes") });
-        top.appendChild(dirtyFlag);
-      } else if (!isDirty && dirtyFlag) {
-        dirtyFlag.remove();
-      }
-    }
-    const title = document.querySelector('.detail-panel[data-provider="claude"] .detail-head .member-title');
-    if (title) {
-      let badge = title.querySelector(".badge-warning");
-      if (isDirty && !badge) {
-        title.appendChild(el("span", { className: "badge badge-warning" }, L("未保存", "Unsaved")));
-      } else if (!isDirty && badge) {
-        badge.remove();
-      }
-    }
+    const item = document.querySelector('.app-item[data-app="claude"]');
+    if (!item) return;
+    renderCards();
   }
 
-  function renderCliDetail({ provider, info, enabled, isDirty }) {
-    const name = PROVIDER_NAMES[provider] || provider;
-    const split = enabled && isSplit(provider);
-    const head = el("div", { className: "detail-head" },
-      el("div", { className: "member-title" },
-        el("span", { className: "cli-icon", "aria-hidden": "true" }, AN.hostTile(provider, name)),
-        el("span", { className: "cli-name", title: name }, name),
-        renderCliVersion(provider, info),
-        info.installed ? null : el("span", { className: "badge badge-bad" }, L("未安装", "Not installed")),
-        isDirty ? el("span", { className: "badge badge-warning" }, L("未保存", "Unsaved")) : null),
-      renderCliUpdate(provider));
-
-    const splitRow = enabled ? el("div", { className: "s-row" },
-      el("span", { className: "s-label" }, L("场景设置", "Scenes")),
-      el("div", { className: "s-control" },
-        el("div", { className: "segment-control", role: "radiogroup", "aria-label": L(`${name} 的两个场景`, `Two scenes for ${name}`) },
-          [[false, L("一起设置", "Together")], [true, L("分开设置", "Separate")]].map(([value, text]) => el("button", {
-            type: "button",
-            role: "radio",
-            className: `segment-btn${value === split ? " active" : ""}`,
-            "aria-checked": String(value === split),
-            dataset: { focusKey: `${provider}/split/${value}` },
-            onClick: () => value !== split && setSplit(provider, value),
-          }, text))))) : null;
-
-    const slotList = split ? SCENE_IDS.flatMap((s) => slotRows(provider, s, true)) : slotRows(provider, null, false);
-    const rows = el("div", { className: "detail-rows" },
-      renderCliInstallations(provider),
-      provider === "codex" ? renderCodexSource() : null,
-      // Sign-in and isolated environments come first: a client is usable only once they are set.
-      provider === "claude" ? S.renderClaudeAccountsSection?.() : null,
-      S.renderCleanAccountsSection?.(provider),
-      splitRow,
-      ...poolRows(provider),
-      ...slotList,
-      ...cliErrors(provider, info),
-      ...(provider === "deepseek" && enabled ? deepSeekRouteRows() : []),
-      renderPermission(provider),
-      renderConcurrency(provider),
-      renderCliUpdateError(provider));
-
-    const confirm = S.pendingDisable === provider
-      ? el("div", { className: "disable-confirm", role: "group", "aria-label": L(`确认移除 ${name}`, `Confirm removing ${name}`) },
-        el("p", {}, L(`移除会清除 ${name} 的默认模型，重新启用不会恢复。`, `Removing clears default models for ${name}. Re-enabling will not restore them.`)),
-        el("div", { className: "btn-group" },
-          el("button", { type: "button", dataset: { focusKey: `${provider}/cancel-disable` }, onClick: () => { S.pendingDisable = null; S.renderCards(); } }, L("保留", "Keep")),
-          el("button", { type: "button", className: "danger", dataset: { focusKey: `${provider}/confirm-disable` }, onClick: () => setProviderEnabled(provider, false, true) }, L("确认移除", "Remove"))))
-      : null;
-
-    const foot = el("div", { className: "detail-foot" },
-      confirm,
-      el("div", { className: "detail-foot-actions" }, renderMembership(provider, enabled)));
-
-    return el("div", {
-      className: `detail-panel${enabled ? "" : " off"}`,
-      dataset: { provider },
-    }, head, provider === "claude" ? S.renderClaudeTopStatus?.(info) : null, rows, foot);
-  }
-
-  // Left compact CLI list + right detail (with Claude named accounts inside Claude Code's detail);
-  // uninstalled CLIs fold below.
   function renderCards() {
     const container = $("cli-cards");
-    // Build off-screen: emptying the live list first clamps the document scroll position.
-    // Restore the operated control after replacement without native focus auto-scrolling.
-    // WebKit does not focus every checkbox/button on a pointer click.
+    if (!container) return;
     const active = S.operatedControl?.isConnected ? S.operatedControl : document.activeElement;
-    const focusKey = active?.dataset.focusKey;
-    const anchorTop = focusKey ? active.getBoundingClientRect().top : null;
+    const focusKey = active?.dataset?.focusKey;
+    const anchorTop = focusKey && typeof active.getBoundingClientRect === "function" ? active.getBoundingClientRect().top : null;
     const selectionRange = typeof active?.selectionStart === "number"
       ? [active.selectionStart, active.selectionEnd] : null;
     const cards = document.createDocumentFragment();
-    const missing = [];
-    $("cli-update-info").replaceChildren(renderCliUpdateSummary());
+    $("cli-update-info")?.replaceChildren(renderCliUpdateSummary());
 
-    const saved = confirmScenes(JSON.parse(S.savedSnapshot || JSON.stringify(S.currentDoc)));
-    const current = confirmScenes(structuredClone(S.currentDoc));
-    const hired = (provider) => SCENE_IDS.some((s) => saved.modes?.[s]?.[provider]);
-    const items = [];
-    const accounts = S.accounts || [];
+    const { groups, missing } = buildAppGroups();
+    const currentKey = keyToApp(selectedMember);
+    if (currentKey && !groups.some((g) => g.key === currentKey)) {
+      selectedMember = null;
+    }
+    if (!userToggled && !selectedMember) {
+      const firstActive = groups.find((g) => g.connectedCount > 0 || g.enabled);
+      if (firstActive) selectedMember = firstActive.key;
+    }
+    const openKey = keyToApp(selectedMember);
 
-    for (const provider of [...PROVIDERS].sort((a, b) => hired(b) - hired(a))) {
-      const info = S.detected[provider] || { installed: false, source: "none", path: null, error: null, models: [], efforts: [] };
-      const enabled = SCENE_IDS.some((s) => slot(s, provider).enabled);
-      const listed = known(provider, saved);
-      const clean = (S.clean || []).some((account) => account.provider === provider);
-      if (!info.installed && !listed && !(provider === "claude" && accounts.length) && !clean) {
-        missing.push(provider);
-        continue;
-      }
-      const errors = cliErrors(provider, info);
-      const hasError = errors.length > 0
-        || Boolean(S.cliUpdateErrors?.[provider])
-        || (provider === "codex" && codexSourceUnavailable())
-        || (provider === "claude" && Boolean(S.accountHasError?.()));
-      const isDirty = providerDirty(provider, current, saved)
-        || (provider === "claude" && Boolean(S.accountHasDirty?.()));
-      items.push({ kind: "cli", key: `cli:${provider}`, provider, info, enabled, hasError, isDirty });
+    if (groups.length) {
+      const card = el("div", { className: "s-card apps-card" },
+        el("div", { className: "apps-cap" },
+          el("span", { className: "apps-cap-label" }, L("可执行任务", "Can run tasks"))),
+        ...groups.map((g) => renderAppItem(g, g.key === openKey)));
+      cards.appendChild(card);
+    } else {
+      cards.appendChild(el("div", { className: "cards-empty" },
+        el("strong", {}, L("没有检测到支持的应用", "No supported apps detected")),
+        L("安装下方任意应用后点「刷新」。", "Install any supported app below and click “Refresh”.")));
     }
 
-    if (!items.some((item) => item.key === selectedMember)) {
-      selectedMember = items[0]?.key || null;
+    // When hosts.js is absent (standalone unit tests), fall back to renderMissingClis inside cli-cards.
+    if (AN.hosts?.data) {
+      AN.hosts.renderOthers(missing);
+    } else if (missing.length) {
+      cards.appendChild(renderMissingClis(missing));
     }
-    const selectedItem = items.find((item) => item.key === selectedMember) || null;
-
-    if (items.length) {
-      const listPane = el("div", { className: "members-list-pane" },
-        el("div", { className: "members-list-items", role: "listbox", "aria-label": L("客户端列表", "Clients") },
-          ...items.map((item) => renderListRow(item, item.key === selectedMember))));
-
-      const detailContent = selectedItem
-        ? renderCliDetail(selectedItem)
-        : el("div", { className: "detail-empty member-muted" }, L("暂无可用客户端", "No clients available"));
-
-      const detailPane = el("div", { className: "members-detail-pane" }, detailContent);
-      cards.appendChild(el("div", { className: "members-split" }, listPane, detailPane));
-    }
-
-    if (missing.length) cards.appendChild(renderMissingClis(missing));
 
     container.replaceChildren(cards);
     S.updateControls();
     if (pendingCleanFocus) {
       const target = pendingCleanFocus;
       pendingCleanFocus = null;
-      if (selectedItem?.provider === target) {
+      if (openKey === target) {
         const cleanRow = container.querySelector?.('[data-kind="clean"]');
         cleanRow?.scrollIntoView?.({ block: "nearest" });
         cleanRow?.querySelector?.(".accounts-add-btn, .account-item-toggle")?.focus?.({ preventScroll: true });
       }
-    } else if (focusKey) {
+    } else if (focusKey && typeof container.querySelectorAll === "function") {
       const controls = [...container.querySelectorAll("[data-focus-key]")];
-      const replacement = controls.find((control) => control.dataset.focusKey === focusKey)
-        || (focusKey.endsWith("-disable") ? controls.find((control) => control.dataset.focusKey === `${focusKey.split("/")[0]}/both/model`) : null);
+      const replacement = controls.find((control) => control.dataset.focusKey === focusKey);
       if (replacement && !replacement.disabled) {
         replacement.focus({ preventScroll: true });
         if (selectionRange && typeof replacement.setSelectionRange === "function") {
           try { replacement.setSelectionRange(selectionRange[0], selectionRange[1]); } catch (_) {}
         }
-        // A confirmation button returns focus to the switch, not its screen position.
-        if (replacement.dataset.focusKey === focusKey) {
-          window.scrollBy(0, replacement.getBoundingClientRect().top - anchorTop);
+        if (anchorTop != null && typeof replacement.getBoundingClientRect === "function") {
+          window.scrollBy?.(0, replacement.getBoundingClientRect().top - anchorTop);
         }
       }
     }
-    S.renderReviewSeats();
-    if (S.orchestration) S.renderOrchestration();
+    S.renderReviewSeats?.();
+    if (S.orchestration) S.renderOrchestration?.();
     window.AgentNaveMemoryDream?.render?.();
   }
 
@@ -553,6 +783,7 @@
         S.updateControls();
         try {
           await apiPostMembers(savingDoc);
+          S.busy = false;
           S.markSaved(saving, versionAtStart);
           anySourceChanged ||= sourceChanged;
           if (!saveQueued) {
@@ -560,6 +791,7 @@
             showNotice(L("设置已保存", "Settings saved"));
           }
         } catch (err) {
+          S.busy = false;
           if (!saveQueued && S.docVersion === versionAtStart && S.savedSnapshot) {
             S.currentDoc = JSON.parse(S.savedSnapshot);
             S.markSaved(S.savedSnapshot);
@@ -580,7 +812,6 @@
     }
   }
 
-  // Auto-save members.json immediately, serializing rapid edits without dropping updates.
   function saveMembers() {
     if (memberSaving) {
       saveQueued = true;
@@ -621,8 +852,6 @@
     }
   }
 
-  // Re-probe the CLIs. A quiet probe runs when Settings opens or regains focus and only speaks
-  // up when the lists changed.
   async function refreshDetection(quiet = false) {
     if (S.busy || S.probing || cliBusy()) return;
     S.probing = true;
@@ -630,7 +859,7 @@
     const before = S.savedSnapshot;
     const seatsBefore = S.reviewSaves;
     S.updateControls();
-    if (!quiet) showNotice(L("正在重新检测 CLI 与模型…", "Re-detecting CLIs and models…"));
+    if (!quiet) showNotice(L("正在刷新应用与模型列表…", "Refreshing apps and models…"));
     try {
       const data = await apiGetMembers(true);
       const changed = JSON.stringify(data.detected || {}) !== JSON.stringify(S.detected);
@@ -638,8 +867,6 @@
       const tiersBefore = JSON.stringify([S.permissionTiers, S.permissionsError]);
       if (!S.busy && S.reviewSaves === seatsBefore) takeReview(data);
       const tiersChanged = JSON.stringify([S.permissionTiers, S.permissionsError]) !== tiersBefore;
-      // Without unsaved edits, or a save while probing, take the file as read too.
-      // An unchanged file keeps the current objects, which the rendered cards still edit.
       const fileDoc = data.document || { version: 1, clis: {}, modes: {} };
       const fresh = !S.dirty && !S.busy && S.savedSnapshot === before;
       const reloaded = fresh && JSON.stringify(fileDoc) !== S.savedSnapshot;
@@ -648,34 +875,46 @@
         markSaved();
       }
       if (fresh) {
+        if (data.disabled_members && typeof data.disabled_members === "object") {
+          S.disabledMembers = structuredClone(data.disabled_members);
+        }
         S.documentError = data.error || null;
         S.renderErrorBanner();
       }
       if (!quiet) showNotice(L("检测结果已刷新", "Detection refreshed"));
-      else if (changed && S.currentTab === "members") showNotice(L("检测到工具或模型列表有变化，已自动刷新", "Detected changes in tools or models; refreshed automatically"));
-      // A quiet probe that found nothing new leaves the cards, and any input in them, alone.
+      else if (changed && S.currentTab === "apps") showNotice(L("检测到应用或模型列表有变化，已自动刷新", "Detected changes in apps or models; refreshed automatically"));
       if (!quiet || changed || reloaded || tiersChanged) S.renderCards();
       void loadCliUpdates();
     } catch (err) {
-      if (!quiet) showNotice(L(`刷新检测失败: ${err.message}`, `Refresh failed: ${err.message}`), true);
+      if (!quiet) showNotice(L(`刷新失败: ${err.message}`, `Refresh failed: ${err.message}`), true);
     } finally {
       S.probing = false;
       S.updateControls();
     }
   }
 
+  // Single "Refresh" button runs both host detection and CLI model detection together (Rule 7).
+  async function refreshAllApps() {
+    await Promise.allSettled([
+      AN.hosts?.refreshAll?.(),
+      refreshDetection(false),
+    ]);
+  }
+
   function probeWhenStale() {
     if (!cliBusy() && document.visibilityState === "visible" && Date.now() - S.probedAt > 30_000) refreshDetection(true);
   }
 
-  // Load initial members data
   async function loadMembers() {
-    if (S.currentTab === "members") showNotice(L("正在读取成员与模型配置…", "Loading employee and model settings…"));
+    if (S.currentTab === "apps") showNotice(L("正在读取应用与模型配置…", "Loading apps and model settings…"));
     try {
       await loadCliInstallCommands();
       const data = await apiGetMembers(false);
       S.detected = data.detected || {};
       S.currentDoc = data.document || { version: 1, clis: {}, modes: {} };
+      S.disabledMembers = data.disabled_members && typeof data.disabled_members === "object"
+        ? structuredClone(data.disabled_members)
+        : {};
       markSaved();
       S.documentError = data.error || null;
       takeReview(data);
@@ -684,7 +923,7 @@
 
       if (S.documentError) {
         showNotice(L(`配置文件损坏: ${S.documentError}。当前只读，禁止保存。`, `Configuration file corrupted: ${S.documentError}. Read-only; saving is disabled.`), true);
-      } else if (S.currentTab === "members") {
+      } else if (S.currentTab === "apps") {
         showNotice("");
       }
 
@@ -699,11 +938,8 @@
     }
   }
 
-  // Helpers for version check
-
   function slotEffortLine({ provider, scene, current, model, key, pick }) {
     const conf = S.currentDoc.modes?.[scene || "task"]?.[provider]?.overrides?.[model];
-    // A scene's own range, even an empty one, replaces the shared one.
     const range = (conf && Object.hasOwn(conf, "efforts") ? conf.efforts : S.currentDoc.clis?.[provider]?.models?.[model]?.efforts) || [];
     const levels = model ? effortLevels(provider, model).filter((l) => !range.length || range.includes(l)) : [];
     const cli = model ? cliEffort(provider, model) : null;
@@ -735,15 +971,16 @@
             }, "↺")
             : el("span", { className: "member-reset-slot" }));
     }
-
     return effortLine;
   }
 
   Object.assign(S, {
     slotRows, poolSummary, poolRows, poolConflicts, renderConcurrency, deepSeekRouteRows, renderCards, saveMembers,
-    renderErrorBanner, refreshDetection, probeWhenStale, loadMembers, refreshClaudeFlags, openClientEnvironment
+    renderErrorBanner, refreshDetection, refreshAllApps, probeWhenStale, loadMembers, refreshClaudeFlags,
+    openClientEnvironment, openApp, openAppByHost, appKeyOfHost, buildAppGroups,
   });
   S.share({
-    selectedMember: [() => selectedMember, (v) => { selectedMember = v; }],
+    selectedMember: [() => selectedMember, (v) => { selectedMember = v; userToggled = true; }],
+    advancedOpen: [() => advancedOpen],
   });
 }

@@ -2213,25 +2213,24 @@ test("employees render as a compact left CLI list, with Claude default status at
   `);
   await new Promise(setImmediate);
 
-  // Left list lists CLIs only, with no Add account button in the list pane; Claude shows sign-in status without email.
-  const listItems = app.run('collectByClass($("cli-cards").children, "member-list-item")');
+  // App rows list CLIs with no Add account button in the collapsed row; Claude shows sign-in status without email.
+  const listItems = app.run('collectByClass($("cli-cards").children, "app-row-pick")');
   assert.deepEqual(Array.from(listItems, (c) => c.dataset.memberKey), ["cli:codex", "cli:claude"]);
   for (const item of listItems) {
-    assert.equal(app.run(`((n) => JSON.stringify(n))`)(item).includes('"select"'), false, "left list rows have no selects");
+    assert.equal(app.run(`((n) => JSON.stringify(n))`)(item).includes('"select"'), false, "collapsed app rows have no selects");
     const buttons = app.run(`((node) => { const out = []; const walk = (n) => { if (!n || typeof n !== "object") return; if (n.tag === "button" || n.tagName === "button") out.push(n); for (const c of n.children || []) walk(c); }; for (const c of node.children || []) walk(c); return out.length; })`)(item);
-    assert.equal(buttons, 0, "left list rows have no nested buttons");
+    assert.equal(buttons, 0, "collapsed app row pick buttons have no nested buttons");
   }
-  assert.equal(app.run('findKey(collectByClass($("cli-cards").children, "members-list-pane"), "claude/accounts/add")'), null);
+  assert.equal(app.run('findKey(collectByClass($("cli-cards").children, "app-row"), "claude/accounts/add")'), null);
   const claudeListJson = JSON.stringify(listItems[1]);
   assert.match(claudeListJson, /已登录 · max/);
   assert.doesNotMatch(claudeListJson, /tim@example\.com|ti\*\*\*/);
 
-  // Default selection is the first row (codex); Remove sits in detail footer, not in header.
-  assert.equal(listItems[0].attrs["aria-pressed"], "true");
+  // Default expanded app is the first active row (codex); each executable row has a single switch.
+  assert.equal(listItems[0].attrs["aria-expanded"], "true");
   const codexDetail = app.run('collectByClass($("cli-cards").children, "detail-panel")[0]');
   assert.equal(codexDetail.dataset.provider, "codex");
-  assert.equal(app.run('findKey(collectByClass($("cli-cards").children, "detail-head"), "codex/membership")'), null);
-  assert.ok(app.run('findKey(collectByClass($("cli-cards").children, "detail-foot"), "codex/membership")'));
+  assert.ok(app.run('findKey($("cli-cards").children, "codex/membership")'));
   assert.equal(app.run('collectByClass(collectByClass($("cli-cards").children, "detail-panel")[0], "claude-accounts-row").length'), 0);
 
   // Selecting Claude Code shows default account status bar at top and Default row in Accounts list even with 0 named accounts.
@@ -2264,7 +2263,7 @@ test("employees render as a compact left CLI list, with Claude default status at
   `);
   await new Promise(setImmediate);
 
-  const leftAfter = app.run('collectByClass($("cli-cards").children, "member-list-item")');
+  const leftAfter = app.run('collectByClass($("cli-cards").children, "app-row-pick")');
   assert.deepEqual(Array.from(leftAfter, (c) => c.dataset.memberKey), ["cli:codex", "cli:claude"]);
 
   const detailRows = app.run('collectByClass($("cli-cards").children, "detail-rows")[0]');
@@ -3154,9 +3153,9 @@ test("phase 6 client environment helpers: direct jump selects clean-capable CLI,
     AN.settings.openClientEnvironment("codex");
   `);
   await new Promise(setImmediate);
-  assert.equal(app.run("selectedMember"), "cli:codex");
-  assert.equal(app.run("location.hash"), "members");
-  assert.deepEqual(Array.from(app.run("__order")).slice(0, 2), ["setTab:members", "render:members"]);
+  assert.equal(app.run("selectedMember"), "codex");
+  assert.equal(app.run("location.hash"), "apps");
+  assert.deepEqual(Array.from(app.run("__order")).slice(0, 2), ["setTab:apps", "render:apps"]);
 
   // If the target clean-capable CLI is not installed (falls into missing), pendingCleanFocus clears without leaking.
   app.run(`

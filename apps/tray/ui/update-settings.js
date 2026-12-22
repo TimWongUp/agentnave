@@ -260,22 +260,22 @@
       if (typeof serviceMsg.replaceChildren === "function" && typeof document.createElement === "function") {
         const link = document.createElement("a");
         link.className = "inline-link";
-        link.setAttribute("href", "#hosts");
-        link.textContent = L("boss 分区", "Boss section");
+        link.setAttribute("href", "#apps");
+        link.textContent = L("应用页", "Apps section");
         link.addEventListener("click", (e) => {
           if (typeof S.setTab === "function") {
             e.preventDefault();
-            if (typeof history?.replaceState === "function") history.replaceState(null, "", "#hosts");
-            S.setTab("hosts");
+            if (typeof history?.replaceState === "function") history.replaceState(null, "", "#apps");
+            S.setTab("apps");
           }
         });
         if (L("zh", "en") === "en") {
           serviceMsg.replaceChildren("Install the local service in the ", link, ".");
         } else {
-          serviceMsg.replaceChildren("请在 ", link, " 安装本机服务。");
+          serviceMsg.replaceChildren("请在", link, "安装本机服务。");
         }
       } else {
-        serviceMsg.textContent = L("请在 boss 分区安装本机服务。", "Install the local service in the Boss section.");
+        serviceMsg.textContent = L("请在应用页安装本机服务。", "Install the local service in the Apps section.");
       }
     } else {
       $("service-version").textContent = serviceInfo.version ? `v${serviceInfo.version}` : "—";

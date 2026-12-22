@@ -320,19 +320,20 @@
     }
     list.appendChild(el("div", { className: "s-row is-stack" },
       ...(hasNpm ? [el("p", { className: "s-muted" }, L("npm 命令需要先装 Node.js。", "Install Node.js before using npm commands."))] : []),
-      el("p", { className: "s-muted" }, L("装好后点「刷新模型列表」。", "After installing, click “Refresh models”."))));
+      el("p", { className: "s-muted" }, L("装好后点「刷新」。", "After installing, click “Refresh”."))));
     box.appendChild(list);
     return box;
   }
 
   Object.assign(S, {
     cliUpdating, cliUpdateErrors, cliBusy, loadCliInstallCommands, loadCliUpdates, renderCliUpdate, renderCliVersion,
-    cliListVersion, hasCliUpdate, isCliUpdating,
+    cliListVersion, hasCliUpdate, isCliUpdating, copyInstallCommand,
     renderCodexSource, renderCliInstallations, renderCliUpdateError, updatableClis, renderCliUpdateSummary,
     updateSingleCli, updateAllClis, renderMissingClis
   });
   S.share({
     cliUpdates: [() => cliUpdates, (v) => { cliUpdates = v; }],
+    cliInstallCommands: [() => cliInstallCommands, (v) => { cliInstallCommands = v; }],
     cliBatch: [() => cliBatch],
     cliSummary: [() => cliSummary, (v) => { cliSummary = v; }],
   });

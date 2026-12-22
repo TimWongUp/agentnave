@@ -132,7 +132,7 @@ test("opening the about page checks only once the chosen hours are stale", async
   }
 });
 
-test("about page sets #update-badge tooltip/aria-label and renders clickable #hosts link when local service is absent", async () => {
+test("about page sets #update-badge tooltip/aria-label and renders clickable #apps link when local service is absent", async () => {
   const nodes = new Map();
   let clickedTab = null;
   const makeNode = (tag = "div") => ({
@@ -168,10 +168,10 @@ test("about page sets #update-badge tooltip/aria-label and renders clickable #ho
   assert.equal(badge.attrs["aria-label"], "有新版本");
 
   const link = nodes.get("service-msg").children.find((c) => c && typeof c === "object" && c.tagName === "A");
-  assert.ok(link, "missing local service renders an anchor to #hosts");
-  assert.equal(link.attrs.href, "#hosts");
+  assert.ok(link, "missing local service renders an anchor to #apps");
+  assert.equal(link.attrs.href, "#apps");
   link.listeners.click({ preventDefault() {} });
-  assert.equal(clickedTab, "hosts");
+  assert.equal(clickedTab, "apps");
 
   status = { version: "2.0.0", update: { state: "none" }, service: { state: "done", version: "2.0.0" }, last_checked: new Date().toISOString(), check_answered: true };
   await S.loadStatus();

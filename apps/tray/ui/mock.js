@@ -103,11 +103,13 @@
     },
     error: null,
   };
+  const mockDisabledMembers = {};
   const mockMembersData = {
     accounts: mockAccountState(),
     provider_health: mockHealth,
     review: { version: 1, seats: {} },
     permissions: { version: 1, clis: { codex: "auto", claude: "full" } },
+    disabled_members: mockDisabledMembers,
     document: {
       version: 1,
       clis: {
@@ -237,8 +239,8 @@
     document: { version: 1, preset: "split", apps: { codex: "off" }, meeting: { count: 4, seats: [{ provider: "codex" }] } },
     error: null,
     bosses: [
-      { keys: ["claude", "grok"], labels: ["Claude Code", "Grok"], mark: "claude" },
-      { keys: ["codex"], labels: ["Codex"], mark: "codex" },
+      { keys: ["claude", "grok"], ids: ["claude", "grok"], labels: ["Claude Code", "Grok"], mark: "claude" },
+      { keys: ["codex"], ids: ["codex"], labels: ["Codex"], mark: "codex" },
     ],
     presets: {
       meeting: null,
@@ -1394,20 +1396,33 @@ All checks passed!
     workbuddy: { reason: "unverified", copies: [] },
     pi: { reason: "config", copies: [{ kind: "cli", pid: 43001, since: ago(50), cwd: "/Users/me/Code/scripts", terminal: "tmux" }] },
   };
-  const hostIds = reloadScene || mixedScene ? ["claude", "codex", "hermes", "workbuddy", "pi"] : ["codex", "pi", "workbuddy", "hermes"];
+  const hostIds = reloadScene || mixedScene
+    ? ["claude", "codex", "hermes", "workbuddy", "pi"]
+    : q.has("accounts")
+      ? ["codex", "codex@.codex-work", "claude", "claude-desktop", "claude@a1", "antigravity", "antigravity@t3-a1b2c3d4", "codebuddy", "workbuddy", "pi", "hermes"]
+      : ["codex", "claude", "pi", "workbuddy", "hermes"];
   const hostRows = hostIds.map((id, index) => {
+    const boss = id === "claude-desktop" ? "claude" : id.split("@")[0];
     const root = `/preview/${id}`;
-    const label = HOSTS[id] || ({ workbuddy: "WorkBuddy 桌面", hermes: "Hermes" })[id] || id;
-    const reload = id === "codex" ? "完整退出并重启 Codex 应用" : id === "workbuddy" ? "重启 WorkBuddy" : `重启 ${label}`;
-    const connected = reloadScene || (mixedScene ? ["claude", "codex", "hermes"].includes(id) : !freshHosts && index === 0);
+    const label = HOSTS[id] || ({
+      workbuddy: "WorkBuddy 桌面",
+      hermes: "Hermes",
+      "codex@.codex-work": "Codex CLI（.codex-work）",
+      "claude@a1": "Claude（工作）",
+      "antigravity@t3-a1b2c3d4": "Antigravity（T3 Code）",
+    })[id] || id;
+    const reload = boss === "codex" ? "完整退出并重启 Codex 应用" : id === "workbuddy" ? "重启 WorkBuddy" : `重启 ${label}`;
+    const connected = reloadScene
+      || (mixedScene ? ["claude", "codex", "hermes"].includes(id)
+        : !freshHosts && (index === 0 || id === "claude" || id === "claude@a1" || id === "antigravity" || id === "codebuddy"));
     const orphan = !reloadScene && !mixedScene && !freshHosts && id === "hermes";
-    return { id, label, installed: !orphan, detect_source: orphan ? "config" : "path",
+    return { id, label, mark: boss, installed: !orphan, detect_source: orphan ? "config" : id.startsWith("antigravity@t3-") ? "t3" : "path",
       status: orphan ? "orphaned" : connected ? "connected" : "available", entry: connected || orphan ? "agentnave" : null,
       command: connected || orphan ? "/preview/bin/agentnave-mcp" : null, command_state: connected ? "present" : null,
       config_path: `${root}/config.json`, root: { path: root, source: "default" }, has_host_env: connected, shadowed_by: null,
-      layers: [{ path: `${root}/config.json`, scope: "user", has_entry: connected || orphan }], tested: freshHosts,
-      first_seen: "2026-10-17T00:00:00Z", reload_hint: reload, attention: null, last_action: null, boss: id, default_host_cli: id === "antigravity" ? "launch" : "subagent",
-      reopen: REOPEN[id] || { cli: reload }, copy_actions: { claude: ["daemon"], codex: ["daemon"], hermes: ["gateway"] }[id] || [], cli_copy_stop: true, trust: id === "workbuddy" ? "WorkBuddy 会把改动后的条目停用，请到“自定义连接器 › MCP 服务管理”点“信任”" : "",
+      layers: [{ path: `${root}/config.json`, scope: "user", has_entry: connected || orphan }], tested: freshHosts ? id !== "pi" : id !== "pi",
+      first_seen: "2026-10-17T00:00:00Z", reload_hint: reload, attention: null, last_action: null, boss, default_host_cli: boss === "antigravity" ? "launch" : "subagent",
+      reopen: REOPEN[boss] || { cli: reload }, copy_actions: { claude: ["daemon"], codex: ["daemon"], hermes: ["gateway"] }[boss] || [], cli_copy_stop: true, trust: id === "workbuddy" ? "WorkBuddy 会把改动后的条目停用，请到“自定义连接器 › MCP 服务管理”点“信任”" : "",
       skill: { state: connected ? "app" : "missing", path: `${root}/skills/agentnave-manager`, version: connected ? mockVersion : null },
       skills: { "agentnave-review": { state: "missing", path: `${root}/skills/agentnave-review`, version: null, enabled: false } } };
   });
@@ -1848,7 +1863,23 @@ All checks passed!
     if (path === "/app/voice/player/command") { window.dispatchEvent(new CustomEvent("agentnave:voice-command", { detail: body })); return { ok: true, opening: false }; }
     if (path.split("?")[0] === "/settings/members") return p3Fetch(path);
     if (path === "/app/provider-health/clear") { const entry = mockHealth[body.provider]; if (entry) { if (body.model) delete entry.models?.[body.model]; else if (body.group) delete entry.groups?.[body.group]; else delete entry.default; } return { cleared: true }; }
-    if (path === "/app/members") { mockMembersData.document = structuredClone(body); return { saved: true }; }
+    if (path === "/app/members") {
+      const prev = mockMembersData.document || { modes: {} };
+      for (const provider of ["codex", "claude", "codebuddy", "grok", "antigravity", "pi", "deepseek", "zcode"]) {
+        const nowOn = Boolean(body?.modes?.task?.[provider] || body?.modes?.discussion?.[provider]);
+        if (nowOn) {
+          delete mockDisabledMembers[provider];
+        } else {
+          const stashed = {};
+          if (prev.modes?.task?.[provider]) stashed.task = structuredClone(prev.modes.task[provider]);
+          if (prev.modes?.discussion?.[provider]) stashed.discussion = structuredClone(prev.modes.discussion[provider]);
+          if (Object.keys(stashed).length) mockDisabledMembers[provider] = stashed;
+        }
+      }
+      mockMembersData.document = structuredClone(body);
+      mockMembersData.disabled_members = structuredClone(mockDisabledMembers);
+      return { saved: true };
+    }
     if (path === "/app/review") { mockMembersData.review = structuredClone(body); return { saved: true }; }
     if (path === "/app/review-slots") { mockReviewSlots.document = structuredClone(body); return { saved: true }; }
     if (path === "/app/permissions") { mockMembersData.permissions = structuredClone(body); return { saved: true }; }
@@ -1992,9 +2023,22 @@ All checks passed!
     if (path.endsWith("/root")) host.root = { path: body.path || `/preview/${host.id}`, source: body.path ? "user" : "default" };
     else if (path.endsWith("/remove")) { confirmedReloads.delete(host.id); host.status = "available"; host.entry = host.command = host.command_state = null; host.layers.forEach((l) => l.has_entry = false); }
     else { host.status = "connected"; host.entry = "agentnave"; host.command = "/preview/bin/agentnave-mcp"; host.has_host_env = true; host.command_state = "present"; host.layers.forEach((l) => l.has_entry = true); if (host.skill.state === "missing") host.skill = { ...host.skill, state: "app", version: status().version }; }
-    // Connecting a boss confirms its CLI as an employee.
-    if (freshHosts && host.status === "connected" && mockMembersData.detected[host.id]) {
-      for (const scene of ["task", "discussion"]) (mockMembersData.document.modes[scene] ||= {})[host.id] ||= { models: [], overrides: {} };
+    // Connecting a host confirms its CLI as executable (restoring stashed settings if any).
+    const hostProvider = host.boss === "workbuddy" ? "codebuddy" : (host.boss || host.id.split("@")[0]);
+    if (host.status === "connected" && mockMembersData.detected[hostProvider]) {
+      const modes = (mockMembersData.document.modes ||= { task: {}, discussion: {} });
+      const active = Boolean(modes.task?.[hostProvider] || modes.discussion?.[hostProvider]);
+      if (!active && mockDisabledMembers[hostProvider]) {
+        for (const scene of ["task", "discussion"]) {
+          if (mockDisabledMembers[hostProvider][scene]) {
+            (modes[scene] ||= {})[hostProvider] = structuredClone(mockDisabledMembers[hostProvider][scene]);
+          }
+        }
+        delete mockDisabledMembers[hostProvider];
+        mockMembersData.disabled_members = structuredClone(mockDisabledMembers);
+      } else {
+        for (const scene of ["task", "discussion"]) (modes[scene] ||= {})[hostProvider] ||= { models: [], overrides: {} };
+      }
     }
     host.attention = null;
     host.last_action = { ok: true, message: "预览操作完成", at: new Date().toISOString() };

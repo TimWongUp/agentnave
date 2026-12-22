@@ -260,14 +260,24 @@ test("settings.html scripts load in declared order and language switch respects 
   // Trigger an unsaved edit in Advanced (custom text edited).
   context.AN.settings.setTab("advanced");
   await new Promise(r => setImmediate(r));
-  // The boss list picks which host the detail pane shows.
+  // Each app expands in place and reveals "Tasks for its own CLI" inside its Advanced fold.
+  const walkAll = (node, match) => {
+    const out = [];
+    const visit = (n) => {
+      if (!n || typeof n !== "object") return;
+      if (match(n)) out.push(n);
+      for (const c of n.children || []) visit(c);
+    };
+    visit(node);
+    return out;
+  };
   const selectedHostCli = (hostId) => {
-    const [listPane, detailPane] = getEl("host-cards").children[0].children;
-    const item = listPane.children[0].children.find(c => c.getAttribute("data-host") === hostId);
-    if (item.getAttribute("aria-pressed") !== "true") item.listeners.click[0]();
-    const panel = getEl("host-cards").children[0].children[1].children[0];
-    assert.equal(panel.getAttribute("data-host"), hostId);
-    const row = panel.children[1].children.find(c => c.className?.includes("hc-hostcli"));
+    const findPick = () => walkAll(getEl("cli-cards"), c => c.dataset?.focusKey === `select/cli:${hostId}`)[0];
+    const pick = findPick();
+    if (pick.getAttribute("aria-expanded") !== "true") pick.listeners.click[0]();
+    const advBtn = walkAll(getEl("cli-cards"), c => c.dataset?.focusKey === `${hostId}/adv`)[0];
+    if (advBtn.getAttribute("aria-expanded") !== "true") advBtn.listeners.click[0]();
+    const row = walkAll(getEl("cli-cards"), c => c.className?.includes("hc-hostcli") && c.getAttribute("data-host") === hostId)[0];
     const select = row.children[1].children[0];
     return select.options.find(o => o.getAttribute("selected") !== null)?.getAttribute("value");
   };

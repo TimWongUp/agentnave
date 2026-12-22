@@ -96,7 +96,8 @@
     modes: {},
   };
   let detected = {};
-  let currentTab = "members"; // "general" | "hosts" | "members" | "bots" | "decision" | "memory" | "orchestration" | "avatars" | "voice" | "storage" | "advanced" | "about"
+  let currentTab = "apps"; // "apps" | "general" | "bots" | "decision" | "memory" | "orchestration" | "avatars" | "voice" | "storage" | "advanced" | "about"
+  let disabledMembers = {}; // Stashed per-provider scene configs from members-disabled.json.
   let dirty = false;
   let savedSnapshot = ""; // The document as last loaded or saved; dirty compares against it.
   let savedVersion = 0;
@@ -188,6 +189,7 @@
         const data = await res.json();
         if (!res.ok || data.error) throw new Error(data.error || res.status);
         await apiGetMembers();
+        S.renderCards?.();
       } catch (error) { showNotice(L(`解除失败：${error.message}`, `Could not clear cooldown: ${error.message}`), true); }
     };
     box.replaceChildren(...active.map((row) => el("div", { className: "s-row is-lead" },
@@ -443,6 +445,9 @@
       if (busy || savedSnapshot !== snapshot) return retryHosts();
       if (!dirty && docVersion === before) {
         currentDoc = data.document || { version: 1, clis: {}, modes: {} };
+        if (data.disabled_members && typeof data.disabled_members === "object") {
+          disabledMembers = structuredClone(data.disabled_members);
+        }
         documentError = data.error || null;
         documentLoadFailed = false;
         membersHostsKey = key;
@@ -609,10 +614,6 @@
   // Why the employees cannot be saved as they stand, or null.
   function memberValidationError() {
     if (documentError) return documentError;
-    const emptyRestricted = emptyScene();
-    if (emptyRestricted) {
-      return L(`${SCENES[emptyRestricted] || emptyRestricted}至少要用一个员工`, `${SCENES[emptyRestricted] || emptyRestricted} must enable at least one employee`);
-    }
     const errors = S.memberSaveErrors?.() || configurationErrors();
     return errors.length ? errors[0].message : null;
   }
@@ -622,21 +623,24 @@
     S.renderLeaveConfirm();
     S.renderAdvancedBar();
 
-    const emptyRestricted = emptyScene();
     const errors = S.memberSaveErrors?.() || configurationErrors();
 
     const maxRunning = $("max-running");
     if (maxRunning) maxRunning.disabled = busy;
-    const refreshBtn = $("refresh-detection");
-    if (refreshBtn) {
-      refreshBtn.disabled = busy || probing || S.cliBusy();
-      refreshBtn.textContent = probing ? L("正在检测…", "Detecting…") : L("刷新模型列表", "Refresh models");
+    if (typeof document.querySelectorAll === "function") {
+      for (const sw of document.querySelectorAll(".app-exec-switch")) {
+        sw.disabled = busy || Boolean(documentError);
+      }
+    }
+    const hostsRefreshing = Boolean(AN.hosts?.isRefreshing?.());
+    const refreshing = probing || hostsRefreshing;
+    for (const refreshBtn of [$("refresh-apps"), $("refresh-detection")].filter(Boolean)) {
+      refreshBtn.disabled = busy || refreshing || S.cliBusy() || Boolean(AN.hosts?.isBatch?.());
+      refreshBtn.textContent = refreshing ? L("刷新中…", "Refreshing…") : L("刷新", "Refresh");
+      refreshBtn.classList?.toggle?.("pending", refreshing);
     }
 
-    if (emptyRestricted) {
-      validationNoticeShown = true;
-      showNotice(L(`${SCENES[emptyRestricted] || emptyRestricted}至少要用一个员工`, `${SCENES[emptyRestricted] || emptyRestricted} must enable at least one employee`), true);
-    } else if (errors.length && dirty) {
+    if (errors.length && dirty) {
       validationNoticeShown = true;
       showNotice(errors[0].message, true);
     } else if (validationNoticeShown) {
@@ -645,9 +649,9 @@
     }
 
     // Readonly state if document error
-    const paneMembers = $("pane-members");
-    if (paneMembers) {
-      paneMembers.classList.toggle("pane-readonly", Boolean(documentError));
+    const paneApps = $("pane-apps") || $("pane-members");
+    if (paneApps) {
+      paneApps.classList.toggle("pane-readonly", Boolean(documentError));
     }
   }
 
@@ -763,19 +767,23 @@
   // Switch tabs
   function setTab(tab) {
     if (tab === "updates") tab = "about"; // Preserve old update links.
+    if (tab === "hosts" || tab === "members") tab = "apps"; // Preserve old hosts/members links.
     const changed = currentTab !== tab;
     // Status lines belong to the tab that produced them.
     if (changed) {
       showNotice("");
       window.scrollTo(0, 0); // A section opens at its top, not where the last one was left.
     }
-    const hadTab = Boolean(currentTab);
     currentTab = tab;
     window.AgentNavePaneLoader?.show(tab);
-    for (const id of ["general", "hosts", "members", "bots", "decision", "memory", "orchestration", "avatars", "voice", "storage", "advanced", "about"]) {
-      if (tab === id) $("nav-" + id).setAttribute("aria-current", "page");
-      else $("nav-" + id).removeAttribute("aria-current");
-      $("pane-" + id).hidden = tab !== id;
+    for (const id of ["apps", "general", "bots", "decision", "memory", "orchestration", "avatars", "voice", "storage", "advanced", "about"]) {
+      const nav = $("nav-" + id);
+      if (nav) {
+        if (tab === id) nav.setAttribute("aria-current", "page");
+        else nav.removeAttribute("aria-current");
+      }
+      const pane = $("pane-" + id);
+      if (pane) pane.hidden = tab !== id;
     }
     if (tab === "general") {
       window.AgentNaveLanguageSettings?.load();
@@ -793,7 +801,7 @@
     }
     if (tab === "bots") window.AgentNaveBotsSettings?.load();
     if (tab === "about") S.loadStatus().then(S.checkIfStale);
-    if (tab === "members") {
+    if (tab === "apps") {
       S.loadOrchestration();
       loadLimit();
     }
@@ -830,6 +838,7 @@
   });
   S.share({
     currentDoc: [() => currentDoc, (v) => { currentDoc = v; }],
+    disabledMembers: [() => disabledMembers, (v) => { disabledMembers = v && typeof v === "object" ? v : {}; }],
     docVersion: [() => docVersion],
     detected: [() => detected, (v) => { detected = v; }],
     currentTab: [() => currentTab],
