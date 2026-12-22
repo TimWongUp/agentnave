@@ -40,7 +40,7 @@ ADR-0160 落地了非 T3 宿主的按任务三层蜂群核心，但存在三处�
 
 ### 4. 路由 Skill 渐进披露与独立门控 Skill
 
-- **`agentnave-manager/SKILL.md`**：收敛为复杂编排路由入口（≤ 6 KiB，架构测试强制），保留适用场景、公共不变量、简明执行骨架、按需参考路由表及独立 Skill 指针与禁令；将 T3、蜂群协作与专业员工细则分别抽入 `references/t3.md`、`references/collab.md` 与 `references/bots.md`；`references/dispatch.md` 继续覆盖 `start_agent` 全部顶层参数。
+- **`agentnave-manager/SKILL.md`**：收敛为复杂编排路由入口（不设字节上限，保持精简即可；2026-12-22 取消原 6 KiB 硬上限），保留适用场景、公共不变量、简明执行骨架、按需参考路由表及独立 Skill 指针与禁令；将 T3、蜂群协作与专业员工细则分别抽入 `references/t3.md`、`references/collab.md` 与 `references/bots.md`；`references/dispatch.md` 继续覆盖 `start_agent` 全部顶层参数。
 - **独立门控 Skill 不物理合并**：`agentnave-review`（安装开关、独立评审槽位与反自审红线）、`agentnave-handover`（跨工作区交接与离线会话读取）、`agentnave-score`（批量打分与决策模型就绪门控）继续保持独立触发；路由只给指针，绝不内联替代流程，评审未安装时必须报告缺口。
 - **`agentnave-meeting/SKILL.md` 负向净化**：仅同步真正共用的会议与通用边界片段，明确禁止出现 `sub_boss`、`start_bot` 与私聊 `title` 说明，并由架构测试校验全部 Skill 相对链接有效。
 - **全局规则块同步瘦身（`src/agentnave/orchestration_rules.json`）**：随着路由 Skill 成形，规则块只保留不加载任何 Skill 也必须成立的硬约束（主会话授权、不扩权、不静默换模型、并行写入与开会开关、评审反自审、专业员工始终是叶子、Boss 终态验收与 T3 首步入口），并补齐指向 `agentnave-manager` / `agentnave-handover` / `agentnave-score` 的轻量路由指针；原「谁来做」展开例举、「一次派发」拆分与收法、简报细分写法、开会参数细则和 T3 远端候选顺序整体下沉到路由 Skill 对应参考文档，托盘 `RULE_BLOCK_BYTE_LIMIT` 由 4,200 B 收紧至 3,600 B，并通过 `roles::migrate_legacy` 保持自定义规则的幂等平滑升级。
