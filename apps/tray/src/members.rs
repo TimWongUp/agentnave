@@ -479,20 +479,234 @@ where
     save_locked_with(root, document, write_members, write_disabled)
 }
 
-fn save_with_disabled(root: &Path, document: &Value) -> Result<Map<String, Value>, String> {
+fn normalize_scene_entry(entry: Option<&Value>) -> Option<Value> {
+    let entry = entry?;
+    let mut obj = entry.as_object()?.clone();
+    if !obj.contains_key("overrides") {
+        obj.insert("overrides".into(), json!({}));
+    }
+    Some(Value::Object(obj))
+}
+
+fn enabled_in_base(base: &Value, provider: &str) -> bool {
+    enabled(base, provider)
+        || MODES
+            .iter()
+            .any(|mode| base["defaults"][mode].get(provider).is_some())
+}
+
+fn base_scene_entry(
+    base: &Value,
+    mode: &str,
+    provider: &str,
+    current: &Value,
+    doc_entry: Option<&Value>,
+) -> Option<Value> {
+    if let Some(selection) = base["modes"].get(mode).and_then(Value::as_object) {
+        return normalize_scene_entry(selection.get(provider));
+    }
+    // Older open-scene base (modes[mode] omitted): treat defaults[mode][provider] or plain
+    // confirmScenes normalization as unchanged rather than a user edit.
+    if let Some(model) = base["defaults"][mode].get(provider).and_then(Value::as_str) {
+        return Some(json!({"models": [], "default": model, "overrides": {}}));
+    }
+    let normalized_doc = normalize_scene_entry(doc_entry)?;
+    if normalized_doc == json!({"models": [], "overrides": {}})
+        && current["modes"][mode].get(provider).is_some()
+    {
+        return Some(normalized_doc);
+    }
+    None
+}
+
+/// Three-way merge of `members.json` under `MEMBERS_LOCK`:
+/// - `modes` merges by `(mode, provider)`;
+/// - `clis` merges by `provider`, then by top-level field (`allowed_models`, `executable_source`)
+///   and per-model entry in `models`;
+/// - unchanged items (`document == base`) keep `current`; changed items take `document`.
+/// - Special case: a provider enabled in `base` whose scene was edited in `document` while
+///   `current` already disabled it is refused with a clear error rather than silently re-enabled.
+fn merge_members(base: &Value, document: &Value, current: Option<&Value>) -> Result<Value, String> {
+    let Some(current) = current else {
+        let mut out = document.clone();
+        if let Some(obj) = out.as_object_mut() {
+            obj.remove("defaults");
+        }
+        validate(&out)?;
+        return Ok(out);
+    };
+
+    // Guard: never silently re-enable a provider that was enabled in base, edited in document,
+    // and already disabled on disk.
+    for provider in PROVIDERS {
+        if enabled_in_base(base, provider)
+            && !enabled(current, provider)
+            && enabled(document, provider)
+        {
+            let scene_edited = MODES.iter().any(|mode| {
+                let doc_entry = document["modes"].get(*mode).and_then(|m| m.get(provider));
+                let b = base_scene_entry(base, mode, provider, current, doc_entry);
+                normalize_scene_entry(doc_entry) != b
+            });
+            if scene_edited {
+                return Err(format!(
+                    "{provider} 已在其他位置关闭，未保存本次场景修改；请先重新开启后再修改"
+                ));
+            }
+        }
+    }
+
+    let mut merged = current.clone();
+    if let Some(obj) = merged.as_object_mut() {
+        obj.remove("defaults");
+    }
+
+    // Merge `clis` per provider -> per field & per model entry.
+    let empty_map = Map::new();
+    let base_clis = base["clis"].as_object().unwrap_or(&empty_map);
+    let doc_clis = document["clis"].as_object().unwrap_or(&empty_map);
+    let cur_clis = current["clis"].as_object().unwrap_or(&empty_map);
+    let mut merged_clis = cur_clis.clone();
+    for provider in PROVIDERS {
+        let b_cli = base_clis.get(provider);
+        let d_cli = doc_clis.get(provider);
+        if d_cli == b_cli {
+            continue;
+        }
+        let b_obj = b_cli.and_then(Value::as_object).unwrap_or(&empty_map);
+        let d_obj = d_cli.and_then(Value::as_object).unwrap_or(&empty_map);
+        let c_obj = cur_clis
+            .get(provider)
+            .and_then(Value::as_object)
+            .unwrap_or(&empty_map);
+        let mut next_cli = c_obj.clone();
+        for field in ["allowed_models", "executable_source"] {
+            if d_obj.get(field) != b_obj.get(field) {
+                match d_obj.get(field) {
+                    Some(v) => {
+                        next_cli.insert(field.into(), v.clone());
+                    }
+                    None => {
+                        next_cli.remove(field);
+                    }
+                }
+            }
+        }
+        let b_models = b_obj
+            .get("models")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty_map);
+        let d_models = d_obj
+            .get("models")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty_map);
+        let c_models = c_obj
+            .get("models")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty_map);
+        let mut next_models = c_models.clone();
+        let mut model_keys: Vec<&String> = b_models
+            .keys()
+            .chain(d_models.keys())
+            .chain(c_models.keys())
+            .collect();
+        model_keys.sort();
+        model_keys.dedup();
+        for model in model_keys {
+            if d_models.get(model) != b_models.get(model) {
+                match d_models.get(model) {
+                    Some(v) => {
+                        next_models.insert(model.clone(), v.clone());
+                    }
+                    None => {
+                        next_models.remove(model);
+                    }
+                }
+            }
+        }
+        if d_cli.is_none()
+            && next_models.is_empty()
+            && !next_cli.contains_key("allowed_models")
+            && !next_cli.contains_key("executable_source")
+        {
+            merged_clis.remove(provider);
+        } else {
+            next_cli.insert("models".into(), Value::Object(next_models));
+            merged_clis.insert(provider.into(), Value::Object(next_cli));
+        }
+    }
+    merged["clis"] = Value::Object(merged_clis);
+
+    // Merge `modes` by (mode, provider).
+    let mut merged_modes = merged["modes"].as_object().cloned().unwrap_or_default();
+    for mode in MODES {
+        if !current["modes"]
+            .as_object()
+            .is_some_and(|m| m.contains_key(mode))
+        {
+            if let Some(doc_mode) = document["modes"].get(mode) {
+                merged_modes.insert(mode.into(), doc_mode.clone());
+            }
+            continue;
+        }
+        let mut next_mode = merged_modes
+            .get(mode)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        for provider in PROVIDERS {
+            let doc_entry = document["modes"].get(mode).and_then(|m| m.get(provider));
+            let b_entry = base_scene_entry(base, mode, provider, current, doc_entry);
+            let d_entry = normalize_scene_entry(doc_entry);
+            if d_entry == b_entry {
+                continue;
+            }
+            match doc_entry {
+                Some(v) => {
+                    next_mode.insert(provider.into(), v.clone());
+                }
+                None => {
+                    next_mode.remove(provider);
+                }
+            }
+        }
+        merged_modes.insert(mode.into(), Value::Object(next_mode));
+    }
+    merged["modes"] = Value::Object(merged_modes);
+
+    validate(&merged)?;
+    Ok(merged)
+}
+
+fn save_merged_with_disabled(
+    root: &Path,
+    base: &Value,
+    document: &Value,
+) -> Result<(Value, Map<String, Value>), String> {
+    validate(base)?;
+    validate(document)?;
+    let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let current = read(root)?;
+    let merged = merge_members(base, document, current.as_ref())?;
+    save_locked_with(
+        root,
+        &merged,
+        |root, doc| write_atomic(root, FILE, doc),
+        save_disabled,
+    )?;
+    let disabled = filtered_disabled(root, &merged);
+    Ok((merged, disabled))
+}
+
+#[cfg(test)]
+pub fn save(root: &Path, document: &Value) -> Result<(), String> {
     let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     save_locked_with(
         root,
         document,
         |root, doc| write_atomic(root, FILE, doc),
         save_disabled,
-    )?;
-    Ok(filtered_disabled(root, document))
-}
-
-#[cfg(test)]
-pub fn save(root: &Path, document: &Value) -> Result<(), String> {
-    save_with_disabled(root, document).map(drop)
+    )
 }
 
 /// Atomically toggles one provider's "Can run tasks" switch on disk, stashing or restoring its
@@ -1478,16 +1692,27 @@ pub(crate) fn request(
     }
     if path == "/app/members" {
         return post(method, action, body, |payload| {
-            if let Err(error) = crate::members::validate(&payload) {
+            let fields = match object(&payload, "请求体")
+                .and_then(|fields| only(fields, &["base", "document"], "请求体").map(|()| fields))
+            {
+                Ok(fields) => fields,
+                Err(error) => return crate::response::Response::error(400, &error),
+            };
+            let (Some(base), Some(document)) = (fields.get("base"), fields.get("document")) else {
+                return crate::response::Response::error(400, "请求体必须含 base 与 document");
+            };
+            if let Err(error) =
+                crate::members::validate(base).and_then(|()| crate::members::validate(document))
+            {
                 return crate::response::Response::error(400, &error);
             }
-            match save_with_disabled(root, &payload) {
-                Ok(disabled_members) => crate::response::Response::json(&json!({
+            match save_merged_with_disabled(root, base, document) {
+                Ok((merged, disabled_members)) => crate::response::Response::json(&json!({
                     "saved": true,
-                    "document": payload,
+                    "document": merged,
                     "disabled_members": Value::Object(disabled_members),
                 })),
-                Err(error) => crate::response::Response::error(500, &error),
+                Err(error) => crate::response::Response::error(409, &error),
             }
         });
     }

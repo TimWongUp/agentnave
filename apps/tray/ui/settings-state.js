@@ -262,6 +262,7 @@
   }
 
   async function setPermissionTier(provider, tier) {
+    if (S.isProviderToggling?.(provider)) return;
     if (permissionsError) return showNotice(L(`${permissionsError}；请先修复或删除这个文件`, `${permissionsError}; fix or delete this file first`), true);
     if (busy) return showNotice(L("正在保存，请稍后再选", "Saving in progress; please try again shortly"), true);
     const clis = { ...(permissionTiers || {}), [provider]: tier };
@@ -309,19 +310,24 @@
         ))));
   }
 
-  async function apiPostMembers(doc) {
-    S.confirmScenes(doc);
+  async function apiPostMembers(doc, baseDoc) {
+    const document = S.confirmScenes(structuredClone(doc));
+    const base = baseDoc
+      ? S.confirmScenes(structuredClone(baseDoc))
+      : S.confirmScenes(JSON.parse(savedSnapshot || JSON.stringify({ version: 1, clis: {}, modes: { task: {}, discussion: {} } })));
     const res = await fetch("/app/members", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-AgentNave-Action": "1",
       },
-      body: JSON.stringify(doc),
+      body: JSON.stringify({ base, document }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.error) {
-      throw new Error(data.error || L(`保存失败（服务返回 ${res.status}），请稍后重试`, `Save failed (server returned ${res.status}); please try again`));
+      const err = new Error(data.error || L(`保存失败（服务返回 ${res.status}），请稍后重试`, `Save failed (server returned ${res.status}); please try again`));
+      err.status = res.status;
+      throw err;
     }
     return data;
   }
@@ -423,7 +429,6 @@
     savedSnapshot = snapshot;
     savedVersion = version;
     S.refreshDirty();
-    if (!dirty && !busy) Promise.resolve().then(() => AN.hosts?.flushPendingReload?.());
   }
 
   function discardMembersDraft() {
@@ -433,7 +438,78 @@
     validationNoticeShown = false;
     S.refreshDirty();
     S.renderCards?.();
-    if (!dirty && !busy) Promise.resolve().then(() => AN.hosts?.flushPendingReload?.());
+  }
+
+  // Three-way rebase mirroring Rust merge_members: unchanged fields relative to `base` adopt
+  // `server`, while local unsaved edits (`local !== base`) are replayed onto `server`.
+  function rebaseMembers(base, local, server) {
+    const out = structuredClone(server || { version: 1, clis: {}, modes: { task: {}, discussion: {} } });
+    out.clis ||= {};
+    out.modes ||= {};
+    for (const provider of PROVIDERS) {
+      const bCli = base?.clis?.[provider] ?? null;
+      const lCli = local?.clis?.[provider] ?? null;
+      if (!sameJson(lCli, bCli)) {
+        const sCli = structuredClone(out.clis[provider] || { models: {} });
+        sCli.models ||= {};
+        for (const field of ["allowed_models", "executable_source"]) {
+          const bVal = bCli && Object.hasOwn(bCli, field) ? bCli[field] : undefined;
+          const lVal = lCli && Object.hasOwn(lCli, field) ? lCli[field] : undefined;
+          if (!sameJson(lVal ?? null, bVal ?? null) || (lVal === undefined) !== (bVal === undefined)) {
+            if (lVal === undefined) delete sCli[field];
+            else sCli[field] = structuredClone(lVal);
+          }
+        }
+        const bModels = bCli?.models || {};
+        const lModels = lCli?.models || {};
+        const keys = new Set([...Object.keys(bModels), ...Object.keys(lModels), ...Object.keys(sCli.models)]);
+        for (const model of keys) {
+          const bM = Object.hasOwn(bModels, model) ? bModels[model] : undefined;
+          const lM = Object.hasOwn(lModels, model) ? lModels[model] : undefined;
+          if (!sameJson(lM ?? null, bM ?? null) || (lM === undefined) !== (bM === undefined)) {
+            if (lM === undefined) delete sCli.models[model];
+            else sCli.models[model] = structuredClone(lM);
+          }
+        }
+        if (!lCli && !Object.keys(sCli.models).length && !Object.hasOwn(sCli, "allowed_models") && !Object.hasOwn(sCli, "executable_source")) {
+          delete out.clis[provider];
+        } else {
+          out.clis[provider] = sCli;
+        }
+      }
+      for (const scene of SCENE_IDS) {
+        if (!Object.hasOwn(out.modes, scene)) continue;
+        const bScene = base?.modes?.[scene]?.[provider] ?? null;
+        const lScene = local?.modes?.[scene]?.[provider] ?? null;
+        if (!sameJson(lScene, bScene)) {
+          if (lScene) out.modes[scene][provider] = structuredClone(lScene);
+          else delete out.modes[scene][provider];
+        }
+      }
+    }
+    return out;
+  }
+
+  // Single entry point for applying any authoritative server document (save, toggle, syncHosts,
+  // listPickModel, refresh): savedSnapshot becomes serverDoc; if there were no unsaved edits,
+  // currentDoc adopts serverDoc directly, otherwise local edits are rebased onto serverDoc.
+  function applyServerMembers(serverDoc, serverDisabled, { baseDoc = null, docVersionAtStart = null } = {}) {
+    const nextServer = structuredClone(serverDoc || { version: 1, clis: {}, modes: {} });
+    if (serverDisabled && typeof serverDisabled === "object") {
+      disabledMembers = structuredClone(serverDisabled);
+    }
+    const hadDraft = dirty || (docVersionAtStart != null && docVersion !== docVersionAtStart);
+    if (!hadDraft) {
+      currentDoc = structuredClone(nextServer);
+      markSaved(JSON.stringify(nextServer));
+      return;
+    }
+    const prevBase = baseDoc
+      ? S.confirmScenes(structuredClone(baseDoc))
+      : S.confirmScenes(JSON.parse(savedSnapshot || JSON.stringify(nextServer)));
+    currentDoc = rebaseMembers(prevBase, S.confirmScenes(structuredClone(currentDoc)), S.confirmScenes(structuredClone(nextServer)));
+    savedSnapshot = JSON.stringify(nextServer);
+    S.refreshDirty();
   }
 
   // Key order carries no meaning: turning a CLI off and on again moves it to the end of its scene.
@@ -492,55 +568,19 @@
           retryHosts();
           return;
         }
+        const serverDoc = data.document || { version: 1, clis: {}, modes: {} };
+        const prevDocStr = JSON.stringify(currentDoc);
+        const prevDisabledStr = JSON.stringify(disabledMembers);
+        applyServerMembers(serverDoc, data.disabled_members, { docVersionAtStart: before });
         if (!dirty && docVersion === before) {
-          currentDoc = data.document || { version: 1, clis: {}, modes: {} };
-          if (data.disabled_members && typeof data.disabled_members === "object") {
-            disabledMembers = structuredClone(data.disabled_members);
-          }
           documentError = data.error || null;
           documentLoadFailed = false;
-          membersHostsKey = key;
-          markSaved();
           S.renderErrorBanner();
-          S.renderCards();
-          return;
-        }
-        // Expand open scenes the way edited() expanded the editor, so a CLI the user just turned off
-        // still counts as saved and is not merged back.
-        const saved = S.confirmScenes(JSON.parse(savedSnapshot));
-        let added = false;
-        for (const scene of SCENE_IDS) {
-          for (const [provider, conf] of Object.entries(data.document?.modes?.[scene] || {})) {
-            if (saved.modes?.[scene]?.[provider]) continue;
-            ((saved.modes ||= {})[scene] ||= {})[provider] = structuredClone(conf);
-            S.restrict(scene)[provider] ||= structuredClone(conf);
-            added = true;
-          }
-        }
-        for (const [provider, cli] of Object.entries(data.document?.clis || {})) {
-          for (const [m, cfg] of Object.entries(cli?.models || {})) {
-            if (Object.hasOwn(saved.clis?.[provider]?.models || {}, m)) continue;
-            ((saved.clis ||= {})[provider] ||= { models: {} }).models ||= {};
-            saved.clis[provider].models[m] = structuredClone(cfg);
-            ((currentDoc.clis ||= {})[provider] ||= { models: {} }).models ||= {};
-            if (!Object.hasOwn(currentDoc.clis[provider].models, m)) {
-              currentDoc.clis[provider].models[m] = structuredClone(cfg);
-            }
-            added = true;
-          }
-        }
-        let disabledChanged = false;
-        if (data.disabled_members && typeof data.disabled_members === "object") {
-          const nextDisabled = structuredClone(data.disabled_members);
-          disabledChanged = !sameJson(disabledMembers, nextDisabled);
-          disabledMembers = nextDisabled;
         }
         membersHostsKey = key;
-        if (added) {
-          savedSnapshot = JSON.stringify(saved);
-          S.refreshDirty();
+        if (JSON.stringify(currentDoc) !== prevDocStr || JSON.stringify(disabledMembers) !== prevDisabledStr || (!dirty && docVersion === before)) {
+          S.renderCards();
         }
-        if (added || disabledChanged) S.renderCards();
       } catch {
         retryHosts();
       } finally {
@@ -698,7 +738,8 @@
     if (maxRunning) maxRunning.disabled = busy;
     if (typeof document.querySelectorAll === "function") {
       for (const sw of document.querySelectorAll(".app-exec-switch")) {
-        sw.disabled = busy || Boolean(documentError) || !savedSnapshot;
+        const provider = sw.dataset?.provider || sw.dataset?.focusKey?.split("/")?.[0];
+        sw.disabled = busy || Boolean(S.isProviderToggling?.(provider)) || Boolean(documentError) || !savedSnapshot;
       }
     }
     const hostsRefreshing = Boolean(AN.hosts?.isRefreshing?.());
@@ -902,7 +943,7 @@
     $, L, el, textNode, settingTip, PROVIDERS, PROVIDER_NAMES, apiGetMembers,
     apiGetReviewSlots, apiPostReviewSlots, takeReview, renderPermission, apiPostMembers, apiPostMemberToggle, apiGetStatus, apiCheckUpdate, SCENES,
     bossMode, withModes, apiPostOrchestration, memberValidationError,
-    showNotice, enqueueMemberOp, isMemberOpBusy, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
+    showNotice, enqueueMemberOp, isMemberOpBusy, rebaseMembers, applyServerMembers, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
     updateControls, countPermissionOptions, grantsPermission, limitChanged, loadLimit, saveLimit, saveLimitImmediate, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF
   });
   S.share({

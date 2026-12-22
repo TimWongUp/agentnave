@@ -1898,21 +1898,81 @@ All checks passed!
       return { saved: true, document: structuredClone(doc), disabled_members: structuredClone(mockDisabledMembers) };
     }
     if (path === "/app/members") {
-      const prev = mockMembersData.document || { modes: {} };
-      for (const provider of ["codex", "claude", "codebuddy", "grok", "antigravity", "pi", "deepseek", "zcode"]) {
-        const nowOn = Boolean(body?.modes?.task?.[provider] || body?.modes?.discussion?.[provider]);
+      const base = body?.base;
+      const doc = body?.document;
+      if (!base || !doc) throw new Error("请求体必须含 base 与 document");
+      const cur = structuredClone(mockMembersData.document || { version: 1, clis: {}, modes: { task: {}, discussion: {} } });
+      cur.clis ||= {};
+      cur.modes ||= {};
+      const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+      const normScene = (s) => (s ? { overrides: {}, ...s } : null);
+      const providers = ["codex", "claude", "codebuddy", "grok", "antigravity", "pi", "deepseek", "zcode"];
+      for (const p of providers) {
+        const baseOn = Boolean(base.modes?.task?.[p] || base.modes?.discussion?.[p]);
+        const curOn = Boolean(cur.modes?.task?.[p] || cur.modes?.discussion?.[p]);
+        const docOn = Boolean(doc.modes?.task?.[p] || doc.modes?.discussion?.[p]);
+        if (baseOn && !curOn && docOn) {
+          const edited = ["task", "discussion"].some((s) => !same(normScene(doc.modes?.[s]?.[p]), normScene(base.modes?.[s]?.[p])));
+          if (edited) throw new Error(`${p} 已在其他位置关闭，未保存本次场景修改；请先重新开启后再修改`);
+        }
+      }
+      const merged = structuredClone(cur);
+      delete merged.defaults;
+      for (const p of providers) {
+        const bCli = base.clis?.[p] ?? null;
+        const dCli = doc.clis?.[p] ?? null;
+        if (!same(dCli, bCli)) {
+          const nextCli = structuredClone(merged.clis[p] || { models: {} });
+          nextCli.models ||= {};
+          for (const field of ["allowed_models", "executable_source"]) {
+            if (!same(dCli?.[field], bCli?.[field]) || (dCli && Object.hasOwn(dCli, field)) !== (bCli && Object.hasOwn(bCli, field))) {
+              if (dCli && Object.hasOwn(dCli, field)) nextCli[field] = structuredClone(dCli[field]);
+              else delete nextCli[field];
+            }
+          }
+          const keys = new Set([...Object.keys(bCli?.models || {}), ...Object.keys(dCli?.models || {}), ...Object.keys(nextCli.models)]);
+          for (const m of keys) {
+            const bm = bCli?.models && Object.hasOwn(bCli.models, m) ? bCli.models[m] : undefined;
+            const dm = dCli?.models && Object.hasOwn(dCli.models, m) ? dCli.models[m] : undefined;
+            if (!same(dm, bm) || (dm === undefined) !== (bm === undefined)) {
+              if (dm === undefined) delete nextCli.models[m];
+              else nextCli.models[m] = structuredClone(dm);
+            }
+          }
+          if (!dCli && !Object.keys(nextCli.models).length && !Object.hasOwn(nextCli, "allowed_models") && !Object.hasOwn(nextCli, "executable_source")) {
+            delete merged.clis[p];
+          } else {
+            merged.clis[p] = nextCli;
+          }
+        }
+        for (const s of ["task", "discussion"]) {
+          if (!Object.hasOwn(cur.modes, s)) {
+            merged.modes[s] = structuredClone(doc.modes?.[s] || {});
+            continue;
+          }
+          merged.modes[s] ||= {};
+          const bs = normScene(base.modes?.[s]?.[p]);
+          const ds = normScene(doc.modes?.[s]?.[p]);
+          if (!same(ds, bs)) {
+            if (doc.modes?.[s]?.[p]) merged.modes[s][p] = structuredClone(doc.modes[s][p]);
+            else delete merged.modes[s][p];
+          }
+        }
+      }
+      for (const provider of providers) {
+        const nowOn = Boolean(merged.modes?.task?.[provider] || merged.modes?.discussion?.[provider]);
         if (nowOn) {
           delete mockDisabledMembers[provider];
         } else {
           const stashed = {};
-          if (prev.modes?.task?.[provider]) stashed.task = structuredClone(prev.modes.task[provider]);
-          if (prev.modes?.discussion?.[provider]) stashed.discussion = structuredClone(prev.modes.discussion[provider]);
+          if (cur.modes?.task?.[provider]) stashed.task = structuredClone(cur.modes.task[provider]);
+          if (cur.modes?.discussion?.[provider]) stashed.discussion = structuredClone(cur.modes.discussion[provider]);
           if (Object.keys(stashed).length) mockDisabledMembers[provider] = stashed;
         }
       }
-      mockMembersData.document = structuredClone(body);
+      mockMembersData.document = structuredClone(merged);
       mockMembersData.disabled_members = structuredClone(mockDisabledMembers);
-      return { saved: true, document: structuredClone(mockMembersData.document), disabled_members: structuredClone(mockDisabledMembers) };
+      return { saved: true, document: structuredClone(merged), disabled_members: structuredClone(mockDisabledMembers) };
     }
     if (path === "/app/review") { mockMembersData.review = structuredClone(body); return { saved: true }; }
     if (path === "/app/review-slots") { mockReviewSlots.document = structuredClone(body); return { saved: true }; }

@@ -634,19 +634,21 @@
       };
       // Until 员工 is read there is nothing to add to: an empty document would replace the file.
       if (!S.savedSnapshot && !S.documentError) throw new Error(AN.L("客户端配置还在读取，请稍后再保存", "Client settings are still loading; please save in a moment"));
-      const saved = JSON.parse(S.savedSnapshot || JSON.stringify({ version: 1, clis: {}, modes: {} }));
-      const pool = saved.clis?.[seat.provider]?.allowed_models;
+      const base = confirmScenes(JSON.parse(S.savedSnapshot || JSON.stringify({ version: 1, clis: {}, modes: { task: {}, discussion: {} } })));
+      const pool = base.clis?.[seat.provider]?.allowed_models;
       if (pool && !hasModel(seat.provider, pool, seat.model)) throw new Error(AN.L(`${modelText(seat.provider, seat.model)} 不在 ${PROVIDER_NAMES[seat.provider]} 的可用模型里`, `${modelText(seat.provider, seat.model)} is not in the available models of ${PROVIDER_NAMES[seat.provider]}`));
-      if (hasModel(seat.provider, Object.keys(saved.clis?.[seat.provider]?.models || {}), seat.model)) return;
+      if (hasModel(seat.provider, Object.keys(base.clis?.[seat.provider]?.models || {}), seat.model)) return;
       if (S.documentError) throw new Error(AN.L("配置文件有错误，请先在「应用」里修复", "Configuration file has errors; fix them in “Apps” first"));
-      const resp = await apiPostMembers(add(saved));
-      if (resp?.disabled_members && typeof resp.disabled_members === "object") {
-        S.disabledMembers = structuredClone(resp.disabled_members);
+      const next = add(structuredClone(base));
+      const resp = await apiPostMembers(next, base);
+      if (typeof S.applyServerMembers === "function") {
+        S.applyServerMembers(resp?.document || next, resp?.disabled_members);
+      } else {
+        S.savedSnapshot = JSON.stringify(resp?.document || next);
+        add(S.currentDoc);
+        confirmScenes();
+        S.refreshDirty();
       }
-      S.savedSnapshot = JSON.stringify(saved);
-      add(S.currentDoc);
-      confirmScenes();
-      S.refreshDirty();
     };
     return typeof S.enqueueMemberOp === "function" ? S.enqueueMemberOp(run) : run();
   }

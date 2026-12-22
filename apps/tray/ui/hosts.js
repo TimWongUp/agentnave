@@ -36,7 +36,6 @@ const S = {
   hostCli: null, // { choices, bosses } from GET /app/orchestration: what each boss does with its own CLI
   updating: false,
   refreshResult: "",
-  pendingReload: null, // Deferred background poll { next, roles } replayed once controls settle.
 };
 
 // ---------------------------------------------------------------- small helpers
@@ -171,28 +170,35 @@ function setData(data) {
   );
   renderAll();
 }
-function isTextOrSelectControl(el) {
+let reloadSeq = 0;
+let pointerDown = false;
+let selectActive = null;
+let selectActiveUntil = 0;
+
+if (typeof window?.addEventListener === "function") {
+  window.addEventListener("pointerdown", () => { pointerDown = true; }, true);
+  window.addEventListener("pointerup", () => { pointerDown = false; }, true);
+  window.addEventListener("pointercancel", () => { pointerDown = false; }, true);
+  window.addEventListener("blur", () => { pointerDown = false; selectActive = null; selectActiveUntil = 0; });
+}
+
+function isTextInput(el) {
   if (!el) return false;
   const tag = String(el.tagName || "").toUpperCase();
-  if (tag === "SELECT" || tag === "TEXTAREA") return true;
+  if (tag === "TEXTAREA") return true;
   if (tag === "INPUT") {
     const type = String(el.type || el.getAttribute?.("type") || "text").toLowerCase();
     return !["checkbox", "radio", "button", "submit", "reset"].includes(type);
   }
-  return Boolean(
-    el.closest?.(
-      "#pane-apps select, #pane-apps textarea, .member-model, .account-detail-input, .hc-hostcli select",
-    ),
-  );
+  return Boolean(el.closest?.("#pane-apps textarea, .account-detail-input"));
 }
 function isPollIdle() {
-  const editingSettings = Boolean(
-    AN.settings?.busy
-    || AN.settings?.dirty
-    || AN.settings?.pickerOpen
-    || AN.settings?.accountHasDirty?.(),
-  );
-  return !S.busy.size && !S.confirm && !S.copyConfirm && !editingSettings && !isTextOrSelectControl(document.activeElement);
+  if (pointerDown || S.busy.size || S.confirm || S.copyConfirm) return false;
+  if (AN.settings?.busy || AN.settings?.hasToggling?.() || AN.settings?.accountHasDirty?.()) return false;
+  const active = document.activeElement;
+  if (isTextInput(active)) return false;
+  if (active && active === selectActive && Date.now() < selectActiveUntil) return false;
+  return true;
 }
 function applyReload(next, roles, force = false) {
   const dataChanged = JSON.stringify(next) !== JSON.stringify(S.data);
@@ -201,28 +207,14 @@ function applyReload(next, roles, force = false) {
   if (dataChanged) setData(next);
   else if (rolesChanged || force) renderAll();
 }
-function flushPendingReload() {
-  if (!S.pendingReload || !isPollIdle()) return;
-  const { next, roles } = S.pendingReload;
-  S.pendingReload = null;
-  applyReload(next, roles, false);
-}
 async function reload(force = false) {
+  const seq = ++reloadSeq;
   try {
     const [next, roles] = await Promise.all([load("/app/hosts"), loadHostCli()]);
-    if (force) {
-      S.pendingReload = null;
-      applyReload(next, roles, true);
-      return;
-    }
-    if (isPollIdle()) {
-      S.pendingReload = null;
-      applyReload(next, roles, false);
-    } else if (JSON.stringify(next) !== JSON.stringify(S.data) || JSON.stringify(roles) !== JSON.stringify(S.hostCli)) {
-      S.pendingReload = { next, roles };
-    }
+    if (seq !== reloadSeq) return;
+    if (force || isPollIdle()) applyReload(next, roles, force);
   } catch {
-    if (force) renderAll();
+    if (force && seq === reloadSeq) renderAll();
   }
 }
 // A file that cannot be read shows no choice rather than a wrong one.
@@ -311,6 +303,7 @@ async function refreshAll() {
     say(S.refreshResult, true);
   }
   S.refreshing = false;
+  reloadSeq += 1;
   setData(S.data);
 }
 async function installSvc() {
@@ -870,6 +863,7 @@ function renderHostCliRow(host, opts = {}) {
     S.localErr.delete(host.id);
     try {
       const saved = await post("/app/orchestration/host-cli", { keys: boss.keys, choice: select.value });
+      reloadSeq += 1;
       S.hostCli.choices = saved.host_cli;
       window.dispatchEvent(new CustomEvent("agentnave:host-cli", { detail: saved.host_cli }));
     } catch (e) {
@@ -1136,9 +1130,27 @@ $("reload-notice")?.querySelector?.("a")?.addEventListener("click", (e) => {
   e.preventDefault();
   showHost(reloadPending);
 });
-($("pane-apps") || $("pane-hosts"))?.addEventListener("focusout", () => {
-  Promise.resolve().then(flushPendingReload);
-});
+const appsPane = $("pane-apps") || $("pane-hosts");
+if (appsPane?.addEventListener) {
+  const markSelect = (el) => {
+    if (String(el?.tagName || "").toUpperCase() === "SELECT") {
+      selectActive = el;
+      selectActiveUntil = Date.now() + 15000;
+    }
+  };
+  const clearSelect = (el) => {
+    if (!el || el === selectActive) {
+      selectActive = null;
+      selectActiveUntil = 0;
+    }
+  };
+  appsPane.addEventListener("pointerdown", (e) => markSelect(e.target), true);
+  appsPane.addEventListener("keydown", (e) => {
+    if ([" ", "Enter", "ArrowUp", "ArrowDown"].includes(e.key)) markSelect(e.target);
+  }, true);
+  appsPane.addEventListener("change", (e) => clearSelect(e.target), true);
+  appsPane.addEventListener("blur", (e) => clearSelect(e.target), true);
+}
 setInterval(() => {
   const hidden = AN.isHidden ? AN.isHidden() : document.hidden;
   const pane = $("pane-apps") || $("pane-hosts");
@@ -1177,7 +1189,6 @@ AN.hosts = {
   connectAll,
   refreshAll,
   reload,
-  flushPendingReload,
   clearTransientConfirm: () => { S.confirm = null; S.copyConfirm = null; },
   handleEscape: (hostIds) => {
     if (S.confirm && hostIds.includes(S.confirm)) {

@@ -16,6 +16,19 @@
   const advancedOpen = new Set(); // App keys whose "高级" fold is expanded.
   let pendingCleanFocus = null; // Provider whose isolated-environment section should be focused after render.
   let pendingFocusKey = null; // Control focusKey restored across async busy/disabled round-trips (e.g. switch toggle).
+  const togglingProviders = new Set(); // Providers whose toggle request is in flight (only that app's controls lock).
+  const isProviderToggling = (provider) => Boolean(provider && togglingProviders.has(provider));
+  const hasToggling = () => togglingProviders.size > 0;
+
+  function disableControls(node) {
+    if (!node || typeof node !== "object") return;
+    const tag = String(node.tagName || node.tag || "").toUpperCase();
+    if (tag === "SELECT" || tag === "INPUT" || tag === "BUTTON" || tag === "TEXTAREA") {
+      node.disabled = true;
+      node.setAttribute?.("disabled", "");
+    }
+    for (const child of node.children || []) disableControls(child);
+  }
 
   const keyToApp = (key) => (typeof key === "string" && key.startsWith("cli:") ? key.slice(4) : key);
   const appKeyOfHost = (host) => AN.hosts?.appKeyOfHost?.(host) || (() => {
@@ -622,6 +635,7 @@
         AN.hosts?.handleEscape?.(hosts.map((h) => h.id));
       }
     });
+    if (isProviderToggling(provider)) disableControls(detail);
     return detail;
   }
 
@@ -656,14 +670,15 @@
       }, AN.hosts?.isBusy?.(connectHost.id) ? L("接入中…", "Connecting…") : L("接入", "Connect"))
       : null;
 
+    const locked = isProviderToggling(provider);
     const rightControl = showSwitch
       ? el("input", {
         type: "checkbox",
         className: "switch-input app-exec-switch",
         "aria-label": L(`${name} 可执行任务`, `${name} can run tasks`),
-        dataset: { focusKey: `${provider}/membership` },
+        dataset: { focusKey: `${provider}/membership`, provider },
         checked: enabled,
-        disabled: S.busy || Boolean(S.documentError) || !S.savedSnapshot,
+        disabled: S.busy || locked || Boolean(S.documentError) || !S.savedSnapshot,
         onChange: (e) => toggleProvider(provider, e.target.checked),
       })
       : !executable
@@ -680,6 +695,7 @@
     const sub = subtitleText(group, alerts);
     return el("div", {
       className: `app-item${isOpen ? " is-open" : ""}${executable && !enabled && connectedCount === 0 ? " is-muted" : ""}`,
+      "aria-busy": locked ? "true" : null,
       dataset: { app: key, ...(provider ? { provider, memberKey: `cli:${provider}` } : {}) },
     },
     el("div", { className: "app-row" },
@@ -738,7 +754,6 @@
     };
     syncFlag("is-error", hasErr, { title: L("有配置错误", "Configuration error"), "aria-label": L("有配置错误", "Configuration error") }, "!");
     syncFlag("is-dirty", isDirty, { title: L("有未保存的修改", "Unsaved changes"), "aria-label": L("有未保存的修改", "Unsaved changes") }, null);
-    if (!S.accountHasDirty?.()) Promise.resolve().then(() => AN.hosts?.flushPendingReload?.());
   }
 
   function renderCards() {
@@ -833,6 +848,7 @@
       S.updateControls();
       return { saved: false, sourceChanged: false };
     }
+    const baseDoc = confirmScenes(JSON.parse(S.savedSnapshot));
     const savingDoc = confirmScenes(structuredClone(S.currentDoc));
     const saving = JSON.stringify(savingDoc);
     if (saving === S.savedSnapshot) {
@@ -841,17 +857,16 @@
       return { saved: true, sourceChanged: false };
     }
     const versionAtStart = S.docVersion;
-    const savedObj = JSON.parse(S.savedSnapshot || "{}");
-    const sourceChanged = S.currentDoc.clis?.codex?.executable_source !== savedObj.clis?.codex?.executable_source;
+    const sourceChanged = S.currentDoc.clis?.codex?.executable_source !== baseDoc.clis?.codex?.executable_source;
     S.busy = true;
     S.updateControls();
     try {
-      const resp = await apiPostMembers(savingDoc);
-      if (resp?.disabled_members && typeof resp.disabled_members === "object") {
-        S.disabledMembers = structuredClone(resp.disabled_members);
-      }
+      const resp = await apiPostMembers(savingDoc, baseDoc);
       S.busy = false;
-      S.markSaved(saving, versionAtStart);
+      S.applyServerMembers(resp?.document || savingDoc, resp?.disabled_members, {
+        baseDoc: savingDoc,
+        docVersionAtStart: versionAtStart,
+      });
       if (!saveQueued) {
         S.renderCards();
         showNotice(L("设置已保存", "Settings saved"));
@@ -859,12 +874,13 @@
       return { saved: true, sourceChanged };
     } catch (err) {
       S.busy = false;
-      if (!saveQueued && S.docVersion === versionAtStart && S.savedSnapshot) {
+      if (err.status !== 409 && !saveQueued && S.docVersion === versionAtStart && S.savedSnapshot) {
         S.currentDoc = JSON.parse(S.savedSnapshot);
         S.markSaved(S.savedSnapshot);
         S.renderCards();
       } else {
         S.refreshDirty();
+        S.renderCards();
       }
       showNotice(err.message, true);
       return { saved: false, sourceChanged: false };
@@ -875,6 +891,7 @@
   }
 
   function toggleProvider(provider, enabled) {
+    if (isProviderToggling(provider)) return Promise.resolve();
     const switchFocusKey = `${provider}/membership`;
     const hadFocus = document.activeElement?.dataset?.focusKey === switchFocusKey
       || S.operatedControl?.dataset?.focusKey === switchFocusKey;
@@ -908,51 +925,24 @@
       }
       S.pendingDisable = null;
       const versionAtStart = S.docVersion;
-      S.busy = true;
-      S.updateControls();
+      // Lock ONLY this provider's controls during the toggle request; other apps stay editable.
+      togglingProviders.add(provider);
+      S.renderCards();
       try {
         const data = await S.apiPostMemberToggle(provider, enabled);
-        const serverDoc = data.document || { version: 1, clis: {}, modes: { task: {}, discussion: {} } };
-        if (data.disabled_members && typeof data.disabled_members === "object") {
-          S.disabledMembers = structuredClone(data.disabled_members);
-        }
-        if (!S.dirty && S.docVersion === versionAtStart) {
-          S.currentDoc = structuredClone(serverDoc);
-          S.busy = false;
-          S.markSaved(JSON.stringify(S.currentDoc));
-        } else {
-          for (const scene of SCENE_IDS) {
-            const sel = S.restrict(scene);
-            const nextConf = serverDoc.modes?.[scene]?.[provider];
-            if (nextConf) sel[provider] = structuredClone(nextConf);
-            else delete sel[provider];
-          }
-          if (serverDoc.clis?.[provider]?.models) {
-            S.currentDoc.clis ||= {};
-            S.currentDoc.clis[provider] ||= { models: {} };
-            S.currentDoc.clis[provider].models ||= {};
-            for (const [m, cfg] of Object.entries(serverDoc.clis[provider].models)) {
-              if (!Object.hasOwn(S.currentDoc.clis[provider].models, m)) {
-                S.currentDoc.clis[provider].models[m] = structuredClone(cfg);
-              }
-            }
-          }
-          S.savedSnapshot = JSON.stringify(serverDoc);
-          S.busy = false;
-          S.refreshDirty();
-        }
+        togglingProviders.delete(provider);
+        S.applyServerMembers(data.document, data.disabled_members, { docVersionAtStart: versionAtStart });
         restoreSwitchFocus();
         S.renderCards();
         showNotice(L("设置已保存", "Settings saved"));
       } catch (err) {
-        S.busy = false;
+        togglingProviders.delete(provider);
         restoreSwitchFocus();
         S.renderCards();
         showNotice(err.message, true);
       } finally {
-        S.busy = false;
+        togglingProviders.delete(provider);
         S.updateControls();
-        if (!S.dirty && !S.busy) Promise.resolve().then(() => AN.hosts?.flushPendingReload?.());
       }
     });
   }
@@ -985,7 +975,6 @@
       } finally {
         memberSaving = false;
         activeSavePromise = null;
-        if (!S.dirty && !S.busy) Promise.resolve().then(() => AN.hosts?.flushPendingReload?.());
         if (anySourceChanged) void refreshDetection(true);
       }
     });
@@ -1038,16 +1027,10 @@
       if (!S.busy && S.reviewSaves === seatsBefore) takeReview(data);
       const tiersChanged = JSON.stringify([S.permissionTiers, S.permissionsError]) !== tiersBefore;
       const fileDoc = data.document || { version: 1, clis: {}, modes: {} };
-      const fresh = !S.dirty && !S.busy && S.savedSnapshot === before;
+      const fresh = !S.dirty && !S.busy && !hasToggling() && S.savedSnapshot === before;
       const reloaded = fresh && JSON.stringify(fileDoc) !== S.savedSnapshot;
-      if (reloaded) {
-        S.currentDoc = fileDoc;
-        markSaved();
-      }
       if (fresh) {
-        if (data.disabled_members && typeof data.disabled_members === "object") {
-          S.disabledMembers = structuredClone(data.disabled_members);
-        }
+        S.applyServerMembers(fileDoc, data.disabled_members);
         S.documentError = data.error || null;
         S.renderErrorBanner();
       }
@@ -1146,7 +1129,7 @@
 
   Object.assign(S, {
     slotRows, poolSummary, poolRows, poolConflicts, renderConcurrency, deepSeekRouteRows, renderCards, saveMembers, toggleProvider,
-    renderErrorBanner, refreshDetection, refreshAllApps, probeWhenStale, loadMembers, refreshClaudeFlags,
+    isProviderToggling, hasToggling, renderErrorBanner, refreshDetection, refreshAllApps, probeWhenStale, loadMembers, refreshClaudeFlags,
     openClientEnvironment, openApp, openAppByHost, appKeyOfHost, buildAppGroups,
   });
   S.share({
