@@ -2,8 +2,9 @@
 
 Hosts keep one MCP process for as long as they run. The launchers therefore start this relay,
 which runs the real server as a child and forwards JSON-RPC lines both ways. When the installed
-distribution changes on disk and the child is idle, the relay starts a new child, replays the
-host's initialize handshake to it, and retires the old one; the host never sees a disconnect.
+distribution changes on disk, or the App activates another version (ADR-0164), and the child is
+idle, the relay starts a new child, replays the host's initialize handshake to it, and retires the
+old one; the host never sees a disconnect.
 Hosts on the 2026-07-28 protocol have no handshake: the relay reuses their request envelope and
 hands their open subscriptions/listen streams to the new child instead.
 
@@ -29,15 +30,26 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 from uuid import uuid4
 
-from agentnave.service_lease import hold
+from agentnave.service_lease import active_env, hold, owned
 
 type Fingerprint = tuple[tuple[str, int], ...]
 type Message = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Install:
+    """A server this relay can run; `env` is the version directory to lease while it does."""
+
+    command: tuple[str, ...]
+    site: Path
+    env: Path | None = None
+
 
 INTERVAL = 5.0
 _RETRY_LIMIT = 300.0
@@ -77,8 +89,15 @@ def main() -> None:
         SESSION_ENV: uuid4().hex,
         STARTED_ENV: datetime.now(UTC).isoformat(),
     }
+    own = Path(sys.prefix)
     with hold():
-        result = serve(command("agentnave.mcp_server"), env=env)
+        result = serve(
+            command("agentnave.mcp_server"),
+            # The same lookup as for the active version, so the two compare equal.
+            site=_site_packages(own) if owned(own) else None,
+            env=env,
+            follow=(lambda: _active_install(own)) if owned(own) else None,
+        )
     # After a termination signal the thread reading the host's stdin may still be blocked on it,
     # and finalizing the interpreter around that read aborts the process.
     sys.stdout.flush()
@@ -86,9 +105,24 @@ def main() -> None:
     os._exit(result)
 
 
-def command(module: str) -> list[str]:
+def command(module: str, python: str = sys.executable) -> list[str]:
     # -P keeps the caller's cwd off sys.path, as the console scripts do.
-    return [sys.executable, "-P", "-c", f"from {module} import main; main()"]
+    return [python, "-P", "-c", f"from {module} import main; main()"]
+
+
+def _site_packages(env: Path) -> Path:
+    if os.name == "nt":
+        return env / "Lib" / "site-packages"
+    return next(env.glob("lib/python3*/site-packages"), env / "lib")
+
+
+def _active_install(own: Path) -> Install | None:
+    """The version the App now points hosts at; None outside its installs or while unreadable."""
+    env = active_env(own)
+    if env is None:
+        return None
+    python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return Install(tuple(command("agentnave.mcp_server", str(python))), _site_packages(env), env)
 
 
 def fingerprint(site: Path) -> Fingerprint | None:
@@ -158,7 +192,8 @@ class _Child:
     ) -> None:
         # A child that is not yet serving, or no longer, may exit without ending the relay.
         self.retiring = retiring
-        # Listen streams handed over in a swap: the host must not see their extra ack or end.
+        self.gone = False  # its output ended; guarded by the relay's lock
+        # Listen streams handed over in a swap whose extra ack the host must not see.
         self.muted: set[str] = set()
         # Its own session: suspending the host stops the host's process group, this relay with
         # it, and work already started must go on; the server ends when its stdin closes.
@@ -258,7 +293,12 @@ def _stop(process: subprocess.Popen[bytes]) -> None:
             process.wait(_STOP_SECONDS)
 
 
-def _tools_hash(result: Message | None) -> str | None:
+def _tools_hash(result: Message | None) -> tuple[str, str] | None:
+    """Hashes of the tool names and of the full definitions.
+
+    The tray compares names only: a host that keeps the old list still reaches every tool, while
+    a tool it has never seen, or that is gone, needs the user (ADR-0022, ADR-0164).
+    """
     if not result or result.get("nextCursor"):
         return None  # Partial/paginated lists cannot prove that the full interface was delivered.
     tools = result.get("tools")
@@ -267,10 +307,12 @@ def _tools_hash(result: Message | None) -> str | None:
     entries = [_object(t) for t in cast(list[Any], tools)]
     if any(t is None for t in entries):
         return None
-    body = json.dumps(
-        sorted(cast(list[Message], entries), key=lambda t: str(t.get("name"))), sort_keys=True
+    ordered = sorted(cast(list[Message], entries), key=lambda t: str(t.get("name")))
+    names, full = (
+        hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        for body in ([t.get("name") for t in ordered], ordered)
     )
-    return hashlib.sha256(body.encode()).hexdigest()
+    return names, full
 
 
 class Relay:
@@ -283,10 +325,14 @@ class Relay:
         stdout: BinaryIO,
         interval: float,
         env: dict[str, str] | None = None,
+        follow: Callable[[], Install | None] | None = None,
     ) -> None:
-        self.command = list(command)
+        self.install = Install(tuple(command), site)
+        self.follow = follow
+        # Holds the version directory the current child runs from, when it is not the relay's own.
+        self.lease = contextlib.ExitStack()
+        self.update_failed = False
         self.env = env
-        self.site = site
         self.stdin = stdin
         self.stdout = stdout
         self.interval = interval
@@ -332,11 +378,13 @@ class Relay:
         self.runtime_version: str | None = None
         self.runtime_tools_hash: str | None = None
         self.host_tools_hash: str | None = None
+        # The full definitions the host was last given; a swap that changes them tells the host.
+        self.host_definitions: str | None = None
         self.guard_path = self.connection_path.parent.parent / "update-guard.json"
         self._guard_mtime_ns: int | None = None
         self._traffic_seq = 0
         self.activity: Message | None = None
-        self.child = _Child(self.command, self._from_child, env=self.env)
+        self.child = _Child(self.install.command, self._from_child, env=self.env)
 
     def _guard_stamp(self) -> int | None:
         try:
@@ -453,8 +501,8 @@ class Relay:
 
     def run(self) -> int:
         threading.Thread(target=self._from_host, daemon=True).start()
-        installed = fingerprint(self.site)
-        candidate: Fingerprint | None = None
+        installed = (self.install.site, fingerprint(self.install.site))
+        candidate: tuple[Path, Fingerprint | None] | None = None
         retry_delay = self.interval
         retry_at = 0.0
         since = 0.0
@@ -477,12 +525,17 @@ class Relay:
             if not guard_changed:
                 self._probe_activity()
                 self._publish_connection()
-            seen = fingerprint(self.site)
+            target = (self.follow() if self.follow else None) or self.install
+            stamp = fingerprint(target.site)
+            # Mid-install here is worth waiting for; an active version is meant to be complete,
+            # so one that is not gets tried, and reported when it cannot start.
+            seen = (target.site, stamp) if stamp or target.site != self.install.site else None
             if seen is None or seen == installed:
-                candidate = None
+                candidate, self.update_failed = None, False
                 continue
             if seen != candidate:
                 # Wait one more interval for the install to settle.
+                self.update_failed = False
                 candidate, retry_delay, retry_at, since, reported = (
                     seen,
                     self.interval,
@@ -493,11 +546,13 @@ class Relay:
                 continue
             if time.monotonic() < retry_at:
                 continue
-            outcome = self._swap()
+            outcome = self._swap(target)
             if outcome == "swapped":
                 installed = seen
             elif outcome == "failed":
                 # A new install may fail to start once (e.g. still being written); back off, retry.
+                # From the second failure on the tray asks the user to reconnect (ADR-0164).
+                self.update_failed = retry_delay > self.interval
                 retry_delay = min(_RETRY_LIMIT, retry_delay * 2)
                 retry_at = time.monotonic() + retry_delay
             elif not reported and time.monotonic() - since > _BUSY_REPORT:
@@ -512,6 +567,7 @@ class Relay:
                 self._record_fault()
         if left:
             self.left.wait()  # the host's own close is still writing the receipt and exit code
+        self.lease.close()
         return self.code
 
     def _publish_connection(self) -> None:
@@ -585,6 +641,10 @@ class Relay:
             }
             if self.host_app:
                 payload["host_app"] = self.host_app
+            if self.follow is not None:
+                payload["follows_active"] = True
+            if self.update_failed:
+                payload["update_failed"] = True
             if ended_ms is not None:
                 payload["ended_ms"] = ended_ms
             if self.dispatched:
@@ -644,8 +704,7 @@ class Relay:
                     self.held.append(line)
                     continue
                 self._note_host(line)
-                child = self.child
-            child.send(line)
+                self.child.send(line)
         self.host_left()
 
     def host_left(self) -> None:
@@ -656,11 +715,19 @@ class Relay:
             self.closing.set()
             child = self.child
             child.retiring = True  # the host left; the child's exit is expected
+            self._release_held()
+            child.close()
         self._end_connection()
-        child.close()
         self.code = child.process.wait()
         self.stopped.set()
         self.left.set()
+
+    def _release_held(self) -> None:
+        """Hand over what the host sent during a swap, in order; the caller holds the lock."""
+        held, self.held = self.held, []
+        for line in held:
+            self._note_host(line)
+            self.child.send(line)
 
     def _note_host(self, line: bytes) -> None:
         for message in _messages(line):
@@ -706,7 +773,9 @@ class Relay:
 
     def _from_child(self, child: _Child, line: bytes) -> None:
         if not line:
-            if not child.retiring:
+            with self.lock:
+                child.gone, expected = True, child.retiring
+            if not expected:
                 self.code = child.process.wait() or 1  # the server quit on its own
                 self.stopped.set()
             return
@@ -720,9 +789,9 @@ class Relay:
                 return  # A probe that timed out: the host never saw the request, nor its reply.
         with self.lock:
             rewritten = False
-            delivered_hash = None
+            delivered = None
             completed: list[str] = []
-            if child.muted:
+            if child.muted or child is not self.child:
                 kept = [m for m in messages if not self._muted(child, m)]
                 if not kept:
                     return
@@ -761,8 +830,8 @@ class Relay:
                             tools["listChanged"] = True
                             rewritten = True
                     elif method == "tools/list":
-                        delivered_hash = _tools_hash(result)
-                        self.runtime_tools_hash = delivered_hash
+                        delivered = _tools_hash(result)
+                        self.runtime_tools_hash = delivered[0] if delivered else None
                 elif message.get("method") == "notifications/cancelled":
                     params = _object(message.get("params")) or {}
                     self.child_pending.discard(_key(params.get("requestId")))
@@ -775,13 +844,15 @@ class Relay:
             self.stdout.flush()
             with self.lock:
                 self.host_pending.difference_update(completed)
-                if delivered_hash:
-                    self.host_tools_hash = delivered_hash
+                if delivered:
+                    self.host_tools_hash, self.host_definitions = delivered
         self._publish_connection()
 
     def _muted(self, child: _Child, message: Message) -> bool:
         if "method" not in message:
-            return _key(message.get("id")) in child.muted  # the retired child's end of a stream
+            # Only the serving child answers the host. A child on its way in or out ends the
+            # streams it holds as it closes, while the host's own go on with the other one.
+            return child is not self.child
         if message["method"] != "notifications/subscriptions/acknowledged":
             return False
         meta = _object((_object(message.get("params")) or {}).get("_meta")) or {}
@@ -821,18 +892,20 @@ class Relay:
     def _quiet(self) -> bool:
         return not (self.host_pending or self.child_pending)
 
-    def _idle(self, child: _Child) -> bool:
+    def _idle(self, child: _Child) -> bool | None:
+        """Whether nothing would be lost; None when the child cannot say."""
         reply = self._ask(child, "tools/call", {"name": "list_invocations", "arguments": {}})
         result = _object(reply.get("result")) if reply else None
         if result is None or result.get("isError"):
-            return False
+            return None
         listed = _object(result.get("structuredContent"))
         if listed is not None and "invocations" not in listed:
             listed = _object(listed.get("result"))
-        if listed is None or listed.get("restart_safe") is not True:
-            return False
+        safe: Any = listed.get("restart_safe") if listed else None
         invocations: Any = listed.get("invocations") if listed else None
-        if not isinstance(invocations, list):
+        if not isinstance(safe, bool) or not isinstance(invocations, list):
+            return None
+        if not safe:
             return False
         items = [_object(item) for item in cast(list[Any], invocations)]
         return all(
@@ -840,8 +913,9 @@ class Relay:
             for item in items
         )
 
-    def _swap(self) -> str:
-        """Return "swapped", "busy" (try again later) or "failed" (the new install did not start)."""
+    def _swap(self, target: Install | None = None) -> str:
+        """Return "swapped", "busy" (try again later) or "failed" (no swap without the user)."""
+        target = target or self.install
         with self.lock:
             if (
                 self.closing.is_set()
@@ -852,14 +926,18 @@ class Relay:
             self.paused = True
             old = self.child
         new: _Child | None = None
+        lease = contextlib.ExitStack()
         try:
-            if not self._idle(old):
-                return "busy"
+            idle = self._idle(old)
+            if not idle:
+                return "failed" if idle is None else "busy"
             with self.lock:
                 if not self._quiet() or self.closing.is_set() or self.stopped.is_set():
                     return "busy"
             try:
-                new = _Child(self.command, self._from_child, env=self.env, retiring=True)
+                if target.env is not None:
+                    lease.enter_context(hold(target.env))
+                new = _Child(target.command, self._from_child, env=self.env, retiring=True)
             except OSError:
                 return "failed"
             if self.initialize is not None and self.initialized is not None:
@@ -877,20 +955,26 @@ class Relay:
             for message in listens:
                 new.send(json.dumps(message).encode() + b"\n")
             tools_reply = self._ask(new, "tools/list", {}) if self.host_tools_hash else None
-            current_hash = _tools_hash(_object(tools_reply.get("result")) if tools_reply else None)
-            with self.lock:
-                old.muted.update(self.listens)
-            old.retiring = True
-            old.close()
-            _stop(old.process)
+            current = _tools_hash(_object(tools_reply.get("result")) if tools_reply else None)
+            if self.host_tools_hash and current is None:
+                return "failed"  # the host could not be told what changed
+            if ((self.follow and self.follow()) or target) != target:
+                return "busy"  # the App has moved on meanwhile
+            # The old child keeps the session until the new one is known to be able to take it.
             with self.lock:
                 if self.closing.is_set():
                     return "busy"
-                new.retiring = False
+                if new.gone:
+                    return "failed"
+                old.retiring, new.retiring = True, False
                 self.child, new = new, None
+                self.lease, lease = lease, self.lease
+                self.install, self.update_failed = target, False
                 self.runtime_version = _version(_object(reply.get("result")))
-                self.runtime_tools_hash = current_hash
-                changed = current_hash is not None and current_hash != self.host_tools_hash
+                self.runtime_tools_hash = current[0] if current else None
+                changed = current is not None and current[1] != self.host_definitions
+            old.close()
+            _stop(old.process)
             self._publish_connection()
             if changed:
                 # Hosts cache the tool list across the swap, so every protocol version is told
@@ -906,13 +990,10 @@ class Relay:
             if new is not None:
                 new.close()
                 _stop(new.process)
+            lease.close()  # the replaced child's version, or the one that did not take over
             with self.lock:
-                held, self.held, self.paused = self.held, [], False
-                for line in held:
-                    self._note_host(line)
-                child = self.child
-            for line in held:
-                child.send(line)
+                self._release_held()
+                self.paused = False
 
 
 def serve(
@@ -923,6 +1004,7 @@ def serve(
     stdout: BinaryIO | None = None,
     interval: float = INTERVAL,
     env: dict[str, str] | None = None,
+    follow: Callable[[], Install | None] | None = None,
 ) -> int:
     """Relay one host connection until the host closes it; returns the exit code."""
     relay = Relay(
@@ -932,6 +1014,7 @@ def serve(
         stdout=stdout or sys.stdout.buffer,
         interval=interval,
         env=env,
+        follow=follow,
     )
     with _termination_signals(relay.host_left):
         return relay.run()

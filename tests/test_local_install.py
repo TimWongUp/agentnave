@@ -164,11 +164,22 @@ def test_switches_two_merged_builds_and_rolls_back_without_losing_data(
         receipts / f"0-{'a' * 32}.json",
         {"version": 1, "host": "exited-host", "runtime_version": f"1.17.0+t{one}"},
     )
+    for name, failed in [("follower", False), ("stuck-follower", True)]:
+        local.write_json(
+            receipts / f"{name}.json",
+            {
+                "version": 1,
+                "host": name,
+                "runtime_version": f"1.17.0+t{one}",
+                "follows_active": True,
+                **({"update_failed": True} if failed else {}),
+            },
+        )
     capsys.readouterr()
     local.install(layout, two, True, False)
     status = json.loads(capsys.readouterr().out)
     assert status["active_version"] == f"1.17.0+t{two}"
-    assert status["reconnect_hosts"] == ["codex"]
+    assert status["reconnect_hosts"] == ["codex", "stuck-follower"]
     assert status["dogfood_file_exists"]
     assert status["dogfood"]["dogfood"] == f"{two}@{two[:7]}"
     assert launcher.read_bytes() != first_launcher

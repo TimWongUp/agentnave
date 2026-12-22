@@ -314,6 +314,8 @@ def reconnect_hosts(layout: Layout) -> list[str]:
                 and "ended_ms" not in receipt
                 and receipt.get("dispatched") is not True
                 and receipt.get("runtime_version") != active
+                # A relay that follows the active version switches by itself (ADR-0164).
+                and (receipt.get("follows_active") is not True or receipt.get("update_failed"))
             ):
                 hosts.add(host)
     return sorted(hosts)

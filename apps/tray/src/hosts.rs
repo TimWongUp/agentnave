@@ -365,7 +365,7 @@ impl Hosts {
         split::t3_antigravity_homes(&self.context, self.shell.as_ref(), &main_root)
     }
     fn launcher(&self) -> Option<PathBuf> {
-        // POSIX hosts use the fixed exec script; Windows keeps the versioned executable.
+        // The fixed launcher, whose path survives upgrades.
         if let Some(path) = crate::update::active_launcher(&self.context.app) {
             return Some(path);
         }

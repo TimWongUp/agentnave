@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from agentnave.service_lease import hold
+from agentnave.service_lease import active_env, hold
 
 
 def test_shared_lease_blocks_exclusive_collector(tmp_path: Path) -> None:
@@ -54,3 +55,21 @@ def test_marked_install_with_missing_lock_fails_closed(tmp_path: Path) -> None:
 def test_legacy_install_does_not_require_a_lease(tmp_path: Path) -> None:
     with hold(tmp_path / "legacy"):
         pass
+
+
+def test_active_env_names_only_the_apps_own_versions(tmp_path: Path) -> None:
+    service = tmp_path / "service"
+    env = service / "1.0.0" / "tools" / "agentnave"
+    env.mkdir(parents=True)
+    manifest = service / "active.json"
+    assert active_env(env) is None  # not written yet
+    manifest.write_text('{"version": "1.1.0+tabc", "bin": "x"}')
+    assert active_env(env) == service / "1.1.0+tabc" / "tools" / "agentnave"
+    assert active_env(tmp_path / "venv") is None
+    assert active_env(Path(tmp_path.anchor)) is None
+    for raw in ("{", "[]", '{"version": 1}', '{"version": ""}'):
+        manifest.write_text(raw)
+        assert active_env(env) is None, raw
+    for version in ("..", "../elsewhere", "/abs", ".retired-1.0.0-1"):
+        manifest.write_text(json.dumps({"version": version}))
+        assert active_env(env) is None, version
