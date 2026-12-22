@@ -96,7 +96,10 @@
     modes: {},
   };
   let detected = {};
-  let currentTab = "apps"; // "apps" | "general" | "bots" | "decision" | "memory" | "orchestration" | "avatars" | "voice" | "storage" | "advanced" | "about"
+  const TABS = ["apps", "general", "bots", "memory", "orchestration", "avatars", "voice", "storage", "about"];
+  // Sections that moved: old links still open the page that holds them now, at their part of it.
+  const MOVED_TABS = { updates: ["about"], hosts: ["apps"], members: ["apps"], decision: ["orchestration", "decision"], advanced: ["orchestration", "review"] };
+  let currentTab = "apps"; // One of TABS.
   let disabledMembers = {}; // Stashed per-provider scene configs from members-disabled.json.
   let dirty = false;
   let savedSnapshot = ""; // The document as last loaded or saved; dirty compares against it.
@@ -213,25 +216,29 @@
       el("button", { type: "button", onClick: () => resume(row) }, L("立即恢复", "Resume now")))));
   }
 
+  // Answers a function that takes the reading in, so the caller can drop one a save overtook.
   async function apiGetReviewSlots() {
     const res = await fetch("/app/review-slots", { cache: "no-store" });
     if (!res.ok) throw new Error(L(`获取评审工位失败（${res.status}）`, `Failed to load review slots (${res.status})`));
     const data = await res.json();
-    if (Array.isArray(data.slots) && data.slots.length) reviewSlotsMeta = data.slots;
-    reviewSeats = data.document?.local || {};
-    t3ReviewSeats = data.document?.t3 || {};
-    reviewError = data.error || null;
-    return data;
+    return () => {
+      if (Array.isArray(data.slots) && data.slots.length) reviewSlotsMeta = data.slots;
+      reviewSeats = data.document?.local || {};
+      t3ReviewSeats = data.document?.t3 || {};
+      reviewError = data.error || null;
+    };
   }
 
-  async function apiPostReviewSlots(doc) {
-    const res = await fetch("/app/review-slots", {
+  // The one POST of the pages that save by themselves; a refusal carries its status, so a value the
+  // server found invalid (400) can be told from a write that failed.
+  async function postJson(url, body) {
+    const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-AgentNave-Action": "1" },
-      body: JSON.stringify(doc),
+      body: JSON.stringify(body),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.error) throw new Error(data.error || L(`保存失败（${res.status}）`, `Save failed (${res.status})`));
+    if (!res.ok || data.error) throw Object.assign(new Error(data.error || L(`操作没有完成（${res.status}）`, `The action did not complete (${res.status})`)), { status: res.status });
     return data;
   }
 
@@ -376,18 +383,6 @@
     const next = { ...doc, preset, apps };
     if (!Object.keys(apps).length) delete next.apps;
     return next;
-  }
-
-  // The App also writes the modes into the bosses' global rules; `failures` names the files it could not.
-  async function apiPostOrchestration(doc) {
-    const res = await fetch("/app/orchestration", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-AgentNave-Action": "1" },
-      body: JSON.stringify(doc),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.error) throw new Error(data.error || L(`保存失败（${res.status}）`, `Save failed (${res.status})`));
-    return data;
   }
 
   async function apiGetStatus() {
@@ -564,7 +559,7 @@
     );
   }
 
-  // Single pointer-press guard shared by all Apps-page redraw entry points (renderAll / renderCards):
+  // Single pointer-press guard shared by the redraw entry points of the pages that save by themselves:
   // while the primary button is pressed on a non-select control—and through pointerup microtasks
   // until native click dispatch finishes—redraws are coalesced and flushed once against live state.
   let pointerPressed = false;
@@ -574,11 +569,10 @@
 
   function flushDeferredRenders() {
     if (!deferredRenders.size) return;
-    const hostsRender = deferredRenders.get("hosts");
-    const cardsRender = deferredRenders.get("cards");
+    if (deferredRenders.has("hosts")) deferredRenders.delete("cards"); // It draws the cards too.
+    const renders = [...deferredRenders.values()];
     deferredRenders.clear();
-    if (hostsRender) hostsRender();
-    else if (cardsRender) cardsRender();
+    for (const render of renders) render();
   }
   function releasePress() {
     if (pressReleaseTimer) { clearTimeout(pressReleaseTimer); pressReleaseTimer = null; }
@@ -837,7 +831,7 @@
   function updateControls() {
     if (!unsaved() && !busy) leaveTarget = null;
     S.renderLeaveConfirm();
-    S.renderAdvancedBar();
+    S.renderBadge();
 
     const errors = S.memberSaveErrors?.() || configurationErrors();
 
@@ -974,17 +968,15 @@
     { account_concurrency: { ...limitDoc?.account_concurrency, [provider]: limit } },
     (reason) => L(`单账号并发上限保存失败：${reason}`, `Failed to save per-account concurrency: ${reason}`));
 
-  const unsaved = () => dirty || S.advancedChanges().length > 0
-    || Boolean(window.AgentNaveDecision?.changed?.())
+  const unsaved = () => dirty || S.orchestrationUnsaved()
     || Boolean(window.AgentNaveVoiceSettings?.hasDrafts?.())
-    || Boolean(window.AgentNaveDecision?.hasKeyDraft?.())
     || Boolean(window.AgentNaveSeats?.hasKeyDraft?.())
     || Boolean(window.AgentNaveBotsSettings?.hasDrafts?.());
 
   // Switch tabs
   function setTab(tab) {
-    if (tab === "updates") tab = "about"; // Preserve old update links.
-    if (tab === "hosts" || tab === "members") tab = "apps"; // Preserve old hosts/members links.
+    let part = null;
+    if (Object.hasOwn(MOVED_TABS, tab)) [tab, part = null] = MOVED_TABS[tab];
     const changed = currentTab !== tab;
     // Status lines belong to the tab that produced them.
     if (changed) {
@@ -993,7 +985,7 @@
     }
     currentTab = tab;
     window.AgentNavePaneLoader?.show(tab);
-    for (const id of ["apps", "general", "bots", "decision", "memory", "orchestration", "avatars", "voice", "storage", "advanced", "about"]) {
+    for (const id of TABS) {
       const nav = $("nav-" + id);
       if (nav) {
         if (tab === id) nav.setAttribute("aria-current", "page");
@@ -1011,7 +1003,6 @@
       window.AgentNaveGeneralSettings?.load();
     }
     if (tab === "voice") window.AgentNaveVoiceSettings?.load();
-    if (tab === "decision") window.AgentNaveDecision?.load();
     if (tab === "memory") {
       window.AgentNaveMemorySettings?.load();
       window.AgentNaveMemoryDream?.load();
@@ -1022,11 +1013,9 @@
       S.loadOrchestration();
       loadLimit();
     }
-    // Orchestration, Skills and review seats save together, from one bar under both sections.
-    const advanced = tab === "orchestration" || tab === "advanced";
-    $("advanced-bar").hidden = !advanced;
-    if (advanced) {
-      if (tab === "advanced") window.AgentNaveSkills?.load();
+    if (tab === "orchestration") {
+      if (part) S.openSection?.(part);
+      window.AgentNaveSkills?.load();
       S.loadReviewSlots?.();
       S.loadOrchestration();
       loadLimit();
@@ -1048,8 +1037,8 @@
   };
   Object.assign(S, {
     $, L, el, textNode, settingTip, PROVIDERS, PROVIDER_NAMES, apiGetMembers,
-    apiGetReviewSlots, apiPostReviewSlots, takeReview, renderPermission, apiPostMembers, apiPostMemberToggle, apiGetStatus, apiCheckUpdate, SCENES,
-    bossMode, withModes, apiPostOrchestration, memberValidationError,
+    apiGetReviewSlots, postJson, takeReview, renderPermission, apiPostMembers, apiPostMemberToggle, apiGetStatus, apiCheckUpdate, SCENES,
+    bossMode, withModes, memberValidationError, TABS, MOVED_TABS,
     showNotice, enqueueMemberOp, isMemberOpBusy, rebaseMembers, applyServerMembers, formatDroppedNotice, deferIfPressed, isPointerPressed, syncHosts, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
     updateControls, countPermissionOptions, grantsPermission, limitChanged, loadLimit, saveLimit, saveLimitImmediate, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF
   });

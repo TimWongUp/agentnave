@@ -132,7 +132,7 @@ const SAVED_WORKER = {
   seats: [{ id: "t3-w", kind: "worker", role: "通用执行", description: "改代码", access: "write", difficulty: "easy", candidates: [{ instance: "codex", model: "gpt-6.2-astra", options: [] }] }],
 };
 
-function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, reviewSeats = {}, postError = null, postFailures = [] } = {}) {
+function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, reviewSeats = {}, postError = null, postStatus = 400, postFailures = [] } = {}) {
   const calls = [];
   const fetch = async (url, options = {}) => {
     const body = options.body ? JSON.parse(options.body) : null;
@@ -141,22 +141,26 @@ function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, r
       return { ok: true, json: async () => structuredClone(t3State) };
     }
     if (url === "/app/t3-seats" && options.method === "POST") {
-      if (postError) return { ok: false, status: 400, json: async () => ({ error: postError }) };
+      if (postError) return { ok: false, status: postStatus, json: async () => ({ error: postError }) };
       return {
         ok: true,
         json: async () => ({
           saved: true,
           failures: postFailures,
           files: [{ path: "/home/.claude/CLAUDE.md", readers: ["Claude Code"], exists: true, target: Boolean(body.enabled), current: Boolean(body.enabled), blocked: false }],
-          bosses: [{ keys: ["claude"], ids: ["claude"], labels: ["Claude Code"], mark: "claude" }],
+          bosses: bosses(),
         }),
       };
     }
     if (url === "/app/seats" && !options.method) {
       return { ok: true, json: async () => structuredClone(decisionState || { document: { version: 1 }, error: null, model: null, key_set: false, key_error: null }) };
     }
-    return { ok: true, json: async () => ({ saved: true, files: [], bosses: [] }) };
+    if (url === "/app/review-slots" && !options.method) {
+      return { ok: true, json: async () => ({ document: { version: 1, local: structuredClone(reviewSeats), t3: {} }, error: null }) };
+    }
+    return { ok: true, json: async () => ({ saved: true, files: [], bosses: bosses() }) };
   };
+  const bosses = () => JSON.parse(run("JSON.stringify(orchestration.bosses)"));
 
   const nodes = new Map();
   const makeNode = (tag) => ({
@@ -198,11 +202,11 @@ function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, r
     run(readFileSync(`${__dirname}/../${file}`, "utf8"));
     if (context.AN.settings) mirrorSettings(context);
   };
-  for (const file of ["provider-health.js", "settings-state.js", "member-models.js", "seat-rows.js", "advanced.js", "seats.js", "t3-seats-image.js", "t3-seats.js"]) {
+  for (const file of ["provider-health.js", "settings-state.js", "member-models.js", "seat-rows.js", "autosave.js", "meeting-seats.js", "advanced.js", "seats.js", "t3-seats-image.js", "t3-seats.js"]) {
     load(file);
   }
   run(`
-    updateControls = () => { renderAdvancedBar(); };
+    updateControls = () => { renderBadge(); };
     AN.settings.renderCards = () => {};
     AN.settings.renderErrorBanner = () => {};
     refreshDirty = () => {};
@@ -226,6 +230,12 @@ function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, r
       document: ${JSON.stringify(orchestrationDoc || { version: 1, preset: "off" })},
     };
     reviewSeats = ${JSON.stringify(reviewSeats)};
+    discardAdvanced(); // The page shows the mode of the document just given.
+    // Leaves the field being typed in and waits until the page has saved what it can.
+    globalThis.settled = async () => {
+      AN.settings.advancedEdited();
+      while (AN.settings.savingNow()) await AN.settings.savingNow();
+    };
   `);
 
   function findKey(node, key) {
@@ -279,6 +289,16 @@ function makeHarness({ t3State, decisionState = null, orchestrationDoc = null, r
       return group?.children[1]?.children || [];
     },
     rowNamed(name) { return this.customRows().find((row) => row.children[0].children[0].children[0].children[1].children[0] === name); },
+    settled: () => run("settled()"),
+    seatPosts: () => calls.filter((c) => c.url === "/app/t3-seats" && c.method === "POST").map((c) => c.body),
+    // Why a card (by its handle) is not saved, as the hint in its open row says it, or null.
+    hint(cid) {
+      const row = this.section().children.flatMap((section) => section.children[1]?.children || []).find((one) => one.dataset?.cid === cid);
+      const body = row.children[1];
+      body?.listeners.input?.();
+      const hint = body?.children.at(-1);
+      return (hint?.className === "seat-row-problem" && hint.textContent?.replace("，补全后自动保存", "")) || null;
+    },
     doc: () => JSON.parse(run("JSON.stringify(window.AgentNaveT3Seats.document())")),
   };
 }
@@ -309,7 +329,7 @@ test("opens blank the first time: matches AgentNave three section layout, group 
   });
   h.run("bindAdvanced()");
   await h.run("window.AgentNaveSeats.load()");
-  h.run('viewMode("split")');
+  h.run('setMode("split")');
   await h.t3((t) => t.load());
   assert.equal(h.t3((t) => t.changed()), false);
   assert.deepEqual(h.doc(), { version: 1, enabled: false, random_candidates: false, seats: [], review: {} });
@@ -329,11 +349,13 @@ test("opens blank the first time: matches AgentNave three section layout, group 
   h.find("t3/worker/enabled").listeners.change({ target: { checked: true } });
   assert.equal(h.find("t3/worker/enabled").checked, true);
   assert.ok(h.find("t3/worker/easy/c0/instance") && h.find("t3/worker/medium/c0/instance") && h.find("t3/worker/hard/c0/instance"));
-  assert.match(h.t3((t) => t.problem()), /至少要绑定一档/);
+  assert.equal(h.hint("t3/worker"), "至少要设置一档");
+  await h.settled();
+  assert.equal(h.seatPosts().length, 0, "an empty group is not written");
   assert.equal(h.groupRow("worker").dataset.invalid, "true");
   h.find("t3/worker/easy/c0/instance").listeners.change({ target: { value: "codex" } });
-  assert.equal(h.t3((t) => t.problem()), null);
-  await h.run('$("advanced-save").listeners.click()');
+  assert.equal(h.hint("t3/worker"), null);
+  await h.settled();
   const post = h.calls.find((c) => c.url === "/app/t3-seats" && c.method === "POST");
   assert.deepEqual(post.body.seats.map((seat) => [seat.kind, seat.difficulty]), [["worker", "easy"]]);
   assert.equal(h.find("t3/worker/enabled").checked, true);
@@ -350,18 +372,22 @@ test("opens blank the first time: matches AgentNave three section layout, group 
   assert.equal(custom.access, undefined);
   assert.equal(custom.description, PRESETS[2].scope_zh);
   h.find(`t3/${cid}/remove`).listeners.click();
+  await h.settled();
   assert.equal(h.t3((t) => t.changed()), false);
 
   // Turning a saved group off and on again brings its candidates back.
   h.find("t3/worker/enabled").listeners.change({ target: { checked: false } });
+  await h.settled();
   h.find("t3/worker/enabled").listeners.change({ target: { checked: true } });
-  assert.equal(h.t3((t) => t.changed()), false);
+  await h.settled();
+  assert.deepEqual(h.seatPosts().slice(-2).map((body) => body.seats.length), [0, 1]);
+  assert.deepEqual(h.seatPosts().at(-1).seats, post.body.seats);
 
   // Turning off an already-saved group drops its card and saves an empty seat list that stays off on reload.
   h.find("t3/worker/enabled").listeners.change({ target: { checked: false } });
   assert.equal(h.t3((t) => t.problem()), null);
   assert.equal(h.t3((t) => t.changed()), true);
-  await h.run('$("advanced-save").listeners.click()');
+  await h.settled();
   assert.deepEqual(h.calls.filter((c) => c.url === "/app/t3-seats" && c.method === "POST").at(-1).body.seats, []);
   assert.equal(h.find("t3/worker/enabled").checked, false);
 });
@@ -384,26 +410,33 @@ test("the decision model and the seat table come back as saved and do not make T
   assert.equal(h.t3((t) => t.changed()), false);
 });
 
-test("an added fallback starts unset and blocks saving until the user picks it or removes it", async () => {
+test("an added fallback starts unset and stays out of the file until the user picks it", async () => {
   const h = makeHarness({ t3State: { document: null, error: null, t3: SAMPLE_T3 } });
   await h.t3((t) => t.load());
   h.find("t3/worker/enabled").listeners.change({ target: { checked: true } });
   h.find("t3/worker/easy/c0/instance").listeners.change({ target: { value: "codex" } });
   h.find("t3/worker/easy/add").listeners.click();
   assert.deepEqual(h.doc().seats[0].candidates[1], { instance: "", model: "", options: [] });
-  assert.match(h.t3((t) => t.problem()), /备选还没选模型/);
+  const waiting = (box) => JSON.stringify(box).includes("这个备选会自动保存");
+  assert.equal(waiting(h.section()), true);
+  await h.settled();
+  assert.equal(h.seatPosts().at(-1).seats[0].candidates.length, 1);
   assert.equal(h.find("t3/worker/easy/add").disabled, true);
   h.find("t3/worker/easy/c1/instance").listeners.change({ target: { value: "grok" } });
-  assert.equal(h.t3((t) => t.problem()), null);
+  assert.equal(waiting(h.section()), false);
   assert.deepEqual(h.doc().seats[0].candidates[1], { instance: "grok", model: "grok-4", options: [] });
   h.find("t3/worker/easy/add").listeners.click();
   h.find("t3/worker/easy/c2/remove").listeners.click();
-  assert.equal(h.t3((t) => t.problem()), null);
+  assert.equal(waiting(h.section()), false);
 
-  // A review slot's blank fallback blocks saving too.
+  // A review slot's blank fallback waits too.
   h.find("t3/review/review-verify/c0/instance").listeners.change({ target: { value: "codex" } });
   h.find("t3/review/review-verify/add").listeners.click();
-  assert.match(h.t3((t) => t.problem()), /备选还没选模型/);
+  assert.equal(waiting(h.run('$("t3-review-seats")')), true);
+  await h.settled();
+  const review = h.calls.filter((c) => c.url === "/app/review-slots" && c.method === "POST").at(-1).body;
+  assert.deepEqual(review.t3["review-verify"], [{ instance: "codex", model: "gpt-6.2-astra", options: [] }]);
+  assert.equal(h.t3((t) => t.reviewShown())["review-verify"].length, 2, "still on the page");
 });
 
 test("round-trips image seats without marking the page dirty, treating difficulty null as absent", async () => {
@@ -457,7 +490,7 @@ test("round-trips image seats without marking the page dirty, treating difficult
   assert.equal(edited.description, "绘制分镜");
 });
 
-test("adds and removes image rows, rejects empty or repeated names, and saves rows still waiting for a model", async () => {
+test("adds and removes image rows, keeps empty or repeated names out of the file, and saves rows still waiting for a model", async () => {
   const h = makeHarness({
     t3State: { document: { version: 1, enabled: false, random_candidates: false, seats: [], review: {} }, error: null, t3: SAMPLE_T3 },
   });
@@ -467,11 +500,13 @@ test("adds and removes image rows, rejects empty or repeated names, and saves ro
   const imageTitle = h.run('$("t3-seats-section")').children.find((c) => c.className?.includes("image-seat-list")).children[0];
   assert.deepEqual(imageTitle.children.map((c) => c.dataset?.focusKey || c), ["生图", "t3/add-image"], "the + sits beside the title");
   h.find("t3/add-image").listeners.click();
-  assert.match(h.t3((t) => t.problem()), /生图工位第 1 行缺少名称/);
+  assert.equal(h.hint("t3/image/t3r1"), "还没有名称");
   assert.equal(h.find("t3/image/t3r1/role").attrs.placeholder, "名称");
   h.find("t3/image/t3r1/role").listeners.input({ target: { value: "写实风格" } });
   // A row without a model may be saved and shows as unset.
-  assert.equal(h.t3((t) => t.problem()), null);
+  assert.equal(h.hint("t3/image/t3r1"), null);
+  await h.settled();
+  assert.deepEqual(h.seatPosts().at(-1).seats[0].candidates, []);
   h.t3((t) => t.render());
   assert.equal(h.find("t3/image/t3r1/role").attrs.value, "写实风格");
   const waiting = h.doc().seats[0];
@@ -484,33 +519,32 @@ test("adds and removes image rows, rejects empty or repeated names, and saves ro
     { instance: "codex", model: "gpt-6.2-astra", options: [] },
   ]);
 
-  // A second row with no name blocks saving; a repeated name does too.
+  // A second row without a name of its own waits.
   h.find("t3/add-image").listeners.click();
-  assert.match(h.t3((t) => t.problem()), /生图工位第 2 行缺少名称/);
+  assert.equal(h.hint("t3/image/t3r2"), "还没有名称");
   // A row that cannot be saved is marked and stays open, as custom cards do.
   assert.equal(h.imageRows()[1].dataset.invalid, "true");
   h.find("t3/image/t3r2/toggle").listeners.click();
   assert.equal(h.imageRows()[1].dataset.expanded, "true", "an invalid image row cannot be collapsed");
   assert.equal(h.imageRows()[0].dataset.invalid, "false");
   h.find("t3/image/t3r2/role").listeners.input({ target: { value: "写实风格" } });
-  assert.match(h.t3((t) => t.problem()), /名称“写实风格”与前面重复/);
+  assert.equal(h.hint("t3/image/t3r2"), "名称与另一张卡片重复");
+  await h.settled();
+  assert.deepEqual(h.seatPosts().at(-1).seats.map((seat) => seat.role), ["写实风格"]);
   h.t3((t) => t.render());
   assert.equal(h.imageRows()[1].dataset.invalid, "true");
   h.find("t3/image/t3r2/toggle").listeners.click();
   assert.equal(h.imageRows()[1].dataset.expanded, "true", "a repeated name keeps the row open");
   h.find("t3/image/t3r2/role").listeners.input({ target: { value: "二次元风格" } });
-  h.find("t3/image/t3r2/description").listeners.input({ target: { value: "长".repeat(201) } });
-  assert.match(h.t3((t) => t.problem()), /生图工位“二次元风格”的职责最多 200 个字/);
-  h.find("t3/image/t3r2/description").listeners.input({ target: { value: "" } });
-  h.find("t3/image/t3r2/role").listeners.input({ target: { value: "二次元风格" } });
-  assert.equal(h.t3((t) => t.problem()), null);
+  assert.equal(h.find("t3/image/t3r2/description").attrs.maxlength, "200", "the field takes no more than the file does");
+  assert.equal(h.hint("t3/image/t3r2"), null);
   assert.deepEqual(h.doc().seats.map((seat) => seat.role), ["写实风格", "二次元风格"]);
   assert.equal(new Set(h.doc().seats.map((seat) => seat.id)).size, 2, "each row keeps a unique id");
 
   // Deleting every row leaves the blank image section, with nothing to save.
   h.find("t3/image/t3r2/remove").listeners.click();
   h.find("t3/image/t3r1/remove").listeners.click();
-  assert.equal(h.t3((t) => t.problem()), null);
+  await h.settled();
   assert.equal(h.t3((t) => t.changed()), false);
 });
 
@@ -637,7 +671,7 @@ test("a candidate saved under the other name of a listed Codex model shows that 
   assert.ok(options("t3/t3c1/hard/c0/reasoning").some(([value, text]) => value === "high" && text === "High"), "the listed model's reasoning applies");
 });
 
-test("saves and discards via the shared orchestration save bar, updates rule files, and unifies rules preview by mode", async () => {
+test("saves by itself, updates rule files, and unifies rules preview by mode", async () => {
   const h = makeHarness({
     t3State: { document: SAVED_WORKER, error: null, t3: SAMPLE_T3 },
     orchestrationDoc: { version: 1, preset: "split" },
@@ -649,22 +683,19 @@ test("saves and discards via the shared orchestration save bar, updates rule fil
   const hasT3RuleFold = () => h.section().children.some((c) => c.children?.[1]?.className === "s-card is-pre");
   assert.equal(hasT3RuleFold(), false);
 
-  h.run('viewMode("split")');
+  h.run('setMode("split")');
   assert.equal(h.run('$("orchestration-text-fold").hidden'), false);
   assert.equal(h.run('$("orchestration-text").textContent'), "split-rule");
 
-  // Toggle enabled on -> dirty, save bar enabled, and unified rules fold appends split T3 text.
+  // Toggle enabled on -> the unified rules fold appends split T3 text.
   h.find("t3/enabled").listeners.change({ target: { checked: true } });
-  assert.equal(h.t3((t) => t.changed()), true);
-  assert.equal(h.run('$("advanced-badge").hidden'), false);
-  assert.equal(h.run('$("advanced-save").disabled'), false);
   assert.equal(hasT3RuleFold(), false);
   assert.equal(h.run('$("orchestration-text").textContent'), "split-rule\n- T3-BOSS");
 
   // T3 follows who picks the seats: the decision model's T3 sentence in split work and custom text.
   h.run('window.AgentNaveSeats.setPicker("decision")');
   assert.equal(h.run('$("orchestration-text").textContent'), "split-rule\n- T3-DECISION");
-  h.run('viewMode("custom")');
+  h.run('setMode("custom")');
   assert.equal(h.run('$("custom-text").value'), "split-rule");
   assert.equal(h.run('$("orchestration-text-fold").hidden'), false);
   assert.equal(h.run('$("orchestration-text").textContent'), "- T3-DECISION");
@@ -672,35 +703,35 @@ test("saves and discards via the shared orchestration save bar, updates rule fil
   assert.equal(h.run('$("orchestration-text").textContent'), "- T3-BOSS");
 
   // Meetings and off never append T3 text.
-  h.run('viewMode("meetings")');
+  h.run('setMode("meetings")');
   assert.equal(h.run('$("orchestration-text").textContent'), "meetings-rule");
-  h.run('viewMode("off")');
+  h.run('setMode("off")');
   assert.equal(h.run('$("orchestration-text-fold").hidden'), true);
 
-  // Discard restores cleanly and hides custom fold when T3 is off.
-  h.run('$("advanced-discard").listeners.click()');
+  // Switched off again, custom has nothing to add.
+  h.find("t3/enabled").listeners.change({ target: { checked: false } });
+  await h.settled();
   assert.equal(h.t3((t) => t.changed()), false);
-  assert.equal(h.find("t3/enabled").checked, false);
-  h.run('viewMode("custom")');
+  assert.equal(h.seatPosts().at(-1).enabled, false, "a later edit while a save is under way is saved after it");
+  h.run('setMode("custom")');
   assert.equal(h.run('$("orchestration-text-fold").hidden'), true);
-  h.run('viewMode("split")');
+  h.run('setMode("split")');
   assert.equal(h.run('$("orchestration-text").textContent'), "split-rule");
 
   // Toggle enabled on and save; the T3 file keeps its own random_candidates as saved.
   h.find("t3/enabled").listeners.change({ target: { checked: true } });
   assert.equal(h.find("t3/random"), null);
-  await h.run('$("advanced-save").listeners.click()');
+  await h.settled();
 
-  const postCall = h.calls.find((c) => c.url === "/app/t3-seats" && c.method === "POST");
-  assert.ok(postCall);
-  assert.equal(postCall.body.enabled, true);
-  assert.equal(postCall.body.random_candidates, false);
+  const saved = h.seatPosts().at(-1);
+  assert.equal(saved.enabled, true);
+  assert.equal(saved.random_candidates, false);
   assert.equal(h.t3((t) => t.changed()), false);
-  assert.equal(h.run('$("advanced-feedback").textContent'), "设置已保存");
+  assert.equal(h.run('$("notice").textContent'), "设置已保存");
   assert.equal(h.run("orchestration.files[0].current"), true);
 });
 
-test("surfaces save errors without losing draft edits", async () => {
+test("a refused save keeps the edit and says why, any other failure shows what is saved", async () => {
   const h = makeHarness({
     t3State: { document: SAVED_WORKER, error: null, t3: SAMPLE_T3 },
     postError: "磁盘已满",
@@ -708,9 +739,27 @@ test("surfaces save errors without losing draft edits", async () => {
   h.run("bindAdvanced()");
   await h.t3((t) => t.load());
   h.find("t3/enabled").listeners.change({ target: { checked: true } });
-  await h.run('$("advanced-save").listeners.click()');
-  assert.match(h.run('$("advanced-feedback").textContent'), /T3 Code：磁盘已满/);
+  await h.settled();
+  assert.match(h.run('$("notice").textContent'), /T3 Code 工位：磁盘已满/);
   assert.equal(h.t3((t) => t.changed()), true);
+  assert.equal(h.find("t3/enabled").checked, true);
+  assert.match(JSON.stringify(h.run('$("orchestration-alerts")')), /T3 Code 工位没有保存.*磁盘已满/);
+  await h.settled();
+  assert.equal(h.seatPosts().length, 1, "the same edit is not sent again");
+
+  const failed = makeHarness({ t3State: { document: SAVED_WORKER, error: null, t3: SAMPLE_T3 }, postError: "磁盘已满", postStatus: 500 });
+  await failed.t3((t) => t.load());
+  failed.find("t3/enabled").listeners.change({ target: { checked: true } });
+  await failed.settled();
+  assert.equal(failed.t3((t) => t.changed()), false);
+  assert.equal(failed.find("t3/enabled").checked, false);
+
+  // A card still without a name was never sent, so the failure leaves it on the page.
+  failed.t3((t) => t.addCard("custom"));
+  failed.find("t3/enabled").listeners.change({ target: { checked: true } });
+  await failed.settled();
+  assert.equal(failed.find("t3/enabled").checked, false);
+  assert.equal(failed.t3((t) => t.changed()), true);
 });
 
 test("supports adding/removing up to 4 candidates, reasoning selection to default, custom card validation, and 3 review slots on the review page", async () => {
@@ -722,27 +771,27 @@ test("supports adding/removing up to 4 candidates, reasoning selection to defaul
 
   // Add custom card via button -> auto-expands; missing name blocks save; duty writes into description; duplicate name blocks save.
   Object.assign(h.find("t3/add-custom"), { value: "blank" }).listeners.change();
-  assert.match(h.t3((t) => t.problem()), /缺少名称/);
   const cid = h.ownRows()[0].dataset.cid;
+  assert.equal(h.hint(cid), "还没有名称");
   assert.equal(h.ownRows()[0].dataset.expanded, "true");
   assert.equal(h.find(`t3/${cid}/role`).attrs.placeholder, "名称");
   assert.equal(h.find(`t3/${cid}/description`).attrs.placeholder, "一句话职责");
   h.find(`t3/${cid}/role`).listeners.input({ target: { value: "前端" } });
   h.find(`t3/${cid}/description`).listeners.input({ target: { value: "负责 React 组件与样式" } });
-  assert.match(h.t3((t) => t.problem()), /至少要绑定一档/);
+  assert.equal(h.hint(cid), "至少要设置一档");
 
   // Pick claudeAgent on medium -> reasoning dropdown appears with 默认 first; description writes to t3-seats.json; select high then back to 默认.
   h.find(`t3/${cid}/medium/c0/instance`).listeners.change({ target: { value: "claudeAgent" } });
-  assert.equal(h.t3((t) => t.problem()), null);
+  assert.equal(h.hint(cid), null);
   assert.equal(h.doc().seats[0].description, "负责 React 组件与样式");
 
   // Duplicate custom card name uses 名称 wording and force-opens colliding card.
   Object.assign(h.find("t3/add-custom"), { value: "blank" }).listeners.change();
   const secondCid = h.ownRows()[1].dataset.cid;
   h.find(`t3/${secondCid}/role`).listeners.input({ target: { value: "前端" } });
-  assert.match(h.t3((t) => t.problem()), /两张自定义卡片的名称都是“前端”/);
+  assert.equal(h.hint(secondCid), "名称与另一张卡片重复");
   h.find(`t3/${secondCid}/remove`).listeners.click();
-  assert.equal(h.t3((t) => t.problem()), null);
+  assert.equal(h.hint(cid), null);
   const reason = () => h.find(`t3/${cid}/medium/c0/reasoning`);
   assert.equal(reason().children.flat()[0].children[0], "默认");
   reason().listeners.change({ target: { value: "high" } });
@@ -760,7 +809,7 @@ test("supports adding/removing up to 4 candidates, reasoning selection to defaul
   h.find(`t3/${cid}/medium/c1/remove`).listeners.click();
   assert.equal(h.doc().seats[0].candidates.length, 3);
 
-  // The 3 review slots sit on the review page under the shared "评审工位" heading; an edit there marks only that page and saves to /app/review-slots without writing new slot ids into t3-seats.json.
+  // The 3 review slots sit on the review page under the shared "评审工位" heading; an edit there saves to /app/review-slots without writing new slot ids into t3-seats.json.
   assert.equal(h.run('$("t3-review-seats")').children[0].children[0], "评审工位");
   assert.equal(h.run('$("t3-review-seats")').children[1].children.length, 3);
   assert.equal(h.t3((t) => t.reviewChanged()), false);
@@ -768,14 +817,18 @@ test("supports adding/removing up to 4 candidates, reasoning selection to defaul
   assert.equal(h.t3((t) => t.reviewShown())["review-verify"].length, 1);
   assert.equal(Object.hasOwn(h.doc().review, "review-verify"), false, "new slot ids are never written into t3-seats.json");
   assert.equal(h.t3((t) => t.reviewChanged()), true);
-  h.t3((t) => t.discard());
-  h.find("t3/review/review-verify/c0/instance").listeners.change({ target: { value: "codex" } });
+  await h.settled();
+  h.find(`t3/${cid}/remove`).listeners.click();
+  await h.settled();
   assert.equal(h.t3((t) => t.seatsChanged()), false);
-  await h.run('$("advanced-save").listeners.click()');
-  const reviewPost = h.calls.find((c) => c.url === "/app/review-slots" && c.method === "POST");
+  const seatPosts = h.seatPosts().length;
+  h.find("t3/review/review-verify/c0/instance").listeners.change({ target: { value: "" } });
+  h.find("t3/review/review-verify/c0/instance").listeners.change({ target: { value: "codex" } });
+  await h.settled();
+  const reviewPost = h.calls.filter((c) => c.url === "/app/review-slots" && c.method === "POST").at(-1);
   assert.ok(reviewPost, "saving T3 review slots posts to /app/review-slots");
   assert.equal(reviewPost.body.t3["review-verify"].length, 1);
-  assert.equal(h.calls.some((c) => c.url === "/app/t3-seats" && c.method === "POST"), false, "saving only T3 review slots does not post t3-seats.json");
+  assert.equal(h.seatPosts().length, seatPosts, "saving only T3 review slots does not post t3-seats.json");
   h.t3((t) => t.addCard("custom"));
   assert.equal(h.t3((t) => t.seatsChanged()), true);
   const readded = h.ownRows()[0].dataset.cid;
@@ -792,12 +845,12 @@ test("supports adding/removing up to 4 candidates, reasoning selection to defaul
   assert.match(h.t3((t) => t.problem()), /开启 T3 编排前/);
 });
 
-test("shared General / T3 Code segment follows orchestration mode (hidden on meetings only), keeps review unaffected, and shows badge-dots", async () => {
+test("shared General / T3 Code segment follows orchestration mode (hidden on meetings only), and keeps review unaffected", async () => {
   // Hidden when T3 is not visible.
   const hidden = makeHarness({
     t3State: { document: null, error: null, t3: { detected: false, instances: [] } },
   });
-  hidden.run('viewMode("split")');
+  hidden.run('setMode("split")');
   await hidden.t3((t) => t.load());
   assert.equal(hidden.run('$("orchestration-scope").hidden'), true);
   assert.equal(hidden.run('$("review-scope").hidden'), true);
@@ -813,17 +866,17 @@ test("shared General / T3 Code segment follows orchestration mode (hidden on mee
   });
   h.run("bindAdvanced()");
   await h.t3((t) => t.load());
-  h.run('viewMode("meetings")');
+  h.run('setMode("meetings")');
   assert.equal(h.run('$("orchestration-scope").hidden'), true);
   assert.equal(h.run('$("orchestration-general").hidden'), false);
   assert.equal(h.run('$("t3-seats-section").hidden'), true);
   assert.equal(h.run('$("review-scope").hidden'), false);
-  h.run('viewMode("off")');
+  h.run('setMode("off")');
   assert.equal(h.run('$("orchestration-scope").hidden'), false);
   assert.equal(h.run('$("review-scope").hidden'), false);
 
   // On split/decision/custom, orchestration scope appears and defaults to General.
-  h.run('viewMode("split")');
+  h.run('setMode("split")');
   assert.equal(h.run('$("orchestration-scope").hidden'), false);
   assert.equal(h.run('$("review-scope").hidden'), false);
   assert.equal(h.run('$("orchestration-general").hidden'), false);
@@ -831,68 +884,45 @@ test("shared General / T3 Code segment follows orchestration mode (hidden on mee
   assert.equal(h.run('$("review-seats-group").hidden'), false);
   assert.equal(h.run('$("t3-review-seats").hidden'), true);
 
-  const dotHidden = (key) => h.find(key).children[1].hidden;
   assert.equal(h.find("scope/orchestration/general").children[0], "AgentNave");
   assert.equal(h.find("scope/review/general").children[0], "AgentNave");
-  assert.equal(dotHidden("scope/orchestration/general"), true);
-  assert.equal(dotHidden("scope/orchestration/t3"), true);
   assert.equal(h.find("scope/orchestration/t3").children[0], "T3 Code");
   assert.equal(h.find("scope/orchestration/t3").dataset.reserve, "T3 Code · 已开");
   assert.equal(h.find("scope/review/t3").children[0], "T3 Code");
 
-  // Edit T3 task settings while viewing General -> badge-dot appears only on T3 segment in Orchestration,
-  // and toggling T3 enabled immediately updates the T3 button label on both pages while keeping reserve width.
+  // Toggling T3 enabled immediately updates the T3 button label in both places while keeping reserve width.
   h.find("t3/enabled").listeners.change({ target: { checked: true } });
-  assert.equal(dotHidden("scope/orchestration/t3"), false);
-  assert.equal(dotHidden("scope/orchestration/general"), true);
-  assert.equal(dotHidden("scope/review/t3"), true);
   assert.equal(h.find("scope/orchestration/t3").children[0], "T3 Code · 已开");
   assert.equal(h.find("scope/orchestration/t3").dataset.reserve, "T3 Code · 已开");
   assert.equal(h.find("scope/review/t3").children[0], "T3 Code · 已开");
 
-  // Switch to T3 Code -> switches BOTH Orchestration and Review Settings; T3 dot hides while active.
+  // Switch to T3 Code -> switches both the seats and the review seats.
   h.find("scope/orchestration/t3").listeners.click();
   assert.equal(h.run('$("orchestration-general").hidden'), true);
   assert.equal(h.run('$("t3-seats-section").hidden'), false);
   assert.equal(h.run('$("review-seats-group").hidden'), true);
   assert.equal(h.run('$("t3-review-seats").hidden'), false);
-  assert.equal(dotHidden("scope/orchestration/t3"), true);
 
   // Switching to meetings hides orchestration scope & T3 seats, while Review stays on T3;
   // switching to decision or custom brings orchestration scope & T3 seats right back.
-  h.run('viewMode("meetings")');
+  h.run('setMode("meetings")');
   assert.equal(h.run('$("orchestration-scope").hidden'), true);
   assert.equal(h.run('$("orchestration-general").hidden'), false);
   assert.equal(h.run('$("t3-seats-section").hidden'), true);
   assert.equal(h.run('$("review-scope").hidden'), false);
   assert.equal(h.run('$("t3-review-seats").hidden'), false);
-  for (const t3Mode of ["decision", "custom", "split"]) {
-    h.run(`viewMode("${t3Mode}")`);
+  for (const t3Mode of ["custom", "split"]) {
+    h.run(`setMode("${t3Mode}")`);
     assert.equal(h.run('$("orchestration-scope").hidden'), false, t3Mode);
     assert.equal(h.run('$("orchestration-general").hidden'), true, t3Mode);
     assert.equal(h.run('$("t3-seats-section").hidden'), false, t3Mode);
   }
 
-  // Edit General orchestration and General review seats while viewing T3 -> General dots appear on both pages.
-  h.run('setBossMode(orchestration.bosses[0], "split")');
-  h.run('setReviewSeat("review-verify", { provider: "codex", model: "gpt-6.2-astra" })');
-  assert.equal(dotHidden("scope/orchestration/general"), false);
-  assert.equal(dotHidden("scope/review/general"), false);
-
-  // Switch back to General from Review scope button -> T3 orchestration dot returns; edit T3 review shows T3 review dot.
+  // Switching back from the review seats' button moves both again.
   h.find("scope/review/general").listeners.click();
   assert.equal(h.run('$("orchestration-general").hidden'), false);
   assert.equal(h.run('$("review-seats-group").hidden'), false);
-  assert.equal(dotHidden("scope/orchestration/t3"), false);
-  assert.equal(dotHidden("scope/orchestration/general"), true);
-  h.find("t3/review/review-verify/c0/instance").listeners.change({ target: { value: "codex" } });
-  assert.equal(dotHidden("scope/review/t3"), false);
-
-  // Discard clears every badge-dot and restores the T3 Code button label.
-  h.run('$("advanced-discard").listeners.click()');
-  h.run('viewMode("split")');
-  assert.equal(dotHidden("scope/orchestration/t3"), true);
-  assert.equal(dotHidden("scope/review/t3"), true);
+  h.find("t3/enabled").listeners.change({ target: { checked: false } });
   assert.equal(h.find("scope/orchestration/t3").children[0], "T3 Code");
   assert.equal(h.find("scope/review/t3").children[0], "T3 Code");
 });
@@ -951,10 +981,10 @@ test("T3 custom seat rows summarize primary model display names, preserve expand
   h.find(`t3/${cid}/toggle`).listeners.click();
   assert.equal(h.rowNamed("前端专项").dataset.expanded, "false");
 
-  await h.run('$("advanced-save").listeners.click()');
-  const postCall = h.calls.find((c) => c.url === "/app/t3-seats" && c.method === "POST");
-  assert.equal(postCall.body.seats.length, 3, "collapsed seat row saves all 3 tiers");
-  assert.ok(postCall.body.seats.every((seat) => seat.description === "负责界面组件、动效与无障碍"));
+  await h.settled();
+  const saved = h.seatPosts().at(-1);
+  assert.equal(saved.seats.length, 3, "collapsed seat row saves all 3 tiers");
+  assert.ok(saved.seats.every((seat) => seat.description === "负责界面组件、动效与无障碍"));
 
   // A custom card with no tiers is forced open and shows 未设置 until configured.
   h.t3((t) => t.addCard("custom"));
@@ -989,28 +1019,25 @@ test("the T3 page picks its own bosses: only CLIs both support and AgentNave rec
   assert.equal(h.t3((t) => t.changed()), false);
   assert.equal("bosses" in h.doc(), false);
   // Until picked it follows the orchestration page.
-  h.run('AN.settings.setBossMode(orchestration.bosses[2], "split")');
+  h.run('AN.settings.setBossMode(["antigravity"], "split")');
   assert.equal(on("antigravity"), true);
-  h.run('AN.settings.setBossMode(orchestration.bosses[2], "off")');
+  h.run('AN.settings.setBossMode(["antigravity"], "off")');
 
   // Picking saves an explicit list in the supported order, and the Rules preview follows it.
   chip("antigravity").listeners.click();
-  assert.equal(chip("antigravity").dataset.pending, "true");
   chip("claude").listeners.click();
   assert.deepEqual(h.doc().bosses, ["codex", "antigravity"]);
   assert.equal(h.t3((t) => t.changed()), true);
-  h.run('viewMode("split")');
+  h.run('setMode("split")');
   assert.equal(h.run('$("orchestration-text").textContent'), "split-rule\n- T3-BOSS");
-  h.run('AN.settings.setBossMode(orchestration.bosses[0], "off")');
+  h.run('AN.settings.setBossMode(["claude"], "off")');
   assert.deepEqual(chosen(), ["codex", "antigravity"]);
-  await h.run('$("advanced-save").listeners.click()');
-  const post = h.calls.find((c) => c.url === "/app/t3-seats" && c.method === "POST");
-  assert.deepEqual(post.body.bosses, ["codex", "antigravity"]);
+  await h.settled();
+  assert.deepEqual(h.seatPosts().at(-1).bosses, ["codex", "antigravity"]);
   assert.equal(h.t3((t) => t.changed()), false);
-  assert.equal(chip("claude").dataset.pending, "false");
 
   // Picked once, the orchestration page no longer moves it.
-  h.run('AN.settings.setBossMode(orchestration.bosses[0], "split")');
+  h.run('AN.settings.setBossMode(["claude"], "split")');
   assert.deepEqual(chosen(), ["codex", "antigravity"]);
 });
 
@@ -1030,10 +1057,11 @@ test("picking the followed CLIs again goes back to following instead of saving a
   assert.equal(h.t3((t) => t.changed()), true);
   chip("antigravity").listeners.click();
   assert.equal("bosses" in h.doc() && h.doc().bosses !== null, false);
+  await h.settled();
+  assert.equal(Object.hasOwn(h.seatPosts().at(-1), "bosses"), false);
   assert.equal(h.t3((t) => t.changed()), false);
-  assert.equal(chip("antigravity").dataset.pending, "false");
   // Still following: a later orchestration change moves it.
-  h.run('AN.settings.setBossMode(orchestration.bosses[2], "split")');
+  h.run('AN.settings.setBossMode(["antigravity"], "split")');
   assert.equal(chip("antigravity").attrs["aria-pressed"], "true");
 });
 test("a grok saved in the boss choice before is dropped on load while pi stays selectable", async () => {
@@ -1240,7 +1268,7 @@ test("seat UI copy unifies scope switch as AgentNave | T3 Code, matches three se
   });
   h.run("bindAdvanced()");
   await h.run("window.AgentNaveSeats.load()");
-  h.run('viewMode("split")');
+  h.run('setMode("split")');
   await h.t3((t) => t.load());
   h.run("window.AgentNaveSeats.addCard()");
   Object.assign(h.find("t3/add-custom"), { value: "blank" }).listeners.change();
@@ -1274,7 +1302,7 @@ test("seat UI copy unifies scope switch as AgentNave | T3 Code, matches three se
   });
   en.run("AN.L = (_zh, enText) => enText;");
   // Reload modules under English AN.L so top-level constants pick up English strings.
-  for (const file of ["seat-rows.js", "advanced.js", "seats.js", "t3-seats-image.js", "t3-seats.js"]) {
+  for (const file of ["seat-rows.js", "autosave.js", "meeting-seats.js", "advanced.js", "seats.js", "t3-seats-image.js", "t3-seats.js"]) {
     en.run(readFileSync(`${__dirname}/../${file}`, "utf8"));
   }
   en.run(`
@@ -1287,7 +1315,7 @@ test("seat UI copy unifies scope switch as AgentNave | T3 Code, matches three se
     };
   `);
   await en.run("window.AgentNaveSeats.load()");
-  en.run('viewMode("split")');
+  en.run('setMode("split")');
   await en.t3((t) => t.load());
   assert.equal(en.find("scope/orchestration/general").children[0], "AgentNave");
   assert.equal(en.find("scope/review/general").children[0], "AgentNave");
@@ -1542,7 +1570,7 @@ test("AgentNave group seats draw by weight too, while review and meeting seats n
   h.run('AN.settings.detected.codex = { ok: true, models: ["gpt-6.2-astra", "gpt-6.2-sol"] };');
   h.run("bindAdvanced()");
   await h.run("window.AgentNaveSeats.load()");
-  h.run('viewMode("split")');
+  h.run('setMode("split")');
   const roles = () => h.run('$("orchestration-roles")');
   findIn(roles(), "explorer/toggle").listeners.click();
   assert.equal(textOf(findIn(roles(), "explorer/easy/share")), "抽中 10%");
@@ -1556,7 +1584,8 @@ test("AgentNave group seats draw by weight too, while review and meeting seats n
   findIn(roles(), "explorer/easy/fb0/model").listeners.change({ target: { value: "gpt-6.2-sol" } });
   assert.equal(doc().seats[0].fallbacks[0].weight, 9);
 
-  h.run("renderReviewSeats()");
+  h.run("markSaved()"); // 应用's models are read.
+  await h.run("loadReviewSlots()");
   const review = JSON.stringify(h.run('$("review-seats")'));
   assert.ok(review.includes("review-main/fb0"));
   assert.equal(review.includes("/weight"), false);

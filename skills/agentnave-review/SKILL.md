@@ -3,7 +3,7 @@ name: agentnave-review
 description: 代码评审流程：先跑检查、按风险分级，派 review-main/quick/verify 只读槽位评审、裁决问题并写评审记录。何时评审与记录位置按用户规则。
 ---
 
-# AgentNave 评审门控
+# AgentNave 评审
 
 本 Skill 规定评审的深度、视角、槽位、裁决与记录；何时评审、是否开 PR、记录发到哪里按用户或项目规则。派发、等待与续接的调用细节按工具描述和回执 `next`。负责交付的 boss 固定候选、裁决问题并组织整改。蜂群内由子 Boss 承担这些职责，只认自己派出的评审结论。
 

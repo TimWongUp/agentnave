@@ -5,7 +5,7 @@
 .settings-page { --row-label: 200px; --row-pad: 18px; --control-height: 32px; --control-max: 360px; overflow-anchor: none; }
 /* The column keeps its place whether or not the page scrolls. */
 html { overflow-y: scroll; }
-.settings-page .tab-pane, .settings-page main > :is(#notice, .s-bar, .s-alert) { width: 100%; max-width: 980px; }
+.settings-page .tab-pane, .settings-page main > :is(#notice, .s-alert) { width: 100%; max-width: 980px; }
 
 /* ---- page header: the section's name on the left, its page-level actions on the right ---- */
 .s-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 32px; margin: 0 0 20px; }
@@ -19,8 +19,6 @@ html { overflow-y: scroll; }
 .s-head-sub:empty { display: none; }
 .s-head-status { font-size: 13px; color: var(--muted); }
 .s-head-status:empty { display: none; }
-/* Sections apply each change at once; the few that wait for the save bar say so beside their name. */
-.s-save-mode { flex: none; padding: 1px 8px; font-size: 11.5px; font-weight: 500; line-height: 18px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; white-space: nowrap; }
 
 /* ---- group ---- */
 .s-group { margin: 0 0 28px; }
@@ -82,7 +80,6 @@ label.s-label { cursor: pointer; }
 .s-row .s-seat > .seat-weight > select { flex: none; width: 58px; min-width: 0; }
 .seat-weight-label { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .seat-share { flex: 1 0 auto; min-width: 56px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
-.s-seat-readonly { min-width: 0; padding: 0 4px; font-size: 13px; line-height: var(--control-height); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .s-row[data-fallback="true"] { min-height: 44px; padding-top: 2px; padding-bottom: 10px; border-top: 0; }
 .s-row[data-fallback="true"] > .s-label { padding-left: 32px; font-size: 13px; color: var(--muted); }
 /* Several controls stacked in the control column; the label stays level with the first. */
@@ -113,7 +110,7 @@ label.s-label { cursor: pointer; }
 .settings-page select { appearance: none; -webkit-appearance: none; box-sizing: border-box; height: var(--control-height); max-width: 100%; min-width: 0; padding: 0 30px 0 10px; font-size: 13px; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: right 13px center, right 9px center; background-size: 4px 4px; background-repeat: no-repeat; }
 .settings-page :is(input[type="text"], input[type="password"], input[type="url"], input:not([type])) { box-sizing: border-box; height: var(--control-height); padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; }
 .settings-page :is(input, textarea):focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent); outline-offset: 1px; }
-.settings-page :is(.s-row, .s-bar, .s-tools) button:not(.segment-btn):not(.skill-chip):not(.link-btn):not(.member-list):not(.member-reset):not(.account-email-toggle):not(.icon-btn) { height: var(--control-height); padding: 0 12px; font-size: 13px; }
+.settings-page :is(.s-row, .s-tools, .s-alert) button:not(.segment-btn):not(.skill-chip):not(.link-btn):not(.member-list):not(.member-reset):not(.account-email-toggle):not(.icon-btn) { height: var(--control-height); padding: 0 12px; font-size: 13px; }
 .settings-page input.switch-input { appearance: none; -webkit-appearance: none; display: inline-block; flex: 0 0 38px; width: 38px; height: 22px; margin: 0; padding: 2px; border: 0; border-radius: 22px; background: var(--switch-off); cursor: pointer; vertical-align: middle; transition: background-color var(--dur-in) var(--ease-out), opacity var(--dur-hover) var(--ease-out); }
 .settings-page input.switch-input::before { content: ""; display: block; width: 18px; height: 18px; border-radius: 50%; background: var(--knob); box-shadow: 0 1px 3px #0003; transform-origin: left center; transition: transform var(--dur-in) var(--ease-inout), background-color var(--dur-in) var(--ease-out); }
 .settings-page input.switch-input:checked { background: var(--accent); }
@@ -172,26 +169,10 @@ label.s-label { cursor: pointer; }
 .s-alert.is-bad .s-alert-body p { color: var(--bad); }
 .s-alert-actions { display: flex; flex: none; align-items: center; gap: 8px; }
 
-/* ---- the save bar: the same strip under every section that saves by hand ---- */
-.s-bar { position: sticky; bottom: 12px; z-index: 100; margin-top: 24px; pointer-events: none; }
-.s-bar-body { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 60px; padding: 10px var(--row-pad); pointer-events: auto; background: color-mix(in srgb, var(--surface) 92%, var(--bg)); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 3px 14px #00000014; }
-/* The bar shows only while there is something to save or a result to read. */
-.s-bar:has(.dirty-label:empty):has(.save-feedback:empty) > .s-bar-body { display: none; }
-/* Unsaved edits lift the bar out of the page so it reads as the one place that commits them. */
-.s-bar:has(.dirty-label:not(:empty)) > .s-bar-body { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); box-shadow: 0 6px 24px #00000033; }
-.dirty-label:not(:empty)::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: var(--warn); vertical-align: 1px; }
-.s-bar-info { display: flex; flex-wrap: wrap; align-items: center; flex: 1; gap: 4px 12px; min-width: 0; }
-.s-bar-actions { display: flex; flex: none; align-items: center; gap: 8px; }
-.s-bar-actions button { min-width: 100px; }
-.dirty-label { min-width: 108px; font-size: 13px; font-weight: 600; color: var(--warn); white-space: nowrap; }
-.save-feedback { font-size: 13px; color: var(--muted); white-space: normal; overflow-wrap: anywhere; }
-.save-feedback.error { color: var(--bad); }
-.save-feedback.success { color: var(--run); }
 .permission-summary-tag { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 6px; background: color-mix(in srgb, var(--bad) 14%, transparent); border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent); color: var(--bad); white-space: nowrap; }
 .disable-confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding: 14px var(--row-pad); background: color-mix(in srgb, var(--bad) 7%, var(--surface)); border-top: 1px solid var(--line); }
 .disable-confirm p { flex: 1 1 300px; font-size: 12px; line-height: 1.6; color: var(--soft); }
 .disable-confirm p strong { display: block; margin-bottom: 2px; font-size: 13px; color: var(--ink); }
-.leave-confirm { pointer-events: auto; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 3px 14px #00000014; }
 .btn-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 /* ---- list and detail: the employees and boss pages ---- */
@@ -276,15 +257,10 @@ label.s-label { cursor: pointer; }
   .s-row.is-lead { grid-template-columns: minmax(0, 1fr); }
   .s-row.is-lead > :not(.s-label) { justify-self: start; }
   .s-alert { flex-direction: column; align-items: flex-start; padding: 12px 14px; }
-  .s-bar-body { padding: 12px 14px; }
   .member-list-item { padding: 9px 12px; }
   .detail-head, .detail-account-bar, .detail-foot-actions { padding-left: 14px; padding-right: 14px; }
   .detail-head { flex-wrap: wrap; }
   .detail-rows > :is(.member-error, .member-note, .host-more, .disable-confirm) { padding-left: 14px; padding-right: 14px; }
   .detail-rows > :is(.hc-note, .hc-reload) { margin-left: 14px; margin-right: 14px; }
   .disable-confirm { padding-left: 14px; padding-right: 14px; }
-}
-@media (max-width: 500px) {
-  .s-bar-body { flex-direction: row; }
-  .s-bar-actions button { min-width: 0; }
 }

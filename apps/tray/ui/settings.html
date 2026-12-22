@@ -34,6 +34,8 @@
 <script src="./hosts.js" defer></script>
 <script src="./member-cards.js" defer></script>
 <script src="./seat-rows.js" defer></script>
+<script src="./autosave.js" defer></script>
+<script src="./meeting-seats.js" defer></script>
 <script src="./advanced.js" defer></script>
 <script src="./seats.js" defer></script>
 <script src="./memory-settings.js" defer></script>
@@ -67,13 +69,11 @@
     <span id="nav-set-team" class="subnav-title" data-en="Assistants">助手与执行</span>
     <a draggable="false" id="nav-apps" href="#apps" data-en="Apps">应用<span id="apps-badge" class="badge-dot" hidden></span></a>
     <a draggable="false" id="nav-bots" href="#bots" data-en="Specialists">专业员工</a>
-    <a draggable="false" id="nav-decision" href="#decision" data-en="Decision model">决策模型<span id="decision-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
     <a draggable="false" id="nav-memory" href="#memory" data-en="General memory">通用记忆</a>
   </div>
   <div class="subnav-set" role="group" aria-labelledby="nav-set-work">
     <span id="nav-set-work" class="subnav-title" data-en="Dispatch">派活规则</span>
-    <a draggable="false" id="nav-orchestration" href="#orchestration" data-en="Orchestration & seats">编排与工位<span id="advanced-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
-    <a draggable="false" id="nav-advanced" href="#advanced" data-en="Review rules">评审规则<span id="skills-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
+    <a draggable="false" id="nav-orchestration" href="#orchestration" data-en="Orchestration & seats">编排与工位<span id="orchestration-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
   </div>
   <div class="subnav-set" role="group" aria-labelledby="nav-set-personal">
     <span id="nav-set-personal" class="subnav-title" data-en="Personalize">个性化</span>
@@ -139,24 +139,6 @@
     <div id="bots-settings"></div>
   </section>
 
-  <section id="pane-decision" class="tab-pane" hidden aria-labelledby="nav-decision">
-    <header class="s-head"><h1 class="s-head-title" data-en="Decision model">决策模型</h1><span class="s-save-mode" data-en="Applies after saving">保存后生效</span></header>
-    <div id="decision-settings"></div>
-    <aside id="decision-bar" class="s-bar">
-      <div id="decision-leave-confirm" class="disable-confirm leave-confirm" role="alertdialog" aria-label="离开设置页" data-en-label="Leave settings" hidden></div>
-      <div class="s-bar-body">
-        <div class="s-bar-info">
-          <span id="decision-dirty" class="dirty-label"></span>
-          <span id="decision-feedback" class="save-feedback"></span>
-        </div>
-        <div class="s-bar-actions">
-          <button id="decision-discard" type="button" disabled data-en="Discard changes">放弃修改</button>
-          <button id="decision-save" class="primary" type="button" disabled data-en="Save settings">保存设置</button>
-        </div>
-      </div>
-    </aside>
-  </section>
-
   <section id="pane-memory" class="tab-pane" hidden aria-labelledby="nav-memory">
     <header class="s-head"><h1 class="s-head-title" data-en="General memory">通用记忆</h1></header>
     <div id="memory-settings"></div>
@@ -198,41 +180,57 @@
   </section>
 
   <section id="pane-orchestration" class="tab-pane" hidden aria-labelledby="nav-orchestration">
-    <header class="s-head"><h1 class="s-head-title" data-en="Orchestration & seats">编排与工位</h1><span class="s-save-mode" data-en="Applies after saving">保存后生效</span></header>
-    <div id="seats-front"></div>
-    <div class="s-group s-scope"><h2 class="s-title" data-en="Apply to">应用到</h2><div class="s-card"><div class="s-row is-stack"><div id="orchestration-bosses" class="skill-chips"></div></div></div></div>
+    <header class="s-head"><h1 class="s-head-title" data-en="Orchestration & seats">编排与工位</h1></header>
+    <div id="orchestration-alerts"></div>
     <div class="s-group"><div class="s-card">
       <div class="s-row">
         <span class="s-label" data-en="Preset">档位<span id="orchestration-effect" class="setting-tip" tabindex="0" role="note" aria-label="">?</span></span>
-        <div id="orchestration-presets" class="segment-control" role="radiogroup" aria-label="编排档位" data-en-label="Orchestration preset">
-          <button class="segment-btn" role="radio" type="button" data-preset="off" data-en="Off">关闭</button>
-          <button class="segment-btn" role="radio" type="button" data-preset="meetings" data-en="Meetings only">只开会</button>
-          <button class="segment-btn" role="radio" type="button" data-preset="split" data-en="Split work">分工协作</button>
-          <button class="segment-btn" role="radio" type="button" data-preset="custom" data-en="Custom">自定义</button>
+        <div class="s-stack">
+          <div id="orchestration-presets" class="segment-control" role="radiogroup" aria-label="编排档位" data-en-label="Orchestration preset">
+            <button class="segment-btn" role="radio" type="button" data-preset="off" data-en="Off">关闭</button>
+            <button class="segment-btn" role="radio" type="button" data-preset="meetings" data-en="Meetings only">只开会</button>
+            <button class="segment-btn" role="radio" type="button" data-preset="split" data-en="Split work">分工协作</button>
+            <button class="segment-btn" role="radio" type="button" data-preset="custom" data-en="Custom">自定义</button>
+          </div>
+          <span id="orchestration-others" class="s-muted"></span>
         </div>
       </div>
       <div id="orchestration-split" class="s-wrap" hidden></div>
       <div id="orchestration-meeting" class="s-wrap" hidden></div>
+    </div></div>
+    <div class="s-group"><div class="s-card">
+      <div id="seats-front" class="s-wrap"></div>
+      <div id="decision-settings" class="s-wrap"></div>
     </div></div>
     <div id="orchestration-scope" class="s-tools scope-bar" hidden></div>
     <div id="orchestration-general">
       <div id="orchestration-roles" class="s-wrap" hidden></div>
     </div>
     <div id="t3-seats-section" class="s-wrap" hidden></div>
-    <details id="orchestration-text-fold" class="s-group" hidden>
-      <summary class="s-title is-fold" data-en="Rules written">写入的规则</summary>
-      <pre id="orchestration-text" class="s-card is-pre"></pre>
+    <details id="review-rules" class="page-fold">
+      <summary data-en="Review rules">评审规则</summary>
+      <div id="skill-list" aria-live="polite"></div>
     </details>
-    <div id="orchestration-custom" class="s-group" hidden><div class="s-card"><textarea id="custom-text" aria-label="自定义编排规则" data-en-label="Custom orchestration rules" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off"></textarea><div id="custom-residue" class="s-alert is-bad custom-residue" role="note" hidden></div></div></div>
-    <div class="s-group">
-      <h2 class="s-title" data-en="Main assistant rules files">主助手全局规则文件<span class="setting-tip" tabindex="0" role="note" aria-label="App 只改这些文件里 AgentNave 标记之间的一段，其他内容原样保留，改写前先备份。" data-en-label="The App only edits the section between the AgentNave markers in these files, leaves everything else as it is, and backs up before rewriting.">?</span></h2>
-      <div id="rule-files" class="s-card"></div>
-    </div>
-  </section>
-
-  <section id="pane-advanced" class="tab-pane" hidden aria-labelledby="nav-advanced">
-    <header class="s-head"><h1 class="s-head-title" data-en="Review rules">评审规则</h1><span class="s-save-mode" data-en="Applies after saving">保存后生效</span></header>
-    <div id="skill-list" aria-live="polite"></div>
+    <details id="orchestration-advanced" class="page-fold">
+      <summary data-en="Advanced">高级</summary>
+      <div class="s-group"><h2 class="s-title" data-en="Apply to">应用到</h2><div id="orchestration-bosses" class="s-card"></div></div>
+      <div class="s-group"><div id="orchestration-random" class="s-card"></div></div>
+      <div id="orchestration-custom" class="s-group" hidden>
+        <h2 class="s-title" data-en="Custom rules">自定义规则</h2>
+        <div class="s-card">
+          <textarea id="custom-text" aria-label="自定义编排规则" data-en-label="Custom orchestration rules" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off"></textarea>
+          <div class="s-row is-lead"><span id="custom-state" class="s-muted" role="status"></span><button id="custom-save" type="button" disabled data-en="Save">保存</button></div>
+        </div>
+      </div>
+      <details id="orchestration-text-fold" class="s-group" hidden>
+        <summary class="s-title is-fold" data-en="Rules written">写入的规则</summary>
+        <pre id="orchestration-text" class="s-card is-pre"></pre>
+      </details>
+      <div class="s-group">
+        <h2 class="s-title" data-en="Main assistant rules files">主助手全局规则文件<span class="setting-tip" tabindex="0" role="note" aria-label="App 只改这些文件里 AgentNave 标记之间的一段，其他内容原样保留，改写前先备份。" data-en-label="The App only edits the section between the AgentNave markers in these files, leaves everything else as it is, and backs up before rewriting.">?</span></h2>
+        <div id="rule-files" class="s-card"></div>
+      </div>
+    </details>
   </section>
 
   <section id="pane-about" class="tab-pane" hidden aria-labelledby="nav-about">
@@ -289,20 +287,6 @@
     </div></div></div>
   </section>
 
-  <!-- One save bar for the orchestration and Skills sections: their edits save together. -->
-  <aside id="advanced-bar" class="s-bar" hidden>
-    <div id="advanced-leave-confirm" class="disable-confirm leave-confirm" role="alertdialog" aria-label="离开设置页" data-en-label="Leave settings" hidden></div>
-    <div class="s-bar-body">
-      <div class="s-bar-info">
-        <span id="advanced-dirty" class="dirty-label"></span>
-        <span id="advanced-feedback" class="save-feedback"></span>
-      </div>
-      <div class="s-bar-actions">
-        <button id="advanced-discard" type="button" disabled data-en="Discard changes">放弃修改</button>
-        <button id="advanced-save" class="primary" type="button" disabled data-en="Save settings">保存设置</button>
-      </div>
-    </div>
-  </aside>
 </main>
 </div>
 </body>

@@ -1117,11 +1117,13 @@
       }
 
       S.renderCards();
+      S.renderOrchestration?.(); // Its seats wait for the models read here.
       void loadCliUpdates();
     } catch (err) {
       S.documentError = err.message;
       S.documentLoadFailed = true;
       S.renderErrorBanner();
+      S.redrawOrchestration?.();
       showNotice(L(`读取失败: ${err.message}`, `Load failed: ${err.message}`), true);
       S.updateControls();
     }

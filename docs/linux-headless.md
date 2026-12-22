@@ -120,7 +120,7 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 
 无头安装在数据根分别写下面三个文件。升级后重新配置工位，旧 `decision-seats.json` 和 `orchestration.json` 中的工位字段不会被读取。要保留旧决策来源，只把版本和三个 `decision_*` 字段复制到 `decision-model.json`。密钥仍放在 `decision-keys.json`。
 
-**orchestration.json** 选择宿主模式，可选 `off`、`meetings`、`split`、`custom`。旧 `parallel` 和 `decision` 按 `split` 处理。可省略会议设置。
+**orchestration.json** 选择宿主模式，可选 `off`、`meetings`、`split`、`custom`。旧 `parallel` 和 `decision` 按 `split` 处理。可省略会议设置。席位只写 `provider`（可加 `account`）时，模型跟随 `members.json` 的开会设置；要固定模型就加 `"pinned":{"model":"…","effort":"…"}`（`effort` 可省略），备选项同样可写。
 
 ```json
 {"version":1,"preset":"split","meeting":{"count":3,"seats":[{"provider":"codex"},null]}}

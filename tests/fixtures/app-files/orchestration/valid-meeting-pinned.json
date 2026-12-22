@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "preset": "split",
+  "meeting_pinned": {
+    "count": 4,
+    "seats": [
+      {"provider": "claude", "pinned": {"model": "claude-opus-5-5", "effort": "high"}, "fallbacks": [
+        {"provider": "claude"},
+        {"provider": "claude", "pinned": {"model": "claude-sonnet-5-5"}}
+      ]},
+      {"provider": "claude", "pinned": {"model": "claude-sonnet-5-5"}},
+      {"provider": "codex", "model": "left-by-an-older-app", "effort": "low"},
+      null
+    ]
+  }
+}

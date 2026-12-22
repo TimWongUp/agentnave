@@ -52,7 +52,7 @@ def read_decision_model() -> DecisionModelFile | None:
         raise DecisionModelFileError(
             "decision-model.json is missing while the older decision-seats.json still names a "
             "decision model or cannot be read; the default source is not used in its place. "
-            "Save the decision model in Settings → Decision model, "
+            "Save the decision model in Settings → Orchestration & seats → Decision model, "
             f"or create {data_root() / 'decision-model.json'}."
         )
     return document

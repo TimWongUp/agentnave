@@ -67,6 +67,19 @@ function seatView(table) {
   }
   return view;
 }
+// Why a card is not saved, as the hint in its open row says it, or null.
+const cardHint = (app, key) => {
+  const find = (node) => (!node || typeof node !== "object" ? null
+    : node.className === "seat-row-problem" && !node.hidden ? node : (node.children || []).reduce((found, child) => found || find(child), null));
+  const row = app.run('$("orchestration-roles")').children.flatMap((box) => box.children[1]?.children || []).find((one) => one.dataset?.cid === key);
+  row.children[1]?.listeners.input?.();
+  return find(row)?.textContent.replace("，补全后自动保存", "") || null;
+};
+// The rows of the meeting settings, opened: the count, then the seats.
+const meetingRows = (app) => {
+  app.run('AN.settings.meetings.expanded.add("meeting"); renderOrchestration()');
+  return app.run('$("orchestration-meeting")').children[0].children[1].children;
+};
 const SEAT_FIELDS = ["enabled_roles", "image_generation", ...ROLE_TABLE.map((role) => role.group)];
 const withoutSeats = (doc) => Object.fromEntries(Object.entries(doc).filter(([key]) => !SEAT_FIELDS.includes(key)));
 
@@ -109,9 +122,12 @@ function advancedEditor(fetch, seats = { loaded: { document: { version: 1 }, err
     currentDoc.modes.task.codex = { models: ["chat-model"], overrides: {}, default: "chat-model" };
     detected.codex.models = [{ id: "chat-model" }];
   `);
-  app.load("advanced.js");
-  app.load("seat-rows.js");
-  app.load("seats.js");
+  for (const file of ["seat-rows.js", "autosave.js", "meeting-seats.js", "advanced.js", "seats.js"]) app.load(file);
+  // Leaves the field being typed in and waits until the page has saved what it can.
+  app.run(`globalThis.settled = async () => {
+    AN.settings.advancedEdited();
+    while (AN.settings.savingNow()) await AN.settings.savingNow();
+  };`);
   return app;
 }
 
@@ -165,7 +181,7 @@ test("the service's permission key table replaces the built-in one, and a refres
   assert.equal(app.run('grantsPermission("codex", "sandbox", "danger-full-access")'), true);
 });
 
-test("image cards add from the title's +, take a name, duty and model, are refused until complete, save and reload", async () => {
+test("image cards add from the title's +, take a name, duty and model, stay out of the file until complete, save and reload", async () => {
   const seat = { provider: "codex", model: "chat-model" };
   const { app, state } = rolesEditor({ version: 1, preset: "split", enabled_roles: [], image_generation: seat });
   await app.run("loadOrchestration()");
@@ -176,7 +192,7 @@ test("image cards add from the title's +, take a name, duty and model, are refus
   const expand = (index) => {
     if (rows()[index].dataset.expanded !== "true") at(`${keyOf(index)}/toggle`).listeners.click();
   };
-  const problem = () => app.run("window.AgentNaveSeats.problem()");
+  const problem = () => cardHint(app, keyOf(1));
   const plain = "base\npw-asked\nasked\ntail-s";
 
   // The "+" sits beside the title, as the custom cards' does; the saved card keeps its fixed id.
@@ -186,20 +202,22 @@ test("image cards add from the title's +, take a name, duty and model, are refus
   assert.equal(add.children[0], "+");
   assert.equal(rows().length, 1);
   assert.equal(app.run('orchestrationPresetText("split")'), `${plain}\nimage`);
-  app.run('viewMode("off")');
+  app.run('setMode("off")');
   assert.equal(app.run('$("orchestration-roles").children.length'), 1, "image cards show in every mode but meetings only");
-  app.run('viewMode("split")');
+  app.run('setMode("split")');
 
   // A new card opens and is refused until it has a name, a name of its own and a model.
   add.listeners.click();
   assert.equal(rows().length, 2);
   assert.equal(rows()[1].dataset.expanded, "true", "a new card opens");
-  assert.match(problem(), /第 2 张生图卡片缺少名称/);
+  await app.run("settled()");
+  assert.equal(state.seats.posts.filter((body) => body.seats.seats.length !== 1).length, 0, "an incomplete card is not written");
+  assert.match(problem(), /还没有名称/);
   const second = keyOf(1);
   at(`${second}/role`).listeners.input({ target: { value: "生图" } });
-  assert.match(problem(), /两张生图卡片的名称都是“生图”/);
+  assert.match(problem(), /名称与另一张卡片重复/);
   at(`${second}/role`).listeners.input({ target: { value: "二次元" } });
-  assert.match(problem(), /“二次元”还没有选模型/);
+  assert.match(problem(), /还没有选模型/);
   at(`${second}/description`).listeners.input({ target: { value: "日系动画画风" } });
   at(`${second}/cli`).listeners.change({ target: { value: "codex" } });
   assert.equal(problem(), null);
@@ -207,7 +225,7 @@ test("image cards add from the title's +, take a name, duty and model, are refus
   assert.equal(app.run('orchestrationPresetText("split")'), `${plain}\nimage`, "one image line however many cards");
   assert.equal(app.run("orchestrationChanged()"), false, "the cards are the table's, not orchestration.json's");
 
-  await app.run("saveSeats()");
+  await app.run("settled()");
   const saved = state.seats.posts.at(-1).seats.seats;
   assert.deepEqual(saved[0], { id: "image-generator", kind: "image", role: "生图", description: "生成图片。", access: "write", ...seat });
   assert.match(saved[1].id, /^s-[0-9a-f]{6}$/);
@@ -221,7 +239,7 @@ test("image cards add from the title's +, take a name, duty and model, are refus
   expand(1);
   assert.equal(at(`${keyOf(1)}/description`).attrs.value, "日系动画画风");
   at(`${keyOf(0)}/remove`).listeners.click();
-  await app.run("saveSeats()");
+  await app.run("settled()");
   assert.deepEqual(state.seats.posts.at(-1).seats.seats, [saved[1]]);
   await app.run("loadOrchestration()");
   expand(0);
@@ -231,7 +249,7 @@ test("image cards add from the title's +, take a name, duty and model, are refus
   at(`${keyOf(0)}/remove`).listeners.click();
   assert.equal(rows().length, 0);
   assert.equal(app.run('orchestrationPresetText("split")'), plain);
-  await app.run("saveSeats()");
+  await app.run("settled()");
   assert.deepEqual(state.seats.posts.at(-1).seats.seats, []);
 });
 
@@ -247,11 +265,11 @@ test("a boss's own-CLI choice saved from the boss page is kept by this page's la
     return { ok: true, json: async () => ({ saved: true, files: [], bosses }) };
   });
   await app.run("loadOrchestration()");
-  app.run('setBossMode(orchestration.bosses[0], "meetings")');
   app.listeners["agentnave:host-cli"]({ detail: { codex: "launch" } });
-  assert.equal(app.run("orchestrationChanged()"), true);
-  await app.run("saveOrchestration()");
+  app.run('setBossMode(["codex"], "meetings")');
+  await app.run("settled()");
   assert.equal(JSON.stringify(saved.host_cli), JSON.stringify({ codex: "launch" }));
+  assert.equal(saved.apps.codex, "meetings");
   app.listeners["agentnave:host-cli"]({ detail: {} });
   assert.equal(app.run('"host_cli" in orchestration.document'), false);
 });
@@ -312,8 +330,14 @@ test("custom editor tracks generated role and image lines without changing user 
   app.run("window.AgentNaveSeats.addImage()");
   control(app, `${app.run('$("orchestration-roles").children.at(-1)').children[1].children[0].dataset.cid}/cli`).listeners.change({ target: { value: "codex" } });
   assert.equal(app.run('$("custom-text").value'), "用户正文\nimage");
-  await app.run("saveOrchestration()");
-  assert.equal(state.saved.custom, "用户正文\nimage");
+  app.run('bindAdvanced(); $("custom-text").value = "用户新正文\\nimage"; $("custom-text").listeners.input()');
+  assert.equal(app.run('$("custom-save").disabled'), false);
+  await app.run("settled()");
+  assert.equal(state.saved.custom, "worker\n用户正文", "the text waits for its own button");
+  app.run('$("custom-save").listeners.click()');
+  await app.run("settled()");
+  assert.equal(state.saved.custom, "用户新正文\nimage");
+  assert.equal(app.run('$("custom-save").disabled'), true);
   await app.run("loadOrchestration()");
   assert.equal(app.run("orchestrationChanged()"), false);
 });
@@ -321,8 +345,9 @@ test("custom editor tracks generated role and image lines without changing user 
 test("a failed reload keeps the loaded baseline, so an unsaved draft survives the next good reload", async () => {
   const { app, toggle } = rolesEditor({ version: 1, preset: "split", enabled_roles: [] });
   await app.run("loadOrchestration()");
+  app.run("AN.settings.autoSave = async () => {}"); // The edits stay unsaved.
   toggle("通用执行", true);
-  app.run('$("orchestration-split").children[2].children[1]').listeners.change({ target: { checked: true } });
+  control(app, "split/meetings").listeners.change({ target: { checked: true } });
   const drafts = () => [app.run("orchestrationChanged()"), app.run("window.AgentNaveSeats.changed()")];
   assert.deepEqual(drafts(), [true, true]);
   app.run("globalThis.goodFetch = fetch; fetch = async () => ({ ok: false, status: 500 })");
@@ -354,9 +379,12 @@ test("role switches default like old files, round-trip through save, and keep bi
   toggle("通用执行", false);
   assert.equal(seats(), false, "back to what is saved leaves nothing unsaved");
 
+  await app.run("settled()");
+  assert.ok(state.members.clis.codex.models["chat-model"], "turning a role on lists the binding it brings back");
+  state.members = null;
   for (const name of ["通用探索", "通用执行"]) toggle(name, false);
   assert.equal(app.run('orchestrationPresetText("split")'), "base\npw-asked\nasked\ntail-s");
-  await app.run("saveSeats()");
+  await app.run("settled()");
   assert.deepEqual(state.view().enabled_roles, []);
   assert.deepEqual(state.view().worker, { easy: binding }, "turning off keeps the binding");
   assert.equal(state.members, null, "a binding behind a switch stays out of the member file");
@@ -365,8 +393,7 @@ test("role switches default like old files, round-trip through save, and keep bi
   await app.run("loadOrchestration()");
   assert.equal(group("通用探索").children.length, 1);
   toggle("通用执行", true);
-  await app.run("saveSeats()");
-  assert.ok(state.members.clis.codex.models["chat-model"], "turning a role on lists the binding it brings back");
+  await app.run("settled()");
   assert.deepEqual(state.view().enabled_roles, ["worker"]);
 });
 
@@ -374,7 +401,7 @@ test("a global off shows only the image seat, and no catalog means no seat is sh
   const off = rolesEditor({ version: 1, preset: "off" });
   await off.app.run("loadOrchestration()");
   assert.equal(off.app.run('$("orchestration-roles").children.length'), 1);
-  off.app.run('viewMode("split")');
+  off.app.run('setMode("split")');
   assert.equal(off.groups().length, 2);
 
   const older = rolesEditor({ version: 1, preset: "split", enabled_roles: ["worker"] }, null);
@@ -396,8 +423,8 @@ test("meetings only shows its preset text as is, no seat cards, and never counts
 test("meeting seats are picked one by one, shown in the three meeting presets, kept to the count, and clear to nothing", async () => {
   const { app } = rolesEditor({ version: 1, preset: "meetings", enabled_roles: [] });
   await app.run("loadOrchestration()");
-  const rows = () => app.run('$("orchestration-meeting").children');
-  const size = (n) => rows()[0].children[1].children[0].children[n - 2].listeners.click();
+  const rows = () => meetingRows(app);
+  const size = (n) => rows()[0].children[1].children[n - 2].listeners.click();
   const pick = (seat, value) => rows()[1 + seat].children[1].children[0].listeners.change({ target: { value } });
   const wanted = () => JSON.stringify(app.run("orchestrationWanted().meeting"));
   const preview = (mode) => app.run(`orchestrationPresetText("${mode}")`);
@@ -406,25 +433,26 @@ test("meeting seats are picked one by one, shown in the three meeting presets, k
 
   assert.equal(app.run('$("orchestration-meeting").hidden'), false);
   assert.equal(rows().length, 4);
-  assert.equal(rows()[0].children[1].children[1].children[0], "会议席位的模型从「应用」中选择");
   assert.equal(rows()[1].children[0].children[0], "席位 1");
-  assert.equal(rows()[1].children[1].children[0].children[0].children[0], "由 boss 选");
+  assert.equal(rows()[1].children[1].children[0].children[0].children[0], "自动");
   assert.equal(preview("meetings"), "H\nT");
 
   pick(0, "codex");
   assert.equal(wanted(), JSON.stringify({ count: 3, seats: [{ provider: "codex" }] }));
-  assert.equal(rows()[1].children[1].children[1].tagName, "span", "the model follows Employees without a dropdown");
-  assert.equal(rows()[1].children[1].children[2].tagName, "span", "so does the effort");
+  const [, model, effort] = rows()[1].children[1].children;
+  assert.equal(model.children[0].attrs.selected, "", "the model follows the app until one is picked");
+  assert.match(model.children[0].children[0], /^跟随应用/);
+  assert.equal(effort.disabled, true, "so does the effort");
   assert.equal(preview("meetings"), "H\nS3\nT");
-  app.run('viewMode("split")');
+  app.run('setMode("split")');
   assert.equal(app.run('$("orchestration-meeting").hidden'), false);
   assert.equal(preview("split"), "base\npw-asked\nasked\nS3\ntail-s");
   app.run('window.AgentNaveSeats.setPicker("decision")');
   assert.equal(preview("split"), "base\npw-asked\nasked\nS3\ntail-d", "the decision model's split work keeps the meeting line");
   app.run('window.AgentNaveSeats.setPicker("boss")');
-  app.run('viewMode("custom")');
+  app.run('setMode("custom")');
   assert.equal(app.run('$("orchestration-meeting").hidden'), true);
-  app.run('viewMode("meetings")');
+  app.run('setMode("meetings")');
 
   pick(1, "codex");
   size(2);
@@ -448,6 +476,28 @@ test("meeting seats are picked one by one, shown in the three meeting presets, k
   assert.equal(app.run("orchestrationChanged()"), false);
 });
 
+test("one app fills several meeting seats with different models, and following the app stores no model", async () => {
+  const older = { provider: "codex", model: "gone", effort: "high" };
+  const { app, state } = rolesEditor({ version: 1, preset: "meetings", enabled_roles: [], meeting: { count: 3, seats: [older, { provider: "codex" }] } });
+  app.run('currentDoc.clis.codex = { models: { "chat-model": {}, m2: { effort: "high" } } }; currentDoc.modes.discussion.codex = { models: ["chat-model"], default: "chat-model" }; markSaved();');
+  await app.run("loadOrchestration()");
+  const model = (seat) => meetingRows(app)[1 + seat].children[1].children[1];
+  const summary = () => app.run('$("orchestration-meeting")').children[0].children[0].children[1].children[0].children[0];
+  assert.equal(model(0).children[0].children[0], "跟随应用（chat-model）", "a model an older file left there never comes back");
+  assert.equal(summary(), "3 人 · Codex CLI · Codex CLI · 其余自动");
+
+  model(1).listeners.change({ target: { value: "m2" } });
+  await app.run("settled()");
+  assert.deepEqual(state.saved.meeting.seats, [{ provider: "codex" }, { provider: "codex", pinned: { model: "m2", effort: "high" } }]);
+  assert.equal(summary(), "3 人 · Codex CLI · Codex CLI（m2） · 其余自动");
+  assert.equal(app.run('orchestrationPresetText("meetings")'), "H\nS3\nT", "the rules name no model");
+
+  // Back to following the app takes the model out of the file again.
+  model(1).listeners.change({ target: { value: "" } });
+  await app.run("settled()");
+  assert.deepEqual(state.saved.meeting.seats, [{ provider: "codex" }, { provider: "codex" }]);
+});
+
 test("an older meeting seat with a model is read and previewed as its CLI alone", async () => {
   const { app } = rolesEditor({ version: 1, preset: "meetings", enabled_roles: [], meeting: { count: 2, seats: [{ provider: "codex", model: "gone", effort: "high" }, null] } });
   await app.run("loadOrchestration()");
@@ -464,7 +514,7 @@ test("meeting seats pick named Claude accounts, keep removed accounts visible, a
   app.run('AN.settings.clean = [{ id: "a4", provider: "claude", label: "Gmail", kind: "clean" }]; AN.settings.defaultLabels = { claude: "Hotmail" };');
   app.run('currentDoc.clis.claude = { models: { opus: {} } }; currentDoc.modes.discussion.claude = { models: ["opus"], default: "opus" };');
   await app.run("loadOrchestration()");
-  const rows = () => app.run('$("orchestration-meeting").children');
+  const rows = () => meetingRows(app);
   const cliSelect = (seat) => rows()[1 + seat].children[1].children[0];
   const optionValues = (seat) => cliSelect(seat).children.map((opt) => opt.attrs.value);
   const optionTexts = (seat) => cliSelect(seat).children.map((opt) => opt.children[0]);
@@ -500,7 +550,7 @@ test("meeting seats and task seats offer clean accounts of any CLI", async () =>
   app.run('AN.settings.accounts = [{ id: "a1", provider: "claude", label: "工作" }];');
   app.run('AN.settings.clean = [{ id: "c1", provider: "codex", label: "干净 Codex", kind: "clean" }];');
   await app.run("loadOrchestration()");
-  const select = () => app.run('$("orchestration-meeting").children')[1].children[1].children[0];
+  const select = () => meetingRows(app)[1].children[1].children[0];
   const values = select().children.map((opt) => opt.attrs.value);
   assert.ok(values.includes("codex") && values.includes("codex@c1"));
   assert.ok(!values.includes("codex@a1"), "a named Claude account is not offered to Codex");
@@ -526,7 +576,7 @@ test("meetingLine promotes first valid fallback when primary account was removed
   );
 });
 
-test("meeting seats manage ordered fallbacks without duplicating CLI/account within a seat", async () => {
+test("meeting seats manage ordered fallbacks without duplicating CLI/account/model within a seat", async () => {
   const { app } = rolesEditor({
     version: 1, preset: "meetings", enabled_roles: [],
     meeting: { count: 2, seats: [{ provider: "codex" }, { provider: "codex" }] },
@@ -544,7 +594,14 @@ test("meeting seats manage ordered fallbacks without duplicating CLI/account wit
     return null;
   }`);
   await app.run("loadOrchestration()");
-  const find = (key) => app.run(`findMeetingKey($("orchestration-meeting").children, ${JSON.stringify(key)})`);
+  const find = (key) => app.run(`AN.settings.meetings.expanded.add("meeting"); renderOrchestration(); findMeetingKey($("orchestration-meeting").children, ${JSON.stringify(key)})`);
+
+  // An automatic seat has no model or effort to pick; they come with an app.
+  find("meeting/1/cli").listeners.change({ target: { value: "" } });
+  assert.equal(find("meeting/1/model"), null);
+  assert.equal(find("meeting/1/effort"), null);
+  find("meeting/1/cli").listeners.change({ target: { value: "codex" } });
+  assert.ok(find("meeting/1/model") && find("meeting/1/effort"));
 
   // Seat 1 is codex; clicking Add fallback adds claude (another CLI first), and Seat 2 may still reuse codex.
   find("meeting/0/fb-add").listeners.click();
@@ -552,18 +609,21 @@ test("meeting seats manage ordered fallbacks without duplicating CLI/account wit
     JSON.stringify(app.run("orchestrationWanted().meeting")),
     JSON.stringify({ count: 2, seats: [{ provider: "codex", fallbacks: [{ provider: "claude" }] }, { provider: "codex" }] }),
   );
-  // Same CLI/account already used in fallback is disabled in primary dropdown, while claude@a1 stays enabled.
+  // An account used in a fallback stays on offer for another model; following the app twice is not.
   const primaryOpts = new Map(find("meeting/0/cli").children.flat().map((opt) => [opt.attrs.value, Boolean(opt.disabled)]));
-  assert.equal(primaryOpts.get("claude"), true);
+  assert.equal(primaryOpts.get("claude"), false);
   assert.equal(primaryOpts.get("claude@a1"), false);
-  // Fallback dropdown has no blank "Chosen by boss" item and disables codex (used by primary).
+  // Fallback dropdown has no blank "Auto" item.
   assert.equal(find("meeting/0/fb0/cli").children.flat().some((opt) => opt.attrs.value === ""), false);
   const subOpts = new Map(find("meeting/0/fb0/cli").children.flat().map((opt) => [opt.attrs.value, Boolean(opt.disabled)]));
-  assert.equal(subOpts.get("codex"), true);
+  assert.equal(subOpts.get("codex"), false);
   assert.equal(subOpts.get("claude@a1"), false);
-  assert.equal(find("meeting/0/fb0/model").tagName, "span");
-  assert.equal(find("meeting/0/fb0/model").children[0], "opus");
-  assert.equal(find("meeting/0/fb0/effort").tagName, "span");
+  find("meeting/0/fb0/cli").listeners.change({ target: { value: "codex" } });
+  assert.deepEqual(JSON.parse(app.run("JSON.stringify(orchestrationWanted().meeting.seats[0].fallbacks[0])")), { provider: "codex", pinned: { model: "chat-model" } });
+  assert.equal(find("meeting/0/fb0/model").children[0].disabled, true, "the seat itself already follows the app");
+  find("meeting/0/fb0/cli").listeners.change({ target: { value: "claude" } });
+  assert.equal(find("meeting/0/fb0/model").children[0].children[0], "跟随应用（opus）");
+  assert.equal(find("meeting/0/fb0/effort").disabled, true);
 
   // Add 2 more fallbacks up to MAX_FALLBACKS (3); button disappears at 3.
   find("meeting/0/fb-add").listeners.click();
@@ -571,10 +631,8 @@ test("meeting seats manage ordered fallbacks without duplicating CLI/account wit
   assert.equal(app.run("orchestrationWanted().meeting.seats[0].fallbacks.length"), 3);
   assert.equal(find("meeting/0/fb-add"), null);
 
-  // Switch primary CLI to an unused account (claude@a1 after removing it from fallbacks) keeps remaining fallbacks,
-  // or switching primary to grok drops any duplicate from fallbacks; test switching fb2 -> swap via fb1 removal then primary -> grok after adding pi.
+  // Switching the primary to another account keeps the remaining fallbacks.
   find("meeting/0/fb1/remove").listeners.click(); // remaining fallbacks: [claude, grok]
-  assert.equal(new Map(find("meeting/0/cli").children.flat().map((opt) => [opt.attrs.value, Boolean(opt.disabled)])).get("grok"), true);
   find("meeting/0/cli").listeners.change({ target: { value: "claude@a1" } });
   assert.equal(app.run("orchestrationWanted().meeting.seats[0].provider"), "claude");
   assert.equal(app.run("orchestrationWanted().meeting.seats[0].account"), "a1");
@@ -586,11 +644,11 @@ test("meeting seats manage ordered fallbacks without duplicating CLI/account wit
     "H\nA2\nT",
   );
 
-  // Switching primary to an entry currently in fallbacks (grok) deduplicates it from fallbacks.
+  // Switching the primary to an account a fallback already follows the app with takes one of its models.
   find("meeting/0/cli").listeners.change({ target: { value: "grok" } });
   assert.equal(
     JSON.stringify(app.run("orchestrationWanted().meeting.seats[0]")),
-    JSON.stringify({ provider: "grok", fallbacks: [{ provider: "claude" }] }),
+    JSON.stringify({ provider: "grok", pinned: { model: "grok-3" }, fallbacks: [{ provider: "claude" }, { provider: "grok" }] }),
   );
 
   // Clearing primary clears the whole seat including fallbacks.
@@ -631,8 +689,8 @@ test("general groups collapse and disabled groups retain stale bindings", async 
   toggle("通用探索", true);
   assert.equal(app.run("seatConflicts().length"), 1);
   assert.match(app.run("seatConflictText(seatConflicts()[0])"), /通用探索 · 困难 用的 gone/);
-  app.run("renderAdvancedBar()");
-  assert.equal(app.run('$("advanced-save").disabled'), true, "and blocks saving until rebound, without repairing it");
+  app.run("renderOrchestration()");
+  assert.equal(group("通用探索").children[0].children[1].children[2].dataset.status, "bad", "and is marked, without repairing it");
   assert.deepEqual(JSON.parse(app.run("JSON.stringify(window.AgentNaveSeats.view().explorer)")), { hard: outside });
 });
 
@@ -645,7 +703,7 @@ test("preset values create editable custom seats with random ids", async () => {
   add.listeners.change();
   const cid = app.run("window.AgentNaveSeats.customSection()").children[1].children[0].dataset.cid;
   at(`seats/${cid}/hard/cli`).listeners.change({ target: { value: "codex" } });
-  await app.run('$("advanced-save").listeners.click()');
+  await app.run("settled()");
   const [seat] = seats.posts.at(-1).seats.seats;
   assert.match(seat.id, /^s-[0-9a-f]{6}$/);
   assert.equal(seat.kind, "custom");
@@ -967,7 +1025,7 @@ test("a legacy scorer section leaves concurrency limit editable and saves withou
 function poolEditor(fetch) {
   const app = runtimeEditor(fetch);
   app.run("AN.L = (zh) => zh");
-  app.load("advanced.js");
+  for (const file of ["seat-rows.js", "autosave.js", "meeting-seats.js", "advanced.js"]) app.load(file);
   app.run(`
     function findKey(nodes, key) {
       for (const node of nodes || []) {
@@ -1005,7 +1063,7 @@ test("task seats offer only CLIs Employees enabled, not a connected boss's other
     .filter((option) => option.attrs.value && !option.attrs.disabled).map((option) => option.attrs.value))`));
   assert.deepEqual(clis(null), ["codex"]);
   assert.match(app.run(`seatSelects("seat", "工位", { provider: "grok", model: "g" }, () => {})[0].children.flat()
-    .find((option) => option.attrs.value === "grok").children.join("")`), /客户端里已停用/);
+    .find((option) => option.attrs.value === "grok").children.join("")`), /（已停用）/);
 });
 
 test("DeepSeek route selection is explicit, model scoped and preserves other settings", () => {
@@ -1348,7 +1406,7 @@ test("each boss is named by its own saved orchestration mode", () => {
   app.run(`orchestration = { error: null, files: [], document: { version: 1, preset: "off", apps: { codex: "split" } }, bosses: [
     { keys: ["codex"], labels: ["Codex CLI"] }, { keys: ["grok"], labels: ["Grok CLI"] },
   ] }; `);
-  assert.match(app.run("taskScopeNote()"), /^Codex CLI 已启用编排.*单独干活只提供给未启用编排的 boss/);
+  assert.match(app.run("taskScopeNote()"), /^Codex CLI 已启用编排.*单独干活只提供给未启用编排的主助手/);
   app.run('orchestration.document.apps = {}');
   assert.equal(app.run("taskScopeNote()"), "");
 });
@@ -1361,18 +1419,19 @@ test("meetings mode saves its opt-in switch and previews both branches", async (
   assert.equal(app.run('orchestrationPresetText("meetings")'), "H\nasked\nT");
   toggle().listeners.change({ target: { checked: true } });
   assert.equal(app.run('orchestrationPresetText("meetings")'), "H\nown\nT");
-  await app.run("saveOrchestration()");
+  await app.run("settled()");
   assert.equal(JSON.stringify(state.saved.meetings_options), '{"meetings":true}');
 });
 
-test("split work's five switches hold whoever picks the seats and save as split_options", async () => {
+test("split work's switches and the three-way share hold whoever picks the seats and save as split_options", async () => {
   const { app } = rolesEditor({ version: 1, preset: "split", enabled_roles: [] });
   await app.run("loadOrchestration()");
-  assert.equal(app.run('$("orchestration-split").children.length'), 5);
+  assert.equal(app.run('$("orchestration-split").children.length'), 4);
   assert.equal(app.run('orchestrationPresetText("split")'), "base\npw-asked\nasked\ntail-s");
   const sw = (i) => () => app.run(`$("orchestration-split").children[${i}].children[1]`);
-  const [parallelWrites, meetings] = [sw(0), sw(1)];
-  const specialists = sw(4);
+  const [parallelWrites, meetings, specialists] = [sw(1), sw(2), sw(3)];
+  assert.deepEqual(Array.from([0, 1, 2, 3], (i) => app.run(`$("orchestration-split").children[${i}].children[0].children[0]`)),
+    ["主助手参与多少", "允许同时改多处代码", "有分歧时主动开会", "主动使用专业员工"]);
   assert.ok(Object.hasOwn(specialists().attrs, "checked"));
   specialists().listeners.change({ target: { checked: false } });
   assert.equal(app.run("orchestrationWanted().auto_specialists"), false);
@@ -1392,60 +1451,46 @@ test("split work's five switches hold whoever picks the seats and save as split_
   assert.equal(app.run('orchestrationPresetText("split")'), "base\npw-asked\nasked\ntail-s");
 });
 
-test("the orchestration-only switch rewrites its line whoever picks the seats", async () => {
+test("「只编排」 rewrites its line whoever picks the seats", async () => {
   const { app } = rolesEditor({ version: 1, preset: "split", enabled_roles: [] });
   await app.run("loadOrchestration()");
   app.run(`orchestration.presets.split_parts.base = "base\\nlead-asked";
     orchestration.presets.decision_parts.base = "base\\nlead-asked";
     orchestration.presets.lead = { asked: "lead-asked", always: "lead-always" }; renderOrchestration()`);
-  const lead = () => app.run('$("orchestration-split").children[2].children[1]');
-  lead().listeners.change({ target: { checked: true } });
+  const share = (value) => control(app, `share/${value}`).listeners.click();
+  share("lead_only");
   assert.equal(app.run("orchestrationWanted().lead_only"), true);
   assert.equal(app.run('orchestrationPresetText("split")'), "base\nlead-always\npw-asked\nasked\ntail-s");
   app.run('window.AgentNaveSeats.setPicker("decision")');
   assert.equal(app.run('orchestrationPresetText("split")'), "base\nlead-always\npw-asked\nasked\ntail-d");
   app.run('window.AgentNaveSeats.setPicker("boss")');
-  app.run('viewMode("custom")');
+  app.run('setMode("custom")');
   assert.equal(app.run('$("orchestration-split").hidden'), true);
-  app.run('viewMode("split")');
-  lead().listeners.change({ target: { checked: false } });
+  app.run('setMode("split")');
+  share("auto");
   assert.equal(app.run("orchestrationWanted().lead_only"), undefined);
   assert.equal(app.run('orchestrationPresetText("split")'), "base\nlead-asked\npw-asked\nasked\ntail-s");
 });
 
-test("主干保守 rewrites the who-does-it line and turns the orchestration-only switch off", async () => {
+test("「亲自写主干」 rewrites the who-does-it line and takes the place of 「只编排」", async () => {
   const { app } = rolesEditor({ version: 1, preset: "split", enabled_roles: [], lead_only: true });
   await app.run("loadOrchestration()");
   app.run(`orchestration.presets.split_parts.base = "base\\nwho-asked\\nlead-asked";
     orchestration.presets.lead = { asked: "lead-asked", always: "lead-always" };
     orchestration.presets.core = { asked: "who-asked", always: "who-core" }; renderOrchestration()`);
-  const row = (i) => () => app.run(`$("orchestration-split").children[${i}].children[1]`);
-  const [lead, core] = [row(2), row(3)];
-  assert.equal(core().checked, false);
-  core().listeners.change({ target: { checked: true } });
+  const share = (value) => control(app, `share/${value}`);
+  const picked = () => ["lead_only", "auto", "boss_core"].filter((value) => share(value).attrs["aria-checked"] === "true");
+  assert.deepEqual(picked(), ["lead_only"]);
+  share("boss_core").listeners.click();
   assert.equal(app.run("orchestrationWanted().boss_core"), true);
   assert.equal(app.run("orchestrationWanted().lead_only"), undefined);
-  assert.equal(lead().checked, false);
+  assert.deepEqual(picked(), ["boss_core"]);
   assert.equal(app.run('orchestrationPresetText("split")'), "base\nwho-core\nlead-asked\npw-asked\nasked\ntail-s");
-  lead().listeners.change({ target: { checked: true } });
+  share("lead_only").listeners.click();
   assert.equal(app.run("orchestrationWanted().lead_only"), true);
   assert.equal(app.run("orchestrationWanted().boss_core"), undefined);
+  await app.run("settled()");
   assert.equal(app.run("orchestrationChanged()"), false);
-});
-
-test("a switch put back to what is saved keeps the saved form of its key", async () => {
-  const saved = { version: 1, preset: "split", enabled_roles: [], lead_only: false,
-    split_options: { meetings: false } };
-  const { app } = rolesEditor(saved);
-  await app.run("loadOrchestration()");
-  const [meetings, lead] = [1, 2].map((i) => () => app.run(`$("orchestration-split").children[${i}].children[1]`));
-  for (const [switchOf, key] of [[meetings, "split_options"], [lead, "lead_only"]]) {
-    switchOf().listeners.change({ target: { checked: true } });
-    assert.equal(app.run("orchestrationChanged()"), true);
-    switchOf().listeners.change({ target: { checked: false } });
-    assert.deepEqual(JSON.parse(app.run(`JSON.stringify(orchestrationWanted()["${key}"])`)), saved[key]);
-    assert.equal(app.run("orchestrationChanged()"), false);
-  }
 });
 
 test("JS preset preview matches orchestration_rules.json assembly verbatim under either picker", async () => {
@@ -1544,6 +1589,25 @@ test("JS preset preview matches orchestration_rules.json assembly verbatim under
   assert.equal(app.run('orchestrationPresetText("split")'), assemble("split"));
 });
 
+// The decision model's row as a test handles it: opened, its hint read as the reason it is not saved.
+function decisionOf(app) {
+  app.run(`globalThis.decisionRow ||= {
+    load: async () => { await window.AgentNaveSeats.load(); window.AgentNaveSeats.openDecision(); },
+    changed: () => window.AgentNaveSeats.changed(),
+    problem: () => {
+      $("decision-settings").children[0]?.children[1]?.listeners.input?.();
+      const hint = $("decision-settings").children[0]?.children[1]?.children.at(-1);
+      return hint?.className === "seat-row-problem" && hint.textContent ? hint.textContent.replace("，补全后自动保存", "") : null;
+    },
+    save: () => settled(),
+    discard: () => discardAdvanced(),
+    configured: () => window.AgentNaveSeats.modelConfigured(),
+    hasKeyDraft: () => window.AgentNaveSeats.hasKeyDraft(),
+    discardKeyDraft: () => window.AgentNaveSeats.discardKeyDraft(),
+  }`);
+  return (code) => app.run(`(${code})(decisionRow)`);
+}
+
 // The decision model up front: platform, model and key, on the same fake DOM. `loaded` names the
 // decision model as decision-model.json does, in `document` as the older file did.
 function decisionEditor(preset, loaded, catalogError = null, catalog = () => ({ models: [] })) {
@@ -1576,14 +1640,14 @@ function decisionEditor(preset, loaded, catalogError = null, catalog = () => ({ 
       ],
       document: { version: 1, preset: "${preset}" } };
   `);
-  const decision = (code) => app.run(`(${code})(window.AgentNaveDecision)`);
+  const decision = decisionOf(app);
   app.run(`orchestration.presets = {
     split: "split", image_generation: "|image", lead: { asked: "LEAD-ASKED", always: "LEAD-ALWAYS" },
     split_parts: { base: "BASE|LEAD-ASKED|", parallel_writes_asked: "PW-ASKED|", parallel_writes_own: "PW-OWN|",
       meetings_asked: "M-ASKED|", meetings_own: "M-OWN|", tail: "TAIL-S|" },
     decision_parts: { base: "BASE|LEAD-ASKED|", parallel_writes_asked: "PW-ASKED|", parallel_writes_own: "PW-OWN|",
       meetings_asked: "M-ASKED|", meetings_own: "M-OWN|", tail: "TAIL|" } };`);
-  app.run(`viewMode("${preset}")`);
+  app.run("discardAdvanced()"); // The page shows the mode of the document just given.
   return { app, calls, decision, seats };
 }
 const roleChildren = (app) => app.run('$("orchestration-roles")').children;
@@ -1605,8 +1669,7 @@ const asSeats = (answer) => {
 };
 const KEYS_OFF = { gemini: false, openai: false, typesafe: false, openrouter: false, perplexity: false, custom: false };
 const PLATFORM_FILE = (document = null, keys = {}) => ({ document, error: null, key_set: Boolean(keys[document?.decision_provider || "gemini"]), keys: { ...KEYS_OFF, ...keys }, key_error: null, providers: PLATFORMS });
-const frontCard = (app) => app.run('$("decision-settings")').children[0].children[0];
-const topRows = (app) => Array.from(frontCard(app).children).filter(Boolean);
+const topRows = (app) => Array.from(app.run('$("decision-settings")').children[0].children[1].children).filter((row) => row?.className?.startsWith("s-row"));
 const topRow = (app, text) => topRows(app).find((row) => JSON.stringify(row).includes(text));
 const findKey = (node, key) => {
   if (!node || typeof node !== "object") return null;
@@ -1617,9 +1680,9 @@ const findKey = (node, key) => {
   }
   return null;
 };
-const control = (app, key) => findKey({ children: [app.run('$("decision-settings")'), app.run('$("seats-front")'), ...roleChildren(app)] }, key);
+const control = (app, key) => findKey({ children: [app.run('$("decision-settings")'), app.run('$("seats-front")'), app.run('$("orchestration-random")'), app.run('$("orchestration-split")'), app.run('$("orchestration-meeting")'), ...roleChildren(app)] }, key);
 const settle = () => new Promise((resolve) => setImmediate(resolve));
-const decisionFile = (app) => JSON.parse(app.run("JSON.stringify(window.AgentNaveDecision.modelDocument())"));
+const decisionFile = (app) => JSON.parse(app.run("JSON.stringify(window.AgentNaveSeats.modelDocument())"));
 
 const boss = (app) => app.run("AN.settings.orchestration.bosses[0]");
 
@@ -1690,7 +1753,7 @@ test("the default platform is Gemini with its newest model, and what is saved fo
   assert.deepEqual(Object.keys(decisionFile(app)), ["version", "decision_model"]);
 });
 
-test("choosing another platform fills its own model, shows only what it takes and saves from the one bar", async () => {
+test("choosing another platform fills its own model, shows only what it takes and saves once its key is there", async () => {
   const { app, calls, decision } = decisionEditor("split", PLATFORM_FILE(), null, (url) => ({
     models: url.searchParams.get("provider") === "openrouter" ? [{ id: "liquid/d1.2", name: "liquid/d1.2" }, { id: "zeta/decider-small", name: "Zeta Small" }] : [],
   }));
@@ -1733,12 +1796,18 @@ test("choosing another platform fills its own model, shows only what it takes an
   assert.equal(control(app, "decision/model-id").attrs.value, "zeta/decider-small");
   control(app, "decision/model-id").listeners.input({ target: { value: "vendor/custom:free" } });
   assert.equal(decisionFile(app).decision_model, "vendor/custom:free");
-  assert.equal(decision((d) => d.problem()), null);
+  assert.equal(decision((d) => d.problem()), "还没有保存 OpenRouter 的密钥");
   control(app, "decision/model-id").listeners.input({ target: { value: "  " } });
   assert.equal(decision((d) => d.problem()), "请填写决策模型");
   control(app, "decision/model-id").listeners.input({ target: { value: "模型" } });
   assert.match(decision((d) => d.problem()), /可见 ASCII/);
   control(app, "decision/model-id").listeners.input({ target: { value: "vendor/custom:free" } });
+  await decision((d) => d.save());
+  assert.equal(calls.seatPosts.length, 0, "the platform in use stays until the new one can run");
+  assert.equal(decision((d) => d.changed()), true);
+  const [keyInput, saveKey] = topRow(app, "OpenRouter 密钥").children[1].children[0].children;
+  keyInput.listeners.input({ target: { value: "sk-or" } });
+  await saveKey.listeners.click();
   await decision((d) => d.save());
   const post = calls.seatPosts.at(-1);
   assert.deepEqual(post.body, { model: { version: 1, decision_provider: "openrouter", decision_model: "vendor/custom:free" } });
@@ -1754,7 +1823,7 @@ test("choosing another platform fills its own model, shows only what it takes an
 
 test("going back to Gemini saves its own model whatever the saved platform was", async () => {
   const written = { version: 1, decision_provider: "openai", decision_model: "gpt-6-luna", decision_base_url: "https://old.example.com/v1" };
-  const { app, calls, decision } = decisionEditor("split", PLATFORM_FILE(written));
+  const { app, calls, decision } = decisionEditor("split", PLATFORM_FILE(written, { gemini: true }));
   await decision((d) => d.load());
   control(app, "decision/provider").listeners.change({ target: { value: "gemini" } });
   assert.equal(decision((d) => d.changed()), true);
@@ -1765,19 +1834,21 @@ test("going back to Gemini saves its own model whatever the saved platform was",
   assert.equal(decision((d) => d.changed()), false);
 });
 
-test("the model list is asked for only when the page is open, on choosing, after a key and on refresh, never by drawing the page", async () => {
+test("the model list is asked for only when its row is open, on choosing, after a key and on refresh, never by drawing the page", async () => {
   const { app, calls, decision } = decisionEditor("split", PLATFORM_FILE({ version: 1, decision_provider: "typesafe", decision_model: "jev-latest" }, { typesafe: true }), null, () => ({ models: [{ id: "jev-latest", name: "jev-latest" }] }));
   const asked = () => calls.filter((call) => call.url.startsWith("/app/decision-models")).length;
-  // Loading while another settings tab is active (orchestration included), and drawing orchestration in any mode, asks nothing.
-  app.run('$("pane-decision").hidden = true; $("pane-orchestration").hidden = false;');
-  await decision((d) => d.load());
-  app.run('viewMode("meetings"); viewMode("split");');
+  // Loading and drawing the page in any mode with the row closed asks nothing.
+  await app.run("window.AgentNaveSeats.load()");
+  app.run('setMode("meetings"); setMode("split");');
+  await settle();
+  assert.equal(asked(), 0, "the row is closed");
+  // Opening the row asks once, unless another settings tab shows.
+  app.run('$("pane-orchestration").hidden = true; window.AgentNaveSeats.openDecision();');
   await settle();
   assert.equal(asked(), 0, "another settings tab");
-  // Opening the decision model tab asks once.
-  app.run('$("pane-decision").hidden = false; window.AgentNaveDecision.viewed();');
+  app.run('$("pane-orchestration").hidden = false; window.AgentNaveSeats.openDecision();');
   await settle();
-  assert.equal(asked(), 1, "once the page is open");
+  assert.equal(asked(), 1, "once the row is open");
   // Choosing a custom endpoint, a half-typed address and any number of redraws ask nothing.
   control(app, "decision/provider").listeners.change({ target: { value: "custom" } });
   const address = (value) => control(app, "decision/address").listeners.input({ target: { value } });
@@ -1871,8 +1942,8 @@ test("switching platforms keeps unsaved custom model draft, and delayed TypeSafe
     return { ok: true, json: async () => ({ models: [] }) };
   }, seats);
   app.run(`orchestration = { error: null, files: [], bosses: [{ keys: ["codex"], ids: ["codex"], labels: ["Codex"], mark: "codex" }], roles: [{ group: "explorer", seat_prefix: "explorer", name_zh: "通用探索", scope_zh: "读代码", access: "read", legacy_enabled: true }], document: { version: 1, preset: "split" } };`);
-  app.run('orchestration.presets = { split: "split" }; viewMode("split");');
-  const decision = (code) => app.run(`(${code})(window.AgentNaveDecision)`);
+  app.run('orchestration.presets = { split: "split" }; discardAdvanced();');
+  const decision = decisionOf(app);
   await decision((d) => d.load());
   // Editing Custom, glancing at OpenAI, and coming back keeps the typed draft and dirty flag.
   control(app, "decision/model-id").listeners.input({ target: { value: "new-m" } });
@@ -1914,8 +1985,8 @@ test("out-of-order GET /app/seats replies never roll back saved state or clear i
   const seats = { get: () => new Promise((resolve) => pending.push((answer) => resolve({ ok: true, json: async () => answer.json().then(asSeats) }))) };
   const app = advancedEditor(async () => ({ ok: true, json: async () => ({ models: [] }) }), seats);
   app.run(`orchestration = { error: null, files: [], bosses: [{ keys: ["codex"], ids: ["codex"], labels: ["Codex"], mark: "codex" }], roles: [{ group: "explorer", seat_prefix: "explorer", name_zh: "通用探索", scope_zh: "读代码", access: "read", legacy_enabled: true }], document: { version: 1, preset: "split" } };`);
-  app.run('orchestration.presets = { split: "split" }; viewMode("split");');
-  const decision = (code) => app.run(`(${code})(window.AgentNaveDecision)`);
+  app.run('orchestration.presets = { split: "split" }; discardAdvanced();');
+  const decision = decisionOf(app);
   const docA = { version: 1, decision_model: "gemini-decision-1" };
   const docB = { version: 1, decision_model: "gemini-decision-2" };
   const loadA = decision((d) => d.load());
@@ -1980,7 +2051,7 @@ test("a custom endpoint takes an address, which is checked before saving", async
 
 test("a file naming a removed platform opens with none chosen and saves only once one is chosen", async () => {
   const old = { version: 1, decision_provider: "ollama" };
-  const { app, calls, decision } = decisionEditor("split", PLATFORM_FILE(old, { gemini: true }));
+  const { app, calls, decision } = decisionEditor("split", PLATFORM_FILE(old, { gemini: true, openai: true }));
   await decision((d) => d.load());
   const select = control(app, "decision/provider");
   const picked = select.children.filter((child) => child && child.tagName === "option").find((option) => option.attrs.selected === "");
@@ -2014,12 +2085,14 @@ test("a saved platform comes back as it was written and is no draft", async () =
   assert.deepEqual(Object.keys(decisionFile(old.app)), ["version", "decision_model"]);
 });
 
-test("a seat gains up to three ordered fallbacks that never repeat it, and keeps them when its own pick changes", () => {
-  const app = advancedEditor();
+const reviewEditor = (local) => advancedEditor(async (url, options) => ({
+  ok: true, json: async () => (url === "/app/review-slots" && !options?.method ? { document: { version: 1, local, t3: {} }, error: null } : { saved: true }),
+}));
+
+test("a seat gains up to three ordered fallbacks that never repeat it, and keeps them when its own pick changes", async () => {
+  const app = reviewEditor({ "review-main": { provider: "codex", model: "chat-model" } });
   app.run(`
     detected.codex.models = [{ id: "chat-model" }, { id: "m2" }, { id: "m3" }, { id: "m4" }];
-    reviewSeats = { "review-main": { provider: "codex", model: "chat-model" } };
-    renderReviewSeats();
     function findKey(nodes, key) {
       for (const node of [nodes].flat(Infinity)) {
         if (!node || typeof node !== "object") continue;
@@ -2032,6 +2105,7 @@ test("a seat gains up to three ordered fallbacks that never repeat it, and keeps
     const review = () => $("review-seats").children;
     const seat = () => seatsShown()["review-main"];
   `);
+  await app.run("loadReviewSlots()");
   const seat = () => JSON.parse(app.run("JSON.stringify(seat())"));
   const find = (key) => app.run(`findKey(review(), ${JSON.stringify(key)})`);
   const offered = (key) => Array.from(find(key).children.flat().filter((option) => !option.disabled).map((option) => option.attrs.value));
@@ -2057,13 +2131,11 @@ test("a seat gains up to three ordered fallbacks that never repeat it, and keeps
   app.run("discardAdvanced()");
 });
 
-test("a Claude seat can run as a named account, which dedupes by CLI, account and model", () => {
-  const app = advancedEditor();
+test("a Claude seat can run as a named account, which dedupes by CLI, account and model", async () => {
+  const app = reviewEditor({ "review-main": { provider: "claude", model: "opus", account: "a1" } });
   app.run(`
     detected.claude = { installed: true, models: [{ id: "opus" }] };
     AN.settings.accounts = [{ id: "a1", provider: "claude", label: "工作", dir: "/a1", managed: true }];
-    reviewSeats = { "review-main": { provider: "claude", model: "opus", account: "a1" } };
-    renderReviewSeats();
     function findKey(nodes, key) {
       for (const node of [nodes].flat(Infinity)) {
         if (!node || typeof node !== "object") continue;
@@ -2076,6 +2148,7 @@ test("a Claude seat can run as a named account, which dedupes by CLI, account an
     const review = () => $("review-seats").children;
     const seat = () => seatsShown()["review-main"];
   `);
+  await app.run("loadReviewSlots()");
   const seat = () => JSON.parse(app.run("JSON.stringify(seat())"));
   const find = (key) => app.run(`findKey(review(), ${JSON.stringify(key)})`);
   const clis = find("review-main/cli").children.flat().map((option) => option.attrs.value);
@@ -2099,7 +2172,7 @@ function accountCardsEditor(fetch) {
     AN.hostTile = (p) => AN.settings.el("span", { className: "host-tile", dataset: { provider: p } });
     AN.settings.L = AN.L;
     AN.settings.renderLeaveConfirm = () => {};
-    AN.settings.renderAdvancedBar = () => {};
+    Object.assign(AN.settings, { renderBadge() {}, orchestrationUnsaved: () => false });
     AN.settings.renderReviewSeats = () => {};
     AN.settings.seatConflicts = () => [];
     AN.settings.seatConflictText = () => "";
@@ -3022,11 +3095,12 @@ test("employees auto-save serializes rapid edits, skips invalid drafts, reverts 
   assert.match(app.run("$('notice').textContent"), /写盘失败/);
 });
 
-test("decision key supports Enter-to-save and exposes hasKeyDraft/discardKeyDraft, and lead_only moves note to tooltip", async () => {
+test("decision key supports Enter-to-save and exposes hasKeyDraft/discardKeyDraft, and the share row explains itself in its tooltip", async () => {
   const { app, calls, decision } = decisionEditor("split", PLATFORM_FILE(null, { gemini: false }));
   await decision((d) => d.load());
-  const leadRow = app.run('$("orchestration-split").children[2]');
-  assert.equal(leadRow.children[0].children[0], "boss 只负责编排");
+  const leadRow = app.run('$("orchestration-split").children[0]');
+  assert.equal(leadRow.children[0].children[0], "主助手参与多少");
+  assert.match(leadRow.children[0].children[1].attrs["aria-label"], /用蜂群模式时，主助手一律只编排，「亲自写主干」对它不起作用/);
   assert.match(leadRow.children[0].children[1].attrs["aria-label"], /只拆分、写简报和验收/);
 
   assert.equal(decision((d) => d.hasKeyDraft()), false);
@@ -3207,7 +3281,7 @@ function tableEditor(table, { preset = "split", custom, model = null, keys = {},
   const app = advancedEditor(async (url, options = {}) => {
     const body = options.body && JSON.parse(options.body);
     if (url === "/app/orchestration" && !body) {
-      return { ok: true, json: async () => ({ document: state.saved, error: null, bosses: [], roles, seat_presets: JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/seat_presets.json`, "utf8")), files: [], presets: {
+      return { ok: true, json: async () => ({ document: state.saved, error: null, bosses: [], roles: structuredClone(roles), seat_presets: JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/seat_presets.json`, "utf8")), files: [], presets: {
         split: "whole", image_generation: "\nimage", meetings: "H\nT", meetings_parts: { head: "H", tail: "\nT" },
         split_parts: { base: "base", parallel_writes_asked: "\npw-asked", parallel_writes_own: "\npw-own", meetings_asked: "\nasked", meetings_own: "\nown", tail: "\n- BOSS-PICKS" },
         decision_parts: { base: "base", parallel_writes_asked: "\npw-asked", parallel_writes_own: "\npw-own", meetings_asked: "\nasked", meetings_own: "\nown", tail: "\n- MODEL-PICKS" },
@@ -3223,9 +3297,9 @@ function tableEditor(table, { preset = "split", custom, model = null, keys = {},
     return { ok: true, json: async () => ({ saved: true, files: [], bosses: [] }) };
   }, seats);
   app.run(`window.AgentNaveSkills = { save: async () => [], discard() {}, changed: () => false };
-    updateControls = () => { renderAdvancedBar(); }; bindAdvanced();`);
+    updateControls = () => { renderBadge(); }; bindAdvanced();`);
   const front = () => findKey.bind(null);
-  const at = (key) => findKey({ children: [app.run('$("seats-front")'), ...app.run('$("orchestration-roles")').children] }, key);
+  const at = (key) => findKey({ children: [app.run('$("seats-front")'), app.run('$("orchestration-random")'), app.run('$("orchestration-split")'), ...app.run('$("orchestration-roles")').children] }, key);
   const decisionAt = (key) => findKey(app.run('$("decision-settings")'), key);
   const S = (code) => {
     const value = app.run(`(${code})(window.AgentNaveSeats)`);
@@ -3252,120 +3326,76 @@ test("both shared samples of seats.json read as saved, and a valid one goes back
   assert.equal(empty.S((s) => s.changed()), false);
 });
 
-test("the front shows only who picks and the random switch in every mode, while the decision model lives on its own page", async () => {
+test("who picks and the decision model sit together in every mode, and the random switch under 高级", async () => {
   const html = readFileSync(`${__dirname}/../settings.html`, "utf8");
   assert.ok(!html.includes('data-preset="decision"'));
-  assert.ok(html.indexOf('id="seats-front"') < html.indexOf('id="orchestration-presets"'));
+  assert.ok(html.indexOf('id="orchestration-presets"') < html.indexOf('id="seats-front"'));
+  assert.ok(html.indexOf('id="seats-front"') < html.indexOf('id="decision-settings"'));
+  assert.ok(html.indexOf('id="orchestration-advanced"') < html.indexOf('id="orchestration-random"'));
   const { app, at, decisionAt } = tableEditor({ version: 1 });
   await app.run("loadOrchestration()");
-  // A table without errors adds nothing after the front card, not even a stray "null".
+  // A table without errors adds nothing after who picks, not even a stray "null".
   assert.equal(app.run('$("seats-front")').children.length, 1);
   for (const mode of ["off", "meetings", "split", "custom"]) {
-    app.run(`viewMode("${mode}")`);
-    for (const key of ["seats/picker/boss", "seats/picker/decision", "seats/random"]) {
-      assert.ok(at(key), `${mode}: ${key}`);
-    }
-    for (const key of ["decision/provider", "decision/model", "decision/model-id", "decision/address", "decision/key"]) {
-      assert.equal(at(key), null, `${mode}: orchestration front excludes ${key}`);
-    }
-  }
-  for (const key of ["decision/provider", "decision/model", "decision/key"]) {
-    assert.ok(decisionAt(key), `decision page includes ${key}`);
-  }
-  for (const key of ["seats/picker/boss", "seats/picker/decision", "seats/random"]) {
-    assert.equal(decisionAt(key), null, `decision page excludes ${key}`);
+    app.run(`setMode("${mode}")`);
+    for (const key of ["seats/picker/boss", "seats/picker/decision", "seats/random"]) assert.ok(at(key), `${mode}: ${key}`);
+    assert.ok(decisionAt("decision/toggle"), `${mode}: the decision model's row`);
+    assert.equal(decisionAt("decision/provider"), null, `${mode}: closed until it is wanted`);
   }
   assert.equal(at("seats/picker/boss").attrs["aria-checked"], "true");
   assert.ok(!JSON.stringify(app.run('$("orchestration-effect")').attrs).includes("决策模型"));
 });
 
-test("picking decision model when unconfigured shows a Configure link to #decision without blocking, and hides it once configured", async () => {
+test("picking the decision model opens its settings in place, marked until it can run", async () => {
+  const status = (editor) => editor.decisionAt("decision/status")?.children[0] ?? null;
   const unconfigured = tableEditor({ version: 1 });
   await unconfigured.app.run("loadOrchestration()");
-  assert.equal(unconfigured.at("seats/configure-decision"), null, "hidden while boss picks");
+  assert.equal(status(unconfigured), null, "no mark while the main assistant picks");
+  const line = JSON.stringify(unconfigured.app.run('$("decision-settings")').children);
+  assert.ok(line.includes("未配置 · 批量打分也用它"));
+  assert.ok(!line.includes("is-unset"), "nothing needs doing while the main assistant picks");
   unconfigured.at("seats/picker/decision").listeners.click();
   assert.equal(unconfigured.S((s) => s.picker()), "decision", "selection is not blocked");
-  const link = unconfigured.at("seats/configure-decision");
-  assert.ok(link, "shown when decision model picks and key is missing");
-  assert.equal(link.attrs.href, "#decision");
-  assert.equal(link.children[0], "去配置");
-  let openedTab = null;
-  unconfigured.app.run("AN.settings.setTab = (tab) => { window.__openedTab = tab; };");
-  link.listeners.click();
-  openedTab = unconfigured.app.run("window.__openedTab");
-  assert.equal(openedTab, "decision", "clicking Configure jumps to the decision model tab");
-  // English label is Configure.
-  unconfigured.app.run("AN.L = (_zh, en) => en; renderOrchestration();");
-  assert.equal(unconfigured.at("seats/configure-decision").children[0], "Configure");
+  assert.equal(status(unconfigured), "未配置");
+  for (const key of ["decision/provider", "decision/model", "decision/key"]) assert.ok(unconfigured.decisionAt(key), key);
+  unconfigured.at("seats/picker/boss").listeners.click();
+  assert.equal(unconfigured.decisionAt("decision/provider"), null);
 
-  // Configured key hides the link; custom endpoint with optional key and valid URL/model also counts as configured.
+  // A key, or a custom endpoint with an address and a model, counts as configured.
   const configured = tableEditor({ version: 1, picker: "decision" }, { keys: { gemini: true } });
   await configured.app.run("loadOrchestration()");
-  assert.equal(configured.at("seats/configure-decision"), null, "hidden when configured");
-
+  assert.equal(status(configured), null);
   const customSaved = tableEditor({ version: 1, picker: "decision" }, {
     model: { version: 1, decision_provider: "custom", decision_model: "local-decider", decision_base_url: "http://127.0.0.1:11434/v1" },
   });
   await customSaved.app.run("loadOrchestration()");
-  assert.equal(customSaved.at("seats/configure-decision"), null, "saved custom endpoint with optional key is configured");
+  assert.equal(status(customSaved), null);
 });
 
-test("decision model and orchestration save bars keep independent dirty states, saves, and discards", async () => {
-  const { app, state, seats, at, decisionAt, S } = tableEditor({ version: 1 });
+test("the decision model and the table save apart, each edit at once", async () => {
+  const { app, state, seats, at, decisionAt, S } = tableEditor({ version: 1 }, { keys: { openai: true } });
   await app.run("loadOrchestration()");
-  const D = (code) => app.run(`(${code})(window.AgentNaveDecision)`);
-
-  // Editing decision model marks only #decision-bar and #decision-badge, leaving orchestration clean.
+  app.run("window.AgentNaveSeats.openDecision()");
   decisionAt("decision/provider").listeners.change({ target: { value: "openai" } });
-  assert.equal(D((d) => d.changed()), true);
-  assert.equal(S((s) => s.changed()), false);
-  assert.equal(app.run('$("decision-badge").hidden'), false);
-  assert.equal(app.run('$("decision-dirty").textContent'), "未保存：决策模型");
-  assert.equal(app.run('$("decision-save").disabled'), false);
-  assert.equal(app.run('$("advanced-badge").hidden'), true);
-  assert.equal(app.run('$("advanced-dirty").textContent'), "");
-  assert.equal(app.run('$("advanced-save").disabled'), true);
-
-  // Editing orchestration seats while decision model is dirty marks orchestration without mixing writes.
+  await app.run("settled()");
   at("seats/random").listeners.change({ target: { checked: true } });
-  assert.equal(S((s) => s.changed()), true);
-  assert.equal(app.run('$("advanced-badge").hidden'), false);
-  assert.equal(app.run('$("advanced-dirty").textContent'), "未保存：工位");
-
-  // Saving on orchestration writes seats.json alone and leaves decision-model draft dirty.
-  await app.run('$("advanced-save").listeners.click()');
-  assert.deepEqual(seats.posts.at(-1), {
-    seats: { version: 1, picker: "boss", random_candidates: true, enabled_roles: ["explorer", "worker"], seats: [] },
-  });
+  await app.run("settled()");
+  assert.deepEqual(seats.posts, [
+    { model: { version: 1, decision_provider: "openai", decision_model: "gpt-6-luna" } },
+    { seats: { version: 1, picker: "boss", random_candidates: true, enabled_roles: ["explorer", "worker"], seats: [] } },
+  ]);
   assert.deepEqual(state.posts, []);
   assert.equal(S((s) => s.changed()), false);
-  assert.equal(app.run('$("advanced-badge").hidden'), true);
-  assert.equal(D((d) => d.changed()), true);
-  assert.equal(app.run('$("decision-badge").hidden'), false);
-
-  // Now edit orchestration again, then save on decision model page: writes decision-model.json alone and keeps orchestration dirty.
-  at("seats/picker/decision").listeners.click();
-  assert.equal(S((s) => s.changed()), true);
-  await app.run('$("decision-save").listeners.click()');
-  assert.deepEqual(seats.posts.at(-1), {
-    model: { version: 1, decision_provider: "openai", decision_model: "gpt-6-luna" },
-  });
-  assert.equal(app.run('$("decision-feedback").textContent'), "设置已保存");
-  assert.equal(D((d) => d.changed()), false);
-  assert.equal(app.run('$("decision-badge").hidden'), true);
-  assert.equal(S((s) => s.changed()), true);
-  assert.equal(app.run('$("advanced-badge").hidden'), false);
-
-  // Discarding on one page does not discard the other page's draft.
+  assert.equal(app.run('$("notice").textContent'), "设置已保存");
+  // A source still waiting for its key marks the page and keeps nothing else from saving.
   decisionAt("decision/provider").listeners.change({ target: { value: "gemini" } });
-  assert.equal(D((d) => d.changed()), true);
-  app.run('$("advanced-discard").listeners.click()');
-  assert.equal(S((s) => s.changed()), false);
-  assert.equal(D((d) => d.changed()), true, "orchestration discard keeps decision model draft");
-  at("seats/picker/decision").listeners.click();
-  app.run('$("decision-discard").listeners.click()');
-  assert.equal(D((d) => d.changed()), false);
-  assert.equal(S((s) => s.changed()), true, "decision discard keeps orchestration draft");
+  at("seats/random").listeners.change({ target: { checked: false } });
+  await app.run("settled()");
+  assert.equal(seats.posts.length, 3);
+  assert.equal(seats.posts[2].seats.random_candidates, false);
+  assert.equal(S((s) => s.changed()), true);
+  app.run("renderBadge()");
+  assert.equal(app.run('$("orchestration-badge").hidden'), false);
 });
 
 test("who picks decides the rules preview, and saving writes the table alone", async () => {
@@ -3377,10 +3407,10 @@ test("who picks decides the rules preview, and saving writes the table alone", a
   assert.equal(app.run('orchestrationPresetText("split")'), "base\npw-asked\nasked\n- MODEL-PICKS", "no group lines for the decision model");
   assert.equal(app.run("orchestrationChanged()"), false);
   at("seats/random").listeners.change({ target: { checked: true } });
-  assert.match(app.run('$("advanced-dirty").textContent'), /工位/);
-  await app.run('$("advanced-save").listeners.click()');
-  assert.equal(app.run('$("advanced-feedback").textContent'), "设置已保存");
-  assert.deepEqual(seats.posts, [{ seats: { version: 1, picker: "decision", random_candidates: true, enabled_roles: ["explorer"], seats: [] } }]);
+  await app.run("settled()");
+  assert.equal(app.run('$("notice").textContent'), "设置已保存");
+  assert.deepEqual(seats.posts, [{ seats: { version: 1, picker: "decision", random_candidates: false, enabled_roles: ["explorer"], seats: [] } },
+    { seats: { version: 1, picker: "decision", random_candidates: true, enabled_roles: ["explorer"], seats: [] } }]);
   assert.deepEqual(state.posts, [], "orchestration.json is not written");
   assert.equal(S((s) => s.changed()), false);
   // Back to the boss is a change again, and picks its sentence back.
@@ -3399,32 +3429,37 @@ test("the table saves before the modes, and the modes still save when the table 
     const orchestrationPosts = state.posts;
     state.posts = { push: (entry) => { order.push(entry[0]); orchestrationPosts.push(entry); } };
     await app.run("loadOrchestration()");
+    app.run("AN.settings.autoSave = ((save) => () => globalThis.held ? Promise.resolve() : save())(AN.settings.autoSave); globalThis.held = true;");
+    control(app, "share/lead_only").listeners.click();
     at("seats/picker/decision").listeners.click();
-    app.run('$("orchestration-split").children[2].children[1]').listeners.change({ target: { checked: true } });
-    await app.run('$("advanced-save").listeners.click()');
+    app.run("globalThis.held = false;"); // Both edits wait for the same pass.
+    await app.run("settled()");
     assert.deepEqual(order, ["seats", "orchestration"]);
     assert.equal(state.saved.lead_only, true);
     if (fail) {
-      assert.match(app.run('$("advanced-feedback").textContent'), /工位：磁盘已满/);
-      assert.equal(app.run("window.AgentNaveSeats.changed()"), true, "the table stays a draft for another try");
-    } else assert.equal(app.run('$("advanced-feedback").textContent'), "设置已保存");
+      assert.match(app.run('$("notice").textContent'), /工位：磁盘已满/);
+      assert.equal(app.run("window.AgentNaveSeats.changed()"), false);
+      assert.equal(app.run("window.AgentNaveSeats.picker()"), "boss", "the page shows what is on disk");
+    } else assert.equal(app.run('$("notice").textContent'), "设置已保存");
   }
 });
 
-test("custom cards add, take a name, a one-line duty and levels, and are refused until complete", async () => {
+test("custom cards add, take a name, a one-line duty and levels, and stay out of the file until complete", async () => {
   const { app, seats, S, at } = tableEditor({ version: 1, enabled_roles: [] });
   await app.run("loadOrchestration()");
   const card = () => S((s) => s.document().seats.filter((seat) => seat.kind === "custom"));
   Object.assign(at("seats/add-custom"), { value: "blank" }).listeners.change();
-  assert.match(S((s) => s.problem()), /缺少名称/);
   const cid = app.run('window.AgentNaveSeats.customSection()').children[1].children[0].dataset.cid;
   assert.equal(app.run('window.AgentNaveSeats.customSection()').children[1].children[0].dataset.expanded, "true", "a new card opens");
+  assert.equal(cardHint(app, cid), "还没有名称");
   at(`seats/${cid}/role`).listeners.input({ target: { value: "迁移" } });
-  assert.match(S((s) => s.problem()), /至少要设置一档/);
+  assert.equal(cardHint(app, cid), "至少要设置一档");
+  await app.run("settled()");
+  assert.equal(seats.posts.length, 0, "nothing complete to write yet");
   at(`seats/${cid}/description`).listeners.input({ target: { value: "数据库迁移脚本" } });
   assert.equal(at(`seats/${cid}/access`), null);
   at(`seats/${cid}/hard/cli`).listeners.change({ target: { value: "codex" } });
-  assert.equal(S((s) => s.problem()), null);
+  assert.equal(cardHint(app, cid), null);
   const [seat] = card();
   assert.match(seat.id, /^s-[0-9a-f]{6}$/);
   assert.deepEqual({ ...seat, id: "x" }, { id: "x", kind: "custom", role: "迁移", description: "数据库迁移脚本", difficulty: "hard", provider: "codex", model: "chat-model" });
@@ -3434,10 +3469,9 @@ test("custom cards add, take a name, a one-line duty and levels, and are refused
   Object.assign(at("seats/add-custom"), { value: "blank" }).listeners.change();
   const second = app.run('window.AgentNaveSeats.customSection()').children[1].children[1].dataset.cid;
   at(`seats/${second}/role`).listeners.input({ target: { value: "迁移" } });
-  assert.match(S((s) => s.problem()), /两张自定义卡片的名称都是“迁移”/);
+  assert.equal(cardHint(app, second), "名称与另一张卡片重复");
   at(`seats/${second}/remove`).listeners.click();
-  assert.equal(S((s) => s.problem()), null);
-  await app.run('$("advanced-save").listeners.click()');
+  await app.run("settled()");
   assert.deepEqual(seats.posts.at(-1).seats.seats.map((one) => [one.kind, one.role, one.difficulty]), [["custom", "迁移", "easy"], ["custom", "迁移", "hard"]]);
   // A card read back keeps its ids; removing it leaves nothing behind.
   await app.run("loadOrchestration()");
@@ -3459,44 +3493,27 @@ test("group seats take fixed ids, a group turned off keeps its models, and custo
   assert.ok(!app.run('orchestrationPresetText("split")').includes("s-1a2b3c"));
   assert.ok(!app.run('orchestrationPresetText("split")').includes("迁移"));
   assert.deepEqual(S((s) => s.offeredSeats().map((one) => one.name)), ["通用执行 · 中等", "迁移 · 简单"], "a group off keeps its seat out of use");
-  await app.run('$("advanced-save").listeners.click()');
+  await app.run("settled()");
   const saved = seats.posts.at(-1).seats;
   assert.deepEqual(saved.enabled_roles, ["worker"]);
   assert.deepEqual(saved.seats.find((seat) => seat.id === "explorer-hard"), { id: "explorer-hard", kind: "explorer", role: "通用探索", description: ROLE_TABLE.find((role) => role.group === "explorer").scope_zh, access: "read", difficulty: "hard", provider: "codex", model: "chat-model" });
 });
 
-test("a decision model the older file still names must be saved again, even as the default", async () => {
+test("a decision model the older file still names is confirmed by the user, even as the default", async () => {
   const blocked = tableEditor({ version: 1, picker: "decision" }, { keys: { gemini: true } });
   blocked.seats.loaded.model_needed = true;
   await blocked.app.run("loadOrchestration()");
-  const decision = (code) => blocked.app.run(`(${code})(window.AgentNaveDecision)`);
-  assert.equal(decision((d) => d.changed()), true, "the default shown has to be saved");
-  assert.equal(decision((d) => d.configured()), false);
-  assert.ok(blocked.at("seats/configure-decision"), "the picker points to the page");
-  await decision((d) => d.save());
+  await blocked.app.run("settled()");
+  assert.equal(blocked.seats.posts.length, 0, "nothing is written on the user's behalf");
+  assert.equal(blocked.S((s) => s.modelConfigured()), false);
+  assert.equal(blocked.decisionAt("decision/status").children[0], "未配置");
+  const confirm = () => findKey(blocked.app.run('$("orchestration-alerts")'), "decision/confirm");
+  confirm().listeners.click();
+  await blocked.app.run("settled()");
   assert.deepEqual(blocked.seats.posts.at(-1), { model: { version: 1, decision_model: "gemini-decision-2" } });
-  assert.equal(decision((d) => d.changed()), false);
-  assert.equal(decision((d) => d.configured()), true);
-});
-
-test("the hint shows once a decision model has a key while the boss picks, and once put away never again", async () => {
-  const shown = (editor) => JSON.stringify(editor.app.run('$("seats-front")')).includes("决策模型已配置好");
-  const noKey = tableEditor({ version: 1 });
-  await noKey.app.run("loadOrchestration()");
-  assert.equal(shown(noKey), false, "no key, no hint");
-  const keyed = tableEditor({ version: 1 }, { keys: { gemini: true } });
-  await keyed.app.run("loadOrchestration()");
-  assert.equal(shown(keyed), true);
-  keyed.at("seats/picker/decision").listeners.click();
-  assert.equal(shown(keyed), false, "not while the decision model picks");
-  keyed.at("seats/picker/boss").listeners.click();
-  assert.equal(shown(keyed), true);
-  await keyed.at("seats/hint-dismiss").listeners.click();
-  assert.equal(shown(keyed), false);
-  assert.deepEqual(keyed.seats.preferencePosts, [{ hints: { decision_picker: true } }]);
-  const dismissed = tableEditor({ version: 1 }, { keys: { gemini: true }, preferences: { hints: { decision_picker: true } } });
-  await dismissed.app.run("loadOrchestration()");
-  assert.equal(shown(dismissed), false, "the App's own preferences keep it away");
+  assert.equal(blocked.S((s) => s.modelConfigured()), true);
+  blocked.app.run("renderRules()");
+  assert.equal(confirm(), null);
 });
 
 test("the custom text takes the sentence of whoever picks, and a leftover seat=auto is marked while the boss picks", async () => {
@@ -3505,18 +3522,146 @@ test("the custom text takes the sentence of whoever picks, and a leftover seat=a
   await app.run("loadOrchestration()");
   assert.equal(app.run('$("custom-text").value'), "- 我的话。\n- BOSS-PICKS\n- 用 seat=\"auto\" 交给服务。\n- T3-BOSS");
   assert.equal(app.run("orchestrationChanged()"), false, "the swap alone saves nothing");
-  const residue = () => app.run('$("custom-residue")');
-  assert.equal(residue().hidden, false);
-  assert.deepEqual(Array.from(residue().children.slice(1), (line) => line.children[0]), ["- 用 seat=\"auto\" 交给服务。"]);
-  assert.equal(residue().children[1].className, "is-bad");
+  const residue = () => app.run('$("orchestration-alerts")').children.find((box) => box.attrs.id === "custom-residue") || null;
+  assert.deepEqual(Array.from(residue().children[0].children.slice(1), (line) => line.children[0]), ["- 用 seat=\"auto\" 交给服务。"]);
+  assert.equal(residue().children[0].children[1].className, "is-bad");
   at("seats/picker/decision").listeners.click();
   assert.equal(app.run('$("custom-text").value'), "- 我的话。\n- MODEL-PICKS\n- 用 seat=\"auto\" 交给服务。\n- T3-MODEL");
-  assert.equal(residue().hidden, true, "the decision model reads seat=auto");
+  assert.equal(residue(), null, "the decision model reads seat=auto");
   // Typing keeps the mark in step with the text.
   at("seats/picker/boss").listeners.click();
   app.run('$("custom-text").value = "- 只剩我的话。"');
   app.run('$("custom-text").listeners.input()');
-  assert.equal(residue().hidden, true);
-  await app.run('$("advanced-save").listeners.click()');
+  assert.equal(residue(), null);
+  app.run('$("custom-save").listeners.click()');
+  await app.run("settled()");
   assert.equal(state.saved.custom, "- 只剩我的话。");
+});
+
+// ---- Saving by itself: what a reload or a failure may not lose (ADR-0166) ----
+
+const CARD = { id: "s-123456", kind: "custom", role: "写作", description: "写文档", difficulty: "easy", provider: "codex", model: "chat-model" };
+
+test("a saved card whose name is cleared stays in the file after the page is read again", async () => {
+  const { app, seats, S } = tableEditor({ version: 1, picker: "boss", random_candidates: false, enabled_roles: [], seats: [CARD] });
+  await app.run("loadOrchestration()");
+  const roles = () => ({ children: [...app.run('$("orchestration-roles")').children] });
+  const [, cid] = JSON.stringify(roles()).match(/seats\/(c\d+)\/toggle/);
+  findKey(roles(), `seats/${cid}/toggle`).listeners.click();
+  const name = () => findKey(roles(), `seats/${cid}/role`);
+  name().listeners.input({ target: { value: "" } });
+  await app.run("settled()");
+  await app.run("loadOrchestration()");
+  assert.equal(S((s) => s.changed()), true, "the unfinished edit is still there");
+  S((s) => { s.setRandomCandidates(true); });
+  await app.run("settled()");
+  const written = seats.posts.at(-1).seats;
+  assert.equal(written.random_candidates, true);
+  assert.deepEqual(written.seats.map((seat) => [seat.id, seat.role]), [["s-123456", "写作"]]);
+});
+
+test("a failed save of the table keeps the card that was never sent", async () => {
+  const { app, seats, S } = tableEditor({ version: 1, picker: "boss", random_candidates: false, enabled_roles: [], seats: [CARD] });
+  await app.run("loadOrchestration()");
+  S((s) => { s.addCard("blank"); });
+  await app.run("settled()");
+  assert.equal(seats.posts.length, 0);
+  seats.fail = "磁盘已满";
+  S((s) => { s.setRandomCandidates(true); });
+  await app.run("settled()");
+  assert.equal(S((s) => s.randomCandidates()), false, "the switch goes back to what is saved");
+  assert.equal(S((s) => s.changed()), true, "the unfinished card stays on the page");
+});
+
+test("an edit back to the saved value during a save survives the page being read meanwhile", async () => {
+  const { app, state } = tableEditor({ version: 1 });
+  await app.run("loadOrchestration()");
+  app.run(`const send = fetch; globalThis.release = [];
+    fetch = async (url, options) => { if (url === "/app/orchestration" && options?.method) await new Promise((go) => release.push(go)); return send(url, options); };`);
+  app.run('setShare("lead_only")');
+  app.run('setShare("auto")');
+  const read = app.run("loadOrchestration()");
+  await new Promise(setImmediate);
+  app.run("release.shift()()");
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  app.run("release.shift()()");
+  await read;
+  await app.run("settled()");
+  assert.deepEqual(state.posts.map(([, doc]) => doc.lead_only ?? null), [true, null]);
+});
+
+test("the first custom text turns the mode on after a reload or a refusal, with the reason beside it", async () => {
+  const { app, state } = tableEditor({ version: 1 }); // The default groups are on.
+  await app.run("loadOrchestration()");
+  app.run('setMode("custom")');
+  await app.run("settled()");
+  assert.equal(state.posts.length, 0, "nothing is sent before there is a text of the user's own");
+  app.run('$("custom-text").value = "坏"; $("custom-text").listeners.input()');
+  await app.run("loadOrchestration()");
+  app.run(`globalThis.okFetch = fetch;
+    fetch = async (url, options) => url === "/app/orchestration" && options?.method ? { ok: false, status: 400, json: async () => ({ error: "不能含标记" }) } : okFetch(url, options);`);
+  app.run("saveCustom()");
+  await app.run("settled()");
+  assert.equal(app.run('$("custom-state").textContent'), "不能含标记");
+  app.run('fetch = okFetch; $("custom-text").value = "好"; $("custom-text").listeners.input()');
+  assert.equal(app.run('$("custom-state").textContent'), "保存后才会启用自定义规则");
+  app.run("saveCustom()");
+  await app.run("settled()");
+  const [, doc] = state.posts.at(-1);
+  assert.equal(doc.preset, "custom");
+  assert.ok(doc.custom.startsWith("好"));
+});
+
+test("a key typed for a platform never goes to the one a failed save puts back", async () => {
+  const { app, seats, decisionAt } = tableEditor({ version: 1 }, { model: { version: 1, decision_model: "gemini-decision-2" }, keys: { gemini: true, openai: true } });
+  await app.run("loadOrchestration()");
+  app.run("window.AgentNaveSeats.openDecision()");
+  seats.fail = "磁盘已满";
+  decisionAt("decision/provider").listeners.change({ target: { value: "openai" } });
+  decisionAt("decision/key").listeners.input({ target: { value: "typed-for-openai" } });
+  const shown = () => app.run('[window.AgentNaveSeats.modelDocument().decision_provider || "gemini", window.AgentNaveSeats.hasKeyDraft()].join()');
+  await app.run("AN.settings.savingNow()");
+  assert.equal(shown(), "openai,true", "typing the key is a later edit, so its platform stays");
+  await app.run("settled()");
+  assert.equal(shown(), "gemini,false");
+});
+
+test("broken review and key files are told above the folds", async () => {
+  const { app, seats } = tableEditor({ version: 1 });
+  seats.loaded.key_error = "密钥文件损坏";
+  await app.run("loadOrchestration()");
+  app.run('AN.settings.reviewError = "评审文件损坏"; AN.settings.renderRules()');
+  const text = JSON.stringify(app.run('$("orchestration-alerts")').children);
+  assert.ok(text.includes("评审文件损坏") && text.includes("密钥文件损坏"));
+});
+
+test("a key typed for one custom address never goes to the address a failed save puts back", async () => {
+  const custom = (address) => ({ version: 1, decision_provider: "custom", decision_model: "m", decision_base_url: address });
+  const { app, seats, decisionAt } = tableEditor({ version: 1 }, { model: custom("https://one.example/v1"), keys: { custom: true } });
+  await app.run("loadOrchestration()");
+  app.run("window.AgentNaveSeats.openDecision()");
+  decisionAt("decision/address").listeners.input({ target: { value: "https://two.example/v1" } });
+  decisionAt("decision/key").listeners.input({ target: { value: "typed-for-two" } });
+  seats.fail = "磁盘已满";
+  await app.run("settled()");
+  assert.equal(app.run("window.AgentNaveSeats.modelDocument().decision_base_url"), "https://one.example/v1");
+  assert.equal(app.run("window.AgentNaveSeats.hasKeyDraft()"), false);
+});
+
+test("the mode control still moves a boss that was set apart while a first custom text was written", async () => {
+  const { app, state } = tableEditor({ version: 1 });
+  await app.run("loadOrchestration()");
+  app.run(`orchestration.bosses = [{ keys: ["codex"], labels: ["Codex"] }];
+    orchestration.document = { version: 1, preset: "off", apps: { codex: "split" } }; setMode("split");`);
+  await app.run("settled()");
+  app.run('setMode("custom")');
+  app.run(`globalThis.okFetch = fetch;
+    fetch = async (url, options) => url === "/app/orchestration" && options?.method ? { ok: false, status: 500, json: async () => ({ error: "磁盘已满" }) } : okFetch(url, options);
+    setBossMode(["codex"], "meetings");`);
+  await app.run("settled()");
+  app.run('fetch = okFetch; setMode("off")');
+  await app.run("settled()");
+  const [, doc] = state.posts.at(-1);
+  assert.equal(doc.apps?.codex ?? doc.preset, "off");
 });

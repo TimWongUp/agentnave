@@ -2,7 +2,7 @@
 
 > 方向、难度与专业员工自动匹配规则由 [ADR-0158](0158-direction-orthogonal-seat-picking-and-specialist-switch.md) 修订。
 
-- 状态：部分修订
+- 状态：部分修订；决策模型并入「谁来挑工位」、不再单独成页，由 [ADR-0166](0166-orchestration-page-and-pinned-meeting-seats.md) 修订
 - 日期：2026-12-16
 - 由 [ADR-0160](0160-task-scoped-three-tier-swarm.md) 补充：三级蜂群不新增独立编排档位、设置开关或独立工位表，复用统一工位表、全局选位开关与备选/随机规则。
 - 修订 [ADR-0087](0087-decision-model-recommends-seats.md)：「决策模型」不再是一个编排档位，改为全局开关「谁来挑工位」的一个选项；用户自建工位不再只属于决策模型档。

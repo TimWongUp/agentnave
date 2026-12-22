@@ -81,7 +81,7 @@ def resolve_score_source(source: DecisionProvider | None) -> DecisionModelConfig
         if not base_url or not model:
             raise ToolError(
                 "config_error: source='custom' needs a custom decision endpoint and model "
-                "configured in Settings → Decision model."
+                "configured in Settings → Orchestration & seats → Decision model."
             )
         return DecisionModelConfig(provider="custom", model=model, base_url=base_url)
     return DecisionModelConfig(provider=effective, model=DECISION_DEFAULT_MODELS[effective])
