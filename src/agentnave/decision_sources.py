@@ -160,8 +160,8 @@ def is_retired_decision_provider(
 
 def retired_decision_provider_message(provider: str) -> str:
     return (
-        f"Decision source {provider!r} has been removed; choose another one in Settings → "
-        "Decision model."
+        f"Decision source {provider!r} has been removed; choose another one in "
+        "Settings → Orchestration & seats → Decision model."
     )
 
 

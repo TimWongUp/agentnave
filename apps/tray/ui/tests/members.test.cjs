@@ -3281,7 +3281,7 @@ function tableEditor(table, { preset = "split", custom, model = null, keys = {},
   const app = advancedEditor(async (url, options = {}) => {
     const body = options.body && JSON.parse(options.body);
     if (url === "/app/orchestration" && !body) {
-      return { ok: true, json: async () => ({ document: state.saved, error: null, bosses: [], roles, seat_presets: JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/seat_presets.json`, "utf8")), files: [], presets: {
+      return { ok: true, json: async () => ({ document: state.saved, error: null, bosses: [], roles: structuredClone(roles), seat_presets: JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/seat_presets.json`, "utf8")), files: [], presets: {
         split: "whole", image_generation: "\nimage", meetings: "H\nT", meetings_parts: { head: "H", tail: "\nT" },
         split_parts: { base: "base", parallel_writes_asked: "\npw-asked", parallel_writes_own: "\npw-own", meetings_asked: "\nasked", meetings_own: "\nown", tail: "\n- BOSS-PICKS" },
         decision_parts: { base: "base", parallel_writes_asked: "\npw-asked", parallel_writes_own: "\npw-own", meetings_asked: "\nasked", meetings_own: "\nown", tail: "\n- MODEL-PICKS" },
@@ -3536,4 +3536,102 @@ test("the custom text takes the sentence of whoever picks, and a leftover seat=a
   app.run('$("custom-save").listeners.click()');
   await app.run("settled()");
   assert.equal(state.saved.custom, "- 只剩我的话。");
+});
+
+// ---- Saving by itself: what a reload or a failure may not lose (ADR-0166) ----
+
+const CARD = { id: "s-123456", kind: "custom", role: "写作", description: "写文档", difficulty: "easy", provider: "codex", model: "chat-model" };
+
+test("a saved card whose name is cleared stays in the file after the page is read again", async () => {
+  const { app, seats, S } = tableEditor({ version: 1, picker: "boss", random_candidates: false, enabled_roles: [], seats: [CARD] });
+  await app.run("loadOrchestration()");
+  const roles = () => ({ children: [...app.run('$("orchestration-roles")').children] });
+  const [, cid] = JSON.stringify(roles()).match(/seats\/(c\d+)\/toggle/);
+  findKey(roles(), `seats/${cid}/toggle`).listeners.click();
+  const name = () => findKey(roles(), `seats/${cid}/role`);
+  name().listeners.input({ target: { value: "" } });
+  await app.run("settled()");
+  await app.run("loadOrchestration()");
+  assert.equal(S((s) => s.changed()), true, "the unfinished edit is still there");
+  S((s) => { s.setRandomCandidates(true); });
+  await app.run("settled()");
+  const written = seats.posts.at(-1).seats;
+  assert.equal(written.random_candidates, true);
+  assert.deepEqual(written.seats.map((seat) => [seat.id, seat.role]), [["s-123456", "写作"]]);
+});
+
+test("a failed save of the table keeps the card that was never sent", async () => {
+  const { app, seats, S } = tableEditor({ version: 1, picker: "boss", random_candidates: false, enabled_roles: [], seats: [CARD] });
+  await app.run("loadOrchestration()");
+  S((s) => { s.addCard("blank"); });
+  await app.run("settled()");
+  assert.equal(seats.posts.length, 0);
+  seats.fail = "磁盘已满";
+  S((s) => { s.setRandomCandidates(true); });
+  await app.run("settled()");
+  assert.equal(S((s) => s.randomCandidates()), false, "the switch goes back to what is saved");
+  assert.equal(S((s) => s.changed()), true, "the unfinished card stays on the page");
+});
+
+test("an edit back to the saved value during a save survives the page being read meanwhile", async () => {
+  const { app, state } = tableEditor({ version: 1 });
+  await app.run("loadOrchestration()");
+  app.run(`const send = fetch; globalThis.release = [];
+    fetch = async (url, options) => { if (url === "/app/orchestration" && options?.method) await new Promise((go) => release.push(go)); return send(url, options); };`);
+  app.run('setShare("lead_only")');
+  app.run('setShare("auto")');
+  const read = app.run("loadOrchestration()");
+  await new Promise(setImmediate);
+  app.run("release.shift()()");
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  app.run("release.shift()()");
+  await read;
+  await app.run("settled()");
+  assert.deepEqual(state.posts.map(([, doc]) => doc.lead_only ?? null), [true, null]);
+});
+
+test("the first custom text turns the mode on after a reload or a refusal, with the reason beside it", async () => {
+  const { app, state } = tableEditor({ version: 1 }); // The default groups are on.
+  await app.run("loadOrchestration()");
+  app.run('setMode("custom")');
+  await app.run("settled()");
+  assert.equal(state.posts.length, 0, "nothing is sent before there is a text of the user's own");
+  app.run('$("custom-text").value = "坏"; $("custom-text").listeners.input()');
+  await app.run("loadOrchestration()");
+  app.run(`globalThis.okFetch = fetch;
+    fetch = async (url, options) => url === "/app/orchestration" && options?.method ? { ok: false, status: 400, json: async () => ({ error: "不能含标记" }) } : okFetch(url, options);`);
+  app.run("saveCustom()");
+  await app.run("settled()");
+  assert.equal(app.run('$("custom-state").textContent'), "不能含标记");
+  app.run('fetch = okFetch; $("custom-text").value = "好"; $("custom-text").listeners.input()');
+  assert.equal(app.run('$("custom-state").textContent'), "保存后才会启用自定义规则");
+  app.run("saveCustom()");
+  await app.run("settled()");
+  const [, doc] = state.posts.at(-1);
+  assert.equal(doc.preset, "custom");
+  assert.ok(doc.custom.startsWith("好"));
+});
+
+test("a key typed for a platform never goes to the one a failed save puts back", async () => {
+  const { app, seats, decisionAt } = tableEditor({ version: 1 }, { model: { version: 1, decision_model: "gemini-decision-2" }, keys: { gemini: true, openai: true } });
+  await app.run("loadOrchestration()");
+  app.run("window.AgentNaveSeats.openDecision()");
+  seats.fail = "磁盘已满";
+  decisionAt("decision/provider").listeners.change({ target: { value: "openai" } });
+  decisionAt("decision/key").listeners.input({ target: { value: "typed-for-openai" } });
+  const shown = () => app.run('[window.AgentNaveSeats.modelDocument().decision_provider || "gemini", window.AgentNaveSeats.hasKeyDraft()].join()');
+  await app.run("AN.settings.savingNow()");
+  assert.equal(shown(), "openai,true", "typing the key is a later edit, so its platform stays");
+  await app.run("settled()");
+  assert.equal(shown(), "gemini,false");
+});
+
+test("broken review and key files are told above the folds", async () => {
+  const { app, seats } = tableEditor({ version: 1 });
+  seats.loaded.key_error = "密钥文件损坏";
+  await app.run("loadOrchestration()");
+  app.run('AN.settings.reviewError = "评审文件损坏"; AN.settings.renderRules()');
+  const text = JSON.stringify(app.run('$("orchestration-alerts")').children);
+  assert.ok(text.includes("评审文件损坏") && text.includes("密钥文件损坏"));
 });

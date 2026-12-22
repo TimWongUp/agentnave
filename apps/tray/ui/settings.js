@@ -89,7 +89,8 @@
     // A save on its way is let through first; it takes a moment and needs no question.
     const saving = S.savingNow();
     if (saving) {
-      void saving.then(() => { if (!confirmLeave(target)) go(target); });
+      // What could not be saved is told on this page, so it stays open.
+      void saving.then((saved) => { if (saved && !confirmLeave(target)) go(target); });
       return true;
     }
     if (!(unsaved() || S.busy)) return false;

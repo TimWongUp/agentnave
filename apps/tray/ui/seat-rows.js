@@ -156,6 +156,15 @@
       }, L(`抽中 ${share}`, `${share} chance`)));
   }
 
+  // The cards of the file with those of `list` that are incomplete, so never sent, in their place or
+  // at the end; null when there are none.
+  function unsentCards(list, before, lacking, id) {
+    const unsent = list.filter((one) => lacking.has(one[id]));
+    if (!unsent.length) return null;
+    const known = new Set(before.map((one) => one[id]));
+    return [...before.map((old) => unsent.find((one) => one[id] === old[id]) || old), ...unsent.filter((one) => !known.has(one[id]))];
+  }
+
   // ---- Expandable single-card seat rows ----
 
   function seatRowItem(item, expanded, onToggle) {
@@ -344,6 +353,7 @@
     orchestrationScope,
     setOrchestrationScope,
     syncScopeViews,
+    unsentCards,
     summarizeTiers,
     summarizeNames,
     summarizeCardHealth,

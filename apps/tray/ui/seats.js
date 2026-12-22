@@ -95,13 +95,14 @@
 
   // The saved table is made into the page's form once per load, so a card keeps its handle; after a
   // save it is the form that was saved.
-  let base = { of: null, roles: null, table: null };
+  let base = { of: null, catalog: false, table: null };
   function setBase(form) {
     labels = new Map((saved?.document?.seats || []).filter((seat) => catalogEntry(seat.kind)).map((seat) => [seat.id, { role: seat.role, description: seat.description }]));
-    base = { of: saved?.document, roles: roleCatalog(), table: form };
+    base = { of: saved?.document, catalog: roleCatalog().length > 0, table: form };
   }
   function savedForm() {
-    if (base.of !== saved?.document || base.roles !== roleCatalog()) setBase(fromTable(saved?.document));
+    // The fixed role catalog is read anew with the page; only its first arrival changes the form.
+    if (base.of !== saved?.document || base.catalog !== roleCatalog().length > 0) setBase(fromTable(saved?.document));
     return base.table;
   }
   const table = () => draft || savedForm();
@@ -129,6 +130,13 @@
       return list.map((card) => (lacking.has(card.cid) ? before.find((one) => one.cid === card.cid) : card)).filter(Boolean);
     };
     return { ...current, cards: complete(current.cards, savedForm().cards), images: complete(current.images, savedForm().images) };
+  }
+  // What stays of the draft after a save that failed: the cards it never sent.
+  function unsentDraft() {
+    const form = savedForm();
+    const cards = S.unsentCards(draft.cards, form.cards, problems(draft.cards), "cid");
+    const images = S.unsentCards(draft.images, form.images, problems(draft.images), "cid");
+    return cards || images ? { ...form, cards: cards || form.cards, images: images || form.images } : null;
   }
   const tableDue = () => Boolean(draft) && !locked() && !sameJson(canon(toTable(savable(draft))), canon(toTable(savedForm())));
   const tableUnsaved = () => tableDue() || (Boolean(draft) && !locked() && problems(draft.cards).size + problems(draft.images).size > 0);
@@ -319,9 +327,11 @@
   async function load() {
     const seq = ++loadSeq;
     try {
-      const response = await fetch("/app/seats", { cache: "no-store" });
-      if (!response.ok) throw new Error(L(`读取失败（${response.status}）`, `Load failed (${response.status})`));
-      const loaded = await response.json();
+      const loaded = await S.readSettled(async () => {
+        const response = await fetch("/app/seats", { cache: "no-store" });
+        if (!response.ok) throw new Error(L(`读取失败（${response.status}）`, `Load failed (${response.status})`));
+        return response.json();
+      });
       if (seq !== loadSeq) return;
       loadError = null;
       const keepTable = tableUnsaved();
@@ -379,6 +389,8 @@
   const offeredFileSeats = (doc) => doc.seats.filter((seat) => seat.kind === CUSTOM || seat.kind === IMAGE || doc.enabled_roles.includes(seat.kind));
 
   function dropSourceDraft() {
+    // A key typed for a platform must not go to the one shown instead.
+    if (sourceDraft && sourceDraft.provider !== savedSource().provider) keyDraft = "";
     sourceDraft = null;
     providerDrafts.clear();
     manualModel = false;
@@ -714,6 +726,7 @@
     return [
       saved?.error && alert(L("工位表（seats.json）有错误，暂时不能保存", "The seat table (seats.json) has errors and cannot be saved"), fix(saved.error)),
       saved?.model_error && alert(L("决策模型配置（decision-model.json）有错误，暂时不能保存", "The decision model config (decision-model.json) has errors and cannot be saved"), fix(saved.model_error)),
+      saved?.key_error && alert(L("决策模型的密钥文件（decision-keys.json）有错误", "The decision model’s key file (decision-keys.json) has errors"), saved.key_error),
       S.refusedSave("seats") && alert(L("工位没有保存", "The seats were not saved"), S.refusedSave("seats")),
       needed,
     ];
@@ -816,11 +829,11 @@
   window.addEventListener?.("focus", loadVisibleCatalog);
   S.addSaveSection({
     name: "model", label: L("决策模型", "Decision model"), save: saveModel, typed: true,
-    due: () => modelDirty() && !modelLacks(), draft: () => [sourceDraft, modelConfirmed], revert: dropSourceDraft,
+    due: () => modelDirty() && !modelLacks(), draft: () => [sourceDraft, modelConfirmed, keyDraft], revert: dropSourceDraft,
   });
   S.addSaveSection({
     name: "seats", label: L("工位", "Seats"), save: saveTable, typed: true,
-    due: tableDue, draft: () => [draft], revert: () => { draft = null; },
+    due: tableDue, draft: () => [draft], revert: () => { draft = unsentDraft(); },
   });
 
   window.AgentNaveSeats = {

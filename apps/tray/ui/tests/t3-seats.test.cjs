@@ -753,6 +753,13 @@ test("a refused save keeps the edit and says why, any other failure shows what i
   await failed.settled();
   assert.equal(failed.t3((t) => t.changed()), false);
   assert.equal(failed.find("t3/enabled").checked, false);
+
+  // A card still without a name was never sent, so the failure leaves it on the page.
+  failed.t3((t) => t.addCard("custom"));
+  failed.find("t3/enabled").listeners.change({ target: { checked: true } });
+  await failed.settled();
+  assert.equal(failed.find("t3/enabled").checked, false);
+  assert.equal(failed.t3((t) => t.changed()), true);
 });
 
 test("supports adding/removing up to 4 candidates, reasoning selection to default, custom card validation, and 3 review slots on the review page", async () => {

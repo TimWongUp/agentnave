@@ -31,6 +31,7 @@
   let orchestration = null; // { document, error, presets, roles, files, bosses } from GET /app/orchestration: what is saved.
   let orchestrationDraft = null; // The document as edited; null while it is what is saved.
   let orchestrationView = "off"; // The mode the page shows: the one its main assistants are on.
+  let customRefused = null; // { text, message } of a custom text the server refused.
   let followers = null; // The boss keys (and LATER) the mode control moves; null: those on the mode shown.
   let loadSeq = 0; // GET answers that started before a save ended are dropped.
   let ruleOpenError = null; // { path, message }: why a rules file did not open, shown on its row.
@@ -75,7 +76,8 @@
   const autoResidue = (text) => (pickerOf() === "boss" ? text.split("\n").filter((line) => AUTO_RESIDUE.test(line)) : []);
   const orchestrationChanged = () => Boolean(orchestration) && !orchestration.error
     && !sameJson(orchestrationWanted(), withCustomText(orchestration.document));
-  const savedCustom = () => customRoleText(orchestration?.document.custom || "");
+  // Without a text of the user's own there is none, not the lines a text would be given.
+  const savedCustom = () => (orchestration?.document.custom?.trim() ? customRoleText(orchestration.document.custom) : "");
   // The editor's text waits for its own button.
   const customUnsaved = () => customTouched && Boolean(orchestration) && $("custom-text").value.trim() !== savedCustom().trim();
   // The mode the page shows: the first one a boss is on, else the default for bosses to come.
@@ -84,16 +86,20 @@
     return modes.length ? modes.find((mode) => mode !== "off") || "off" : doc.preset;
   }
   function resetView() {
-    if (!customUnsaved()) orchestrationView = viewOf(orchestrationShown());
+    // Text still being written turns 自定义 on for the same bosses once it is saved.
+    if (orchestrationView === "custom" && customUnsaved()) return;
+    orchestrationView = viewOf(orchestrationShown());
     followers = null;
   }
 
   async function loadOrchestration() {
     const seq = loadSeq;
     try {
-      const response = await fetch("/app/orchestration", { cache: "no-store" });
-      if (!response.ok) throw new Error(AN.L(`读取失败（${response.status}）`, `Load failed (${response.status})`));
-      const loaded = await response.json();
+      const loaded = await S.readSettled(async () => {
+        const response = await fetch("/app/orchestration", { cache: "no-store" });
+        if (!response.ok) throw new Error(AN.L(`读取失败（${response.status}）`, `Load failed (${response.status})`));
+        return response.json();
+      });
       if (seq === loadSeq || !orchestration) {
         // Asked once the answer is in: an edit made while it was on its way stays.
         const keep = orchestrationChanged();
@@ -136,7 +142,10 @@
     if (!orchestrationChanged()) orchestrationDraft = null;
     return data;
   }
-  function revertOrchestration() {
+  function revertOrchestration(refusal = null) {
+    const text = $("custom-text").value;
+    // The text the server refused stays in the editor, with the reason beside its button.
+    customRefused = refusal && customUnsaved() && orchestrationDraft?.custom === text ? { text, message: refusal } : null;
     orchestrationDraft = null;
     resetView();
   }
@@ -259,6 +268,7 @@
 
   function setBossMode(keys, mode) {
     orchestrationDraft = withMode(orchestrationShown(), new Set(keys), mode);
+    for (const key of keys) followers?.delete(key);
     resetView();
     renderOrchestration();
     advancedEdited();
@@ -512,6 +522,8 @@
     box.replaceChildren(...[
       orchestration?.error && alert(AN.L("编排配置（orchestration.json）有错误，暂时不能保存", "Orchestration config (orchestration.json) has errors and cannot be saved"), orchestration.error),
       ...(seatsModule()?.alerts?.(alert) || []),
+      S.reviewError && alert(AN.L("评审工位配置（review-slots.json）有错误，暂时不能保存", "Review seats config (review-slots.json) has errors and cannot be saved"),
+        AN.L(`${S.reviewError}。请修复数据目录里的这个文件（删除会恢复默认、丢失原有设置）后重新打开设置。`, `${S.reviewError}. Fix this file in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`)),
       S.refusedSave("t3") && alert(AN.L("T3 Code 工位没有保存", "T3 Code seats were not saved"), S.refusedSave("t3")),
       window.AgentNaveT3Seats?.problem?.() && alert(AN.L("T3 Code 工位没有保存", "T3 Code seats were not saved"), window.AgentNaveT3Seats.problem()),
       unwritten.length && alert(AN.L("主助手的规则文件没有写入", "Some main assistants’ rules files were not written"), ...unwritten.map((file) => `${file.path}${AN.L("：", ": ")}${fileState(file)[1]}`)),
@@ -532,7 +544,7 @@
     const unsaved = customUnsaved();
     $("custom-save").disabled = !unsaved;
     const state = $("custom-state");
-    const refused = unsaved && S.refusedSave("orchestration");
+    const refused = unsaved && customRefused?.text === $("custom-text").value && customRefused.message;
     state.className = `s-muted${refused ? " is-bad" : ""}`;
     state.textContent = refused || (!unsaved ? "" : savedCustom().trim() ? AN.L("有修改，保存后生效", "Edited; takes effect once saved") : AN.L("保存后才会启用自定义规则", "Custom rules turn on once saved"));
   }
@@ -584,7 +596,7 @@
   async function loadReviewSlots() {
     const saves = S.reviewSaves;
     try {
-      const take = await apiGetReviewSlots();
+      const take = await S.readSettled(() => apiGetReviewSlots());
       if (saves === S.reviewSaves || !reviewRead) take();
       reviewRead = true;
       reviewReadError = null;
@@ -593,6 +605,7 @@
       showNotice(reviewReadError, true);
     }
     renderReviewSeats();
+    renderAlerts();
     S.renderCards?.();
   }
 

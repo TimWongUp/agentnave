@@ -380,6 +380,17 @@ test("settings.html scripts load in declared order and language switch respects 
   confirmBox().children[2].children[1].listeners.click[0]();
   assert.equal(context.window.AgentNaveSeats.changed(), false);
   assert.equal(navigated, "http://127.0.0.1/chat/");
+
+  // A save under way is let through first; when it fails, the page stays open and says so.
+  for (const [saved, target] of [[false, null], [true, "http://127.0.0.1/chat/"]]) {
+    navigated = null;
+    let running = Promise.resolve(saved);
+    context.AN.settings.savingNow = () => running;
+    assert.equal(context.AN.settings.confirmLeave("http://127.0.0.1/chat/"), true);
+    running = null;
+    await new Promise(r => setImmediate(r));
+    assert.equal(navigated, target);
+  }
 });
 
 test("Windows caption maximize button updates title and aria-label when maximized and restored", async () => {

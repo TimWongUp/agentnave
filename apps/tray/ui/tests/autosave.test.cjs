@@ -95,3 +95,38 @@ test("rules files that could not be written are told although the choice is save
   assert.equal(parts.orchestration.shown, 1);
   assert.deepEqual(notices, [["已保存，但 /a/CLAUDE.md（只读） 未能写入", true]]);
 });
+
+test("a section left incomplete while an earlier one was saved is not sent", async () => {
+  const { S, parts, edit, sent } = runner("review", "model");
+  const [wait, release] = held();
+  parts.review.replies.push(wait);
+  parts.model.shown = 1;
+  const saving = edit("review", 1);
+  parts.model.shown = 0;
+  release();
+  assert.equal(await saving, true);
+  assert.deepEqual(sent, ["review=1"]);
+  parts.review.replies.push(() => ({ status: 500, message: "磁盘已满" }));
+  assert.equal(await edit("review", 2), false, "whoever waits for the save learns that it failed");
+  assert.equal(S.savingNow(), null);
+});
+
+test("a read waits for the save under way and is taken again when one began meanwhile", async () => {
+  const { S, parts, edit } = runner("seats");
+  const [wait, release] = held();
+  parts.seats.replies.push(wait);
+  void edit("seats", 1);
+  const reads = [];
+  const late = S.readSettled(async () => { reads.push(parts.seats.disk); return parts.seats.disk; });
+  await new Promise(setImmediate);
+  assert.deepEqual(reads, []);
+  release();
+  assert.equal(await late, 1);
+
+  const answer = await S.readSettled(async () => {
+    const seen = parts.seats.disk;
+    if (seen === 1) await edit("seats", 2);
+    return seen;
+  });
+  assert.equal(answer, 2);
+});

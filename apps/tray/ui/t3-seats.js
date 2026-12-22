@@ -460,6 +460,14 @@
     return next;
   }
 
+  // What stays of the draft after a save that failed: the cards it never sent.
+  function unsentDraft() {
+    const lacking = problems(draft);
+    const cards = S.unsentCards(draft.cards, baseline.cards, lacking, "cid");
+    const images = S.unsentCards(draft.images, baseline.images, lacking, "rid");
+    return cards || images ? cloneState({ ...baseline, cards: cards || baseline.cards, images: images || baseline.images }) : null;
+  }
+
   // What keeps the whole table from being saved, or null.
   const problem = () => (draft?.enabled && baseline && !hasCandidates(toDocument(savable(draft)))
     ? L("开启 T3 编排前，至少要为一个任务工位或评审角色选定候选模型", "Pick at least one candidate model for a task seat or review role before turning on T3 orchestration") : null);
@@ -469,9 +477,11 @@
   async function load() {
     const seq = loadSeq;
     try {
-      const response = await fetch("/app/t3-seats", { cache: "no-store" });
-      if (!response.ok) throw new Error(L(`读取失败（${response.status}）`, `Load failed (${response.status})`));
-      const loaded = await response.json();
+      const loaded = await S.readSettled(async () => {
+        const response = await fetch("/app/t3-seats", { cache: "no-store" });
+        if (!response.ok) throw new Error(L(`读取失败（${response.status}）`, `Load failed (${response.status})`));
+        return response.json();
+      });
       if (seq !== loadSeq) return;
       const keep = seatsChanged();
       // The cards on the page belong to the table they were read from, which only this page writes.
@@ -950,7 +960,7 @@
 
   S.addSaveSection({
     name: "t3", label: L("T3 Code 工位", "T3 Code seats"), save, typed: true,
-    due: seatsDue, draft: () => [draft], revert: () => { draft = null; },
+    due: seatsDue, draft: () => [draft], revert: () => { draft = unsentDraft(); },
   });
 
   window.AgentNaveT3Seats = {
