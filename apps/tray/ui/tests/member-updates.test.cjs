@@ -293,7 +293,7 @@ test("updating disables refresh controls and skips both manual and focus detecti
   ui.run(`
     AN.settings.advancedChanges = () => [];
     AN.settings.renderLeaveConfirm = () => {};
-    AN.settings.renderAdvancedBar = () => {};
+    Object.assign(AN.settings, { renderBadge() {}, orchestrationUnsaved: () => false });
     AN.settings.memberSaveErrors = () => [];
     document.visibilityState = 'visible';
     cliUpdating.add('codex');

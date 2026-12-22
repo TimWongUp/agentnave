@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "preset": "split",
+  "meeting_pinned": {"count": 2, "seats": [{"provider": "claude", "pinned": {"model": " "}}]}
+}

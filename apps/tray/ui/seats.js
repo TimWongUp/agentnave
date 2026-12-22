@@ -1,10 +1,10 @@
 "use strict";
 {
-  // Settings -> 决策模型 (decision-model.json) and 编排与工位 (seats.json, ADR-0155). The decision
-  // model page sets the platform, model and key; the orchestration page sets who picks a seat
-  // (the boss, or the decision model), whether a tier's candidates are picked at random, the role
-  // groups, custom cards and the image cards. Both pages read GET /app/seats so who-picks knows
-  // whether a decision model is configured, while their drafts and save bars stay independent.
+  // Settings -> 编排与工位: the seat table (seats.json, ADR-0155) and the decision model
+  // (decision-model.json). The table says who picks a seat (the main assistant or the decision
+  // model), whether a tier's candidates are drawn at random, and holds the role groups, custom cards
+  // and image cards. Both come from GET /app/seats; each saves by itself through its own section of
+  // autosave.js. A card or source not complete yet stays on the page and out of the file.
 
   const S = AN.settings ||= {};
   const { $, el, sameJson } = S;
@@ -18,11 +18,11 @@
   const MAX_SEATS = 255;
   const ROLE_MAX = 40;
   const DESCRIPTION_MAX = 200;
-  const HINT = "decision_picker";
 
+  let loadError = null; // Why the first GET /app/seats failed; shown instead of 正在读取.
   let saved = null; // GET /app/seats: { document, error, model, model_error, key_set, keys, key_previews, key_error, providers }.
   let loadSeq = 0; // Stale GET /app/seats replies arriving after a newer load or save are dropped.
-  let draft = null; // The table as edited (see fromTable); null while it is what is saved.
+  let draft = null; // The table as edited (see fromTable), or null.
   let sourceDraft = null; // { provider, model, base_url } when the decision model differs from saved; else null.
   const providerDrafts = new Map(); // provider -> { provider, model, base_url } kept while browsing other platforms in this draft.
   const catalogs = new Map(); // `${provider}|${base_url}` -> { state: "loading" | "ready" | "error", models, error }
@@ -31,9 +31,10 @@
   let confirmDeleteKey = false;
   let manualModel = false; // The model id is typed: chosen in the list's last entry, or typed since.
   let keyMessage = null; // { text, error }
-  let hintDismissed = true; // Until the App's preferences say otherwise the hint stays away.
+  let modelConfirmed = false; // The user confirmed the model an older file could not name (model_needed).
   let cardCount = 0;
-  const expanded = new Set(); // Expanded custom and image card cids, kept in memory across re-renders.
+  const expanded = new Set(); // Expanded custom and image cards and the decision model row, kept in memory.
+  const DECISION = "decision";
 
   const roleCatalog = () => S.roleCatalog?.() || [];
   const catalogEntry = (kind) => roleCatalog().find((entry) => entry.group === kind);
@@ -92,21 +93,53 @@
   // The file in the order and shape the page writes, to compare with the draft.
   const canon = (doc) => ({ ...doc, seats: [...doc.seats].sort((a, b) => (a.id < b.id ? -1 : 1)) });
 
-  // The saved table is made into the page's form once per load, so a card keeps its handle.
-  let base = { of: null, roles: null, table: null };
+  // The saved table is made into the page's form once per load, so a card keeps its handle; after a
+  // save it is the form that was saved.
+  let base = { of: null, catalog: false, table: null };
+  function setBase(form) {
+    labels = new Map((saved?.document?.seats || []).filter((seat) => catalogEntry(seat.kind)).map((seat) => [seat.id, { role: seat.role, description: seat.description }]));
+    base = { of: saved?.document, catalog: roleCatalog().length > 0, table: form };
+  }
   function savedForm() {
-    if (base.of !== saved || base.roles !== roleCatalog()) {
-      labels = new Map((saved?.document?.seats || []).filter((seat) => catalogEntry(seat.kind)).map((seat) => [seat.id, { role: seat.role, description: seat.description }]));
-      base = { of: saved, roles: roleCatalog(), table: fromTable(saved?.document) };
-    }
+    // The fixed role catalog is read anew with the page; only its first arrival changes the form.
+    if (base.of !== saved?.document || base.catalog !== roleCatalog().length > 0) setBase(fromTable(saved?.document));
     return base.table;
   }
   const table = () => draft || savedForm();
   const locked = () => !saved || Boolean(saved.error) || !saved.document || !roleCatalog().length;
-  // A card added and not yet complete counts too: it must be finished or removed before saving.
-  const tableChanged = () => Boolean(draft) && !locked() && (!sameJson(canon(toTable(draft)), canon(toTable(savedForm())))
-    || draft.cards.length !== savedForm().cards.length || problemCids(draft.cards).size > 0
-    || draft.images.length !== savedForm().images.length || problemCids(draft.images, imageProblem).size > 0);
+
+  // What a custom card (three tiers) or an image card (one pick) still lacks, by cid.
+  function problems(list) {
+    const found = new Map();
+    const named = new Set();
+    for (const card of list) {
+      const role = card.role.trim();
+      const text = !role ? L("还没有名称", "No name yet")
+        : named.has(role) ? L("名称与另一张卡片重复", "Another card has the same name")
+        : card.seats && !Object.keys(card.seats).length ? L("至少要设置一档", "At least one level has to be set")
+        : !card.seats && !picked(card.pick) ? L("还没有选模型", "No model yet") : null;
+      if (text) found.set(card.cid, text);
+      named.add(role);
+    }
+    return found;
+  }
+  // The table as it can be saved now: a card not complete yet stays as the file has it, or out.
+  function savable(current) {
+    const complete = (list, before) => {
+      const lacking = problems(list);
+      return list.map((card) => (lacking.has(card.cid) ? before.find((one) => one.cid === card.cid) : card)).filter(Boolean);
+    };
+    return { ...current, cards: complete(current.cards, savedForm().cards), images: complete(current.images, savedForm().images) };
+  }
+  // What stays of the draft after a save that failed: the cards it never sent.
+  function unsentDraft() {
+    const form = savedForm();
+    const cards = S.unsentCards(draft.cards, form.cards, problems(draft.cards), "cid");
+    const images = S.unsentCards(draft.images, form.images, problems(draft.images), "cid");
+    return cards || images ? { ...form, cards: cards || form.cards, images: images || form.images } : null;
+  }
+  const tableDue = () => Boolean(draft) && !locked() && !sameJson(canon(toTable(savable(draft))), canon(toTable(savedForm())));
+  const tableUnsaved = () => tableDue() || (Boolean(draft) && !locked() && problems(draft.cards).size + problems(draft.images).size > 0);
   const picker = () => (saved && !saved.error ? table().picker : "boss");
   const randomCandidates = () => table().random_candidates;
 
@@ -139,11 +172,18 @@
       ...(meta.custom_url && address ? { decision_base_url: address } : {}),
     };
   };
-  const tableDirty = () => Boolean(saved) && tableChanged();
-  // The older file still names a decision model the service will not swap for the default: what
-  // the page shows has to be saved, even unchanged.
+  // The older file still names a decision model the service will not swap for the default: the user
+  // confirms what the page shows, even unchanged.
   const modelNeeded = () => Boolean(saved?.model_needed);
-  const modelDirty = () => Boolean(saved && !saved.model_error) && (sourceChanged() || modelNeeded());
+  const modelDirty = () => Boolean(saved && !saved.model_error) && (sourceChanged() || modelConfirmed);
+  // What the source picked still lacks: until it can run, the one saved before stays in use.
+  const modelLacks = () => {
+    if (!modelDirty()) return null;
+    const { provider } = source();
+    const missing = sourceProblem();
+    if (missing || provider === savedSource().provider || sourceMeta(provider).key === "optional" || keySet(provider)) return missing;
+    return L(`还没有保存 ${sourceName(sourceMeta(provider))} 的密钥`, `No ${sourceName(sourceMeta(provider))} API key saved yet`);
+  };
 
   // Ids of the user's own seats and added image cards are random and never those of a group,
   // `image-generator` or auto.
@@ -158,13 +198,19 @@
   // The table is drawn with the rest of the orchestration page.
   const render = () => S.renderOrchestration?.();
 
+  // Typing (`rerender` off) saves once the field is left; everything else saves at once.
   function edit(next, rerender = true) {
     draft = next;
-    if (rerender) render();
+    if (!rerender) return S.updateControls();
+    render();
     S.advancedEdited();
   }
   const editTable = (patch, rerender = true) => edit({ ...table(), ...patch }, rerender);
-  const setPicker = (value) => PICKERS.includes(value) && editTable({ picker: value });
+  function setPicker(value) {
+    if (!PICKERS.includes(value)) return;
+    showDecision(value === "decision");
+    editTable({ picker: value });
+  }
   const setRandomCandidates = (on) => editTable({ random_candidates: Boolean(on) });
 
   // The groups in the shape the orchestration page's role rows edit, and the image cards' picks
@@ -227,53 +273,6 @@
     return [...groups, ...own, ...images];
   }
 
-  // What keeps the user's own cards from being saved, or null.
-  function cardProblem(card, n, named) {
-    const role = card.role.trim();
-    if (!role) return L(`第 ${n} 张自定义卡片缺少名称`, `Custom card ${n} has no name`);
-    if (named.has(role)) return L(`有两张自定义卡片的名称都是“${role}”`, `Two custom cards are named “${role}”`);
-    if ([...role].length > ROLE_MAX) return L(`“${role}”的名称最多 ${ROLE_MAX} 个字`, `The name “${role}” takes at most ${ROLE_MAX} characters`);
-    if ([...card.description.trim()].length > DESCRIPTION_MAX) return L(`“${role}”的职责最多 ${DESCRIPTION_MAX} 个字`, `The duty of “${role}” takes at most ${DESCRIPTION_MAX} characters`);
-    if (!Object.keys(card.seats).length) return L(`“${role}”至少要设置一档`, `“${role}” needs at least one level set`);
-    return null;
-  }
-  // What keeps an image card from being saved, or null.
-  function imageProblem(card, n, named) {
-    const role = card.role.trim();
-    if (!role) return L(`第 ${n} 张生图卡片缺少名称`, `Image card ${n} has no name`);
-    if (named.has(role)) return L(`有两张生图卡片的名称都是“${role}”`, `Two image cards are named “${role}”`);
-    if ([...role].length > ROLE_MAX) return L(`“${role}”的名称最多 ${ROLE_MAX} 个字`, `The name “${role}” takes at most ${ROLE_MAX} characters`);
-    if ([...card.description.trim()].length > DESCRIPTION_MAX) return L(`“${role}”的职责最多 ${DESCRIPTION_MAX} 个字`, `The duty of “${role}” takes at most ${DESCRIPTION_MAX} characters`);
-    if (!picked(card.pick)) return L(`“${role}”还没有选模型`, `“${role}” has no model yet`);
-    return null;
-  }
-  function firstProblem(list, check) {
-    const named = new Set();
-    for (const [index, card] of list.entries()) {
-      const found = check(card, index + 1, named);
-      if (found) return found;
-      named.add(card.role.trim());
-    }
-    return null;
-  }
-  function problemCids(list, check = cardProblem) {
-    const bad = new Set();
-    const named = new Set();
-    list.forEach((card, index) => {
-      if (check(card, index + 1, named)) bad.add(card.cid);
-      named.add(card.role.trim());
-    });
-    return bad;
-  }
-
-  // What keeps the seat table draft from being saved, or null.
-  function tableProblem() {
-    if (!tableChanged()) return null;
-    const current = table();
-    if (toTable(current).seats.length > MAX_SEATS) return L(`工位最多 ${MAX_SEATS} 个`, `At most ${MAX_SEATS} seats`);
-    return firstProblem(current.cards, cardProblem) || firstProblem(current.images, imageProblem);
-  }
-
   // What keeps an address from being saved, or null: HTTPS, or HTTP on this machine, no account,
   // query or fragment (not even an empty one), no zero or empty port, at most 512 characters.
   function addressProblem(address) {
@@ -306,8 +305,6 @@
     if (!meta.fixed_model && !/^[\x21-\x7e]{1,200}$/.test(model.trim())) return L("决策模型只能是 1 到 200 个可见 ASCII 字符", "The decision model must be 1 to 200 visible ASCII characters");
     return null;
   }
-  const modelProblem = () => (modelDirty() ? sourceProblem() : null);
-
   const modelConfigured = () => {
     if (!saved || saved.model_error || modelNeeded()) return false;
     const current = savedSource();
@@ -316,186 +313,100 @@
     return meta.key === "optional" ? !sourceProblem(current) : keySet(current.provider);
   };
 
-  async function post(url, body) {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-AgentNave-Action": "1" },
-      body: JSON.stringify(body),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.error) throw new Error(data.error || L(`保存失败（${response.status}）`, `Save failed (${response.status})`));
-    return data;
+  const viewingDecision = () => expanded.has(DECISION) && !$("pane-orchestration")?.hidden && document.documentElement?.dataset?.windowHidden !== "true";
+  function showDecision(open) {
+    if (open) expanded.add(DECISION);
+    else expanded.delete(DECISION);
+    loadVisibleCatalog();
   }
-
-
-  async function loadHint() {
-    try {
-      const response = await fetch("/app/preferences", { cache: "no-store" });
-      const data = response.ok ? await response.json() : null;
-      hintDismissed = data?.preferences?.hints?.[HINT] === true || !data;
-    } catch {
-      hintDismissed = true;
-    }
+  function openDecision() {
+    showDecision(true);
+    renderDecision();
   }
-
-  const viewingDecision = () => !$("pane-decision")?.hidden && document.documentElement?.dataset?.windowHidden !== "true";
 
   async function load() {
     const seq = ++loadSeq;
     try {
-      const [response] = await Promise.all([fetch("/app/seats", { cache: "no-store" }), loadHint()]);
-      if (!response.ok) throw new Error(L(`读取失败（${response.status}）`, `Load failed (${response.status})`));
-      const loaded = await response.json();
+      const loaded = await S.readSettled(async () => {
+        const response = await fetch("/app/seats", { cache: "no-store" });
+        if (!response.ok) throw new Error(L(`读取失败（${response.status}）`, `Load failed (${response.status})`));
+        return response.json();
+      });
       if (seq !== loadSeq) return;
-      const keepTable = tableDirty();
+      loadError = null;
+      const keepTable = tableUnsaved();
       const keepModel = modelDirty();
+      // The cards on the page belong to the table they were read from, which only this page writes.
+      if (keepTable || (saved && sameJson(saved.document, loaded.document))) loaded.document = saved.document;
       // A file error while an unsaved draft stands keeps the last good baseline.
       if (!((loaded.error || loaded.model_error) && (keepTable || keepModel))) saved = loaded;
-      for (const error of [
-        !$("pane-orchestration")?.hidden && loaded.error,
-        !$("pane-decision")?.hidden && loaded.model_error,
-      ].filter(Boolean)) S.showNotice(L(`${error}；请先修复或删除这个文件`, `${error}; fix or delete this file first`), true);
       if (!keepTable) draft = null;
       if (!keepModel) {
         sourceDraft = null;
         manualModel = false;
-        // The first list is asked for only while the decision model page itself is open.
         loadVisibleCatalog();
       }
     } catch (error) {
       if (seq !== loadSeq) return;
-      S.showNotice(L(`无法读取工位设置：${error.message}`, `Failed to load seat settings: ${error.message}`), true);
+      loadError = L(`无法读取工位设置：${error.message}`, `Failed to load seat settings: ${error.message}`);
+      S.showNotice(loadError, true);
     }
     render();
-    renderDecision();
-    renderDecisionBar();
-    S.renderAdvancedBar?.();
+    S.updateControls();
   }
 
-  // The seat table saves from the orchestration bar; seats whose CLI and model are new here are
-  // listed in 员工 first, as the other seats are. Answers the rules files the save rewrote.
+  // Seats whose CLI and model are new here are listed in 应用 first, as the other seats are.
   async function saveTable() {
-    if (!tableDirty()) return { saved: true, failures: [] };
-    const body = { seats: toTable(table()) };
-    const before = new Map((saved?.document?.seats || []).map((seat) => [seat.id, seat]));
-    const wasOffered = new Set(savedOffered());
-    for (const seat of offeredFileSeats(body.seats)) {
+    const form = savable(draft);
+    const doc = toTable(form);
+    const before = new Map((saved.document.seats || []).map((seat) => [seat.id, seat]));
+    const wasOffered = new Set(offeredFileSeats(toTable(savedForm())).map((seat) => seat.id));
+    for (const seat of offeredFileSeats(doc)) {
       const old = before.get(seat.id);
       if (!old || !wasOffered.has(seat.id) || old.provider !== seat.provider || old.model !== seat.model || !sameJson(old.fallbacks || [], seat.fallbacks || [])) await S.listSeatModel(seat);
     }
-    const data = await post("/app/seats", body);
+    const data = await S.postJson("/app/seats", { seats: doc });
     loadSeq++;
-    saved = { ...saved, document: body.seats, error: null };
-    draft = null;
-    render();
+    saved = { ...saved, document: doc };
+    setBase(form);
+    if (!tableUnsaved()) draft = null;
     return data;
   }
 
-  // The decision model saves from its own page bar to decision-model.json alone.
   async function saveModel() {
-    if (!modelDirty()) return { saved: true, failures: [] };
-    const body = { model: fileModel() };
-    const data = await post("/app/seats", body);
+    const taken = sourceDraft;
+    const model = fileModel();
+    const data = await S.postJson("/app/seats", { model });
     loadSeq++;
-    saved = { ...saved, model: body.model, model_error: null, model_needed: false };
-    sourceDraft = null;
-    providerDrafts.clear();
-    manualModel = false;
-    renderDecision();
-    renderFront();
-    renderDecisionBar();
+    saved = { ...saved, model, model_needed: false };
+    modelConfirmed = false;
+    if (sourceDraft === taken) dropSourceDraft();
+    renderState();
     return data;
   }
 
   // The seats of a file the service may start: groups turned on, the user's own and the image cards.
   const offeredFileSeats = (doc) => doc.seats.filter((seat) => seat.kind === CUSTOM || seat.kind === IMAGE || doc.enabled_roles.includes(seat.kind));
-  const savedOffered = () => (saved?.document ? offeredFileSeats(toTable(savedForm())).map((seat) => seat.id) : []);
 
-  function discardTable() {
-    expanded.clear();
-    draft = null;
-  }
-
-  function clearDecisionFeedback() {
-    const feedback = $("decision-feedback");
-    if (!feedback?.dataset) return;
-    delete feedback.dataset.validation;
-    feedback.textContent = "";
-    feedback.className = "save-feedback";
-  }
-
-  function renderDecisionBar() {
-    const dirty = modelDirty();
-    const err = dirty ? sourceProblem() : null;
-    const badge = $("decision-badge");
-    if (badge) badge.hidden = !dirty;
-    const dirtyEl = $("decision-dirty");
-    const saveBtn = $("decision-save");
-    const discardBtn = $("decision-discard");
-    const feedback = $("decision-feedback");
-    if (!dirtyEl || !saveBtn || !discardBtn || !feedback) return;
-    dirtyEl.textContent = dirty ? L("未保存：决策模型", "Unsaved: Decision model") : "";
-    saveBtn.disabled = Boolean(S.busy) || !dirty || Boolean(err);
-    discardBtn.disabled = Boolean(S.busy) || !dirty;
-    if (err) {
-      feedback.textContent = err;
-      feedback.className = "save-feedback error";
-      feedback.dataset.validation = "true";
-    } else if (feedback.dataset?.validation === "true") {
-      clearDecisionFeedback();
-    }
-  }
-
-  function decisionEdited() {
-    clearDecisionFeedback();
-    renderDecisionBar();
-    S.updateControls?.();
-  }
-
-  function discardModel() {
+  function dropSourceDraft() {
+    // A key typed for one platform or address must not go to the one shown instead.
+    if (sourceDraft && catalogKey(sourceDraft) !== catalogKey(savedSource())) keyDraft = "";
     sourceDraft = null;
     providerDrafts.clear();
     manualModel = false;
+    modelConfirmed = false;
+  }
+  function discard() {
+    expanded.clear();
+    draft = null;
+    dropSourceDraft();
     keyDraft = "";
     confirmDeleteKey = false;
     keyMessage = null;
-    clearDecisionFeedback();
-    renderDecision();
-    renderDecisionBar();
   }
-
-  function discardDecisionBar() {
-    discardModel();
-    S.updateControls?.();
-  }
-
-  async function saveDecisionBar() {
-    if (S.busy || !modelDirty() || sourceProblem()) return;
-    S.busy = true;
-    const pane = $("pane-decision");
-    if (pane) pane.inert = true;
-    renderDecisionBar();
-    S.updateControls?.();
-    const feedback = $("decision-feedback");
-    if (feedback) {
-      feedback.textContent = L("正在保存…", "Saving…");
-      feedback.className = "save-feedback";
-    }
-    let failure = null;
-    try {
-      await saveModel();
-    } catch (error) {
-      failure = error.message;
-    }
-    S.busy = false;
-    if (pane) pane.inert = false;
-    if (feedback) {
-      feedback.textContent = failure ? L(`决策模型：${failure}`, `Decision model: ${failure}`) : L("设置已保存", "Settings saved");
-      feedback.className = `save-feedback ${failure ? "error" : "success"}`;
-    }
-    renderDecision();
-    renderDecisionBar();
-    S.updateControls?.();
+  // The rows that tell whether the decision model can run, drawn again once no press is under way.
+  function renderState() {
+    if (!S.deferIfPressed("seats-front", renderState)) renderFront();
   }
 
   // The platform's own model list: read when it is chosen or refreshed, and kept until the page closes.
@@ -526,13 +437,12 @@
   const listsOnChoice = (provider) => provider === "openrouter" || (provider === "typesafe" && keySet(provider));
   const loadVisibleCatalog = () => {
     const current = savedSource();
-    if (saved && !saved.model_error && !sourceDraft && viewingDecision() && listsOnChoice(current.provider)) startCatalog(current, false);
+    if (saved && !saved.model_error && !sourceChanged() && viewingDecision() && listsOnChoice(current.provider)) startCatalog(current, false);
   };
-  const viewed = () => loadVisibleCatalog();
 
   function chooseSource(next) {
     const meta = sourceMeta(next.provider);
-    sourceDraft = sameJson(next, savedSource()) ? null : next;
+    sourceDraft = next; // Kept even when it is what is saved: a save under way may be about to change that.
     keyDraft = "";
     confirmDeleteKey = false;
     keyMessage = null;
@@ -541,7 +451,7 @@
     const addressUnedited = !meta.custom_url || next.base_url.trim() === savedBase;
     if (viewingDecision() && listsOnChoice(meta.id) && addressUnedited) startCatalog(next, false);
     renderDecision();
-    decisionEdited();
+    S.advancedEdited();
   }
   const chooseProvider = (id) => {
     const current = source();
@@ -554,9 +464,9 @@
   };
   const chooseModel = (model, rerender = true) => {
     sourceDraft = { ...source(), model };
-    if (sameJson(sourceDraft, savedSource())) sourceDraft = null;
-    if (rerender) renderDecision();
-    decisionEdited();
+    if (!rerender) return S.updateControls();
+    renderDecision();
+    S.advancedEdited();
   };
 
   async function storeKey(key) {
@@ -567,7 +477,7 @@
     keyMessage = null;
     renderDecision();
     try {
-      const data = await post("/app/decision-key", { provider, key });
+      const data = await S.postJson("/app/decision-key", { provider, key });
       saved.keys = data.keys || { ...(saved.keys || { gemini: Boolean(saved.key_set) }), [provider]: data.key_set };
       saved.key_previews = data.key_previews || {};
       saved.key_set = data.key_set;
@@ -580,13 +490,13 @@
       if (source().provider === provider) keyMessage = { text: error.message, error: true };
     }
     keyBusy = false;
-    renderDecision();
     renderFront();
+    S.advancedEdited(); // A source that waited for its key can be saved now.
   }
 
   // Where the dispatch goes, said for the platform in use: the tip of the platform's row.
   function sentTip(meta) {
-    const kept = L("决策模型不接触 CLI，也不改任务内容；任务跑完后，boss 照常自己去收结果。", "The decision model never touches a CLI or changes the task; when the work is done, the boss collects the result as usual.");
+    const kept = L("决策模型不接触 CLI，也不改任务内容；任务跑完后，主助手照常自己去收结果。", "The decision model never touches a CLI or changes the task; when the work is done, the main assistant collects the result as usual.");
     const what = L("派发任务时，派发内容（过长时只取开头和结尾）、本次权限和候选方向的名称与职责会", "When a task is dispatched, its prompt (only the beginning and end when long), the requested access, and each role's name and responsibilities are ");
     const where = {
       gemini: [
@@ -610,7 +520,7 @@
       !chosen && el("option", { value: "", disabled: true, selected: true }, L("选择平台", "Choose a platform")),
       ...sources().map((one) => el("option", { value: one.id, selected: one.id === chosen?.id }, sourceName(one))),
     ]);
-    return el("div", { className: "s-row" },
+    return el("div", { className: "s-row is-sub" },
       el("label", { className: "s-label", htmlFor: "decision-source" }, L("决策平台", "Decision platform"), chosen && AN.settings.settingTip(sentTip(chosen))),
       el("div", { className: "s-field" }, select));
   }
@@ -622,11 +532,11 @@
       placeholder: "https://api.example.com/v1",
       onInput: (e) => {
         sourceDraft = { ...source(), base_url: e.target.value };
-        if (sameJson(sourceDraft, savedSource())) sourceDraft = null;
-        decisionEdited();
+        S.updateControls();
       },
+      onChange: () => S.advancedEdited(),
     });
-    return el("div", { className: "s-row" },
+    return el("div", { className: "s-row is-sub" },
       el("label", { className: "s-label", htmlFor: "decision-address" }, L("API 地址", "API address")),
       el("div", { className: "s-field" }, input));
   }
@@ -646,7 +556,7 @@
   function modelRow(meta) {
     const current = source();
     if (meta.fixed_model) {
-      return el("div", { className: "s-row" },
+      return el("div", { className: "s-row is-sub" },
         el("span", { className: "s-label" }, L("决策模型", "Decision model")),
         el("span", { className: "s-value", title: meta.default_model }, listedName({ id: meta.default_model })));
     }
@@ -689,8 +599,9 @@
         if (hasList) manualModel = true;
         chooseModel(e.target.value, false);
       },
+      onChange: () => S.advancedEdited(),
     });
-    return el("div", { className: "s-row" },
+    return el("div", { className: "s-row is-sub" },
       el("label", { className: "s-label", htmlFor: hasList ? "decision-model" : "decision-model-id" }, L("决策模型", "Decision model")),
       el("div", { className: "s-stack" },
         el("div", { className: "s-field" }, hasList ? choose : typed, refresh),
@@ -729,7 +640,7 @@
         el("div", { className: "btn-group" }, keep, confirmBtn));
       keep.focus?.({ preventScroll: true });
     }
-    return el("div", { className: "s-row" },
+    return el("div", { className: "s-row is-sub" },
       el("label", { className: "s-label", htmlFor: "decision-key" }, label),
       el("div", { className: "s-stack" },
         el("div", { className: "s-field" }, input, save, remove),
@@ -745,59 +656,39 @@
     return [sourceRow(), meta.custom_url && addressRow(), modelRow(meta), keyRow(meta)];
   }
 
+  // The decision model's row, below who picks the seats: scoring and memory use it too, so it shows
+  // whoever picks.
   function renderDecision() {
     const box = $("decision-settings");
     if (!box) return;
     const focusKey = document.activeElement?.dataset?.focusKey;
-    if (!saved) return box.replaceChildren();
-    if (saved.model_error) {
-      box.replaceChildren(el("div", { className: "s-alert is-bad", role: "alert" }, el("div", { className: "s-alert-body" },
-        el("strong", {}, L("决策模型配置（decision-model.json）有错误，暂时不能保存", "The decision model config (decision-model.json) has errors and cannot be saved")),
-        el("p", {}, saved.model_error))));
-      return;
-    }
-    box.replaceChildren(el("div", { className: "s-group" }, el("div", { className: "s-card" }, ...sourceRows())));
+    if (!saved || saved.model_error) return box.replaceChildren();
+    const current = source();
+    const chosen = offered(current.provider) ? sourceMeta(current.provider) : null;
+    const model = chosen && (chosen.fixed_model ? chosen.default_model : current.model.trim());
+    const refused = S.refusedSave("model");
+    box.replaceChildren(S.seatRowItem({
+      cid: DECISION, focusPrefix: DECISION, name: L("决策模型", "Decision model"),
+      summary: [
+        ...(chosen && (modelConfigured() || modelDirty() || picker() === "decision") ? [sourceName(chosen), model && listedName({ id: model })] : [L("未配置", "Not set up")]),
+        picker() !== "decision" && L("批量打分也用它", "batch scoring uses it too"),
+      ].filter(Boolean).join(" · "),
+      status: picker() === "decision" && !modelConfigured() ? { tone: "bad", text: L("未配置", "Not set up") } : null,
+      invalid: Boolean(modelLacks()), isInvalid: () => Boolean(modelLacks()), problem: modelLacks,
+      renderBody: () => [...sourceRows(), refused && el("p", { className: "seat-row-problem", role: "status" }, refused)],
+    }, expanded, () => { loadVisibleCatalog(); renderDecision(); }));
     if (focusKey) box.querySelector?.(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
-  }
-
-  // Once a decision model can run while the boss still picks, the page says so once; put away, it
-  // never comes back.
-  const hintShown = () => !hintDismissed && picker() === "boss" && modelConfigured();
-  async function dismissHint() {
-    hintDismissed = true;
-    render();
-    try {
-      await post("/app/preferences", { hints: { [HINT]: true } });
-    } catch { /* Shown again next time the page opens; nothing else depends on it. */ }
-  }
-  function hintRow() {
-    return el("div", { className: "s-alert is-info seats-hint", role: "note" },
-      el("div", { className: "s-alert-body" },
-        el("p", {}, L("决策模型已配置好，可在「谁来挑工位」里改成「决策模型帮挑」。", "The decision model is set up; switch “Who picks seats” to “Decision model” to use it."))),
-      el("button", { type: "button", dataset: { focusKey: "seats/hint-dismiss" }, onClick: dismissHint }, L("知道了", "Got it")));
   }
 
   function pickerRow() {
     const label = L("谁来挑工位", "Who picks seats");
-    const choices = [["boss", L("boss 自己挑", "Boss picks")], ["decision", L("决策模型帮挑", "Decision model picks")]];
+    const choices = [["boss", L("主助手", "Main assistant")], ["decision", L("决策模型", "Decision model")]];
     const control = el("div", { className: "segment-control", role: "radiogroup", "aria-label": label, id: "seats-picker" },
       ...choices.map(([value, text]) => el("button", {
         type: "button", className: `segment-btn${picker() === value ? " active" : ""}`, role: "radio", dataset: { focusKey: `seats/picker/${value}`, picker: value },
         "aria-checked": String(picker() === value), onClick: () => setPicker(value),
       }, text)));
-    const configure = picker() === "decision" && !modelConfigured()
-      ? el("a", {
-        href: "#decision", className: "inline-link", dataset: { focusKey: "seats/configure-decision" },
-        onClick: () => {
-          if (typeof HashChangeEvent !== "undefined") return;
-          if (typeof location === "object" && location) location.hash = "#decision";
-          S.setTab?.("decision");
-        },
-      }, L("去配置", "Configure"))
-      : null;
-    return el("div", { className: "s-row" },
-      el("span", { className: "s-label" }, label),
-      configure ? el("div", { className: "s-control" }, control, configure) : control);
+    return el("div", { className: "s-row" }, el("span", { className: "s-label" }, label), control);
   }
 
   function randomRow() {
@@ -810,19 +701,35 @@
       }));
   }
 
-  // The front of the orchestration page: who picks (with a link to the decision model page when
-  // needed), the one-time setup hint, and the random switch.
+  // Who picks and the decision model at the top of the page, the random switch under 高级.
   function renderFront() {
     const box = $("seats-front");
     if (!box) return;
     const focusKey = document.activeElement?.dataset?.focusKey;
-    if (!saved) return box.replaceChildren();
-    const error = saved.error && el("div", { className: "s-alert is-bad", role: "alert" }, el("div", { className: "s-alert-body" },
-      el("strong", {}, L("工位表（seats.json）有错误，暂时不能保存", "The seat table (seats.json) has errors and cannot be saved")), el("p", {}, saved.error)));
-    const front = !locked() && el("div", { className: "s-group seats-front" },
-      el("div", { className: "s-card" }, pickerRow(), hintShown() && hintRow(), randomRow()));
-    box.replaceChildren(...[front, error].filter(Boolean));
-    if (focusKey) box.querySelector?.(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+    box.replaceChildren(...(!saved ? [S.readingRow(loadError)] : locked() ? [] : [pickerRow()]));
+    $("orchestration-random").replaceChildren(...(locked() ? [] : [randomRow()]));
+    for (const place of [box, $("orchestration-random")]) {
+      if (focusKey) place.querySelector?.(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+    }
+    renderDecision();
+  }
+
+  // What needs the user above the page's folds: a file that cannot be read, a table the server
+  // refused and an older file's model to confirm.
+  function alerts(alert) {
+    const fix = (error) => L(`${error}。请修复数据目录里的这个文件（删除会恢复默认、丢失原有设置）后重新打开设置。`, `${error}. Fix this file in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`);
+    const needed = modelNeeded() && !modelDirty() && !sourceProblem()
+      && alert(L("请确认决策模型", "Confirm the decision model"), L("旧配置里的决策模型已不能使用，确认后改用下面显示的这个。", "The decision model in the older config can no longer be used; confirm to use the one shown below."));
+    if (needed) {
+      needed.appendChild(el("button", { type: "button", dataset: { focusKey: "decision/confirm" }, onClick: () => { modelConfirmed = true; S.advancedEdited(); } }, L("确认", "Confirm")));
+    }
+    return [
+      saved?.error && alert(L("工位表（seats.json）有错误，暂时不能保存", "The seat table (seats.json) has errors and cannot be saved"), fix(saved.error)),
+      saved?.model_error && alert(L("决策模型配置（decision-model.json）有错误，暂时不能保存", "The decision model config (decision-model.json) has errors and cannot be saved"), fix(saved.model_error)),
+      saved?.key_error && alert(L("决策模型的密钥文件（decision-keys.json）有错误", "The decision model’s key file (decision-keys.json) has errors"), saved.key_error),
+      S.refusedSave("seats") && alert(L("工位没有保存", "The seats were not saved"), S.refusedSave("seats")),
+      needed,
+    ];
   }
 
   // One row of a custom card: the level's name and its CLI, model and effort.
@@ -850,17 +757,14 @@
       key, role: card.role, description: card.description,
       roleMax: ROLE_MAX, descriptionMax: DESCRIPTION_MAX,
       onRoleInput: (value) => {
-        const before = problemCids(table().cards);
         editCard(card.cid, { role: value }, false);
-        const after = problemCids(table().cards);
-        if ([...after].some((id) => id !== card.cid && !before.has(id) && !expanded.has(id))) return render();
         helpers.setName(value.trim() || L("自定义工位", "Custom seat"), !value.trim());
       },
       onDescriptionInput: (value) => editCard(card.cid, { description: value }, false),
     });
   }
 
-  function cardDescriptor(card, index, invalidSet) {
+  function cardDescriptor(card, index, lacking) {
     const key = `seats/${card.cid}`;
     const named = card.role.trim();
     const title = named || L(`自定义卡片 ${index + 1}`, `Custom card ${index + 1}`);
@@ -870,7 +774,8 @@
       name: named || L("自定义工位", "Custom seat"), nameUnset: !named, ariaTitle: title,
       tip: card.description.trim() || null,
       summary: summary.text, summaryUnset: summary.unset, status: cardStatus(card),
-      invalid: invalidSet.has(card.cid), isInvalid: () => problemCids(table().cards).has(card.cid),
+      invalid: lacking.has(card.cid), isInvalid: () => problems(table().cards).has(card.cid),
+      problem: () => problems(table().cards).get(card.cid),
       onRemove: () => removeCard(card.cid),
       renderBody: (helpers) => [...customHeadRows(card, key, helpers), ...DIFFICULTIES.map(([level, label]) => levelRow(card, level, label, title))],
     };
@@ -880,7 +785,7 @@
   function imageSection(modelRow) {
     if (locked()) return null;
     const list = table().images;
-    const invalidSet = problemCids(list, imageProblem);
+    const lacking = problems(list);
     const rows = list.map((card) => {
       const key = imageKey(card.cid);
       const name = card.role.trim() || L("生图", "Image generation");
@@ -889,7 +794,8 @@
         edit: (patch) => editImage(card.cid, patch, false),
         modelRow: () => modelRow(key, name, card.pick, (next) => editImage(card.cid, { pick: picked(next) ? bare(next) : null })),
         remove: () => removeImage(card.cid),
-        invalid: invalidSet.has(card.cid), isInvalid: () => problemCids(table().images, imageProblem).has(card.cid),
+        invalid: lacking.has(card.cid), isInvalid: () => problems(table().images).has(card.cid),
+        problem: () => problems(table().images).get(card.cid),
       }, expanded, render);
     });
     return S.renderImageSeatSection({
@@ -901,9 +807,9 @@
   function customSection() {
     if (locked()) return null;
     const list = table().cards;
-    const invalidSet = problemCids(list);
+    const lacking = problems(list);
     return S.renderCustomSeatSection({
-      items: list.map((card, index) => cardDescriptor(card, index, invalidSet)),
+      items: list.map((card, index) => cardDescriptor(card, index, lacking)),
       expanded,
       onToggle: () => render(),
       addId: "seats-add-custom",
@@ -920,19 +826,20 @@
     renderDecision();
   };
 
-  $("decision-save")?.addEventListener?.("click", saveDecisionBar);
-  $("decision-discard")?.addEventListener?.("click", discardDecisionBar);
   window.addEventListener?.("focus", loadVisibleCatalog);
+  S.addSaveSection({
+    name: "model", label: L("决策模型", "Decision model"), save: saveModel, typed: true,
+    due: () => modelDirty() && !modelLacks(), draft: () => [sourceDraft, modelConfirmed, keyDraft], revert: dropSourceDraft,
+  });
+  S.addSaveSection({
+    name: "seats", label: L("工位", "Seats"), save: saveTable, typed: true,
+    due: tableDue, draft: () => [draft], revert: () => { draft = unsentDraft(); },
+  });
 
   window.AgentNaveSeats = {
-    load, save: saveTable, discard: discardTable, changed: tableDirty, problem: tableProblem, locked,
+    load, discard, changed: () => tableUnsaved() || modelDirty(), locked, alerts, openDecision,
     picker, randomCandidates, view, setView, setPicker, setRandomCandidates,
     offeredSeats, renderFront, customSection, imageSection, addCard, addImage, document: () => toTable(table()), modelDocument: fileModel,
-    modelConfigured, hasKeyDraft, discardKeyDraft, viewed, tableChanged, sourceChanged,
-  };
-  window.AgentNaveDecision = {
-    load, save: saveModel, discard: discardModel, changed: modelDirty, problem: modelProblem,
-    render: renderDecision, renderBar: renderDecisionBar, saveBar: saveDecisionBar, discardBar: discardDecisionBar,
-    viewed, modelDocument: fileModel, configured: modelConfigured, hasKeyDraft, discardKeyDraft,
+    modelConfigured, hasKeyDraft, discardKeyDraft,
   };
 }

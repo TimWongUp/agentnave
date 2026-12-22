@@ -18,6 +18,9 @@ const DISABLED_FILE: &str = "members-disabled.json";
 const REVIEW_FILE: &str = "review.json";
 const PERMISSIONS_FILE: &str = "permissions.json";
 const ORCHESTRATION_FILE: &str = "orchestration.json";
+/// Where the file keeps a meeting with a pinned model: a service from before ADR-0166, still
+/// running for an open session, ignores this key but refuses the whole file over a `pinned` seat.
+const PINNED_MEETING: &str = "meeting_pinned";
 /// Per-CLI permission tiers; the server maps each to that CLI's own options. Pi has none.
 const TIERS: [&str; 2] = ["auto", "full"];
 
@@ -1183,13 +1186,21 @@ fn validate_meeting(meeting: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// A meeting seat names its CLI and optional account; the model and effort come from 员工 when
-/// the meeting runs, so a model or effort an older file still keeps is accepted and ignored.
+/// A meeting seat names its CLI, optional account and optional `pinned` model; without one it
+/// follows the App's meeting setting. A `model` or `effort` an older file still keeps beside them
+/// is accepted and ignored (ADR-0166).
 fn validate_meeting_seat(seat: &Value, what: &str) -> Result<(), String> {
     let fields = object(seat, what)?;
     only(
         fields,
-        &["provider", "account", "model", "effort", "fallbacks"],
+        &[
+            "provider",
+            "account",
+            "pinned",
+            "model",
+            "effort",
+            "fallbacks",
+        ],
         what,
     )?;
     validate_meeting_choice(fields, what)?;
@@ -1203,6 +1214,15 @@ fn validate_meeting_choice(fields: &Map<String, Value>, what: &str) -> Result<()
         .is_some_and(|provider| PROVIDERS.contains(&provider))
     {
         return Err(format!("{what} 的 CLI 不受支持"));
+    }
+    if let Some(pinned) = fields.get("pinned") {
+        let what = format!("{what}.pinned");
+        let pinned = object(pinned, &what)?;
+        only(pinned, &["model", "effort"], &what)?;
+        let filled = |value: &Value| value.as_str().is_some_and(|text| !text.trim().is_empty());
+        if !pinned.get("model").is_some_and(filled) || !pinned.get("effort").is_none_or(filled) {
+            return Err(format!("{what} 的模型和思考档位不能为空"));
+        }
     }
     validate_account(fields, what)
 }
@@ -1225,13 +1245,16 @@ fn validate_meeting_fallbacks(fields: &Map<String, Value>, what: &str) -> Result
                 .trim()
                 .to_owned()
         };
-        (text("provider"), text("account"))
+        let model = item
+            .get("pinned")
+            .and_then(|pinned| pinned["model"].as_str());
+        (text("provider"), text("account"), model.map(str::to_owned))
     };
     let mut taken = vec![pair(fields)];
     for (index, item) in list.iter().enumerate() {
         let what = format!("{what}.fallbacks[{index}]");
         let item = object(item, &what)?;
-        only(item, &["provider", "account"], &what)?;
+        only(item, &["provider", "account", "pinned"], &what)?;
         validate_meeting_choice(item, &what)?;
         let picked = pair(item);
         if taken.contains(&picked) {
@@ -1255,8 +1278,9 @@ pub(crate) fn read_orchestration_as(root: &Path, preview: bool) -> Result<Value,
         }
         Err(error) => return Err(format!("无法读取 {ORCHESTRATION_FILE}：{error}")),
     };
-    let mut document = serde_json::from_slice(&content)
+    let mut document: Value = serde_json::from_slice(&content)
         .map_err(|error| format!("{ORCHESTRATION_FILE} 损坏：{error}"))?;
+    move_key(&mut document, PINNED_MEETING, "meeting");
     // A preview build that finds this version never ran here reads what its first run would write.
     if preview && !crate::seats::exists(root) {
         crate::seats::migrate_orchestration(&mut document);
@@ -1270,7 +1294,31 @@ pub(crate) fn read_orchestration_as(root: &Path, preview: bool) -> Result<Value,
 
 pub fn save_orchestration(root: &Path, document: &Value) -> Result<(), String> {
     validate_orchestration(document)?;
-    write_atomic(root, ORCHESTRATION_FILE, document)
+    let mut document = document.clone();
+    let has_pin = |choice: &Value| choice.get("pinned").is_some();
+    let pinned = document
+        .pointer("/meeting/seats")
+        .and_then(Value::as_array)
+        .is_some_and(|seats| {
+            seats.iter().any(|seat| {
+                has_pin(seat)
+                    || seat["fallbacks"]
+                        .as_array()
+                        .is_some_and(|list| list.iter().any(has_pin))
+            })
+        });
+    if pinned {
+        move_key(&mut document, "meeting", PINNED_MEETING);
+    }
+    write_atomic(root, ORCHESTRATION_FILE, &document)
+}
+
+fn move_key(document: &mut Value, from: &str, to: &str) {
+    if let Some(top) = document.as_object_mut()
+        && let Some(value) = top.remove(from)
+    {
+        top.insert(to.to_owned(), value);
+    }
 }
 
 /// The saved review seats, or an empty file when none was written yet.

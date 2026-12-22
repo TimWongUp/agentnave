@@ -1,6 +1,7 @@
 # ADR-0041：编排档位按 boss 选择，读同一文件的 boss 共用一档
 
 - 状态：已接受
+- 「应用到」改为逐个主助手选档、选定立即生效，由 [ADR-0166](0166-orchestration-page-and-pinned-meeting-seats.md) 修订。
 - 日期：2026-10-31
 - T3 编排跟随 boss 的编排档位、T3 主线程按档位取派法，由 [ADR-0121](0121-t3-code-orchestration.md) 修订。
 - 修改 [ADR-0037](0037-app-writes-orchestration-rules.md) 中一档对所有已接入宿主生效的部分，写入方式与其余决定不变。

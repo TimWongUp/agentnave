@@ -375,7 +375,7 @@ pub(crate) fn with_registered_meeting_accounts(document: &Value, data: &Path) ->
         for seat in seats {
             if !crate::retired_providers::promote_seat(
                 seat,
-                &["provider", "account"],
+                &["provider", "account", "pinned"],
                 true,
                 is_registered,
             ) {

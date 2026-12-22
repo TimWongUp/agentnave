@@ -1,11 +1,12 @@
 "use strict";
 {
-  // Settings -> 编排 -> T3 Code (ADR-0121): the bosses T3 orchestration is on for, the T3 dispatch
-  // switch (following the active orchestration preset) and T3 task seats laid out in the same three
-  // sections as AgentNave seats (通用 -> 自定义 -> 生图). Who picks a seat and random picks
-  // within a tier follow the seat table's switches (ADR-0155); a random_candidates the file was
-  // saved with is kept as it is. The T3 review roles sit on Settings -> 评审规则. All saved to
-  // t3-seats.json from the shared save bar; never writes T3 Code's own files.
+  // Settings -> 编排与工位 -> T3 Code (ADR-0121): the main assistants T3 orchestration is on for, the
+  // T3 dispatch switch (following the active orchestration preset) and T3 task seats laid out in the
+  // same three sections as AgentNave seats (通用 -> 自定义 -> 生图). Who picks a seat and random
+  // picks within a tier follow the seat table's switches (ADR-0155); a random_candidates the file was
+  // saved with is kept as it is. The T3 review roles sit under 评审规则. t3-seats.json saves by itself
+  // through autosave.js, a card not complete yet staying out of it; the review roles go with the
+  // other half of review-slots.json (advanced.js). Never writes T3 Code's own files.
 
   const S = AN.settings ||= {};
   const { $, el, sameJson } = S;
@@ -24,10 +25,11 @@
   // (mirrors T3_BOSSES in rules.rs). A saved grok from before is dropped on load.
   const T3_BOSSES = ["claude", "codex", "antigravity", "codebuddy", "pi"];
 
+  let loadSeq = 0; // A GET answer that started before a save ended is dropped.
   let saved = null; // { document | null, error | null, t3: { detected, instances } }
   let baseline = null; // Normalized editor state of saved.document; blank while nothing was ever saved.
-  let draft = null; // Edited task seats state; null while identical to baseline.
-  let reviewDraft = null; // Edited T3 review slots (saved in review-slots.json); null while identical to S.t3ReviewSeats.
+  let draft = null; // Edited task seats state, or null.
+  let reviewDraft = null; // Edited T3 review slots (saved in review-slots.json), or null.
   let cardCount = 0;
   let rowCount = 0;
   const expanded = new Set(); // Expanded custom card IDs and fixed groups, kept in memory.
@@ -265,6 +267,13 @@
   const reviewChanged = () => !S.reviewError && Boolean(reviewDraft)
     && !sameJson(canonReview(reviewDraft), canonReview(S.t3ReviewSeats || {}));
   const changed = () => seatsChanged() || reviewChanged();
+  // Both halves as they can be saved now.
+  const seatsDue = () => seatsChanged() && !problem() && !sameJson(canon(toDocument(savable(draft))), canon(toDocument(baseline)));
+  const reviewComplete = () => cloneReviewMap(Object.fromEntries(Object.entries(reviewShown()).map(([slot, list]) => [slot, list.filter((one) => !isBlank(one))])));
+  const reviewDue = () => reviewChanged() && !sameJson(canonReview(reviewComplete()), canonReview(S.t3ReviewSeats || {}));
+  function settleReview() {
+    if (!reviewChanged()) reviewDraft = null;
+  }
 
   function hasCandidates(doc = fileDocument()) {
     return (doc.seats || []).some((seat) => (seat.candidates || []).length > 0)
@@ -293,9 +302,10 @@
     if (locked() || !baseline) return;
     const next = cloneState(shownState());
     updater(next);
-    draft = sameJson(canonState(next), canonState(baseline)) ? null : next;
-    if (rerender) render();
-    S.advancedEdited?.();
+    draft = next; // Kept even when it is what is saved: a save under way may be about to change that.
+    if (!rerender) return S.updateControls(); // Typing saves once the field is left.
+    render();
+    S.advancedEdited();
   }
 
   const blankImageRow = (taken, fields = {}) => ({
@@ -378,9 +388,9 @@
     const next = cloneReviewMap(reviewShown());
     if (!nextList.length) delete next[slotId];
     else next[slotId] = nextList.map(cloneCandidate);
-    reviewDraft = sameJson(canonReview(next), canonReview(S.t3ReviewSeats || {})) ? null : next;
+    reviewDraft = next;
     render();
-    S.advancedEdited?.();
+    S.advancedEdited();
   }
 
   function editImageRow(rid, patch, rerender = true) {
@@ -410,134 +420,102 @@
 
   // ---- Validation ----
 
-  // An added fallback waits for the user's own pick; until then nothing can be saved.
+  // An added fallback waits for the user's own pick; until then it stays out of the file.
   const blankCandidate = () => ({ instance: "", model: "", options: [] });
   const isBlank = (candidate) => !candidate.instance;
-  const hasBlank = (seat) => (seat.candidates || []).some(isBlank);
 
   // The image section is drawn in t3-seats-image.js, which this file feeds from its state.
   const imageSection = window.AgentNaveT3SeatsImage({
-    L, el, imageSeatRow: S.imageSeatRow, renderImageSeatSection: S.renderImageSeatSection, expanded, render, candidateBlock, primaryModelName, descriptionMax: DESCRIPTION_MAX, roleMax: ROLE_MAX, maxSeats: MAX_SEATS,
-    count: () => toSeats(shownState()).length, current: () => shownState()?.images || [],
+    L, el, imageSeatRow: S.imageSeatRow, renderImageSeatSection: S.renderImageSeatSection, expanded, render, candidateBlock, primaryModelName, descriptionMax: DESCRIPTION_MAX, roleMax: ROLE_MAX, maxSeats: MAX_SEATS, lacks: (rid) => problems().get(rid),
+    count: () => toSeats(shownState()).length,
     editRow: editImageRow, setCandidates: setRowCandidates, addRow: addImageRow, removeRow: removeImageRow,
   });
 
-  function problem() {
-    const state = shownState();
-    if (!state) return null;
-    const doc = toDocument(state);
-    if (doc.seats.length > MAX_SEATS) return L(`工位最多 ${MAX_SEATS} 个`, `At most ${MAX_SEATS} seats`);
-    for (const entry of S.roleCatalog()) {
-      const card = state.cards.find((one) => one.kind === entry.group);
-      if (card && !Object.keys(card.seats).length) {
-        const title = S.roleName(entry);
-        return L(`T3 工位“${title}”至少要绑定一档`, `T3 seat “${title}” needs at least one level set`);
+  // What a card or image row still lacks, by its handle. An image row may wait for its model.
+  function problems(state = shownState()) {
+    const found = new Map();
+    const check = (list, id, tiers) => {
+      const named = new Set();
+      for (const one of list) {
+        const role = one.role.trim();
+        const text = !role ? L("还没有名称", "No name yet")
+          : named.has(role) ? L("名称与另一张卡片重复", "Another card has the same name")
+          : tiers && !Object.keys(one.seats).length ? L("至少要设置一档", "At least one level has to be set") : null;
+        if (text) found.set(one[id], text);
+        named.add(role);
       }
-    }
-    const named = new Set();
-    const customCards = state.cards.filter((card) => card.kind === CUSTOM);
-    for (const [index, card] of customCards.entries()) {
-      const n = index + 1;
-      const title = card.role.trim();
-      if (!title) return L(`T3 工位第 ${n} 张自定义卡片缺少名称`, `Custom T3 card ${n} has no name`);
-      if (named.has(title)) return L(`T3 工位有两张自定义卡片的名称都是“${title}”`, `Two custom T3 cards are named “${title}”`);
-      if ([...title].length > ROLE_MAX) return L(`T3 工位“${title}”的名称最多 ${ROLE_MAX} 个字`, `T3 seat name “${title}” takes at most ${ROLE_MAX} characters`);
-      if ([...(card.description || "").trim()].length > DESCRIPTION_MAX) return L(`T3 工位“${title}”的职责最多 ${DESCRIPTION_MAX} 个字`, `The duty of T3 seat “${title}” takes at most ${DESCRIPTION_MAX} characters`);
-      named.add(title);
-      if (!Object.keys(card.seats).length) return L(`T3 工位“${title}”至少要绑定一档`, `T3 seat “${title}” needs at least one level set`);
-    }
-    const imageProblem = imageSection.problem(state.images);
-    if (imageProblem) return imageProblem;
-    if ([...doc.seats, ...Object.values(reviewShown()).map((candidates) => ({ candidates }))].some(hasBlank)) {
-      return L("有备选还没选模型", "A fallback has no model yet");
-    }
-    if (doc.enabled && !hasCandidates(doc)) {
-      return L("开启 T3 编排前，至少要为一个任务工位或评审角色选定候选模型", "Pick at least one candidate model for a task seat or review role before turning on T3 orchestration");
-    }
-    return null;
+    };
+    check((state?.cards || []).filter((card) => card.kind !== CUSTOM), "cid", true);
+    check((state?.cards || []).filter((card) => card.kind === CUSTOM), "cid", true);
+    check(state?.images || [], "rid", false);
+    return found;
   }
+  // The table as it can be saved now: a card not complete yet stays as the file has it, or out, and
+  // a fallback without a model is left out.
+  function savable(state) {
+    const lacking = problems(state);
+    const complete = (list, before, id) => list.map((one) => (lacking.has(one[id]) ? before.find((old) => old[id] === one[id]) : one)).filter(Boolean);
+    const next = cloneState({ ...state, cards: complete(state.cards, baseline.cards, "cid"), images: complete(state.images, baseline.images, "rid") });
+    for (const seat of [...next.cards.flatMap((card) => Object.values(card.seats)), ...next.images]) seat.candidates = seat.candidates.filter((one) => !isBlank(one));
+    return next;
+  }
+
+  // What stays of the draft after a save that failed: the cards it never sent.
+  function unsentDraft() {
+    const lacking = problems(draft);
+    const cards = S.unsentCards(draft.cards, baseline.cards, lacking, "cid");
+    const images = S.unsentCards(draft.images, baseline.images, lacking, "rid");
+    return cards || images ? cloneState({ ...baseline, cards: cards || baseline.cards, images: images || baseline.images }) : null;
+  }
+
+  // What keeps the whole table from being saved, or null.
+  const problem = () => (draft?.enabled && baseline && !hasCandidates(toDocument(savable(draft)))
+    ? L("开启 T3 编排前，至少要为一个任务工位或评审角色选定候选模型", "Pick at least one candidate model for a task seat or review role before turning on T3 orchestration") : null);
 
   // ---- Network I/O ----
 
   async function load() {
+    const seq = loadSeq;
     try {
-      const response = await fetch("/app/t3-seats", { cache: "no-store" });
-      if (!response.ok) throw new Error(L(`读取失败（${response.status}）`, `Load failed (${response.status})`));
-      const loaded = await response.json();
+      const loaded = await S.readSettled(async () => {
+        const response = await fetch("/app/t3-seats", { cache: "no-store" });
+        if (!response.ok) throw new Error(L(`读取失败（${response.status}）`, `Load failed (${response.status})`));
+        return response.json();
+      });
+      if (seq !== loadSeq) return;
       const keep = seatsChanged();
+      // The cards on the page belong to the table they were read from, which only this page writes.
+      const same = Boolean(saved && baseline) && (keep || sameJson(saved.document, loaded.document));
+      if (same) loaded.document = saved.document;
       if (!(loaded.error && keep)) saved = loaded;
       if (loaded.error) S.showNotice(L(`${loaded.error}；请先修复或删除这个文件`, `${loaded.error}; fix or delete this file first`), true);
-      if (!keep) {
-        draft = null;
-        if (saved.document) {
-          baseline = fromDocument(saved.document);
-        } else {
-          baseline = !saved.error && saved.t3?.detected ? fromDocument(null) : null;
-        }
+      if (!keep) draft = null;
+      if (!keep && !(same && saved.document)) {
+        if (saved.document) baseline = fromDocument(saved.document);
+        else baseline = !saved.error && saved.t3?.detected ? fromDocument(null) : null;
       }
     } catch (error) {
       S.showNotice(L(`无法读取 T3 Code 设置：${error.message}`, `Failed to load T3 Code settings: ${error.message}`), true);
     }
     render();
-    S.renderAdvancedBar?.();
+    S.updateControls();
   }
 
   async function save() {
-    const doc = fileDocument();
-    const response = await fetch("/app/t3-seats", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-AgentNave-Action": "1" },
-      body: JSON.stringify(doc),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.error) throw new Error(data.error || L(`保存失败（${response.status}）`, `Save failed (${response.status})`));
-    saved = { ...saved, document: doc, error: null };
-    baseline = fromDocument(doc);
-    draft = null;
-    if (S.orchestration && data.files) {
-      S.orchestration.files = data.files;
-      if (data.bosses) S.orchestration.bosses = data.bosses;
-      S.renderRuleFiles?.();
-    }
-    render();
-    const failed = data.failures || [];
-    if (failed.length) {
-      throw new Error(L(`已保存，但 ${failed.map((f) => `${f.path}（${f.error}）`).join("、")} 未能写入`, `Saved, but failed to write ${failed.map((f) => `${f.path} (${f.error})`).join(", ")}`));
-    }
-  }
-
-  function problemCids(list) {
-    const bad = new Set();
-    const seen = new Map();
-    for (const card of list) {
-      if (card.kind !== CUSTOM) continue;
-      const title = card.role.trim();
-      if (!title) bad.add(card.cid);
-      if (title) {
-        if (seen.has(title)) {
-          bad.add(card.cid);
-          bad.add(seen.get(title));
-        } else {
-          seen.set(title, card.cid);
-        }
-        if ([...title].length > ROLE_MAX) bad.add(card.cid);
-      }
-      if ([...(card.description || "").trim()].length > DESCRIPTION_MAX) bad.add(card.cid);
-      if (!Object.keys(card.seats).length) bad.add(card.cid);
-      if (Object.values(card.seats).some(hasBlank)) bad.add(card.cid);
-    }
-    return bad;
+    const form = savable(draft);
+    const doc = toDocument(form);
+    const data = await S.postJson("/app/t3-seats", doc);
+    loadSeq++;
+    saved = { ...saved, document: doc };
+    baseline = form;
+    if (!seatsChanged()) draft = null;
+    return data;
   }
 
   function discard() {
     expanded.clear();
     parked.clear();
     draft = null;
-    reviewDraft = null;
-    render();
-  }
-
-  function commitReview() {
     reviewDraft = null;
     render();
   }
@@ -583,7 +561,7 @@
     const nameCounts = new Map();
     for (const inst of listedInstances) nameCounts.set(inst.name, (nameCounts.get(inst.name) || 0) + 1);
     const instOptions = [];
-    if (unsetLabel !== null || !candidate) instOptions.push(["", unsetLabel ?? L("未设置", "Not set"), false]);
+    if (unsetLabel !== null || !candidate) instOptions.push(["", unsetLabel ?? L("选择账号", "Choose an account"), false]);
     for (const inst of listedInstances) {
       const isCurrent = inst.instance === curInstId;
       const baseName = (nameCounts.get(inst.name) || 0) > 1 ? `${inst.name} · ${inst.instance}` : inst.name;
@@ -714,7 +692,10 @@
           remove,
           weightOf(index, `${rowName} · ${fbLabel}`)));
     });
-    return el("div", { className: "s-wrap" }, primaryRow, ...fallbackRows);
+    const waiting = list.some(isBlank) && el("p", { className: "seat-row-problem", role: "status" }, weighted
+      ? L("选好账号和模型后，这个候选会自动保存", "The candidate saves by itself once its account and model are picked")
+      : L("选好账号和模型后，这个备选会自动保存", "The fallback saves by itself once its account and model are picked"));
+    return el("div", { className: "s-wrap" }, primaryRow, ...fallbackRows, waiting);
   }
 
   // Named as on every other page; a slug that says nothing goes by the name T3 lists.
@@ -775,7 +756,8 @@
       summary: summary.text,
       status: active ? cardStatus(active) : null,
       enabled: Boolean(active),
-      invalid: Boolean(active && (!Object.keys(active.seats).length || Object.values(active.seats).some(hasBlank))),
+      invalid: Boolean(active && !Object.keys(active.seats).length),
+      problem: () => (active ? problems().get(active.cid) : null),
       onEnable: (checked) => setGroupEnabled(group, checked),
       renderBody: () => DIFFICULTIES.map(([level, label]) => candidateBlock(
         `${key}/${level}`,
@@ -795,17 +777,14 @@
       key, role: card.role, description: card.description || "",
       roleMax: ROLE_MAX, descriptionMax: DESCRIPTION_MAX,
       onRoleInput: (value) => {
-        const prevBad = problemCids(shownState()?.cards || []);
         editCard(card.cid, { role: value }, false);
-        const nextBad = problemCids(shownState()?.cards || []);
-        if ([...nextBad].some((id) => id !== card.cid && !prevBad.has(id) && !expanded.has(id))) return render();
         helpers.setName(value.trim() || L("自定义工位", "Custom seat"), !value.trim());
       },
       onDescriptionInput: (value) => editCard(card.cid, { description: value }, false),
     });
   }
 
-  function customCardDescriptor(card, index, invalidSet) {
+  function customCardDescriptor(card, index, lacking) {
     const key = `t3/${card.cid}`;
     const named = card.role.trim();
     const title = named || L(`自定义卡片 ${index + 1}`, `Custom card ${index + 1}`);
@@ -820,8 +799,9 @@
       summary: summary.text,
       summaryUnset: summary.unset,
       status: cardStatus(card),
-      invalid: invalidSet.has(card.cid),
-      isInvalid: () => problemCids(shownState()?.cards || []).has(card.cid),
+      invalid: lacking.has(card.cid),
+      isInvalid: () => problems().has(card.cid),
+      problem: () => problems().get(card.cid),
       onRemove: () => removeCard(card.cid),
       renderBody: (helpers) => [
         ...customHeadRows(card, key, helpers),
@@ -841,9 +821,9 @@
 
   function customSection(state) {
     const customCards = state.cards.filter((card) => card.kind === CUSTOM);
-    const invalidSet = problemCids(customCards);
+    const lacking = problems(state);
     return S.renderCustomSeatSection({
-      items: customCards.map((card, index) => customCardDescriptor(card, index, invalidSet)),
+      items: customCards.map((card, index) => customCardDescriptor(card, index, lacking)),
       expanded,
       onToggle: () => render(),
       addId: "t3-add-custom",
@@ -860,7 +840,7 @@
         el("p", {}, L(`${saved.error}。请修复数据目录里的 t3-seats.json（删除会恢复默认、丢失原有设置）后重新打开设置。`, `${saved.error}. Fix t3-seats.json in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`))));
   }
 
-  // The review slots sit on the review page, toggled by the shared AgentNave / T3 Code segment control.
+  // The review slots sit under 评审规则, toggled by the shared AgentNave / T3 Code segment control.
   function renderReview() {
     const box = $("t3-review-seats");
     if (!box) return;
@@ -918,43 +898,40 @@
     if (!visible()) {
       box.hidden = true;
       box.replaceChildren();
-      S.renderOrchestrationText?.();
+      S.renderRules?.();
       S.syncScopeViews?.();
       return;
     }
     const focusKey = document.activeElement?.dataset?.focusKey;
     if (saved.error) {
       box.replaceChildren(el("div", { className: "s-group t3-seats" }, errorAlert()));
-      S.renderOrchestrationText?.();
+      S.renderRules?.();
       S.syncScopeViews?.();
       return;
     }
     const state = shownState();
     if (!state) {
       box.replaceChildren();
-      S.renderOrchestrationText?.();
+      S.renderRules?.();
       S.syncScopeViews?.();
       return;
     }
     const canEnable = state.enabled || hasCandidates(toDocument(state));
     const chosen = selectedBosses(state);
-    const before = selectedBosses(baseline);
     const toggleBoss = (id, on) => mutate((next) => {
       const list = new Set(selectedBosses(next));
       if (on) list.add(id); else list.delete(id);
       const picked = T3_BOSSES.filter((one) => list.has(one));
-      // Back to what the orchestration page gives still follows it, rather than saving a list.
+      // Back to what the orchestration page gives follows it again, rather than saving a list.
       const followed = followedBosses();
-      next.bosses = baseline.bosses === null && sameJson(picked, T3_BOSSES.filter((one) => followed.includes(one)))
-        ? null : picked;
+      next.bosses = sameJson(picked, T3_BOSSES.filter((one) => followed.includes(one))) ? null : picked;
     });
     const bossChips = bossChoices().map(({ id, label }) => {
       const on = chosen.includes(id);
       return el("button", {
-        type: "button", className: "skill-chip", dataset: { focusKey: `t3/boss/${id}`, pending: String(on !== before.includes(id)) },
+        type: "button", className: "skill-chip", dataset: { focusKey: `t3/boss/${id}` },
         "aria-pressed": String(on), onClick: () => toggleBoss(id, !on),
-      }, AN.hostTile ? AN.hostTile(id, label) : null, label,
-      on !== before.includes(id) ? el("small", {}, L("待保存", "Unsaved")) : null);
+      }, AN.hostTile ? AN.hostTile(id, label) : null, label);
     });
     const bossGroup = !bossChips.length ? null : el("div", { className: "s-group" },
       el("h2", { className: "s-title" }, L("应用到", "Apply to")),
@@ -963,8 +940,8 @@
       el("div", { className: "s-card" },
         el("div", { className: "s-row" },
           el("label", { className: "s-label", htmlFor: "t3-enabled" }, L("在 T3 Code 里由 T3 派发", "Dispatch via T3 in T3 Code"),
-            S.settingTip(L("关掉后，以及「应用到」里没选的 boss，在 T3 Code 里按 AgentNave 一侧的档位派发。",
-              "When off, and for bosses not selected under Apply to, dispatch in T3 Code goes through AgentNave by the AgentNave side's mode."))),
+            S.settingTip(L("关掉后，以及「应用到」里没选的主助手，在 T3 Code 里按 AgentNave 一侧的档位派发。",
+              "When off, and for main assistants not selected under Apply to, dispatch in T3 Code goes through AgentNave by the AgentNave side's mode."))),
           el("input", {
             type: "checkbox", id: "t3-enabled", className: "switch-input",
             dataset: { focusKey: "t3/enabled" }, checked: state.enabled, disabled: !canEnable,
@@ -976,13 +953,19 @@
     const customGroup = customSection(state);
     const imageGroup = imageSection.section(state.images);
     box.replaceChildren(...[bossGroup, switchesCard, ...roleSections, customGroup, imageGroup].filter(Boolean));
-    S.renderOrchestrationText?.();
+    S.renderRules?.();
     S.syncScopeViews?.();
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
 
+  S.addSaveSection({
+    name: "t3", label: L("T3 Code 工位", "T3 Code seats"), save, typed: true,
+    due: seatsDue, draft: () => [draft], revert: () => { draft = unsentDraft(); },
+  });
+
   window.AgentNaveT3Seats = {
-    load, render, renderReview, changed, seatsChanged, reviewChanged, problem, save, discard, addCard, setGroupEnabled,
-    document: fileDocument, hasCandidates, visible, enabled, bosses, reviewShown, commitReview,
+    load, render, renderReview, changed, seatsChanged, reviewChanged, problem, discard, addCard, setGroupEnabled,
+    document: fileDocument, hasCandidates, visible, enabled, bosses, reviewShown,
+    reviewComplete, reviewDue, reviewDraft: () => reviewDraft, revertReview: () => { reviewDraft = null; }, settleReview,
   };
 }

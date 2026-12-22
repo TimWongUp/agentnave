@@ -257,8 +257,9 @@ test("settings.html scripts load in declared order and language switch respects 
     vm.runInNewContext(readFileSync(mapPath(src), "utf8"), context, { filename: src });
   }
 
-  // Trigger an unsaved edit in Advanced (custom text edited).
+  // Trigger an unsaved edit under 高级 (custom text edited); the old link opens the page that holds it now.
   context.AN.settings.setTab("advanced");
+  assert.equal(context.AN.settings.currentTab, "orchestration");
   await new Promise(r => setImmediate(r));
   // Each app expands in place and reveals "Tasks for its own CLI" inside its Advanced fold.
   const walkAll = (node, match) => {
@@ -294,23 +295,23 @@ test("settings.html scripts load in declared order and language switch respects 
   const enBtn = langButtons.find(b => b.children.includes("English"));
   await enBtn.listeners.click[0]();
 
-  // Language was not saved or reloaded yet; confirmation is shown on the Advanced pane.
+  // Language was not saved or reloaded yet; the page asks first.
   assert.equal(reloaded, 0);
   assert.equal(posts.filter(p => p.path === "/app/preferences").length, 0);
-  const confirmBox = getEl("advanced-leave-confirm");
-  assert.equal(confirmBox.hidden, false);
+  const confirmBox = () => document.body.children.findLast((c) => c.className?.includes("leave-dialog"));
+  assert.equal(confirmBox().open, true);
 
   // Clicking "继续编辑" cancels the switch and keeps the draft.
-  const [stayBtn, discardBtn] = confirmBox.children[1].children;
+  const [stayBtn] = confirmBox().children[2].children;
   stayBtn.listeners.click[0]();
-  assert.equal(confirmBox.hidden, true);
+  assert.equal(confirmBox().open, false);
   assert.equal(reloaded, 0);
   assert.equal(posts.filter(p => p.path === "/app/preferences").length, 0);
   assert.equal(customText.value, "my custom rule");
 
   // Trigger language switch again and confirm "放弃修改并离开".
   await enBtn.listeners.click[0]();
-  const [, confirmDiscardBtn] = confirmBox.children[1].children;
+  const [, confirmDiscardBtn] = confirmBox().children[2].children;
   confirmDiscardBtn.listeners.click[0]();
   await new Promise(r => setImmediate(r));
   assert.equal(posts.filter(p => p.path === "/app/preferences").length, 1);
@@ -348,8 +349,7 @@ test("settings.html scripts load in declared order and language switch respects 
   context.window.AgentNaveSettingsFrame = { navigate: (url) => { navigated = url; return true; } };
   context.window.AgentNaveVoiceSettings = { hasDrafts: () => true, discardDrafts() { this.discarded = true; } };
   assert.equal(context.AN.settings.confirmLeave("http://127.0.0.1/chat/"), true);
-  assert.equal(getEl("advanced-leave-confirm").hidden, true);
-  const leaveDlg = document.body.children.find(c => c.className?.includes("leave-dialog"));
+  const leaveDlg = document.body.children.findLast(c => c.className?.includes("leave-dialog"));
   assert.ok(leaveDlg && leaveDlg.open);
   const [dlgStay] = leaveDlg.children[2].children;
   assert.equal(dlgStay.children[0].textContent, "继续编辑");
@@ -358,31 +358,39 @@ test("settings.html scripts load in declared order and language switch respects 
   assert.equal(navigated, null);
 
   assert.equal(context.AN.settings.confirmLeave("http://127.0.0.1/chat/"), true);
-  const leaveDlg2 = document.body.children.find(c => c.className?.includes("leave-dialog"));
+  const leaveDlg2 = document.body.children.findLast(c => c.className?.includes("leave-dialog"));
   leaveDlg2.children[2].children[1].listeners.click[0]();
   assert.equal(context.window.AgentNaveVoiceSettings.discarded, true);
   assert.equal(navigated, "http://127.0.0.1/chat/");
 
-  // Deep-linking #decision activates pane-decision, and unsaved decision model changes confirm inline on #decision-leave-confirm.
+  // Deep-linking #decision opens the decision model's row on 编排与工位; a source still waiting for its key is asked about.
   context.window.AgentNaveVoiceSettings = { hasDrafts: () => false, discardDrafts() {} };
   navigated = null;
   context.location.hash = "#decision";
   context.AN.settings.setTab("decision");
   await new Promise(r => setImmediate(r));
-  assert.equal(getEl("pane-decision").hidden, false);
-  assert.equal(getEl("pane-orchestration").hidden, true);
-  assert.equal(getEl("advanced-bar").hidden, true);
-  const providerSelect = getEl("decision-settings").children[0].children[0].children[0].children[1].children[0];
+  assert.equal(getEl("pane-orchestration").hidden, false);
+  assert.equal(context.AN.settings.currentTab, "orchestration");
+  const providerSelect = walkAll(getEl("decision-settings"), c => c.dataset?.focusKey === "decision/provider")[0];
   providerSelect.listeners.change[0]({ target: { value: "openai" } });
   context.AN.settings.setTab("general");
   assert.equal(context.AN.settings.confirmLeave("http://127.0.0.1/chat/"), true);
-  assert.equal(context.AN.settings.currentTab, "decision");
-  assert.equal(context.location.hash, "#decision");
-  assert.equal(getEl("decision-leave-confirm").hidden, false);
-  assert.equal(getEl("advanced-leave-confirm").hidden, true);
-  getEl("decision-leave-confirm").children[1].children[1].listeners.click[0]();
-  assert.equal(context.window.AgentNaveDecision.changed(), false);
+  assert.equal(navigated, null);
+  assert.equal(confirmBox().open, true);
+  confirmBox().children[2].children[1].listeners.click[0]();
+  assert.equal(context.window.AgentNaveSeats.changed(), false);
   assert.equal(navigated, "http://127.0.0.1/chat/");
+
+  // A save under way is let through first; when it fails, the page stays open and says so.
+  for (const [saved, target] of [[false, null], [true, "http://127.0.0.1/chat/"]]) {
+    navigated = null;
+    let running = Promise.resolve(saved);
+    context.AN.settings.savingNow = () => running;
+    assert.equal(context.AN.settings.confirmLeave("http://127.0.0.1/chat/"), true);
+    running = null;
+    await new Promise(r => setImmediate(r));
+    assert.equal(navigated, target);
+  }
 });
 
 test("Windows caption maximize button updates title and aria-label when maximized and restored", async () => {

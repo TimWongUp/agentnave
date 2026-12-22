@@ -6,7 +6,7 @@ runtime grouping, visibility and access. Contract tests check the aliases agains
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from functools import cache
 from pathlib import Path
@@ -14,6 +14,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -440,16 +441,41 @@ class MeetingSeatChoice(StrictModel):
         check_choice(self.provider, self.account)
         return self
 
-    def key(self) -> tuple[str, str | None]:
-        return self.provider, self.account
+    def key(self) -> tuple[str, str | None, str | None]:
+        return self.provider, self.account, None
+
+    def options(self, given: Mapping[str, ProviderOption]) -> dict[str, ProviderOption]:
+        """The options this choice runs with: the caller's, or the model the App pinned."""
+        return dict(given)
 
 
-class MeetingSeatConfig(MeetingSeatChoice):
+class PinnedModel(StrictModel):
+    """The model a meeting seat runs instead of following the App's meeting setting."""
+
+    model: str = Field(pattern=r"\S")
+    effort: str | None = Field(default=None, pattern=r"\S", exclude_if=lambda v: v is None)
+
+
+class MeetingSeatPick(MeetingSeatChoice):
+    """One App choice of a meeting seat; without `pinned` it follows the App's meeting setting."""
+
+    pinned: PinnedModel | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    def key(self) -> tuple[str, str | None, str | None]:
+        return self.provider, self.account, self.pinned.model if self.pinned else None
+
+    def options(self, given: Mapping[str, ProviderOption]) -> dict[str, ProviderOption]:
+        pinned = self.pinned.model_dump() if self.pinned else {}
+        return {**given, **pinned}
+
+
+class MeetingSeatConfig(MeetingSeatPick):
     # ADR-0083 (2026-11-12): older files may still hold model/effort; accept and ignore them.
+    # A model picked since is under `pinned`, so an outdated one never takes effect (ADR-0166).
     model: Any = Field(default=None, exclude=True)
     effort: Any = Field(default=None, exclude=True)
-    fallbacks: list[MeetingSeatChoice] = Field(
-        default_factory=list[MeetingSeatChoice], max_length=3, exclude_if=lambda value: not value
+    fallbacks: list[MeetingSeatPick] = Field(
+        default_factory=list[MeetingSeatPick], max_length=3, exclude_if=lambda value: not value
     )
 
     @model_validator(mode="after")
@@ -457,12 +483,12 @@ class MeetingSeatConfig(MeetingSeatChoice):
         choices = [choice.key() for choice in [self, *self.fallbacks]]
         if len(choices) != len(set(choices)):
             raise ValueError(
-                "meeting seat choices must have unique provider and account combinations"
+                "meeting seat choices must have unique provider, account and model combinations"
             )
         return self
 
-    def alone(self) -> MeetingSeatChoice:
-        return MeetingSeatChoice(provider=self.provider, account=self.account)
+    def alone(self) -> MeetingSeatPick:
+        return MeetingSeatPick(provider=self.provider, account=self.account, pinned=self.pinned)
 
 
 class MeetingFileConfig(StrictModel):
@@ -491,7 +517,11 @@ class OrchestrationFile(BaseModel):
     apps: dict[str, OrchestrationPreset] = {}
     effective_apps: dict[str, OrchestrationPreset] | None = None
     host_cli: dict[str, Literal["subagent", "launch", "skip"]] = {}
-    meeting: MeetingFileConfig | None = None
+    # The App writes a meeting with a pinned model under a key of its own, which an older service
+    # still running ignores instead of refusing the whole file (ADR-0166).
+    meeting: MeetingFileConfig | None = Field(
+        default=None, validation_alias=AliasChoices("meeting_pinned", "meeting")
+    )
 
     def mode(self, host: Host) -> OrchestrationPreset | None:
         """The host's orchestration mode; None for a connection that cannot name its row."""
@@ -543,6 +573,7 @@ class FallbackStatus(SeatChoice):
 class MeetingFallbackStatus(MeetingSeatChoice):
     model: str | None = None
     effort: str | None = None
+    pinned: Literal[True] | None = None
     available: bool
     reason: str | None = None
 
@@ -550,6 +581,8 @@ class MeetingFallbackStatus(MeetingSeatChoice):
 class MeetingSeatStatus(MeetingSeatChoice):
     model: str | None = None
     effort: str | None = None
+    # The user picked this model for the seat; without it the model follows the App's meeting setting.
+    pinned: Literal[True] | None = None
     available: Literal[False] | None = None
     reason: str | None = None
     fallback_position: int | None = None

@@ -1780,7 +1780,7 @@ All checks passed!
     if (path.startsWith("/app/voice/models/")) return [{ id: mockVoice.model, name: mockVoice.model }];
     if (path.startsWith("/app/voice/voices/")) return [{ id: "voice-1", name: "默认音色" }];
     if (path === "/app/hosts") return structuredClone(hostView());
-    if (path === "/app/skills") return { skills: [{ name: "agentnave-review", title: "AgentNave 评审门控", description: "代码评审门控：创建或更新 PR、用户要求评审代码或合并到主分支前使用。", content: "---\nname: agentnave-review\n---\n\n# AgentNave 评审门控\n\n（预览）完整写法在 App 中读取内嵌的 SKILL.md。" }] };
+    if (path === "/app/skills") return { skills: [{ name: "agentnave-review", title: "AgentNave 评审", description: "代码评审流程：创建或更新 PR、用户要求评审代码或合并到主分支前使用。", content: "---\nname: agentnave-review\n---\n\n# AgentNave 评审\n\n（预览）完整写法在 App 中读取内嵌的 SKILL.md。" }] };
     if (path === "/app/status" && installedState) return { ...status(), service: installedState };
     return mockFetch(path);
   }
