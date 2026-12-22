@@ -188,7 +188,7 @@ pub(crate) struct Tray {
 
 fn main() {
     temp_dir::sanitize_startup_env();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     update::local::entry();
     uninstall::entry();
     #[cfg(target_os = "macos")]

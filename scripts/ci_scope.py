@@ -149,6 +149,8 @@ PLATFORM_CODE: dict[str, tuple[str, ...]] = {
     # Names the platform markers without branching on them.
     "scripts/ci_scope.py": (),
     "scripts/dispatch_evals.py": ("tests/test_dispatch_evals.py",),
+    # A Windows installer: it refuses to run anywhere else.
+    "scripts/install_windows.py": ("tests/test_install_windows.py",),
     # A macOS installer: its tests skip everywhere else.
     "scripts/local_install.py": ("tests/test_local_install.py",),
     "scripts/local_install_data.py": ("tests/test_local_install.py",),
@@ -161,6 +163,7 @@ PLATFORM_MARK = re.compile(r"sys\.platform|os\.name|platform\.system|win32|msvcr
 # Scripts with their own tests; other scripts run the whole Linux suite.
 SCRIPT_TESTS = {
     "scripts/review_checks.py": ("tests/test_review_checks.py",),
+    "scripts/install_windows.py": ("tests/test_install_windows.py",),
     "scripts/local_install.py": ("tests/test_local_install.py",),
     "scripts/local_install_data.py": ("tests/test_local_install.py",),
     "scripts/dispatch_evals.py": ("tests/test_dispatch_evals.py",),

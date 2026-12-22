@@ -1,4 +1,5 @@
-//! The macOS installer uses the tray's embedded wheel and service layout without starting the UI.
+//! The local installers (macOS and Windows) use the tray's embedded wheel and service layout
+//! without starting the UI.
 use super::*;
 
 pub(crate) fn entry() {
@@ -42,7 +43,11 @@ fn local_service(app_data: &Path, activate: bool) -> Result<(), String> {
         INSTALL_VERSION,
     );
     let env = dirs.tools.join("agentnave");
-    let bin = dirs.bin.join("agentnave-mcp");
+    let bin = dirs.bin.join(if cfg!(windows) {
+        "agentnave-mcp.exe"
+    } else {
+        "agentnave-mcp"
+    });
     let ready = || {
         installed_version(&env).as_deref() == Some(INSTALL_VERSION)
             && crate::detect::executable(&bin)
