@@ -242,9 +242,9 @@ pub(crate) fn notify_unread(app: &AppHandle, count: usize) {
     }
     let english = options.english;
     let body = match (english, count) {
-        (true, 1) => "1 result waiting for boss".to_owned(),
-        (true, n) => format!("{n} results waiting for boss"),
-        (false, n) => format!("{n} 项结果待 boss 收取"),
+        (true, 1) => "1 result waiting for the supervisor".to_owned(),
+        (true, n) => format!("{n} results waiting for the supervisor"),
+        (false, n) => format!("{n} 项结果待主管收取"),
     };
     let notice = Notice {
         title: "AgentNave".into(),

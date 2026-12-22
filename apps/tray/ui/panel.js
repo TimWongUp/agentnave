@@ -247,8 +247,8 @@ function updateBlock(rec, m) {
   setClass(rec.el, `blk ${colorClass(m.color)}${n ? " run" : ""}`);
   tile(rec, m, !n && !urgent(m.status) && dozing({ last_active: m.updated }) ? "sleep" : "idle");
   setAttr(rec.boss, "href", href(`/chat/${m.group}`));
-  setAttr(rec.boss, "title", `${L(`${m.label} 里的 boss`, `boss in ${m.label}`)}${m.project ? ` · ${m.project}` : ""}`);
-  setAttr(rec.boss, "aria-label", L(`${name}，boss 在 ${m.label}，${total} 个工位，${rooms.length} 间会议室，打开办公室`, `${name}, boss in ${m.label}, ${total} desks, ${rooms.length} meeting rooms, open office`));
+  setAttr(rec.boss, "title", `${L(`${m.label} 里的主管`, `Supervisor in ${m.label}`)}${m.project ? ` · ${m.project}` : ""}`);
+  setAttr(rec.boss, "aria-label", L(`${name}，主管在 ${m.label}，${total} 个工位，${rooms.length} 间会议室，打开办公室`, `${name}, supervisor in ${m.label}, ${total} desks, ${rooms.length} meeting rooms, open office`));
   setText(rec.project, name);
   const [bsTone, bsText] = n ? ["run", L(`${n} 个在工作`, `${n} working`)] : urgent(m.status) ? ["run", L("会议进行中", "In meeting")] : ["", L("空闲", "Idle")];
   setClass(rec.bs, `bs${bsTone ? ` ${bsTone}` : ""}`);
@@ -351,8 +351,8 @@ function showBody(kind, retry) {
   state.calm = kind;
   const copy = {
     loading: [L("正在读取…", "Loading…"), "", null],
-    no_data: [L("还没有办公室", "No offices yet"), L("在 boss 里派出任务或开始会议后，它的工位和会议室会自动出现在这里。", "Once you dispatch a task or start a meeting in boss, its desks and meeting rooms will appear here."), [L("打开 AgentNave", "Open AgentNave"), "/chat/"]],
-    quiet: [L("没有办公室记录", "No office history"), L("历史已清理。在 boss 里派出任务或开始会议后，办公室会出现在这里。", "History was cleared. Dispatch a task or start a meeting in boss to see offices here."), [L("打开 AgentNave", "Open AgentNave"), "/chat/"]],
+    no_data: [L("还没有办公室", "No offices yet"), L("在主管对话里派出任务或开始会议后，它的工位和会议室会自动出现在这里。", "Once you dispatch a task or start a meeting in a supervisor chat, its desks and meeting rooms will appear here."), [L("打开 AgentNave", "Open AgentNave"), "/chat/"]],
+    quiet: [L("没有办公室记录", "No office history"), L("历史已清理。在主管对话里派出任务或开始会议后，办公室会出现在这里。", "History was cleared. Dispatch a task or start a meeting in a supervisor chat to see offices here."), [L("打开 AgentNave", "Open AgentNave"), "/chat/"]],
     error: [L("无法读取办公室数据", "Failed to load office data"), L("数据目录可能还不存在，或本机服务没有响应。", "The data folder may not exist yet, or the local service is not responding."), [L("重试", "Retry"), null]],
   }[kind];
   const action = copy[2] && (copy[2][1] ? h("a.calm-link", { href: href(copy[2][1]) }, copy[2][0]) : h("button.calm-link", { type: "button" }, copy[2][0]));
@@ -440,7 +440,7 @@ function render(data) {
       let rec = state.blocks.get(id);
       if (!rec) {
         state.blocks.set(id, (rec = createBlock(m)));
-        if (state.ready && busy(m)) spoken.push(L(`${chatName(m)} 的 boss 开始工作`, `boss in ${chatName(m)} started working`));
+        if (state.ready && busy(m)) spoken.push(L(`${chatName(m)} 的主管开始工作`, `Supervisor in ${chatName(m)} started working`));
       }
       updateBlock(rec, m);
       full.push(rec.el);

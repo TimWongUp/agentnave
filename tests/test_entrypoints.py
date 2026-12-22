@@ -1757,7 +1757,7 @@ async def test_stdio_enforces_host_exclusions_before_launch(
         description = str(tools[0].input_schema)
         assert client.instructions is not None
         assert "manager_session_id" in client.instructions
-        assert "Boss chat ID: this chat's" in description
+        assert "Supervisor chat ID: this chat's" in description
         described = await client.call_tool("list_members", {"provider": "codex"})
         details = _payload(_payload(described.structured_content)["provider_details"])
         assert details["permitted"] is False
@@ -7453,7 +7453,7 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         assert item0["seat"] == "explorer-easy" and item0["role"] == "探索"
         assert item0["difficulty"] == "easy"
         assert item0["brief_suffix"] == f"{t3_recommend.T3_CHILD_ZH} {t3_recommend.READ_ONLY_ZH}"
-        assert item0["brief_suffix"].startswith(TASK_SEPARATOR + "T3 执行者")
+        assert item0["brief_suffix"].startswith(TASK_SEPARATOR + "T3 员工")
         assert (
             "不提交、不推送" in item0["brief_suffix"] and "缓存和临时文件" in item0["brief_suffix"]
         )

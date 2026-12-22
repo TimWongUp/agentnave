@@ -343,7 +343,7 @@ function updateItem(rec, g, flat = false) {
   setAttr(
     rec.el,
     "aria-label",
-    L(`${name}，${handoverWord(g)}boss 在 ${g.label}，${word}${ran && `，${ran}`}`, `${name}, ${handoverWord(g)}boss in ${g.label}, ${word}${ran && `, ${ran}`}`),
+    L(`${name}，${handoverWord(g)}主管在 ${g.label}，${word}${ran && `，${ran}`}`, `${name}, ${handoverWord(g)}supervisor in ${g.label}, ${word}${ran && `, ${ran}`}`),
   );
   const place = itemPlace(g);
   setAttr(rec.el, "title", `${name} · ${place}`);
@@ -366,7 +366,7 @@ function updateItem(rec, g, flat = false) {
     const project = projectTitleOf(g);
     const parts = [];
     if (g.status === "review") parts.push(GROUP.review[0]);
-    if (g.handover === "changed") parts.push(L("boss 已更换", "boss changed"));
+    if (g.handover === "changed") parts.push(L("主管已更换", "Supervisor changed"));
     if (handover) parts.push(g.label);
     if (project) parts.push(project);
     const metaText = parts.filter(Boolean).join(" · ");
@@ -394,7 +394,7 @@ function isolatedCount(n) {
 }
 // An agent taken over by another boss (ADR-0033).
 function handoverWord(g) {
-  return g.handover === "changed" ? L("boss 已更换 · ", "boss changed · ") : "";
+  return g.handover === "changed" ? L("主管已更换 · ", "Supervisor changed · ") : "";
 }
 function sidebarPrefs() {
   return typeof ChatSidebar !== "undefined" ? ChatSidebar.prefs() : (ChatGroups.defaultPrefs || { view: "project" });

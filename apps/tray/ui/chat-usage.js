@@ -45,7 +45,7 @@ window.ChatUsage = (() => {
     const meaning = L("花费 · token · 缓存命中率", "cost · tokens · cache hit rate");
     if (num(workers.calls) > 0) {
       const boss = item.boss || {};
-      root.title = `${meaning}\nBoss ${costText(boss)} · ${compact(boss.total_tokens)} · ${L("员工", "Employees")} ${costText(workers)} · ${compact(workers.total_tokens)}`;
+      root.title = `${meaning}\n${L("主管", "Supervisor")} ${costText(boss)} · ${compact(boss.total_tokens)} · ${L("员工", "Workers")} ${costText(workers)} · ${compact(workers.total_tokens)}`;
     } else {
       root.title = meaning;
     }

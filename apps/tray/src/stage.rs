@@ -51,7 +51,7 @@ fn label(host: Option<&str>) -> &'static str {
         Some("opencode") => "OpenCode",
         Some("gemini") => "Gemini CLI",
         Some("hermes") => "Hermes",
-        _ => "未知 boss",
+        _ => "未知主管",
     }
 }
 

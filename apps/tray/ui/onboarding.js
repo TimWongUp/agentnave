@@ -254,9 +254,9 @@
     custom: L("自定义", "Custom"),
   })[mode];
   const modeNote = (mode) => ({
-    split: L("主助手会主动把任务派给其他应用，用到它们的额度", "The main assistant delegates tasks to other apps on its own, using their quota"),
-    meetings: L("主助手只拉其他应用一起讨论，不私下派活", "The main assistant only holds discussions with other apps, with no private delegation"),
-    off: L("主助手按自己的习惯做事", "The main assistant works on its own"),
+    split: L("主管会主动把任务派给其他应用，用到它们的额度", "The supervisor delegates tasks to other apps on its own, using their quota"),
+    meetings: L("主管只拉其他应用一起讨论，不私下派活", "The supervisor only holds discussions with other apps, with no private delegation"),
+    off: L("主管按自己的习惯做事", "The supervisor works on its own"),
   })[mode];
 
   // Saved through the orchestration route, which also writes the bosses' rules, and only when some
@@ -318,7 +318,7 @@
           ? L("先接入一个应用才能设置。", "Connect an app first.")
           : steps[0].connectedApps === 1
             ? L("当前只有一个应用，再加一个应用就能分工协作。", "You only have one app so far — add another app anytime to split work.")
-            : L("所选方式会写进主助手的全局规则文件。", "Your choice is written into the main assistants’ global rules files.")),
+            : L("所选方式会写进主管的全局规则文件。", "Your choice is written into the supervisors’ global rules files.")),
       ],
       primary: {
         label: L("完成", "Finish"),

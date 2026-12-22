@@ -4,5 +4,5 @@
 
 - **指定组员**：`seat` 取 `list_members` 的工位或评审槽位，`role` 是展示标签（≤ 40 字符，无控制字符或换行）。传 `bot` 时固定专业员工身份（不可与 `seat`、`session_id`、`conversation_id`、`provider`、`account`、`provider_options` 同传），细则见[专业员工](bots.md)。点名 `provider`、`provider_options` 或具名 `account` 见[点名与冷却](models.md)。
 - **续接与归档**：单项用原生 `session_id` 续接，同工作区旧线程继承目录与组员；重传本轮 `access`，未知会话补传 `provider` 和 `cwd`。`conversation_id` 将新线程归入本工作区已有任务会话。
-- **转发、隔离与事实板**：`forward` 传已完成消息引用（来源见[会话与审核](studio.md)），`forward_mode` 取 `auto`/`inline`/`attach`；`isolation` 建受管 worktree（续接时省略，并发写自动隔离），验收与释放见[多任务编排](workflows.md)；`board_keys`、`authorized_refs` 与 `enable_worker_channel` 见[蜂群与协作](collab.md)。
-- **任务级蜂群与专业员工**：普通任务省略 `swarm_role`；显式 `swarm_role="sub_boss"` 启用非 T3 三层蜂群，见[蜂群与协作](collab.md)。点名专业员工直接用 `start_bot`，细则见[专业员工](bots.md)。
+- **转发、隔离与事实板**：`forward` 传已完成消息引用（来源见[会话与审核](studio.md)），`forward_mode` 取 `auto`/`inline`/`attach`；`isolation` 建受管 worktree（续接时省略，并发写自动隔离），验收与释放见[多任务编排](workflows.md)；`board_keys`、`authorized_refs` 与 `enable_worker_channel` 见[舰队分工与协作](collab.md)。
+- **任务级舰队模式与专业员工**：普通任务省略 `swarm_role`；显式 `swarm_role="sub_boss"` 启用非 T3 舰队模式，见[舰队分工与协作](collab.md)。点名专业员工直接用 `start_bot`，细则见[专业员工](bots.md)。

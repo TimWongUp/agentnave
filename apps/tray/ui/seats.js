@@ -496,7 +496,7 @@
 
   // Where the dispatch goes, said for the platform in use: the tip of the platform's row.
   function sentTip(meta) {
-    const kept = L("决策模型不接触 CLI，也不改任务内容；任务跑完后，主助手照常自己去收结果。", "The decision model never touches a CLI or changes the task; when the work is done, the main assistant collects the result as usual.");
+    const kept = L("决策模型不接触 CLI，也不改任务内容；任务跑完后，主管照常自己去收结果。", "The decision model never touches a CLI or changes the task; when the work is done, the supervisor collects the result as usual.");
     const what = L("派发任务时，派发内容（过长时只取开头和结尾）、本次权限和候选方向的名称与职责会", "When a task is dispatched, its prompt (only the beginning and end when long), the requested access, and each role's name and responsibilities are ");
     const where = {
       gemini: [
@@ -682,7 +682,7 @@
 
   function pickerRow() {
     const label = L("谁来挑工位", "Who picks seats");
-    const choices = [["boss", L("主助手", "Main assistant")], ["decision", L("决策模型", "Decision model")]];
+    const choices = [["boss", L("主管", "Supervisor")], ["decision", L("决策模型", "Decision model")]];
     const control = el("div", { className: "segment-control", role: "radiogroup", "aria-label": label, id: "seats-picker" },
       ...choices.map(([value, text]) => el("button", {
         type: "button", className: `segment-btn${picker() === value ? " active" : ""}`, role: "radio", dataset: { focusKey: `seats/picker/${value}`, picker: value },

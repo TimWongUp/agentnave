@@ -97,7 +97,7 @@ function speakerName(m) {
   const s = m.speaker || {};
   if (s.role === "system") return s.label || L("系统", "System");
   if (isUser(m)) return L("用户", "User");
-  if (isBoss(m)) return "boss";
+  if (isBoss(m)) return L("主管", "Supervisor");
   if (isDelegator(m)) return s.label;
   // A message signs with the name it was said under, not what its desk goes by now.
   return AN.deskName(s);
@@ -188,8 +188,8 @@ function verbOf(m, ctx) {
     return [m.round > 0 ? L("议题", "Topic") : L("发言", "Note"), to, where];
   }
   // Kept from the other seats in review: a reply only boss sees, never deleted.
-  if (m.kept_private) return ["", [], "", L("未公开 · 仅 boss 可见", "Unpublished · boss only")];
-  if (m.status === "review") return ["", [], "", L("待 boss 审核", "Awaiting boss review")];
+  if (m.kept_private) return ["", [], "", L("未公开 · 仅主管可见", "Unpublished · supervisor only")];
+  if (m.status === "review") return ["", [], "", L("待主管审核", "Awaiting supervisor review")];
   // A parallel round shows the answers to the other seats once every seat has answered.
   if (t?.kind === "room" && m.visibility !== "public") return ["", [], "", L("本轮结束后公开", "Visible after round")];
   return ["", []];
@@ -202,7 +202,7 @@ function metaOf(m, ctx) {
   if (Array.isArray(m.answering) && m.answering.length)
     return L(`${m.answering.length} 位回答`, `${m.answering.length} answering`);
   if (m.status === "review" && !m.kept_private)
-    return L("boss 公开后，会议室里的其他人才看得到", "Visible to others in the room once boss publishes it");
+    return L("主管公开后，会议室里的其他人才看得到", "Visible to others in the room once the supervisor publishes it");
   return "";
 }
 // Native prompt fields are subagent data: format their words without interpreting markup.
@@ -218,14 +218,14 @@ function approvalText(m) {
   else if (a.actor === "boss") {
     if (question) {
       const answers = Object.entries(a.answers || {}).map(([q, answer]) => `${q} → ${answer}`).join(L("；", "; "));
-      text = L("boss 回答了提问", "boss answered the question") + (answers ? L(`：${answers}`, `: ${answers}`) : "");
-    } else if (a.decision === "allow") text = L(`boss 允许了 ${tool}`, `boss allowed ${tool}`);
-    else text = L(`boss 拒绝了 ${tool}`, `boss denied ${tool}`) + (a.message ? L(`：${a.message}`, `: ${a.message}`) : "");
+      text = L("主管回答了提问", "Supervisor answered the question") + (answers ? L(`：${answers}`, `: ${answers}`) : "");
+    } else if (a.decision === "allow") text = L(`主管允许了 ${tool}`, `Supervisor allowed ${tool}`);
+    else text = L(`主管拒绝了 ${tool}`, `Supervisor denied ${tool}`) + (a.message ? L(`：${a.message}`, `: ${a.message}`) : "");
   } else if (p.status === "closed")
     text = question ? L("提问已结束，未回答", "Question closed without an answer")
       : L(`${tool} 的请求已结束，未回答`, `${tool} request closed without an answer`);
-  else text = question ? L("等 boss 回答提问", "Waiting for boss to answer the question")
-    : L(`等 boss 决定：${tool}`, `Waiting for boss to decide: ${tool}`);
+  else text = question ? L("等主管回答提问", "Waiting for the supervisor to answer the question")
+    : L(`等主管决定：${tool}`, `Waiting for the supervisor to decide: ${tool}`);
   if (p.status === "closed" && a.actor) text += L("（答复未送达）", " (answer not delivered)");
   return text;
 }
@@ -234,10 +234,10 @@ function planText(p, a) {
   let text;
   if (a.actor === "service_cancel") text = L("取消时自动退回了计划", "Automatically sent the plan back on cancellation");
   else if (a.actor === "boss")
-    text = a.decision === "allow" ? L("boss 批准了计划", "boss approved the plan")
-      : L("boss 退回了计划", "boss sent the plan back") + (a.message ? L(`：${a.message}`, `: ${a.message}`) : "");
+    text = a.decision === "allow" ? L("主管批准了计划", "Supervisor approved the plan")
+      : L("主管退回了计划", "Supervisor sent the plan back") + (a.message ? L(`：${a.message}`, `: ${a.message}`) : "");
   else if (p.status === "closed") text = L("计划确认已结束，未回答", "Plan approval closed without an answer");
-  else text = L("等 boss 批准计划", "Waiting for boss to approve the plan");
+  else text = L("等主管批准计划", "Waiting for the supervisor to approve the plan");
   if (p.status === "closed" && a.actor) text += L("（答复未送达）", " (answer not delivered)");
   return text;
 }
@@ -264,19 +264,19 @@ function eventText(m, ctx) {
     m.kind === "handover"
       ? m.text
       : m.kind === "instruction"
-      ? `boss @${to}`
+      ? `${L("主管", "Supervisor")} @${to}`
       : m.kind === "forward"
-        ? L(`boss 转发了一条消息${room ? `到「${room.title}」` : ""}`, `boss forwarded a message${room ? ` to "${room.title}"` : ""}`)
+        ? L(`主管转发了一条消息${room ? `到「${room.title}」` : ""}`, `Supervisor forwarded a message${room ? ` to "${room.title}"` : ""}`)
         : isDelegator(m)
           ? L(`${who} 派活`, `${who} dispatched a task`)
         : isBoss(m)
           ? room
-            ? L(`boss 在「${room.title}」提出议题`, `boss raised a topic in "${room.title}"`)
-            : L(`boss 给 ${to || "工位"} 布置了任务`, `boss assigned a task to ${to || "desk"}`)
+            ? L(`主管在「${room.title}」提出议题`, `Supervisor raised a topic in "${room.title}"`)
+            : L(`主管给 ${to || "工位"} 布置了任务`, `Supervisor assigned a task to ${to || "desk"}`)
           : m.kind === "notice"
             ? `${who} ${m.text}`
             : m.status === "review"
-              ? L(`${who} 提交了回答，等 boss 审核`, `${who} submitted a reply, awaiting boss review`)
+              ? L(`${who} 提交了回答，等主管审核`, `${who} submitted a reply, awaiting supervisor review`)
               : room
                 ? L(`${who} 在「${room.title}」回复了议题`, `${who} replied in "${room.title}"`)
                 : L(`${who} 回复了任务`, `${who} replied to the task`);

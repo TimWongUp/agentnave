@@ -119,7 +119,7 @@ window.SeatPickLogic = (() => {
   // The caption while the decision model is still scoring.
   function runningCaption(record, L, cli) {
     const access = record.access === "read" ? L("只读", "read-only") : L("可写", "write");
-    const who = record.host ? cli(record.host) : L("boss", "A boss");
+    const who = record.host ? cli(record.host) : L("主管", "A supervisor");
     const count = (record.seats || []).length;
     const by = deciderName(record.decider) || L("决策模型", "the decision model");
     return L(`${who} 要派一个${access}任务，${by} 正在给 ${count} 个工位打分…`, `${who} wants a seat for a ${access} task; ${by} is scoring ${count} seats…`);

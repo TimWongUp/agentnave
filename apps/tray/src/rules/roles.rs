@@ -256,11 +256,11 @@ fn migrate_current_generation(mut text: String) -> String {
         .expect("dispatch model instruction");
     let wait_verify = shared_checks
         .lines()
-        .find(|line| line.starts_with("- boss 核对子任务"))
+        .find(|line| line.starts_with("- 主管核对子任务"))
         .expect("shared verify instruction");
     let brief_line = format!("- {}", shared_line(BRIEF_LINE_START));
     let shared_entry = section_line("shared", "- 派活前");
-    let shared_intro = section_line("shared", "- 仅供直接");
+    let shared_intro = section_line("shared", "- 仅供主管");
     let intro_line = format!("{shared_entry}\n{shared_intro}");
     let t3_pick = |name| {
         format!(
@@ -413,7 +413,7 @@ pub(super) fn migrate_legacy(text: &str) -> String {
         .expect("split dispatch instruction");
     let wait_verify = shared_checks
         .lines()
-        .find(|line| line.starts_with("- boss 核对子任务"))
+        .find(|line| line.starts_with("- 主管核对子任务"))
         .expect("shared verify instruction");
     let meetings_wait = super::catalog::section("meetings_only_tail").trim();
     let text = text
@@ -458,7 +458,7 @@ pub(super) fn migrate_legacy(text: &str) -> String {
         )
         .replace(
             "同一组文件同一时间只有一个 Worker 在写",
-            "同一组文件同一时间只有一个执行者在写",
+            "同一组文件同一时间只有一个员工在写",
         )
         .replace(
             "各用独立 worktree，做不到就串行；",
@@ -476,6 +476,29 @@ pub(super) fn migrate_legacy(text: &str) -> String {
     let review = section_line("shared_checks", "- 用户或规则要求时");
     let shared_entry = section_line("shared", "- 派活前");
     let t3_entry = super::catalog::section("t3_entry").trim_start();
+    // Only complete generated lines participate in picker swaps and T3 suffix detection.
+    let pre_fleet = [
+        (
+            "- 决策模型一次匹配工位与专业员工：单项 `seat` 用 `auto` 时传 `access`，命中直派；点名员工走 `start_bot`（不增权、缺失或重名报）。点名与指定范围优先；失败或阻塞不回落，选错或无匹配再改选、自做或报，不静默换模型或顶替生图。",
+            section_line("dispatch_decision", "- 决策模型一次匹配"),
+        ),
+        (
+            "- 本机不带任务先取 T3 工位与员工简介，按类型难度填 `seat`（员工传 `bot`），评审用槽位，同 CLI 也按工位派发。",
+            super::catalog::section("t3_pick_boss").trim_start(),
+        ),
+        (
+            "- 本机 `recommend_seat` 只选不启，逐项互斥：`target` 传 `delegate_task`，`start_bot` 调 `start_bot`，阻塞即停报；点名与远端按目标机列表，远端不带本机员工与记忆。",
+            t3_entry,
+        ),
+        (
+            "- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停。其他原因不可用时不换；点名员工不增权、冲突报（远端与换候选细则见 `agentnave-manager`）。",
+            section_line("t3_tail", "- 用户点名 CLI"),
+        ),
+        (
+            "- 开会仍用 AgentNave，员工同走它。不主动调 `t3_worktree_handoff`。",
+            section_line("t3_tail", "- 开会仍用 AgentNave"),
+        ),
+    ];
     let entry_lines = [shared_entry, t3_entry];
     let mut seen = [false; 2];
     let mut retired = Vec::new();
@@ -510,6 +533,8 @@ pub(super) fn migrate_legacy(text: &str) -> String {
             let (body, rewritten) =
                 if body == LEGACY_T3_ENTRY_PREV || body == LEGACY_T3_ENTRY_TARGET_ONLY {
                     (t3_entry, Some(format!("{t3_entry}{ending}")))
+                } else if let Some(&(_, current)) = pre_fleet.iter().find(|(old, _)| *old == body) {
+                    (current, Some(format!("{current}{ending}")))
                 } else if body == LEGACY_SHARED_ENTRY_PRE_ROUTER {
                     (shared_entry, Some(format!("{shared_entry}{ending}")))
                 } else {
@@ -634,7 +659,7 @@ fn custom_migration_keeps_dispatch_and_cleans_generated_first_lines() {
     assert_ne!(old_checks, checks);
     assert_eq!(apply(&document, old_checks), checks);
     assert!(!specialist_and_wait.contains("wait(wait_seconds=0)"));
-    assert!(specialist_and_wait.contains("boss 核对子任务的结论与产物后统一验收"));
+    assert!(specialist_and_wait.contains("主管核对子任务的结论与产物后统一验收"));
     let migrated_auth = apply(
         &document,
         format!("{LEGACY_AUTH_LOAD}\n用户自定义：保留这行。"),

@@ -202,7 +202,7 @@ impl Group {
             let body = if status == "succeeded" {
                 text(task, "output").to_owned()
             } else if status == "review" {
-                "待审核，请在 boss 中决定".into()
+                "待审核，请在主管对话中决定".into()
             } else {
                 failure(status).into()
             };

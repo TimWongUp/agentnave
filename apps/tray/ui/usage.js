@@ -691,7 +691,7 @@
   function splitBar(bossVal, workerVal, nativeVal, showAgents, showNative) {
     const b = showAgents ? num(bossVal) : 0, w = showAgents ? num(workerVal) : 0, n = showNative ? num(nativeVal) : 0, sum = b + w + n;
     const parts = [], tips = [];
-    if (showAgents) { parts.push(flex(h("i.boss"), b), flex(h("i.worker"), w)); tips.push(`Boss ${pct(sum ? b / sum : 0)}`, `${L("员工", "Employees")} ${pct(sum ? w / sum : 0)}`); }
+    if (showAgents) { parts.push(flex(h("i.boss"), b), flex(h("i.worker"), w)); tips.push(`${L("主管", "Supervisor")} ${pct(sum ? b / sum : 0)}`, `${L("员工", "Workers")} ${pct(sum ? w / sum : 0)}`); }
     if (showNative) { parts.push(flex(h("i.native"), n)); tips.push(`${L("原生", "Native")} ${pct(sum ? n / sum : 0)}`); }
     return h("div.u-bw-bar", { title: tips.join(" · ") }, ...parts);
   }
@@ -706,7 +706,7 @@
   function projectDetail(project, showAgents, showNative) {
     const cls = showAgents && showNative ? "" : showAgents ? ".cols-6" : ".cols-5";
     const head = h(`div.u-prow.head${cls}`, {}, span("", ""), span("", ""), span("num", L("折算花费", "Cost")), span("num", isNet() ? L("净 Token", "Net") : "Token"),
-      showAgents ? span("num extra", "Boss") : null, showAgents ? span("num extra", L("员工", "Employees")) : null, showNative ? span("num extra", L("原生", "Native")) : null);
+      showAgents ? span("num extra", L("主管", "Supervisor")) : null, showAgents ? span("num extra", L("员工", "Workers")) : null, showNative ? span("num extra", L("原生", "Native")) : null);
     const rows = [...(project.by_provider || [])].sort((a, b) => num(b.cost_usd) - num(a.cost_usd) || num(b.total_tokens) - num(a.total_tokens)).map(p =>
       h(`div.u-prow${cls}`, {}, h("span.u-rname", {}, tile(p.provider), h("em", {}, providerName(p.provider))),
         splitBar(p.boss_tokens, p.worker_tokens, p.native_tokens, showAgents, showNative),
@@ -728,8 +728,8 @@
       const btn = h("button.u-pbtn", { type: "button", "aria-expanded": String(open) },
         h("div.u-ptitle", {}, chevronSvg(), h("b", {}, projectName(project)), project.key !== "other" && project.path ? h("span.u-path", { title: project.path }, project.path) : null, shareStr ? span("u-pshare", shareStr) : null),
         h(`div.u-groups${showAgents && showNative ? "" : showAgents ? ".cols-3" : ".cols-2"}`, {},
-          projectGroup(L("合计", "Total"), total), showAgents ? projectGroup("Boss", boss, "boss") : null,
-          showAgents ? projectGroup(L("员工", "Employees"), workers, "worker") : null, showNative ? projectGroup(L("原生", "Native"), nat, "native") : null),
+          projectGroup(L("合计", "Total"), total), showAgents ? projectGroup(L("主管", "Supervisor"), boss, "boss") : null,
+          showAgents ? projectGroup(L("员工", "Workers"), workers, "worker") : null, showNative ? projectGroup(L("原生", "Native"), nat, "native") : null),
         splitBar(boss.total_tokens, workers.total_tokens, nat.total_tokens, showAgents, showNative));
       const detail = projectDetail(project, showAgents, showNative);
       detail.hidden = !open;

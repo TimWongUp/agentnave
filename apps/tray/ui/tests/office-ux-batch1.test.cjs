@@ -193,7 +193,7 @@ test("the usage line names the cache figure and always explains itself", async (
   context.window.ChatUsage.show("g2");
   await tick();
   assert.match(root.textContent, /74% hit/);
-  assert.match(root.title, /cost · tokens · cache hit rate\nBoss /);
+  assert.match(root.title, /cost · tokens · cache hit rate\nSupervisor /);
 });
 
 test("a manual isolated cleanup reports how many directories this run removed", async () => {

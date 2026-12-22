@@ -85,7 +85,7 @@ fn plain(line: &str) -> String {
 
 pub(super) fn line(status: &str, output: &str, error: &str) -> String {
     if status == "review" {
-        return "待审核：请在 boss 中决定".into();
+        return "待审核：请在主管对话中决定".into();
     }
     let lines = || output.lines().map(plain).filter(|s| !s.is_empty());
     match status {

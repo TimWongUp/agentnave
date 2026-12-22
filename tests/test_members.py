@@ -150,7 +150,7 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     assert "不带任务先取 T3 工位" in rules["sections"]["t3_pick_boss"]
     entry = rules["sections"]["t3_entry"]
     assert "`recommend_seat`" in entry and "`delegate_task`" in entry
-    assert "`start_bot`" in entry and "只选不启" in entry and "远端不带本机员工与记忆" in entry
+    assert "`start_bot`" in entry and "只选不启" in entry and "远端不带本机专业员工与记忆" in entry
     assert "orchestrator_capabilities" not in entry
     for steps in [*rules["t3_order"].values(), only["dispatch"]]:
         assert steps[1] == "t3_entry"
@@ -163,14 +163,17 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     assert "Codex" in rules["sections"]["codex_entry_insert"]
     assert "不跳过选位或自行完成" in rules["sections"]["t3_tail"]
     assert "其他原因不可用时不换" in rules["sections"]["t3_tail"]
-    assert "点名员工不增权" in rules["sections"]["t3_tail"]
+    assert "点名专业员工不增权" in rules["sections"]["t3_tail"]
     assert "t3_worktree_handoff" in rules["sections"]["t3_tail"]
     assert (
         "本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停"
         in rules["sections"]["t3_tail"]
     )
     assert "agentnave-manager" in rules["sections"]["shared"]
-    assert "专业员工" in rules["sections"]["shared"] and "叶子" in rules["sections"]["shared"]
+    assert (
+        "专业员工" in rules["sections"]["shared"]
+        and "不再派发或开会" in rules["sections"]["shared"]
+    )
     assert all(not step.startswith("t3_") for steps in rules["order"].values() for step in steps)
     assert set(rules["meeting_defaults"]["provider_names"]) == set(get_args(ProviderName.__value__))
 

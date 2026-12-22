@@ -10,11 +10,13 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 include!(concat!(env!("OUT_DIR"), "/manager_skill.rs"));
-/// One embedded Skill tree: the always-installed manager or the optional review gate.
+/// One embedded Skill tree.
 pub(super) type Files = &'static [(&'static str, &'static [u8])];
 pub(super) const MANAGER: Files = FILES;
 pub(super) const MEETING: Files = MEETING_FILES;
-/// Installed with the manager, beside it: nobody switches these on before they are needed.
+/// User-invoked shortcut, installed only alongside the manager.
+pub(super) const FLEET: (&str, Files) = ("agentnave-fleet", FLEET_FILES);
+/// Installed alongside either main Skill.
 pub(super) const REQUIRED: &[(&str, Files)] = &[("agentnave-handover", HANDOVER_FILES)];
 /// Installed beside the manager while the decision model is ready, removed once it is not.
 pub(super) const SCORE: (&str, Files) = ("agentnave-score", SCORE_FILES);

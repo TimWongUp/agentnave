@@ -142,7 +142,7 @@
             const body = Object.keys(secret_values).length ? { id: prop.id, secret_values } : { id: prop.id };
             await AN.post("/app/bots/library/proposals/confirm", body);
             await hooks.reload();
-            hooks.say(L("已应用主助手提议", "Proposal applied"));
+            hooks.say(L("已应用主管提议", "Proposal applied"));
           }),
           { disabled: hooks.isMigrationBlocked() },
           ".primary.bot-proposal-confirm",

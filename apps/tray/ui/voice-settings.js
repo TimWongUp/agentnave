@@ -467,7 +467,7 @@
         value => save({ personas: { ...config.personas, [family]: value } }), true));
   }
   function familySettings() {
-    const rows = [h("div.s-row", {}, h("span.s-label", {}, "boss"), persona("boss", "boss "))];
+    const rows = [h("div.s-row", {}, h("span.s-label", {}, L("主管", "Supervisor")), persona("boss", L("主管", "Supervisor ")))];
     [...Object.entries(Avatars.families), ["default", [L("新同事", "Newcomer")]]].forEach(([family, [label]], index) => {
       const button = h("button.voice-preview", { type: "button", disabled: busy || !config.enabled || !voices.length, "aria-label": L(`试听${label}音色`, `Preview ${label} voice`) }, L("试听", "Preview"));
       button.addEventListener("click", () => preview(family, button));
@@ -503,8 +503,8 @@
       ])),
       row(scopeLabel, segments(scopeLabel, "read_scope", [
         ["all", L("全部", "All")],
-        ["members", L("只读员工的回答", "Employee replies only")],
-        ["boss", L("只读 boss 的发言", "Boss messages only")],
+        ["members", L("只读员工的回答", "Worker replies only")],
+        ["boss", L("只读主管的发言", "Supervisor messages only")],
         ["meetings", L("只读会议", "Meetings only")],
       ])),
       row(codeLabel, segments(codeLabel, "code", [

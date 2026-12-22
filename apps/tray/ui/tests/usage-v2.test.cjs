@@ -692,13 +692,13 @@ test("single-day drilldown, granularity switch, projects native group, and bilin
   // Projects view renders Boss, Employees, and Native
   app.clickSeg("u-view", "view", "projects");
   assert.match(text(app.body), /agentnave/);
-  assert.match(text(app.body), /Boss/);
+  assert.match(text(app.body), /主管/);
   assert.match(text(app.body), /员工/);
   assert.match(text(app.body), /原生/);
 
   // Language switch updates to English
   app.setLangMsg("en");
-  assert.match(text(app.body), /Employees/);
+  assert.match(text(app.body), /Workers/);
   assert.match(text(app.body), /Native/);
 });
 

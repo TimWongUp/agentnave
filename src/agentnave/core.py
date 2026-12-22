@@ -920,7 +920,7 @@ SUB_BOSS_INSTRUCTIONS = (
     "authorization needs via ask. No main MCP, native subagents, meetings or handover."
 )
 SUB_BOSS_INSTRUCTIONS_ZH = (
-    "按主 Boss 简报的编排设置、范围和权限负责整组交付。按设置自行实现或仅经本轮受控通道派发，派出后结束本轮等待唤醒。"
+    "按主管简报的编排设置、范围和权限负责整组交付。按设置自行实现或仅经本轮受控通道派发，派出后结束本轮等待唤醒。"
     "按要求另派只读评审槽位新会话独立评审，返工、复核、验收，交付产物和评审记录。重大分歧、阻塞或需授权时用 ask 上报。"
     "禁用主 MCP 和宿主原生子代理，不开会、不交接。"
 )
@@ -1085,15 +1085,15 @@ class InvocationManager:
                 role = (
                     "用户直聊"
                     if request.user_direct
-                    else "子 Boss"
+                    else "组长"
                     if request.swarm_role == "sub_boss"
-                    else "执行者"
+                    else "员工"
                 )
             else:
                 role = (
                     "Direct chat"
                     if request.user_direct
-                    else "Sub-Boss"
+                    else "Team lead"
                     if request.swarm_role == "sub_boss"
                     else "Worker"
                 )

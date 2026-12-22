@@ -16,4 +16,4 @@
 {"invocation_id":"<wait 中的句柄>","prompt_id":"<弹框编号>","manager_session_id":"<本聊天原生 ID>","decision":"allow"}
 ```
 
-提问框改传 `answers={"题目原文":"选项或填写的答案"}`，省略 `decision`。计划确认（`ExitPlanMode`）按权限框答：允许即批准计划，拒绝附理由。画面出现弹框但 hook 通道未收到时会报受阻，由 boss 检查，不猜按键。
+提问框改传 `answers={"题目原文":"选项或填写的答案"}`，省略 `decision`。计划确认（`ExitPlanMode`）按权限框答：允许即批准计划，拒绝附理由。画面出现弹框但 hook 通道未收到时会报受阻，由主管检查，不猜按键。

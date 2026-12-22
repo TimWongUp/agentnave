@@ -23,6 +23,7 @@ fn main() {
     let mut source = String::new();
     for (constant, name) in [
         ("FILES", "agentnave-manager"),
+        ("FLEET_FILES", "agentnave-fleet"),
         ("MEETING_FILES", "agentnave-meeting"),
         ("HANDOVER_FILES", "agentnave-handover"),
         ("REVIEW_FILES", "agentnave-review"),
@@ -161,6 +162,7 @@ fn write_embedded_wheel(skills: &std::path::Path, version: &str) {
     }
     for skill in [
         "agentnave-manager",
+        "agentnave-fleet",
         "agentnave-meeting",
         "agentnave-handover",
         "agentnave-review",

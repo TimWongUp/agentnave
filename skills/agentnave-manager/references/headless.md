@@ -8,7 +8,7 @@
 
 ## 使用其他档位与开关
 
-要让决策模型选位、并行写入由 boss 判断、有分歧时主动开会、boss 只负责编排或只开会，须把对应的规则文字放进宿主自己的指令入口。三个开关各对应规则块里一条带标签的行：「并行写入」「开会」「boss 只负责编排」，换开关只换这一行；「一次派发」按标签引用「开会」，「谁来做」引用「并行写入」，「boss 只负责编排」打开时回指「谁来做」。规则文字是授权，必须由用户决定后才放，boss 不自行给自己加。
+要让决策模型选位、并行写入由主管判断、有分歧时主动开会、主管只负责编排或只开会，须把对应的规则文字放进宿主自己的指令入口。三个开关各对应规则块里一条带标签的行：「并行写入」「开会」「主管只负责编排」，换开关只换这一行；「一次派发」按标签引用「开会」，「谁来做」引用「并行写入」，「主管只负责编排」打开时回指「谁来做」。规则文字是授权，必须由用户决定后才放，主管不自行给自己加。
 
 - 从已安装 `agentnave` 包的 `orchestration_rules.json` 取规则文字和顺序（角色目录数据在同目录的 `orchestration_roles.json`）：
 
@@ -18,7 +18,7 @@
 
   非 `uv tool` 安装时，把命令里的 Python 换成运行 `agentnave-mcp` 的环境。
 - 按文件顶层的 `order.<档位>` 依次拼接：`sections` 存固定段落，`switches` 写明各开关选哪一段或替换 `shared` 里的哪一行，`meeting_defaults` 存「开会默认 … 席」的模板与 CLI 显示名，`enabled_roles` 存按 `orchestration_roles.json` 顺序生成角色目录行的模板。`orchestration.json` 里的开关字段供 App 生成规则块，没有 App 时宿主只按指令入口里的文字执行；`meeting` 供 App 生成规则块，也供服务在 `run_round` 省略 `members` 时读取；当前宿主无有效会议配置时显式传 `members`。
-- **「只开会」档**（`preset: "meetings"`）：对服务算未开启编排（`orchestration.enabled=false`），不会走到本文上面的默认分工协作。用户选这一档时，按 `order.meetings` 把该档文字放进指令入口，并把宿主 Skill 目录里的 `agentnave-manager` 换成随包发布的 `agentnave-meeting`（与 `agentnave-manager` 同在包内 `skills/` 目录，两份只装一份）；要 boss 主动开会时，`meetings_options.meetings` 开关对应的那段也由用户决定后再放。
+- **「只开会」档**（`preset: "meetings"`）：对服务算未开启编排（`orchestration.enabled=false`），不会走到本文上面的默认分工协作。用户选这一档时，按 `order.meetings` 把该档文字放进指令入口，并把宿主 Skill 目录里的 `agentnave-manager` 和随附的 `agentnave-fleet` 换成包内 `skills/` 下的 `agentnave-meeting`；要主管主动开会时，`meetings_options.meetings` 开关对应的那段也由用户决定后再放。
 
 ## 手写编排和工位配置
 

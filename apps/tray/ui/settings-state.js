@@ -170,7 +170,7 @@
     const opts = refresh
       ? { method: "POST", headers: { "X-AgentNave-Action": "1" }, cache: "no-store" }
       : { cache: "no-store" };
-    const formatStatus = (status) => L(`获取成员配置失败（${status}）`, `Failed to load employee settings (${status})`);
+    const formatStatus = (status) => L(`获取成员配置失败（${status}）`, `Failed to load worker settings (${status})`);
     let data;
     if (typeof AN.fetchJson === "function") {
       data = await AN.fetchJson("/settings/members", {
@@ -894,7 +894,7 @@
       if (busy || revision !== limitRevision) return;
       limitDoc = null;
       limitError = null;
-      showNotice(L(`无法读取员工运行设置：${error.message}`, `Failed to load employee runtime settings: ${error.message}`), true);
+      showNotice(L(`无法读取员工运行设置：${error.message}`, `Failed to load worker runtime settings: ${error.message}`), true);
     }
     S.refreshDirty();
     S.renderCards();

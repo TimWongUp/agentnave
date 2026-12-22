@@ -96,7 +96,7 @@ async def send_to_agent(
 async def workspace_board(
     action: Annotated[
         Literal["list", "get", "propose", "confirm", "reject", "invalidate", "delete"],
-        Field(description="Board operation: read (list/get) or boss-authorized write."),
+        Field(description="Board operation: read (list/get) or supervisor-authorized write."),
     ],
     manager_session_id: ManagerSessionId = None,
     fact_id: Annotated[

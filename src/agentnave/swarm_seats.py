@@ -293,9 +293,9 @@ def _resolve_bot_swarm_target(
 
 def _review_block(spec: SwarmSpec, main_configured: bool) -> str | None:
     if not orchestration_enabled(spec.host):
-        return "Review dispatch is not enabled for this host. Report to the parent boss."
+        return "Review dispatch is not enabled for this host. Report to the supervisor."
     if not main_configured:
-        return "not_configured: review-main is missing. Report to the parent boss."
+        return "not_configured: review-main is missing. Report to the supervisor."
     return None
 
 
@@ -353,7 +353,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
         name = req.seat
         assert name
         if is_image_seat(name):
-            raise ValueError("Swarm tasks cannot use image seats")
+            raise ValueError("Tasks in Fleet mode cannot use image seats")
         configured = configured or role_seat(name, spec.host, required=True)
         assert configured
         for queued in (False, True):
@@ -407,7 +407,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
             until = entry.get("reset") or entry["until"] or "cleared"
             raise ValueError(
                 f"{args.seat} ({args.provider}/{model}): {entry['code']}, cooling down "
-                f"until {until}. Report to the parent boss."
+                f"until {until}. Report to the supervisor."
             )
     else:
         provider_health.check(

@@ -32,7 +32,7 @@ pub(crate) use session::parent_session_names;
 use session::{Launch, Session};
 
 /// The answer to a page still reaching for the retired chat terminal (ADR-0153).
-const RETIRED: &str = "托盘内的聊天终端已移除：新开、续接或转交聊天请回到宿主；工作区交接请用办公室里的「交给其他 boss」";
+const RETIRED: &str = "托盘内的聊天终端已移除：新开、续接或转交聊天请回到宿主；工作区交接请用办公室里的「交给其他主管」";
 /// How long an output request waits for new output before answering empty.
 const POLL: Duration = Duration::from_secs(20);
 /// A terminal that wrote within this long counts as working.

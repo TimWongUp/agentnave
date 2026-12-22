@@ -222,7 +222,7 @@ test("two steps: connect the ticked apps, save the mode, and the guide closes", 
   assert.deepEqual(guide.sent("/app/hosts/connect").map((body) => body.id), ["codex", "grok"]);
   assert.equal(guide.title(), "怎么协作？");
   assert.doesNotMatch(guide.text(), /boss|员工/);
-  assert.match(guide.text(), /所选方式会写进主助手的全局规则文件。/);
+  assert.match(guide.text(), /所选方式会写进主管的全局规则文件。/);
   assert.equal(guide.$('[data-key="mode/split"]').checked, true);
   assert.equal(guide.primary().textContent, "完成");
   assert.ok(guide.$(".ob-later"));
@@ -334,13 +334,13 @@ test("later ends the guide from the second step, and a kept mode is not written"
   assert.deepEqual(kept.sent("/app/preferences"), [{ onboarding: { state: "done" } }]);
 });
 
-test("the English guide speaks of apps and the main assistant", async () => {
+test("the English guide speaks of apps and the supervisor", async () => {
   const guide = await openGuide({ hosts: installed(host("codex", "available")), orchestration: off() }, { lang: "en" });
   assert.equal(guide.title(), "Which apps do you want to use?");
   assert.doesNotMatch(guide.text(), /boss|employee/i);
   await guide.press(".ob-primary");
   assert.equal(guide.title(), "How should they collaborate?");
-  assert.match(guide.text(), /The main assistant delegates tasks/);
+  assert.match(guide.text(), /The supervisor delegates tasks/);
   assert.doesNotMatch(guide.text(), /boss|employee/i);
   assert.equal(guide.primary().textContent, "Finish");
 });

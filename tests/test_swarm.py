@@ -60,7 +60,7 @@ def done(reply):
     sys.exit(0)
 
 if task.startswith("plain"):
-    assert 'Sub-Boss' not in note and '子 Boss' not in note
+    assert 'Team lead' not in note and '组长' not in note
     assert not call("list-seats")['ok']
     done('ordinary')
 if '<swarm_updates>' in task:
@@ -121,7 +121,7 @@ if '<swarm_updates>' in task:
     done(json.dumps(data))
 
 if task in ('lead-only', 'lead-only named', 'lead-only art'):
-    assert 'Sub-Boss' in note or '子 Boss' in note, note
+    assert 'Team lead' in note or '组长' in note, note
     done("finished")
 if task=="lead-auto":
     dispatch("leaf",seat="auto")
@@ -143,7 +143,7 @@ if task.startswith('review-group '):
     assert reply['seat']==slot and reply['access']=='read' and reply['model']=='opus',reply
     done('sent')
 if task.startswith("boss-"):
-    assert 'Sub-Boss' in note or '子 Boss' in note, note
+    assert 'Team lead' in note or '组长' in note, note
     seats=call('list-seats')
     assert seats['ok'] and [s['seat'] for s in seats['seats']]==['worker-easy'],seats
     refused=call('dispatch',seat='security-reviewer',prompt='x',access='read')
@@ -856,7 +856,7 @@ async def test_swarm_review_resume_cooldown_reports_to_parent(swarm: Path) -> No
         assert not result["resume"]["ok"]
         error = result["resume"]["error"]
         assert "quota" in error and reset.isoformat().replace("+00:00", "Z") in error
-        assert "parent boss" in error
+        assert "supervisor" in error
         assert "provider_options" not in error and "another CLI" not in error
 
 

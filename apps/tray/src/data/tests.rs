@@ -405,7 +405,7 @@ fn chats_aggregate_sessions_merge_latest_members_and_reflect_saved_changes() {
     assert_eq!(chat["conversations"][0]["id"], "z");
     let unknown = state(&reader, "/app/chats/s-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
     assert_eq!(unknown["host"], Value::Null);
-    assert_eq!(unknown["label"], "未知 boss");
+    assert_eq!(unknown["label"], "未知主管");
     assert_eq!(unknown["members"][0]["key"], "codex/");
     // A view the service has not rebuilt stays unnamed; the App makes up no name for it.
     assert_eq!(unknown["desks"][0]["identity"], Value::Null);
@@ -702,7 +702,7 @@ fn show_chats_project_prompts_answers_review_absence_and_typing() {
     let members = chat["members"].as_array().unwrap();
     assert_eq!(
         members.iter().find(|m| m["key"] == "claude/m").unwrap()["line"],
-        "待审核：请在 boss 中决定"
+        "待审核：请在主管对话中决定"
     );
     assert_eq!(
         members.iter().find(|m| m["key"] == "codex/m").unwrap()["line"],
@@ -1952,7 +1952,7 @@ fn messages_carry_message_id_visibility_thread_desk_and_forward() {
         forward["forward"],
         json!({"message_id": "task:t:t-task", "source": "房间 · 工位 · 时间"})
     );
-    assert_eq!(forward["speaker"]["label"], "boss 转发");
+    assert_eq!(forward["speaker"]["label"], "主管转发");
     let absent = by_id("show:entry:2");
     assert_eq!(absent["visibility"], "public");
     assert_eq!(absent["message_id"], "show:e:2");

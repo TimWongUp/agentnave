@@ -220,7 +220,7 @@ mcp.tool(
 )(decide_answers)
 
 mcp.tool(
-    title="Hand a workspace over to another boss",
+    title="Hand a workspace over to another supervisor",
     annotations=ToolAnnotations(
         read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
     ),

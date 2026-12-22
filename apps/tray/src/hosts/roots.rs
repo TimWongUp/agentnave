@@ -204,13 +204,13 @@ pub(super) fn load(context: &Context) -> Result<Value, String> {
     let value = match fs::read(&path) {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(|_| {
             format!(
-                "boss 接入设置（{display}）格式损坏，请修复该文件（或删除恢复默认）后点「刷新检测」"
+                "主管接入设置（{display}）格式损坏，请修复该文件（或删除恢复默认）后点「刷新检测」"
             )
         })?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
         Err(_) => {
             return Err(format!(
-                "无法读取 boss 接入设置（{display}），请检查文件权限后点「刷新检测」"
+                "无法读取主管接入设置（{display}），请检查文件权限后点「刷新检测」"
             ));
         }
     };
@@ -222,7 +222,7 @@ pub(super) fn load(context: &Context) -> Result<Value, String> {
         })
     {
         return Err(format!(
-            "boss 接入设置（{display}）内容无效，请修复该文件（或删除恢复默认）后点「刷新检测」"
+            "主管接入设置（{display}）内容无效，请修复该文件（或删除恢复默认）后点「刷新检测」"
         ));
     }
     Ok(value)

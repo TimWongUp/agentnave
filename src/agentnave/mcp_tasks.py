@@ -401,7 +401,7 @@ async def _acquire_and_start_task(
                     raise
                 # Never fall back to an unisolated start: the directory was meant to be separate.
                 raise ToolError(
-                    "automatic isolation failed (another write task of this boss works in this "
+                    "automatic isolation failed (another write task of this supervisor works in this "
                     f"checkout): {exc}"
                 ) from exc
         isolated_root = Path(hold.info.path) if hold.info is not None else None
@@ -843,7 +843,7 @@ async def wait(
         list[str] | None,
         Field(
             description=(
-                "Distinct invocation_ids/round_ids/score_ids; omit for this boss chat's inbox (requires explicit or host-injected chat identity)."
+                "Distinct invocation_ids/round_ids/score_ids; omit for this supervisor chat's inbox (requires explicit or host-injected chat identity)."
             ),
         ),
     ] = None,
@@ -867,7 +867,7 @@ async def wait(
         str | None,
         Field(
             description=(
-                "Boss chat identity for the inbox; required unless host-injected. Ignored with ids; see MCP identity instructions."
+                "Supervisor chat identity for the inbox; required unless host-injected. Ignored with ids; see MCP identity instructions."
             ),
         ),
     ] = None,

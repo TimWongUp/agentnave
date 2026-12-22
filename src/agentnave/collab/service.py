@@ -384,7 +384,7 @@ class CollabHub:
             invocation_id, manager_session_id
         )
         if self.swarm.is_child(invocation_id):
-            raise ValueError("Send guidance to the worker's sub-boss")
+            raise ValueError("Send guidance to the worker's team lead")
         restarting = invocation_id in self._restarting_steers
         if boss_bot_only:
             if not self.is_boss_bot_invocation(invocation_id):

@@ -2,7 +2,7 @@
 
 以下路径是默认值，括号里是覆盖目录的环境变量。按修改时间找最近的；有会话 ID 时按 ID 找，不要换成另一个会话。
 
-| 宿主             | 位置                                                                                                                             | 怎么认当前目录                       | 用户和 boss 的文字                                                                                              |
+| 宿主             | 位置                                                                                                                             | 怎么认当前目录                       | 用户和主管的文字                                                                                              |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
 | Claude Code | `~/.claude/projects/<目录编码>/<ID>.jsonl`（`CLAUDE_CONFIG_DIR`；Claude 桌面端只有带 CLI 会话的 Code 记录落在这里） | 行内 `cwd`；目录编码把非英文字母和数字的字符（`/`、`.`、`_`、空格、中文等）都换成 `-` | `type` 为 `user`、`assistant` 的行，`message.content` 是字符串或 `text` 块；跳过 `isMeta`、`isSidechain` |
 | Codex            | `~/.codex/sessions/年/月/日/rollout-*-<ID>*.jsonl[.zst]`（中断续写带 `_<续写ID>` 后缀，取最新的；`CODEX_HOME`），或平铺的 `~/.codex/archived_sessions/rollout-*-<ID>*.jsonl[.zst]`；`.zst` 先 `zstd -dc` 再取末尾 | 首行 `payload.cwd`                   | 以 `type` 为 `response_item`、`payload.type` 为 `message` 且 `payload.role` 为 `user`、`assistant` 的行为主，文字在 `payload.content[].text`（跳过 `developer` 及 `<`、`# AGENTS.md` 开头的注入块）；旧记录另有 `event_msg` 的 `user_message`、`agent_message`（`payload.message`） |

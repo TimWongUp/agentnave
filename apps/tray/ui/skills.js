@@ -14,7 +14,7 @@ const SETTINGS = {
   "agentnave-review": () => [
     h("div.s-tools.scope-bar", { id: "review-scope", hidden: true }),
     h("div.s-group", { id: "review-seats-group" }, h("h2.s-title", {}, L("评审工位", "Review seats"),
-      AN.settings.settingTip(L("选“自动”时由主助手从已启用的客户端里挑选；你在对话里点名的 CLI 和模型优先于这里。主助手用不了所选 CLI 时改用它自己的子代理，所选模型不在已启用的客户端里时改找提供同一模型的其他 CLI。", "When set to “Auto”, the main assistant picks from enabled clients; CLIs and models you name in chat take precedence. If the main assistant cannot use the chosen CLI, it falls back to its own subagent; if the chosen model is not offered by an enabled client, it looks for another CLI offering the same model."))),
+      AN.settings.settingTip(L("选“自动”时由主管从已启用的客户端里挑选；你在对话里点名的 CLI 和模型优先于这里。主管用不了所选 CLI 时改用它自己的子代理，所选模型不在已启用的客户端里时改找提供同一模型的其他 CLI。", "When set to “Auto”, the supervisor picks from enabled clients; CLIs and models you name in chat take precedence. If the supervisor cannot use the chosen CLI, it falls back to its own subagent; if the chosen model is not offered by an enabled client, it looks for another CLI offering the same model."))),
     h("div.s-card", {}, h("div.s-wrap", { id: "review-seats" }))),
     h("div.s-group", { id: "t3-review-seats", hidden: true }),
   ],
@@ -24,7 +24,7 @@ const SETTINGS = {
 const NAMES = {
   "agentnave-review": {
     title: L("评审", "Review"),
-    tip: L("让主助手在你要求评审时照同一套流程做：先跑检查，再按风险派只读的评审工位看改动，最后写下结论。", "Has the main assistant follow one process when you ask for a review: run the checks, send the change to read-only review seats by risk, then write down the verdict."),
+    tip: L("让主管在你要求评审时照同一套流程做：先跑检查，再按风险派只读的评审工位看改动，最后写下结论。", "Has the supervisor follow one process when you ask for a review: run the checks, send the change to read-only review seats by risk, then write down the verdict."),
   },
 };
 

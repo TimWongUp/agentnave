@@ -305,7 +305,7 @@
         serviceBadge.className = "tag done";
         serviceBadge.textContent = L("安装完成", "Installed");
         serviceMsg.hidden = false;
-        serviceMsg.textContent = L("服务已安装，各 boss 重连后使用新版本。", "Service installed. Each boss will use the new version after reconnecting.");
+        serviceMsg.textContent = L("服务已安装，各主管重连后使用新版本。", "Service installed. Each supervisor will use the new version after reconnecting.");
       } else {
         serviceBadge.hidden = true;
         serviceMsg.hidden = true;

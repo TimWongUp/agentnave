@@ -323,7 +323,7 @@ test("private channel shows boss and the selected employee role before playback"
   app.private({ key: "employee", provider: "codex", model: "model", role: "正确性评审" });
   const roster = app.nodes.find(n => n.tag === "div.voice-roster");
   assert.equal(roster.children.length, 2);
-  assert.match(roster.children[0].attributes["aria-label"], /boss/);
+  assert.match(roster.children[0].attributes["aria-label"], /主管/);
   assert.match(roster.children[1].attributes["aria-label"], /正确性评审/);
   app.private({ key: "other", provider: "claude", model: "other-model", role: "实现" });
   assert.equal(roster.children.length, 2);
@@ -788,7 +788,7 @@ test("speech says who is talking, to whom, and names the one employee a boss mes
     rec.read.listeners.click({ stopPropagation() {} });
     return flush().then(() => app.requests.at(-1).scene);
   };
-  assert.deepEqual(await said("topic"), { name: "boss", role: "", room: true, private: false, to: [], forward: null },
+  assert.deepEqual(await said("topic"), { name: "主管", role: "", room: true, private: false, to: [], forward: null },
     "a message to every seat names nobody");
   const brief = await said("brief");
   assert.equal(brief.private, true);

@@ -139,11 +139,11 @@ variable is not set there. Launched from Finder it does not inherit shell variab
 directory set in the shell, run the executable inside the App from a terminal.
 
 高级编排的工位表保存在同一数据根的 `seats.json`（默认 `~/.agentnave/seats.json`），决策模型保存在 `decision-model.json`；`orchestration.json` 只保存编排模式等设置。CLI 可用模型与员工确认保存在 `members.json`，评审槽位
-保存在 `review-slots.json`（旧版 `review.json` 只在新文件不存在时只读推导，见 ADR-0140）。App 的「设置 → 编排与工位」负责保存编排配置，并按已接入的 boss
+保存在 `review-slots.json`（旧版 `review.json` 只在新文件不存在时只读推导，见 ADR-0140）。App 的「设置 → 编排与工位」负责保存编排配置，并按已接入的主管
 更新其全局规则中的 AgentNave 块。修改后用 `list_members.orchestration` 核对当前宿主的
 有效档位和工位；直接改 JSON 不会替 App 更新宿主规则。
 
-开发者新增 Provider CLI 时，需同时接入员工与 boss，按 `tests/test_architecture_invariants.py` 核对跨端注册表和默认零注入不变量，并在取得当次授权后完成真实调用验收（边界见 [AGENTS.md](../AGENTS.md)）。
+开发者新增 Provider CLI 时，需同时接入员工与主管，按 `tests/test_architecture_invariants.py` 核对跨端注册表和默认零注入不变量，并在取得当次授权后完成真实调用验收（边界见 [AGENTS.md](../AGENTS.md)）。
 
 GitHub Release publication does not publish the package to a package index.
 
@@ -171,9 +171,9 @@ CLI's directory first, then the inherited `PATH`, then those directories. Deskto
 different environment from your terminal; set an explicit `PATH` in the server's host configuration
 if a CLI or its runtime lives elsewhere, or on Windows.
 AgentNave does not install providers or change their login. The App can maintain an AgentNave
-rules block in host configuration. Antigravity employees use native ACP with agy 1.5.1 or later.
-Full access is the default. Select Auto in Employees to let agy review operations and relay
-remaining permission requests to the boss. Both tiers relay native questions. AgentNave uses
+rules block in host configuration. Antigravity workers use native ACP with agy 1.5.1 or later.
+Full access is the default. Select Auto in Apps to let agy review operations and relay
+remaining permission requests to the supervisor. Both tiers relay native questions. AgentNave uses
 the CLI's existing login and queries quota with `agy -p /usage` when an error omits the reset time.
 
 ### Select installed CLIs before locating them
@@ -214,7 +214,7 @@ feature in the MCP server. AgentNave continues to inherit the configured `PATH` 
 
 服务在启动时先读取 `AGENTNAVE_HOST`，否则在 macOS／Linux 沿祖先进程最多 32 层识别宿主；Windows 只读取该环境变量。允许值为 `codex|claude|codebuddy|workbuddy|grok|antigravity|pi|deepseek|hermes|zcode`，未知值使启动失败（v0.46.0 起不再支持 Gemini CLI 宿主，`gemini` 也属未知值，旧配置的处理见下文升级说明；OpenCode 未经实测，已不再作为宿主接入，`opencode` 同样是未知值，旧的 OpenCode 条目请在其配置中删除 `mcp.agentnave`，App 曾装在 OpenCode 配置目录 `skills/agentnave-manager`（默认 `~/.config/opencode/skills/agentnave-manager`）的 Skill 也需手动删除；两者的历史会话仍可读取；Devin CLI 也已撤掉，`devin` 同为未知值，App 启动时会删除它先前写入的接入内容，历史同样可读）；无法自动识别时保持未知、不自我排除。`list_members` 的 `host`／`host_source` 可核对识别结果。
 
-宿主自身 CLI 的私聊任务由 App 中该 boss 的「同款 CLI」选择决定：交给宿主自带子代理、由 AgentNave 启动或跳过（默认随宿主能力，Antigravity 由 AgentNave 启动，其他交给宿主自带子代理）。`AGENTNAVE_EXCLUDED_PROVIDERS` 只用来排除其他 Provider，与当前宿主相同的项不起作用；旧版文档让每个宿主写入排除自身的值，App 接入或自检时会自动从条目中去掉这一项，手动接入也无需再写。排除项仅限制 task；discussion 仍按 App 中的组员名单决定。除带 `AGENTNAVE_HOST=gemini` 或 `AGENTNAVE_HOST=opencode` 的旧条目外，已有 MCP 配置无需修改。
+宿主自身 CLI 的私聊任务由 App 中该主管的「同款 CLI」选择决定：交给宿主自带子代理、由 AgentNave 启动或跳过（默认随宿主能力，Antigravity 由 AgentNave 启动，其他交给宿主自带子代理）。`AGENTNAVE_EXCLUDED_PROVIDERS` 只用来排除其他 Provider，与当前宿主相同的项不起作用；旧版文档让每个宿主写入排除自身的值，App 接入或自检时会自动从条目中去掉这一项，手动接入也无需再写。排除项仅限制 task；discussion 仍按 App 中的组员名单决定。除带 `AGENTNAVE_HOST=gemini` 或 `AGENTNAVE_HOST=opencode` 的旧条目外，已有 MCP 配置无需修改。
 
 Values are comma-separated provider IDs: `codex,claude` excludes both. Whitespace, letter case, and
 duplicates are normalized; empty items are ignored. An unset or empty value excludes nothing.
@@ -277,7 +277,7 @@ format; register it with the official CLI command below instead of copying this 
 
 托盘顶部导航的“接入”分区同时展示版本更新和宿主接入，管理用户级 `agentnave`：统一使用 `agentnave-mcp`。配置根目录自动检测，App 不提供手填；以前手动指定过的可以“恢复自动”。根目录依次取 App 用户覆盖（`user`）、GUI 环境变量（`env`）、登录 shell 探测（`shell`）、默认值（`default`）。覆盖、首次发现时间及各宿主的重启确认保存在 App 自有数据目录的 `hosts.json`；恢复自动仅移除覆盖，不删除宿主配置。
 
-一份 MCP 配置只占一张接入卡；CLI 与桌面端都被发现时，卡片列出两个客户端，配置目录不同才分卡。安装发现不证明客户端已读取配置；“已接入”表示配置中有 AgentNave 条目，实际加载另看连接状态。连接回执按配置行归属；旧回执没有行 ID 时，只有该 boss 仅有一行才采信。Windows 的 Store 包和常见安装目录、Linux 的已知软件包路径用于补足桌面端发现，未识别的安装可用宿主原生 MCP 设置核对。WSL 是独立的运行与配置环境，应在对应环境接入。
+一份 MCP 配置只占一张接入卡；CLI 与桌面端都被发现时，卡片列出两个客户端，配置目录不同才分卡。安装发现不证明客户端已读取配置；“已接入”表示配置中有 AgentNave 条目，实际加载另看连接状态。连接回执按配置行归属；旧回执没有行 ID 时，只有该主管仅有一行才采信。Windows 的 Store 包和常见安装目录、Linux 的已知软件包路径用于补足桌面端发现，未识别的安装可用宿主原生 MCP 设置核对。WSL 是独立的运行与配置环境，应在对应环境接入。
 
 更新后宿主卡片只在需要操作时提示“需要重新加载”，没有提示就无需操作：界面更新无需重启宿主。App 每次启动都把服务对齐到配套版本，新版本装进独立目录，宿主重连 AgentNave MCP 或新开会话后才使用它；连接仍在用旧版本时卡片立即提示重连（重连会结束该连接上运行中的任务），必要时才完整退出并重新打开宿主。Skill 更新不提示重新加载，Agent 使用时会读取最新文件；接入配置变化后，只有变化之前就已在运行的连接会提示，重新打开宿主或新开会话后自动消除；当前没有活跃连接时不提示，下次连接自然使用新配置。不报告接口的旧中继无法自动检测，可在操作后手动确认；手动确认不会覆盖仍未同步的真实连接。
 
@@ -449,7 +449,7 @@ ZCode reads `~/.agents/mcp.json` only while `~/.zcode/cli/config.json` names no 
 the App refuses a first connection while that fallback holds servers: move them under
 `mcp.servers` first. New sessions load this entry; in Desktop,
 inspect the connection under Settings → MCP. ZCode's native permission prompts still apply to
-boss tool calls. This host configuration does not change its permission mode.
+supervisor tool calls. This host configuration does not change its permission mode.
 
 ### Other hosts
 
@@ -460,7 +460,7 @@ has been live-tested.
 ## 4. Install the matching Skill
 
 Use the host's Skill installer or existing deployment manager to install
-`skills/agentnave-manager/` from the **same `AGENTNAVE_RELEASE` tag** as the runtime.
+`skills/agentnave-manager/` from the **same `AGENTNAVE_RELEASE` tag** as the runtime. Install the user-invoked `agentnave-fleet` shortcut alongside it when bundled. Update and remove them together.
 Install the whole directory, including `SKILL.md` and every file in `references/`.
 The Skill content is shared across hosts; the destination and discovery scope belong to the host.
 When the user picks the meetings-only orchestration preset, install `skills/agentnave-meeting/`
@@ -498,7 +498,8 @@ scopes, its source/release, and all of
 
 If installing manually, set `AGENTNAVE_SKILLS_DIR` to the absolute Skill directory supported by
 that host and desired scope. The installed `agentnave` wheel already bundles `skills/agentnave-manager`,
-`skills/agentnave-meeting`, `skills/agentnave-handover`, `skills/agentnave-review` and `skills/agentnave-setup`, so you can locate the bundled source directly from the runtime's
+`skills/agentnave-meeting`, `skills/agentnave-handover`, `skills/agentnave-review` and `skills/agentnave-setup`.
+Releases with Fleet mode support also bundle `skills/agentnave-fleet`. You can locate the bundled source directly from the runtime's
 Python environment (or fall back to a shallow checkout of the selected release tag):
 
 ```bash
@@ -540,9 +541,18 @@ Differing content is reported for the update procedure instead of being overwrit
   if test -e "$AGENTNAVE_SKILLS_DIR/$other" || test -L "$AGENTNAVE_SKILLS_DIR/$other"; then
     echo "Inspect and move the other main Skill out of discovery first: $other" >&2; exit 1
   fi
-  for skill in "$AGENTNAVE_MAIN_SKILL" agentnave-handover; do
+  fleet=agentnave-fleet
+  if test "$AGENTNAVE_MAIN_SKILL" = agentnave-meeting; then
+    if test -e "$AGENTNAVE_SKILLS_DIR/$fleet" || test -L "$AGENTNAVE_SKILLS_DIR/$fleet"; then
+      echo "Back up and move $fleet out of discovery with agentnave-manager first" >&2; exit 1
+    fi
+    fleet=
+  elif ! test -f "$AGENTNAVE_SOURCE/skills/$fleet/SKILL.md"; then
+    fleet=  # Older releases do not include the shortcut.
+  fi
+  for skill in "$AGENTNAVE_MAIN_SKILL" $fleet agentnave-handover; do
     test -f "$AGENTNAVE_SOURCE/skills/$skill/SKILL.md"
-    test -d "$AGENTNAVE_SOURCE/skills/$skill/references"
+    test "$skill" = agentnave-fleet || test -d "$AGENTNAVE_SOURCE/skills/$skill/references"
     if test -e "$AGENTNAVE_SKILLS_DIR/$skill" ||
        test -L "$AGENTNAVE_SKILLS_DIR/$skill"; then
       if test -d "$AGENTNAVE_SKILLS_DIR/$skill" &&
@@ -575,7 +585,7 @@ not as part of a release. Keep the installed runtime's stable launcher registrat
 
 ## 5. Verify MCP and Skill discovery
 
-boss 先调用 `list_members`，按 task／discussion 模式的组员及说明选择，再用 `list_members(provider=...)` 核对该 CLI 的允许状态与参数。App 将默认值存于数据根（`AGENTNAVE_DATA_DIR`，默认 `~/.agentnave`）下的 `members.json`；服务每次调用现读，未传的 model／effort／options 自动补齐并在 `defaults_applied` 中注明。显式参数优先，但超出模式范围会拒绝。未配置字段继续继承 CLI 原生设置，其中档位由服务按 CLI 自身设置显式传入并注明 `effort (CLI default)`；要请求完全原生的对应字段，须同时移除 App 默认值，单纯省略调用参数并不跳过默认值。
+主管先调用 `list_members`，按 task／discussion 模式的组员及说明选择，再用 `list_members(provider=...)` 核对该 CLI 的允许状态与参数。App 将默认值存于数据根（`AGENTNAVE_DATA_DIR`，默认 `~/.agentnave`）下的 `members.json`；服务每次调用现读，未传的 model／effort／options 自动补齐并在 `defaults_applied` 中注明。显式参数优先，但超出模式范围会拒绝。未配置字段继续继承 CLI 原生设置，其中档位由服务按 CLI 自身设置显式传入并注明 `effort (CLI default)`；要请求完全原生的对应字段，须同时移除 App 默认值，单纯省略调用参数并不跳过默认值。
 
 配置文件缺失时保留原有行为、不创建目录；损坏时返回明确错误，需在 App 修复。工具为 11 个。已有 PATH 不需改写；排除宿主自身的遗留排除项由 App 自动去掉。
 
@@ -587,7 +597,8 @@ After registration or upgrade:
    `read_conversation` are visible (11 total).
    Confirm the host discovers the selected `agentnave-manager` or `agentnave-meeting` and
    `agentnave-handover` in the intended scope and can read the selected Skill's nine CLI reference
-   files. Check for older or mutually exclusive user/project copies that could shadow it. For hosts without Skill support, record the installation as MCP-only.
+   files. With `agentnave-manager`, also verify `agentnave-fleet` when bundled.
+   Check for older or mutually exclusive user/project copies that could shadow it. For hosts without Skill support, record the installation as MCP-only.
 3. Call `list_members(provider=...)` only for the selected CLI to confirm its permitted status and supported
    options. This read does not launch a CLI.
 4. A `start_agent` call selecting an excluded provider must return a Tool error without starting a CLI.
@@ -686,8 +697,9 @@ uv tool install --force --python 3.12 \
 
 Then update the Skill from that same tag through its installer or deployment manager. For a manual
 copy, stage the new Skill outside the discovered directory, preserve user-authored additions, and
-replace only the selected `agentnave-manager` or `agentnave-meeting` and `agentnave-handover` trees, including `references/`; do not merge new files
-over old files and leave stale references behind. A managed symlink is updated through its source
+replace the selected main Skill (`agentnave-manager` or `agentnave-meeting`) and `agentnave-handover`, including their `references/` directories.
+Update `agentnave-fleet` alongside `agentnave-manager` when bundled. Back up and move the shortcut out of discovery when switching to meetings only or rolling back to a release without it.
+Replace each tree in full to avoid leaving stale references behind. A managed symlink is updated through its source
 registration, without deleting the source directory, then repeat step 5. Agents read the updated
 Skill from disk on use, so a Skill update needs no restart. The launcher relays switch to a
 reinstalled runtime on their own when idle; reconnect MCP only when the tool interface changed.
@@ -828,7 +840,7 @@ cannot uninstall AgentNave.
 
    For other hosts, use their documented removal interface. Project-level entries must be
    removed separately in the corresponding project.
-2. Remove `agentnave-manager` or `agentnave-meeting`, `agentnave-handover` and other installed
+2. Remove `agentnave-manager` with `agentnave-fleet` (if present) or `agentnave-meeting`, `agentnave-handover` and other installed
    companion Skills through their deployment manager. When removing directories or symlinks
    manually, preserve user-authored additions. Remove only the marked `AGENTNAVE` rules blocks
    and agy's `agentnave-interactive` key in `~/.gemini/config/hooks.json`; keep unrelated entries.

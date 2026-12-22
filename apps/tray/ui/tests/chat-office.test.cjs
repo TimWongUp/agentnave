@@ -384,20 +384,20 @@ test("a private task shows one forward tag per quoted message, dead when the ori
 
 test("native prompt event rows state every outcome in both languages and update in place", () => {
   const cases = [
-    [{ kind: "permission", tool_name: "Write", status: "pending" }, "等 boss 决定：Write", "Waiting for boss to decide: Write"],
-    [{ kind: "question", status: "pending" }, "等 boss 回答提问", "Waiting for boss to answer the question"],
-    [{ kind: "permission", tool_name: "Write", status: "answered", answer: { actor: "boss", decision: "allow" } }, "boss 允许了 Write", "boss allowed Write"],
-    [{ kind: "permission", tool_name: "Bash", status: "answered", answer: { actor: "boss", decision: "deny", message: "outside scope" } }, "boss 拒绝了 Bash：outside scope", "boss denied Bash: outside scope"],
-    [{ kind: "question", status: "answered", answer: { actor: "boss", answers: { "Where?": "Here", "Continue?": "Yes" } } }, "boss 回答了提问：Where? → Here；Continue? → Yes", "boss answered the question: Where? → Here; Continue? → Yes"],
+    [{ kind: "permission", tool_name: "Write", status: "pending" }, "等主管决定：Write", "Waiting for the supervisor to decide: Write"],
+    [{ kind: "question", status: "pending" }, "等主管回答提问", "Waiting for the supervisor to answer the question"],
+    [{ kind: "permission", tool_name: "Write", status: "answered", answer: { actor: "boss", decision: "allow" } }, "主管允许了 Write", "Supervisor allowed Write"],
+    [{ kind: "permission", tool_name: "Bash", status: "answered", answer: { actor: "boss", decision: "deny", message: "outside scope" } }, "主管拒绝了 Bash：outside scope", "Supervisor denied Bash: outside scope"],
+    [{ kind: "question", status: "answered", answer: { actor: "boss", answers: { "Where?": "Here", "Continue?": "Yes" } } }, "主管回答了提问：Where? → Here；Continue? → Yes", "Supervisor answered the question: Where? → Here; Continue? → Yes"],
     [{ kind: "permission", tool_name: "Write", status: "answered", answer: { actor: "service_cancel", decision: "deny" } }, "取消时自动拒绝了 Write", "Automatically denied Write on cancellation"],
     [{ kind: "question", status: "answered", answer: { actor: "service_cancel", decision: "deny" } }, "取消时自动拒绝了提问", "Automatically denied the question on cancellation"],
     [{ kind: "permission", tool_name: "Write", status: "closed", answer: { actor: "service_cancel", decision: "deny" } }, "取消时自动拒绝了 Write（答复未送达）", "Automatically denied Write on cancellation (answer not delivered)"],
     [{ kind: "permission", tool_name: "Write", status: "closed" }, "Write 的请求已结束，未回答", "Write request closed without an answer"],
     [{ kind: "question", status: "closed" }, "提问已结束，未回答", "Question closed without an answer"],
-    [{ kind: "permission", tool_name: "Write", status: "closed", answer: { actor: "boss", decision: "allow" } }, "boss 允许了 Write（答复未送达）", "boss allowed Write (answer not delivered)"],
-    [{ kind: "permission", tool_name: "ExitPlanMode", status: "pending" }, "等 boss 批准计划", "Waiting for boss to approve the plan"],
-    [{ kind: "permission", tool_name: "ExitPlanMode", status: "answered", answer: { actor: "boss", decision: "allow" } }, "boss 批准了计划", "boss approved the plan"],
-    [{ kind: "permission", tool_name: "ExitPlanMode", status: "answered", answer: { actor: "boss", decision: "deny", message: "add tests" } }, "boss 退回了计划：add tests", "boss sent the plan back: add tests"],
+    [{ kind: "permission", tool_name: "Write", status: "closed", answer: { actor: "boss", decision: "allow" } }, "主管允许了 Write（答复未送达）", "Supervisor allowed Write (answer not delivered)"],
+    [{ kind: "permission", tool_name: "ExitPlanMode", status: "pending" }, "等主管批准计划", "Waiting for the supervisor to approve the plan"],
+    [{ kind: "permission", tool_name: "ExitPlanMode", status: "answered", answer: { actor: "boss", decision: "allow" } }, "主管批准了计划", "Supervisor approved the plan"],
+    [{ kind: "permission", tool_name: "ExitPlanMode", status: "answered", answer: { actor: "boss", decision: "deny", message: "add tests" } }, "主管退回了计划：add tests", "Supervisor sent the plan back: add tests"],
     [{ kind: "permission", tool_name: "ExitPlanMode", status: "closed" }, "计划确认已结束，未回答", "Plan approval closed without an answer"],
   ];
   for (const english of [false, true]) {
@@ -423,7 +423,7 @@ test("native prompt inputs and answers stay literal, with a single line Unicode-
   const data = { kind: "question", status: "answered", answer: { actor: "boss", answers: { [literal]: literal } }, tool_input: JSON.stringify({ command: literal }) };
   const { rec, event } = app.show(data);
   assert.equal(rec.detail.textContent, literal);
-  assert.equal(rec.text_.textContent, `boss 回答了提问：${literal} → ${literal}`);
+  assert.equal(rec.text_.textContent, `主管回答了提问：${literal} → ${literal}`);
   assert.ok(event.text.endsWith(rec.text_.textContent));
   assert.equal(rec.text_.children.length, 0);
   assert.equal(rec.detail.children.length, 0);
@@ -852,7 +852,7 @@ test("pending handover card shows takeover command, copy, and cancel only while 
   const msg = { id: "h1", kind: "handover", time: "2026-11-14T12:00:00Z", text: "Claude Code 交出工作区，等待接手", detail: "note" };
   const [card] = ui.context.tpDirectory({ group: "s-abc", title: "发版", label: "Claude Code", handover: "pending", conversations: [{ id: "c1" }], messages: [msg] }, ctx);
   const next = card.children.find(n => n?.tag === "div.tp-handover-next");
-  assert.equal(next.children[0].children[0], "到任意 boss 的聊天里说：");
+  assert.equal(next.children[0].children[0], "到任意主管的聊天里说：");
   assert.equal(next.children[1].children[0], "接手 AgentNave 工作区「发版」（s-abc）");
   const [copyBtn, cancelBtn] = next.children[2].children;
   await copyBtn.listeners.click();
@@ -876,7 +876,7 @@ test("pending handover card shows takeover command, copy, and cancel only while 
   const en = auditUI(true);
   const [enCard] = en.context.tpDirectory({ group: "s-abc", title: "Release", label: "Claude Code", handover: "pending", conversations: [], messages: [msg] }, ctx);
   const enNext = enCard.children.find(n => n?.tag === "div.tp-handover-next");
-  assert.equal(enNext.children[0].children[0], "In a chat with any boss, say:");
+  assert.equal(enNext.children[0].children[0], "In a chat with any supervisor, say:");
   assert.equal(enNext.children[1].children[0], 'Take over AgentNave workspace "Release" (s-abc)');
 });
 
@@ -1628,7 +1628,7 @@ test("clicking boss desk returns to terminal with focus, and at most one selecti
   const selCount = () => [el.boss.classList.contains("sel"), deskEl.classList.contains("sel")].filter(Boolean).length;
 
   assert.equal(drawer.classList.contains("term-mode"), true);
-  assert.equal(el.drTitle.textContent, "boss");
+  assert.equal(el.drTitle.textContent, "主管");
   assert.equal(el.drSub.textContent, "Claude Code");
   assert.equal(el.drSub.attributes.title, "/repo");
   assert.equal(el.boss.classList.contains("sel"), true, "terminal mode highlights boss office");
@@ -1765,13 +1765,13 @@ test("terminal stop rules and exited header updates; no resume, restart or hand-
   // Exited postMessage updates header immediately.
   context.ChatTerminal.column("ws-idle", "claude");
   assert.equal(stopButton.textContent, "结束终端");
-  assert.equal(stopButton.attributes.title, "结束 boss（Claude Code）的终端", "the button names whose terminal it ends");
+  assert.equal(stopButton.attributes.title, "结束主管（Claude Code）的终端", "the button names whose terminal it ends");
   assert.equal(stopButton.attributes["aria-label"], stopButton.attributes.title);
   assert.equal(context.el.drSub.textContent, "Claude Code");
   msgListeners[0]({ data: { type: "agentnave:terminal", action: "exited", session: 1, code: 0 } });
   assert.equal(context.el.drSub.textContent, "Claude Code · 已结束");
   assert.equal(stopButton.textContent, "关闭终端");
-  assert.equal(stopButton.attributes.title, "关闭 boss（Claude Code）的终端");
+  assert.equal(stopButton.attributes.title, "关闭主管（Claude Code）的终端");
   asks.length = 0;
   await context.ChatTerminal.close(1);
   assert.equal(asks.length, 0, "a terminal whose CLI has exited closes without asking");

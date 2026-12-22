@@ -103,7 +103,7 @@ async def test_guard_blocks_new_work_and_preserves_reply_and_cancel_queue(tmp_pa
     collab = _FakeCollab()
     ctx = _fake_ctx(tmp_path, collab)
 
-    with pytest.raises(ToolError, match="暂停启动或续接子代理"):
+    with pytest.raises(ToolError, match="暂停启动或续接派发任务"):
         await mcp_dispatch.start_agent(
             tasks=[StartTask(prompt="hi", cwd=str(tmp_path))],
             ctx=ctx,

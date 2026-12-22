@@ -925,7 +925,7 @@ def build_bot_context(
         blocks += [
             "以下 `persona` 是用户为你写的人设。本轮的角色、方法和表达方式以它为准，优先于全局规则里的"
             "语气与风格；安全、授权、任务范围和禁止转派的要求不变，人设不授予额外权限。"
-            "全局规则里针对主助手的编排、派活和开会要求不适用于本轮。",
+            "全局规则里针对主管的编排、派活和开会要求不适用于本轮。",
             f"<persona>\n{escape(persona, quote=False)}\n</persona>",
         ]
     blocks += [
@@ -983,7 +983,7 @@ def build_bot_context(
             f"受控通道命令：`{worker_command} <子命令>`{windows_note}，解释器路径也在 "
             "`AGENTNAVE_WORKER_PYTHON`。子命令：",
             "- `recall-memory --query <q>`：查找旧记忆",
-            "- `ask <问题>`：向 boss 提澄清问题",
+            "- `ask <问题>`：向直属上级提澄清问题",
             "- `milestone --phase <阶段> --summary <摘要>`、`note <短讯>`、`fetch-ref <引用>`："
             "记进度里程碑、给同伴留短讯、读取授权引用",
         ]

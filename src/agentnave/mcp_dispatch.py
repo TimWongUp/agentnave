@@ -165,7 +165,7 @@ class Dispatch:
 
 async def start_agent(
     tasks: Annotated[list[StartTask], Field(min_length=1, max_length=MAX_TASKS)],
-    cwd: Annotated[str | None, Field(min_length=1, description="Default task directory.")] = None,
+    cwd: Annotated[str | None, Field(min_length=1, description="Default task cwd.")] = None,
     title: Annotated[
         str | None,
         Field(description="Short name, <=48 cols (CJK=2)."),
@@ -179,13 +179,13 @@ async def start_agent(
 ) -> Annotated[CallToolResult, dict[str, Any]]:
     """Dispatch 1-8 tasks (`prompt`, abs `cwd`).
     Set `access` + `seat` (picker=decision: `seat="auto"` uses external model; no secrets) or `bot`.
-    `session_id` resumes non-bots. `forward` passes data. Use `sub_boss` for swarm.
-    `isolation: {}` or concurrent writes isolate. `wait=true` gathers. Else use `wait` or `wait(gather=true)`. See `agentnave-manager`.
+    `session_id` resumes non-bots. `forward` passes data. Fleet mode: `sub_boss`.
+    `isolation: {}` or concurrent writes isolate. `wait=true` gathers; else `wait` or `wait(gather=true)`. See `agentnave-manager`.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
     try:
-        ensure_new_work_allowed(_conversations(ctx).root, action="启动或续接子代理")
+        ensure_new_work_allowed(_conversations(ctx).root, action="启动或续接派发任务")
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
     for task in tasks:

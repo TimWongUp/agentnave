@@ -135,7 +135,7 @@ const ChatTerminal = (() => {
     }
     const x = g.terminal != null ? byId(g.terminal) : ofWorkspace(g.group);
     rec.term.hidden = !x || x.exit != null;
-    rec.term.title = L("boss 在终端里运行", "boss runs in a terminal");
+    rec.term.title = L("主管在终端里运行", "Supervisor runs in a terminal");
   }
   function menu(id, e) {
     const x = byId(pendingId(id));
@@ -279,11 +279,11 @@ const ChatTerminal = (() => {
   // The stop button names whose terminal it acts on, and the boss's mark stands before the controls
   // whenever the drawer is about something else than the boss.
   function describeControls(x, action) {
-    const name = "boss";
+    const name = L("主管", "Supervisor");
     const bossHost = x?.provider || null;
     const cliText = x ? cliLabel(x) : (bossHost ? AN.cliName(bossHost) : "");
     const who = cliText ? L(`${name}（${cliText}）`, `${name} (${cliText})`) : name;
-    const label = action ? L(`${action[0]} ${who}的终端`, `${action[1]} ${who} terminal`) : stopButton.textContent;
+    const label = action ? L(`${action[0]}${who}的终端`, `${action[1]} ${who} terminal`) : stopButton.textContent;
     setAttr(stopButton, "title", label);
     setAttr(stopButton, "aria-label", label);
     const kind = typeof state !== "undefined" ? state?.drawer?.kind : null;
@@ -334,17 +334,17 @@ const ChatTerminal = (() => {
     frame(term.id);
     el.drIco.dataset.key = `term:${term.provider}`;
     el.drIco.replaceChildren(AN.hostTile(term.provider));
-    setText(el.drTitle, "boss");
+    setText(el.drTitle, L("主管", "Supervisor"));
     const cli = cliLabel(term);
     const subText = term.pending_results
-      ? L(`${term.pending_results} 项结果待 boss 收取`, `${term.pending_results} results waiting for boss`)
+      ? L(`${term.pending_results} 项结果待主管收取`, `${term.pending_results} results waiting for the supervisor`)
       : term.exit == null
         ? cli
         : L(`${cli} · 已结束`, `${cli} · Exited`);
     setText(el.drSub, subText);
     setAttr(el.drSub, "title", term.cwd || null);
     el.drAll.hidden = true;
-    setAttr(el.drawer, "aria-label", L("boss 终端", "boss terminal"));
+    setAttr(el.drawer, "aria-label", L("主管终端", "Supervisor terminal"));
     if (t.shown !== term.id) {
       t.shown = term.id;
       focusFrame(term.id);

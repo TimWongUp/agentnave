@@ -33,7 +33,7 @@ const ChatSwarm = (() => {
     if (d.swarm.asking) return { mood: "review", say: L("待答复", "Needs answer"), word: L("等待答复", "Waiting for an answer"), away: null };
     if (d.status !== "idle") return s;
     const waiting = d.key === team.lead.key ? team.workers.filter(open).length : 0;
-    if (waiting) return { mood: "idle", say: L(`等 ${waiting} 位`, `Waiting on ${waiting}`), word: L(`等 ${waiting} 位组员`, `Waiting on ${waiting} workers`), away: null, held: true };
+    if (waiting) return { mood: "idle", say: L(`等 ${waiting} 位`, `Waiting on ${waiting}`), word: L(`等 ${waiting} 位员工`, `Waiting on ${waiting} workers`), away: null, held: true };
     if (d.swarm.status === "cancelled") return { mood: "idle", say: L("已取消", "Cancelled"), word: L("已取消", "Cancelled"), away: null, held: true };
     return s;
   }
@@ -91,7 +91,7 @@ const ChatSwarm = (() => {
     const inside = shut && [lead, ...team.drawn].some((d) => d.key === selected);
     setClass(rec.el, `pod${shut ? " shut" : ""}${inside ? " sel" : ""}`);
     setText(rec.name, name);
-    const who = L(`${handleOf(lead)} 带队 · ${workers.length} 位组员`, `Led by ${handleOf(lead)} · ${workers.length} workers`);
+    const who = L(`组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
     setAttr(rec.toggle, "title", `${name}\n${who}`);
     setAttr(rec.toggle, "aria-expanded", String(!shut));
     setAttr(rec.toggle, "aria-label", [L(`小组 ${name}`, `Team ${name}`), who, ...tally.map(([, , text]) => text)].join(L("，", ", ")));

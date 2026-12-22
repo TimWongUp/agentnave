@@ -409,7 +409,7 @@ async def _acquire_and_start_bot_task(
                 if not isolation_auto:
                     raise
                 raise ToolError(
-                    "automatic isolation failed (another write task of this boss works in this "
+                    "automatic isolation failed (another write task of this supervisor works in this "
                     f"checkout): {exc}"
                 ) from exc
         isolated_root = Path(hold.info.path) if hold.info is not None else None
