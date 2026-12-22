@@ -28,6 +28,7 @@ from agentnave.members import (
     auto_specialists_enabled,
     decision_picker,
     list_members,
+    orchestration_enabled,
     read_members,
     read_permissions,
     role_seat,
@@ -94,7 +95,7 @@ def list_seats(spec: SwarmSpec) -> dict[str, object]:
         spec.excluded_providers, spec.host, allow_native_subagent=False, queued=True
     )
     main = members.review.get("review-main")
-    review_enabled = main is not None and main.configured
+    review_block = _review_block(spec, main is not None and main.configured)
     catalog = members.orchestration
     seats: list[dict[str, object]] = [
         {
@@ -122,9 +123,9 @@ def list_seats(spec: SwarmSpec) -> dict[str, object]:
         "review": {
             slot: {
                 "access": "read",
-                "available": review_enabled and status.available is None,
+                "available": review_block is None and status.available is None,
                 "inherited_from": status.inherited_from,
-                "reason": status.reason if review_enabled else _REVIEW_MISSING,
+                "reason": review_block or status.reason,
             }
             for slot, status in members.review.items()
         },
@@ -290,10 +291,15 @@ def _resolve_bot_swarm_target(
     )
 
 
-_REVIEW_MISSING = "not_configured: review-main is missing. Report to the parent boss."
+def _review_block(spec: SwarmSpec, main_configured: bool) -> str | None:
+    if not orchestration_enabled(spec.host):
+        return "Review dispatch is not enabled for this host. Report to the parent boss."
+    if not main_configured:
+        return "not_configured: review-main is missing. Report to the parent boss."
+    return None
 
 
-def _review_seat(args: StartArguments) -> tuple[ReviewSeat, str | None] | None:
+def _review_seat(spec: SwarmSpec, args: StartArguments) -> tuple[ReviewSeat, str | None] | None:
     resolved = resolve_review_slot_name(args.seat)
     if not resolved:
         return None
@@ -304,8 +310,9 @@ def _review_seat(args: StartArguments) -> tuple[ReviewSeat, str | None] | None:
         raise ValueError(f"Review slot {slot!r} is read-only")
     slots = resolve_local_slots()
     cfg = slots[slot]
-    if slots["review-main"].seat is None or cfg.seat is None:
-        raise ValueError(_REVIEW_MISSING)
+    if block := _review_block(spec, slots["review-main"].seat is not None and cfg.seat is not None):
+        raise ValueError(block)
+    assert cfg.seat is not None
     return cfg.seat, cfg.inherited_from
 
 
@@ -325,7 +332,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
     if resumed:
         args.resumed_task = resumed
         args.inherit(resumed)
-    review = _review_seat(args)
+    review = _review_seat(spec, args)
     configured, inherited_from = review or (None, None)
     if resumed and configured:
         # A recheck keeps its actual reviewer, including an ordered fallback on the same CLI.
@@ -386,11 +393,21 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
         chosen,
         args.account,
     )
-    provider_health.check(
-        conversations.root,
-        [(args.provider, args.account, provider_health.model_option(options))],
-        resume=resumed is not None,
-    )
+    model = provider_health.model_option(options)
+    if resumed and review:
+        # The controlled channel cannot override a session's model or CLI.
+        health = provider_health.active(conversations.root)
+        if match := provider_health.matching(health, args.provider, model, args.account):
+            _, entry = match
+            until = entry.get("reset") or entry["until"] or "cleared"
+            raise ValueError(
+                f"{args.seat} ({args.provider}/{model}): {entry['code']}, cooling down "
+                f"until {until}. Report to the parent boss."
+            )
+    else:
+        provider_health.check(
+            conversations.root, [(args.provider, args.account, model)], resume=resumed is not None
+        )
     return Target(
         args.provider,
         args.account,

@@ -7,6 +7,7 @@ import json
 import os
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import Mock
@@ -99,6 +100,14 @@ if '<swarm_updates>' in task:
         assert reply.get('reply')=='blue',reply
         assert call('reply',invocation_id=handle,ask_id=event['ask_id'],message='blue')['ok']
         done("clarified")
+    if event.get('output')=='probe':
+        reply=call('ask',question='Ready for recheck?')
+        results={'status':call('status',invocation_id=handle)['child']['status']}
+        if reply['reply']=='switched':
+            results['review']=call('list-seats')['review']
+            results['new']=call('dispatch',seat='review-main',prompt='new',access='read')
+        results['resume']=call('dispatch',session_id=event['session_id'],prompt='again',access='read')
+        done(json.dumps(results))
     if event.get('output')=='reviewed':
         target=dict(session_id=event['session_id'],prompt='again')
         refused=call('dispatch',access='write',**target)
@@ -117,6 +126,9 @@ if task in ('lead-only', 'lead-only named', 'lead-only art'):
 if task=="lead-auto":
     dispatch("leaf",seat="auto")
     done("delegated")
+if task in ('review-probe','review-slow'):
+    dispatch(task.partition('-')[2],seat='review-quick')
+    done('sent')
 if task.startswith('review-group '):
     slot=task.split()[1]
     seats=call('list-seats')
@@ -776,6 +788,76 @@ async def test_swarm_reviews_stay_read_only_on_resume(swarm: Path, slot: str) ->
             assert child["model"] == "opus" and child["status"] == "succeeded"
             assert child.get("inherited_from") == (None if slot == "review-main" else "review-main")
         assert json.loads(result["output"])["events"][0]["output"] == "again"
+
+
+async def _review_after_change(
+    client: Client, swarm: Path, change: Callable[[], None], reply: str
+) -> dict[str, Any]:
+    start = await _start(client, swarm, "review-probe", manager_session_id="review-chat")
+    handle = start["invocation_id"]
+    [update] = (await _call(client, "wait", ids=[handle]))["updates"]
+    [ask] = update["worker_asks"]
+    assert ask["question"] == "Ready for recheck?"
+    change()
+    await _call(
+        client,
+        "send_to_agent",
+        mode="reply",
+        invocation_id=handle,
+        ask_id=ask["ask_id"],
+        message=reply,
+        manager_session_id="review-chat",
+    )
+    result = await _result(client, handle)
+    assert len(result["swarm"]["children"]) == 1, result["swarm"]["children"]
+    return json.loads(result["output"])
+
+
+@pytest.mark.parametrize("preset", ["off", "meetings"])
+async def test_swarm_review_rechecks_host_mode_on_dispatch_and_resume(
+    swarm: Path, preset: str
+) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+
+    def switch_mode() -> None:
+        (root / "orchestration.json").write_text(json.dumps({"version": 1, "preset": preset}))
+
+    async with Client(mcp) as client:
+        results = await _review_after_change(client, swarm, switch_mode, "switched")
+        assert results["status"] == "succeeded"
+        assert all(not slot["available"] for slot in results["review"].values())
+        for action in ("new", "resume"):
+            assert not results[action]["ok"]
+            assert "not enabled" in results[action]["error"]
+        await _assert_all_released(client)
+
+
+async def test_swarm_running_review_can_be_cancelled_after_switch_off(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "review-slow")
+        await _until((swarm / "ready").is_file)
+        (root / "orchestration.json").write_text('{"version":1,"preset":"off"}')
+        result = await _call(client, "cancel", id=start["invocation_id"])
+        [child] = result["invocation"]["swarm"]["children"]
+        assert child["seat"] == "review-quick" and child["status"] == "cancelled"
+        await _assert_all_released(client)
+
+
+async def test_swarm_review_resume_cooldown_reports_to_parent(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    reset = datetime.now(UTC) + timedelta(minutes=10)
+
+    def cool_reviewer() -> None:
+        provider_health.record(root, "claude", "quota", "opus", reset)
+
+    async with Client(mcp) as client:
+        result = await _review_after_change(client, swarm, cool_reviewer, "cooled")
+        assert not result["resume"]["ok"]
+        error = result["resume"]["error"]
+        assert "quota" in error and reset.isoformat().replace("+00:00", "Z") in error
+        assert "parent boss" in error
+        assert "provider_options" not in error and "another CLI" not in error
 
 
 async def test_swarm_review_blocks_without_config_or_usable_slot(swarm: Path) -> None:
