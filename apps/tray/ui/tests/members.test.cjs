@@ -406,7 +406,7 @@ test("meeting seats are picked one by one, shown in the three meeting presets, k
 
   assert.equal(app.run('$("orchestration-meeting").hidden'), false);
   assert.equal(rows().length, 4);
-  assert.equal(rows()[0].children[1].children[1].children[0], "会议席位的模型从「客户端与环境」中选择");
+  assert.equal(rows()[0].children[1].children[1].children[0], "会议席位的模型从「应用」中选择");
   assert.equal(rows()[1].children[0].children[0], "席位 1");
   assert.equal(rows()[1].children[1].children[0].children[0].children[0], "由 boss 选");
   assert.equal(preview("meetings"), "H\nT");

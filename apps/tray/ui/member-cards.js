@@ -398,9 +398,15 @@
     return { groups, missing };
   }
 
-  // Whether this app row displays the "Can run tasks" switch (Rule 1 & 2):
-  // shown for connected apps, legacy already-enabled apps, or standalone CLI rows without host entries.
-  const hasSwitch = (group) => group.executable && (group.connectedCount > 0 || group.enabled || !AN.hosts?.data);
+  // Whether this app row displays the "Can run tasks" switch (Rule 1 & 2, #10):
+  // shown for connected apps, legacy already-enabled apps, legacy unconnected apps with stashed
+  // settings (so turning OFF still lets the user turn ON again), or standalone tests without hosts.
+  const hasSwitch = (group) => group.executable && (
+    group.connectedCount > 0
+    || group.enabled
+    || Boolean(S.disabledMembers?.[group.provider])
+    || !AN.hosts?.data
+  );
 
   function subtitleText(group, alerts = []) {
     const alertTexts = new Set(alerts.map((a) => a.text));
@@ -561,12 +567,21 @@
       if (provider === "deepseek" && enabled) {
         advNodes.push(...deepSeekRouteRows());
       }
+      const cliEntries = [];
       const seenBossKeys = new Set();
       for (const host of hosts) {
-        const cliRow = AN.hosts?.renderHostCliRow?.(host);
-        if (cliRow && !seenBossKeys.has(cliRow.bossKey)) {
-          seenBossKeys.add(cliRow.bossKey);
-          advNodes.push(cliRow.node);
+        const probe = AN.hosts?.renderHostCliRow?.(host);
+        if (probe && !seenBossKeys.has(probe.bossKey)) {
+          seenBossKeys.add(probe.bossKey);
+          cliEntries.push({ host, probe });
+        }
+      }
+      for (const { host, probe } of cliEntries) {
+        if (cliEntries.length > 1) {
+          const labeled = AN.hosts?.renderHostCliRow?.(host, { entryLabel: host.label });
+          if (labeled) advNodes.push(labeled.node);
+        } else {
+          advNodes.push(probe.node);
         }
       }
       for (const host of hosts) {
@@ -646,8 +661,8 @@
         "aria-label": L(`${name} 可执行任务`, `${name} can run tasks`),
         dataset: { focusKey: `${provider}/membership` },
         checked: enabled,
-        disabled: S.busy || Boolean(S.documentError),
-        onChange: (e) => setProviderEnabled(provider, e.target.checked),
+        disabled: S.busy || Boolean(S.documentError) || !S.savedSnapshot,
+        onChange: (e) => toggleProvider(provider, e.target.checked),
       })
       : !executable
         ? el("span", { className: "app-chat-only" }, L("仅聊天", "Chat only"))
@@ -699,8 +714,28 @@
   function refreshClaudeFlags() {
     if (typeof document.querySelector !== "function") return;
     const item = document.querySelector('.app-item[data-app="claude"]');
-    if (!item) return;
-    renderCards();
+    const top = item?.querySelector?.(".app-row-top");
+    if (!top) return;
+    const saved = confirmScenes(JSON.parse(S.savedSnapshot || JSON.stringify(S.currentDoc)));
+    const isDirty = providerDirty("claude", confirmScenes(structuredClone(S.currentDoc)), saved)
+      || Boolean(S.accountHasDirty?.());
+    const hasBadPill = Boolean(top.querySelector?.(".badge-bad"));
+    const hasErr = !hasBadPill && Boolean(S.accountHasError?.());
+    const syncFlag = (cls, present, attrs, text) => {
+      const existing = top.querySelector?.(`.member-item-flag.${cls}`);
+      if (present && !existing) {
+        const flag = el("span", { className: `member-item-flag ${cls}`, ...attrs }, text);
+        top.appendChild(flag);
+      } else if (!present && existing) {
+        if (typeof existing.remove === "function") existing.remove();
+        else if (Array.isArray(top.children)) {
+          const idx = top.children.indexOf(existing);
+          if (idx >= 0) top.children.splice(idx, 1);
+        }
+      }
+    };
+    syncFlag("is-error", hasErr, { title: L("有配置错误", "Configuration error"), "aria-label": L("有配置错误", "Configuration error") }, "!");
+    syncFlag("is-dirty", isDirty, { title: L("有未保存的修改", "Unsaved changes"), "aria-label": L("有未保存的修改", "Unsaved changes") }, null);
   }
 
   function renderCards() {
@@ -777,12 +812,70 @@
   let activeSavePromise = null;
   let saveQueued = false;
 
+  async function toggleProvider(provider, enabled) {
+    if (!S.savedSnapshot || S.busy || S.documentError) {
+      S.renderCards();
+      return;
+    }
+    if (S.dirty && !S.memberValidationError()) {
+      await saveMembers();
+      if (S.dirty) {
+        S.renderCards();
+        return;
+      }
+    }
+    S.pendingDisable = null;
+    S.busy = true;
+    S.updateControls();
+    try {
+      const data = await S.apiPostMemberToggle(provider, enabled);
+      const serverDoc = data.document || { version: 1, clis: {}, modes: { task: {}, discussion: {} } };
+      if (data.disabled_members && typeof data.disabled_members === "object") {
+        S.disabledMembers = structuredClone(data.disabled_members);
+      }
+      if (!S.dirty) {
+        S.currentDoc = structuredClone(serverDoc);
+        S.busy = false;
+        S.markSaved(JSON.stringify(S.currentDoc));
+      } else {
+        for (const scene of SCENE_IDS) {
+          const sel = S.restrict(scene);
+          const nextConf = serverDoc.modes?.[scene]?.[provider];
+          if (nextConf) sel[provider] = structuredClone(nextConf);
+          else delete sel[provider];
+        }
+        if (serverDoc.clis?.[provider]?.models) {
+          S.currentDoc.clis ||= {};
+          S.currentDoc.clis[provider] ||= { models: {} };
+          S.currentDoc.clis[provider].models ||= {};
+          for (const [m, cfg] of Object.entries(serverDoc.clis[provider].models)) {
+            if (!Object.hasOwn(S.currentDoc.clis[provider].models, m)) {
+              S.currentDoc.clis[provider].models[m] = structuredClone(cfg);
+            }
+          }
+        }
+        S.savedSnapshot = JSON.stringify(serverDoc);
+        S.busy = false;
+        S.refreshDirty();
+      }
+      S.renderCards();
+      showNotice(L("设置已保存", "Settings saved"));
+    } catch (err) {
+      S.busy = false;
+      S.renderCards();
+      showNotice(err.message, true);
+    } finally {
+      S.busy = false;
+      S.updateControls();
+    }
+  }
+
   async function flushMemberSaves() {
     let anySourceChanged = false;
     try {
       do {
         saveQueued = false;
-        if (S.documentError) continue;
+        if (!S.savedSnapshot || S.documentError) continue;
         const invalid = S.memberValidationError();
         if (invalid) {
           showNotice(invalid, true);
@@ -802,7 +895,10 @@
         S.busy = true;
         S.updateControls();
         try {
-          await apiPostMembers(savingDoc);
+          const resp = await apiPostMembers(savingDoc);
+          if (resp?.disabled_members && typeof resp.disabled_members === "object") {
+            S.disabledMembers = structuredClone(resp.disabled_members);
+          }
           S.busy = false;
           S.markSaved(saving, versionAtStart);
           anySourceChanged ||= sourceChanged;
@@ -995,7 +1091,7 @@
   }
 
   Object.assign(S, {
-    slotRows, poolSummary, poolRows, poolConflicts, renderConcurrency, deepSeekRouteRows, renderCards, saveMembers,
+    slotRows, poolSummary, poolRows, poolConflicts, renderConcurrency, deepSeekRouteRows, renderCards, saveMembers, toggleProvider,
     renderErrorBanner, refreshDetection, refreshAllApps, probeWhenStale, loadMembers, refreshClaudeFlags,
     openClientEnvironment, openApp, openAppByHost, appKeyOfHost, buildAppGroups,
   });

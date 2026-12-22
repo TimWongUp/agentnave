@@ -326,6 +326,22 @@
     return data;
   }
 
+  async function apiPostMemberToggle(provider, enabled) {
+    const res = await fetch("/app/members/toggle", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-AgentNave-Action": "1",
+      },
+      body: JSON.stringify({ provider, enabled: Boolean(enabled) }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      throw new Error(data.error || L(`保存失败（服务返回 ${res.status}），请稍后重试`, `Save failed (server returned ${res.status}); please try again`));
+    }
+    return data;
+  }
+
   // Bosses sharing a rules file have one mode: the first set among them, else the default.
   const bossMode = (doc, boss) => boss.keys.map((key) => doc.apps?.[key]).find(Boolean) ?? doc.preset;
 
@@ -468,8 +484,14 @@
           added = true;
         }
       }
+      if (data.disabled_members && typeof data.disabled_members === "object") {
+        disabledMembers = structuredClone(data.disabled_members);
+      }
       membersHostsKey = key;
-      if (!added) return;
+      if (!added) {
+        S.renderCards();
+        return;
+      }
       savedSnapshot = JSON.stringify(saved);
       S.refreshDirty();
       S.renderCards();
@@ -629,7 +651,7 @@
     if (maxRunning) maxRunning.disabled = busy;
     if (typeof document.querySelectorAll === "function") {
       for (const sw of document.querySelectorAll(".app-exec-switch")) {
-        sw.disabled = busy || Boolean(documentError);
+        sw.disabled = busy || Boolean(documentError) || !savedSnapshot;
       }
     }
     const hostsRefreshing = Boolean(AN.hosts?.isRefreshing?.());
@@ -831,7 +853,7 @@
   };
   Object.assign(S, {
     $, L, el, textNode, settingTip, PROVIDERS, PROVIDER_NAMES, apiGetMembers,
-    apiGetReviewSlots, apiPostReviewSlots, takeReview, renderPermission, apiPostMembers, apiGetStatus, apiCheckUpdate, SCENES,
+    apiGetReviewSlots, apiPostReviewSlots, takeReview, renderPermission, apiPostMembers, apiPostMemberToggle, apiGetStatus, apiCheckUpdate, SCENES,
     bossMode, withModes, apiPostOrchestration, memberValidationError,
     showNotice, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
     updateControls, countPermissionOptions, grantsPermission, limitChanged, loadLimit, saveLimit, saveLimitImmediate, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF

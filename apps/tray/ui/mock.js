@@ -1863,6 +1863,40 @@ All checks passed!
     if (path === "/app/voice/player/command") { window.dispatchEvent(new CustomEvent("agentnave:voice-command", { detail: body })); return { ok: true, opening: false }; }
     if (path.split("?")[0] === "/settings/members") return p3Fetch(path);
     if (path === "/app/provider-health/clear") { const entry = mockHealth[body.provider]; if (entry) { if (body.model) delete entry.models?.[body.model]; else if (body.group) delete entry.groups?.[body.group]; else delete entry.default; } return { cleared: true }; }
+    if (path === "/app/members/toggle") {
+      const { provider, enabled } = body || {};
+      const doc = mockMembersData.document ||= { version: 1, clis: {}, modes: { task: {}, discussion: {} } };
+      doc.modes ||= {};
+      for (const s of ["task", "discussion"]) {
+        if (!Object.hasOwn(doc.modes, s)) {
+          const sel = {};
+          for (const [p, info] of Object.entries(mockMembersData.detected || {})) {
+            if (info?.installed) sel[p] = { models: [], overrides: {} };
+          }
+          doc.modes[s] = sel;
+        }
+      }
+      if (!enabled) {
+        const stashed = {};
+        for (const s of ["task", "discussion"]) {
+          if (doc.modes[s]?.[provider]) {
+            stashed[s] = structuredClone(doc.modes[s][provider]);
+            delete doc.modes[s][provider];
+          }
+        }
+        if (Object.keys(stashed).length) mockDisabledMembers[provider] = stashed;
+      } else {
+        const stashed = mockDisabledMembers[provider];
+        if (stashed && Object.keys(stashed).length) {
+          for (const [s, conf] of Object.entries(stashed)) doc.modes[s][provider] = structuredClone(conf);
+          delete mockDisabledMembers[provider];
+        } else {
+          for (const s of ["task", "discussion"]) doc.modes[s][provider] ||= { models: [], overrides: {} };
+        }
+      }
+      mockMembersData.disabled_members = structuredClone(mockDisabledMembers);
+      return { saved: true, document: structuredClone(doc), disabled_members: structuredClone(mockDisabledMembers) };
+    }
     if (path === "/app/members") {
       const prev = mockMembersData.document || { modes: {} };
       for (const provider of ["codex", "claude", "codebuddy", "grok", "antigravity", "pi", "deepseek", "zcode"]) {
@@ -1878,7 +1912,7 @@ All checks passed!
       }
       mockMembersData.document = structuredClone(body);
       mockMembersData.disabled_members = structuredClone(mockDisabledMembers);
-      return { saved: true };
+      return { saved: true, document: structuredClone(mockMembersData.document), disabled_members: structuredClone(mockDisabledMembers) };
     }
     if (path === "/app/review") { mockMembersData.review = structuredClone(body); return { saved: true }; }
     if (path === "/app/review-slots") { mockReviewSlots.document = structuredClone(body); return { saved: true }; }

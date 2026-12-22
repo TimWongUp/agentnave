@@ -443,7 +443,7 @@
       }, String(n))));
     box.replaceChildren(el("div", { className: "s-row" }, el("span", { className: "s-label" }, sizeLabel),
       el("div", { className: "s-control" }, sizes,
-        el("span", { className: "s-muted" }, AN.L("会议席位的模型从「客户端与环境」中选择", "Meeting seat models are chosen in Clients & environments")))),
+        el("span", { className: "s-muted" }, AN.L("会议席位的模型从「应用」中选择", "Meeting seat models are chosen in Apps")))),
       ...Array.from({ length: count }, (_, i) => {
         const label = AN.L(`席位 ${i + 1}`, `Seat ${i + 1}`);
         return seatRow(`meeting/${i}`, label, label, seats[i] ?? null, (seat) => setMeetingSeat(i, seat),
@@ -637,7 +637,7 @@
     const pool = saved.clis?.[seat.provider]?.allowed_models;
     if (pool && !hasModel(seat.provider, pool, seat.model)) throw new Error(AN.L(`${modelText(seat.provider, seat.model)} 不在 ${PROVIDER_NAMES[seat.provider]} 的可用模型里`, `${modelText(seat.provider, seat.model)} is not in the available models of ${PROVIDER_NAMES[seat.provider]}`));
     if (hasModel(seat.provider, Object.keys(saved.clis?.[seat.provider]?.models || {}), seat.model)) return;
-    if (S.documentError) throw new Error(AN.L("配置文件有错误，请先在“客户端与环境”里修复", "Configuration file has errors; fix them in “Clients & environments” first"));
+    if (S.documentError) throw new Error(AN.L("配置文件有错误，请先在「应用」里修复", "Configuration file has errors; fix them in “Apps” first"));
     await apiPostMembers(add(saved));
     S.savedSnapshot = JSON.stringify(saved);
     add(S.currentDoc);

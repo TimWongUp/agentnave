@@ -85,7 +85,7 @@ function textOf(node) {
   return [node.textContent, ...(node.children || []).map(textOf)].filter(Boolean).join(" ");
 }
 
-async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload, statusPayload, onPost } = {}) {
+async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload, statusPayload, onPost, deferMembersGet = false, installServiceImpl } = {}) {
   const els = new Map();
   const getEl = (id) => {
     if (!els.has(id)) {
@@ -103,6 +103,7 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
 
   let serviceInstalled = statusPayload?.service?.state !== "idle";
   let installCalls = 0;
+  let resolveDeferredMembers = null;
 
   const h = (tag, props = {}, ...kids) => createNode(tag, props, ...kids);
   const fetchMock = async (url, options = {}) => {
@@ -112,9 +113,21 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
     else gets.push(url);
     if (onPost && method === "POST") {
       const custom = await onPost(url, body, { currentHosts, currentMembers });
-      if (custom !== undefined) return { ok: true, status: 200, json: async () => structuredClone(custom) };
+      if (custom !== undefined) {
+        if (custom && typeof custom === "object" && custom.__fail) {
+          return { ok: false, status: custom.status || 500, json: async () => ({ error: custom.error || "保存失败" }) };
+        }
+        return { ok: true, status: 200, json: async () => structuredClone(custom) };
+      }
     }
-    if (url === "/settings/members") return { ok: true, status: 200, json: async () => structuredClone(currentMembers) };
+    if (url === "/settings/members") {
+      if (deferMembersGet && !resolveDeferredMembers) {
+        return new Promise((resolve) => {
+          resolveDeferredMembers = () => resolve({ ok: true, status: 200, json: async () => structuredClone(currentMembers) });
+        });
+      }
+      return { ok: true, status: 200, json: async () => structuredClone(currentMembers) };
+    }
     if (url === "/app/hosts") return { ok: true, status: 200, json: async () => structuredClone(currentHosts) };
     if (url === "/app/hosts/refresh") return { ok: true, status: 200, json: async () => structuredClone(currentHosts) };
     if (url === "/app/status") return { ok: true, status: 200, json: async () => structuredClone(statusPayload || { version: "1.22.1", service: { state: "done" } }) };
@@ -122,6 +135,33 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
     if (url === "/app/settings") return { ok: true, status: 200, json: async () => ({ settings: { version: 1, max_running: 8, account_concurrency: {} } }) };
     if (url === "/app/cli-install-commands") return { ok: true, status: 200, json: async () => ({ grok: [{ label: "npm", command: "npm i -g @xai/grok" }] }) };
     if (url === "/app/cli-updates") return { ok: true, status: 200, json: async () => ({ clis: {} }) };
+    if (url === "/app/members/toggle") {
+      const { provider, enabled } = body || {};
+      const doc = currentMembers.document ||= { version: 1, clis: {}, modes: { task: {}, discussion: {} } };
+      doc.modes ||= { task: {}, discussion: {} };
+      doc.modes.task ||= {};
+      doc.modes.discussion ||= {};
+      currentMembers.disabled_members ||= {};
+      if (!enabled) {
+        const stashed = {};
+        for (const s of ["task", "discussion"]) {
+          if (doc.modes[s]?.[provider]) {
+            stashed[s] = structuredClone(doc.modes[s][provider]);
+            delete doc.modes[s][provider];
+          }
+        }
+        if (Object.keys(stashed).length) currentMembers.disabled_members[provider] = stashed;
+      } else {
+        const stashed = currentMembers.disabled_members[provider];
+        if (stashed && Object.keys(stashed).length) {
+          for (const [s, conf] of Object.entries(stashed)) doc.modes[s][provider] = structuredClone(conf);
+          delete currentMembers.disabled_members[provider];
+        } else {
+          for (const s of ["task", "discussion"]) doc.modes[s][provider] ||= { models: [], overrides: {} };
+        }
+      }
+      return { ok: true, status: 200, json: async () => ({ saved: true, document: structuredClone(doc), disabled_members: structuredClone(currentMembers.disabled_members) }) };
+    }
     if (url === "/app/members") {
       const prev = currentMembers.document || { modes: {} };
       currentMembers.disabled_members ||= {};
@@ -136,7 +176,7 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
         }
       }
       currentMembers.document = structuredClone(body);
-      return { ok: true, status: 200, json: async () => ({ saved: true }) };
+      return { ok: true, status: 200, json: async () => ({ saved: true, document: structuredClone(currentMembers.document), disabled_members: structuredClone(currentMembers.disabled_members) }) };
     }
     return { ok: true, status: 200, json: async () => ({ ok: true }) };
   };
@@ -180,11 +220,11 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
     relTime: () => "1 分钟前",
     load: async (path) => (await fetchMock(path)).json(),
     post: async (path, body) => (await fetchMock(path, { method: "POST", body: JSON.stringify(body || {}) })).json(),
-    installService: async () => {
+    installService: installServiceImpl || (async () => {
       installCalls += 1;
       serviceInstalled = true;
       currentHosts.service = { ...(currentHosts.service || {}), installed: true, launcher: "/bin/agentnave-mcp" };
-    },
+    }),
     hostTile: (mark, label) => h("span.tile", { "data-mark": mark }, label),
     providerHealth: {
       names: { codex: "Codex CLI", claude: "Claude Code", codebuddy: "CodeBuddy Code", grok: "Grok CLI", antigravity: "Antigravity CLI", pi: "Pi Coding Agent", deepseek: "DeepSeek Harness", zcode: "ZCode" },
@@ -218,11 +258,21 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
   context.AN.settings.advancedChanges = () => [];
   mirrorSettings(context);
 
-  await context.AN.settings.loadMembers();
+  const loadPromise = context.AN.settings.loadMembers();
+  if (!deferMembersGet) {
+    await loadPromise;
+  }
   await new Promise(setImmediate);
   await new Promise(setImmediate);
 
-  return { context, getEl, posts, gets, installCalls: () => installCalls, currentHosts: () => currentHosts, currentMembers: () => currentMembers };
+  return {
+    context, getEl, posts, gets,
+    installCalls: () => installCalls,
+    currentHosts: () => currentHosts,
+    setCurrentHosts: (h) => { currentHosts = structuredClone(h); },
+    currentMembers: () => currentMembers,
+    resolveMembersGet: async () => { resolveDeferredMembers?.(); await loadPromise; await new Promise(setImmediate); },
+  };
 }
 
 test("multi-row products group under one app with one switch, WorkBuddy shares CodeBuddy switch, Hermes shows chat-only", async () => {
@@ -330,9 +380,10 @@ test("Rule 3: toggling Can run tasks OFF saves without confirmation (even for la
   await new Promise(setImmediate);
 
   assert.equal(app.context.AN.settings.pendingDisable, null);
-  const memberPosts = app.posts.filter((p) => p.url === "/app/members");
-  assert.equal(memberPosts.length, 1);
-  assert.deepEqual(memberPosts[0].body.modes, { task: {}, discussion: {} });
+  const togglePosts = app.posts.filter((p) => p.url === "/app/members/toggle");
+  assert.equal(togglePosts.length, 1);
+  assert.deepEqual(togglePosts[0].body, { provider: "codex", enabled: false });
+  assert.deepEqual(app.currentMembers().document.modes, { task: {}, discussion: {} });
   assert.ok(app.currentMembers().disabled_members.codex.task.default === "gpt-6");
   assert.ok(app.currentMembers().disabled_members.codex.discussion.default === "gpt-5");
 
@@ -343,9 +394,9 @@ test("Rule 3: toggling Can run tasks OFF saves without confirmation (even for la
   assert.equal(swAfterRestart.checked, false);
 
   // Toggle ON again: exact task + discussion defaults and overrides are restored!
-  swAfterRestart.listeners.change[0]({ target: { checked: true } });
+  await swAfterRestart.listeners.change[0]({ target: { checked: true } });
   await new Promise(setImmediate);
-  const restored = app.posts.filter((p) => p.url === "/app/members").at(-1).body;
+  const restored = app.currentMembers().document;
   assert.equal(restored.modes.task.codex.default, "gpt-6");
   assert.deepEqual(restored.modes.task.codex.overrides, { "gpt-6": { effort: "xhigh" } });
   assert.equal(restored.modes.discussion.codex.default, "gpt-5");
@@ -548,4 +599,327 @@ test("Round 2 #3 & #4: Advanced host entries collapse technical details by defau
   assert.equal(walk(cbMain, (n) => n.className?.includes("app-err-dot")).length, 0);
   const cbSub = walk(cbMain, (n) => n.className?.includes("app-sub"))[0];
   assert.doesNotMatch(textOf(cbSub), /需要处理/);
+});
+
+test("review #1: switch stays disabled and ignores clicks before initial /settings/members GET completes", async () => {
+  const app = await bootAppsPage({
+    deferMembersGet: true,
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [{
+        id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true,
+        config_path: "/home/.codex/config.toml", root: { path: "/home/.codex", source: "default" },
+        layers: [{ path: "/home/.codex/config.toml", scope: "user", has_entry: true }],
+        skill: { state: "app", path: "/home/.codex/skills", version: "1.22.1" }, reload: { state: "ok", copies: [] },
+      }],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: { codex: { models: { "gpt-6": { effort: "high" } } } },
+        modes: { task: { codex: { models: [], default: "gpt-6", overrides: {} } }, discussion: {} },
+      },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6" }], efforts: ["high"] } },
+      disabled_members: {},
+    },
+  });
+
+  // Hosts already rendered the row while /settings/members is still pending.
+  const swBefore = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/membership")[0];
+  assert.ok(swBefore, "codex switch rendered from hosts");
+  assert.equal(swBefore.disabled, true, "switch MUST be disabled until initial members GET finishes");
+  await swBefore.listeners.change[0]({ target: { checked: true } });
+  await new Promise(setImmediate);
+  assert.equal(app.posts.filter((p) => p.url.startsWith("/app/members")).length, 0, "must not POST before initial GET finishes");
+
+  // Once GET finishes, switch enables and reflects real server state.
+  await app.resolveMembersGet();
+  const swAfter = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/membership")[0];
+  assert.equal(swAfter.disabled, false);
+  assert.equal(swAfter.checked, true);
+});
+
+test("review #2: failed toggle ON preserves disk stash and discussion-only scope on retry without reload", async () => {
+  let failOnce = true;
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [{
+        id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true,
+        config_path: "/home/.codex/config.toml", root: { path: "/home/.codex", source: "default" },
+        layers: [{ path: "/home/.codex/config.toml", scope: "user", has_entry: true }],
+        skill: { state: "app", path: "/home/.codex/skills", version: "1.22.1" }, reload: { state: "ok", copies: [] },
+      }],
+    },
+    membersPayload: {
+      document: { version: 1, clis: { codex: { models: { "gpt-6": {} } } }, modes: { task: {}, discussion: {} } },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6" }], efforts: ["high"] } },
+      disabled_members: {
+        codex: { discussion: { models: [], default: "gpt-6", overrides: { "gpt-6": { notes: "只开会" } } } },
+      },
+    },
+    onPost: async (url) => {
+      if ((url === "/app/members" || url === "/app/members/toggle") && failOnce) {
+        failOnce = false;
+        return { __fail: true, status: 500, error: "模拟保存失败" };
+      }
+      return undefined;
+    },
+  });
+
+  // First attempt fails -> switch snaps back OFF and disk stash stays intact.
+  const sw1 = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/membership")[0];
+  await sw1.listeners.change[0]({ target: { checked: true } });
+  await new Promise(setImmediate);
+  const swAfterFail = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/membership")[0];
+  assert.equal(swAfterFail.checked, false);
+
+  // Retry immediately WITHOUT reload -> must restore discussion-only with default & overrides (NOT open task).
+  await swAfterFail.listeners.change[0]({ target: { checked: true } });
+  await new Promise(setImmediate);
+  assert.equal(app.currentMembers().document.modes.task.codex, undefined, "must not open task for discussion-only stashed CLI");
+  assert.equal(app.currentMembers().document.modes.discussion.codex?.default, "gpt-6");
+  assert.deepEqual(app.currentMembers().document.modes.discussion.codex?.overrides, { "gpt-6": { notes: "只开会" } });
+});
+
+test("review #3: disabling last scene via split-scene selector then toggling row switch ON restores that scene", async () => {
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [{
+        id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true,
+        config_path: "/home/.codex/config.toml", root: { path: "/home/.codex", source: "default" },
+        layers: [{ path: "/home/.codex/config.toml", scope: "user", has_entry: true }],
+        skill: { state: "app", path: "/home/.codex/skills", version: "1.22.1" }, reload: { state: "ok", copies: [] },
+      }],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: { codex: { models: { "gpt-6": { effort: "high" } } } },
+        modes: {
+          task: {},
+          discussion: { codex: { models: [], default: "gpt-6", overrides: { "gpt-6": { notes: "讨论专用" } } } },
+        },
+      },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6", efforts: ["medium", "high"] }], efforts: ["medium", "high"] } },
+      disabled_members: {},
+    },
+  });
+
+  // Disable the last remaining scene via split-scene changeSlot.
+  app.context.AN.settings.changeSlot("codex", "discussion", { enabled: false });
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(app.currentMembers().document.modes.discussion.codex, undefined);
+  assert.equal(app.currentMembers().disabled_members.codex?.discussion?.default, "gpt-6");
+
+  // Immediately flip row switch ON without reloading -> must restore discussion-only with saved default/overrides.
+  const sw = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/membership")[0];
+  assert.equal(sw.checked, false);
+  await sw.listeners.change[0]({ target: { checked: true } });
+  await new Promise(setImmediate);
+  assert.equal(app.currentMembers().document.modes.task.codex, undefined, "must not open task");
+  assert.equal(app.currentMembers().document.modes.discussion.codex?.default, "gpt-6");
+  assert.deepEqual(app.currentMembers().document.modes.discussion.codex?.overrides, { "gpt-6": { notes: "讨论专用" } });
+});
+
+test("review #6: failed installSvc clears installing banner and re-enables Connect buttons for retry", async () => {
+  const app = await bootAppsPage({
+    statusPayload: { version: "1.22.1", service: { state: "idle" } },
+    installServiceImpl: async () => { throw new Error("安装超时"); },
+    hostsPayload: {
+      service: { installed: false, launcher: null },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [{
+        id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "available", tested: true, installed: true, has_host_env: false,
+        config_path: "/home/.codex/config.toml", root: { path: "/home/.codex", source: "default" },
+        layers: [{ path: "/home/.codex/config.toml", scope: "user", has_entry: false }],
+        skill: { state: "missing", path: "/home/.codex/skills", version: null }, reload: { state: "not_connected", copies: [] },
+      }],
+    },
+    membersPayload: {
+      document: { version: 1, clis: {}, modes: { task: {}, discussion: {} } },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] } },
+      disabled_members: {},
+    },
+  });
+
+  const btn = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/quick-connect")[0];
+  await btn.listeners.click[0]();
+  await new Promise(setImmediate);
+
+  const bannerText = textOf(app.getEl("svc-banner"));
+  assert.match(bannerText, /安装超时/, "banner must show install failure message");
+  assert.doesNotMatch(bannerText, /安装中…/, "banner must not stay stuck in installing state");
+  const btnAfter = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/quick-connect")[0];
+  assert.equal(btnAfter.disabled, false, "Connect button must be re-enabled for retry");
+});
+
+test("review #7: refreshClaudeFlags updates badges in place without rebuilding Claude DOM or account input", async () => {
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [{
+        id: "claude", boss: "claude", label: "Claude Code", mark: "claude", status: "connected", tested: true, installed: true, has_host_env: true,
+        config_path: "/home/.claude/config.json", root: { path: "/home/.claude", source: "default" },
+        layers: [{ path: "/home/.claude/config.json", scope: "user", has_entry: true }],
+        skill: { state: "app", path: "/home/.claude/skills", version: "1.22.1" }, reload: { state: "ok", copies: [] },
+      }],
+    },
+    membersPayload: {
+      document: { version: 1, clis: {}, modes: { task: { claude: { models: [], overrides: {} } }, discussion: { claude: { models: [], overrides: {} } } } },
+      detected: { claude: { installed: true, models: [{ id: "sonnet" }], efforts: [] } },
+      disabled_members: {},
+    },
+  });
+
+  // Wire querySelector on mock document + row top so refreshClaudeFlags can find the existing Claude item.
+  const cards = app.getEl("cli-cards");
+  const claudeItem = walk(cards, (n) => n.className?.includes("app-item") && n.dataset.app === "claude")[0];
+  const rowTop = walk(claudeItem, (n) => n.className?.includes("app-row-top"))[0];
+  const sentinelInput = createNode("input", { className: "account-detail-input", value: "测试" });
+  claudeItem.appendChild(sentinelInput);
+  rowTop.querySelector = (sel) => {
+    if (sel.includes("is-dirty")) return walk(rowTop, (n) => n.className?.includes("is-dirty"))[0] || null;
+    if (sel.includes("is-error")) return walk(rowTop, (n) => n.className?.includes("is-error"))[0] || null;
+    return null;
+  };
+  claudeItem.querySelector = (sel) => (sel === ".app-row-top" ? rowTop : null);
+  app.context.document.querySelector = (sel) => (sel === '.app-item[data-app="claude"]' ? claudeItem : null);
+
+  let dirtyFlag = true;
+  app.context.AN.settings.accountHasDirty = () => dirtyFlag;
+  app.context.AN.settings.accountHasError = () => false;
+
+  app.context.AN.settings.refreshClaudeFlags();
+  // The exact same claudeItem & sentinelInput instance must remain in place (NOT replaced by renderCards).
+  const claudeAfter = walk(cards, (n) => n.className?.includes("app-item") && n.dataset.app === "claude")[0];
+  assert.equal(claudeAfter, claudeItem, "refreshClaudeFlags must not rebuild the Claude item DOM");
+  assert.ok(claudeAfter.children.includes(sentinelInput), "rename input must stay mounted");
+  assert.ok(walk(rowTop, (n) => n.className?.includes("is-dirty")).length === 1, "dirty badge added in place");
+});
+
+test("review #8: host poll reload skips re-render while focus is on an app form control outside Advanced or while settings are dirty", async () => {
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [{
+        id: "codex", boss: "codex", label: "Codex", mark: "codex", status: "connected", tested: true, installed: true, has_host_env: true,
+        config_path: "/home/.codex/config.toml", root: { path: "/home/.codex", source: "default" },
+        layers: [{ path: "/home/.codex/config.toml", scope: "user", has_entry: true }],
+        skill: { state: "app", path: "/home/.codex/skills", version: "1.22.1" }, reload: { state: "ok", copies: [] },
+      }],
+    },
+    membersPayload: {
+      document: { version: 1, clis: {}, modes: { task: { codex: { models: [], overrides: {} } }, discussion: { codex: { models: [], overrides: {} } } } },
+      detected: { codex: { installed: true, models: [{ id: "gpt-6" }], efforts: [] } },
+      disabled_members: {},
+    },
+  });
+
+  let renders = 0;
+  const origRender = app.context.AN.settings.renderCards;
+  app.context.AN.settings.renderCards = () => { renders += 1; origRender(); };
+
+  // Focus is on a model select outside .app-adv-body inside #pane-apps.
+  app.context.document.activeElement = {
+    closest: (sel) => sel.includes("#pane-apps select") || sel.includes(".member-model"),
+  };
+  const updated = structuredClone(app.currentHosts());
+  updated.hosts[0].last_action = { ok: true, message: "ok", at: "2026-12-22T06:00:00Z" };
+  app.setCurrentHosts(updated);
+  await app.context.AN.hosts.reload();
+  assert.equal(renders, 0, "poll reload must not rebuild DOM while user holds focus on a control in #pane-apps");
+
+  // Clear focus, mark settings dirty -> poll reload must STILL skip rebuild.
+  app.context.document.activeElement = null;
+  app.context.AN.settings.dirty = true;
+  await app.context.AN.hosts.reload();
+  assert.equal(renders, 0, "poll reload must not rebuild DOM while settings have unsaved changes");
+});
+
+test("review #10 & #11: legacy unconnected app keeps switch after toggling OFF (via stash), and multi-entry host_cli rows carry entry names", async () => {
+  const host = (id, boss, label, status = "connected") => ({
+    id, boss, label, mark: boss, status, tested: true, installed: true, has_host_env: status === "connected",
+    config_path: `/home/.${id}/config.json`, root: { path: `/home/.${id}`, source: "default" },
+    layers: [{ path: `/home/.${id}/config.json`, scope: "user", has_entry: status === "connected" }],
+    skill: { state: status === "connected" ? "app" : "missing", path: `/home/.${id}/skills`, version: "1.22.1" },
+    reload: { state: "ok", copies: [] },
+  });
+  const app = await bootAppsPage({
+    orchestrationPayload: {
+      document: { version: 1, preset: "split", host_cli: {} },
+      bosses: [
+        { keys: ["claude"], ids: ["claude"], labels: ["Claude Code"], mark: "claude" },
+        { keys: ["claude@work"], ids: ["claude@work"], labels: ["Claude（工作）"], mark: "claude" },
+      ],
+    },
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        host("claude", "claude", "Claude Code", "connected"),
+        host("claude@work", "claude", "Claude（工作）", "connected"),
+        host("pi", "pi", "Pi", "available"),
+        host("grok", "grok", "Grok", "available"),
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: {},
+        modes: {
+          task: { claude: { models: [], overrides: {} }, pi: { models: [], overrides: {} } },
+          discussion: { claude: { models: [], overrides: {} }, pi: { models: [], overrides: {} } },
+        },
+      },
+      detected: {
+        claude: { installed: true, models: [{ id: "sonnet" }], efforts: [] },
+        pi: { installed: true, models: [{ id: "pi-1" }], efforts: [] },
+        grok: { installed: true, models: [{ id: "grok-1" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+  });
+
+  // #10: Newly detected unconnected Grok has NO switch; legacy unconnected-but-enabled Pi HAS switch.
+  assert.equal(walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "grok/membership").length, 0);
+  const piSw = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
+  assert.equal(piSw.checked, true);
+
+  // Turning Pi OFF stashes it on disk -> switch MUST STAY visible (unchecked) so user can turn it back ON!
+  await piSw.listeners.change[0]({ target: { checked: false } });
+  await new Promise(setImmediate);
+  const piSwOff = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
+  assert.ok(piSwOff, "legacy unconnected Pi must still keep its switch after turning OFF");
+  assert.equal(piSwOff.checked, false);
+
+  // Turn Pi back ON cleanly.
+  await piSwOff.listeners.change[0]({ target: { checked: true } });
+  await new Promise(setImmediate);
+  assert.equal(walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0].checked, true);
+
+  // #11: Claude has 2 distinct host_cli entries -> each row in Advanced includes its entry label.
+  if (!walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "claude/adv").length) {
+    walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:claude")[0].listeners.click[0]();
+  }
+  walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "claude/adv")[0].listeners.click[0]();
+  const hostCliRows = walk(app.getEl("cli-cards"), (n) => n.className?.includes("hc-hostcli"));
+  assert.equal(hostCliRows.length, 2);
+  const labels = hostCliRows.map((r) => textOf(r));
+  assert.ok(labels.some((t) => t.includes("同款 CLI 的任务（Claude Code）")));
+  assert.ok(labels.some((t) => t.includes("同款 CLI 的任务（Claude（工作））")));
 });

@@ -335,42 +335,11 @@
     return conf && (conf.models?.length || conf.default || Object.keys(conf.overrides || {}).length);
   }) || SCENE_IDS.some((s) => doc.defaults?.[s]?.[provider]);
 
-  // The CLI joins or leaves the document's scenes. Turning it off stashes the active scene
-  // settings in memory (and members-disabled.json on save) so turning it back on restores them.
+  // The CLI joins or leaves the document's scenes (pure document helper; the row switch in
+  // member-cards.js posts directly to /app/members/toggle so stash/restore lives only in Rust).
   function useProvider(provider, enabled) {
     if (!enabled) {
-      const stashed = {};
-      for (const scene of SCENE_IDS) {
-        const conf = restrict(scene)[provider];
-        if (conf) {
-          stashed[scene] = structuredClone(conf);
-          delete restrict(scene)[provider];
-        }
-      }
-      if (Object.keys(stashed).length) {
-        S.disabledMembers = { ...(S.disabledMembers || {}), [provider]: stashed };
-      }
-      return;
-    }
-    const stashed = S.disabledMembers?.[provider];
-    const restoredScenes = stashed ? SCENE_IDS.filter((scene) => stashed[scene]) : [];
-    if (restoredScenes.length) {
-      for (const scene of restoredScenes) {
-        const conf = structuredClone(stashed[scene]);
-        conf.models = Array.isArray(conf.models) ? conf.models : [];
-        conf.overrides = conf.overrides && typeof conf.overrides === "object" ? conf.overrides : {};
-        for (const m of [conf.default, ...conf.models, ...Object.keys(conf.overrides)]) {
-          if (m) ensureCliModel(provider, m);
-        }
-        if (!hasPool(provider) && conf.models.length && conf.default && !conf.models.includes(conf.default)) {
-          conf.models.push(conf.default);
-        }
-        restrict(scene)[provider] = conf;
-        pinFollowed(provider, conf);
-      }
-      const next = { ...(S.disabledMembers || {}) };
-      delete next[provider];
-      S.disabledMembers = next;
+      for (const scene of SCENE_IDS) delete restrict(scene)[provider];
       return;
     }
     for (const scene of SCENE_IDS) {

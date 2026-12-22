@@ -173,7 +173,18 @@ function setData(data) {
 async function reload(force = false) {
   try {
     const [next, roles] = await Promise.all([load("/app/hosts"), loadHostCli()]);
-    const idle = force || (!S.busy.size && !S.confirm && !S.copyConfirm && !document.activeElement?.closest?.(".app-adv-body, .hc-hostcli"));
+    const editingSettings = Boolean(
+      AN.settings?.busy
+      || AN.settings?.dirty
+      || AN.settings?.pickerOpen
+      || AN.settings?.accountHasDirty?.(),
+    );
+    const activeInForm = Boolean(
+      document.activeElement?.closest?.(
+        "#pane-apps select, #pane-apps input, #pane-apps textarea, .member-model, .account-detail-input, .app-adv-body, .hc-hostcli",
+      ),
+    );
+    const idle = force || (!S.busy.size && !S.confirm && !S.copyConfirm && !editingSettings && !activeInForm);
     const rolesChanged = JSON.stringify(roles) !== JSON.stringify(S.hostCli);
     if (idle) S.hostCli = roles;
     if (idle && JSON.stringify(next) !== JSON.stringify(S.data)) setData(next);
@@ -281,6 +292,7 @@ async function installSvc() {
   }
   S.install.busy = false;
   await reload(true);
+  renderAll();
   window.dispatchEvent(new CustomEvent("agentnave:service-installed"));
 }
 async function connectAll(ids) {
@@ -805,14 +817,16 @@ const HOST_CLI_CHOICES = [
   ["launch", L("由 AgentNave 另开", "Started by AgentNave")],
   ["skip", L("改用其他应用", "Use another app")],
 ];
-function renderHostCliRow(host) {
+function renderHostCliRow(host, opts = {}) {
   const boss = host.status === "connected" && S.hostCli?.bosses.find((row) => row.keys.includes(host.id));
   if (!boss) return null;
   const choice = S.hostCli.choices[host.id]
     || boss.keys.map((key) => S.hostCli.choices[key]).find(Boolean)
     || host.default_host_cli
     || "subagent";
-  const label = L("同款 CLI 的任务", "Tasks for its own CLI");
+  const label = opts.entryLabel
+    ? L(`同款 CLI 的任务（${opts.entryLabel}）`, `Tasks for its own CLI (${opts.entryLabel})`)
+    : L("同款 CLI 的任务", "Tasks for its own CLI");
   const tip = L(
     "工位或任务用的 CLI 和当前主助手相同时（比如在 Claude Code 里派给 Claude 的任务）怎么执行。用主助手自己的子代理：主助手用自带的子代理完成，不经过 AgentNave。由 AgentNave 另开：另启动一个同款 CLI，和主助手共用账号额度。改用其他应用：跳过它，换用备选或其他应用。开会不受影响。",
     "How a task runs when its seat or CLI matches the main assistant (say, a Claude task sent from Claude Code). Main assistant's own subagent: finishes it with its built-in subagent, without AgentNave. Started by AgentNave: another copy of the CLI starts, sharing account quota. Use another app: skipped for a fallback or another app. Meetings are not affected.",
