@@ -8089,7 +8089,7 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
             "provider": "claude",
             "pinned": {"model": "opus", "effort": "low"},
         }
-        roles_doc["meeting"] = {
+        roles_doc["meeting_pinned"] = {
             "count": 4,
             "seats": [
                 opus,
@@ -8106,6 +8106,10 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         assert [
             seat.get("pinned") for seat in cast(dict[str, Any], pinned_listed["meeting"])["seats"]
         ] == [True, True, True, None]
+        assert [
+            fallback["pinned"]
+            for fallback in cast(dict[str, Any], pinned_listed["meeting"])["seats"][2]["fallbacks"]
+        ] == [True]
         pinned = await client.call_tool(
             "run_round", {"title": "Pinned", "cwd": str(tmp_path), "prompt": "x"}
         )
@@ -8127,7 +8131,7 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         (root / "settings.json").write_text(saved_settings)
 
         # No App meeting configured still refuses omitting members.
-        roles_doc["meeting"] = None
+        roles_doc["meeting"] = roles_doc["meeting_pinned"] = None
         (root / "orchestration.json").write_text(json.dumps(roles_doc))
         refused = await client.call_tool(
             "run_round", {"title": "None", "cwd": str(tmp_path), "prompt": "x"}

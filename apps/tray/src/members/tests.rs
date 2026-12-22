@@ -1604,6 +1604,29 @@ fn host_cli_choices_round_trip_and_refuse_unknown_values() {
 }
 
 #[test]
+fn a_pinned_meeting_is_kept_where_older_services_ignore_it() {
+    let root = tempfile::tempdir().unwrap();
+    let seats = |seat: Value| json!({"version": 1, "preset": "split", "meeting": {"count": 2, "seats": [seat]}});
+    let on_disk = || -> Value {
+        serde_json::from_slice(&fs::read(root.path().join(ORCHESTRATION_FILE)).unwrap()).unwrap()
+    };
+    let pinned = json!({"provider": "codex", "pinned": {"model": "gpt-6"}});
+    for seat in [
+        pinned.clone(),
+        json!({"provider": "claude", "fallbacks": [pinned]}),
+    ] {
+        let document = seats(seat);
+        save_orchestration(root.path(), &document).unwrap();
+        assert_eq!(on_disk()["meeting_pinned"], document["meeting"]);
+        assert!(on_disk().get("meeting").is_none());
+        assert_eq!(read_orchestration(root.path()).unwrap(), document);
+    }
+    let follows = seats(json!({"provider": "codex"}));
+    save_orchestration(root.path(), &follows).unwrap();
+    assert_eq!(on_disk(), follows);
+}
+
+#[test]
 fn app_file_samples_agree_with_the_server() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/app-files");
     let mut checked = 0;
@@ -1618,6 +1641,7 @@ fn app_file_samples_agree_with_the_server() {
             "review-slots" => crate::review_slots::validate,
             "orchestration" => |document| {
                 let mut document = document.clone();
+                move_key(&mut document, PINNED_MEETING, "meeting");
                 normalize_orchestration(&mut document)?;
                 validate_orchestration(&document)
             },

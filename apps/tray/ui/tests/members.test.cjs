@@ -596,6 +596,13 @@ test("meeting seats manage ordered fallbacks without duplicating CLI/account/mod
   await app.run("loadOrchestration()");
   const find = (key) => app.run(`AN.settings.meetings.expanded.add("meeting"); renderOrchestration(); findMeetingKey($("orchestration-meeting").children, ${JSON.stringify(key)})`);
 
+  // An automatic seat has no model or effort to pick; they come with an app.
+  find("meeting/1/cli").listeners.change({ target: { value: "" } });
+  assert.equal(find("meeting/1/model"), null);
+  assert.equal(find("meeting/1/effort"), null);
+  find("meeting/1/cli").listeners.change({ target: { value: "codex" } });
+  assert.ok(find("meeting/1/model") && find("meeting/1/effort"));
+
   // Seat 1 is codex; clicking Add fallback adds claude (another CLI first), and Seat 2 may still reuse codex.
   find("meeting/0/fb-add").listeners.click();
   assert.equal(
@@ -3344,6 +3351,9 @@ test("picking the decision model opens its settings in place, marked until it ca
   const unconfigured = tableEditor({ version: 1 });
   await unconfigured.app.run("loadOrchestration()");
   assert.equal(status(unconfigured), null, "no mark while the main assistant picks");
+  const line = JSON.stringify(unconfigured.app.run('$("decision-settings")').children);
+  assert.ok(line.includes("未配置 · 批量打分也用它"));
+  assert.ok(!line.includes("is-unset"), "nothing needs doing while the main assistant picks");
   unconfigured.at("seats/picker/decision").listeners.click();
   assert.equal(unconfigured.S((s) => s.picker()), "decision", "selection is not blocked");
   assert.equal(status(unconfigured), "未配置");

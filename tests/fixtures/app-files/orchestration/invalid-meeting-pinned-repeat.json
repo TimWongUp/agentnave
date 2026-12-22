@@ -1,7 +1,7 @@
 {
   "version": 1,
   "preset": "split",
-  "meeting": {
+  "meeting_pinned": {
     "count": 2,
     "seats": [
       {"provider": "claude", "pinned": {"model": "claude-opus-5-5"}, "fallbacks": [

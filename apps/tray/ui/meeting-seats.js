@@ -74,7 +74,7 @@
   // The model and effort selects of a seat's choice; advanced.js puts the CLI select before them.
   function modelSelects({ key, name, modelLabel, seat, taken, onSet, select }) {
     const model = `${key}/model`, effort = `${key}/effort`, effortLabel = L(`${name}的思考档位`, `Effort for ${name}`);
-    if (!seat) return [select(model, modelLabel, "", [["", "—"]], () => {}, true), select(effort, effortLabel, "", [["", "—"]], () => {}, true)];
+    if (!seat) return [];
     const { provider, account, pinned, fallbacks } = seat;
     const base = { provider, ...(account ? { account } : {}) };
     const set = (choice) => onSet(S.withFallbacks(choice, fallbacks));

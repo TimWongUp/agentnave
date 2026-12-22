@@ -564,6 +564,7 @@ def meeting_statuses(
                         account=choice.account,
                         model=model,
                         effort=effort,
+                        pinned=True if choice.pinned else None,
                         available=reason is None,
                         reason=reason,
                     )

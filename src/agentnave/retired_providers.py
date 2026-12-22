@@ -78,12 +78,13 @@ def _review_slots(document: dict[str, Any]) -> None:
 
 
 def _orchestration(document: dict[str, Any]) -> None:
-    meeting = document.get("meeting")
-    if isinstance(meeting, dict):
-        meeting_dict = cast(dict[str, object], meeting)
-        seats = meeting_dict.get("seats")
-        if isinstance(seats, list):
-            meeting_dict["seats"] = [_seat(seat) for seat in cast(list[object], seats)]
+    for key in ("meeting", "meeting_pinned"):
+        meeting = document.get(key)
+        if isinstance(meeting, dict):
+            meeting_dict = cast(dict[str, object], meeting)
+            seats = meeting_dict.get("seats")
+            if isinstance(seats, list):
+                meeting_dict["seats"] = [_seat(seat) for seat in cast(list[object], seats)]
 
 
 def _seats(document: dict[str, Any]) -> None:

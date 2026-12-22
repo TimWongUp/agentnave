@@ -657,7 +657,10 @@
     const refused = S.refusedSave("model");
     box.replaceChildren(S.seatRowItem({
       cid: DECISION, focusPrefix: DECISION, name: L("决策模型", "Decision model"),
-      summary: chosen && (modelConfigured() || modelDirty() || picker() === "decision") ? [sourceName(chosen), model && listedName({ id: model })].filter(Boolean).join(" · ") : L("未配置", "Not set up"),
+      summary: [
+        ...(chosen && (modelConfigured() || modelDirty() || picker() === "decision") ? [sourceName(chosen), model && listedName({ id: model })] : [L("未配置", "Not set up")]),
+        picker() !== "decision" && L("批量打分也用它", "batch scoring uses it too"),
+      ].filter(Boolean).join(" · "),
       status: picker() === "decision" && !modelConfigured() ? { tone: "bad", text: L("未配置", "Not set up") } : null,
       invalid: Boolean(modelLacks()), isInvalid: () => Boolean(modelLacks()), problem: modelLacks,
       renderBody: () => [...sourceRows(), refused && el("p", { className: "seat-row-problem", role: "status" }, refused)],

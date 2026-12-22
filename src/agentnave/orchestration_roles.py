@@ -14,6 +14,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -516,7 +517,11 @@ class OrchestrationFile(BaseModel):
     apps: dict[str, OrchestrationPreset] = {}
     effective_apps: dict[str, OrchestrationPreset] | None = None
     host_cli: dict[str, Literal["subagent", "launch", "skip"]] = {}
-    meeting: MeetingFileConfig | None = None
+    # The App writes a meeting with a pinned model under a key of its own, which an older service
+    # still running ignores instead of refusing the whole file (ADR-0166).
+    meeting: MeetingFileConfig | None = Field(
+        default=None, validation_alias=AliasChoices("meeting_pinned", "meeting")
+    )
 
     def mode(self, host: Host) -> OrchestrationPreset | None:
         """The host's orchestration mode; None for a connection that cannot name its row."""
@@ -568,6 +573,7 @@ class FallbackStatus(SeatChoice):
 class MeetingFallbackStatus(MeetingSeatChoice):
     model: str | None = None
     effort: str | None = None
+    pinned: Literal[True] | None = None
     available: bool
     reason: str | None = None
 

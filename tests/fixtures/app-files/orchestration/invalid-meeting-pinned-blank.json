@@ -1,5 +1,5 @@
 {
   "version": 1,
   "preset": "split",
-  "meeting": {"count": 2, "seats": [{"provider": "claude", "pinned": {"model": " "}}]}
+  "meeting_pinned": {"count": 2, "seats": [{"provider": "claude", "pinned": {"model": " "}}]}
 }

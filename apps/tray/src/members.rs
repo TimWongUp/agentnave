@@ -18,6 +18,9 @@ const DISABLED_FILE: &str = "members-disabled.json";
 const REVIEW_FILE: &str = "review.json";
 const PERMISSIONS_FILE: &str = "permissions.json";
 const ORCHESTRATION_FILE: &str = "orchestration.json";
+/// Where the file keeps a meeting with a pinned model: a service from before ADR-0166, still
+/// running for an open session, ignores this key but refuses the whole file over a `pinned` seat.
+const PINNED_MEETING: &str = "meeting_pinned";
 /// Per-CLI permission tiers; the server maps each to that CLI's own options. Pi has none.
 const TIERS: [&str; 2] = ["auto", "full"];
 
@@ -1275,8 +1278,9 @@ pub(crate) fn read_orchestration_as(root: &Path, preview: bool) -> Result<Value,
         }
         Err(error) => return Err(format!("无法读取 {ORCHESTRATION_FILE}：{error}")),
     };
-    let mut document = serde_json::from_slice(&content)
+    let mut document: Value = serde_json::from_slice(&content)
         .map_err(|error| format!("{ORCHESTRATION_FILE} 损坏：{error}"))?;
+    move_key(&mut document, PINNED_MEETING, "meeting");
     // A preview build that finds this version never ran here reads what its first run would write.
     if preview && !crate::seats::exists(root) {
         crate::seats::migrate_orchestration(&mut document);
@@ -1290,7 +1294,31 @@ pub(crate) fn read_orchestration_as(root: &Path, preview: bool) -> Result<Value,
 
 pub fn save_orchestration(root: &Path, document: &Value) -> Result<(), String> {
     validate_orchestration(document)?;
-    write_atomic(root, ORCHESTRATION_FILE, document)
+    let mut document = document.clone();
+    let has_pin = |choice: &Value| choice.get("pinned").is_some();
+    let pinned = document
+        .pointer("/meeting/seats")
+        .and_then(Value::as_array)
+        .is_some_and(|seats| {
+            seats.iter().any(|seat| {
+                has_pin(seat)
+                    || seat["fallbacks"]
+                        .as_array()
+                        .is_some_and(|list| list.iter().any(has_pin))
+            })
+        });
+    if pinned {
+        move_key(&mut document, "meeting", PINNED_MEETING);
+    }
+    write_atomic(root, ORCHESTRATION_FILE, &document)
+}
+
+fn move_key(document: &mut Value, from: &str, to: &str) {
+    if let Some(top) = document.as_object_mut()
+        && let Some(value) = top.remove(from)
+    {
+        top.insert(to.to_owned(), value);
+    }
 }
 
 /// The saved review seats, or an empty file when none was written yet.

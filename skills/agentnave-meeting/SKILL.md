@@ -62,7 +62,7 @@ description: AgentNave 会议室（仅开会档）：用户要求多 CLI 一起�
 <!-- /shared:meeting-patterns -->
 
 - **成员**：用户点名的人数、成员和轮数优先；其余按[会话与审核](references/studio.md)的「boss 主动开会」一条选，用户要求开会时同样适用。会议席位可以用与宿主同类的 CLI，不受宿主排除的限制。
-- **模型**：成员和人数都没指定、且 App 席位配齐时省略 `members` 和 `seats`；人数另有指定或席位未配齐时传完整 `members`，保留适用的已配席位与备选（从 `list_members` 的 `meeting` 取）；用户点名 CLI 或账号时只传主选、不带 `fallbacks`；用户没点名模型或档位时不传 `model`、`effort`，由服务按「应用」里的开会设置补上，只有 `meeting` 里标了 `pinned` 的席位照列出的 `model`、`effort` 传；开会后核对 `defaults_applied` 与 `seat_fallback`。权限类参数（如 `dangerously_*`、`permission_mode`、`sandbox`）只能来自 App 设置或用户本轮明确要求，boss 不自行追加。
+- **模型**：成员和人数都没指定时省略 `members` 和 `seats`，没配的席位由服务补齐；人数另有指定时传完整 `members`，保留适用的已配席位与备选（从 `list_members` 的 `meeting` 取，标了 `pinned` 的备选不传）；用户点名 CLI 或账号时只传主选、不带 `fallbacks`；用户没点名模型或档位时不传 `model`、`effort`，由服务按「应用」里的开会设置补上，只有 `meeting` 里标了 `pinned` 的席位照列出的 `model`、`effort` 传；开会后核对 `defaults_applied` 与 `seat_fallback`。权限类参数（如 `dangerously_*`、`permission_mode`、`sandbox`）只能来自 App 设置或用户本轮明确要求，boss 不自行追加。
 - **任务**：开头写清议题和要得出的决定，再按[会话与审核](references/studio.md)的「讨论范围与回复」约定范围：
 
 <!-- shared:closing -->
