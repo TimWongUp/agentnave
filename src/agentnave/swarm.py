@@ -274,6 +274,12 @@ class SwarmCoordinator:
             "access": child.request.access,
             "status": status,
         }
+        if model := child.target.options.get("model"):
+            info["model"] = model
+        if task and task.reported_model:
+            info["reported_model"] = task.reported_model
+        if child.target.inherited_from:
+            info["inherited_from"] = child.target.inherited_from
         if child.target.seat is not None:
             info["seat"] = child.target.seat
         if child.target.bot is not None:

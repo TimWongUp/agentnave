@@ -112,7 +112,7 @@ from agentnave.t3_mcp import (
     t3_state_for_host,
     t3_tool_definition,
 )
-from agentnave.t3_seats import T3OrchestrationMode
+from agentnave.t3_seats import T3OrchestrationMode, t3_call_state
 from agentnave.t3_seats import t3_active_mode as _t3_active_mode
 from agentnave.transport.packer import Snapshots
 from agentnave.wait_guidance import (
@@ -664,7 +664,7 @@ def configured_bots() -> list[BotConfig]:
 
 
 def bot_scoped_messaging() -> bool:
-    return t3_state_for_host(HOST)[0] is not None
+    return t3_call_state(HOST)[0] is not None
 
 
 def meetings_only_refusal(tool: str, *, mode: str | None = None) -> str | None:
@@ -673,7 +673,7 @@ def meetings_only_refusal(tool: str, *, mode: str | None = None) -> str | None:
     New work is start_bot, a start_agent bot task, and send_to_agent queue/steer. Reply and
     cancel_queue still settle running tasks. T3 orchestration keeps its own routing.
     """
-    if t3_state_for_host(HOST)[0] is not None or orchestration_mode(HOST) != "meetings":
+    if bot_scoped_messaging() or orchestration_mode(HOST) != "meetings":
         return None
     if tool == "start_bot":
         return (
@@ -820,7 +820,7 @@ class _Server(MCPServer[Runtime]):
             raise ToolError(
                 f"Refused: {name} is reserved for the AgentNave App private STDIO client."
             )
-        t3_doc, _t3_preset, t3_error = t3_state_for_host(HOST)
+        t3_doc, _t3_preset, t3_error = t3_call_state(HOST)
         if t3_error is not None:
             if name == "recommend_seat":
                 raise ToolError(f"config_error: {t3_error}")

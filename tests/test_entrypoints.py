@@ -6883,7 +6883,7 @@ async def test_t3_child_thread_refuses_orchestration_tools_and_keeps_readonly_an
 
         # Child thread always refuses start_agent, meetings, handover; when T3 is active
         # (ADR-0161) recommend_seat is allowed for ordinary non-image seats/specialists but
-        # refuses nested sub_boss/review/image/remote; when T3 is inactive recommend_seat is refused.
+        # allows explicit read-only reviews and refuses nested sub_boss/image/remote; when T3 is inactive recommend_seat is refused.
         monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env", "codex"))
         monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:child-1")
         t3.reset_t3_mode_cache()

@@ -1,4 +1,4 @@
-"""Resolve ordinary seats and leaf specialists for the controlled swarm channel."""
+"""Resolve ordinary seats, explicit read-only reviews and leaf specialists for the controlled swarm channel."""
 
 from __future__ import annotations
 
@@ -28,14 +28,19 @@ from agentnave.members import (
     auto_specialists_enabled,
     decision_picker,
     list_members,
+    orchestration_enabled,
     read_members,
     read_permissions,
     role_seat,
 )
 from agentnave.models import ProviderOption
-from agentnave.orchestration_roles import IMAGE_KIND
-from agentnave.review_slots import resolve_review_slot_name
-from agentnave.seat_fallbacks import SeatFallback, select_with_group_fallback
+from agentnave.orchestration_roles import IMAGE_KIND, ReviewSeat
+from agentnave.review_slots import resolve_local_slots, resolve_review_slot_name
+from agentnave.seat_fallbacks import (
+    SeatFallback,
+    select_with_group_fallback,
+    unavailable_review_message,
+)
 from agentnave.seat_recommendation import (
     Recommendation,
     RecommendationError,
@@ -82,12 +87,15 @@ class Target:
     bot: BotConfig | None = None
     resolved_skills: tuple[ResolvedBotSkill, ...] = ()
     include_general: bool = False
+    inherited_from: str | None = None
 
 
 def list_seats(spec: SwarmSpec) -> dict[str, object]:
     members = list_members(
         spec.excluded_providers, spec.host, allow_native_subagent=False, queued=True
     )
+    main = members.review.get("review-main")
+    review_block = _review_block(spec, main is not None and main.configured)
     catalog = members.orchestration
     seats: list[dict[str, object]] = [
         {
@@ -112,6 +120,16 @@ def list_seats(spec: SwarmSpec) -> dict[str, object]:
         "allowed_access": spec.allowed_access,
         "auto_specialists": auto_specialists_enabled(),
         "seats": seats,
+        "review": {
+            slot: {
+                "access": "read",
+                "available": review_block is None and status.available is None,
+                "inherited_from": status.inherited_from,
+                "reason": review_block or status.reason,
+            }
+            for slot, status in members.review.items()
+        },
+        "review_error": members.review_error,
         "bots": bots,
     }
 
@@ -273,6 +291,44 @@ def _resolve_bot_swarm_target(
     )
 
 
+def _review_block(spec: SwarmSpec, main_configured: bool) -> str | None:
+    if not orchestration_enabled(spec.host):
+        return "Review dispatch is not enabled for this host. Report to the parent boss."
+    if not main_configured:
+        return "not_configured: review-main is missing. Report to the parent boss."
+    return None
+
+
+def _review_seat(spec: SwarmSpec, args: StartArguments) -> tuple[ReviewSeat, str | None] | None:
+    resolved = resolve_review_slot_name(args.seat)
+    if not resolved:
+        return None
+    slot, alias = resolved
+    if alias:
+        raise ValueError(f"Explicitly name the review slot {slot!r}")
+    if args.access != "read":
+        raise ValueError(f"Review slot {slot!r} is read-only")
+    slots = resolve_local_slots()
+    cfg = slots[slot]
+    if block := _review_block(spec, slots["review-main"].seat is not None and cfg.seat is not None):
+        raise ValueError(block)
+    assert cfg.seat is not None
+    return cfg.seat, cfg.inherited_from
+
+
+def _resumed_reviewer(
+    configured: ReviewSeat, resumed: TaskRecord
+) -> tuple[ReviewSeat, SeatFallback | None]:
+    """A recheck keeps its actual reviewer, including an ordered fallback on the same CLI."""
+    for index, choice in enumerate([configured, *configured.fallbacks]):
+        if choice.key() == (resumed.provider, resumed.account, resumed.model):
+            fallback = (
+                SeatFallback(position=index, skipped=[], note="Resumed reviewer") if index else None
+            )
+            return choice.alone(), fallback
+    raise ValueError("Resumed reviewer is no longer configured for this slot")
+
+
 def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch) -> Target:
     check_access(spec, req)
     selectors = sum(bool(x) for x in (req.seat, req.bot, req.session_id))
@@ -289,12 +345,16 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
     if resumed:
         args.resumed_task = resumed
         args.inherit(resumed)
-    else:
+    review = _review_seat(spec, args)
+    configured, inherited_from = review or (None, None)
+    if resumed and configured:
+        args.selected, fallback = _resumed_reviewer(configured, resumed)
+    if not resumed:
         name = req.seat
         assert name
-        if is_image_seat(name) or resolve_review_slot_name(name):
-            raise ValueError("Swarm tasks require ordinary seats or specialists")
-        configured = role_seat(name, spec.host, required=True)
+        if is_image_seat(name):
+            raise ValueError("Swarm tasks cannot use image seats")
+        configured = configured or role_seat(name, spec.host, required=True)
         assert configured
         for queued in (False, True):
             args.selected, fallback = select_with_group_fallback(
@@ -310,6 +370,18 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
             if args.selected:
                 break
         if not args.selected:
+            if review and (
+                problem := unavailable_review_message(
+                    name,
+                    configured,
+                    spec.host,
+                    spec.excluded_providers,
+                    inherited_from=inherited_from,
+                    queued=True,
+                    allow_native_subagent=False,
+                )
+            ):
+                raise ValueError(problem)
             raise ValueError(f"No usable candidate for {name!r}")
     args.resolve_seat(spec.host, allow_native_subagent=False)
     assert args.provider and args.seat
@@ -326,9 +398,28 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
         chosen,
         args.account,
     )
-    provider_health.check(
-        conversations.root,
-        [(args.provider, args.account, provider_health.model_option(options))],
-        resume=resumed is not None,
+    model = provider_health.model_option(options)
+    if resumed and review:
+        # The controlled channel cannot override a session's model or CLI.
+        health = provider_health.active(conversations.root)
+        if match := provider_health.matching(health, args.provider, model, args.account):
+            _, entry = match
+            until = entry.get("reset") or entry["until"] or "cleared"
+            raise ValueError(
+                f"{args.seat} ({args.provider}/{model}): {entry['code']}, cooling down "
+                f"until {until}. Report to the parent boss."
+            )
+    else:
+        provider_health.check(
+            conversations.root, [(args.provider, args.account, model)], resume=resumed is not None
+        )
+    return Target(
+        args.provider,
+        args.account,
+        options,
+        args.seat,
+        cwd,
+        resumed,
+        fallback,
+        inherited_from=inherited_from,
     )
-    return Target(args.provider, args.account, options, args.seat, cwd, resumed, fallback)

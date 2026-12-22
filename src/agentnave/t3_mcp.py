@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentnave.accounts import AccountListing
 from agentnave.bots import STEWARD_BOT_ID, read_bots_safe
-from agentnave.host import Host, HostName, HostSource
+from agentnave.host import HostName, HostSource
 from agentnave.mcp_payloads import BotSummary, ProviderDetails
 from agentnave.member_summary import MemberRow, project_members
 from agentnave.members import (
@@ -39,13 +39,8 @@ from agentnave.t3_recommend import (
     normalize_t3_recommend_args,
     recommend_t3_seats,
 )
-from agentnave.t3_seats import (
-    T3OrchestrationMode,
-    T3SeatsFile,
-    T3SeatsFileError,
-    effective_t3_seats,
-    t3_host_mode,
-)
+from agentnave.t3_seats import t3_call_state
+from agentnave.t3_seats import t3_state_for_host as t3_state_for_host
 
 T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent"})
 
@@ -103,11 +98,9 @@ async def t3_recommend_seat(
     from agentnave import mcp_runtime as runtime
 
     with shared_reads():  # one request: each App or T3 file is read once
-        try:
-            doc = effective_t3_seats(runtime.HOST)
-        except (T3SeatsFileError, MemberFileError) as exc:
-            raise ToolError(f"config_error: {exc}") from None
-        mode = t3_host_mode(runtime.HOST)
+        doc, mode, error = t3_call_state(runtime.HOST)
+        if error is not None:
+            raise ToolError(f"config_error: {error}")
         if doc is None or mode is None:
             raise ToolError("not_enabled: T3 orchestration is not active for this connection.")
         child = current_t3_mode(runtime.HOST) == "child"
@@ -159,11 +152,12 @@ async def t3_list_members(
     from agentnave import mcp_runtime as runtime
 
     try:
-        doc = effective_t3_seats(runtime.HOST)
+        doc, mode, error = t3_call_state(runtime.HOST)
+        if error:
+            raise error
         base = read_member_list(runtime.task_excluded_providers(), runtime.HOST)
     except (OSError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
-    mode = t3_host_mode(runtime.HOST)
     if doc is None or mode is None:
         raise ToolError("T3 orchestration is not active for this connection.")
     restricted: list[Mode] = ["task"]
@@ -278,22 +272,6 @@ def t3_tool_definition(tool: Tool) -> MCPTool:
         icons=tool.icons,
         _meta=tool.meta,
     )
-
-
-def t3_state_for_host(
-    host: Host,
-) -> tuple[T3SeatsFile | None, T3OrchestrationMode | None, T3SeatsFileError | None]:
-    """Return (active_doc, mode, file_error) for this connection without crashing list_tools."""
-    if current_t3_mode(host) not in ("main", "child"):
-        return None, None, None
-    mode = t3_host_mode(host)
-    if mode is None:
-        return None, None, None
-    try:
-        doc = effective_t3_seats(host)
-    except T3SeatsFileError as exc:
-        return None, mode, exc
-    return (doc, mode, None) if doc is not None else (None, None, None)
 
 
 async def run_t3_tool(

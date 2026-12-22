@@ -13,7 +13,7 @@ description: AgentNave 高阶编排路由手册：开会、多写并行、流水
 优先用当前宿主 AgentNave MCP，用户指定其他路线时遵从。工具缺失、CLI 被排除或仍是旧工具（`wait_agent`、`open_group`）时报告限制并请升级重连，不静默换路线或由 boss 代答；Skill 更新不等于服务升级。
 <!-- /shared:boundaries -->
 
-- **三层角色**：仅子 Boss（显式 `swarm_role="sub_boss"`）可派直属第 3 层执行者；普通 worker 与专业员工始终是严格叶子，绝不再派任何子代理。
+- 用户开启蜂群或收到 `swarm_role="sub_boss"` 任务时，先读[蜂群分工](references/collab.md)。执行者、专业员工和评审者一律不再派人。
 - **选位与权限**：用户点名优先；未点名不传 `model`/`effort`、不追加权限参数；不可用或冷却时报告原错误，不静默替换或顶替生图；`reason="native_seat"` 按回执交宿主自带子代理。
 
 ## 场景路由（按需读取，同一上下文只读一次）
@@ -34,7 +34,7 @@ description: AgentNave 高阶编排路由手册：开会、多写并行、流水
 
 ## 独立门控 Skill（禁止用路由替代）
 
-- **代码、PR 或合并前独立评审**：加载 `agentnave-review`。未安装或缺少槽位时必须报告缺口，绝不用普通工位、会议 `review=true`、实现复核或 boss 自查替代。
+- 要求独立评审时加载 `agentnave-review`。缺失时标明「独立评审未完成」并上报，不用普通工位、会议 `review=true` 或自查替代。
 - **转交、撤回、认领与接手**：加载 `agentnave-handover`。未加载时不主动调 `handover` 或探测待接手工作区。
 - **批量筛选、评分、排序与挑前 N 项**：加载 `agentnave-score`。
 
