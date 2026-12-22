@@ -3635,3 +3635,33 @@ test("broken review and key files are told above the folds", async () => {
   const text = JSON.stringify(app.run('$("orchestration-alerts")').children);
   assert.ok(text.includes("评审文件损坏") && text.includes("密钥文件损坏"));
 });
+
+test("a key typed for one custom address never goes to the address a failed save puts back", async () => {
+  const custom = (address) => ({ version: 1, decision_provider: "custom", decision_model: "m", decision_base_url: address });
+  const { app, seats, decisionAt } = tableEditor({ version: 1 }, { model: custom("https://one.example/v1"), keys: { custom: true } });
+  await app.run("loadOrchestration()");
+  app.run("window.AgentNaveSeats.openDecision()");
+  decisionAt("decision/address").listeners.input({ target: { value: "https://two.example/v1" } });
+  decisionAt("decision/key").listeners.input({ target: { value: "typed-for-two" } });
+  seats.fail = "磁盘已满";
+  await app.run("settled()");
+  assert.equal(app.run("window.AgentNaveSeats.modelDocument().decision_base_url"), "https://one.example/v1");
+  assert.equal(app.run("window.AgentNaveSeats.hasKeyDraft()"), false);
+});
+
+test("the mode control still moves a boss that was set apart while a first custom text was written", async () => {
+  const { app, state } = tableEditor({ version: 1 });
+  await app.run("loadOrchestration()");
+  app.run(`orchestration.bosses = [{ keys: ["codex"], labels: ["Codex"] }];
+    orchestration.document = { version: 1, preset: "off", apps: { codex: "split" } }; setMode("split");`);
+  await app.run("settled()");
+  app.run('setMode("custom")');
+  app.run(`globalThis.okFetch = fetch;
+    fetch = async (url, options) => url === "/app/orchestration" && options?.method ? { ok: false, status: 500, json: async () => ({ error: "磁盘已满" }) } : okFetch(url, options);
+    setBossMode(["codex"], "meetings");`);
+  await app.run("settled()");
+  app.run('fetch = okFetch; setMode("off")');
+  await app.run("settled()");
+  const [, doc] = state.posts.at(-1);
+  assert.equal(doc.apps?.codex ?? doc.preset, "off");
+});

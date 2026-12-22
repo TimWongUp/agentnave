@@ -389,8 +389,8 @@
   const offeredFileSeats = (doc) => doc.seats.filter((seat) => seat.kind === CUSTOM || seat.kind === IMAGE || doc.enabled_roles.includes(seat.kind));
 
   function dropSourceDraft() {
-    // A key typed for a platform must not go to the one shown instead.
-    if (sourceDraft && sourceDraft.provider !== savedSource().provider) keyDraft = "";
+    // A key typed for one platform or address must not go to the one shown instead.
+    if (sourceDraft && catalogKey(sourceDraft) !== catalogKey(savedSource())) keyDraft = "";
     sourceDraft = null;
     providerDrafts.clear();
     manualModel = false;

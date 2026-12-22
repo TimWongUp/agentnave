@@ -269,6 +269,9 @@
   function setBossMode(keys, mode) {
     orchestrationDraft = withMode(orchestrationShown(), new Set(keys), mode);
     for (const key of keys) followers?.delete(key);
+    // With no boss left for the text being written to turn on, the control shows the modes as they
+    // are again; the text stays in the editor.
+    if (followers && !orchestration.bosses.some((boss) => boss.keys.some((key) => followers.has(key)))) orchestrationView = null;
     resetView();
     renderOrchestration();
     advancedEdited();
