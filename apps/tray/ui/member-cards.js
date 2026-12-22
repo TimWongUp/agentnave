@@ -439,7 +439,9 @@
       else if (h.status === "needs_attention") parts.push(L("需要处理", "Needs attention"));
       else if (h.status === "orphaned") parts.push(L("已卸载但仍有条目", "Uninstalled (entry remains)"));
     } else if (group.provider) {
-      parts.push(group.info.installed ? L("未接入", "Not connected") : L("CLI 未安装", "CLI not installed"));
+      if (!group.info.installed) parts.push(L("CLI 未安装", "CLI not installed"));
+      else if (AN.hosts && !AN.hosts.data) parts.push(L("正在读取接入状态…", "Checking connection…"));
+      else parts.push(L("未接入", "Not connected"));
     }
 
     if (group.provider === "claude" && group.info.installed) {

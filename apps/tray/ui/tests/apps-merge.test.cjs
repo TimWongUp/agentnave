@@ -2311,8 +2311,14 @@ test("r5 #6: unconnected app never flashes a switch when /app/hosts arrives late
   const piSwBeforeHosts = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
   assert.equal(piSwBeforeHosts, undefined, "unconnected app must NOT flash a switch before /app/hosts resolves");
 
+  // Not read yet is not "not connected": every connected app would look disconnected at start-up.
+  assert.match(textOf(app.getEl("cli-cards")), /正在读取接入状态/);
+  assert.doesNotMatch(textOf(app.getEl("cli-cards")), /未接入/);
+
   hostsGate.resolve();
   await new Promise((r) => setTimeout(r, 10));
+  assert.match(textOf(app.getEl("cli-cards")), /未接入/);
+  assert.doesNotMatch(textOf(app.getEl("cli-cards")), /正在读取接入状态/);
   const piSwAfterHosts = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "pi/membership")[0];
   assert.equal(piSwAfterHosts, undefined, "unconnected app still has no switch after /app/hosts resolves");
 });
