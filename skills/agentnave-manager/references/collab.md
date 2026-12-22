@@ -4,7 +4,7 @@
 
 只有子 Boss 拥有下派权限；普通 worker 与专业员工始终是第 3 层叶子，绝不能再建任何子代理。
 
-- **非 T3 AGN 蜂群**：总 Boss 在 `start_agent` 某项显式传 `swarm_role="sub_boss"`（仅适用于非 T3 普通非生图、非评审工位，不能与 `bot` 或只开会档混用；续接 `session_id` 时须再次显式传才继续启用）。
+- **非 T3 AGN 蜂群**：总 Boss 在 `start_agent` 某项显式传 `swarm_role="sub_boss"`（仅适用于非 T3 普通非生图、非评审工位，不能与 `bot` 或只开会档混用；续接 `session_id` 时须再次显式传才继续启用）。`picker=boss` 时，用户未点名工位就为子 Boss 点困难档工位。
 - **受控通道原语**：AGN 子 Boss 不接入主 MCP，仅凭本轮服务端签发的进程私有通道（`AGENTNAVE_WORKER_AUTH`）调 `python -m agentnave.collab.worker_cli` 的 `list-seats`、`recommend-seat`、`dispatch`（`--seat ID|auto` 或 `--bot ID`，返工传 `--session-id`）、`status`、`reply`、`answer-prompt`（仅可拒绝或答复问题，需批准的权限申请须用 `ask` 上报总 Boss）与 `cancel`。
 - **AGN 子 Boss 选专业员工**：`list-seats` 与 `recommend-seat` 复用同一 `auto_specialists` 规则，允许在自身 `access` 上限与目录边界内派普通执行者或专业员工；下级专业员工仍为深度 2 严格叶子，无 `SwarmSpec`。
 - **低并发零死锁**：子 Boss 结束当前轮后自动释槽睡眠，服务拉起组内下级并在事件到达时唤醒原会话；取消子 Boss 立即级联取消全部活跃与排队下级。

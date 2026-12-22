@@ -916,22 +916,24 @@ async def _run_decision_batch(
     batch: bool,
 ) -> list[tuple[int, _Outcome]]:
     """started: called with the decider right before the decision model is asked."""
-    questions: list[seat_recommendation.SeatQuestion] = []
-    for index, item, usable in pending:
-        questions.append(
-            seat_recommendation.SeatQuestion(
-                seat_recommendation.task_text(item.task, item.access, staged=item.may_implement),
-                {
-                    key: seat_recommendation.direction(opt.seat)
-                    if isinstance(opt, _T3OptionEntry)
-                    else seat_recommendation.specialist_direction(opt.bot)
-                    if isinstance(opt, SpecialistOption)
-                    else seat_recommendation.NO_MATCH
-                    for key, opt in usable.items()
-                },
-                index + 1 if batch else None,
-            )
+    questions = [
+        seat_recommendation.task_question(
+            item.task,
+            item.access,
+            item.may_implement,
+            {
+                key: seat_recommendation.direction(opt.seat)
+                if isinstance(opt, _T3OptionEntry)
+                else seat_recommendation.specialist_direction(opt.bot)
+                if isinstance(opt, SpecialistOption)
+                else seat_recommendation.NO_MATCH
+                for key, opt in usable.items()
+            },
+            index + 1 if batch else None,
+            sub_boss=item.swarm_role == "sub_boss",
         )
+        for index, item, usable in pending
+    ]
     decider: tuple[str, str] | None = None
     try:
         config = _decision_config()
@@ -1124,6 +1126,12 @@ def _build_item_payload(
     notes: list[str] = []
     if resolved.note:
         notes.append(resolved.note)
+    if (
+        item.swarm_role == "sub_boss"
+        and item.seat is None
+        and (note := seat_recommendation.sub_boss_note(resolved.difficulty))
+    ):
+        notes.append(note)
     if resolved.filtered.excluded:
         notes.append(
             f"Skipped {len(resolved.filtered.excluded)} unavailable candidate(s): "
@@ -1249,6 +1257,11 @@ async def recommend_t3_seats(
             assert unavailable_t3 is not None
             resolved[index] = unavailable_t3
             continue
+        if item.swarm_role == "sub_boss":
+            eligible = seat_recommendation.sub_boss_seats(
+                {name: seat for name, (seat, _) in usable_t3.items()}
+            )
+            usable_t3 = {name: pair for name, pair in usable_t3.items() if name in eligible}
         joint: dict[str, _JointOption] = {
             seat_name: _T3OptionEntry(seat_def, filtered)
             for seat_name, (seat_def, filtered) in usable_t3.items()
