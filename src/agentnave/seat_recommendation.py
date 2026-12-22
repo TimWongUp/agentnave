@@ -159,9 +159,19 @@ def _staged(access: Access, isolated: bool) -> bool:
     return access == "read" and isolated
 
 
-def task_text(task: str, access: Access, staged: bool = False) -> str:
+def task_question(
+    task: str,
+    access: Access,
+    staged: bool,
+    options: Mapping[str, Direction],
+    index: int | None = None,
+    *,
+    sub_boss: bool,
+) -> SeatQuestion:
     text = f"Task:\n{clip_for_decision(task)}\nRequired access: {access}"
-    return f"{text}\n{_STAGED_TASK}" if staged else text
+    if staged:
+        text += "\n" + (STAGED_NOTE if sub_boss else _STAGED_TASK)
+    return SeatQuestion(text, options, index, sub_boss=sub_boss)
 
 
 INSTRUCTIONS = (
@@ -187,6 +197,26 @@ def direction(seat: CustomSeatStatus | SeatMetadata) -> Direction:
     return Direction(key, describe(seat), seat.difficulty)
 
 
+def sub_boss_seats(seats: Mapping[str, CustomSeatStatus | SeatMetadata]) -> set[str]:
+    """Keep the highest usable tier per direction, plus any ungraded seats."""
+    options = {name: direction(seat) for name, seat in seats.items()}
+    highest: dict[str, int] = {}
+    for opt in options.values():
+        if opt.difficulty:
+            highest[opt.key] = max(highest.get(opt.key, 0), _LEVELS.index(opt.difficulty))
+    return {
+        name
+        for name, opt in options.items()
+        if not opt.difficulty or _LEVELS.index(opt.difficulty) == highest[opt.key]
+    }
+
+
+def sub_boss_note(difficulty: CustomSeatDifficulty | None) -> str | None:
+    if difficulty is None or difficulty == "hard":
+        return None
+    return f"No usable hard seat in this direction. Selected {difficulty} for the sub-boss."
+
+
 def specialist_direction(bot: BotConfig) -> Direction:
     return Direction(f"bot:{bot.id}", f"{specialist_label(bot)}: {bot.description}")
 
@@ -199,6 +229,7 @@ class SeatQuestion:
     text: str
     options: Mapping[str, Direction]
     index: int | None = None
+    sub_boss: bool = False
 
     @property
     def roles(self) -> dict[str, str]:
@@ -210,7 +241,10 @@ class SeatQuestion:
 
     @property
     def graded(self) -> bool:
-        return len({o.difficulty for o in self.options.values() if o.difficulty}) > 1
+        return (
+            not self.sub_boss
+            and len({o.difficulty for o in self.options.values() if o.difficulty}) > 1
+        )
 
     def seats_for(self, level: int) -> dict[str, str]:
         """Map each direction to one seat, preferring the lower level for equal distances."""
@@ -434,6 +468,7 @@ def _options_for_task(
     *,
     allow_bots: bool = True,
     allow_images: bool = True,
+    sub_boss: bool = False,
 ) -> dict[str, _DecisionOption] | RecommendationError:
     """Build legal decision options for one task (normal seats and/or specialists)."""
     usable_or_err = _usable(catalog, access, staged, allow_images=allow_images)
@@ -449,6 +484,9 @@ def _options_for_task(
         return usable_or_err
 
     options: dict[str, _DecisionOption] = {}
+    if sub_boss:
+        eligible = sub_boss_seats(usable_normal)
+        usable_normal = {key: seat for key, seat in usable_normal.items() if key in eligible}
     for seat_id, seat in usable_normal.items():
         options[seat_id] = _NormalOption(seat_id, seat)
     options.update(spec_opts)
@@ -458,11 +496,11 @@ def _options_for_task(
     return options
 
 
-def _noted(found: Recommendation, staged: bool) -> Recommendation:
-    """Keep the first-turn read-only constraint visible."""
-    if not staged:
-        return found
-    return replace(found, note=f"{found.note} {STAGED_NOTE}" if found.note else STAGED_NOTE)
+def _noted(found: Recommendation, staged: bool, sub_boss: bool) -> Recommendation:
+    notes = [found.note, STAGED_NOTE if staged else None]
+    if sub_boss:
+        notes.append(sub_boss_note(found.difficulty))
+    return replace(found, note=" ".join(filter(None, notes)) or None)
 
 
 def _candidate_from_option(option: _DecisionOption, probability: float | None) -> Candidate | None:
@@ -533,44 +571,47 @@ async def recommend(
     allow_bots: bool = True,
     allow_native_subagent: bool = True,
     allow_images: bool = True,
+    sub_boss: bool = False,
     queued: bool = False,
 ) -> Recommendation:
     """isolated: the task starts in a new isolated directory; see STAGED_NOTE."""
     staged = _staged(access, isolated)
-    pick = _Pick(host, task, access, staged)
+    pick = _Pick(host, task, access, staged, allow_images=allow_images and not sub_boss)
     try:
         pick.catalog = _catalog(
             host,
             excluded,
-            allow_bots=allow_bots,
-            allow_native_subagent=allow_native_subagent,
+            allow_bots=allow_bots and not sub_boss,
+            allow_native_subagent=allow_native_subagent and not sub_boss,
             queued=queued,
         )
         options = _options_for_task(
             pick.catalog,
             access,
             staged,
-            allow_bots=allow_bots,
-            allow_images=allow_images,
+            allow_bots=allow_bots and not sub_boss,
+            allow_images=pick.allow_images,
+            sub_boss=sub_boss,
         )
         if isinstance(options, RecommendationError):
             raise options
         pick.options = options
         if len(options) == 1:
-            found = _noted(_only(next(iter(options.values()))), staged)
+            found = _only(next(iter(options.values())))
         else:
             pick.start()
             [decision] = await decide_seats(
                 pick.catalog.config,
-                [SeatQuestion(task_text(task, access, staged), _described(options))],
+                [task_question(task, access, staged, _described(options), sub_boss=sub_boss)],
             )
             if isinstance(decision, RecommendationError):
                 raise decision
             pick.probabilities = decision.probabilities
-            found = _noted(_chosen(decision, options), staged)
+            found = _chosen(decision, options)
     except RecommendationError as exc:
         pick.record(exc)
         raise
+    found = _noted(found, staged, sub_boss)
     pick.record(found)
     return found
 
@@ -595,7 +636,8 @@ async def recommend_many(
     """
     staged = [_staged(access, isolated) for _, access, isolated in tasks]
     picks = [
-        _Pick(host, task, access, staged[index]) for index, (task, access, _) in enumerate(tasks)
+        _Pick(host, task, access, staged[index], allow_images=index not in sub_boss_positions)
+        for index, (task, access, _) in enumerate(tasks)
     ]
     try:
         catalog = _catalog(host, excluded)
@@ -619,7 +661,8 @@ async def recommend_many(
             access,
             staged[index],
             allow_bots=not is_sub_boss,
-            allow_images=not is_sub_boss,
+            allow_images=picks[index].allow_images,
+            sub_boss=is_sub_boss,
         )
         if isinstance(options, RecommendationError):
             results[index] = options
@@ -627,7 +670,7 @@ async def recommend_many(
             picks[index].options = options
             if len(options) == 1:
                 try:
-                    results[index] = _noted(_only(next(iter(options.values()))), staged[index])
+                    results[index] = _only(next(iter(options.values())))
                 except RecommendationError as exc:
                     results[index] = exc
             else:
@@ -635,10 +678,13 @@ async def recommend_many(
                 pending.append((index, options))
     if pending:
         questions: list[SeatQuestion] = [
-            SeatQuestion(
-                task_text(tasks[index][0], tasks[index][1], staged[index]),
+            task_question(
+                tasks[index][0],
+                tasks[index][1],
+                staged[index],
                 _described(options),
                 (indices[index] if indices is not None else index) + 1,
+                sub_boss=index in sub_boss_positions,
             )
             for index, options in pending
         ]
@@ -653,8 +699,14 @@ async def recommend_many(
                 results[index] = answer
             else:
                 picks[index].probabilities = answer.probabilities
-                results[index] = _safe_choice(answer, options, staged[index])
-    for pick, result in zip(picks, results, strict=True):
+                try:
+                    results[index] = _chosen(answer, options)
+                except RecommendationError as exc:
+                    results[index] = exc
+    for index, (pick, result) in enumerate(zip(picks, results, strict=True)):
+        if isinstance(result, Recommendation):
+            result = _noted(result, staged[index], index in sub_boss_positions)
+            results[index] = result
         if result is not None:
             pick.record(result)
     return [result for result in results if result is not None]
@@ -663,7 +715,10 @@ async def recommend_many(
 class _Pick:
     """What one pick is recorded with in seat-picks/ (ADR-0150)."""
 
-    def __init__(self, host: Host, task: str, access: Access, staged: bool) -> None:
+    def __init__(
+        self, host: Host, task: str, access: Access, staged: bool, *, allow_images: bool
+    ) -> None:
+        self.allow_images = allow_images
         self.host = host
         self.task = task
         self.access: Access = access
@@ -676,7 +731,11 @@ class _Pick:
 
     def _seats(self, picked: str | None) -> list[seat_picks.PickSeat]:
         catalog = self.catalog
-        matching = _matching(catalog, self.access, self.staged) if catalog else {}
+        matching = (
+            _matching(catalog, self.access, self.staged, allow_images=self.allow_images)
+            if catalog
+            else {}
+        )
         weights = (
             {seat.id: seat.review_seat().weights() for seat in safe_seats().seats}
             if matching
@@ -834,15 +893,6 @@ def _described(options: Mapping[str, _DecisionOption]) -> dict[str, Direction]:
     }
 
 
-def _safe_choice(
-    decision: ChoiceAnswer, options: Mapping[str, _DecisionOption], staged: bool
-) -> Recommendation | RecommendationError:
-    try:
-        return _noted(_chosen(decision, options), staged)
-    except RecommendationError as exc:
-        return exc
-
-
 def _chosen(decision: ChoiceAnswer, options: Mapping[str, _DecisionOption]) -> Recommendation:
     if decision.choice not in options:
         raise RecommendationError("bad_response", "The decision model chose no listed seat.")
@@ -922,6 +972,8 @@ __all__ = [
     "Direction",
     "SeatQuestion",
     "direction",
+    "sub_boss_seats",
+    "sub_boss_note",
     "specialist_direction",
     "SpecialistOption",
     "specialist_label",
@@ -940,4 +992,5 @@ __all__ = [
     "recommend",
     "recommend_many",
     "seat_request",
+    "task_question",
 ]
