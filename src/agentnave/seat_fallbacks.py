@@ -470,7 +470,7 @@ def _discussion_choice_state(
             document,
             "discussion",
             choice.provider,
-            options,
+            choice.options(options),
             excluded,
             permissions=permissions,
         )
@@ -554,6 +554,7 @@ def meeting_statuses(
                 account=picked.account,
                 model=picked_model,
                 effort=picked_effort,
+                pinned=True if picked.pinned else None,
                 available=False if picked_reason is not None else None,
                 reason=picked_reason,
                 fallback_position=position or None,

@@ -420,22 +420,21 @@ test("assigning S.documentError resets S.documentLoadFailed so corrupt file erro
   assert.match(src, /documentError\s*=\s*data\.error\s*\|\|\s*null;\s*\n\s*documentLoadFailed\s*=\s*false;/);
 });
 
-test("settings side column names sections by what they hold and marks only the save-bar sections", () => {
+test("settings side column names sections by what they hold, and links to the two that moved still land", () => {
   const html = readFileSync(`${__dirname}/../settings.html`, "utf8");
   const css = readFileSync(`${__dirname}/../settings.css`, "utf8");
   const nav = [...html.matchAll(/<a draggable="false" id="nav-([a-z]+)" href="#\1"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
-  assert.deepEqual(nav.slice(0, 4), [["apps", "应用"], ["bots", "专业员工"], ["decision", "决策模型"], ["memory", "通用记忆"]]);
-  assert.deepEqual(nav.slice(4, 6), [["orchestration", "编排与工位"], ["advanced", "评审规则"]], "the two sections sharing a save bar sit together");
-  assert.ok(!nav.some(([id]) => id === "scorer" || id === "hosts" || id === "members"), "scoring, hosts and members have no separate settings pages");
-  assert.match(html, /<section id="pane-decision"[^>]*>\s*<header class="s-head"><h1 class="s-head-title" data-en="Decision model">决策模型<\/h1><span class="s-save-mode" data-en="Applies after saving">保存后生效<\/span><\/header>\s*<div id="decision-settings"><\/div>/, "no redundant subtitle on decision model page");
+  assert.deepEqual(nav.slice(0, 4), [["apps", "应用"], ["bots", "专业员工"], ["memory", "通用记忆"], ["orchestration", "编排与工位"]]);
+  assert.ok(!nav.some(([id]) => ["scorer", "hosts", "members", "decision", "advanced"].includes(id)), "scoring, hosts, members, the decision model and review rules have no separate settings pages");
   for (const [id] of nav) {
     assert.match(html, new RegExp(`<section id="pane-${id}"`), `${id} keeps its pane`);
     assert.match(css, new RegExp(`#nav-${id} \\{ --nav-icon: url\\(`), `${id} has a glyph`);
   }
-  const marked = [...html.matchAll(/<section id="pane-([a-z]+)"[^>]*>\s*<header class="s-head">(?:(?!<\/header>).)*s-save-mode/gs)].map((m) => m[1]);
-  assert.deepEqual(marked, ["decision", "orchestration", "advanced"]);
+  assert.doesNotMatch(html, /s-save-mode|class="s-bar"|保存后生效/, "every section saves by itself");
   const js = readFileSync(`${__dirname}/../settings.js`, "utf8");
-  assert.match(js, /"#hosts": "apps", "#members": "apps", "#voice-settings": "voice", "#updates": "about", "#skills": "advanced", "#scorer": "decision"/, "old links still land");
+  assert.match(js, /"voice-settings": "voice", skills: "advanced", scorer: "decision"/, "old links still land");
+  const state = readFileSync(`${__dirname}/../settings-state.js`, "utf8");
+  assert.match(state, /updates: \["about"\], hosts: \["apps"\], members: \["apps"\], decision: \["orchestration", "decision"\], advanced: \["orchestration", "review"\]/);
 });
 
 test("settings layout wraps row segment controls and anchors label/title tooltips without clipping sticky layout", () => {

@@ -1,8 +1,8 @@
 "use strict";
 {
 "use strict";
-// Settings -> 评审规则. Optional Skills from GET /app/skills, switched per host with POST
-// /app/hosts/skill when 保存设置 is pressed; until then a picked switch only sits in S.want.
+// Settings -> 编排与工位 -> 评审规则. Optional Skills from GET /app/skills, switched per host with
+// POST /app/hosts/skill through the page's runner (autosave.js); S.want holds a switch until its save ends.
 // The review gate's seats are drawn by advanced.js (renderReviewSeats) into the card built here.
 const { h, $, load, post, L } = AN;
 const S = { catalog: null, hosts: null, open: new Set(), want: new Map(), saving: false };
@@ -33,22 +33,22 @@ function switched(skill, host) {
   const blocked = state.state === "blocked";
   const saved = state.enabled && !blocked;
   const pending = S.want.has(key);
-  return { state, key, blocked, saved, pending, on: pending ? S.want.get(key).enabled : saved };
+  return { state, key, blocked, pending, on: pending ? S.want.get(key).enabled : saved };
 }
 
 // One chip per detected host, so a host added later simply appears as another chip.
 function chip(skill, host) {
   const found = switched(skill, host);
   if (!found) return null;
-  const { state, key, blocked, saved, pending, on } = found;
+  const { state, key, blocked, pending, on } = found;
   const b = h("button.skill-chip", {
-    type: "button", "data-focus-key": key, "aria-pressed": String(on), "data-pending": String(pending), title: why(host, state),
+    type: "button", "data-focus-key": key, "aria-pressed": String(on), title: why(host, state),
     disabled: blocked,
   }, AN.hostTile ? AN.hostTile(host.mark || host.id, host.label) : null, host.label,
-    pending ? h("small", {}, L("待保存", "Unsaved")) : on && state.state !== "app" && h("small", {}, L("待接入", "Pending connection")));
+    !pending && on && state.state !== "app" && h("small", {}, L("待接入", "Pending connection")));
   b.addEventListener("click", () => {
-    if (pending) S.want.delete(key);
-    else S.want.set(key, { host, skill: skill.name, enabled: !saved });
+    // A click during a save asks for the other state again; the runner's next pass takes it.
+    S.want.set(key, { host, skill: skill.name, enabled: !on });
     render();
     AN.settings.advancedEdited();
   });
@@ -65,12 +65,12 @@ function row(skill) {
     else S.open.add(skill.name);
     render();
   });
-  const hint = L("点选后按保存设置才会安装或停用。新接入的应用会自动出现。", "Click to select, then press Save settings to install or disable. Newly connected apps appear automatically.");
+  const hint = L("点选后立即安装或停用。新接入的应用会自动出现。", "Click to install or disable at once. Newly connected apps appear automatically.");
   const head = h("h2.s-title", {}, skill.title, AN.settings.settingTip(skill.description),
     h("span.s-title-aside", {}, installed ? L(`已装到 ${installed} 个应用`, `Installed in ${installed} ${installed === 1 ? "app" : "apps"}`) : L("未使用", "Not used")));
   const card = h("div.s-card", {},
     h("div.s-row", {}, h("span.s-label", {}, L("安装到", "Install to"), AN.settings.settingTip(hint)),
-      chips.length ? h("div.skill-chips", {}, chips) : h("span.s-muted", {}, L("还没有可安装的应用；在“boss”里接入后会出现在这里。", "No apps available yet; connect apps in “Boss” to see them here."))),
+      chips.length ? h("div.skill-chips", {}, chips) : h("span.s-muted", {}, L("还没有可安装的应用；在「应用」里接入后会出现在这里。", "No apps available yet; connect apps in “Apps” to see them here."))),
     h("div.s-row", {}, h("span.s-label", {}, L("写法", "Content")), more),
     reading && h("div.s-row.is-stack", {}, h("pre.skill-content", {}, skill.content)));
   return [
@@ -98,32 +98,28 @@ function dropStale() {
   }
 }
 
-// Returns what failed; a failed switch stays picked for another try.
+// Answers what failed; a failed switch goes back to what is installed.
 async function save() {
-  const failures = [];
+  const messages = [];
   generation++;
   S.saving = true;
   try {
-    await saveWanted(failures);
+    for (const [key, want] of [...S.want]) {
+      try {
+        const result = await post("/app/hosts/skill", { id: want.host.id, skill: want.skill, enabled: want.enabled });
+        S.hosts = S.hosts.map((x) => (x.id === want.host.id ? result.host : x));
+        if (!result.ok) messages.push(L(`${want.host.label}：${result.message}`, `${want.host.label}: ${result.message}`));
+      } catch (e) {
+        messages.push(L(`${want.host.label}：${e.message || "操作没有完成，请刷新核对"}`, `${want.host.label}: ${e.message || "Operation did not complete; refresh to check"}`));
+      }
+      if (S.want.get(key) === want) S.want.delete(key);
+    }
   } finally {
     S.saving = false;
     generation++;
   }
   render();
-  return failures;
-}
-
-async function saveWanted(failures) {
-  for (const [key, want] of [...S.want]) {
-    try {
-      const result = await post("/app/hosts/skill", { id: want.host.id, skill: want.skill, enabled: want.enabled });
-      S.hosts = S.hosts.map((x) => (x.id === want.host.id ? result.host : x));
-      if (result.ok) S.want.delete(key);
-      else failures.push(L(`${want.host.label}：${result.message}`, `${want.host.label}: ${result.message}`));
-    } catch (e) {
-      failures.push(L(`${want.host.label}：${e.message || "操作没有完成，请刷新核对"}`, `${want.host.label}: ${e.message || "Operation did not complete; refresh to check"}`));
-    }
-  }
+  return { messages };
 }
 
 async function refresh() {
@@ -135,7 +131,7 @@ async function refresh() {
     S.hosts = hosts.hosts;
     dropStale();
     render();
-    AN.settings.renderAdvancedBar();
+    AN.settings.updateControls();
   } catch (e) {
     $("skill-list").replaceChildren(h("p.s-muted", {}, L(`读取评审规则失败：${e.message || "未知错误"}`, `Failed to load review rules: ${e.message || "Unknown error"}`)));
   }
@@ -146,10 +142,14 @@ function discard() {
   render();
 }
 
-window.AgentNaveSkills = { load: refresh, changed: () => S.want.size > 0, save, discard };
+const changed = () => S.want.size > 0;
+AN.settings.addSaveSection({
+  name: "skills", label: L("评审 Skill 安装", "Review Skill"), save, due: changed, draft: () => [...S.want.values()], revert: discard,
+});
+window.AgentNaveSkills = { load: refresh, changed, render, discard };
 // Hosts connected elsewhere (the 接入 page, another window) show up when the page is looked at again.
-const visible = () => !$("pane-advanced").hidden && !document.hidden;
+const visible = () => !$("pane-orchestration").hidden && !document.hidden;
 document.addEventListener("visibilitychange", () => visible() && refresh());
 addEventListener("focus", () => visible() && refresh());
-if (!$("pane-advanced").hidden) refresh();
+if (!$("pane-orchestration").hidden) refresh();
 }

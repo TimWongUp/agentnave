@@ -351,7 +351,7 @@ async function bootAppsPage({ hostsPayload, membersPayload, orchestrationPayload
   context.AN.settings.renderOrchestration = () => {};
   context.AN.settings.loadOrchestration = () => {};
   context.AN.settings.renderLeaveConfirm = () => {};
-  context.AN.settings.renderAdvancedBar = () => {};
+  Object.assign(context.AN.settings, { renderBadge() {}, orchestrationUnsaved: () => false });
   context.AN.settings.advancedChanges = () => [];
   mirrorSettings(context);
 

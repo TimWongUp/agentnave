@@ -1,7 +1,7 @@
 "use strict";
 {
   // Shared Settings pieces for Orchestration and Review Settings:
-  // 1) In-memory "AgentNave / T3 Code" scope switch shared by both pages.
+  // 1) In-memory "AgentNave / T3 Code" scope switch shared by the seats and the review seats.
   // 2) Single-card expandable seat rows and custom-seat section shared by AgentNave and T3 Code seats.
 
   const S = AN.settings ||= {};
@@ -12,20 +12,16 @@
   const t3Visible = () => Boolean(window.AgentNaveT3Seats?.visible?.());
   const orchestrationScope = () => (t3Visible() ? scope : "general");
 
-  function scopeSwitch(page, generalDirty, t3Dirty) {
+  function scopeSwitch(page) {
     const active = orchestrationScope();
-    const unsavedTitle = L("有未保存的修改", "Unsaved changes");
     const t3On = Boolean(window.AgentNaveT3Seats?.enabled?.());
     const t3OnLabel = L("T3 Code · 已开", "T3 Code · On");
-    const choices = [
-      ["general", "AgentNave", Boolean(generalDirty), null],
-      ["t3", t3On ? t3OnLabel : "T3 Code", Boolean(t3Dirty), t3OnLabel],
-    ];
+    const choices = [["general", "AgentNave", null], ["t3", t3On ? t3OnLabel : "T3 Code", t3OnLabel]];
     return el("div", {
       className: "segment-control",
       role: "radiogroup",
       "aria-label": L("配置范围", "Configuration scope"),
-    }, ...choices.map(([id, text, dirty, reserve]) => {
+    }, ...choices.map(([id, text, reserve]) => {
       const selected = active === id;
       return el("button", {
         type: "button",
@@ -34,17 +30,17 @@
         "aria-checked": String(selected),
         dataset: { scope: id, focusKey: `scope/${page}/${id}`, ...(reserve ? { reserve } : {}) },
         onClick: () => setOrchestrationScope(id),
-      }, text, el("span", { className: "badge-dot", title: unsavedTitle, hidden: selected || !dirty }));
+      }, text);
     }));
   }
 
-  function renderScopeBox(box, page, generalDirty, t3Dirty, show) {
+  function renderScopeBox(box, page, show) {
     if (!box) return;
     const focusKey = document.activeElement?.dataset?.focusKey;
     const keepFocus = typeof focusKey === "string" && focusKey.startsWith(`scope/${page}/`);
     box.hidden = !show;
     if (!show) return box.replaceChildren();
-    box.replaceChildren(scopeSwitch(page, generalDirty, t3Dirty));
+    box.replaceChildren(scopeSwitch(page));
     if (keepFocus) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
 
@@ -54,17 +50,13 @@
     const isOrchT3 = showOrch && orchestrationScope() === "t3";
     const isRevT3 = show && orchestrationScope() === "t3";
 
-    const orchGeneralDirty = Boolean(S.orchestrationChanged?.() || window.AgentNaveSeats?.changed?.());
-    const orchT3Dirty = Boolean(window.AgentNaveT3Seats?.seatsChanged?.());
-    renderScopeBox($("orchestration-scope"), "orchestration", orchGeneralDirty, orchT3Dirty, showOrch);
+    renderScopeBox($("orchestration-scope"), "orchestration", showOrch);
     const orchGeneral = $("orchestration-general");
     if (orchGeneral) orchGeneral.hidden = isOrchT3;
     const t3Section = $("t3-seats-section");
     if (t3Section) t3Section.hidden = !isOrchT3;
 
-    const revGeneralDirty = Boolean(S.reviewSeatsChanged?.());
-    const revT3Dirty = Boolean(window.AgentNaveT3Seats?.reviewChanged?.());
-    renderScopeBox($("review-scope"), "review", revGeneralDirty, revT3Dirty, show);
+    renderScopeBox($("review-scope"), "review", show);
     const revGeneral = $("review-seats-group");
     if (revGeneral) revGeneral.hidden = isRevT3;
     const t3Review = $("t3-review-seats");
@@ -245,7 +237,16 @@
       },
     };
 
-    const body = isOpen ? el("div", { className: "seat-row-body" }, ...item.renderBody(helpers)) : null;
+    // Why the row is not saved yet, kept current while its fields are typed in.
+    const missing = () => item.problem?.() || "";
+    const hint = item.problem ? el("p", { className: "seat-row-problem", role: "status" }) : null;
+    const tellMissing = () => {
+      const text = missing();
+      hint.textContent = text && L(`${text}，补全后自动保存`, `${text}. Saves by itself once complete`);
+      hint.hidden = !text;
+    };
+    if (hint) tellMissing();
+    const body = isOpen ? el("div", { className: "seat-row-body", ...(hint ? { onInput: tellMissing } : {}) }, ...item.renderBody(helpers), hint) : null;
     return el("div", {
       className: `seat-row${isOpen ? " is-expanded" : ""}`,
       dataset: { cid: item.cid, expanded: String(isOpen), invalid: String(Boolean(item.invalid)) },
@@ -269,6 +270,7 @@
       autocorrect: "off", autocapitalize: "off", autocomplete: "off", value,
       "aria-label": label, placeholder: label, dataset: { focusKey: `${key}/${field}` },
       onInput: (e) => onInput(e.target.value),
+      onChange: () => S.advancedEdited(), // Typing saves once the field is left.
     });
     const name = text("role", role, roleMax, L("名称", "Name"), onRoleInput);
     const duty = text("description", description, descriptionMax, L("一句话职责", "One-line duty"), onDescriptionInput);
@@ -282,12 +284,12 @@
     ];
   }
 
-  function imageSeatRow({ key, seat, summary, roleMax, descriptionMax, edit, modelRow, remove, invalid, isInvalid }, expanded, render) {
+  function imageSeatRow({ key, seat, summary, roleMax, descriptionMax, edit, modelRow, remove, invalid, isInvalid, problem }, expanded, render) {
     const title = seat.role.trim() || L("生图", "Image generation");
     return seatRowItem({
       cid: key, focusPrefix: key, name: title, nameUnset: !seat.role.trim(), ariaTitle: title, access: L("可写", "Writable"),
       tip: seat.description.trim() || null, summary: summary || L("未设置", "Not set"), summaryUnset: !summary, onRemove: remove,
-      invalid, isInvalid,
+      invalid, isInvalid, problem,
       renderBody: (helpers) => [
         ...customSeatHeadRows({
           key, role: seat.role, description: seat.description, roleMax, descriptionMax,

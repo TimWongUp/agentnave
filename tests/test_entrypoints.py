@@ -8072,6 +8072,60 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
             "cancel", {"id": cast(dict[str, Any], unset_payload["round"])["round_id"]}
         )
 
+        # One account may fill several seats with different pinned models. An unusable pinned model
+        # moves on to the seat's fallback, a seat without one follows the App, and the model an
+        # older file left beside the CLI is never used (ADR-0166).
+        saved_members = (root / "members.json").read_text()
+        members_doc = json.loads(saved_members)
+        members_doc["clis"]["claude"] = {
+            "models": {"opus": {"efforts": ["low", "high"]}, "sonnet": {}},
+            "allowed_models": ["opus", "sonnet"],
+        }
+        members_doc["modes"]["discussion"]["claude"] = {"models": [], "default": "sonnet"}
+        (root / "members.json").write_text(json.dumps(members_doc))
+        saved_settings = (root / "settings.json").read_text()
+        (root / "settings.json").write_text(json.dumps({"version": 1}))
+        opus: dict[str, object] = {
+            "provider": "claude",
+            "pinned": {"model": "opus", "effort": "low"},
+        }
+        roles_doc["meeting"] = {
+            "count": 4,
+            "seats": [
+                opus,
+                {"provider": "claude", "pinned": {"model": "sonnet"}},
+                {"provider": "claude", "pinned": {"model": "gone"}, "fallbacks": [opus]},
+                {"provider": "claude", "model": "opus", "effort": "low"},
+            ],
+        }
+        (root / "orchestration.json").write_text(json.dumps(roles_doc))
+        pinned_listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        assert [
+            seat["model"] for seat in cast(dict[str, Any], pinned_listed["meeting"])["seats"]
+        ] == ["opus", "sonnet", "opus", "sonnet"]
+        assert [
+            seat.get("pinned") for seat in cast(dict[str, Any], pinned_listed["meeting"])["seats"]
+        ] == [True, True, True, None]
+        pinned = await client.call_tool(
+            "run_round", {"title": "Pinned", "cwd": str(tmp_path), "prompt": "x"}
+        )
+        assert not pinned.is_error, pinned.content
+        pinned_payload = _payload(pinned.structured_content)
+        pinned_members = cast(list[dict[str, Any]], pinned_payload["members"])
+        assert [(m["id"], m["model"]) for m in pinned_members] == [
+            ("claude", "opus"),
+            ("claude-2", "sonnet"),
+            ("claude-3", "opus"),
+            ("claude-4", "sonnet"),
+        ]
+        assert pinned_members[0]["effort"] == pinned_members[2]["effort"] == "low"
+        assert pinned_members[2]["seat_fallback"]["position"] == 1
+        await client.call_tool(
+            "cancel", {"id": cast(dict[str, Any], pinned_payload["round"])["round_id"]}
+        )
+        (root / "members.json").write_text(saved_members)
+        (root / "settings.json").write_text(saved_settings)
+
         # No App meeting configured still refuses omitting members.
         roles_doc["meeting"] = None
         (root / "orchestration.json").write_text(json.dumps(roles_doc))

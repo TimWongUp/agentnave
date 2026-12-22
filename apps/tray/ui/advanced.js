@@ -1,14 +1,14 @@
 "use strict";
 {
-  // Settings -> 评审规则 and 编排与工位: Skills, orchestration and review seats. Viewing and picking
-  // only change the drafts here; nothing is written until 保存设置. Sections save independently, so
-  // one that fails stays unsaved for another try while the others land.
+  // Settings -> 编排与工位: how the main assistants work together, the review seats and the seat
+  // rows every seat list shares. An edit changes the draft here and saves at once through the
+  // page's one runner (autosave.js); only the custom text waits for its own button.
 
   const S = AN.settings ||= {};
   const {
-    $, PROVIDERS, PROVIDER_NAMES, SCENE_IDS, apiGetReviewSlots, apiPostMembers, apiPostOrchestration, apiPostReviewSlots, bossMode, withModes, cliEffort, configurationErrors,
+    $, PROVIDERS, PROVIDER_NAMES, SCENE_IDS, apiGetReviewSlots, apiPostMembers, bossMode, withModes, configurationErrors,
     confirmScenes, effortLevels, el, findModel, getAllModelIds, hasModel, isRestricted, known, listedPool, modelKey, modelChoice, modelText,
-    nativeDefault, outOfPool, sameJson, sameModel, savedEffort, sceneEffort, settingTip, showNotice, slot, unlisted
+    nativeDefault, outOfPool, postJson, sameJson, sameModel, savedEffort, sceneEffort, settingTip, showNotice, slot, unlisted
   } = S;
   // Orchestration lives in orchestration.json: the rules text each boss gets, by mode (`apps`, with
   // `preset` for rows without one, and bosses connected later), the user's own text and the modes'
@@ -17,22 +17,26 @@
   // read. The App writes the modes into the connected boss apps' global rules. The rules files are
   // listed one row per file with every app that reads it.
   const ORCHESTRATION_EFFECTS = {
-    off: AN.L("不写入全局规则，boss 按自己的习惯派发。", "Does not write global rules; the boss dispatches in its own way."),
-    meetings: AN.L("写入所选 boss 的全局规则：boss 只用 AgentNave 会议室，不私聊派活；是否主动开会由下方开关决定。", "Writes to selected bosses' global rules: the boss only uses AgentNave meeting rooms and does not delegate privately; the switch below controls whether it may call meetings on its own."),
-    split: AN.L("写入所选 boss 的全局规则：boss 未被点名也会把活派给已开启的角色，会用到它们的额度；并行写入与是否主动开会由下方开关决定。", "Writes to selected bosses' global rules: even when not named, the boss delegates to the roles turned on, using their quota; the switches below control parallel writes and whether it may call meetings on its own."),
-    custom: AN.L("写入你自己的规则，起始内容是选自定义前的档位。", "Writes your own rules, starting from the preset selected before Custom."),
+    off: AN.L("不写入全局规则，主助手按自己的习惯派发。", "Does not write global rules; the main assistant dispatches in its own way."),
+    meetings: AN.L("写入主助手的全局规则：只用 AgentNave 会议室，不私聊派活。", "Writes to the main assistants' global rules: they only use AgentNave meeting rooms and do not delegate privately."),
+    split: AN.L("写入主助手的全局规则：没被点名也会把活派给已开启的工位，会用到它们的额度。", "Writes to the main assistants' global rules: even when not named, they delegate to the seats turned on, using their quota."),
+    custom: AN.L("把「高级」里你自己写的规则写入主助手的全局规则。", "Writes the rules you wrote under Advanced to the main assistants' global rules."),
   };
   // Medium is optional: a group without it leaves the row unset and its rules line without it.
   const DIFFICULTIES = [["easy", AN.L("简单", "Easy")], ["medium", AN.L("中等", "Medium")], ["hard", AN.L("困难", "Hard")]];
   const ROLE_ACCESS = { read: AN.L("只读", "Read-only"), write: AN.L("可写", "Writable") };
   const SEAT_UNSET = AN.L("未配置", "Not configured");
   const orchestrationSeat = (doc, role, difficulty) => difficulty ? doc[role]?.[difficulty] : doc[role];
-  const ORCHESTRATION_NAMES = { off: AN.L("关闭", "Off"), meetings: AN.L("只开会", "Meetings only"), split: AN.L("分工协作", "Split"), custom: AN.L("自定义", "Custom") };
+  const ORCHESTRATION_NAMES = { off: AN.L("关闭", "Off"), meetings: AN.L("只开会", "Meetings only"), split: AN.L("分工协作", "Split work"), custom: AN.L("自定义", "Custom") };
   let orchestration = null; // { document, error, presets, roles, files, bosses } from GET /app/orchestration: what is saved.
-  let orchestrationDraft = null; // The document as picked, without the custom text, which the editor holds.
-  let orchestrationView = "off"; // The mode being looked at; looking changes nothing.
+  let orchestrationDraft = null; // The document as edited; null while it is what is saved.
+  let orchestrationView = "off"; // The mode the page shows: the one its main assistants are on.
+  let followers = null; // The boss keys (and LATER) the mode control moves; null: those on the mode shown.
+  let loadSeq = 0; // GET answers that started before a save ended are dropped.
   let ruleOpenError = null; // { path, message }: why a rules file did not open, shown on its row.
-  let customTouched = false; // Typed into the editor, so its text is saved even with no boss on it yet.
+  let customSeed = null; // What the editor was filled with to start from; dropped again if left as it is.
+  let customTouched = false; // The editor holds text of its own rather than what is saved.
+  const LATER = "later"; // Stands for the bosses connected later, which take the document's `preset`.
   const expandedRoles = new Set();
   const orchestrationShown = () => orchestrationDraft || orchestration?.document;
   // The groups and the image seat as the seat table holds them, in the shape the role rows edit.
@@ -44,40 +48,6 @@
   const AUTO_RESIDUE = /seat`?\s*(?:=|用|:)\s*["'`]?auto\b/i;
   // Whether a mode sends work to the orchestration seats; off and meetings-only never do.
   const usesSeats = (mode) => Boolean(mode) && mode !== "off" && mode !== "meetings";
-  // The default meeting line from `meeting: { count, seats? }`, built from the same parts the rules file
-  // uses; a seat left empty is one the boss picks. A seat is its CLI alone: the model and effort come
-  // from 员工 when the meeting runs, so an older seat's saved ones are ignored.
-  const MEETING_COUNTS = [2, 3, 4, 5, 6];
-  const MEETING_MODES = ["meetings", "split"];
-  const meetingDefaultCount = () => orchestration?.presets?.meeting_parts?.default_count ?? 3;
-  const trimSeats = (seats) => {
-    const list = [...seats];
-    while (list.length && !list.at(-1)) list.pop();
-    return list;
-  };
-  const meetingChoice = (choice) => (choice?.provider ? { provider: choice.provider, ...(choice.account ? { account: choice.account } : {}) } : null);
-  const meetingSeat = (seat) => {
-    const base = meetingChoice(seat);
-    if (!base) return null;
-    const fallbacks = (seat.fallbacks || []).map(meetingChoice).filter(Boolean);
-    return fallbacks.length ? { ...base, fallbacks } : base;
-  };
-  const meetingOf = (doc) => ({
-    count: doc?.meeting?.count ?? meetingDefaultCount(),
-    seats: trimSeats(doc?.meeting?.seats || []).map(meetingSeat),
-  });
-  const meetingLive = (doc) => Boolean(doc) && [doc.preset, ...Object.values(doc.apps || {})].some((mode) => MEETING_MODES.includes(mode));
-  const meetingChoiceKnown = (choice) => Boolean(choice && PROVIDER_NAMES[choice.provider] && (!choice.account || accountLabel(choice.account)));
-  function meetingLine(doc) {
-    const parts = orchestration?.presets?.meeting_parts;
-    if (!parts || !doc?.meeting) return "";
-    const { count, seats } = meetingOf(doc);
-    const configured = seats.slice(0, count).filter((seat) =>
-      Boolean(seat) && [seat, ...(seat.fallbacks || [])].some(meetingChoiceKnown)
-    ).length;
-    const template = !configured ? parts.none : configured === count ? parts.all : parts.some;
-    return template.replace("{count}", String(count));
-  }
   const usesCustom = (doc) => doc?.preset === "custom" || Object.values(doc?.apps || {}).includes("custom");
   // The fixed catalog, or nothing from a page that was not given one: its roles are then left as saved.
   const roleCatalog = () => orchestration?.roles || [];
@@ -88,11 +58,8 @@
     (doc?.[group]?.medium ? presets.role_sections_medium?.[group] : null) ?? presets.role_sections?.[group] ?? "";
   // A document without the list keeps the groups from before the switches.
   const enabledGroups = (doc) => doc?.enabled_roles ?? roleCatalog().filter((role) => role.legacy_enabled).map((role) => role.group);
-  function orchestrationWanted() {
-    const wanted = orchestrationShown();
-    if (usesCustom(wanted) || customTouched) return { ...wanted, custom: $("custom-text").value };
-    return typeof wanted.custom === "string" ? { ...wanted, custom: customRoleText(wanted.custom) } : wanted;
-  }
+  const withCustomText = (doc) => (typeof doc.custom === "string" ? { ...doc, custom: customRoleText(doc.custom) } : doc);
+  const orchestrationWanted = () => withCustomText(orchestrationShown());
   // The custom text with the generated role and image lines of the seat table, and our dispatch
   // sentences in the wording of whoever picks the seats; the user's own lines stay as typed.
   function customRoleText(text, doc = seatView(), picker = pickerOf()) {
@@ -106,34 +73,39 @@
   }
   // Lines of the custom text still asking for seat="auto" while the boss picks: nothing reads them.
   const autoResidue = (text) => (pickerOf() === "boss" ? text.split("\n").filter((line) => AUTO_RESIDUE.test(line)) : []);
-  const orchestrationChanged = () => {
-    if (!orchestration || orchestration.error) return false;
-    const saved = orchestration.document;
-    const baseline = typeof saved.custom === "string" ? { ...saved, custom: customRoleText(saved.custom) } : saved;
-    return !sameJson(orchestrationWanted(), baseline);
-  };
-  // The mode the page opens on: one the saved document uses, else the default.
-  function savedView() {
-    const modes = orchestration.bosses.map((boss) => bossMode(orchestration.document, boss));
-    return modes.find((mode) => mode !== "off") || orchestration.document.preset;
+  const orchestrationChanged = () => Boolean(orchestration) && !orchestration.error
+    && !sameJson(orchestrationWanted(), withCustomText(orchestration.document));
+  const savedCustom = () => customRoleText(orchestration?.document.custom || "");
+  // The editor's text waits for its own button.
+  const customUnsaved = () => customTouched && Boolean(orchestration) && $("custom-text").value.trim() !== savedCustom().trim();
+  // The mode the page shows: the first one a boss is on, else the default for bosses to come.
+  function viewOf(doc) {
+    const modes = orchestration.bosses.map((boss) => bossMode(doc, boss));
+    return modes.length ? modes.find((mode) => mode !== "off") || "off" : doc.preset;
+  }
+  function resetView() {
+    if (!customUnsaved()) orchestrationView = viewOf(orchestrationShown());
+    followers = null;
   }
 
   async function loadOrchestration() {
+    const seq = loadSeq;
     try {
       const response = await fetch("/app/orchestration", { cache: "no-store" });
       if (!response.ok) throw new Error(AN.L(`读取失败（${response.status}）`, `Load failed (${response.status})`));
       const loaded = await response.json();
-      // Asked once the answer is in: an edit made while it was on its way stays.
-      const keep = orchestrationChanged();
-      // A file error while an unsaved draft stands keeps the last good baseline, so the draft survives the next good load.
-      if (!(loaded.error && keep)) orchestration = loaded;
-      if (loaded.error) showNotice(AN.L(`${loaded.error}；请先修复或删除这个文件`, `${loaded.error}; fix or delete this file first`), true);
-      if (!keep) {
-        orchestrationDraft = null;
-        customTouched = false;
-        $("custom-text").value = typeof orchestration.document.custom === "string"
-          ? customRoleText(orchestration.document.custom) : "";
-        orchestrationView = savedView();
+      if (seq === loadSeq || !orchestration) {
+        // Asked once the answer is in: an edit made while it was on its way stays.
+        const keep = orchestrationChanged();
+        // A file error while an unsaved draft stands keeps the last good baseline, so the draft survives the next good load.
+        if (!(loaded.error && keep)) orchestration = loaded;
+        if (loaded.error) showNotice(AN.L(`${loaded.error}；请先修复或删除这个文件`, `${loaded.error}; fix or delete this file first`), true);
+        if (!keep) orchestrationDraft = null;
+        if (!customUnsaved()) {
+          customTouched = false;
+          $("custom-text").value = savedCustom();
+        }
+        if (!keep) resetView();
       }
     } catch (error) {
       // Only a page that never loaded has no baseline; otherwise the last good one keeps tracking the draft.
@@ -145,22 +117,34 @@
     window.AgentNaveT3Seats?.load();
     // Review seats depend on whether any boss orchestrates.
     renderReviewSeats();
-    renderAdvancedBar();
+    S.updateControls();
     // Cards name the seats their pool left out.
     S.renderCards();
+    revealSection();
   }
 
+  // A meeting seat's own model is listed in 应用 first, as a task seat's is.
   async function saveOrchestration() {
     const wanted = orchestrationWanted();
-    const data = await apiPostOrchestration(wanted);
+    const before = orchestration.document.meeting?.seats || [];
+    for (const [index, seat] of (wanted.meeting?.seats || []).entries()) {
+      if (seat && !sameJson(seat, before[index])) await listSeatModel(seat);
+    }
+    const data = await postJson("/app/orchestration", wanted);
+    loadSeq++;
     orchestration.document = wanted;
-    orchestration.files = data.files;
-    orchestration.bosses = data.bosses;
+    if (!orchestrationChanged()) orchestrationDraft = null;
+    return data;
+  }
+  function revertOrchestration() {
     orchestrationDraft = null;
-    customTouched = false;
-    // The choice is saved even when a rules file could not take it; the list below shows which one.
-    const failed = data.failures || [];
-    if (failed.length) throw new Error(AN.L(`已保存，但 ${failed.map((f) => `${f.path}（${f.error}）`).join("、")} 未能写入`, `Saved, but failed to write ${failed.map((f) => `${f.path} (${f.error})`).join(", ")}`));
+    resetView();
+  }
+  // Every save of this page answers the rules files it rewrote.
+  function takeRules(data) {
+    if (!orchestration || !data?.files) return;
+    orchestration.files = data.files;
+    if (data.bosses) orchestration.bosses = data.bosses;
   }
 
   // The T3 sections the draft would add in a mode while some CLI is selected for T3 Code; split
@@ -199,7 +183,7 @@
     const shown = orchestrationShown();
     if (mode === "meetings") {
       const { head, tail, meetings_asked = "", meetings_own = "" } = presets.meetings_parts || {};
-      return head == null ? text : head + (shown?.meetings_options?.meetings ? meetings_own : meetings_asked) + meetingLine(shown) + tail;
+      return head == null ? text : head + (shown?.meetings_options?.meetings ? meetings_own : meetings_asked) + S.meetings.meetingLine(shown) + tail;
     }
     const parts = mode === "split" ? (decision ? presets.decision_parts : presets.split_parts) : null;
     let base;
@@ -209,7 +193,7 @@
         + (options?.parallel_writes ? parts.parallel_writes_own : parts.parallel_writes_asked)
         + (parts.checks || "")
         + (options?.meetings ? parts.meetings_own : parts.meetings_asked)
-        + meetingLine(shown)
+        + S.meetings.meetingLine(shown)
         + nonT3Heading
         + (parts.tail || "");
       if (shown?.lead_only && presets.lead) base = base.replace(presets.lead.asked, presets.lead.always);
@@ -235,59 +219,81 @@
     $("orchestration-text").textContent = text || "";
   }
 
-  function viewMode(mode) {
+  // Every boss kept on its mode of `doc` except those in `moved`, which go to `mode`.
+  function withMode(doc, moved, mode) {
+    const modes = Object.fromEntries(orchestration.bosses.flatMap((boss) => boss.keys.map((key) => [key, moved.has(key) ? mode : bossMode(doc, boss)])));
+    return withModes(doc, moved.has(LATER) ? mode : doc.preset, modes);
+  }
+
+  // The mode control moves the bosses that are on the mode it shows, and the same ones again on the
+  // next pick, so a boss set apart under 高级 keeps its own mode.
+  function setMode(mode) {
+    const shown = orchestrationShown();
+    followers ??= new Set([
+      ...orchestration.bosses.filter((boss) => bossMode(shown, boss) === orchestrationView).flatMap((boss) => boss.keys),
+      ...(shown.preset === orchestrationView ? [LATER] : []),
+    ]);
     const editor = $("custom-text");
-    // The editor starts from the mode the user leaves; never copy the appended T3 suffix into it.
-    if (mode === "custom" && !editor.value.trim()) {
-      editor.value = orchestrationPresetText(orchestrationView === "off" ? "split" : orchestrationView, false) || "";
+    if (customSeed !== null && editor.value === customSeed) {
+      editor.value = savedCustom();
+      customTouched = false;
     }
+    customSeed = null;
     orchestrationView = mode;
-    renderOrchestration();
-    renderAdvancedBar();
-  }
-
-  function setBossMode(boss, mode) {
-    const shown = orchestrationShown();
-    orchestrationDraft = withModes(shown, shown.preset, Object.fromEntries(boss.keys.map((key) => [key, mode])));
-    renderOrchestration();
-    advancedEdited();
-  }
-
-  // Rows keep the mode they had when the default for later bosses moves.
-  function setDefaultMode(mode) {
-    const shown = orchestrationShown();
-    const modes = Object.fromEntries(orchestration.bosses.flatMap((boss) => boss.keys.map((key) => [key, bossMode(shown, boss)])));
-    orchestrationDraft = withModes(shown, mode, modes);
+    if (mode === "custom") $("orchestration-advanced").open = true;
+    if (mode === "custom" && !savedCustom().trim()) {
+      // Nothing written yet: the editor starts from the mode the user leaves, and its save turns the
+      // mode on. The appended T3 suffix is never copied into it.
+      if (!editor.value.trim()) {
+        editor.value = customRoleText(orchestrationPresetText(viewOf(shown) === "off" ? "split" : viewOf(shown), false) || "");
+        customSeed = editor.value;
+      }
+      customTouched = true;
+      renderOrchestration();
+      return S.updateControls();
+    }
+    orchestrationDraft = withMode(shown, followers, mode);
     renderOrchestration();
     advancedEdited();
   }
 
-  // In the mode being looked at, a boss on it can be taken off (to 关闭), any other brought onto it.
-  function modeChip(key, label, tile, mode, savedMode, onSet) {
-    const on = mode === orchestrationView;
-    const b = el("button", {
-      type: "button", className: tile ? "skill-chip" : "skill-chip no-tile", dataset: { focusKey: key, pending: String(mode !== savedMode) },
-      "aria-pressed": String(on), disabled: Boolean(orchestration.error),
-    }, tile, label,
-      mode !== savedMode ? el("small", {}, AN.L("待保存", "Unsaved")) : !on && mode !== "off" ? el("small", {}, AN.L(`现用${ORCHESTRATION_NAMES[mode]}`, `Using ${ORCHESTRATION_NAMES[mode]}`)) : null);
-    b.addEventListener("click", () => {
-      if (!on) onSet(orchestrationView);
-      else if (mode !== "off") onSet("off");
-    });
-    return b;
+  function setBossMode(keys, mode) {
+    orchestrationDraft = withMode(orchestrationShown(), new Set(keys), mode);
+    resetView();
+    renderOrchestration();
+    advancedEdited();
   }
 
-  function renderBossChips() {
+  function saveCustom() {
+    const text = customRoleText($("custom-text").value);
+    if (!text.trim()) return showNotice(AN.L("自定义规则不能为空；不想写入时选「关闭」", "Custom rules cannot be empty; choose “Off” if you don’t want to write rules"), true);
+    $("custom-text").value = text;
+    const doc = { ...orchestrationShown(), custom: text };
+    orchestrationDraft = orchestrationView === "custom" && followers ? withMode(doc, followers, "custom") : doc;
+    advancedEdited();
+  }
+
+  // One row per boss under 高级, to set one apart from the mode above.
+  function renderBossModes() {
     const box = $("orchestration-bosses");
-    if (!orchestration) return box.replaceChildren();
+    if (!orchestration || orchestration.error) return box.replaceChildren();
     const focusKey = document.activeElement?.dataset?.focusKey;
     const shown = orchestrationShown();
-    const saved = orchestration.document;
-    box.replaceChildren(...orchestration.bosses.map((boss) => modeChip(`boss/${boss.keys[0]}`, boss.labels.join(AN.L("、", ", ")),
-      AN.hostTile ? AN.hostTile(boss.mark, boss.labels[0]) : null,
-      bossMode(shown, boss), bossMode(saved, boss), (mode) => setBossMode(boss, mode))),
-    modeChip("boss/later", AN.L("之后新接入的 boss", "Future connected bosses"), null, shown.preset, saved.preset, setDefaultMode));
+    const written = Boolean(savedCustom().trim());
+    const row = (key, label, tile, mode, keys) => el("div", { className: "s-row is-compact" },
+      el("span", { className: "s-label" }, tile, label),
+      reviewSelect(`boss/${key}`, AN.L(`${label}的档位`, `Preset for ${label}`), mode,
+        Object.entries(ORCHESTRATION_NAMES).map(([value, text]) => [value, text, value === "custom" && !written && mode !== value]), (next) => setBossMode(keys, next)));
+    box.replaceChildren(...orchestration.bosses.map((boss) => row(boss.keys[0], boss.labels.join(AN.L("、", ", ")),
+      AN.hostTile ? AN.hostTile(boss.mark, boss.labels[0]) : null, bossMode(shown, boss), boss.keys)),
+    row(LATER, AN.L("之后新接入的主助手", "Main assistants connected later"), null, shown.preset, [LATER]));
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+  }
+  // The bosses that are not on the mode shown, named beside it.
+  function othersText() {
+    const shown = orchestrationShown();
+    return orchestration.bosses.filter((boss) => bossMode(shown, boss) !== orchestrationView && orchestrationView !== "custom")
+      .map((boss) => AN.L(`${boss.labels.join("、")}：${ORCHESTRATION_NAMES[bossMode(shown, boss)]}`, `${boss.labels.join(", ")}: ${ORCHESTRATION_NAMES[bossMode(shown, boss)]}`)).join(AN.L("；", "; "));
   }
 
   // The boss page saves a boss's choice for its own kind of CLI by itself; both the saved document
@@ -328,7 +334,7 @@
     const on = orchestration && !orchestration.error
       ? orchestration.bosses.filter((boss) => usesSeats(bossMode(orchestration.document, boss))) : [];
     const names = on.flatMap((boss) => boss.labels).join(AN.L("、", ", "));
-    return on.length ? AN.L(`${names} 已启用编排，用“编排”里的工位派活；单独干活只提供给未启用编排的 boss。`, `${names} use orchestration and dispatch through the seats in Orchestration; solo tasks are offered only to bosses without orchestration.`) : "";
+    return on.length ? AN.L(`${names} 已启用编排，用“编排”里的工位派活；单独干活只提供给未启用编排的主助手。`, `${names} use orchestration and dispatch through the seats in Orchestration; solo tasks are offered only to main assistants without orchestration.`) : "";
   }
 
   function seatRow(group, label, name, seat, onSet, unset = SEAT_UNSET, scene = "task", sub = false, weighted = false) {
@@ -339,39 +345,31 @@
   // Task seats draw their candidates by weight while the seat table's random switch is on.
   const randomTiers = () => Boolean(seatsModule()?.randomCandidates?.());
 
-  // A switch put back to what is saved restores the saved form of its key, so an explicit default is no edit.
-  function setOption(key, matchesSaved, plain) {
-    const saved = orchestration.document;
+  // Sets one key of the document, or leaves it out.
+  function setOption(key, value) {
     const { [key]: _, ...rest } = orchestrationShown();
-    const next = matchesSaved && Object.hasOwn(saved, key) ? saved[key] : plain;
-    orchestrationDraft = next === undefined ? rest : { ...rest, [key]: next };
+    orchestrationDraft = value === undefined ? rest : { ...rest, [key]: value };
     renderOrchestration();
     advancedEdited();
   }
 
   // Whether the boss may call meetings without being asked in meetings-only mode (off by default).
   const meetingsOnlyOn = (doc) => doc.meetings_options?.meetings === true;
-  const setMeetingsOnly = (on) => setOption("meetings_options", on === meetingsOnlyOn(orchestration.document), on ? { meetings: true } : undefined);
 
-  // Split work's two "who does it" switches, which say opposite things: the boss hands out all the
-  // work (lead_only), or writes the core itself (boss_core). Turning one on turns the other off.
-  function setWhoDoesIt(key, on) {
-    const other = key === "lead_only" ? "boss_core" : "lead_only";
-    if (on && orchestrationShown()[other] === true) {
-      const { [other]: _, ...rest } = orchestrationShown();
-      orchestrationDraft = Object.hasOwn(orchestration.document, other) && orchestration.document[other] !== true
-        ? { ...rest, [other]: orchestration.document[other] } : rest;
-    }
-    setOption(key, on === (orchestration.document[key] === true), on ? true : undefined);
+  // How much of the work the boss does itself: two switches of the file that exclude each other.
+  const shareOf = (doc) => (doc.lead_only === true ? "lead_only" : doc.boss_core === true ? "boss_core" : "auto");
+  function setShare(value) {
+    const { lead_only: _, boss_core: __, ...rest } = orchestrationShown();
+    orchestrationDraft = value === "auto" ? rest : { ...rest, [value]: true };
+    renderOrchestration();
+    advancedEdited();
   }
 
   // Split work's own two switches, both off by default, saved as the ones that are on, whoever picks the seats.
-  const dispatchOptionOn = (doc, preset, field) => doc[`${preset}_options`]?.[field] === true;
-  function setDispatchOption(preset, field, on) {
-    const key = `${preset}_options`;
-    const onlyOn = (options) => Object.fromEntries(Object.entries(options || {}).filter(([, value]) => value === true));
-    const next = onlyOn({ ...orchestrationShown()[key], [field]: on });
-    setOption(key, sameJson(next, onlyOn(orchestration.document[key])), Object.keys(next).length ? next : undefined);
+  const splitOptionOn = (doc, field) => doc.split_options?.[field] === true;
+  function setSplitOption(field, on) {
+    const options = Object.fromEntries(Object.entries({ ...orchestrationShown().split_options, [field]: on }).filter(([, value]) => value === true));
+    setOption("split_options", Object.keys(options).length ? options : undefined);
   }
 
   // A switch lives in the control column; its words and hint are the row's label.
@@ -382,73 +380,41 @@
       el("input", { type: "checkbox", id, className: "switch-input", dataset: { focusKey }, checked, onChange: (e) => onChange(e.target.checked) }));
   }
 
+  function shareRow(shown) {
+    const label = AN.L("主助手参与多少", "Main assistant’s share");
+    const choices = [["lead_only", AN.L("只编排", "Only orchestrate")], ["auto", AN.L("自动", "Auto")], ["boss_core", AN.L("亲自写主干", "Write the core")]];
+    return el("div", { className: "s-row" },
+      el("span", { className: "s-label" }, label, settingTip(AN.L(
+        "只编排：主助手只拆分、写简报和验收，活都交给员工，更慢，也更费员工额度。自动：手里已有上下文的小块工作自己做，其余派出。亲自写主干：核心设计和主干代码自己写，只派出调查、独立改动和杂活，更稳，也更费主助手的额度。用蜂群模式时，主助手一律只编排，「亲自写主干」对它不起作用。",
+        "Only orchestrate: the main assistant splits work, writes briefs and checks results, and employees do all of it; slower, and uses more of their quota. Auto: it does small pieces it already holds the context for and hands out the rest. Write the core: it writes the core design and main code itself and hands out only investigation, independent changes and chores; steadier, and uses more of its own quota. In swarm mode the main assistant always only orchestrates, and “Write the core” has no effect."))),
+      el("div", { className: "segment-control", role: "radiogroup", "aria-label": label }, ...choices.map(([value, text]) => el("button", {
+        type: "button", className: `segment-btn${shareOf(shown) === value ? " active" : ""}`, role: "radio", dataset: { focusKey: `share/${value}` },
+        "aria-checked": String(shareOf(shown) === value), onClick: () => setShare(value),
+      }, text))));
+  }
+
   function renderSplitOptions(preset, editable) {
     const box = $("orchestration-split");
     box.hidden = !["meetings", "split"].includes(preset) || !editable;
     if (box.hidden) return box.replaceChildren();
     const shown = orchestrationShown();
-    const meetingsTip = AN.L("打开后遇到有实质取舍或分歧的问题，boss 会自己召集几个员工开会讨论再定，会用到他们的额度；关闭时只在你要求时开会。", "On: when a choice has real trade-offs or disagreement, the boss calls a few employees into a meeting before deciding, using their quota. Off: meetings happen only when you ask.");
+    const meetingsLabel = AN.L("有分歧时主动开会", "Meet on disagreement");
+    const meetingsTip = AN.L("打开后遇到有实质取舍或分歧的问题，主助手会自己召集几个员工开会讨论再定，会用到他们的额度；关闭时只在你要求时开会。", "On: when a choice has real trade-offs or disagreement, the main assistant calls a few employees into a meeting before deciding, using their quota. Off: meetings happen only when you ask.");
     if (preset === "meetings") {
-      box.replaceChildren(switchRow("meetings/meetings", meetingsOnlyOn(shown), setMeetingsOnly, AN.L("boss 可主动开会", "Boss may call meetings"), meetingsTip));
+      box.replaceChildren(switchRow("meetings/meetings", meetingsOnlyOn(shown), (on) => setOption("meetings_options", on ? { meetings: true } : undefined), meetingsLabel, meetingsTip));
       return;
     }
-    box.replaceChildren(
-      switchRow(`${preset}/parallel-writes`, dispatchOptionOn(shown, preset, "parallel_writes"), (on) => setDispatchOption(preset, "parallel_writes", on),
-        AN.L("并行写入由 boss 判断", "Boss decides on parallel writes"),
-        AN.L("打开后，计划确认后互不依赖的写入任务（含 boss 自己改文件）由 boss 决定是否同时进行；关闭时须你对当前任务指明，否则一次只进行一个。", "On: once the plan is confirmed, the boss decides whether independent write tasks, its own edits included, run at the same time. Off: they run one at a time unless you say so for the task.")),
-      switchRow(`${preset}/meetings`, dispatchOptionOn(shown, preset, "meetings"), (on) => setDispatchOption(preset, "meetings", on),
-        AN.L("有分歧时主动开会", "Hold meetings on trade-offs"), meetingsTip),
-      switchRow("lead-only", shown.lead_only === true, (on) => setWhoDoesIt("lead_only", on), AN.L("boss 只负责编排", "Boss only orchestrates"),
-        AN.L("打开后 boss 已掌握上下文的单块工作也交给员工，boss 只拆分、写简报和验收；更慢，也更费员工额度。关闭时这类工作 boss 自己做，你也可以对某个任务说「这次只负责编排」。", "On: even a single piece of work whose context the boss already holds goes to employees, and the boss only splits work, writes briefs and checks results; slower and uses more employee quota. Off: the boss does such work itself, and you can still say \"only orchestrate this time\" for one task.")),
-      switchRow("boss-core", shown.boss_core === true, (on) => setWhoDoesIt("boss_core", on), AN.L("主干保守", "Boss keeps the core"),
-        AN.L("打开后核心设计和主干代码 boss 自己写，只把调查、调研、不碰主干的独立改动、专业员工与生图的活和跑测试、构建这类杂活派出；更稳，也更费 boss 的额度。", "On: the boss writes the core design and main code itself and hands out only investigation, research, independent changes outside the core, specialist and image work, and chores such as tests and builds; steadier, and uses more of the boss's quota.")),
-      switchRow("auto-specialists", shown.auto_specialists !== false,
-        (on) => setOption("auto_specialists", on === (orchestration.document.auto_specialists !== false), on ? undefined : false),
-        AN.L("主动使用专业员工", "Auto-use specialists"),
-        AN.L("开启后，自动选位与 boss 会按职责主动匹配已配置的专业员工。关闭后，仅在你明确点名时调用。未配置专业员工时等同关闭。", "When on, automatic selection and the boss match configured specialists by responsibility. When off, only specialists you name are used. With no specialists configured, this has no effect.")));
-  }
-
-  // Count and seats are saved together; no seat picked at the default count leaves the key out, and
-  // a pick that comes back to what is saved restores the saved form. A smaller count drops the seats past it.
-  function setMeeting({ count = meetingOf(orchestrationShown()).count, seats = meetingOf(orchestrationShown()).seats }) {
-    const saved = orchestration.document;
-    const { meeting: _, ...rest } = orchestrationShown();
-    const kept = trimSeats(seats.slice(0, count));
-    const next = kept.length ? { count, seats: kept } : { count };
-    const empty = !kept.length && count === meetingDefaultCount();
-    const same = Object.hasOwn(saved, "meeting") && sameJson(meetingOf(saved), { count, seats: kept });
-    orchestrationDraft = same ? { ...rest, meeting: saved.meeting } : empty ? rest : { ...rest, meeting: next };
-    renderOrchestration();
-    advancedEdited();
-  }
-
-  function setMeetingSeat(index, seat) {
-    const seats = Array.from({ length: Math.max(index + 1, meetingOf(orchestrationShown()).seats.length) },
-      (_, i) => meetingOf(orchestrationShown()).seats[i] ?? null);
-    seats[index] = seat;
-    setMeeting({ seats });
-  }
-
-  function renderMeetingSettings(preset, editable) {
-    const box = $("orchestration-meeting");
-    box.hidden = !MEETING_MODES.includes(preset) || !editable || !orchestration.presets?.meeting_parts;
-    if (box.hidden) return box.replaceChildren();
     const focusKey = document.activeElement?.dataset?.focusKey;
-    const { count, seats } = meetingOf(orchestrationShown());
-    const sizeLabel = AN.L("开会人数", "Meeting size");
-    const sizes = el("div", { className: "segment-control", role: "radiogroup", "aria-label": sizeLabel },
-      ...MEETING_COUNTS.map((n) => el("button", {
-        type: "button", className: `segment-btn${n === count ? " active" : ""}`, role: "radio", dataset: { focusKey: `meeting/count/${n}` },
-        "aria-checked": String(n === count), onClick: () => setMeeting({ count: n }),
-      }, String(n))));
-    box.replaceChildren(el("div", { className: "s-row" }, el("span", { className: "s-label" }, sizeLabel),
-      el("div", { className: "s-control" }, sizes,
-        el("span", { className: "s-muted" }, AN.L("会议席位的模型从「应用」中选择", "Meeting seat models are chosen in Apps")))),
-      ...Array.from({ length: count }, (_, i) => {
-        const label = AN.L(`席位 ${i + 1}`, `Seat ${i + 1}`);
-        return seatRow(`meeting/${i}`, label, label, seats[i] ?? null, (seat) => setMeetingSeat(i, seat),
-          AN.L("由 boss 选", "Chosen by boss"), "discussion");
-      }));
+    box.replaceChildren(
+      shareRow(shown),
+      switchRow("split/parallel-writes", splitOptionOn(shown, "parallel_writes"), (on) => setSplitOption("parallel_writes", on),
+        AN.L("允许同时改多处代码", "Parallel code changes"),
+        AN.L("打开后，计划确认后互不依赖的写入任务（含主助手自己改文件）由主助手决定是否同时进行；关闭时须你对当前任务指明，否则一次只进行一个。", "On: once the plan is confirmed, the main assistant decides whether independent write tasks, its own edits included, run at the same time. Off: they run one at a time unless you say so for the task.")),
+      switchRow("split/meetings", splitOptionOn(shown, "meetings"), (on) => setSplitOption("meetings", on), meetingsLabel, meetingsTip),
+      switchRow("auto-specialists", shown.auto_specialists !== false,
+        (on) => setOption("auto_specialists", on ? undefined : false),
+        AN.L("主动使用专业员工", "Auto-use specialists"),
+        AN.L("开启后，自动选位与主助手会按职责主动匹配已配置的专业员工。关闭后，仅在你明确点名时调用。未配置专业员工时等同关闭。", "When on, automatic selection and the main assistant match configured specialists by responsibility. When off, only specialists you name are used. With no specialists configured, this has no effect.")));
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
 
@@ -495,15 +461,15 @@
       button.disabled = !orchestration || Boolean(orchestration.error);
     }
     $("orchestration-effect").setAttribute("aria-label", orchestration ? ORCHESTRATION_EFFECTS[preset] : "");
+    // An unread or broken file cannot take edits: nothing here could be saved.
+    const editable = Boolean(orchestration) && !orchestration.error;
+    $("orchestration-others").textContent = editable ? othersText() : "";
     seatsModule()?.renderFront?.();
-    renderBossChips();
-    renderOrchestrationText();
-    // An unread or broken file cannot take edits: nothing here could be saved or discarded.
-    const editable = orchestration && !orchestration.error;
+    renderBossModes();
     renderSplitOptions(preset, editable);
-    renderMeetingSettings(preset, editable);
-    $("orchestration-custom").hidden = preset !== "custom" || !editable;
-    renderAutoResidue();
+    S.meetings.renderMeetingSettings(preset, editable);
+    $("orchestration-custom").hidden = !editable || !(preset === "custom" || usesCustom(orchestrationShown()));
+    renderCustomState();
     const roles = $("orchestration-roles");
     // The seat table: its groups and the user's own cards where a mode dispatches through seats,
     // and the image cards in every mode but meetings only.
@@ -523,30 +489,65 @@
       roles.replaceChildren(...table.filter(Boolean));
       if (focusKey) roles.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
     } else roles.replaceChildren();
-    renderRuleFiles();
+    renderRules();
     window.AgentNaveT3Seats?.render();
     S.syncScopeViews?.();
   }
 
+  // What follows a save without touching a control: the alerts, the rules text and the files list.
+  function renderRules() {
+    renderAlerts();
+    renderOrchestrationText();
+    renderRuleFiles();
+    renderCustomState();
+  }
+
+  // What needs the user stays above every fold: files that cannot be read, choices the server refused
+  // and rules files it could not write.
+  function renderAlerts() {
+    const box = $("orchestration-alerts");
+    const alert = (title, ...lines) => el("div", { className: "s-alert is-bad", role: "alert" }, el("div", { className: "s-alert-body" },
+      el("strong", {}, title), ...lines.map((line) => el("p", {}, line))));
+    const unwritten = (orchestration?.files || []).filter((file) => file.target && !file.current);
+    box.replaceChildren(...[
+      orchestration?.error && alert(AN.L("编排配置（orchestration.json）有错误，暂时不能保存", "Orchestration config (orchestration.json) has errors and cannot be saved"), orchestration.error),
+      ...(seatsModule()?.alerts?.(alert) || []),
+      S.refusedSave("t3") && alert(AN.L("T3 Code 工位没有保存", "T3 Code seats were not saved"), S.refusedSave("t3")),
+      window.AgentNaveT3Seats?.problem?.() && alert(AN.L("T3 Code 工位没有保存", "T3 Code seats were not saved"), window.AgentNaveT3Seats.problem()),
+      unwritten.length && alert(AN.L("主助手的规则文件没有写入", "Some main assistants’ rules files were not written"), ...unwritten.map((file) => `${file.path}${AN.L("：", ": ")}${fileState(file)[1]}`)),
+      residueAlert(),
+    ].filter(Boolean));
+  }
+
   // The custom text's lines still asking for seat="auto", in red, while the boss picks the seats.
-  function renderAutoResidue() {
-    const box = $("custom-residue");
-    if (!box) return;
+  function residueAlert() {
     const lines = $("orchestration-custom").hidden ? [] : autoResidue($("custom-text").value || "");
-    box.hidden = !lines.length;
-    box.replaceChildren(...(lines.length ? [
-      el("p", {}, AN.L("boss 自己挑工位时，下面几行的 seat=\"auto\" 不会生效：", "While the boss picks seats, seat=\"auto\" in these lines does nothing:")),
-      ...lines.map((line) => el("code", { className: "is-bad" }, line.trim())),
-    ] : []));
+    return lines.length ? el("div", { id: "custom-residue", className: "s-alert is-bad", role: "note" }, el("div", { className: "s-alert-body" },
+      el("p", {}, AN.L("主助手自己挑工位时，自定义规则里这几行的 seat=\"auto\" 不会生效：", "While the main assistant picks seats, seat=\"auto\" in these lines of the custom rules does nothing:")),
+      ...lines.map((line) => el("code", { className: "is-bad" }, line.trim())))) : null;
+  }
+
+  // Whether the editor's text is in effect, beside the button that saves it.
+  function renderCustomState() {
+    const unsaved = customUnsaved();
+    $("custom-save").disabled = !unsaved;
+    const state = $("custom-state");
+    const refused = unsaved && S.refusedSave("orchestration");
+    state.className = `s-muted${refused ? " is-bad" : ""}`;
+    state.textContent = refused || (!unsaved ? "" : savedCustom().trim() ? AN.L("有修改，保存后生效", "Edited; takes effect once saved") : AN.L("保存后才会启用自定义规则", "Custom rules turn on once saved"));
+  }
+
+  function fileState(file) {
+    if (!file.target) return null;
+    if (file.current) return ["written", AN.L("已写入", "Written")];
+    return ["failed", file.blocked ? AN.L("经过符号链接（软链接），无法写入", "Goes through a symlink; cannot write") : AN.L("未写入", "Not written")];
   }
 
   function renderRuleFiles() {
     const list = $("rule-files");
     if (!orchestration) return list.replaceChildren();
     list.replaceChildren(...orchestration.files.map((file) => {
-      const state = !file.target ? null
-        : file.current ? ["written", AN.L("已写入", "Written")]
-          : file.blocked ? ["failed", AN.L("经过符号链接（软链接），无法写入", "Goes through a symlink; cannot write")] : ["failed", AN.L("未写入", "Not written")];
+      const state = fileState(file);
       return el("div", { className: "s-row rule-file-row" },
         el("span", { className: "s-label" }, file.readers.join(AN.L("、", ", "))),
         el("div", { className: "s-control" },
@@ -561,13 +562,7 @@
 
   async function openRuleFile(file) {
     try {
-      const response = await fetch("/app/rules/open", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-AgentNave-Action": "1" },
-        body: JSON.stringify({ path: file.path }),
-      });
-      const data = await response.json();
-      if (!response.ok || data.error) throw new Error(data.error || AN.L(`打开失败（${response.status}）`, `Open failed (${response.status})`));
+      await postJson("/app/rules/open", { path: file.path });
       ruleOpenError = null;
     } catch (error) {
       ruleOpenError = { path: file.path, message: error.message };
@@ -583,36 +578,34 @@
   let seatsDraft = null; // Local review slots as picked; `reviewSeats` holds what is saved.
   const seatsShown = () => seatsDraft || S.reviewSeats;
   const seatsChanged = () => !sameJson(seatsShown(), S.reviewSeats);
+  let reviewRead = false; // Until the first answer the slots show as being read, not as unset.
+  let reviewReadError = null;
 
   async function loadReviewSlots() {
-    const keepLocal = seatsChanged();
-    const keepT3 = Boolean(window.AgentNaveT3Seats?.reviewChanged?.());
-    const prevLocal = S.reviewSeats;
-    const prevT3 = S.t3ReviewSeats;
+    const saves = S.reviewSaves;
     try {
-      await apiGetReviewSlots();
-      if (keepLocal) S.reviewSeats = prevLocal;
-      if (keepT3) S.t3ReviewSeats = prevT3;
+      const take = await apiGetReviewSlots();
+      if (saves === S.reviewSaves || !reviewRead) take();
+      reviewRead = true;
+      reviewReadError = null;
     } catch (error) {
-      showNotice(AN.L(`无法读取评审工位：${error.message}`, `Failed to load review slots: ${error.message}`), true);
+      reviewReadError = AN.L(`无法读取评审工位：${error.message}`, `Failed to load review slots: ${error.message}`);
+      showNotice(reviewReadError, true);
     }
     renderReviewSeats();
-    renderAdvancedBar();
     S.renderCards?.();
   }
 
-  // Every seat in use with a model its CLI's pool left out, which blocks saving its section, or one
-  // the CLI no longer lists, which is only shown. Orchestration seats wait unused while no boss runs
-  // orchestration.
+  // Every seat in use with a model its CLI's pool left out or the CLI no longer lists. Orchestration
+  // seats wait unused while no boss runs orchestration.
   function seatConflicts() {
-    const review = reviewSlots().map((item) => ({ section: "review", name: AN.L(`${slotName(item)}评审`, `${slotName(item)} review`), seat: seatsShown()[item.id] }));
+    const review = reviewSlots().map((item) => ({ name: AN.L(`${slotName(item)}评审`, `${slotName(item)} review`), seat: seatsShown()[item.id] }));
     const doc = orchestrationShown();
     const live = Boolean(doc) && [doc.preset, ...Object.values(doc.apps || {})].some(usesSeats);
-    const table = !live ? [] : (seatsModule()?.offeredSeats?.() || []).map((one) => ({ ...one, section: "seats" }));
+    const table = live ? seatsModule()?.offeredSeats?.() || [] : [];
     return [...review, ...table]
-      .flatMap((one) => [one, ...(one.seat?.fallbacks || []).map((seat, i) => ({ ...one, name: AN.L(`${one.name} · 备选 ${i + 1}`, `${one.name} · fallback ${i + 1}`), seat }))])
-      .filter(({ seat }) => seat && (outOfPool(seat.provider, seat.model) || unlisted(seat.provider, seat.model)))
-      .map((conflict) => ({ ...conflict, blocking: outOfPool(conflict.seat.provider, conflict.seat.model) }));
+      .flatMap((one) => [one, ...(one.seat?.fallbacks || []).map((seat, i) => ({ name: AN.L(`${one.name} · 备选 ${i + 1}`, `${one.name} · fallback ${i + 1}`), seat }))])
+      .filter(({ seat }) => seat && (outOfPool(seat.provider, seat.model) || unlisted(seat.provider, seat.model)));
   }
   const seatConflictText = ({ name, seat }) => AN.L(`${name} 用的 ${modelText(seat.provider, seat.model)} 不在 ${PROVIDER_NAMES[seat.provider]} 的可用模型里`, `${name} uses ${modelText(seat.provider, seat.model)}, which is not in the available models of ${PROVIDER_NAMES[seat.provider]}`);
   const memberSaveErrors = () => configurationErrors();
@@ -621,7 +614,9 @@
   // members.json, where the server looks for it; unsaved 员工 edits stay unsaved. A CLI with a pool
   // already configures all it may run, so a model it left out is refused instead.
   async function listSeatModel(seat) {
-    for (const pick of [seat, ...(seat.fallbacks || [])]) await listPickModel(pick);
+    for (const { provider, model, pinned } of [seat, ...(seat.fallbacks || [])]) {
+      if (model || pinned) await listPickModel({ provider, model: model || pinned.model });
+    }
   }
   async function listPickModel(seat) {
     const run = async () => {
@@ -655,28 +650,22 @@
     return typeof S.enqueueMemberOp === "function" ? S.enqueueMemberOp(run) : run();
   }
 
+  // Both halves of review-slots.json, the AgentNave slots and the T3 ones, in one write.
   async function saveReviewSlots() {
     const local = seatsShown();
-    const t3 = window.AgentNaveT3Seats?.reviewShown?.() ?? S.t3ReviewSeats;
+    const t3Seats = window.AgentNaveT3Seats;
+    const t3 = t3Seats?.reviewComplete?.() ?? S.t3ReviewSeats;
     for (const item of reviewSlots()) {
       if (local[item.id] && !sameJson(local[item.id], S.reviewSeats[item.id])) await listSeatModel(local[item.id]);
     }
-    const data = await apiPostReviewSlots({ version: 1, local, t3 });
+    const data = await postJson("/app/review-slots", { version: 1, local, t3 });
     S.reviewSeats = local;
     S.t3ReviewSeats = t3;
     S.reviewError = null;
-    seatsDraft = null;
-    window.AgentNaveT3Seats?.commitReview?.(t3);
+    if (!seatsChanged()) seatsDraft = null;
+    t3Seats?.settleReview?.();
     S.reviewSaves += 1;
-    if (orchestration && data?.files) {
-      orchestration.files = data.files;
-      if (data.bosses) orchestration.bosses = data.bosses;
-      renderRuleFiles();
-    }
-    const failed = data?.failures || [];
-    if (failed.length) {
-      throw new Error(AN.L(`已保存，但 ${failed.map((f) => `${f.path}（${f.error}）`).join("、")} 未能写入`, `Saved, but failed to write ${failed.map((f) => `${f.path} (${f.error})`).join(", ")}`));
-    }
+    return data;
   }
 
   function setReviewSeat(role, seat) {
@@ -726,11 +715,9 @@
     return { provider: next, ...(account ? { account } : {}), model, ...(effort ? { effort } : {}) };
   }
   const withFallbacks = (pick, list) => (list?.length ? { ...pick, fallbacks: list } : pick);
-  // What tells two picks apart: effort does not, an account does; meeting seats have no model of their own.
+  // What tells two picks apart: effort does not, an account does.
   const pairKey = (provider, model, account) => `${provider}\u0000${account || ""}\u0000${modelKey(provider, model)}`;
-  const discussionPairKey = (provider, account) => `${provider}\u0000${account || ""}`;
-  const pickKey = (pick) => pairKey(pick.provider, pick.model, pick.account);
-  const choiceKey = (pick, scene) => (scene === "discussion" ? discussionPairKey(pick.provider, pick.account) : pickKey(pick));
+  const choiceKey = (pick, scene) => (scene === "discussion" ? S.meetings.choiceKey(pick) : pairKey(pick.provider, pick.model, pick.account));
   // The accounts a CLI can run as, the default one (null) first: Claude's named accounts and the
   // clean accounts of any CLI.
   const registeredAccounts = () => [...S.accounts, ...(S.clean || [])];
@@ -750,16 +737,19 @@
   const MAX_FALLBACKS = 3;
 
   // The first CLI, account (and model for task seats) no pick of the seat has taken, a CLI other
-  // than the seat's own first.
+  // than the seat's own first; a meeting pins a model only once every account is already in the seat.
   function freshPick(scene, taken, own) {
     const usable = cliUsable(scene);
+    let pinned = null;
     for (const provider of PROVIDERS.filter(usable).sort((a, b) => (a === own) - (b === own))) {
       const models = seatModels(provider);
       if (!models.length) continue;
       for (const account of accountsOf(provider)) {
         if (scene === "discussion") {
-          if (taken.has(discussionPairKey(provider, account))) continue;
-          return account ? { provider, account } : { provider };
+          const choice = S.meetings.freeChoice(provider, account, taken);
+          if (choice && !choice.pinned) return choice;
+          pinned ||= choice;
+          continue;
         }
         const free = models.filter((model) => !taken.has(pairKey(provider, model, account)));
         if (!free.length) continue;
@@ -767,7 +757,7 @@
         return seatPick(provider, findModel(provider, free, preferred) ?? free[0], scene, account);
       }
     }
-    return null;
+    return pinned;
   }
 
   // A seat's row gets a button in its last column that adds a fallback while there are fewer than
@@ -815,22 +805,18 @@
     if (!cliUsable(scene)(provider)) return true;
     if (pick.account && !accountLabel(pick.account)) return true;
     if (!seatModels(provider).length) return true;
-    if (scene !== "discussion" && pick.model && (outOfPool(provider, pick.model) || unlisted(provider, pick.model))) {
-      return true;
-    }
-    return false;
+    if (scene === "discussion") return S.meetings.pinIssue(pick);
+    return Boolean(pick.model) && (outOfPool(provider, pick.model) || unlisted(provider, pick.model));
   }
 
   // A seat's CLI, then one of that CLI's models, then an effort or the member's default.
   function seatSelects(key, name, seat, onSet, unset = AN.L("自动", "Auto"), modelLabel = AN.L(`${name}的模型`, `Model for ${name}`), scene = "task", taken = new Set((seat?.fallbacks || []).map((pick) => choiceKey(pick, scene)))) {
     const provider = seat?.provider || "";
     const usable = cliUsable(scene);
-    const note = (p) => !usable(p) ? AN.L("（客户端里已停用）", " (disabled in Clients)")
+    const note = (p) => !usable(p) ? AN.L("（已停用）", " (turned off)")
       : seatModels(p).length ? "" : AN.L("（没有可选模型）", " (no models available)");
     const free = (p, account) => seatModels(p).filter((m) => !taken.has(pairKey(p, m, account)));
-    const hasChoice = (p, account) => scene === "discussion"
-      ? Boolean(seatModels(p).length) && !taken.has(discussionPairKey(p, account))
-      : Boolean(free(p, account).length);
+    const hasChoice = (p, account) => Boolean(scene === "discussion" ? S.meetings.freeChoice(p, account, taken) : free(p, account).length);
     const clis = PROVIDERS.filter((p) => usable(p) || p === provider).flatMap((p) => accountsOf(p).map((account) => {
       const current = p === provider && (account || null) === (seat?.account || null);
       const label = account ? accountLabel(account) : S.defaultLabels?.[p];
@@ -842,25 +828,15 @@
       clis.push([cliValue(provider, seat.account), AN.L(`${PROVIDER_NAMES[provider]}（已移除的账号）`, `${PROVIDER_NAMES[provider]} (removed account)`), true]);
     }
     const shownCli = seat ? cliValue(provider, seat.account) : "";
-    // A meeting seat stores its CLI and optional account, and shows what Employees sets for it in that scene.
     if (scene === "discussion") {
-      // As the server runs it: nothing while 开会 has the CLI off, and a model list needs a default.
-      const current = provider ? slot(scene, provider) : { enabled: false };
-      const model = current.enabled ? current.model || (current.allowed ? "" : nativeDefault(provider).model) || "" : "";
-      const effort = model ? current.effort || cliEffort(provider, model) || "" : "";
-      const readonlySeat = (focusKey, label, value) => el("span", {
-        className: "s-seat-readonly", dataset: { focusKey }, "aria-label": label, ...(value ? { title: value } : {}),
-      }, value || "—");
       const pickMeeting = (value) => {
         if (!value) return onSet(null);
         const { provider: next, account } = parseCli(value);
-        const kept = (seat?.fallbacks || []).filter((pick) => discussionPairKey(pick.provider, pick.account) !== discussionPairKey(next, account));
-        onSet(withFallbacks(account ? { provider: next, account } : { provider: next }, kept));
+        onSet(withFallbacks(S.meetings.freeChoice(next, account, taken), seat?.fallbacks));
       };
       return [
         reviewSelect(`${key}/cli`, AN.L(`${name}的 CLI`, `CLI for ${name}`), shownCli, [...(unset === null ? [] : [["", unset]]), ...clis], pickMeeting),
-        readonlySeat(`${key}/model`, modelLabel, modelText(provider, model)),
-        readonlySeat(`${key}/effort`, AN.L(`${name}的思考档位`, `Effort for ${name}`), effort),
+        ...S.meetings.modelSelects({ key, name, modelLabel, seat, taken, onSet, select: reviewSelect }),
       ];
     }
     const models = provider ? seatModels(provider) : [];
@@ -905,6 +881,12 @@
       S.syncScopeViews?.();
       return;
     }
+    if (!reviewRead || !membersReady()) {
+      box.replaceChildren(readingRow(reviewReadError));
+      window.AgentNaveT3Seats?.renderReview();
+      S.syncScopeViews?.();
+      return;
+    }
     const shown = seatsShown();
     const rows = reviewSlots().map((item) => {
       const name = slotName(item);
@@ -921,147 +903,100 @@
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
 
-  // What 保存设置 would write, by section.
-  function advancedChanges() {
-    return [
-      window.AgentNaveSkills?.changed() && AN.L("评审 Skill 安装", "Review Skill"),
-      seatsChanged() && AN.L("评审工位", "Review seats"),
-      orchestrationChanged() && AN.L("编排", "Orchestration"),
-      seatsModule()?.changed() && AN.L("工位", "Seats"),
-      window.AgentNaveT3Seats?.seatsChanged() && "T3 Code",
-      window.AgentNaveT3Seats?.reviewChanged() && AN.L("T3 评审工位", "T3 review seats"),
-    ].filter(Boolean);
-  }
+  // Whether 应用's models are read: until then a seat's menus could only show wrong states.
+  const membersReady = () => Boolean(S.savedSnapshot);
+  const readingRow = (error = null) => el("div", { className: "s-row is-stack" }, error || S.documentError
+    ? el("span", { className: "s-muted is-bad", role: "status" }, error || AN.L(`无法读取应用与模型：${S.documentError}`, `Could not read apps and models: ${S.documentError}`))
+    : el("span", { className: "s-muted", role: "status" }, AN.L("正在读取…", "Loading…")));
 
-  const customEmpty = () => usesCustom(orchestrationShown()) && !$("custom-text").value.trim();
-  // A changed section cannot save while one of its seats is outside its CLI's pool.
-  const blockedSeat = () => seatConflicts().find(({ section, blocking }) => blocking && (section === "review" ? seatsChanged() : Boolean(seatsModule()?.changed())));
+  // Whether anything here would be lost on leaving: an incomplete card or text not saved yet.
+  const orchestrationUnsaved = () => customUnsaved() || orchestrationChanged() || seatsChanged()
+    || Boolean(seatsModule()?.changed()) || Boolean(window.AgentNaveT3Seats?.changed()) || Boolean(window.AgentNaveSkills?.changed());
 
-  function renderAdvancedBar() {
-    const changes = advancedChanges();
-    const blocked = blockedSeat();
-    const decisionProblem = seatsModule()?.changed() ? seatsModule().problem() : null;
-    const t3Problem = window.AgentNaveT3Seats?.changed() ? window.AgentNaveT3Seats.problem() : null;
-    const invalid = (orchestrationChanged() && customEmpty()) || Boolean(blocked) || Boolean(decisionProblem) || Boolean(t3Problem);
-    $("advanced-dirty").textContent = changes.length ? AN.L(`未保存：${changes.join("、")}`, `Unsaved: ${changes.join(", ")}`) : "";
-    $("advanced-badge").hidden = !(orchestrationChanged() || seatsModule()?.changed() || window.AgentNaveT3Seats?.seatsChanged());
-    $("skills-badge").hidden = !(window.AgentNaveSkills?.changed() || seatsChanged() || window.AgentNaveT3Seats?.reviewChanged());
-    $("advanced-save").disabled = S.busy || !changes.length || invalid;
-    $("advanced-discard").disabled = S.busy || !changes.length;
-    const feedback = $("advanced-feedback");
-    if (invalid) {
-      feedback.textContent = blocked ? seatConflictText(blocked)
-        : (orchestrationChanged() && customEmpty()) ? AN.L("自定义规则不能为空；不想写入时选「关闭」", "Custom rules cannot be empty; choose “Off” if you don’t want to write rules")
-        : decisionProblem || t3Problem;
-      feedback.className = "save-feedback error";
-      feedback.dataset.validation = "true";
-    } else if (feedback.dataset.validation === "true") {
-      delete feedback.dataset.validation;
-      feedback.textContent = "";
-      feedback.className = "save-feedback";
-    }
+  function renderBadge() {
+    $("orchestration-badge").hidden = !orchestrationUnsaved() || Boolean(S.savingNow());
     S.syncScopeViews?.();
   }
 
-  // An edit makes the last save's result stale.
+  // The one way an edit of this page reaches its file.
   function advancedEdited() {
-    const feedback = $("advanced-feedback");
-    delete feedback.dataset.validation;
-    feedback.textContent = "";
-    feedback.className = "save-feedback";
+    const saving = S.autoSave();
     S.updateControls();
+    return saving;
+  }
+
+  function redrawOrchestration() {
+    if (S.deferIfPressed("orchestration", redrawOrchestration)) return;
+    renderOrchestration();
+    renderReviewSeats();
+    window.AgentNaveSkills?.render?.();
   }
 
   function discardAdvanced() {
     seatsDraft = null;
-    orchestrationDraft = null;
     customTouched = false;
-    $("custom-text").value = orchestration?.document.custom ?? "";
-    if (orchestration) orchestrationView = savedView();
+    customSeed = null;
     expandedRoles.clear();
+    if (orchestration) {
+      $("custom-text").value = savedCustom();
+      revertOrchestration();
+    }
     window.AgentNaveSkills?.discard();
     seatsModule()?.discard();
     window.AgentNaveT3Seats?.discard();
-    renderOrchestration();
-    renderReviewSeats();
-    advancedEdited();
-  }
-
-  async function saveAdvanced() {
-    if (S.busy || !advancedChanges().length || (orchestrationChanged() && customEmpty()) || blockedSeat()) return;
-    if (seatsModule()?.changed() && seatsModule().problem()) return;
-    if (window.AgentNaveT3Seats?.changed() && window.AgentNaveT3Seats.problem()) return;
-    S.busy = true;
-    $("pane-advanced").inert = $("pane-orchestration").inert = true;
-    S.updateControls();
-    const feedback = $("advanced-feedback");
-    feedback.textContent = AN.L("正在保存…", "Saving…");
-    feedback.className = "save-feedback";
-    const failures = [];
-    // True when there was nothing to save or it was saved.
-    const attempt = async (changed, name, save) => {
-      if (!changed()) return true;
-      try {
-        await save();
-        return true;
-      } catch (error) {
-        failures.push(AN.L(`${name}：${error.message}`, `${name}: ${error.message}`));
-        return false;
-      }
-    };
-    await attempt(
-      () => seatsChanged() || Boolean(window.AgentNaveT3Seats?.reviewChanged?.()),
-      AN.L("评审工位", "Review seats"),
-      saveReviewSlots,
-    );
-    // The seat table first, so the rules the modes write next already read it.
-    await attempt(() => seatsModule()?.changed(), AN.L("工位", "Seats"), saveSeats);
-    await attempt(orchestrationChanged, AN.L("编排", "Orchestration"), saveOrchestration);
-    await attempt(() => window.AgentNaveT3Seats?.seatsChanged?.(), AN.L("T3 Code", "T3 Code"), window.AgentNaveT3Seats?.save);
-    failures.push(...await window.AgentNaveSkills.save());
-    S.busy = false;
-    $("pane-advanced").inert = $("pane-orchestration").inert = false;
-    feedback.textContent = failures.length ? failures.join(AN.L("；", "; ")) : AN.L("设置已保存", "Settings saved");
-    feedback.className = `save-feedback ${failures.length ? "error" : "success"}`;
-    renderOrchestration();
-    renderReviewSeats();
+    redrawOrchestration();
     S.updateControls();
   }
 
-  // The rules files the seat table's save rewrote are listed as the modes' are.
-  async function saveSeats() {
-    const data = await seatsModule().save();
-    if (orchestration && data?.files) {
-      orchestration.files = data.files;
-      if (data.bosses) orchestration.bosses = data.bosses;
-    }
-    const failed = data?.failures || [];
-    if (failed.length) throw new Error(AN.L(`已保存，但 ${failed.map((f) => `${f.path}（${f.error}）`).join("、")} 未能写入`, `Saved, but failed to write ${failed.map((f) => `${f.path} (${f.error})`).join(", ")}`));
+  // Old links to 决策模型 and 评审规则 open their part of this page, once it is drawn.
+  let sectionWanted = null;
+  function openSection(name) {
+    sectionWanted = name;
+    revealSection();
+  }
+  function revealSection() {
+    if (!sectionWanted || !orchestration || $("pane-orchestration").classList.contains?.("is-loading")) return;
+    const review = sectionWanted === "review";
+    sectionWanted = null;
+    if (review) $("review-rules").open = true;
+    else seatsModule()?.openDecision?.();
+    const place = review ? $("review-rules") : $("decision-settings").children[0];
+    place?.scrollIntoView?.({ block: review ? "start" : "center" });
   }
 
   function bindAdvanced() {
     for (const button of $("orchestration-presets").querySelectorAll("button")) {
       button.addEventListener("click", () => {
-        if (button.dataset.preset !== orchestrationView) viewMode(button.dataset.preset);
+        if (button.dataset.preset !== orchestrationView) setMode(button.dataset.preset);
       });
     }
     $("custom-text").addEventListener("input", () => {
       customTouched = true;
-      renderAutoResidue();
-      advancedEdited();
+      renderAlerts();
+      renderCustomState();
+      S.updateControls();
     });
-    $("advanced-save").addEventListener("click", saveAdvanced);
-    $("advanced-discard").addEventListener("click", discardAdvanced);
+    $("custom-save").addEventListener("click", saveCustom);
   }
 
+  S.addSaveSection({
+    name: "review", label: AN.L("评审工位", "Review seats"), save: saveReviewSlots,
+    due: () => seatsChanged() || Boolean(window.AgentNaveT3Seats?.reviewDue?.()),
+    draft: () => [seatsDraft, window.AgentNaveT3Seats?.reviewDraft?.()],
+    revert: () => { seatsDraft = null; window.AgentNaveT3Seats?.revertReview?.(); },
+  });
+  S.addSaveSection({
+    name: "orchestration", label: AN.L("编排", "Orchestration"), save: saveOrchestration,
+    due: orchestrationChanged, draft: () => [orchestrationDraft], revert: revertOrchestration,
+  });
+
   Object.assign(S, {
-    orchestrationWanted, orchestrationChanged, loadOrchestration, saveOrchestration, orchestrationPresetText,
+    orchestrationWanted, orchestrationChanged, loadOrchestration, orchestrationPresetText,
     renderOrchestrationText, orchestrationSupportsT3: () => orchestrationView !== "meetings", // off still gets the T3-only block
-    viewMode, setOrchestrationSeat, taskScopeNote, renderOrchestration, renderRuleFiles, seatsShown, seatConflicts,
-    seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, seatPickIssue, renderReviewSeats,
-    loadReviewSlots, reviewSlots,
-    advancedChanges, renderAdvancedBar, advancedEdited, discardAdvanced, bindAdvanced,
-    orchestrationShown, bossMode, setBossMode, roleCatalog, seatPresets, roleName, renderRoleSections, orchestrationSeat, seatModels, customRoleText, autoResidue, saveSeats,
+    setMode, setBossMode, setShare, setOption, saveCustom, setOrchestrationSeat, taskScopeNote, renderOrchestration, renderRules, renderRuleFiles, takeRules, redrawOrchestration,
+    seatsShown, seatConflicts, seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, seatRow, seatPickIssue, renderReviewSeats,
+    loadReviewSlots, reviewSlots, membersReady, readingRow, accountLabel, withFallbacks, orchestrationUnsaved, renderBadge, advancedEdited, discardAdvanced, bindAdvanced, openSection, revealSection,
+    orchestrationShown, bossMode, roleCatalog, seatPresets, roleName, renderRoleSections, orchestrationSeat, seatModels, customRoleText, autoResidue,
     reviewSeatsChanged: seatsChanged,
   });
   S.share({

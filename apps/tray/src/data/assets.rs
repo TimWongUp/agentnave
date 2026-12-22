@@ -261,6 +261,14 @@ fn settings_asset(resource: &str) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/seat-rows.js").to_vec(),
         ),
+        "autosave.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/autosave.js").to_vec(),
+        ),
+        "meeting-seats.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/meeting-seats.js").to_vec(),
+        ),
         "advanced.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/advanced.js").to_vec(),

@@ -2,12 +2,16 @@
 {
   const S = AN.settings ||= {};
   const {
-    $, L, discardAdvanced, el, loadMembers, loadStatus, probeWhenStale, refreshDetection,
+    $, L, MOVED_TABS, TABS, discardAdvanced, el, loadMembers, loadStatus, probeWhenStale, refreshDetection,
     setTab, triggerCheckUpdate, unsaved
   } = S;
   Object.assign(S, { renderLeaveConfirm, confirmLeave });
-  const OLD_TABS = { "#hosts": "apps", "#members": "apps", "#voice-settings": "voice", "#updates": "about", "#skills": "advanced", "#scorer": "decision" }; // Preserve old links.
-  const tabFromHash = () => OLD_TABS[location.hash] || (["apps", "general", "bots", "decision", "memory", "orchestration", "avatars", "voice", "storage", "advanced", "about"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "apps");
+  const OLD_HASHES = { "voice-settings": "voice", skills: "advanced", scorer: "decision" }; // Preserve old links.
+  function tabFromHash() {
+    const hash = location.hash.slice(1);
+    const tab = OLD_HASHES[hash] || hash;
+    return TABS.includes(tab) || Object.hasOwn(MOVED_TABS, tab) ? tab : "apps";
+  }
   window.addEventListener("hashchange", () => setTab(tabFromHash()));
   setTab(tabFromHash());
 
@@ -40,7 +44,6 @@
     S.dirty = false;
     S.discardMembersDraft?.();
     window.AgentNaveVoiceSettings?.discardDrafts?.();
-    window.AgentNaveDecision?.discard?.();
     window.AgentNaveSeats?.discardKeyDraft?.();
     window.AgentNaveBotsSettings?.discardDrafts?.();
     discardAdvanced();
@@ -51,42 +54,17 @@
     S.leaveTarget = null;
     discardAllLeaveChanges();
     closeLeaveDialog();
-    for (const id of ["advanced-leave-confirm", "decision-leave-confirm"]) {
-      const box = $(id);
-      if (box) {
-        box.hidden = true;
-        box.replaceChildren();
-      }
-    }
+    go(target);
+  }
+
+  function go(target) {
     if (typeof target === "function") target();
     else if (!window.AgentNaveSettingsFrame?.navigate(target)) location.href = target;
   }
 
-  function renderInlineLeaveConfirm(box, show) {
-    if (!box) return;
-    box.hidden = !show;
-    if (!show) box.replaceChildren();
-    else if (!box.childElementCount) {
-      const stay = el("button", { type: "button", onClick: () => { S.leaveTarget = null; renderLeaveConfirm(); } }, L("继续编辑", "Keep editing"));
-      box.replaceChildren(
-        el("p", {}, L("有未保存的修改，离开设置页会丢失这些修改。", "You have unsaved changes. Leaving Settings will discard them.")),
-        el("div", { className: "btn-group" }, stay,
-          el("button", { type: "button", className: "danger", onClick: proceedLeaveTarget }, L("放弃修改并离开", "Discard and leave"))));
-      stay.focus({ preventScroll: true });
-    }
-  }
-
   // The app's web view does not show beforeunload prompts, so hold back in-app navigation.
   function renderLeaveConfirm() {
-    const showAdvanced = Boolean(S.leaveTarget) && S.advancedChanges().length > 0 && ["orchestration", "advanced"].includes(S.currentTab);
-    const showDecision = Boolean(S.leaveTarget) && !showAdvanced && Boolean(window.AgentNaveDecision?.changed?.()) && S.currentTab === "decision";
-    renderInlineLeaveConfirm($("advanced-leave-confirm"), showAdvanced);
-    renderInlineLeaveConfirm($("decision-leave-confirm"), showDecision);
-    const showDialog = Boolean(S.leaveTarget) && !showAdvanced && !showDecision;
-    if (!showDialog) {
-      closeLeaveDialog();
-      return;
-    }
+    if (!S.leaveTarget) return closeLeaveDialog();
     if (leaveDialog) return;
     const stay = el("button", { type: "button", onClick: () => { S.leaveTarget = null; renderLeaveConfirm(); } }, L("继续编辑", "Keep editing"));
     const leave = el("button", { type: "button", className: "danger", onClick: proceedLeaveTarget }, L("放弃修改并离开", "Discard and leave"));
@@ -108,20 +86,14 @@
     stay.focus?.({ preventScroll: true });
   }
   function confirmLeave(target) {
+    // A save on its way is let through first; it takes a moment and needs no question.
+    const saving = S.savingNow();
+    if (saving) {
+      void saving.then(() => { if (!confirmLeave(target)) go(target); });
+      return true;
+    }
     if (!(unsaved() || S.busy)) return false;
     S.leaveTarget = target;
-    // The confirmation sits in the save bar of the page holding the edits when advanced changes exist.
-    if (S.advancedChanges().length > 0) {
-      const tab = ["orchestration", "advanced"].includes(S.currentTab) ? S.currentTab
-        : (S.orchestrationChanged() || window.AgentNaveSeats?.changed() || window.AgentNaveT3Seats?.seatsChanged()) ? "orchestration" : "advanced";
-      if (S.currentTab !== tab) {
-        setTab(tab);
-        history.replaceState(null, "", `#${tab}`);
-      }
-    } else if (window.AgentNaveDecision?.changed?.() && S.currentTab !== "decision") {
-      setTab("decision");
-      history.replaceState(null, "", "#decision");
-    }
     renderLeaveConfirm();
     return true;
   }
@@ -133,7 +105,7 @@
   }, true);
 
   window.addEventListener("beforeunload", (e) => {
-    if (unsaved() || S.busy) {
+    if (unsaved() || S.busy || S.savingNow()) {
       e.preventDefault();
       e.returnValue = "";
     }
@@ -168,7 +140,7 @@
     window.addEventListener("agentnave:model-names", () => {
       show();
       if (!$("pane-apps")?.hidden) S.renderCards();
-      if (!$("pane-advanced").hidden || !$("pane-orchestration").hidden) { S.renderReviewSeats(); S.renderOrchestration(); }
+      if (!$("pane-orchestration").hidden) S.redrawOrchestration();
     });
   })();
 }

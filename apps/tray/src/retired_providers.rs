@@ -63,7 +63,7 @@ pub(crate) fn promote_seat(
 fn keep_seat(seat: &mut Value) -> bool {
     promote_seat(
         seat,
-        &["provider", "model", "effort", "account", "weight"],
+        &["provider", "model", "effort", "account", "weight", "pinned"],
         false,
         |pick| !retired(pick),
     )

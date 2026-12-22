@@ -1,6 +1,6 @@
 # ADR-0083：新增「只开会」编排档位，对服务按未开启任务编排处理
 
-- 状态：部分修订；开会席位结构见本文修订（2026-11-12）；主动开会、点名派发与 Skill 由 [ADR-0091](0091-meetings-only-skill-and-auto-meeting-switch.md) 修订；开会席位备选顺位、`list_members` 同步报告与 `run_round` 自动切换由 [ADR-0135](0135-meeting-seat-fallbacks.md) 修订；规则块不再列开会席位、省略 `members` 时服务按 App 席位开会，见 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md)
+- 状态：部分修订；开会席位结构见本文修订（2026-11-12），逐席选模型由 [ADR-0166](0166-orchestration-page-and-pinned-meeting-seats.md) 恢复；主动开会、点名派发与 Skill 由 [ADR-0091](0091-meetings-only-skill-and-auto-meeting-switch.md) 修订；开会席位备选顺位、`list_members` 同步报告与 `run_round` 自动切换由 [ADR-0135](0135-meeting-seat-fallbacks.md) 修订；规则块不再列开会席位、省略 `members` 时服务按 App 席位开会，见 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md)
 - 日期：2026-11-11
 - 扩展 [ADR-0037](0037-app-writes-orchestration-rules.md)、[ADR-0068](0068-rules-hold-authorization-skill-holds-method.md) 的编排档位与规则块，补充 [ADR-0041](0041-orchestration-mode-per-boss.md)、[ADR-0063](0063-cli-model-pool-and-orchestration-precedence.md) 中工位启用与普通任务目录切换的边界。
 
@@ -22,3 +22,6 @@
 - 放弃了逐席给同一 CLI 指定不同模型的能力：开会模型此前在员工页和编排页各存一份，员工里改了，编排席位与已写入的规则块不会跟着变，用户要求两处以员工设置为准。
 - 需要某席用别的模型时，在对话中点名，点名优先。
 
+## 修订（2026-12-22）
+
+[ADR-0166](0166-orchestration-page-and-pinned-meeting-seats.md) 恢复逐席选模型：席位默认仍只存 CLI、跟随「应用」里的开会设置，用户选了具体模型才写入 `pinned`。2026-11-12 以前留下的 `model`、`effort` 仍然忽略，不会重新生效。

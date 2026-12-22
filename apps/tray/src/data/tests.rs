@@ -90,6 +90,8 @@ fn routes_serve_views_and_reject_everything_else() {
         "/settings/settings.js",
         "/settings/settings-frame.js",
         "/settings/seat-rows.js",
+        "/settings/autosave.js",
+        "/settings/meeting-seats.js",
         "/settings/advanced.js",
         "/settings/seats.js",
         "/settings/t3-seats-image.js",

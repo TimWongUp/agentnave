@@ -57,7 +57,7 @@ async function settings(routes = {}) {
     ...routes,
   });
   const root = page.add("div", { id: "bots-settings" });
-  for (const file of ["provider-health.js", "settings-state.js", "member-models.js", "seat-rows.js", "advanced.js"]) page.load(file);
+  for (const file of ["provider-health.js", "settings-state.js", "member-models.js", "seat-rows.js", "autosave.js", "meeting-seats.js", "advanced.js"]) page.load(file);
   const S = page.context.AN.settings;
   Object.assign(S, {
     detected: { claude: { installed: true }, codex: { installed: true } },

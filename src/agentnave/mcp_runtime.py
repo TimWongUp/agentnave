@@ -86,6 +86,8 @@ from agentnave.orchestration_roles import (
     IMAGE_KIND,
     IMAGE_SEAT_ID,
     MeetingSeatChoice,
+    MeetingSeatPick,
+    PinnedModel,
     dispatch_enabled,
     seat_role,
 )
@@ -367,12 +369,25 @@ class GroupSeatSpec(BaseModel):
 
     @model_validator(mode="after")
     def unique_choices(self) -> GroupSeatSpec:
-        choices = [(self.provider, self.account), *(choice.key() for choice in self.fallbacks)]
+        choices = [choice.key() for choice in [self.primary(), *self.fallbacks]]
         if len(choices) != len(set(choices)):
             raise ValueError(
                 "meeting seat choices must have unique provider and account combinations"
             )
         return self
+
+    def primary(self) -> MeetingSeatChoice:
+        return MeetingSeatChoice(provider=self.provider, account=self.account)
+
+
+class AppSeatSpec(GroupSeatSpec):
+    """A seat opened from the App's meeting settings. Its pinned model is not a caller's option,
+    so an unavailable one still moves on to the seat's fallbacks; never part of a tool schema."""
+
+    pinned: PinnedModel | None = None
+
+    def primary(self) -> MeetingSeatChoice:
+        return MeetingSeatPick(provider=self.provider, account=self.account, pinned=self.pinned)
 
 
 class Runtime:

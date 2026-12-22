@@ -274,7 +274,7 @@
       return;
     }
     const modes = Object.fromEntries((fresh.bosses || []).flatMap((boss) => boss.keys.map((key) => [key, mode])));
-    const saved = await S.apiPostOrchestration(S.withModes(fresh.document, mode, modes));
+    const saved = await S.postJson("/app/orchestration", S.withModes(fresh.document, mode, modes));
     picks.mode = null;
     await read();
     const failed = saved.failures || [];

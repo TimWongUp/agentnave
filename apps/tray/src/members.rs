@@ -1183,13 +1183,21 @@ fn validate_meeting(meeting: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// A meeting seat names its CLI and optional account; the model and effort come from 员工 when
-/// the meeting runs, so a model or effort an older file still keeps is accepted and ignored.
+/// A meeting seat names its CLI, optional account and optional `pinned` model; without one it
+/// follows the App's meeting setting. A `model` or `effort` an older file still keeps beside them
+/// is accepted and ignored (ADR-0166).
 fn validate_meeting_seat(seat: &Value, what: &str) -> Result<(), String> {
     let fields = object(seat, what)?;
     only(
         fields,
-        &["provider", "account", "model", "effort", "fallbacks"],
+        &[
+            "provider",
+            "account",
+            "pinned",
+            "model",
+            "effort",
+            "fallbacks",
+        ],
         what,
     )?;
     validate_meeting_choice(fields, what)?;
@@ -1203,6 +1211,15 @@ fn validate_meeting_choice(fields: &Map<String, Value>, what: &str) -> Result<()
         .is_some_and(|provider| PROVIDERS.contains(&provider))
     {
         return Err(format!("{what} 的 CLI 不受支持"));
+    }
+    if let Some(pinned) = fields.get("pinned") {
+        let what = format!("{what}.pinned");
+        let pinned = object(pinned, &what)?;
+        only(pinned, &["model", "effort"], &what)?;
+        let filled = |value: &Value| value.as_str().is_some_and(|text| !text.trim().is_empty());
+        if !pinned.get("model").is_some_and(filled) || !pinned.get("effort").is_none_or(filled) {
+            return Err(format!("{what} 的模型和思考档位不能为空"));
+        }
     }
     validate_account(fields, what)
 }
@@ -1225,13 +1242,16 @@ fn validate_meeting_fallbacks(fields: &Map<String, Value>, what: &str) -> Result
                 .trim()
                 .to_owned()
         };
-        (text("provider"), text("account"))
+        let model = item
+            .get("pinned")
+            .and_then(|pinned| pinned["model"].as_str());
+        (text("provider"), text("account"), model.map(str::to_owned))
     };
     let mut taken = vec![pair(fields)];
     for (index, item) in list.iter().enumerate() {
         let what = format!("{what}.fallbacks[{index}]");
         let item = object(item, &what)?;
-        only(item, &["provider", "account"], &what)?;
+        only(item, &["provider", "account", "pinned"], &what)?;
         validate_meeting_choice(item, &what)?;
         let picked = pair(item);
         if taken.contains(&picked) {

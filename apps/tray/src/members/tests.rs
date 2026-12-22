@@ -1458,7 +1458,9 @@ fn meeting_seats_validate_fallbacks_and_reject_duplicates() {
                     ]
                 },
                 null,
-                {"provider": "claude", "account": "a1"}
+                {"provider": "claude", "account": "a1", "pinned": {"model": "opus"},
+                    "fallbacks": [{"provider": "claude", "account": "a1"},
+                        {"provider": "claude", "account": "a1", "pinned": {"model": "sonnet"}}]}
             ]
         }
     });
@@ -1476,6 +1478,8 @@ fn meeting_seats_validate_fallbacks_and_reject_duplicates() {
         json!({"provider": "claude", "account": "a1", "fallbacks": [{"provider": "claude", "account": "a1"}]}),
         json!({"provider": "codex", "fallbacks": [{"provider": "claude"}, {"provider": "claude"}]}),
         json!({"provider": "codex", "fallbacks": [{"provider": "claude", "model": "opus"}]}),
+        json!({"provider": "codex", "pinned": {"model": "gpt-6"}, "fallbacks": [{"provider": "codex", "pinned": {"model": "gpt-6"}}]}),
+        json!({"provider": "codex", "pinned": {"effort": "high"}}),
         json!({"provider": "codex", "fallbacks": [{"provider": "grok", "account": "a1"}]}),
     ] {
         let doc = json!({"version": 1, "preset": "meetings", "meeting": {"count": 2, "seats": [bad_seat]}});

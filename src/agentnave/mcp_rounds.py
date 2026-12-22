@@ -29,6 +29,7 @@ from agentnave.mcp_payloads import (
     ShowRunPayload,
 )
 from agentnave.mcp_runtime import (
+    AppSeatSpec,
     GroupSeatSpec,
     ManagerModel,
     ManagerSessionId,
@@ -157,17 +158,11 @@ def _select_meeting_seats(
     """Reserve fixed seats' concurrency slots before evaluating fallback seats, keeping order."""
     has_fallbacks = any(seat.fallbacks for seat in members)
     if not has_fallbacks:
-        return [
-            (MeetingSeatChoice(provider=seat.provider, account=seat.account), {}, [], None)
-            for seat in members
-        ]
+        return [(seat.primary(), {}, [], None) for seat in members]
     remaining_slots, limits = account_limits.bucket_remaining_slots(
         (choice.provider, choice.account)
         for seat in members
-        for choice in [
-            MeetingSeatChoice(provider=seat.provider, account=seat.account),
-            *seat.fallbacks,
-        ]
+        for choice in [seat.primary(), *seat.fallbacks]
     )
     health = provider_health.active(root)
 
@@ -192,7 +187,7 @@ def _select_meeting_seats(
     for index in fixed_first:
         seat = members[index]
         selected[index] = select_meeting_choice(
-            MeetingSeatChoice(provider=seat.provider, account=seat.account),
+            seat.primary(),
             seat.fallbacks,
             seat.provider_options,
             document=document,
@@ -350,10 +345,11 @@ def _app_members(host: Host, root: Path) -> tuple[list[GroupSeatSpec], frozenset
         used[seat.provider] += 1
         number = used[seat.provider]
         specs.append(
-            GroupSeatSpec(
+            AppSeatSpec(
                 id=seat.provider if number == 1 else f"{seat.provider}-{number}",
                 provider=seat.provider,
                 account=seat.account,
+                pinned=seat.pinned,
                 fallbacks=list(seat.fallbacks),
             )
         )
@@ -399,7 +395,7 @@ def _open_show(
                 document,
                 "discussion",
                 chosen.provider,
-                seat.provider_options,
+                chosen.options(seat.provider_options),
                 runtime.EXCLUDED_PROVIDERS,
                 permissions=permissions,
             )

@@ -8,8 +8,8 @@
 {
   const { h, L, art } = AN;
   const CONTENT = {
-    general: "general-main", apps: "cli-cards", bots: "bots-settings", decision: "decision-settings", memory: "memory-settings", orchestration: "rule-files",
-    avatars: "avatar-settings", voice: "voice-settings", storage: "storage-settings", advanced: "skill-list",
+    general: "general-main", apps: "cli-cards", bots: "bots-settings", memory: "memory-settings", orchestration: "rule-files",
+    avatars: "avatar-settings", voice: "voice-settings", storage: "storage-settings",
   };
   const CHARACTER = "deepseek";
   // The walk frames come apart into layers; the tail sits behind the body, the rest in front.
@@ -61,6 +61,7 @@
         node.remove();
         pane.classList.remove("is-loading");
         pane.classList.add("is-entering");
+        AN.settings?.revealSection?.();
         entering.set(pane, setTimeout(() => pane.classList.remove("is-entering"), enterMs()));
       }, fadeMs());
     }
