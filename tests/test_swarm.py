@@ -16,7 +16,7 @@ from conftest import write_group_seats
 from fake_cli import write_fake_cli
 from mcp.client import Client
 
-from agentnave import decision_engine, mcp_runtime
+from agentnave import decision_engine, mcp_runtime, provider_health
 from agentnave.adapters.base import PreparedCommand
 from agentnave.adapters.claude import ClaudeAdapter, print_command
 from agentnave.core import TASK_SEPARATOR
@@ -104,6 +104,8 @@ if '<swarm_updates>' in task:
         done('rework')
     done(json.dumps(data))
 
+if task=="lead-only":
+    done("finished")
 if task=="lead-auto":
     dispatch("leaf",seat="auto")
     done("delegated")
@@ -607,6 +609,65 @@ async def test_auto_leader_uses_hard_but_leaf_still_scores(
         assert not start["recommendation"]["decision_model_called"]
         result = await _result(client, start["invocation_id"])
         assert result["swarm"]["children"][0]["seat"] == "worker-easy"
+
+
+async def test_auto_leader_skips_blocked_hard_tier_and_records_only_eligible_directions(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    file = root / "seats.json"
+    doc = json.loads(file.read_text())
+    easy = doc["seats"][0]
+    doc["seats"].extend(
+        [
+            {**easy, "id": "worker-medium", "difficulty": "medium", "model": "sonnet-medium"},
+            {
+                **easy,
+                "id": "worker-hard",
+                "difficulty": "hard",
+                "model": "opus",
+                "fallbacks": [{"provider": "claude", "model": "opus-backup"}],
+            },
+            {
+                "id": "image-generator",
+                "kind": "image",
+                "role": "生图",
+                "description": "生成图片",
+                "access": "write",
+                "provider": "claude",
+                "model": "image",
+            },
+        ]
+    )
+    file.write_text(json.dumps({**doc, "picker": "decision"}))
+    for model in ("opus", "opus-backup"):
+        provider_health.record(root, "claude", "auth", model)
+    monkeypatch.setattr(
+        decision_engine,
+        "client_for_config",
+        Mock(side_effect=AssertionError("unexpected decision")),
+    )
+
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "lead-only", seat="auto", access="write")
+        await _result(client, start["invocation_id"])
+    recommendation = start["recommendation"]
+    assert recommendation["seat"] == "worker-medium" and start["model"] == "sonnet-medium"
+    assert "No usable hard seat" in recommendation["note"] and "medium" in recommendation["note"]
+    [pick] = [
+        json.loads(line)
+        for path in (root / "seat-picks").glob("*.jsonl")
+        for line in path.read_text().splitlines()
+    ]
+    assert pick["picked"] == "worker-medium" and pick["decider"] is None
+    seats = {seat["id"]: seat["candidates"] for seat in pick["seats"]}
+    assert set(seats) == {"worker-easy", "worker-medium", "worker-hard"}
+    assert [(c["model"], c["status"], c["by"]) for c in seats["worker-hard"]] == [
+        ("opus", "skipped", "cooldown"),
+        ("opus-backup", "skipped", "cooldown"),
+    ]
+    assert [c["status"] for c in seats["worker-medium"]] == ["first"]
+    assert [c["status"] for c in seats["worker-easy"]] == ["backup"]
 
 
 async def test_auto_leader_mixed_batch_keeps_specialty_and_worker_grading(
