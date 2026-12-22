@@ -286,7 +286,7 @@ function rolesEditor(document, roles = ROLE_TABLE) {
       return { ok: true, json: async () => ({ document: state.saved, error: null, bosses: [], presets, roles, files: [] }) };
     }
     if (url === "/app/orchestration") state.saved = body;
-    else state.members = body;
+    else state.members = body.document;
     return { ok: true, json: async () => ({ saved: true, files: [], bosses: [] }) };
   }, seats);
   const sections = () => app.run('$("orchestration-roles").children').filter((box) => box.className === "s-group" && box.children[0].className === "s-title");
@@ -406,7 +406,7 @@ test("meeting seats are picked one by one, shown in the three meeting presets, k
 
   assert.equal(app.run('$("orchestration-meeting").hidden'), false);
   assert.equal(rows().length, 4);
-  assert.equal(rows()[0].children[1].children[1].children[0], "会议席位的模型从「客户端与环境」中选择");
+  assert.equal(rows()[0].children[1].children[1].children[0], "会议席位的模型从「应用」中选择");
   assert.equal(rows()[1].children[0].children[0], "席位 1");
   assert.equal(rows()[1].children[1].children[0].children[0].children[0], "由 boss 选");
   assert.equal(preview("meetings"), "H\nT");
@@ -705,10 +705,10 @@ test("editing a full list keeps both scenes explicit and newly detected CLIs off
 });
 
 test("saving handwritten open scenes moves defaults into the explicit CLI lists", async () => {
-  let sent;
+  let payload;
   const app = editor(async (_url, options) => {
-    sent = JSON.parse(options.body);
-    return { ok: true, json: async () => ({ saved: true }) };
+    payload = JSON.parse(options.body);
+    return { ok: true, json: async () => ({ saved: true, document: payload.document }) };
   });
   app.run(`currentDoc = {
     version: 1, clis: { grok: { models: { saved: {} } } }, modes: {},
@@ -716,6 +716,8 @@ test("saving handwritten open scenes moves defaults into the explicit CLI lists"
   }`);
   assert.equal(app.run('slot("task", "grok").model'), "saved");
   await app.run("apiPostMembers(currentDoc)");
+  assert.ok(payload.base && payload.document, "POST /app/members wraps { base, document }");
+  const sent = payload.document;
   assert.deepEqual(sent.modes.task, {
     codex: { models: [], overrides: {} },
     grok: { models: [], overrides: {}, default: "saved" },
@@ -1065,7 +1067,7 @@ test("DeepSeek route selection is explicit, model scoped and preserves other set
 
 test("DeepSeek route rows show a visible bilingual note without leaking internal fields", () => {
   const forbidden = /\b(provider|stored_credentials|deepseek-account|deepseek-official|options)\b/;
-  const zhApp = poolEditor(async (_url, options) => ({ ok: true, json: async () => ({ saved: true, document: JSON.parse(options?.body || "{}") }) }));
+  const zhApp = poolEditor(async (_url, options) => ({ ok: true, json: async () => ({ saved: true, document: JSON.parse(options?.body || "{}").document }) }));
   zhApp.run('detected.deepseek = { installed: true, models: [{ id: "custom-model" }] }');
   assert.equal(zhApp.run("deepSeekRouteRows().length"), 0);
   zhApp.run('detected.deepseek = { installed: true, models: [{ id: "deepseek-flash" }] }');
@@ -1108,7 +1110,7 @@ test("one CLI pool bounds solo tasks, meetings and seats and lets no left-out mo
   const posts = [];
   const app = poolEditor(async (url, options) => {
     posts.push(url);
-    return { ok: true, json: async () => ({ saved: true, document: JSON.parse(options.body) }) };
+    return { ok: true, json: async () => ({ saved: true, document: JSON.parse(options.body).document }) };
   });
   app.run(`
     currentDoc.clis.codex.models.b = {};
@@ -1196,8 +1198,9 @@ test("a model the CLI no longer lists is marked but blocks no save, and nothing 
 test("a model saved under its other Codex name is listed, chosen and kept as saved", async () => {
   const posts = [];
   const app = poolEditor(async (url, options) => {
-    posts.push(JSON.parse(options.body));
-    return { ok: true, json: async () => ({ saved: true, document: JSON.parse(options.body) }) };
+    const doc = JSON.parse(options.body).document;
+    posts.push(doc);
+    return { ok: true, json: async () => ({ saved: true, document: doc }) };
   });
   // A gateway lists `codex/X`; the files still say `X`, and one seat already says `codex/Y`.
   app.run(`
@@ -1264,7 +1267,7 @@ test("Claude models show the name in Claude's own picker and are saved by ID", (
 });
 
 test("every model lifts a scene list an older file kept", () => {
-  const app = poolEditor(async (_url, options) => ({ ok: true, json: async () => ({ saved: true, document: JSON.parse(options?.body || "{}") }) }));
+  const app = poolEditor(async (_url, options) => ({ ok: true, json: async () => ({ saved: true, document: JSON.parse(options?.body || "{}").document }) }));
   app.run(`
     currentDoc.modes.task.codex.models = ["a"];
     currentDoc.modes.task.codex.default = "a";
@@ -1279,7 +1282,7 @@ test("every model lifts a scene list an older file kept", () => {
 });
 
 test("every model is ticked until one is unticked, and no list size is refused", () => {
-  const app = poolEditor(async (_url, options) => ({ ok: true, json: async () => ({ saved: true, document: JSON.parse(options?.body || "{}") }) }));
+  const app = poolEditor(async (_url, options) => ({ ok: true, json: async () => ({ saved: true, document: JSON.parse(options?.body || "{}").document }) }));
   app.run(`
     function poolText(nodes) {
       return (nodes || []).flat(Infinity).flatMap((node) => typeof node === "string" ? [node]
@@ -1320,7 +1323,7 @@ test("every model is ticked until one is unticked, and no list size is refused",
 });
 
 test("older scene lists keep working until the pool is edited, and then stop narrowing it", () => {
-  const app = poolEditor(async (_url, options) => ({ ok: true, json: async () => ({ saved: true, document: JSON.parse(options?.body || "{}") }) }));
+  const app = poolEditor(async (_url, options) => ({ ok: true, json: async () => ({ saved: true, document: JSON.parse(options?.body || "{}").document }) }));
   app.run(`
     currentDoc.clis.codex.models = { a: {}, b: {} };
     currentDoc.modes.task.codex = { models: ["a"], overrides: {}, default: "a" };
@@ -2213,25 +2216,24 @@ test("employees render as a compact left CLI list, with Claude default status at
   `);
   await new Promise(setImmediate);
 
-  // Left list lists CLIs only, with no Add account button in the list pane; Claude shows sign-in status without email.
-  const listItems = app.run('collectByClass($("cli-cards").children, "member-list-item")');
+  // App rows list CLIs with no Add account button in the collapsed row; Claude shows sign-in status without email.
+  const listItems = app.run('collectByClass($("cli-cards").children, "app-row-pick")');
   assert.deepEqual(Array.from(listItems, (c) => c.dataset.memberKey), ["cli:codex", "cli:claude"]);
   for (const item of listItems) {
-    assert.equal(app.run(`((n) => JSON.stringify(n))`)(item).includes('"select"'), false, "left list rows have no selects");
+    assert.equal(app.run(`((n) => JSON.stringify(n))`)(item).includes('"select"'), false, "collapsed app rows have no selects");
     const buttons = app.run(`((node) => { const out = []; const walk = (n) => { if (!n || typeof n !== "object") return; if (n.tag === "button" || n.tagName === "button") out.push(n); for (const c of n.children || []) walk(c); }; for (const c of node.children || []) walk(c); return out.length; })`)(item);
-    assert.equal(buttons, 0, "left list rows have no nested buttons");
+    assert.equal(buttons, 0, "collapsed app row pick buttons have no nested buttons");
   }
-  assert.equal(app.run('findKey(collectByClass($("cli-cards").children, "members-list-pane"), "claude/accounts/add")'), null);
+  assert.equal(app.run('findKey(collectByClass($("cli-cards").children, "app-row"), "claude/accounts/add")'), null);
   const claudeListJson = JSON.stringify(listItems[1]);
   assert.match(claudeListJson, /已登录 · max/);
   assert.doesNotMatch(claudeListJson, /tim@example\.com|ti\*\*\*/);
 
-  // Default selection is the first row (codex); Remove sits in detail footer, not in header.
-  assert.equal(listItems[0].attrs["aria-pressed"], "true");
+  // Default expanded app is the first active row (codex); each executable row has a single switch.
+  assert.equal(listItems[0].attrs["aria-expanded"], "true");
   const codexDetail = app.run('collectByClass($("cli-cards").children, "detail-panel")[0]');
   assert.equal(codexDetail.dataset.provider, "codex");
-  assert.equal(app.run('findKey(collectByClass($("cli-cards").children, "detail-head"), "codex/membership")'), null);
-  assert.ok(app.run('findKey(collectByClass($("cli-cards").children, "detail-foot"), "codex/membership")'));
+  assert.ok(app.run('findKey($("cli-cards").children, "codex/membership")'));
   assert.equal(app.run('collectByClass(collectByClass($("cli-cards").children, "detail-panel")[0], "claude-accounts-row").length'), 0);
 
   // Selecting Claude Code shows default account status bar at top and Default row in Accounts list even with 0 named accounts.
@@ -2264,7 +2266,7 @@ test("employees render as a compact left CLI list, with Claude default status at
   `);
   await new Promise(setImmediate);
 
-  const leftAfter = app.run('collectByClass($("cli-cards").children, "member-list-item")');
+  const leftAfter = app.run('collectByClass($("cli-cards").children, "app-row-pick")');
   assert.deepEqual(Array.from(leftAfter, (c) => c.dataset.memberKey), ["cli:codex", "cli:claude"]);
 
   const detailRows = app.run('collectByClass($("cli-cards").children, "detail-rows")[0]');
@@ -2963,7 +2965,8 @@ test("employees auto-save serializes rapid edits, skips invalid drafts, reverts 
     }
     if (url === "/app/settings") return { ok: true, json: async () => ({ settings: { version: 1, max_running: 8 } }) };
     if (url === "/app/members" && options.method === "POST") {
-      const body = JSON.parse(options.body);
+      const payload = JSON.parse(options.body);
+      const body = payload.document;
       return new Promise((resolve) => pending.push({ body, resolve }));
     }
     return { ok: true, json: async () => ({}) };
@@ -3046,8 +3049,9 @@ test("decision key supports Enter-to-save and exposes hasKeyDraft/discardKeyDraf
 test("model pool shows, counts, preserves, and allows unticking CLI-unlisted models", async () => {
   const posts = [];
   const app = poolEditor(async (url, options) => {
-    posts.push({ url, body: JSON.parse(options.body) });
-    return { ok: true, json: async () => ({ saved: true, document: JSON.parse(options.body) }) };
+    const doc = JSON.parse(options.body).document;
+    posts.push({ url, body: doc });
+    return { ok: true, json: async () => ({ saved: true, document: doc }) };
   });
   app.run(`
     function poolText(nodes) {
@@ -3154,9 +3158,9 @@ test("phase 6 client environment helpers: direct jump selects clean-capable CLI,
     AN.settings.openClientEnvironment("codex");
   `);
   await new Promise(setImmediate);
-  assert.equal(app.run("selectedMember"), "cli:codex");
-  assert.equal(app.run("location.hash"), "members");
-  assert.deepEqual(Array.from(app.run("__order")).slice(0, 2), ["setTab:members", "render:members"]);
+  assert.equal(app.run("selectedMember"), "codex");
+  assert.equal(app.run("location.hash"), "apps");
+  assert.deepEqual(Array.from(app.run("__order")).slice(0, 2), ["setTab:apps", "render:apps"]);
 
   // If the target clean-capable CLI is not installed (falls into missing), pendingCleanFocus clears without leaking.
   app.run(`
@@ -3215,7 +3219,7 @@ function tableEditor(table, { preset = "split", custom, model = null, keys = {},
     if (url === "/app/orchestration") {
       state.posts.push(["orchestration", body]);
       state.saved = body;
-    } else if (url === "/app/members") state.members = body;
+    } else if (url === "/app/members") state.members = body.document;
     return { ok: true, json: async () => ({ saved: true, files: [], bosses: [] }) };
   }, seats);
   app.run(`window.AgentNaveSkills = { save: async () => [], discard() {}, changed: () => false };

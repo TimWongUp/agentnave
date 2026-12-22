@@ -275,7 +275,10 @@ impl Reader {
                 &crate::members::codex_source,
             );
         }
-        if matches!(path, "/app/review" | "/app/permissions" | "/app/members") {
+        if matches!(
+            path,
+            "/app/review" | "/app/permissions" | "/app/members" | "/app/members/toggle"
+        ) {
             return crate::members::request(&self.root, method, path, action, body);
         }
         if path == "/app/provider-health" {

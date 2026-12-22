@@ -5,8 +5,8 @@
 use crate::data_files::write_atomic;
 use crate::providers::PROVIDERS;
 use std::fs;
-use std::io::ErrorKind;
-use std::path::Path;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 
 const MODES: [&str; 2] = ["task", "discussion"];
 const FILE: &str = "members.json";
+const DISABLED_FILE: &str = "members-disabled.json";
 const REVIEW_FILE: &str = "review.json";
 const PERMISSIONS_FILE: &str = "permissions.json";
 const ORCHESTRATION_FILE: &str = "orchestration.json";
@@ -209,9 +210,583 @@ pub fn read(root: &Path) -> Result<Option<Value>, String> {
     Ok(Some(document))
 }
 
-pub fn save(root: &Path, document: &Value) -> Result<(), String> {
+// The tray keeps only scene selections here. Shared model settings stay in members.json.
+fn restore_scenes(document: &mut Value, provider: &str, scenes: &Map<String, Value>) {
+    let pooled = document["clis"][provider].get("allowed_models").is_some();
+    for (mode, scene) in scenes {
+        let mut scene = scene.clone();
+        let default = scene.get("default").cloned();
+        if !pooled
+            && let Some(default) = &default
+            && let Some(models) = scene.get_mut("models").and_then(Value::as_array_mut)
+            && !models.is_empty()
+            && !models.contains(default)
+        {
+            models.push(default.clone());
+        }
+        let listed = scene["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        let overrides = scene["overrides"]
+            .as_object()
+            .into_iter()
+            .flat_map(Map::keys)
+            .map(String::as_str);
+        for model in listed.chain(scene["default"].as_str()).chain(overrides) {
+            if document["clis"][provider]["models"].get(model).is_none() {
+                document["clis"][provider]["models"][model] = json!({});
+            }
+        }
+        document["modes"][mode][provider] = scene;
+    }
+}
+
+fn validate_disabled(document: &Value) -> Result<(), String> {
+    only(
+        object(document, DISABLED_FILE)?,
+        &["version", "providers"],
+        DISABLED_FILE,
+    )?;
+    if document["version"].as_u64() != Some(1) {
+        return Err(format!("{DISABLED_FILE} 的 version 必须为 1"));
+    }
+    // Validate the same ModeCLI contract without depending on today's shared model catalog.
+    let mut scratch = empty();
+    for (provider, scenes) in object(&document["providers"], "providers")? {
+        let scenes = object(scenes, provider)?;
+        only(scenes, &MODES, provider)?;
+        if scenes.is_empty() {
+            return Err(format!("{provider} 至少需要一个场景"));
+        }
+        restore_scenes(&mut scratch, provider, scenes);
+    }
+    validate(&scratch)
+}
+
+enum DisabledRead {
+    Missing,
+    Valid(Map<String, Value>),
+    Corrupt { raw: Vec<u8>, reason: String },
+    IoError(String),
+}
+
+fn read_disabled_status(root: &Path) -> DisabledRead {
+    let content = match fs::read(root.join(DISABLED_FILE)) {
+        Ok(content) => content,
+        Err(error) if error.kind() == ErrorKind::NotFound => return DisabledRead::Missing,
+        Err(error) => return DisabledRead::IoError(format!("无法读取 {DISABLED_FILE}：{error}")),
+    };
+    let parse = || -> Result<Map<String, Value>, String> {
+        let mut document: Value =
+            serde_json::from_slice(&content).map_err(|error| error.to_string())?;
+        crate::retired_providers::disabled_members(&mut document);
+        validate_disabled(&document)?;
+        Ok(std::mem::take(
+            document["providers"].as_object_mut().unwrap(),
+        ))
+    };
+    match parse() {
+        Ok(providers) => DisabledRead::Valid(providers),
+        Err(reason) => DisabledRead::Corrupt {
+            raw: content,
+            reason,
+        },
+    }
+}
+
+fn read_disabled(root: &Path) -> Map<String, Value> {
+    match read_disabled_status(root) {
+        DisabledRead::Missing => Map::new(),
+        DisabledRead::Valid(providers) => providers,
+        DisabledRead::Corrupt { reason, .. } => {
+            eprintln!("{DISABLED_FILE} 损坏：{reason}");
+            Map::new()
+        }
+        DisabledRead::IoError(error) => {
+            eprintln!("{error}");
+            Map::new()
+        }
+    }
+}
+
+/// Serializes all read-modify-write operations on `members.json` and `members-disabled.json`
+/// (`save`, `toggle_provider`, `confirm_host`, `migrate`) plus consistent snapshots in `state()`.
+/// Lock ordering invariant: `Reader.hosts` ALWAYS precedes `MEMBERS_LOCK`; never acquire
+/// `Reader.hosts` or run CLI detection (`crate::detect::detected`) while holding `MEMBERS_LOCK`.
+static MEMBERS_LOCK: Mutex<()> = Mutex::new(());
+
+fn backup_corrupt_disabled(root: &Path, raw: &[u8]) -> Result<PathBuf, String> {
+    crate::data_files::create_private_dir(root)
+        .map_err(|error| format!("无法备份损坏的 {DISABLED_FILE}：{error}"))?;
+    for index in 0u32..1000 {
+        let name = if index == 0 {
+            "members-disabled.corrupt.json".to_owned()
+        } else {
+            format!("members-disabled.corrupt.{index}.json")
+        };
+        let path = root.join(name);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(raw).and_then(|()| file.sync_all()) {
+                    let _ = fs::remove_file(&path);
+                    return Err(format!("无法备份损坏的 {DISABLED_FILE}：{error}"));
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!("无法备份损坏的 {DISABLED_FILE}：{error}"));
+            }
+        }
+    }
+    Err(format!("无法备份损坏的 {DISABLED_FILE}：备份文件过多"))
+}
+
+fn save_disabled(root: &Path, providers: &Map<String, Value>) -> Result<(), String> {
+    if crate::PREVIEW {
+        return Ok(());
+    }
+    if providers.is_empty() {
+        return match fs::remove_file(root.join(DISABLED_FILE)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("无法删除 {DISABLED_FILE}：{error}")),
+        };
+    }
+    let document = json!({"version": 1, "providers": providers});
+    validate_disabled(&document)?;
+    write_atomic(root, DISABLED_FILE, &document)
+}
+
+fn enabled(document: &Value, provider: &str) -> bool {
+    MODES
+        .iter()
+        .any(|mode| document["modes"][mode].get(provider).is_some())
+}
+
+fn filtered_disabled(root: &Path, document: &Value) -> Map<String, Value> {
+    let mut disabled = read_disabled(root);
+    disabled.retain(|provider, _| !enabled(document, provider));
+    disabled
+}
+
+fn save_locked_with<WM, WD>(
+    root: &Path,
+    document: &Value,
+    mut write_members: WM,
+    mut write_disabled: WD,
+) -> Result<(), String>
+where
+    WM: FnMut(&Path, &Value) -> Result<(), String>,
+    WD: FnMut(&Path, &Map<String, Value>) -> Result<(), String>,
+{
     validate(document)?;
-    write_atomic(root, FILE, document)
+    if crate::PREVIEW {
+        return write_members(root, document);
+    }
+    let previous = read(root)?;
+    let mut newly_disabled = Map::new();
+    if let Some(previous) = &previous {
+        for provider in PROVIDERS {
+            if !enabled(document, provider) && enabled(previous, provider) {
+                let mut scenes = Map::new();
+                for mode in MODES {
+                    if let Some(scene) = previous["modes"][mode].get(provider) {
+                        scenes.insert(mode.into(), scene.clone());
+                    }
+                }
+                newly_disabled.insert(provider.into(), Value::Object(scenes));
+            }
+        }
+    }
+
+    let (existing, corrupt) = match read_disabled_status(root) {
+        DisabledRead::Missing => (Map::new(), None),
+        DisabledRead::Valid(providers) => (providers, None),
+        DisabledRead::Corrupt { raw, reason } => (Map::new(), Some((raw, reason))),
+        DisabledRead::IoError(error) => return Err(error),
+    };
+
+    let re_enabled: Vec<&str> = PROVIDERS
+        .iter()
+        .copied()
+        .filter(|provider| enabled(document, provider) && existing.contains_key(*provider))
+        .collect();
+
+    // Phase 1: persist newly disabled settings before mutating members.json so no model config
+    // can be lost on a crash or write failure. If the stash file is corrupt, back it up first.
+    let mut after_phase1 = existing.clone();
+    let phase1_written = if !newly_disabled.is_empty() {
+        if let Some((raw, reason)) = &corrupt {
+            eprintln!("{DISABLED_FILE} 损坏，写入前先备份：{reason}");
+            backup_corrupt_disabled(root, raw)?;
+        }
+        for (provider, scenes) in newly_disabled {
+            after_phase1.insert(provider, scenes);
+        }
+        write_disabled(root, &after_phase1)?;
+        true
+    } else {
+        false
+    };
+
+    // Phase 2: commit members.json. On failure, best-effort restore the stash so disk matches
+    // the untouched members.json (and state() also filters enabled providers if a crash beats
+    // this rollback).
+    if let Err(error) = write_members(root, document) {
+        if phase1_written {
+            let _ = write_disabled(root, &existing);
+        }
+        return Err(error);
+    }
+
+    // Phase 3: prune providers that are now re-enabled in members.json. Because members.json is
+    // already committed, a prune failure logs and succeeds so the UI stays consistent with disk;
+    // state() ignores stashed entries for enabled providers and the next save retries pruning.
+    if !re_enabled.is_empty() {
+        let mut after_phase3 = after_phase1;
+        for provider in re_enabled {
+            after_phase3.remove(provider);
+        }
+        if let Err(error) = write_disabled(root, &after_phase3) {
+            eprintln!("无法清理已重新启用的 {DISABLED_FILE}：{error}");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn save_with<WM, WD>(
+    root: &Path,
+    document: &Value,
+    write_members: WM,
+    write_disabled: WD,
+) -> Result<(), String>
+where
+    WM: FnMut(&Path, &Value) -> Result<(), String>,
+    WD: FnMut(&Path, &Map<String, Value>) -> Result<(), String>,
+{
+    let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    save_locked_with(root, document, write_members, write_disabled)
+}
+
+#[derive(Debug)]
+enum SaveError {
+    Validation(String),
+    Io(String),
+}
+
+#[derive(Debug)]
+struct MergedSave {
+    document: Value,
+    disabled_members: Map<String, Value>,
+    dropped_providers: Vec<String>,
+}
+
+fn normalize_scene_entry(entry: Option<&Value>) -> Option<Value> {
+    let entry = entry?;
+    let mut obj = entry.as_object()?.clone();
+    if !obj.contains_key("overrides") {
+        obj.insert("overrides".into(), json!({}));
+    }
+    Some(Value::Object(obj))
+}
+
+fn base_scene_entry(
+    base: &Value,
+    mode: &str,
+    provider: &str,
+    doc_entry: Option<&Value>,
+) -> Option<Value> {
+    if let Some(selection) = base["modes"].get(mode).and_then(Value::as_object) {
+        return normalize_scene_entry(selection.get(provider));
+    }
+    // Older open-scene base (modes[mode] omitted): defaults[mode][provider] was the explicit
+    // baseline; otherwise an absent doc_entry means the old UI never tracked that provider
+    // (preserve disk), while a present doc_entry compares against plain confirmScenes normalization.
+    if let Some(model) = base["defaults"][mode].get(provider).and_then(Value::as_str) {
+        return Some(json!({"models": [], "default": model, "overrides": {}}));
+    }
+    doc_entry.map(|_| json!({"models": [], "overrides": {}}))
+}
+
+/// Three-way merge of `members.json` under `MEMBERS_LOCK`:
+/// - `modes` merges by `(mode, provider)`;
+/// - `clis` merges by `provider`, then by top-level field (`allowed_models`, `executable_source`)
+///   and per-model entry in `models`;
+/// - unchanged items (`document == base`) keep `current`; changed items take `document`.
+/// - Single rule for closed-elsewhere scenes: if `(mode, provider)` existed in `base` and is
+///   absent in `current` (while `current.modes` has `mode`), edits to it are dropped instead of
+///   re-opening it, other edits in the same save proceed, and the provider is returned in
+///   `dropped_providers`.
+fn merge_members(
+    base: &Value,
+    document: &Value,
+    current: Option<&Value>,
+) -> Result<(Value, Vec<String>), SaveError> {
+    let Some(current) = current else {
+        let mut out = document.clone();
+        if let Some(obj) = out.as_object_mut() {
+            obj.remove("defaults");
+        }
+        validate(&out).map_err(SaveError::Validation)?;
+        return Ok((out, Vec::new()));
+    };
+
+    let mut merged = current.clone();
+    if let Some(obj) = merged.as_object_mut() {
+        obj.remove("defaults");
+    }
+
+    // Merge `clis` per provider -> per field & per model entry.
+    let empty_map = Map::new();
+    let base_clis = base["clis"].as_object().unwrap_or(&empty_map);
+    let doc_clis = document["clis"].as_object().unwrap_or(&empty_map);
+    let cur_clis = current["clis"].as_object().unwrap_or(&empty_map);
+    let mut merged_clis = cur_clis.clone();
+    for provider in PROVIDERS {
+        let b_cli = base_clis.get(provider);
+        let d_cli = doc_clis.get(provider);
+        if d_cli == b_cli {
+            continue;
+        }
+        let b_obj = b_cli.and_then(Value::as_object).unwrap_or(&empty_map);
+        let d_obj = d_cli.and_then(Value::as_object).unwrap_or(&empty_map);
+        let c_obj = cur_clis
+            .get(provider)
+            .and_then(Value::as_object)
+            .unwrap_or(&empty_map);
+        let mut next_cli = c_obj.clone();
+        for field in ["allowed_models", "executable_source"] {
+            if d_obj.get(field) != b_obj.get(field) {
+                match d_obj.get(field) {
+                    Some(v) => {
+                        next_cli.insert(field.into(), v.clone());
+                    }
+                    None => {
+                        next_cli.remove(field);
+                    }
+                }
+            }
+        }
+        let b_models = b_obj
+            .get("models")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty_map);
+        let d_models = d_obj
+            .get("models")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty_map);
+        let c_models = c_obj
+            .get("models")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty_map);
+        let mut next_models = c_models.clone();
+        let mut model_keys: Vec<&String> = b_models
+            .keys()
+            .chain(d_models.keys())
+            .chain(c_models.keys())
+            .collect();
+        model_keys.sort();
+        model_keys.dedup();
+        for model in model_keys {
+            if d_models.get(model) != b_models.get(model) {
+                match d_models.get(model) {
+                    Some(v) => {
+                        next_models.insert(model.clone(), v.clone());
+                    }
+                    None => {
+                        next_models.remove(model);
+                    }
+                }
+            }
+        }
+        if d_cli.is_none()
+            && next_models.is_empty()
+            && !next_cli.contains_key("allowed_models")
+            && !next_cli.contains_key("executable_source")
+        {
+            merged_clis.remove(provider);
+        } else {
+            next_cli.insert("models".into(), Value::Object(next_models));
+            merged_clis.insert(provider.into(), Value::Object(next_cli));
+        }
+    }
+    merged["clis"] = Value::Object(merged_clis);
+
+    // Merge `modes` by (mode, provider).
+    let mut dropped_providers: Vec<String> = Vec::new();
+    let mut merged_modes = merged["modes"].as_object().cloned().unwrap_or_default();
+    for mode in MODES {
+        if !current["modes"]
+            .as_object()
+            .is_some_and(|m| m.contains_key(mode))
+        {
+            if let Some(doc_mode) = document["modes"].get(mode) {
+                merged_modes.insert(mode.into(), doc_mode.clone());
+            }
+            continue;
+        }
+        let mut next_mode = merged_modes
+            .get(mode)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        for provider in PROVIDERS {
+            let doc_entry = document["modes"].get(mode).and_then(|m| m.get(provider));
+            let b_entry = base_scene_entry(base, mode, provider, doc_entry);
+            let d_entry = normalize_scene_entry(doc_entry);
+            if d_entry == b_entry {
+                continue;
+            }
+            let cur_has = current["modes"][mode].get(provider).is_some();
+            if b_entry.is_some() && !cur_has {
+                if doc_entry.is_some() && !dropped_providers.iter().any(|p| p == provider) {
+                    dropped_providers.push((*provider).into());
+                }
+                continue;
+            }
+            match doc_entry {
+                Some(v) => {
+                    next_mode.insert(provider.into(), v.clone());
+                }
+                None => {
+                    next_mode.remove(provider);
+                }
+            }
+        }
+        merged_modes.insert(mode.into(), Value::Object(next_mode));
+    }
+    merged["modes"] = Value::Object(merged_modes);
+
+    validate(&merged).map_err(SaveError::Validation)?;
+    Ok((merged, dropped_providers))
+}
+
+fn save_merged_with_disabled(
+    root: &Path,
+    base: &Value,
+    document: &Value,
+) -> Result<MergedSave, SaveError> {
+    validate(base).map_err(SaveError::Validation)?;
+    validate(document).map_err(SaveError::Validation)?;
+    let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let current = read(root).map_err(SaveError::Io)?;
+    let (merged, dropped_providers) = merge_members(base, document, current.as_ref())?;
+    save_locked_with(
+        root,
+        &merged,
+        |root, doc| write_atomic(root, FILE, doc),
+        save_disabled,
+    )
+    .map_err(SaveError::Io)?;
+    let disabled_members = filtered_disabled(root, &merged);
+    Ok(MergedSave {
+        document: merged,
+        disabled_members,
+        dropped_providers,
+    })
+}
+
+#[cfg(test)]
+pub fn save(root: &Path, document: &Value) -> Result<(), String> {
+    let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    save_locked_with(
+        root,
+        document,
+        |root, doc| write_atomic(root, FILE, doc),
+        save_disabled,
+    )
+}
+
+/// Atomically toggles one provider's "Can run tasks" switch on disk, stashing or restoring its
+/// per-scene settings under `MEMBERS_LOCK`, and returns the updated document and disabled map.
+pub fn toggle_provider(root: &Path, provider: &str, enable: bool) -> Result<Value, String> {
+    if !PROVIDERS.contains(&provider) {
+        return Err(format!("不支持的 CLI：{provider}"));
+    }
+    if crate::PREVIEW {
+        return Err("预览版不保存设置".into());
+    }
+    // Probe CLIs outside MEMBERS_LOCK if an older file still has open scenes.
+    let needs_probe = match read(root)? {
+        Some(document) => MODES
+            .iter()
+            .any(|mode| document["modes"].get(mode).is_none()),
+        None => false,
+    };
+    let detected = if needs_probe {
+        crate::detect::detected(false, codex_source)
+    } else {
+        Value::Null
+    };
+
+    let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut document = match read(root)? {
+        Some(document) => document,
+        None => {
+            let mut document = empty();
+            document["modes"] = json!({"task": {}, "discussion": {}});
+            document
+        }
+    };
+    if MODES
+        .iter()
+        .any(|mode| document["modes"].get(mode).is_none())
+    {
+        confirm_scenes(&mut document, &detected);
+    }
+    let stashed = match read_disabled_status(root) {
+        DisabledRead::Missing => Map::new(),
+        DisabledRead::Valid(providers) => providers,
+        DisabledRead::Corrupt { reason, .. } => {
+            eprintln!("{DISABLED_FILE} 损坏：{reason}");
+            Map::new()
+        }
+        DisabledRead::IoError(error) => return Err(error),
+    };
+    if enable {
+        if !enabled(&document, provider) {
+            if let Some(scenes) = stashed.get(provider).and_then(Value::as_object) {
+                restore_scenes(&mut document, provider, scenes);
+            } else {
+                for mode in MODES {
+                    document["modes"][mode]
+                        .as_object_mut()
+                        .unwrap()
+                        .entry(provider)
+                        .or_insert_with(|| json!({"models": [], "overrides": {}}));
+                }
+            }
+        }
+    } else {
+        for mode in MODES {
+            if let Some(selection) = document["modes"][mode].as_object_mut() {
+                selection.remove(provider);
+            }
+        }
+    }
+    save_locked_with(
+        root,
+        &document,
+        |root, doc| write_atomic(root, FILE, doc),
+        save_disabled,
+    )?;
+    let disabled_members = filtered_disabled(root, &document);
+    Ok(json!({
+        "saved": true,
+        "document": document,
+        "disabled_members": Value::Object(disabled_members),
+    }))
 }
 
 /// review.json: `{"version": 1, "seats": {role: {provider, model, effort?}}}`. Kept out of
@@ -791,7 +1366,7 @@ fn confirm_scenes(document: &mut Value, detected: &Value) -> bool {
     *document != before
 }
 
-fn migrate(root: &Path, detected: &Value, has_boss: bool) -> Result<(), String> {
+fn migrate_locked(root: &Path, detected: &Value, has_boss: bool) -> Result<(), String> {
     if crate::PREVIEW {
         return Ok(());
     }
@@ -801,9 +1376,19 @@ fn migrate(root: &Path, detected: &Value, has_boss: bool) -> Result<(), String> 
         None => return Ok(()),
     };
     if confirm_scenes(&mut document, detected) {
-        save(root, &document)?;
+        save_locked_with(
+            root,
+            &document,
+            |root, doc| write_atomic(root, FILE, doc),
+            save_disabled,
+        )?;
     }
     Ok(())
+}
+
+fn migrate(root: &Path, detected: &Value, has_boss: bool) -> Result<(), String> {
+    let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    migrate_locked(root, detected, has_boss)
 }
 
 /// Whether AgentNave ran here before: a boss was connected or has dispatched work. A missing
@@ -866,30 +1451,73 @@ pub fn confirm_host(root: &Path, id: &str, used: bool) -> Result<(), String> {
     } else {
         boss
     };
-    // A connection that beats the start-up migration migrates first, so it adds this CLI to
-    // what was usable rather than replacing it.
+    // Probe CLIs outside MEMBERS_LOCK if an open scene still needs start-up migration.
     let open = match read(root)? {
         None => used,
         Some(document) => MODES
             .iter()
             .any(|mode| document["modes"].get(mode).is_none()),
     };
-    if open {
-        migrate(root, &crate::detect::detected(false, codex_source), used)?;
+    let detected = if open {
+        crate::detect::detected(false, codex_source)
+    } else {
+        Value::Null
+    };
+
+    let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let still_open = match read(root)? {
+        None => used,
+        Some(document) => MODES
+            .iter()
+            .any(|mode| document["modes"].get(mode).is_none()),
+    };
+    if still_open {
+        migrate_locked(root, &detected, used)?;
     }
     let mut document = read(root)?.unwrap_or_else(empty);
     // Even a boss that is no employee (Hermes) writes the lists, so a later start-up does not
     // take this install for one that ran before.
     let mut changed = confirm_scenes(&mut document, &Value::Null);
-    for mode in MODES.iter().filter(|_| PROVIDERS.contains(&provider)) {
-        let selection = document["modes"][mode].as_object_mut().unwrap();
-        if !selection.contains_key(provider) {
-            selection.insert(provider.into(), json!({"models": [], "overrides": {}}));
-            changed = true;
+    if PROVIDERS.contains(&provider) {
+        if !enabled(&document, provider) {
+            let stashed = match read_disabled_status(root) {
+                DisabledRead::Missing => Map::new(),
+                DisabledRead::Valid(providers) => providers,
+                DisabledRead::Corrupt { reason, .. } => {
+                    eprintln!("{DISABLED_FILE} 损坏：{reason}");
+                    Map::new()
+                }
+                DisabledRead::IoError(error) => return Err(error),
+            };
+            if let Some(scenes) = stashed.get(provider).and_then(Value::as_object) {
+                restore_scenes(&mut document, provider, scenes);
+                changed = true;
+            } else {
+                for mode in MODES {
+                    let selection = document["modes"][mode].as_object_mut().unwrap();
+                    if !selection.contains_key(provider) {
+                        selection.insert(provider.into(), json!({"models": [], "overrides": {}}));
+                        changed = true;
+                    }
+                }
+            }
+        } else {
+            for mode in MODES {
+                let selection = document["modes"][mode].as_object_mut().unwrap();
+                if !selection.contains_key(provider) {
+                    selection.insert(provider.into(), json!({"models": [], "overrides": {}}));
+                    changed = true;
+                }
+            }
         }
     }
     if changed {
-        save(root, &document)?;
+        save_locked_with(
+            root,
+            &document,
+            |root, doc| write_atomic(root, FILE, doc),
+            save_disabled,
+        )?;
     }
     Ok(())
 }
@@ -940,7 +1568,15 @@ fn permission_keys() -> Value {
 pub fn state(root: &Path, refresh: bool) -> Value {
     wait_prepared();
     let detected = crate::detect::detected(refresh, codex_source);
-    let (document, error) = document_state(root);
+    let (document, error, disabled_members) = {
+        let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let (document, error) = document_state(root);
+        let mut disabled_members = read_disabled(root);
+        if error.is_null() {
+            disabled_members.retain(|provider, _| !enabled(&document, provider));
+        }
+        (document, error, disabled_members)
+    };
     let (review, review_error) = match read_review(root) {
         Ok(review) => (review, Value::Null),
         Err(error) => (Value::Null, json!(error)),
@@ -952,6 +1588,7 @@ pub fn state(root: &Path, refresh: bool) -> Value {
     };
     json!({
         "document": document,
+        "disabled_members": Value::Object(disabled_members),
         "error": error,
         "review": review,
         "review_error": review_error,
@@ -1054,12 +1691,47 @@ pub(crate) fn request(
     }
     if path == "/app/members" {
         return post(method, action, body, |payload| {
-            save(
-                root,
-                &payload,
-                crate::members::validate,
-                crate::members::save,
-            )
+            let fields = match object(&payload, "请求体")
+                .and_then(|fields| only(fields, &["base", "document"], "请求体").map(|()| fields))
+            {
+                Ok(fields) => fields,
+                Err(error) => return crate::response::Response::error(400, &error),
+            };
+            let (Some(base), Some(document)) = (fields.get("base"), fields.get("document")) else {
+                return crate::response::Response::error(400, "请求体必须含 base 与 document");
+            };
+            if let Err(error) =
+                crate::members::validate(base).and_then(|()| crate::members::validate(document))
+            {
+                return crate::response::Response::error(400, &error);
+            }
+            match save_merged_with_disabled(root, base, document) {
+                Ok(saved) => crate::response::Response::json(&json!({
+                    "saved": true,
+                    "document": saved.document,
+                    "disabled_members": Value::Object(saved.disabled_members),
+                    "dropped_providers": saved.dropped_providers,
+                })),
+                Err(SaveError::Validation(error)) => crate::response::Response::error(400, &error),
+                Err(SaveError::Io(error)) => crate::response::Response::error(500, &error),
+            }
+        });
+    }
+    if path == "/app/members/toggle" {
+        return post(method, action, body, |payload| {
+            let Some(provider) = payload.get("provider").and_then(Value::as_str) else {
+                return crate::response::Response::error(400, "缺少 provider");
+            };
+            if !PROVIDERS.contains(&provider) {
+                return crate::response::Response::error(400, &format!("不支持的 CLI：{provider}"));
+            }
+            let Some(enable) = payload.get("enabled").and_then(Value::as_bool) else {
+                return crate::response::Response::error(400, "缺少 enabled");
+            };
+            match crate::members::toggle_provider(root, provider, enable) {
+                Ok(result) => crate::response::Response::json(&result),
+                Err(error) => crate::response::Response::error(500, &error),
+            }
         });
     }
     // The entry dispatches by the same paths; a mismatch answers 404 instead of panicking.

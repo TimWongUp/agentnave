@@ -6,12 +6,16 @@
     setTab, triggerCheckUpdate, unsaved
   } = S;
   Object.assign(S, { renderLeaveConfirm, confirmLeave });
-  const OLD_TABS = { "#voice-settings": "voice", "#updates": "about", "#skills": "advanced", "#scorer": "decision" }; // Preserve old links.
-  const tabFromHash = () => OLD_TABS[location.hash] || (["general", "members", "bots", "decision", "memory", "orchestration", "avatars", "voice", "storage", "advanced", "about"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "hosts");
+  const OLD_TABS = { "#hosts": "apps", "#members": "apps", "#voice-settings": "voice", "#updates": "about", "#skills": "advanced", "#scorer": "decision" }; // Preserve old links.
+  const tabFromHash = () => OLD_TABS[location.hash] || (["apps", "general", "bots", "decision", "memory", "orchestration", "avatars", "voice", "storage", "advanced", "about"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "apps");
   window.addEventListener("hashchange", () => setTab(tabFromHash()));
   setTab(tabFromHash());
 
-  $("refresh-detection").addEventListener("click", () => refreshDetection());
+  const refreshBtn = $("refresh-apps") || $("refresh-detection");
+  refreshBtn?.addEventListener("click", () => {
+    if (typeof S.refreshAllApps === "function") void S.refreshAllApps();
+    else void refreshDetection();
+  });
   window.addEventListener("focus", probeWhenStale);
   document.addEventListener("visibilitychange", probeWhenStale);
   $("max-running").addEventListener("change", () => { void S.saveLimitImmediate?.(); });
@@ -163,7 +167,7 @@
     // Another window (or the embedded frame's parent) may change it; the cards in view are drawn again.
     window.addEventListener("agentnave:model-names", () => {
       show();
-      if (!$("pane-members").hidden) S.renderCards();
+      if (!$("pane-apps")?.hidden) S.renderCards();
       if (!$("pane-advanced").hidden || !$("pane-orchestration").hidden) { S.renderReviewSeats(); S.renderOrchestration(); }
     });
   })();

@@ -1,4 +1,4 @@
-/* Settings -> boss. Layout comes from settings-layout.css; this file holds what is specific to hosts. */
+/* Settings -> Apps (merged host connection & client execution page). */
 #notice:empty::before { content: "\200b"; }
 #notice.error { color: var(--bad); }
 
@@ -6,19 +6,64 @@
 .avatar { flex: none; width: 36px; height: 36px; border-radius: 10px; background: #fff; box-shadow: inset 0 0 0 1px var(--line); display: grid; place-items: center; font-size: 14px; font-weight: 700; color: #fff; }
 
 /* ---- page chrome ---- */
+#refresh-apps { min-width: 78px; }
 .sum-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .sum-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--c, var(--muted)); }
 button.sum-chip { background: transparent; border: 0; padding: 0; color: var(--accent); font-weight: 600; }
 button.sum-chip:hover:enabled { text-decoration: underline; }
 
-/* ---- host list and detail ---- */
-/* The list and detail reuse the employees' .members-split / .member-list-item / .detail-* rules from settings.css. */
-.host-cards { scroll-margin-top: 64px; margin-bottom: 16px; }
-.host-detail h3.cli-name { margin: 0; }
-.host-head-act { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 96px; }
-.host-head-act button { min-width: 96px; }
-.host-head-act .fine { font-size: 12px; color: var(--muted); text-align: right; }
-.host-readers { max-width: 104px; }
+/* ---- unified apps accordion list ---- */
+.apps-cards { scroll-margin-top: 64px; margin-bottom: 24px; }
+.apps-page-level { margin-bottom: 16px; }
+.apps-card { overflow: hidden; }
+.apps-cap { display: flex; justify-content: flex-end; align-items: center; padding: 8px 48px 6px var(--row-pad); border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); user-select: none; -webkit-user-select: none; }
+.app-item + .app-item { border-top: 1px solid var(--line); }
+.app-item.is-muted > .app-row .app-row-name { color: var(--soft); }
+.app-row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 10px var(--row-pad); transition: background-color var(--dur-hover) var(--ease-out); }
+.app-row:hover { background: color-mix(in srgb, var(--ink) 2.5%, transparent); }
+.app-item.is-open > .app-row { background: color-mix(in srgb, var(--ink) 3.5%, transparent); }
+.app-row-pick { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 2px 0; border: 0; background: transparent; color: var(--ink); text-align: left; cursor: pointer; }
+.app-row-pick:hover:enabled { border-color: transparent; background: transparent; }
+.app-row-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+.app-row-icon { width: 28px; height: 28px; }
+.app-row-icon > *, .app-row-icon > .avatar { width: 28px; height: 28px; border-radius: 7px; }
+.app-row-main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.app-row-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.app-row-name { font-size: 14px; font-weight: 600; color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
+.app-row-sub { font-size: 12.5px; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.app-row-actions { flex: none; display: flex; align-items: center; gap: 10px; }
+.app-quick-connect { height: 28px; padding: 0 10px; font-size: 12px; }
+.app-chat-only { font-size: 12px; color: var(--muted); white-space: nowrap; min-width: 38px; text-align: center; }
+.app-row-chev { flex: none; display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.app-row-chev:hover:enabled { background: var(--hover); border-color: transparent; color: var(--ink); }
+.app-row-chev .cli-chevron { margin: 0; }
+.app-item.is-open > .app-row .app-row-chev .cli-chevron { transform: rotate(45deg); }
+
+/* ---- expanded app detail ---- */
+.app-detail { border-top: 1px solid var(--line); padding: 8px var(--row-pad) 12px calc(var(--row-pad) + 40px); background: var(--surface); }
+.app-detail .detail-rows { display: flex; flex-direction: column; padding: 0; }
+.app-detail .s-row { padding-left: 0; padding-right: 0; min-height: 48px; padding-top: 10px; padding-bottom: 10px; }
+.app-alerts { display: flex; flex-direction: column; gap: 8px; padding: 8px 0 10px; border-bottom: 1px solid var(--line); }
+.app-connections { padding: 4px 0; border-bottom: 1px solid var(--line); }
+.app-sub-title { font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px 0 2px; }
+.app-conn-name { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
+.app-conn-ctrl { justify-content: space-between; }
+.app-adv-wrap { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }
+.app-adv-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 8px 4px; border: 0; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.app-adv-toggle:hover:enabled { color: var(--ink); border-color: transparent; background: transparent; }
+.app-adv-toggle[aria-expanded="true"] .cli-chevron { transform: rotate(45deg); }
+.app-adv-body { padding-top: 4px; }
+.app-adv-host-ctrl { justify-content: space-between; gap: 8px 12px; }
+.app-adv-host-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.app-adv-detail-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; height: var(--control-height); border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.app-adv-detail-toggle:hover:enabled { color: var(--ink); background: var(--hover); border-color: transparent; }
+.app-adv-detail-toggle[aria-expanded="true"] .cli-chevron { transform: rotate(45deg); }
+.app-adv-host-details { margin: 2px 0 8px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, var(--ink) 2%, transparent); }
+.app-adv-host-details .s-row { min-height: 40px; padding-top: 7px; padding-bottom: 7px; }
+.app-disconnect-confirm { margin: 4px 0 8px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.app-detail .member-picker { margin-left: 0; margin-right: 0; }
+
+/* ---- host status & notices ---- */
 .member-item-status.is-busy .member-status-dot { animation: an-pulse-dot 1.4s infinite var(--ease-loop); }
 .hc-status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .hc-status .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
@@ -31,15 +76,13 @@ button.sum-chip:hover:enabled { text-decoration: underline; }
 .host-row .sub.block { display: block; margin: 2px 0 0; }
 .host-row .pathrow { flex: 0 1 auto; }
 .host-stack { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.host-more { margin-top: -4px; }
-.hc-adv { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .hc-last { display: inline-flex; gap: 6px; align-items: baseline; color: var(--muted); }
 .hc-last .tick { color: var(--run); font-weight: 700; }
 .chip { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 6px; font-size: 12px; font-weight: 580; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
 .warn-text { color: var(--warn); }
 .dim { color: var(--muted); }
-.pathrow { display: flex; align-items: center; gap: 8px; min-width: 0; }
-code.path { display: inline-flex; min-width: 0; font: 11.5px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--soft); }
+.pathrow { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+code.path { display: inline-flex; min-width: 0; max-width: 100%; font: 11.5px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--soft); }
 .p-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .p-file { flex: none; white-space: nowrap; color: var(--ink); }
 .link-btn { flex: none; background: transparent; border: 0; padding: 1px 6px; border-radius: 5px; font-size: 11.5px; color: var(--accent); font-weight: 600; }
@@ -59,19 +102,18 @@ code.path { display: inline-flex; min-width: 0; font: 11.5px/1.5 ui-monospace, "
 .hc-reload p { margin: 4px 0 0; }
 .hc-reload button { flex: none; }
 .hc-reload .hc-reopen, .hc-reload .hc-trust { margin: 0; }
-.host-copies { display: flex; flex-direction: column; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
-.host-copy-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding-top: 5px; }
+.host-copies { display: flex; flex-direction: column; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.host-copy-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding-top: 3px; }
 .host-copy-body p { margin: 0; }
 .hc-copy-cwd code { font: 11.5px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--soft); }
 .hc-since { color: var(--muted); }
 .hc-copy-act { flex: none; width: 84px; display: flex; justify-content: flex-end; }
-@media (max-width: 600px) { .hc-reload-head { align-items: flex-start; flex-direction: column; gap: 10px; } }
 
 .hc-confirm { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 12px 14px; border-radius: 8px; background: color-mix(in srgb, var(--bad) 8%, var(--bg)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 32%, transparent); }
-.hc-confirm .msg { flex: 1 1 340px; min-width: 0; font-size: 12.5px; line-height: 1.55; color: var(--soft); }
+.hc-confirm .msg { flex: 1 1 280px; min-width: 0; font-size: 12.5px; line-height: 1.55; color: var(--soft); }
 .hc-confirm .msg strong { display: block; color: var(--ink); font-size: 13px; margin-bottom: 2px; }
 .hc-confirm .acts { display: flex; gap: 8px; flex: none; }
-.detail-foot .disable-confirm p strong { display: block; color: var(--ink); font-size: 13px; margin-bottom: 2px; }
+.app-disconnect-confirm .disable-confirm { border-top: 0; }
 
 button.pending { display: inline-flex; align-items: center; gap: 7px; opacity: 1; }
 button.pending:disabled { opacity: .85; }
@@ -82,11 +124,23 @@ button.danger-solid:hover:enabled { border-color: var(--bad); filter: brightness
 .cards-empty { padding: 44px 20px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: 10px; }
 .cards-empty strong { display: block; color: var(--ink); font-size: 14px; margin-bottom: 4px; }
 .host-others { margin-bottom: 16px; }
-.host-others-list { display: flex; flex-direction: column; gap: 12px; margin: 6px 0 0; padding: 8px 20px 4px; }
-.others-list { gap: 8px 16px; }
-.others-item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12.5px; color: var(--muted); }
-.others-icon { display: grid; place-items: center; width: 18px; height: 18px; }
-.others-icon > * { width: 18px; height: 18px; border-radius: 5px; font-size: 10px; }
+.host-others-list { display: flex; flex-direction: column; margin: 6px 0 0; }
+.others-item { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; color: var(--ink); }
+.others-icon { flex: none; display: grid; place-items: center; width: 20px; height: 20px; }
+.others-icon > * { width: 20px; height: 20px; border-radius: 5px; font-size: 10px; }
+
+@media (max-width: 600px) {
+  .hc-reload-head { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .apps-cap { padding-right: 40px; }
+  .app-row { gap: 8px; padding: 10px 12px; }
+  .app-row-pick { gap: 10px; }
+  .app-row-actions { gap: 6px; }
+  .app-detail { padding: 6px 12px 10px 12px; }
+  .app-detail .s-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .app-detail .s-row > :not(.s-label) { grid-column: 1; }
+  .cli-install-command { grid-template-columns: minmax(0, 1fr) auto; }
+  .cli-install-command .badge { grid-column: 1 / -1; justify-self: start; }
+}
 
 @media (max-width: 520px) {
   .hc-confirm .acts { width: 100%; }

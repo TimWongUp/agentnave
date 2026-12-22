@@ -191,11 +191,19 @@
       // Only the newest read made after the last update has finished describes every CLI.
       if (read === cliRead && !cliUpdating.size) {
         S.detected = data.detected || {};
-        // A save made during this read is newer than what it returned.
-        if (!S.dirty && !S.busy && S.savedSnapshot === before && S.reviewSaves === seatsBefore) {
-          S.currentDoc = data.document || S.currentDoc;
-          markSaved();
-          S.documentError = data.error || null;
+        // A save made during this read is newer than what it returned, and error payloads never replace the baseline.
+        if (data.error) {
+          S.documentError = data.error;
+          S.documentLoadFailed = false;
+          S.renderErrorBanner();
+        } else if (!S.dirty && !S.busy && !S.hasToggling?.() && S.savedSnapshot === before && S.reviewSaves === seatsBefore) {
+          if (typeof S.applyServerMembers === "function") {
+            S.applyServerMembers(data.document || S.currentDoc, data.disabled_members);
+          } else {
+            S.currentDoc = data.document || S.currentDoc;
+            markSaved();
+          }
+          S.documentError = null;
           takeReview(data);
           S.renderErrorBanner();
         }
@@ -320,19 +328,20 @@
     }
     list.appendChild(el("div", { className: "s-row is-stack" },
       ...(hasNpm ? [el("p", { className: "s-muted" }, L("npm 命令需要先装 Node.js。", "Install Node.js before using npm commands."))] : []),
-      el("p", { className: "s-muted" }, L("装好后点「刷新模型列表」。", "After installing, click “Refresh models”."))));
+      el("p", { className: "s-muted" }, L("装好后点「刷新」。", "After installing, click “Refresh”."))));
     box.appendChild(list);
     return box;
   }
 
   Object.assign(S, {
     cliUpdating, cliUpdateErrors, cliBusy, loadCliInstallCommands, loadCliUpdates, renderCliUpdate, renderCliVersion,
-    cliListVersion, hasCliUpdate, isCliUpdating,
+    cliListVersion, hasCliUpdate, isCliUpdating, copyInstallCommand,
     renderCodexSource, renderCliInstallations, renderCliUpdateError, updatableClis, renderCliUpdateSummary,
     updateSingleCli, updateAllClis, renderMissingClis
   });
   S.share({
     cliUpdates: [() => cliUpdates, (v) => { cliUpdates = v; }],
+    cliInstallCommands: [() => cliInstallCommands, (v) => { cliInstallCommands = v; }],
     cliBatch: [() => cliBatch],
     cliSummary: [() => cliSummary, (v) => { cliSummary = v; }],
   });

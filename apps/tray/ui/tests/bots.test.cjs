@@ -226,7 +226,7 @@ test("the page says specialists keep to their own seats, with or without isolate
     assert.equal(page.root.querySelectorAll(".s-alert").length, 0);
 
     await page.click(".bot-env-manage");
-    assert.equal(page.context.location.hash, "members");
+    assert.equal(page.context.location.hash, "apps");
   }
 });
 

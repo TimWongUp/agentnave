@@ -84,10 +84,46 @@
   // on Windows, whose WebView2 has no custom schemes. Both are the App; a browser preview is neither.
   const inApp = () => location.protocol === "agentnave:" || location.hostname === "agentnave.localhost";
 
-  async function load(path) {
-    const response = await fetch(path, { cache: "no-store" });
-    if (!response.ok) throw Object.assign(new Error(String(response.status)), { status: response.status });
-    const data = await response.json();
+  async function fetchJson(path, { timeoutMs = 0, timeoutMessage = "timeout", formatStatus = null, ...fetchOpts } = {}) {
+    const canTimeout = timeoutMs > 0 && typeof setTimeout === "function";
+    let ctrl = null;
+    let timer = null;
+    let aborted = false;
+    const opts = { cache: "no-store", ...fetchOpts };
+    const timeoutErr = () => Object.assign(new Error(timeoutMessage), { name: "AbortError", timedOut: true });
+    if (canTimeout && typeof AbortController === "function") {
+      ctrl = new AbortController();
+      opts.signal = ctrl.signal;
+    }
+    try {
+      const req = fetch(path, opts);
+      const response = canTimeout
+        ? await Promise.race([
+          req,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              aborted = true;
+              try { ctrl?.abort(); } catch {}
+              reject(timeoutErr());
+            }, timeoutMs);
+          }),
+        ])
+        : await req;
+      if (aborted) throw timeoutErr();
+      if (!response.ok) {
+        const msg = formatStatus ? formatStatus(response.status) : String(response.status);
+        throw Object.assign(new Error(msg), { status: response.status });
+      }
+      const data = await response.json();
+      if (aborted) throw timeoutErr();
+      return data;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function load(path, { timeoutMs = 0 } = {}) {
+    const data = await fetchJson(path, { timeoutMs });
     return root.lang.startsWith("en") ? englishLabels(data) : data;
   }
   // The tray names desktop hosts in Chinese ("Claude 桌面"); the English interface shows "Claude Desktop".
@@ -1165,5 +1201,5 @@
   };
   const roleTag = (key) => h(`span.role-tag.${ROLES[key].required ? "is-required" : "is-optional"}`, {},
     ROLES[key].required ? L("必选", "Required") : L("可选", "Optional"));
-  window.AN = { h, $, L, ROLES, roleTag, setLanguage, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, deskState, avatar, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames };
+  window.AN = { h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, deskState, avatar, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames };
 }

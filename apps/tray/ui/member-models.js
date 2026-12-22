@@ -217,6 +217,7 @@
 
   // Editing the pool takes over from the scene lists, so they cannot narrow it a second time.
   function writePool(provider, picked) {
+    if (S.isProviderLocked?.(provider)) return;
     const allowed = picked && [...new Set(picked.map((m) => savedName(provider, m)))];
     for (const m of allowed || []) ensureCliModel(provider, m);
     const cli = ((S.currentDoc.clis ||= {})[provider] ||= { models: {} });
@@ -289,6 +290,7 @@
 
   // Authentication is an explicit per-model choice shared by scenes and seats.
   function setDeepSeekRoute(modelId, route) {
+    if (S.isProviderLocked?.("deepseek")) return;
     if (!["account", "official", "default"].includes(route)) return;
     ensureCliModel("deepseek", modelId);
     const model = S.currentDoc.clis.deepseek.models[modelId];
@@ -309,6 +311,7 @@
 
   // Change one scene, or both while the card is not split.
   function changeSlot(provider, scene, change) {
+    if (S.isProviderLocked?.(provider)) return;
     if (S.pendingDisable === provider) S.pendingDisable = null;
     const scenes = scene ? [scene] : SCENE_IDS;
     // A joined card shows the private-task row, so both scenes take it.
@@ -335,19 +338,20 @@
     return conf && (conf.models?.length || conf.default || Object.keys(conf.overrides || {}).length);
   }) || SCENE_IDS.some((s) => doc.defaults?.[s]?.[provider]);
 
-  // The CLI joins or leaves both scenes of the document; nothing is saved here.
+  // The CLI joins or leaves the document's scenes (pure document helper; the row switch in
+  // member-cards.js posts directly to /app/members/toggle so stash/restore lives only in Rust).
   function useProvider(provider, enabled) {
+    if (!enabled) {
+      for (const scene of SCENE_IDS) delete restrict(scene)[provider];
+      return;
+    }
     for (const scene of SCENE_IDS) {
-      if (!enabled) delete restrict(scene)[provider];
-      else pinFollowed(provider, restrict(scene)[provider] ||= { models: [], overrides: {} });
+      pinFollowed(provider, restrict(scene)[provider] ||= { models: [], overrides: {} });
     }
   }
 
-  function setProviderEnabled(provider, enabled, confirmed = false) {
-    if (!enabled && !confirmed && dropsSettings(provider)) {
-      S.pendingDisable = provider;
-      return S.renderCards();
-    }
+  function setProviderEnabled(provider, enabled) {
+    if (S.isProviderLocked?.(provider)) return;
     S.pendingDisable = null;
     useProvider(provider, enabled);
     edited();
@@ -355,6 +359,7 @@
 
   // Joining the scenes again gives meetings what private tasks have.
   function setSplit(provider, split) {
+    if (S.isProviderLocked?.(provider)) return;
     if (split) {
       splitCards.add(provider);
       return S.renderCards();

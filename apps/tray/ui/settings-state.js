@@ -96,7 +96,8 @@
     modes: {},
   };
   let detected = {};
-  let currentTab = "members"; // "general" | "hosts" | "members" | "bots" | "decision" | "memory" | "orchestration" | "avatars" | "voice" | "storage" | "advanced" | "about"
+  let currentTab = "apps"; // "apps" | "general" | "bots" | "decision" | "memory" | "orchestration" | "avatars" | "voice" | "storage" | "advanced" | "about"
+  let disabledMembers = {}; // Stashed per-provider scene configs from members-disabled.json.
   let dirty = false;
   let savedSnapshot = ""; // The document as last loaded or saved; dirty compares against it.
   let savedVersion = 0;
@@ -157,13 +158,29 @@
   let operatedControl = null;
   let pendingDisable = null;
 
+  const DEFAULT_SYNC_TIMEOUT_MS = 5000;
+
   // API Helpers
-  async function apiGetMembers(refresh = false) {
-    // Re-probing the CLIs changes state, so it is an action; a plain read stays a GET.
-    const res = await fetch("/settings/members", refresh
-      ? { method: "POST", headers: { "X-AgentNave-Action": "1" }, cache: "no-store" } : { cache: "no-store" });
-    if (!res.ok) throw new Error(L(`获取成员配置失败（${res.status}）`, `Failed to load employee settings (${res.status})`));
-    const data = await res.json();
+  // No default short timeout: cold-start loadMembers() may wait for prepare (up to 60s) and CLI
+  // probing (up to 45s per CLI). Only callers holding enqueueMemberOp (syncHosts) pass timeoutMs.
+  async function apiGetMembers(refresh = false, { timeoutMs = 0 } = {}) {
+    const opts = refresh
+      ? { method: "POST", headers: { "X-AgentNave-Action": "1" }, cache: "no-store" }
+      : { cache: "no-store" };
+    const formatStatus = (status) => L(`获取成员配置失败（${status}）`, `Failed to load employee settings (${status})`);
+    let data;
+    if (typeof AN.fetchJson === "function") {
+      data = await AN.fetchJson("/settings/members", {
+        ...opts,
+        timeoutMs: refresh ? 0 : timeoutMs,
+        timeoutMessage: L("读取配置超时", "Loading settings timed out"),
+        formatStatus,
+      });
+    } else {
+      const res = await fetch("/settings/members", opts);
+      if (!res.ok) throw new Error(formatStatus(res.status));
+      data = await res.json();
+    }
     permissionKeys = data.permission_keys && typeof data.permission_keys === "object" ? data.permission_keys : null;
     accounts = data.accounts?.accounts || [];
     cleanAccounts = data.accounts?.clean || [];
@@ -188,6 +205,7 @@
         const data = await res.json();
         if (!res.ok || data.error) throw new Error(data.error || res.status);
         await apiGetMembers();
+        S.renderCards?.();
       } catch (error) { showNotice(L(`解除失败：${error.message}`, `Could not clear cooldown: ${error.message}`), true); }
     };
     box.replaceChildren(...active.map((row) => el("div", { className: "s-row is-lead" },
@@ -260,6 +278,7 @@
   }
 
   async function setPermissionTier(provider, tier) {
+    if (S.isProviderLocked?.(provider)) return;
     if (permissionsError) return showNotice(L(`${permissionsError}；请先修复或删除这个文件`, `${permissionsError}; fix or delete this file first`), true);
     if (busy) return showNotice(L("正在保存，请稍后再选", "Saving in progress; please try again shortly"), true);
     const clis = { ...(permissionTiers || {}), [provider]: tier };
@@ -307,15 +326,38 @@
         ))));
   }
 
-  async function apiPostMembers(doc) {
-    S.confirmScenes(doc);
+  const clone = (v) => (typeof structuredClone === "function" ? structuredClone(v) : JSON.parse(JSON.stringify(v)));
+
+  async function apiPostMembers(doc, baseDoc) {
+    const document = S.confirmScenes(clone(doc));
+    const base = baseDoc
+      ? S.confirmScenes(clone(baseDoc))
+      : S.confirmScenes(JSON.parse(savedSnapshot || JSON.stringify({ version: 1, clis: {}, modes: { task: {}, discussion: {} } })));
     const res = await fetch("/app/members", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-AgentNave-Action": "1",
       },
-      body: JSON.stringify(doc),
+      body: JSON.stringify({ base, document }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      const err = new Error(data.error || L(`保存失败（服务返回 ${res.status}），请稍后重试`, `Save failed (server returned ${res.status}); please try again`));
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  async function apiPostMemberToggle(provider, enabled) {
+    const res = await fetch("/app/members/toggle", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-AgentNave-Action": "1",
+      },
+      body: JSON.stringify({ provider, enabled: Boolean(enabled) }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.error) {
@@ -378,6 +420,29 @@
 
   let validationNoticeShown = false;
 
+  // Single serial queue for every frontend operation that reads/merges/writes members.json:
+  // saveMembers, toggleProvider, syncHosts, and advanced.js listPickModel. When idle, starts
+  // synchronously up to its first await so callers see immediate state transitions.
+  let memberOpTail = null;
+  const isMemberOpBusy = () => Boolean(memberOpTail);
+  function enqueueMemberOp(fn) {
+    let run;
+    if (!memberOpTail) {
+      try {
+        run = Promise.resolve(fn());
+      } catch (err) {
+        run = Promise.reject(err);
+      }
+    } else {
+      run = memberOpTail.then(fn, fn);
+    }
+    const tail = run.then(() => {}, () => {}).finally(() => {
+      if (memberOpTail === tail) memberOpTail = null;
+    });
+    memberOpTail = tail;
+    return run;
+  }
+
   function markSaved(snapshot = JSON.stringify(currentDoc), version = docVersion) {
     savedSnapshot = snapshot;
     savedVersion = version;
@@ -391,6 +456,83 @@
     validationNoticeShown = false;
     S.refreshDirty();
     S.renderCards?.();
+  }
+
+  // Three-way rebase mirroring Rust merge_members: unchanged fields relative to `base` adopt
+  // `server`, while local unsaved edits (`local !== base`) are replayed onto `server`.
+  function rebaseMembers(base, local, server) {
+    const out = clone(server || { version: 1, clis: {}, modes: { task: {}, discussion: {} } });
+    out.clis ||= {};
+    out.modes ||= {};
+    for (const provider of PROVIDERS) {
+      const bCli = base?.clis?.[provider] ?? null;
+      const lCli = local?.clis?.[provider] ?? null;
+      if (!sameJson(lCli, bCli)) {
+        const sCli = clone(out.clis[provider] || { models: {} });
+        sCli.models ||= {};
+        for (const field of ["allowed_models", "executable_source"]) {
+          const bVal = bCli && Object.hasOwn(bCli, field) ? bCli[field] : undefined;
+          const lVal = lCli && Object.hasOwn(lCli, field) ? lCli[field] : undefined;
+          if (!sameJson(lVal ?? null, bVal ?? null) || (lVal === undefined) !== (bVal === undefined)) {
+            if (lVal === undefined) delete sCli[field];
+            else sCli[field] = clone(lVal);
+          }
+        }
+        const bModels = bCli?.models || {};
+        const lModels = lCli?.models || {};
+        const keys = new Set([...Object.keys(bModels), ...Object.keys(lModels), ...Object.keys(sCli.models)]);
+        for (const model of keys) {
+          const bM = Object.hasOwn(bModels, model) ? bModels[model] : undefined;
+          const lM = Object.hasOwn(lModels, model) ? lModels[model] : undefined;
+          if (!sameJson(lM ?? null, bM ?? null) || (lM === undefined) !== (bM === undefined)) {
+            if (lM === undefined) delete sCli.models[model];
+            else sCli.models[model] = clone(lM);
+          }
+        }
+        if (!lCli && !Object.keys(sCli.models).length && !Object.hasOwn(sCli, "allowed_models") && !Object.hasOwn(sCli, "executable_source")) {
+          delete out.clis[provider];
+        } else {
+          out.clis[provider] = sCli;
+        }
+      }
+      const normScene = (s) => (s ? { overrides: {}, ...s } : null);
+      for (const scene of SCENE_IDS) {
+        if (!Object.hasOwn(out.modes, scene)) continue;
+        const bScene = base?.modes?.[scene]?.[provider] ?? null;
+        const lScene = local?.modes?.[scene]?.[provider] ?? null;
+        const sHas = Object.hasOwn(out.modes[scene], provider);
+        if (!sameJson(normScene(lScene), normScene(bScene))) {
+          // Single rule matching Rust merge_members: a scene present in base but absent on server
+          // was closed elsewhere and must never be re-inserted from a stale local draft.
+          if (bScene && !sHas) continue;
+          if (lScene) out.modes[scene][provider] = clone(lScene);
+          else delete out.modes[scene][provider];
+        }
+      }
+    }
+    return out;
+  }
+
+  // Single entry point for applying any authoritative server document (save, toggle, syncHosts,
+  // listPickModel, refresh): savedSnapshot becomes serverDoc; if there were no unsaved edits,
+  // currentDoc adopts serverDoc directly, otherwise local edits are rebased onto serverDoc.
+  function applyServerMembers(serverDoc, serverDisabled, { baseDoc = null, docVersionAtStart = null } = {}) {
+    const nextServer = clone(serverDoc || { version: 1, clis: {}, modes: {} });
+    if (serverDisabled && typeof serverDisabled === "object") {
+      disabledMembers = clone(serverDisabled);
+    }
+    const hadDraft = dirty || (docVersionAtStart != null && docVersion !== docVersionAtStart);
+    if (!hadDraft) {
+      currentDoc = clone(nextServer);
+      markSaved(JSON.stringify(nextServer));
+      return;
+    }
+    const prevBase = baseDoc
+      ? S.confirmScenes(clone(baseDoc))
+      : S.confirmScenes(JSON.parse(savedSnapshot || JSON.stringify(nextServer)));
+    currentDoc = rebaseMembers(prevBase, S.confirmScenes(clone(currentDoc)), S.confirmScenes(clone(nextServer)));
+    savedSnapshot = JSON.stringify(nextServer);
+    S.refreshDirty();
   }
 
   // Key order carries no meaning: turning a CLI off and on again moves it to the end of its scene.
@@ -413,12 +555,75 @@
     S.updateControls();
   }
 
+  function formatDroppedNotice(dropped) {
+    if (!Array.isArray(dropped) || !dropped.length) return "";
+    const names = dropped.map((p) => PROVIDER_NAMES[p] || p).join(L("、", ", "));
+    return L(
+      `${names} 已在其他位置关闭，对它的修改未保存`,
+      `${names} was turned off elsewhere; changes to it were not saved`,
+    );
+  }
+
+  // Single pointer-press guard shared by all Apps-page redraw entry points (renderAll / renderCards):
+  // while the primary button is pressed on a non-select control—and through pointerup microtasks
+  // until native click dispatch finishes—redraws are coalesced and flushed once against live state.
+  let pointerPressed = false;
+  let pressReleaseTimer = null;
+  let pressCapTimer = null;
+  const deferredRenders = new Map();
+
+  function flushDeferredRenders() {
+    if (!deferredRenders.size) return;
+    const hostsRender = deferredRenders.get("hosts");
+    const cardsRender = deferredRenders.get("cards");
+    deferredRenders.clear();
+    if (hostsRender) hostsRender();
+    else if (cardsRender) cardsRender();
+  }
+  function releasePress() {
+    if (pressReleaseTimer) { clearTimeout(pressReleaseTimer); pressReleaseTimer = null; }
+    if (pressCapTimer) { clearTimeout(pressCapTimer); pressCapTimer = null; }
+    if (!pointerPressed) return;
+    pointerPressed = false;
+    flushDeferredRenders();
+  }
+  function isNativeMenuControl(target) {
+    if (!target) return false;
+    const tag = String(target.tagName || "").toUpperCase();
+    if (["SELECT", "OPTION", "OPTGROUP"].includes(tag)) return true;
+    return Boolean(target.closest?.("select, option, optgroup"));
+  }
+  if (typeof window?.addEventListener === "function") {
+    window.addEventListener("pointerdown", (e) => {
+      if (e && e.button != null && e.button !== 0) return;
+      if (isNativeMenuControl(e?.target)) return;
+      if (pressReleaseTimer) { clearTimeout(pressReleaseTimer); pressReleaseTimer = null; }
+      pointerPressed = true;
+      if (pressCapTimer) clearTimeout(pressCapTimer);
+      pressCapTimer = setTimeout(releasePress, 1000);
+    }, true);
+    window.addEventListener("pointerup", () => {
+      if (!pointerPressed) return;
+      if (!pressReleaseTimer) pressReleaseTimer = setTimeout(releasePress, 0);
+    }, true);
+    window.addEventListener("pointercancel", releasePress, true);
+    window.addEventListener("contextmenu", releasePress, true);
+    window.addEventListener("blur", releasePress);
+  }
+  function deferIfPressed(key, fn) {
+    if (!pointerPressed) return false;
+    deferredRenders.set(key, fn);
+    return true;
+  }
+  const isPointerPressed = () => pointerPressed;
+
   // Host cards publish after a connection. Reload a clean employee editor, or add the CLIs the
   // connection confirmed to unsaved edits, so a later save cannot drop them.
   // The key is only recorded once a read was applied. Host cards publish only on change, so a read
   // that was skipped or overtaken retries by itself with the latest hosts.
   let membersHostsKey = "";
   let membersHostsReading = false;
+  let membersHostsPromise = null;
   let membersHosts = null;
   let membersHostsRetry = null;
   const hostsKey = (hosts) => JSON.stringify((hosts?.hosts || [])
@@ -431,50 +636,66 @@
     return syncHosts();
   });
 
-  async function syncHosts() {
+  // Single synchronization path after host changes (both event-driven and awaited by connect()).
+  // Passes an explicit timeout because this queued read runs only after initial loadMembers() has
+  // populated savedSnapshot, and must never wedge enqueueMemberOp or keep a connect lock stuck.
+  function syncHosts({ awaitInFlight = false } = {}) {
     const key = hostsKey(membersHosts);
-    if (key === membersHostsKey || membersHostsReading) return;
-    if (!savedSnapshot || busy) return retryHosts();
-    const before = docVersion;
-    const snapshot = savedSnapshot;
-    membersHostsReading = true;
-    try {
-      const data = await apiGetMembers();
-      if (busy || savedSnapshot !== snapshot) return retryHosts();
-      if (!dirty && docVersion === before) {
-        currentDoc = data.document || { version: 1, clis: {}, modes: {} };
-        documentError = data.error || null;
-        documentLoadFailed = false;
-        membersHostsKey = key;
-        markSaved();
-        S.renderErrorBanner();
-        S.renderCards();
-        return;
-      }
-      // Expand open scenes the way edited() expanded the editor, so a CLI the user just turned off
-      // still counts as saved and is not merged back.
-      const saved = S.confirmScenes(JSON.parse(savedSnapshot));
-      let added = false;
-      for (const scene of SCENE_IDS) {
-        for (const [provider, conf] of Object.entries(data.document?.modes?.[scene] || {})) {
-          if (saved.modes?.[scene]?.[provider]) continue;
-          ((saved.modes ||= {})[scene] ||= {})[provider] = structuredClone(conf);
-          S.restrict(scene)[provider] ||= structuredClone(conf);
-          added = true;
-        }
-      }
-      membersHostsKey = key;
-      if (!added) return;
-      savedSnapshot = JSON.stringify(saved);
-      S.refreshDirty();
-      S.renderCards();
-    } catch {
+    if (key === membersHostsKey) return awaitInFlight ? Promise.resolve() : undefined;
+    if (membersHostsReading) return awaitInFlight ? (membersHostsPromise || Promise.resolve()) : undefined;
+    if (!savedSnapshot) {
       retryHosts();
-    } finally {
-      membersHostsReading = false;
-      // Hosts published during the read are read again now.
-      if (hostsKey(membersHosts) !== key) void syncHosts();
+      return awaitInFlight ? Promise.resolve() : undefined;
     }
+    membersHostsReading = true;
+    let done = false;
+    const p = enqueueMemberOp(async () => {
+      try {
+        if (!savedSnapshot) {
+          retryHosts();
+          return;
+        }
+        const before = docVersion;
+        const snapshot = savedSnapshot;
+        const data = await apiGetMembers(false, { timeoutMs: S.readTimeoutMs ?? DEFAULT_SYNC_TIMEOUT_MS });
+        if (savedSnapshot !== snapshot) {
+          retryHosts();
+          return;
+        }
+        if (data.error) {
+          documentError = data.error;
+          documentLoadFailed = false;
+          S.renderErrorBanner();
+          S.updateControls();
+          retryHosts();
+          return;
+        }
+        const serverDoc = data.document || { version: 1, clis: {}, modes: {} };
+        const prevDocStr = JSON.stringify(currentDoc);
+        const prevDisabledStr = JSON.stringify(disabledMembers);
+        const hadDocError = Boolean(documentError);
+        applyServerMembers(serverDoc, data.disabled_members, { docVersionAtStart: before });
+        if (hadDocError || (!dirty && docVersion === before)) {
+          documentError = data.error || null;
+          documentLoadFailed = false;
+          S.renderErrorBanner();
+        }
+        membersHostsKey = key;
+        if (hadDocError || JSON.stringify(currentDoc) !== prevDocStr || JSON.stringify(disabledMembers) !== prevDisabledStr || (!dirty && docVersion === before)) {
+          S.renderCards();
+        }
+      } catch {
+        retryHosts();
+      } finally {
+        done = true;
+        membersHostsReading = false;
+        membersHostsPromise = null;
+        // Hosts published during the read are read again now.
+        if (hostsKey(membersHosts) !== key) void syncHosts();
+      }
+    });
+    if (!done) membersHostsPromise = p;
+    return p;
   }
 
   // Count permission-related options across entire document
@@ -609,10 +830,6 @@
   // Why the employees cannot be saved as they stand, or null.
   function memberValidationError() {
     if (documentError) return documentError;
-    const emptyRestricted = emptyScene();
-    if (emptyRestricted) {
-      return L(`${SCENES[emptyRestricted] || emptyRestricted}至少要用一个员工`, `${SCENES[emptyRestricted] || emptyRestricted} must enable at least one employee`);
-    }
     const errors = S.memberSaveErrors?.() || configurationErrors();
     return errors.length ? errors[0].message : null;
   }
@@ -622,21 +839,25 @@
     S.renderLeaveConfirm();
     S.renderAdvancedBar();
 
-    const emptyRestricted = emptyScene();
     const errors = S.memberSaveErrors?.() || configurationErrors();
 
     const maxRunning = $("max-running");
     if (maxRunning) maxRunning.disabled = busy;
-    const refreshBtn = $("refresh-detection");
-    if (refreshBtn) {
-      refreshBtn.disabled = busy || probing || S.cliBusy();
-      refreshBtn.textContent = probing ? L("正在检测…", "Detecting…") : L("刷新模型列表", "Refresh models");
+    if (typeof document.querySelectorAll === "function") {
+      for (const sw of document.querySelectorAll(".app-exec-switch")) {
+        const provider = sw.dataset?.provider || sw.dataset?.focusKey?.split("/")?.[0];
+        sw.disabled = busy || Boolean(S.isProviderLocked?.(provider)) || Boolean(documentError) || !savedSnapshot;
+      }
+    }
+    const hostsRefreshing = Boolean(AN.hosts?.isRefreshing?.());
+    const refreshing = probing || hostsRefreshing;
+    for (const refreshBtn of [$("refresh-apps"), $("refresh-detection")].filter(Boolean)) {
+      refreshBtn.disabled = busy || refreshing || S.cliBusy() || Boolean(AN.hosts?.isBatch?.());
+      refreshBtn.textContent = refreshing ? L("刷新中…", "Refreshing…") : L("刷新", "Refresh");
+      refreshBtn.classList?.toggle?.("pending", refreshing);
     }
 
-    if (emptyRestricted) {
-      validationNoticeShown = true;
-      showNotice(L(`${SCENES[emptyRestricted] || emptyRestricted}至少要用一个员工`, `${SCENES[emptyRestricted] || emptyRestricted} must enable at least one employee`), true);
-    } else if (errors.length && dirty) {
+    if (errors.length && dirty) {
       validationNoticeShown = true;
       showNotice(errors[0].message, true);
     } else if (validationNoticeShown) {
@@ -645,9 +866,9 @@
     }
 
     // Readonly state if document error
-    const paneMembers = $("pane-members");
-    if (paneMembers) {
-      paneMembers.classList.toggle("pane-readonly", Boolean(documentError));
+    const paneApps = $("pane-apps") || $("pane-members");
+    if (paneApps) {
+      paneApps.classList.toggle("pane-readonly", Boolean(documentError));
     }
   }
 
@@ -763,19 +984,23 @@
   // Switch tabs
   function setTab(tab) {
     if (tab === "updates") tab = "about"; // Preserve old update links.
+    if (tab === "hosts" || tab === "members") tab = "apps"; // Preserve old hosts/members links.
     const changed = currentTab !== tab;
     // Status lines belong to the tab that produced them.
     if (changed) {
       showNotice("");
       window.scrollTo(0, 0); // A section opens at its top, not where the last one was left.
     }
-    const hadTab = Boolean(currentTab);
     currentTab = tab;
     window.AgentNavePaneLoader?.show(tab);
-    for (const id of ["general", "hosts", "members", "bots", "decision", "memory", "orchestration", "avatars", "voice", "storage", "advanced", "about"]) {
-      if (tab === id) $("nav-" + id).setAttribute("aria-current", "page");
-      else $("nav-" + id).removeAttribute("aria-current");
-      $("pane-" + id).hidden = tab !== id;
+    for (const id of ["apps", "general", "bots", "decision", "memory", "orchestration", "avatars", "voice", "storage", "advanced", "about"]) {
+      const nav = $("nav-" + id);
+      if (nav) {
+        if (tab === id) nav.setAttribute("aria-current", "page");
+        else nav.removeAttribute("aria-current");
+      }
+      const pane = $("pane-" + id);
+      if (pane) pane.hidden = tab !== id;
     }
     if (tab === "general") {
       window.AgentNaveLanguageSettings?.load();
@@ -793,7 +1018,7 @@
     }
     if (tab === "bots") window.AgentNaveBotsSettings?.load();
     if (tab === "about") S.loadStatus().then(S.checkIfStale);
-    if (tab === "members") {
+    if (tab === "apps") {
       S.loadOrchestration();
       loadLimit();
     }
@@ -823,13 +1048,14 @@
   };
   Object.assign(S, {
     $, L, el, textNode, settingTip, PROVIDERS, PROVIDER_NAMES, apiGetMembers,
-    apiGetReviewSlots, apiPostReviewSlots, takeReview, renderPermission, apiPostMembers, apiGetStatus, apiCheckUpdate, SCENES,
+    apiGetReviewSlots, apiPostReviewSlots, takeReview, renderPermission, apiPostMembers, apiPostMemberToggle, apiGetStatus, apiCheckUpdate, SCENES,
     bossMode, withModes, apiPostOrchestration, memberValidationError,
-    showNotice, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
+    showNotice, enqueueMemberOp, isMemberOpBusy, rebaseMembers, applyServerMembers, formatDroppedNotice, deferIfPressed, isPointerPressed, syncHosts, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
     updateControls, countPermissionOptions, grantsPermission, limitChanged, loadLimit, saveLimit, saveLimitImmediate, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF
   });
   S.share({
     currentDoc: [() => currentDoc, (v) => { currentDoc = v; }],
+    disabledMembers: [() => disabledMembers, (v) => { disabledMembers = v && typeof v === "object" ? v : {}; }],
     docVersion: [() => docVersion],
     detected: [() => detected, (v) => { detected = v; }],
     currentTab: [() => currentTab],

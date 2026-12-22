@@ -200,7 +200,7 @@ test("#18-A & #08 avatar-settings removes 小人 wording, shows video mode note,
   assert.equal(posts.some((p) => p.path === "/app/characters/claude"), true);
 });
 
-test("C5 hosts.js sets descriptive title and aria-label on #hosts-badge", async () => {
+test("C5 hosts.js sets descriptive title and aria-label on #apps-badge", async () => {
   const nodes = new Map();
   const getEl = (id) => nodes.get(id) || nodes.set(id, h("div")).get(id);
   const hostsSrc = readFileSync(`${__dirname}/../hosts.js`, "utf8");
@@ -238,7 +238,7 @@ test("C5 hosts.js sets descriptive title and aria-label on #hosts-badge", async 
   await new Promise(setImmediate);
   await new Promise(setImmediate);
 
-  const badge = getEl("hosts-badge");
+  const badge = getEl("apps-badge");
   assert.equal(badge.hidden, false);
   assert.match(badge.attrs.title, /需要处理/);
   assert.match(badge.attrs.title, /待重开/);
@@ -424,9 +424,9 @@ test("settings side column names sections by what they hold and marks only the s
   const html = readFileSync(`${__dirname}/../settings.html`, "utf8");
   const css = readFileSync(`${__dirname}/../settings.css`, "utf8");
   const nav = [...html.matchAll(/<a draggable="false" id="nav-([a-z]+)" href="#\1"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
-  assert.deepEqual(nav.slice(0, 5), [["hosts", "主助手"], ["bots", "专业员工"], ["members", "客户端与环境"], ["decision", "决策模型"], ["memory", "通用记忆"]]);
-  assert.deepEqual(nav.slice(5, 7), [["orchestration", "编排与工位"], ["advanced", "评审规则"]], "the two sections sharing a save bar sit together");
-  assert.ok(!nav.some(([id]) => id === "scorer"), "scoring has no settings page of its own");
+  assert.deepEqual(nav.slice(0, 4), [["apps", "应用"], ["bots", "专业员工"], ["decision", "决策模型"], ["memory", "通用记忆"]]);
+  assert.deepEqual(nav.slice(4, 6), [["orchestration", "编排与工位"], ["advanced", "评审规则"]], "the two sections sharing a save bar sit together");
+  assert.ok(!nav.some(([id]) => id === "scorer" || id === "hosts" || id === "members"), "scoring, hosts and members have no separate settings pages");
   assert.match(html, /<section id="pane-decision"[^>]*>\s*<header class="s-head"><h1 class="s-head-title" data-en="Decision model">决策模型<\/h1><span class="s-save-mode" data-en="Applies after saving">保存后生效<\/span><\/header>\s*<div id="decision-settings"><\/div>/, "no redundant subtitle on decision model page");
   for (const [id] of nav) {
     assert.match(html, new RegExp(`<section id="pane-${id}"`), `${id} keeps its pane`);
@@ -435,7 +435,7 @@ test("settings side column names sections by what they hold and marks only the s
   const marked = [...html.matchAll(/<section id="pane-([a-z]+)"[^>]*>\s*<header class="s-head">(?:(?!<\/header>).)*s-save-mode/gs)].map((m) => m[1]);
   assert.deepEqual(marked, ["decision", "orchestration", "advanced"]);
   const js = readFileSync(`${__dirname}/../settings.js`, "utf8");
-  assert.match(js, /"#voice-settings": "voice", "#updates": "about", "#skills": "advanced", "#scorer": "decision"/, "old links still land");
+  assert.match(js, /"#hosts": "apps", "#members": "apps", "#voice-settings": "voice", "#updates": "about", "#skills": "advanced", "#scorer": "decision"/, "old links still land");
 });
 
 test("settings layout wraps row segment controls and anchors label/title tooltips without clipping sticky layout", () => {

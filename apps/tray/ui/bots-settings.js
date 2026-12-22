@@ -47,7 +47,7 @@
   ].filter(Boolean).join(" · ");
   const openClientEnv = () => {
     if (typeof S.openClientEnvironment === "function") S.openClientEnvironment(null);
-    else location.hash = "members";
+    else location.hash = "apps";
   };
 
   const button = (label, run, attrs = {}, cls = "") => {
@@ -146,7 +146,7 @@
           "每位员工只用自己的固定工位，与普通工位互不相通。默认账号会带上你的全局规则和记忆；要隔离，选独立运行环境。",
           "Each specialist runs only on its own seat, apart from ordinary seats. The default account brings your global rules and memory; to keep them apart, choose an isolated environment.",
         )),
-        button(L("客户端与环境 ›", "Clients & environments ›"), openClientEnv, {}, ".bot-env-manage")),
+        button(L("应用 ›", "Apps ›"), openClientEnv, {}, ".bot-env-manage")),
       newBot: button(L("新建员工", "New specialist"), () => botForm(), {}, ".primary.bot-new"),
       bots: h("div.s-card.bot-list"),
       archiveSummary: h("summary.s-title.is-fold.bot-archive-summary"),
