@@ -48,14 +48,14 @@ type Cached = (SystemTime, u64, u64, Option<Arc<Value>>);
 type CachedView = (i64, Arc<Value>);
 
 /// What identifies a route answer: snapshots, stage top-5 IDs (for single-group routes),
-/// whether the data root exists, the reuse window, running limit, handovers, boss apps, CLI titles and the titles the user renamed.
+/// whether the data root exists, the reuse window, running limit, handoffs, boss apps, CLI titles and the titles the user renamed.
 type RouteKey = (
     Vec<crate::stage::SourceKey>,
     Vec<String>,
     bool,
     u64,
     usize,
-    Vec<(String, crate::stage::Handover)>,
+    Vec<(String, crate::stage::Handoff)>,
     Vec<(String, &'static str)>,
     (Vec<(String, boss_app::CliTitle)>, BTreeSet<String>),
     Vec<crate::isolated::Dir>,
@@ -136,13 +136,13 @@ impl Reader {
         &self,
         database: &Result<Option<rusqlite::Connection>, String>,
         snapshots: &[Snapshot],
-        handovers: &HashMap<String, crate::stage::Handover>,
+        handoffs: &HashMap<String, crate::stage::Handoff>,
     ) -> BTreeMap<String, String> {
         let boss_cwds = match database {
             Ok(Some(connection)) => self.boss_apps.cwds(connection, || self.boss_homes()),
             _ => HashMap::new(),
         };
-        crate::stage::origin_cwds(snapshots, handovers, &boss_cwds)
+        crate::stage::origin_cwds(snapshots, handoffs, &boss_cwds)
     }
 
     /// Current read-only workspace snapshots for tray-owned usage attribution.
@@ -154,15 +154,15 @@ impl Reader {
     ) {
         let database = crate::db::read(&self.root);
         let (_, snapshots) = self.scan_with(&database);
-        let handovers = database
+        let handoffs = database
             .as_ref()
             .ok()
             .and_then(Option::as_ref)
-            .and_then(handovers)
+            .and_then(handoffs)
             .unwrap_or_default()
             .into_iter()
             .collect();
-        let origins = self.workspace_origins(&database, &snapshots, &handovers);
+        let origins = self.workspace_origins(&database, &snapshots, &handoffs);
         let projects = crate::projects::lookup(&origins, false);
         (snapshots, projects)
     }
@@ -182,17 +182,17 @@ impl Reader {
         let database = crate::db::read(&self.root);
         let (_, mut snapshots) = self.scan_with(&database);
         snapshots.retain(|s| !snapshot::is_hidden_from_office(s));
-        let (handovers_vec, apps_vec, owner_map) = match &database {
+        let (handoffs_vec, apps_vec, owner_map) = match &database {
             Ok(Some(connection)) => (
-                handovers(connection).unwrap_or_default(),
+                handoffs(connection).unwrap_or_default(),
                 self.boss_apps.of(connection, || homes.clone()),
                 workspace_owners(connection),
             ),
             _ => (Vec::new(), Vec::new(), HashMap::new()),
         };
-        let handover_map: HashMap<_, _> = handovers_vec.into_iter().collect();
+        let handoff_map: HashMap<_, _> = handoffs_vec.into_iter().collect();
         let app_map: HashMap<_, _> = apps_vec.into_iter().collect();
-        let origins = self.workspace_origins(&database, &snapshots, &handover_map);
+        let origins = self.workspace_origins(&database, &snapshots, &handoff_map);
         let account_dirs: HashMap<String, PathBuf> = crate::accounts::read(&self.root)
             .unwrap_or_default()
             .into_iter()
@@ -211,7 +211,7 @@ impl Reader {
             .collect();
         let isolated_paths: Vec<PathBuf> =
             isolated.iter().map(|d| PathBuf::from(&d.path)).collect();
-        let ws_meta = collect_workspace_meta(&snapshots, &handover_map);
+        let ws_meta = collect_workspace_meta(&snapshots, &handoff_map);
         let all_running: Vec<PathBuf> = snapshots
             .iter()
             .flat_map(|snap| crate::stage::running_in(&snap.view["director"]))
@@ -415,9 +415,9 @@ impl Reader {
             .as_secs()
             / ROUTE_REUSE.as_secs();
         let limit = crate::settings::max_running(&self.root) as usize;
-        let (handovers, links, apps, titles) = match &database {
+        let (handoffs, links, apps, titles) = match &database {
             Ok(Some(connection)) => (
-                handovers(connection),
+                handoffs(connection),
                 links(connection),
                 self.boss_apps.of(connection, || self.boss_homes()),
                 self.boss_apps.titles(connection, || self.boss_homes()),
@@ -428,17 +428,17 @@ impl Reader {
         let complete = !overview.missing
             && overview.scan_error.is_none()
             && overview.unreadable.is_empty()
-            && handovers.is_some()
+            && handoffs.is_some()
             && links.is_some();
-        let handovers = handovers.unwrap_or_default();
+        let handoffs = handoffs.unwrap_or_default();
         let links = links.unwrap_or_default();
-        let handover_map: HashMap<_, _> = handovers.iter().cloned().collect();
+        let handoff_map: HashMap<_, _> = handoffs.iter().cloned().collect();
         let app_map: HashMap<_, _> = apps.iter().cloned().collect();
         let title_map: HashMap<_, _> = titles.iter().cloned().collect();
         let renamed = crate::manage::renamed_titles(&self.projects_dir);
         let data_exists = self.root.is_dir();
         let mut dirs = crate::isolated::read(&self.root);
-        let origins = self.workspace_origins(&database, &snapshots, &handover_map);
+        let origins = self.workspace_origins(&database, &snapshots, &handoff_map);
         let mut projects = crate::projects::lookup(&origins, complete);
         let (manual_projects, sidebar) = if path == "/app/chats" {
             (
@@ -448,87 +448,79 @@ impl Reader {
         } else {
             (Vec::new(), Default::default())
         };
-        let (
-            sources,
-            stage_ids,
-            key_handovers,
-            key_apps,
-            key_titles,
-            key_links,
-            key_origins,
-            views,
-        ) = if let Some(group_id) = crate::stage::watched_group(path) {
-            let group_id = group_id.as_str();
-            dirs.retain(|dir| dir.workspace == group_id);
-            let rel_links: Vec<_> = links
-                .iter()
-                .filter(|l| {
-                    l.source == group_id
-                        || l.target.as_deref() == Some(group_id)
-                        || (l.target.is_none() && l.target_boss == group_id)
-                })
-                .cloned()
-                .collect();
-            let mut watched = HashSet::from([group_id.to_owned()]);
-            for l in &rel_links {
-                watched.insert(l.source.clone());
-                if let Some(target) = &l.target {
-                    watched.insert(target.clone());
+        let (sources, stage_ids, key_handoffs, key_apps, key_titles, key_links, key_origins, views) =
+            if let Some(group_id) = crate::stage::watched_group(path) {
+                let group_id = group_id.as_str();
+                dirs.retain(|dir| dir.workspace == group_id);
+                let rel_links: Vec<_> = links
+                    .iter()
+                    .filter(|l| {
+                        l.source == group_id
+                            || l.target.as_deref() == Some(group_id)
+                            || (l.target.is_none() && l.target_boss == group_id)
+                    })
+                    .cloned()
+                    .collect();
+                let mut watched = HashSet::from([group_id.to_owned()]);
+                for l in &rel_links {
+                    watched.insert(l.source.clone());
+                    if let Some(target) = &l.target {
+                        watched.insert(target.clone());
+                    }
                 }
-            }
-            projects.retain(|id, _| watched.contains(id));
-            let stage_ids = crate::stage::stage_ids_of(&snapshots, &handover_map);
-            let mut sources = Vec::new();
-            let mut views = Vec::new();
-            for s in &snapshots {
-                if crate::stage::chat_group(&s.item).is_some_and(|id| watched.contains(&id)) {
-                    sources.push(crate::stage::source_key(s));
-                    views.push(s.view.clone());
+                projects.retain(|id, _| watched.contains(id));
+                let stage_ids = crate::stage::stage_ids_of(&snapshots, &handoff_map);
+                let mut sources = Vec::new();
+                let mut views = Vec::new();
+                for s in &snapshots {
+                    if crate::stage::chat_group(&s.item).is_some_and(|id| watched.contains(&id)) {
+                        sources.push(crate::stage::source_key(s));
+                        views.push(s.view.clone());
+                    }
                 }
-            }
-            let h = handovers
-                .into_iter()
-                .filter(|(id, _)| watched.contains(id))
-                .collect();
-            let a = apps
-                .into_iter()
-                .filter(|(id, _)| watched.contains(id))
-                .collect();
-            let t = titles
-                .into_iter()
-                .filter(|(id, _)| watched.contains(id))
-                .collect();
-            let o = origins
-                .iter()
-                .filter(|(id, _)| watched.contains(*id))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            (sources, stage_ids, h, a, t, rel_links, o, views)
-        } else {
-            let sources = snapshots.iter().map(crate::stage::source_key).collect();
-            let views = snapshots.iter().map(|s| s.view.clone()).collect();
-            let o = origins
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            (
-                sources,
-                Vec::new(),
-                handovers,
-                apps,
-                titles,
-                links.clone(),
-                o,
-                views,
-            )
-        };
+                let h = handoffs
+                    .into_iter()
+                    .filter(|(id, _)| watched.contains(id))
+                    .collect();
+                let a = apps
+                    .into_iter()
+                    .filter(|(id, _)| watched.contains(id))
+                    .collect();
+                let t = titles
+                    .into_iter()
+                    .filter(|(id, _)| watched.contains(id))
+                    .collect();
+                let o = origins
+                    .iter()
+                    .filter(|(id, _)| watched.contains(*id))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                (sources, stage_ids, h, a, t, rel_links, o, views)
+            } else {
+                let sources = snapshots.iter().map(crate::stage::source_key).collect();
+                let views = snapshots.iter().map(|s| s.view.clone()).collect();
+                let o = origins
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                (
+                    sources,
+                    Vec::new(),
+                    handoffs,
+                    apps,
+                    titles,
+                    links.clone(),
+                    o,
+                    views,
+                )
+            };
         let key = (
             sources,
             stage_ids,
             data_exists,
             window,
             limit,
-            key_handovers,
+            key_handoffs,
             key_apps,
             (key_titles, renamed.clone()),
             dirs.clone(),
@@ -547,7 +539,7 @@ impl Reader {
             snapshots,
             data_exists,
             limit,
-            &handover_map,
+            &handoff_map,
             &app_map,
             &crate::stage::Places {
                 dirs: &dirs,
@@ -725,7 +717,7 @@ fn view_rows(connection: &rusqlite::Connection) -> Result<Vec<(String, i64, i64)
 /// Workspaces waiting for, or led by, another boss (ADR-0033), including one handed back to
 /// its creator.
 /// Handed-over workspaces; None when they could not be read.
-fn handovers(connection: &rusqlite::Connection) -> Option<Vec<(String, crate::stage::Handover)>> {
+fn handoffs(connection: &rusqlite::Connection) -> Option<Vec<(String, crate::stage::Handoff)>> {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .ok()?;
@@ -752,7 +744,7 @@ fn handovers(connection: &rusqlite::Connection) -> Option<Vec<(String, crate::st
                 .query_map([], |row| {
                     Ok((
                         row.get(0)?,
-                        crate::stage::Handover {
+                        crate::stage::Handoff {
                             changed: row.get(1)?,
                             host: row.get(2)?,
                             pending: row.get(3)?,
@@ -799,7 +791,7 @@ fn links(connection: &rusqlite::Connection) -> Option<Vec<crate::stage::Workspac
 
 fn collect_workspace_meta(
     snapshots: &[Snapshot],
-    handover_map: &HashMap<String, crate::stage::Handover>,
+    handoff_map: &HashMap<String, crate::stage::Handoff>,
 ) -> HashMap<String, (i64, Option<String>)> {
     let mut ws_meta: HashMap<String, (i64, Option<String>)> = HashMap::new();
     for snap in snapshots {
@@ -813,7 +805,7 @@ fn collect_workspace_meta(
             entry.1 = snap.item.host.clone();
         }
     }
-    for (id, ho) in handover_map {
+    for (id, ho) in handoff_map {
         let at = ho
             .released
             .as_deref()

@@ -1495,7 +1495,7 @@ def test_read_only_tasks_get_the_read_only_instruction(
     )
     assert NO_QUESTIONS_INSTRUCTIONS in prompts[1]
     assert QUESTIONS_ALLOWED_INSTRUCTIONS not in prompts[1]
-    assert "meetings, handover" in prompts[1] and "existing permissions" in prompts[1]
+    assert "meetings, handoff" in prompts[1] and "existing permissions" in prompts[1]
     assert "hard-to-undo" in prompts[1] and "shared memory" in prompts[1]
     assert "caches and temporary files" in prompts[0] and "post comments" in prompts[0]
     assert QUESTIONS_ALLOWED_INSTRUCTIONS in prompts[2]

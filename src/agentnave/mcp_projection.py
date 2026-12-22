@@ -25,7 +25,7 @@ _BODY_FIELDS = frozenset({"output", "text", "prompt", "tool_input"})
 _IDENTITY_FIELDS = ("handle", "model_source")
 
 # Required reply containers, including the relay's invocations list. Keep the same
-# rule for nested rounds/modes and the untyped history/handover reply containers.
+# rule for nested rounds/modes and the untyped history/handoff reply containers.
 _REQUIRED_CONTAINERS = frozenset(
     {
         "invocations",

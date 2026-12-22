@@ -120,8 +120,8 @@ def _sweep_attachments(
     _sweep_directories(connection, root, now, stopped, "attachments", remove_attachment_dir)
 
 
-def _expire_handovers(connection: sqlite3.Connection, cutoff: int) -> tuple[list[str], list[str]]:
-    expired_handovers: list[str] = []
+def _expire_handoffs(connection: sqlite3.Connection, cutoff: int) -> tuple[list[str], list[str]]:
+    expired_handoffs: list[str] = []
     pruned_empty: list[str] = []
     connection.execute("BEGIN IMMEDIATE")
     try:
@@ -135,7 +135,7 @@ def _expire_handovers(connection: sqlite3.Connection, cutoff: int) -> tuple[list
             timestamp = _timestamp(released)
             if timestamp is not None and timestamp < cutoff:
                 connection.execute("DELETE FROM workspaces WHERE id = ?", (id_,))
-                expired_handovers.append(str(id_))
+                expired_handoffs.append(str(id_))
         for (id_,) in connection.execute(
             "SELECT id FROM workspaces WHERE pending = 0 AND coalesce(owner_host, '') != ? "
             "AND NOT EXISTS "
@@ -167,7 +167,7 @@ def _expire_handovers(connection: sqlite3.Connection, cutoff: int) -> tuple[list
     finally:
         if connection.in_transaction:
             connection.rollback()
-    return expired_handovers, pruned_empty
+    return expired_handoffs, pruned_empty
 
 
 def _workspace_ids(connection: sqlite3.Connection, anchor: str) -> list[str]:
@@ -202,7 +202,7 @@ def _timestamp(value: object) -> int | None:
         return None
 
 
-def _handover_before(
+def _handoff_before(
     connection: sqlite3.Connection,
     workspace: str | None,
     cutoff: int,
@@ -237,7 +237,7 @@ def _eligible(connection: sqlite3.Connection, ids: list[str], cutoff: int) -> bo
     session = connection.execute(
         "SELECT manager_session FROM conversations WHERE id = ?", (ids[0],)
     ).fetchone()
-    if session is None or not _handover_before(connection, session[0], cutoff):
+    if session is None or not _handoff_before(connection, session[0], cutoff):
         return False
     for id_ in ids:
         row = connection.execute(_CANDIDATE, (id_,)).fetchone()
@@ -329,7 +329,7 @@ def _cleanup_claimed_empty_workspaces(
     for (id_,) in rows:
         if stopped():
             break
-        if not _handover_before(connection, id_, cutoff, require_timestamp=True):
+        if not _handoff_before(connection, id_, cutoff, require_timestamp=True):
             continue
         connection.execute("BEGIN IMMEDIATE")
         try:
@@ -338,7 +338,7 @@ def _cleanup_claimed_empty_workspaces(
                 "AND NOT EXISTS (SELECT 1 FROM conversations WHERE manager_session = ?)",
                 (id_, id_),
             ).fetchone()
-            if still_empty is None or not _handover_before(
+            if still_empty is None or not _handoff_before(
                 connection, id_, cutoff, require_timestamp=True
             ):
                 continue
@@ -474,10 +474,10 @@ def cleanup(
             _sweep_attachments(connection, root, current, stopped)
             if stopped():
                 return removed
-            expired_handovers, pruned_empty = _expire_handovers(
+            expired_handoffs, pruned_empty = _expire_handoffs(
                 connection, int((current - 90 * _INTERVAL) * 1000)
             )
-            _cleanup_mail_workspaces(root, expired_handovers)
+            _cleanup_mail_workspaces(root, expired_handoffs)
             if days is None:
                 return removed
             cutoff = int(current * 1000) - days * _INTERVAL * 1000

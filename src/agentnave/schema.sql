@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS views (
     written_ms INTEGER NOT NULL,
     body TEXT NOT NULL
 );
--- Boss handover (ADR-0033): which boss writes each workspace (conversations.manager_session)
+-- Boss handoff (ADR-0033): which boss writes each workspace (conversations.manager_session)
 -- now. A workspace without a row belongs to the boss that created it.
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS former_bosses (
     boss TEXT PRIMARY KEY,
     workspace TEXT NOT NULL
 );
--- Handover links between independent workspaces (ADR-0099).
+-- Handoff links between independent workspaces (ADR-0099).
 CREATE TABLE IF NOT EXISTS workspace_links (
     source_workspace TEXT NOT NULL,
     target_boss TEXT NOT NULL,

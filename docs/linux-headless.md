@@ -69,7 +69,7 @@ npm 全局目录若无写权限：`npm config set prefix ~/.local`。
 
 ### 2.3 manager_session_id
 
-`start_agent`、`run_round`，以及交出（`handover(release=true)`）或接手（`handover(workspace_id=...)`）工作区时，需要聊天身份：传 `manager_session_id`，或由 §2.1 的环境变量提供。无参 `handover()` 只查询待接手列表，不需要它。`wait` 指定 `ids` 时会忽略 `manager_session_id`；省略 `ids` 时，它才用于筛选当前服务的收件箱。服务对未知宿主的提示（`manager_identity.py` `session_id_hint`）是：先从宿主上下文或 shell 读取本对话的原生会话 ID；**宿主一个都没提供时，生成一个 UUID，并在这个对话里一直用它**。
+`start_agent`、`run_round`，以及交出（`handoff(release=true)`）或接手（`handoff(workspace_id=...)`）工作区时，需要聊天身份：传 `manager_session_id`，或由 §2.1 的环境变量提供。无参 `handoff()` 只查询待接手列表，不需要它。`wait` 指定 `ids` 时会忽略 `manager_session_id`；省略 `ids` 时，它才用于筛选当前服务的收件箱。服务对未知宿主的提示（`manager_identity.py` `session_id_hint`）是：先从宿主上下文或 shell 读取本对话的原生会话 ID；**宿主一个都没提供时，生成一个 UUID，并在这个对话里一直用它**。
 
 bot 一般拿不到原生会话 ID，所以：
 
@@ -203,7 +203,7 @@ Codex 在非 Git 目录也可直接派发，无需额外配置；1.0 忽略旧�
 
 ## 4. 安装自带 skill
 
-按档位安装 `agentnave-manager`（调用、开会、续接）和 `agentnave-fleet`（用户点选舰队模式）或 `agentnave-meeting`（只开会）；同时安装 `agentnave-setup`（新装、升级、迁移修复与配置修改指引）；`agentnave-review`（分级评审）可选。`agentnave-manager` 与 `agentnave-meeting` 不同时装（ADR-0091）；切档时先备份并移走另一份。包里还带了 `agentnave-handover`（桌面 App 宿主交接工作区用），Linux 上不需要装。复制到 bot 的 skill 仓库读取的目录，每个 skill 一个目录，目录里有 `SKILL.md`（部分还带 `references/`）：
+按档位安装 `agentnave-manager`（调用、开会、续接）和 `agentnave-fleet`（用户点选舰队模式）或 `agentnave-meeting`（只开会）；同时安装 `agentnave-setup`（新装、升级、迁移修复与配置修改指引）；`agentnave-review`（分级评审）可选。`agentnave-manager` 与 `agentnave-meeting` 不同时装（ADR-0091）；切档时先备份并移走另一份。包里还带了 `agentnave-handoff`（桌面 App 宿主交接工作区用），Linux 上不需要装。复制到 bot 的 skill 仓库读取的目录，每个 skill 一个目录，目录里有 `SKILL.md`（部分还带 `references/`）：
 
 ```bash
 SRC="$("$(uv tool dir)/agentnave/bin/python" -c 'import agentnave, pathlib; print(pathlib.Path(agentnave.__file__).resolve().parent / "skills")')"

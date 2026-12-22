@@ -1090,8 +1090,8 @@ function renderOthers(missingProviders = []) {
   const { launcher, skills } = S.data.service || {};
   // A service too old to carry the Skills leaves that step out.
   const skillStep = skills ? L(
-    `然后把 ${skills} 里的 agentnave-manager 文件夹（有 agentnave-fleet、agentnave-handover 的话也带上）整个复制到你的用户级 Skill 目录；你不支持 Skill 的话，改为每次用 AgentNave 前先读 ${skills}/agentnave-manager/SKILL.md。`,
-    ` Then copy the agentnave-manager folder (and agentnave-fleet and agentnave-handover, if present) from ${skills} into your user-level Skill directory; if you do not support Skills, read ${skills}/agentnave-manager/SKILL.md before each use of AgentNave instead.`,
+    `然后把 ${skills} 里的 agentnave-manager 文件夹（有 agentnave-fleet、agentnave-handoff 的话也带上）整个复制到你的用户级 Skill 目录；你不支持 Skill 的话，改为每次用 AgentNave 前先读 ${skills}/agentnave-manager/SKILL.md。`,
+    ` Then copy the agentnave-manager folder (and agentnave-fleet and agentnave-handoff, if present) from ${skills} into your user-level Skill directory; if you do not support Skills, read ${skills}/agentnave-manager/SKILL.md before each use of AgentNave instead.`,
   ) : "";
   const prompt = L(
     `请把 AgentNave 接入你自己：在你的用户级（全局）MCP 配置里加一个名为 agentnave 的本机 STDIO 服务，command 为 ${launcher}，不带参数和环境变量。${skillStep}写入前备份原文件，其他内容原样保留；完成后告诉我改了哪些文件，以及要不要重开会话才能生效。`,

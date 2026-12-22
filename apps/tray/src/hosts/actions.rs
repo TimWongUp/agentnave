@@ -193,6 +193,19 @@ impl Hosts {
                 changed |= self.ensure_one(host, &path, embedded, install_missing || connected)?;
             }
         }
+        for name in skill::RETIRED {
+            let (app, home) = (&self.context.app, &self.context.home);
+            if let Some(path) = host.optional(name)
+                && (install_missing || connected)
+                && !matches!(
+                    skill::state(&path, home, &[])["state"].as_str(),
+                    Some("missing" | "blocked")
+                )
+            {
+                skill::remove(&path, app, host.id, home, &[])?;
+                changed = true;
+            }
+        }
         if let Some(path) = host.optional(skill::SCORE.0) {
             changed |= self.ensure_score(host, &path, install_missing || connected)?;
         }
@@ -553,6 +566,11 @@ impl Hosts {
             for (name, embedded) in skill::REQUIRED {
                 if let Some(path) = host.optional(name) {
                     self.remove_skill(&path, id, embedded)?;
+                }
+            }
+            for name in skill::RETIRED {
+                if let Some(path) = host.optional(name) {
+                    self.remove_skill(&path, id, &[])?;
                 }
             }
             if let Some(path) = host.optional(skill::SCORE.0) {

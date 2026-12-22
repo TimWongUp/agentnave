@@ -214,7 +214,7 @@ fn member_speaker(identity: &Value) -> Value {
     who
 }
 
-/// The boss who said this, kept through a handover; records older than `manager_host` fall back
+/// The boss who said this, kept through a handoff; records older than `manager_host` fall back
 /// to the host that opened the conversation. Only a boss that took over is named by its host.
 fn manager_speaker(identity: &Value, opened_by: Option<&str>, name: &str) -> Value {
     let provider = opt_text(identity, "manager_host");
@@ -296,10 +296,10 @@ struct Member {
     at: i64,
 }
 
-/// A workspace's handover (ADR-0033): waiting for another boss, or led by a boss other than
+/// A workspace's handoff (ADR-0033): waiting for another boss, or led by a boss other than
 /// the one that created it (`host`, when known).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Handover {
+pub(crate) struct Handoff {
     pub pending: bool,
     pub changed: bool,
     pub host: Option<String>,
@@ -314,7 +314,7 @@ pub(crate) struct Handover {
 struct Group {
     id: String,
     host: Option<String>,
-    handover: Handover,
+    handoff: Handoff,
     /// The boss chats in Claude Desktop's Code tab: shown as its own app, still the `claude` host.
     app: Option<&'static str>,
     /// The name the boss's CLI gives this chat in its own session record, when readable.
@@ -352,9 +352,9 @@ struct Group {
     include_messages: bool,
     /// The isolated directories of this workspace.
     isolated: Vec<Value>,
-    handover_to: Vec<Value>,
-    handover_from: Vec<Value>,
-    handover_links: Vec<links::ClaimCard>,
+    handoff_to: Vec<Value>,
+    handoff_from: Vec<Value>,
+    handoff_links: Vec<links::ClaimCard>,
     /// Bot dispatch nodes by invocation id (ADR-0144 §8), one per invocation across its turns.
     delegations: BTreeMap<String, group::Delegation>,
 }
@@ -409,7 +409,7 @@ pub(crate) fn source_key(snapshot: &Snapshot) -> SourceKey {
 type Preview = (
     (
         Vec<SourceKey>,
-        Handover,
+        Handoff,
         Option<&'static str>,
         Vec<Value>,
         Vec<Value>,
@@ -458,7 +458,7 @@ pub(crate) fn requested_group(path: &str) -> Option<&str> {
 /// Top five workspace IDs in stage display order, used to keep single-group cache keys exact.
 pub(crate) fn stage_ids_of(
     snapshots: &[Snapshot],
-    handovers: &HashMap<String, Handover>,
+    handoffs: &HashMap<String, Handoff>,
 ) -> Vec<String> {
     let mut order: Vec<usize> = (0..snapshots.len()).collect();
     order.sort_by(|&a, &b| {
@@ -485,12 +485,12 @@ pub(crate) fn stage_ids_of(
             .or_insert_with(|| Group::new(id))
             .add(snapshot, index);
     }
-    for (id, handover) in handovers {
-        if crate::data::snapshot::is_retired_bot_room_host(handover.host.as_deref()) {
+    for (id, handoff) in handoffs {
+        if crate::data::snapshot::is_retired_bot_room_host(handoff.host.as_deref()) {
             continue;
         }
-        if handover.title.is_some() && valid_id(id) && !groups.contains_key(id) {
-            groups.insert(id.clone(), Group::only_boss(id.clone(), handover));
+        if handoff.title.is_some() && valid_id(id) && !groups.contains_key(id) {
+            groups.insert(id.clone(), Group::only_boss(id.clone(), handoff));
         }
     }
     let tier = |status: &str| match status {
@@ -532,7 +532,7 @@ pub(crate) fn respond(
     mut snapshots: Vec<Snapshot>,
     data_exists: bool,
     limit: usize,
-    handovers: &HashMap<String, Handover>,
+    handoffs: &HashMap<String, Handoff>,
     apps: &HashMap<String, &'static str>,
     places: &Places,
 ) -> Response {
@@ -549,7 +549,7 @@ pub(crate) fn respond(
     if requested.is_some_and(|id| !valid_id(id)) || focus.is_some_and(|id| !valid_id(id)) {
         return Response::error(404, "not found");
     }
-    let (mut groups, stage_ids) = unprojected_groups(&mut snapshots, handovers, apps, places);
+    let (mut groups, stage_ids) = unprojected_groups(&mut snapshots, handoffs, apps, places);
     if let Some(id) = requested {
         let Some(index) = groups.iter().position(|g| g.id == id) else {
             return Response::error(404, "not found");
@@ -688,7 +688,7 @@ mod tests;
 
 fn unprojected_groups(
     snapshots: &mut [Snapshot],
-    handovers: &HashMap<String, Handover>,
+    handoffs: &HashMap<String, Handoff>,
     apps: &HashMap<String, &'static str>,
     places: &Places,
 ) -> (Vec<Group>, Vec<String>) {
@@ -711,20 +711,20 @@ fn unprojected_groups(
             .or_insert_with(|| Group::new(id))
             .add(snapshot, index);
     }
-    for (id, handover) in handovers {
-        if crate::data::snapshot::is_retired_bot_room_host(handover.host.as_deref()) {
+    for (id, handoff) in handoffs {
+        if crate::data::snapshot::is_retired_bot_room_host(handoff.host.as_deref()) {
             continue;
         }
-        if handover.title.is_some() && valid_id(id) && !groups.contains_key(id) {
-            groups.insert(id.clone(), Group::only_boss(id.clone(), handover));
+        if handoff.title.is_some() && valid_id(id) && !groups.contains_key(id) {
+            groups.insert(id.clone(), Group::only_boss(id.clone(), handoff));
         }
     }
     let mut groups: Vec<_> = groups.into_values().collect();
     for group in &mut groups {
-        if let Some(handover) = handovers.get(&group.id) {
-            group.handover = handover.clone();
+        if let Some(handoff) = handoffs.get(&group.id) {
+            group.handoff = handoff.clone();
             if group.first_title.is_none()
-                && let Some(title) = &handover.title
+                && let Some(title) = &handoff.title
             {
                 group.title.clone_from(title);
             }
@@ -742,7 +742,7 @@ fn unprojected_groups(
             group.project_name = project_name(cwd);
             if group.first_title.is_none()
                 && group.first_prompt.is_none()
-                && group.handover.title.is_none()
+                && group.handoff.title.is_none()
             {
                 group.title = group.project_name.clone().unwrap_or_default();
             }
@@ -835,7 +835,7 @@ fn list_response(
     let groups: Vec<_> = groups
         .into_iter()
         .filter(|g| {
-            if g.handover.pending {
+            if g.handoff.pending {
                 true
             } else {
                 other_count += 1;
@@ -848,10 +848,10 @@ fn list_response(
                     .iter()
                     .map(|&i| source_key(&snapshots[i]))
                     .collect(),
-                g.handover.clone(),
+                g.handoff.clone(),
                 g.app,
-                g.handover_to.clone(),
-                g.handover_from.clone(),
+                g.handoff_to.clone(),
+                g.handoff_from.clone(),
             );
             let mut projected_messages = false;
             let preview = match previews.remove(&g.id) {

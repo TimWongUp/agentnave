@@ -850,7 +850,7 @@ def test_agentnave_manager_routing_skill_pointers() -> None:
     ):
         assert ref in text, f"agentnave-manager/SKILL.md missing route to {ref}"
         assert (manager_path.parent / ref).is_file(), f"missing reference file {ref}"
-    for gated in ("agentnave-review", "agentnave-handover", "agentnave-score"):
+    for gated in ("agentnave-review", "agentnave-handoff", "agentnave-score"):
         assert gated in text, f"agentnave-manager/SKILL.md missing pointer to {gated}"
     assert "review=true" in text, (
         "agentnave-manager must clarify meeting review=true != code review"

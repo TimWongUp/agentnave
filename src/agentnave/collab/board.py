@@ -1,4 +1,4 @@
-"""Workspace fact board logic: tiered facts, conflict retention, mounting, and handover overview."""
+"""Workspace fact board logic: tiered facts, conflict retention, mounting, and handoff overview."""
 
 from __future__ import annotations
 
@@ -233,8 +233,8 @@ def mount_confirmed_facts(
     return header + "\n" + json.dumps(payload, ensure_ascii=False, indent=2), warnings
 
 
-def handover_board_overview(db: MailDB, workspace_id: str) -> dict[str, object] | None:
-    """Compact summary of confirmed facts and unresolved conflicts for handover(claim)."""
+def handoff_board_overview(db: MailDB, workspace_id: str) -> dict[str, object] | None:
+    """Compact summary of confirmed facts and unresolved conflicts for handoff(claim)."""
     facts = db.list_facts(workspace_id)
     if not facts:
         return None

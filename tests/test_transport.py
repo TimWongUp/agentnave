@@ -385,7 +385,7 @@ def test_history_and_forward_authorization_ordering_and_error_priority(
     ref_other = _seed("conv-other", "ws-other", "2026-01-05T00:00:00Z", "body-other")
     ref_orphan = _seed("conv-orphan", None, "2026-01-06T00:00:00Z", "body-orphan")
 
-    # Direct handover ws-src -> ws_main, and ws-hop2 -> ws-src (non-transitive for ws_main).
+    # Direct handoff ws-src -> ws_main, and ws-hop2 -> ws-src (non-transitive for ws_main).
     with sqlite3.connect(db.path) as conn:
         conn.execute(
             "INSERT INTO workspace_links (source_workspace, target_boss, target_workspace, claimed_at) "
@@ -427,11 +427,11 @@ def test_history_and_forward_authorization_ordering_and_error_priority(
     with pytest.raises(ValueError, match="Workspace history requires a known manager_session_id"):
         _q(scope="workspace", session=None, refs=[ref_a])
 
-    # Workspace range query includes own + direct handover only, ordered by conversation id (not created).
+    # Workspace range query includes own + direct handoff only, ordered by conversation id (not created).
     listed = cast(list[dict[str, object]], _q()["items"])
     assert [item["message_id"] for item in listed] == [ref_direct, ref_a, ref_b]
 
-    # Explicit refs keep caller order and duplicates, and allow direct handover.
+    # Explicit refs keep caller order and duplicates, and allow direct handoff.
     got = cast(list[dict[str, object]], _q(refs=[ref_b, ref_direct, ref_b])["items"])
     assert [item["message_id"] for item in got] == [ref_b, ref_direct, ref_b]
 
@@ -458,7 +458,7 @@ def test_history_and_forward_authorization_ordering_and_error_priority(
     with pytest.raises(ValueError, match="Unknown or inaccessible message reference"):
         _q(cid=None, scope="conversation", session=None, refs=["conv-missing:t:1"])
 
-    # forwarded_decision_brief allows direct handover and preserves first-error priority over later bad refs.
+    # forwarded_decision_brief allows direct handoff and preserves first-error priority over later bad refs.
     ctx = cast(
         Any,
         SimpleNamespace(

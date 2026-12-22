@@ -36,7 +36,7 @@ description: AgentNave 开会、多写并行、流水线/择优/反证、T3 混�
 ## 独立 Skill（不可替代）
 
 - 要求独立评审时加载 `agentnave-review`。缺失时标明「独立评审未完成」并上报，不用普通工位、会议 `review=true` 或自查替代。
-- **转交、撤回、认领与接手**：加载 `agentnave-handover`。未加载时不主动调 `handover` 或探测待接手工作区。
+- **转交、撤回、认领与接手**：加载 `agentnave-handoff`。未加载时不主动调 `handoff` 或探测待接手工作区。
 - **批量筛选、评分、排序与挑前 N 项**：加载 `agentnave-score`。
 
 ## 执行

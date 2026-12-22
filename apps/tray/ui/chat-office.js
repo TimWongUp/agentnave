@@ -144,13 +144,13 @@ function bossSpeech(c, match) {
 // the current host immediately. The release time also distinguishes takeovers by the same
 // CLI. A different old host can still speak after release, so time alone is not identity.
 function seatHolder(c) {
-  const marks = (c.boss_messages || c.messages).filter((m) => m.kind === "handover").map((m) => AN.at(m.time));
-  const at = marks.length && c.handover === "changed" ? Math.max(...marks) : null;
+  const marks = (c.boss_messages || c.messages).filter((m) => m.kind === "handoff").map((m) => AN.at(m.time));
+  const at = marks.length && c.handoff === "changed" ? Math.max(...marks) : null;
   const later = (m) => m.speaker.provider === c.host && (at === null || AN.at(m.time) >= at);
   const earlier = (m) => !later(m);
   const modelOf = (when) => bossSpeech(c, (m) => m.speaker.model && when(m))?.model || "";
-  const before = c.previous_host || (c.handover === "changed" && bossSpeech(c, earlier)?.provider) || "";
-  // Handover metadata alone is not work: only a dispatch or hosting message earns a portrait.
+  const before = c.previous_host || (c.handoff === "changed" && bossSpeech(c, earlier)?.provider) || "";
+  // Handoff metadata alone is not work: only a dispatch or hosting message earns a portrait.
   const workedBefore = (m) => earlier(m) && m.speaker.provider === before;
   if (!before || !bossSpeech(c, workedBefore)) return { host: c.host, model: modelOf(later), former: null };
   const former = { host: before, model: modelOf((m) => earlier(m) && m.speaker.provider === before) };
@@ -256,9 +256,9 @@ function activeSelection() {
   if (state.drawer.kind === "room") return { kind: "room", id: state.drawer.id };
   return null;
 }
-function handoverParts(c) {
+function handoffParts(c) {
   const parts = [];
-  for (const item of c.handover_from || []) {
+  for (const item of c.handoff_from || []) {
     if (item.status === "linked" && item.group) {
       parts.push({
         text: L(`接手自 ${item.label}「${item.title}」`, `Taken over from ${item.label} "${item.title}"`),
@@ -268,7 +268,7 @@ function handoverParts(c) {
       parts.push({ text: L("接手自原 agent（已清理）", "Taken over from cleaned agent") });
     }
   }
-  for (const item of c.handover_to || []) {
+  for (const item of c.handoff_to || []) {
     if (item.status === "claimed") {
       parts.push({ text: L(`已由 ${item.label} 接手`, `Taken over by ${item.label}`) });
     } else if (item.status === "linked" && item.group) {
@@ -358,7 +358,7 @@ function updateBoss(rec, c, n) {
   el.boss.dataset.mood = mood;
   setText(rec.cli, c.label);
   setText(rec.st, statusText);
-  const notes = renderBossState(rec, handoverParts(c), c.took_over, model);
+  const notes = renderBossState(rec, handoffParts(c), c.took_over, model);
   const zhNote = notes.length ? `${notes.join("，")}，` : "";
   const enNote = notes.length ? `${notes.join(", ")}, ` : "";
   const hasTerm = typeof ChatTerminal !== "undefined" && Boolean(ChatTerminal?.bossOpensTerminal?.(c.group));

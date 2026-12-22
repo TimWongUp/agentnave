@@ -128,7 +128,7 @@ uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1
 
 v1.19.1 开始提供更新前检查；首次通过托盘从 v1.19.0 或更早版本升级时仍由旧版更新器执行，请先手工收尾。托盘更新会自动预检，手动安装、手动跳版、其他数据根和未受管进程没有自动预检，需自行收尾；失败时不会恢复已中断任务或未落盘内容。更新后按提示重连 MCP。从 v1.19.0 之前的版本升级，仍应先读 [v1.19.0 的升级说明](docs/releases/v1.19.0.md)。v1.19.1 仍保留旧 Bot、总管和房间入口；升到 v1.22.1 前，见[从旧版升级](#从旧版升级)、[v1.22.1 的升级说明](docs/releases/v1.22.1.md)、[v1.21.0 的升级说明](docs/releases/v1.21.0.md)、[v1.20.3 的升级说明](docs/releases/v1.20.3.md)和 [v1.20.1 的升级说明](docs/releases/v1.20.1.md)。
 
-然后按[安装指南](docs/installation.md)注册 MCP、安装 [agentnave-manager](skills/agentnave-manager/SKILL.md)（只开会档改装 [agentnave-meeting](skills/agentnave-meeting/SKILL.md)）和 [agentnave-handover](skills/agentnave-handover/SKILL.md) Skill，再做验证。
+然后按[安装指南](docs/installation.md)注册 MCP、安装 [agentnave-manager](skills/agentnave-manager/SKILL.md)（只开会档改装 [agentnave-meeting](skills/agentnave-meeting/SKILL.md)）和 [agentnave-handoff](skills/agentnave-handoff/SKILL.md) Skill，再做验证。
 安装指南本来就是写给 Agent 看的，可以直接交给你的 Agent，让它照着检查和安装。
 **无头 Linux（没有 App）**：比如 Grok Bot 这类跑在 Linux 上、只能以 MCP 连接器接入的 bot，加载 [agentnave-setup](skills/agentnave-setup/SKILL.md) 完成新装初始化、升级检查、迁移修复或配置修改，配置文件的细节见 [无头 Linux 宿主接入指引](docs/linux-headless.md)。
 

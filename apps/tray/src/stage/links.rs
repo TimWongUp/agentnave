@@ -1,4 +1,4 @@
-//! Bidirectional workspace handover links projected for the office view (ADR-0099).
+//! Bidirectional workspace handoff links projected for the office view (ADR-0099).
 
 use std::collections::HashMap;
 
@@ -29,8 +29,8 @@ struct Peer {
 
 impl Peer {
     fn of(group: &Group) -> Self {
-        let host = match &group.handover.host {
-            Some(host) if group.handover.changed => Some(host.as_str()),
+        let host = match &group.handoff.host {
+            Some(host) if group.handoff.changed => Some(host.as_str()),
             _ => group.host.as_deref(),
         };
         let host_label = boss_label(host, group.app).to_owned();
@@ -63,17 +63,17 @@ pub(super) fn attach_links(groups: &mut [Group], links: &[WorkspaceLink]) {
             if link.source == group.id {
                 let outgoing = outgoing_json(link, &peers);
                 let target_label = outgoing["label"].as_str().unwrap_or("未知主管").to_owned();
-                group.handover_links.push(ClaimCard {
+                group.handoff_links.push(ClaimCard {
                     target_boss: link.target_boss.clone(),
                     label: target_label,
                     claimed_at: link.claimed_at.clone(),
                 });
-                group.handover_to.push(outgoing);
+                group.handoff_to.push(outgoing);
             }
             let targets_group = link.target.as_deref() == Some(group.id.as_str())
                 || (link.target.is_none() && link.target_boss == group.id);
             if targets_group {
-                group.handover_from.push(incoming_json(link, &peers));
+                group.handoff_from.push(incoming_json(link, &peers));
             }
         }
     }

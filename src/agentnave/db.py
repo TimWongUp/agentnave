@@ -554,7 +554,7 @@ class Database:
             raise OSError(str(exc)) from exc
 
     def waiting(self) -> list[Workspace]:
-        """Workspaces marked for handover, oldest release first."""
+        """Workspaces marked for handoff, oldest release first."""
         connection = self._read()
         if connection is None:
             return []
@@ -769,7 +769,7 @@ class Database:
 
 
 class Workspace(NamedTuple):
-    """One workspaces row: who writes the workspace now, and the handover around it."""
+    """One workspaces row: who writes the workspace now, and the handoff around it."""
 
     id: str
     owner: str
@@ -802,7 +802,7 @@ class ConversationMeta(NamedTuple):
 
 
 class WorkspaceLink(NamedTuple):
-    """One handover link from a source workspace to a claiming boss chat (ADR-0099)."""
+    """One handoff link from a source workspace to a claiming boss chat (ADR-0099)."""
 
     source_workspace: str
     target_boss: str
@@ -817,7 +817,7 @@ def remove_conversations(connection: sqlite3.Connection, ids: list[str]) -> None
 
 
 def prune_workspace_links(connection: sqlite3.Connection) -> None:
-    """Drop handover links only once both workspaces are completely gone."""
+    """Drop handoff links only once both workspaces are completely gone."""
     connection.execute(
         "DELETE FROM workspace_links WHERE target_workspace IS NOT NULL "
         "AND NOT EXISTS (SELECT 1 FROM conversations WHERE manager_session = workspace_links.source_workspace) "
@@ -871,7 +871,7 @@ def _migrate_v1(connection: sqlite3.Connection, root: Path) -> None:
 
 
 def _migrate_v2(connection: sqlite3.Connection) -> None:
-    """Add workspace origin and handover links, advancing the version in one transaction."""
+    """Add workspace origin and handoff links, advancing the version in one transaction."""
     connection.execute("BEGIN IMMEDIATE")
     try:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
@@ -974,7 +974,7 @@ def _workspace(connection: sqlite3.Connection, column: str, value: str) -> Works
 
 
 def _handed_over(row: Workspace) -> bool:
-    """Whether the App shows this workspace's handover: the same rule as the tray's."""
+    """Whether the App shows this workspace's handoff: the same rule as the tray's."""
     origin = row.origin if row.origin is not None else row.id
     return bool(row.pending) or row.owner != origin or row.previous_host is not None
 

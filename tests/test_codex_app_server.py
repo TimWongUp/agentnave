@@ -341,7 +341,7 @@ async def test_codex_turns_share_one_app_server_thread(fake_codex: Path, tmp_pat
     body, note = cast(str, first_turn["input"][0]["text"]).split("\n\n---\nAgentNave · Worker\n")
     assert body == "first"
     assert "Stay within the task and existing permissions." in note
-    assert "No delegation, meetings, handover or AgentNave MCP." in note
+    assert "No delegation, meetings, handoff or AgentNave MCP." in note
     assert "Don't write to user shared memory." in note
     assert "No native question tools." in note
     assert second_turn["input"][0]["text"] == "second"

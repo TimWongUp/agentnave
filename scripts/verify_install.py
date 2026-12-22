@@ -24,7 +24,7 @@ TOOLS = [
     "clear_provider_cooldown",
     "run_round",
     "decide_answers",
-    "handover",
+    "handoff",
     "read_conversation",
     "isolated_dirs",
     "specialist_library",
@@ -95,7 +95,7 @@ async def main(launcher: str, *legacy_launchers: str) -> None:
     assert (skills / "agentnave-fleet/SKILL.md").is_file(), "missing bundled agentnave-fleet"
     assert (skills / "agentnave-meeting/SKILL.md").is_file(), "missing bundled agentnave-meeting"
     assert (skills / "agentnave-review/SKILL.md").is_file(), "missing bundled agentnave-review"
-    assert (skills / "agentnave-handover/SKILL.md").is_file(), "missing bundled agentnave-handover"
+    assert (skills / "agentnave-handoff/SKILL.md").is_file(), "missing bundled agentnave-handoff"
     assert (skills / "agentnave-dream/SKILL.md").is_file(), "missing bundled agentnave-dream"
     assert (skills / "agentnave-score/SKILL.md").is_file(), "missing bundled agentnave-score"
     assert (skills / "agentnave-setup/SKILL.md").is_file(), "missing bundled agentnave-setup"

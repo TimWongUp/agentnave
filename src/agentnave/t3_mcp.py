@@ -233,7 +233,7 @@ def t3_dispatch_refusal(tool_name: str, arguments: Mapping[str, Any]) -> str:
         )
     )
     resume_note = (
-        "To resume an earlier AgentNave private chat thread, use handover to transfer the "
+        "To resume an earlier AgentNave private chat thread, use handoff to transfer the "
         "workspace or continue that thread outside T3 Code (you can still read its history "
         "with list and read_conversation). "
     )

@@ -54,7 +54,7 @@ fn cleanup_rechecks_recent_siblings_before_deleting_old_history() {
         "newly-finished",
     );
     let workspace = "s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    assert_eq!(handover(root.path(), workspace)["status"], "waiting");
+    assert_eq!(handoff(root.path(), workspace)["status"], "waiting");
     // A workspace released for another boss keeps its history until someone claims it.
     assert!(
         cleanup(root.path(), &ids[..1], cutoff)
@@ -78,18 +78,18 @@ fn cleanup_rechecks_recent_siblings_before_deleting_old_history() {
     assert!(root.path().join("attachments/newly-finished").is_dir());
     assert_eq!(count(root.path(), "message_sections", "old"), 0);
     assert_eq!(count(root.path(), "message_sections", "newly-finished"), 1);
-    // The emptied workspace's handover goes with its last conversation.
-    let handovers: i64 = crate::db::read(root.path())
+    // The emptied workspace's handoff goes with its last conversation.
+    let handoffs: i64 = crate::db::read(root.path())
         .unwrap()
         .unwrap()
         .query_row("SELECT count(*) FROM workspaces", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(handovers, 0);
+    assert_eq!(handoffs, 0);
     assert_eq!(delete(root.path(), "newly-finished")["status"], "deleted");
 }
 
 #[test]
-fn a_workspace_waiting_for_handover_is_not_cleaned() {
+fn a_workspace_waiting_for_handoff_is_not_cleaned() {
     let root = tempfile::tempdir().unwrap();
     fixture(root.path(), "held");
     set(
@@ -164,7 +164,7 @@ fn a_workspace_with_only_a_boss_stays_until_it_is_deleted_itself() {
     // Deleting another workspace's last conversation removes that workspace, not this one.
     assert_eq!(delete(root.path(), "gone")["status"], "deleted");
     assert_eq!(rows(), [only_boss]);
-    assert_eq!(handover(root.path(), only_boss)["status"], "waiting");
+    assert_eq!(handoff(root.path(), only_boss)["status"], "waiting");
     assert_eq!(forget(root.path(), only_boss)["status"], "deleted");
     assert!(rows().is_empty());
     assert_eq!(forget(root.path(), only_boss)["status"], "missing");
@@ -688,7 +688,7 @@ fn retention_preview_never_opens_a_recent_conversations_lock() {
 }
 
 #[test]
-fn retention_preview_preserves_waiting_and_recently_claimed_handovers() {
+fn retention_preview_preserves_waiting_and_recently_claimed_handoffs() {
     let root = tempfile::tempdir().unwrap();
     fixture(root.path(), "old");
     let workspace = "s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -704,7 +704,7 @@ fn retention_preview_preserves_waiting_and_recently_claimed_handovers() {
     );
     let cutoff = crate::time_format::timestamp("2026-10-01T00:00:00Z").unwrap() / 1_000;
     assert_eq!(retention_preview(root.path(), cutoff).unwrap(), 1);
-    assert_eq!(handover(root.path(), workspace)["status"], "waiting");
+    assert_eq!(handoff(root.path(), workspace)["status"], "waiting");
     set(
         root.path(),
         "UPDATE workspaces SET note = 'new note' WHERE id = ?1",
@@ -889,7 +889,7 @@ fn claimed_empty_bot_room_workspace_is_exempt_from_retention_preview() {
 }
 
 #[test]
-fn cancel_handover_keeps_notes_until_claimed_and_refuses_non_pending_or_boss_only() {
+fn cancel_handoff_keeps_notes_until_claimed_and_refuses_non_pending_or_boss_only() {
     let root = tempfile::tempdir().unwrap();
     fixture(root.path(), "conv");
     let workspace = "s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -918,11 +918,11 @@ fn cancel_handover_keeps_notes_until_claimed_and_refuses_non_pending_or_boss_onl
     };
 
     assert_eq!(
-        post("/app/workspaces/cancel-handover", workspace)["status"],
+        post("/app/workspaces/cancel-handoff", workspace)["status"],
         "not_pending"
     );
     assert_eq!(
-        post("/app/workspaces/handover", workspace)["status"],
+        post("/app/workspaces/handoff", workspace)["status"],
         "waiting"
     );
     set(
@@ -931,23 +931,23 @@ fn cancel_handover_keeps_notes_until_claimed_and_refuses_non_pending_or_boss_onl
         workspace,
     );
     assert_eq!(
-        post("/app/workspaces/handover", workspace)["status"],
+        post("/app/workspaces/handoff", workspace)["status"],
         "waiting"
     );
     assert_eq!(row(workspace).1.as_deref(), Some("keep me"));
 
     assert_eq!(
-        post("/app/workspaces/cancel-handover", workspace)["status"],
+        post("/app/workspaces/cancel-handoff", workspace)["status"],
         "cancelled"
     );
     assert_eq!(row(workspace), (0, Some("keep me".to_owned()), None));
     assert_eq!(
-        post("/app/workspaces/cancel-handover", workspace)["status"],
+        post("/app/workspaces/cancel-handoff", workspace)["status"],
         "not_pending"
     );
 
     assert_eq!(
-        post("/app/workspaces/handover", workspace)["status"],
+        post("/app/workspaces/handoff", workspace)["status"],
         "waiting"
     );
     let (pending, note, released) = row(workspace);
@@ -960,11 +960,11 @@ fn cancel_handover_keeps_notes_until_claimed_and_refuses_non_pending_or_boss_onl
         workspace,
     );
     assert_eq!(
-        post("/app/workspaces/cancel-handover", workspace)["status"],
+        post("/app/workspaces/cancel-handoff", workspace)["status"],
         "not_pending"
     );
     assert_eq!(
-        post("/app/workspaces/handover", workspace)["status"],
+        post("/app/workspaces/handoff", workspace)["status"],
         "waiting"
     );
     assert_eq!(row(workspace).1, None);
@@ -980,7 +980,7 @@ fn cancel_handover_keeps_notes_until_claimed_and_refuses_non_pending_or_boss_onl
         )
         .unwrap();
     assert_eq!(
-        post("/app/workspaces/cancel-handover", boss_only)["status"],
+        post("/app/workspaces/cancel-handoff", boss_only)["status"],
         "only_boss"
     );
     assert_eq!(row(boss_only).0, 1);

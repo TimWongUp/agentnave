@@ -361,7 +361,7 @@ fn a_chat_is_continued_by_the_id_whose_key_matches() {
     windows,
     ignore = "fixture directories are POSIX paths, not absolute on Windows"
 )]
-fn boss_cwds_cover_supported_hosts_and_preserve_handover_origin() {
+fn boss_cwds_cover_supported_hosts_and_preserve_handoff_origin() {
     let dir = tempfile::tempdir().unwrap();
     let at = |rel: &str| dir.path().join(rel);
     let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -591,7 +591,7 @@ fn boss_cwds_cover_supported_hosts_and_preserve_handover_origin() {
         None,
         None,
     );
-    // Legacy handover: claiming boss's cwd must not replace the workspace's original project;
+    // Legacy handoff: claiming boss's cwd must not replace the workspace's original project;
     // when `previous_host`/`previous_file` exist, the creator's cwd is still used.
     insert_ws(
         "ws-legacy-no-prev",

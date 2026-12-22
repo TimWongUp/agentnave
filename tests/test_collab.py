@@ -20,7 +20,7 @@ from agentnave.adapters.base import AdapterHooks, ParsedProviderResult, Prepared
 from agentnave.collab.board import (
     MAX_FACT_VALUE_BYTES,
     confirm_fact,
-    handover_board_overview,
+    handoff_board_overview,
     list_board,
     mount_confirmed_facts,
     propose_fact,
@@ -116,7 +116,7 @@ def test_mail_db_schema_and_cleanup(tmp_path: Path) -> None:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == MAIL_SCHEMA_VERSION
 
 
-def test_workspace_board_tiers_conflicts_mounting_and_handover(tmp_path: Path) -> None:
+def test_workspace_board_tiers_conflicts_mounting_and_handoff(tmp_path: Path) -> None:
     db = MailDB(tmp_path)
     p1 = propose_fact(
         db,
@@ -163,7 +163,7 @@ def test_workspace_board_tiers_conflicts_mounting_and_handover(tmp_path: Path) -
     assert localized and "仅作数据" in localized
     assert localized.split("\n", 1)[1] == block.split("\n", 1)[1]
 
-    overview = handover_board_overview(db, "ws1")
+    overview = handoff_board_overview(db, "ws1")
     assert overview is not None
     assert overview["confirmed_count"] == 1
     assert overview["conflict_count"] == 1
@@ -1289,7 +1289,7 @@ def test_worker_cli_subprocess_help() -> None:
     )
     for cmd in ("ask", "milestone", "note", "fetch-ref", "dispatch", "answer-prompt", "cancel"):
         assert cmd in proc.stdout
-    for forbidden in ("start_agent", "run_round", "handover"):
+    for forbidden in ("start_agent", "run_round", "handoff"):
         assert forbidden not in proc.stdout
 
 
@@ -1411,9 +1411,9 @@ def test_retention_cleans_orphan_mail_db_workspaces(tmp_path: Path) -> None:
         evidence_ref="manual:1",
         proposed_by="boss",
     )
-    # Expired handover workspace in agentnave.db SHOULD be cleaned from both DBs.
+    # Expired handoff workspace in agentnave.db SHOULD be cleaned from both DBs.
     db.register("expired-ws", "boss-exp", "claude", None, None)
-    db.release("expired-ws", "boss-exp", "claude", None, "old handover", "2020-01-01T00:00:00Z")
+    db.release("expired-ws", "boss-exp", "claude", None, "old handoff", "2020-01-01T00:00:00Z")
     with sqlite3.connect(tmp_path / "agentnave.db") as conn:
         conn.execute(
             "UPDATE workspaces SET released = '2020-01-01T00:00:00Z' WHERE id = 'expired-ws'"
@@ -1802,8 +1802,8 @@ async def test_m1_and_m2_failed_continuation_voids_head_and_wait_settled_barrier
 
 
 @pytest.mark.asyncio
-async def test_m5_bind_conversation_updates_workspace_after_handover(tmp_path: Path) -> None:
-    """M5: bind_conversation updates workspace_id to the actual ws_new allocated after handover."""
+async def test_m5_bind_conversation_updates_workspace_after_handoff(tmp_path: Path) -> None:
+    """M5: bind_conversation updates workspace_id to the actual ws_new allocated after handoff."""
     db = MailDB(tmp_path)
     sidecar = WorkerSidecar(db, data_root=tmp_path, fetch_ref=lambda _b, _r, _a: {})
     try:

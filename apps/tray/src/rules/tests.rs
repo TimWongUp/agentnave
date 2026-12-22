@@ -2354,6 +2354,21 @@ fn copied_pre_fleet_generated_lines_still_switch_picker_and_keep_one_t3_suffix()
 }
 
 #[test]
+fn copied_shared_entry_follows_the_renamed_handoff_skill() {
+    let current = catalog::section("shared")
+        .lines()
+        .find(|line| line.starts_with("- 派活前"))
+        .unwrap();
+    assert!(current.contains("`agentnave-handoff`"));
+    let old = current.replace("agentnave-handoff", "agentnave-handover");
+    let own = "- 我自己写的：交接用 `agentnave-handover`。";
+    assert_eq!(
+        roles::migrate_legacy(&format!("{own}\n{old}\n")),
+        format!("{own}\n{current}\n")
+    );
+}
+
+#[test]
 fn custom_copied_named_t3_section_is_not_duplicated_and_swaps_picker() {
     let base_t3 = catalog::t3_suffix_variants("split")
         .into_iter()

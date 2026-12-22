@@ -1,10 +1,10 @@
 "use strict";
 // How the sidebar list is grouped, filtered, sorted, and searched: by project ("other" last) or flat
-// by time, in both cases under the pending handovers and the agents running now. Manual projects also
+// by time, in both cases under the pending handoffs and the agents running now. Manual projects also
 // appear as empty sections until they gain an agent, unless hidden by preferences or search.
 (() => {
   const OTHER = "other";
-  const HANDOVER = ":handover";
+  const HANDOFF = ":handoff";
   const RUNNING = ":running";
   const RECENT = ":recent"; // everything else in the flat view
   // How much of the list is shown before the reader asks for more, and how much one ask adds.
@@ -56,7 +56,7 @@
   }
 
   function isActiveGroup(g) {
-    return isRunning(g) || g.handover === "pending";
+    return isRunning(g) || g.handoff === "pending";
   }
 
   // Work going on now, work waiting for review included.
@@ -99,7 +99,7 @@
     let hasBad = false;
     let hasRun = false;
     for (const g of items || []) {
-      if (g.handover === "pending" || g.status === "review") return "review";
+      if (g.handoff === "pending" || g.status === "review") return "review";
       if (g.status === "failed") hasBad = true;
       else if (g.status === "running" || g.live) hasRun = true;
     }
@@ -169,7 +169,7 @@
     };
   }
 
-  // The matching agents, with those awaiting a handover and those running now set apart.
+  // The matching agents, with those awaiting a handoff and those running now set apart.
   function split(groups, ctx, L) {
     const pending = [];
     const running = [];
@@ -177,14 +177,14 @@
     for (const g of groups) {
       if (ctx.pf.filter === "active" && !isActiveGroup(g)) continue;
       if (!itemMatches(g, ctx.terms, ctx)) continue;
-      if (g.handover === "pending") pending.push(g);
+      if (g.handoff === "pending") pending.push(g);
       else if (ctx.pf.urgentFirst && isRunning(g)) running.push(g);
       else rest.push(g);
     }
     for (const items of [pending, running, rest])
       items.sort((a, b) => compareItems(a, b, { pinnedGroups: ctx.pinnedGroups, prefs: ctx.pf }));
     const lead = [];
-    if (pending.length) lead.push(section(HANDOVER, L("待接手", "Awaiting handover"), pending));
+    if (pending.length) lead.push(section(HANDOFF, L("待接手", "Awaiting handoff"), pending));
     if (running.length) lead.push(section(RUNNING, L("运行中", "Running"), running));
     return { lead, rest, running };
   }
@@ -288,7 +288,7 @@
     defaultPrefs: DEFAULT_PREFS,
     caps: CAPS,
     other: OTHER,
-    handover: HANDOVER,
+    handoff: HANDOFF,
     running: RUNNING,
     recent: RECENT,
   };

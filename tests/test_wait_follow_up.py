@@ -165,17 +165,17 @@ async def test_a_retained_isolated_directory_is_listed_until_released(tmp_path: 
         assert "follow_up" not in await _inbox(client, "chat-i")
 
 
-async def test_the_ledger_stays_with_the_workspace_after_a_handover(tmp_path: Path) -> None:
+async def test_the_ledger_stays_with_the_workspace_after_a_handoff(tmp_path: Path) -> None:
     async with Client(mcp) as client:
         failed = await _run(client, "FAIL", tmp_path, "chat-1")
         await _ids(client, failed)
         released = _data(
             await client.call_tool(
-                "handover", {"release": True, "note": "continue", "manager_session_id": "chat-1"}
+                "handoff", {"release": True, "note": "continue", "manager_session_id": "chat-1"}
             )
         )
         claimed = await client.call_tool(
-            "handover",
+            "handoff",
             {"workspace_id": released["workspace_id"], "manager_session_id": "chat-2"},
         )
         assert not claimed.is_error, claimed.content

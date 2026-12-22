@@ -279,7 +279,7 @@ function createItem(g) {
     h(
       "span.gi-body",
       {},
-      // an agent shows its title; a handover and isolated directories still waiting to be released
+      // an agent shows its title; a handoff and isolated directories still waiting to be released
       // are the only things it adds
       (rec.top = h("span.gi-top", {}, rec.label, rec.pin, rec.time)),
       rec.meta,
@@ -343,7 +343,7 @@ function updateItem(rec, g, flat = false) {
   setAttr(
     rec.el,
     "aria-label",
-    L(`${name}，${handoverWord(g)}主管在 ${g.label}，${word}${ran && `，${ran}`}`, `${name}, ${handoverWord(g)}supervisor in ${g.label}, ${word}${ran && `, ${ran}`}`),
+    L(`${name}，${handoffWord(g)}主管在 ${g.label}，${word}${ran && `，${ran}`}`, `${name}, ${handoffWord(g)}supervisor in ${g.label}, ${word}${ran && `, ${ran}`}`),
   );
   const place = itemPlace(g);
   setAttr(rec.el, "title", `${name} · ${place}`);
@@ -360,20 +360,20 @@ function updateItem(rec, g, flat = false) {
   rec.pin.hidden = !pinned;
   setAttr(rec.pin, "title", pinned ? L("已置顶", "Pinned") : null);
   // Outside its project's own section, .gi-meta also names the project when not "other".
-  const handover = g.handover === "pending" || g.handover === "changed";
+  const handoff = g.handoff === "pending" || g.handoff === "changed";
   setClass(rec.meta, "gi-meta");
   if (flat) {
     const project = projectTitleOf(g);
     const parts = [];
     if (g.status === "review") parts.push(GROUP.review[0]);
-    if (g.handover === "changed") parts.push(L("主管已更换", "Supervisor changed"));
-    if (handover) parts.push(g.label);
+    if (g.handoff === "changed") parts.push(L("主管已更换", "Supervisor changed"));
+    if (handoff) parts.push(g.label);
     if (project) parts.push(project);
     const metaText = parts.filter(Boolean).join(" · ");
     rec.meta.hidden = !metaText;
     setText(rec.meta, metaText);
   } else {
-    const metaText = handover ? `${handoverWord(g)}${place}` : "";
+    const metaText = handoff ? `${handoffWord(g)}${place}` : "";
     rec.meta.hidden = !metaText;
     setText(rec.meta, metaText);
   }
@@ -383,9 +383,9 @@ function updateItem(rec, g, flat = false) {
   ChatTerminal.decorate(rec, g);
   if (typeof ChatGit !== "undefined") ChatGit.decorateItem?.(rec, g);
 }
-// The boss, then the project when the item is pinned under awaiting handover.
+// The boss, then the project when the item is pinned under awaiting handoff.
 function itemPlace(g) {
-  const project = g.handover === "pending" ? projectTitleOf(g) : "";
+  const project = g.handoff === "pending" ? projectTitleOf(g) : "";
   return [g.label, project !== chatName(g) && project].filter(Boolean).join(" · ");
 }
 // Isolated directories nobody works in any more still wait for boss to release them.
@@ -393,8 +393,8 @@ function isolatedCount(n) {
   return L(`${n} 个隔离目录`, `${n} isolated dirs`);
 }
 // An agent taken over by another boss (ADR-0033).
-function handoverWord(g) {
-  return g.handover === "changed" ? L("主管已更换 · ", "Supervisor changed · ") : "";
+function handoffWord(g) {
+  return g.handoff === "changed" ? L("主管已更换 · ", "Supervisor changed · ") : "";
 }
 function sidebarPrefs() {
   return typeof ChatSidebar !== "undefined" ? ChatSidebar.prefs() : (ChatGroups.defaultPrefs || { view: "project" });
@@ -422,10 +422,10 @@ function renderList() {
     ChatSidebar.syncActiveHighlight?.();
   }
 }
-// The cap may never hide a pending handover, work going on, a pinned agent, or the agent already open.
+// The cap may never hide a pending handoff, work going on, a pinned agent, or the agent already open.
 function mustShow(g) {
   return (
-    g.handover === "pending" ||
+    g.handoff === "pending" ||
     ChatGroups.isRunning(g) ||
     g.group === state.selected ||
     isGroupPinned(g.group)
@@ -511,7 +511,7 @@ function headNode(section, folded = false) {
   rec.dot.hidden = !tone;
   setAttr(rec.dot, "data-tone", tone || null);
   const dotTitle = tone === "review"
-    ? L("待审核/待接手", "Awaiting review or handover")
+    ? L("待审核/待接手", "Awaiting review or handoff")
     : tone === "bad"
       ? L("有失败", "Has failed tasks")
       : tone === "run"
@@ -538,7 +538,7 @@ function moreNode(id, text, act, folded, less = false) {
   state.liveMore.add(id);
   return rec.el;
 }
-// The list itself: what awaits a handover, what is running, then the projects or the flat rest.
+// The list itself: what awaits a handoff, what is running, then the projects or the flat rest.
 // Folded entries stay in the list (the narrow rail has no headers to open them) but are not shown.
 // A long list keeps only its first groups and first entries until the reader asks for more, and
 // what was asked for can be put away again.

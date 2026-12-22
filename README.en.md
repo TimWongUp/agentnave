@@ -40,7 +40,7 @@ Desks, the meeting room and every conversation at a glance, and the menu bar sho
 
 From v1.20.1 on, you chat in your host. The tray no longer opens, resumes or hands over CLI chat terminals, and the Bot coaching terminal, the steward and its Bot proposals, all legacy Bot room UI paths in the office (including steward, room lists, search, old links and state restoration), team rosters and multi-level dispatch are removed, with no new UI entry opened. The account sign-in terminal stays.
 
-Still available: ordinary office tasks, meetings and workspaces, background workers through `start_bot` (with their existing persona and memory), dispatch through `start_agent`, history import on the Memory page, memory dreaming (independently pick a configured local client, account, text model and optional reasoning effort under Settings → Memory; auto-organize is off by default and runs incrementally in the background when idle once enabled, with manual run tucked under Advanced; verified on an isolated working copy for `[stated]` protection and concurrent edits before landing, with non-leaking journals under data root `dreams/`), and cross-host workspace handover. Existing workers, legacy bindings and old folders are kept; a new worker no longer needs a client or account configured first.
+Still available: ordinary office tasks, meetings and workspaces, background workers through `start_bot` (with their existing persona and memory), dispatch through `start_agent`, history import on the Memory page, memory dreaming (independently pick a configured local client, account, text model and optional reasoning effort under Settings → Memory; auto-organize is off by default and runs incrementally in the background when idle once enabled, with manual run tucked under Advanced; verified on an isolated working copy for `[stated]` protection and concurrent edits before landing, with non-leaking journals under data root `dreams/`), and cross-host workspace handoff. Existing workers, legacy bindings and old folders are kept; a new worker no longer needs a client or account configured first.
 
 **Legacy data kept**: local history of old Bot rooms, existing worker and steward assets, the history-cleanup exemption for old rooms and service wrap-up compatibility remain preserved locally, though the office no longer shows old Bot or steward rooms. The steward cannot be dispatched. Native sessions from earlier embedded terminals still belong to each CLI; use that CLI's own resume to continue them.
 
@@ -66,7 +66,7 @@ The supervisor can hand a batch of text (inline or via a local JSONL manifest fi
 
 ### 🤝 Continue in another chat
 
-Tell the supervisor to hand this chat over, then say take over in a new chat. If quota ran out before a note could be written, the new supervisor can take over that host's session.
+Tell the supervisor to hand off this chat, then say take over in a new chat. If quota ran out before a note could be written, the new supervisor can take over that host's session.
 
 ### 🧹 The App handles the chores
 
@@ -132,7 +132,7 @@ uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1
 v1.19.1 starts providing an update preflight. The first tray upgrade from v1.19.0 or an older build still runs the old updater, so finish in-flight work by hand first. Tray updates run the preflight automatically; manual installs, manual version skips, another data root and unmanaged processes are not covered and must be wrapped up by hand. A failure does not restore interrupted tasks or unsaved output. Reconnect MCP after upgrading. Upgrading from a version before v1.19.0 still requires the [v1.19.0 upgrade notes](docs/releases/v1.19.0.md). v1.19.1 keeps the old Bot, steward and room entries; before moving to v1.22.1, see [Upgrading from an older version](#upgrading-from-an-older-version), the [v1.22.1 release notes](docs/releases/v1.22.1.md), the [v1.21.0 release notes](docs/releases/v1.21.0.md), the [v1.20.3 release notes](docs/releases/v1.20.3.md) and the [v1.20.1 release notes](docs/releases/v1.20.1.md).
 
 Then follow the [installation guide](docs/installation.md) to register the MCP server, install the
-[agentnave-manager](skills/agentnave-manager/SKILL.md) (or [agentnave-meeting](skills/agentnave-meeting/SKILL.md) for the Meetings only preset) and [agentnave-handover](skills/agentnave-handover/SKILL.md) Skills and verify both. The guide is written for Agents, so you
+[agentnave-manager](skills/agentnave-manager/SKILL.md) (or [agentnave-meeting](skills/agentnave-meeting/SKILL.md) for the Meetings only preset) and [agentnave-handoff](skills/agentnave-handoff/SKILL.md) Skills and verify both. The guide is written for Agents, so you
 can hand it straight to yours and let it check and install. **Headless Linux (no App)**: bots such as Grok Bot that run on Linux
 and connect only as an MCP connector load the [agentnave-setup](skills/agentnave-setup/SKILL.md) Skill (in Chinese) to handle
 first-time setup, upgrade checks, migration repair and config changes; config file details are in the [headless Linux host guide](docs/linux-headless.md) (in Chinese).

@@ -742,7 +742,7 @@ test("the voice channel shows host and speaker avatars without office animation 
   assert.ok(roster.children.every(p => p.dataset.speaking === "false"));
 });
 
-test("after a handover the channel keeps the boss who spoke until the new boss speaks there", async () => {
+test("after a handoff the channel keeps the boss who spoke until the new boss speaks there", async () => {
   const app = await office(false);
   app.ctx.c.host = "claude";
   const old = message("old", "2026-11-01T00:00:01Z", { conversation: "room", thread: { kind: "room", id: "room" }, kind: "prompt", speaker: { role: "manager", provider: "codex", model: "gpt-old" } });

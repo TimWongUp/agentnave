@@ -111,16 +111,16 @@ impl Reader {
         let project = crate::projects::classify_dir(dir);
         let database = crate::db::read(&self.root);
         let (_, snapshots) = self.scan_with(&database);
-        let handovers = database
+        let handoffs = database
             .as_ref()
             .ok()
             .and_then(Option::as_ref)
-            .and_then(handovers)
+            .and_then(handoffs)
             .unwrap_or_default()
             .into_iter()
             .collect();
         let mut cwds: Vec<String> = self
-            .workspace_origins(&database, &snapshots, &handovers)
+            .workspace_origins(&database, &snapshots, &handoffs)
             .into_values()
             .collect();
         if let Some(app) = app {
@@ -386,8 +386,8 @@ impl Reader {
             path,
             "/app/conversations/rename"
                 | "/app/conversations/delete"
-                | "/app/workspaces/handover"
-                | "/app/workspaces/cancel-handover"
+                | "/app/workspaces/handoff"
+                | "/app/workspaces/cancel-handoff"
                 | "/app/workspaces/forget"
         ) {
             return crate::manage::request(

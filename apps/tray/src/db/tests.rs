@@ -31,7 +31,7 @@ fn old_database_displays_views_but_all_mutations_require_the_service_upgrade() {
     for result in [
         crate::manage::rename(root, "task", "新名"),
         crate::manage::delete(root, "task"),
-        crate::manage::handover(root, "workspace"),
+        crate::manage::handoff(root, "workspace"),
         crate::manage::forget(root, "workspace"),
         crate::manage::cleanup(root, &["task".to_owned()], i64::MAX).remove(0),
     ] {

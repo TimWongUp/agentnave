@@ -780,7 +780,7 @@ class ConversationStore(Groups):
         record, _ = self._prompt_record(invocation_id)
         if session is None or session != record.state.manager_session:
             raise ValueError(self._not_yours("Native prompt", record.state.manager_session))
-        # Ownership is resolved live, so the previous boss loses access after handover.
+        # Ownership is resolved live, so the previous boss loses access after handoff.
         if self.collab.swarm.is_child(invocation_id):
             self.collab.swarm.queue_answer(invocation_id, prompt_id, decision, reason, answers)
             return
@@ -843,7 +843,7 @@ class ConversationStore(Groups):
                 raise ValueError(
                     f"this supervisor chat handed its workspace {away.id} over to "
                     f"{_host_label(away.owner_host)}; continue there, or have that supervisor hand "
-                    "it back with handover"
+                    "it back with handoff"
                 )
         else:
             self._bosses[workspace] = boss
@@ -868,7 +868,7 @@ class ConversationStore(Groups):
     def validate_manager_workspace(self, session_id: str | None, workspace: str) -> None:
         """Reject a workspace that changed while the conversation was being prepared."""
         if self.new_manager_session(session_id) != workspace:
-            self._manager_session(session_id)  # Raise the handover error when applicable.
+            self._manager_session(session_id)  # Raise the handoff error when applicable.
             raise ValueError("workspace changed while starting the conversation; please retry")
 
     def _manager_model(self, session: str | None) -> str | None:
@@ -889,7 +889,7 @@ class ConversationStore(Groups):
         ):
             return (
                 f"{what} belongs to workspace {found.id}, led by {_host_label(found.owner_host)} "
-                "since a handover; continue there, or have that supervisor hand it over with handover"
+                "since a handoff; continue there, or have that supervisor hand it off with handoff"
             )
         return f"{what} belongs to a different manager session"
 
@@ -904,7 +904,7 @@ class ConversationStore(Groups):
         state.manager_session = manager_session
         boss = self._bosses.get(manager_session or "")
         if manager_session is not None and boss is not None:
-            # Who leads this workspace, and where its transcript is for a later handover. Only a
+            # Who leads this workspace, and where its transcript is for a later handoff. Only a
             # new workspace under a fresh id has no owner without this row, so only it must fail.
             fresh = manager_session != boss[0] and self.db.workspace(manager_session) is None
             try:
@@ -923,7 +923,7 @@ class ConversationStore(Groups):
         self._ensure_live_writer(record)
         return record
 
-    # Handover (ADR-0033)
+    # Handoff (ADR-0033)
 
     def release(
         self,
@@ -939,9 +939,9 @@ class ConversationStore(Groups):
         boss = self._boss(session_id)
         workspace = self._manager_session(session_id)
         if boss is None or workspace is None:
-            raise ValueError("handover needs manager_session_id for this supervisor chat")
+            raise ValueError("handoff needs manager_session_id for this supervisor chat")
         if cwd is not None and not Path(cwd).is_absolute():
-            raise ValueError("handover cwd must be an absolute directory")
+            raise ValueError("handoff cwd must be an absolute directory")
         records = self.workspace_records(workspace)
         row = self.db.workspace(workspace)
         title = title.strip() if title else None
@@ -976,7 +976,7 @@ class ConversationStore(Groups):
         """Link a waiting workspace (or withdraw one's own); the rows, status, and conversations."""
         boss = self._boss(session_id)
         if boss is None:
-            raise ValueError("handover needs manager_session_id for this supervisor chat")
+            raise ValueError("handoff needs manager_session_id for this supervisor chat")
         records = self.workspace_records(workspace_id)
         row = self.db.workspace(workspace_id)
         if not records and (row is None or not row.title):

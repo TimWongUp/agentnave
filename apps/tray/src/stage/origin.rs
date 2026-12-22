@@ -1,4 +1,4 @@
-//! Where a workspace's work began: handover directory for boss-only handovers, else the creating
+//! Where a workspace's work began: handoff directory for boss-only handoffs, else the creating
 //! boss session's own working directory when readable, falling back to its earliest surviving
 //! dispatch. It decides the workspace's project and never moves when later calls work elsewhere.
 
@@ -28,12 +28,12 @@ pub(super) fn snapshot_origin(snapshot: &Snapshot) -> Option<Origin> {
     }
 }
 
-/// The directory each workspace belongs to: handover directory for boss-only handovers, else
+/// The directory each workspace belongs to: handoff directory for boss-only handoffs, else
 /// the boss session's own working directory when readable, falling back to the earliest surviving
 /// dispatch.
 pub(crate) fn origin_cwds(
     snapshots: &[Snapshot],
-    handovers: &HashMap<String, Handover>,
+    handoffs: &HashMap<String, Handoff>,
     boss_cwds: &HashMap<String, String>,
 ) -> BTreeMap<String, String> {
     let mut found: BTreeMap<String, Origin> = BTreeMap::new();
@@ -66,9 +66,9 @@ pub(crate) fn origin_cwds(
             cwds.insert(group.clone(), origin.3.clone());
         }
     }
-    for (id, handover) in handovers {
-        if let Some(cwd) = handover.cwd.as_deref().filter(|cwd| !cwd.is_empty())
-            && handover.title.is_some()
+    for (id, handoff) in handoffs {
+        if let Some(cwd) = handoff.cwd.as_deref().filter(|cwd| !cwd.is_empty())
+            && handoff.title.is_some()
             && valid_id(id)
             && !chats.contains(id)
         {

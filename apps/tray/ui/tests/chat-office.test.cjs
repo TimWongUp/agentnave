@@ -111,8 +111,8 @@ test("boss office status follows the ADR-0128 §4 priority table", () => {
 
 const speech = (provider, model, time) => ({ kind: "prompt", time, speaker: { role: "manager", provider, model } });
 const old = speech("claude", "claude-opus-5-5", "2026-11-04T13:30:00Z");
-const handover = { kind: "handover", time: "2026-11-04T13:37:42Z", speaker: { role: "system" } };
-const claimed = () => ({ host: "antigravity", app: "antigravity", label: "Antigravity", handover: "changed", previous_host: "claude", messages: [old, handover] });
+const handoff = { kind: "handoff", time: "2026-11-04T13:37:42Z", speaker: { role: "system" } };
+const claimed = () => ({ host: "antigravity", app: "antigravity", label: "Antigravity", handoff: "changed", previous_host: "claude", messages: [old, handoff] });
 
 test("office resizing ignores height feedback and still lays out changed desks at the same floor width", () => {
   let resize;
@@ -177,7 +177,7 @@ test("office resizing ignores height feedback and still lays out changed desks a
 
 test("takeover changes the furniture and laptop immediately, then changes the person on first dispatch", () => {
   const app = office();
-  app.update({ host: "claude", app: "claude-cli", label: "Claude Code", handover: "pending", messages: [old, handover] });
+  app.update({ host: "claude", app: "claude-cli", label: "Claude Code", handoff: "pending", messages: [old, handoff] });
   assert.equal(app.rec.char, old.speaker.model);
   assert.equal(app.rec.bossSet, "claude");
   const c = claimed();
@@ -218,7 +218,7 @@ test("a boss that has not dispatched wears its default model's figure and names 
   assert.equal(app.rec.state.textContent, "gpt-6.1-luna");
 });
 
-test("a default model never dresses a new boss that has yet to speak after a handover", () => {
+test("a default model never dresses a new boss that has yet to speak after a handoff", () => {
   const app = office(), c = { ...claimed(), boss_art_model: "gemini-4-argon" };
   app.update(c);
   assert.equal(app.rec.char, old.speaker.model);
@@ -233,7 +233,7 @@ test("same-host takeover does not carry the old model into an unknown new boss",
 });
 
 test("a former boss with no workspace activity has no portrait before or after the new boss dispatches", () => {
-  const app = office(), c = { ...claimed(), messages: [handover] };
+  const app = office(), c = { ...claimed(), messages: [handoff] };
   app.update(c);
   assert.equal(app.rec.portrait.hidden, true);
   assert.equal(app.rec.bossSet, "agy");
@@ -245,7 +245,7 @@ test("a former boss with no workspace activity has no portrait before or after t
 });
 
 test("a former boss's forward alone is not dispatch or hosting evidence", () => {
-  const app = office(), c = { ...claimed(), messages: [{ ...old, kind: "forward" }, handover] };
+  const app = office(), c = { ...claimed(), messages: [{ ...old, kind: "forward" }, handoff] };
   c.messages.push(speech("antigravity", "claude-opus-5-5-medium", "2026-11-04T14:25:03Z"));
   app.update(c);
   assert.equal(app.rec.portrait.hidden, true);
@@ -255,7 +255,7 @@ test("a former boss's forward alone is not dispatch or hosting evidence", () => 
 test("a portrait keeps its saved identity when older work leaves the visible message window", () => {
   const app = office(), c = claimed();
   const current = speech("antigravity", "gemini-4-argon", "2026-11-04T14:25:03Z");
-  c.boss_messages = [old, handover, current];
+  c.boss_messages = [old, handoff, current];
   c.messages = [current];
   app.update(c);
   assert.equal(app.rec.char, "gemini-4-argon");
@@ -292,7 +292,7 @@ function auditUI(english = false) {
   });
   const AN = common(english);
   const context = vm.createContext({
-    AN, Actions: { cancelHandover: id => cancelled.push(id), deleteIsolated: (group, d) => deletedIsolated.push([group, d.id]) }, state: { peers: new Set(), expanded: new Set() }, h,
+    AN, Actions: { cancelHandoff: id => cancelled.push(id), deleteIsolated: (group, d) => deletedIsolated.push([group, d.id]) }, state: { peers: new Set(), expanded: new Set() }, h,
     L: (zh, en) => english ? en : zh,
     ART: { version: () => 1, character: () => "claude", head: () => h("img") },
     deskChar: () => "claude",
@@ -846,12 +846,12 @@ test("the folded-column breakpoints in the stylesheet are the complements of the
   assert.match(css, /@media not all and \(max-width: 760px\)/);
 });
 
-test("pending handover card shows takeover command, copy, and cancel only while pending and cancelable", async () => {
+test("pending handoff card shows takeover command, copy, and cancel only while pending and cancelable", async () => {
   const ui = auditUI();
   const ctx = { desks: new Map(), rooms: new Map() };
-  const msg = { id: "h1", kind: "handover", time: "2026-11-14T12:00:00Z", text: "Claude Code 交出工作区，等待接手", detail: "note" };
-  const [card] = ui.context.tpDirectory({ group: "s-abc", title: "发版", label: "Claude Code", handover: "pending", conversations: [{ id: "c1" }], messages: [msg] }, ctx);
-  const next = card.children.find(n => n?.tag === "div.tp-handover-next");
+  const msg = { id: "h1", kind: "handoff", time: "2026-11-14T12:00:00Z", text: "Claude Code 交出工作区，等待接手", detail: "note" };
+  const [card] = ui.context.tpDirectory({ group: "s-abc", title: "发版", label: "Claude Code", handoff: "pending", conversations: [{ id: "c1" }], messages: [msg] }, ctx);
+  const next = card.children.find(n => n?.tag === "div.tp-handoff-next");
   assert.equal(next.children[0].children[0], "到任意主管的聊天里说：");
   assert.equal(next.children[1].children[0], "接手 AgentNave 工作区「发版」（s-abc）");
   const [copyBtn, cancelBtn] = next.children[2].children;
@@ -860,22 +860,22 @@ test("pending handover card shows takeover command, copy, and cancel only while 
   cancelBtn.listeners.click();
   assert.deepEqual(ui.cancelled, ["s-abc"]);
 
-  const [bossOnly] = ui.context.tpDirectory({ group: "s-empty", title: "空工作区", label: "Claude Code", handover: "pending", conversations: [], messages: [msg] }, ctx);
-  assert.equal(bossOnly.children.find(n => n?.tag === "div.tp-handover-next").children[2].children.length, 1);
+  const [bossOnly] = ui.context.tpDirectory({ group: "s-empty", title: "空工作区", label: "Claude Code", handoff: "pending", conversations: [], messages: [msg] }, ctx);
+  assert.equal(bossOnly.children.find(n => n?.tag === "div.tp-handoff-next").children[2].children.length, 1);
 
-  const [taken] = ui.context.tpDirectory({ group: "s-abc", title: "发版", label: "Codex", handover: "changed", conversations: [{ id: "c1" }], messages: [msg] }, ctx);
-  assert.equal(taken.children.find(n => n?.tag === "div.tp-handover-next"), undefined);
+  const [taken] = ui.context.tpDirectory({ group: "s-abc", title: "发版", label: "Codex", handoff: "changed", conversations: [{ id: "c1" }], messages: [msg] }, ctx);
+  assert.equal(taken.children.find(n => n?.tag === "div.tp-handoff-next"), undefined);
 
-  const earlier = { id: "s-abc:handover:claim:s-1", kind: "handover", status: "claimed", time: "2026-11-13T12:00:00Z", text: "Claude 交出工作区，已由 Codex 接手", detail: null };
-  const waiting = { id: "s-abc:handover:pending", kind: "handover", status: "pending", time: "2026-11-14T12:00:00Z", text: "Claude 交出工作区，等待接手", detail: "note" };
-  const [first, second] = ui.context.tpDirectory({ group: "s-abc", title: "发版", label: "Claude", handover: "pending", conversations: [{ id: "c1" }], messages: [earlier, waiting] }, ctx);
-  assert.ok(first.children.find(n => n?.tag === "div.tp-handover-next"));
-  assert.equal(second.children.find(n => n?.tag === "div.tp-handover-next"), undefined);
+  const earlier = { id: "s-abc:handoff:claim:s-1", kind: "handoff", status: "claimed", time: "2026-11-13T12:00:00Z", text: "Claude 交出工作区，已由 Codex 接手", detail: null };
+  const waiting = { id: "s-abc:handoff:pending", kind: "handoff", status: "pending", time: "2026-11-14T12:00:00Z", text: "Claude 交出工作区，等待接手", detail: "note" };
+  const [first, second] = ui.context.tpDirectory({ group: "s-abc", title: "发版", label: "Claude", handoff: "pending", conversations: [{ id: "c1" }], messages: [earlier, waiting] }, ctx);
+  assert.ok(first.children.find(n => n?.tag === "div.tp-handoff-next"));
+  assert.equal(second.children.find(n => n?.tag === "div.tp-handoff-next"), undefined);
   assert.equal(second.children.find(n => n?.tag === "details.tp-card-note"), undefined);
 
   const en = auditUI(true);
-  const [enCard] = en.context.tpDirectory({ group: "s-abc", title: "Release", label: "Claude Code", handover: "pending", conversations: [], messages: [msg] }, ctx);
-  const enNext = enCard.children.find(n => n?.tag === "div.tp-handover-next");
+  const [enCard] = en.context.tpDirectory({ group: "s-abc", title: "Release", label: "Claude Code", handoff: "pending", conversations: [], messages: [msg] }, ctx);
+  const enNext = enCard.children.find(n => n?.tag === "div.tp-handoff-next");
   assert.equal(enNext.children[0].children[0], "In a chat with any supervisor, say:");
   assert.equal(enNext.children[1].children[0], 'Take over AgentNave workspace "Release" (s-abc)');
 });
@@ -962,7 +962,7 @@ test("deleteIsolated keeps its button disabled until completion or cancel and ig
   assert.equal(btn.disabled, false);
 });
 
-test("linked handover workspaces keep boss character intact and render plain status, mutual links, or cleaned text", () => {
+test("linked handoff workspaces keep boss character intact and render plain status, mutual links, or cleaned text", () => {
   const routes = [];
   let stopped = 0;
   const h = (tag, attributes = {}, ...children) => ({
@@ -991,9 +991,9 @@ test("linked handover workspaces keep boss character intact and render plain sta
 
   const app = linkedOffice();
   const srcClaimed = {
-    host: "claude", label: "Claude Code", handover: null,
-    handover_to: [{ status: "claimed", host: "codex", label: "Codex" }],
-    messages: [old, { ...handover, text: "Claude Code 交出工作区，已由 Codex 接手" }],
+    host: "claude", label: "Claude Code", handoff: null,
+    handoff_to: [{ status: "claimed", host: "codex", label: "Codex" }],
+    messages: [old, { ...handoff, text: "Claude Code 交出工作区，已由 Codex 接手" }],
   };
   app.update(srcClaimed);
   assert.equal(app.rec.char, old.speaker.model);
@@ -1002,7 +1002,7 @@ test("linked handover workspaces keep boss character intact and render plain sta
 
   app.update({
     ...srcClaimed,
-    handover_to: [{ status: "linked", group: "s-target", host: "codex", label: "Codex", title: "续做发布" }],
+    handoff_to: [{ status: "linked", group: "s-target", host: "codex", label: "Codex", title: "续做发布" }],
   });
   const toLink = app.rec.state.children[0];
   assert.equal(toLink.tag, "a.boss-link");
@@ -1013,8 +1013,8 @@ test("linked handover workspaces keep boss character intact and render plain sta
   assert.equal(stopped, 1);
 
   app.update({
-    host: "codex", label: "Codex", handover: null,
-    handover_from: [{ status: "linked", group: "s-source", host: "claude", label: "Claude Code", title: "发版检查" }],
+    host: "codex", label: "Codex", handoff: null,
+    handoff_from: [{ status: "linked", group: "s-source", host: "claude", label: "Claude Code", title: "发版检查" }],
     messages: [speech("codex", "gpt-6", "2026-11-04T15:00:00Z")],
   });
   const fromLink = app.rec.state.children[0];
@@ -1025,22 +1025,22 @@ test("linked handover workspaces keep boss character intact and render plain sta
   assert.equal(stopped, 2);
 
   app.update({
-    host: "codex", label: "Codex", handover: null,
-    handover_from: [{ status: "cleaned" }],
+    host: "codex", label: "Codex", handoff: null,
+    handoff_from: [{ status: "cleaned" }],
     messages: [],
   });
   assert.deepEqual(app.rec.state.children, ["接手自原 agent（已清理）"]);
 
   const en = linkedOffice(true);
   en.update({
-    host: "claude", label: "Claude Code", handover: null,
-    handover_to: [{ status: "cleaned", host: "codex", label: "Codex" }],
+    host: "claude", label: "Claude Code", handoff: null,
+    handoff_to: [{ status: "cleaned", host: "codex", label: "Codex" }],
     messages: [],
   });
   assert.deepEqual(en.rec.state.children, ["Taken over by Codex (cleaned)"]);
 });
 
-test("cleanup respects handover_ms, pending state, and expired empty_claimed workspaces", async () => {
+test("cleanup respects handoff_ms, pending state, and expired empty_claimed workspaces", async () => {
   const h = (tag, attributes = {}, ...children) => {
     const kids = children.flat(Infinity).filter(x => x != null && x !== false);
     return {
@@ -1069,11 +1069,11 @@ test("cleanup respects handover_ms, pending state, and expired empty_claimed wor
       { id: "c-old", title: "已过期", group: "s-old", deletable: true, updated: oldConvIso },
     ],
     workspaces: [
-      { id: "s-recent-claim", title: "刚被接手", pending: false, empty_claimed: false, handover_ms: recentClaimMs },
-      { id: "s-pending", title: "待接手", pending: true, empty_claimed: false, handover_ms: oldClaimMs },
-      { id: "s-old", title: "已过期", pending: false, empty_claimed: false, handover_ms: oldClaimMs },
-      { id: "s-empty-old", title: "空已接手", pending: false, empty_claimed: true, handover_ms: oldClaimMs },
-      { id: "s-empty-pending", title: "空待接手", pending: true, empty_claimed: false, handover_ms: oldClaimMs },
+      { id: "s-recent-claim", title: "刚被接手", pending: false, empty_claimed: false, handoff_ms: recentClaimMs },
+      { id: "s-pending", title: "待接手", pending: true, empty_claimed: false, handoff_ms: oldClaimMs },
+      { id: "s-old", title: "已过期", pending: false, empty_claimed: false, handoff_ms: oldClaimMs },
+      { id: "s-empty-old", title: "空已接手", pending: false, empty_claimed: true, handoff_ms: oldClaimMs },
+      { id: "s-empty-pending", title: "空待接手", pending: true, empty_claimed: false, handoff_ms: oldClaimMs },
     ],
   };
   const context = vm.createContext({
@@ -1304,7 +1304,7 @@ test("sidebar ignores legacy groupBy storage, renders empty manual projects, rev
   assert.deepEqual(headTitles.slice(0, 2), ["app", "solo"]);
   assert.equal(headTitles.includes("deep"), false, "project past cap waits until revealed or expanded");
 
-  // Context menu opens on all non-:handover headers, never on :handover or clicking '+'.
+  // Context menu opens on all non-:handoff headers, never on :handoff or clicking '+'.
   for (const key of ["project:/w/app", "project:/w/p0", "project:/w/solo"]) {
     const rec = context.state.heads.get(key);
     for (const fn of rec.el.listeners.contextmenu) fn({ target: { closest: () => null } });
@@ -1325,25 +1325,25 @@ test("sidebar ignores legacy groupBy storage, renders empty manual projects, rev
   assert.equal(menuEvents.length, 3);
 
   // Folding any section folds all of it; its header keeps the status dot and marks the open agent.
-  storage.set("agentnave.office.fold.project::handover", "1");
+  storage.set("agentnave.office.fold.project::handoff", "1");
   storage.set("agentnave.office.fold.project:/w/p0", "1");
   context.state.folded.set("project:/w/p0", true);
   context.state.groupsData = [
     ...groups,
-    { ...agent("g-handover", "/w/app", "2026-11-12T12:00:00Z"), handover: "pending" },
+    { ...agent("g-handoff", "/w/app", "2026-11-12T12:00:00Z"), handoff: "pending" },
     { ...agent("g-p0-bad", "/w/p0", "2026-11-11T01:00:00Z"), status: "failed" },
   ];
   context.renderList();
-  assert.equal(context.state.items.get("g-handover").el.attributes["data-folded"], "true");
+  assert.equal(context.state.items.get("g-handoff").el.attributes["data-folded"], "true");
   context.state.selected = "g-p0";
   context.renderList();
   assert.equal(context.state.items.get("g-p0").el.attributes["data-folded"], "true");
   assert.equal(context.state.heads.get("project:/w/p0").el.classList.contains("holds-on"), true);
   assert.equal(context.state.heads.get("project:/w/app").el.classList.contains("holds-on"), false);
   context.state.selected = null;
-  assert.equal(context.state.heads.get("project::handover").dot.hidden, false);
-  assert.equal(context.state.heads.get("project::handover").dot.attributes["data-tone"], "review");
-  assert.equal(context.state.heads.get("project::handover").dot.attributes.title, "待审核/待接手");
+  assert.equal(context.state.heads.get("project::handoff").dot.hidden, false);
+  assert.equal(context.state.heads.get("project::handoff").dot.attributes["data-tone"], "review");
+  assert.equal(context.state.heads.get("project::handoff").dot.attributes.title, "待审核/待接手");
   assert.equal(context.state.heads.get("project:/w/p0").dot.hidden, false);
   assert.equal(context.state.heads.get("project:/w/p0").dot.attributes["data-tone"], "bad");
   assert.equal(context.state.heads.get("project:/w/p0").dot.attributes.title, "有失败");
@@ -1470,7 +1470,7 @@ test("#add-project and Actions.projectMenu handle pick, add, reveal, errors, and
   assert.equal(toast.classList.classes.has("bad"), true);
 
   const ev = { clientX: 10, clientY: 10, preventDefault() {}, stopPropagation() {} };
-  context.Actions.projectMenu({ key: ":handover", pinned: true, items: [] }, ev);
+  context.Actions.projectMenu({ key: ":handoff", pinned: true, items: [] }, ev);
   assert.equal(menu.hidden, true);
 
   let popClosed = 0;
@@ -1795,7 +1795,7 @@ test("display_title unifies names across sidebar/office/right column, directory 
   const AN = common(false);
   assert.equal(AN.chatName({ display_title: "CLI 标题", title: "旧标题", label: "Claude Code" }), "CLI 标题");
   assert.equal(AN.chatName({ display_title: null, title: "旧标题", label: "Claude Code" }), "旧标题");
-  assert.equal(AN.shownName({ display_title: "CLI 标题", handover: "pending" }), "「待接手」CLI 标题");
+  assert.equal(AN.shownName({ display_title: "CLI 标题", handoff: "pending" }), "「待接手」CLI 标题");
 
   const ui = auditUI();
   const roomMenus = [];
@@ -2214,7 +2214,7 @@ test("leaving terminal mode clears .term-mode before applyFolds and long/peer/br
       { id: "m-long", kind: "reply", desk: "d1", conversation: "c1", time: "2026-11-19T01:01:00Z", text: "LONG_BUBBLE ".repeat(80), speaker: { role: "member", provider: "codex", model: "gpt-6.1" }, thread: { kind: "desk", key: "d1" } },
       { id: "m-d1-room", kind: "reply", desk: "d1", conversation: "r1", round: 1, visibility: "public", time: "2026-11-19T01:01:30Z", text: "SHORT_BUBBLE", speaker: { role: "member", provider: "codex", model: "gpt-6.1" }, thread: { kind: "room", id: "r1" } },
       { id: "m-peer", kind: "reply", desk: "d2", conversation: "r1", round: 1, visibility: "public", time: "2026-11-19T01:02:00Z", text: "peer first line\npeer second line", speaker: { role: "member", provider: "claude", model: "claude-x" }, thread: { kind: "room", id: "r1" } },
-      { id: "m-brief", kind: "handover", desk: "d1", conversation: "c1", time: "2026-11-19T01:03:00Z", text: "Claude Code 交出工作区", detail: "LONG_BUBBLE detail", speaker: { role: "system" }, thread: { kind: "desk", key: "d1" } },
+      { id: "m-brief", kind: "handoff", desk: "d1", conversation: "c1", time: "2026-11-19T01:03:00Z", text: "Claude Code 交出工作区", detail: "LONG_BUBBLE detail", speaker: { role: "system" }, thread: { kind: "desk", key: "d1" } },
       { id: "m-typing", kind: "typing", desk: "d1", conversation: "c1", time: "2026-11-19T01:04:00Z", text: "LONG_BUBBLE streaming", speaker: { role: "member", provider: "codex", model: "gpt-6.1" }, thread: { kind: "desk", key: "d1" } },
     ],
   };

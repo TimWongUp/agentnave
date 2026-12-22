@@ -109,26 +109,26 @@ function tpDirectory(c, ctx) {
       scope: desk ? { kind: "desk", key: desk.key } : null,
     });
   }
-  // A handover belongs to no meeting or desk, so its note is read here, folded until asked for.
-  const handovers = c.messages.filter((x) => x.kind === "handover");
-  const pending = c.handover === "pending";
-  const explicitPending = handovers.some((x) => x.status === "pending");
-  const latestHandover = handovers.reduce((best, x) => (!best || AN.at(x.time) >= AN.at(best.time) ? x : best), null);
-  const isPendingCard = (m) => pending && (m.status === "pending" || (!explicitPending && m === latestHandover));
-  if (pending && !handovers.some(isPendingCard)) {
-    handovers.push({ id: `${c.group}:handover:pending`, status: "pending", time: c.updated || "", text: "" });
+  // A handoff belongs to no meeting or desk, so its note is read here, folded until asked for.
+  const handoffs = c.messages.filter((x) => x.kind === "handoff");
+  const pending = c.handoff === "pending";
+  const explicitPending = handoffs.some((x) => x.status === "pending");
+  const latestHandoff = handoffs.reduce((best, x) => (!best || AN.at(x.time) >= AN.at(best.time) ? x : best), null);
+  const isPendingCard = (m) => pending && (m.status === "pending" || (!explicitPending && m === latestHandoff));
+  if (pending && !handoffs.some(isPendingCard)) {
+    handoffs.push({ id: `${c.group}:handoff:pending`, status: "pending", time: c.updated || "", text: "" });
   }
-  for (const m of handovers) {
+  for (const m of handoffs) {
     const awaiting = isPendingCard(m);
     items.push({
       weight: awaiting ? 0 : 2,
       time: m.time,
-      tag: AN.L("交接", "Handover"),
-      title: m.speaker?.label || AN.L("agent 交接", "Agent handover"),
+      tag: AN.L("交接", "Handoff"),
+      title: m.speaker?.label || AN.L("agent 交接", "Agent handoff"),
       faces: [],
       meta: "",
       line: m.text,
-      next: awaiting ? handoverNext(c) : null,
+      next: awaiting ? handoffNext(c) : null,
       note: m.detail ? { id: m.id, text: m.detail } : null,
       scope: null,
     });
@@ -144,7 +144,7 @@ function tpDirectory(c, ctx) {
       h("span.tp-card-meta", {}, h("span.tp-faces", {}, item.faces), h("span", {}, item.meta), h("time", {}, item.time ? clock(item.time) : "")),
       item.line ? h("span.tp-card-line", {}, item.line) : null,
       item.next,
-      item.note ? handoverNote(item.note) : null,
+      item.note ? handoffNote(item.note) : null,
     );
     if (item.scope) card.onclick = () => openScope(item.scope, card);
     if (item.scope?.kind === "room") card.addEventListener?.("contextmenu", (e) => Actions.roomMenu(item.scope.id, e));
@@ -152,27 +152,27 @@ function tpDirectory(c, ctx) {
   });
   return [...cards, ...omitted];
 }
-function handoverNext(c) {
+function handoffNext(c) {
   const name = AN.chatName(c);
   const cmd = AN.L(`接手 AgentNave 工作区「${name}」（${c.group}）`, `Take over AgentNave workspace "${name}" (${c.group})`);
   const hasConv = Array.isArray(c.conversations) ? c.conversations.length > 0 : Boolean(c.conversations);
   let cancel = null;
   if (hasConv) {
-    cancel = h("button.tp-btn", { type: "button" }, AN.L("取消交接", "Cancel handover"));
-    cancel.addEventListener("click", () => Actions.cancelHandover(c.group));
+    cancel = h("button.tp-btn", { type: "button" }, AN.L("取消交接", "Cancel handoff"));
+    cancel.addEventListener("click", () => Actions.cancelHandoff(c.group));
   }
   return h(
-    "div.tp-handover-next",
+    "div.tp-handoff-next",
     {},
-    h("span.tp-handover-hint", {}, AN.L("到任意主管的聊天里说：", "In a chat with any supervisor, say:")),
-    h("code.tp-handover-cmd", {}, cmd),
-    h("div.tp-handover-actions", {}, AN.copyButton(cmd, "tp-btn"), cancel),
+    h("span.tp-handoff-hint", {}, AN.L("到任意主管的聊天里说：", "In a chat with any supervisor, say:")),
+    h("code.tp-handoff-cmd", {}, cmd),
+    h("div.tp-handoff-actions", {}, AN.copyButton(cmd, "tp-btn"), cancel),
   );
 }
 // The fold survives the list being drawn again.
-function handoverNote(note) {
+function handoffNote(note) {
   const box = h("details.tp-card-note", { open: state.expanded.has(note.id) },
-    h("summary", {}, AN.L("交接说明", "Handover notes")), h("span.tp-card-line.whole", {}, note.text));
+    h("summary", {}, AN.L("交接说明", "Handoff notes")), h("span.tp-card-line.whole", {}, note.text));
   box.ontoggle = () => (box.open ? state.expanded.add(note.id) : state.expanded.delete(note.id));
   return box;
 }
@@ -192,7 +192,7 @@ function renderDirectory(c, ctx) {
   el.jump.hidden = true;
   setAttr(el.drawer, "aria-label", AN.L("全部消息", "All messages"));
   const key = JSON.stringify([
-    document.documentElement.lang, c.group, c.handover, AN.chatName(c),
+    document.documentElement.lang, c.group, c.handoff, AN.chatName(c),
     Array.isArray(c.conversations) ? c.conversations.length : Boolean(c.conversations),
     ART.version(),
     c.messages.map((m) => [m.id, m.status, m.kind === "typing" ? m.text : (m.text || "").length, m.detail, m.doing, m.speaker?.identity, m.speaker?.effort]),

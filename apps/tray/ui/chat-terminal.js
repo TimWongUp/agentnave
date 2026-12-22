@@ -97,7 +97,7 @@ const ChatTerminal = (() => {
       title: row.title,
       title_id: null,
       project: row.project_label,
-      handover: null,
+      handoff: null,
       conversations: [],
       members: [],
       desks: [],

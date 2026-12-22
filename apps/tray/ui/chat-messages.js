@@ -169,7 +169,7 @@ function chip(t) {
 function verbOf(m, ctx) {
   const t = m.thread;
   const room = t?.kind === "room" ? ctx.rooms.get(t.id) : null;
-  if (m.kind === "handover") return ["", []];
+  if (m.kind === "handoff") return ["", []];
   if (m.kind === "typing") return ["", [], L("正在输入…", "Typing…"), ""];
   if (isUser(m)) return ["", []];
   if (m.kind === "instruction") return ["", targets(m, ctx), "", L("仅 TA 可见", "Private")];
@@ -261,7 +261,7 @@ function eventText(m, ctx) {
     )
     .join(L("、", ", "));
   const text =
-    m.kind === "handover"
+    m.kind === "handoff"
       ? m.text
       : m.kind === "instruction"
       ? `${L("主管", "Supervisor")} @${to}`
@@ -637,11 +637,11 @@ function renderMessageBody(rec, m, peer) {
   const open = state.expanded.has(id);
   const text = open ? cachedMessage(rec) ?? m.text : m.text;
   const summary = peer && m.kind !== "typing" && !open;
-  // Keep the handover detail and peer summary in the same existing fold control.
-  const brief = m.kind === "handover" && !!m.detail;
+  // Keep the handoff detail and peer summary in the same existing fold control.
+  const brief = m.kind === "handoff" && !!m.detail;
   rec.el.toggleAttribute("data-brief", brief);
   const note = brief && open ? m.detail : "";
-  const body = m.kind === "handover" ? [m.text, note].filter(Boolean).join("\n\n") : summary ? tpFirst(m.text) : text;
+  const body = m.kind === "handoff" ? [m.text, note].filter(Boolean).join("\n\n") : summary ? tpFirst(m.text) : text;
   if (rec.brief !== brief) {
     rec.brief = brief;
     rec.dirty = true;
@@ -654,8 +654,8 @@ function renderMessageBody(rec, m, peer) {
     rec.tail.hidden = !m.text;
     return;
   }
-  if (m.kind === "handover") {
-    setClass(rec.md, "md handover-text");
+  if (m.kind === "handoff") {
+    setClass(rec.md, "md handoff-text");
     setText(rec.md, body);
   } else if (summary) {
     setText(rec.md, body);

@@ -187,7 +187,7 @@ class WaitTask:
             conversations, arguments.ids, arguments.manager_session_id, scores=state.scores
         )
         if arguments.gather:
-            # Part of the batch ending is no handover yet: the line shows who still works.
+            # Part of the batch ending is no handoff yet: the line shows who still works.
             found.ready = gather_ready(
                 conversations, arguments.ids, arguments.manager_session_id, state.scores
             )

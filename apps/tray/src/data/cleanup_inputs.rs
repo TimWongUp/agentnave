@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use super::Reader;
 use crate::isolated::cleanup::Inputs;
 
-/// Workspaces the office still shows: those with a conversation or a handover row. `None`
+/// Workspaces the office still shows: those with a conversation or a handoff row. `None`
 /// when the history cannot be read, so that a failed read never counts as a deletion.
 fn existing_workspaces(connection: &Connection) -> Option<HashSet<String>> {
     let mut statement = connection
