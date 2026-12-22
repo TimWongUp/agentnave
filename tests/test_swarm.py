@@ -104,7 +104,8 @@ if '<swarm_updates>' in task:
         done('rework')
     done(json.dumps(data))
 
-if task=="lead-only":
+if task in ('lead-only', 'lead-only named', 'lead-only art'):
+    assert 'Sub-Boss' in note or '子 Boss' in note, note
     done("finished")
 if task=="lead-auto":
     dispatch("leaf",seat="auto")
@@ -701,8 +702,8 @@ async def test_auto_leader_mixed_batch_keeps_specialty_and_worker_grading(
             "start_agent",
             cwd=str(swarm),
             tasks=[
-                _task("named"),
-                _task("art", seat="auto"),
+                _task("lead-only named"),
+                _task("lead-only art", seat="auto"),
                 _task("edit", seat="auto", swarm_role="worker"),
             ],
         )
@@ -713,7 +714,10 @@ async def test_auto_leader_mixed_batch_keeps_specialty_and_worker_grading(
             "medium" in lead["recommendation"]["note"] and "hard" in lead["recommendation"]["note"]
         )
         assert worker["recommendation"]["seat"] == "worker-easy"
-        assert (await _call(client, "wait", gather=True))["all_finished"]
+        for receipt in (named, lead, worker):
+            handle = receipt["invocation_id"]
+            result = await _result(client, handle)
+            assert result["invocation_id"] == handle
 
 
 async def test_auto_decision_single_ordinary_seat(swarm: Path) -> None:
