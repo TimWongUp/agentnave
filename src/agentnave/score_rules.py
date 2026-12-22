@@ -7,12 +7,14 @@ unreadable answer never becomes keep or drop; it always forces review.
 
 from __future__ import annotations
 
+import io
+import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from agentnave.decision_model import (
     MAX_LEVELS,
@@ -158,6 +160,73 @@ class ItemEvaluation:
     score: float | None
     has_error: bool
     why: tuple[dict[str, Any], ...] = ()
+
+
+_MAX_VALIDATION_ERROR_PARTS = 5
+
+
+def _format_item_validation_error(exc: ValidationError) -> str:
+    """Summarize Pydantic item errors without echoing raw input values or unknown keys."""
+    parts: list[str] = []
+    seen: set[str] = set()
+    for err in exc.errors(include_input=False):
+        if err.get("type") == "extra_forbidden":
+            part = "extra fields are not permitted"
+        else:
+            loc = ".".join(str(part) for part in err.get("loc", ()))
+            msg = str(err.get("msg", "invalid item"))
+            part = f"{loc}: {msg}" if loc else msg
+        if part in seen:
+            continue
+        seen.add(part)
+        parts.append(part)
+        if len(parts) >= _MAX_VALIDATION_ERROR_PARTS:
+            break
+    return "; ".join(parts) or "invalid item"
+
+
+def parse_items_jsonl(raw: bytes, *, caller_path: str) -> list[ScoreItemInput]:
+    """Parse a strict UTF-8 JSONL manifest of ScoreItemInput objects without echoing content."""
+    parsed: list[ScoreItemInput] = []
+    seen_ids: set[str] = set()
+    # Stream LF-delimited bytes so blank-line floods never allocate a huge split list and
+    # JSON strings containing U+2028/U+2029 stay intact (0x0A never occurs inside UTF-8 multibytes).
+    for line_no, raw_line in enumerate(io.BytesIO(raw), 1):
+        try:
+            line = raw_line.decode("utf-8-sig" if line_no == 1 else "utf-8")
+        except UnicodeDecodeError:
+            raise ValueError(f"Items file {caller_path!r} must be valid UTF-8 JSONL") from None
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if len(parsed) >= MAX_SCORE_ITEMS:
+            raise ValueError(
+                f"Items file {caller_path!r} supports at most {MAX_SCORE_ITEMS} objects per task"
+            )
+        try:
+            record = json.loads(stripped)
+        except (ValueError, RecursionError):
+            raise ValueError(
+                f"Items file {caller_path!r} line {line_no} is not valid JSON"
+            ) from None
+        if not isinstance(record, dict):
+            raise ValueError(f"Items file {caller_path!r} line {line_no} must be a JSON object")
+        try:
+            item = ScoreItemInput.model_validate(record)
+        except ValidationError as exc:
+            detail = _format_item_validation_error(exc)
+            raise ValueError(f"Items file {caller_path!r} line {line_no}: {detail}") from None
+        item_id = item.id if item.id is not None else str(len(parsed) + 1)
+        if item_id in seen_ids:
+            raise ValueError(
+                f"Items file {caller_path!r} line {line_no} duplicates an earlier item id"
+            )
+        seen_ids.add(item_id)
+        parsed.append(item)
+
+    if not parsed:
+        raise ValueError(f"Items file {caller_path!r} must contain at least one object")
+    return parsed
 
 
 def normalize_items(items: Sequence[ScoreItemInput]) -> list[tuple[str, ScoreItemInput]]:
