@@ -127,6 +127,128 @@ fn document() -> Value {
 }
 
 #[test]
+fn disabling_the_last_clis_preserves_each_scene_until_reenabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut original = document();
+    original["modes"]["discussion"] = json!({
+        "codex": {"models": ["gpt-6-luna"], "default": "gpt-6-luna",
+                  "overrides": {"gpt-6-luna": {"notes": "讨论"}}},
+        "claude": {"models": []}
+    });
+    save(root, &original).unwrap();
+    let mut disabled = original.clone();
+    disabled["modes"] = json!({"task": {}, "discussion": {}});
+    save(root, &disabled).unwrap();
+    assert_eq!(read(root).unwrap().unwrap(), disabled);
+    let expected = json!({
+        "codex": {"task": original["modes"]["task"]["codex"],
+                  "discussion": original["modes"]["discussion"]["codex"]},
+        "claude": {"discussion": {"models": []}}
+    });
+    let file = root.join(DISABLED_FILE);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap(),
+        json!({"version": 1, "providers": expected})
+    );
+    assert_eq!(state(root, false)["disabled_members"], expected);
+    disabled["modes"]["task"] = original["modes"]["task"].clone();
+    save(root, &disabled).unwrap();
+    assert_eq!(
+        json!(read_disabled(root)),
+        json!({"claude": expected["claude"]})
+    );
+    confirm_host(root, "claude-desktop", false).unwrap();
+    let restored = read(root).unwrap().unwrap();
+    assert_eq!(restored["modes"]["task"], original["modes"]["task"]);
+    assert_eq!(
+        restored["modes"]["discussion"],
+        json!({"claude": {"models": []}})
+    );
+    assert_eq!(restored["clis"], original["clis"]);
+    assert!(!file.exists());
+}
+
+#[test]
+fn reconnect_restores_only_saved_scenes_and_repairs_removed_model_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut original = document();
+    original["clis"]["codex"]["allowed_models"] = json!(null);
+    original["clis"]["codex"]["models"]["extra"] = json!({});
+    original["modes"]["task"]["codex"] = json!({
+        "models": ["gpt-6-luna"], "default": "gpt-6.1-sol",
+        "overrides": {"extra": {"effort": "high"}}
+    });
+    save(root, &original).unwrap();
+    let mut disabled = original.clone();
+    disabled["modes"]["task"] = json!({});
+    save(root, &disabled).unwrap();
+    assert_eq!(
+        read_disabled(root)["codex"],
+        json!({"task": original["modes"]["task"]["codex"]})
+    );
+    disabled["clis"] = json!({});
+    save(root, &disabled).unwrap();
+    confirm_host(root, "codex@work", false).unwrap();
+    let restored = read(root).unwrap().unwrap();
+    assert_eq!(
+        restored["clis"]["codex"]["models"],
+        json!({"gpt-6-luna": {}, "gpt-6.1-sol": {}, "extra": {}})
+    );
+    original["modes"]["task"]["codex"]["models"] = json!(["gpt-6-luna", "gpt-6.1-sol"]);
+    assert_eq!(restored["modes"], original["modes"]);
+    assert!(!root.join(DISABLED_FILE).exists());
+}
+
+#[test]
+fn legacy_disabled_clis_have_no_inferred_scenes_until_connected() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut legacy = document();
+    legacy["modes"]["task"] = json!({});
+    save(root, &legacy).unwrap();
+    assert_eq!(read(root).unwrap().unwrap(), legacy);
+    assert_eq!(state(root, false)["disabled_members"], json!({}));
+    assert!(!root.join(DISABLED_FILE).exists());
+    confirm_host(root, "codex", false).unwrap();
+    let connected = read(root).unwrap().unwrap();
+    for mode in MODES {
+        assert_eq!(
+            connected["modes"][mode]["codex"],
+            json!({"models": [], "overrides": {}})
+        );
+    }
+}
+
+#[test]
+fn invalid_disabled_settings_never_block_members_and_retired_clis_are_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    save(root, &document()).unwrap();
+    let file = root.join(DISABLED_FILE);
+    for broken in [
+        "{",
+        r#"{"version":1,"providers":{"claude":{}}}"#,
+        r#"{"version":1,"providers":{"claude":{"task":{"models":[42]}}}}"#,
+    ] {
+        fs::write(&file, broken).unwrap();
+        assert_eq!(read(root).unwrap().unwrap(), document());
+        let result = state(root, false);
+        assert_eq!(result["document"], document());
+        assert!(result["error"].is_null());
+        assert_eq!(result["disabled_members"], json!({}));
+    }
+    let scenes = json!({"task": {"models": []}});
+    fs::write(
+        &file,
+        json!({"version": 1, "providers": {"devin": {}, "claude": scenes}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(json!(read_disabled(root)), json!({"claude": scenes}));
+}
+
+#[test]
 fn codex_source_accepts_only_known_installations() {
     for source in ["desktop", "standalone"] {
         let mut doc = document();

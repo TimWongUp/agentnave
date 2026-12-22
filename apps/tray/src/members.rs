@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 
 const MODES: [&str; 2] = ["task", "discussion"];
 const FILE: &str = "members.json";
+const DISABLED_FILE: &str = "members-disabled.json";
 const REVIEW_FILE: &str = "review.json";
 const PERMISSIONS_FILE: &str = "permissions.json";
 const ORCHESTRATION_FILE: &str = "orchestration.json";
@@ -209,9 +210,135 @@ pub fn read(root: &Path) -> Result<Option<Value>, String> {
     Ok(Some(document))
 }
 
+// The tray keeps only scene selections here. Shared model settings stay in members.json.
+fn restore_scenes(document: &mut Value, provider: &str, scenes: &Map<String, Value>) {
+    let pooled = document["clis"][provider].get("allowed_models").is_some();
+    for (mode, scene) in scenes {
+        let mut scene = scene.clone();
+        let default = scene.get("default").cloned();
+        if !pooled
+            && let Some(default) = &default
+            && let Some(models) = scene.get_mut("models").and_then(Value::as_array_mut)
+            && !models.is_empty()
+            && !models.contains(default)
+        {
+            models.push(default.clone());
+        }
+        let listed = scene["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        let overrides = scene["overrides"]
+            .as_object()
+            .into_iter()
+            .flat_map(Map::keys)
+            .map(String::as_str);
+        for model in listed.chain(scene["default"].as_str()).chain(overrides) {
+            if document["clis"][provider]["models"].get(model).is_none() {
+                document["clis"][provider]["models"][model] = json!({});
+            }
+        }
+        document["modes"][mode][provider] = scene;
+    }
+}
+
+fn validate_disabled(document: &Value) -> Result<(), String> {
+    only(
+        object(document, DISABLED_FILE)?,
+        &["version", "providers"],
+        DISABLED_FILE,
+    )?;
+    if document["version"].as_u64() != Some(1) {
+        return Err(format!("{DISABLED_FILE} 的 version 必须为 1"));
+    }
+    // Validate the same ModeCLI contract without depending on today's shared model catalog.
+    let mut scratch = empty();
+    for (provider, scenes) in object(&document["providers"], "providers")? {
+        let scenes = object(scenes, provider)?;
+        only(scenes, &MODES, provider)?;
+        if scenes.is_empty() {
+            return Err(format!("{provider} 至少需要一个场景"));
+        }
+        restore_scenes(&mut scratch, provider, scenes);
+    }
+    validate(&scratch)
+}
+
+fn read_disabled(root: &Path) -> Map<String, Value> {
+    let content = match fs::read(root.join(DISABLED_FILE)) {
+        Ok(content) => content,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Map::new(),
+        Err(error) => {
+            eprintln!("无法读取 {DISABLED_FILE}：{error}");
+            return Map::new();
+        }
+    };
+    let parse = || -> Result<Map<String, Value>, String> {
+        let mut document: Value =
+            serde_json::from_slice(&content).map_err(|error| error.to_string())?;
+        crate::retired_providers::disabled_members(&mut document);
+        validate_disabled(&document)?;
+        Ok(std::mem::take(
+            document["providers"].as_object_mut().unwrap(),
+        ))
+    };
+    parse().unwrap_or_else(|error| {
+        eprintln!("{DISABLED_FILE} 损坏：{error}");
+        Map::new()
+    })
+}
+
+fn save_disabled(root: &Path, providers: &Map<String, Value>) -> Result<(), String> {
+    if crate::PREVIEW {
+        return Ok(());
+    }
+    if providers.is_empty() {
+        return match fs::remove_file(root.join(DISABLED_FILE)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("无法删除 {DISABLED_FILE}：{error}")),
+        };
+    }
+    let document = json!({"version": 1, "providers": providers});
+    validate_disabled(&document)?;
+    write_atomic(root, DISABLED_FILE, &document)
+}
+
+fn enabled(document: &Value, provider: &str) -> bool {
+    MODES
+        .iter()
+        .any(|mode| document["modes"][mode].get(provider).is_some())
+}
+
 pub fn save(root: &Path, document: &Value) -> Result<(), String> {
     validate(document)?;
-    write_atomic(root, FILE, document)
+    let previous = read(root).ok().flatten();
+    write_atomic(root, FILE, document)?;
+    if crate::PREVIEW {
+        return Ok(());
+    }
+    let mut stashed = read_disabled(root);
+    let before = stashed.clone();
+    for provider in PROVIDERS {
+        if enabled(document, provider) {
+            stashed.remove(provider);
+        } else if let Some(previous) = &previous
+            && enabled(previous, provider)
+        {
+            let mut scenes = Map::new();
+            for mode in MODES {
+                if let Some(scene) = previous["modes"][mode].get(provider) {
+                    scenes.insert(mode.into(), scene.clone());
+                }
+            }
+            stashed.insert(provider.into(), Value::Object(scenes));
+        }
+    }
+    if stashed != before {
+        save_disabled(root, &stashed)?;
+    }
+    Ok(())
 }
 
 /// review.json: `{"version": 1, "seats": {role: {provider, model, effort?}}}`. Kept out of
@@ -881,11 +1008,20 @@ pub fn confirm_host(root: &Path, id: &str, used: bool) -> Result<(), String> {
     // Even a boss that is no employee (Hermes) writes the lists, so a later start-up does not
     // take this install for one that ran before.
     let mut changed = confirm_scenes(&mut document, &Value::Null);
-    for mode in MODES.iter().filter(|_| PROVIDERS.contains(&provider)) {
-        let selection = document["modes"][mode].as_object_mut().unwrap();
-        if !selection.contains_key(provider) {
-            selection.insert(provider.into(), json!({"models": [], "overrides": {}}));
+    if PROVIDERS.contains(&provider) {
+        if !enabled(&document, provider)
+            && let Some(scenes) = read_disabled(root).get(provider).and_then(Value::as_object)
+        {
+            restore_scenes(&mut document, provider, scenes);
             changed = true;
+        } else {
+            for mode in MODES {
+                let selection = document["modes"][mode].as_object_mut().unwrap();
+                if !selection.contains_key(provider) {
+                    selection.insert(provider.into(), json!({"models": [], "overrides": {}}));
+                    changed = true;
+                }
+            }
         }
     }
     if changed {
@@ -952,6 +1088,7 @@ pub fn state(root: &Path, refresh: bool) -> Value {
     };
     json!({
         "document": document,
+        "disabled_members": Value::Object(read_disabled(root)),
         "error": error,
         "review": review,
         "review_error": review_error,

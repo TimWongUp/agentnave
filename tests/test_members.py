@@ -16,6 +16,7 @@ from agentnave.bots import BotRoomsFile, BotsFile
 from agentnave.host import Host
 from agentnave.host_choice import default_host_cli_mode
 from agentnave.library import LibraryFile, LibraryKeysFile, LibraryProposal
+from agentnave.member_policy import cli_confirmed
 from agentnave.members import (
     MemberFile,
     MemberFileError,
@@ -1086,6 +1087,56 @@ def test_unavailable_seat_offers_a_replacement_the_boss_can_use(
         "task", "pi", {"model": "unlisted"}, frozenset(), seat=frozenset({"model"})
     )
     assert options["model"] == "unlisted"
+
+
+@pytest.mark.parametrize("with_snapshot", [False, True], ids=["legacy", "disabled-snapshot"])
+def test_disabled_cli_stays_out_of_both_scenes_and_orchestration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_snapshot: bool
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(AdapterHooks, "is_installed", _installed_cli)
+    scene = {"models": ["shared"], "default": "shared"}
+    (tmp_path / "members.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {"codex": {"models": {"shared": {}}}, "pi": {"models": {"shared": {}}}},
+                "modes": {"task": {"pi": scene}, "discussion": {"pi": scene}},
+            }
+        )
+    )
+    if with_snapshot:
+        (tmp_path / "members-disabled.json").write_text(
+            json.dumps({"version": 1, "providers": {"codex": {"task": scene, "discussion": scene}}})
+        )
+
+    doc = read_members()
+    assert doc is not None and "codex" in doc.clis
+    assert not cli_confirmed(doc, "codex")
+    assert cli_confirmed(doc, "pi")
+    for mode in ("task", "discussion"):
+        assert doc.apply(mode, "pi", {}, frozenset())[0]["model"] == "shared"
+        with pytest.raises(ValueError, match=f"not allowed in {mode}"):
+            doc.apply(mode, "codex", {"model": "shared"}, frozenset())
+        with pytest.raises(ValueError, match="disabled in the App"):
+            doc.apply(mode, "codex", {"model": "shared"}, frozenset(), scenario=False)
+
+    host = Host("claude")
+    ordinary = list_members(frozenset(), host)
+    assert {member.provider for member in ordinary.members} == {"pi"}
+    write_group_seats(
+        tmp_path / "orchestration.json",
+        {
+            "version": 1,
+            "preset": "split",
+            "worker": {"easy": {"provider": "codex", "model": "shared"}},
+        },
+    )
+    orchestrated = list_members(frozenset(), host)
+    assert {member.provider for member in orchestrated.members} == {"pi"}
+    seat = orchestrated.orchestration.worker["easy"]
+    assert seat.available is False and seat.reason == "CLI is disabled in the App"
+    assert seat.replacement is not None and seat.replacement.provider == "pi"
 
 
 def test_missing_clis_mark_members_and_seats_without_replacing_native_seats(

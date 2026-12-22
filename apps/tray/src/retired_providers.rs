@@ -86,6 +86,12 @@ pub fn members(document: &mut Value) {
     }
 }
 
+pub fn disabled_members(document: &mut Value) {
+    if let Some(providers) = document.get_mut("providers") {
+        drop_keys(providers);
+    }
+}
+
 pub fn permissions(document: &mut Value) {
     if let Some(clis) = document.get_mut("clis") {
         drop_keys(clis);
