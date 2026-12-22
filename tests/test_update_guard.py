@@ -239,6 +239,8 @@ def test_relay_probe_activity_publishes_verified_state(tmp_path: Path) -> None:
     r = object.__new__(relay.Relay)
     r.host = "codex"
     r.host_app = "codex"
+    r.follow = None
+    r.update_failed = False
     r.host_tools_hash = "abc"
     r.runtime_version = "1.19.0"
     r.runtime_tools_hash = "abc"

@@ -508,6 +508,11 @@ fn live_state(
 }
 
 fn stale(receipt: &Value, install: &Install) -> bool {
+    // A relay that follows the active version switches by itself once idle; only one that could
+    // not needs the user (ADR-0164).
+    if receipt["follows_active"] == true && receipt["update_failed"] != true {
+        return false;
+    }
     install
         .version
         .as_deref()
