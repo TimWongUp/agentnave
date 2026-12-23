@@ -135,6 +135,22 @@ fn another_build_of_the_same_version_is_updated_and_its_former_name_cleared() {
     keys(r#"{"version":1,"keys":{}}"#);
     hosts.ensure_skill(&h, true).unwrap();
     assert!(!score.exists());
+
+    // One the user edited stays either way, its manifest still in place.
+    skill::install(&score, app, "pi", home, earlier).unwrap();
+    save(&score.join("SKILL.md"), "mine");
+    for document in [
+        r#"{"version":1,"keys":{}}"#,
+        r#"{"version":1,"keys":{"gemini":"g"}}"#,
+    ] {
+        keys(document);
+        assert!(!hosts.ensure_skill(&h, true).unwrap());
+        assert_eq!(
+            fs::read_to_string(score.join("SKILL.md")).unwrap(),
+            "mine",
+            "{document}"
+        );
+    }
 }
 
 #[test]
