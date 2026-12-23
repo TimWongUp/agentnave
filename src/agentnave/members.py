@@ -626,7 +626,16 @@ def cli_default_effort(provider: str, model: str | None) -> str | None:
     """The level the CLI's own settings run a model at, or its default model when none is
     named, as the App last detected it (ADR-0042)."""
     entry = _cli_defaults(provider)
-    effort = _field(entry, "effort") if model is None else _field(_field(entry, "efforts"), model)
+    if model is None:
+        effort = _field(entry, "effort")
+    else:
+        # Match the same spellings as the App's saved model settings (e.g. codex/X and X).
+        levels = _field(entry, "efforts")
+        if not isinstance(levels, dict):
+            return None
+        by_model = cast(dict[str, object], levels)
+        key = saved_as(provider, model, by_model)
+        effort = by_model[key] if key is not None else None
     return effort if isinstance(effort, str) and effort else None
 
 

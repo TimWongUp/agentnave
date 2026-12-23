@@ -22,7 +22,28 @@ from agentnave.adapters.grok import GrokAdapter
 from agentnave.adapters.pi import PiAdapter
 from agentnave.members import validate_provider_options
 from agentnave.models import InvocationRequest, InvocationStatus, ProviderOption
+from agentnave.native_sessions import assistant_model
 from agentnave.processes import provider_environment
+
+
+def test_claude_init_is_only_a_live_main_session_model() -> None:
+    init: dict[str, object] = {
+        "type": "system",
+        "subtype": "init",
+        "session_id": "session",
+        "model": "claude-live",
+    }
+    adapter = ClaudeAdapter()
+    assert adapter.event_model(init) == "claude-live"
+    assert assistant_model(init) is None  # Transcript lookups use responses only.
+    assert CodeBuddyAdapter().event_model(init) is None
+    assert adapter.event_model({**init, "parent_tool_use_id": "child"}) is None
+    assert adapter.event_model({**init, "isSidechain": True}) is None
+    assert adapter.event_model({**init, "session_id": " "}) is None
+    assert adapter.event_model({**init, "subtype": "status"}) is None
+    for model in ("unknown", "<synthetic>", "", "\nsecret", None, 42):
+        assert adapter.event_model({**init, "model": model}) is None
+        assert CodexAdapter().event_model({"type": "thread.started", "model": model}) is None
 
 
 def test_native_models_do_not_attribute_child_or_usage_models_to_main_assistant() -> None:

@@ -1945,6 +1945,20 @@ def test_recent_tools_count_each_call_once_and_keep_five(tmp_path: Path) -> None
     assert list(record.recent_tools) == ["Read", "Read", "Bash"]
 
 
+def test_claude_session_init_yields_to_main_response_models(tmp_path: Path) -> None:
+    record = _InvocationRecord(InvocationRequest("claude", "work", tmp_path))
+    adapter = ClaudeAdapter()
+    init = {"type": "system", "subtype": "init", "session_id": "s", "model": "initial"}
+    record.observe_event(json.dumps(init).encode(), adapter)
+    assert record.reported_model == "initial"
+    start = {"type": "message_start", "message": {"model": "streaming"}}
+    record.observe_event(json.dumps({"type": "stream_event", "event": start}).encode(), adapter)
+    assert record.reported_model == "streaming"
+    record.observe_event(b'{"type":"assistant","message":{"model":"final"}}', adapter)
+    record.observe_event(json.dumps({**init, "parent_tool_use_id": "child"}).encode(), adapter)
+    assert record.reported_model == "final"
+
+
 def test_stream_blocker_without_model_records_cli_cooldown(tmp_path: Path) -> None:
     record = _InvocationRecord(InvocationRequest("claude", "work", tmp_path), health_root=tmp_path)
     adapter = ClaudeAdapter()

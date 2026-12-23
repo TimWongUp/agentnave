@@ -264,7 +264,7 @@ class ClaudeAdapter(AdapterHooks):
         return parse_steer_ack_event(event)
 
     def event_model(self, event: dict[str, object]) -> str | None:
-        return assistant_model(event)
+        return assistant_model(event, include_init=self.name == "claude")
 
     def is_progress(self, event: dict[str, object], activity: ProviderActivity | None) -> bool:
         # Heartbeats and rate-limit notices arrive whether or not the model is working.
