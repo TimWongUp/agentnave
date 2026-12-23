@@ -76,7 +76,19 @@ async def test_t3_auto_leader_uses_highest_available_and_respects_named_seat(
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     (tmp_path / "seats.json").write_text('{"version":1,"picker":"decision"}')
     doc = _t3_doc()
-    doc.seats.append(doc.seats[0].model_copy(update={"id": "w-medium", "difficulty": "medium"}))
+    doc.seats.append(
+        doc.seats[0].model_copy(
+            update={
+                "id": "w-medium",
+                "difficulty": "medium",
+                "candidates": [
+                    doc.seats[0]
+                    .candidates[0]
+                    .model_copy(update={"instance": "i-m", "model": "m-m"})
+                ],
+            }
+        )
+    )
     task = T3RecommendTask(task="lead", access="write", swarm_role="sub_boss")
     monkeypatch.setattr(
         decision_engine,
@@ -84,12 +96,12 @@ async def test_t3_auto_leader_uses_highest_available_and_respects_named_seat(
         Mock(side_effect=AssertionError("unexpected decision")),
     )
 
-    def probe(instance: str, model: str) -> InstanceAvailability:
+    def probe_no_hard(instance: str, model: str) -> InstanceAvailability:
         if instance == "i-2":
             return InstanceAvailability(available=False, reason="quota exhausted", by="quota")
         return InstanceAvailability(available=True)
 
-    payload = await recommend_t3_seats([task], doc, probe_instance=probe)
+    payload = await recommend_t3_seats([task], doc, probe_instance=probe_no_hard)
     [result] = payload.get("results", [])
     assert result.get("seat") == "worker-medium"
     assert "medium" in result.get("note", "") and "hard" in result.get("note", "")
@@ -100,13 +112,49 @@ async def test_t3_auto_leader_uses_highest_available_and_respects_named_seat(
     ]
     assert pick["picked"] == "worker-medium" and pick["decider"] is None
     assert {seat["id"] for seat in pick["seats"]} == {"worker-easy", "worker-medium", "worker-hard"}
+
+    # Medium unavailable -> falls back to hard without calling the decision model.
+    def probe_no_medium(instance: str, model: str) -> InstanceAvailability:
+        if instance == "i-m":
+            return InstanceAvailability(available=False, reason="quota exhausted", by="quota")
+        return InstanceAvailability(available=True)
+
+    payload = await recommend_t3_seats([task], doc, probe_instance=probe_no_medium)
+    [only_hard] = payload.get("results", [])
+    assert only_hard.get("seat") == "worker-hard"
+    assert "medium" in only_hard.get("note", "") and "hard" in only_hard.get("note", "")
+
+    # Both medium and hard unavailable -> easy is excluded for auto sub_boss.
+    def probe_only_easy(instance: str, model: str) -> InstanceAvailability:
+        if instance in ("i-m", "i-2"):
+            return InstanceAvailability(available=False, reason="quota exhausted", by="quota")
+        return InstanceAvailability(available=True)
+
+    payload = await recommend_t3_seats([task], doc, probe_instance=probe_only_easy)
+    [blocked] = payload.get("results", [])
+    assert blocked.get("status") == "unavailable" and "easy" in blocked.get("reason", "")
+
+    # Both medium and hard available -> decision model grades complexity; named easy still allowed.
+    class ComplexityDecider:
+        def evaluate(self, request: DecisionRequest) -> Answers:
+            assert set(request.questions) == {"difficulty1", "difficulty2"}
+            return {"difficulty1": ScoreAnswer(0), "difficulty2": ScoreAnswer(2)}
+
+    monkeypatch.setattr(
+        decision_engine, "client_for_config", Mock(return_value=ComplexityDecider())
+    )
     payload = await recommend_t3_seats(
-        [task, task.model_copy(update={"seat": "worker-easy"})],
+        [
+            task.model_copy(update={"task": "small lead"}),
+            task.model_copy(update={"task": "hard lead"}),
+            task.model_copy(update={"seat": "worker-easy"}),
+        ],
         doc,
         probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
     )
-    auto, named = payload.get("results", [])
-    assert auto.get("seat") == "worker-hard"
+    small_auto, hard_auto, named = payload.get("results", [])
+    assert small_auto.get("seat") == "worker-medium" and "note" not in small_auto
+    assert hard_auto.get("seat") == "worker-hard" and "note" not in hard_auto
     assert named.get("seat") == "worker-easy" and "note" not in named
 
 
@@ -117,7 +165,11 @@ async def test_t3_mixed_leader_direction_only_and_worker_grading(
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     (tmp_path / "seats.json").write_text('{"version":1,"picker":"decision"}')
     doc = _t3_doc()
-    doc.seats.append(doc.seats[0].model_copy(update={"id": "art", "kind": "custom", "role": "art"}))
+    doc.seats.append(
+        doc.seats[0].model_copy(
+            update={"id": "art", "kind": "custom", "role": "art", "difficulty": "medium"}
+        )
+    )
 
     class Decider:
         def evaluate(self, request: DecisionRequest) -> Answers:
@@ -143,7 +195,8 @@ async def test_t3_mixed_leader_direction_only_and_worker_grading(
     lead, worker, art = payload.get("results", [])
     assert lead.get("seat") == "worker-hard"
     assert worker.get("seat") == "worker-easy"
-    assert art.get("seat") == "art" and "easy" in art.get("note", "")
+    assert art.get("seat") == "art" and "medium" in art.get("note", "")
+    assert "hard" in art.get("note", "")
     assert T3_STAGED_NOTE in art.get("note", "")
 
 

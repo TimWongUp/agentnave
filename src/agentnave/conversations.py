@@ -1038,6 +1038,7 @@ class Conversations(ConversationStore):
                 bot_memory_layout=bot_memory_layout,
                 bot_project=bot_project,
                 explicit_model=explicit_model,
+                reported_model=self._resumed_reported_model(record, request, manager_session),
             )
             if lineage is not None:
                 for name, value in lineage.fields().items():
@@ -1131,6 +1132,43 @@ class Conversations(ConversationStore):
             prompt = f"{label}: {package / 'INDEX.md'}\n\n{prompt}"
         return replace(request, context_data=prompt)
 
+    def _resumed_reported_model(
+        self,
+        record: Record,
+        request: InvocationRequest,
+        manager_session: str | None,
+    ) -> str | None:
+        """Carry forward the native model last reported by this session unless a new model was requested."""
+        if request.session_id is None:
+            return None
+        requested = str(request.provider_options.get("model", "")).strip()
+        records_by_id: dict[str, Record] = {
+            item.state.id: item
+            for item in self.session_records(request.session_id)
+            if item.state.kind == "task" and item.state.manager_session == manager_session
+        }
+        if record.state.kind == "task" and record.state.manager_session == manager_session:
+            records_by_id[record.state.id] = record
+        prior = sorted(
+            (
+                (item.state, index, task)
+                for item in records_by_id.values()
+                for index, task in enumerate(item.state.tasks)
+                if task.provider == request.provider and task.session_id == request.session_id
+            ),
+            key=lambda entry: (entry[2].time, entry[0].created, entry[0].id, entry[1]),
+            reverse=True,
+        )
+        for _, _, task in prior:
+            prior_model = task.model.strip()
+            if requested and prior_model != requested:
+                return None
+            if task.reported_model:
+                return task.reported_model
+            if prior_model != requested:
+                return None
+        return None
+
     def _new_task_record(
         self,
         request: InvocationRequest,
@@ -1150,6 +1188,7 @@ class Conversations(ConversationStore):
         bot_memory_layout: Literal[3] | None = None,
         bot_project: BotProjectRecord | None = None,
         explicit_model: bool = False,
+        reported_model: str | None = None,
     ) -> TaskRecord:
         return TaskRecord(
             id=uuid4().hex,
@@ -1161,6 +1200,7 @@ class Conversations(ConversationStore):
             explicit_model=explicit_model,
             account=request.account,
             account_label=accounts.label_of(request.account),
+            reported_model=reported_model,
             cwd=str(request.cwd),
             prompt=prompt,
             manager_host=self.host.name,

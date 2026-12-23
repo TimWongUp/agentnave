@@ -412,6 +412,7 @@ class _Selection:
     seats: tuple[_Considered, ...] = ()
     probabilities: Mapping[str, float] | None = None
     decider: tuple[str, str] | None = None
+    direction_difficulties: frozenset[CustomSeatDifficulty] | None = None
 
 
 @dataclass(frozen=True)
@@ -991,6 +992,14 @@ async def _run_decision_batch(
             )
             continue
         seat_def, filtered = picked_opt.seat, picked_opt.filtered
+        chosen_dir = seat_recommendation.direction(seat_def).key
+        direction_difficulties: frozenset[CustomSeatDifficulty] = frozenset(
+            opt.seat.difficulty
+            for opt in usable.values()
+            if isinstance(opt, _T3OptionEntry)
+            and seat_recommendation.direction(opt.seat).key == chosen_dir
+            and opt.seat.difficulty is not None
+        )
         chosen_list.append(
             (
                 index,
@@ -1005,6 +1014,7 @@ async def _run_decision_batch(
                     specialist_picks=_specialist_pick_rows(usable, None, answer.probabilities),
                     probabilities=answer.probabilities,
                     decider=decider,
+                    direction_difficulties=direction_difficulties,
                 ),
             )
         )
@@ -1127,7 +1137,11 @@ def _build_item_payload(
     if (
         item.swarm_role == "sub_boss"
         and item.seat is None
-        and (note := seat_recommendation.sub_boss_note(resolved.difficulty))
+        and (
+            note := seat_recommendation.sub_boss_note(
+                resolved.difficulty, resolved.direction_difficulties
+            )
+        )
     ):
         notes.append(note)
     if resolved.filtered.excluded:
@@ -1260,6 +1274,25 @@ async def recommend_t3_seats(
                 {name: seat for name, (seat, _) in usable_t3.items()}
             )
             usable_t3 = {name: pair for name, pair in usable_t3.items() if name in eligible}
+            if not usable_t3:
+                resets = [
+                    filtered.earliest_reset
+                    for name, _, _, filtered in considered[index]
+                    if not filtered.usable
+                    and filtered.earliest_reset is not None
+                    and (seat_def := seats_by_name.get(name)) is not None
+                    and seat_def.difficulty != "easy"
+                ]
+                reason = (
+                    "No usable medium or hard T3 seat can be dispatched for sub_boss "
+                    "(easy seats are excluded from automatic sub_boss selection)."
+                )
+                resolved[index] = _Unavailable(
+                    reason=f"{reason} {T3_STAGED_NOTE}" if staged else reason,
+                    earliest_reset=min(resets) if resets else None,
+                    seats=considered[index],
+                )
+                continue
         joint: dict[str, _JointOption] = {
             seat_name: _T3OptionEntry(seat_def, filtered)
             for seat_name, (seat_def, filtered) in usable_t3.items()
@@ -1290,6 +1323,11 @@ async def recommend_t3_seats(
                 note=single_note,
                 staged=staged,
                 seats=considered[index],
+                direction_difficulties=(
+                    frozenset({seat_def.difficulty})
+                    if seat_def.difficulty is not None
+                    else frozenset()
+                ),
             )
         else:
             pending.append((index, item, joint))
