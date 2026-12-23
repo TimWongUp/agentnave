@@ -204,7 +204,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
                 .contains("开会默认")
         );
     }
-    let partial_seats = "\n- 开会默认 4 席（App 已配部分席位），成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agentnave-meeting`／`agentnave-manager`）。";
+    let partial_seats = "\n- 开会默认 4 席（App 已配部分席位），成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agn-meeting`／`agn-manager`）。";
     let doc_partial = json!({
         "preset": "meetings",
         "custom": "用户自写规则",
@@ -239,7 +239,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
             .unwrap()
             .contains("开会默认")
     );
-    let all_seats = "\n- 开会默认按 App 配好的 2 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agentnave-meeting`／`agentnave-manager`）。";
+    let all_seats = "\n- 开会默认按 App 配好的 2 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agn-meeting`／`agn-manager`）。";
     let doc_all = json!({
         "meeting": {
             "count": 2,
@@ -253,7 +253,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
         let generated = text_of(&doc_all, mode).unwrap();
         assert!(generated.contains(all_seats) && !generated.contains("App 已配部分席位"));
     }
-    let no_seats = "\n- 开会默认 5 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agentnave-meeting`／`agentnave-manager`）。";
+    let no_seats = "\n- 开会默认 5 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agn-meeting`／`agn-manager`）。";
     for doc_none in [
         json!({"meeting": {"count": 5}}),
         json!({"meeting": {"count": 5, "seats": [null, null]}}),
@@ -572,7 +572,7 @@ fn generated_review_requires_independence_and_only_migrates_exact_legacy_lines()
     ] {
         let review = text
             .lines()
-            .find(|line| line.contains("agentnave-review"))
+            .find(|line| line.contains("agn-review"))
             .unwrap();
         assert!(review.contains("独立评审，不交给实现者"));
         assert!(review.contains("不得自行放行"));
@@ -990,7 +990,7 @@ fn split_and_decision_share_body_and_switches_with_distinct_dispatch_tails() {
     assert!(text_of(&meeting, "split").unwrap().contains(&format!(
         "{}{}{}",
         section("meetings_when_asked"),
-        "\n- 开会默认 4 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agentnave-meeting`／`agentnave-manager`）。",
+        "\n- 开会默认 4 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agn-meeting`／`agn-manager`）。",
         section("dispatch_decision"),
     )));
     // The meetings mode has no picker sentence, whoever picks.
@@ -2354,24 +2354,30 @@ fn copied_pre_fleet_generated_lines_still_switch_picker_and_keep_one_t3_suffix()
 }
 
 #[test]
-fn copied_shared_entry_follows_the_renamed_handoff_skill() {
-    let current = catalog::section("shared")
-        .lines()
-        .find(|line| line.starts_with("- 派活前"))
-        .unwrap();
-    assert!(current.contains("`agentnave-handoff`"));
-    let own = "- 我自己写的：交接用 `agentnave-handover`。";
-    // A Codex rules file carries its lookup clause inside the same line.
-    for codex_reader in [false, true] {
-        let old = apply_reader_clauses(
-            current.replace("agentnave-handoff", "agentnave-handover"),
-            codex_reader,
-        );
-        assert_eq!(
-            roles::migrate_legacy(&format!("{own}\n{old}\n")),
-            format!("{own}\n{current}\n")
-        );
+fn copied_generated_lines_follow_the_renamed_skills() {
+    let own = "- 我自己写的：交接用 `agentnave-handover`，编排用 `agentnave-manager`。";
+    let document = json!({"meeting": {"count": 4}});
+    let preset =
+        catalog::preset_text(&document, "split").unwrap() + &catalog::t3_suffix("split").unwrap();
+    let mut names = 0;
+    for current in preset.lines().filter(|line| line.contains("`agn-")) {
+        names += 1;
+        for handoff in ["agentnave-handoff", "agentnave-handover"] {
+            // A Codex rules file carries its lookup clause inside the entry line.
+            for codex_reader in [false, true] {
+                let old = current
+                    .replace("`agn-handoff`", &format!("`{handoff}`"))
+                    .replace("`agn-", "`agentnave-");
+                let old = apply_reader_clauses(old, codex_reader);
+                assert_eq!(
+                    roles::migrate_legacy(&format!("{own}\n{old}\n")),
+                    format!("{own}\n{current}\n")
+                );
+            }
+        }
     }
+    // The entry, who-does-it, brief, review, meeting and named-model lines.
+    assert_eq!(names, 6);
 }
 
 #[test]

@@ -679,16 +679,8 @@ fn inventory_groups_skill_versions_by_folder_contents() {
     fs::write(home.join(".grok/skills/notes/.DS_Store"), "x").unwrap();
     write_skill(&home.join(".agents/skills/solo"), "solo", "Shared");
     // AgentNave's own and hidden folders are never listed.
-    write_skill(
-        &home.join(".claude/skills/agentnave-manager"),
-        "agentnave-manager",
-        "x",
-    );
-    fs::write(
-        home.join(".claude/skills/agentnave-manager/.agentnave-app"),
-        "",
-    )
-    .unwrap();
+    write_skill(&home.join(".claude/skills/agn-manager"), "agn-manager", "x");
+    fs::write(home.join(".claude/skills/agn-manager/.agentnave-app"), "").unwrap();
     write_skill(&home.join(".codex/skills/.system/inner"), "inner", "x");
 
     let list = inventory::build(&home, &default_places(&home, &data), &[]);

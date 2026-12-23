@@ -32,6 +32,26 @@ pub(super) fn section(name: &str) -> &'static str {
     str_at(&catalog()["sections"], name)
 }
 
+/// Whether `line` is one whole line of the catalog's texts, a meeting count filled in.
+pub(super) fn is_generated_line(line: &str) -> bool {
+    fn any_text(node: &Value, matches: &dyn Fn(&str) -> bool) -> bool {
+        match node {
+            Value::String(text) => text.lines().any(matches),
+            Value::Array(items) => items.iter().any(|item| any_text(item, matches)),
+            Value::Object(fields) => fields.values().any(|item| any_text(item, matches)),
+            _ => false,
+        }
+    }
+    any_text(catalog(), &|known| {
+        known == line
+            || known.split_once("{count}").is_some_and(|(before, after)| {
+                line.strip_prefix(before)
+                    .and_then(|rest| rest.strip_suffix(after))
+                    .is_some_and(|count| count.parse::<u8>().is_ok())
+            })
+    })
+}
+
 fn flag(document: &Value, path: &str, default: bool) -> bool {
     path.split('.')
         .try_fold(document, |current, key| current.get(key))

@@ -1,6 +1,6 @@
 ---
-name: agentnave-manager
-description: AgentNave 开会、多写并行、流水线/择优/反证、T3 混合编排、专业员工、舰队模式（旧称蜂群、蜂群模式；boss、主助手指主管，子 Boss 指组长）、派发/等待报错或 not_started 时使用。普通私聊按全局规则、工具描述与回执执行。仅咨询或提模型名不触发。
+name: agn-manager
+description: AgentNave 开会、多写并行、流水线/择优/反证、T3 混合编排、专业员工、蜂群模式（旧称舰队模式；boss、主助手指主管，子 Boss 指组长）、派发/等待报错或 not_started 时使用。普通私聊按全局规则、工具描述与回执执行。仅咨询或提模型名不触发。
 ---
 
 # AgentNave 编排路由
@@ -14,7 +14,7 @@ description: AgentNave 开会、多写并行、流水线/择优/反证、T3 混�
 <!-- /shared:boundaries -->
 
 - 用户开的对话是主管（boss、主助手）。主管派出的组长（子 Boss）负责整块任务，用户进组长线程说话也仍是组长。跨机由目标机主管接手。
-- 用户启用舰队模式（蜂群、蜂群模式）或收到 `swarm_role="sub_boss"` 时，先读[舰队分工](references/collab.md)。员工、专业员工和评审者一律不再派人。
+- 用户启用蜂群模式（蜂群、舰队模式）或收到 `swarm_role="sub_boss"` 时，先读[蜂群分工](references/collab.md)。员工、专业员工和评审者一律不再派人。
 - 用户点名优先；未点名不传 `model`/`effort`、不追加权限参数；不可用或冷却时报告原错误，不静默替换或顶替生图；`reason="native_seat"` 按回执交宿主自带子代理。
 
 ## 按需读取，同一上下文只读一次
@@ -35,9 +35,9 @@ description: AgentNave 开会、多写并行、流水线/择优/反证、T3 混�
 
 ## 独立 Skill（不可替代）
 
-- 要求独立评审时加载 `agentnave-review`。缺失时标明「独立评审未完成」并上报，不用普通工位、会议 `review=true` 或自查替代。
-- **转交、撤回、认领与接手**：加载 `agentnave-handoff`。未加载时不主动调 `handoff` 或探测待接手工作区。
-- **批量筛选、评分、排序与挑前 N 项**：加载 `agentnave-score`。
+- 要求独立评审时加载 `agn-review`。缺失时标明「独立评审未完成」并上报，不用普通工位、会议 `review=true` 或自查替代。
+- **转交、撤回、认领与接手**：加载 `agn-handoff`。未加载时不主动调 `handoff` 或探测待接手工作区。
+- **批量筛选、评分、排序与挑前 N 项**：加载 `agn-score`。
 
 ## 执行
 

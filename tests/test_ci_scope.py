@@ -42,7 +42,7 @@ def test_rename_is_delete_plus_add_and_copy_adds() -> None:
         ([("M", "apps/tray/src/main.rs")], (CONTRACT, "", "all")),
         # Skills: sync and contract tests on Linux, plus Rust on macOS by hand.
         (
-            [("M", "skills/agentnave-manager/SKILL.md")],
+            [("M", "skills/agn-manager/SKILL.md")],
             (f"{CONTRACT} tests/test_skill_sync.py", "", "macos"),
         ),
         # Backend: the whole suite on Linux; platform code lists its tests for a local run.
@@ -127,7 +127,7 @@ def test_pull_request_scope(changes: list[tuple[str, str]], expected: tuple[str,
         ("M scripts/ci_scope.py", ""),
         ("M scripts/verify_install.py", ""),
         ("M tests/fixtures/example.json", ""),
-        ("D skills/agentnave-manager/SKILL.md", ""),
+        ("D skills/agn-manager/SKILL.md", ""),
         ("D apps/tray/src/data.rs", ""),
         ("A newfile.txt", ""),
     ],

@@ -1,5 +1,5 @@
 ---
-name: agentnave-setup
+name: agn-setup
 description: 无头 Linux 宿主（没有托盘 App，bot 作主管，经 MCP stdio 和 shell 接入）安装、配置与排障修复指引：新装完成后初始化、升级后迁移与重连检查、实例重建或迁移后修复、修改配置（启用或暂停 CLI、默认模型、思考档位、模型范围（指定或全部）、编排方式、分工工位、判断模型、评审分工、Skill 切档）时必须加载。已有配置时先用大白话展示当前设置并只改要改的部分。普通派活、开会和代码评审不触发。
 ---
 
@@ -151,7 +151,7 @@ done
 
 1. **协作方式**（`orchestration.json` 的 `preset`），用日常语言向用户解释：
    - **关闭自动分工**（`off`）：每次派活前都先问你用哪个助手。
-   - **只开会讨论**（`meetings`）：只让你选的几个助手一起出主意、讨论，不私下派活（安装互斥的 `agentnave-meeting` Skill，且须按包内 `orchestration_rules.json` 把对应规则写进 bot 指令入口，见 §3.2）。
+   - **只开会讨论**（`meetings`）：只让你选的几个助手一起出主意、讨论，不私下派活（安装互斥的 `agn-meeting` Skill，且须按包内 `orchestration_rules.json` 把对应规则写进 bot 指令入口，见 §3.2）。
    - **分工协作**（推荐常用，`split`）：在你确认的任务里，按下面分好的工位直接派合适的助手干活；不过同时改同一批代码、或主动开会仍会先问你。
    - **自定义规则**（`custom`）：自己写一套协作规则正文。
    - *给 bot 的说明*：旧配置里可能还能见到 `parallel` 或 `decision` 这两个旧名字，服务端只作向后兼容读取、行为等同「分工协作」（`split`）。**不要**把它们当成独立选项推荐给用户；在现有配置里看到时，用大白话告诉用户“这是旧写法，效果跟分工协作一样”。
@@ -166,11 +166,11 @@ done
 4. **执行类任务派谁做**（会改文件：写代码、修 bug、改文档、处理数据，对应 `worker-easy` / `worker-medium` / `worker-hard`）：
    - 同样独立于调研类来问，按简单 / 中等 / 困难确认（中等可选）：简单 = 小修改、补文档；中等 = 常规功能开发与修 bug；困难 = 复杂重构、棘手改动。
    - 面向 bot 的约束：工位选项只能从已启用且已实测到具体模型 ID 的 CLI 里选（工位必须填具体模型 ID，不能填“默认模型”，结构见 §3.2）。只接入一个 CLI 时不给多 CLI 方案。用户有需要时再问专项/生图助手（`custom` / `image`）、备选顺位（`fallbacks`）或同档随机挑（`random_candidates`）。
-5. **规则块开关（可选）**：仅在用户要求判断模型选位、并行写入由主管决定、主动开会、主管只统筹不动手（`lead_only`）、主干自己写（`boss_core`）或开会默认席位时，按包内 `orchestration_rules.json` 的 `order.<档位>` 拼出规则放进 bot 指令入口（§3.2）；默认分工协作档不写规则块，bot 按 `agentnave-manager` 的 `references/headless.md` 执行。
+5. **规则块开关（可选）**：仅在用户要求判断模型选位、并行写入由主管决定、主动开会、主管只统筹不动手（`lead_only`）、主干自己写（`boss_core`）或开会默认席位时，按包内 `orchestration_rules.json` 的 `order.<档位>` 拼出规则放进 bot 指令入口（§3.2）；默认分工协作档不写规则块，bot 按 `agn-manager` 的 `references/headless.md` 执行。
 
 升级场景若发现旧 `orchestration.json` 里仍含工位字段或存在旧 `decision-seats.json`，按 §3.2 提示用户确认迁移到 `seats.json` 与 `decision-model.json`。
 
-### 代码审校与三个审校分工（`agentnave-review` / `review-slots.json`）
+### 代码审校与三个审校分工（`agn-review` / `review-slots.json`）
 
 先用一张独立卡片问**要不要开启写完代码后的自动审校**（用大白话说明：开启后每次改完代码会按改动大小派只读审校员查问题，能少漏 bug，但会多花一点额度）。
 
@@ -227,28 +227,33 @@ echo "备份目录: $B"
 export PATH="$HOME/.local/bin:$PATH"
 SRC="$("$(uv tool dir)/agentnave/bin/python" -c 'import agentnave, pathlib; print(pathlib.Path(agentnave.__file__).resolve().parent / "skills")')"
 DEST="<bot 的全局 skill 目录>"       # 例如 Grok Bot 为 "$HOME/agent-data/workflows"
-MAIN=agentnave-manager                # 选「只开会」档时改为 agentnave-meeting
-EXTRA=""                              # 确认启用评审时改为 agentnave-review
+MAIN=agn-manager                # 选「只开会」档时改为 agn-meeting
+EXTRA=""                              # 确认启用评审时改为 agn-review
 mkdir -p "$DEST"
 BAK="$(mktemp -d "$HOME/agentnave-skill-backup-$(date +%Y%m%d)-XXXXXX")"   # 每次一个新目录
-FLEET=""
-[ "$MAIN" = agentnave-manager ] && FLEET=agentnave-fleet
-for s in "$MAIN" $FLEET agentnave-setup $EXTRA; do
-  # 先确认新版存在再动旧版：较早的版本没有随附 agentnave-setup
+SWARM=""
+[ "$MAIN" = agn-manager ] && SWARM=agn-swarm
+for s in "$MAIN" $SWARM agn-setup $EXTRA; do
+  # 先确认新版存在再动旧版：较早的版本没有随附 agn-setup
   [ -f "$SRC/$s/SKILL.md" ] || { echo "跳过 $s：这个版本没有随附"; continue; }
   [ -d "$DEST/$s" ] && mv "$DEST/$s" "$BAK/"
   cp -a "$SRC/$s" "$DEST/$s"
 done
-# agentnave-manager 与 agentnave-meeting 互斥：新的装好后，备份并移走另一份
-OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-manager
+# Skill 原名 agentnave-*：换上新名后，备份并移走旧名那份
+for s in manager meeting fleet setup review; do
+  now="$MAIN"; case $s in setup|review) now="agn-$s" ;; esac
+  [ -d "$DEST/$now" ] && [ -d "$DEST/agentnave-$s" ] && mv "$DEST/agentnave-$s" "$BAK/"
+done
+# agn-manager 与 agn-meeting 互斥：新的装好后，备份并移走另一份
+OTHER=agn-meeting; [ "$MAIN" = agn-meeting ] && OTHER=agn-manager
 [ -d "$DEST/$MAIN" ] && [ -d "$DEST/$OTHER" ] && mv "$DEST/$OTHER" "$BAK/"
-if [ "$MAIN" = agentnave-meeting ] && [ -d "$DEST/$MAIN" ] && [ -d "$DEST/agentnave-fleet" ]; then
-  mv "$DEST/agentnave-fleet" "$BAK/"
+if [ "$MAIN" = agn-meeting ] && [ -d "$DEST/$MAIN" ] && [ -d "$DEST/agn-swarm" ]; then
+  mv "$DEST/agn-swarm" "$BAK/"
 fi
 echo "旧版 Skill 备份: $BAK"
 ```
 
-`agentnave-handoff` 供桌面 App 交接工作区用，无头 Linux 上通常不需要安装。
+`agn-handoff` 供桌面 App 交接工作区用，无头 Linux 上通常不需要安装。
 
 ## 写后校验与总结
 
@@ -294,7 +299,7 @@ PY
    - 开启分工后 `list_members` 不再单列“平时派活”的白名单，启用与暂停以写回的 `members.json` 的 `modes` 为准，直接读文件核对；
    - `orchestration` 符合预期（`split`/`custom` 时 `enabled: true` 且 `picker` 与各工位在列；`off`/`meetings` 时 `enabled: false`）；
    - 启用评审时，`review` 三个槽位（`review-main`、`review-quick`、`review-verify`）状态与配置一致；
-2. **Skill 校验**：确认 `ls "$DEST"/agentnave-*/SKILL.md` 列出本次应装的 Skill（`agentnave-fleet` 随 `agentnave-manager` 安装），且 `agentnave-manager` 与 `agentnave-meeting` 没有同时存在。
+2. **Skill 校验**：确认 `ls "$DEST"/agn-*/SKILL.md` 列出本次应装的 Skill（`agn-swarm` 随 `agn-manager` 安装），`agn-manager` 与 `agn-meeting` 没有同时存在，也没有留下已换新名的 `agentnave-*` 旧目录。
 3. **可选最小派发自检**：新装、迁移修复后，或在用户同意消耗少量配额时，在同一连接内做一次最小 `start_agent` + `wait`（见 §5.2；关闭自动分工或只开会时不能传 `seat`，改传 `provider="<已启用的 CLI>"`；注意 `Supervisor model unknown` 警告属正常，不要因此重复调用）。修改普通设置项时，若用户未授权额外配额消耗，完成 `list_members` 校验即可。
 4. **最终总结**（用大白话发给用户）：
    - 启用了哪些工具（哪些保持暂停），各自的模型范围、默认模型和默认思考深度

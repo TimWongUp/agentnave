@@ -7,29 +7,29 @@ fn switches_main_skill_and_removes_both_on_disconnect() {
     executable_file(&hosts.context.search[0].join("pi"), "#!/bin/sh\nexit 99\n");
     hosts.action("connect", &json!({"id":"pi"})).unwrap();
     let manager = h.skill.as_ref().unwrap();
-    let meeting = h.optional("agentnave-meeting").unwrap();
-    let fleet = h.optional(skill::FLEET.0).unwrap();
-    let fleet_state = || skill::state(&fleet, &hosts.context.home, skill::FLEET.1);
-    assert_eq!(fleet_state()["state"], "app");
+    let meeting = h.optional("agn-meeting").unwrap();
+    let swarm = h.optional(skill::SWARM.0).unwrap();
+    let swarm_state = || skill::state(&swarm, &hosts.context.home, skill::SWARM.1);
+    assert_eq!(swarm_state()["state"], "app");
     // Upgrading an existing manager adds the shortcut without reconnecting.
     skill::remove(
-        &fleet,
+        &swarm,
         &hosts.context.app,
         "pi",
         &hosts.context.home,
-        skill::FLEET.1,
+        skill::SWARM.1,
     )
     .unwrap();
     assert!(hosts.ensure_skill(&h, false).unwrap());
-    assert_eq!(fleet_state()["state"], "app");
-    save(&fleet.join(".agentnave-app"), "0.1.0");
-    let manifest = fleet.join(".agentnave-app-manifest.json");
+    assert_eq!(swarm_state()["state"], "app");
+    save(&swarm.join(".agentnave-app"), "0.1.0");
+    let manifest = swarm.join(".agentnave-app-manifest.json");
     let mut value: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     value["version"] = json!("0.1.0");
     save(&manifest, &value.to_string());
-    assert_eq!(fleet_state()["state"], "app");
+    assert_eq!(swarm_state()["state"], "app");
     assert!(hosts.ensure_skill(&h, false).unwrap());
-    assert_eq!(fleet_state()["version"], VERSION);
+    assert_eq!(swarm_state()["version"], VERSION);
     assert_eq!(
         skill::state(manager, &hosts.context.home, skill::MANAGER)["state"],
         "app"
@@ -49,7 +49,7 @@ fn switches_main_skill_and_removes_both_on_disconnect() {
         "missing"
     );
     assert_eq!(hosts.state(&h)["skill"]["state"], "app");
-    assert!(!fleet.exists());
+    assert!(!swarm.exists());
     // A damaged orchestration file switches nothing: the meeting Skill stays.
     let file = hosts.context.data.join("orchestration.json");
     let saved = std::fs::read(&file).unwrap();
@@ -75,7 +75,7 @@ fn switches_main_skill_and_removes_both_on_disconnect() {
     .unwrap();
     hosts.ensure_skill(&h, true).unwrap();
     assert!(!manager.exists() && !meeting.exists());
-    assert!(!fleet.exists());
+    assert!(!swarm.exists());
     std::fs::write(&file, saved).unwrap();
     hosts.ensure_skill(&h, true).unwrap();
     crate::members::save_orchestration(
@@ -100,14 +100,14 @@ fn switches_main_skill_and_removes_both_on_disconnect() {
         skill::MEETING,
     )
     .unwrap();
-    assert_eq!(fleet_state()["state"], "app");
+    assert_eq!(swarm_state()["state"], "app");
     hosts.action("remove", &json!({"id":"pi"})).unwrap();
-    assert!(!fleet.exists());
+    assert!(!swarm.exists());
     assert!(!manager.exists() && !meeting.exists());
 }
 
 #[test]
-fn disconnected_row_cannot_switch_a_shared_meeting_directory_to_manager_and_fleet() {
+fn disconnected_row_cannot_switch_a_shared_meeting_directory_to_manager_and_swarm() {
     let (temp, mut hosts) = fixture();
     let shared = temp.path().canonicalize().unwrap().join("buddy");
     for key in ["CODEBUDDY_CONFIG_DIR", "WORKBUDDY_CONFIG_DIR"] {
@@ -130,12 +130,12 @@ fn disconnected_row_cannot_switch_a_shared_meeting_directory_to_manager_and_flee
     .unwrap();
     hosts.action("connect", &json!({"id":"codebuddy"})).unwrap();
     assert!(!hosts.has_managed_entry(&other).unwrap());
-    let fleet = other.optional(skill::FLEET.0).unwrap();
-    let own = fleet.join("SKILL.md");
+    let swarm = other.optional(skill::SWARM.0).unwrap();
+    let own = swarm.join("SKILL.md");
     save(&own, "user-owned");
     hosts.ensure_skill(&other, false).unwrap();
     assert_eq!(fs::read_to_string(own).unwrap(), "user-owned");
-    assert!(other.optional("agentnave-meeting").unwrap().is_dir());
+    assert!(other.optional("agn-meeting").unwrap().is_dir());
     assert!(!other.skill.unwrap().exists());
 }
 
@@ -168,9 +168,9 @@ fn shared_directory_prefers_manager_for_a_connected_non_meeting_row() {
         )["state"],
         "app"
     );
-    assert!(!h.optional("agentnave-meeting").unwrap().exists());
-    let fleet = h.optional(skill::FLEET.0).unwrap();
-    assert!(fleet.join("SKILL.md").is_file());
+    assert!(!h.optional("agn-meeting").unwrap().exists());
+    let swarm = h.optional(skill::SWARM.0).unwrap();
+    assert!(swarm.join("SKILL.md").is_file());
     hosts.action("remove", &json!({"id":"codebuddy"})).unwrap();
-    assert!(fleet.join("SKILL.md").is_file());
+    assert!(swarm.join("SKILL.md").is_file());
 }

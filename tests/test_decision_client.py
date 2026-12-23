@@ -1127,7 +1127,7 @@ def test_resumable_upload_sends_documented_headers_and_chunks(
     assert headers["x-goog-upload-header-content-type"] == "video/mp4"
     assert headers["content-type"] == "application/json"
     assert headers["x-goog-api-key"] == FILES_KEY
-    assert json.loads(body) == {"file": {"display_name": "agentnave-score"}}
+    assert json.loads(body) == {"file": {"display_name": "agn-score"}}
     assert [
         (h["x-goog-upload-command"], h["x-goog-upload-offset"]) for _m, _p, h, _b in chunks
     ] == [

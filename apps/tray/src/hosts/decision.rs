@@ -69,7 +69,7 @@ pub(super) fn state(root: &Path, preview: bool) -> Response {
         "key_previews": key_previews, "providers": decision_model::providers()}))
 }
 
-/// Each connected host's agentnave-score follows a saved decision model or key at once.
+/// Each connected host's agn-score follows a saved decision model or key at once.
 fn sync_score_skills(host_state: &Mutex<Option<Hosts>>) -> Vec<Value> {
     let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
     guard
@@ -141,7 +141,7 @@ fn save(root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Value) -> Resp
     {
         return Response::error(500, &error);
     }
-    // A saved table syncs every Skill with the rules below; a model alone syncs agentnave-score.
+    // A saved table syncs every Skill with the rules below; a model alone syncs agn-score.
     let Some(table) = table else {
         let failures = if model.is_some() {
             sync_score_skills(host_state)

@@ -28,6 +28,7 @@ mod retention;
 mod retired;
 mod roots;
 mod skill;
+pub(crate) use skill::RENAMED as RENAMED_SKILLS;
 mod snapshot;
 mod split;
 #[cfg(test)]

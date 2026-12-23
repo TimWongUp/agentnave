@@ -1,5 +1,5 @@
 ---
-name: agentnave-dream
+name: agn-dream
 description: AgentNave 服务内部的通用记忆做梦提示词素材。只由 AgentNave 服务在做梦时嵌入只读提示词使用；外部 Agent 不要照此直接改记忆文件。
 ---
 

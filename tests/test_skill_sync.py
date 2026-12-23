@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_meeting_skill_matches_the_manager_parts_it_shares() -> None:
-    # agentnave-meeting is built from agentnave-manager; editing one without the other drifts.
+    # agn-meeting is built from agn-manager; editing one without the other drifts.
     result = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "sync_skills.py"), "--check"],
         capture_output=True,
@@ -30,7 +30,7 @@ def test_a_lost_shared_marker_fails_the_check(
     assert spec and spec.loader
     sync = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sync)
-    target = tmp_path / "agentnave-meeting"
+    target = tmp_path / "agn-meeting"
     shutil.copytree(sync.TARGET, target)
     skill = target / "SKILL.md"
     text = skill.read_text(encoding="utf-8")

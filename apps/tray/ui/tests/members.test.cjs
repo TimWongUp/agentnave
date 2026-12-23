@@ -3100,7 +3100,7 @@ test("decision key supports Enter-to-save and exposes hasKeyDraft/discardKeyDraf
   await decision((d) => d.load());
   const leadRow = app.run('$("orchestration-split").children[0]');
   assert.equal(leadRow.children[0].children[0], "主管参与多少");
-  assert.match(leadRow.children[0].children[1].attrs["aria-label"], /用舰队模式时，主管一律只编排，「亲自写主干」对它不起作用/);
+  assert.match(leadRow.children[0].children[1].attrs["aria-label"], /用蜂群模式时，主管一律只编排，「亲自写主干」对它不起作用/);
   assert.match(leadRow.children[0].children[1].attrs["aria-label"], /只拆分、写简报和验收/);
 
   assert.equal(decision((d) => d.hasKeyDraft()), false);

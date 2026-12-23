@@ -1,6 +1,6 @@
 # Installation
 
-The standard installation pairs the MCP runtime with the `agentnave-manager` Skill from the
+The standard installation pairs the MCP runtime with the `agn-manager` Skill from the
 same release. Check existing installations first, then complete only the missing or explicitly
 requested updates in the five steps below. Provider CLIs are installed
 and authenticated separately.
@@ -15,7 +15,7 @@ model options, waiting, cancellation, and session continuation. Neither installs
 sets the calling Agent's planning, review, or retry workflow. Hosts without Skill support can
 use MCP alone, but must supply their own calling guidance.
 
-**Paired release:** `v1.22.1` contains the runtime source, `agentnave-manager` Skill and all nine
+**Paired release:** `v1.22.1` contains the runtime source, `agn-manager` Skill and all nine
 CLI reference files. Install both components from this tag.
 
 ## Local macOS builds
@@ -460,11 +460,11 @@ has been live-tested.
 ## 4. Install the matching Skill
 
 Use the host's Skill installer or existing deployment manager to install
-`skills/agentnave-manager/` from the **same `AGENTNAVE_RELEASE` tag** as the runtime. Install the user-invoked `agentnave-fleet` shortcut alongside it when bundled. Update and remove them together.
+`skills/agn-manager/` from the **same `AGENTNAVE_RELEASE` tag** as the runtime. Install the user-invoked `agn-swarm` shortcut alongside it when bundled. Update and remove them together.
 Install the whole directory, including `SKILL.md` and every file in `references/`.
 The Skill content is shared across hosts; the destination and discovery scope belong to the host.
-When the user picks the meetings-only orchestration preset, install `skills/agentnave-meeting/`
-instead of `skills/agentnave-manager/` (never both); see `skills/agentnave-manager/references/headless.md`.
+When the user picks the meetings-only orchestration preset, install `skills/agn-meeting/`
+instead of `skills/agn-manager/` (never both); see `skills/agn-manager/references/headless.md`.
 
 The checked macOS user-level discovery locations are listed below as examples; use the host's
 installed-version settings and your deployment manager as authority, especially with custom
@@ -484,7 +484,7 @@ configuration directories.
 | DeepSeek Harness | `${DSH_HOME:-~/.dsh}/skills` |
 
 First inspect the host's effective Skill discovery locations and any existing deployment-manager
-entry. Check the selected `agentnave-manager` or `agentnave-meeting` in both user and project
+entry. Check the selected `agn-manager` or `agn-meeting` in both user and project
 scopes, its source/release, and all of
 `references/`; an existing name or `SKILL.md` alone is not sufficient.
 
@@ -497,19 +497,19 @@ scopes, its source/release, and all of
   copy that shadows it. Changes to a shared source also affect every host linked to that source.
 
 If installing manually, set `AGENTNAVE_SKILLS_DIR` to the absolute Skill directory supported by
-that host and desired scope. The installed `agentnave` wheel already bundles `skills/agentnave-manager`,
-`skills/agentnave-meeting`, `skills/agentnave-handoff`, `skills/agentnave-review` and `skills/agentnave-setup`.
-Releases with Fleet mode support also bundle `skills/agentnave-fleet`. You can locate the bundled source directly from the runtime's
+that host and desired scope. The installed `agentnave` wheel already bundles `skills/agn-manager`,
+`skills/agn-meeting`, `skills/agn-handoff`, `skills/agn-review` and `skills/agn-setup`.
+Releases with Swarm mode support also bundle `skills/agn-swarm`. You can locate the bundled source directly from the runtime's
 Python environment (or fall back to a shallow checkout of the selected release tag):
 
 ```bash
 : "${AGENTNAVE_RELEASE:?Set the same tag used for the runtime}"
 : "${AGENTNAVE_SKILLS_DIR:?Set the absolute Skill directory for the host}"
-# Set to agentnave-meeting for the Meetings only preset.
-AGENTNAVE_MAIN_SKILL="${AGENTNAVE_MAIN_SKILL:-agentnave-manager}"
+# Set to agn-meeting for the Meetings only preset.
+AGENTNAVE_MAIN_SKILL="${AGENTNAVE_MAIN_SKILL:-agn-manager}"
 case "$AGENTNAVE_MAIN_SKILL" in
-  agentnave-manager|agentnave-meeting) ;;
-  *) echo "Choose agentnave-manager or agentnave-meeting" >&2; exit 1 ;;
+  agn-manager|agn-meeting) ;;
+  *) echo "Choose agn-manager or agn-meeting" >&2; exit 1 ;;
 esac
 AGENTNAVE_BUNDLED="$("$(uv tool dir)/agentnave/bin/python" -c \
   'import agentnave, pathlib; print(pathlib.Path(agentnave.__file__).resolve().parent)' 2>/dev/null || true)"
@@ -534,25 +534,30 @@ Differing content is reported for the update procedure instead of being overwrit
     *) echo "Use an absolute Skill directory" >&2; exit 1 ;;
   esac
   case "$AGENTNAVE_MAIN_SKILL" in
-    agentnave-manager) other=agentnave-meeting ;;
-    agentnave-meeting) other=agentnave-manager ;;
+    agn-manager) other=agn-meeting ;;
+    agn-meeting) other=agn-manager ;;
     *) echo "Choose a main Skill first" >&2; exit 1 ;;
   esac
   if test -e "$AGENTNAVE_SKILLS_DIR/$other" || test -L "$AGENTNAVE_SKILLS_DIR/$other"; then
     echo "Inspect and move the other main Skill out of discovery first: $other" >&2; exit 1
   fi
-  fleet=agentnave-fleet
-  if test "$AGENTNAVE_MAIN_SKILL" = agentnave-meeting; then
-    if test -e "$AGENTNAVE_SKILLS_DIR/$fleet" || test -L "$AGENTNAVE_SKILLS_DIR/$fleet"; then
-      echo "Back up and move $fleet out of discovery with agentnave-manager first" >&2; exit 1
+  for old in manager meeting fleet handoff handover; do
+    if test -e "$AGENTNAVE_SKILLS_DIR/agentnave-$old" || test -L "$AGENTNAVE_SKILLS_DIR/agentnave-$old"; then
+      echo "Back up and move agentnave-$old out of discovery first: these Skills are now named agn-*" >&2; exit 1
     fi
-    fleet=
-  elif ! test -f "$AGENTNAVE_SOURCE/skills/$fleet/SKILL.md"; then
-    fleet=  # Older releases do not include the shortcut.
+  done
+  swarm=agn-swarm
+  if test "$AGENTNAVE_MAIN_SKILL" = agn-meeting; then
+    if test -e "$AGENTNAVE_SKILLS_DIR/$swarm" || test -L "$AGENTNAVE_SKILLS_DIR/$swarm"; then
+      echo "Back up and move $swarm out of discovery with agn-manager first" >&2; exit 1
+    fi
+    swarm=
+  elif ! test -f "$AGENTNAVE_SOURCE/skills/$swarm/SKILL.md"; then
+    swarm=  # Older releases do not include the shortcut.
   fi
-  for skill in "$AGENTNAVE_MAIN_SKILL" $fleet agentnave-handoff; do
+  for skill in "$AGENTNAVE_MAIN_SKILL" $swarm agn-handoff; do
     test -f "$AGENTNAVE_SOURCE/skills/$skill/SKILL.md"
-    test "$skill" = agentnave-fleet || test -d "$AGENTNAVE_SOURCE/skills/$skill/references"
+    test "$skill" = agn-swarm || test -d "$AGENTNAVE_SOURCE/skills/$skill/references"
     if test -e "$AGENTNAVE_SKILLS_DIR/$skill" ||
        test -L "$AGENTNAVE_SKILLS_DIR/$skill"; then
       if test -d "$AGENTNAVE_SKILLS_DIR/$skill" &&
@@ -579,7 +584,7 @@ manager owns the Skill, register the source and scope there instead of creating 
 
 Use a local checkout containing this Skill as `AGENTNAVE_SOURCE`, then run the copy block above,
 or register that directory with the existing deployment manager. A managed symlink may point at
-`skills/agentnave-manager/` in the development checkout, but must not point at a temporary directory.
+`skills/agn-manager/` in the development checkout, but must not point at a temporary directory.
 The target must remain present when switching branches. Record this as a development Skill,
 not as part of a release. Keep the installed runtime's stable launcher registration.
 
@@ -595,9 +600,9 @@ After registration or upgrade:
 2. Restart the server/session and confirm `start_agent`, `wait`, `answer_prompt`, `cancel`, `list`,
    `list_members`, `clear_provider_cooldown`, `run_round`, `decide_answers`, `handoff` and
    `read_conversation` are visible (11 total).
-   Confirm the host discovers the selected `agentnave-manager` or `agentnave-meeting` and
-   `agentnave-handoff` in the intended scope and can read the selected Skill's nine CLI reference
-   files. With `agentnave-manager`, also verify `agentnave-fleet` when bundled.
+   Confirm the host discovers the selected `agn-manager` or `agn-meeting` and
+   `agn-handoff` in the intended scope and can read the selected Skill's nine CLI reference
+   files. With `agn-manager`, also verify `agn-swarm` when bundled.
    Check for older or mutually exclusive user/project copies that could shadow it. For hosts without Skill support, record the installation as MCP-only.
 3. Call `list_members(provider=...)` only for the selected CLI to confirm its permitted status and supported
    options. This read does not launch a CLI.
@@ -607,7 +612,7 @@ After registration or upgrade:
    status: a provider can finish its conversation successfully after a tool was denied.
 
 For Antigravity project work, use the absolute project directory as `cwd` and follow the
-[directory handoff guidance](../skills/agentnave-manager/references/antigravity.md): require the
+[directory handoff guidance](../skills/agn-manager/references/antigravity.md): require the
 terminal's explicit `Cwd`, verify it with `pwd`, and stop project operations on a mismatch.
 ACP selects the workspace via `cwd`; the legacy `provider_options.project` option is retired.
 For CodeBuddy, `--print` cannot display permission prompts and its own `auto` mode still denies
@@ -697,9 +702,9 @@ uv tool install --force --python 3.12 \
 
 Then update the Skill from that same tag through its installer or deployment manager. For a manual
 copy, stage the new Skill outside the discovered directory, preserve user-authored additions, and
-replace the selected main Skill (`agentnave-manager` or `agentnave-meeting`) and `agentnave-handoff`, including their `references/` directories.
-The handoff Skill was called `agentnave-handover` before the `handover` tool became `handoff`: back up that directory and move it out of discovery, then reconnect MCP. The App does the first part itself.
-Update `agentnave-fleet` alongside `agentnave-manager` when bundled. Back up and move the shortcut out of discovery when switching to meetings only or rolling back to a release without it.
+replace the selected main Skill (`agn-manager` or `agn-meeting`) and `agn-handoff`, including their `references/` directories.
+Releases up to v1.22.1 named these Skills `agentnave-*` (`agn-swarm` was `agentnave-fleet`, `agn-handoff` was `agentnave-handover`): back up those directories and move them out of discovery, then reconnect MCP. The App does the first part itself.
+Update `agn-swarm` alongside `agn-manager` when bundled. Back up and move the shortcut out of discovery when switching to meetings only or rolling back to a release without it.
 Replace each tree in full to avoid leaving stale references behind. A managed symlink is updated through its source
 registration, without deleting the source directory, then repeat step 5. Agents read the updated
 Skill from disk on use, so a Skill update needs no restart. The launcher relays switch to a
@@ -841,7 +846,7 @@ cannot uninstall AgentNave.
 
    For other hosts, use their documented removal interface. Project-level entries must be
    removed separately in the corresponding project.
-2. Remove `agentnave-manager` with `agentnave-fleet` (if present) or `agentnave-meeting`, `agentnave-handoff` and other installed
+2. Remove `agn-manager` with `agn-swarm` (if present) or `agn-meeting`, `agn-handoff` and other installed
    companion Skills through their deployment manager. When removing directories or symlinks
    manually, preserve user-authored additions. Remove only the marked `AGENTNAVE` rules blocks
    and agy's `agentnave-interactive` key in `~/.gemini/config/hooks.json`; keep unrelated entries.

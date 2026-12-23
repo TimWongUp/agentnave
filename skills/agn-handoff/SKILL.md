@@ -1,5 +1,5 @@
 ---
-name: agentnave-handoff
+name: agn-handoff
 description: 转交或接手主管会话：用户要求转交、取消/撤回转交，或接手待交工作区/本机老会话时使用（额度耗尽或离线也适用）。T3 同一会话换模型后说“接手”不用。
 ---
 

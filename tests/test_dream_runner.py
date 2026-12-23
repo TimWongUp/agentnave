@@ -252,7 +252,7 @@ def _traces(trace_file: Path) -> list[dict[str, Any]]:
 
 def test_dream_skill_is_packaged_and_readable() -> None:
     skill = load_dream_skill()
-    assert "agentnave-dream" in skill
+    assert "agn-dream" in skill
     assert "通用记忆" in skill
     assert "path=" not in skill
 
@@ -260,7 +260,7 @@ def test_dream_skill_is_packaged_and_readable() -> None:
         (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
     )
     force_include = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
-    assert force_include.get("skills/agentnave-dream") == "agentnave/skills/agentnave-dream"
+    assert force_include.get("skills/agn-dream") == "agentnave/skills/agn-dream"
 
 
 @pytest.mark.asyncio

@@ -353,7 +353,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
         name = req.seat
         assert name
         if is_image_seat(name):
-            raise ValueError("Tasks in Fleet mode cannot use image seats")
+            raise ValueError("Tasks in Swarm mode cannot use image seats")
         configured = configured or role_seat(name, spec.host, required=True)
         assert configured
         for queued in (False, True):

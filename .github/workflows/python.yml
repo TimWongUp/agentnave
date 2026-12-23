@@ -36,21 +36,21 @@ jobs:
           import subprocess
           import tarfile
 
-          skill = "skills/agentnave-manager"
+          skill = "skills/agn-manager"
           required = ["pyproject.toml", "src/agentnave/__init__.py", f"{skill}/SKILL.md",
                       "src/agentnave/mcp_server.py", "src/agentnave/conversations.py",
                       f"{skill}/references/studio.md"]
           required += [f"{skill}/references/{name}.md" for name in
                        ("claude", "codebuddy", "codex", "grok", "antigravity", "pi", "deepseek", "zcode")]
-          review = {f"skills/agentnave-review/{name}" for name in
+          review = {f"skills/agn-review/{name}" for name in
                     ("SKILL.md", "references/lenses.md", "references/brief.md", "references/t3.md")}
           review |= set(subprocess.check_output(
-              ["git", "ls-files", "skills/agentnave-review"], text=True).split())
+              ["git", "ls-files", "skills/agn-review"], text=True).split())
           required += sorted(review)
-          required += ["skills/agentnave-fleet/SKILL.md",
-                       "skills/agentnave-handoff/SKILL.md",
-                       "skills/agentnave-handoff/references/sessions.md",
-                       "skills/agentnave-dream/SKILL.md"]
+          required += ["skills/agn-swarm/SKILL.md",
+                       "skills/agn-handoff/SKILL.md",
+                       "skills/agn-handoff/references/sessions.md",
+                       "skills/agn-dream/SKILL.md"]
           archive = subprocess.check_output(["git", "archive", "--format=tar", "HEAD", "--", *required])
           with tarfile.open(fileobj=io.BytesIO(archive)) as source:
               for name in required:
@@ -209,10 +209,10 @@ jobs:
           import subprocess
           import tarfile
 
-          files = subprocess.check_output(["git", "ls-files", "skills/agentnave-review"], text=True).split()
-          assert {"skills/agentnave-review/SKILL.md", "skills/agentnave-review/references/lenses.md",
-                  "skills/agentnave-review/references/brief.md",
-                  "skills/agentnave-review/references/t3.md"} <= set(files), files
+          files = subprocess.check_output(["git", "ls-files", "skills/agn-review"], text=True).split()
+          assert {"skills/agn-review/SKILL.md", "skills/agn-review/references/lenses.md",
+                  "skills/agn-review/references/brief.md",
+                  "skills/agn-review/references/t3.md"} <= set(files), files
           (sdist,) = glob.glob("dist/agentnave-*.tar.gz")
           with tarfile.open(sdist) as archive:
               names = {name.split("/", 1)[1] for name in archive.getnames() if "/" in name}

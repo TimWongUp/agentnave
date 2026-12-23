@@ -22,12 +22,12 @@ fn main() {
         .join("../../skills");
     let mut source = String::new();
     for (constant, name) in [
-        ("FILES", "agentnave-manager"),
-        ("FLEET_FILES", "agentnave-fleet"),
-        ("MEETING_FILES", "agentnave-meeting"),
-        ("HANDOFF_FILES", "agentnave-handoff"),
-        ("REVIEW_FILES", "agentnave-review"),
-        ("SCORE_FILES", "agentnave-score"),
+        ("FILES", "agn-manager"),
+        ("SWARM_FILES", "agn-swarm"),
+        ("MEETING_FILES", "agn-meeting"),
+        ("HANDOFF_FILES", "agn-handoff"),
+        ("REVIEW_FILES", "agn-review"),
+        ("SCORE_FILES", "agn-score"),
     ] {
         let root = skills.join(name);
         println!("cargo:rerun-if-changed={}", root.display());
@@ -161,16 +161,16 @@ fn write_embedded_wheel(skills: &std::path::Path, version: &str) {
         entries.push((format!("agentnave/{rel}"), bytes));
     }
     for skill in [
-        "agentnave-manager",
-        "agentnave-fleet",
-        "agentnave-meeting",
-        "agentnave-handoff",
-        "agentnave-review",
-        "agentnave-score",
+        "agn-manager",
+        "agn-swarm",
+        "agn-meeting",
+        "agn-handoff",
+        "agn-review",
+        "agn-score",
         // Read only by the service (`dream_run`), never installed into a host.
-        "agentnave-dream",
+        "agn-dream",
         // Headless Linux setup guide shipped in the runtime wheel, never installed into a host.
-        "agentnave-setup",
+        "agn-setup",
     ] {
         let root = skills.join(skill);
         println!("cargo:rerun-if-changed={}", root.display());

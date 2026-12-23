@@ -398,8 +398,8 @@
     const choices = [["lead_only", AN.L("只编排", "Only orchestrate")], ["auto", AN.L("自动", "Auto")], ["boss_core", AN.L("亲自写主干", "Write the core")]];
     return el("div", { className: "s-row" },
       el("span", { className: "s-label" }, label, settingTip(AN.L(
-        "只编排：主管只拆分、写简报和验收，活都交给员工，更慢，也更费员工额度。自动：手里已有上下文的小块工作自己做，其余派出。亲自写主干：核心设计和主干代码自己写，只派出调查、独立改动和杂活，更稳，也更费主管的额度。用舰队模式时，主管一律只编排，「亲自写主干」对它不起作用。",
-        "Only orchestrate: the supervisor splits work, writes briefs and checks results, and workers do all of it; slower, and uses more of their quota. Auto: it does small pieces it already holds the context for and hands out the rest. Write the core: it writes the core design and main code itself and hands out only investigation, independent changes and chores; steadier, and uses more of its own quota. In Fleet mode the supervisor always only orchestrates, and “Write the core” has no effect."))),
+        "只编排：主管只拆分、写简报和验收，活都交给员工，更慢，也更费员工额度。自动：手里已有上下文的小块工作自己做，其余派出。亲自写主干：核心设计和主干代码自己写，只派出调查、独立改动和杂活，更稳，也更费主管的额度。用蜂群模式时，主管一律只编排，「亲自写主干」对它不起作用。",
+        "Only orchestrate: the supervisor splits work, writes briefs and checks results, and workers do all of it; slower, and uses more of their quota. Auto: it does small pieces it already holds the context for and hands out the rest. Write the core: it writes the core design and main code itself and hands out only investigation, independent changes and chores; steadier, and uses more of its own quota. In Swarm mode the supervisor always only orchestrates, and “Write the core” has no effect."))),
       el("div", { className: "segment-control", role: "radiogroup", "aria-label": label }, ...choices.map(([value, text]) => el("button", {
         type: "button", className: `segment-btn${shareOf(shown) === value ? " active" : ""}`, role: "radio", dataset: { focusKey: `share/${value}` },
         "aria-checked": String(shareOf(shown) === value), onClick: () => setShare(value),

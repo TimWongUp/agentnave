@@ -225,7 +225,7 @@ async def test_handoff_waiting_list_and_claim_guardrails(
     async with Client(mcp) as client:
         empty = _payload((await client.call_tool("handoff", {})).structured_content)
         assert empty["waiting"] == []
-        assert "agentnave-handoff" in empty["next"]
+        assert "agn-handoff" in empty["next"]
 
         released = _payload(
             (
@@ -245,7 +245,7 @@ async def test_handoff_waiting_list_and_claim_guardrails(
 
         waiting = _payload((await client.call_tool("handoff", {})).structured_content)
         assert len(waiting["waiting"]) == 1
-        assert "agentnave-handoff" in waiting["next"]
+        assert "agn-handoff" in waiting["next"]
         assert "multiple candidates" in waiting["next"]
         assert "cwd" in waiting["next"]
 

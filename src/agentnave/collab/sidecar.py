@@ -919,7 +919,7 @@ class WorkerSidecar:
                 raise SidecarError(
                     403,
                     "swarm_not_authorized",
-                    "This invocation is not authorized for team lead actions in Fleet mode",
+                    "This invocation is not authorized for team lead actions in Swarm mode",
                 )
             if token in json.dumps(payload, ensure_ascii=False):
                 raise SidecarError(
