@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from agentnave import __version__
+from agentnave.json_text import json_text
 from agentnave.windows_supervisor import popen_args
 
 LINE_LIMIT = 64 * 1024 * 1024
@@ -95,7 +96,7 @@ _STDOUT_LOCK = threading.Lock()
 
 def emit(event: dict[str, Any]) -> None:
     with _STDOUT_LOCK:
-        sys.stdout.buffer.write(json.dumps(event, ensure_ascii=False).encode("utf-8") + b"\n")
+        sys.stdout.buffer.write(json_text(event).encode("utf-8") + b"\n")
         sys.stdout.buffer.flush()
 
 

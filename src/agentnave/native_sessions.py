@@ -16,15 +16,19 @@ from pathlib import Path
 from typing import cast
 from uuid import UUID
 
+from agentnave.json_text import json_text
 from agentnave.models import Host
 
 _HERMES_SESSIONS = "sessions"
 _ZCODE_SESSIONS = "session"
+_SURROGATE_ESCAPE = re.compile(r"\\u[dD][89a-fA-F]")
 
 
 def parse_json_object(text: str) -> dict[str, object] | None:
     try:
         raw = cast(object, json.loads(text, parse_int=_parse_json_int))
+        if _SURROGATE_ESCAPE.search(text):
+            raw = cast(object, json.loads(json_text(raw), parse_int=_parse_json_int))
     except (ValueError, RecursionError):
         return None
     if not isinstance(raw, dict):

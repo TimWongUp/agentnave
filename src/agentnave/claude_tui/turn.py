@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, cast
 
+from agentnave.json_text import json_text
+
 # Seconds to wait for the second half of a (Stop hook, system/turn_duration) pair before
 # falling back to transcript background-task tracking (ADR-0114 section 4).
 PAIR_TIMEOUT = 4.0
@@ -75,7 +77,7 @@ def object_dict(value: object) -> dict[str, object]:
 
 def emit(event: dict[str, object]) -> None:
     # UTF-8 bytes whatever the console code page, without escaping, which would double CJK output.
-    sys.stdout.buffer.write((json.dumps(event, ensure_ascii=False) + "\n").encode())
+    sys.stdout.buffer.write((json_text(event) + "\n").encode())
     sys.stdout.buffer.flush()
 
 

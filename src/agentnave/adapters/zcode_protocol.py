@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from agentnave.adapters.base import resolve_executable
+from agentnave.json_text import json_text
 from agentnave.models import Host
 from agentnave.native_sessions import session_model
 from agentnave.windows_supervisor import popen_args
@@ -64,7 +65,7 @@ def command() -> tuple[list[str], dict[str, str]]:
 def emit(event: dict[str, Any]) -> None:
     # `print` writes through the Windows locale codec (cp936 here), which turns a Chinese
     # answer into replacement characters. Every other adapter writes UTF-8 bytes; do the same.
-    sys.stdout.buffer.write(json.dumps(event, ensure_ascii=False).encode("utf-8") + b"\n")
+    sys.stdout.buffer.write(json_text(event).encode("utf-8") + b"\n")
     sys.stdout.buffer.flush()
 
 

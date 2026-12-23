@@ -32,6 +32,7 @@ from agentnave.agy_acp.native import NativeTurn
 from agentnave.agy_acp.outcome import failure
 from agentnave.agy_acp.prompts import Prompts
 from agentnave.agy_acp.protocol import TURN_OPTIONS, configure, current_model, open_session
+from agentnave.json_text import json_text
 from agentnave.native_prompts import mask_secrets
 
 _REPLY_LIMIT = 8 << 20
@@ -41,7 +42,7 @@ _IDLE_LIVE_UPDATES = frozenset(
 
 
 def emit(event: Message) -> None:
-    sys.stdout.buffer.write(json.dumps(event, ensure_ascii=False).encode("utf-8") + b"\n")
+    sys.stdout.buffer.write(json_text(event).encode("utf-8") + b"\n")
     sys.stdout.buffer.flush()
 
 
