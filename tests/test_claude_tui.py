@@ -22,6 +22,54 @@ from agentnave.processes import spawn_process, terminate_process_tree
 pytestmark = pytest.mark.claude_tui
 
 
+def test_timeline_uses_all_transcript_blocks() -> None:
+    from agentnave.claude_tui.turn import transcript_event
+
+    adapter = ClaudeAdapter()
+    event = transcript_event(
+        {
+            "type": "assistant",
+            "message": {
+                "id": "m",
+                "content": [
+                    {"type": "thinking", "thinking": "private"},
+                    {"type": "text", "text": "first"},
+                    {"type": "tool_use", "name": "Read", "id": "a", "input": {"path": "private"}},
+                    {"type": "tool_use", "name": "Read", "id": "b"},
+                    {"type": "text", "text": "second"},
+                ],
+            },
+        },
+        "s",
+    )
+    assert event
+    updates = list(adapter.timeline(event, adapter.activity(event)))
+    assert [u.kind for u in updates] == ["thinking", "assistant", "tool", "tool", "assistant"]
+    assert updates[1].item_id != updates[-1].item_id
+    event = transcript_event(
+        {
+            "type": "user",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "b",
+                        "is_error": True,
+                        "content": "private",
+                    },
+                    {"type": "tool_result", "tool_use_id": "a", "content": "private"},
+                    {"type": "text", "text": "private"},
+                ]
+            },
+        },
+        "s",
+    )
+    assert event
+    ends = list(adapter.timeline(event, adapter.activity(event)))
+    assert [(u.item_id, u.state) for u in ends] == [("b", "failed"), ("a", "succeeded")]
+    assert "private" not in repr(updates + ends)
+
+
 @pytest.mark.parametrize("prefix", ["/", "!", "#", "&"])
 def test_paste_sanitizes_controls_and_protects_commands(prefix: str) -> None:
     assert tui.clean_paste(" \t" + prefix + "task\r\nnext\rend\x00\x1b\x7f") == (

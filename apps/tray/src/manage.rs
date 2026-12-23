@@ -251,8 +251,14 @@ pub fn delete(root: &Path, id: &str) -> Value {
         Ok((group, ws_alive)) => {
             let mail_res = mail::cleanup_mail_db(root, &[id], group.as_deref(), ws_alive);
             let dir_ok = directories::remove(root, id);
-            match (dir_ok, mail_res) {
+            let timeline_ok = directories::remove_timeline(root, id);
+            match (dir_ok && timeline_ok, mail_res) {
                 (true, Ok(())) => result(id, "deleted", "已删除会话记录"),
+                (false, Ok(())) if !timeline_ok => result(
+                    id,
+                    "deleted",
+                    "已删除会话记录，部分执行过程或其他文件未能删除",
+                ),
                 (false, Ok(())) => {
                     result(id, "deleted", "已删除会话记录；部分席位文件或附件未能删除")
                 }
@@ -265,7 +271,7 @@ pub fn delete(root: &Path, id: &str) -> Value {
                     id,
                     "error",
                     &format!(
-                        "已删除会话记录；部分席位文件或附件未能删除，且协作记录清理失败：{mail_err}"
+                        "已删除会话记录，部分席位文件、附件或执行过程未能删除，且协作记录清理失败：{mail_err}"
                     ),
                 ),
             }
@@ -660,13 +666,15 @@ pub fn cleanup(root: &Path, ids: &[String], cutoff: i64) -> Vec<Value> {
             // Try every conversation directory: one failure must not leave the rest behind.
             let mut files_removed = true;
             for id in &expected {
-                files_removed = directories::remove(root, id) && files_removed;
+                files_removed &= directories::remove(root, id);
+                files_removed &= directories::remove_timeline(root, id);
             }
             match (files_removed, mail_res) {
                 (true, Ok(())) => report("deleted", "已清理工作区历史"),
-                (false, Ok(())) => {
-                    report("deleted", "已清理工作区历史；部分席位文件或附件未能删除")
-                }
+                (false, Ok(())) => report(
+                    "deleted",
+                    "已清理工作区历史，部分席位文件、附件或执行过程未能删除",
+                ),
                 (_, Err(mail_err)) => report(
                     "error",
                     &format!("工作区历史已清理，但协作记录清理失败：{mail_err}"),

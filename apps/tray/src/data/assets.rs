@@ -66,6 +66,9 @@ impl Reader {
             };
         }
         if let Some(rest) = path.strip_prefix("/app/conversations/") {
+            if rest.split('/').nth(1) == Some("timeline") {
+                return timeline::respond(self, rest);
+            }
             return body::respond(&self.root, rest);
         }
         if path == "/app/stage" || path == "/app/chats" || path.starts_with("/app/chats/") {
@@ -403,6 +406,14 @@ fn chat_asset(resource: &str) -> Response {
         "message-body.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/message-body.js").to_vec(),
+        ),
+        "chat-timeline.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/chat-timeline.js").to_vec(),
+        ),
+        "chat-timeline.css" => Response::ok(
+            "text/css; charset=utf-8",
+            include_bytes!("../../ui/chat-timeline.css").to_vec(),
         ),
         "chat-messages.js" => Response::ok(
             "text/javascript; charset=utf-8",

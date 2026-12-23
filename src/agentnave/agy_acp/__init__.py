@@ -116,7 +116,13 @@ class Turn:
             if kind == "tool_call":
                 self.work.at_boundary = False
             self._reasoning = False
-            _step("tool", step_index=key, tool_name=tool.name, state=tool.status)
+            category = {
+                "execute": "command",
+                "read": "read",
+                "edit": "write",
+                "search": "search",
+            }.get(tool.kind, "tool")
+            _step("tool", step_index=key, tool_name=tool.name, state=tool.status, category=category)
             return True
         if kind == "usage_update":
             self.work.at_boundary = True

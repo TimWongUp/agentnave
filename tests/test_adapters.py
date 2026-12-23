@@ -26,6 +26,14 @@ from agentnave.native_sessions import assistant_model
 from agentnave.processes import provider_environment
 
 
+@pytest.mark.parametrize("name", ["codex", "pi", "claude", "antigravity"])
+def test_ack_is_not_an_assistant_reply_or_a_second_history_entry(name: str) -> None:
+    adapter = get_adapter(name)
+    ack: dict[str, object] = {"type": "agentnave_steer_ack", "steer_id": "s", "status": "accepted"}
+    assert adapter.steer_ack_event(ack) is not None
+    assert not list(adapter.timeline(ack, adapter.activity(ack)))
+
+
 def test_claude_init_is_only_a_live_main_session_model() -> None:
     init: dict[str, object] = {
         "type": "system",

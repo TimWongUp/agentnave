@@ -106,7 +106,7 @@
 | 0106 | [托盘拥有本机 CLI 用量统计与折算花费面板](0106-tray-usage-panel.md) | 部分修订 | 0129、0145 |
 | 0107 | [固定档专项不再排除在小事边界外，收尾改为服务语义汇报，顺位回执自带说明](0107-specialist-scope-closing-and-fallback-note.md) | 部分修订 | 0114、0133 |
 | 0108 | [支持按账号隔离运行，第一期开放 Claude](0108-multi-account-isolation.md) | 部分修订 | 0118、0121、0144、0152、0153 |
-| 0113 | [多 agent 聊天桌面端另立项目，AgentNave 保持以 MCP 编排为主](0113-chat-desktop-split-out.md) | 部分修订 | 0115、0139、0144、0149 |
+| 0113 | [多 agent 聊天桌面端另立项目，AgentNave 保持以 MCP 编排为主](0113-chat-desktop-split-out.md) | 部分修订 | 0115、0139、0144、0149、0168 |
 | 0114 | [Claude 与 agy 保持交互 TUI，boss 以用户身份驱动，结果靠宿主自己唤醒收取](0114-tui-runtime-like-a-user.md) | 部分修订 | 0121、0131、0133、0134、0136、0139、0141、0117 |
 | 0115 | [托盘显示 Git 与 PR 状态，并提供基础 Git 操作](0115-tray-git-status-and-basic-ops.md) | 部分修订 | 0126、0139 |
 | 0116 | [运行中任务长时间无实质进展时提醒 boss 一次](0116-progress-stall-reminder.md) | 部分修订 | 0139 |
@@ -130,7 +130,7 @@
 | 0136 | [Antigravity 只用交互模式、额度查询走 TUI，取消受限工具，隔离改由 prompt 约束](0136-agy-interactive-only-and-prompt-isolation.md) | 部分修订 | 0141 |
 | 0137 | [规则块设字节上限，开会席位与成员目录改为按需取得](0137-rule-block-budget-and-on-demand-members.md) | 部分修订 | 0138、0149、0151、0155、0161 |
 | 0138 | [T3 工位只对本机有效，派到其他机器时按那台的模型列表选](0138-t3-seats-are-per-machine.md) | 部分修订 | 0117、0153 |
-| 0139 | [去掉派生会话，内嵌终端只当终端，对话界面交给宿主](0139-remove-derived-sessions-plain-terminal.md) | 部分修订 | 0144、0149、0153 |
+| 0139 | [去掉派生会话，内嵌终端只当终端，对话界面交给宿主](0139-remove-derived-sessions-plain-terminal.md) | 部分修订 | 0144、0149、0153、0168 |
 | 0140 | [评审工位收敛为三槽位并解耦审查视角，统一落入 `review-slots.json`](0140-review-slots-and-lens-decoupling.md) | 部分修订 | 0117 |
 | 0141 | [Antigravity 员工派发改用 ACP](0141-antigravity-runs-over-acp.md) | 部分修订 | 0143 |
 | 0142 | [通用上下文传输底座](0142-structured-context-transport-base.md) | 已接受 | 0144 |
@@ -144,7 +144,7 @@
 | 0150 | [记录每次选位并在「打分」页可视化；候选按托盘查到的额度过滤](0150-seat-pick-records-and-quota-aware-candidates.md) | 部分修订 | 0155 |
 | 0151 | [将确定性编排规则下沉至后端并精简规则块与 Skill](0151-offload-deterministic-orchestration-rules-to-backend.md) | 部分修订 | 0155 |
 | 0152 | [通用记忆由 AgentNave 管理，固定页面按大小渐进披露；关于用户的事实只收用户本人的话，做梦只写通用记忆](0152-shared-memory-and-dreaming.md) | 部分修订 | 0153、0154 |
-| 0153 | [专业员工跨模型保留经验，宿主负责对话](0153-specialist-identity-and-execution.md) | 部分修订 | 0154、0158、0159、0160、0162 |
+| 0153 | [专业员工跨模型保留经验，宿主负责对话](0153-specialist-identity-and-execution.md) | 部分修订 | 0154、0158、0159、0160、0162、0168 |
 | 0154 | [消息级真增量做梦、自然记忆写法、统一一层分层与托盘透明审计](0154-incremental-auditable-dreaming.md) | 已接受 | — |
 | 0155 | [决策模型前置为全局「谁来挑工位」，两张工位表合成一张，升级时工位按新用户重来](0155-decision-model-in-front-and-one-seat-catalog.md) | 部分修订 | 0158、0160、0166 |
 | 0156 | [PR CI 只在 Linux 上跑，macOS 与 Windows 改为本机定向验证](0156-pr-ci-linux-only-local-platform-checks.md) | 已接受 | — |
@@ -159,6 +159,7 @@
 | 0165 | [合并「主助手」与「客户端与环境」为「应用」页，并将新手引导减为两步](0165-merge-apps-settings-and-two-step-onboarding.md) | 已接受 | 0167 |
 | 0166 | [开会席位可固定模型，编排相关设置并成一页并改完即存](0166-orchestration-page-and-pinned-meeting-seats.md) | 已接受 | 0167 |
 | 0167 | [统一主管、组长、员工称呼和舰队模式入口](0167-supervisor-team-lead-and-fleet-mode.md) | 已接受 | — |
+| 0168 | [办公室按任务只读展示执行过程](0168-read-only-office-task-timeline.md) | 已接受 | — |
 
 ## 已取代或撤销
 

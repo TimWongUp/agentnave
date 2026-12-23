@@ -3,6 +3,7 @@
 - 状态：部分修订；「Git 与 PR 归新项目」一条由 [ADR-0115](0115-tray-git-status-and-basic-ops.md) 修订：只读状态与基础操作回到托盘
 - 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：（1）「使用真实 HOME 与真实登录」对干净账号设例外，没选干净账号的员工与 boss 不变；（2）「托盘不做自绘对话视图」仅为 Bot 单聊与按需唤醒群聊房设受限例外（复用现有气泡抽屉经私有 STDIO 发话与审批，不拓展为普通 boss 宿主或 Git/PR 大桌面端）。
 - 另立的聊天桌面端由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 暂缓，对话界面用现有宿主。
+- 由 [ADR-0168](0168-read-only-office-task-timeline.md) 修订展示边界，仅允许只读观察已派发任务，不开放聊天、审批或代答入口。
 - 日期：2026-11-23
 - 取代：[ADR-0111](0111-self-drawn-conversation-view.md)（托盘自绘对话视图）、[ADR-0112](0112-mobile-remote-via-tailscale.md)（手机经 Tailscale 访问托盘）。
 - 恢复：[ADR-0103](0103-tray-embedded-terminal.md)「真终端加皮肤，不做结构化对话界面」与 [ADR-0109](0109-in-app-derived-sessions.md) 的展示与驱动方式（派生会话开在 App 终端里）；[ADR-0080](0080-tray-video-loopback-http.md) 的托盘监听边界不再扩展。

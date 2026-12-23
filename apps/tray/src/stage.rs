@@ -22,6 +22,7 @@ mod approvals;
 mod desk;
 mod show;
 mod summary;
+pub(crate) mod timeline;
 
 use desk::Desk;
 pub(crate) use links::WorkspaceLink;

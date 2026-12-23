@@ -688,6 +688,8 @@ class SwarmCoordinator:
                 self.conversations.collab.sidecar.pending_ask_count(child.id)
                 for child in group.children.values()
             )
+            # The previous turn is already settled in SQLite, but still owns this wait.
+            conversations.timelines.phase(handle, "waiting_children", pending_asks)
             conversations.set_swarm_phase(handle, "waiting_children", pending_asks=pending_asks)
             if events and not cancel.is_set() and self._claim(handle):
                 break
@@ -724,7 +726,8 @@ class SwarmCoordinator:
         next_request = replace(
             request, prompt=message, session_id=result.session_id, context_data=""
         )
-        conversations.append_turn_task(handle, next_request, message)
+        await conversations.append_turn_task(handle, next_request, message)
+        conversations.timelines.phase(handle, "processing_updates")
         conversations.set_swarm_phase(handle, "processing_updates")
         return TurnContinuation(request=next_request, extra_env=env)
 

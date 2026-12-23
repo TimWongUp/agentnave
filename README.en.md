@@ -51,6 +51,8 @@ In the app, choose who does the easy work, who does the hard work and who checks
 
 ### 🏢 An office you can see
 
+Expand a task in group chat or select a member to review messages, tool progress and delivery updates by turn. Details vary by CLI. The timeline is read-only. Send follow-ups and handle approvals in your original assistant.
+
 Each AI has its own cartoon character that works at a desk and walks into meetings. Click one to read the full conversation. You can also [use your own characters](docs/custom-characters.md) (guide in Chinese).
 
 <p align="center">

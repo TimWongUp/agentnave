@@ -7,6 +7,7 @@ mod cleanup_inputs;
 mod git_pr;
 mod orphaned;
 mod request;
+mod timeline;
 pub(crate) use git_pr::is_non_isolated_in_dir;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

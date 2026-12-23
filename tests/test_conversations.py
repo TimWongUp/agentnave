@@ -1379,6 +1379,12 @@ async def test_task_lock_covers_terminal_save_and_reloads_other_hosts(
         await asyncio.gather(*first.collectors)
         assert saved_id == conversation_id and record.state.title == "renamed elsewhere"
         assert [task.prompt for task in record.state.tasks] == ["one", "two", "three"]
+        for task in record.state.tasks:
+            path = data_root / "timelines" / conversation_id / f"{task.id}.jsonl"
+            events = [json.loads(line) for line in path.read_bytes().splitlines()]
+            assert events[-1]["data"]["phase"] == "finished"
+            assert all(e["task_id"] == task.id for e in events)
+        assert first.timelines.restart_safe() and second.timelines.restart_safe()
         assert all(task.status == "succeeded" for task in record.state.tasks)
         assert record.lock is None
     finally:
@@ -4051,6 +4057,27 @@ async def test_forward_ids_resolve_after_restart(tmp_path: Path, data_root: Path
             "forward",
             "task",
         ]
+
+
+@pytest.mark.asyncio
+async def test_timeline_disk_failure_does_not_fail_invocation(
+    tmp_path: Path, data_root: Path
+) -> None:
+    data_root.mkdir(exist_ok=True)
+    (data_root / "timelines").write_bytes(b"blocked")
+    studio = Conversations(InvocationManager(), data_root)
+    try:
+        handle, cid, *_ = studio.start_task(
+            InvocationRequest("claude", "ok", tmp_path), "Job", None
+        )
+        result = await studio.manager.wait(handle)
+        await studio.wait_settled(handle)
+        assert result and result.output and result.status.value == "succeeded"
+        assert _state(data_root, cid)["tasks"][0]["output"] == result.output
+        assert studio.timelines.restart_safe()
+    finally:
+        await studio.manager.shutdown()
+        await studio.close()
 
 
 @pytest.mark.asyncio

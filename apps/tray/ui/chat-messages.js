@@ -621,6 +621,7 @@ function updateMessage(rec, m, ctx, id) {
     rec.dots.hidden = !!m.text || !!trail.length;
   }
   renderMessageBody(rec, m, peer);
+  if (!peer && m.kind === "prompt") globalThis.ChatTimeline?.sync(rec, m, state.drawer.kind === "desk");
   if (rec.tree) renderDelegationTree(rec, m, ctx);
 }
 

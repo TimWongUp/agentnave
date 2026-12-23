@@ -7,7 +7,7 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -42,6 +42,7 @@ from agentnave.models import (
 from agentnave.native_prompts import NativePrompt, encode_answer, prompt_from_event
 from agentnave.native_sessions import assistant_model
 from agentnave.temp_dir import usable_temp_dir
+from agentnave.timeline import Update
 
 # CodeBuddy leaves permission_denials empty and reports a denial only in the tool result.
 _DENIED = re.compile(r"Error: Permission to use (\S{1,64}) has been denied")
@@ -274,6 +275,45 @@ class ClaudeAdapter(AdapterHooks):
         if kind == "stream_event" and object_dict(event.get("event")).get("type") == "ping":
             return False
         return super().is_progress(event, activity)
+
+    def timeline(
+        self, event: dict[str, object], activity: ProviderActivity | None
+    ) -> Iterable[Update]:
+        kind = event.get("type")
+        message = object_dict(event.get("message"))
+        content = message.get("content")
+        if (
+            self.name != "claude"
+            or kind not in ("assistant", "user")
+            or not isinstance(content, list)
+        ):
+            yield from super().timeline(event, activity)
+            return
+        for index, raw in enumerate(cast(list[object], content)):
+            block = object_dict(raw)
+            block_type = block.get("type")
+            key = f"{message['id']}:{index}" if message.get("id") else ""
+            if (
+                kind == "assistant"
+                and block_type == "text"
+                and isinstance(text := block.get("text"), str)
+            ):
+                yield Update("assistant", key, "finish", "succeeded", {"text": text})
+            elif kind == "assistant" and block_type in ("thinking", "redacted_thinking"):
+                yield Update("thinking", key, "start", "running")
+            elif kind == "assistant" and block_type == "tool_use":
+                yield Update(
+                    "tool",
+                    str(block.get("id") or ""),
+                    "start",
+                    "running",
+                    {"name": block.get("name")},
+                )
+            elif kind == "user" and block_type == "tool_result":
+                state = "failed" if block.get("is_error") is True else "succeeded"
+                yield Update("tool", str(block.get("tool_use_id") or ""), "finish", state)
+        if kind == "assistant" and (event.get("error") or message.get("stop_reason") == "error"):
+            yield Update("error", state="failed", data={"code": "provider_failed"})
 
     def activity(self, event: dict[str, object]) -> ProviderActivity | None:
         event_type = event.get("type")

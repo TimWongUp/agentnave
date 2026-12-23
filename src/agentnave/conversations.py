@@ -1072,6 +1072,7 @@ class Conversations(ConversationStore):
         hold.consumed = True
         self.running_tasks[task.id] = invocation_id
         self.task_invocations[invocation_id] = (record.state.id, task.id)
+        self._bind_timeline(invocation_id, record, task)
         self._settlement_events[invocation_id] = asyncio.Event()
         self._ensure_live_writer(record)
         collector = asyncio.create_task(self._collect(record, task.id, invocation_id))
@@ -1622,13 +1623,14 @@ class Conversations(ConversationStore):
         turn = self.manager.turn_duration_ms(invocation_id)
         return result.duration_ms if turn is None else turn
 
-    def append_turn_task(
+    async def append_turn_task(
         self, invocation_id: str, request: InvocationRequest, prompt: str
     ) -> TaskRecord:
         """Add the task record of the next turn a run takes under the same invocation id."""
         located = self.task_invocations.get(invocation_id)
         if located is None or (record := self.records.get(located[0])) is None:
             raise KeyError(f"invocation {invocation_id} has no saved task")
+        await self.timelines.drain(invocation_id)
         previous = next(item for item in record.state.tasks if item.id == located[1])
         task = self._next_turn_record(previous, prompt, request.session_id)
         record.state.tasks.append(task)
@@ -1636,6 +1638,7 @@ class Conversations(ConversationStore):
         self.running_tasks.pop(previous.id, None)
         self.running_tasks[task.id] = invocation_id
         self.task_invocations[invocation_id] = (record.state.id, task.id)
+        self._bind_timeline(invocation_id, record, task)
         return task
 
     @staticmethod
@@ -1669,6 +1672,7 @@ class Conversations(ConversationStore):
             assert result is not None
             await self.collab.wait_for_steers(invocation_id)
             await self.collab.swarm.settle(invocation_id)
+            await self.timelines.drain(invocation_id)
             # A delegating bot's later turns append their own task records (ADR-0144 §8).
             if (located := self.task_invocations.get(invocation_id)) is not None:
                 task_id = located[1]
@@ -1737,6 +1741,7 @@ class Conversations(ConversationStore):
                     )
             await self.collab.on_task_settled(record, settled_task, invocation_id, result)
         finally:
+            await self.timelines.drain(invocation_id)
             if event is not None:
                 event.set()
 

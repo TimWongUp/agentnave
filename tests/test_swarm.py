@@ -302,6 +302,14 @@ async def _result(client: Client, handle: str) -> dict[str, Any]:
     return cast(dict[str, Any], update)
 
 
+def _saved_turns(cid: str) -> list[TaskRecord]:
+    database = Database(Path(os.environ["AGENTNAVE_DATA_DIR"]))
+    try:
+        return database.load(cid)[0].tasks
+    finally:
+        database.close()
+
+
 async def test_low_capacity_question_and_resume(swarm: Path) -> None:
     async with Client(mcp) as client:
         start = await _start(client, swarm, "boss-ask", role="组长", manager_session_id="test-chat")
@@ -339,6 +347,16 @@ async def test_low_capacity_question_and_resume(swarm: Path) -> None:
         )
         assert "swarm_phase" not in parent["tasks"][-1]
         assert "swarm_pending_asks" not in parent["tasks"][-1]
+        folder = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "timelines" / start["conversation_id"]
+        for index, turn in enumerate(_saved_turns(start["conversation_id"]), 1):
+            events = [
+                json.loads(line) for line in (folder / f"{turn.id}.jsonl").read_bytes().splitlines()
+            ]
+            assert all(e["task_id"] == turn.id and e["turn_index"] == index for e in events)
+            phases = [e["data"]["phase"] for e in events if e["kind"] == "phase"]
+            assert phases[-1] == "finished"
+            assert ("processing_updates" in phases) == (index > 1)
+            assert ("waiting_children" in phases) == (index < 3)
         assert (await _call(client, "wait", wait_seconds=0))["all_finished"]
         listed = await _call(client, "list_invocations")
         assert all(t["result_read"] for t in listed["invocations"])
@@ -597,6 +615,10 @@ async def test_cancel_tree_and_reuse_account(swarm: Path) -> None:
         result = await _call(client, "cancel", id=start["invocation_id"])
         assert result["invocation"]["status"] == "cancelled"
         assert not (swarm / "unexpected").exists()
+        folder = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "timelines" / start["conversation_id"]
+        executed, closing = _saved_turns(start["conversation_id"])
+        assert closing.prompt == ""
+        assert [p.stem for p in folder.glob("*.jsonl")] == [executed.id]
         next_run = await _start(client, swarm, "boss-fail")
         failure = await _result(client, next_run["invocation_id"])
         assert json.loads(failure["output"])["events"][0]["status"] == "failed"
