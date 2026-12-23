@@ -135,9 +135,14 @@ def _user_text_blocks(content: object) -> list[str]:
 
 
 def _is_non_human_payload(origin: object, text: str) -> bool:
-    kind = object_dict(origin).get("kind")
-    if isinstance(kind, str) and kind and kind != "human":
-        return True
+    if isinstance(origin, str):
+        kind = origin.strip().lower()
+        if kind and kind != "human":
+            return True
+    else:
+        kind = object_dict(origin).get("kind")
+        if isinstance(kind, str) and kind.strip().lower() not in ("", "human"):
+            return True
     return text.lstrip().startswith("<task-notification>")
 
 
@@ -449,10 +454,12 @@ class Turn:
     ) -> bool:
         if delivery_id and delivery_id in self._seen_steer_delivery_ids:
             return True
-        if not delivery_id and self._last_removed_steer is not None:
+        if self._last_removed_steer is not None:
             prev_fp, prev_at = self._last_removed_steer
             if prev_fp in fingerprints and now - prev_at <= 1.0:
                 self._last_removed_steer = None
+                if delivery_id:
+                    self._seen_steer_delivery_ids.add(delivery_id)
                 return True
         return False
 
@@ -470,10 +477,12 @@ class Turn:
         if delivery_id and delivery_id in self._seen_steer_delivery_ids:
             return False
         current = time.monotonic() if now is None else now
-        if from_attachment and not delivery_id and self._last_removed_steer is not None:
+        if from_attachment and self._last_removed_steer is not None:
             prev_fp, prev_at = self._last_removed_steer
             if prev_fp == fingerprint and current - prev_at <= 1.0:
                 self._last_removed_steer = None
+                if delivery_id:
+                    self._seen_steer_delivery_ids.add(delivery_id)
                 return False
         try:
             self._queued_steers.remove(fingerprint)
@@ -629,19 +638,33 @@ class Turn:
                     # Claude injected a mid-turn absorbed steer alongside tool output.
                     self._subturn_idle = False
                     if self.user_seen:
-                        text_candidates = _user_text_blocks(msg_content)
-                        if len(text_candidates) > 1 and user_text:
-                            text_candidates.append(user_text)
-                        for candidate_text in text_candidates:
+                        non_empty = [t for t in _user_text_blocks(msg_content) if t.strip()]
+                        matched_any = False
+                        for candidate_text in non_empty:
                             if row.get("turnOrigin") != "human" and _is_non_human_payload(
                                 row.get("origin"), candidate_text
                             ):
                                 continue
                             if matched_fp := self._matched_queued_fingerprint(candidate_text):
                                 self._consume_queued_steer(matched_fp, now=current)
+                                matched_any = True
+                            elif self._confirm_steer_text(
+                                candidate_text, provider_ref="subturn_user", now=current
+                            ):
+                                matched_any = True
+                        if (
+                            not matched_any
+                            and len(non_empty) > 1
+                            and not (
+                                row.get("turnOrigin") != "human"
+                                and _is_non_human_payload(row.get("origin"), user_text)
+                            )
+                        ):
+                            if matched_fp := self._matched_queued_fingerprint(user_text):
+                                self._consume_queued_steer(matched_fp, now=current)
                             else:
                                 self._confirm_steer_text(
-                                    candidate_text, provider_ref="subturn_user", now=current
+                                    user_text, provider_ref="subturn_user", now=current
                                 )
                 elif is_user_prompt(event):
                     if not self.user_seen:
@@ -695,7 +718,8 @@ class Turn:
                         now=current,
                     )
                 elif (
-                    not _is_non_human_payload(attachment.get("origin"), prompt_text)
+                    attachment.get("humanTurn") is not False
+                    and not _is_non_human_payload(attachment.get("origin"), prompt_text)
                     and self._confirm_steer_text(
                         prompt_text, provider_ref="queued_command", now=current
                     )

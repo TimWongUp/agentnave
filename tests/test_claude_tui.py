@@ -3403,6 +3403,112 @@ def test_turn_steer_late_ack_after_long_tool_via_queued_command_and_pasted_conte
     acks_p = [e for e in emitted if e.get("type") == "agentnave_steer_ack"]
     assert [(a["steer_id"], a["provider_ref"]) for a in acks_p] == [("s-paste", "queue_enqueue")]
 
+    # 3) Review F-01 & low-severity regressions:
+    #    - remove without deliveryId followed within 1s by paired queued_command WITH source_uuid
+    #      must NOT confirm a second identical unconfirmed steer (and must record source_uuid).
+    #    - string-typed non-human origin and humanTurn=False must NOT confirm steers.
+    #    - tool_result with a real text block + whitespace-only text block must confirm only ONE
+    #      steer when two identical steers are unconfirmed within 3s.
+    emitted.clear()
+    t_dedup = tui.Turn("sess-dedup-f01")
+    t_dedup.transcript(
+        {
+            "type": "user",
+            "uuid": "u1",
+            "promptId": "p1",
+            "message": {"role": "user", "content": "q"},
+        },
+        now=1.0,
+    )
+    t_dedup.register_steer_sent("f1", "check tests", now=2.0)
+    t_dedup.transcript(
+        {"type": "queue-operation", "operation": "enqueue", "content": "check tests"}, now=2.1
+    )
+    t_dedup.transcript(
+        {"type": "queue-operation", "operation": "remove", "content": "check tests"}, now=3.0
+    )
+    t_dedup.register_steer_sent("f2", "check tests", now=3.1)
+    t_dedup.transcript(
+        {
+            "type": "attachment",
+            "attachment": {
+                "type": "queued_command",
+                "prompt": "check tests",
+                "source_uuid": "src-after-idless-remove",
+                "humanTurn": True,
+                "origin": {"kind": "human"},
+            },
+        },
+        now=3.2,
+    )
+    assert not t_dedup.is_steer_confirmed("f2")
+    # Repeat with same source_uuid also ignored.
+    t_dedup.transcript(
+        {
+            "type": "attachment",
+            "attachment": {
+                "type": "queued_command",
+                "prompt": "check tests",
+                "source_uuid": "src-after-idless-remove",
+                "humanTurn": True,
+                "origin": {"kind": "human"},
+            },
+        },
+        now=5.0,
+    )
+    assert not t_dedup.is_steer_confirmed("f2")
+
+    # String-typed non-human origin and explicit humanTurn=False must not confirm f2.
+    t_dedup.transcript(
+        {
+            "type": "attachment",
+            "attachment": {
+                "type": "queued_command",
+                "prompt": "check tests",
+                "source_uuid": "src-str-origin",
+                "origin": "peer",
+            },
+        },
+        now=5.1,
+    )
+    t_dedup.transcript(
+        {
+            "type": "attachment",
+            "attachment": {
+                "type": "queued_command",
+                "prompt": "check tests",
+                "source_uuid": "src-nonhuman-flag",
+                "humanTurn": False,
+            },
+        },
+        now=5.2,
+    )
+    assert not t_dedup.is_steer_confirmed("f2")
+
+    # Two identical fresh steers + one tool_result row with text + whitespace block -> only ONE confirmed.
+    t_dedup.register_steer_sent("f3", "check tests", now=5.5)
+    t_dedup.transcript(
+        {
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "t-dup", "content": "ok"},
+                    {"type": "text", "text": "check tests"},
+                    {"type": "text", "text": "   "},
+                ],
+            },
+        },
+        now=5.6,
+    )
+    assert t_dedup.is_steer_confirmed("f3")
+    assert not t_dedup.is_steer_confirmed("f2")
+    acks_f = [e for e in emitted if e.get("type") == "agentnave_steer_ack"]
+    assert [(a["steer_id"], a["provider_ref"]) for a in acks_f] == [
+        ("f1", "queue_enqueue"),
+        ("f3", "subturn_user"),
+    ]
+
 
 def test_steer_sender_waits_for_multiline_echo_and_stops_retrying_once_input_clears(
     monkeypatch: pytest.MonkeyPatch,
