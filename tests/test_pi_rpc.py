@@ -172,9 +172,7 @@ def fake_pi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     executable = program
     if os.name == "nt":
         executable = tmp_path / "pi.cmd"
-        executable.write_text(
-            f'@"{sys.executable}" -X utf8 "{program}" %*\r\n', encoding="utf-8"
-        )
+        executable.write_text(f'@"{sys.executable}" -X utf8 "{program}" %*\r\n', encoding="utf-8")
 
     def resolve(_adapter: PiAdapter) -> str:
         return str(executable)
