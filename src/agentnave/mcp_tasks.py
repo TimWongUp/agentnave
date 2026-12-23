@@ -963,8 +963,8 @@ async def wait(
 
     Inbox: omit ids, pass this chat's manager_session_id, increment seq per call.
     Independent leads: gather=false. Inbox gather=true includes later dispatches.
-    For separate waves use wait(ids=[batch handles], gather=true). Continue with pending_ids;
-    finished ids reread results.
+    Per wave: wait(ids=[...], gather=true) with that wave's IDs.
+    Continue with pending_ids; finished ids reread results.
     follow_up (inbox wait at all_finished): earlier non-succeeded ends and unreleased isolated
     dirs (merge and release via isolated_dirs), each listed once; handle before reporting.
 

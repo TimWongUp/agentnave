@@ -178,11 +178,11 @@ async def start_agent(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """Dispatch 1-8 tasks (`prompt`, abs `cwd`).
-    Set `access` + `seat` (picker=decision: `seat="auto"` uses external model; no secrets) or `bot`.
-    `session_id` resumes non-bots. `forward` passes data. Swarm mode: `sub_boss`.
-    `isolation: {}` or concurrent writes isolate. `wait=true` gathers. Waves: `wait` or
-    `wait(ids=[...], gather=true)`. See `agn-manager`.
+    """1-8 tasks (`prompt`, abs `cwd`). Use `access` + `seat` or `bot`.
+    picker=decision: `seat="auto"` uses an external model. No secrets.
+    `session_id` resumes non-bots. Data: `forward`. Swarm: `sub_boss`.
+    `isolation: {}` or parallel writes isolate. `wait=true` gathers.
+    Per wave: `wait(ids=[...], gather=true)`. See `agn-manager`.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
