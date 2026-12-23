@@ -87,7 +87,9 @@ def data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "    deadline = time.monotonic() + 60\n"
         "    while not os.path.exists(os.path.join(beside, until)) and time.monotonic() < deadline:\n"
         "        time.sleep(0.02)\n"
-        "if 'REPORT_MODEL' in prompt:\n"
+        "if 'REPORT_OTHER_MODEL' in prompt:\n"
+        "    print(json.dumps({'type':'assistant','message':{'model':'claude-next-model'}}))\n"
+        "elif 'REPORT_MODEL' in prompt:\n"
         "    print(json.dumps({'type':'assistant','message':{'model':'claude-reported-model'}}))\n"
         "if 'LIVE_REPORT_MODEL' in prompt:\n"
         "    sys.stdout.flush(); time.sleep(1)\n"
@@ -4664,6 +4666,132 @@ async def test_private_identity_receipts_live_history_and_native_alias_agree(
             f"Forwarded [#1] from {first_now['handle']}"
             in json.loads(str(target_result["output"]))["prompt"]
         )
+
+
+@pytest.mark.asyncio
+async def test_resumed_session_inherits_reported_model_without_flashing_unknown(
+    tmp_path: Path,
+    data_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(conversations_module, "_LIVE_SECONDS", 0.02)
+    async with Client(mcp) as client:
+        first = await _call(
+            client,
+            "start_agent",
+            {
+                "tasks": [{"provider": "claude", "prompt": "REPORT_MODEL"}],
+                "cwd": str(tmp_path),
+                "manager_session_id": "resume-model",
+            },
+        )
+        assert _data(first["identity"]) == {
+            "handle": "@未记录模型·Claude Code",
+            "model_source": "unknown",
+        }
+        first_done = await _wait_task(client, first["invocation_id"])
+        session_id = str(first_done["session_id"])
+        assert _data(first_done["identity"]) == {"handle": "@claude-reported-model·Claude Code"}
+
+        # Resuming the same session without model inherits the verified native model immediately.
+        sleeping = await _call(
+            client,
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "session_id": session_id,
+                        "prompt": "Private instruction for you only:\nSLEEP",
+                    }
+                ],
+                "manager_session_id": "resume-model",
+            },
+        )
+        assert _data(sleeping["identity"]) == {
+            "handle": "@claude-reported-model·Claude Code",
+            "model_source": "native",
+        }
+        polled = await _call(
+            client,
+            "wait",
+            {
+                "ids": [sleeping["invocation_id"]],
+                "wait_seconds": 0,
+                "manager_session_id": "resume-model",
+            },
+        )
+        assert _data(cast(list[dict[str, Any]], polled["updates"])[0]["identity"]) == {
+            "handle": "@claude-reported-model·Claude Code",
+            "model_source": "native",
+        }
+        await _cancel(client, sleeping["invocation_id"])
+        await asyncio.sleep(0.05)
+
+        # A new native model reported by the CLI on a later turn still overwrites the inherited one.
+        updated = await _call(
+            client,
+            "start_agent",
+            {
+                "tasks": [{"session_id": session_id, "prompt": "REPORT_OTHER_MODEL"}],
+                "manager_session_id": "resume-model",
+            },
+        )
+        assert _data(updated["identity"]) == {
+            "handle": "@claude-reported-model·Claude Code",
+            "model_source": "native",
+        }
+        updated_done = await _wait_task(client, updated["invocation_id"])
+        assert _data(updated_done["identity"]) == {"handle": "@claude-next-model·Claude Code"}
+        saved_tasks = _state(data_root, str(first["conversation_id"]))["tasks"]
+        assert saved_tasks[-1]["reported_model"] == "claude-next-model"
+
+        # Explicitly requesting a new model does not inherit the previous native model.
+        switched = await _call(
+            client,
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "session_id": session_id,
+                        "provider_options": {"model": "sonnet"},
+                        "prompt": "switch model",
+                    }
+                ],
+                "manager_session_id": "resume-model",
+            },
+        )
+        assert _data(switched["identity"]) == {
+            "handle": "@sonnet·Claude Code",
+            "model_source": "requested",
+        }
+        await _wait_task(client, switched["invocation_id"])
+
+        # A session that never reported a model stays unknown on resume (ADR-0062).
+        unreported = await _call(
+            client,
+            "start_agent",
+            {
+                "tasks": [{"provider": "claude", "prompt": "no model here"}],
+                "cwd": str(tmp_path),
+                "manager_session_id": "resume-model",
+            },
+        )
+        unreported_done = await _wait_task(client, unreported["invocation_id"])
+        unreported_resume = await _call(
+            client,
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "session_id": str(unreported_done["session_id"]),
+                        "prompt": "still no model",
+                    }
+                ],
+                "manager_session_id": "resume-model",
+            },
+        )
+        assert _data(unreported_resume["identity"])["model_source"] == "unknown"
+        await _wait_task(client, unreported_resume["invocation_id"])
 
 
 def test_meeting_history_run_names_never_use_current_models() -> None:

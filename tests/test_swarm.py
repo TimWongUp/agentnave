@@ -766,16 +766,116 @@ async def test_auto_leader_mixed_batch_keeps_specialty_and_worker_grading(
             assert result["invocation_id"] == handle
 
 
-async def test_auto_decision_single_ordinary_seat(swarm: Path) -> None:
+async def test_auto_decision_single_ordinary_seat(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
-    file.write_text(json.dumps({**json.loads(file.read_text()), "picker": "decision"}))
+    doc = json.loads(file.read_text())
+    file.write_text(json.dumps({**doc, "picker": "decision"}))
     async with Client(mcp) as client:
-        start = await _start(client, swarm, "boss-auto", seat="auto")
+        refused = await client.call_tool(
+            "start_agent",
+            {
+                "cwd": str(swarm),
+                "tasks": [_task("lead-auto", seat="auto", access="write")],
+            },
+        )
+        assert refused.is_error and "no_candidates" in str(refused.content)
+        assert "easy" in str(refused.content)
+
+    # With a single medium seat alongside easy, sub_boss skips the decider and picks medium,
+    # while its depth-2 worker still grades across easy and medium.
+    easy = doc["seats"][0]
+    doc["seats"].append(
+        {**easy, "id": "worker-medium", "difficulty": "medium", "model": "sonnet-medium"}
+    )
+    file.write_text(json.dumps({**doc, "picker": "decision"}))
+
+    class ChildOnlyDecider:
+        calls = 0
+
+        def evaluate(self, request: DecisionRequest) -> Answers:
+            self.calls += 1
+            assert set(request.questions) == {"difficulty"}
+            return {"difficulty": ScoreAnswer(0)}
+
+    decider = ChildOnlyDecider()
+    monkeypatch.setattr(decision_engine, "client_for_config", Mock(return_value=decider))
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "lead-auto", seat="auto", access="write")
+        assert start["recommendation"]["seat"] == "worker-medium"
+        assert start["model"] == "sonnet-medium"
         assert (
-            "easy" in start["recommendation"]["note"] and "hard" in start["recommendation"]["note"]
+            "medium" in start["recommendation"]["note"]
+            and "hard" in start["recommendation"]["note"]
         )
         result = await _result(client, start["invocation_id"])
         assert result["swarm"]["children"][0]["seat"] == "worker-easy"
+        assert decider.calls == 1
+
+
+async def test_auto_leader_selects_medium_or_hard_by_complexity_and_falls_back_both_ways(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    file = root / "seats.json"
+    doc = json.loads(file.read_text())
+    easy = doc["seats"][0]
+    doc["seats"].extend(
+        [
+            {**easy, "id": "worker-medium", "difficulty": "medium", "model": "sonnet-medium"},
+            {**easy, "id": "worker-hard", "difficulty": "hard", "model": "opus"},
+        ]
+    )
+    file.write_text(json.dumps({**doc, "picker": "decision"}))
+
+    scores = iter([ScoreAnswer(0), ScoreAnswer(1), ScoreAnswer(2)])
+
+    class ComplexityDecider:
+        def evaluate(self, request: DecisionRequest) -> Answers:
+            assert set(request.questions) == {"difficulty"}
+            return {"difficulty": next(scores)}
+
+    monkeypatch.setattr(
+        decision_engine, "client_for_config", Mock(return_value=ComplexityDecider())
+    )
+    async with Client(mcp) as client:
+        for expected_seat, expected_model in (
+            ("worker-medium", "sonnet-medium"),
+            ("worker-medium", "sonnet-medium"),
+            ("worker-hard", "opus"),
+        ):
+            start = await _start(client, swarm, "lead-only", seat="auto", access="write")
+            await _result(client, start["invocation_id"])
+            rec = start["recommendation"]
+            assert rec["seat"] == expected_seat and start["model"] == expected_model
+            assert "note" not in rec
+
+    # Medium cooling down -> falls back to hard without calling the decision model.
+    provider_health.record(root, "claude", "auth", "sonnet-medium")
+    monkeypatch.setattr(
+        decision_engine,
+        "client_for_config",
+        Mock(side_effect=AssertionError("unexpected decision")),
+    )
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "lead-only", seat="auto", access="write")
+        await _result(client, start["invocation_id"])
+        rec = start["recommendation"]
+        assert rec["seat"] == "worker-hard" and start["model"] == "opus"
+        assert "No usable medium seat" in rec["note"] and "hard" in rec["note"]
+
+    # Both medium and hard cooling down -> easy is excluded, returns no_candidates.
+    provider_health.record(root, "claude", "auth", "opus")
+    async with Client(mcp) as client:
+        refused = await client.call_tool(
+            "start_agent",
+            {
+                "cwd": str(swarm),
+                "tasks": [_task("lead-only", seat="auto", access="write")],
+            },
+        )
+        assert refused.is_error and "no_candidates" in str(refused.content)
 
 
 @pytest.mark.parametrize("slot", ["review-main", "review-quick", "review-verify"])

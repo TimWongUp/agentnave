@@ -17,6 +17,7 @@ from agentnave.decision_model import (
     ScoreAnswer,
 )
 from agentnave.host import Host
+from agentnave.orchestration_roles import SeatMetadata
 from agentnave.seat_fallbacks import specialist_fallback_seat
 from agentnave.seat_recommendation import (
     DecisionModelConfig,
@@ -25,6 +26,9 @@ from agentnave.seat_recommendation import (
     decide_seats,
     difficulty_index,
     seat_request,
+    sub_boss_note,
+    sub_boss_seats,
+    task_question,
 )
 
 
@@ -141,3 +145,95 @@ def test_fallback_uses_task_access_and_only_enabled_same_level_groups(
     assert specialist_fallback_seat("logs", host) is None
     write([])
     assert specialist_fallback_seat("logs", host, "write") is None
+
+
+@pytest.mark.asyncio
+async def test_sub_boss_seats_excludes_easy_and_grades_medium_vs_hard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog = {
+        "worker-easy": SeatMetadata(
+            id="worker-easy",
+            kind="worker",
+            role="通用实现",
+            description="简单修改",
+            access="write",
+            difficulty="easy",
+        ),
+        "worker-medium": SeatMetadata(
+            id="worker-medium",
+            kind="worker",
+            role="通用实现",
+            description="常规实现",
+            access="write",
+            difficulty="medium",
+        ),
+        "worker-hard": SeatMetadata(
+            id="worker-hard",
+            kind="worker",
+            role="通用实现",
+            description="复杂架构",
+            access="write",
+            difficulty="hard",
+        ),
+        "art-easy": SeatMetadata(
+            id="art-easy",
+            kind="custom",
+            role="设计",
+            description="设计",
+            access="write",
+            difficulty="easy",
+        ),
+    }
+    assert sub_boss_seats(catalog) == {"worker-medium", "worker-hard"}
+    assert sub_boss_seats({"worker-easy": catalog["worker-easy"]}) == set()
+    assert sub_boss_note("medium", {"medium", "hard"}) is None
+    assert sub_boss_note("hard", {"medium", "hard"}) is None
+    assert sub_boss_note("medium", {"medium"}) == (
+        "No usable hard seat in this direction. Selected medium for the team lead."
+    )
+    assert sub_boss_note("hard", {"hard"}) == (
+        "No usable medium seat in this direction. Selected hard for the team lead."
+    )
+    assert sub_boss_note(None, {"medium"}) is None
+
+    worker_tiers = {
+        "worker-medium": Direction("general:worker", "通用实现", "medium"),
+        "worker-hard": Direction("general:worker", "通用实现", "hard"),
+    }
+    one_per_dir = {
+        "worker-hard": Direction("general:worker", "通用实现", "hard"),
+        "art-medium": Direction("custom:art", "设计", "medium"),
+    }
+    graded_q = task_question("fix bug", "read", True, worker_tiers, 1, sub_boss=True)
+    ungraded_q = task_question("design", "read", True, one_per_dir, 2, sub_boss=True)
+    assert graded_q.graded and "Judge difficulty" in graded_q.text
+    assert not ungraded_q.graded and "Judge difficulty" not in ungraded_q.text
+    assert set(seat_request([graded_q, ungraded_q]).questions) == {"difficulty1", "role2"}
+
+    class Client:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            assert set(request.questions) == {"difficulty1", "difficulty2", "difficulty3"}
+            return {
+                "difficulty1": ScoreAnswer(0.1),
+                "difficulty2": ScoreAnswer(1.0),
+                "difficulty3": ScoreAnswer(1.48, {1: 0.52, 2: 0.48}),
+            }
+
+    def configured(_config: DecisionModelConfig) -> Client:
+        return Client()
+
+    monkeypatch.setattr(decision_engine, "client_for_config", configured)
+    answers = await decide_seats(
+        DecisionModelConfig(),
+        [
+            SeatQuestion("small", worker_tiers, 1, sub_boss=True),
+            SeatQuestion("medium", worker_tiers, 2, sub_boss=True),
+            SeatQuestion("hard", worker_tiers, 3, sub_boss=True),
+        ],
+    )
+    assert [ans.choice for ans in answers if isinstance(ans, ChoiceAnswer)] == [
+        "worker-medium",
+        "worker-medium",
+        "worker-hard",
+    ]

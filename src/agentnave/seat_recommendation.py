@@ -6,7 +6,7 @@ The service only recommends; the boss dispatches with start_agent and may choose
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -168,9 +168,10 @@ def task_question(
     *,
     sub_boss: bool,
 ) -> SeatQuestion:
+    question = SeatQuestion("", options, index, sub_boss=sub_boss)
     text = f"Task:\n{clip_for_decision(task)}\nRequired access: {access}"
     if staged:
-        text += "\n" + (STAGED_NOTE if sub_boss else _STAGED_TASK)
+        text += "\n" + (_STAGED_TASK if question.graded else STAGED_NOTE)
     return SeatQuestion(text, options, index, sub_boss=sub_boss)
 
 
@@ -198,23 +199,22 @@ def direction(seat: CustomSeatStatus | SeatMetadata) -> Direction:
 
 
 def sub_boss_seats(seats: Mapping[str, CustomSeatStatus | SeatMetadata]) -> set[str]:
-    """Keep the highest usable tier per direction, plus any ungraded seats."""
-    options = {name: direction(seat) for name, seat in seats.items()}
-    highest: dict[str, int] = {}
-    for opt in options.values():
-        if opt.difficulty:
-            highest[opt.key] = max(highest.get(opt.key, 0), _LEVELS.index(opt.difficulty))
-    return {
-        name
-        for name, opt in options.items()
-        if not opt.difficulty or _LEVELS.index(opt.difficulty) == highest[opt.key]
-    }
+    """Keep medium, hard, and ungraded seats for sub_boss; exclude easy seats."""
+    return {name for name, seat in seats.items() if seat.difficulty != "easy"}
 
 
-def sub_boss_note(difficulty: CustomSeatDifficulty | None) -> str | None:
-    if difficulty is None or difficulty == "hard":
+def sub_boss_note(
+    difficulty: CustomSeatDifficulty | None,
+    available: Collection[CustomSeatDifficulty] | None = None,
+) -> str | None:
+    if difficulty is None:
         return None
-    return f"No usable hard seat in this direction. Selected {difficulty} for the team lead."
+    tiers = set(available) if available is not None else {difficulty}
+    if difficulty == "medium" and "hard" not in tiers:
+        return "No usable hard seat in this direction. Selected medium for the team lead."
+    if difficulty == "hard" and "medium" not in tiers:
+        return "No usable medium seat in this direction. Selected hard for the team lead."
+    return None
 
 
 def specialist_direction(bot: BotConfig) -> Direction:
@@ -241,10 +241,11 @@ class SeatQuestion:
 
     @property
     def graded(self) -> bool:
-        return (
-            not self.sub_boss
-            and len({o.difficulty for o in self.options.values() if o.difficulty}) > 1
-        )
+        by_role: dict[str, set[CustomSeatDifficulty]] = {}
+        for opt in self.options.values():
+            if opt.difficulty:
+                by_role.setdefault(opt.key, set()).add(opt.difficulty)
+        return any(len(levels) > 1 for levels in by_role.values())
 
     def seats_for(self, level: int) -> dict[str, str]:
         """Map each direction to one seat, preferring the lower level for equal distances."""
@@ -487,6 +488,14 @@ def _options_for_task(
     if sub_boss:
         eligible = sub_boss_seats(usable_normal)
         usable_normal = {key: seat for key, seat in usable_normal.items() if key in eligible}
+        if not usable_normal:
+            reason = (
+                "No usable medium or hard seat can be dispatched for sub_boss "
+                "(easy seats are excluded from automatic sub_boss selection)."
+            )
+            return RecommendationError(
+                "no_candidates", f"{reason} {STAGED_NOTE}" if staged else reason
+            )
     for seat_id, seat in usable_normal.items():
         options[seat_id] = _NormalOption(seat_id, seat)
     options.update(spec_opts)
@@ -496,10 +505,33 @@ def _options_for_task(
     return options
 
 
-def _noted(found: Recommendation, staged: bool, sub_boss: bool) -> Recommendation:
+def _direction_difficulties(
+    seat_id: str, options: Mapping[str, _DecisionOption] | None
+) -> frozenset[CustomSeatDifficulty] | None:
+    if not options:
+        return None
+    chosen = options.get(seat_id)
+    if not isinstance(chosen, _NormalOption):
+        return None
+    key = direction(chosen.seat).key
+    return frozenset(
+        opt.seat.difficulty
+        for opt in options.values()
+        if isinstance(opt, _NormalOption)
+        and direction(opt.seat).key == key
+        and opt.seat.difficulty is not None
+    )
+
+
+def _noted(
+    found: Recommendation,
+    staged: bool,
+    sub_boss: bool,
+    options: Mapping[str, _DecisionOption] | None = None,
+) -> Recommendation:
     notes = [found.note, STAGED_NOTE if staged else None]
     if sub_boss:
-        notes.append(sub_boss_note(found.difficulty))
+        notes.append(sub_boss_note(found.difficulty, _direction_difficulties(found.seat, options)))
     return replace(found, note=" ".join(filter(None, notes)) or None)
 
 
@@ -611,7 +643,7 @@ async def recommend(
     except RecommendationError as exc:
         pick.record(exc)
         raise
-    found = _noted(found, staged, sub_boss)
+    found = _noted(found, staged, sub_boss, pick.options)
     pick.record(found)
     return found
 
@@ -705,7 +737,7 @@ async def recommend_many(
                     results[index] = exc
     for index, (pick, result) in enumerate(zip(picks, results, strict=True)):
         if isinstance(result, Recommendation):
-            result = _noted(result, staged[index], index in sub_boss_positions)
+            result = _noted(result, staged[index], index in sub_boss_positions, pick.options)
             results[index] = result
         if result is not None:
             pick.record(result)
