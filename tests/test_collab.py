@@ -62,6 +62,45 @@ from agentnave.native_prompts import NativePrompt, encode_answer, mask_secrets
 from agentnave.store import Conversation, TaskRecord
 
 
+def test_pytest_isolates_inherited_worker_channel(tmp_path: Path) -> None:
+    # Start pytest with a synthetic parent channel, using the suite's actual autouse fixtures.
+    (tmp_path / "conftest.py").write_bytes(Path(__file__).with_name("conftest.py").read_bytes())
+    probe = tmp_path / "test_channel.py"
+    probe.write_text(
+        """
+import subprocess
+import sys
+
+def test_child(monkeypatch):
+    check = '''
+import os, sys
+keys = {k for k in os.environ if k.startswith("AGENTNAVE_WORKER_")}
+if len(sys.argv) == 1:
+    assert not keys
+else:
+    assert keys == {"AGENTNAVE_WORKER_AUTH"}
+    assert os.environ["AGENTNAVE_WORKER_AUTH"] == sys.argv[1]
+'''
+    child = [sys.executable, "-c", check]
+    subprocess.run(child, check=True)
+    monkeypatch.setenv("AGENTNAVE_WORKER_AUTH", "test-only")
+    subprocess.run([*child, "test-only"], check=True)
+    monkeypatch.undo()
+    subprocess.run(child, check=True)
+""",
+        encoding="utf-8",
+    )
+    inherited = {
+        f"AGENTNAVE_WORKER_{key}": "fake"
+        for key in ("AUTH", "ENDPOINT", "DROPBOX", "PYTHON", "FUTURE")
+    }
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", str(probe)],
+        env={**os.environ, **inherited},
+        check=True,
+    )
+
+
 def test_worker_cli_imports_only_stdlib() -> None:
     path = Path(__file__).resolve().parent.parent / "src" / "agentnave" / "collab" / "worker_cli.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))

@@ -92,6 +92,17 @@ def _real_home() -> Path:
 
 
 @pytest.fixture(autouse=True, scope="session")
+def isolate_worker_channel() -> Iterator[None]:
+    # A fake CLI must never dispatch through the lead running pytest, even after a test
+    # calls monkeypatch.undo(). Keep the inherited channel outside the per-test patch.
+    with pytest.MonkeyPatch.context() as patch:
+        for name in tuple(os.environ):
+            if name.startswith("AGENTNAVE_WORKER_"):
+                patch.delenv(name)
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
 def real_bots_root_untouched() -> Iterator[None]:
     """Fail the run when a test (or a process it starts, beyond isolate_bots_root's reach)
     creates the real ~/.agentnave-bots or ~/.agentnave-memory. Nothing in them is removed: a
