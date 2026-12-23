@@ -1494,3 +1494,50 @@ async def test_worker_asks_and_scores_wake_inbox_events_and_wait_tasks(
         await _ended(runtime, handle)
         (state,) = collect_inbox_state(conversations, set(), set(), scores).values()
         assert state.in_flight == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("background", [False, True])
+async def test_explicit_gather_keeps_later_wave_separate(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime], background: bool
+) -> None:
+    tasks = _Tasks() if background else None
+    first, second, later = tmp_path / "a", tmp_path / "b", tmp_path / "later"
+    async with _client(tasks) as client, asyncio.timeout(20):
+        batch = await _start_batch(client, tmp_path, first, second)
+        runtime = runtimes[0]
+        call = asyncio.create_task(client.call_tool("wait", {"ids": batch, "gather": True}))
+        await _until_value(lambda: True if runtime.active_waits else None)
+        extra = await _start(client, tmp_path, later)
+        first.touch()
+        second.touch()
+        reply = await call
+        if tasks is not None:
+            got = (await _completed(client, tasks.created[-1]["taskId"]))["result"][
+                "structuredContent"
+            ]
+        else:
+            got = _data(reply)
+        assert got["all_finished"] and {u["invocation_id"] for u in got["updates"]} == set(batch)
+        remaining = _data(await client.call_tool("wait", {"wait_seconds": 0}))
+        assert remaining["pending_ids"] == [extra]
+        later.touch()
+        assert (await runtime.manager.wait(extra)) is not None
+        final = _data(await client.call_tool("wait", {"wait_seconds": 0}))
+        assert final["all_finished"] and [u["invocation_id"] for u in final["updates"]] == [extra]
+
+
+@pytest.mark.asyncio
+async def test_explicit_gather_continues_only_pending_ids(tmp_path: Path) -> None:
+    async with _client(_Tasks()) as client:
+        first, second = tmp_path / "first", tmp_path / "second"
+        batch = await _start_batch(client, tmp_path, first, second)
+        result = _data(
+            await client.call_tool(
+                "wait", {"ids": batch, "gather": True, "wait_seconds": 0, "seq": 1}
+            )
+        )
+        assert "wait(ids=pending_ids, gather=true)" in result["next"]
+        assert "omit ids" not in result["next"] and "seq=2" in result["next"]
+        first.touch()
+        second.touch()

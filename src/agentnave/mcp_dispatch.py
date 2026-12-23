@@ -47,6 +47,7 @@ from agentnave.mcp_tasks import (
     TaskLaunch,
     _known_invocation,
     _known_round,
+    check_sub_boss_retry,
     launch_task,
 )
 from agentnave.members import (
@@ -180,7 +181,8 @@ async def start_agent(
     """Dispatch 1-8 tasks (`prompt`, abs `cwd`).
     Set `access` + `seat` (picker=decision: `seat="auto"` uses external model; no secrets) or `bot`.
     `session_id` resumes non-bots. `forward` passes data. Swarm mode: `sub_boss`.
-    `isolation: {}` or concurrent writes isolate. `wait=true` gathers; else `wait` or `wait(gather=true)`. See `agn-manager`.
+    `isolation: {}` or concurrent writes isolate. `wait=true` gathers. Waves: `wait` or
+    `wait(ids=[...], gather=true)`. See `agn-manager`.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
@@ -196,8 +198,8 @@ async def start_agent(
                 raise ToolError(
                     "sub_boss requires active non-T3 dispatch (unavailable when off or meetings-only)"
                 )
-            if task.bot is not None or task.conversation_id is not None:
-                raise ToolError("sub_boss requires an ordinary task. Resume via session_id only.")
+            if task.bot is not None:
+                raise ToolError("sub_boss requires an ordinary task, not a bot.")
     dispatch = Dispatch(cwd, title, manager_model, manager_session_id)
     payload: TaskStartPayload | BatchStartPayload
     if len(tasks) == 1:
@@ -214,6 +216,12 @@ async def start_agent(
             )
         else:
             point_at_wait(ctx, payload, manager_session_id)
+            if "next" in payload and any(task.swarm_role == "sub_boss" for task in tasks):
+                payload["next"] = (
+                    "For separate batches use wait(ids=[batch invocation_ids], gather=true). "
+                    "For independent leads collect as ready (gather=false) via the inbox: "
+                    + payload["next"]
+                )
     return CallToolResult(content=[], structured_content=dict(payload))
 
 
@@ -289,6 +297,10 @@ async def _start_one(
     if conflict := _bot_task_conflict(task):
         raise ToolError(conflict)
     session_id = task.session_id
+    if task.swarm_role == "sub_boss" and task.conversation_id is not None:
+        if session_id is not None:
+            raise ToolError("Resume a sub_boss with session_id alone; omit conversation_id.")
+        check_sub_boss_retry(_conversations(ctx), task.conversation_id, dispatch.manager_session_id)
     if task.isolation is not None and session_id is not None:
         raise ToolError(
             "isolation cannot be combined with session_id; omit isolation when resuming a thread."

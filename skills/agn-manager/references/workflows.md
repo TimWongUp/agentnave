@@ -26,9 +26,14 @@
 
 T3 Code 混合路由、统一 `recommend_seat`、T3 组长、先查后改及 worktree 收尾细则已移至 [T3 混合编排](t3.md)。
 
+## 多波次收件
+
+- 独立交付组用 `start_agent(wait=false)` 派出，`wait(gather=false)` 逐组收，谁先完成就先验收、先交付。混跑或下一步依赖先回结果时也这样收。
+- 多批各自等齐时，按批保存派发回执的 `invocation_id`。例如先用 `wait(ids=[A, B, C], gather=true)` 对比第一批，中途可加派 D、E，第二批另用 `wait(ids=[D, E], gather=true)`。遇到提问、阻塞、失败或等待窗口到期，先处理再用该批的 `pending_ids` 续等。显式名单的 `all_finished` 只指该批。
+- 一次派齐就等可用 `start_agent(wait=true)`。只有想把后派任务也一起等齐时才用无 `ids` 的 `wait(gather=true)` 或整箱监听 `inbox_watch --gather`。已在整箱等待时，加派会并入原等待。收尾用收件箱 `wait` 核对剩余结果和 `follow_up`。
+
 ## 流水线
 
-- 先回来的结果就能推进下一步（如耗时差异大的实现或流水线下一棒）时用普通 `wait` 逐个收；提前拿到也只能等齐综合（如多路探索、跨条目去重、互相比较）时再整批等齐（`start_agent(wait=true)` 或 `wait(gather=true)`，Antigravity、先派后等或分次混派用 `wait(gather=true)`）；混跑时用普通 `wait`。
 - 不读正文直接 `forward` 只限一种情况：下一棒是只读工位，且它的简报要求先核对上游是否报告了未满足要求、阻塞或缺项，发现问题就停下回报。
 - 下一棒要写入，或要按结果走分支时，主管先读上游正文再派。
 - `forward` 可传 `message_id`、带 `#sN` 或 `#L起-止` 的引用，也可传对象选择 `view`、`sections` 或 `line_range`。需要固定证据版本时加目录给出的 `@sha8`。按需传递章节，默认自动内联或使用受管附件。决策选位以简报和转发交付头判断。

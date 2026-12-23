@@ -25,7 +25,7 @@ from agentnave.db import Database
 from agentnave.decision_model import Answers, ChoiceAnswer, DecisionRequest, ScoreAnswer
 from agentnave.mcp_server import mcp
 from agentnave.models import Host, InvocationRequest
-from agentnave.store import TaskRecord
+from agentnave.store import Conversation, TaskRecord
 from agentnave.swarm import SwarmCoordinator
 
 pytestmark = pytest.mark.asyncio
@@ -120,6 +120,15 @@ if '<swarm_updates>' in task:
         done('rework')
     done(json.dumps(data))
 
+if task=="lead-hold":
+    Path('lead-ready').touch()
+    until('lead-finish')
+    done('finished')
+if task=="lead-blocked":
+    emit(type='result',stop_reason='refusal',is_error=True)
+    sys.exit(1)
+if task=="start-failed":
+    sys.exit(1)
 if task in ('lead-only', 'lead-only named', 'lead-only art'):
     assert 'Team lead' in note or '组长' in note, note
     done("finished")
@@ -217,6 +226,10 @@ def native_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def swarm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # A test run by a real lead must not pass its live channel to the fake CLI.
+    for name in tuple(os.environ):
+        if name.startswith("AGENTNAVE_WORKER_"):
+            monkeypatch.delenv(name)
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     root.mkdir(exist_ok=True)
     monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
@@ -926,3 +939,133 @@ async def test_review_slots_never_act_as_sub_boss(swarm: Path) -> None:
         assert "Review slots cannot act as sub_boss" in await refused(
             client, seat=None, session_id=result["session_id"]
         )
+
+
+@pytest.mark.parametrize("status", ["failed", "blocked", "cancelled"])
+async def test_sub_boss_retries_sessionless_start_in_place(swarm: Path, status: str) -> None:
+    prompts = {"failed": "start-failed", "blocked": "lead-blocked", "cancelled": "lead-hold"}
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, prompts[status])
+        assert "gather=false" in start["next"] and "wait(ids=" in start["next"]
+        handle = start["invocation_id"]
+        if status == "cancelled":
+            await _until((swarm / "lead-ready").exists)
+            await _call(client, "cancel", id=handle)
+        ended = await _call(client, "wait", ids=[handle])
+        if ended["updates"][0]["status"] == "running":
+            assert ended["updates"][0]["reason"] == "execution_blocked"
+            ended = await _call(client, "wait", ids=[handle])
+        assert ended["updates"][0]["status"] == status
+        assert not ended["updates"][0].get("session_id")
+        thread = start["conversation_id"]
+        retry = await _start(client, swarm, "boss-ok", conversation_id=thread)
+        assert retry["conversation_id"] == thread and retry["invocation_id"] != handle
+        result = await _result(client, retry["invocation_id"])
+        assert result["session_id"] and result["swarm"]["children"][0]["status"] == "succeeded"
+        history = await _call(client, "read_conversation", conversation_id=thread)
+        assert history["tasks"][0]["status"] == status
+        assert history["tasks"][-1]["swarm_role"] == "sub_boss"
+
+
+async def test_sub_boss_retry_rejects_other_threads_and_live_or_resumable_runs(swarm: Path) -> None:
+    _limit(3)
+    async with Client(mcp) as client:
+
+        async def refused(
+            thread: str, reason: str, manager: str = "test-chat", **kwargs: Any
+        ) -> None:
+            result = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [_task("lead-only", conversation_id=thread, **kwargs)],
+                    "cwd": str(swarm),
+                    "manager_session_id": manager,
+                },
+            )
+            assert result.is_error and reason in str(result.content), result
+
+        start = await _start(client, swarm, "lead-hold")
+        await _until((swarm / "lead-ready").exists)
+        thread = start["conversation_id"]
+        await refused(thread, "running")
+        (swarm / "lead-finish").touch()
+        result = await _result(client, start["invocation_id"])
+        assert result["session_id"]
+        await refused(thread, "session_id")
+        for role in ("worker", "sub_boss"):
+            failed = await _start(client, swarm, "start-failed", swarm_role=role)
+            waited = await _call(client, "wait", ids=[failed["invocation_id"]])
+            assert waited["updates"][0]["status"] == "failed"
+            thread = failed["conversation_id"]
+            if role == "worker":
+                await refused(thread, "previous sub_boss")
+        await refused(thread, "this workspace", manager="another-chat")
+        await refused(thread, "omit conversation_id", session_id=result["session_id"])
+        await refused(thread, "ordinary task", bot="specialist")
+        assert len((await _call(client, "list_invocations"))["invocations"]) == 3
+
+
+async def test_concurrent_retries_start_only_one_lead(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.collab.service import CollabHub
+
+    _limit(3)
+    async with Client(mcp) as client, asyncio.timeout(25):
+        failed = await _start(client, swarm, "start-failed")
+        ended = await _call(client, "wait", ids=[failed["invocation_id"]])
+        assert ended["updates"][0]["status"] == "failed"
+        register = CollabHub.register_worker_channel
+        both_checked = asyncio.Barrier(2)
+
+        async def delayed(hub: CollabHub, **kwargs: Any) -> dict[str, str]:
+            env = await register(hub, **kwargs)
+            await both_checked.wait()
+            return env
+
+        monkeypatch.setattr(CollabHub, "register_worker_channel", delayed)
+        args = {
+            "tasks": [_task("lead-hold", conversation_id=failed["conversation_id"])],
+            "cwd": str(swarm),
+        }
+        replies = await asyncio.gather(*(client.call_tool("start_agent", args) for _ in range(2)))
+        (error,) = [r for r in replies if r.is_error]
+        assert "busy" in str(error.content)
+        (started,) = [r.structured_content for r in replies if not r.is_error]
+        assert started and started["conversation_id"] == failed["conversation_id"]
+        (swarm / "lead-finish").touch()
+        await _result(client, str(started["invocation_id"]))
+        await _assert_all_released(client)
+
+
+async def test_sub_boss_retry_keeps_unsaved_record_locked_until_close(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save = Database.save
+    attempts: list[int] = []
+
+    def fail_once(
+        db: Database, old: Conversation | None, new: Conversation, view: bytes | None
+    ) -> int:
+        if new.id == thread:
+            attempts.append(len(new.tasks))
+            if len(attempts) == 1:
+                raise OSError("disk full")
+        return save(db, old, new, view)
+
+    async with Client(mcp) as client:
+        failed = await _start(client, swarm, "start-failed")
+        ended = await _call(client, "wait", ids=[failed["invocation_id"]])
+        assert ended["updates"][0]["status"] == "failed"
+        thread = failed["conversation_id"]
+        monkeypatch.setattr(Database, "save", fail_once)
+        result = await client.call_tool(
+            "start_agent",
+            {"tasks": [_task("lead-only", conversation_id=thread)], "cwd": str(swarm)},
+        )
+        assert result.is_error and "disk full" in str(result.content)
+        listed = await _call(client, "list_invocations")
+        assert not listed["restart_safe"] and len(listed["invocations"]) == 1
+        assert attempts == [2]
+    # Closing retries the rolled-back state with its original lock and snapshots.
+    assert attempts == [2, 1]
