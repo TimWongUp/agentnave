@@ -244,5 +244,6 @@ globalThis.ChatTimeline = (() => {
       }
     }
   }
+  globalThis.addEventListener?.("pagehide", clear);
   return { sync, clear, refresh, merge, rows };
 })();

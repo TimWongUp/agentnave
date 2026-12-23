@@ -465,14 +465,8 @@ function renderConv(c, ctx, forceMeasure = false) {
     desk, desk ? chat => deskStream(chat.messages, contextOf(chat), desk).shown : null,
     desk ? chat => { const next = contextOf(chat); return chat.messages.filter(m => inDesk(m, desk, next)); } : null);
   if (!["channel", "desk"].includes(state.drawer.kind)) globalThis.ChatTimeline?.clear();
-  if (state.drawer.kind === "all") {
-    renderDirectory(c, ctx);
-    return;
-  }
-  if (state.drawer.kind === "isolated") {
-    renderIsolatedDrawer(c, ctx);
-    return;
-  }
+  if (state.drawer.kind === "all") return renderDirectory(c, ctx);
+  if (state.drawer.kind === "isolated") return renderIsolatedDrawer(c, ctx);
   const scopeKey = c.group + JSON.stringify(state.drawer);
   const reset = state.scopeKey !== scopeKey;
   if (reset) {
@@ -1000,5 +994,4 @@ addEventListener("agentnave:voice", () => {
   }
 });
 sync();
-window.addEventListener("pagehide", () => globalThis.ChatTimeline?.clear());
 poll(refresh);
