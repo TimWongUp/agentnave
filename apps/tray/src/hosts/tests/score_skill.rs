@@ -109,6 +109,35 @@ fn score_skill_follows_whether_the_decision_model_is_ready() {
 }
 
 #[test]
+fn another_build_of_the_same_version_is_updated_and_its_former_name_cleared() {
+    let (_temp, hosts) = fixture();
+    let h = host(&hosts, "pi");
+    let (former, score) = (
+        h.optional("agentnave-score").unwrap(),
+        h.optional("agn-score").unwrap(),
+    );
+    let (app, home) = (&hosts.context.app, &hosts.context.home);
+    // Installs of merged commits keep the version, so an earlier one left other contents under it.
+    let earlier: skill::Files = &[("SKILL.md", b"earlier build")];
+    let keys = |text: &str| save(&hosts.context.data.join("decision-keys.json"), text);
+    keys(r#"{"version":1,"keys":{"gemini":"g"}}"#);
+    for path in [&former, &score] {
+        skill::install(path, app, "pi", home, earlier).unwrap();
+    }
+    hosts.ensure_skill(&h, true).unwrap();
+    assert_eq!(score_state(&hosts, &score), "app");
+    assert!(!former.exists());
+    assert!(!hosts.ensure_skill(&h, true).unwrap());
+
+    // Once the decision model is not ready, such a copy goes away like any other of the App's.
+    skill::remove(&score, app, "pi", home, skill::SCORE.1).unwrap();
+    skill::install(&score, app, "pi", home, earlier).unwrap();
+    keys(r#"{"version":1,"keys":{}}"#);
+    hosts.ensure_skill(&h, true).unwrap();
+    assert!(!score.exists());
+}
+
+#[test]
 fn readiness_reads_the_model_and_its_key() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
