@@ -336,6 +336,42 @@ async def _register_task_channel(
     return reserved_id, worker_env
 
 
+def check_sub_boss_retry(
+    conversations: Conversations, conversation_id: str, manager_session_id: str | None
+) -> None:
+    """Only a sessionless, ended lead can be retried as a new run in the same thread."""
+    try:
+        workspace = conversations.workspace_id(manager_session_id)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    record = conversations.load(conversation_id)
+    if workspace is None or record is None or record.state.manager_session != workspace:
+        raise ToolError("sub_boss retry requires a conversation_id in this workspace.")
+    state = record.state
+    if state.kind != "task" or not state.tasks or state.tasks[-1].swarm_role != "sub_boss":
+        raise ToolError("Only a previous sub_boss can be retried via conversation_id.")
+    if conversations.busy(record) or any(t.id in conversations.running_tasks for t in state.tasks):
+        raise ToolError("Cannot retry a sub_boss while the conversation is running.")
+    if any(t.session_id or t.bot for t in state.tasks):
+        raise ToolError("Resume an existing session via session_id only; omit conversation_id.")
+    if state.tasks[-1].status not in {"failed", "blocked", "cancelled"}:
+        raise ToolError("Only failed, blocked or cancelled sub_boss starts can be retried.")
+
+
+@contextmanager
+def _retry_guard(conversations: Conversations, launch: TaskLaunch) -> Generator[None]:
+    if not launch.sub_boss or launch.conversation_id is None:
+        yield
+        return
+    # Selection and isolation can suspend. Recheck under the same lock start_task uses.
+    if conversations.record(launch.conversation_id).lock is not None:
+        raise ToolError("Cannot retry a sub_boss while the conversation is busy.")
+    # Share the store's idle-release policy: a failed save still needs its lock at close.
+    with conversations._writing(launch.conversation_id):  # pyright: ignore[reportPrivateUsage]
+        check_sub_boss_retry(conversations, launch.conversation_id, launch.manager_session_id)
+        yield
+
+
 async def _acquire_and_start_task(
     conversations: Conversations,
     launch: TaskLaunch,
@@ -414,30 +450,33 @@ async def _acquire_and_start_task(
             hold.request,
             arguments.resumed_task,
         )
-        started = conversations.start_task(
-            request,
-            launch.title,
-            launch.conversation_id,
-            manager_model=launch.manager_model,
-            manager_session_id=manager_session_id,
-            role=arguments.role,
-            seat=arguments.seat,
-            forward=launch.forward,
-            forward_mode=launch.forward_mode,
-            access=access,
-            isolation_requested=isolation is not None,
-            isolation_ref=isolation.ref if isolation is not None else None,
-            hold=hold,
-            manager_workspace=manager_workspace,
-            board_keys=launch.board_keys,
-            reserved_id=reserved_id,
-            worker_channel_env=worker_env,
-            lineage=TaskLineage(reserved_id, reserved_id, 1, swarm_role="sub_boss")
-            if reserved_id and launch.sub_boss
-            else None,
-            on_turn_complete=conversations.collab.swarm.turn_complete if launch.sub_boss else None,
-            explicit_model=explicit_model,
-        )
+        with _retry_guard(conversations, launch):
+            started = conversations.start_task(
+                request,
+                launch.title,
+                launch.conversation_id,
+                manager_model=launch.manager_model,
+                manager_session_id=manager_session_id,
+                role=arguments.role,
+                seat=arguments.seat,
+                forward=launch.forward,
+                forward_mode=launch.forward_mode,
+                access=access,
+                isolation_requested=isolation is not None,
+                isolation_ref=isolation.ref if isolation is not None else None,
+                hold=hold,
+                manager_workspace=manager_workspace,
+                board_keys=launch.board_keys,
+                reserved_id=reserved_id,
+                worker_channel_env=worker_env,
+                lineage=TaskLineage(reserved_id, reserved_id, 1, swarm_role="sub_boss")
+                if reserved_id and launch.sub_boss
+                else None,
+                on_turn_complete=conversations.collab.swarm.turn_complete
+                if launch.sub_boss
+                else None,
+                explicit_model=explicit_model,
+            )
         if reserved_id is not None:
             actual_ws = conversations.records[started.conversation_id].state.manager_session
             if launch.sub_boss:
@@ -923,7 +962,9 @@ async def wait(
     artifacts and handle follow_up before reporting.
 
     Inbox: omit ids, pass this chat's manager_session_id, increment seq per call.
-    Selected ids: continue with pending_ids; finished ids reread results.
+    Independent leads: gather=false. Inbox gather=true includes later dispatches.
+    Per wave: wait(ids=[...], gather=true) with that wave's IDs.
+    Continue with pending_ids; finished ids reread results.
     follow_up (inbox wait at all_finished): earlier non-succeeded ends and unreleased isolated
     dirs (merge and release via isolated_dirs), each listed once; handle before reporting.
 
@@ -1008,7 +1049,9 @@ async def finish_wait(
         payload["seq"] = seq
         # Only blocking guidance asks for another wait; push, watch and already-waiting do not.
         next_step = payload.get("next")
-        if next_step is not None and runtime.blocking_wait_again(next_step):
+        if next_step is not None and (
+            next_step.startswith(_BATCH_WAIT_AGAIN) or runtime.blocking_wait_again(next_step)
+        ):
             payload["next"] = f"{next_step} Next wait: seq={seq + 1}."
     return payload
 
@@ -1410,6 +1453,9 @@ class _WaitResults:
     scores: set[str]
 
 
+_BATCH_WAIT_AGAIN = "Continue this batch with wait(ids=pending_ids, gather=true). "
+
+
 def _pending_wait_ids(
     conversations: Conversations,
     scores: ScoreManager,
@@ -1573,7 +1619,13 @@ def _wait_payload(
         payload["scores"] = score_items
     if not include_output and (note := _omitted_note(conversations, updates, rounds, score_items)):
         payload["omitted_note"] = note
-    if pending_ids:
+    if pending_ids and gather and ids is not None:
+        # A whole-inbox watch would include later waves. Keep the host's direct wait advice.
+        guidance = runtime.wait_guidance(again=True, ctx=ctx)
+        payload["next"] = _BATCH_WAIT_AGAIN + guidance.replace(
+            "omit ids and wait_seconds", "omit wait_seconds"
+        )
+    elif pending_ids:
         payload["next"] = runtime.wait_guidance(
             again=True,
             ctx=ctx,
