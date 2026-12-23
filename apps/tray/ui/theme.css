@@ -4,6 +4,11 @@
    inversion as a picked segment. */
 :root {
   color-scheme: dark;
+  --office-bg: #000000;
+  --office-panel: #0b0b0d;
+  --office-message: #222226;
+  --office-muted: #aaaab2;
+  --office-amber: #ffae35;
   --bg: #171719;
   --solid: #171719;
   --surface: #212124;
@@ -105,6 +110,11 @@
 }
 :root[data-theme="light"] {
   color-scheme: light;
+  --office-bg: #ffffff;
+  --office-panel: #fafafb;
+  --office-message: #efeff2;
+  --office-muted: #60606b;
+  --office-amber: #904600;
   --bg: #f7f7f8;
   --solid: #f7f7f8;
   --surface: #fff;
@@ -184,6 +194,11 @@
 @media (prefers-color-scheme: light) {
   :root[data-theme="system"] {
     color-scheme: light;
+    --office-bg: #ffffff;
+    --office-panel: #fafafb;
+    --office-message: #efeff2;
+    --office-muted: #60606b;
+    --office-amber: #904600;
     --bg: #f7f7f8;
     --solid: #f7f7f8;
     --surface: #fff;

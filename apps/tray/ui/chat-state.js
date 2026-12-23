@@ -4,8 +4,8 @@
 // group and one desk per (CLI, model, role). Right: the conversation of whatever is selected (the whole
 // workspace, one desk or one room). Everything is patched in place (list items keyed by group id, desks
 // by desk key, rooms by room id, message nodes by message id) so a 1.5 s poll never rebuilds the DOM,
-// never flickers and never moves the scroll position of a reader who scrolled up. Movement (dispatch,
-// return, walking to a meeting) is inferred from the difference between two polls.
+// never flickers and never moves the scroll position of a reader who scrolled up.
+// Newly arrived messages travel along reporting lines between polls.
 const {
   h,
   $,
@@ -67,10 +67,9 @@ const TICK_MS = 10e3;
 const tickOf = () => Math.floor(Date.now() / TICK_MS);
 const FIG = 100; // character size at meeting seats before any desk is drawn, in px (matches --fig in chat.css)
 const DONE_FOR = 8e3; // a desk that just finished shows its done frame this long
-const WALK_MS = 1600; // a figure's walk between its desk and a meeting seat
 const HOLD_MS = 10e3; // an ended room stays empty this long after its seats are back
 const FOLD_MS = 500; // then the desks below push it shut
-const LEAVE_MS = WALK_MS + HOLD_MS + FOLD_MS;
+const LEAVE_MS = HOLD_MS + FOLD_MS;
 
 // Tags stay short; the full text is in the tooltip.
 const deskChar = (d) => ART.character(d.provider, d.art_model || d.model);
@@ -86,10 +85,15 @@ const el = {
   office: $("office"),
   floor: $("floor"),
   boss: $("boss"),
+  direct: $("direct"),
   desks: $("desks"),
   desksZone: $("desks")?.closest(".desks-zone"),
   rooms: $("rooms"),
   fx: $("fx"),
+  hive: $("hive"),
+  wires: $("wires"),
+  channels: $("channels"),
+  memberTerminal: $("member-terminal"),
   deskCount: $("desks-count"),
   ticker: $("ticker"),
   tick: $("tick"),
@@ -133,11 +137,10 @@ const state = {
   deskRecs: new Map(),
   roomRecs: new Map(),
   seatRecs: new Map(),
-  away: new Map(), // desk key -> "room|seat" it currently sits in, for walking animations
   closing: new Map(), // room id -> when the ended room leaves the floor
   known: new Set(),
   tickId: null,
-  // conversation: {kind:"all"} | {kind:"desk", key} | {kind:"room", id}
+  // Channel lead is null in the supervisor chat. key selects a member within it.
   drawer: { kind: "all" },
   convOpen: false, // only matters while the conversation is an overlay
   convCollapsed: stored(COLLAPSED_KEY) === "1", // the reader folded the conversation column away

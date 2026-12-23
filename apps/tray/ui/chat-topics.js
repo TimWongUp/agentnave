@@ -24,7 +24,82 @@ function deskStream(list, ctx, key) {
 function tpScopeOf(m, ctx) {
   if (!m) return { kind: "all" };
   if (m.thread?.kind === "room" && ctx.rooms.has(m.conversation)) return { kind: "room", id: m.conversation };
+  if (ctx.channels?.owner.has(m.id))
+    return { kind: "channel", lead: ctx.channels.owner.get(m.id), key: m.desk };
   return ctx.desks.has(m.desk) ? { kind: "desk", key: m.desk } : { kind: "all" };
+}
+
+function locateMember(key) {
+  const messages = [...state.nodes.values()].filter(rec => rec.message?.desk === key);
+  const target = messages.find(rec => rec.message.approval?.status === "pending") || messages.at(-1);
+  if (target) flash(target.el);
+}
+function channelName(ctx, lead) {
+  const desk = ctx.desks.get(lead);
+  return lead ? (desk?.role || (desk && deskName(desk)) || lead) : L("主管大群", "Supervisor chat");
+}
+function channelTitle(ctx, lead) {
+  const title = channelName(ctx, lead);
+  return lead ? L(`${title} · 小组群`, `${title} · Team`) : title;
+}
+function voiceChannel(ctx, lead) {
+  const channelId = key => "channel:" + (key || "@boss");
+  const aliases = (ctx.desks.get(lead)?.aliases || []).map(channelId);
+  const ids = new Set(ChatSwarm.channelMessages(ctx, lead).map(m => m.id));
+  const members = [...ctx.desks.values()].filter(d => !d.room && (d.swarm?.lead || null) === lead);
+  return { id: channelId(lead), title: channelTitle(ctx, lead), lead, aliases, ids, members };
+}
+function channelHead(ctx, d, shown) {
+  const lead = ctx.desks.get(d.lead);
+  const member = ctx.desks.get(d.key);
+  const sub = member ? [member.role, deskName(member), cliOf(member)].filter(Boolean).join(" · ")
+    : L(`组长与直属员工 · ${shown.length} 条消息`, `Leads and direct reports · ${shown.length} messages`);
+  return {
+    key: `channel|${d.lead}|${lead ? deskChar(lead) : ctx.c.host}`,
+    ico: () => lead ? ART.head(deskChar(lead)) : hostTile(ctx.c.app || ctx.c.host, ctx.c.label),
+    title: channelTitle(ctx, d.lead), sub,
+  };
+}
+function taskDispatchLabel(m, ctx) {
+  const desk = ctx.desks.get(m.desk);
+  const target = desk?.role || (desk && deskName(desk)) || L("员工", "worker");
+  const who = state.drawer.lead ? L("组长", "Team lead") : speakerName(m);
+  return L(`${clock(m.time)} · ${who}派发任务给 ${target}`, `${clock(m.time)} · ${who} assigned a task to ${target}`);
+}
+
+// Navigation is separate from the message list so a late ACK never resets the reader.
+function renderChannels(ctx) {
+  const d = state.drawer;
+  const nav = el.channels;
+  const member = ctx.desks.get(d.key);
+  const active = d.kind === "channel" || d.kind === "desk" || d.kind === "room";
+  nav.hidden = !active;
+  ChatTerminal.memberOutput(ctx, active && member);
+  if (!active) return;
+  const entries = [[channelName(ctx, null), { kind: "channel", lead: null }]];
+  for (const lead of ctx.channels.leadKeys)
+    entries.push([channelName(ctx, lead), { kind: "channel", lead, key: lead }]);
+  for (const room of ctx.rooms.values())
+    entries.push([L("会议 · ", "Meeting · ") + room.title, { kind: "room", id: room.id }]);
+  const key = JSON.stringify([ctx.c.group, d, entries, Boolean(member), document.documentElement.lang]);
+  if (nav.dataset.key === key) return;
+  nav.dataset.key = key;
+  const tabs = h("div.channel-list");
+  for (const [name, scope] of entries) {
+    const on = d.kind === scope.kind && d.lead === scope.lead && d.id === scope.id;
+    const tab = h("button", { type: "button", title: name, "aria-pressed": String(on) }, name);
+    tab.onclick = () => openScope(scope, tab);
+    tabs.append(tab);
+  }
+  if (member) {
+    const individual = h("button", { type: "button", "aria-pressed": String(d.kind === "desk") }, L("本工位", "Desk"));
+    individual.onclick = () => openScope({ kind: "desk", key: d.key }, individual, { individual: true });
+    tabs.append(individual);
+  }
+  nav.replaceChildren(tabs);
+  if (member) ChatTerminal.memberControls(nav);
+  const current = tabs.querySelector('[aria-pressed="true"]');
+  if (current) tabs.scrollLeft = current.offsetLeft - tabs.offsetLeft;
 }
 
 function tpTopics(list) {
@@ -106,7 +181,7 @@ function tpDirectory(c, ctx) {
       faces: desk ? [ART.head(deskChar(desk))] : [],
       meta: deskName(named),
       line: last ? tpSummary(last) : "",
-      scope: desk ? { kind: "desk", key: desk.key } : null,
+      scope: ctx.channels ? tpScopeOf(t.prompt, ctx) : desk ? { kind: "desk", key: desk.key } : null,
     });
   }
   // A handoff belongs to no meeting or desk, so its note is read here, folded until asked for.

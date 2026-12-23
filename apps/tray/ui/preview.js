@@ -12,14 +12,13 @@
     const attr = node.tagName === "SCRIPT" ? "src" : "href";
     const path = node.getAttribute(attr);
     node.setAttribute(attr, path === "/avatars.js" ? "avatars/avatars.js" : path.replace(/^\/(chat|panel|settings|manage|score)\//, ""));
-    // The scoring page has no update button, so the mock follows the shared helpers instead.
-    if (path.endsWith(page === "score" ? "/common.js" : "/common-status.js")) {
-      const mock = html.createElement("script");
-      mock.src = "mock.js";
-      mock.defer = true;
-      node.after(mock);
-    }
   }
+  // Install fetch before avatars and common.js ask for character settings.
+  const mock = html.createElement("script");
+  mock.src = "mock.js";
+  mock.defer = true;
+  html.querySelector("script[src]").before(mock);
+  if (["light", "dark"].includes(params.get("theme"))) html.documentElement.dataset.theme = params.get("theme");
   if (params.get("language") === "en") html.documentElement.lang = "en";
   document.open();
   document.write("<!doctype html>" + html.documentElement.outerHTML);

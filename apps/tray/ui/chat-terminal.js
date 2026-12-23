@@ -287,7 +287,7 @@ const ChatTerminal = (() => {
     setAttr(stopButton, "title", label);
     setAttr(stopButton, "aria-label", label);
     const kind = typeof state !== "undefined" ? state?.drawer?.kind : null;
-    const aside = Boolean(bossHost) && ["desk", "room", "isolated"].includes(kind) && !(el.drawer?.classList?.contains?.("term-mode"));
+    const aside = Boolean(bossHost) && ["desk", "room", "channel", "isolated"].includes(kind) && !(el.drawer?.classList?.contains?.("term-mode"));
     bossTag.hidden = !aside || (modes.hidden && stopButton.hidden);
     if (bossTag.hidden) return;
     const tip = L(`右侧的终端操作属于 ${who}`, `The terminal controls at right belong to ${who}`);
@@ -349,6 +349,52 @@ const ChatTerminal = (() => {
       t.shown = term.id;
       focusFrame(term.id);
     }
+  }
+  // There is only one PTY in this workspace, owned by the supervisor. Member output
+  // comes from the live snapshot. Never bind its controls or stdin to that PTY.
+  let outputMode = "", outputTarget = null;
+  function setOutput(mode) {
+    outputMode = mode;
+    const wide = mode === "wide";
+    el.drawer.classList.toggle("member-wide", wide);
+    el.drawer.classList.toggle("member-only", mode === "only");
+    el.memberTerminal.hidden = !mode;
+    for (const button of el.channels.querySelectorAll("[data-output]"))
+      setAttr(button, "aria-pressed", String(button.dataset.output === mode));
+  }
+  function memberControls(nav) {
+    for (const [mode, label] of [["only", L("终端", "Output")], ["wide", L("并排", "Split")]]) {
+      const button = h("button", { type: "button", "data-output": mode, "aria-pressed": String(outputMode === mode) }, label);
+      button.onclick = () => {
+        setOutput(mode === outputMode ? "" : mode);
+        measureAll();
+      };
+      nav.append(button);
+    }
+  }
+  function memberOutput(ctx, desk) {
+    const { group } = ctx.c, { kind } = state.drawer;
+    const previous = outputTarget;
+    const reset = !desk || !previous || previous.group !== group || previous.kind !== kind ||
+      (ctx.aliases.get(previous.key) || previous.key) !== desk.key;
+    outputTarget = desk ? { group, kind, key: desk.key } : null;
+    if (reset && outputMode) setOutput("");
+    if (!desk) return;
+    const box = el.memberTerminal;
+    const tail = reset || box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+    const lines = [];
+    for (const m of ctx.c.messages) {
+      if (m.desk !== desk.key || !["typing", "notice", "reply", "approval"].includes(m.kind)) continue;
+      const text = m.kind === "approval" ? approvalText(m) : m.text;
+      lines.push([clock(m.time), m.doing, ...(Array.isArray(m.tools) ? m.tools : []), text, m.detail].filter(Boolean).join("\n"));
+    }
+    const content = lines.join("\n\n") || L("暂无输出", "No output yet");
+    const title = L("实时输出", "Live output") + " · " + (desk.role || deskName(desk));
+    if (reset || !box.firstChild)
+      box.replaceChildren(h("b"), h("pre"));
+    setText(box.firstChild, title);
+    setText(box.lastChild, content);
+    if (tail) box.scrollTop = box.scrollHeight;
   }
   function prepare(group) {
     const view = stateFor(group);
@@ -429,7 +475,7 @@ const ChatTerminal = (() => {
 
   return {
     refresh, all: () => t.list, pending, follow, pendingId, decorate,
-    menu, prepare, column, office, readMessages, consumeOpen, hasTerminal,
+    menu, prepare, column, office, readMessages, consumeOpen, hasTerminal, memberControls, memberOutput,
     displayState, bossOpensTerminal, bossActivity, running, showing, workspaceTerminalOf,
     openBoss, close,
   };

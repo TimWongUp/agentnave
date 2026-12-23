@@ -4,8 +4,8 @@ const { createPage } = require("./helpers/dom.cjs");
 
 // The office drawn by the real common.js, chat-swarm.js and chat-office.js from an /app/chats/:id
 // payload; only figures, the conversation column and layout are stood in for.
-function office() {
-  const page = createPage({});
+function office(routes = {}) {
+  const page = createPage(routes);
   const { context, document } = page;
   const proto = Object.getPrototypeOf(document.body);
   // A browser drops the focus of a node that is taken out of the page, even to put it back at once.
@@ -117,6 +117,10 @@ test("progress counts every worker by how its call really ended, also those past
   assert.equal(pod.querySelector(".pod-ask").textContent, "1 待答复");
   assert.equal(o.state.deskRecs.get("ask").say.textContent, "待答复");
   assert.equal(o.state.deskRecs.get("stop").say.textContent, "已取消");
+  const retired = pod.querySelector(".desk.finished");
+  assert.equal(retired.querySelector(".role").textContent, "职责 gone");
+  retired.onclick();
+  assert.equal(o.state.drawer.key, "gone");
 });
 
 test("unchanged polls move nothing, and a desk keeps its node and focus as it joins and leaves a team", () => {
@@ -181,6 +185,43 @@ test("a folded team stays folded across polls and leads to each question in turn
   o.draw(chat(desks().map((d) => ({ ...d, swarm: { ...d.swarm, asking: 0 } }))));
   assert.equal(o.pods()[0].querySelector(".pod-ask").hidden, true);
   assert.equal(o.document.activeElement, o.pods()[0].querySelector(".pod-toggle"));
+});
+
+test("finished workers keep their button and avatar, leads, specialists and active workers keep desks", () => {
+  const o = office();
+  const specialist = { ...worker("art", "idle"), bot: "artist" };
+  o.draw(chat([...team(), specialist]), true);
+  const done = o.desk("w1");
+  assert.equal(done.classList.contains("finished"), true);
+  assert.equal(done.querySelector(".finished-face").children.length, 1);
+  for (const key of ["lead", "art", "w2"]) {
+    const node = o.desk(key);
+    assert.equal(node.classList.contains("finished"), false);
+    assert.ok(node.querySelector(".scene .l-chair"));
+    assert.ok(node.querySelector(".scene .l-desk"));
+  }
+  assert.equal(o.state.deskRecs.get("art").specialist.hidden, false);
+  o.draw(chat([worker("w1", "running"), lead()]));
+  assert.equal(o.desk("w1"), done);
+  assert.equal(done.classList.contains("finished"), false);
+});
+
+test("a finished face follows replacement and restoration of its character set", async () => {
+  const routes = { "/app/characters": {} };
+  const o = office(routes);
+  const { context } = o.page;
+  context.window.Avatars = { family: () => "gpt", custom: () => false };
+  context.ART = { ...context.ART, head: context.AN.art.head };
+  context.deskChar = d => context.AN.art.character(d.provider, d.model);
+  const face = () => o.desk("w1").querySelector(".finished-face").children[0].dataset.char;
+  o.draw(chat(team()), true);
+  const original = face();
+  for (const version of ["1", "2", null]) {
+    routes["/app/characters"] = version ? { gpt: version } : {};
+    await context.AN.art.charactersChanged();
+    o.draw();
+    assert.equal(face(), version ? "@gpt@" + version : original);
+  }
 });
 
 test("a member sitting in a meeting still reads as in the meeting", () => {

@@ -223,9 +223,14 @@ function createBoss() {
     e?.stopPropagation?.();
     openScope({ kind: "all" }, el.boss);
   });
+  const group = h("button.boss-group", { type: "button" }, L("主管大群", "Supervisor chat"));
+  group.addEventListener("click", e => {
+    e.stopPropagation();
+    openScope({ kind: "channel", lead: null }, group);
+  });
   const usage = typeof ChatUsage !== "undefined" ? ChatUsage.mount() : null;
   el.boss.replaceChildren(
-    h("h2.zone-h", {}, L("主管办公室", "Supervisor’s office"), rec.state, allMessages, AN.voice?.workspaceListen),
+    h("h2.zone-h", {}, L("主管办公室", "Supervisor’s office"), rec.state, group, allMessages, AN.voice?.workspaceListen),
     (rec.row = h(
       "div.boss-row",
       {},
@@ -236,7 +241,7 @@ function createBoss() {
   );
   el.boss.onclick = () => {
     if (typeof ChatTerminal !== "undefined" && ChatTerminal?.openBoss?.()) return;
-    openScope({ kind: "all" }, el.boss);
+    openScope({ kind: "channel", lead: null }, el.boss);
   };
   return rec;
 }
@@ -252,6 +257,8 @@ function activeSelection() {
   if (el.drawer?.classList?.contains?.("term-mode")) return { kind: "boss" };
   if (!state.drawer) return null;
   if (state.drawer.kind === "all" || state.drawer.kind === "origin") return { kind: "boss" };
+  if (state.drawer.kind === "channel")
+    return state.drawer.key ? { kind: "desk", key: state.drawer.key } : { kind: "boss" };
   if (state.drawer.kind === "desk") return { kind: "desk", key: state.drawer.key };
   if (state.drawer.kind === "room") return { kind: "room", id: state.drawer.id };
   return null;
@@ -505,6 +512,7 @@ function createDesk(d) {
     // effort, access and status sit in the top-left corner; the role is the label's last line
     h("span.desk-tags", {}, rec.lead, rec.specialist, rec.effort, rec.access),
     rec.say,
+    (rec.avatar = h("span.finished-face")),
     rec.scene,
     h("div.label", {}, rec.nm, h("div.cli", {}, rec.cliText), rec.role),
   );
@@ -521,7 +529,14 @@ function updateDesk(rec, d, ctx) {
   const team = ctx.teams?.get(d.key);
   if (team) s = ChatSwarm.mood(s, d, team);
   const led = team && team.lead.key !== d.key ? L(`由 ${handleOf(team.lead)} 派出`, `Dispatched by ${handleOf(team.lead)}`) : "";
-  rec.lead.hidden = !team || Boolean(led);
+  rec.lead.hidden = !ctx.channels?.leadKeys.has(d.key) && (!team || Boolean(led));
+  const finished = d.status === "idle" && !d.bot && rec.lead.hidden && !s.away && !d.room &&
+    (!d.swarm || (d.swarm.status === "succeeded" && !d.swarm.asking));
+  if (finished && rec.faceKey !== deskChar(d)) {
+    rec.faceKey = deskChar(d);
+    rec.avatar.replaceChildren(ART.head(rec.faceKey));
+  }
+  rec.el.dataset.key = d.key;
   // The backend reports a finished task as idle; a desk that just stopped working cheers briefly.
   const settled = s.mood === "idle" && !s.away && !s.held;
   if (rec.mood?.mood === "working" && settled) rec.doneUntil = Date.now() + DONE_FOR;
@@ -534,7 +549,7 @@ function updateDesk(rec, d, ctx) {
   const sel = activeSelection();
   setClass(
     rec.el,
-    `desk${s.away ? " away" : ""}${sel?.kind === "desk" && sel.key === d.key ? " sel" : ""}`,
+    `desk${finished ? " finished" : ""}${s.away ? " away" : ""}${sel?.kind === "desk" && sel.key === d.key ? " sel" : ""}`,
   );
   setSay(rec.say, s.say);
   const { name: bare, effort } = deskParts(d);
@@ -595,7 +610,10 @@ function createRoom(r) {
     ),
     rec.scene,
   );
-  const open = () => openScope({ kind: "room", id: r.id }, rec.el);
+  const open = event => {
+    const seat = event?.target?.closest?.(".seat");
+    openScope({ kind: "room", id: r.id, key: seat?.dataset.desk }, rec.el);
+  };
   rec.el.addEventListener("click", open);
   rec.el.addEventListener("contextmenu", (e) => Actions.roomMenu(r.id, e));
   rec.el.addEventListener("keydown", (e) => {
@@ -657,6 +675,7 @@ function updateRoom(rec, r, ctx) {
     const m = seatMood(r, seat, d);
     s.el.dataset.mood = m.mood;
     s.el.dataset.key = `${r.id}|${seat.seat}`;
+    setAttr(s.el, "data-desk", seat.desk || null);
     // a seat always names its desk; one missing from the payload is unknown, not absent
     const absent = !d && !seat.desk;
     setClass(s.el, `seat${absent ? " empty" : ""}`);
@@ -681,7 +700,8 @@ const DESK_FRAME = 18; // a desk's side padding and border around its scene
 const DESK_PAD = 16; // the same padding alone, inside the card's border
 const FIG_SHARE = 2 / 3; // a figure's width within its scene, as in chat.css
 function deskSceneWidth() {
-  const desk = el.desks.querySelector(".desk");
+  const desk = el.floor?.querySelector?.(".desk:not(.finished)") || el.desks.querySelector(".desk");
+  if (el.direct) return 132;
   if (desk?.clientWidth) return desk.clientWidth - DESK_PAD; // none while its team is folded
   const grid = getComputedStyle(el.desks);
   const cols = parseInt(grid.getPropertyValue("--cols"), 10) || 1;
@@ -704,7 +724,7 @@ function bossRoom(natural) {
   const beside = meets && fits && getComputedStyle(row).gridTemplateColumns.trim().split(/\s+/).length > 1;
   return width - (beside ? gap + MEETINGS_MIN : 0);
 }
-// Seats are as large as desk figures, so a walker keeps its size; rows wrap to fit the room.
+// Seats and workstations share one scale. Rows wrap to fit the room.
 // The boss's scene is BOSS_SCALE desks; on a floor too narrow for that the desks give way instead.
 function layoutRooms() {
   let complete = true;
@@ -765,7 +785,7 @@ const canAnimate = () =>
   !AN.isHidden() &&
   !blurred() &&
   typeof Element.prototype.animate === "function";
-// A walk or flight already under way stands still with the window's pause and goes on from there.
+// A flight already under way stands still with the window's pause and goes on from there.
 const moving = new Set();
 function moves(run) {
   moving.add(run);
@@ -784,7 +804,6 @@ function renderOffice(c, ctx, n, newGroup) {
       state.deskRecs,
       state.roomRecs,
       state.seatRecs,
-      state.away,
       state.closing,
       state.known,
     ])
@@ -798,19 +817,12 @@ function renderOffice(c, ctx, n, newGroup) {
   if (!state.bossRec) state.bossRec = createBoss();
   updateBoss(state.bossRec, c, n);
 
-  // A room that ends leaves the floor with its seats: remember where each away figure sat
-  // so its walk back to the desk starts there.
-  const sat = new Map();
-  for (const id of state.away.values()) {
-    const fig = state.seatRecs.get(id)?.fig;
-    if (fig?.isConnected) sat.set(id, fig.getBoundingClientRect());
-  }
   // rooms first: desks need to know which rooms are drawn in full
   for (const id of state.roomRecs.keys())
     if (!ctx.rooms.has(id)) state.roomRecs.delete(id);
   const live = new Set();
   // only rooms in session sit on the floor; finished ones are listed beside the boss. A room
-  // that has just ended stays while its seats walk back to their desks, then fades out.
+  // that has just ended stays briefly before fading out.
   const now = Date.now();
   for (const r of c.rooms) {
     const rec = state.roomRecs.get(r.id);
@@ -859,23 +871,28 @@ function renderOffice(c, ctx, n, newGroup) {
   }
   const meetsCount = renderSides(state.bossRec, c, ctx);
   if (el.desksZone) el.desksZone.hidden = false;
-  if (!deskNodes.length)
+  if (el.direct) {
+    const loose = c.desks.filter(d => !ctx.teams?.has(d.key));
+    const ordinary = new Set(loose.map(d => state.deskRecs.get(d.key).el));
+    deskNodes = deskNodes.filter(node => !ordinary.has(node));
+    const solo = loose.filter(d => !d.room || !ctx.rooms.has(d.room));
+    el.direct.hidden = !solo.length;
+    reconcile(el.direct.querySelector(".pod-grid"), solo.map(d => state.deskRecs.get(d.key).el));
+    el.floor.classList.toggle("has-teams", Boolean(ctx.teams?.size));
+  }
+  if (!deskNodes.length && !c.desks.length)
     deskNodes.push(h("div.zone-empty", {}, L("主管派活后，工位出现在这里", "Desks appear here once the supervisor dispatches work")));
   if (c.optimized?.count) deskNodes.push(optimizedNode(c.optimized, ctx));
   reconcile(el.desks, deskNodes);
-  if (focused && focused !== document.body && document.activeElement === document.body && el.desks.contains(focused)) focused.focus({ preventScroll: true });
+  if (focused && focused !== document.body && document.activeElement === document.body && (el.desks.contains(focused) || el.direct?.contains(focused))) focused.focus({ preventScroll: true });
   setText(el.deskCount, c.desks.length ? ` · ${c.desks.length}` : "");
   layoutIfChanged(JSON.stringify([c.desks.length, meetsCount, !state.bossRec.meets.hidden, rooms.map((r) => [r.id, r.seats.length])]));
-  walk(!newGroup && state.ready, sat);
+  if (el.wires) drawWires();
 }
 
 // Curves and times come from the shared motion tokens (theme.css), with the same values as fallback.
 const motionEaseOut = () => globalThis.ANMotion?.EASE_OUT ?? "cubic-bezier(0.23, 1, 0.32, 1)";
-const motionEaseInOut = () => globalThis.ANMotion?.EASE_INOUT ?? "cubic-bezier(0.77, 0, 0.175, 1)";
-const motionMs = (name, fallback) => globalThis.ANMotion?.ms?.(name, fallback) ?? fallback;
-
-// After its seats walk back and a pause, an ended room fades out on the compositor (zero per-frame
-// layout), then surviving zones below FLIP smoothly upward when reconcile removes the room.
+// An ended room fades out on the compositor before removal.
 function foldRoom(node) {
   void node.offsetHeight;
   return node.animate(
@@ -883,7 +900,7 @@ function foldRoom(node) {
       { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 },
       { transform: "translate3d(0, -10px, 0) scale(0.97)", opacity: 0 },
     ],
-    { duration: FOLD_MS, delay: WALK_MS + HOLD_MS, easing: motionEaseOut(), fill: "forwards" },
+    { duration: FOLD_MS, delay: HOLD_MS, easing: motionEaseOut(), fill: "forwards" },
   );
 }
 
@@ -893,7 +910,7 @@ function reopenFold(rec) {
   if (!fold) return;
   rec.fold = null;
   const node = rec.el;
-  if (fold.playState !== "running" || (fold.currentTime ?? 0) <= WALK_MS + HOLD_MS || !node.isConnected) return fold.cancel();
+  if (fold.playState !== "running" || (fold.currentTime ?? 0) <= HOLD_MS || !node.isConnected) return fold.cancel();
   const now = getComputedStyle(node);
   const from = { transform: now.transform, opacity: now.opacity };
   fold.cancel();
@@ -949,100 +966,10 @@ function optimizedNode(opt, ctx) {
   return node;
 }
 
-// A desk that leaves for a meeting walks to its seat (and back): a copy of its figure travels
-// between the two places while the real ones fade. Purely decorative.
-function walk(animate, sat) {
-  for (const [key, rec] of state.deskRecs) {
-    const to = rec.mood?.away || null;
-    const from = state.away.get(key) ?? null;
-    if (to === from) continue;
-    if (to) state.away.set(key, to);
-    else state.away.delete(key);
-    if (!animate || !canAnimate()) continue;
-    const seatOf = (id) => state.seatRecs.get(id)?.fig;
-    const left = from && seatOf(from);
-    const start = from ? (left?.isConnected ? left : sat.get(from)) : rec.fig;
-    const end = to ? seatOf(to) : rec.fig;
-    travel(start, end, rec.char);
-  }
-}
+// In-place appearance effects only. Characters never cross the floor.
 const TELEPORT_GAP_MS = 900;
-const activeWalks = new WeakMap(); // destination figure -> latest walk token
-// start is a figure, or the last place of one that has already left the page.
-function travel(start, end, name) {
-  if (!start || !end?.isConnected) return;
-  if (start instanceof Element && !start.isConnected) return;
-  const base = el.fx.getBoundingClientRect();
-  const a = start instanceof Element ? start.getBoundingClientRect() : start,
-    b = end.getBoundingClientRect();
-  if (!a.width || !b.width) return;
-  if (ART.canWarp(name)) return teleport(start, end, name, a, base);
-  const walker = ART.figure(name);
-  walker.classList.add("walker");
-  // With walking frames the figure strolls along a straight line; otherwise the seated figure hops over.
-  const walks =
-    !walker.classList.contains("no-walk-1") &&
-    !walker.classList.contains("no-walk-2");
-  if (walks) {
-    walker.classList.add("walk");
-    // each walker starts on a random foot so a group does not march in step
-    walker.style.setProperty("--step", `${-Math.random() * 0.36}s`);
-  }
-  walker.style.cssText += `left:${a.left - base.left}px;top:${a.top - base.top}px;width:${a.width}px;height:${a.height}px`;
-  el.fx.append(walker);
-  const scale = b.width / a.width;
-  const run = moves(walker.animate(
-    [
-      { transform: "translate3d(0, 0, 0)", opacity: 0.96 },
-      {
-        transform: `translate3d(${(b.left - a.left) / 2}px, ${(b.top - a.top) / 2 - (walks ? 0 : 18)}px, 0) scale(${(1 + scale) / 2})`,
-        opacity: 1,
-        offset: 0.5,
-      },
-      {
-        transform: `translate3d(${b.left - a.left}px, ${b.top - a.top}px, 0) scale(${scale})`,
-        opacity: 0.96,
-        offset: 0.9,
-      },
-      {
-        transform: `translate3d(${b.left - a.left}px, ${b.top - a.top}px, 0) scale(${scale})`,
-        opacity: 0,
-      },
-    ],
-    walks
-      ? { duration: WALK_MS, easing: "linear" }
-      : { duration: 900, easing: motionEaseInOut() },
-  ));
-  const token = {};
-  activeWalks.set(end, token);
-  // The figure at the destination waits until the walker arrives, then crossfades smoothly into place.
-  end.style.visibility = "hidden";
-  const settle = (arrived) => {
-    walker.remove();
-    if (activeWalks.get(end) !== token) return;
-    activeWalks.delete(end);
-    end.style.visibility = "";
-    if (arrived && end.isConnected && typeof end.animate === "function" && canAnimate()) {
-      end.animate(
-        [{ opacity: 0.2, transform: "translate3d(0, -2px, 0)" }, { opacity: 1, transform: "translate3d(0, 0, 0)" }],
-        { duration: motionMs("--dur-hover", 120), easing: motionEaseOut() },
-      );
-    }
-  };
-  run.onfinish = () => settle(true);
-  run.oncancel = () => settle(false);
-}
-
-// A character with a teleport vanishes where it was and appears at its destination; nothing crosses the room.
-function teleport(start, end, name, a, base) {
-  // a figure that has already left the page plays its exit where it last stood; the boss's figure is someone else
-  if (!(start instanceof Element)) {
-    const ghost = ART.figure(name);
-    ghost.classList.add("walker");
-    ghost.style.cssText += `left:${a.left - base.left}px;top:${a.top - base.top}px;width:${a.width}px;height:${a.height}px`;
-    el.fx.append(ghost);
-    ART.warp(ghost, "out").finally(() => ghost.remove());
-  } else if (start.dataset.char === name) ART.warp(start, "out");
+function teleport(start, end, name) {
+  if (start.dataset.char === name) ART.warp(start, "out");
   if (end.dataset.char !== name) return;
   end.style.visibility = "hidden";
   clearTimeout(teleportArrivals.get(end));
@@ -1054,48 +981,90 @@ function teleport(start, end, name, a, base) {
 }
 const teleportArrivals = new WeakMap(); // the pending arrival of a figure; a newer teleport replaces it
 
-// An envelope travels between two office elements along a smooth parabolic arc with a subtle arrival receipt.
-function fly(kind, from, to, delay) {
-  if (!from || !to || !from.isConnected || !to.isConnected) return;
-  const base = el.fx.getBoundingClientRect();
-  const a = from.getBoundingClientRect(),
-    b = to.getBoundingClientRect();
-  if (!a.width || !b.width || !base.width) return;
-  const dx = b.left + b.width / 2 - a.left - a.width / 2,
-    dy = b.top + b.height / 2 - a.top - a.height / 2;
-  const dist = Math.hypot(dx, dy);
-  const duration = Math.round(Math.max(540, Math.min(900, 440 + dist * 0.65)));
-  const arc = Math.min(84, Math.max(32, dist * 0.22));
-  const dir = dx >= 0 ? 1 : -1;
-  const token = h(`span.token.token-${kind}`);
-  token.style.left = `${a.left + a.width / 2 - base.left}px`;
-  token.style.top = `${a.top + a.height / 2 - base.top}px`;
-  el.fx.append(token);
-  const centre = "translate(-50%, -50%)";
-  const frames = [0, 0.14, 0.28, 0.44, 0.6, 0.76, 0.9, 1].map((t) => {
-    const px = dx * t;
-    const py = dy * t - 4 * arc * t * (1 - t);
-    const rot = dir * (1 - 2 * t) * 10;
-    const sc = t === 0 ? 0.55 : t < 0.2 ? 1.06 : t > 0.85 ? 0.68 : 1;
-    const op = t === 0 ? 0 : t < 0.2 ? 1 : t > 0.85 ? 0 : 1;
-    return {
-      transform: `${centre} translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0) rotate(${rot.toFixed(1)}deg) scale(${sc})`,
-      opacity: op,
-      offset: t,
-    };
+// One geometry for the dotted reporting lines and for the envelopes on them.
+// Routes turn in the gutters between cards and terminate at their borders.
+function wirePath(a, b, base, internal = false) {
+  const rect = r => ({
+    x: r.left - base.left, y: r.top - base.top,
+    right: r.left - base.left + r.width, bottom: r.top - base.top + r.height,
+    mid: r.left - base.left + r.width / 2,
   });
-  const run = moves(token.animate(frames, { duration, delay, easing: "cubic-bezier(0.22, 0.08, 0.24, 1)", fill: "backwards" }));
-  const done = (arrived) => {
-    token.remove();
-    if (arrived && to.isConnected && to.classList?.contains?.("scene") && typeof to.animate === "function" && canAnimate()) {
-      to.animate(
-        [{ transform: "scale(1)" }, { transform: "scale(1.018)", offset: 0.4 }, { transform: "scale(1)" }],
-        { duration: motionMs("--dur-press", 100) + 60, easing: motionEaseOut() },
-      );
-    }
+  const p = rect(a), q = rect(b);
+  if (internal) {
+    const turn = q.y - 10;
+    if (turn <= p.bottom + 24)
+      return `M${p.mid} ${p.bottom} V${turn} H${q.mid} V${q.y}`;
+    const edge = p.x - 6;
+    return `M${p.mid} ${p.bottom} v10 H${edge} V${turn} H${q.mid} V${q.y}`;
+  }
+  if (q.y < p.bottom && q.bottom > p.y) {
+    const y = (Math.max(p.y, q.y) + Math.min(p.bottom, q.bottom)) / 2;
+    return `M${q.mid < p.mid ? p.x : p.right} ${y} H${q.mid < p.mid ? q.right : q.x}`;
+  }
+  if (Math.abs(q.mid - p.mid) < 2 && q.y - p.bottom < 48)
+    return `M${p.mid} ${p.bottom} V${q.y}`;
+  const side = q.mid > p.mid + 2;
+  const rail = side ? p.right + 15 : p.x - 15;
+  const y = (q.y + q.bottom) / 2;
+  if (q.x < rail && rail < q.right)
+    return `M${p.mid} ${p.bottom} v14 H${rail} V${q.y - 16} H${q.mid} V${q.y}`;
+  return `M${p.mid} ${p.bottom} v14 H${rail} V${y} H${q.mid < rail ? q.right : q.x}`;
+}
+const routes = new Map();
+function drawWires() {
+  routes.clear();
+  const base = el.fx.getBoundingClientRect();
+  if (!base.width) return;
+  const paths = [];
+  const link = (from, to, color, internal = false) => {
+    const a = from.getBoundingClientRect(), b = to.getBoundingClientRect();
+    if (!a.width || !b.width) return;
+    const d = wirePath(a, b, base, internal);
+    routes.set(to, { from, d });
+    if (!to.classList.contains("finished")) paths.push([d, color, internal]);
   };
-  run.onfinish = () => done(true);
-  run.oncancel = () => done(false);
+  for (const pod of el.desks.querySelectorAll(".pod")) {
+    const color = pod.style.getPropertyValue("--team");
+    link(el.boss, pod, color);
+    const [lead, ...workers] = pod.querySelectorAll(".desk");
+    if (lead && !pod.classList.contains("shut"))
+      for (const desk of workers) link(lead, desk, color, true);
+  }
+  if (!el.direct.hidden) link(el.boss, el.direct, "var(--task)");
+  for (const room of el.rooms.children) link(el.boss, room, "var(--show)");
+  const key = JSON.stringify(paths);
+  if (key === el.wires.dataset.key) return;
+  el.wires.dataset.key = key;
+  el.wires.replaceChildren(...paths.flatMap(([d, color, internal]) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    node.setAttribute("d", d);
+    node.style.stroke = color;
+    if (internal) return [node];
+    const port = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    const end = node.getPointAtLength(node.getTotalLength());
+    port.setAttribute("cx", end.x);
+    port.setAttribute("cy", end.y);
+    port.setAttribute("r", "4");
+    port.style.fill = color;
+    return [node, port];
+  }));
+}
+
+function fly(kind, from, to, delay) {
+  if (!from?.isConnected || !to?.isConnected) return;
+  const backwards = routes.get(from)?.from === to;
+  const route = routes.get(backwards ? from : to);
+  const path = route?.d || wirePath(from.getBoundingClientRect(), to.getBoundingClientRect(), el.fx.getBoundingClientRect());
+  const token = h(`span.token.token-${kind}`);
+  token.style.offsetPath = `path("${path}")`;
+  el.fx.append(token);
+  const run = moves(token.animate([
+    { offsetDistance: "0%", opacity: 0 },
+    { opacity: 1, offset: .1 },
+    { opacity: 1, offset: .9 },
+    { offsetDistance: "100%", opacity: 0 },
+  ], { duration: 1050, delay, direction: backwards ? "reverse" : "normal", fill: "backwards" }));
+  run.onfinish = run.oncancel = () => token.remove();
 }
 // New messages since the previous poll tell what moved. Typing bubbles are in-place updates, not events.
 function ingest(c, ctx, newGroup) {
@@ -1109,29 +1078,36 @@ function ingest(c, ctx, newGroup) {
   const spoken = fresh.map((m) => plain(eventText(m, ctx).text));
   if (spoken.length) $("announce").textContent = spoken.join("；");
   if (fresh.length > MAX_FLIGHTS || !canAnimate()) return;
-  const deskEl = (key) => state.deskRecs.get(key)?.scene;
-  const roomEl = (id) => state.roomRecs.get(id)?.el;
-  const boss = state.bossRec?.scene;
-  // A worker answers the sub-boss that sent it.
-  const home = (key) => {
-    const lead = ctx.teams?.get(key)?.lead.key;
-    return lead && lead !== key ? deskEl(lead) : boss;
-  };
   fresh.forEach((m, i) => {
-    const delay = i * 160;
-    const t = m.thread;
-    if (m.kind === "forward") fly("forward", boss, roomEl(t?.id), delay);
-    else if (m.speaker?.role === "manager") {
-      if (t?.kind === "desk") fly("dispatch", boss, deskEl(m.desk), delay);
-      else if (t?.kind === "room") fly("dispatch", boss, roomEl(t.id), delay);
-    } else if (m.kind === "reply" || m.kind === "notice") {
-      if (t?.kind === "desk") fly("return", deskEl(m.desk), home(m.desk), delay);
-      // public answers stay in the room; only private ones travel back to the boss
-      else if (t?.kind === "room" && m.visibility !== "public")
-        fly("return", roomEl(t.id), boss, delay);
+    let dest;
+    if (m.thread?.kind === "room") dest = state.roomRecs.get(m.conversation)?.el;
+    else {
+      const desk = state.deskRecs.get(m.desk)?.el;
+      const pod = desk?.closest(".pod");
+      dest = pod && ctx.channels.owner.get(m.id) && !pod.classList.contains("shut") ? desk : pod || el.direct;
     }
+    const route = routes.get(dest);
+    if (!route) return;
+    const outgoing = isSender(m);
+    const kind = m.kind === "approval" ? "ask" : m.kind === "steer" || m.kind === "forward" ? "forward" : outgoing ? "dispatch" : "return";
+    fly(kind, outgoing ? route.from : dest, outgoing ? dest : route.from, i * 160);
   });
 }
 
-// ---------------------------------------------------------------- tiny safe Markdown
-// Code fences, headings, lists, `code`, **bold**. Everything else is text. No HTML is ever parsed.
+if (el.wires) {
+  const layoutKey = "agentnave.office.layout";
+  const choices = $("floor-layout").querySelectorAll("button");
+  const choose = layout => {
+    el.floor.dataset.layout = layout;
+    for (const button of choices) setAttr(button, "aria-pressed", String(button.dataset.layout === layout));
+  };
+  choose(stored(layoutKey) === "linear" ? "linear" : "orbit");
+  for (const button of choices) button.onclick = () => {
+    choose(button.dataset.layout);
+    store(layoutKey, button.dataset.layout);
+    el.office.scrollTop = 0;
+    layoutRooms();
+    drawWires();
+  };
+  new ResizeObserver(() => requestAnimationFrame(drawWires)).observe(el.floor);
+}

@@ -45,7 +45,8 @@ function openScope(scope, opener, options = {}) {
   const floorW = el.floor?.clientWidth ?? 0;
   const anchor = opener && el.office?.contains?.(opener) ? opener : null;
   const anchorTop = anchor?.getBoundingClientRect?.().top ?? null;
-  state.drawer = scope;
+  state.drawer = scope.kind === "desk" && state.ctx?.channels && !options.individual
+    ? ChatSwarm.deskScope(scope.key, state.ctx) : scope;
   state.convOpen = true;
   ChatTerminal.readMessages(Boolean(options.terminal));
   // picking a desk or room is asking to read it; a click inside the peeking column keeps it folded
@@ -58,6 +59,7 @@ function openScope(scope, opener, options = {}) {
       el.office.scrollTop = officeTop + (anchor.getBoundingClientRect().top - anchorTop);
     }
   }
+  if (state.drawer.kind === "channel" && state.drawer.key) locateMember(state.drawer.key);
   if (overlay.matches) el.tl.focus({ preventScroll: true });
 }
 function closeConv() {
@@ -305,6 +307,7 @@ el.inner.addEventListener("click", (event) => {
 function inScope(m, ctx) {
   const d = state.drawer;
   if (d.kind === "all") return true;
+  if (d.kind === "channel") return ctx.channels.owner.get(m.id) === d.lead;
   if (d.kind === "room") return m.conversation === d.id;
   return inDesk(m, d.key, ctx);
 }
@@ -320,6 +323,7 @@ function roomIcon() {
 }
 function scopeHead(c, ctx, shown) {
   const d = state.drawer;
+  if (d.kind === "channel") return channelHead(ctx, d, shown);
   const real = shown.filter((m) => m.kind !== "typing").length;
   if (d.kind === "desk") {
     const desk = ctx.desks.get(d.key);
@@ -447,10 +451,16 @@ function renderConv(c, ctx, forceMeasure = false) {
     (d.kind === "isolated" && !c.isolated?.length && !(typeof ChatIsolatedCleanup !== "undefined" && ChatIsolatedCleanup.doneCount(c.group)))
   )
     state.drawer = { kind: "all" };
+  if (ctx.channels) renderChannels(ctx);
   el.drawer.classList.toggle("tp-room", state.drawer.kind === "room");
   const desk = state.drawer.kind === "desk" ? state.drawer.key : null;
-  // Listening to a seat excludes the folded replies from its peers.
-  AN.voice?.controls(true, state.drawer.kind === "room" ? { group: c.group, id: state.drawer.id } : null, ctx,
+  // A group's listening queue follows the same channel even after the reader navigates away.
+  if (state.drawer.kind === "channel") {
+    const { lead } = state.drawer;
+    const shown = chat => ChatSwarm.channelMessages(contextOf(chat), lead);
+    const channel = voiceChannel(ctx, lead);
+    AN.voice?.controls(true, null, { ...ctx, channel }, channel.id, shown);
+  } else AN.voice?.controls(true, state.drawer.kind === "room" ? { group: c.group, id: state.drawer.id } : null, ctx,
     desk, desk ? chat => deskStream(chat.messages, contextOf(chat), desk).shown : null,
     desk ? chat => { const next = contextOf(chat); return chat.messages.filter(m => inDesk(m, desk, next)); } : null);
   if (state.drawer.kind === "all") {
@@ -477,7 +487,7 @@ function renderConv(c, ctx, forceMeasure = false) {
   const stream = state.drawer.kind === "desk" ? deskStream(c.messages, ctx, state.drawer.key) : null;
   state.peers = stream?.peers || new Set();
   const combined = stream ? stream.shown : c.messages.filter((m) => inScope(m, ctx));
-  const shown = threaded(combined);
+  const shown = state.drawer.kind === "channel" ? combined : threaded(combined);
   applyConvHead(scopeHead(c, ctx, shown), L);
   renderConversationMessages(shown, ctx, reset, becameVisible);
 }
@@ -523,6 +533,8 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
         separator(`time:${m.id}`, clock(m.time));
       }
     }
+    if (state.drawer.kind === "channel" && m.kind === "prompt")
+      separator(`dispatch:${m.id}`, taskDispatchLabel(m, ctx));
     let rec = state.nodes.get(m.id);
     if (rec && rec.kind !== m.kind) {
       state.nodes.delete(m.id);
@@ -675,6 +687,7 @@ function showBlank(kind) {
   el.blank.hidden = none;
   el.office.hidden = !none;
   if (none) return;
+  if (el.hive) el.hive.replaceChildren();
   el.head.hidden = true;
   el.drawer.hidden = true;
   el.convToggle.hidden = true;
@@ -717,7 +730,7 @@ function contextOf(c) {
   const seatDesk = new Map();
   for (const r of c.rooms)
     for (const s of r.seats) seatDesk.set(`${r.id}|${s.seat}`, s.desk);
-  return {
+  const ctx = {
     c,
     seatDesk,
     // Drawn desks plus the listed "optimized" ones, so their messages and links still resolve.
@@ -736,6 +749,8 @@ function contextOf(c) {
         .map((m) => m.message_id),
     ),
   };
+  if (typeof ChatSwarm !== "undefined") ctx.channels = ChatSwarm.channels(ctx);
+  return ctx;
 }
 // Bot dispatch trees (ADR-0144 §8): nodes by invocation, children by parent, and which of their
 // messages the window still lists.
@@ -755,8 +770,15 @@ function delegationContext(c) {
 // A task desk that gained its native session comes back under its thread key: keep it open where it was.
 function followAlias(c, ctx) {
   const d = state.drawer;
-  if (d.kind !== "desk" || ctx.desks.has(d.key) || !ctx.aliases.has(d.key)) return;
-  const moved = { kind: "desk", key: ctx.aliases.get(d.key) };
+  if (d.kind !== "channel" && d.kind !== "desk") return;
+  const key = ctx.aliases.get(d.key) || d.key;
+  const lead = ctx.aliases.get(d.lead) || d.lead;
+  if (d.kind === "channel" && lead && !ctx.channels.leadKeys.has(lead)) {
+    state.drawer = { kind: "channel", lead: null };
+    return;
+  }
+  if (key === d.key && lead === d.lead) return;
+  const moved = d.kind === "channel" ? { ...d, lead, key } : { ...d, key };
   if (state.scopeKey === c.group + JSON.stringify(d)) state.scopeKey = c.group + JSON.stringify(moved);
   state.drawer = moved;
 }
@@ -774,6 +796,7 @@ function renderAll(c, newGroup = false) {
   renderSideToggle();
   renderTicker(c, ctx);
   renderOffice(c, ctx, n, newGroup);
+  if (el.hive) ChatSwarm.drawHive(ctx);
   if (state.locate) locatePlaying();
 }
 // #desk:<key> opens a desk's conversation, #conv:<id> a room's transcript (or everything, for a task).
@@ -922,7 +945,7 @@ async function refresh() {
       return;
     }
     if (newGroup) {
-      state.drawer = { kind: "all" };
+      state.drawer = chat.desks.some(d => d.swarm) ? { kind: "channel", lead: null } : { kind: "all" };
       state.convOpen = false;
       state.opener = null;
       state.scopeKey = "";
