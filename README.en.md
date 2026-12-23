@@ -77,7 +77,7 @@ Each AI has its own cartoon character that works at a desk and walks into meetin
 
 1. Get the installer from the [download page](https://github.com/TimWongUp/agentnave/releases/latest): the file ending in `.dmg` for Mac, or `.exe` for Windows.
 2. Open AgentNave and choose the AI assistants you use. It sets up the rest.
-3. Reopen your AI assistant. If it asks whether to trust `agentnave`, choose Trust; in WorkBuddy, open Custom Connectors › MCP Server Management and click Trust yourself. Then try:
+3. Reopen your AI assistant. If it asks whether to trust `agentnave`, choose Trust; in WorkBuddy, open 自定义连接器 (custom connectors) › MCP 服务管理 (MCP services) and click 信任 (Trust) yourself. Then try:
 
    ```text
    Use AgentNave to have two workers each answer: what does this project do?
@@ -112,7 +112,7 @@ Click Update in the app, then reconnect your AI assistants when prompted.
 
 **Does it cost anything?** AGN is free and open source. Workers use your own accounts, so they spend your quota with each provider: the more you send out, the faster it goes.
 
-**Is it safe?** By default, workers can change files and run commands without asking you each time. If you'd rather be careful, set the permissions of Claude Code, Codex, Grok and Antigravity to Auto in the app, so clearly dangerous actions are blocked or go to the supervisor first (on some accounts Claude Code can't use it and keeps full access); the others can't be changed for now. AGN doesn't isolate workers from the rest of your computer, so back up important files first.
+**Is it safe?** By default, workers can change files and run commands without asking you each time. If you'd rather be careful, set the permissions of Claude Code, Codex, Grok and Antigravity to Auto in the app, so clearly dangerous actions are blocked or go to the supervisor first (on some computers or accounts Claude Code can't use it and keeps full access); the others can't be changed for now. AGN doesn't isolate workers from the rest of your computer, so back up important files first.
 
 **Where are my conversations stored?** AGN keeps task and meeting records on your own computer, in the `~/.agentnave/` folder. Memory and specialists are next to it, in `~/.agentnave-memory/` and `~/.agentnave-bots/`. Whatever you send to a worker goes to that AI's provider, just as when you use it directly.
 
