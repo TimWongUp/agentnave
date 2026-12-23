@@ -1828,6 +1828,29 @@ fn skills_under_former_names_take_the_current_ones() {
 }
 
 #[test]
+fn former_copies_of_the_same_version_are_still_the_apps() {
+    let (_temp, hosts) = fixture();
+    let h = host(&hosts, "pi");
+    let at = |name: &str| h.optional(name).unwrap();
+    // An install of a merged commit keeps the version of the release before the rename.
+    for (former, _, embedded) in skill::RENAMED {
+        let (app, home) = (&hosts.context.app, &hosts.context.home);
+        skill::install(&at(former), app, "pi", home, embedded).unwrap();
+    }
+    // An earlier refresh may have installed the current one beside it.
+    let (app, home) = (&hosts.context.app, &hosts.context.home);
+    skill::install(&at("agn-score"), app, "pi", home, skill::SCORE.1).unwrap();
+    // The decision model decides nothing here, so agn-score stays as it is.
+    save(&hosts.context.data.join("decision-keys.json"), "{");
+    hosts.ensure_skill(&h, true).unwrap();
+    for (former, name, _) in skill::RENAMED {
+        assert!(!at(former).exists(), "{former}");
+        assert_eq!(at(name).exists(), *name != "agn-meeting", "{name}");
+    }
+    assert!(!hosts.ensure_skill(&h, true).unwrap());
+}
+
+#[test]
 fn an_edited_former_copy_stays_until_the_current_one_replaces_it() {
     let (_temp, mut hosts) = fixture();
     let h = host(&hosts, "pi");
