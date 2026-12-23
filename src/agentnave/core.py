@@ -65,6 +65,7 @@ from agentnave.progress_stall import (
     progress_stalled_error,
 )
 from agentnave.temp_dir import usable_temp_dir
+from agentnave.timeline import Update
 from agentnave.transport.sections import opening
 from agentnave.usage_probe import run_usage_query
 from agentnave.warm_pool import (
@@ -311,6 +312,7 @@ class _InvocationRecord:
     )
     steer_audit: list[dict[str, object]] = field(default_factory=lambda: [])
     private_secrets: tuple[str, ...] = ()
+    timeline_sink: Callable[[Update, tuple[str, ...]], None] | None = None
     awaiting_delegates: bool = False
     on_cancel: Callable[[str], None] | None = None
     # A later turn under the same invocation id: when it started and, once ended, its length.
@@ -404,6 +406,20 @@ class _InvocationRecord:
                 waiter.set_result(None)
         self.unknown_steers.clear()
 
+    def _observe_timeline(
+        self, adapter: ProviderAdapter, event: dict[str, object], activity: ProviderActivity | None
+    ) -> None:
+        sink = self.timeline_sink
+        if sink is None:
+            return
+        try:
+            for update in adapter.timeline(event, activity):
+                sink(update, self.private_secrets)
+        except Exception:
+            # Malformed optional observations cannot abort stdout capture or settlement.
+            with suppress(Exception):
+                sink(Update("gap", data={"reason": "observation_failed"}), ())
+
     def observe_event(
         self,
         line: bytes,
@@ -412,6 +428,9 @@ class _InvocationRecord:
     ) -> None:
         event = parse_json_object(line.decode(errors="replace"))
         if event is None:
+            return
+        if event.get("type") == "agentnave_timeline_delta":
+            self._observe_timeline(adapter, event, None)
             return
         if self.supports_steer and (ack := adapter.steer_ack_event(event)) is not None:
             if not self.terminal_event.is_set():
@@ -449,9 +468,15 @@ class _InvocationRecord:
         if self.prompts.encode is not None:
             prompt = adapter.prompt_event(event)
             if prompt is not None and self.prompts.receive(prompt):
+                if self.timeline_sink is not None:
+                    with suppress(Exception):
+                        self.timeline_sink(
+                            Update("phase", state="waiting", data={"phase": "waiting_answer"}), ()
+                        )
                 self.retry_since = self.retry_at = None
                 self.attention_event.set()
         activity = adapter.activity(event)
+        self._observe_timeline(adapter, event, activity)
         if adapter.is_progress(event, activity):
             self.progress.note(self.last_event_at)
         if activity is not None:
@@ -1238,6 +1263,11 @@ class InvocationManager:
         if self.on_inbox_change is not None:
             record.task.add_done_callback(lambda _: self.on_inbox_change and self.on_inbox_change())
         return invocation_id
+
+    def observe_timeline(
+        self, invocation_id: str, sink: Callable[[Update, tuple[str, ...]], None]
+    ) -> None:
+        self._record(invocation_id).timeline_sink = sink
 
     def on_run_end(self, invocation_id: str, callback: Callable[[], None]) -> None:
         """Call back on the event loop once this run's task ends, however it ends."""

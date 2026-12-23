@@ -519,7 +519,9 @@ function createDesk(d) {
   rec.d = d;
   rec.el.addEventListener("click", () => {
     const current = rec.d || d;
-    openScope({ kind: "desk", key: current.key }, rec.el);
+    // The first click locates the member in its group. A second click opens just this desk.
+    const individual = state.drawer?.kind === "channel" && state.drawer.key === current.key && drawerVisible();
+    openScope({ kind: "desk", key: current.key }, rec.el, { individual });
   });
   return rec;
 }

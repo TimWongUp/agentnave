@@ -84,8 +84,15 @@ def test_workspace_cleanup_cascades_and_removes_seats_but_keeps_locks(tmp_path: 
     attachment = tmp_path / "attachments/old-a/tag/INDEX.md"
     attachment.parent.mkdir(parents=True)
     attachment.write_text("derived index")
+    for name in ("old-a", "orphan"):
+        directory = tmp_path / "timelines" / name
+        directory.mkdir(parents=True)
+        (directory / "t.jsonl").write_bytes(b"{}\n")
+        if name == "orphan":
+            os.utime(directory, (_NOW - 2 * 86400, _NOW - 2 * 86400))
     assert cleanup(tmp_path, now=_NOW) == 1
     assert not attachment.parent.parent.exists()
+    assert list((tmp_path / "timelines").iterdir()) == []
     assert remaining(tmp_path) == []
     with sqlite3.connect(tmp_path / "agentnave.db") as db:
         for table in ["workspaces", "former_bosses", "entries", "views"]:

@@ -22,6 +22,7 @@ from agentnave.agy_acp.protocol import current_model
 from agentnave.core import InvocationManager
 from agentnave.models import InvocationError, InvocationRequest, InvocationResult, InvocationStatus
 from agentnave.native_prompts import NativePrompt
+from agentnave.timeline import Update
 from agentnave.usage_probe import run_usage_query
 
 
@@ -134,9 +135,13 @@ async def test_permission_interaction_and_form_are_answered(
     manager = InvocationManager()
     try:
         invocation = manager.start(InvocationRequest("antigravity", "go", tmp_path))
+        observations: list[Update] = []
+        manager.observe_timeline(invocation, lambda update, _: observations.append(update))
         permission = await manager.wait_for_update(invocation, 5)
         assert isinstance(permission, NativePrompt) and permission.kind == "permission"
         assert "safe-fake-secret" not in permission.tool_input
+        assert any(u.data.get("phase") == "waiting_answer" for u in observations)
+        assert "safe-fake-secret" not in repr(observations)
         await manager.answer_prompt(invocation, permission.prompt_id, decision="allow")
         choice = await manager.wait_for_update(invocation, 5)
         assert isinstance(choice, NativePrompt) and choice.kind == "question"

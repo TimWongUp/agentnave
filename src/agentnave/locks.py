@@ -134,6 +134,12 @@ def remove_seat(root: Path, id_: str) -> bool:
     return remove_managed_tree(root / "seats" / id_, kind="seat")
 
 
+def remove_timeline_dir(root: Path, id_: str) -> bool:
+    return bool(_ID.fullmatch(id_)) and remove_managed_tree(
+        root / "timelines" / id_, kind="timeline"
+    )
+
+
 def remove_attachment_dir(root: Path, id_: str) -> bool:
     return bool(_ID.fullmatch(id_)) and remove_managed_tree(root / "attachments" / id_)
 

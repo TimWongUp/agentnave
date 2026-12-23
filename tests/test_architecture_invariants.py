@@ -538,6 +538,35 @@ _AUDITED_INVOCATION_MANAGER_ATTRS = frozenset(
 )
 
 
+def test_timeline_is_read_only_and_gates_restart() -> None:
+    source = (SRC / "conversations_store.py").read_text(encoding="utf-8")
+    method = next(
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.FunctionDef) and node.name == "restart_safe"
+    )
+    assert any(
+        isinstance(node, ast.Call) and ast.unparse(node.func) == "self.timelines.restart_safe"
+        for node in ast.walk(method)
+    )
+    for name in ("timeline", "timeline_store"):
+        imports = _module_imports(SRC / f"{name}.py")
+        assert not any(
+            _matches_any(
+                i,
+                (
+                    "agentnave.core",
+                    "agentnave.db",
+                    "agentnave.adapters",
+                    "agentnave.conversations",
+                    "agentnave.processes",
+                ),
+            )
+            for i in imports
+        )
+    assert "timeline" not in (SRC / "schema.sql").read_text(encoding="utf-8").lower()
+
+
 def test_invocation_manager_state_attributes_audited() -> None:
     """New volatile state assigned anywhere on InvocationManager must be classified for restart_safe."""
     all_attrs = _class_self_attrs("core.py", "InvocationManager")

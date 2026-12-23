@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 from typing import cast
 
@@ -28,6 +29,7 @@ from agentnave.adapters.base import (
 from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
 from agentnave.native_sessions import message_model
 from agentnave.temp_dir import usable_temp_dir
+from agentnave.timeline import Update
 
 # Pi reports this on stderr before asking on stdin whether to fork another project's session;
 # the RPC helper's first command declines it.
@@ -152,6 +154,41 @@ class PiAdapter(AdapterHooks):
         if event.get("type") != "message_end":
             return None
         return message_model(object_dict(event.get("message")))
+
+    def timeline(
+        self, event: dict[str, object], activity: ProviderActivity | None
+    ) -> Iterable[Update]:
+        kind = event.get("type")
+        if kind == "message_update":
+            delta = object_dict(event.get("assistantMessageEvent"))
+            if delta.get("type") == "text_delta" and isinstance(text := delta.get("delta"), str):
+                yield Update("assistant", op="append", state="running", data={"text": text})
+                return
+            if delta.get("type") == "thinking_end":
+                yield Update("thinking", op="finish", state="succeeded")
+                return
+        if kind == "message_end":
+            message = object_dict(event.get("message"))
+            if message.get("role") != "assistant":
+                return
+            if text := _text(message):
+                yield Update(
+                    "assistant",
+                    op="finish",
+                    state="failed" if activity else "succeeded",
+                    data={"text": text},
+                )
+            if usage := object_dict(message.get("usage")):
+                yield Update(
+                    "usage",
+                    data={
+                        "scope": "message",
+                        "input_tokens": usage.get("input"),
+                        "output_tokens": usage.get("output"),
+                        "total_tokens": usage.get("totalTokens"),
+                    },
+                )
+        yield from super().timeline(event, activity)
 
     def activity(self, event: dict[str, object]) -> ProviderActivity | None:
         kind = event.get("type")

@@ -10,6 +10,10 @@ pub(super) fn remove(root: &Path, id: &str) -> bool {
     seats.is_ok() && attachments.is_ok()
 }
 
+pub(super) fn remove_timeline(root: &Path, id: &str) -> bool {
+    remove_child(&root.join("timelines"), id).is_ok()
+}
+
 fn remove_child(parent: &Path, id: &str) -> io::Result<()> {
     match fs::symlink_metadata(parent) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),

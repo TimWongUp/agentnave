@@ -438,6 +438,7 @@ function renderConv(c, ctx, forceMeasure = false) {
   setAttr(el.convToggle, "aria-label", hint);
   setAttr(el.convToggle, "title", hint);
   if (!visible) {
+    globalThis.ChatTimeline?.clear();
     AN.voice?.controls(false, null, ctx);
     // a drawer that is only folded keeps its conversation, scroll position and unread count included
     if (overlay.matches) state.scopeKey = "";
@@ -463,17 +464,13 @@ function renderConv(c, ctx, forceMeasure = false) {
   } else AN.voice?.controls(true, state.drawer.kind === "room" ? { group: c.group, id: state.drawer.id } : null, ctx,
     desk, desk ? chat => deskStream(chat.messages, contextOf(chat), desk).shown : null,
     desk ? chat => { const next = contextOf(chat); return chat.messages.filter(m => inDesk(m, desk, next)); } : null);
-  if (state.drawer.kind === "all") {
-    renderDirectory(c, ctx);
-    return;
-  }
-  if (state.drawer.kind === "isolated") {
-    renderIsolatedDrawer(c, ctx);
-    return;
-  }
+  if (!["channel", "desk"].includes(state.drawer.kind)) globalThis.ChatTimeline?.clear();
+  if (state.drawer.kind === "all") return renderDirectory(c, ctx);
+  if (state.drawer.kind === "isolated") return renderIsolatedDrawer(c, ctx);
   const scopeKey = c.group + JSON.stringify(state.drawer);
   const reset = state.scopeKey !== scopeKey;
   if (reset) {
+    globalThis.ChatTimeline?.clear();
     state.scopeKey = scopeKey;
     state.nodes.clear();
     state.seenIds.clear();
@@ -559,6 +556,7 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
     el.inner,
     [...keep].map((id) => state.nodes.get(id).el),
   );
+  globalThis.ChatTimeline?.refresh();
   applyFolds(remeasure ? state.nodes.values() : [...state.nodes.values()].filter((rec) => rec.dirty));
 
   if (follow) {
@@ -687,6 +685,7 @@ function showBlank(kind) {
   el.blank.hidden = none;
   el.office.hidden = !none;
   if (none) return;
+  globalThis.ChatTimeline?.clear();
   if (el.hive) el.hive.replaceChildren();
   el.head.hidden = true;
   el.drawer.hidden = true;
@@ -941,6 +940,7 @@ async function refresh() {
       && !(state.hashKey && !state.focused) && !timeDriven();
     // The voice player keeps following the workspace and reloads its own settings sparingly.
     if (unchanged) {
+      globalThis.ChatTimeline?.refresh();
       AN.voice?.ingest(chat, { whole: !focus });
       return;
     }

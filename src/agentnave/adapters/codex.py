@@ -9,12 +9,13 @@ import os
 import re
 import shutil
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
 from stat import S_IMODE, S_ISDIR, S_ISLNK, S_ISREG
+from typing import cast
 
 from agentnave.adapters import codex_models
 from agentnave.adapters.base import (
@@ -39,6 +40,7 @@ from agentnave.adapters.base import (
 from agentnave.adapters.quota_reset import parse_reset
 from agentnave.adapters.usage_reset import CODEX_REQUESTS, codex_answered, codex_output_reset
 from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity, ProviderOption
+from agentnave.timeline import Update
 
 _DESKTOP_CODEX_PATHS = (
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
@@ -451,6 +453,83 @@ class CodexAdapter(AdapterHooks):
 
     def terminal_event(self, event: dict[str, object]) -> bool:
         return event.get("type") in ("turn.completed", "turn.failed")
+
+    def timeline(
+        self, event: dict[str, object], activity: ProviderActivity | None
+    ) -> Iterable[Update]:
+        kind = event.get("type")
+        if kind == "agentnave_timeline_delta":
+            if isinstance(text := event.get("delta"), str) and text:
+                yield Update(
+                    "assistant",
+                    str(event.get("item_id") or ""),
+                    "append",
+                    "running",
+                    {"text": text},
+                )
+            return
+        if kind == "turn.completed":
+            if usage := object_dict(event.get("usage")):
+                yield Update(
+                    "usage",
+                    data={
+                        "scope": "turn",
+                        "input_tokens": usage.get("input_tokens"),
+                        "output_tokens": usage.get("output_tokens"),
+                    },
+                )
+            return
+        if kind not in ("item.started", "item.updated", "item.completed"):
+            if kind != "turn.started":
+                yield from super().timeline(event, activity)
+            return
+        item = object_dict(event.get("item"))
+        key = str(item.get("id") or "")
+        category = item.get("type")
+        done = kind == "item.completed"
+        op = "finish" if done else "start" if kind == "item.started" else "update"
+        status = item.get("status")
+        state = "succeeded" if done else "running"
+        if status in ("failed", "declined", "error") or item.get("exit_code") not in (None, 0):
+            state = "failed"
+        elif status in ("cancelled", "interrupted"):
+            state = str(status)
+        if category == "agent_message" and isinstance(text := item.get("text"), str):
+            yield Update("assistant", key, op, state, {"text": text})
+        elif category == "reasoning":
+            yield Update("thinking", key, op, state)
+        elif category == "plan" and isinstance(title := item.get("text"), str):
+            yield Update("plan", key, op, state, {"title": title})
+        elif category == "error":
+            yield Update("error", state="failed", data={"code": "provider_failed"})
+        elif activity and activity.kind == "tool":
+            family = {
+                "command_execution": "command",
+                "mcp_tool_call": "mcp",
+                "web_search": "search",
+                "file_change": "file",
+            }.get(str(category), "tool")
+            name = "shell" if family == "command" else activity.tool_name
+            yield Update(
+                "tool",
+                key,
+                op,
+                state,
+                {
+                    "category": family,
+                    "name": name,
+                    "exit_code": item.get("exit_code"),
+                    "duration_ms": item.get("duration_ms"),
+                },
+            )
+            if family == "file" and done and isinstance(changes := item.get("changes"), list):
+                for change in cast(list[object], changes):
+                    entry = object_dict(change)
+                    yield Update(
+                        "file",
+                        state=state,
+                        data={"action": entry.get("action"), "path": entry.get("path")},
+                    )
 
     def activity(self, event: dict[str, object]) -> ProviderActivity | None:
         event_type = event.get("type")

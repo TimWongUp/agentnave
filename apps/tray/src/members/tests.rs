@@ -1675,12 +1675,37 @@ fn app_file_samples_agree_with_the_server() {
             "t3-seats" => crate::t3_seats::validate,
             "settings" => |document| crate::settings::validate(document).map(drop),
             "accounts" => crate::accounts::validate,
+            "timeline" => |document| {
+                let rows = document.as_array().ok_or("expected JSONL records")?;
+                if rows.is_empty() {
+                    return Err("empty task timeline".into());
+                }
+                for (index, row) in rows.iter().enumerate() {
+                    let bytes = serde_json::to_vec(row).unwrap();
+                    let e = crate::stage::timeline::event(&bytes, "c123", "t456")
+                        .ok_or("invalid timeline event")?;
+                    if e != *row || e["seq"] != index + 1 {
+                        return Err("unexpected timeline fields or sequence".into());
+                    }
+                }
+                Ok(())
+            },
             other => panic!("no check for {other} samples"),
         };
         for sample in fs::read_dir(&kind).unwrap() {
             let sample = sample.unwrap().path();
             let stem = sample.file_stem().unwrap().to_string_lossy().into_owned();
-            let document: Value = serde_json::from_slice(&fs::read(&sample).unwrap()).unwrap();
+            let document: Value = if name == "timeline" {
+                Value::Array(
+                    fs::read_to_string(&sample)
+                        .unwrap()
+                        .lines()
+                        .map(|line| serde_json::from_str(line).unwrap())
+                        .collect(),
+                )
+            } else {
+                serde_json::from_slice(&fs::read(&sample).unwrap()).unwrap()
+            };
             let result = check(&document);
             assert_eq!(
                 result.is_ok(),

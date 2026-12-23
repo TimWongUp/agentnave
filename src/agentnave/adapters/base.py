@@ -23,6 +23,7 @@ from agentnave.native_prompts import NativePrompt
 from agentnave.native_sessions import clean_model as clean_model
 from agentnave.native_sessions import object_dict as object_dict
 from agentnave.native_sessions import parse_json_object as parse_json_object
+from agentnave.timeline import Update, from_activity
 
 # Common install locations for provider CLIs when the host passes a minimal PATH.
 PROVIDER_BIN_DIRS = (
@@ -224,6 +225,10 @@ class ProviderAdapter(Protocol):
 
     def activity(self, event: dict[str, object]) -> ProviderActivity | None: ...
 
+    def timeline(
+        self, event: dict[str, object], activity: ProviderActivity | None
+    ) -> Iterable[Update]: ...
+
     def terminal_event(self, event: dict[str, object]) -> bool: ...
 
     def is_progress(self, event: dict[str, object], activity: ProviderActivity | None) -> bool: ...
@@ -294,6 +299,11 @@ class AdapterHooks:
     def is_installed(self) -> bool:
         """Resolve the launch executable without preparing a command or starting a process."""
         return os.path.isabs(self.executable_path())
+
+    def timeline(
+        self, event: dict[str, object], activity: ProviderActivity | None
+    ) -> Iterable[Update]:
+        return from_activity(activity)
 
     def terminal_event(self, event: dict[str, object]) -> bool:
         """Whether this native event is the invocation's final outcome (ADR-0095).

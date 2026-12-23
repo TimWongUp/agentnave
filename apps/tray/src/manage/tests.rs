@@ -54,6 +54,7 @@ fn cleanup_rechecks_recent_siblings_before_deleting_old_history() {
         "newly-finished",
     );
     let workspace = "s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    fs::create_dir_all(root.path().join("timelines/old")).unwrap();
     assert_eq!(handoff(root.path(), workspace)["status"], "waiting");
     // A workspace released for another boss keeps its history until someone claims it.
     assert!(
@@ -75,6 +76,7 @@ fn cleanup_rechecks_recent_siblings_before_deleting_old_history() {
     assert!(!root.path().join("seats/old").exists());
     assert!(root.path().join("seats/newly-finished").is_dir());
     assert!(!root.path().join("attachments/old").exists());
+    assert!(!root.path().join("timelines/old").exists());
     assert!(root.path().join("attachments/newly-finished").is_dir());
     assert_eq!(count(root.path(), "message_sections", "old"), 0);
     assert_eq!(count(root.path(), "message_sections", "newly-finished"), 1);
@@ -292,6 +294,7 @@ fn take(lock: &File) {
 fn cleanup_cascades_rows_and_managed_files_and_keeps_lock_inode() {
     let root = tempfile::tempdir().unwrap();
     fixture(root.path(), "idle");
+    fs::create_dir_all(root.path().join("timelines/idle")).unwrap();
     let package = attachment(root.path(), "idle");
     read_only_package(&package);
     set(
@@ -306,6 +309,7 @@ fn cleanup_cascades_rows_and_managed_files_and_keeps_lock_inode() {
     }
     assert!(!root.path().join("seats/idle").exists());
     assert!(!root.path().join("attachments/idle").exists());
+    assert!(!root.path().join("timelines/idle").exists());
     // A handle opened before cleanup still excludes a handle opened afterward.
     take(&lock);
     assert!(matches!(

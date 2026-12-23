@@ -16,6 +16,7 @@ from agentnave.adapters import codex
 from agentnave.adapters.codex_app_server import cancelled_elicitation, warning
 from agentnave.core import InvocationManager
 from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus, ProviderOption
+from agentnave.timeline import Update
 
 # A stand-in for `codex app-server`: logs what it is sent and answers like the real protocol. A
 # started thread's approval and reviewer come from its --config overrides; a resumed thread's from
@@ -98,6 +99,14 @@ for line in sys.stdin:
             for target in ({"toModel": "served"}, {"threadId": "child", "toModel": "child"},
                            {"turnId": "old", "toModel": "old"}, {"toModel": "<synthetic>"}):
                 out({"method": "model/rerouted", "params": {**base, **target}})
+        if os.environ.get("FAKE_CODEX_TIMELINE"):
+            for target in ({"turnId": "stale"}, {"threadId": "elsewhere"}, {}):
+                out({"method":"item/agentMessage/delta","params":{**base,**target,"itemId":"m1","delta":"partial"}})
+            for item in ({"type":"reasoning","id":"think","text":"private"},
+                         {"type":"mcpToolCall","id":"call","tool":"read","arguments":{"value":"private"}},
+                         {"type":"fileChange","id":"file","changes":[{"path":"demo.py","kind":{"type":"update"},"diff":"private"}]}):
+                out({"method":"item/completed", "params":{**base,"item":item}})
+            out({"method":"thread/tokenUsage/updated","params":{**base,"tokenUsage":{"last":{"inputTokens":42}}}})
         command = {"type": "commandExecution", "id": "c1", "command": "ls",
                    "aggregatedOutput": "x" * 1000}
         out({"method": "item/started", "params": {**base, "item": {**command, "status": "inProgress"}}})
@@ -318,6 +327,46 @@ async def test_codex_warm_override_does_not_claim_the_original_thread_model(
         )
         assert second.output == first.output.split(":")[0] + ":2:other:high"
         assert second.reported_model is None  # No rollout in this fixture.
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_codex_observation_is_not_a_second_result(
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CODEX_TIMELINE", "1")
+    manager = InvocationManager()
+    updates: list[Update] = []
+    try:
+        handle = manager.start(
+            InvocationRequest("codex", "go", tmp_path, provider_options={"approve_for_me": True})
+        )
+        manager.observe_timeline(handle, lambda update, _: updates.append(update))
+        result = await manager.wait(handle, 15)
+        assert result and result.status == InvocationStatus.SUCCEEDED
+        assert "partial" not in result.output and "partial" not in str(result.progress_heads)
+        assert [u.data["text"] for u in updates if u.kind == "assistant"] == [
+            "partial",
+            result.output,
+        ]
+        assert "private" not in repr(updates)
+        assert any(u.kind == "file" and u.data["path"] == "demo.py" for u in updates)
+        assert any(u.kind == "usage" and u.data["input_tokens"] == 42 for u in updates)
+        assert any(u.kind == "thinking" for u in updates)
+        assert {u.data["category"] for u in updates if u.kind == "tool"} == {
+            "mcp",
+            "command",
+            "file",
+        }
+        [init] = _sent(fake_codex, "initialize")
+        excluded = init["capabilities"]["optOutNotificationMethods"]
+        assert "item/agentMessage/delta" not in excluded
+        assert {
+            "item/commandExecution/outputDelta",
+            "item/reasoning/textDelta",
+            "turn/diff/updated",
+        } <= set(excluded)
     finally:
         await manager.shutdown()
 

@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
@@ -37,6 +37,7 @@ from agentnave.dispatch_prompt import chinese_task
 from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
 from agentnave.native_prompts import NativePrompt, encode_answer, prompt_from_event
 from agentnave.t3_env import t3_injected_env
+from agentnave.timeline import Update
 
 # Per-session / parent-daemon variables exported by an outer Antigravity (or T3 ACP) host.
 _HOST_SESSION_ENV = (
@@ -326,6 +327,30 @@ class AntigravityAdapter(AdapterHooks):
             lambda output, now: antigravity_reset(output.decode(errors="replace"), model, now),
             unset_env=_antigravity_unset_env(),
         )
+
+    def timeline(
+        self, event: dict[str, object], activity: ProviderActivity | None
+    ) -> Iterable[Update]:
+        step = object_dict(event.get("step_update"))
+        step_type = step.get("step_type")
+        if (
+            event.get("event") == "result"
+            and object_dict(event.get("result")).get("status") == "WAITING"
+        ):
+            yield Update("phase", state="waiting", data={"phase": "waiting_answer"})
+        elif step_type == "agent_response" and isinstance(text := step.get("text_delta"), str):
+            yield Update("assistant", op="append", state="running", data={"text": text})
+        elif step_type == "tool":
+            for update in super().timeline(event, activity):
+                yield Update(
+                    update.kind,
+                    update.item_id,
+                    update.op,
+                    update.state,
+                    {**update.data, "category": step.get("category")},
+                )
+        elif step_type != "planning" and event.get("event") != "init":
+            yield from super().timeline(event, activity)
 
     def activity(self, event: dict[str, object]) -> ProviderActivity | None:
         event_type = event.get("event")

@@ -52,7 +52,6 @@ LINE_LIMIT = 64 * 1024 * 1024
 TURN_OPTIONS = ("model", "effort")
 # Notifications no turn event is made of; opting out keeps the pipe quiet.
 _OPT_OUT = [
-    "item/agentMessage/delta",
     "item/reasoning/textDelta",
     "item/reasoning/summaryTextDelta",
     "item/reasoning/summaryPartAdded",
@@ -67,6 +66,7 @@ _ITEM_FIELDS = (
     ("text", "text"),
     ("command", "command"),
     ("exitCode", "exit_code"),
+    ("durationMs", "duration_ms"),
     ("server", "server"),
     ("tool", "tool"),
     ("query", "query"),
@@ -409,7 +409,7 @@ def emit_warning(text: str) -> None:
     emit({"type": "item.completed", "item": {"type": "error", "message": text}})
 
 
-def item_event(kind: str, item: dict[str, Any]) -> dict[str, Any] | None:
+def item_event(kind: str, item: dict[str, Any], cwd: str = "") -> dict[str, Any] | None:
     """An app-server item as `codex exec --json` reports it, without bulky tool output."""
     item_type = item.get("type")
     if not isinstance(item_type, str) or item_type in _UNREPORTED_ITEMS:
@@ -422,6 +422,20 @@ def item_event(kind: str, item: dict[str, Any]) -> dict[str, Any] | None:
     for source, target in _ITEM_FIELDS:
         if source in item:
             mapped[target] = item[source]
+    if item_type == "fileChange" and isinstance(changes := item.get("changes"), list):
+        files: list[dict[str, str]] = []
+        for raw in cast(list[object], changes)[:128]:
+            change = _object(raw)
+            if not isinstance(path := change.get("path"), str):
+                continue
+            if cwd and os.path.isabs(path):
+                try:
+                    path = os.path.relpath(path, cwd)
+                except ValueError:
+                    continue
+            action = _object(change.get("kind")).get("type")
+            files.append({"path": path, "action": str(action)})
+        mapped["changes"] = files
     return {"type": kind, "item": mapped}
 
 
@@ -502,9 +516,14 @@ def run_turn(
         elif method == "model/rerouted" and params.get("turnId") == turn_id:
             if model := clean_model(params.get("toModel")):
                 emit({"type": "model.rerouted", "model": model})
+        elif method == "item/agentMessage/delta" and params.get("turnId") == turn_id:
+            if isinstance(delta := params.get("delta"), str) and isinstance(
+                key := params.get("itemId"), str
+            ):
+                emit({"type": "agentnave_timeline_delta", "item_id": key, "delta": delta})
         elif method in ("item/started", "item/completed"):
             kind = "item.started" if method == "item/started" else "item.completed"
-            if event := item_event(kind, _object(params.get("item"))):
+            if event := item_event(kind, _object(params.get("item")), turn["cwd"]):
                 emit(event)
         elif method == "error":
             emit({"type": "error", "message": _object(params.get("error")).get("message")})

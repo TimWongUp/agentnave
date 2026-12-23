@@ -94,6 +94,8 @@ impl Group {
                     msg["isolation_branch"] =
                         json!(branch.strip_prefix("refs/heads/").unwrap_or(&branch));
                 }
+                msg["task_id"] = json!(task_id);
+                msg["turn_index"] = json!(task["turn_index"].as_u64().unwrap_or(1));
                 project(&mut msg, task, Field::Prompt);
                 self.messages.push(msg);
             }
@@ -254,6 +256,8 @@ impl Group {
             );
             msg["status"] = json!(status);
             msg["detail"] = json!(text(task, "error"));
+            msg["task_id"] = task["id"].clone();
+            msg["turn_index"] = json!(task["turn_index"].as_u64().unwrap_or(1));
             if let Some(delegation) = delegation {
                 msg["delegation"] = delegation.clone();
             }

@@ -7,11 +7,12 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import cast
+from uuid import uuid4
 
 from agentnave.adapters.base import (
     AdapterHooks,
@@ -42,6 +43,7 @@ from agentnave.models import (
 from agentnave.native_prompts import NativePrompt, encode_answer, prompt_from_event
 from agentnave.native_sessions import assistant_model
 from agentnave.temp_dir import usable_temp_dir
+from agentnave.timeline import Update
 
 # CodeBuddy leaves permission_denials empty and reports a denial only in the tool result.
 _DENIED = re.compile(r"Error: Permission to use (\S{1,64}) has been denied")
@@ -274,6 +276,67 @@ class ClaudeAdapter(AdapterHooks):
         if kind == "stream_event" and object_dict(event.get("event")).get("type") == "ping":
             return False
         return super().is_progress(event, activity)
+
+    def timeline(
+        self, event: dict[str, object], activity: ProviderActivity | None
+    ) -> Iterable[Update]:
+        kind = event.get("type")
+        message = object_dict(event.get("message"))
+        content = message.get("content")
+        if (
+            self.name != "claude"
+            or kind not in ("assistant", "user")
+            or not isinstance(content, list)
+        ):
+            # The shared activity feed carries only a 1000-character preview. Reuse its
+            # selection, but never let that tail replace an already streamed message.
+            if activity and activity.kind == "message" and activity.public_output:
+                nested = object_dict(event.get("event"))
+                blocks = (
+                    cast(list[object], content)
+                    if isinstance(content, list)
+                    else [nested.get("content_block"), nested.get("delta")]
+                )
+                for raw in reversed(blocks):
+                    block = object_dict(raw)
+                    text = block.get("text")
+                    if (
+                        block.get("type") in ("text", "text_delta")
+                        and isinstance(text, str)
+                        and text.endswith(activity.public_output)
+                    ):
+                        if len(text) > len(activity.public_output):
+                            activity = replace(activity, public_output=text)
+                        break
+            yield from super().timeline(event, activity)
+            return
+        # One API message can span multiple transcript rows, each starting at block zero.
+        row_id = uuid4().hex
+        for index, raw in enumerate(cast(list[object], content)):
+            block = object_dict(raw)
+            block_type = block.get("type")
+            key = f"{row_id}:{index}"
+            if (
+                kind == "assistant"
+                and block_type == "text"
+                and isinstance(text := block.get("text"), str)
+            ):
+                yield Update("assistant", key, "finish", "succeeded", {"text": text})
+            elif kind == "assistant" and block_type in ("thinking", "redacted_thinking"):
+                yield Update("thinking", key, "start", "running")
+            elif kind == "assistant" and block_type == "tool_use":
+                yield Update(
+                    "tool",
+                    str(block.get("id") or ""),
+                    "start",
+                    "running",
+                    {"name": block.get("name")},
+                )
+            elif kind == "user" and block_type == "tool_result":
+                state = "failed" if block.get("is_error") is True else "succeeded"
+                yield Update("tool", str(block.get("tool_use_id") or ""), "finish", state)
+        if kind == "assistant" and (event.get("error") or message.get("stop_reason") == "error"):
+            yield Update("error", state="failed", data={"code": "provider_failed"})
 
     def activity(self, event: dict[str, object]) -> ProviderActivity | None:
         event_type = event.get("type")

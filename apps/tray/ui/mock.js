@@ -1005,7 +1005,7 @@ All checks passed!
       const speaker = lead ? { role: "delegator", desk: lead.key, provider: lead.provider, model: lead.model, label: lead.role } : manager;
       const thread = { kind: "desk", key };
       const to = [{ key, identity: d.identity }];
-      const prefix = { desk: key, conversation, thread, visibility: "private" };
+      const prefix = { desk: key, conversation, thread, task_id: "1", turn_index: 1, visibility: "private" };
       const reply_to = id + ":prompt";
       delegations.push({ ...link, desk: key, message: reply_to, label: role, status, swarm_role: lead ? "worker" : leader ? "sub_boss" : null });
       messages.push({ ...prefix, id: reply_to, speaker, to, time: time(-600 + desks.length * 24), kind: "prompt", text: prompt, delegation: link });
@@ -1021,6 +1021,11 @@ All checks passed!
       return d;
     };
     const ui = task("ui", "办公室界面", 0, null, "重绘办公室，完成深浅色与布局验收。", null, { leader: true });
+    if (w.s >= 10) {
+      const first = messages.find(m => m.id === "task-ui:task:1:prompt");
+      messages.push({ ...first, id: "task-ui:task:2:prompt", task_id: "2", turn_index: 2,
+        time: time(10), text: "根据员工回报核对配色与布局。" });
+    }
     const win = task("windows", "Windows 托盘", 2, null, "确认高分屏的图标和托盘菜单。", null, { leader: true, question: "缩放比例是否沿用系统设置？" });
     task("notes", "发布说明", 1, null, "汇总本次界面调整。", "已整理双布局与分级群聊的使用说明。");
     task("design", "视觉设计", 3, null, "核对手绘角色与状态色。", "角色保留原画，待答复使用琥珀色。", { bot: "design" });
@@ -1420,8 +1425,55 @@ All checks passed!
     return { records, counts: { picks: 42, rerouted: 7, failed: 2 }, skipped: 0, truncated: false, decision_mode: true };
   }
 
+  function taskTimeline(cid, tid, cursor) {
+    const w = world(), key = cid.slice(5);
+    const now = w.s;
+    const fault = q.get("timeline");
+    if (fault === "denied") throw Object.assign(new Error("403"), { status: 403 });
+    const task = swarmOffice(w).messages.filter(m => m.conversation === cid && m.task_id === tid);
+    const prompt = task.find(m => m.kind === "prompt");
+    if (!prompt) throw Object.assign(new Error("404"), { status: 404 });
+    const old = fault === "legacy";
+    const second = tid === "2";
+    const finished = task.find(m => m.kind === "reply");
+    const end = finished?.text || (key === "ui" && !second ? "已收到员工回报。" : "已核对" + prompt.text.replace(/。$/, "") + "。");
+    const done = !!finished || now >= (second ? 18 : key === "ui" ? 10 : 15);
+    const time = s => stamp(w, s + (second ? 10 : 0));
+    const events = [];
+    function step(t, kind, item_id, op, state, data = {}) {
+      if (old || (now < t + (second ? 10 : 0) && !finished)) return;
+      events.push({ v: 1, conversation_id: cid, task_id: tid, turn_index: Number(tid), seq: events.length + 1, at: time(t), provider: "claude", kind, item_id, op, state, data });
+    }
+    if (second) step(0, "phase", "wake", "point", "running", { phase: "processing_updates" });
+    step(0, "thinking", "thought", "start", "running");
+    step(1, "thinking", "thought", "finish", "succeeded", { duration_ms: 1042 });
+    step(1, "tool", "a", "start", "running", { name: "Read" });
+    step(1, "tool", "b", "start", "running", { name: "Read" });
+    step(2, "tool", "b", "finish", "succeeded", { duration_ms: 830, exit_code: 0 });
+    step(3, "tool", "a", "finish", "succeeded", { duration_ms: 2010, exit_code: 0 });
+    step(3, "assistant", "m1", "append", "running", { text: second ? "回报已汇总。" : "两份文件已读完。" });
+    step(4, "assistant", "m2", "finish", "succeeded", { text: "开始比对" + prompt.text });
+    if (q.has("long")) for (let i = 0; i < 48; i++) step(4, "assistant", "log" + i, "finish", "succeeded", { text: "第 " + (i + 1) + " 项 · 两套主题下的文本和图标均已核对。" });
+    if (key === "ui" && !second) step(6, "phase", "wait", "point", "waiting", { phase: "waiting_children", pending_asks: 1 });
+    if (key === "palette") step(6, "tool", "err", "finish", "failed", { name: "Test", exit_code: 1 });
+    const steers = task.filter(m => m.kind === "steer").map(m => ({ steer_id: "s", sent_at: m.time, message: m.text, delivery_status: m.status }));
+    const prompts = task.filter(m => m.kind === "approval" && now >= 6).map(m => ({ ...m.approval, prompt_id: "ask", created_at: time(6),
+      status: done ? "answered" : "pending", answer: done ? { actor: "boss", answers: { [m.approval.questions[0].question]: "沿用系统设置" } } : {} }));
+    if (done) {
+      step(7, "assistant", "final-text", "finish", "succeeded", { text: end });
+      step(8, "phase", "finished", "finish", "", { phase: "finished" });
+    }
+    const offset = Number(cursor || 0);
+    return { v: 1, conversation_id: cid, task_id: tid, cursor: String(events.length), reset: false, has_more: false,
+      incomplete: old || fault === "partial" || fault === "damaged", events: events.slice(offset),
+      snapshot: { dispatch: { text: prompt.text, at: prompt.time }, turn_index: Number(tid), status: done ? "succeeded" : "running",
+        steers, prompts, final: done ? { output: end } : null } };
+  }
+
   async function mockFetch(path) {
     await Promise.resolve();
+    const timeline = /^\/app\/conversations\/([\w-]+)\/timeline\/([\w-]+)(?:\/after\/(\d+))?$/.exec(path);
+    if (timeline) return taskTimeline(timeline[1], timeline[2], timeline[3]);
     if (path === "/app/scores" || path.startsWith("/app/scores/")) return scoreFetch(path);
     if (path === "/app/seat-picks") return seatPickFetch();
     if (SCENE === "error") throw Object.assign(new Error("500"), { status: 500 });

@@ -417,6 +417,44 @@ def test_helper_rejects_stale_empty_and_early_steers(fake_pi: Path, tmp_path: Pa
     assert adapter.parse(0, completed.stdout, completed.stderr).output == "dialog:cancelled"
 
 
+def test_pi_timeline_public_fields_and_usage() -> None:
+    adapter = PiAdapter()
+    events: list[dict[str, object]] = [
+        {
+            "type": "message_update",
+            "assistantMessageEvent": {"type": "thinking_start", "thinking": "private"},
+        },
+        {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": " "}},
+        {
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "reply"}],
+                "usage": {"input": 2, "output": 3, "totalTokens": 5},
+            },
+        },
+        {
+            "type": "tool_execution_start",
+            "toolCallId": "c",
+            "toolName": "read",
+            "args": {"file": "private"},
+        },
+        {"type": "tool_execution_end", "toolCallId": "c", "isError": True, "result": "private"},
+    ]
+    updates = [u for e in events for u in adapter.timeline(e, adapter.activity(e))]
+    assert [u.kind for u in updates] == [
+        "thinking",
+        "assistant",
+        "assistant",
+        "usage",
+        "tool",
+        "tool",
+    ]
+    assert updates[1].data["text"] == " " and updates[3].data["total_tokens"] == 5
+    assert updates[-1].state == "failed" and updates[-1].item_id == updates[-2].item_id
+    assert "private" not in repr(updates)
+
+
 def test_turn_rejects_steer_once_it_has_ended() -> None:
     sent: list[dict[str, object]] = []
     emitted: list[dict[str, object]] = []

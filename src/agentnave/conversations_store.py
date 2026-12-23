@@ -60,6 +60,8 @@ from agentnave.store import (
     now,
     write_file,
 )
+from agentnave.timeline import Task as TimelineTask
+from agentnave.timeline_store import Timelines
 from agentnave.transport.forward import Forwarded
 from agentnave.transport.sections import extract_memory_proposals
 
@@ -301,6 +303,7 @@ class ConversationStore(Groups):
         self.manager_started_at = _MANAGER_STARTED_AT
         manager.health_root = self.root
         self.db = Database(self.root)
+        self.timelines = Timelines(self.root)
         # Serializes write starts per workspace across boss tasks and delegated children (ADR-0085).
         self.writer_locks: defaultdict[str | None, asyncio.Lock] = defaultdict(asyncio.Lock)
         from agentnave.collab.service import CollabHub
@@ -699,7 +702,20 @@ class ConversationStore(Groups):
                 self._completed_rounds[round_id] = self._rounds.pop(round_id)
                 self.reviews.pop(round_id, None)
 
+    def _bind_timeline(self, handle: str, record: Record, task: TaskRecord) -> None:
+        state = record.state
+        if state.host == "bot-room" or (
+            task.role == "dream" and state.manager_session == boss_key(state.host, "tray-dream")
+        ):
+            return
+        writer = self.timelines.bind(
+            handle, TimelineTask(state.id, task.id, task.provider, task.turn_index or 1)
+        )
+        self.manager.observe_timeline(handle, writer.emit)
+
     def _release_idle(self, record: Record) -> None:
+        if self.timelines.owns(record.state.id):
+            return
         if record.lock is None or record.state.id in self._unsaved or self.busy(record):
             return
         self._invalidate_group(record.state.id)
@@ -1011,6 +1027,7 @@ class ConversationStore(Groups):
         return (
             not self._unsaved
             and not self._pending_steers
+            and self.timelines.restart_safe()
             and self.collab.restart_safe()
             and all(record.lock is None for record in self.records.values())
             and not any(
@@ -1373,6 +1390,7 @@ class ConversationStore(Groups):
         try:
             await asyncio.gather(*self.collectors, return_exceptions=True)
         finally:
+            await self.timelines.close()
             await self.collab.close()
             if self.live_writer is not None:
                 self.live_writer.cancel()

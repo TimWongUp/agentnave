@@ -28,6 +28,7 @@ from agentnave.locks import (
     remove_attachments,
     remove_seat,
     remove_seats,
+    remove_timeline_dir,
 )
 from agentnave.members import read_history_retention_days
 from agentnave.score_tasks import SCORES_DIR, is_pid_alive
@@ -294,6 +295,8 @@ def _remove_locked(connection: sqlite3.Connection, root: Path, ids: list[str], c
             connection.commit()
             remove_seats(root, ids)
             remove_attachments(root, ids)
+            for id_ in ids:
+                remove_timeline_dir(root, id_)
             mail = MailDB(root)
             try:
                 mail.delete_conversations(ids)
@@ -472,6 +475,7 @@ def cleanup(
             _sweep_locks(connection, root, current, stopped)
             _sweep_directories(connection, root, current, stopped, "seats", remove_seat)
             _sweep_attachments(connection, root, current, stopped)
+            _sweep_directories(connection, root, current, stopped, "timelines", remove_timeline_dir)
             if stopped():
                 return removed
             expired_handoffs, pruned_empty = _expire_handoffs(
