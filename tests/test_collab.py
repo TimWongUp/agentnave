@@ -6,9 +6,11 @@ import ast
 import asyncio
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from collections.abc import AsyncIterator
+from contextlib import closing
 from pathlib import Path
 from typing import Literal
 
@@ -565,6 +567,19 @@ def _saved_steers(conversations: Conversations, conversation_id: str) -> list[di
     return conversations.db.load(conversation_id)[0].tasks[0].steers
 
 
+def _assert_tray_steers(
+    conversations: Conversations, conversation_id: str, status: str, *entries: dict[str, object]
+) -> int:
+    with closing(sqlite3.connect(conversations.db.path)) as db:
+        rev, body = db.execute(
+            "SELECT rev, body FROM views WHERE conversation_id = ?", (conversation_id,)
+        ).fetchone()
+    (task,) = json.loads(body)["director"]["tasks"]
+    assert task["status"] == status
+    assert task["steers"] == list(entries)
+    return rev
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("late_status", ["delivered_to_runtime", "rejected"])
 async def test_steer_timeout_saves_unknown_and_late_ack_updates_one_entry(
@@ -590,18 +605,24 @@ async def test_steer_timeout_saves_unknown_and_late_ack_updates_one_entry(
     assert (
         entry["delivery_status"] == "delivery_unknown" and entry["steer_id"] == unknown["steer_id"]
     )
+    assert entry["message"] == message and entry["sent_at"]
+    rev = _assert_tray_steers(conversations, conversation_id, "running", entry)
     (tmp_path / "release-ack").touch()
     async with asyncio.timeout(5):
         while _saved_steers(conversations, conversation_id)[0]["delivery_status"] != late_status:
             await asyncio.sleep(0.02)
     (updated,) = _saved_steers(conversations, conversation_id)
     assert updated["steer_id"] == entry["steer_id"]
+    assert updated["sent_at"] == entry["sent_at"]
+    assert _assert_tray_steers(conversations, conversation_id, "running", updated) > rev
     if late_status == "rejected":
         assert updated["reason"] == "no active turn to steer"
     else:
         assert updated["provider_ref"] == "provider-turn" and updated["accepted_at"]
     (tmp_path / "finish").touch()
+    await asyncio.wait_for(conversations.manager.wait(invocation_id), 5)
     await conversations.wait_settled(invocation_id)
+    _assert_tray_steers(conversations, conversation_id, "succeeded", updated)
 
 
 @pytest.mark.asyncio
@@ -720,9 +741,9 @@ async def test_steers_serialize_ack_waits_and_share_stdin_with_prompt_answers(
         receipts = await asyncio.wait_for(asyncio.gather(first, second), 5)
         assert all(item["delivery_status"] == "delivered_to_runtime" for item in receipts)
         assert writes == ["agentnave_steer", "agentnave_answer", "agentnave_steer"]
-        assert [item["steer_id"] for item in _saved_steers(conversations, conversation_id)] == [
-            item["steer_id"] for item in receipts
-        ]
+        saved = _saved_steers(conversations, conversation_id)
+        assert [item["steer_id"] for item in saved] == [item["steer_id"] for item in receipts]
+        _assert_tray_steers(conversations, conversation_id, "running", *saved)
     finally:
         release_drain.set()
         (tmp_path / "release-ack").touch()

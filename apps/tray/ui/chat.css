@@ -735,6 +735,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .msg.forward .bub { box-shadow: inset 3px 0 0 var(--accent); }
 .m-meta { display: flex; align-items: center; gap: 5px; margin: 4px 0 0 28px; font-size: 11px; color: var(--faint); }
 .m-meta[hidden] { display: none; }
+.msg[data-kind="steer"] .m-meta { max-width: 100%; overflow-wrap: anywhere; color: var(--muted); }
 .bub.fold { max-height: 320px; overflow: hidden; }
 .bub.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 56px; border-radius: inherit; background: linear-gradient(to bottom, transparent, var(--solid) 92%); pointer-events: none; }
 .bub.fold:has(~ .more[hidden])::after { display: none; }

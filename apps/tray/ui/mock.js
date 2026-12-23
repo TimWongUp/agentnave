@@ -799,6 +799,15 @@ All checks passed!
           ));
         if (!show && sp.prompt && sp.forwards)
           out.at(-1).forwards = sp.forwards.map((f) => ({ message_id: f.id || midOf(f.from, f.spec), source: f.spec ? f.spec.deskLabel : "" }));
+        if (q.has("steers") && !show && sp.prompt && e.at >= sp.start + 3) {
+          const status = e.at < sp.start + 10 ? "delivery_unknown" : q.get("steers") === "reject" ? "rejected" : "delivered_to_runtime";
+          out.push(office({
+            id: `steer:${conv.id}:${e.key}`, time: stamp(w, sp.start + 3), conversation: conv.id,
+            kind: "steer", speaker: manager, to: [{ key: desk, identity: sp.identity }], recipients: [recipientOf(conv, sp)],
+            text: "请先汇报验证结果。", status, detail: status === "rejected" ? "No active turn" : "",
+            reply_to: `p:${conv.id}:${e.key}`,
+          }, { visibility: "private", thread, desk }));
+        }
         if (q.has("prompts") && conv === g.convs[0] && sp === conv.specs[0]) {
           const samples = [
             { kind: "permission", tool_name: "Write", status: "pending" },
