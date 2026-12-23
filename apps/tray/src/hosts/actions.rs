@@ -253,7 +253,9 @@ impl Hosts {
             return Ok(false);
         }
         let (_, embedded) = skill::SCORE;
-        let current = skill::state(path, &self.context.home, embedded);
+        let (app, home) = (&self.context.app, &self.context.home);
+        // An unedited App copy, whichever build wrote it.
+        let current = skill::state(path, home, &[]);
         match crate::decision_model::ready(&self.context.data) {
             Some(true) => {
                 // Keep a copy the user wrote or edited instead of moving it to backups.
@@ -261,12 +263,14 @@ impl Hosts {
                     return Ok(false);
                 }
                 let version = current["version"].as_str().unwrap_or_default();
-                let outdated = current["state"] == "app"
-                    && version != VERSION
-                    && !self.keeps_newer_skill(version);
-                if (current["state"] == "missing" && active) || outdated {
-                    let (app, home) = (&self.context.app, &self.context.home);
-                    skill::install_with(path, app, host.id, home, embedded, true)?;
+                let owned = current["state"] == "app";
+                // Installs of merged commits share a version while the contents move on.
+                let rebuilt = owned
+                    && version == VERSION
+                    && skill::state(path, home, embedded)["state"] != "app";
+                let outdated = owned && version != VERSION && !self.keeps_newer_skill(version);
+                if (current["state"] == "missing" && active) || outdated || rebuilt {
+                    skill::install_with(path, app, host.id, home, embedded, !rebuilt)?;
                     Ok(true)
                 } else {
                     Ok(false)
@@ -276,8 +280,7 @@ impl Hosts {
                 if current["state"] != "app" {
                     return Ok(false);
                 }
-                let (app, home) = (&self.context.app, &self.context.home);
-                skill::remove_with(path, app, host.id, home, embedded, true)?;
+                skill::remove_with(path, app, host.id, home, &[], true)?;
                 Ok(true)
             }
             None => self.ensure_one(host, path, embedded, false),
