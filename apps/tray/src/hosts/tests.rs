@@ -1828,6 +1828,40 @@ fn skills_under_former_names_take_the_current_ones() {
 }
 
 #[test]
+fn an_edited_former_copy_stays_until_the_current_one_replaces_it() {
+    let (_temp, mut hosts) = fixture();
+    let h = host(&hosts, "pi");
+    let at = |name: &str| h.optional(name).unwrap();
+    let orchestration = hosts.context.data.join("orchestration.json");
+    let edited = ["agentnave-manager", "agentnave-meeting", "agentnave-fleet"];
+    for name in edited {
+        save(&at(name).join("SKILL.md"), "mine");
+    }
+    // An unreadable orchestration file installs no main Skill, so none is taken away either.
+    save(&orchestration, "{");
+    hosts.ensure_skill(&h, true).unwrap();
+    for name in edited {
+        assert!(at(name).is_dir(), "{name}");
+    }
+    // Meetings only: the two main Skills give way, the shortcut it does not install stays.
+    save(
+        &orchestration,
+        &json!({"version":1,"preset":"meetings","effective_apps":{"pi":"meetings"}}).to_string(),
+    );
+    hosts.ensure_skill(&h, true).unwrap();
+    assert!(at("agn-meeting").is_dir() && !at("agn-manager").exists());
+    assert!(!at("agentnave-manager").exists() && !at("agentnave-meeting").exists());
+    assert!(at("agentnave-fleet").is_dir());
+    // A disconnected host installs no review Skill, so the edited one stays.
+    hosts.settings["pi"]["skills"] = json!({"agentnave-review": true});
+    save(&at("agentnave-review").join("SKILL.md"), "mine");
+    hosts.ensure_skill(&h, false).unwrap();
+    assert!(at("agentnave-review").is_dir());
+    hosts.ensure_skill(&h, true).unwrap();
+    assert!(at("agn-review").is_dir() && !at("agentnave-review").exists());
+}
+
+#[test]
 fn a_review_switch_saved_under_the_former_name_still_holds() {
     let (_temp, mut hosts) = fixture();
     let h = host(&hosts, "pi");

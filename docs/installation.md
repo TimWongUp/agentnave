@@ -212,7 +212,7 @@ feature in the MCP server. AgentNave continues to inherit the configured `PATH` 
 
 ## 2. Host identity and provider exclusions
 
-服务在启动时先读取 `AGENTNAVE_HOST`，否则在 macOS／Linux 沿祖先进程最多 32 层识别宿主；Windows 只读取该环境变量。允许值为 `codex|claude|codebuddy|workbuddy|grok|antigravity|pi|deepseek|hermes|zcode`，未知值使启动失败（v0.46.0 起不再支持 Gemini CLI 宿主，`gemini` 也属未知值，旧配置的处理见下文升级说明；OpenCode 未经实测，已不再作为宿主接入，`opencode` 同样是未知值，旧的 OpenCode 条目请在其配置中删除 `mcp.agentnave`，App 曾装在 OpenCode 配置目录 `skills/agn-manager`（默认 `~/.config/opencode/skills/agn-manager`）的 Skill 也需手动删除；两者的历史会话仍可读取；Devin CLI 也已撤掉，`devin` 同为未知值，App 启动时会删除它先前写入的接入内容，历史同样可读）；无法自动识别时保持未知、不自我排除。`list_members` 的 `host`／`host_source` 可核对识别结果。
+服务在启动时先读取 `AGENTNAVE_HOST`，否则在 macOS／Linux 沿祖先进程最多 32 层识别宿主；Windows 只读取该环境变量。允许值为 `codex|claude|codebuddy|workbuddy|grok|antigravity|pi|deepseek|hermes|zcode`，未知值使启动失败（v0.46.0 起不再支持 Gemini CLI 宿主，`gemini` 也属未知值，旧配置的处理见下文升级说明；OpenCode 未经实测，已不再作为宿主接入，`opencode` 同样是未知值，旧的 OpenCode 条目请在其配置中删除 `mcp.agentnave`，App 曾装在 OpenCode 配置目录 `skills/agentnave-manager`（默认 `~/.config/opencode/skills/agentnave-manager`）的 Skill 也需手动删除；两者的历史会话仍可读取；Devin CLI 也已撤掉，`devin` 同为未知值，App 启动时会删除它先前写入的接入内容，历史同样可读）；无法自动识别时保持未知、不自我排除。`list_members` 的 `host`／`host_source` 可核对识别结果。
 
 宿主自身 CLI 的私聊任务由 App 中该主管的「同款 CLI」选择决定：交给宿主自带子代理、由 AgentNave 启动或跳过（默认随宿主能力，Antigravity 由 AgentNave 启动，其他交给宿主自带子代理）。`AGENTNAVE_EXCLUDED_PROVIDERS` 只用来排除其他 Provider，与当前宿主相同的项不起作用；旧版文档让每个宿主写入排除自身的值，App 接入或自检时会自动从条目中去掉这一项，手动接入也无需再写。排除项仅限制 task；discussion 仍按 App 中的组员名单决定。除带 `AGENTNAVE_HOST=gemini` 或 `AGENTNAVE_HOST=opencode` 的旧条目外，已有 MCP 配置无需修改。
 
@@ -717,15 +717,15 @@ transaction or automatic host configuration update.
 
 ### Upgrading to v1.22.1
 
-v1.22.1 changes the seat files, removes the Scorer settings page and adds the `agn-score`
+v1.22.1 changes the seat files, removes the Scorer settings page and adds the `agentnave-score`
 Skill. From v1.21.0, update in the App or replace it, then reconnect each host's MCP. Until a host
 reconnects, its older AgentNave service can reject the saved `seats.json` or `t3-seats.json`
 (custom seats no longer store `access`, and a non-default `weight` is new), so `recommend_seat` is
-unavailable there. Batch scoring now follows the decision model; the App installs `agn-score`
+unavailable there. Batch scoring now follows the decision model; the App installs `agentnave-score`
 into connected hosts while that model is ready and never overwrites a copy you wrote yourself.
-`agn-manager` and `agn-review` changed and `agn-score` is new; a manual
+`agentnave-manager` and `agentnave-review` changed and `agentnave-score` is new; a manual
 installation reinstalls the runtime from `@v1.22.1`, replaces both existing Skill folders and copies
-`skills/agn-score` if you want batch scoring. `agentnave.db` stays at schema v6, `mail.db` at
+`skills/agentnave-score` if you want batch scoring. `agentnave.db` stays at schema v6, `mail.db` at
 v1, `bots.json` at v3 and `usage.db` at v3. Before rolling back to v1.21.0, set every non-default
 seat `weight` back to 1, turn "actively use specialists" back on and save, and turn off the project
 lessons switch or delete its `repo_lessons` key. See the [v1.22.1 release notes](releases/v1.22.1.md)
@@ -739,7 +739,7 @@ replace it and reconnect each host's MCP. After the first start the AgentNave se
 so configure seat models again; the T3 Code seat table is kept, with its legacy specialist groups
 converted to custom seats. `agentnave.db` stays at schema v6, `mail.db` at v1 and `bots.json` at
 v3. The dream state file `dreams/general-state.json` moves from v1 to v2 on the first new dream,
-and older builds cannot read it afterwards. `agn-manager` and `agn-review` changed; a
+and older builds cannot read it afterwards. `agentnave-manager` and `agentnave-review` changed; a
 manual installation reinstalls the runtime from `@v1.21.0` and replaces both Skill folders. From
 v1.19.1 or older, follow the v1.20.1 section below first, then update or install directly to
 `@v1.21.0`. See the [v1.21.0 release notes](releases/v1.21.0.md) for the full steps.
@@ -774,8 +774,8 @@ may interrupt tasks and lose unsaved output; later versions show only the interr
 saved history, and never write back, restore or re-dispatch those calls.
 
 After wrapping up, update in the App or replace it and reconnect every host. A manual
-installation reinstalls the runtime from `@v1.20.1`, replaces the full `agn-manager` and
-`agn-review` Skill directories and reconnects MCP. `agentnave.db` stays at schema v6 and
+installation reinstalls the runtime from `@v1.20.1`, replaces the full `agentnave-manager` and
+`agentnave-review` Skill directories and reconnects MCP. `agentnave.db` stays at schema v6 and
 `mail.db` at v1.
 
 Saving a specialist or relocating the specialist root in the tray upgrades `bots.json` to v3 once
@@ -807,7 +807,7 @@ then reconnects MCP. Upgrading from a version before v1.19.0 still requires the
 
 ### Upgrading to v1.19.0
 
-Update or replace the App and reconnect hosts as prompted. This release keeps `agentnave.db` at schema v6 and `mail.db` at v1; the tray adds a `quota_periods` table to `usage.db` automatically on open. For rollback compatibility, note that Bot room conversations (`host="bot-room"`) and Bot proposal cards (`kind="bot_offer"`) fail validation and appear unavailable in v1.18.0, and creating clean accounts, renaming default accounts (`kind`/`shares`/`default_labels`), or selecting the new Perplexity decision provider causes v1.18.0 to reject `accounts.json` or `decision-seats.json` unless pre-upgrade configs are restored. On first launch without existing AgentNave memory settings, a valid Keepygaga memory root is adopted automatically; regardless of Keepygaga, startup syncs memory rules to connected hosts with memory enabled (and syncs directory permissions for Claude and Codex). Eligible legacy Bot directories in `bots.json` are moved into `~/.agentnave-bots/<id>` with custom `dir` cleared when the destination is free; if occupied, the old folder and `dir` are kept and retried on a later start. For a manual installation, reinstall the runtime and Skills from `@v1.19.0` (replacing the full Skill directories to pick up updated `agn-manager`, `agn-meeting`, `agentnave-handover` and `agn-review` instructions) and reconnect MCP. Single-task, resume, and batch dispatch are now unified under `start_agent(tasks=[...])` (move single-task fields such as `prompt`, `seat`, `provider`, and `session_id` into `tasks[0]`); old top-level single-task arguments and the separate `start_agents` tool have been removed. On CLIs without native live steer, `send_to_agent(mode="steer", fallback="queue")` now cancels the active turn and attempts resume when eligible (rather than always queuing); use `mode="queue"` if you rely on queuing. The built-in `ollama` decision source has been removed (custom loopback endpoints remain supported); switch to a cloud provider or a compatible custom endpoint in Settings if you used `ollama` before.
+Update or replace the App and reconnect hosts as prompted. This release keeps `agentnave.db` at schema v6 and `mail.db` at v1; the tray adds a `quota_periods` table to `usage.db` automatically on open. For rollback compatibility, note that Bot room conversations (`host="bot-room"`) and Bot proposal cards (`kind="bot_offer"`) fail validation and appear unavailable in v1.18.0, and creating clean accounts, renaming default accounts (`kind`/`shares`/`default_labels`), or selecting the new Perplexity decision provider causes v1.18.0 to reject `accounts.json` or `decision-seats.json` unless pre-upgrade configs are restored. On first launch without existing AgentNave memory settings, a valid Keepygaga memory root is adopted automatically; regardless of Keepygaga, startup syncs memory rules to connected hosts with memory enabled (and syncs directory permissions for Claude and Codex). Eligible legacy Bot directories in `bots.json` are moved into `~/.agentnave-bots/<id>` with custom `dir` cleared when the destination is free; if occupied, the old folder and `dir` are kept and retried on a later start. For a manual installation, reinstall the runtime and Skills from `@v1.19.0` (replacing the full Skill directories to pick up updated `agentnave-manager`, `agentnave-meeting`, `agentnave-handover` and `agentnave-review` instructions) and reconnect MCP. Single-task, resume, and batch dispatch are now unified under `start_agent(tasks=[...])` (move single-task fields such as `prompt`, `seat`, `provider`, and `session_id` into `tasks[0]`); old top-level single-task arguments and the separate `start_agents` tool have been removed. On CLIs without native live steer, `send_to_agent(mode="steer", fallback="queue")` now cancels the active turn and attempts resume when eligible (rather than always queuing); use `mode="queue"` if you rely on queuing. The built-in `ollama` decision source has been removed (custom loopback endpoints remain supported); switch to a cloud provider or a compatible custom endpoint in Settings if you used `ollama` before.
 
 Upgrading from v1.17 or earlier still requires the applicable earlier upgrade instructions, including the `agentnave.db` v4-to-v6 migration in [v1.18.0](releases/v1.18.0.md), plus [v1.17.0](releases/v1.17.0.md), [v1.16.0](releases/v1.16.0.md), [v1.14.0](releases/v1.14.0.md) and [v1.13.0](releases/v1.13.0.md).
 

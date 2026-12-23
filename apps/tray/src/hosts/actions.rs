@@ -135,7 +135,7 @@ impl Hosts {
         }
         // First, so an App copy under a former name counts as the installed one below.
         let mut changed = false;
-        for (former, name) in skill::RENAMED {
+        for (former, name, _) in skill::RENAMED {
             if let (Some(former), Some(path)) = (host.optional(former), host.optional(name)) {
                 changed |= skill::adopt(&former, &path, &self.context.home)?;
             }
@@ -198,11 +198,6 @@ impl Hosts {
                 changed |= self.ensure_one(host, &path, embedded, install_missing || connected)?;
             }
         }
-        if active {
-            for (former, name) in skill::RENAMED {
-                changed |= self.remove_former(host, former, name)?;
-            }
-        }
         if let Some(path) = host.optional(skill::SCORE.0) {
             changed |= self.ensure_score(host, &path, install_missing || connected)?;
         }
@@ -213,23 +208,39 @@ impl Hosts {
                 changed |= self.ensure_one_with(host, &path, embedded, wanted, defer_update)?;
             }
         }
+        if active {
+            for renamed in skill::RENAMED {
+                changed |= self.remove_former(host, renamed, decided.is_some())?;
+            }
+        }
         Ok(changed)
     }
-    /// Clears what is left under a former name. A copy the App did not write goes to the backups
-    /// only where the current name replaces such a copy too: never for agn-score, and for an
-    /// optional Skill only while it is switched on.
-    fn remove_former(&self, host: &Host, former: &str, name: &str) -> Result<bool, String> {
-        let Some(path) = host.optional(former) else {
+    /// Clears what is left under a former name once the App's copy took its place under the current
+    /// one; for the two main Skills either of them does, so a known choice (`decided`) is enough. A
+    /// former agn-score copy the user wrote always stays, like one under the current name.
+    fn remove_former(
+        &self,
+        host: &Host,
+        (former, name, embedded): &(&str, &str, skill::Files),
+        decided: bool,
+    ) -> Result<bool, String> {
+        let (Some(path), Some(current)) = (host.optional(former), host.optional(name)) else {
             return Ok(false);
         };
         let (app, home) = (&self.context.app, &self.context.home);
-        let keep_foreign = name == skill::SCORE.0
-            || (skill::OPTIONAL.iter().any(|(known, _)| *known == name)
-                && !self.skill_wanted(host.id, name));
-        match skill::state(&path, home, &[])["state"].as_str() {
-            Some("missing" | "blocked") => return Ok(false),
-            Some("external") if keep_foreign => return Ok(false),
-            _ => {}
+        let left = skill::state(&path, home, &[])["state"].clone();
+        let main = Some(&current) == host.skill.as_ref() || *name == "agn-meeting";
+        let replaced = if main {
+            decided
+        } else {
+            skill::state(&current, home, embedded)["state"] == "app"
+        };
+        if left == "missing"
+            || left == "blocked"
+            || !replaced
+            || (left == "external" && *name == skill::SCORE.0)
+        {
+            return Ok(false);
         }
         skill::remove(&path, app, host.id, home, &[])?;
         Ok(true)
@@ -377,9 +388,11 @@ impl Hosts {
     pub(super) fn skill_wanted(&self, id: &str, name: &str) -> bool {
         let saved = &self.settings[id]["skills"];
         // A choice saved under the former name holds until the switch is used again.
-        let former = skill::RENAMED.iter().find(|(_, current)| *current == name);
+        let former = skill::RENAMED
+            .iter()
+            .find(|(_, current, _)| *current == name);
         match (&saved[name], former) {
-            (Value::Null, Some((former, _))) => saved[*former] == true,
+            (Value::Null, Some((former, ..))) => saved[*former] == true,
             (choice, _) => *choice == true,
         }
     }
@@ -602,7 +615,7 @@ impl Hosts {
                 self.remove_skill(&path, id, embedded)?;
             }
         }
-        for (former, name) in skill::RENAMED {
+        for (former, name, _) in skill::RENAMED {
             let (Some(former), Some(path)) = (host.optional(former), host.optional(name)) else {
                 continue;
             };

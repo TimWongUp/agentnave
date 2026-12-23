@@ -406,7 +406,7 @@ fn migrate_current_generation(mut text: String) -> String {
 /// current wording.
 fn renamed_line(body: &str) -> Option<String> {
     let mut line = body.to_owned();
-    for (former, name) in crate::hosts::RENAMED_SKILLS {
+    for (former, name, _) in crate::hosts::RENAMED_SKILLS {
         line = line.replace(&format!("`{former}`"), &format!("`{name}`"));
     }
     if line == body {

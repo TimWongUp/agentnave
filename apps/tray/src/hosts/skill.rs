@@ -18,21 +18,21 @@ pub(super) const MEETING: Files = MEETING_FILES;
 pub(super) const SWARM: (&str, Files) = ("agn-swarm", SWARM_FILES);
 /// Installed alongside either main Skill.
 pub(super) const REQUIRED: &[(&str, Files)] = &[("agn-handoff", HANDOFF_FILES)];
-/// Former names of the Skills above and below, each with its current one, so a host never lists the
-/// same Skill twice.
-pub(crate) const RENAMED: &[(&str, &str)] = &[
-    ("agentnave-manager", "agn-manager"),
-    ("agentnave-meeting", "agn-meeting"),
-    ("agentnave-fleet", "agn-swarm"),
-    ("agentnave-handoff", "agn-handoff"),
-    ("agentnave-handover", "agn-handoff"),
-    ("agentnave-review", "agn-review"),
-    ("agentnave-score", "agn-score"),
-];
 /// Installed beside the manager while the decision model is ready, removed once it is not.
 pub(super) const SCORE: (&str, Files) = ("agn-score", SCORE_FILES);
 /// Skills the user installs per host from the 评审设置 page; add a tree here and in build.rs.
 pub(super) const OPTIONAL: &[(&str, Files)] = &[("agn-review", REVIEW_FILES)];
+/// Former names of the Skills above, each with its current one and files, so a host never lists the
+/// same Skill twice.
+pub(crate) const RENAMED: &[(&str, &str, Files)] = &[
+    ("agentnave-manager", "agn-manager", MANAGER),
+    ("agentnave-meeting", "agn-meeting", MEETING),
+    ("agentnave-fleet", "agn-swarm", SWARM_FILES),
+    ("agentnave-handoff", "agn-handoff", HANDOFF_FILES),
+    ("agentnave-handover", "agn-handoff", HANDOFF_FILES),
+    ("agentnave-review", "agn-review", REVIEW_FILES),
+    ("agentnave-score", "agn-score", SCORE_FILES),
+];
 
 /// `GET /app/skills`: each optional Skill's name, its SKILL.md title and description, and the
 /// full SKILL.md so the page can show how it works before the user installs it.
