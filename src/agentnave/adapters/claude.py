@@ -303,10 +303,10 @@ class ClaudeAdapter(AdapterHooks):
                     if (
                         block.get("type") in ("text", "text_delta")
                         and isinstance(text, str)
-                        and len(text) > len(activity.public_output)
                         and text.endswith(activity.public_output)
                     ):
-                        activity = replace(activity, public_output=text)
+                        if len(text) > len(activity.public_output):
+                            activity = replace(activity, public_output=text)
                         break
             yield from super().timeline(event, activity)
             return

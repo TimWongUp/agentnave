@@ -132,6 +132,12 @@ async def test_burst_coalesces_before_queue_limit(tmp_path: Path) -> None:
         ("Use Bearer ", "abcdefgh12345\nDone reading files.", "Use ****\nDone reading files."),
         ("Set password ", "= s3cr3t\nNext step works", "Set ****\nNext step works"),
         ("LONG_ENV_VAR_NAME ", "= secret\n后续正文", "****\n后续正文"),
+        ('{\n  "password":\n', '    "s3cr3t123"\n}', '{\n  "password":\n    "****"\n}'),
+        ('"api_key":\n', "  sk_custom_12345\n", '"api_key":\n  ****\n'),
+        ('{\\"token\\":\n', '\\"s3cr3t123\\"}', '{\\"token\\":\n\\"****\\"}'),
+        ("password\n", "= s3cr3t\nok", "password\n= ****\nok"),
+        ("Authorization: Bearer\n", "abcd12\nDone", "****\n****\nDone"),
+        ("Authorization: Basic\r\n", "abcd12\r\nDone", "****\n****\r\nDone"),
         ("-----BEGIN PRIVATE KEY-----\nabc\n", "-----END PRIVATE KEY-----\nOK", "****\nOK"),
     ],
 )

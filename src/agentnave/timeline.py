@@ -10,7 +10,13 @@ from datetime import UTC, datetime
 from typing import TypedDict
 
 from agentnave.models import ProviderActivity
-from agentnave.native_prompts import SECRET_KEY_WORDS, mask_secrets, mask_values, secret_forms
+from agentnave.native_prompts import (
+    ASSIGNMENT_KEY_END,
+    SECRET_KEY_WORDS,
+    mask_secrets,
+    mask_values,
+    secret_forms,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +70,7 @@ _ENV_KEY = r"[A-Z_][A-Z0-9_]+"
 _SECRET_KEY = rf"(?i:(?=[\w-]*?(?:{SECRET_KEY_WORDS}))[\w-]++)"
 _ASSIGN = re.compile(rf"(?<![\w-])(?:{_ENV_KEY}[ \t]*=|{_SECRET_KEY}[ \t]*[=:])[^\n]*")
 _PENDING_KEY = re.compile(
-    rf"(?<![\w-])(?:{_ENV_KEY}[ \t]*|{_SECRET_KEY}[ \t]*(?:[=:]\s*)?|(?i:bearer|basic)\s*)\Z"
+    rf"(?<![\w-])(?:{_ENV_KEY}[ \t]*|{_SECRET_KEY}{ASSIGNMENT_KEY_END}(?P<separator>[=:]\s*)?|(?P<scheme>(?i:bearer|basic))\s*)\Z"
 )
 _PEM = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:(-----END [A-Z ]*PRIVATE KEY-----)|\Z)", re.I | re.S
@@ -78,17 +84,24 @@ def safe_prefix(text: str, secrets: tuple[str, ...]) -> int:
     blocks = list(_PEM.finditer(text))
     forms = tuple(secret_forms(secrets))
     while cut:
+        # With a folded Authorization header, retaining "Bearer" can expose a
+        # second pending boundary at the key. Recheck every retreat, including that one.
+        before = cut
         line = text.rfind("\n", 0, cut) + 1
         tail = text[line:cut]
         if _ASSIGN.search(tail) or any(mark in tail for mark in ("://", '"', "'", "-----")):
             cut = line
         else:
             cut = max((m.end() for m in _BOUNDARY.finditer(text, line, cut)), default=line)
-        if match := _PENDING_KEY.search(text, 0, cut):
+        # An already observed word after a bare key rules out an assignment.
+        # Do not rescan a long run of uppercase words one word at a time.
+        match = _PENDING_KEY.search(text, 0, cut)
+        if match and (
+            match["separator"] or match["scheme"] or cut == len(text) or not text[cut].isalnum()
+        ):
             cut = match.start()
         # Never split a complete credential either. The candidate may sit inside an
         # earlier block when the last line contains only its closing delimiter.
-        before = cut
         for block in blocks:
             if block.start() < cut and (cut < block.end() or not block[1]):
                 cut = block.start()

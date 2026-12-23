@@ -103,6 +103,53 @@ def test_redaction_at_every_possible_stream_boundary() -> None:
             )
 
 
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ('{\n  "password":\n', '    "s3cr3t123"\n}'),
+        ('"api_key":\n', "  sk_custom_12345\n"),
+        ('{\\"token\\":\n', '\\"s3cr3t123\\"}'),
+        ("password\n", ": s3cr3t\nok"),
+        ("password\n", "= s3cr3t\nok"),
+        ("password\n", '    : "s3cr3t"\nok'),
+        ("'secret'\n", " : abc123\nok"),
+        ("Authorization: Bearer\n", "abcd12\nDone"),
+        ("Authorization: Basic\r\n", "abcd12\r\nDone"),
+        ('"Authorization":\nBearer\n', "abcd12\nDone"),
+        ('"Authorization":\n', "Bearer\nabcd12\nDone"),
+        ('"password":\n', '    "correct horse battery staple"\nDone'),
+    ],
+)
+def test_multiline_assignments_are_safe_at_every_flush(parts: tuple[str, str]) -> None:
+    raw = "".join(parts)
+    expected = public_text(raw, ())
+    assert "****" in expected
+    # A subsequent flush can move a candidate boundary more than once. Check both
+    # an isolated split and the actual retained suffix over many consecutive splits.
+    pending = committed = ""
+    for index, char in enumerate(raw, 1):
+        cut = safe_prefix(raw[:index], ())
+        assert public_text(raw[:cut], ()) + public_text(raw[cut:], ()) == expected
+        pending += char
+        cut = safe_prefix(pending, ())
+        committed += public_text(pending[:cut], ())
+        pending = pending[cut:]
+        assert expected.startswith(committed)
+    assert committed + public_text(pending, ()) == expected
+
+
+def test_codebuddy_selects_the_last_text_even_when_it_is_an_earlier_suffix() -> None:
+    adapter = get_adapter("codebuddy")
+    blocks = [{"type": "text", "text": s} for s in ("first and last", "last")]
+    event: dict[str, object] = {"type": "assistant", "message": {"content": blocks}}
+    [update] = adapter.timeline(event, adapter.activity(event))
+    assert update.data["text"] == "last"
+
+
+def test_complete_uppercase_words_are_not_pending_assignments() -> None:
+    assert safe_prefix("OK " * 1000, ()) == 999 * 3
+
+
 def test_no_name_based_pairing() -> None:
     adapter = get_adapter("zcode")
     task = Task("c", "t", "zcode")

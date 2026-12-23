@@ -27,7 +27,8 @@ SECRET_KEY_WORDS = (
     r"credential|authorization|cookie"
 )
 _SECRET_KEY = re.compile(SECRET_KEY_WORDS, re.I)
-_ASSIGNMENT = re.compile(r"(?<![\w-])([\w-]++)(?:\\?[\"'])?\s*[=:]\s*")
+ASSIGNMENT_KEY_END = r"""(?:\\?["'])?\s*"""
+_ASSIGNMENT = re.compile(rf"(?<![\w-])([\w-]++){ASSIGNMENT_KEY_END}[=:]\s*")
 _SECRET_VALUE = re.compile(
     r"(?i)(\\?[\"'])[^\n]+?(?=(?<!\\)\1|\n|$)|((?:bearer|basic)\s+)?[^\s\"'\\,;]{4,}"
 )
