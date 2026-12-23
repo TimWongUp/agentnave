@@ -23,9 +23,10 @@ globalThis.ChatTimeline = (() => {
       flow.seq = e.seq;
       flow.items.set(e.item_id, { ...e, data, at: old?.at || e.at });
     }
+    if (page.damaged) flow.gap = true;
     flow.cursor = page.cursor;
     flow.snapshot = page.snapshot;
-    flow.incomplete = page.incomplete || flow.gap;
+    flow.incomplete = Boolean(page.incomplete || flow.gap);
   }
 
   function rows(flow) {
@@ -182,15 +183,14 @@ globalThis.ChatTimeline = (() => {
         if (!current(flow, ctrl)) return;
         if (page.v !== 1 || page.task_id !== flow.tid || page.conversation_id !== flow.cid || !page.snapshot) throw Error("timeline");
         if (page.has_more && (!page.cursor || page.cursor === flow.cursor)) throw Error("cursor");
-        const changed = flow.dirty || page.reset || !flow.snapshot || page.events.length || page.incomplete !== flow.incomplete || JSON.stringify(page.snapshot) !== JSON.stringify(flow.snapshot);
+        const changed = flow.dirty || page.reset || !flow.snapshot || page.events.length || Boolean(page.incomplete || flow.gap) !== flow.incomplete || JSON.stringify(page.snapshot) !== JSON.stringify(flow.snapshot);
         merge(flow, page);
         flow.dirty = changed;
         if (!page.has_more) {
           if (flow.dirty) paint(flow);
           flow.dirty = false;
           // A lead may have saved its result before its wait for children ends.
-          flow.done = settled(page.snapshot) && (flow.finished || !flow.items.size || !flow.rec.message.delegation)
-            && !page.snapshot.steers?.some(s => s.delivery_status === "delivery_unknown") && !page.snapshot.prompts?.some(p => p.status === "pending");
+          flow.done = settled(page.snapshot) && (flow.finished || !page.snapshot.waiting_for_children);
           break;
         }
         await new Promise(resolve => setTimeout(resolve, 0));

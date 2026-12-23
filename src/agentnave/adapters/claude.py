@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import cast
+from uuid import uuid4
 
 from agentnave.adapters.base import (
     AdapterHooks,
@@ -287,12 +288,34 @@ class ClaudeAdapter(AdapterHooks):
             or kind not in ("assistant", "user")
             or not isinstance(content, list)
         ):
+            # The shared activity feed carries only a 1000-character preview. Reuse its
+            # selection, but never let that tail replace an already streamed message.
+            if activity and activity.kind == "message" and activity.public_output:
+                nested = object_dict(event.get("event"))
+                blocks = (
+                    cast(list[object], content)
+                    if isinstance(content, list)
+                    else [nested.get("content_block"), nested.get("delta")]
+                )
+                for raw in reversed(blocks):
+                    block = object_dict(raw)
+                    text = block.get("text")
+                    if (
+                        block.get("type") in ("text", "text_delta")
+                        and isinstance(text, str)
+                        and len(text) > len(activity.public_output)
+                        and text.endswith(activity.public_output)
+                    ):
+                        activity = replace(activity, public_output=text)
+                        break
             yield from super().timeline(event, activity)
             return
+        # One API message can span multiple transcript rows, each starting at block zero.
+        row_id = uuid4().hex
         for index, raw in enumerate(cast(list[object], content)):
             block = object_dict(raw)
             block_type = block.get("type")
-            key = f"{message['id']}:{index}" if message.get("id") else ""
+            key = f"{row_id}:{index}"
             if (
                 kind == "assistant"
                 and block_type == "text"

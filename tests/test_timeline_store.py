@@ -9,7 +9,9 @@ from typing import BinaryIO
 import pytest
 
 from agentnave import timeline_store
+from agentnave.adapters import get_adapter
 from agentnave.locks import remove_timeline_dir
+from agentnave.native_prompts import register_ephemeral_secret, unregister_ephemeral_secret
 from agentnave.timeline import Task, TimelineEvent, Update
 from agentnave.timeline_store import LINE_LIMIT, Timelines
 
@@ -115,6 +117,111 @@ async def test_burst_coalesces_before_queue_limit(tmp_path: Path) -> None:
     assert "".join(str(e["data"].get("text", "")) for e in events) == "词 " * 10_000
     assert events[-2]["kind"] == "tool"
     assert all(e["kind"] != "gap" for e in events)
+
+
+@pytest.mark.parametrize(
+    "head,tail,expected",
+    [
+        ("prefix aa:", "12345678 done", "prefix **** done"),
+        ("prefix sec:sec:", "12345678 done", "prefix **** done"),
+        ("prefix env$abc:", "12345678 done", "prefix **** done"),
+        ("prefix ephemeral abc:", "12345678 done", "prefix **** done"),
+        ("prefix line one\n", "line two done", "prefix **** done"),
+        ('prefix escaped\\"', "key! done", "prefix **** done"),
+        ("https://admin:super$secret", "@example.com ok", "https://****@example.com ok"),
+        ("Use Bearer ", "abcdefgh12345\nDone reading files.", "Use ****\nDone reading files."),
+        ("Set password ", "= s3cr3t\nNext step works", "Set ****\nNext step works"),
+        ("LONG_ENV_VAR_NAME ", "= secret\n后续正文", "****\n后续正文"),
+        ("-----BEGIN PRIVATE KEY-----\nabc\n", "-----END PRIVATE KEY-----\nOK", "****\nOK"),
+    ],
+)
+async def test_stream_redaction_never_commits_an_ambiguous_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, head: str, tail: str, expected: str
+) -> None:
+    secrets = ("aa:12345678", "sec:sec:12345678", "line one\nline two", 'escaped"key!')
+    monkeypatch.setenv("TEST_TIMELINE_TOKEN", "env$abc:12345678")
+    ephemeral = "ephemeral abc:12345678"
+    register_ephemeral_secret(ephemeral)
+    stream = timeline_store.TimelineStream(Task("c", "t", "pi"))
+    try:
+        for chunk in (head, tail):
+            assert stream.flush(
+                tmp_path, [Update("assistant", "msg", "append", data={"text": chunk})], secrets
+            )
+            partial = "".join(str(e["data"]["text"]) for e in read(tmp_path))
+            assert expected.startswith(partial)
+        assert stream.flush(tmp_path, [Update("tool")], secrets)
+        assert "".join(str(e["data"].get("text", "")) for e in read(tmp_path)) == expected
+    finally:
+        unregister_ephemeral_secret(ephemeral)
+        if stream.file:
+            stream.file.close()
+
+
+async def test_long_stream_does_not_exhaust_buffer_or_report_a_false_gap(tmp_path: Path) -> None:
+    stream = timeline_store.TimelineStream(Task("c", "t", "codex"))
+    part = "x" * 2000 + "\n"
+    try:
+        for _ in range(80):
+            assert stream.flush(
+                tmp_path, [Update("assistant", "m", "append", data={"text": part})], ()
+            )
+        assert stream.flush(
+            tmp_path,
+            [
+                Update("assistant", "m", "finish", data={"text": part * 80}),
+                Update("tool", "a", "finish", "succeeded"),
+                Update("phase", data={"phase": "finished"}),
+            ],
+            (),
+        )
+        rows = read(tmp_path)
+        assert not any(e["kind"] == "gap" for e in rows)
+        assert "".join(str(e["data"].get("text", "")) for e in rows) == part * 80
+        assert [e["kind"] for e in rows[-2:]] == ["tool", "phase"]
+    finally:
+        if stream.file:
+            stream.file.close()
+
+
+async def test_large_completion_does_not_close_the_writer(tmp_path: Path) -> None:
+    store = Timelines(tmp_path)
+    writer = store.bind("test", Task("c", "t", "pi"))
+    part = "内容 " * 2000 + "\n"
+    path = tmp_path / "timelines/c/t.jsonl"
+    for number in range(12):
+        writer.emit(Update("assistant", "msg", "append", data={"text": part}))
+        async with asyncio.timeout(5):
+            while not path.exists() or path.read_bytes().count("内".encode()) < (number + 1) * 2000:
+                await asyncio.sleep(0.01)
+    writer.emit(Update("assistant", "msg", "finish", data={"text": part * 12}))
+    writer.emit(Update("tool", "a", "finish", "succeeded"))
+    await store.close()
+    rows = read(tmp_path)
+    assert rows[-2]["kind"] == "tool" and rows[-1]["data"]["phase"] == "finished"
+    assert not any(e["kind"] == "gap" for e in rows)
+    assert "".join(str(e["data"].get("text", "")) for e in rows) == part * 12
+
+
+async def test_codebuddy_activity_preview_cannot_replace_a_complete_stream(tmp_path: Path) -> None:
+    store = Timelines(tmp_path)
+    writer = store.bind("run", Task("c", "t", "codebuddy"))
+    adapter = get_adapter("codebuddy")
+    text = "START_" + "A" * 1500 + "_END"
+    messages: list[dict[str, object]] = [
+        {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": part}}}
+        for part in (text[:800], text[800:])
+    ]
+    messages.append({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+    for event in messages:
+        for update in adapter.timeline(event, adapter.activity(event)):
+            writer.emit(update)
+    await store.close()
+    body = ""
+    for row in read(tmp_path):
+        if row["kind"] == "assistant":
+            body = (body if row["op"] == "append" else "") + str(row["data"]["text"])
+    assert body == text
 
 
 async def test_disk_error_and_untrusted_path(tmp_path: Path) -> None:

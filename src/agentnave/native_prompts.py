@@ -22,10 +22,11 @@ MASK = "****"
 # Whole keys are matched once each and checked for a secret word, so the scan stays linear and
 # a long key name is still recognized. A quoted value, JSON-escaped or not, is hidden up to the
 # same unescaped quote, or to the end of the line when that quote never comes.
-_SECRET_KEY = re.compile(
-    r"(?i)token|password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|"
+SECRET_KEY_WORDS = (
+    r"token|password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|"
     r"credential|authorization|cookie"
 )
+_SECRET_KEY = re.compile(SECRET_KEY_WORDS, re.I)
 _ASSIGNMENT = re.compile(r"(?<![\w-])([\w-]++)(?:\\?[\"'])?\s*[=:]\s*")
 _SECRET_VALUE = re.compile(
     r"(?i)(\\?[\"'])[^\n]+?(?=(?<!\\)\1|\n|$)|((?:bearer|basic)\s+)?[^\s\"'\\,;]{4,}"
@@ -63,16 +64,23 @@ def mask_values(text: str, values: Iterable[str]) -> str:
     return text
 
 
+def secret_forms(values: Iterable[str] = ()) -> Iterable[str]:
+    """Literal and escaped forms that a stream boundary must not split."""
+    for value in values:
+        if len(value) >= 8:
+            yield from _encoded_forms(value)
+    for value in tuple(_EPHEMERAL_SECRETS):
+        yield from _encoded_forms(value)
+    for name, value in os.environ.items():
+        if len(value) >= 8 and _SECRET_ENV_NAME.search(name):
+            yield from _encoded_forms(value)
+
+
 def mask_secrets(text: str) -> str:
     """Hide credentials in subagent-written prompt content before anyone sees or saves it; the
     CLI still runs the original input."""
-    for value in tuple(_EPHEMERAL_SECRETS):
-        for form in _encoded_forms(value):
-            text = text.replace(form, MASK)
-    for name, value in os.environ.items():
-        if len(value) >= 8 and _SECRET_ENV_NAME.search(name):
-            for form in _encoded_forms(value):
-                text = text.replace(form, MASK)
+    for form in secret_forms():
+        text = text.replace(form, MASK)
     return _mask_assigned(_SECRET_TOKENS.sub(MASK, text))
 
 

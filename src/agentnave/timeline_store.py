@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import re
@@ -15,15 +16,13 @@ from typing import BinaryIO
 
 from agentnave.json_text import json_text
 from agentnave.threaded import to_thread_uninterrupted, wait_uninterrupted
-from agentnave.timeline import Task, Update, public_text
+from agentnave.timeline import Task, Update, safe_prefix
 
 LINE_LIMIT = 16 * 1024
 FILE_LIMIT = 8 * 1024 * 1024
 _BUFFER_LIMIT = 128 * 1024
 _FLUSH = 4096
 _INTERVAL = 0.25
-# A token split across flushes must not become two apparently harmless strings on disk.
-_OPEN_WORD = re.compile(r"[a-zA-Z0-9_.~+/@%=-]+")
 
 
 def open_timeline(root: Path, task: Task) -> BinaryIO:
@@ -46,7 +45,7 @@ def open_timeline(root: Path, task: Task) -> BinaryIO:
     return open(file, "xb", opener=lambda name, flags: os.open(name, flags, 0o600))
 
 
-class _Stream:
+class TimelineStream:
     """Only accessed by the single flushing coroutine's sequential thread jobs."""
 
     def __init__(self, task: Task) -> None:
@@ -55,7 +54,8 @@ class _Stream:
         self.seq = 0
         self.size = 0
         self.text = ""
-        self.sent = 0
+        self.digest = hashlib.sha256()
+        self.discard = False
         self.item = ""
         self.thinking: tuple[str, float] | None = None
         self.secrets: tuple[str, ...] = ()
@@ -65,8 +65,10 @@ class _Stream:
         return (json_text(event) + "\n").encode()
 
     def _append(self, update: Update) -> bool:
+        return self._write(self._encode(update))
+
+    def _write(self, line: bytes) -> bool:
         assert self.file is not None
-        line = self._encode(update)
         if len(line) > LINE_LIMIT:
             line = self._encode(Update("gap", data={"reason": "truncated"}))
         full = self.size + len(line) > FILE_LIMIT - 1024
@@ -78,30 +80,31 @@ class _Stream:
         return not full
 
     def _text(self, *, final: bool) -> bool:
-        if not self.text:
-            return True
-        safe = public_text(self.text, self.secrets)
-        if not final:
-            # Hold an unfinished credential and any partial explicit secret across timer ticks.
-            match = _OPEN_WORD.match(safe[::-1])
-            if match:
-                safe = safe[: -match.end()]
-            for secret in self.secrets:
-                if (
-                    len(secret) >= 8
-                    and (offset := safe.rfind(secret[0], max(0, len(safe) - len(secret)))) >= 0
-                    and secret.startswith(safe[offset:])
-                ):
-                    safe = safe[:offset]
-        while self.sent < len(safe):
-            part = safe[self.sent : self.sent + 2000]
-            if not self._append(
-                Update("assistant", self.item, "append", "running", {"text": part})
-            ):
-                return False
-            self.sent += len(part)
+        if self.text:
+            cut = len(self.text) if final else safe_prefix(self.text, self.secrets)
+            if cut:
+                update = Update(
+                    "assistant", self.item, "append", "running", {"text": self.text[:cut]}
+                )
+                self.text = self.text[cut:]
+                # Sanitize before splitting. A line-size boundary is not a token boundary.
+                event = self.task.event(self.seq + 1, update, self.secrets)
+                safe = str(event["data"]["text"])
+                for start in range(0, len(safe), 2000):
+                    event["seq"] = self.seq + 1
+                    event["data"] = {"text": safe[start : start + 2000]}
+                    if not self._write((json_text(event) + "\n").encode()):
+                        return False
+            if len(self.text) > _BUFFER_LIMIT:
+                # An unbounded ambiguous token must not end observation of the whole task.
+                self.text = ""
+                self.discard = True
+                if not self._append(Update("gap", data={"reason": "truncated"})):
+                    return False
         if final:
-            self.text, self.sent, self.item = "", 0, ""
+            self.item = ""
+            self.digest = hashlib.sha256()
+            self.discard = False
         return True
 
     def _observe(self, update: Update) -> bool:
@@ -130,20 +133,27 @@ class _Stream:
             ):
                 return False
             self.item = update.item_id or self.item or f"message-{self.seq + 1}"
-            self.text += str(update.data.get("text", ""))
-            if len(self.text) > _BUFFER_LIMIT:
-                self._append(Update("gap", data={"reason": "overflow"}))
-                return False
+            if not self.discard:
+                delta = str(update.data.get("text", ""))
+                self.digest.update(delta.encode(errors="replace"))
+                self.text += delta
             return True
-        if update.kind == "assistant" and self.item and update.item_id in ("", self.item):
-            update = replace(update, item_id=self.item)
-            if update.data.get("text"):
-                # Preserve the streamed text when a large completion cannot fit one line.
+        if update.kind == "assistant":
+            matches = bool(self.item) and update.item_id in ("", self.item)
+            if matches:
+                update = replace(update, item_id=self.item)
+            snapshot = update.data.get("text")
+            digest = update.data.get("completion_digest")
+            if isinstance(snapshot, str) and snapshot and matches:
                 if len(self._encode(update)) > LINE_LIMIT:
-                    return self._text(final=True) and self._append(
-                        Update("gap", data={"reason": "truncated"})
-                    )
-                self.text, self.sent, self.item = "", 0, ""
+                    digest = hashlib.sha256(snapshot.encode(errors="replace")).digest()
+                else:
+                    self.text = ""
+            if digest is not None:
+                same = matches and not self.discard and self.digest.digest() == digest
+                return self._text(final=True) and (
+                    same or self._append(Update("gap", data={"reason": "truncated"}))
+                )
         return self._text(final=True) and self._append(update)
 
     def flush(self, root: Path, batch: list[Update], secrets: tuple[str, ...]) -> bool:
@@ -183,6 +193,17 @@ class Writer:
             len(v.encode(errors="replace")) if isinstance(v, str) else 8
             for v in update.data.values()
         )
+        if (
+            update.kind == "assistant"
+            and update.op == "finish"
+            and size > LINE_LIMIT
+            and isinstance(snapshot := update.data.get("text"), str)
+        ):
+            # The final snapshot often repeats the entire stream. Keep only the comparison
+            # value in memory so a large duplicate cannot exhaust the pending queue.
+            digest = hashlib.sha256(snapshot.encode(errors="replace")).digest()
+            update = replace(update, data={"completion_digest": digest})
+            size = len(digest)
         previous = self._pending[-1] if self._pending else None
         # Coalesce before applying the item bound. A fast stdout read can contain thousands
         # of tiny deltas without yielding to the flushing task even once.
@@ -212,7 +233,7 @@ class Writer:
             self._ready.set()
 
     async def _run(self) -> None:
-        stream = _Stream(self.task)
+        stream = TimelineStream(self.task)
         try:
             while True:
                 with suppress(TimeoutError):

@@ -22,6 +22,25 @@ from agentnave.processes import spawn_process, terminate_process_tree
 pytestmark = pytest.mark.claude_tui
 
 
+def test_timeline_separates_transcript_rows_of_the_same_message() -> None:
+    adapter = ClaudeAdapter()
+    ids: set[str] = set()
+    for text in ("first", "second"):
+        row = tui.transcript_event(
+            {
+                "type": "assistant",
+                "uuid": text,
+                "message": {"id": "same", "content": [{"type": "text", "text": text}]},
+            },
+            "sid",
+        )
+        assert row
+        [update] = adapter.timeline(row, adapter.activity(row))
+        assert update.data["text"] == text
+        ids.add(update.item_id)
+    assert len(ids) == 2
+
+
 def test_timeline_uses_all_transcript_blocks() -> None:
     from agentnave.claude_tui.turn import transcript_event
 

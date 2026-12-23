@@ -114,6 +114,35 @@ test("group fetch is explicit, never opens peers or meetings, and drops late res
   assert.doesNotMatch(source, /innerHTML|\.post\(|method:\s*['"]POST|<textarea|contenteditable/i);
 });
 
+test("permanent gaps survive empty pages but an unfinished final line can recover", () => {
+  const { api } = fixture();
+  const flow = { ...task };
+  api.merge(flow, { ...page([]), incomplete: true, damaged: true });
+  api.merge(flow, page([]));
+  assert.equal(api.rows(flow).at(-1).kind, "gap");
+  api.merge(flow, { ...page([]), reset: true, incomplete: true });
+  api.merge(flow, page([events[0]]));
+  assert.equal(api.rows(flow).at(-1).kind, "thinking");
+});
+
+test("an active lead still polls after a saved empty turn, settled streams stop even without a finish", async () => {
+  const { api, mount, requests } = fixture();
+  const rec = mount();
+  rec.message.delegation = { invocation_id: "x" };
+  requests[0].resolve(page([], { status: "succeeded", waiting_for_children: true }));
+  await tick();
+  api.refresh();
+  assert.equal(requests.length, 2);
+  requests[1].resolve(page([{ ...events[0], kind: "phase", data: { phase: "waiting_children" } }], { status: "succeeded", waiting_for_children: true }));
+  await tick();
+  assert.equal(rec.flow.items.size, 1);
+  api.refresh();
+  requests[2].resolve(page([{ ...events[1], kind: "gap", data: { reason: "overflow" } }], { status: "succeeded" }));
+  await tick();
+  api.refresh();
+  assert.equal(requests.length, 3);
+});
+
 test("wrong task and mixed event payloads cannot populate an open task", async () => {
   const { api, mount, requests } = fixture();
   const flow = mount().flow;

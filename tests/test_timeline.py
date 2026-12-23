@@ -4,7 +4,7 @@ import pytest
 
 from agentnave.adapters import get_adapter
 from agentnave.json_text import json_text
-from agentnave.timeline import Task, Update
+from agentnave.timeline import Task, Update, public_text, safe_prefix
 
 GOLDEN = Path(__file__).parent / "fixtures/app-files/timeline/valid-v1.jsonl"
 
@@ -72,6 +72,35 @@ def test_generic_observations(name: str, event: dict[str, object], op: str) -> N
     adapter = get_adapter(name)
     [update] = adapter.timeline(event, adapter.activity(event))
     assert (update.kind, update.op, update.data["text"]) == ("assistant", op, "public")
+
+
+def test_public_headings_and_sensitive_assignments() -> None:
+    headings = (
+        "NOTE: ok\nTODO: check\nPR: #753\nURL: https://example.org\nERROR: none\nQ: x\nA: y\nX=1"
+    )
+    raw = headings + "\nHOME=/private\nAPI_KEY=x\nsecret: hidden\nAuthorization: Bearer abcdefgh"
+    event = Task("c", "t", "pi").event(1, Update("assistant", data={"text": raw}))
+    assert event["data"]["text"] == headings + "\n****" * 4
+
+
+def test_redaction_at_every_possible_stream_boundary() -> None:
+    secrets = ("sec:sec:12345678", "line one\nline two")
+    for message in (
+        "Use Bearer abcdefgh12345\nDone reading files.",
+        "prefix sec:sec:12345678 done",
+        "prefix line one\nline two done",
+        "https://admin:super$secret@example.com ok",
+        "password:\nabcdef\nstep",
+        "LONG_ENV_VAR_NAME = secret\n后续正文",
+        "prefix -----BEGIN RSA PRIVATE KEY-----\nabc\ndef\n-----END RSA PRIVATE KEY-----\nOK",
+    ):
+        expected = public_text(message, secrets)
+        for index in range(1, len(message)):
+            cut = safe_prefix(message[:index], secrets)
+            assert (
+                public_text(message[:cut], secrets) + public_text(message[cut:], secrets)
+                == expected
+            )
 
 
 def test_no_name_based_pairing() -> None:

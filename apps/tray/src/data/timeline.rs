@@ -58,11 +58,25 @@ fn current(reader: &Reader, cid: &str, tid: &str) -> Option<Value> {
     if snapshot::is_hidden_from_office(&snapshot) {
         return None;
     }
-    let task = snapshot.view["director"]["tasks"]
-        .as_array()?
-        .iter()
-        .find(|t| t["id"] == tid)?;
-    Some(project(task))
+    let tasks = snapshot.view["director"]["tasks"].as_array()?;
+    let task = tasks.iter().find(|t| t["id"] == tid)?;
+    // A lead saves its result before waiting. Only its latest turn can still receive
+    // phase events, and only while the service owns the conversation lock.
+    let waiting = task["swarm_role"] == "sub_boss"
+        && task["status"] == "succeeded"
+        && task["invocation_id"].is_string()
+        && tasks
+            .iter()
+            .rev()
+            .find(|t| t["invocation_id"] == task["invocation_id"])
+            .is_some_and(|latest| latest["id"] == tid)
+        && matches!(
+            crate::db::probe_lock(reader.root(), cid),
+            Ok(crate::db::LockProbe::BusyOrUnsafe)
+        );
+    let mut result = project(task);
+    result["waiting_for_children"] = json!(waiting);
+    Some(result)
 }
 
 fn open(root: &Path, cid: &str, tid: &str) -> io::Result<(File, Metadata)> {
@@ -169,6 +183,7 @@ fn page(root: &Path, cid: &str, tid: &str, after: Option<&Cursor>) -> io::Result
     file.read_exact(&mut bytes)?;
     let mut events = Vec::new();
     let mut incomplete = false;
+    let mut damaged = false;
     let mut has_more = false;
     for (index, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
         if index == 200 {
@@ -187,6 +202,7 @@ fn page(root: &Path, cid: &str, tid: &str, after: Option<&Cursor>) -> io::Result
             incomplete |= row["kind"] == "gap";
             events.push(row);
         } else {
+            damaged = true;
             incomplete = true;
         }
     }
@@ -194,7 +210,7 @@ fn page(root: &Path, cid: &str, tid: &str, after: Option<&Cursor>) -> io::Result
     let signature = stamp(&mut file, &meta, offset)?;
     let cursor = format!("{offset}-{length}-{signature:x}");
     Ok(
-        json!({"cursor":cursor, "reset":reset, "has_more":has_more, "incomplete":incomplete, "events":events}),
+        json!({"cursor":cursor, "reset":reset, "has_more":has_more, "incomplete":incomplete, "damaged":damaged, "events":events}),
     )
 }
 

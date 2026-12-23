@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import TypedDict
 
 from agentnave.models import ProviderActivity
-from agentnave.native_prompts import mask_secrets, mask_values
+from agentnave.native_prompts import SECRET_KEY_WORDS, mask_secrets, mask_values, secret_forms
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,9 +60,50 @@ _ENUMS = {
 _STATES = {"", "running", "waiting", "succeeded", "failed", "cancelled", "interrupted", "unknown"}
 _OPS = {"start", "append", "update", "finish", "point"}
 # Do not display env assignments even when an assistant quotes a shell session.
-_ASSIGN = re.compile(
-    r"(?<![\w-])(?:[A-Z_][A-Z0-9_]*|(?i:[\w-]*(?:password|secret|token|api[_-]?key|authorization|cookie)[\w-]*))\s*[=:][^\n]*"
+_ENV_KEY = r"[A-Z_][A-Z0-9_]+"
+_SECRET_KEY = rf"(?i:(?=[\w-]*?(?:{SECRET_KEY_WORDS}))[\w-]++)"
+_ASSIGN = re.compile(rf"(?<![\w-])(?:{_ENV_KEY}[ \t]*=|{_SECRET_KEY}[ \t]*[=:])[^\n]*")
+_PENDING_KEY = re.compile(
+    rf"(?<![\w-])(?:{_ENV_KEY}[ \t]*|{_SECRET_KEY}[ \t]*(?:[=:]\s*)?|(?i:bearer|basic)\s*)\Z"
 )
+_PEM = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:(-----END [A-Z ]*PRIVATE KEY-----)|\Z)", re.I | re.S
+)
+_BOUNDARY = re.compile(r"[\s。！？，；]")
+
+
+def safe_prefix(text: str, secrets: tuple[str, ...]) -> int:
+    """Commit complete tokens only. Never reuse a masked offset against changing raw input."""
+    cut = len(text)
+    blocks = list(_PEM.finditer(text))
+    forms = tuple(secret_forms(secrets))
+    while cut:
+        line = text.rfind("\n", 0, cut) + 1
+        tail = text[line:cut]
+        if _ASSIGN.search(tail) or any(mark in tail for mark in ("://", '"', "'", "-----")):
+            cut = line
+        else:
+            cut = max((m.end() for m in _BOUNDARY.finditer(text, line, cut)), default=line)
+        if match := _PENDING_KEY.search(text, 0, cut):
+            cut = match.start()
+        # Never split a complete credential either. The candidate may sit inside an
+        # earlier block when the last line contains only its closing delimiter.
+        before = cut
+        for block in blocks:
+            if block.start() < cut and (cut < block.end() or not block[1]):
+                cut = block.start()
+                break
+        for form in forms:
+            start = text.find(form[0], max(0, cut - len(form) + 1), cut)
+            while start >= 0:
+                if text.startswith(form, start) or form.startswith(text[start:]):
+                    cut = start
+                    break
+                start = text.find(form[0], start + 1, cut)
+        # A literal may have moved the boundary back into another token or assignment.
+        if before == cut:
+            break
+    return cut
 
 
 def public_text(value: str, secrets: tuple[str, ...]) -> str:

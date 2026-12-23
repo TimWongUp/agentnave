@@ -39,6 +39,7 @@ fn python_v1_and_complete_line_cursors() {
     fs::write(&path, head).unwrap();
     let first = page(root, "c123", "t456", None).unwrap();
     assert_eq!(first["events"].as_array().unwrap().len(), 9);
+    assert_eq!(first["damaged"], false);
     assert_eq!(first["events"][2]["item_id"], first["events"][5]["item_id"]);
     assert_eq!(first["events"][3]["item_id"], first["events"][4]["item_id"]);
     assert_eq!(first["events"][7]["data"]["text"], "你好，世界");
@@ -80,6 +81,7 @@ fn rejects_bad_rows_and_bounds_each_page() {
     fs::write(&path, invalid + &line.repeat(201)).unwrap();
     let first = page(root, "c123", "t456", None).unwrap();
     assert_eq!(first["events"].as_array().unwrap().len(), 197);
+    assert_eq!(first["damaged"], true);
     assert_eq!(first["has_more"], true);
     assert_eq!(first["incomplete"], true);
     let long = line.replace("codex", &"x".repeat(12000));
@@ -89,6 +91,33 @@ fn rejects_bad_rows_and_bounds_each_page() {
     assert!(cursor.offset <= PAGE as u64 && cursor.offset > 0);
     assert_eq!(response["has_more"], true);
     assert_eq!(response["incomplete"], false);
+}
+
+#[test]
+fn a_settled_lead_can_still_be_waiting_before_the_first_flush() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let reader = Reader::new(root.to_owned());
+    let task =
+        json!({"id":"c123-t0","swarm_role":"sub_boss","invocation_id":"run","status":"succeeded"});
+    crate::db::put(
+        root,
+        "c123",
+        &json!({"tasks":[task]}),
+        &json!({"version":1, "summary":{"id":"c123","mode":"task","host":"pi"},"director":{"tasks":[task]}}),
+    );
+    fs::create_dir_all(root.join("locks")).unwrap();
+    let file = File::create(crate::db::lock_path(root, "c123")).unwrap();
+    file.try_lock().unwrap();
+    assert_eq!(
+        fetch(&reader, None)["snapshot"]["waiting_for_children"],
+        true
+    );
+    drop(file);
+    assert_eq!(
+        fetch(&reader, None)["snapshot"]["waiting_for_children"],
+        false
+    );
 }
 
 #[test]
