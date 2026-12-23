@@ -39,7 +39,7 @@ There are no commands to learn. Talk to the AI assistant you already use:
 
 ### 👯 Tasks and meetings
 
-Send out up to 8 jobs at once, or bring 2–7 workers into a meeting. AIs from different companies think differently, so having them check each other is more reliable than asking just one. Workers take their questions to the supervisor first, so you don't have to keep watch.
+Send out up to 8 jobs at once, or bring 2–7 workers into a meeting. AIs from different companies think differently, so having them check each other is more reliable than asking just one. Claude Code and Antigravity also take their questions to the supervisor first, so you don't have to keep watch.
 
 ### 🐝 Swarm mode
 
@@ -47,7 +47,7 @@ For big, messy tasks. The supervisor splits the work among team leads. Each lead
 
 ### 🧭 Easy work and hard work go to different AIs
 
-In the app, choose who does the easy work, who does the hard work and who checks code, and jobs follow your plan. You can also set backups, so when one AI runs out of quota the next one steps in.
+In the app, choose who does the easy work, who does the hard work and who checks code, and jobs follow your plan. You can also set backups: if an AI is out of quota when a job is handed out, the next one steps in.
 
 ### 🏢 An office you can see
 
@@ -59,9 +59,9 @@ Each AI has its own cartoon character that works at a desk and walks into meetin
 
 ### Also included
 
-- **Specialists**: give a role you use often, such as a copywriter or video editor, its own personality and skills. It gains experience as it works.
-- **Shared memory**: let your AIs remember the same things about you, so you don't have to repeat yourself.
-- **Batch scoring**: score a batch of text, images, audio or video to pick out the ones you want.
+- **Specialists**: give a role you use often, such as a copywriter or video editor, its own personality and skills, and let it build up experience from past work.
+- **Shared memory**: turn it on in settings and your AIs remember the same things about you, so you don't have to repeat yourself.
+- **Batch scoring**: score a batch of text or images to pick out the ones you want. With Gemini, audio, video and PDFs work too.
 - **Voice**: hear the AIs' conversations read aloud. This needs your own ElevenLabs or MiniMax key.
 
 ## 🚀 Install
@@ -71,13 +71,13 @@ Each AI has its own cartoon character that works at a desk and walks into meetin
 **What you need first:**
 
 - At least one AI coding assistant, installed and signed in; see [the list below](#-supported-ai-assistants). To have them work together, you need two or more.
-- [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and [Git](https://git-scm.com/downloads), which AGN uses to install and update itself. If you don't have them, follow the links or ask your AI assistant to install them for you.
+- [`uv`](https://docs.astral.sh/uv/getting-started/installation/), a small tool AGN uses to install and update itself. If you don't have it, follow the link or ask your AI assistant to install it for you.
 
 **Then:**
 
 1. Get the installer from the [download page](https://github.com/TimWongUp/agentnave/releases/latest): the file ending in `.dmg` for Mac, or `.exe` for Windows.
 2. Open AgentNave and choose the AI assistants you use. It sets up the rest.
-3. Reopen your AI assistant and try:
+3. Reopen your AI assistant. If it asks whether to trust `agentnave`, choose Trust; in WorkBuddy, open Custom Connectors › MCP Server Management and click Trust yourself. Then try:
 
    ```text
    Use AgentNave to have two workers each answer: what does this project do?
@@ -99,7 +99,7 @@ For a Linux server without a desktop, see the [headless Linux guide](docs/linux-
 
 Click Update in the app, then reconnect your AI assistants when prompted.
 
-> **Still on v1.19.0 or older?** Don't update straight to the latest version. Install [v1.19.1](https://github.com/TimWongUp/agentnave/releases/tag/v1.19.1) first, or work in progress may be interrupted. For manual installs, see the [upgrade guide](docs/installation.md#upgrade-repair-and-rollback).
+> **Still on v1.19.0 or older?** Don't update straight to the latest version. Finish or stop your current tasks, install [v1.19.1](https://github.com/TimWongUp/agentnave/releases/tag/v1.19.1), make sure nothing is left unfinished there, then update to the latest version. Skipping this may interrupt tasks and lose unsaved output. For manual installs, see the [upgrade guide](docs/installation.md#upgrade-repair-and-rollback).
 
 ## 👀 Supported AI assistants
 
@@ -112,9 +112,9 @@ Click Update in the app, then reconnect your AI assistants when prompted.
 
 **Does it cost anything?** AGN is free and open source. Workers use your own accounts, so they spend your quota with each provider: the more you send out, the faster it goes.
 
-**Is it safe?** By default, workers can change files and run commands without asking you each time. If you'd rather be careful, switch them to automatic approval in the app. AGN doesn't isolate workers from the rest of your computer, so back up important files first.
+**Is it safe?** By default, workers can change files and run commands without asking you each time. If you'd rather be careful, set the permissions of Claude Code, Codex, Grok and Antigravity to Auto in the app, so clearly dangerous actions are blocked or go to the supervisor first (on some accounts Claude Code can't use it and keeps full access); the others can't be changed for now. AGN doesn't isolate workers from the rest of your computer, so back up important files first.
 
-**Where are my conversations stored?** AGN keeps task and meeting records on your own computer, in the `~/.agentnave/` folder. Whatever you send to a worker goes to that AI's provider, just as when you use it directly.
+**Where are my conversations stored?** AGN keeps task and meeting records on your own computer, in the `~/.agentnave/` folder. Memory and specialists are next to it, in `~/.agentnave-memory/` and `~/.agentnave-bots/`. Whatever you send to a worker goes to that AI's provider, just as when you use it directly.
 
 **What if I close the supervisor's window?** Workers that are still running stop. Saved records are kept, and you can continue later.
 
