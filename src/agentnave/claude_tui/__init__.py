@@ -145,7 +145,7 @@ SETTLE = 0.3
 # Screens that end the run must stay drawn longer still: while a resume redraws in pieces, the
 # assistant text still scrolling in can quote `/login` or trust words before the real frame.
 END_SETTLE = 1.0
-# The empty input must survive several 50 ms polls without even a text-identical redraw.
+# The input box must stay stable across several 50 ms polls, even if the banner animates.
 READY_SETTLE = 0.35
 
 
@@ -184,7 +184,7 @@ class Startup:
     turn: Turn
     previous: str = ""
     stable_since: float = 0.0
-    revision: int = 0
+    revision: int | None = 0
     tries: dict[str, int] = field(default_factory=dict[str, int])
 
     def press(self, kind: str, key: bytes) -> bool:
@@ -213,22 +213,28 @@ class Startup:
     def step(self, screen: str) -> bool | None:
         """True once ready, False when blocked, None to keep waiting."""
         now = time.monotonic()
-        revision = self.terminal.screen.revision
-        incomplete = self.terminal.screen.incomplete()
-        if screen != self.previous or self.terminal.outgoing or incomplete:
-            self.previous, self.stable_since = screen, now
-        last_revision, self.revision = self.revision, revision
+        previous, self.previous = self.previous, screen
+        if self.terminal.screen.incomplete() or _has_pending_outgoing(self.terminal):
+            self.revision = None  # Start a fresh ready interval on the next complete frame.
+            self.stable_since = now
+            return None
+        last_revision, self.revision = self.revision, self.terminal.screen.revision
         kind = classify_screen(screen)
         if kind == "ready":
-            if revision != last_revision:
+            ready = input_ready(screen) and not dialog_open(screen)
+            # Only a visible change above the box (e.g. /snow) can be discounted.
+            # A text-identical redraw could still be the start of a menu.
+            if ready and screen != previous and last_revision is not None:
+                changed = dialog_region(screen, include_rule=True) != dialog_region(
+                    previous, include_rule=True
+                )
+            else:
+                changed = screen != previous or self.revision != last_revision
+            if changed:
                 self.stable_since = now
-            return (
-                True
-                if now - self.stable_since >= READY_SETTLE
-                and input_ready(screen)
-                and not dialog_open(screen)
-                else None
-            )
+            return True if ready and now - self.stable_since >= READY_SETTLE else None
+        if screen != previous:
+            self.stable_since = now
         if now - self.stable_since < SETTLE:
             return None  # Half-drawn frames can show any text.
         # Fatal screens wait out the longer settle so a redraw in pieces cannot trip them.
