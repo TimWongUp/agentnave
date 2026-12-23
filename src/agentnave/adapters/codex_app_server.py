@@ -45,6 +45,7 @@ from typing import Any, cast
 
 from agentnave import __version__
 from agentnave.json_text import json_text
+from agentnave.native_sessions import clean_model
 from agentnave.windows_supervisor import popen_args
 
 LINE_LIMIT = 64 * 1024 * 1024
@@ -317,6 +318,7 @@ class Thread:
     # What exec sends with every turn: the thread's resolved policy under auto review or
     # `--dangerously-bypass-approvals-and-sandbox` (whose never it was resolved from), else never.
     approval: object
+    model: str | None
     # exec sends the cwd on a started thread's turn; a resumed thread keeps the one it saved.
     send_cwd: bool = True
     warnings: list[str] = field(default_factory=list[str])
@@ -345,7 +347,7 @@ def _thread(result: dict[str, Any], mode: str, *, send_cwd: bool) -> Thread:
     resolved = result.get("approvalPolicy")
     auto_review = result.get("approvalsReviewer") in _AUTO_REVIEWERS
     approval = resolved if mode == "bypass" or auto_review else "never"
-    return Thread(thread_id, approval, send_cwd=send_cwd)
+    return Thread(thread_id, approval, clean_model(result.get("model")), send_cwd=send_cwd)
 
 
 def resume_thread(
@@ -455,7 +457,12 @@ def run_turn(
 ) -> dict[str, Any]:
     """turn/start as exec sends it: the approval policy and a started thread's cwd, nothing
     else on permissions."""
-    emit({"type": "thread.started", "thread_id": thread.id})
+    # A kept thread may receive a different model on a later turn. Never report its
+    # original model for an override, or promote the request itself to a native report.
+    opened = {"type": "thread.started", "thread_id": thread.id}
+    if thread.model and turn.get("model") in (None, thread.model):
+        opened["model"] = thread.model
+    emit(opened)
     # A new exec process reports the config's warnings again on every run.
     for text in thread.warnings:
         emit_warning(text)
@@ -492,6 +499,9 @@ def run_turn(
             continue
         if method == "turn/started":
             emit({"type": "turn.started"})
+        elif method == "model/rerouted" and params.get("turnId") == turn_id:
+            if model := clean_model(params.get("toModel")):
+                emit({"type": "model.rerouted", "model": model})
         elif method in ("item/started", "item/completed"):
             kind = "item.started" if method == "item/started" else "item.completed"
             if event := item_event(kind, _object(params.get("item"))):

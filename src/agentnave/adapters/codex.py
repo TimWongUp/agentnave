@@ -24,6 +24,7 @@ from agentnave.adapters.base import (
     SteerAck,
     UsageQuery,
     brief,
+    clean_model,
     encode_steer_frame,
     error_summary,
     failure_status,
@@ -435,10 +436,15 @@ class CodexAdapter(AdapterHooks):
     def steer_ack_event(self, event: dict[str, object]) -> SteerAck | None:
         return parse_steer_ack_event(event)
 
+    def event_model(self, event: dict[str, object]) -> str | None:
+        if event.get("type") in ("thread.started", "model.rerouted"):
+            return clean_model(event.get("model"))
+        return None
+
     def session_model(
         self, session_id: str | None, *, since: datetime, home: Path | None = None
     ) -> str | None:
-        # Codex streams no model; its session file records each turn's.
+        # A turn with no native model in the stream can still have one in its rollout.
         from agentnave.native_sessions import codex_session_model
 
         return codex_session_model(session_id, since=since, home=home)

@@ -53,11 +53,13 @@ for line in sys.stdin:
             settings.get("approvals_reviewer", '"user"'))
         out({"method": "thread/started", "params": {"thread": {"id": thread}}})
         out({"id": message["id"], "result": {"thread": {"id": thread},
+             "model": params.get("model", "native-start"), "reasoningEffort": "high",
              "approvalPolicy": approval, "approvalsReviewer": reviewer}})
     elif method == "thread/resume":
         params = message["params"]
         thread = params["threadId"]
         out({"id": message["id"], "result": {"thread": {"id": thread},
+             "model": params.get("model", "native-resume"), "reasoningEffort": None,
              "approvalPolicy": params.get("approvalPolicy", "on-request"),
              "approvalsReviewer": params.get("approvalsReviewer", "user")}})
     elif method == "turn/start":
@@ -92,6 +94,10 @@ for line in sys.stdin:
     elif "id" in message and "method" not in message and pending is not None:
         turn, params = pending
         base = {"threadId": thread, "turnId": turn}
+        if os.environ.get("FAKE_CODEX_REROUTE"):
+            for target in ({"toModel": "served"}, {"threadId": "child", "toModel": "child"},
+                           {"turnId": "old", "toModel": "old"}, {"toModel": "<synthetic>"}):
+                out({"method": "model/rerouted", "params": {**base, **target}})
         command = {"type": "commandExecution", "id": "c1", "command": "ls",
                    "aggregatedOutput": "x" * 1000}
         out({"method": "item/started", "params": {**base, "item": {**command, "status": "inProgress"}}})
@@ -265,14 +271,53 @@ async def test_codex_manager_steers_and_keeps_final_answer(
                     snapshot.last_activity.event_type != "turn.started"
                 ):
                     await asyncio.sleep(0.01)
+            expected = "native-resume" if run_kind == "cold_resume" else "native-start"
+            assert manager.reported_model(invocation_id) == expected
             ack = await manager.steer(invocation_id, f"final {seq}")
             assert ack["provider_ref"] == f"turn-{seq}"
             assert ack["delivery_status"] == "delivered_to_runtime"
             result = await manager.wait(invocation_id, 5)
             assert result is not None and result.status is InvocationStatus.SUCCEEDED
             assert result.output == f"final {seq}"
+            assert result.reported_model == expected
             session_id = result.session_id
         assert len([item for item in _logged(fake_codex) if "argv" in item]) == 1
+        for method in ("thread/start", "thread/resume", "turn/start"):
+            assert all("model" not in p and "effort" not in p for p in _sent(fake_codex, method))
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_codex_reroute_only_changes_the_current_turn(
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CODEX_REROUTE", "1")
+    manager = InvocationManager()
+    try:
+        result = await _codex(manager, tmp_path, "reroute", options={})
+        assert result.reported_model == "served"
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_codex_warm_override_does_not_claim_the_original_thread_model(
+    fake_codex: Path, tmp_path: Path
+) -> None:
+    manager = InvocationManager()
+    try:
+        first = await _codex(manager, tmp_path, "first")
+        assert first.reported_model == "gpt-test"
+        second = await _codex(
+            manager,
+            tmp_path,
+            "second",
+            first.session_id,
+            {"model": "other", "effort": "high", "approve_for_me": True},
+        )
+        assert second.output == first.output.split(":")[0] + ":2:other:high"
+        assert second.reported_model is None  # No rollout in this fixture.
     finally:
         await manager.shutdown()
 

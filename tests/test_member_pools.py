@@ -79,6 +79,36 @@ def test_stale_scene_default_does_not_break_other_clis() -> None:
         document.apply("task", "pi", {}, frozenset())
 
 
+def test_orchestrated_direct_cli_uses_native_effort_without_forcing_a_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    host = Host("claude", "env")
+    write_group_seats(tmp_path / "orchestration.json", {"version": 1, "preset": "split"})
+    (tmp_path / "permissions.json").write_text('{"version": 1, "clis": {"codex": "auto"}}')
+    cli = {"models": {"hidden": {}, "codex/default": {"efforts": ["medium"]}}}
+    task: dict[str, object] = {"codex": {"models": [], "default": "hidden"}}
+    members = {"clis": {"codex": cli}, "modes": {"task": task}}
+    (tmp_path / "members.json").write_text(json.dumps({"version": 1, **members}))
+    defaults = {"model": "default", "effort": "medium", "efforts": {"codex/other": "high"}}
+    (tmp_path / "cli-defaults.json").write_text(
+        json.dumps({"version": 1, "clis": {"codex": defaults}})
+    )
+    applied = ["approve_for_me", "effort (CLI default)"]
+    assert apply_task_defaults("codex", None, {}, [], frozenset(), host) == (
+        {"approve_for_me": True, "effort": "medium"},
+        applied,
+    )
+    assert apply_task_defaults("codex", None, {"model": "other"}, [], frozenset(), host) == (
+        {"approve_for_me": True, "model": "other", "effort": "high"},
+        applied,
+    )
+    assert apply_task_defaults("codex", None, {"model": "route/other"}, [], frozenset(), host) == (
+        {"approve_for_me": True, "model": "route/other"},
+        ["approve_for_me"],
+    )
+
+
 def test_orchestration_hides_task_catalogue_and_resolves_seats_from_clis(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

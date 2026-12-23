@@ -60,11 +60,17 @@ def clean_model(value: object) -> str | None:
     return model if model and model not in {"unknown", "<synthetic>"} else None
 
 
-def assistant_model(event: dict[str, object]) -> str | None:
+def assistant_model(event: dict[str, object], *, include_init: bool = False) -> str | None:
     """The main assistant's model; a subagent's messages carry parent_tool_use_id."""
-    if event.get("parent_tool_use_id") is not None:
+    if event.get("parent_tool_use_id") is not None or event.get("isSidechain") is True:
         return None
     kind = event.get("type")
+    # Only a live Claude session can announce its initial selection. Transcript
+    # lookup must still find the last actual assistant response.
+    if include_init and kind == "system" and event.get("subtype") == "init":
+        session = event.get("session_id")
+        if isinstance(session, str) and session.strip():
+            return clean_model(event.get("model"))
     if kind == "assistant":
         return clean_model(object_dict(event.get("message")).get("model"))
     if kind == "stream_event":
