@@ -11,13 +11,14 @@ def write_fake_cli(directory: Path, name: str, body: str) -> Path:
     """Write a fake executable `name` whose Python source is body.
 
     POSIX gets a shebang script; Windows gets name.py plus the name.cmd wrapper it resolves.
+    Prompts arrive as UTF-8, which Windows Python would otherwise read in the system code page.
     """
     script = directory / (f"{name}.py" if os.name == "nt" else name)
     script.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
     script.chmod(0o755)
     if os.name == "nt":
         (directory / f"{name}.cmd").write_text(
-            f'@"{sys.executable}" "%~dp0{name}.py" %*\n', encoding="utf-8"
+            f'@"{sys.executable}" -X utf8 "%~dp0{name}.py" %*\n', encoding="utf-8"
         )
     return script
 

@@ -172,7 +172,7 @@ def fake_pi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     executable = program
     if os.name == "nt":
         executable = tmp_path / "pi.cmd"
-        executable.write_text(f'@"{sys.executable}" "{program}" %*\r\n', encoding="utf-8")
+        executable.write_text(f'@"{sys.executable}" -X utf8 "{program}" %*\r\n', encoding="utf-8")
 
     def resolve(_adapter: PiAdapter) -> str:
         return str(executable)
@@ -243,7 +243,7 @@ async def test_rpc_slash_task_is_literal_on_first_and_resumed_turns(
                 result.status is InvocationStatus.SUCCEEDED and result.session_id == "pi-session-1"
             )
             assert manager.request_of(invocation) == request
-        frames = [json.loads(line) for line in log.read_text().splitlines()]
+        frames = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
         first, resumed, changed, bare, plain = [
             f["message"] for f in frames if f["type"] == "prompt"
         ]
