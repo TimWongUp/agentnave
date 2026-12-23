@@ -167,7 +167,8 @@ def write_settings(
 
 def atomic_json(path: Path, value: dict[str, object]) -> None:
     staging = path.with_suffix(".tmp")
-    staging.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    # Escaped, so provider text cut inside an emoji can be written too.
+    staging.write_text(json.dumps(value), encoding="utf-8")
     staging.replace(path)
 
 

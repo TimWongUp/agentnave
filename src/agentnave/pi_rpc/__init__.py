@@ -24,6 +24,7 @@ from types import FrameType
 from typing import IO, Any, Literal, cast
 
 from agentnave.dispatch_prompt import SLASH_GUARD
+from agentnave.json_text import json_text
 from agentnave.native_prompts import mask_secrets
 from agentnave.windows_supervisor import popen_args
 
@@ -53,7 +54,7 @@ def _parse(line: bytes) -> Record:
 
 
 def emit(record: Record) -> None:
-    sys.stdout.buffer.write(json.dumps(record, ensure_ascii=False).encode() + b"\n")
+    sys.stdout.buffer.write(json_text(record).encode() + b"\n")
     sys.stdout.buffer.flush()
 
 
