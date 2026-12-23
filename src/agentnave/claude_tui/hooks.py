@@ -140,6 +140,7 @@ def write_settings(
 ) -> Path:
     hooks: dict[str, object] = mode_hook(directory) if check_mode else {}
     for name in (
+        "SessionStart",
         "PermissionRequest",
         "PreToolUse",
         "PermissionDenied",
@@ -202,6 +203,19 @@ def hook_main(directory: Path) -> int:
     name = event.get("hook_event_name")
     if name == "Elicitation":
         emit({"hookSpecificOutput": {"hookEventName": name, "action": "cancel"}})
+        return 0
+    if name == "SessionStart":
+        # Never write stdout on SessionStart: Claude Code injects stdout into prompt context.
+        atomic_json(
+            directory / f"event-{time.time_ns():020d}-{uuid.uuid4().hex}.json",
+            {
+                "hook_event_name": name,
+                "session_id": event.get("session_id"),
+                "source": event.get("source"),
+                "model": event.get("model"),
+                "permission_mode": event.get("permission_mode"),
+            },
+        )
         return 0
     if name == "UserPromptSubmit":
         held = event.get("permission_mode") == "default"
@@ -303,19 +317,24 @@ class Answers:
         self.reject_all(reason)
 
 
-def read_hooks(directory: Path, turn: Turn, now: float | None = None) -> None:
-    for path in sorted(directory.glob("prompt-*.json")):
-        prompt_id = path.stem.removeprefix("prompt-")
-        if prompt_id not in turn.pending_prompts:
-            try:
-                event = object_dict(json.loads(path.read_text(encoding="utf-8")))
-            except FileNotFoundError:
-                continue
-            emit(prompt_event(prompt_id, event))
-            turn.pending_prompts.add(prompt_id)
+def read_hooks(
+    directory: Path, turn: Turn, now: float | None = None, *, include_prompts: bool = True
+) -> None:
+    if include_prompts:
+        for path in sorted(directory.glob("prompt-*.json")):
+            prompt_id = path.stem.removeprefix("prompt-")
+            if prompt_id not in turn.pending_prompts:
+                try:
+                    event = object_dict(json.loads(path.read_text(encoding="utf-8")))
+                except FileNotFoundError:
+                    continue
+                emit(prompt_event(prompt_id, event))
+                turn.pending_prompts.add(prompt_id)
     for path in sorted(directory.glob("event-*.json")):
         turn.hook(object_dict(json.loads(path.read_text(encoding="utf-8"))), now)
         path.unlink()
+    if not include_prompts:
+        return
     for prompt_id in list(turn.pending_prompts):
         path = directory / f"prompt-{prompt_id}.json"
         try:

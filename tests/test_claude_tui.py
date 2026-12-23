@@ -3229,3 +3229,466 @@ def test_round2_dialog_pause_unsent_paste_and_windows_writing_guard(
     assert bytes(win.outgoing) == b"\r"
     assert win.has_pending_outgoing() is True
     assert win.cancel_unsent_paste(b"\r") is False
+
+
+def test_turn_steer_late_ack_after_long_tool_via_queued_command_and_pasted_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
+
+    # 1) Long tool execution (>60s, past old 30s retention): late absorption via attachment
+    #    queued_command with list-typed prompt confirms s1; duplicate source_uuid must NOT
+    #    falsely confirm s2; non-human origin and tool_result.content quote must NOT confirm.
+    turn = tui.Turn("sess-long-tool")
+    turn.transcript(
+        {
+            "type": "user",
+            "uuid": "u1",
+            "promptId": "p1",
+            "message": {"role": "user", "content": "run long suite"},
+        },
+        now=1.0,
+    )
+    turn.register_steer_sent("s1", "focus on tests/test_claude_tui.py", now=2.0)
+    turn.poll_timeout(now=65.0)
+    assert not turn.is_steer_confirmed("s1")
+
+    # Tool output quoting the exact steer text must never falsely confirm s1.
+    turn.transcript(
+        {
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "t-quote",
+                        "content": "focus on tests/test_claude_tui.py",
+                    }
+                ],
+            },
+        },
+        now=66.0,
+    )
+    assert not turn.is_steer_confirmed("s1")
+
+    # Non-human queued_command (peer/task-notification) must never falsely confirm s1.
+    turn.transcript(
+        {
+            "type": "attachment",
+            "attachment": {
+                "type": "queued_command",
+                "prompt": "focus on tests/test_claude_tui.py",
+                "source_uuid": "peer-1",
+                "origin": {"kind": "peer"},
+            },
+        },
+        now=67.0,
+    )
+    assert not turn.is_steer_confirmed("s1")
+
+    # Real human mid-turn absorption with list-typed prompt confirms s1 after 70s.
+    turn.transcript(
+        {
+            "type": "attachment",
+            "attachment": {
+                "type": "queued_command",
+                "prompt": [{"type": "text", "text": "focus on tests/test_claude_tui.py"}],
+                "source_uuid": "src-1",
+                "humanTurn": True,
+                "origin": {"kind": "human"},
+            },
+        },
+        now=72.0,
+    )
+    assert turn.is_steer_confirmed("s1")
+
+    # Duplicate queued_command with same source_uuid must NOT confirm a new steer with same text.
+    turn.register_steer_sent("s2", "focus on tests/test_claude_tui.py", now=73.0)
+    turn.transcript(
+        {
+            "type": "attachment",
+            "attachment": {
+                "type": "queued_command",
+                "prompt": "focus on tests/test_claude_tui.py",
+                "source_uuid": "src-1",
+                "humanTurn": True,
+                "origin": {"kind": "human"},
+            },
+        },
+        now=73.5,
+    )
+    assert not turn.is_steer_confirmed("s2")
+
+    # Top-level text block alongside tool_result confirms s2 without inflating _active_subturns.
+    turn.transcript(
+        {
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "t-1", "content": "done"},
+                    {"type": "text", "text": "focus on tests/test_claude_tui.py"},
+                ],
+            },
+        },
+        now=74.0,
+    )
+    assert turn.is_steer_confirmed("s2")
+
+    turn.transcript(
+        {
+            "type": "assistant",
+            "uuid": "a1",
+            "parentUuid": "u1",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "all done"}]},
+        },
+        now=75.0,
+    )
+    turn.hook({"hook_event_name": "Stop", "prompt_id": "p1", "background_tasks": []}, now=75.1)
+    turn.transcript({"type": "system", "subtype": "turn_duration", "parentUuid": "a1"}, now=75.1)
+    assert turn.done is True
+    acks = [e for e in emitted if e.get("type") == "agentnave_steer_ack"]
+    assert [(a["steer_id"], a["status"], a["provider_ref"]) for a in acks] == [
+        ("s1", "accepted", "queued_command"),
+        ("s2", "accepted", "subturn_user"),
+    ]
+
+    # 2) <pasted_content> wrapper and data.content payload in queue-operation(enqueue) match cleanly.
+    emitted.clear()
+    t_paste = tui.Turn("sess-pasted")
+    t_paste.transcript(
+        {
+            "type": "user",
+            "uuid": "u1",
+            "promptId": "p1",
+            "message": {"role": "user", "content": "q"},
+        },
+        now=1.0,
+    )
+    t_paste.register_steer_sent("s-paste", "line one\nline two", now=2.0)
+    t_paste.transcript(
+        {
+            "type": "queue-operation",
+            "operation": "enqueue",
+            "data": {"content": "<pasted_content>\nline one\nline two\n</pasted_content>"},
+        },
+        now=2.3,
+    )
+    assert t_paste.is_steer_confirmed("s-paste")
+    t_paste.transcript(
+        {
+            "type": "queue-operation",
+            "operation": "remove",
+            "content": "<pasted_content>line one\nline two</pasted_content>",
+            "deliveryId": "deliv-paste",
+        },
+        now=3.0,
+    )
+    # Paired attachment for deliv-paste must not confirm another identical steer.
+    t_paste.register_steer_sent("s-paste-2", "line one\nline two", now=3.05)
+    t_paste.transcript(
+        {
+            "type": "attachment",
+            "attachment": {
+                "type": "queued_command",
+                "prompt": "<pasted_content>line one\nline two</pasted_content>",
+                "delivery_id": "deliv-paste",
+            },
+        },
+        now=3.1,
+    )
+    assert not t_paste.is_steer_confirmed("s-paste-2")
+    acks_p = [e for e in emitted if e.get("type") == "agentnave_steer_ack"]
+    assert [(a["steer_id"], a["provider_ref"]) for a in acks_p] == [("s-paste", "queue_enqueue")]
+
+
+def test_steer_sender_waits_for_multiline_echo_and_stops_retrying_once_input_clears(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
+
+    rule = "─" * 40
+    screen = tui.Screen()
+    screen.feed(f"{rule}\r\n❯ \r\n{rule}\r\n? for shortcuts".encode())
+    outgoing = bytearray()
+
+    def _cancel_paste(exp: bytes) -> bool:
+        if bytes(outgoing) == exp:
+            outgoing.clear()
+            return True
+        return False
+
+    term = cast(
+        tui.Terminal,
+        SimpleNamespace(
+            outgoing=outgoing,
+            screen=screen,
+            has_pending_outgoing=lambda: bool(outgoing),
+            cancel_pending_enter=lambda: outgoing.clear() if bytes(outgoing) == b"\r" else None,
+            cancel_unsent_paste=_cancel_paste,
+        ),
+    )
+    turn = tui.Turn("sess-sender", user_seen=True)
+    answers = tui.Answers()
+    answers.steers.append(("s-ml", "line one\nline two"))
+    sender = tui._SteerSender()  # pyright: ignore[reportPrivateUsage]
+
+    # Step 1: queues bracketed paste.
+    sender.step(term, turn, answers, now=1.0)
+    assert outgoing.startswith(b"\x1b[200~") and outgoing.endswith(b"\x1b[201~")
+    outgoing.clear()  # PTY drained the paste.
+
+    # Step 2: paste drained at t=1.05; Ink collapses it into a paste badge at t=1.20.
+    sender.step(term, turn, answers, now=1.05)
+    assert outgoing == bytearray()
+    screen.feed(f"\x1b[2J\x1b[H{rule}\r\n❯ [Pasted text #1 +1 lines]\r\n{rule}".encode())
+    sender.step(term, turn, answers, now=1.20)
+    assert outgoing == bytearray()
+    # Must wait until pasted_at + 0.50 (1.55), not blindly press Enter at +0.20 (1.25).
+    sender.step(term, turn, answers, now=1.40)
+    assert outgoing == bytearray()
+    sender.step(term, turn, answers, now=1.56)
+    assert bytes(outgoing) == b"\r"
+    outgoing.clear()
+
+    # If the badge is STILL in the box (Enter swallowed), retry at +1.0s.
+    sender.step(term, turn, answers, now=2.57)
+    assert bytes(outgoing) == b"\r"
+    outgoing.clear()
+
+    # Now Claude accepts the retry Enter and clears the input box; sender must NOT spam another
+    # blind Enter, AND must NOT fabricate an accepted ACK without transcript confirmation.
+    screen.feed(f"\x1b[2J\x1b[H{rule}\r\n❯ \r\n{rule}".encode())
+    sender.step(term, turn, answers, now=3.80)
+    assert outgoing == bytearray()
+    assert not turn.is_steer_confirmed("s-ml")
+    assert not emitted
+    # After the 3.5s sender window expires, sender resets so subsequent steers are unblocked,
+    # while turn still retains s-ml for late confirmation.
+    sender.step(term, turn, answers, now=5.10)
+    assert sender.steer_id is None
+    assert not turn.is_steer_confirmed("s-ml")
+
+
+def test_session_start_hook_emits_init_model_cleanly_and_ignores_invalid_or_foreign_sessions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
+
+    settings = json.loads(tui.write_settings(tmp_path).read_text(encoding="utf-8"))
+    assert "SessionStart" in settings["hooks"]
+
+    # Real hook subprocess: must exit 0 with empty stdout (never inject text into Claude context)
+    # and write only the expected metadata fields to event-*.json.
+    payload = {
+        "hook_event_name": "SessionStart",
+        "session_id": "sess-init",
+        "source": "startup",
+        "model": "claude-sonnet-4-6",
+        "permission_mode": "auto",
+        "extra_secret": "do-not-write",
+    }
+    done = subprocess.run(
+        [sys.executable, *tui.HELPER, "hook", str(tmp_path)],
+        input=json.dumps(payload).encode("utf-8"),
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    assert done.stdout == b""
+    [event_file] = tmp_path.glob("event-*.json")
+    recorded = json.loads(event_file.read_text(encoding="utf-8"))
+    assert recorded == {
+        "hook_event_name": "SessionStart",
+        "session_id": "sess-init",
+        "source": "startup",
+        "model": "claude-sonnet-4-6",
+        "permission_mode": "auto",
+    }
+
+    # await_ready reads SessionStart hooks during startup and emits system/init with model.
+    turn = tui.Turn("sess-init")
+    screen = tui.Screen()
+    screen.feed(b"\xe2\x9d\xaf\n")
+    tick = 0
+    monkeypatch.setattr(tui.time, "monotonic", lambda: tick / 100)
+
+    def poll_ready() -> str:
+        nonlocal tick
+        tick += 20
+        return screen.text()
+
+    terminal = cast(
+        tui.Terminal,
+        SimpleNamespace(
+            outgoing=bytearray(),
+            poll=poll_ready,
+            screen=screen,
+            process=SimpleNamespace(poll=lambda: None),
+        ),
+    )
+    assert tui.await_ready(terminal, turn, None, tmp_path) is True
+    assert emitted == [
+        {
+            "type": "system",
+            "subtype": "init",
+            "session_id": "sess-init",
+            "model": "claude-sonnet-4-6",
+        }
+    ]
+    assert ClaudeAdapter().event_model(emitted[0]) == "claude-sonnet-4-6"
+
+    # Duplicate SessionStart with the same (session_id, model) is deduplicated.
+    emitted.clear()
+    turn.hook(recorded)
+    assert emitted == []
+
+    # Foreign session_id and invalid/placeholder models are ignored.
+    turn2 = tui.Turn("sess-main")
+    bad_events: tuple[dict[str, object], ...] = (
+        {"hook_event_name": "SessionStart", "session_id": "other-session", "model": "claude-opus"},
+        {"hook_event_name": "SessionStart", "session_id": "sess-main", "model": "unknown"},
+        {"hook_event_name": "SessionStart", "session_id": "sess-main", "model": "<synthetic>"},
+        {"hook_event_name": "SessionStart", "session_id": "sess-main", "model": "\nbad"},
+        {"hook_event_name": "SessionStart", "session_id": "sess-main"},
+    )
+    for bad in bad_events:
+        turn2.hook(bad)
+    assert emitted == [] and turn2.model is None
+
+    # After an assistant message has already been observed, SessionStart does not emit a late init.
+    turn2.assistant = {"role": "assistant", "model": "claude-actual", "content": []}
+    turn2.hook(
+        {"hook_event_name": "SessionStart", "session_id": "sess-main", "model": "claude-late"}
+    )
+    assert emitted == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX PTY runtime")
+@pytest.mark.asyncio
+async def test_fake_claude_session_start_model_and_late_steer_ack_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End-to-end: SessionStart reports model before first reply, and a steer absorbed via
+    queued_command after the synchronous timeout updates delivery_unknown -> delivered_to_runtime."""
+    from agentnave.core import InvocationManager
+
+    ready_to_reply = tmp_path / "release-tool"
+    fake_script = tmp_path / "claude"
+    fake_script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, select, subprocess, sys, termios, time\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "sid = args[args.index('--session-id') + 1]\n"
+        "settings = json.loads(Path(args[args.index('--settings') + 1]).read_text(encoding='utf-8'))\n"
+        "def fire_hook(name, payload):\n"
+        "    cmd = settings['hooks'][name][0]['hooks'][0]\n"
+        "    res = subprocess.run([cmd['command'], *cmd['args']],\n"
+        "        input=json.dumps({'hook_event_name': name, **payload}).encode(),\n"
+        "        capture_output=True, check=True)\n"
+        "    assert res.stdout == b'', res.stdout\n"
+        "fire_hook('SessionStart', {'session_id': sid, 'source': 'startup', 'model': 'claude-live-init'})\n"
+        "transcript = Path(os.environ['CLAUDE_CONFIG_DIR']) / 'projects/p' / f'{sid}.jsonl'\n"
+        "transcript.parent.mkdir(parents=True, exist_ok=True)\n"
+        "def write_row(obj):\n"
+        "    with transcript.open('a', encoding='utf-8') as f:\n"
+        "        f.write(json.dumps(obj, ensure_ascii=False) + '\\n')\n"
+        "fd = sys.stdin.fileno()\n"
+        "attrs = termios.tcgetattr(fd)\n"
+        "attrs[0] &= ~termios.ICRNL\n"
+        "attrs[3] &= ~(termios.ICANON | termios.ECHO)\n"
+        "termios.tcsetattr(fd, termios.TCSANOW, attrs)\n"
+        "sys.stdout.write('─' * 30 + '\\n❯ \\n' + '─' * 30 + '\\n')\n"
+        "sys.stdout.flush()\n"
+        "buf = b''\n"
+        "def read_pasted_submit():\n"
+        "    global buf\n"
+        "    while True:\n"
+        "        r, _, _ = select.select([fd], [], [], 0.05)\n"
+        "        if r:\n"
+        "            chunk = os.read(fd, 4096)\n"
+        "            if not chunk: break\n"
+        "            buf += chunk\n"
+        "            if b'\\x1b[200~' in buf and b'\\x1b[201~' in buf:\n"
+        "                s = buf.index(b'\\x1b[200~') + 6\n"
+        "                e = buf.index(b'\\x1b[201~')\n"
+        "                text = buf[s:e].decode('utf-8')\n"
+        "                sys.stdout.write('\\x1b[2J\\x1b[H' + '─' * 30 + '\\n❯ ' + text + '\\n' + '─' * 30 + '\\n')\n"
+        "                sys.stdout.flush()\n"
+        "                if b'\\r' in buf[e + 6:]:\n"
+        "                    buf = buf[e + 6:].split(b'\\r', 1)[1]\n"
+        "                    sys.stdout.write('\\x1b[2J\\x1b[H' + '─' * 30 + '\\n❯ \\n' + '─' * 30 + '\\n')\n"
+        "                    sys.stdout.flush()\n"
+        "                    return text\n"
+        "initial = read_pasted_submit()\n"
+        "write_row({'type': 'user', 'uuid': 'u1', 'promptId': 'p1', 'turnOrigin': 'human', 'message': {'role': 'user', 'content': initial}})\n"
+        "# Emit a tool_use block without a model field to simulate a long-running Bash tool.\n"
+        "write_row({'type': 'assistant', 'uuid': 'a0', 'parentUuid': 'u1', 'message': {'role': 'assistant', 'content': [{'type': 'tool_use', 'id': 'tool-1', 'name': 'Bash', 'input': {'command': 'pytest'}}]}})\n"
+        "steered = read_pasted_submit()\n"
+        f"release = Path({str(ready_to_reply)!r})\n"
+        "deadline = time.monotonic() + 15\n"
+        "while not release.exists() and time.monotonic() < deadline:\n"
+        "    time.sleep(0.05)\n"
+        "# Tool completes and absorbs the queued steer as an attachment (no queue-operation).\n"
+        "write_row({'type': 'user', 'uuid': 'u1-res', 'parentUuid': 'a0', 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'tool-1', 'content': 'ok'}]}})\n"
+        "write_row({\n"
+        "    'type': 'attachment',\n"
+        "    'attachment': {\n"
+        "        'type': 'queued_command',\n"
+        "        'prompt': [{'type': 'text', 'text': steered}],\n"
+        "        'source_uuid': 'late-src-1',\n"
+        "        'humanTurn': True,\n"
+        "        'origin': {'kind': 'human'},\n"
+        "    },\n"
+        "})\n"
+        "write_row({'type': 'assistant', 'uuid': 'a1', 'parentUuid': 'u1-res', 'message': {'role': 'assistant', 'model': 'claude-live-init', 'content': [{'type': 'text', 'text': 'ABSORBED:' + steered}]}})\n"
+        "fire_hook('Stop', {'prompt_id': 'p1', 'background_tasks': []})\n"
+        "write_row({'type': 'system', 'subtype': 'turn_duration', 'parentUuid': 'a1'})\n"
+        "time.sleep(0.5)\n",
+        encoding="utf-8",
+    )
+    fake_script.chmod(0o755)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    adapter = ClaudeAdapter()
+    monkeypatch.setattr(adapter, "executable_path", lambda: str(fake_script))
+
+    def _get_adapter(_name: str) -> ClaudeAdapter:
+        return adapter
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_adapter)
+
+    late_acks: list[dict[str, object]] = []
+    manager = InvocationManager()
+    manager.on_late_steer_ack = lambda _inv_id, entry: late_acks.append(dict(entry))
+    try:
+        inv_id = manager.start(
+            InvocationRequest(provider="claude", prompt="run long tool", cwd=tmp_path)
+        )
+        # Wait until the long Bash tool is active (user_seen=True, no assistant model emitted yet).
+        for _ in range(200):
+            snap = manager.snapshot(inv_id)
+            if snap.last_activity is not None and snap.last_activity.kind == "tool":
+                break
+            await asyncio.sleep(0.05)
+        assert manager.reported_model(inv_id) == "claude-live-init"
+
+        # Short sync timeout simulates a long tool holding the queue past the 5s window.
+        entry = await manager.steer(inv_id, "adjust plan after tool", timeout=0.9)
+        assert entry["delivery_status"] == "delivery_unknown"
+
+        # Release the long tool; Claude absorbs the steer and emits queued_command.
+        ready_to_reply.write_text("go", encoding="utf-8")
+        result = await manager.wait(inv_id, timeout_seconds=15)
+        assert result is not None
+        assert result.status == InvocationStatus.SUCCEEDED, result.error
+        assert "ABSORBED:adjust plan after tool" in result.output
+        assert entry["delivery_status"] == "delivered_to_runtime"
+        assert entry["provider_ref"] == "queued_command"
+        assert len(late_acks) == 1 and late_acks[0]["delivery_status"] == "delivered_to_runtime"
+    finally:
+        await manager.shutdown()
