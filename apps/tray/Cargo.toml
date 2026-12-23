@@ -1,7 +1,7 @@
 [package]
 name = "agentnave-tray"
 version = "1.22.1"
-description = "AgentNave menu bar and tray app: view and clean up saved Studio conversations"
+description = "AgentNave (AGN) desktop app: set up your AI coding assistants and watch them work together"
 license = "MIT"
 edition = "2024"
 rust-version = "1.90"
