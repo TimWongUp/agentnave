@@ -76,10 +76,95 @@ test("the supervisor, each lead and each meeting have disjoint messages, even ac
   assert.deepEqual(ids("a"), ["steer", "typing", "approval", "reply"], "dispatch outside the 300-message window");
 });
 
+test("a reused worker desk keeps its bot and nested swarm dispatches in the original channels", () => {
+  const { ctx, load, swarm } = office();
+  ctx.desks.get("x").swarm.lead = "b";
+  for (const [id, parent, root] of [["bot", null, "bot"], ["sub", "bot", "bot"], ["nested", "x", "a"]]) {
+    ctx.delegations.set(id, { invocation_id: id, message: "task:" + id, parent_invocation_id: parent,
+      root_invocation_id: root, swarm_role: null, desk: id === "bot" ? "bot" : "x" });
+  }
+  load(["sub", "nested"].flatMap(id => [
+    { ...prompt(id), desk: "x" }, { id: id + "-steer", kind: "steer", desk: "x", reply_to: "task:" + id },
+  ]));
+  const ids = lead => Array.from(swarm.channelMessages(ctx, lead), m => m.id);
+  assert.deepEqual(ids(null), ["task:sub", "sub-steer"]);
+  assert.deepEqual(ids("a"), ["task:nested", "nested-steer"]);
+  assert.deepEqual(ids("b"), []);
+});
+
+test("a native session rename preserves reading, member output and ongoing group listening", async () => {
+  const { office: player, flush, message } = require("./helpers/voice.cjs");
+  const app = await player(false);
+  const { el, state, context, run, add, ctx } = office();
+  const src = readFileSync(__dirname + "/../chat.js", "utf8");
+  run(src.slice(src.indexOf("function inScope("), src.indexOf("function renderConversationMessages(")));
+  run(src.slice(src.indexOf("function contextOf("), src.indexOf("function renderAll(")));
+  Object.assign(context, { overlay: { matches: false }, fullRoom: () => false, applyConvHead() {}, renderConversationMessages() {} });
+  context.AN.voice = app.voice;
+  el.convToggle = add("button");
+  el.inner = add("div");
+  state.seenIds = new Set();
+  const poll = (lead, worker, messages) => {
+    const chat = { group: "workspace", messages, rooms: [], desks: [
+      { key: lead, role: "Design", aliases: lead === "a" ? [] : ["a"] },
+      { key: worker, swarm: { lead }, aliases: worker === "x" ? [] : ["x"] },
+    ], delegations: [...ctx.delegations.values()] };
+    const next = context.contextOf(chat);
+    context.followAlias(chat, next);
+    context.renderConv(chat, next);
+    return chat;
+  };
+  const first = message("first", "2026-11-01T00:00:01Z", { desk: "x", reply_to: "task:x" });
+  const initial = poll("a", "x", [first]);
+  el.channels.querySelector('[data-output="wide"]').onclick();
+  const output = el.memberTerminal.lastChild;
+  state.expanded.add("first");
+  el.tl.scrollTop = 123;
+  app.rooms.set("/app/chats/workspace/history", initial);
+  const column = app.nodes.filter(n => n.tag === "button.listen-here")[1];
+  column.listeners.click();
+  await flush();
+  assert.equal(app.published.at(-1).follow.title, "Design · 小组群");
+  await app.end();
+  const after = poll("thread:a", "thread:x", [
+    { ...first, desk: "thread:x" },
+    message("next", "2026-11-01T00:00:02Z", { desk: "thread:x", reply_to: "task:x" }),
+    message("other", "2026-11-01T00:00:03Z", { desk: "y", reply_to: "task:y" }),
+  ]);
+  assert.equal(state.drawer.lead, "thread:a");
+  assert.equal(state.drawer.key, "thread:x");
+  assert.equal(el.tl.scrollTop, 123);
+  assert.ok(state.expanded.has("first"));
+  assert.ok(el.drawer.classList.contains("member-wide"));
+  assert.equal(el.memberTerminal.lastChild, output);
+  assert.match(output.textContent, /next/);
+  assert.equal(column.attributes["aria-pressed"], "true");
+  app.voice.controls(false);
+  app.voice.ingest(after, { whole: true });
+  await flush();
+  assert.deepEqual(app.sounds.map(sound => sound.text), ["first", "next"]);
+  state.drawer = { kind: "channel", lead: "thread:a", key: "thread:a" };
+  poll("thread:a", "thread:x", after.messages);
+  assert.equal(el.memberTerminal.hidden, true);
+});
+
+test("the supervisor roster uses the latest manager in its own channel after a handoff", async () => {
+  const { office: player } = require("./helpers/voice.cjs");
+  const app = await player(false);
+  const messages = ["here", "elsewhere"].map((id, i) => ({
+    id, time: "2026-11-01T00:00:0" + i + "Z", kind: "prompt", speaker: { role: "manager", provider: "claude", model: id },
+  }));
+  await app.feed(messages);
+  const channel = { lead: null, ids: new Set(["here"]), members: [] };
+  app.voice.controls(true, null, { ...app.ctx, channel }, "channel:@boss");
+  const roster = app.nodes.find(n => n.tag === "div.voice-roster");
+  assert.equal(roster.children[0].children[0].children[0].attributes.name, "here");
+});
+
 test("lead dispatches and steers are right-aligned, replies quote their source and pending questions keep literal options", () => {
   const { ctx, context, load, state } = office();
   const task = { ...prompt("x"), speaker: { role: "delegator", label: "Lead A", desk: "a" } };
-  const steer = { ...task, kind: "steer", id: "steer", reply_to: task.id, status: "delivered_to_runtime" };
+  const steer = { ...prompt("x"), delegation: undefined, kind: "steer", id: "steer", reply_to: task.id, status: "delivered_to_runtime" };
   const reply = { ...task, kind: "reply", id: "reply", speaker: { role: "member" }, reply_to: task.id };
   const approval = { ...reply, kind: "approval", id: "ask", approval: { status: "pending", kind: "question",
     questions: [{ question: "Which?", options: [{ label: "<script>choice</script>" }] }] } };
@@ -95,6 +180,7 @@ test("lead dispatches and steers are right-aligned, replies quote their source a
   assert.ok(dispatch.el.classList.contains("boss"));
   const sent = render(steer);
   assert.ok(sent.el.classList.contains("boss"));
+  assert.equal(sent.rank.textContent, "主管");
   assert.equal(sent.verb2.textContent, "已确认送达");
   const result = render(reply);
   assert.ok(!result.el.classList.contains("boss"));

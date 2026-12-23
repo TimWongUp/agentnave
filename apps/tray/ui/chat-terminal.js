@@ -352,7 +352,7 @@ const ChatTerminal = (() => {
   }
   // There is only one PTY in this workspace, owned by the supervisor. Member output
   // comes from the live snapshot. Never bind its controls or stdin to that PTY.
-  let outputMode = "", outputKey = "";
+  let outputMode = "", outputTarget = null;
   function setOutput(mode) {
     outputMode = mode;
     const wide = mode === "wide";
@@ -373,12 +373,12 @@ const ChatTerminal = (() => {
     }
   }
   function memberOutput(ctx, desk) {
-    const key = desk ? JSON.stringify([ctx.c.group, desk.key, state.drawer.kind]) : "";
-    const reset = outputKey !== key;
-    if (reset) {
-      outputKey = key;
-      setOutput("");
-    }
+    const { group } = ctx.c, { kind } = state.drawer;
+    const previous = outputTarget;
+    const reset = !desk || !previous || previous.group !== group || previous.kind !== kind ||
+      (ctx.aliases.get(previous.key) || previous.key) !== desk.key;
+    outputTarget = desk ? { group, kind, key: desk.key } : null;
+    if (reset && outputMode) setOutput("");
     if (!desk) return;
     const box = el.memberTerminal;
     const tail = reset || box.scrollHeight - box.scrollTop - box.clientHeight < 48;

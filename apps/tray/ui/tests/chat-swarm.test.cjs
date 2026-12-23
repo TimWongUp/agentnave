@@ -4,8 +4,8 @@ const { createPage } = require("./helpers/dom.cjs");
 
 // The office drawn by the real common.js, chat-swarm.js and chat-office.js from an /app/chats/:id
 // payload; only figures, the conversation column and layout are stood in for.
-function office() {
-  const page = createPage({});
+function office(routes = {}) {
+  const page = createPage(routes);
   const { context, document } = page;
   const proto = Object.getPrototypeOf(document.body);
   // A browser drops the focus of a node that is taken out of the page, even to put it back at once.
@@ -204,6 +204,24 @@ test("finished workers keep their button and avatar, leads, specialists and acti
   o.draw(chat([worker("w1", "running"), lead()]));
   assert.equal(o.desk("w1"), done);
   assert.equal(done.classList.contains("finished"), false);
+});
+
+test("a finished face follows replacement and restoration of its character set", async () => {
+  const routes = { "/app/characters": {} };
+  const o = office(routes);
+  const { context } = o.page;
+  context.window.Avatars = { family: () => "gpt", custom: () => false };
+  context.ART = { ...context.ART, head: context.AN.art.head };
+  context.deskChar = d => context.AN.art.character(d.provider, d.model);
+  const face = () => o.desk("w1").querySelector(".finished-face").children[0].dataset.char;
+  o.draw(chat(team()), true);
+  const original = face();
+  for (const version of ["1", "2", null]) {
+    routes["/app/characters"] = version ? { gpt: version } : {};
+    await context.AN.art.charactersChanged();
+    o.draw();
+    assert.equal(face(), version ? "@gpt@" + version : original);
+  }
 });
 
 test("a member sitting in a meeting still reads as in the meeting", () => {

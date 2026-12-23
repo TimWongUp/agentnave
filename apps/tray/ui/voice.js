@@ -17,7 +17,8 @@
   const roster = h("div.voice-roster");
   const more = h("div.voice-more");
   const sameListen = target => Boolean(target && follow && follow.group === target.group
-    && follow.room === (target.room || null) && follow.desk === (target.desk || null));
+    && follow.room === (target.room || null)
+    && (follow.desk === (target.desk || null) || target.aliases?.includes(follow.desk)));
   // Starts listening to `target()`, or stops when that is what is being listened to.
   function listenButton(zh, en, target) {
     const name = h("span");
@@ -36,7 +37,10 @@
     return { el: button, draw };
   }
   const workspaceListen = listenButton("收听 agent", "Listen to agent", () => group && { group });
-  const columnListen = listenButton("收听此列消息", "Listen to this column", () => group && (roomView || privateView) && { group, room: roomView?.id, desk: privateView, shown: deskListenShown });
+  const columnListen = listenButton("收听此列消息", "Listen to this column", () => group && (roomView || privateView) && ({
+    group, room: roomView?.id, desk: privateView, shown: deskListenShown,
+    aliases: channelContext?.channel?.aliases, title: channelContext?.channel?.title,
+  }));
   actions.append(roster, columnListen.el);
   let channelContext = null;
   const participants = new Map();
@@ -626,7 +630,7 @@
     try { chat = await loadFollowed(session, true); } catch (failure) { if (follow === session) { error(failure.message, "read", null, () => void listen(target)); unlisten(); } return; }
     expire();
     if (follow !== session) return;
-    session.title = followTitle(chat, session);
+    session.title = target.title || followTitle(chat, session);
     collectFollowed(chat, session, true);
     session.loaded = true;
     arrange(); changed(); void drain();
@@ -773,7 +777,7 @@
     const channel = ctx?.channel;
     const lead = ctx?.desks?.get(channel?.lead);
     const said = [...(c?.messages || [])].reverse().find(m => m.speaker?.role === "manager"
-      && (roomView ? m.conversation === roomView.id : privateView ? privateMessage(m, privateView) : true));
+      && (channel ? channel.ids.has(m.id) : roomView ? m.conversation === roomView.id : privateView ? privateMessage(m, privateView) : true));
     // Only a clip of this workspace and of this view is shown here; another's stays in the top bar.
     const here = current && current.group === c?.group
       && (channel ? channel.ids.has(current.id) : roomView ? current.room === roomView.id : privateView ? current.desk === privateView : true) ? current : null;

@@ -1015,7 +1015,7 @@ All checks passed!
       if (question) messages.push({ ...prefix, id: id + ":approval:ask", speaker: member(d), time: time(-30), kind: "approval", text: "", reply_to,
         approval: { kind: "question", status: "pending", invocation_id: key, questions: [{ question, options: [{ label: "沿用现有设置" }, { label: "单独调整" }] }] } });
       if (key === "ui" || key === "palette" || (key === "windows" && w.s >= 4))
-        messages.push({ ...prefix, id: id + ":steer:s", kind: "steer", speaker, to, reply_to,
+        messages.push({ ...prefix, id: id + ":steer:s", kind: "steer", speaker: manager, to, reply_to,
           time: time(key === "windows" ? 4 : -95), status: key === "windows" && w.s < 9 ? "delivery_unknown" : "delivered_to_runtime",
           text: key === "windows" ? "先给我看托盘在高缩放下的截图。" : "保留完整办公桌，已交付的员工统一放在底部。" });
       return d;

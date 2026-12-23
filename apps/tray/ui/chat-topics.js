@@ -38,17 +38,26 @@ function channelName(ctx, lead) {
   const desk = ctx.desks.get(lead);
   return lead ? (desk?.role || (desk && deskName(desk)) || lead) : L("主管大群", "Supervisor chat");
 }
+function channelTitle(ctx, lead) {
+  const title = channelName(ctx, lead);
+  return lead ? L(`${title} · 小组群`, `${title} · Team`) : title;
+}
+function voiceChannel(ctx, lead) {
+  const channelId = key => "channel:" + (key || "@boss");
+  const aliases = (ctx.desks.get(lead)?.aliases || []).map(channelId);
+  const ids = new Set(ChatSwarm.channelMessages(ctx, lead).map(m => m.id));
+  const members = [...ctx.desks.values()].filter(d => !d.room && (d.swarm?.lead || null) === lead);
+  return { id: channelId(lead), title: channelTitle(ctx, lead), lead, aliases, ids, members };
+}
 function channelHead(ctx, d, shown) {
   const lead = ctx.desks.get(d.lead);
-  const title = channelName(ctx, d.lead);
-  const name = d.lead ? L(`${title} · 小组群`, `${title} · Team`) : title;
   const member = ctx.desks.get(d.key);
   const sub = member ? [member.role, deskName(member), cliOf(member)].filter(Boolean).join(" · ")
     : L(`组长与直属员工 · ${shown.length} 条消息`, `Leads and direct reports · ${shown.length} messages`);
   return {
     key: `channel|${d.lead}|${lead ? deskChar(lead) : ctx.c.host}`,
     ico: () => lead ? ART.head(deskChar(lead)) : hostTile(ctx.c.app || ctx.c.host, ctx.c.label),
-    title: name, sub,
+    title: channelTitle(ctx, d.lead), sub,
   };
 }
 function taskDispatchLabel(m, ctx) {

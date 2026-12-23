@@ -67,10 +67,17 @@ const ChatSwarm = (() => {
       const lineage = m.delegation || prompt?.delegation;
       const call = delegations.get(lineage?.invocation_id || m.approval?.invocation_id) || lineage || byPrompt.get(m.reply_to);
       if (call) {
-        const parent = delegations.get(call.parent_invocation_id || call.root_invocation_id);
-        if (parent?.swarm_role === "sub_boss" && parent.invocation_id !== call.invocation_id && parent.desk)
-          return resolve(parent.desk);
-        if (!call.parent_invocation_id || call.swarm_role === "sub_boss") return null;
+        // A bot may also delegate outside a swarm. Its old turns must not inherit
+        // a new team's ownership when the worker's native session is reused.
+        if (call.swarm_role === "sub_boss") return null;
+        const seen = new Set([call.invocation_id]);
+        let parent = delegations.get(call.parent_invocation_id) || delegations.get(call.root_invocation_id);
+        while (parent && !seen.has(parent.invocation_id)) {
+          if (parent.swarm_role === "sub_boss" && parent.desk) return resolve(parent.desk);
+          seen.add(parent.invocation_id);
+          parent = delegations.get(parent.parent_invocation_id) || delegations.get(call.root_invocation_id);
+        }
+        return null;
       }
       return resolve(desks.get(resolve(m.desk))?.swarm?.lead) || null;
     };
@@ -92,7 +99,8 @@ const ChatSwarm = (() => {
   }
 
   function channelMessages(ctx, lead) {
-    return ctx.c.messages.filter(m => ctx.channels.owner.get(m.id) === lead);
+    const current = ctx.aliases.get(lead) || lead;
+    return ctx.c.messages.filter(m => ctx.channels.owner.get(m.id) === current);
   }
 
   function create() {

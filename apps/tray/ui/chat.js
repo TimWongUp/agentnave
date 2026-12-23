@@ -458,10 +458,8 @@ function renderConv(c, ctx, forceMeasure = false) {
   if (state.drawer.kind === "channel") {
     const { lead } = state.drawer;
     const shown = chat => ChatSwarm.channelMessages(contextOf(chat), lead);
-    const ids = new Set(ChatSwarm.channelMessages(ctx, lead).map(m => m.id));
-    const members = [...ctx.desks.values()].filter(d => !d.room && (d.swarm?.lead || null) === lead);
-    const channel = { lead, ids, members };
-    AN.voice?.controls(true, null, { ...ctx, channel }, "channel:" + (lead || "@boss"), shown);
+    const channel = voiceChannel(ctx, lead);
+    AN.voice?.controls(true, null, { ...ctx, channel }, channel.id, shown);
   } else AN.voice?.controls(true, state.drawer.kind === "room" ? { group: c.group, id: state.drawer.id } : null, ctx,
     desk, desk ? chat => deskStream(chat.messages, contextOf(chat), desk).shown : null,
     desk ? chat => { const next = contextOf(chat); return chat.messages.filter(m => inDesk(m, desk, next)); } : null);
@@ -772,15 +770,15 @@ function delegationContext(c) {
 // A task desk that gained its native session comes back under its thread key: keep it open where it was.
 function followAlias(c, ctx) {
   const d = state.drawer;
-  if (d.kind === "channel") {
-    const lead = ctx.aliases.get(d.lead) || d.lead;
-    const key = ctx.aliases.get(d.key) || d.key;
-    if (lead && !ctx.channels.leadKeys.has(lead)) state.drawer = { kind: "channel", lead: null };
-    else if (lead !== d.lead || key !== d.key) state.drawer = { ...d, lead, key };
+  if (d.kind !== "channel" && d.kind !== "desk") return;
+  const key = ctx.aliases.get(d.key) || d.key;
+  const lead = ctx.aliases.get(d.lead) || d.lead;
+  if (d.kind === "channel" && lead && !ctx.channels.leadKeys.has(lead)) {
+    state.drawer = { kind: "channel", lead: null };
     return;
   }
-  if (d.kind !== "desk" || ctx.desks.has(d.key) || !ctx.aliases.has(d.key)) return;
-  const moved = { kind: "desk", key: ctx.aliases.get(d.key) };
+  if (key === d.key && lead === d.lead) return;
+  const moved = d.kind === "channel" ? { ...d, lead, key } : { ...d, key };
   if (state.scopeKey === c.group + JSON.stringify(d)) state.scopeKey = c.group + JSON.stringify(moved);
   state.drawer = moved;
 }
