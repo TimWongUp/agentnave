@@ -143,6 +143,8 @@ jobs:
     # macOS on a main push runs on the maintainer's self-hosted runner (ADR-0157); the label keeps
     # the job name. Checked here rather than trusted from scope, whose script a pull request can edit.
     runs-on: ${{ github.event_name == 'push' && matrix.os == 'macos-latest' && fromJSON('["self-hosted", "agentnave-mac"]') || matrix.os }}
+    # A full run takes about 15 minutes; a stuck test must not hold the runner for the default 6 hours.
+    timeout-minutes: 45
     env:
       UV_PYTHON: "3.12"
     strategy:
