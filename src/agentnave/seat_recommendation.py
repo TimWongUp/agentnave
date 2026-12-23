@@ -171,7 +171,7 @@ def task_question(
     question = SeatQuestion("", options, index, sub_boss=sub_boss)
     text = f"Task:\n{clip_for_decision(task)}\nRequired access: {access}"
     if staged:
-        text += "\n" + (_STAGED_TASK if question.graded else STAGED_NOTE)
+        text += "\n" + (_STAGED_TASK if (not sub_boss or question.graded) else STAGED_NOTE)
     return SeatQuestion(text, options, index, sub_boss=sub_boss)
 
 

@@ -207,8 +207,10 @@ async def test_sub_boss_seats_excludes_easy_and_grades_medium_vs_hard(
     }
     graded_q = task_question("fix bug", "read", True, worker_tiers, 1, sub_boss=True)
     ungraded_q = task_question("design", "read", True, one_per_dir, 2, sub_boss=True)
+    ordinary_staged_q = task_question("check", "read", True, one_per_dir, 3, sub_boss=False)
     assert graded_q.graded and "Judge difficulty" in graded_q.text
     assert not ungraded_q.graded and "Judge difficulty" not in ungraded_q.text
+    assert not ordinary_staged_q.graded and "Judge difficulty" in ordinary_staged_q.text
     assert set(seat_request([graded_q, ungraded_q]).questions) == {"difficulty1", "role2"}
 
     class Client:
