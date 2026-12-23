@@ -203,7 +203,7 @@ class SwarmCoordinator:
     async def _dispatch(
         self, group: _Group, binding: WorkerBinding, req: Dispatch
     ) -> dict[str, object]:
-        ensure_new_work_allowed(self.conversations.root, action="派发舰队模式任务")
+        ensure_new_work_allowed(self.conversations.root, action="派发蜂群模式任务")
         if req.seat == "auto":
             if req.session_id or req.bot:
                 raise ValueError("Omit seat when resuming a session or naming a bot")

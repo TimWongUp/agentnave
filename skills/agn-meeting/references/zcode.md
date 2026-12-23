@@ -10,4 +10,4 @@
 
 使用结果的 `sess_...` 原生 `session_id` 在相同 cwd 续接，不使用 Invocation ID。普通任务保留原生配置和工具。主管原生 ID 未由宿主提供时，按主 Skill 生成并复用当前聊天的归属 UUID，不把共享 MCP 配置写成固定聊天 ID。
 
-宿主用户级 MCP：`~/.zcode/cli/config.json` 的 `mcp.servers.agentnave`；Skill：`~/.zcode/skills/agentnave-manager`。修改后新建会话或重启 ZCode。
+宿主用户级 MCP：`~/.zcode/cli/config.json` 的 `mcp.servers.agentnave`；Skill：`~/.zcode/skills/agn-manager`。修改后新建会话或重启 ZCode。

@@ -1,6 +1,6 @@
 # 评审要点
 
-供 `agentnave-review` 定深、选视角和写简报。静态门与不变量已由 ruff/pyright/pytest/`tests/test_architecture_invariants.py`/`scripts/review_checks.py --base <base>` 覆盖，不重复汇报。
+供 `agn-review` 定深、选视角和写简报。静态门与不变量已由 ruff/pyright/pytest/`tests/test_architecture_invariants.py`/`scripts/review_checks.py --base <base>` 覆盖，不重复汇报。
 
 ## 失败定义（人工/评审聚焦）
 

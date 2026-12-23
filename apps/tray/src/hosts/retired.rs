@@ -43,7 +43,7 @@ impl Hosts {
             boss: DEVIN,
             label: "Devin",
             binary: DEVIN,
-            skill: Some(root.path.join("skills/agentnave-manager")),
+            skill: Some(root.path.join("skills/agn-manager")),
             root,
             config: config.clone(),
             format: Format::Json,

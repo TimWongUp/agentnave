@@ -189,19 +189,19 @@ def _parse_day(day: str | None) -> tuple[str, date]:
 
 
 def load_dream_skill() -> str:
-    """Load the packaged `agentnave-dream` SKILL.md (installed wheel or source checkout)."""
+    """Load the packaged `agn-dream` SKILL.md (installed wheel or source checkout)."""
     try:
         packaged = importlib.resources.files("agentnave").joinpath(
-            "skills", "agentnave-dream", "SKILL.md"
+            "skills", "agn-dream", "SKILL.md"
         )
         if packaged.is_file():
             return packaged.read_text(encoding="utf-8")
     except (FileNotFoundError, ModuleNotFoundError, OSError):
         pass
-    repo_skill = Path(__file__).resolve().parents[2] / "skills" / "agentnave-dream" / "SKILL.md"
+    repo_skill = Path(__file__).resolve().parents[2] / "skills" / "agn-dream" / "SKILL.md"
     if repo_skill.is_file():
         return repo_skill.read_text(encoding="utf-8")
-    raise ToolError("未找到内置的 agentnave-dream Skill 文件。")
+    raise ToolError("未找到内置的 agn-dream Skill 文件。")
 
 
 def _validate_dream_seat(seat_name: str, *, access: Literal["read", "write"]) -> ReviewSeat:

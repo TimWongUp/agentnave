@@ -1,4 +1,4 @@
-"""Build agentnave-meeting from agentnave-manager, so the parts both Skills share stay one text.
+"""Build agn-meeting from agn-manager, so the parts both Skills share stay one text.
 
 Each `<!-- shared:NAME -->` block in the meeting Skill takes the manager's block of the same name;
 the listed references are copied whole. Run with --check to fail when the meeting Skill is stale.
@@ -11,8 +11,8 @@ import sys
 from pathlib import Path
 
 SKILLS = Path(__file__).resolve().parent.parent / "skills"
-SOURCE = SKILLS / "agentnave-manager"
-TARGET = SKILLS / "agentnave-meeting"
+SOURCE = SKILLS / "agn-manager"
+TARGET = SKILLS / "agn-meeting"
 REFERENCES = (
     "studio.md",
     "claude.md",
@@ -37,11 +37,11 @@ def built() -> dict[Path, str]:
     def fill(match: re.Match[str]) -> str:
         name = match[1]
         if name not in source:
-            raise SystemExit(f"agentnave-manager has no shared block {name!r}")
+            raise SystemExit(f"agn-manager has no shared block {name!r}")
         return f"<!-- shared:{name} -->\n{source[name]}<!-- /shared:{name} -->"
 
     if missing := sorted(set(SHARED) - {m[1] for m in BLOCK.finditer(text)}):
-        raise SystemExit(f"agentnave-meeting lost shared blocks: {', '.join(missing)}")
+        raise SystemExit(f"agn-meeting lost shared blocks: {', '.join(missing)}")
     files = {TARGET / "SKILL.md": BLOCK.sub(fill, text)}
     for name in REFERENCES:
         files[TARGET / "references" / name] = (SOURCE / "references" / name).read_text(
@@ -73,13 +73,11 @@ def stale() -> list[Path]:
 def main() -> int:
     if "--check" in sys.argv[1:]:
         if names := unlinked():
-            print(f"agentnave-meeting references out of step: {', '.join(names)}", file=sys.stderr)
+            print(f"agn-meeting references out of step: {', '.join(names)}", file=sys.stderr)
             return 1
         if paths := stale():
             names = ", ".join(str(path.relative_to(SKILLS)) for path in paths)
-            print(
-                f"agentnave-meeting is stale: {names}; run scripts/sync_skills.py", file=sys.stderr
-            )
+            print(f"agn-meeting is stale: {names}; run scripts/sync_skills.py", file=sys.stderr)
             return 1
         return 0
     for path, text in built().items():

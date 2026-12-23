@@ -91,14 +91,14 @@ async def main(launcher: str, *legacy_launchers: str) -> None:
     import agentnave
 
     skills = Path(agentnave.__file__).resolve().parent / "skills"
-    assert (skills / "agentnave-manager/SKILL.md").is_file(), "missing bundled agentnave-manager"
-    assert (skills / "agentnave-fleet/SKILL.md").is_file(), "missing bundled agentnave-fleet"
-    assert (skills / "agentnave-meeting/SKILL.md").is_file(), "missing bundled agentnave-meeting"
-    assert (skills / "agentnave-review/SKILL.md").is_file(), "missing bundled agentnave-review"
-    assert (skills / "agentnave-handoff/SKILL.md").is_file(), "missing bundled agentnave-handoff"
-    assert (skills / "agentnave-dream/SKILL.md").is_file(), "missing bundled agentnave-dream"
-    assert (skills / "agentnave-score/SKILL.md").is_file(), "missing bundled agentnave-score"
-    assert (skills / "agentnave-setup/SKILL.md").is_file(), "missing bundled agentnave-setup"
+    assert (skills / "agn-manager/SKILL.md").is_file(), "missing bundled agn-manager"
+    assert (skills / "agn-swarm/SKILL.md").is_file(), "missing bundled agn-swarm"
+    assert (skills / "agn-meeting/SKILL.md").is_file(), "missing bundled agn-meeting"
+    assert (skills / "agn-review/SKILL.md").is_file(), "missing bundled agn-review"
+    assert (skills / "agn-handoff/SKILL.md").is_file(), "missing bundled agn-handoff"
+    assert (skills / "agn-dream/SKILL.md").is_file(), "missing bundled agn-dream"
+    assert (skills / "agn-score/SKILL.md").is_file(), "missing bundled agn-score"
+    assert (skills / "agn-setup/SKILL.md").is_file(), "missing bundled agn-setup"
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory)
         await _check(launcher, home)

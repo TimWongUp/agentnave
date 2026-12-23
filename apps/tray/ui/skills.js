@@ -11,7 +11,7 @@ let generation = 0;
 
 // Groups each Skill adds below its own; the review gate's seats are drawn by advanced.js and t3-seats.js.
 const SETTINGS = {
-  "agentnave-review": () => [
+  "agn-review": () => [
     h("div.s-tools.scope-bar", { id: "review-scope", hidden: true }),
     h("div.s-group", { id: "review-seats-group" }, h("h2.s-title", {}, L("评审工位", "Review seats"),
       AN.settings.settingTip(L("选“自动”时由主管从已启用的客户端里挑选；你在对话里点名的 CLI 和模型优先于这里。主管用不了所选 CLI 时改用它自己的子代理，所选模型不在已启用的客户端里时改找提供同一模型的其他 CLI。", "When set to “Auto”, the supervisor picks from enabled clients; CLIs and models you name in chat take precedence. If the supervisor cannot use the chosen CLI, it falls back to its own subagent; if the chosen model is not offered by an enabled client, it looks for another CLI offering the same model."))),
@@ -22,7 +22,7 @@ const SETTINGS = {
 
 // What the page calls a Skill; one without an entry shows its SKILL.md title and description.
 const NAMES = {
-  "agentnave-review": {
+  "agn-review": {
     title: L("评审", "Review"),
     tip: L("让主管在你要求评审时照同一套流程做：先跑检查，再按风险派只读的评审工位看改动，最后写下结论。", "Has the supervisor follow one process when you ask for a review: run the checks, send the change to read-only review seats by risk, then write down the verdict."),
   },

@@ -1,6 +1,6 @@
 # Installation
 
-The standard installation pairs the MCP runtime with the `agentnave-manager` Skill from the
+The standard installation pairs the MCP runtime with the `agn-manager` Skill from the
 same release. Check existing installations first, then complete only the missing or explicitly
 requested updates in the five steps below. Provider CLIs are installed
 and authenticated separately.
@@ -15,7 +15,7 @@ model options, waiting, cancellation, and session continuation. Neither installs
 sets the calling Agent's planning, review, or retry workflow. Hosts without Skill support can
 use MCP alone, but must supply their own calling guidance.
 
-**Paired release:** `v1.22.1` contains the runtime source, `agentnave-manager` Skill and all nine
+**Paired release:** `v1.22.1` contains the runtime source, `agn-manager` Skill and all nine
 CLI reference files. Install both components from this tag.
 
 ## Local macOS builds
@@ -212,7 +212,7 @@ feature in the MCP server. AgentNave continues to inherit the configured `PATH` 
 
 ## 2. Host identity and provider exclusions
 
-服务在启动时先读取 `AGENTNAVE_HOST`，否则在 macOS／Linux 沿祖先进程最多 32 层识别宿主；Windows 只读取该环境变量。允许值为 `codex|claude|codebuddy|workbuddy|grok|antigravity|pi|deepseek|hermes|zcode`，未知值使启动失败（v0.46.0 起不再支持 Gemini CLI 宿主，`gemini` 也属未知值，旧配置的处理见下文升级说明；OpenCode 未经实测，已不再作为宿主接入，`opencode` 同样是未知值，旧的 OpenCode 条目请在其配置中删除 `mcp.agentnave`，App 曾装在 OpenCode 配置目录 `skills/agentnave-manager`（默认 `~/.config/opencode/skills/agentnave-manager`）的 Skill 也需手动删除；两者的历史会话仍可读取；Devin CLI 也已撤掉，`devin` 同为未知值，App 启动时会删除它先前写入的接入内容，历史同样可读）；无法自动识别时保持未知、不自我排除。`list_members` 的 `host`／`host_source` 可核对识别结果。
+服务在启动时先读取 `AGENTNAVE_HOST`，否则在 macOS／Linux 沿祖先进程最多 32 层识别宿主；Windows 只读取该环境变量。允许值为 `codex|claude|codebuddy|workbuddy|grok|antigravity|pi|deepseek|hermes|zcode`，未知值使启动失败（v0.46.0 起不再支持 Gemini CLI 宿主，`gemini` 也属未知值，旧配置的处理见下文升级说明；OpenCode 未经实测，已不再作为宿主接入，`opencode` 同样是未知值，旧的 OpenCode 条目请在其配置中删除 `mcp.agentnave`，App 曾装在 OpenCode 配置目录 `skills/agn-manager`（默认 `~/.config/opencode/skills/agn-manager`）的 Skill 也需手动删除；两者的历史会话仍可读取；Devin CLI 也已撤掉，`devin` 同为未知值，App 启动时会删除它先前写入的接入内容，历史同样可读）；无法自动识别时保持未知、不自我排除。`list_members` 的 `host`／`host_source` 可核对识别结果。
 
 宿主自身 CLI 的私聊任务由 App 中该主管的「同款 CLI」选择决定：交给宿主自带子代理、由 AgentNave 启动或跳过（默认随宿主能力，Antigravity 由 AgentNave 启动，其他交给宿主自带子代理）。`AGENTNAVE_EXCLUDED_PROVIDERS` 只用来排除其他 Provider，与当前宿主相同的项不起作用；旧版文档让每个宿主写入排除自身的值，App 接入或自检时会自动从条目中去掉这一项，手动接入也无需再写。排除项仅限制 task；discussion 仍按 App 中的组员名单决定。除带 `AGENTNAVE_HOST=gemini` 或 `AGENTNAVE_HOST=opencode` 的旧条目外，已有 MCP 配置无需修改。
 
@@ -460,11 +460,11 @@ has been live-tested.
 ## 4. Install the matching Skill
 
 Use the host's Skill installer or existing deployment manager to install
-`skills/agentnave-manager/` from the **same `AGENTNAVE_RELEASE` tag** as the runtime. Install the user-invoked `agentnave-fleet` shortcut alongside it when bundled. Update and remove them together.
+`skills/agn-manager/` from the **same `AGENTNAVE_RELEASE` tag** as the runtime. Install the user-invoked `agn-swarm` shortcut alongside it when bundled. Update and remove them together.
 Install the whole directory, including `SKILL.md` and every file in `references/`.
 The Skill content is shared across hosts; the destination and discovery scope belong to the host.
-When the user picks the meetings-only orchestration preset, install `skills/agentnave-meeting/`
-instead of `skills/agentnave-manager/` (never both); see `skills/agentnave-manager/references/headless.md`.
+When the user picks the meetings-only orchestration preset, install `skills/agn-meeting/`
+instead of `skills/agn-manager/` (never both); see `skills/agn-manager/references/headless.md`.
 
 The checked macOS user-level discovery locations are listed below as examples; use the host's
 installed-version settings and your deployment manager as authority, especially with custom
@@ -484,7 +484,7 @@ configuration directories.
 | DeepSeek Harness | `${DSH_HOME:-~/.dsh}/skills` |
 
 First inspect the host's effective Skill discovery locations and any existing deployment-manager
-entry. Check the selected `agentnave-manager` or `agentnave-meeting` in both user and project
+entry. Check the selected `agn-manager` or `agn-meeting` in both user and project
 scopes, its source/release, and all of
 `references/`; an existing name or `SKILL.md` alone is not sufficient.
 
@@ -497,19 +497,19 @@ scopes, its source/release, and all of
   copy that shadows it. Changes to a shared source also affect every host linked to that source.
 
 If installing manually, set `AGENTNAVE_SKILLS_DIR` to the absolute Skill directory supported by
-that host and desired scope. The installed `agentnave` wheel already bundles `skills/agentnave-manager`,
-`skills/agentnave-meeting`, `skills/agentnave-handoff`, `skills/agentnave-review` and `skills/agentnave-setup`.
-Releases with Fleet mode support also bundle `skills/agentnave-fleet`. You can locate the bundled source directly from the runtime's
+that host and desired scope. The installed `agentnave` wheel already bundles `skills/agn-manager`,
+`skills/agn-meeting`, `skills/agn-handoff`, `skills/agn-review` and `skills/agn-setup`.
+Releases with Swarm mode support also bundle `skills/agn-swarm`. You can locate the bundled source directly from the runtime's
 Python environment (or fall back to a shallow checkout of the selected release tag):
 
 ```bash
 : "${AGENTNAVE_RELEASE:?Set the same tag used for the runtime}"
 : "${AGENTNAVE_SKILLS_DIR:?Set the absolute Skill directory for the host}"
-# Set to agentnave-meeting for the Meetings only preset.
-AGENTNAVE_MAIN_SKILL="${AGENTNAVE_MAIN_SKILL:-agentnave-manager}"
+# Set to agn-meeting for the Meetings only preset.
+AGENTNAVE_MAIN_SKILL="${AGENTNAVE_MAIN_SKILL:-agn-manager}"
 case "$AGENTNAVE_MAIN_SKILL" in
-  agentnave-manager|agentnave-meeting) ;;
-  *) echo "Choose agentnave-manager or agentnave-meeting" >&2; exit 1 ;;
+  agn-manager|agn-meeting) ;;
+  *) echo "Choose agn-manager or agn-meeting" >&2; exit 1 ;;
 esac
 AGENTNAVE_BUNDLED="$("$(uv tool dir)/agentnave/bin/python" -c \
   'import agentnave, pathlib; print(pathlib.Path(agentnave.__file__).resolve().parent)' 2>/dev/null || true)"
@@ -534,25 +534,30 @@ Differing content is reported for the update procedure instead of being overwrit
     *) echo "Use an absolute Skill directory" >&2; exit 1 ;;
   esac
   case "$AGENTNAVE_MAIN_SKILL" in
-    agentnave-manager) other=agentnave-meeting ;;
-    agentnave-meeting) other=agentnave-manager ;;
+    agn-manager) other=agn-meeting ;;
+    agn-meeting) other=agn-manager ;;
     *) echo "Choose a main Skill first" >&2; exit 1 ;;
   esac
   if test -e "$AGENTNAVE_SKILLS_DIR/$other" || test -L "$AGENTNAVE_SKILLS_DIR/$other"; then
     echo "Inspect and move the other main Skill out of discovery first: $other" >&2; exit 1
   fi
-  fleet=agentnave-fleet
-  if test "$AGENTNAVE_MAIN_SKILL" = agentnave-meeting; then
-    if test -e "$AGENTNAVE_SKILLS_DIR/$fleet" || test -L "$AGENTNAVE_SKILLS_DIR/$fleet"; then
-      echo "Back up and move $fleet out of discovery with agentnave-manager first" >&2; exit 1
+  for old in manager meeting fleet handoff handover; do
+    if test -e "$AGENTNAVE_SKILLS_DIR/agentnave-$old" || test -L "$AGENTNAVE_SKILLS_DIR/agentnave-$old"; then
+      echo "Back up and move agentnave-$old out of discovery first: these Skills are now named agn-*" >&2; exit 1
     fi
-    fleet=
-  elif ! test -f "$AGENTNAVE_SOURCE/skills/$fleet/SKILL.md"; then
-    fleet=  # Older releases do not include the shortcut.
+  done
+  swarm=agn-swarm
+  if test "$AGENTNAVE_MAIN_SKILL" = agn-meeting; then
+    if test -e "$AGENTNAVE_SKILLS_DIR/$swarm" || test -L "$AGENTNAVE_SKILLS_DIR/$swarm"; then
+      echo "Back up and move $swarm out of discovery with agn-manager first" >&2; exit 1
+    fi
+    swarm=
+  elif ! test -f "$AGENTNAVE_SOURCE/skills/$swarm/SKILL.md"; then
+    swarm=  # Older releases do not include the shortcut.
   fi
-  for skill in "$AGENTNAVE_MAIN_SKILL" $fleet agentnave-handoff; do
+  for skill in "$AGENTNAVE_MAIN_SKILL" $swarm agn-handoff; do
     test -f "$AGENTNAVE_SOURCE/skills/$skill/SKILL.md"
-    test "$skill" = agentnave-fleet || test -d "$AGENTNAVE_SOURCE/skills/$skill/references"
+    test "$skill" = agn-swarm || test -d "$AGENTNAVE_SOURCE/skills/$skill/references"
     if test -e "$AGENTNAVE_SKILLS_DIR/$skill" ||
        test -L "$AGENTNAVE_SKILLS_DIR/$skill"; then
       if test -d "$AGENTNAVE_SKILLS_DIR/$skill" &&
@@ -579,7 +584,7 @@ manager owns the Skill, register the source and scope there instead of creating 
 
 Use a local checkout containing this Skill as `AGENTNAVE_SOURCE`, then run the copy block above,
 or register that directory with the existing deployment manager. A managed symlink may point at
-`skills/agentnave-manager/` in the development checkout, but must not point at a temporary directory.
+`skills/agn-manager/` in the development checkout, but must not point at a temporary directory.
 The target must remain present when switching branches. Record this as a development Skill,
 not as part of a release. Keep the installed runtime's stable launcher registration.
 
@@ -595,9 +600,9 @@ After registration or upgrade:
 2. Restart the server/session and confirm `start_agent`, `wait`, `answer_prompt`, `cancel`, `list`,
    `list_members`, `clear_provider_cooldown`, `run_round`, `decide_answers`, `handoff` and
    `read_conversation` are visible (11 total).
-   Confirm the host discovers the selected `agentnave-manager` or `agentnave-meeting` and
-   `agentnave-handoff` in the intended scope and can read the selected Skill's nine CLI reference
-   files. With `agentnave-manager`, also verify `agentnave-fleet` when bundled.
+   Confirm the host discovers the selected `agn-manager` or `agn-meeting` and
+   `agn-handoff` in the intended scope and can read the selected Skill's nine CLI reference
+   files. With `agn-manager`, also verify `agn-swarm` when bundled.
    Check for older or mutually exclusive user/project copies that could shadow it. For hosts without Skill support, record the installation as MCP-only.
 3. Call `list_members(provider=...)` only for the selected CLI to confirm its permitted status and supported
    options. This read does not launch a CLI.
@@ -607,7 +612,7 @@ After registration or upgrade:
    status: a provider can finish its conversation successfully after a tool was denied.
 
 For Antigravity project work, use the absolute project directory as `cwd` and follow the
-[directory handoff guidance](../skills/agentnave-manager/references/antigravity.md): require the
+[directory handoff guidance](../skills/agn-manager/references/antigravity.md): require the
 terminal's explicit `Cwd`, verify it with `pwd`, and stop project operations on a mismatch.
 ACP selects the workspace via `cwd`; the legacy `provider_options.project` option is retired.
 For CodeBuddy, `--print` cannot display permission prompts and its own `auto` mode still denies
@@ -697,9 +702,9 @@ uv tool install --force --python 3.12 \
 
 Then update the Skill from that same tag through its installer or deployment manager. For a manual
 copy, stage the new Skill outside the discovered directory, preserve user-authored additions, and
-replace the selected main Skill (`agentnave-manager` or `agentnave-meeting`) and `agentnave-handoff`, including their `references/` directories.
-The handoff Skill was called `agentnave-handover` before the `handover` tool became `handoff`: back up that directory and move it out of discovery, then reconnect MCP. The App does the first part itself.
-Update `agentnave-fleet` alongside `agentnave-manager` when bundled. Back up and move the shortcut out of discovery when switching to meetings only or rolling back to a release without it.
+replace the selected main Skill (`agn-manager` or `agn-meeting`) and `agn-handoff`, including their `references/` directories.
+Releases up to v1.22.1 named these Skills `agentnave-*` (`agn-swarm` was `agentnave-fleet`, `agn-handoff` was `agentnave-handover`): back up those directories and move them out of discovery, then reconnect MCP. The App does the first part itself.
+Update `agn-swarm` alongside `agn-manager` when bundled. Back up and move the shortcut out of discovery when switching to meetings only or rolling back to a release without it.
 Replace each tree in full to avoid leaving stale references behind. A managed symlink is updated through its source
 registration, without deleting the source directory, then repeat step 5. Agents read the updated
 Skill from disk on use, so a Skill update needs no restart. The launcher relays switch to a
@@ -712,15 +717,15 @@ transaction or automatic host configuration update.
 
 ### Upgrading to v1.22.1
 
-v1.22.1 changes the seat files, removes the Scorer settings page and adds the `agentnave-score`
+v1.22.1 changes the seat files, removes the Scorer settings page and adds the `agn-score`
 Skill. From v1.21.0, update in the App or replace it, then reconnect each host's MCP. Until a host
 reconnects, its older AgentNave service can reject the saved `seats.json` or `t3-seats.json`
 (custom seats no longer store `access`, and a non-default `weight` is new), so `recommend_seat` is
-unavailable there. Batch scoring now follows the decision model; the App installs `agentnave-score`
+unavailable there. Batch scoring now follows the decision model; the App installs `agn-score`
 into connected hosts while that model is ready and never overwrites a copy you wrote yourself.
-`agentnave-manager` and `agentnave-review` changed and `agentnave-score` is new; a manual
+`agn-manager` and `agn-review` changed and `agn-score` is new; a manual
 installation reinstalls the runtime from `@v1.22.1`, replaces both existing Skill folders and copies
-`skills/agentnave-score` if you want batch scoring. `agentnave.db` stays at schema v6, `mail.db` at
+`skills/agn-score` if you want batch scoring. `agentnave.db` stays at schema v6, `mail.db` at
 v1, `bots.json` at v3 and `usage.db` at v3. Before rolling back to v1.21.0, set every non-default
 seat `weight` back to 1, turn "actively use specialists" back on and save, and turn off the project
 lessons switch or delete its `repo_lessons` key. See the [v1.22.1 release notes](releases/v1.22.1.md)
@@ -734,7 +739,7 @@ replace it and reconnect each host's MCP. After the first start the AgentNave se
 so configure seat models again; the T3 Code seat table is kept, with its legacy specialist groups
 converted to custom seats. `agentnave.db` stays at schema v6, `mail.db` at v1 and `bots.json` at
 v3. The dream state file `dreams/general-state.json` moves from v1 to v2 on the first new dream,
-and older builds cannot read it afterwards. `agentnave-manager` and `agentnave-review` changed; a
+and older builds cannot read it afterwards. `agn-manager` and `agn-review` changed; a
 manual installation reinstalls the runtime from `@v1.21.0` and replaces both Skill folders. From
 v1.19.1 or older, follow the v1.20.1 section below first, then update or install directly to
 `@v1.21.0`. See the [v1.21.0 release notes](releases/v1.21.0.md) for the full steps.
@@ -769,8 +774,8 @@ may interrupt tasks and lose unsaved output; later versions show only the interr
 saved history, and never write back, restore or re-dispatch those calls.
 
 After wrapping up, update in the App or replace it and reconnect every host. A manual
-installation reinstalls the runtime from `@v1.20.1`, replaces the full `agentnave-manager` and
-`agentnave-review` Skill directories and reconnects MCP. `agentnave.db` stays at schema v6 and
+installation reinstalls the runtime from `@v1.20.1`, replaces the full `agn-manager` and
+`agn-review` Skill directories and reconnects MCP. `agentnave.db` stays at schema v6 and
 `mail.db` at v1.
 
 Saving a specialist or relocating the specialist root in the tray upgrades `bots.json` to v3 once
@@ -802,7 +807,7 @@ then reconnects MCP. Upgrading from a version before v1.19.0 still requires the
 
 ### Upgrading to v1.19.0
 
-Update or replace the App and reconnect hosts as prompted. This release keeps `agentnave.db` at schema v6 and `mail.db` at v1; the tray adds a `quota_periods` table to `usage.db` automatically on open. For rollback compatibility, note that Bot room conversations (`host="bot-room"`) and Bot proposal cards (`kind="bot_offer"`) fail validation and appear unavailable in v1.18.0, and creating clean accounts, renaming default accounts (`kind`/`shares`/`default_labels`), or selecting the new Perplexity decision provider causes v1.18.0 to reject `accounts.json` or `decision-seats.json` unless pre-upgrade configs are restored. On first launch without existing AgentNave memory settings, a valid Keepygaga memory root is adopted automatically; regardless of Keepygaga, startup syncs memory rules to connected hosts with memory enabled (and syncs directory permissions for Claude and Codex). Eligible legacy Bot directories in `bots.json` are moved into `~/.agentnave-bots/<id>` with custom `dir` cleared when the destination is free; if occupied, the old folder and `dir` are kept and retried on a later start. For a manual installation, reinstall the runtime and Skills from `@v1.19.0` (replacing the full Skill directories to pick up updated `agentnave-manager`, `agentnave-meeting`, `agentnave-handover` and `agentnave-review` instructions) and reconnect MCP. Single-task, resume, and batch dispatch are now unified under `start_agent(tasks=[...])` (move single-task fields such as `prompt`, `seat`, `provider`, and `session_id` into `tasks[0]`); old top-level single-task arguments and the separate `start_agents` tool have been removed. On CLIs without native live steer, `send_to_agent(mode="steer", fallback="queue")` now cancels the active turn and attempts resume when eligible (rather than always queuing); use `mode="queue"` if you rely on queuing. The built-in `ollama` decision source has been removed (custom loopback endpoints remain supported); switch to a cloud provider or a compatible custom endpoint in Settings if you used `ollama` before.
+Update or replace the App and reconnect hosts as prompted. This release keeps `agentnave.db` at schema v6 and `mail.db` at v1; the tray adds a `quota_periods` table to `usage.db` automatically on open. For rollback compatibility, note that Bot room conversations (`host="bot-room"`) and Bot proposal cards (`kind="bot_offer"`) fail validation and appear unavailable in v1.18.0, and creating clean accounts, renaming default accounts (`kind`/`shares`/`default_labels`), or selecting the new Perplexity decision provider causes v1.18.0 to reject `accounts.json` or `decision-seats.json` unless pre-upgrade configs are restored. On first launch without existing AgentNave memory settings, a valid Keepygaga memory root is adopted automatically; regardless of Keepygaga, startup syncs memory rules to connected hosts with memory enabled (and syncs directory permissions for Claude and Codex). Eligible legacy Bot directories in `bots.json` are moved into `~/.agentnave-bots/<id>` with custom `dir` cleared when the destination is free; if occupied, the old folder and `dir` are kept and retried on a later start. For a manual installation, reinstall the runtime and Skills from `@v1.19.0` (replacing the full Skill directories to pick up updated `agn-manager`, `agn-meeting`, `agentnave-handover` and `agn-review` instructions) and reconnect MCP. Single-task, resume, and batch dispatch are now unified under `start_agent(tasks=[...])` (move single-task fields such as `prompt`, `seat`, `provider`, and `session_id` into `tasks[0]`); old top-level single-task arguments and the separate `start_agents` tool have been removed. On CLIs without native live steer, `send_to_agent(mode="steer", fallback="queue")` now cancels the active turn and attempts resume when eligible (rather than always queuing); use `mode="queue"` if you rely on queuing. The built-in `ollama` decision source has been removed (custom loopback endpoints remain supported); switch to a cloud provider or a compatible custom endpoint in Settings if you used `ollama` before.
 
 Upgrading from v1.17 or earlier still requires the applicable earlier upgrade instructions, including the `agentnave.db` v4-to-v6 migration in [v1.18.0](releases/v1.18.0.md), plus [v1.17.0](releases/v1.17.0.md), [v1.16.0](releases/v1.16.0.md), [v1.14.0](releases/v1.14.0.md) and [v1.13.0](releases/v1.13.0.md).
 
@@ -841,7 +846,7 @@ cannot uninstall AgentNave.
 
    For other hosts, use their documented removal interface. Project-level entries must be
    removed separately in the corresponding project.
-2. Remove `agentnave-manager` with `agentnave-fleet` (if present) or `agentnave-meeting`, `agentnave-handoff` and other installed
+2. Remove `agn-manager` with `agn-swarm` (if present) or `agn-meeting`, `agn-handoff` and other installed
    companion Skills through their deployment manager. When removing directories or symlinks
    manually, preserve user-authored additions. Remove only the marked `AGENTNAVE` rules blocks
    and agy's `agentnave-interactive` key in `~/.gemini/config/hooks.json`; keep unrelated entries.

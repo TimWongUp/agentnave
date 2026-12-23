@@ -217,7 +217,7 @@ class GeminiFiles:
         _body, headers = self._send(
             "POST",
             f"{self._base}/upload/v1beta/files",
-            json.dumps({"file": {"display_name": "agentnave-score"}}).encode(),
+            json.dumps({"file": {"display_name": "agn-score"}}).encode(),
             {
                 "X-Goog-Upload-Protocol": "resumable",
                 "X-Goog-Upload-Command": "start",

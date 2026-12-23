@@ -316,9 +316,7 @@ def test_provider_registries_stay_in_sync_across_python_rust_and_skills() -> Non
         f"LAUNCH_HOST_CLIS mismatch: Rust={rs_launch} vs Python={py_launch}"
     )
 
-    manager_refs = {
-        p.stem for p in (ROOT / "skills" / "agentnave-manager" / "references").glob("*.md")
-    }
+    manager_refs = {p.stem for p in (ROOT / "skills" / "agn-manager" / "references").glob("*.md")}
     missing_refs = sorted(expected - manager_refs)
     assert not missing_refs, f"Missing provider skill references: {missing_refs}"
 
@@ -715,13 +713,13 @@ def test_start_agent_top_level_params_documented_in_dispatch_reference() -> None
     props = sorted(props_map)
     assert props, "Expected non-empty start_agent top-level schema properties"
 
-    dispatch_doc = (ROOT / "skills" / "agentnave-manager" / "references" / "dispatch.md").read_text(
+    dispatch_doc = (ROOT / "skills" / "agn-manager" / "references" / "dispatch.md").read_text(
         encoding="utf-8"
     )
     missing = [name for name in props if f"`{name}`" not in dispatch_doc]
     assert not missing, (
         "Published start_agent top-level parameter(s) missing from "
-        f"skills/agentnave-manager/references/dispatch.md: {missing}"
+        f"skills/agn-manager/references/dispatch.md: {missing}"
     )
 
 
@@ -832,8 +830,8 @@ def test_skills_relative_markdown_links_resolve() -> None:
 
 
 def test_agentnave_manager_routing_skill_pointers() -> None:
-    """agentnave-manager/SKILL.md routes to its references and gated Skills."""
-    manager_path = ROOT / "skills" / "agentnave-manager" / "SKILL.md"
+    """agn-manager/SKILL.md routes to its references and gated Skills."""
+    manager_path = ROOT / "skills" / "agn-manager" / "SKILL.md"
     text = manager_path.read_text(encoding="utf-8")
     for ref in (
         "references/dispatch.md",
@@ -848,40 +846,36 @@ def test_agentnave_manager_routing_skill_pointers() -> None:
         "references/collab.md",
         "references/bots.md",
     ):
-        assert ref in text, f"agentnave-manager/SKILL.md missing route to {ref}"
+        assert ref in text, f"agn-manager/SKILL.md missing route to {ref}"
         assert (manager_path.parent / ref).is_file(), f"missing reference file {ref}"
-    for gated in ("agentnave-review", "agentnave-handoff", "agentnave-score"):
-        assert gated in text, f"agentnave-manager/SKILL.md missing pointer to {gated}"
-    assert "review=true" in text, (
-        "agentnave-manager must clarify meeting review=true != code review"
-    )
+    for gated in ("agn-review", "agn-handoff", "agn-score"):
+        assert gated in text, f"agn-manager/SKILL.md missing pointer to {gated}"
+    assert "review=true" in text, "agn-manager must clarify meeting review=true != code review"
 
 
-def test_fleet_shortcut_is_user_invoked_and_routes_to_manager() -> None:
-    text = (ROOT / "skills/agentnave-fleet/SKILL.md").read_text(encoding="utf-8")
+def test_swarm_shortcut_is_user_invoked_and_routes_to_manager() -> None:
+    text = (ROOT / "skills/agn-swarm/SKILL.md").read_text(encoding="utf-8")
     _, metadata, body = text.split("---", 2)
     assert "disable-model-invocation: true" in metadata.splitlines()
     assert "只在用户点选或点名时使用" in metadata
-    assert "agentnave-manager" in body and "只对当前任务有效，不改设置" in body
+    assert "agn-manager" in body and "只对当前任务有效，不改设置" in body
 
 
 def test_agentnave_meeting_skill_excludes_swarm_bots_and_private_title() -> None:
     """Meetings-only Skill must not leak sub_boss, start_bot, or private-chat title rules."""
-    text = (ROOT / "skills" / "agentnave-meeting" / "SKILL.md").read_text(encoding="utf-8")
+    text = (ROOT / "skills" / "agn-meeting" / "SKILL.md").read_text(encoding="utf-8")
     for forbidden in ("sub_boss", "start_bot", "私聊可省略", "私聊省略"):
-        assert forbidden not in text, (
-            f"agentnave-meeting/SKILL.md leaked forbidden term {forbidden!r}"
-        )
-    assert "review=true" in text and "agentnave-review" in text
+        assert forbidden not in text, f"agn-meeting/SKILL.md leaked forbidden term {forbidden!r}"
+    assert "review=true" in text and "agn-review" in text
 
 
 def test_score_tool_description_points_to_score_skill() -> None:
-    """Published `score` MCP tool description points callers to the independent agentnave-score Skill."""
+    """Published `score` MCP tool description points callers to the independent agn-score Skill."""
     from agentnave.mcp_server import mcp
 
     tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
     desc = tools["score"].description or ""
-    assert "agentnave-score" in desc, f"score tool description missing Skill pointer: {desc!r}"
+    assert "agn-score" in desc, f"score tool description missing Skill pointer: {desc!r}"
 
 
 def test_bundled_and_host_skill_lists_stay_in_sync() -> None:
@@ -928,9 +922,9 @@ def test_bundled_and_host_skill_lists_stay_in_sync() -> None:
     assert host_match is not None, "host skill tuple list not found in apps/tray/build.rs"
     host_pairs = re.findall(r'\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)', host_match.group(1))
     host_skills = {name for _, name in host_pairs}
-    # Service-internal (`agentnave-dream`) and headless-only (`agentnave-setup`) Skills ship in
+    # Service-internal (`agn-dream`) and headless-only (`agn-setup`) Skills ship in
     # the runtime wheel but are never installed into desktop hosts by the tray App.
-    non_host_skills = {"agentnave-dream", "agentnave-setup"}
+    non_host_skills = {"agn-dream", "agn-setup"}
     assert host_skills == disk_skills - non_host_skills, (
         f"apps/tray/build.rs host skills {sorted(host_skills)} != "
         f"expected {sorted(disk_skills - non_host_skills)}"

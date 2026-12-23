@@ -209,7 +209,7 @@ impl Hosts {
 fn skill_path(id: &str, root: &Path, home: &Path) -> PathBuf {
     let skills = root.join("skills");
     if !split::is_t3_antigravity_row(id) {
-        return skills.join("agentnave-manager");
+        return skills.join("agn-manager");
     }
     if skills.is_symlink() {
         if let Ok(target) = fs::read_link(&skills) {
@@ -219,13 +219,13 @@ fn skill_path(id: &str, root: &Path, home: &Path) -> PathBuf {
                 root.join(target)
             };
             if resolved.starts_with(home) && safe_path(&resolved, home).is_ok() {
-                return resolved.join("agentnave-manager");
+                return resolved.join("agn-manager");
             }
         }
-        return skills.join("agentnave-manager");
+        return skills.join("agn-manager");
     }
     if skills.exists() {
-        return skills.join("agentnave-manager");
+        return skills.join("agn-manager");
     }
-    home.join(".gemini/config/skills/agentnave-manager")
+    home.join(".gemini/config/skills/agn-manager")
 }

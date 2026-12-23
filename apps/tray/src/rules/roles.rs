@@ -27,10 +27,6 @@ const LEGACY_SHARED_ENTRY_TOOL_SEARCH: &str =
 const LEGACY_SHARED_ENTRY_CODEX_INLINE: &str = "- 派活前必须按当前宿主的规则选位。Codex 按确切工具名查派发入口，不整组列出。入口仍不可用时报告。";
 const LEGACY_SHARED_ENTRY_PRE_ROUTER: &str =
     "- 派活前必须按当前宿主的规则选位。入口仍不可用时报告。";
-/// The shared entry line before the handover Skill became agentnave-handoff.
-const LEGACY_SHARED_ENTRY_HANDOVER: &str = "- 派活前必须按当前宿主的规则选位。入口仍不可用时报告。复杂编排按需加载 `agentnave-manager`，交接用 `agentnave-handover`，批量打分用 `agentnave-score`。";
-/// The same line as Codex read it, with its lookup clause inserted.
-const LEGACY_SHARED_ENTRY_HANDOVER_CODEX: &str = "- 派活前必须按当前宿主的规则选位。Codex 按确切工具名查派发入口，不整组列出。入口仍不可用时报告。复杂编排按需加载 `agentnave-manager`，交接用 `agentnave-handover`，批量打分用 `agentnave-score`。";
 const LEGACY_SHARED_INTRO_PRE_LEAF: &str = "- 仅供直接与用户对话的主会话。子代理和会议席位只做自己的任务，不再派发或开会。冲突时以本文件其他规则为准。";
 const LEGACY_WHO_DOES_IT_PRE_ROUTER: &str = "- 谁来做：看上下文在谁手里，不看任务大小。独立且不卡下一步的优先派出。boss 已读过或一两个文件就能读懂、且卡住下一步或只剩这一块的自己做，刚收敛的讨论也由 boss 定稿。只有子代理读过就续接，要读很多文件就先派调查，其余派出。长时间构建、全量测试、界面实测、批量机械修改这类输出大的工作派出，定向验收除外。并发写入按「并行写入」一条。";
 const LEGACY_BOSS_CORE_PRE_ROUTER: &str = "- 谁来做（主干保守）：核心设计和主干代码 boss 自己写，不看任务大小。只读调查与调研、不碰主干的独立改动、专业员工与生图的活派出；只有子代理读过就续接，要读很多文件就先派调查。长时间构建、全量测试、界面实测、批量机械修改这类输出大的工作派出，定向验收除外。并发写入按「并行写入」一条。";
@@ -406,6 +402,21 @@ fn migrate_current_generation(mut text: String) -> String {
     text
 }
 
+/// A generated line that differs from the current one only in the former Skill names, in its
+/// current wording.
+fn renamed_line(body: &str) -> Option<String> {
+    let mut line = body.to_owned();
+    for (former, name) in crate::hosts::RENAMED_SKILLS {
+        line = line.replace(&format!("`{former}`"), &format!("`{name}`"));
+    }
+    if line == body {
+        return None;
+    }
+    // Codex reads the entry line with its lookup clause inserted.
+    let line = line.replace(super::catalog::section("codex_entry_insert"), "");
+    super::catalog::is_generated_line(&line).then_some(line)
+}
+
 /// The exact sentences of our older generated presets, including copies in Custom, replaced by
 /// their current wording; anything else the user wrote stays as it is.
 pub(super) fn migrate_legacy(text: &str) -> String {
@@ -503,8 +514,6 @@ pub(super) fn migrate_legacy(text: &str) -> String {
         ),
         // Later lines start with this one, so only the whole line counts.
         (LEGACY_SHARED_ENTRY_CODEX_INLINE, shared_entry),
-        (LEGACY_SHARED_ENTRY_HANDOVER, shared_entry),
-        (LEGACY_SHARED_ENTRY_HANDOVER_CODEX, shared_entry),
     ];
     let entry_lines = [shared_entry, t3_entry];
     let mut seen = [false; 2];
@@ -527,6 +536,7 @@ pub(super) fn migrate_legacy(text: &str) -> String {
                 return None;
             }
             let ending = &line[body.len()..];
+            let renamed = renamed_line(body);
             if matches!(
                 body,
                 LEGACY_REVIEW
@@ -537,16 +547,17 @@ pub(super) fn migrate_legacy(text: &str) -> String {
             ) {
                 return Some(format!("{review}{ending}"));
             }
-            let (body, rewritten) =
-                if body == LEGACY_T3_ENTRY_PREV || body == LEGACY_T3_ENTRY_TARGET_ONLY {
-                    (t3_entry, Some(format!("{t3_entry}{ending}")))
-                } else if let Some(&(_, current)) = pre_fleet.iter().find(|(old, _)| *old == body) {
-                    (current, Some(format!("{current}{ending}")))
-                } else if body == LEGACY_SHARED_ENTRY_PRE_ROUTER {
-                    (shared_entry, Some(format!("{shared_entry}{ending}")))
-                } else {
-                    (body, None)
-                };
+            let (body, rewritten) = if let Some(current) = renamed.as_deref() {
+                (current, Some(format!("{current}{ending}")))
+            } else if body == LEGACY_T3_ENTRY_PREV || body == LEGACY_T3_ENTRY_TARGET_ONLY {
+                (t3_entry, Some(format!("{t3_entry}{ending}")))
+            } else if let Some(&(_, current)) = pre_fleet.iter().find(|(old, _)| *old == body) {
+                (current, Some(format!("{current}{ending}")))
+            } else if body == LEGACY_SHARED_ENTRY_PRE_ROUTER {
+                (shared_entry, Some(format!("{shared_entry}{ending}")))
+            } else {
+                (body, None)
+            };
             if let Some(index) = entry_lines.iter().position(|entry| *entry == body)
                 && std::mem::replace(&mut seen[index], true)
             {

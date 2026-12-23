@@ -1,5 +1,5 @@
 ---
-name: agentnave-score
+name: agn-score
 description: 批量打分：用户要求批量筛选、评分、排序或初筛多条文本、图片、截图、音频、视频或 PDF，或按多条标准挑出前 N 项时加载，用 AgentNave 的 `score` 工具交给决策模型逐项判断。
 ---
 

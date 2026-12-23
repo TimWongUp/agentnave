@@ -355,7 +355,7 @@ test("hosts setData keeps pending copyConfirm for a fault-only CLI copy when rel
     cli_copy_stop: true,
     config_path: "/tmp/claude/config.json",
     layers: [{ path: "/tmp/claude/config.json", scope: "user", has_entry: true }],
-    skill: { state: "app", path: "/tmp/claude/skills/agentnave-manager", version: "1.0.0" },
+    skill: { state: "app", path: "/tmp/claude/skills/agn-manager", version: "1.0.0" },
     root: { path: "/tmp/claude", source: "default" },
   }];
   const els = new Map();

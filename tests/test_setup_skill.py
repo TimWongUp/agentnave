@@ -1,4 +1,4 @@
-"""The commands agentnave-setup tells a headless bot to run, run as written."""
+"""The commands agn-setup tells a headless bot to run, run as written."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL = (ROOT / "skills/agentnave-setup/SKILL.md").read_text(encoding="utf-8")
+SKILL = (ROOT / "skills/agn-setup/SKILL.md").read_text(encoding="utf-8")
 GUIDE = (ROOT / "docs/linux-headless.md").read_text(encoding="utf-8")
 
 
@@ -67,8 +67,8 @@ def test_skill_install_never_loses_an_installed_skill(
 ) -> None:
     source, home, dest = tmp_path / "src", tmp_path / "home", tmp_path / "home/skills"
     home.mkdir()
-    shipped = ["agentnave-manager", "agentnave-fleet", "agentnave-meeting", "agentnave-review"]
-    for name in [*shipped, *(["agentnave-setup"] if ships_setup else [])]:
+    shipped = ["agn-manager", "agn-swarm", "agn-meeting", "agn-review"]
+    for name in [*shipped, *(["agn-setup"] if ships_setup else [])]:
         (source / name).mkdir(parents=True)
         (source / name / "SKILL.md").write_text("new")
     body = _block(text, "/agentnave/bin/python\" -c 'import agentnave, pathlib")
@@ -79,21 +79,27 @@ def test_skill_install_never_loses_an_installed_skill(
         env = {**os.environ, "HOME": str(home)}
         subprocess.run(["bash", "-c", script], env=env, check=False, capture_output=True)
 
-    install("agentnave-manager")
-    assert (dest / "agentnave-manager/SKILL.md").read_text() == "new"
-    assert (dest / "agentnave-fleet/SKILL.md").read_text() == "new"
-    (dest / "agentnave-setup").mkdir(exist_ok=True)
-    (dest / "agentnave-setup/SKILL.md").write_text("mine")
+    for name in ("manager", "fleet", "review"):
+        (dest / f"agentnave-{name}").mkdir(parents=True)
+        (dest / f"agentnave-{name}/SKILL.md").write_text("former")
+    install("agn-manager")
+    # Former names go to the backup once replaced; review was not chosen, so its copy stays.
+    assert [path.name for path in dest.glob("agentnave-*")] == ["agentnave-review"]
+    assert len(list(home.glob("agentnave-skill-backup-*/agentnave-*/SKILL.md"))) == 2
+    assert (dest / "agn-manager/SKILL.md").read_text() == "new"
+    assert (dest / "agn-swarm/SKILL.md").read_text() == "new"
+    (dest / "agn-setup").mkdir(exist_ok=True)
+    (dest / "agn-setup/SKILL.md").write_text("mine")
     for _ in range(3):  # at once: backups must not share a name
-        install("agentnave-manager")
-    assert (dest / "agentnave-setup/SKILL.md").read_text() == ("new" if ships_setup else "mine")
+        install("agn-manager")
+    assert (dest / "agn-setup/SKILL.md").read_text() == ("new" if ships_setup else "mine")
     assert not list(dest.glob("*/agentnave-*"))
-    backups = list(home.glob("agentnave-skill-backup-*/agentnave-setup/SKILL.md"))
+    backups = list(home.glob("agentnave-skill-backup-*/agn-setup/SKILL.md"))
     assert ("mine" in [path.read_text() for path in backups]) == ships_setup
 
-    install("agentnave-meeting")
-    assert not (dest / "agentnave-fleet").exists()
-    assert (dest / "agentnave-meeting").is_dir() and not (dest / "agentnave-manager").exists()
+    install("agn-meeting")
+    assert not (dest / "agn-swarm").exists()
+    assert (dest / "agn-meeting").is_dir() and not (dest / "agn-manager").exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the guide is for Linux shells")

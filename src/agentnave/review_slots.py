@@ -313,7 +313,7 @@ def legacy_alias_warning(legacy_role: ReviewRole, slot: ReviewSlot) -> str:
     """Warning message telling the caller to migrate from a legacy review role to a Review 2.0 slot."""
     return (
         f"Deprecated review role {legacy_role!r} mapped to {slot!r}; "
-        f"update your agentnave-review Skill and pass seat={slot!r} directly."
+        f"update your agn-review Skill and pass seat={slot!r} directly."
     )
 
 
@@ -325,6 +325,6 @@ def not_configured_message(slot: ReviewSlot, *, t3: bool = False) -> str:
     hint = (
         "allow Skill-based model selection or configure it in the App"
         if t3
-        else "configure it in the App or pass provider and model explicitly per agentnave-review"
+        else "configure it in the App or pass provider and model explicitly per agn-review"
     )
     return f"not_configured: {slot} seat is not configured{fallback_note} in {files}; {hint}."

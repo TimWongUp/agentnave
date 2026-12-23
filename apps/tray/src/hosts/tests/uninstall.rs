@@ -17,7 +17,7 @@ fn uninstall_removes_undetected_hosts_and_does_not_repair_them_again() {
         r#"{"agentnave-interactive":{},"keep":true}"#,
     );
     // A Skill the user wrote at an App Skill path must survive: uninstall deletes the backups.
-    let own = host(&hosts, "codex").optional("agentnave-review").unwrap();
+    let own = host(&hosts, "codex").optional("agn-review").unwrap();
     save(&own.join("SKILL.md"), "mine");
     let failures = hosts.uninstall();
     assert!(failures.is_empty(), "{failures:?}");
@@ -58,7 +58,7 @@ fn retired_devin_integration_is_removed_once_and_only_what_agentnave_wrote() {
         "保留\n<!-- AGENTNAVE:START -->\n旧规则\n<!-- AGENTNAVE:END -->\n",
     );
     // A Skill the user wrote or edited stays.
-    let own = devin.optional("agentnave-review").unwrap();
+    let own = devin.optional("agn-review").unwrap();
     save(&own.join("SKILL.md"), "mine");
 
     // An unconfirmed root may hide the real folder: nothing happens and nothing is recorded.

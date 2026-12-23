@@ -15,6 +15,6 @@
 - macOS 本地装包验收（仅限改动托盘、设置页、宿主接管或安装更新逻辑时执行，纯服务内部逻辑改动不必重装本机运行态托盘；不需要预览，不再用 `scripts/preview_tray.sh`）：本机只有试跑版与正式版两种安装，未合入的改动直接 `scripts/install_local.sh install --ref <ref> --dogfood`，已合入的直接 `install --ref <ref>`；无论当前装的是哪种都直接 install，不必先 `rollback`（从试跑版再装时沿用首次试跑前的正式版恢复点）；试跑未合入改动须在包含新版安装脚本的工作树里执行。装前用同一命令加 `--dry-run` 确认无在途任务，试跑还须确认 SQLite schema 未变。在真实托盘与设置页上把受影响操作走到结果，保存项重启核对；只在主动退回试跑前的正式版或必要故障恢复时 `rollback`。交付正式版前同样须亲自实机检查运行中的托盘与设置页；合并/放弃 PR 后清 worktree。
 - Windows 本地装包（Tim-MiniPc，只装已合入的正式版，无试跑与回滚）：`uv run --no-project --python 3.12 python scripts/install_windows.py install --ref <ref>`，装前同一命令加 `--dry-run` 确认无在途任务；它以提交号作构建号单独装一个服务槽位再切换，CI 安装包版本号相同、不会替换已装服务，不用于本机同步。
 - 新增 Provider 须同时接员工与主管，且取得当次授权后至少完成一次真实调用验收（平时测试一律用 fake executable，任何真实 CLI 调用须先获配额授权）。
-- 改动通过任务分支和 PR 交付，不直提 `main`。工作区隔离遵循全局流程。合并前按 `agentnave-review` 和 `REVIEW.md` 完成独立评审。
+- 改动通过任务分支和 PR 交付，不直提 `main`。工作区隔离遵循全局流程。合并前按 `agn-review` 和 `REVIEW.md` 完成独立评审。
 - 发版须先读 `docs/agents/release-process.md`，只经 `.github/workflows/python.yml` 自动发布，不手动建/移 tag。
 - 仅在边界或合同变化时同步文档（`README.md` 与 `README.en.md` 成对改）；不写临时路线、分支、commit 或实时状态进长期文档。GitHub Issue 仓库为 `TimWongUp/agentnave`。

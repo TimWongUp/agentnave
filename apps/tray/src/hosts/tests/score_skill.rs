@@ -12,7 +12,7 @@ fn write_data(hosts: &Hosts, name: &str, document: &Value) {
 fn score_skill_follows_whether_the_decision_model_is_ready() {
     let (_temp, mut hosts) = fixture();
     let h = host(&hosts, "pi");
-    let score = h.optional("agentnave-score").unwrap();
+    let score = h.optional("agn-score").unwrap();
     executable_file(&hosts.context.search[0].join("pi"), "#!/bin/sh\nexit 99\n");
     // No decision-model.json means Gemini, which has no key yet: nothing to install.
     hosts.action("connect", &json!({"id":"pi"})).unwrap();
@@ -81,10 +81,7 @@ fn score_skill_follows_whether_the_decision_model_is_ready() {
         &json!({"version": 1, "decision_provider": "openai", "decision_model": "gpt-6-luna"}),
     );
     hosts.ensure_skill(&h, true).unwrap();
-    save(
-        &score.join("SKILL.md"),
-        "---\nname: agentnave-score\n---\nmine\n",
-    );
+    save(&score.join("SKILL.md"), "---\nname: agn-score\n---\nmine\n");
     hosts.ensure_skill(&h, true).unwrap();
     assert_eq!(score_state(&hosts, &score), "external");
     // Becoming ready does not overwrite or back up the user's own copy.
@@ -93,14 +90,14 @@ fn score_skill_follows_whether_the_decision_model_is_ready() {
     assert_eq!(score_state(&hosts, &score), "external");
     assert_eq!(
         fs::read_to_string(score.join("SKILL.md")).unwrap(),
-        "---\nname: agentnave-score\n---\nmine\n"
+        "---\nname: agn-score\n---\nmine\n"
     );
-    // Disconnecting also keeps the user's own agentnave-score copy in place.
+    // Disconnecting also keeps the user's own agn-score copy in place.
     let mut hosts = hosts;
     hosts.action("remove", &json!({"id":"pi"})).unwrap();
     assert_eq!(
         fs::read_to_string(score.join("SKILL.md")).unwrap(),
-        "---\nname: agentnave-score\n---\nmine\n"
+        "---\nname: agn-score\n---\nmine\n"
     );
 
     // Reconnecting with no user copy installs the App copy and disconnecting removes it.

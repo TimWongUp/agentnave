@@ -208,7 +208,7 @@ def quota_group(provider: str, model: str) -> str | None:
 QUOTA_RESUME_HINT = (
     "If this CLI has another model in a quota group that is not cooling down, cancel and resume "
     "the same session_id with provider_options.model set to it "
-    "(see agentnave-manager references/models.md); otherwise hand the work over to another CLI."
+    "(see agn-manager references/models.md); otherwise hand the work over to another CLI."
 )
 
 _MAX_SAME_CLI_ALTERNATIVES = 6
@@ -325,7 +325,7 @@ def reason(
         next_step = (
             "To keep this thread's context, resume the same session_id with provider_options.model "
             "set to another model of this CLI that is not cooling down (models in the same quota "
-            f"group cool down together; see agentnave-manager references/models.md).{alt_note} "
+            f"group cool down together; see agn-manager references/models.md).{alt_note} "
             "If none is available, hand the work over to another CLI. "
         )
     else:

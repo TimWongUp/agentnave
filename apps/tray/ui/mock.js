@@ -1423,8 +1423,8 @@ All checks passed!
       layers: [{ path: `${root}/config.json`, scope: "user", has_entry: connected || orphan }], tested: freshHosts ? id !== "pi" : id !== "pi",
       first_seen: "2026-10-17T00:00:00Z", reload_hint: reload, attention: null, last_action: null, boss, default_host_cli: boss === "antigravity" ? "launch" : "subagent",
       reopen: REOPEN[boss] || { cli: reload }, copy_actions: { claude: ["daemon"], codex: ["daemon"], hermes: ["gateway"] }[boss] || [], cli_copy_stop: true, trust: id === "workbuddy" ? "WorkBuddy 会把改动后的条目停用，请到“自定义连接器 › MCP 服务管理”点“信任”" : "",
-      skill: { state: connected ? "app" : "missing", path: `${root}/skills/agentnave-manager`, version: connected ? mockVersion : null },
-      skills: { "agentnave-review": { state: "missing", path: `${root}/skills/agentnave-review`, version: null, enabled: false } } };
+      skill: { state: connected ? "app" : "missing", path: `${root}/skills/agn-manager`, version: connected ? mockVersion : null },
+      skills: { "agn-review": { state: "missing", path: `${root}/skills/agn-review`, version: null, enabled: false } } };
   });
   if ((hostScene === "typical" || mixedScene) && !reloadScene) {
     const warning = hostRows.find((host) => host.id === "workbuddy");
@@ -1780,7 +1780,7 @@ All checks passed!
     if (path.startsWith("/app/voice/models/")) return [{ id: mockVoice.model, name: mockVoice.model }];
     if (path.startsWith("/app/voice/voices/")) return [{ id: "voice-1", name: "默认音色" }];
     if (path === "/app/hosts") return structuredClone(hostView());
-    if (path === "/app/skills") return { skills: [{ name: "agentnave-review", title: "AgentNave 评审", description: "代码评审流程：创建或更新 PR、用户要求评审代码或合并到主分支前使用。", content: "---\nname: agentnave-review\n---\n\n# AgentNave 评审\n\n（预览）完整写法在 App 中读取内嵌的 SKILL.md。" }] };
+    if (path === "/app/skills") return { skills: [{ name: "agn-review", title: "AgentNave 评审", description: "代码评审流程：创建或更新 PR、用户要求评审代码或合并到主分支前使用。", content: "---\nname: agn-review\n---\n\n# AgentNave 评审\n\n（预览）完整写法在 App 中读取内嵌的 SKILL.md。" }] };
     if (path === "/app/status" && installedState) return { ...status(), service: installedState };
     return mockFetch(path);
   }

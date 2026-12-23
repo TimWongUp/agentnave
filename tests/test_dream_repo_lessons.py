@@ -1218,7 +1218,7 @@ def test_repo_lessons_defaults_off(tmp_path: Path, data: Path, memory: Path) -> 
         sources=[_source(s1, cwd=repo)],
         window_start=WINDOW,
         # The packaged dream Skill goes into every real prompt, so it must not name the kind.
-        skill=(Path(__file__).parents[1] / "skills/agentnave-dream/SKILL.md").read_text("utf-8"),
+        skill=(Path(__file__).parents[1] / "skills/agn-dream/SKILL.md").read_text("utf-8"),
         now=WHEN,
     )
     assert plan.repo_lessons is False

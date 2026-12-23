@@ -133,7 +133,14 @@ impl Hosts {
         if !install_missing && self.shares_managed_skills(host) {
             return Ok(false);
         }
-        let meeting_path = host.optional("agentnave-meeting").unwrap();
+        // First, so an App copy under a former name counts as the installed one below.
+        let mut changed = false;
+        for (former, name) in skill::RENAMED {
+            if let (Some(former), Some(path)) = (host.optional(former), host.optional(name)) {
+                changed |= skill::adopt(&former, &path, &self.context.home)?;
+            }
+        }
+        let meeting_path = host.optional("agn-meeting").unwrap();
         let manager_app = skill::state(path, &self.context.home, skill::MANAGER)["state"] == "app";
         let meeting_app =
             skill::state(&meeting_path, &self.context.home, skill::MEETING)["state"] == "app";
@@ -148,11 +155,9 @@ impl Hosts {
             (path, skill::MANAGER, &meeting_path, skill::MEETING)
         };
         let active = install_missing || connected;
-        let mut changed = if decided.is_some() || connected {
-            self.ensure_one(host, wanted_path, wanted, active)?
-        } else {
-            false
-        };
+        if decided.is_some() || connected {
+            changed |= self.ensure_one(host, wanted_path, wanted, active)?;
+        }
         if active
             && decided.is_some()
             && !matches!(
@@ -169,17 +174,17 @@ impl Hosts {
             )?;
             changed = true;
         }
-        let (name, embedded) = skill::FLEET;
-        let fleet = host.optional(name).unwrap();
+        let (name, embedded) = skill::SWARM;
+        let swarm = host.optional(name).unwrap();
         if !meeting && (decided.is_some() || manager_app) {
-            changed |= self.ensure_one(host, &fleet, embedded, active && decided.is_some())?;
+            changed |= self.ensure_one(host, &swarm, embedded, active && decided.is_some())?;
         } else if meeting
             && active
             && decided.is_some()
-            && skill::state(&fleet, &self.context.home, embedded)["state"] == "app"
+            && skill::state(&swarm, &self.context.home, embedded)["state"] == "app"
         {
             skill::remove_with(
-                &fleet,
+                &swarm,
                 &self.context.app,
                 host.id,
                 &self.context.home,
@@ -193,17 +198,9 @@ impl Hosts {
                 changed |= self.ensure_one(host, &path, embedded, install_missing || connected)?;
             }
         }
-        for name in skill::RETIRED {
-            let (app, home) = (&self.context.app, &self.context.home);
-            if let Some(path) = host.optional(name)
-                && (install_missing || connected)
-                && !matches!(
-                    skill::state(&path, home, &[])["state"].as_str(),
-                    Some("missing" | "blocked")
-                )
-            {
-                skill::remove(&path, app, host.id, home, &[])?;
-                changed = true;
+        if active {
+            for (former, name) in skill::RENAMED {
+                changed |= self.remove_former(host, former, name)?;
             }
         }
         if let Some(path) = host.optional(skill::SCORE.0) {
@@ -212,13 +209,32 @@ impl Hosts {
         for (name, embedded) in skill::OPTIONAL {
             if let Some(path) = host.optional(name) {
                 let wanted = install_missing && self.skill_wanted(host.id, name);
-                let defer_update = *name == "agentnave-review" && self.service_behind();
+                let defer_update = *name == "agn-review" && self.service_behind();
                 changed |= self.ensure_one_with(host, &path, embedded, wanted, defer_update)?;
             }
         }
         Ok(changed)
     }
-    /// agentnave-score follows the decision model: installed while it is ready, the App's own copy
+    /// Clears what is left under a former name. A copy the App did not write goes to the backups
+    /// only where the current name replaces such a copy too: never for agn-score, and for an
+    /// optional Skill only while it is switched on.
+    fn remove_former(&self, host: &Host, former: &str, name: &str) -> Result<bool, String> {
+        let Some(path) = host.optional(former) else {
+            return Ok(false);
+        };
+        let (app, home) = (&self.context.app, &self.context.home);
+        let keep_foreign = name == skill::SCORE.0
+            || (skill::OPTIONAL.iter().any(|(known, _)| *known == name)
+                && !self.skill_wanted(host.id, name));
+        match skill::state(&path, home, &[])["state"].as_str() {
+            Some("missing" | "blocked") => return Ok(false),
+            Some("external") if keep_foreign => return Ok(false),
+            _ => {}
+        }
+        skill::remove(&path, app, host.id, home, &[])?;
+        Ok(true)
+    }
+    /// agn-score follows the decision model: installed while it is ready, the App's own copy
     /// removed once it is not (a copy the user wrote stays), and while that cannot be told only an
     /// App copy already there is kept up to date. A preview build never reads the keys.
     fn ensure_score(&self, host: &Host, path: &Path, active: bool) -> Result<bool, String> {
@@ -256,7 +272,7 @@ impl Hosts {
             None => self.ensure_one(host, path, embedded, false),
         }
     }
-    /// After the decision model or a key changes: each connected host's agentnave-score follows.
+    /// After the decision model or a key changes: each connected host's agn-score follows.
     pub(crate) fn sync_score_skills(&self) -> Vec<Value> {
         let mut failures = Vec::new();
         for host in self.registry() {
@@ -359,7 +375,13 @@ impl Hosts {
         }
     }
     pub(super) fn skill_wanted(&self, id: &str, name: &str) -> bool {
-        self.settings[id]["skills"][name] == true
+        let saved = &self.settings[id]["skills"];
+        // A choice saved under the former name holds until the switch is used again.
+        let former = skill::RENAMED.iter().find(|(_, current)| *current == name);
+        match (&saved[name], former) {
+            (Value::Null, Some((former, _))) => saved[*former] == true,
+            (choice, _) => *choice == true,
+        }
     }
     /// Hosts can share one folder (CODEBUDDY_CONFIG_DIR); the copy stays while another wants it.
     pub(super) fn shared_wanted(&self, host: &Host, name: &str, path: &Path) -> bool {
@@ -557,20 +579,15 @@ impl Hosts {
             if let Some(path) = &host.skill {
                 self.remove_skill(path, id, skill::MANAGER)?;
             }
-            if let Some(path) = host.optional(skill::FLEET.0) {
-                self.remove_skill(&path, id, skill::FLEET.1)?;
+            if let Some(path) = host.optional(skill::SWARM.0) {
+                self.remove_skill(&path, id, skill::SWARM.1)?;
             }
-            if let Some(path) = host.optional("agentnave-meeting") {
+            if let Some(path) = host.optional("agn-meeting") {
                 self.remove_skill(&path, id, skill::MEETING)?;
             }
             for (name, embedded) in skill::REQUIRED {
                 if let Some(path) = host.optional(name) {
                     self.remove_skill(&path, id, embedded)?;
-                }
-            }
-            for name in skill::RETIRED {
-                if let Some(path) = host.optional(name) {
-                    self.remove_skill(&path, id, &[])?;
                 }
             }
             if let Some(path) = host.optional(skill::SCORE.0) {
@@ -583,6 +600,21 @@ impl Hosts {
                 && !self.shared_wanted(host, name, &path)
             {
                 self.remove_skill(&path, id, embedded)?;
+            }
+        }
+        for (former, name) in skill::RENAMED {
+            let (Some(former), Some(path)) = (host.optional(former), host.optional(name)) else {
+                continue;
+            };
+            let kept = if skill::OPTIONAL.iter().any(|(known, _)| known == name) {
+                self.shared_wanted(host, name, &path)
+            } else {
+                self.shares_managed_skills(host)
+            };
+            if !kept {
+                let (app, home) = (&self.context.app, &self.context.home);
+                let keep_foreign = self.uninstalling || *name == skill::SCORE.0;
+                skill::remove_with(&former, app, id, home, &[], keep_foreign)?;
             }
         }
         Ok(if removed.is_empty() {

@@ -243,12 +243,12 @@ impl Hosts {
             .find(|l| l["scope"] == "project" && l["has_entry"] == true)
             .map(|l| l["path"].clone());
         let meeting = self.main_skill_is_meeting(host).unwrap_or_else(|| {
-            host.optional("agentnave-meeting").is_some_and(|p| {
+            host.optional("agn-meeting").is_some_and(|p| {
                 skill::state(&p, &self.context.home, skill::MEETING)["state"] == "app"
             })
         });
         let path = if meeting {
-            host.optional("agentnave-meeting")
+            host.optional("agn-meeting")
         } else {
             host.skill.clone()
         };
@@ -343,7 +343,7 @@ impl Hosts {
             .as_deref()
             .and_then(crate::update::installed_metadata)
             .and_then(|meta| Some(meta.parent()?.join("agentnave/skills")))
-            .filter(|dir| dir.join("agentnave-manager/SKILL.md").is_file());
+            .filter(|dir| dir.join("agn-manager/SKILL.md").is_file());
         let launcher = self.launcher();
         json!({"installed":launcher.is_some(),"launcher":launcher,"skills":skills,"version":version,"command":crate::update::service_command()})
     }

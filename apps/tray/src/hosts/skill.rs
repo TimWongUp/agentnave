@@ -15,16 +15,24 @@ pub(super) type Files = &'static [(&'static str, &'static [u8])];
 pub(super) const MANAGER: Files = FILES;
 pub(super) const MEETING: Files = MEETING_FILES;
 /// User-invoked shortcut, installed only alongside the manager.
-pub(super) const FLEET: (&str, Files) = ("agentnave-fleet", FLEET_FILES);
+pub(super) const SWARM: (&str, Files) = ("agn-swarm", SWARM_FILES);
 /// Installed alongside either main Skill.
-pub(super) const REQUIRED: &[(&str, Files)] = &[("agentnave-handoff", HANDOFF_FILES)];
-/// Former names of required Skills: any copy left there is moved to the App's backups, so a host
-/// never lists the same Skill twice.
-pub(super) const RETIRED: &[&str] = &["agentnave-handover"];
+pub(super) const REQUIRED: &[(&str, Files)] = &[("agn-handoff", HANDOFF_FILES)];
+/// Former names of the Skills above and below, each with its current one, so a host never lists the
+/// same Skill twice.
+pub(crate) const RENAMED: &[(&str, &str)] = &[
+    ("agentnave-manager", "agn-manager"),
+    ("agentnave-meeting", "agn-meeting"),
+    ("agentnave-fleet", "agn-swarm"),
+    ("agentnave-handoff", "agn-handoff"),
+    ("agentnave-handover", "agn-handoff"),
+    ("agentnave-review", "agn-review"),
+    ("agentnave-score", "agn-score"),
+];
 /// Installed beside the manager while the decision model is ready, removed once it is not.
-pub(super) const SCORE: (&str, Files) = ("agentnave-score", SCORE_FILES);
+pub(super) const SCORE: (&str, Files) = ("agn-score", SCORE_FILES);
 /// Skills the user installs per host from the 评审设置 page; add a tree here and in build.rs.
-pub(super) const OPTIONAL: &[(&str, Files)] = &[("agentnave-review", REVIEW_FILES)];
+pub(super) const OPTIONAL: &[(&str, Files)] = &[("agn-review", REVIEW_FILES)];
 
 /// `GET /app/skills`: each optional Skill's name, its SKILL.md title and description, and the
 /// full SKILL.md so the page can show how it works before the user installs it.
@@ -139,6 +147,16 @@ pub(super) fn fingerprint(path: &Path) -> Result<BTreeMap<String, String>, Strin
         .unwrap_or_else(|p| p.into_inner())
         .insert(path.to_path_buf(), (stamps, found.clone()));
     Ok(found)
+}
+/// Gives an App copy under its former name the current one, unless something is already there; the
+/// usual update then replaces its contents.
+pub(super) fn adopt(former: &Path, path: &Path, home: &Path) -> Result<bool, String> {
+    if state(former, home, &[])["state"] != "app" || present(path) {
+        return Ok(false);
+    }
+    safe_parent(path, home)?;
+    fs::rename(former, path).map_err(|_| "无法把旧名 Skill 改为新名，已保留")?;
+    Ok(true)
 }
 /// The folder holding a Skill: it must not be reached through a link; the Skill itself may be one.
 fn safe_parent(path: &Path, home: &Path) -> Result<(), String> {

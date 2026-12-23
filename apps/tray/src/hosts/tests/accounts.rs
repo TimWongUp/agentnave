@@ -23,10 +23,7 @@ fn each_named_account_is_a_row_read_from_its_own_folder() {
         assert_eq!(row.boss, "claude");
         assert_eq!(row.config, account.dir.join(".claude.json"));
         assert_eq!(row.root.path, account.dir);
-        assert_eq!(
-            row.skill,
-            Some(account.dir.join("skills/agentnave-manager"))
-        );
+        assert_eq!(row.skill, Some(account.dir.join("skills/agn-manager")));
     }
     assert_eq!(host(&hosts, "claude@a1").label, "Claude（工作）");
     // The default account's row keeps its own folder.
@@ -49,12 +46,7 @@ fn connecting_an_account_writes_its_folder_only_and_names_the_row() {
     assert_eq!(entry["env"]["AGENTNAVE_HOST"], "claude");
     assert_eq!(entry["env"]["AGENTNAVE_HOST_APP"], "claude@a1");
     assert!(account.dir.join(".claude.json").is_file());
-    assert!(
-        account
-            .dir
-            .join("skills/agentnave-manager/SKILL.md")
-            .is_file()
-    );
+    assert!(account.dir.join("skills/agn-manager/SKILL.md").is_file());
     // Neither the default account nor the other named one was touched.
     assert!(host(&hosts, "claude").read().unwrap().entry.is_none());
     assert!(host(&hosts, "claude@a2").read().unwrap().entry.is_none());

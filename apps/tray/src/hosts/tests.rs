@@ -1568,9 +1568,9 @@ fn shell_probe_is_whitelisted_cached_and_failed_probe_blocks_only_automatic_writ
 fn optional_skill_switch_installs_when_on_and_removes_any_copy_when_off() {
     let (_temp, mut hosts) = fixture();
     let h = host(&hosts, "pi");
-    let review = h.optional("agentnave-review").unwrap();
+    let review = h.optional("agn-review").unwrap();
     let state = |hosts: &Hosts| skill::state(&review, &hosts.context.home, skill::OPTIONAL[0].1);
-    let switch = |enabled: bool| json!({"id":"pi","skill":"agentnave-review","enabled":enabled});
+    let switch = |enabled: bool| json!({"id":"pi","skill":"agn-review","enabled":enabled});
     executable_file(&hosts.context.search[0].join("pi"), "#!/bin/sh\nexit 99\n");
     save(
         &h.config,
@@ -1582,15 +1582,12 @@ fn optional_skill_switch_installs_when_on_and_removes_any_copy_when_off() {
     );
     hosts.refresh();
     assert_eq!(state(&hosts)["state"], "missing");
-    assert_eq!(
-        hosts.state(&h)["skills"]["agentnave-review"]["enabled"],
-        false
-    );
+    assert_eq!(hosts.state(&h)["skills"]["agn-review"]["enabled"], false);
 
     let on = hosts.action("skill", &switch(true)).unwrap();
     assert_eq!(on["ok"], true);
     assert_eq!(state(&hosts)["state"], "app");
-    assert_eq!(on["host"]["skills"]["agentnave-review"]["enabled"], true);
+    assert_eq!(on["host"]["skills"]["agn-review"]["enabled"], true);
     for (rel, _) in skill::OPTIONAL[0].1 {
         assert!(review.join(rel).is_file(), "missing embedded file {rel}");
     }
@@ -1612,7 +1609,7 @@ fn optional_skill_switch_installs_when_on_and_removes_any_copy_when_off() {
     assert_eq!(unknown["ok"], false);
 
     let catalog = skill_catalog();
-    assert_eq!(catalog["skills"][0]["name"], "agentnave-review");
+    assert_eq!(catalog["skills"][0]["name"], "agn-review");
     assert!(
         catalog["skills"][0]["description"]
             .as_str()
@@ -1625,7 +1622,7 @@ fn optional_skill_switch_installs_when_on_and_removes_any_copy_when_off() {
 fn review_skill_update_waits_while_service_is_behind() {
     let (_temp, mut hosts) = fixture();
     let h = host(&hosts, "pi");
-    let review = h.optional("agentnave-review").unwrap();
+    let review = h.optional("agn-review").unwrap();
     executable_file(&hosts.context.search[0].join("pi"), "#!/bin/sh\nexit 99\n");
     save(
         &h.config,
@@ -1640,7 +1637,7 @@ fn review_skill_update_waits_while_service_is_behind() {
     let on = hosts
         .action(
             "skill",
-            &json!({"id":"pi","skill":"agentnave-review","enabled":true}),
+            &json!({"id":"pi","skill":"agn-review","enabled":true}),
         )
         .unwrap();
     assert_eq!(on["ok"], true);
@@ -1658,7 +1655,7 @@ fn review_skill_update_waits_while_service_is_behind() {
     assert_eq!(
         state(&hosts)["version"],
         "0.1.0",
-        "auto refresh must defer overwriting outdated agentnave-review while service is behind"
+        "auto refresh must defer overwriting outdated agn-review while service is behind"
     );
 
     // Once the service catches up, refresh updates the outdated copy.
@@ -1688,15 +1685,12 @@ fn optional_skill_off_keeps_a_copy_another_host_shares_and_wants() {
         .context
         .env
         .insert("WORKBUDDY_CONFIG_DIR".into(), shared.display().to_string());
-    let path = host(&hosts, "codebuddy")
-        .optional("agentnave-review")
-        .unwrap();
+    let path = host(&hosts, "codebuddy").optional("agn-review").unwrap();
     assert_eq!(
-        host(&hosts, "workbuddy").optional("agentnave-review"),
+        host(&hosts, "workbuddy").optional("agn-review"),
         Some(path.clone())
     );
-    let switch =
-        |id: &str, enabled: bool| json!({"id":id,"skill":"agentnave-review","enabled":enabled});
+    let switch = |id: &str, enabled: bool| json!({"id":id,"skill":"agn-review","enabled":enabled});
     hosts.action("skill", &switch("codebuddy", true)).unwrap();
     hosts.action("skill", &switch("workbuddy", true)).unwrap();
     let embedded = skill::OPTIONAL[0].1;
@@ -1780,43 +1774,90 @@ fn refresh_adds_a_required_skill_to_a_host_connected_before_it_existed() {
     assert_eq!(state(&hosts), "app");
 }
 
-#[test]
-fn a_required_skill_under_its_former_name_moves_to_backups() {
-    let (_temp, mut hosts) = fixture();
-    let h = host(&hosts, "pi");
-    let former = h.optional(skill::RETIRED[0]).unwrap();
-    let required = h.optional(skill::REQUIRED[0].0).unwrap();
-    executable_file(&hosts.context.search[0].join("pi"), "#!/bin/sh\nexit 99\n");
-    save(&former.join("SKILL.md"), "former copy");
-    // A host this App never connected keeps its folders as they are.
-    hosts.refresh();
-    assert!(former.is_dir());
-
+/// Puts an App copy of a Skill as the release before the rename left it at `path`.
+fn former_copy(hosts: &Hosts, path: &Path, embedded: skill::Files) {
     skill::install(
-        h.skill.as_ref().unwrap(),
+        path,
         &hosts.context.app,
         "pi",
         &hosts.context.home,
-        skill::MANAGER,
+        embedded,
     )
     .unwrap();
+    save(&path.join(".agentnave-app"), "0.1.0");
+    let manifest = path.join(".agentnave-app-manifest.json");
+    let mut value: Value = serde_json::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
+    value["version"] = json!("0.1.0");
+    save(&manifest, &value.to_string());
+}
+
+#[test]
+fn skills_under_former_names_take_the_current_ones() {
+    let (_temp, mut hosts) = fixture();
+    let h = host(&hosts, "pi");
+    let at = |name: &str| h.optional(name).unwrap();
+    executable_file(&hosts.context.search[0].join("pi"), "#!/bin/sh\nexit 99\n");
+    save(&at("agentnave-handover").join("SKILL.md"), "former copy");
+    save(&at("agentnave-review").join("SKILL.md"), "mine");
+    save(&at("agentnave-score").join("SKILL.md"), "mine");
+    // A host this App never connected keeps its folders as they are.
     hosts.refresh();
-    assert!(!former.exists());
-    assert!(required.join("SKILL.md").is_file());
+    assert!(at("agentnave-handover").is_dir());
+
+    // An App copy is what tells a host was connected, under its former name too.
+    former_copy(&hosts, &at("agentnave-manager"), skill::MANAGER);
+    former_copy(&hosts, &at("agentnave-fleet"), skill::SWARM.1);
+    hosts.refresh();
+    for name in ["agn-manager", "agn-swarm", "agn-handoff"] {
+        let copy = skill::state(&at(name), &hosts.context.home, &[]);
+        assert_eq!(copy["version"], VERSION, "{name}");
+    }
+    for name in ["agentnave-manager", "agentnave-fleet", "agentnave-handover"] {
+        assert!(!at(name).exists(), "{name}");
+    }
+    // Copies the user wrote stay where the App does not install its own over them.
+    assert!(at("agentnave-review").is_dir() && !at("agn-review").exists());
+    assert!(at("agentnave-score").is_dir());
     let kept = fs::read_dir(hosts.context.app.join("backups"))
         .unwrap()
         .filter_map(|entry| {
-            fs::read(
-                entry
-                    .unwrap()
-                    .path()
-                    .join(skill::RETIRED[0])
-                    .join("SKILL.md"),
-            )
-            .ok()
+            fs::read(entry.unwrap().path().join("agentnave-handover/SKILL.md")).ok()
         })
         .any(|text| text == b"former copy");
     assert!(kept, "the former copy is kept in backups");
+}
+
+#[test]
+fn a_review_switch_saved_under_the_former_name_still_holds() {
+    let (_temp, mut hosts) = fixture();
+    let h = host(&hosts, "pi");
+    let (former, review) = (
+        h.optional("agentnave-review").unwrap(),
+        h.optional("agn-review").unwrap(),
+    );
+    executable_file(&hosts.context.search[0].join("pi"), "#!/bin/sh\nexit 99\n");
+    hosts.action("connect", &json!({"id":"pi"})).unwrap();
+    hosts.settings["pi"]["skills"] = json!({"agentnave-review": true});
+    save(&former.join("SKILL.md"), "edited");
+    hosts.refresh();
+    assert_eq!(hosts.state(&h)["skills"]["agn-review"]["enabled"], true);
+    assert!(review.join("SKILL.md").is_file() && !former.exists());
+
+    // Turning it off under the current name wins over the former choice.
+    hosts
+        .action(
+            "skill",
+            &json!({"id":"pi","skill":"agn-review","enabled":false}),
+        )
+        .unwrap();
+    hosts.refresh();
+    assert_eq!(hosts.state(&h)["skills"]["agn-review"]["enabled"], false);
+    assert!(!review.exists());
+
+    // Removing the host takes what is left under former names with it.
+    former_copy(&hosts, &former, skill::OPTIONAL[0].1);
+    hosts.action("remove", &json!({"id":"pi"})).unwrap();
+    assert!(!former.exists() && !h.skill.as_ref().unwrap().exists());
 }
 
 #[test]
@@ -1936,9 +1977,9 @@ fn skill_ownership_links_and_refresh_replace_other_copies_after_a_backup() {
             .unwrap()
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.to_string_lossy().contains("-skill-pi-agentnave-manager"))
+            .filter(|p| p.to_string_lossy().contains("-skill-pi-agn-manager"))
             .any(|p| {
-                let p = p.join("agentnave-manager");
+                let p = p.join("agn-manager");
                 fs::read_to_string(p.join("SKILL.md")).ok().as_deref() == Some("external")
                     && (0..40).all(|n| p.join(format!("notes/{n}.md")).is_file())
             })

@@ -33,7 +33,7 @@ fn discovers_t3_antigravity_profile_and_connects_with_shared_skills_and_rules() 
     assert_eq!(row.boss, "antigravity");
     assert_eq!(row.label, "Antigravity（T3 Code）");
     assert_eq!(row.config, profile.join("config/mcp_config.json"));
-    assert_eq!(row.skill, Some(real_skills.join("agentnave-manager")));
+    assert_eq!(row.skill, Some(real_skills.join("agn-manager")));
 
     // Installed without PATH `agy` or `Antigravity.app`, with T3-specific guidance.
     let state = hosts.state(&row);
@@ -77,7 +77,7 @@ fn discovers_t3_antigravity_profile_and_connects_with_shared_skills_and_rules() 
     crate::members::save_orchestration(data, &doc).unwrap();
     assert!(sync_orchestration(data, &hosts, &[]).is_empty());
     assert_eq!(dispatch_tools(), json!({"start_agent": {"eager": true}}));
-    assert!(real_skills.join("agentnave-manager/SKILL.md").is_file());
+    assert!(real_skills.join("agn-manager/SKILL.md").is_file());
     #[cfg(unix)]
     assert!(profile.join("config/skills").is_symlink());
     // The default `~/.gemini/config/mcp_config.json` was untouched.
@@ -143,7 +143,7 @@ fn removing_t3_antigravity_keeps_main_antigravity_hook_and_shared_skill() {
     // Main Antigravity entry, shared Skill, and global hook all remain intact.
     assert!(host(&hosts, "antigravity").read().unwrap().entry.is_some());
     assert!(
-        home.join(".gemini/config/skills/agentnave-manager/SKILL.md")
+        home.join(".gemini/config/skills/agn-manager/SKILL.md")
             .is_file()
     );
     assert!(
