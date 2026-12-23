@@ -2,6 +2,7 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。
 
+- 测试刚通知子进程退出便调用 `wait_settled()`，读到的托盘视图仍可能是 `running`。该方法对活跃调用直接返回，只等待已结束任务的结算。验证任务结束后的持久化记录或视图时，先等 `manager.wait(invocation_id)`，再等 `wait_settled(invocation_id)`。（出处：`tests/test_collab.py::test_steer_timeout_saves_unknown_and_late_ack_updates_one_entry`） [2026-12-23]
 - 蜂群等待回调在父任务释放会话锁后更新托盘状态时，直接调用 `_persist` 会触发 `only the lock holder saves`，也会让原会话以内部错误结束。避免方法：状态视图写入先取得对应 `Record` 的写锁，确认任务仍存在后再保存，结束或取消路径只清理内存状态。适用范围：所有在 Invocation 回调、Sidecar 回调或后台任务中更新任务投影的进程内状态。（出处：`tests/test_swarm.py::test_low_capacity_question_and_resume`） [2026-12-19]
 
 - 调整派发说明位置后，原本藏在前缀后的 `/review src/main.py` 变成命令。Pi RPC 的 `prompt` 会先匹配扩展命令并展开模板，`Review $1` 只留下文件名，读写限制也随尾注丢失。检查同类宿主时要看最终文本解析入口，不能只断言序列化后的正文，也不要用可能被裁剪的空白挡命令。Pi 的任务帧使用可见来源行，普通正文原样传。适用范围为支持模板或命令分派的文本入口。（出处：本机 Pi 1.10.0 `rpc-mode.js`、`agent-session.js` 和 `expandPromptTemplate` 离线复现） [2026-12-19]

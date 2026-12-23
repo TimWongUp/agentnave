@@ -163,6 +163,11 @@ function chip(t) {
     ),
   );
 }
+function steerDelivery(status) {
+  if (status === "delivered_to_runtime") return L("已确认送达", "Delivery confirmed");
+  if (status === "rejected") return L("已拒绝", "Rejected");
+  return L("投递状态未知", "Delivery unknown");
+}
 // Like an office chat: what boss sends carries a kind tag (任务, 议题, 转发) and its
 // recipients; a reply sits under it with no verb, plus a badge only when it needs attention.
 // Returns [tag, recipients, note, badge].
@@ -175,6 +180,7 @@ function verbOf(m, ctx) {
   if (m.kind === "instruction") return ["", targets(m, ctx), "", L("仅 TA 可见", "Private")];
   // A private task has one recipient, so only a meeting names who a message is for.
   const to = t?.kind === "room" ? targets(m, ctx) : [];
+  if (m.kind === "steer") return [L("插话", "Steer"), to, steerDelivery(m.status)];
   if (m.kind === "forward") return [L("转发", "Forward"), to];
   if (isDelegator(m)) {
     const depth = m.delegation?.depth;
@@ -199,6 +205,7 @@ function answeringDesks(m, ctx) {
   return (m.answering || []).map((key) => ctx.desks.get(key)).filter(Boolean);
 }
 function metaOf(m, ctx) {
+  if (m.kind === "steer" && m.status === "rejected") return m.detail || "";
   if (Array.isArray(m.answering) && m.answering.length)
     return L(`${m.answering.length} 位回答`, `${m.answering.length} answering`);
   if (m.status === "review" && !m.kept_private)
@@ -260,6 +267,8 @@ function eventText(m, ctx) {
       t.kind === "desk" ? AN.deskName(targetWho(t)) : t.kind,
     )
     .join(L("、", ", "));
+  if (m.kind === "steer")
+    return { who, text: L(`主管向 ${to || "工位"} 插话`, `Supervisor sent a steer to ${to || "a desk"}`) };
   const text =
     m.kind === "handoff"
       ? m.text

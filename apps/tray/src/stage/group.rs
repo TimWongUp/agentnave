@@ -751,7 +751,7 @@ fn finish_message(msg: &mut Value, prompts: &BTreeMap<(String, String), Value>) 
     // A round that called some seats, an instruction and a private task keep their addressees.
     let addressed = msg["answering"].is_array()
         || msg["kind"] == "instruction"
-        || (msg["kind"] == "prompt" && msg["thread"]["kind"] == "desk");
+        || (matches!(text(msg, "kind"), "prompt" | "steer") && msg["thread"]["kind"] == "desk");
     if !addressed {
         msg["to"] = if msg["visibility"] == "public" && msg["thread"]["kind"] == "room" {
             json!([{"key": "@all", "handle": "@all"}])

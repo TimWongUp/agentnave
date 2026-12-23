@@ -97,6 +97,9 @@ impl Group {
                 project(&mut msg, task, Field::Prompt);
                 self.messages.push(msg);
             }
+            if self.include_messages {
+                self.task_steers(item, task, &message, &start);
+            }
             self.member(
                 snapshot,
                 (&desk, task),
@@ -108,6 +111,37 @@ impl Group {
             self.task_result(item, task, &message);
         }
     }
+    fn task_steers(&mut self, item: &Item, task: &Value, message: &TaskMessage<'_>, start: &str) {
+        let TaskMessage { id, desk, .. } = *message;
+        for steer in array(task, "steers") {
+            let Some(steer_id) = opt_text(steer, "steer_id") else {
+                continue;
+            };
+            // A late ACK updates delivery in place, never the original send time or thread.
+            let mut msg = Self::message(
+                format!("{id}:steer:{steer_id}"),
+                &event_time(text(steer, "sent_at"), start),
+                &item.id,
+                "steer",
+                manager_speaker(task, item.host.as_deref(), self.manager_label()),
+                text(steer, "message"),
+            );
+            msg["status"] = json!(text(steer, "delivery_status"));
+            msg["detail"] = json!(text(steer, "reason"));
+            msg["reply_to"] = json!(format!("{id}:prompt"));
+            route_to(&mut msg, vec![recipient(desk, task)]);
+            annotate(
+                &mut msg,
+                "private",
+                desk_thread(desk),
+                Some(desk),
+                None,
+                None,
+            );
+            self.messages.push(msg);
+        }
+    }
+
     fn observe_task_desk(
         &mut self,
         item: &Item,
