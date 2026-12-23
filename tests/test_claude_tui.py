@@ -358,6 +358,63 @@ _STARTUP_NOTICE = (
 )
 _STARTUP_PROMPT = f"{_STARTUP_RULE}\n❯ Try asking Claude"
 _STARTUP_INPUT = f"{_STARTUP_PROMPT}\n{_STARTUP_RULE}\n? for shortcuts"
+_SNOW_FRAME = ("❄\n" + _STARTUP_INPUT).replace("\n", "\r\n").encode()
+
+
+def test_ready_settles_while_snow_redraws_above_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = 0.0
+    monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
+    screen = tui.Screen()
+    terminal = SimpleNamespace(outgoing=bytearray(), screen=screen)
+    startup = tui.Startup(cast(tui.Terminal, terminal), tui.Turn("sid"))
+    screen.feed(_SNOW_FRAME)
+    assert startup.step(screen.text()) is None
+    for flake in ("*", "❄"):
+        clock += 0.12
+        screen.feed(f"\x1b[H{flake}".encode())
+        assert startup.step(screen.text()) is None
+    clock = 0.36
+    screen.feed(b"\x1b[H*")
+    assert startup.step(screen.text()) is True
+    assert not terminal.outgoing
+
+
+@pytest.mark.parametrize(
+    "interrupt",
+    [
+        pytest.param("\x1b[", id="split-escape"),
+        pytest.param("\x1b[5;1H\x1b[KEsc to cancel", id="menu-footer"),
+        pytest.param("\x1b[5;1HDo you want to proceed?", id="permission"),
+        pytest.param("\x1b[3;3HNew suggestion", id="prompt-change"),
+        pytest.param("\x1b[2;200H\x1b[K", id="upper-border-change"),
+        pytest.param("", id="outgoing"),
+    ],
+)
+def test_ready_restarts_settle_after_interrupted_snow(
+    monkeypatch: pytest.MonkeyPatch, interrupt: str
+) -> None:
+    clock = 0.0
+    monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
+    screen = tui.Screen()
+    terminal = SimpleNamespace(outgoing=bytearray(), screen=screen)
+    startup = tui.Startup(cast(tui.Terminal, terminal), tui.Turn("sid"))
+    screen.feed(_SNOW_FRAME)
+    assert startup.step(screen.text()) is None
+    clock = 0.36
+    if not interrupt:
+        terminal.outgoing.extend(b"\r")
+    screen.feed(f"\x1b[H*{interrupt}".encode())
+    assert startup.step(screen.text()) is None
+    clock = 0.48
+    terminal.outgoing.clear()
+    if screen.incomplete():
+        screen.feed(b"0m")
+    screen.feed(b"\x1b[2J\x1b[H" + _SNOW_FRAME)
+    assert startup.step(screen.text()) is None
+    clock += tui.READY_SETTLE - 0.01
+    assert startup.step(screen.text()) is None
+    clock += 0.02
+    assert startup.step(screen.text()) is True
 
 
 def _replay_startup(

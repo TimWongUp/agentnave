@@ -98,13 +98,16 @@ def repository_root(cwd: str) -> str | None:
     return str(found.parent) if found.name == ".git" else None
 
 
-def dialog_region(text: str) -> str:
-    """The screen below the full-width rule above the last menu cursor or prompt: the dialog or
-    input box. The conversation above it can quote any dialog's words."""
+def dialog_region(text: str, *, include_rule: bool = False) -> str:
+    """The dialog or input box, optionally including its upper border.
+
+    The conversation above the last rule before the cursor can quote any dialog's words.
+    """
     lines = ANSI.sub("", text).splitlines()
     cursor = max((i for i, line in enumerate(lines) if "❯" in line), default=len(lines))
     rule = max((i for i in range(cursor) if RULE.fullmatch(lines[i].strip())), default=-1)
-    return "\n".join(lines[rule + 1 :])
+    start = rule if include_rule and rule >= 0 else rule + 1
+    return "\n".join(lines[start:])
 
 
 def in_input_box(text: str) -> bool:
