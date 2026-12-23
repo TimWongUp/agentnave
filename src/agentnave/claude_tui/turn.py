@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from agentnave.json_text import json_text
+from agentnave.native_sessions import clean_model
 
 # Seconds to wait for the second half of a (Stop hook, system/turn_duration) pair before
 # falling back to transcript background-task tracking (ADR-0114 section 4).
@@ -22,9 +23,10 @@ PAIR_TIMEOUT = 4.0
 STEER_END_GRACE = 3.0
 # Seconds to wait for a confirmed queued steer to start its follow-up sub-turn after Stop+duration.
 QUEUED_STEER_GRACE = 8.0
-# Seconds to retain unconfirmed steers for late ACK matching before pruning.
-_STEER_LATE_ACK_RETENTION = 30.0
+# Bound unconfirmed steers kept for late ACK matching across long tool executions within one turn.
+_MAX_UNCONFIRMED_STEERS = 64
 _MAX_BG_REPLY_CHARS = 512 * 1024
+_PASTED_CONTENT = re.compile(r"<pasted_content\b[^>]*>(.*?)</pasted_content\b[^>]*>", re.S)
 
 # Background task types reported by Claude Code's Stop.background_tasks that wake the main turn.
 # session_crons and internal tasks (dream, auto-mode scan) do not wake the main turn.
@@ -103,6 +105,45 @@ def steer_fingerprint(text: str) -> str:
     """Whitespace- and Unicode-Cf-normalized text used to match steered transcript rows."""
     stripped = "".join(c for c in text if unicodedata.category(c) != "Cf")
     return " ".join(stripped.split())
+
+
+def _steer_fingerprints(text: str) -> tuple[str, ...]:
+    """Candidate fingerprints for a transcript row: exact text first, then unwrapped pasted text."""
+    exact = steer_fingerprint(text)
+    if not exact:
+        return ()
+    if "<pasted_content" not in text:
+        return (exact,)
+    unwrapped = steer_fingerprint(_PASTED_CONTENT.sub(r"\1", text))
+    if unwrapped and unwrapped != exact:
+        return (exact, unwrapped)
+    return (exact,)
+
+
+def _user_text_blocks(content: object) -> list[str]:
+    if isinstance(content, str):
+        return [content] if content else []
+    if not isinstance(content, list):
+        return []
+    return [
+        text
+        for raw in cast(list[object], content)
+        if (block := object_dict(raw)).get("type") == "text"
+        and isinstance((text := block.get("text")), str)
+        and text
+    ]
+
+
+def _is_non_human_payload(origin: object, text: str) -> bool:
+    if isinstance(origin, str):
+        kind = origin.strip().lower()
+        if kind and kind != "human":
+            return True
+    else:
+        kind = object_dict(origin).get("kind")
+        if isinstance(kind, str) and kind.strip().lower() not in ("", "human"):
+            return True
+    return text.lstrip().startswith("<task-notification>")
 
 
 def transcript_event(row: dict[str, object], session_id: str) -> dict[str, object] | None:
@@ -283,6 +324,9 @@ class Turn:
     # held the prompt back to restart in the fallback mode.
     mode: str = ""
     mode_blocked: bool = False
+    # Live model reported by SessionStart before the first assistant message arrives.
+    model: str | None = None
+    _emitted_init_model: tuple[str, str] | None = None
     # Replies committed at the end of each sub-turn within this dispatch, concatenated in order.
     subturn_replies: list[str] = field(default_factory=list[str])
     _current_reply: str = ""
@@ -308,6 +352,8 @@ class Turn:
     def register_steer_sent(self, steer_id: str, paste: str, now: float | None = None) -> None:
         current = time.monotonic() if now is None else now
         self._unconfirmed_steers.append(_InFlightSteer(steer_id, steer_fingerprint(paste), current))
+        if len(self._unconfirmed_steers) > _MAX_UNCONFIRMED_STEERS:
+            del self._unconfirmed_steers[: len(self._unconfirmed_steers) - _MAX_UNCONFIRMED_STEERS]
 
     def cancel_unsent_steer(self, steer_id: str) -> bool:
         for idx, item in enumerate(self._unconfirmed_steers):
@@ -341,7 +387,7 @@ class Turn:
         self,
         fingerprint: str,
         *,
-        provider_ref: Literal["queue_enqueue", "subturn_user"],
+        provider_ref: Literal["queue_enqueue", "queued_command", "subturn_user"],
         now: float,
     ) -> bool:
         if not fingerprint:
@@ -372,8 +418,48 @@ class Turn:
                             now + QUEUED_STEER_GRACE,
                             "queued",
                         )
+                elif provider_ref == "queued_command":
+                    if self._hold_end is not None:
+                        if self._active_subturns == 0:
+                            self._hold_end = _HoldEnd(
+                                self._hold_end.has_duration,
+                                now,
+                                now + STEER_END_GRACE,
+                                "removed",
+                            )
+                        else:
+                            self._hold_end = None
                 else:
                     self._hold_end = None
+                return True
+        return False
+
+    def _confirm_steer_text(
+        self,
+        text: str,
+        *,
+        provider_ref: Literal["queue_enqueue", "queued_command", "subturn_user"],
+        now: float,
+    ) -> bool:
+        return any(
+            self._confirm_steer(candidate, provider_ref=provider_ref, now=now)
+            for candidate in _steer_fingerprints(text)
+        )
+
+    def _matched_queued_fingerprint(self, text: str) -> str | None:
+        return next((fp for fp in _steer_fingerprints(text) if fp in self._queued_steers), None)
+
+    def _is_duplicate_attachment(
+        self, fingerprints: tuple[str, ...], delivery_id: str | None, now: float
+    ) -> bool:
+        if delivery_id and delivery_id in self._seen_steer_delivery_ids:
+            return True
+        if self._last_removed_steer is not None:
+            prev_fp, prev_at = self._last_removed_steer
+            if prev_fp in fingerprints and now - prev_at <= 1.0:
+                self._last_removed_steer = None
+                if delivery_id:
+                    self._seen_steer_delivery_ids.add(delivery_id)
                 return True
         return False
 
@@ -385,25 +471,28 @@ class Turn:
         from_remove: bool = False,
         from_attachment: bool = False,
         now: float | None = None,
-    ) -> None:
+    ) -> bool:
         if not fingerprint:
-            return
+            return False
         if delivery_id and delivery_id in self._seen_steer_delivery_ids:
-            return
+            return False
         current = time.monotonic() if now is None else now
-        if from_attachment and not delivery_id and self._last_removed_steer is not None:
+        if from_attachment and self._last_removed_steer is not None:
             prev_fp, prev_at = self._last_removed_steer
             if prev_fp == fingerprint and current - prev_at <= 1.0:
                 self._last_removed_steer = None
-                return
+                if delivery_id:
+                    self._seen_steer_delivery_ids.add(delivery_id)
+                return False
         try:
             self._queued_steers.remove(fingerprint)
         except ValueError:
-            return
+            return False
         if delivery_id:
             self._seen_steer_delivery_ids.add(delivery_id)
         elif from_remove:
             self._last_removed_steer = (fingerprint, current)
+        return True
 
     def _on_queue_emptied(self, now: float) -> None:
         if (
@@ -497,22 +586,28 @@ class Turn:
         current = time.monotonic() if now is None else now
         if not row.get("isSidechain") and row.get("type") == "queue-operation":
             op = row.get("operation")
-            raw_content = _user_text(row.get("content"))
-            fp = steer_fingerprint(raw_content)
+            data = object_dict(row.get("data"))
+            raw_payload = row.get("content")
+            if raw_payload is None:
+                raw_payload = data.get("content")
+            if raw_payload is None:
+                raw_payload = row.get("prompt")
+            raw_content = _user_text(raw_payload)
+            origin = row.get("origin") if row.get("origin") is not None else data.get("origin")
             if op == "enqueue":
-                is_sys_notif = object_dict(row.get("origin")).get(
-                    "kind"
-                ) == "task-notification" or raw_content.lstrip().startswith("<task-notification>")
-                if not is_sys_notif:
-                    self._confirm_steer(fp, provider_ref="queue_enqueue", now=current)
+                if not _is_non_human_payload(origin, raw_content):
+                    self._confirm_steer_text(raw_content, provider_ref="queue_enqueue", now=current)
             elif op == "remove":
                 raw_delivery = row.get("deliveryId") or row.get("commandUuid")
                 delivery_id = (
                     raw_delivery if isinstance(raw_delivery, str) and raw_delivery else None
                 )
-                if fp:
-                    self._consume_queued_steer(fp, delivery_id, from_remove=True, now=current)
-                elif self._queued_steers:
+                matched_fp = self._matched_queued_fingerprint(raw_content)
+                if matched_fp:
+                    self._consume_queued_steer(
+                        matched_fp, delivery_id, from_remove=True, now=current
+                    )
+                elif not steer_fingerprint(raw_content) and self._queued_steers:
                     self._queued_steers.pop(0)
                 self._on_queue_emptied(current)
             elif op == "popAll":
@@ -523,7 +618,8 @@ class Turn:
         if event is not None:
             emit(event)
             if event["type"] == "user":
-                user_text = _user_text(cast(dict[str, object], event["message"]).get("content"))
+                msg_content = cast(dict[str, object], event["message"]).get("content")
+                user_text = _user_text(msg_content)
                 if self.user_seen and user_text.strip() in _INTERRUPTED_TEXTS:
                     self.error = "Claude turn was interrupted"
                     return
@@ -537,10 +633,40 @@ class Turn:
                     self._hold_end = None
                 elif _has_tool_result(event):
                     # Tool results (even with accompanying text/image blocks) belong to the
-                    # current sub-turn and must not increment _active_subturns.
+                    # current sub-turn and must not increment _active_subturns. Still match
+                    # any accompanying top-level text block (never tool_result.content) in case
+                    # Claude injected a mid-turn absorbed steer alongside tool output.
                     self._subturn_idle = False
+                    if self.user_seen:
+                        non_empty = [t for t in _user_text_blocks(msg_content) if t.strip()]
+                        matched_any = False
+                        for candidate_text in non_empty:
+                            if row.get("turnOrigin") != "human" and _is_non_human_payload(
+                                row.get("origin"), candidate_text
+                            ):
+                                continue
+                            if matched_fp := self._matched_queued_fingerprint(candidate_text):
+                                self._consume_queued_steer(matched_fp, now=current)
+                                matched_any = True
+                            elif self._confirm_steer_text(
+                                candidate_text, provider_ref="subturn_user", now=current
+                            ):
+                                matched_any = True
+                        if (
+                            not matched_any
+                            and len(non_empty) > 1
+                            and not (
+                                row.get("turnOrigin") != "human"
+                                and _is_non_human_payload(row.get("origin"), user_text)
+                            )
+                        ):
+                            if matched_fp := self._matched_queued_fingerprint(user_text):
+                                self._consume_queued_steer(matched_fp, now=current)
+                            else:
+                                self._confirm_steer_text(
+                                    user_text, provider_ref="subturn_user", now=current
+                                )
                 elif is_user_prompt(event):
-                    fp = steer_fingerprint(user_text)
                     if not self.user_seen:
                         self.user_seen = True
                         self._start_subturn(prompt_id)
@@ -551,10 +677,12 @@ class Turn:
                         self._hold_end = None
                         # Prefer consuming an already-enqueued steer before matching unconfirmed
                         # entries so a stale lost steer can never claim a dequeued retry.
-                        if fp in self._queued_steers:
-                            self._consume_queued_steer(fp, now=current)
+                        if matched_fp := self._matched_queued_fingerprint(user_text):
+                            self._consume_queued_steer(matched_fp, now=current)
                         else:
-                            self._confirm_steer(fp, provider_ref="subturn_user", now=current)
+                            self._confirm_steer_text(
+                                user_text, provider_ref="subturn_user", now=current
+                            )
                 else:
                     self._subturn_idle = False
             elif event["type"] == "assistant":
@@ -572,20 +700,32 @@ class Turn:
                 if text := _assistant_text(self.assistant):
                     self._current_reply = text
             self.track_background(event, row)
-        # A notification arriving while Claude is busy is attached to the running turn
-        # instead of starting one; it still settles that background call.
+        # A notification or mid-turn absorbed human steer arriving while Claude is busy is
+        # attached to the running turn instead of starting a new user row.
         attachment = object_dict(row.get("attachment"))
         if not row.get("isSidechain") and attachment.get("type") == "queued_command":
-            prompt_text = str(attachment.get("prompt", ""))
+            prompt_text = _user_text(attachment.get("prompt"))
             self.settle(prompt_text)
             raw_delivery = attachment.get("delivery_id") or attachment.get("source_uuid")
             delivery_id = raw_delivery if isinstance(raw_delivery, str) and raw_delivery else None
-            self._consume_queued_steer(
-                steer_fingerprint(prompt_text),
-                delivery_id,
-                from_attachment=True,
-                now=current,
-            )
+            fingerprints = _steer_fingerprints(prompt_text)
+            if not self._is_duplicate_attachment(fingerprints, delivery_id, current):
+                if matched_fp := self._matched_queued_fingerprint(prompt_text):
+                    self._consume_queued_steer(
+                        matched_fp,
+                        delivery_id,
+                        from_attachment=True,
+                        now=current,
+                    )
+                elif (
+                    attachment.get("humanTurn") is not False
+                    and not _is_non_human_payload(attachment.get("origin"), prompt_text)
+                    and self._confirm_steer_text(
+                        prompt_text, provider_ref="queued_command", now=current
+                    )
+                    and delivery_id
+                ):
+                    self._seen_steer_delivery_ids.add(delivery_id)
             self._on_queue_emptied(current)
         if (
             not row.get("isSidechain")
@@ -781,12 +921,6 @@ class Turn:
     def poll_timeout(self, now: float | None = None) -> None:
         """Fall back to transcript tracking when one half of Stop/turn_duration never arrives."""
         current = time.monotonic() if now is None else now
-        if self._unconfirmed_steers:
-            self._unconfirmed_steers = [
-                item
-                for item in self._unconfirmed_steers
-                if current - item.sent_at < _STEER_LATE_ACK_RETENTION
-            ]
         while self._pending_durations and current - self._pending_durations[0].received_at >= (
             PAIR_TIMEOUT
         ):
@@ -858,6 +992,23 @@ class Turn:
 
     def hook(self, event: dict[str, object], now: float | None = None) -> None:
         name = event.get("hook_event_name")
+        if name == "SessionStart":
+            event_sid = event.get("session_id")
+            if isinstance(event_sid, str) and event_sid and event_sid != self.session_id:
+                return
+            model = clean_model(event.get("model"))
+            if model is not None:
+                self.model = model
+                if not self.assistant and self._emitted_init_model != (self.session_id, model):
+                    self._emitted_init_model = (self.session_id, model)
+                    emit(
+                        {
+                            "type": "system",
+                            "subtype": "init",
+                            "session_id": self.session_id,
+                            "model": model,
+                        }
+                    )
         if name == "UserPromptSubmit":
             self.mode = str(event.get("permission_mode") or "")
             self.mode_blocked = bool(event.get("agentnave_mode_blocked"))

@@ -302,11 +302,18 @@ class Startup:
         return None
 
 
-def await_ready(terminal: Terminal, turn: Turn, answers: Answers | None = None) -> bool:
+def await_ready(
+    terminal: Terminal,
+    turn: Turn,
+    answers: Answers | None = None,
+    directory: Path | None = None,
+) -> bool:
     deadline = time.monotonic() + STARTUP_TIMEOUT
     startup = Startup(terminal, turn, stable_since=time.monotonic())
     while time.monotonic() < deadline:
         state = startup.step(terminal.poll())
+        if directory is not None:
+            read_hooks(directory, turn, include_prompts=False)
         if answers is not None:
             answers.poll(None, turn)
             answers.reject_all("Claude interactive runtime is still starting up")
@@ -368,8 +375,17 @@ class _SteerSender:
     steer_id: str | None = None
     paste_frame: bytes = b""
     payload_len: int = 0
+    short: bool = True
+    evidence: str = ""
+    before_paste: str | None = None
+    before_history: tuple[str, ...] = ()
+    allow_embedded_rules: bool = False
     pasted_at: float | None = None
+    echoed_at: float | None = None
+    saw_echo: bool = False
     submitted_at: float | None = None
+    last_submit_at: float | None = None
+    retry_count: int = 0
     retried: bool = False
     aborted_submit: bool = False
 
@@ -377,10 +393,33 @@ class _SteerSender:
         self.steer_id = None
         self.paste_frame = b""
         self.payload_len = 0
+        self.short = True
+        self.evidence = ""
+        self.before_paste = None
+        self.before_history = ()
+        self.allow_embedded_rules = False
         self.pasted_at = None
+        self.echoed_at = None
+        self.saw_echo = False
         self.submitted_at = None
+        self.last_submit_at = None
+        self.retry_count = 0
         self.retried = False
         self.aborted_submit = False
+
+    def _paste_in_input(self, screen: str) -> tuple[bool, bool]:
+        echo = input_text(
+            screen,
+            history=self.before_history,
+            allow_embedded_rules=self.allow_embedded_rules,
+        )
+        if echo is None or echo == self.before_paste:
+            return False, False
+        if has_paste_badge(echo):
+            return True, True
+        if self.evidence and self.evidence in "".join(echo.split()):
+            return True, False
+        return False, False
 
     def on_dialog_pause(self, terminal: Terminal, turn: Turn) -> None:
         """Pause or abort pending steer submission across a dialog or hook prompt.
@@ -408,9 +447,17 @@ class _SteerSender:
             return
         self._reset()
 
-    def step(self, terminal: Terminal, turn: Turn, answers: Answers, now: float) -> None:
+    def step(
+        self,
+        terminal: Terminal,
+        turn: Turn,
+        answers: Answers,
+        now: float,
+        screen: str | None = None,
+    ) -> None:
         if terminal.screen.incomplete():
             return
+        view = terminal.screen.text() if screen is None else screen
         if self.steer_id is not None:
             if self.aborted_submit:
                 if not _has_pending_outgoing(terminal):
@@ -422,24 +469,41 @@ class _SteerSender:
                 if not _has_pending_outgoing(terminal) and self.pasted_at is None:
                     self.pasted_at = now
                 if self.submitted_at is None and self.pasted_at is not None:
-                    settle = max(0.2, self.payload_len / (64 * 1024))
-                    if now >= self.pasted_at + settle:
+                    size_delay = self.payload_len / (64 * 1024)
+                    present, badge = self._paste_in_input(view)
+                    if present:
+                        self.saw_echo = True
+                        self.echoed_at = now if self.echoed_at is None else self.echoed_at
+                        paste_delay = 0.0 if self.short and not badge else max(0.5, size_delay)
+                        ready_at = max(self.echoed_at + 0.15, self.pasted_at + paste_delay)
+                    else:
+                        self.echoed_at = None
+                        fallback_delay = max(0.25 if self.short else 0.6, size_delay)
+                        ready_at = self.pasted_at + fallback_delay
+                    if now >= ready_at:
                         terminal.outgoing.extend(b"\r")
                         self.submitted_at = now
-                elif (
-                    self.submitted_at is not None
-                    and not self.retried
-                    and not _has_pending_outgoing(terminal)
-                    and now - self.submitted_at >= 1.5
-                ):
-                    terminal.outgoing.extend(b"\r")
-                    self.retried = True
-                elif (
-                    self.submitted_at is not None
-                    and self.retried
-                    and now - self.submitted_at >= 3.5
-                ):
-                    self._reset()
+                        self.last_submit_at = now
+                elif self.submitted_at is not None and not _has_pending_outgoing(terminal):
+                    last = self.submitted_at if self.last_submit_at is None else self.last_submit_at
+                    present, _ = self._paste_in_input(view)
+                    if present:
+                        self.saw_echo = True
+                    max_retries = 2 if present else 1
+                    retry_interval = 1.0 if present else 1.5
+                    # If the paste was visible before Enter and has now cleared from the input box,
+                    # Claude already accepted the submit; do not send blind extra Enters.
+                    if (
+                        not (self.saw_echo and not present)
+                        and self.retry_count < max_retries
+                        and now - last >= retry_interval
+                    ):
+                        terminal.outgoing.extend(b"\r")
+                        self.retry_count += 1
+                        self.retried = True
+                        self.last_submit_at = now
+                    elif now - self.submitted_at >= 3.5:
+                        self._reset()
         if self.steer_id is None and answers.steers and not _has_pending_outgoing(terminal):
             if turn.has_ending_hold():
                 answers.reject_all("Current turn is ending")
@@ -453,13 +517,24 @@ class _SteerSender:
                 return
             payload = cleaned.encode("utf-8")
             frame = b"\x1b[200~" + payload + b"\x1b[201~"
+            short = len(payload) <= 1024 and "\n" not in cleaned
+            evidence = "".join(cleaned.split())
             turn.register_steer_sent(steer_id, cleaned, now)
             terminal.outgoing.extend(frame)
             self.steer_id = steer_id
             self.paste_frame = frame
             self.payload_len = len(payload)
+            self.short = short
+            self.evidence = evidence if short else evidence[-40:]
+            self.before_paste = input_text(view)
+            self.before_history = input_history(view)
+            self.allow_embedded_rules = RULE.search(cleaned) is not None
             self.pasted_at = None
+            self.echoed_at = None
+            self.saw_echo = False
             self.submitted_at = None
+            self.last_submit_at = None
+            self.retry_count = 0
             self.retried = False
             self.aborted_submit = False
 
@@ -594,7 +669,7 @@ def await_turn(
             if not delivery.step(terminal, turn, screen, now):
                 return
         else:
-            steer_sender.step(terminal, turn, answers, now)
+            steer_sender.step(terminal, turn, answers, now, screen)
         if not terminal.screen.incomplete():
             _flush_screen(terminal)
 
@@ -623,7 +698,7 @@ def run_attempt(
             terminal = cast(Terminal, WindowsTerminal(executable, args))
         else:
             terminal = Terminal(executable, args)
-        if await_ready(terminal, turn, answers):
+        if await_ready(terminal, turn, answers, directory):
             await_turn(terminal, turn, transcript, directory, prompt, answers)
         read_hooks(directory, turn)
         turn_finished = (
