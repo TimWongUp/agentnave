@@ -208,8 +208,10 @@ fn owned(path: &Path, version: &str, embedded: Files) -> bool {
     if found != expected {
         return false;
     }
-    // Current-version copies also have to match this binary's embedded contents.
+    // Current-version copies also have to match this binary's embedded contents; a former name has
+    // none (`&[]`), and a build of the same version may have written it.
     version.trim() != VERSION
+        || embedded.is_empty()
         || found
             == embedded
                 .iter()
