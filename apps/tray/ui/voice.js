@@ -770,16 +770,20 @@
     const ctx = channelContext;
     const c = ctx?.c;
     // The boss of this meeting or chat: whoever last spoke here, not who holds the workspace now.
+    const channel = ctx?.channel;
+    const lead = ctx?.desks?.get(channel?.lead);
     const said = [...(c?.messages || [])].reverse().find(m => m.speaker?.role === "manager"
       && (roomView ? m.conversation === roomView.id : privateView ? privateMessage(m, privateView) : true));
     // Only a clip of this workspace and of this view is shown here; another's stays in the top bar.
     const here = current && current.group === c?.group
-      && (roomView ? current.room === roomView.id : privateView ? current.desk === privateView : true) ? current : null;
+      && (channel ? channel.ids.has(current.id) : roomView ? current.room === roomView.id : privateView ? current.desk === privateView : true) ? current : null;
     const boss = here?.boss ? here : bossIdentity(said || null, c || {});
     let speaking = null;
-    const people = [{ key: "@boss", provider: boss.provider, model: boss.model, label: L("主管", "Supervisor"), host: true }];
+    const people = [lead
+      ? { key: "@boss", provider: lead.provider, model: lead.art_model || lead.model, label: lead.role || L("组长", "Lead"), host: true }
+      : { key: "@boss", provider: boss.provider, model: boss.model, label: L("主管", "Supervisor"), host: true }];
     const room = roomView && ctx?.rooms?.get(roomView.id);
-    const desks = room ? room.seats.map(s => ctx.desks.get(s.desk)).filter(Boolean)
+    const desks = channel ? channel.members : room ? room.seats.map(s => ctx.desks.get(s.desk)).filter(Boolean)
       : privateView ? [ctx?.desks.get(privateView)].filter(Boolean) : [];
     for (const d of desks) people.push({ key: d.key, provider: d.provider, model: d.art_model || d.model, role: d.role, label: AN.deskName(d) });
     if (here && !here.boss && !people.some(p => p.key === here.desk))

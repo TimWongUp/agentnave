@@ -3,7 +3,7 @@
 // (/app/stage, /app/chats, /app/chats/<group>) plus the existing /app/status, driven by a
 // small time-based scenario so that tails change, members finish and a manager appears.
 //
-// Loaded only by preview.html?mock&scene=live|calm|review|failed|six|quiet|empty|error|worst
+// Loaded only by preview.html?mock&scene=swarm|live|calm|review|failed|six|quiet|empty|error|worst
 // (worst: the longest names, titles and replies a real user produces, plus empty, one-desk and crowded
 // workspaces, as one dataset for stress-checking layouts; settings data gets the same treatment)
 // &update=available|installing|failed &service=older|upgrading|done|failed &at=<seconds into live>
@@ -52,7 +52,7 @@
   ]);
   const mockLoginAccounts = new Map();
   let nextLoginSession = 99;
-  AN.onMockTerminalFrame = (frame, session, label) => {
+  const onMockTerminalFrame = (frame, session, label) => {
     const accountId = mockLoginAccounts.get(session);
     const theme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
     const bg = theme === "light" ? "#f7f7f8" : "#14161a";
@@ -976,6 +976,79 @@ All checks passed!
 
   const displayTitleOf = (g) => g.convs.find((c) => c.mode === "task")?.title || g.convs[0]?.title || "";
 
+  // preview.html?mock&page=chat&scene=swarm&theme=dark&restart
+  // The first steer is already visible. A second one arrives, then gets a late ACK.
+  function swarmOffice(w) {
+    const group = "swarm-office";
+    const manager = { role: "manager", provider: "claude", model: "claude-opus-4-6", label: "Claude Code" };
+    const desks = [], messages = [], delegations = [], rooms = [];
+    const models = [["claude", "claude-opus-4-6"], ["codex", "gpt-5.4"], ["antigravity", "gemini-3.1-pro"], ["deepseek", "deepseek-v4"]];
+    const time = s => stamp(w, s);
+    const create = (key, role, index, status, room = null) => {
+      const [provider, model] = models[index];
+      const identity = identityOf({ desk: key, role, provider, model });
+      const activities = status === "running" ? [{ kind: room ? "meeting" : "private", room, seat: key, status }] : [];
+      const d = { key, kind: room ? "seat" : "task", provider, model, role, identity, room, status, activities,
+        access: "read", first_seen: time(-600), last_active: time(-20), aliases: [] };
+      desks.push(d);
+      return d;
+    };
+    const member = d => ({ role: "member", provider: d.provider, model: d.model, identity: d.identity });
+    const task = (key, role, index, lead, prompt, result, { bot, question, tools, leader } = {}) => {
+      const d = create(key, role, index, result ? "idle" : "running");
+      const status = result ? "succeeded" : "running";
+      d.bot = bot;
+      if (lead || leader) d.swarm = { lead: lead?.key || null, status, asking: question ? 1 : 0 };
+      const conversation = "task-" + key;
+      const id = conversation + ":task:1";
+      const link = { invocation_id: key, parent_invocation_id: lead?.key || null, root_invocation_id: lead?.key || key, depth: lead ? 2 : 1, bot };
+      const speaker = lead ? { role: "delegator", desk: lead.key, provider: lead.provider, model: lead.model, label: lead.role } : manager;
+      const thread = { kind: "desk", key };
+      const to = [{ key, identity: d.identity }];
+      const prefix = { desk: key, conversation, thread, visibility: "private" };
+      const reply_to = id + ":prompt";
+      delegations.push({ ...link, desk: key, message: reply_to, label: role, status, swarm_role: lead ? "worker" : leader ? "sub_boss" : null });
+      messages.push({ ...prefix, id: reply_to, speaker, to, time: time(-600 + desks.length * 24), kind: "prompt", text: prompt, delegation: link });
+      if (result) messages.push({ ...prefix, id: id + ":result", speaker: member(d), time: time(-130 + desks.length), kind: "reply", text: result, status, delegation: link, reply_to });
+      if (tools) messages.push({ ...prefix, id: "typing:" + key, speaker: member(d), time: time(-60), kind: "typing",
+        text: "已核对 " + (3 + Math.floor(w.s / 4)) + " 个文件，正在检查边界情况。", tools, reply_to });
+      if (question) messages.push({ ...prefix, id: id + ":approval:ask", speaker: member(d), time: time(-30), kind: "approval", text: "", reply_to,
+        approval: { kind: "question", status: "pending", invocation_id: key, questions: [{ question, options: [{ label: "沿用现有设置" }, { label: "单独调整" }] }] } });
+      if (key === "ui" || key === "palette" || (key === "windows" && w.s >= 4))
+        messages.push({ ...prefix, id: id + ":steer:s", kind: "steer", speaker, to, reply_to,
+          time: time(key === "windows" ? 4 : -95), status: key === "windows" && w.s < 9 ? "delivery_unknown" : "delivered_to_runtime",
+          text: key === "windows" ? "先给我看托盘在高缩放下的截图。" : "保留完整办公桌，已交付的员工统一放在底部。" });
+      return d;
+    };
+    const ui = task("ui", "办公室界面", 0, null, "重绘办公室，完成深浅色与布局验收。", null, { leader: true });
+    const win = task("windows", "Windows 托盘", 2, null, "确认高分屏的图标和托盘菜单。", null, { leader: true, question: "缩放比例是否沿用系统设置？" });
+    task("notes", "发布说明", 1, null, "汇总本次界面调整。", "已整理双布局与分级群聊的使用说明。");
+    task("design", "视觉设计", 3, null, "核对手绘角色与状态色。", "角色保留原画，待答复使用琥珀色。", { bot: "design" });
+    task("wide", "长标题适配", 2, ui, "检查连续英文名称。", "窄栏超长标题已省略，悬停可以查看全文。");
+    task("review", "独立评审", 1, ui, "复核分组与搜索。", "切换会话后搜索词仍在，蜂巢高度保持不变。");
+    task("palette", "纯黑色板", 3, ui, "替换底色并核对气泡对比度。", null, { tools: ["Read theme.css", "Read chat.css", "git diff --stat", "node --test tests/chat-steers.test.cjs"], question: "终端底色也跟着改成纯黑，还是保留原有层次？" });
+    task("shots", "截图比对", 2, ui, "比对修改前后截图。", null, { bot: "screen" });
+    task("icon", "图标缩放", 1, win, "核对 150% 缩放效果。", null, { tools: ["Read tray.rs", "cargo test tray"] });
+    task("menu", "菜单项", 0, win, "检查快捷键。", "快捷键和菜单顺序都已确认。");
+    for (const [id, title] of [["theme", "配色评审"], ["release", "发布检查"]]) {
+      const seats = [create(id + "-a", "体验", 2, "idle", id), create(id + "-b", "工程", 0, "idle", id)];
+      rooms.push({ id, title, status: "idle", round: { number: 2 }, seats: seats.map(d => ({ seat: d.key, desk: d.key })) });
+      for (const round of [1, 2]) {
+        const base = { round, conversation: id, thread: { kind: "room", id }, visibility: "public" };
+        const reply_to = id + round;
+        messages.push({ ...base, id: reply_to, kind: "prompt", time: time(-900 + round * 40), speaker: manager,
+          text: title + (round === 1 ? "有哪些风险？" : "怎么验收？"), to: [{ key: "@all" }] });
+        seats.forEach((d, i) => messages.push({ ...base, id: reply_to + d.key, desk: d.key, kind: "reply", speaker: member(d), reply_to,
+          time: time(-894 + round * 40 + i), text: round === 1 ? ["低对比度容易漏看状态。", "检查系统主题切换。"][i] : ["两套主题各走一遍。", "补充自动化回归。"][i] }));
+      }
+    }
+    messages.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+    return { group, label: manager.label, host: "claude", title: "办公室重绘与发布验收", project: "agentnave",
+      project_key: "/work/agentnave", project_label: "agentnave", project_path: "/work/agentnave", status: "running",
+      updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], desks, rooms, delegations, messages,
+      optimized: { count: 0, desks: [] }, isolated: [], members: [] };
+  }
+
   function chats() {
     const w = world();
     const rows = w.groups
@@ -999,11 +1072,16 @@ All checks passed!
         };
       })
       .sort((a, b) => (a.handoff === "pending" ? -1 : URGENCY[a.status] ?? 2) - (b.handoff === "pending" ? -1 : URGENCY[b.status] ?? 2) || Date.parse(b.updated) - Date.parse(a.updated));
+    if (SCENE === "swarm") {
+      const { desks, rooms, messages, delegations, ...row } = swarmOffice(w);
+      rows.unshift({ ...row, desks_count: desks.length, rooms_count: rooms.length, conversations: delegations.length + rooms.length, preview: "Windows 托盘 · 等待答复" });
+    }
     return { groups: rows, projects: structuredClone(mockProjects) };
   }
 
   function chat(group) {
     const w = world();
+    if (SCENE === "swarm" && group === "swarm-office") return swarmOffice(w);
     const g = w.groups.find((x) => x.group === group);
     if (!g || !summaryOf(g, w).members.length) throw Object.assign(new Error("404"), { status: 404 });
     const { members, status } = summaryOf(g, w);
@@ -1350,7 +1428,7 @@ All checks passed!
     if (path === "/app/stage") return stage();
     if (path === "/app/chats") return chats();
     if (path === "/app/status") return status();
-    const m = /^\/app\/chats\/([^/?#]+)(?:\/focus\/[^/?#]+)?$/.exec(path);
+    const m = /^\/app\/chats\/([^/?#]+)(?:\/focus\/[^/?#]+|\/history)?$/.exec(path);
     if (m) return chat(decodeURIComponent(m[1]));
     throw Object.assign(new Error("404"), { status: 404 });
   }
@@ -1678,7 +1756,7 @@ All checks passed!
       updated_at: Date.now(),
     };
   };
-  if (q.has("handoff")) mockTerminals.shift();
+  if (q.has("handoff") || SCENE === "swarm") mockTerminals.shift();
   function terminalPost(path, body) {
     const query = new URLSearchParams(path.split("?")[1] || "");
     const id = Number(query.get("session"));
@@ -2160,7 +2238,9 @@ All checks passed!
     host.last_action = { ok: true, message: "预览操作完成", at: new Date().toISOString() };
     return { host: structuredClone(host), ok: true, message: host.last_action.message };
   }
-  AN.href = href;
+  const attach = () => Object.assign(AN, { href, onMockTerminalFrame });
+  if (typeof AN !== "undefined") attach();
+  else document.querySelector('script[src="common.js"]').addEventListener("load", attach, { once: true });
   const realFetch = window.fetch.bind(window);
   window.fetch = async (input, options = {}) => {
     const url = new URL(input, location.href);

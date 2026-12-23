@@ -117,6 +117,10 @@ test("progress counts every worker by how its call really ended, also those past
   assert.equal(pod.querySelector(".pod-ask").textContent, "1 待答复");
   assert.equal(o.state.deskRecs.get("ask").say.textContent, "待答复");
   assert.equal(o.state.deskRecs.get("stop").say.textContent, "已取消");
+  const retired = pod.querySelector(".desk.finished");
+  assert.equal(retired.querySelector(".role").textContent, "职责 gone");
+  retired.onclick();
+  assert.equal(o.state.drawer.key, "gone");
 });
 
 test("unchanged polls move nothing, and a desk keeps its node and focus as it joins and leaves a team", () => {
@@ -181,6 +185,25 @@ test("a folded team stays folded across polls and leads to each question in turn
   o.draw(chat(desks().map((d) => ({ ...d, swarm: { ...d.swarm, asking: 0 } }))));
   assert.equal(o.pods()[0].querySelector(".pod-ask").hidden, true);
   assert.equal(o.document.activeElement, o.pods()[0].querySelector(".pod-toggle"));
+});
+
+test("finished workers keep their button and avatar, leads, specialists and active workers keep desks", () => {
+  const o = office();
+  const specialist = { ...worker("art", "idle"), bot: "artist" };
+  o.draw(chat([...team(), specialist]), true);
+  const done = o.desk("w1");
+  assert.equal(done.classList.contains("finished"), true);
+  assert.equal(done.querySelector(".finished-face").children.length, 1);
+  for (const key of ["lead", "art", "w2"]) {
+    const node = o.desk(key);
+    assert.equal(node.classList.contains("finished"), false);
+    assert.ok(node.querySelector(".scene .l-chair"));
+    assert.ok(node.querySelector(".scene .l-desk"));
+  }
+  assert.equal(o.state.deskRecs.get("art").specialist.hidden, false);
+  o.draw(chat([worker("w1", "running"), lead()]));
+  assert.equal(o.desk("w1"), done);
+  assert.equal(done.classList.contains("finished"), false);
 });
 
 test("a member sitting in a meeting still reads as in the meeting", () => {

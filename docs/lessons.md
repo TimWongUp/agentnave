@@ -2,6 +2,7 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。
 
+- 托盘静态预览曾在启动时请求头像和角色配置并收到 404，另一次状态刷新因同名全局函数覆盖 `window.dispatchEvent` 而失败。`preview.html` 里多个经典脚本共享浏览器全局对象，单文件 DOM 测试没有覆盖启动顺序和全局名称冲突。预览需在第一个资源请求前装好 mock，再在 `common.js` 加载后挂接 `AN`。改动共享脚本时用真实浏览器从冷启动观察网络和控制台，至少走过一次轮询。（出处：`apps/tray/ui/preview.js`、`chat-topics.js`，Chromium 实测） [2026-12-23]
 - 测试刚通知子进程退出便调用 `wait_settled()`，读到的托盘视图仍可能是 `running`。该方法对活跃调用直接返回，只等待已结束任务的结算。验证任务结束后的持久化记录或视图时，先等 `manager.wait(invocation_id)`，再等 `wait_settled(invocation_id)`。（出处：`tests/test_collab.py::test_steer_timeout_saves_unknown_and_late_ack_updates_one_entry`） [2026-12-23]
 - 蜂群等待回调在父任务释放会话锁后更新托盘状态时，直接调用 `_persist` 会触发 `only the lock holder saves`，也会让原会话以内部错误结束。避免方法：状态视图写入先取得对应 `Record` 的写锁，确认任务仍存在后再保存，结束或取消路径只清理内存状态。适用范围：所有在 Invocation 回调、Sidecar 回调或后台任务中更新任务投影的进程内状态。（出处：`tests/test_swarm.py::test_low_capacity_question_and_resume`） [2026-12-19]
 

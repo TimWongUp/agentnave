@@ -179,13 +179,13 @@ function verbOf(m, ctx) {
   if (isUser(m)) return ["", []];
   if (m.kind === "instruction") return ["", targets(m, ctx), "", L("仅 TA 可见", "Private")];
   // A private task has one recipient, so only a meeting names who a message is for.
-  const to = t?.kind === "room" ? targets(m, ctx) : [];
+  const to = t?.kind === "room" || (state.drawer?.kind === "channel" && (m.kind === "prompt" || m.kind === "steer")) ? targets(m, ctx) : [];
   if (m.kind === "steer") return [L("插话", "Steer"), to, steerDelivery(m.status)];
   if (m.kind === "forward") return [L("转发", "Forward"), to];
   if (isDelegator(m)) {
     const depth = m.delegation?.depth;
     const branch = m.isolation_branch ? L(`隔离目录 · ${m.isolation_branch}`, `Isolated dir · ${m.isolation_branch}`) : "";
-    return [depth ? L(`派活 · L${depth}`, `Dispatch · L${depth}`) : L("派活", "Dispatch"), [], branch];
+    return [depth ? L(`派活 · L${depth}`, `Dispatch · L${depth}`) : L("派活", "Dispatch"), to, branch];
   }
   if (isBoss(m)) {
     if (t?.kind !== "room") return [L("任务", "Task"), to, m.isolation_branch ? L(`隔离目录 · ${m.isolation_branch}`, `Isolated dir · ${m.isolation_branch}`) : ""];
@@ -268,7 +268,7 @@ function eventText(m, ctx) {
     )
     .join(L("、", ", "));
   if (m.kind === "steer")
-    return { who, text: L(`主管向 ${to || "工位"} 插话`, `Supervisor sent a steer to ${to || "a desk"}`) };
+    return { who, text: L(`${who} 向 ${to || "工位"} 插话`, `${who} sent a steer to ${to || "a desk"}`) };
   const text =
     m.kind === "handoff"
       ? m.text
@@ -300,7 +300,10 @@ function createMessage(m) {
   rec.role = h("span.m-role");
   rec.name = h("b.m-name");
   rec.who = h("span.m-who");
+  rec.rank = h("span.m-rank");
   if (m.kind === "notice" || m.kind === "approval") {
+    rec.pending = h("b.ask-status", { hidden: true }, L("待答复", "Needs answer"));
+    rec.question = h("div.ask-question", { hidden: true });
     rec.text_ = h("span.note-text");
     rec.detail = h("small.note-detail");
     rec.tree = m.kind === "notice" ? h("div.dlg-tree", { hidden: true }) : null;
@@ -311,7 +314,10 @@ function createMessage(m) {
       rec.role,
       rec.name,
       rec.who,
+      rec.rank,
+      rec.pending,
       rec.text_,
+      rec.question,
       rec.time,
       rec.detail,
       rec.tree,
@@ -324,6 +330,11 @@ function createMessage(m) {
   rec.lock = h("span.m-lock");
   rec.fwd = h("div.fwds", { hidden: true });
   rec.fwdBtns = [];
+  rec.quote = h("button.reply-quote", { type: "button", hidden: true });
+  rec.quote.addEventListener("click", () => {
+    const origin = state.nodes.get(rec.message.reply_to);
+    if (origin) flash(origin.el);
+  });
   rec.md = h("div.md");
   rec.dots = h("span.typing", {}, h("i"), h("i"), h("i"));
   rec.tail = h("div.tail");
@@ -334,7 +345,7 @@ function createMessage(m) {
   rec.bub = h(
     m.kind === "typing" || expanded ? "div.bub" : "div.bub.fold",
     {},
-    m.kind === "typing" ? [rec.tail, rec.trail, rec.status, rec.dots] : [rec.fwd, rec.to, rec.md],
+    m.kind === "typing" ? [rec.tail, rec.trail, rec.status, rec.dots] : [rec.fwd, rec.to, rec.md, rec.quote],
   );
   rec.metaFaces = h("span.tp-faces");
   rec.metaText = h("span");
@@ -353,6 +364,7 @@ function createMessage(m) {
       rec.role,
       rec.name,
       rec.who,
+      rec.rank,
       rec.verb,
       rec.verb2,
       rec.lock,
@@ -497,6 +509,30 @@ function humanNoticeDetail(detail) {
   return text;
 }
 
+function showQuestion(rec, approval) {
+  rec.pending.hidden = approval?.status !== "pending";
+  const questions = Array.isArray(approval?.questions) ? approval.questions : [];
+  const key = JSON.stringify(questions);
+  if (rec.questionKey === key) return;
+  rec.questionKey = key;
+  rec.question.hidden = !questions.length;
+  rec.question.replaceChildren(...questions.map(q => h("div", {},
+    h("p", {}, q.question || q.header),
+    (Array.isArray(q.options) ? q.options : []).map(o => h("span", { title: o.description }, o.label || String(o))))));
+}
+
+function messageRank(m, ctx) {
+  const desk = ctx.desks.get(m.desk);
+  if (isUser(m) || m.speaker?.role === "system") return "";
+  if (isDelegator(m) && ctx.channels?.owner.get(m.id)) return L("组长", "Lead");
+  if (isBoss(m)) return L("主管", "Supervisor");
+  if (isDelegator(m)) return L("专业", "Specialist");
+  if (ctx.channels?.leadKeys.has(m.desk)) return L("组长", "Lead");
+  if (m.delegation?.bot || desk?.bot) return L("专业", "Specialist");
+  if (/review|评审/i.test(speakerRole(m))) return L("评审", "Review");
+  return "";
+}
+
 function updateMessage(rec, m, ctx, id) {
   rec.id = id;
   rec.message = m;
@@ -515,6 +551,7 @@ function updateMessage(rec, m, ctx, id) {
   const peer = state.peers?.has(id);
   setAttr(rec.el, "data-peer", peer ? m.desk : null);
   setFace(rec, m, ctx);
+  setText(rec.rank, messageRank(m, ctx));
   setText(rec.role, speakerRole(m));
   setText(rec.name, speakerName(m));
   setText(rec.who, speakerSub(m));
@@ -523,7 +560,8 @@ function updateMessage(rec, m, ctx, id) {
   if (m.kind === "notice" || m.kind === "approval") {
     const approval = m.kind === "approval";
     const tone = approval ? "idle" : pick(AN.MEMBER, m.status)[1];
-    setClass(rec.el, `note tone-${tone}${flashing}`);
+    showQuestion(rec, m.approval);
+    setClass(rec.el, `note tone-${tone}${!rec.pending.hidden ? " ask-card" : ""}${flashing}`);
     setText(rec.text_, approval ? approvalText(m) : m.text);
     setText(rec.detail, approval ? approvalInput(m) : humanNoticeDetail(m.detail));
     if (rec.tree) renderDelegationTree(rec, m, ctx);
@@ -535,10 +573,14 @@ function updateMessage(rec, m, ctx, id) {
   const priv =
     m.kind === "instruction" ||
     (m.thread?.kind === "room" && m.visibility !== "public" && !isBoss(m));
+  const original = ctx.channels?.byId.get(m.reply_to);
+  rec.quote.hidden = !original || m.kind === "typing" || !original.text;
+  if (!rec.quote.hidden) setText(rec.quote, `${speakerName(original)} · ${tpFirst(original.text).slice(0, 140)}`);
   const depth = Number(m.delegation?.depth) || 0;
+  const superior = isBoss(m) || (isDelegator(m) && state.drawer?.kind === "channel" && state.drawer.lead);
   setClass(
     rec.el,
-    `msg${isBoss(m) ? " boss" : ""}${isUser(m) ? " user" : ""}${depth > 1 ? ` delegated depth-${Math.min(depth, 3)}` : ""}${priv ? " private" : ""}${m.status === "review" ? " pending" : ""}${m.reply_to ? " reply" : ""}${m.kind === "typing" ? " typing-msg" : ""}${m.kind === "forward" ? " forward" : ""}${flashing}`,
+    `msg${superior ? " boss" : ""}${isUser(m) ? " user" : ""}${depth > 1 ? ` delegated depth-${Math.min(depth, 3)}` : ""}${priv ? " private" : ""}${m.status === "review" ? " pending" : ""}${m.reply_to ? " reply" : ""}${m.kind === "typing" ? " typing-msg" : ""}${m.kind === "forward" ? " forward" : ""}${flashing}`,
   );
   setText(rec.verb, verb);
   setText(rec.verb2, verb2);
@@ -626,7 +668,9 @@ function renderDelegationTree(rec, m, ctx) {
     (m.kind === "prompt" || m.kind === "reply" || m.kind === "typing" || m.kind === "notice") &&
     node?.message === m.id &&
     node;
-  const rows = root && ctx.delegationChildren?.has(root.invocation_id) ? delegationNodes(root, ctx) : [];
+  // The supervisor group never embeds a preview of a team's internal conversation.
+  const separate = state.drawer?.kind === "channel" && root?.swarm_role === "sub_boss";
+  const rows = root && !separate && ctx.delegationChildren?.has(root.invocation_id) ? delegationNodes(root, ctx) : [];
   rec.tree.hidden = !rows.length;
   const key = JSON.stringify([rec.treeShut, ...rows.map(({ node, level }) => [level, node.invocation_id, node.status, node.output_preview, node.turns, ctx.ids?.has(node.message)])]);
   if (rec.treeKey === key) return;
