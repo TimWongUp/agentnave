@@ -215,10 +215,9 @@ impl Hosts {
         }
         Ok(changed)
     }
-    /// Clears what is left under a former name: the App's own copy always, any other once the App's
-    /// copy took its place under the current one; for the two main Skills either of them does, so a
-    /// known choice (`decided`) is enough. A former agn-score copy the user wrote always stays, like
-    /// one under the current name.
+    /// Clears what is left under a former name once the App's copy took its place under the current
+    /// one; for the two main Skills either of them does, so a known choice (`decided`) is enough. A
+    /// former agn-score copy the user wrote always stays, like one under the current name.
     fn remove_former(
         &self,
         host: &Host,
@@ -238,7 +237,8 @@ impl Hosts {
         };
         if left == "missing"
             || left == "blocked"
-            || (left == "external" && (!replaced || *name == skill::SCORE.0))
+            || !replaced
+            || (left == "external" && *name == skill::SCORE.0)
         {
             return Ok(false);
         }

@@ -1837,17 +1837,16 @@ fn former_copies_of_the_same_version_are_still_the_apps() {
         let (app, home) = (&hosts.context.app, &hosts.context.home);
         skill::install(&at(former), app, "pi", home, embedded).unwrap();
     }
-    // The user's own copy under a current name keeps the App from renaming its former one.
-    save(&at("agn-score").join("SKILL.md"), "mine");
+    // An earlier refresh may have installed the current one beside it.
+    let (app, home) = (&hosts.context.app, &hosts.context.home);
+    skill::install(&at("agn-score"), app, "pi", home, skill::SCORE.1).unwrap();
+    // The decision model decides nothing here, so agn-score stays as it is.
+    save(&hosts.context.data.join("decision-keys.json"), "{");
     hosts.ensure_skill(&h, true).unwrap();
     for (former, name, _) in skill::RENAMED {
         assert!(!at(former).exists(), "{former}");
         assert_eq!(at(name).exists(), *name != "agn-meeting", "{name}");
     }
-    assert_eq!(
-        fs::read_to_string(at("agn-score").join("SKILL.md")).unwrap(),
-        "mine"
-    );
     assert!(!hosts.ensure_skill(&h, true).unwrap());
 }
 
