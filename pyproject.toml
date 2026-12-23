@@ -5,7 +5,8 @@ build-backend = "hatchling.build"
 [project]
 name = "agentnave"
 version = "1.22.1"
-description = "Local MCP server for CLI-based subagents with saved, reviewable multi-CLI meetings"
+description = "AGN: a local MCP server that lets your AI coding assistant hand work to the other coding CLIs on your computer, through tasks, meetings and Swarm mode"
+keywords = ["agn", "mcp", "mcp-server", "multi-agent", "swarm", "claude-code", "codex", "coding-agents"]
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"

@@ -1,6 +1,6 @@
 ---
 name: agn-manager
-description: AgentNave 开会、多写并行、流水线/择优/反证、T3 混合编排、专业员工、蜂群模式（旧称舰队模式；boss、主助手指主管，子 Boss 指组长）、派发/等待报错或 not_started 时使用。普通私聊按全局规则、工具描述与回执执行。仅咨询或提模型名不触发。
+description: AgentNave（AGN）开会、多写并行、流水线/择优/反证、T3 混合编排、专业员工、蜂群模式（旧称舰队模式；boss、主助手指主管，子 Boss 指组长）、派发/等待报错或 not_started 时使用。普通私聊按全局规则、工具描述与回执执行。仅咨询或提模型名不触发。
 ---
 
 # AgentNave 编排路由
