@@ -226,10 +226,6 @@ def native_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def swarm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    # A test run by a real lead must not pass its live channel to the fake CLI.
-    for name in tuple(os.environ):
-        if name.startswith("AGENTNAVE_WORKER_"):
-            monkeypatch.delenv(name)
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     root.mkdir(exist_ok=True)
     monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
