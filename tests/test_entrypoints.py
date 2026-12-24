@@ -1073,6 +1073,30 @@ async def test_provider_details_are_disclosed_only_on_request(
 
 
 @pytest.mark.asyncio
+async def test_an_expanded_cli_names_every_model_it_offers(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    root.mkdir()
+    models: dict[str, dict[str, object]] = {"claude": {"models": {"opus": {}}}}
+    listed = [{"id": "opus", "label": "Opus 5.6"}, {"id": "claude-opus-5-5", "label": None}]
+    (root / "members.json").write_text(json.dumps({"version": 1, "clis": models, "modes": {}}))
+    (root / "cli-defaults.json").write_text(
+        json.dumps({"version": 1, "clis": {"claude": {"model": "opus", "models": listed}}})
+    )
+
+    async def selectable() -> object:
+        async with Client(mcp) as client:
+            result = await client.call_tool("list_members", {"provider": "claude"})
+        details = _payload(_payload(result.structured_content)["provider_details"])
+        return details["selectable_models"]
+
+    assert await selectable() == {"opus": "Opus 5.6", "claude-opus-5-5": "claude-opus-5-5"}
+    # The user's own model list for the CLI narrows it.
+    models["claude"]["allowed_models"] = ["opus"]
+    (root / "members.json").write_text(json.dumps({"version": 1, "clis": models, "modes": {}}))
+    assert await selectable() == {"opus": "Opus 5.6"}
+
+
+@pytest.mark.asyncio
 async def test_mcp_starts_and_waits_for_provider_with_structured_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

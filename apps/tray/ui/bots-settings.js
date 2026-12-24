@@ -245,6 +245,9 @@
     reload: load,
     rerender: render,
     isMigrationBlocked,
+    pickText,
+    botName: (id) => botOf(id)?.name || id,
+    listSeat: (bot) => S.listSeatModel?.(bot),
   });
 
   function renderLibraryTabs() {
@@ -494,7 +497,8 @@
       ? { name: "name", placeholder: L("例如：视频剪辑师", "e.g. Video Editor") }
       : { name: "name", required: "", placeholder: L("必填，例如：视频剪辑师", "Required, e.g. Video Editor") });
     const nameError = h("p.bot-name-error", { role: "alert", hidden: true });
-    const id = input(seed?.id, bot ? { name: "id", readonly: "" } : { name: "id" });
+    const id = input(seed?.id, bot ? { name: "id", readonly: "" }
+      : { name: "id", placeholder: L("英文，如 video-maker，保存后不能改", "e.g. video-maker; permanent once saved") });
     const description = input(seed?.description, { name: "description", maxlength: "200", placeholder: L("一句话说明负责什么工作", "One line describing this specialist's responsibility") });
     const homeOf = (value) => (value ? `${data.bots_root}/${value}` : "");
     const dir = input(bot?.dir || homeOf(seed?.id), { name: "dir", readonly: "" });
@@ -718,12 +722,14 @@
     const advancedAside = h("span.bot-advanced-aside");
     const syncAdvancedAside = () => {
       const bits = [];
-      if (id.value) bits.push(id.value);
+      if (bot) bits.push(id.value);
       advancedAside.textContent = bits.join(" · ");
     };
     const followDir = () => { if (!bot?.legacy_dir) dir.value = homeOf(id.value); };
     const followName = () => {
-      if (!idTyped) id.value = name.value.trim() ? freeId(slug(name.value) || "specialist", taken) : "";
+      // A name without Latin letters gives no ID: it is permanent, so the user picks it.
+      const base = slug(name.value);
+      if (!idTyped) id.value = base ? freeId(base, taken) : "";
       followDir();
       syncAdvancedAside();
     };
@@ -739,8 +745,9 @@
     const ready = () => {
       const idErr = idValidationMessage();
       const idValid = Boolean(bot) || (Boolean(id.value) && !idErr);
-      const showIdErr = !bot && idTyped && Boolean(idErr);
-      idError.textContent = showIdErr ? idErr : "";
+      const missingId = !bot && !id.value && Boolean(name.value.trim() && description.value.trim());
+      const showIdErr = missingId || (!bot && idTyped && Boolean(idErr));
+      idError.textContent = missingId ? L("请填写英文标识", "Enter an ID") : showIdErr ? idErr : "";
       idError.hidden = !showIdErr;
       const missingName = !bot && !name.value.trim() && !id.value && Boolean(description.value.trim());
       nameError.textContent = missingName ? L("请先填写员工名称", "Enter a specialist name first") : "";
@@ -762,8 +769,7 @@
         L("高级信息", "Advanced"),
         advancedAside),
       h("div.bot-form-advanced-body", {},
-        field(L("标识（ID）", "ID"), id),
-        idError,
+        bot && field(L("标识（ID）", "ID"), id),
         field(L("工作目录", "Folder"), dir)));
 
     openDialog({
@@ -771,6 +777,8 @@
       body: [
         field(L("名称", "Name"), name),
         nameError,
+        !bot && field(L("标识（ID）", "ID"), id),
+        !bot && idError,
         field(L("职责", "Responsibility"), description),
         seatBox,
         skillsSection,

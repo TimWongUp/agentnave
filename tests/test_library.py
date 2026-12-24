@@ -62,9 +62,14 @@ def test_proposal_structural_uniqueness_and_empty_assignment() -> None:
 
 def test_keys_and_proposal_fixtures() -> None:
     assert LibraryKeysFile.model_validate_json((FIXTURES / "valid-library-keys.json").read_text())
-    assert LibraryProposal.model_validate_json((FIXTURES / "valid-proposal.json").read_text())
+    for name in ("valid-proposal.json", "valid-new-bot-proposal.json"):
+        assert LibraryProposal.model_validate_json((FIXTURES / name).read_text())
     with pytest.raises(ValueError):
         LibraryProposal.model_validate_json((FIXTURES / "invalid-empty-proposal.json").read_text())
+    with pytest.raises(ValueError):
+        LibraryProposal.model_validate_json(
+            (FIXTURES / "invalid-new-bot-id-proposal.json").read_text()
+        )
 
 
 def test_snapshot_never_contains_secret(tmp_path: Path) -> None:
@@ -139,6 +144,78 @@ def test_config_error_does_not_echo_secret(tmp_path: Path) -> None:
 
         load_library_keys(tmp_path)
     assert secret not in str(error.value)
+
+
+def _new_bot(**changes: Any) -> dict[str, Any]:
+    return {
+        "id": "video-maker",
+        "name": "视频制作师",
+        "description": "做宣传片",
+        "persona": "先交脚本",
+        "provider": "claude",
+        "account": "a1",
+        "model": "opus",
+        "effort": "high",
+        **changes,
+    }
+
+
+def test_proposal_creates_a_specialist_with_its_skills(tmp_path: Path) -> None:
+    account = {"id": "a1", "provider": "claude", "label": "A", "dir": "/a", "managed": True}
+    (tmp_path / "accounts.json").write_text(json.dumps({"version": 1, "accounts": [account]}))
+    (tmp_path / "members.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {"codex": {"models": {"o3": {}}, "allowed_models": ["o3"]}},
+                "modes": {},
+            }
+        )
+    )
+
+    def propose(*bots: dict[str, Any], **extra: Any) -> dict[str, Any]:
+        return create_proposal(
+            tmp_path, source_host="claude", summary="New specialist", new_bots=bots, **extra
+        )
+
+    receipt = propose(
+        _new_bot(),
+        skills=[{"id": "cut", "name": "Cut", "root": "/skills", "path": "cut/SKILL.md"}],
+        bot_assignments=[{"bot": "video-maker", "add_skills": ["cut"]}],
+    )
+    saved = json.loads((tmp_path / "library-proposals" / f"{receipt['id']}.json").read_text())
+    assert saved["new_bots"][0]["account"] == "a1"
+
+    # An App without new_bots refuses unknown fields, so a proposal without one leaves it out.
+    plain = create_proposal(
+        tmp_path,
+        source_host="claude",
+        summary="MCP",
+        mcps=[{"id": "mcp", "name": "MCP", "command": "node"}],
+    )
+    assert "new_bots" not in json.loads(
+        (tmp_path / "library-proposals" / f"{plain['id']}.json").read_text()
+    )
+
+    for bad, reason in [
+        (_new_bot(account="gone"), "not registered"),
+        (_new_bot(fallbacks=[{"provider": "codex", "model": "o4"}]), "not allowed"),
+        (_new_bot(id="steward"), "Invalid proposal"),
+        (_new_bot(id="视频"), "Invalid proposal"),
+        (_new_bot(fallbacks=[{"provider": "claude", "account": "a1", "model": "opus"}]), "Invalid"),
+    ]:
+        with pytest.raises(LibraryConfigError, match=reason):
+            propose(bad)
+
+    bots: dict[str, Any] = {"id": "video-maker", "description": "taken"}
+    (tmp_path / "bots.json").write_text(json.dumps({"version": 3, "root": "/bots", "bots": [bots]}))
+    with pytest.raises(LibraryConfigError, match="already taken"):
+        propose(_new_bot())
+    (tmp_path / "bots.json").write_text(
+        json.dumps({"version": 2, "bots": [{**bots, "id": "other"}]})
+    )
+    with pytest.raises(LibraryConfigError, match="older format"):
+        propose(_new_bot())
 
 
 @pytest.mark.asyncio

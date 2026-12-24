@@ -44,8 +44,11 @@ from agentnave.mcp_tasks import (
 )
 from agentnave.member_summary import project_members
 from agentnave.members import (
+    MemberFile,
     MemberFileError,
     ProviderName,
+    check_cli_model,
+    cli_models,
     read_members,
 )
 from agentnave.members import list_members as read_member_list
@@ -254,6 +257,18 @@ def _boss_invocations(
     return [item for item in items if item["invocation_id"] not in dropped], len(dropped)
 
 
+def _selectable_models(document: MemberFile | None, provider: ProviderName) -> dict[str, str]:
+    cli = document.clis.get(provider) if document is not None else None
+    result: dict[str, str] = {}
+    for model, label in cli_models(provider).items():
+        try:
+            check_cli_model(cli, provider, model)
+        except ValueError:
+            continue
+        result[model] = label
+    return result
+
+
 async def list_members(
     provider: Annotated[
         ProviderName | None,
@@ -268,6 +283,8 @@ async def list_members(
     """Read current App members, accounts, permissions, and configured seats.
     Omit provider for CLI summaries and seats, or pass it for only that CLI's model rows,
     permitted status and supported options. Missing modes means all modes; [] means none.
+    With provider, provider_details.selectable_models names every model the CLI offers; use it
+    when the user picks a model, as member rows cover only models with saved settings.
     A default account can be omitted. any_model allows a concrete unlisted model.
     With dispatch enabled, orchestration lists the picker, group and custom seat IDs, duties,
     access, difficulty and image seats. See review for slots and meeting for meeting seats. An unavailable seat
@@ -325,6 +342,7 @@ async def list_members(
             permitted=provider not in runtime.task_excluded_providers(),
             show_permitted=discussion is None or provider in discussion,
             supported_options="model, effort, " + runtime.PROVIDER_OPTIONS[provider],
+            selectable_models=_selectable_models(document, provider),
         )
     return payload
 
