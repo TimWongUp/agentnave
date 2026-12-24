@@ -655,6 +655,19 @@ def read_members() -> MemberFile | None:
     return _read_app_file("members.json", MemberFile, MemberFileError)
 
 
+def selectable_models(document: MemberFile | None, provider: ProviderName) -> dict[str, str]:
+    """The models the CLI lists that the App's own list for it, if any, allows."""
+    cli = document.clis.get(provider) if document is not None else None
+    result: dict[str, str] = {}
+    for model, label in cli_models(provider).items():
+        try:
+            check_cli_model(cli, provider, model)
+        except ValueError:
+            continue
+        result[model] = label
+    return result
+
+
 def _catalog():
     """The shared seat module imports this one, so it loads on first use."""
     from agentnave import seats

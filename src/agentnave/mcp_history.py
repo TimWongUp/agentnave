@@ -44,12 +44,10 @@ from agentnave.mcp_tasks import (
 )
 from agentnave.member_summary import project_members
 from agentnave.members import (
-    MemberFile,
     MemberFileError,
     ProviderName,
-    check_cli_model,
-    cli_models,
     read_members,
+    selectable_models,
 )
 from agentnave.members import list_members as read_member_list
 from agentnave.models import ACCOUNT_ID
@@ -257,18 +255,6 @@ def _boss_invocations(
     return [item for item in items if item["invocation_id"] not in dropped], len(dropped)
 
 
-def _selectable_models(document: MemberFile | None, provider: ProviderName) -> dict[str, str]:
-    cli = document.clis.get(provider) if document is not None else None
-    result: dict[str, str] = {}
-    for model, label in cli_models(provider).items():
-        try:
-            check_cli_model(cli, provider, model)
-        except ValueError:
-            continue
-        result[model] = label
-    return result
-
-
 async def list_members(
     provider: Annotated[
         ProviderName | None,
@@ -342,7 +328,7 @@ async def list_members(
             permitted=provider not in runtime.task_excluded_providers(),
             show_permitted=discussion is None or provider in discussion,
             supported_options="model, effort, " + runtime.PROVIDER_OPTIONS[provider],
-            selectable_models=_selectable_models(document, provider),
+            selectable_models=selectable_models(document, provider),
         )
     return payload
 

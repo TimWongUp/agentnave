@@ -25,6 +25,7 @@ from agentnave.members import (
     PermissionTier,
     ProviderName,
     read_members,
+    selectable_models,
 )
 from agentnave.members import list_members as read_member_list
 from agentnave.orchestration_roles import MeetingStatus
@@ -53,7 +54,8 @@ _RECOMMEND_DESC = (
 
 _LIST_MEMBERS_DESC = (
     "List AgentNave meeting members, accounts, and permissions. For T3 task seats and review "
-    "slots, call recommend_seat without tasks."
+    "slots, call recommend_seat without tasks. With provider, "
+    "provider_details.selectable_models names every model the CLI offers."
 )
 
 
@@ -175,6 +177,7 @@ async def t3_list_members(
             permitted=False,
             show_permitted=discussion is None or provider in discussion,
             supported_options="model, effort, " + runtime.PROVIDER_OPTIONS[provider],
+            selectable_models=selectable_models(member_doc, provider),
         )
     bots_doc, bots_error = read_bots_safe()
     listed_bots = [
