@@ -83,6 +83,20 @@ function dress(rec, name, slot, before) {
   if (rec.fig.parentNode !== slot || rec.fig.nextSibling !== before)
     slot.insertBefore(rec.fig, before);
 }
+const svg = (tag, attrs, ...children) => {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+  node.append(...children);
+  return node;
+};
+// A regular hexagon of radius r: `upright` stands on a point like a member's cell, else it lies flat like a lead's.
+const hexagon = (r, upright, x = 0, y = 0) => Array.from({ length: 6 }, (_, i) => {
+  const turn = ((i + (upright ? 0.5 : 0)) * Math.PI) / 3;
+  return `${(x + r * Math.cos(turn)).toFixed(2)},${(y + r * Math.sin(turn)).toFixed(2)}`;
+}).join(" ");
+// The line around someone's cell; its colour is their state (chat.css, by data-tone).
+const cellFrame = (upright) => svg("svg", { class: "frame", viewBox: upright ? "-86.6 -100 173.2 200" : "-100 -86.6 200 173.2", "aria-hidden": "true" },
+  ...["glow", "line"].map((name) => svg("polygon", { class: name, points: hexagon(100, upright) })));
 // The disc behind a figure carries its character's colour; chat.css mixes it into either ground.
 const DISC = { claude: "#ffd0bb", codex: "#ded7ff", gemini: "#c9e0ff", grok: "#ecd2fb", deepseek: "#bdd2fb", glm: "#bfeed8",
   kimi: "#dfe3ee", minimax: "#ffbfd0", qwen: "#dacdfb", hunyuan: "#bfe9fd", doubao: "#fde09a", muse: "#ffc8cd" };
@@ -543,11 +557,11 @@ function createDesk(d) {
 // Mount artwork only for a full desk. The button remains focused across role changes.
 function deskArt(rec, d, compact) {
   if (compact) {
-    if (rec.scene?.parentNode) rec.scene.remove();
+    if (rec.scene?.parentNode) { rec.scene.remove(); rec.frame.remove(); }
     const key = linearOffice() ? JSON.stringify([d.provider, d.model, d.art_model]) : deskChar(d);
     if (rec.faceKey !== key) {
       rec.faceKey = key;
-      rec.avatar.replaceChildren(officeFace(d));
+      rec.avatar.replaceChildren(officeFace(d), ...(linearOffice() ? [] : [cellFrame(true)]));
       paintDisc(rec.avatar, deskChar(d));
     }
     return;
@@ -559,7 +573,10 @@ function deskArt(rec, d, compact) {
       img("l-desk", MUGS[idx % MUGS.length]),
       img("l-desk", PLANTS[Math.floor(idx / MUGS.length) % PLANTS.length]), Laptop.create(rec.lid));
   }
-  if (rec.scene.parentNode !== rec.el) rec.el.insertBefore(rec.scene, rec.label);
+  if (rec.scene.parentNode !== rec.el) {
+    rec.el.insertBefore(rec.scene, rec.label);
+    rec.el.prepend((rec.frame ||= cellFrame(false)));
+  }
   dress(rec, deskChar(d), rec.scene, rec.desk);
   paintDisc(rec.scene, rec.char);
   dressLid(rec, d.provider);
@@ -582,10 +599,10 @@ function updateDesk(rec, d, ctx, folded = false) {
   rec.reviewer.hidden = !worker || !d.swarm?.review || Boolean(d.bot);
   rec.specialist.classList.toggle("worker-badge", caption && !rec.specialist.hidden);
   rec.reviewer.classList.toggle("worker-badge", caption && !rec.reviewer.hidden);
-  setText(rec.specialist, L(worker || linear ? "专业" : "专业员工", "Specialist"));
+  setText(rec.specialist, L(worker || linear || Orbit?.on() ? "专业" : "专业员工", "Specialist"));
   setText(rec.reviewer, L("评审", "Review"));
   setAttr(rec.specialist, "title", d.bot || null);
-  // On the canvas a tick before the name says done; linear spells every state out in its last column.
+  // On the canvas the line around a cell says who is done; linear spells every state out in its last column.
   const words = { run: L("进行中", "Running"), ask: L("待答复", "Waiting"), bad: L("未成功", "Failed"), off: L("已停止", "Stopped"), done: linear ? L("已完成", "Done") : "" };
   const toneWord = caption || (linear && rec.lead.hidden) ? words[tone] : "";
   rec.tone.hidden = !toneWord;
@@ -603,7 +620,7 @@ function updateDesk(rec, d, ctx, folded = false) {
   const sel = activeSelection();
   setClass(
     rec.el,
-    `desk${compact ? " compact" : ""}${worker ? " worker" : ""}${worker && tone === "done" ? " finished" : ""}${s.away ? " away" : ""}${sel?.kind === "desk" && sel.key === d.key ? " sel" : ""}`,
+    `desk${compact ? " compact" : ""}${worker ? " worker" : ""}${s.away ? " away" : ""}${sel?.kind === "desk" && sel.key === d.key ? " sel" : ""}`,
   );
   setSay(rec.say, s.say);
   const { name: bare, effort } = deskParts(d);
@@ -629,7 +646,7 @@ function updateDesk(rec, d, ctx, folded = false) {
   setAttr(
     rec.el,
     "aria-label",
-    L(`${deskName(d)}，${cliOf(d)}${d.role ? `，${d.role}` : ""}，${s.word}${led && `，${led}`}，查看对话`, `${deskName(d)}, ${cliOf(d)}${d.role ? `, ${d.role}` : ""}, ${s.word}${led && `, ${led}`}, view conversation`),
+    [deskName(d), cliOf(d), d.role, caption && [rec.specialist, rec.reviewer].find((n) => !n.hidden)?.textContent, s.word, led, L("查看对话", "view conversation")].filter(Boolean).join(L("，", ", ")),
   );
 }
 
@@ -753,7 +770,7 @@ const DESK_PAD = 16; // the same padding alone, inside the card's border
 const FIG_SHARE = 2 / 3; // a figure's width within its scene, as in chat.css
 const DESK_W = 168; // a full desk's scene on the canvas, whose scale is the camera's; as in chat.css
 function deskSceneWidth() {
-  const desk = el.floor?.querySelector?.(".desk:not(.finished)") || el.desks.querySelector(".desk");
+  const desk = el.floor?.querySelector?.(".desk:not(.worker)") || el.desks.querySelector(".desk");
   if (el.direct) return DESK_W;
   if (desk?.clientWidth) return desk.clientWidth - DESK_PAD; // none while its team is folded
   const grid = getComputedStyle(el.desks);
@@ -945,11 +962,14 @@ function renderOffice(c, ctx, n, newGroup) {
   }
   if (!deskNodes.length && !c.desks.length)
     deskNodes.push(h("div.zone-empty", {}, L("主管派活后，工位出现在这里", "Desks appear here once the supervisor dispatches work")));
+  // In orbit they wait behind a button in the corner, off the canvas; linear lists them under its tree.
+  const corner = [];
   if (c.optimized?.count) {
     const rest = [...ctx.desks.values()].filter(d => !onFloor(d));
     const count = c.optimized.count + c.desks.length - floor.length;
-    if (count) deskNodes.push(optimizedNode({ count, desks: rest }, ctx));
+    if (count) (el.corner && Orbit?.on() ? corner : deskNodes).push(optimizedNode({ count, desks: rest }, ctx));
   }
+  if (el.corner) reconcile(el.corner, corner);
   reconcile(el.desks, deskNodes);
   if (focused && focused !== document.body && document.activeElement === document.body && (el.desks.contains(focused) || el.direct?.contains(focused))) focused.focus({ preventScroll: true });
   setText(el.deskCount, c.desks.length ? ` · ${c.desks.length}` : "");
@@ -1005,8 +1025,7 @@ function optimizedNode(opt, ctx) {
   );
   toggle.addEventListener("click", (e) => {
     e.stopPropagation();
-    state.optimizedOpen = !state.optimizedOpen;
-    if (state.chat) renderAll(state.chat);
+    showOptimized(!state.optimizedOpen);
   });
   const rows = [];
   if (state.optimizedOpen) {
@@ -1014,6 +1033,7 @@ function optimizedNode(opt, ctx) {
     if (opt.count > listed.length)
       rows.push(h("div.td-more", {}, L(`另有 ${opt.count - listed.length} 个更早的工位未列出`, `${opt.count - listed.length} earlier desks omitted`)));
   }
+  const scrolled = node?.querySelector(".optimized-rows")?.scrollTop;
   node = h(
     "div.optimized",
     { "aria-label": L(`已优化的工位，${opt.count} 人`, `Optimized desks, ${opt.count}`) },
@@ -1022,7 +1042,14 @@ function optimizedNode(opt, ctx) {
   );
   node.dataset.key = key;
   state.optimizedEl = node;
+  if (scrolled) requestAnimationFrame(() => { const list = node.querySelector(".optimized-rows"); if (list) list.scrollTop = scrolled; });
   return node;
+}
+// The button is made anew with its list, so the focus is handed on.
+function showOptimized(open, focus = true) {
+  state.optimizedOpen = open;
+  if (state.chat) renderAll(state.chat);
+  if (focus) state.optimizedEl?.querySelector(".optimized-h").focus({ preventScroll: true });
 }
 
 // In-place appearance effects only. Characters never cross the floor.
@@ -1119,154 +1146,59 @@ function ingest(c, ctx, newGroup) {
 }
 
 // ---------------------------------------------------------------- orbit: the floor plan
-// Orbit is an open floor: #office is the stage and #floor the world under its camera. The supervisor stands
-// in the middle with the teams around, each with its lead turned to the supervisor and its members on the
-// far side. World coordinates start at the top centre of the supervisor, so a team that joins or leaves
-// never moves what is in view.
-const GAP = { x: 26, y: 24, row: 44, side: 46, tight: 66, lane: 10, rest: 34 };
-const SIDES = ["L", "R", "T", "D"];
-const total = (list, key, gap) => list.reduce((sum, item) => sum + item[key] + gap, -gap);
+// Orbit is an open floor: #office is the stage and #floor the world under its camera. The supervisor stands in
+// the middle; everyone who answers to them stands around like the hours on a clock, the latest at twelve
+// (ChatSwarm.clock and ring). World coordinates start at the top centre of the supervisor.
+const GAP = { blocks: 26, boss: 46, rest: 34 };
 const FIT = 1.35; // the overview never shows the floor larger than this
-const spanX = (list) => {
-  let x = -total(list, "w", GAP.x) / 2;
-  return list.map((item) => { const at = x; x += item.w + GAP.x; return at; });
-};
-// Places every block and routes one line to each, to its edge nearest the supervisor. `sides` says where a
-// block stands (left, right, top, down), `front` the side the direct reports stand on. A team is
-// `across` beside the supervisor and `upright` above or below, each with a size of its own. `loose` keeps
-// the sides clear of the supervisor's whole width instead of coming in to the figure.
-function planFloor({ boss, cells, solos }, sides, front, loose = false) {
-  const at = new Map(), lines = [], half = boss.w / 2;
-  const put = (item, x, y, side) => at.set(item.id, { x: Math.round(x), y: Math.round(y), w: item.w, h: item.h, side });
-  const on = (side) => cells.filter((cell) => sides.get(cell.id) === side)
-    .map((cell) => ({ id: cell.id, ...((side === "L" || side === "R" ? cell.across : cell.upright) || cell) }));
-  put(boss, -half, 0);
-  const beside = []; // how near the middle each side comes, and how far up and down
-  const eye = (item) => Math.round(item.eye ?? item.h / 2), pairs = ["L", "R"].map((side) => [...on(side), ...(front === side ? solos : [])]);
-  // One block on a side may come in to the figure itself, if it ends above the supervisor's buttons.
-  const tight = !loose && pairs.every((list) => list.length < 2 && list.every((item) => boss.eye + item.h - eye(item) <= (boss.waist ?? 0)));
-  const flank = tight ? boss.eyeHalf + GAP.tight - GAP.side : half;
-  for (const side of ["L", "R"]) {
-    const list = pairs[side === "L" ? 0 : 1], n = list.length, s = side === "L" ? -1 : 1;
-    if (!n) continue;
-    const middle = (n - 1) / 2, edge = flank + GAP.side + (n - 1) * GAP.lane;
-    // The one in the middle faces the supervisor eye to eye, on a straight line.
-    let y = Math.round(boss.eye - (n % 2 ? total([...list.slice(0, middle), { h: eye(list[middle]) }], "h", GAP.y) : total(list, "h", GAP.y) / 2));
-    const top = y;
-    // Lines leave in the order they arrive, and the outermost block takes the lane nearest the supervisor, so none cross.
-    list.forEach((item, i) => {
-      put(item, s < 0 ? -edge - item.w : edge, y, side);
-      const leave = Math.round(boss.eye) + (i - middle) * GAP.lane, arrive = y + eye(item);
-      const x = s * (flank + GAP.side / 2 + (arrive < leave ? i : n - 1 - i) * GAP.lane);
-      lines.push({ to: item.id, pts: [[s * boss.eyeHalf, leave], [x, leave], [x, arrive], [s * edge, arrive]] });
-      y += item.h + GAP.y;
-    });
-    beside.push({ x: n > 1 ? flank + GAP.side / 2 : edge, top, bottom: y - GAP.y });
-  }
-  for (const side of ["T", "D"]) {
-    const up = side === "T", teams = on(side), desks = front === side ? solos : [], left = Math.floor(desks.length / 2);
-    // Direct reports flank a team that stands on their side, which keeps the middle. By themselves they may take rows.
-    const per = teams.length || desks.length < 5 ? Infinity : Math.ceil(desks.length / Math.ceil(desks.length / 4));
-    const rows = [];
-    for (let i = 0; i < desks.length && per < Infinity; i += per) rows.push(desks.slice(i, i + per));
-    if (!rows.length && teams.length + desks.length) rows.push([...desks.slice(0, left), ...teams, ...desks.slice(left)]);
-    if (!rows.length) continue;
-    const lean = teams.length ? (total([...desks.slice(left), { w: 0 }], "w", GAP.x) - total([...desks.slice(0, left), { w: 0 }], "w", GAP.x)) / 2 : 0;
-    // As near as the supervisor allows, or past whoever stands beside them where the row is too wide for that.
-    const reach = total(rows[0], "w", GAP.x) / 2 + lean + GAP.y, s = up ? -1 : 1, start = up ? -8 : boss.h + 8;
-    let near = beside.reduce((y, b) => (reach <= b.x ? y : up ? Math.min(y, b.top) : Math.max(y, b.bottom)), up ? 0 : boss.h) + s * GAP.row;
-    const first = near - s * GAP.row / 2;
-    let rail = 0; // later rows are reached through the gap nearest the middle of the first one
-    rows.forEach((row, r) => {
-      const xs = spanX(row).map((x) => x + lean), bus = near - s * GAP.row / 2;
-      if (!r) rail = xs.slice(1).map((x) => x - GAP.x / 2).sort((a, b) => Math.abs(a) - Math.abs(b))[0] ?? 0;
-      row.forEach((item, i) => {
-        put(item, xs[i], up ? near - item.h : near, side);
-        const cx = Math.round(xs[i]) + item.w / 2, end = up ? near : near + (item.gate || 0);
-        lines.push({ to: item.id, pts: [[0, start], [0, first], ...(r ? [[rail, first], [rail, bus]] : []), [cx, bus], [cx, end]] });
-      });
-      near += s * (Math.max(...row.map((item) => item.h)) + GAP.row);
-    });
-  }
-  const all = [...at.values()];
-  const x = Math.min(...all.map((r) => r.x)), top = Math.min(...all.map((r) => r.y));
-  const bounds = { x, y: top, w: Math.max(...all.map((r) => r.x + r.w)) - x, h: Math.max(...all.map((r) => r.y + r.h)) - top };
-  return { at, lines, bounds };
+const HULL = 9; // how far a team's ground reaches past its cells
+// The cells at text size u. A lead's or a direct report's lies flat and holds a figure, its state and three lines
+// of text; a member's stands on its point. `pitch` spaces those on a lattice that the large cell fits into: seven
+// halves of it make half the large one's height, and the two are 8px apart.
+function cellSizes(u) {
+  const high = 166 + 75 * u, pitch = (high / 2 + 8) / 3.5;
+  return { R: high / Math.sqrt(3), high, pitch, r: pitch - 3 };
 }
-// Every way to spread the teams over the four sides, in their standing order: left, right, above, below.
-function* spreads(cells) {
-  const n = cells.length;
-  for (let t = 0; t <= Math.min(n, 4); t++)
-    for (let d = 0; d <= Math.min(n - t, 4); d++)
-      for (let l = 0; l <= n - t - d; l++) {
-        const count = { L: l, R: n - t - d - l, T: t, D: d }, sides = new Map();
-        for (let i = 0; i < n;) for (const side of SIDES) if (count[side] > 0) { count[side]--; sides.set(cells[i++].id, side); }
-        yield sides;
-      }
-}
-// What an arrangement gives up for not being an even circle: teams crowded on a side, a side without its
-// opposite, and direct reports on a side that is taken. Up to four teams always stand left and right, then
-// above, then below; with more the shape of the window has a say.
-function uneven(sides, solos, front) {
-  const count = { L: 0, R: 0, T: 0, D: 0 };
-  for (const side of sides.values()) count[side]++;
-  const taken = count[front];
-  if (front === "R") count.R++;
-  const { L: l, R: r, T: t, D: d } = count, n = l + r + t + d, low = Math.floor(n / 4);
-  const crowd = l * l + r * r + t * t + d * d - (4 * low * low + (n % 4) * (2 * low + 1)); // over an even spread
-  return (n > 4 ? 0.04 : 0.25) * crowd + 0.35 * Math.abs(l - r) + (n > 1 && !l && !r ? 0.4 : 0) + 0.02 * d + 0.03 * Math.max(0, d - t)
-    + (solos.length ? (taken ? (count[front === "T" ? "D" : "T"] ? 0.1 : 0.3) : 0) + (front === "D" ? 0.01 : 0) : 0);
-}
-// The arrangement that shows the whole floor largest among the even ones.
-function choosePlan(blocks, room, kept, settled) {
-  const { cells, solos, rest } = blocks;
-  const draw = (sides, front, loose) => {
-    const plan = planFloor(blocks, sides, front, loose), b = plan.bounds;
-    const size = Math.min(room.w / Math.max(b.w, rest?.w || 0), room.h / (b.h + (rest ? rest.h + GAP.rest : 0)), FIT);
-    return { ...plan, sides, front, loose, crew, value: size * (1 - Math.min(0.9, uneven(sides, solos, front))) };
-  };
-  const crew = [...cells, ...solos].map((item) => item.id);
-  // One or two of them balance a single team from the other side.
-  const fronts = !solos.length ? ["T"] : cells.length === 1 && solos.length < 3 ? ["T", "D", "R"] : ["T", "D"];
-  let old = null;
-  if (kept) {
-    // What already stands keeps its side. A newcomer takes the best one left, or, while the reader is looking
-    // at something, the one that moves the others least.
-    const shift = (a, b) => [...a].reduce((sum, [id, r]) => sum + Math.abs(r.x - b.get(id).x) + Math.abs(r.y - b.get(id).y), 0);
-    const sides = new Map(cells.filter((cell) => kept.sides.has(cell.id)).map((cell) => [cell.id, kept.sides.get(cell.id)]));
-    for (const cell of cells.filter((item) => !sides.has(item.id))) {
-      const standing = cells.filter((item) => sides.has(item.id));
-      const before = planFloor({ ...blocks, cells: standing }, sides, kept.front, kept.loose).at;
-      const best = SIDES.map((side) => {
-        const next = new Map(sides).set(cell.id, side), plan = planFloor({ ...blocks, cells: [...standing, cell] }, next, kept.front, kept.loose);
-        return { side, off: uneven(next, solos, kept.front), moved: settled ? shift(before, plan.at) : 0 };
-      }).sort((a, b) => a.moved - b.moved || a.off - b.off)[0];
-      sides.set(cell.id, best.side);
+// A team of n members on the side of the supervisor it stands on: the lead's cell at 0,0 and the members' on its
+// far side, on one lattice with it, evenly to both sides of its middle and as close as they come.
+function comb(n, side, { R, high, pitch, r }) {
+  const across = side === "L" || side === "R", flip = side === "L" || side === "T" ? -1 : 1;
+  const step = Math.sqrt(3) * pitch, row = 1.5 * pitch, reach = 5 + Math.ceil(Math.sqrt(n));
+  let best = { cost: Infinity, cells: [] };
+  // Beyond the lead's flat edge the rows may also be shifted by half a cell, so an odd number has its middle.
+  for (const shift of across ? [0] : [0, 0.5]) {
+    const lone = [], pairs = [];
+    for (let j = -reach; j <= reach; j++) for (let i = -reach; i <= reach; i++) {
+      const col = i + (Math.abs(j) % 2) / 2 + shift, x = col * step, y = j * row, q = col - j / 2;
+      const [out, aside] = across ? [x, y] : [y, x];
+      if (aside < -1e-6 || out < (across ? 1.4 * step : 1.9 * row)) continue; // the other half is its mirror image
+      if (shift ? j < 3 : Math.max(Math.abs(q), Math.abs(j), Math.abs(q + j)) < 2.9) continue; // the lead stands there
+      const cost = (out - (across ? 0.6 * R : high / 2)) ** 2 + aside ** 2;
+      (aside < 1e-6 ? lone : pairs).push({ x, y, cost });
     }
-    old = draw(sides, kept.front, kept.loose);
-    if (settled) return old;
+    for (const list of [lone, pairs]) list.sort((a, b) => a.cost - b.cost);
+    // From three on, the cell right behind the lead's point is taken, so there is no hole in the middle.
+    for (let k = across && n > 2 && n % 2 === 0 ? 2 : n % 2; k <= Math.min(n, lone.length); k += 2) {
+      const chosen = [...lone.slice(0, k), ...pairs.slice(0, (n - k) / 2).flatMap((at) => [at, { ...at, [across ? "y" : "x"]: -at[across ? "y" : "x"] }])];
+      const cost = chosen.reduce((sum, at) => sum + at.cost, 0);
+      if (chosen.length === n && cost < best.cost) best = { cost, cells: chosen };
+    }
   }
-  let best = null;
-  for (const sides of spreads(cells)) for (const front of fronts) for (const loose of [false, true]) {
-    const plan = draw(sides, front, loose);
-    if (!best || plan.value > best.value) best = plan;
-  }
-  // The same people stay where they are when the window changes, unless that costs them a good deal of size.
-  const same = kept?.crew?.length === crew.length && crew.every((id) => kept.crew.includes(id));
-  return old && old.value >= best.value * (same ? 0.75 : 0.96) ? old : best;
+  const cells = best.cells.map(({ x, y }) => (across ? [x * flip, y] : [x, y * flip])).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+  // Between two members and the lead there is a chink, which the ground fills with a cell of its own.
+  const fill = [], touch = (a, b) => Math.abs(Math.hypot(a[0] - b[0], a[1] - b[1]) - step) < 1;
+  for (const a of cells) for (const b of cells) if (a !== b && touch(a, b))
+    for (const turn of [1, -1]) {
+      const at = [(a[0] + b[0]) / 2 + turn * (b[1] - a[1]) * 0.8660254, (a[1] + b[1]) / 2 - turn * (b[0] - a[0]) * 0.8660254];
+      if (Math.hypot(...at) < 2.7 * step && ![...cells, ...fill].some((c) => Math.hypot(c[0] - at[0], c[1] - at[1]) < step / 2)) fill.push(at);
+    }
+  const boxes = flatBoxes(R, high, HULL), [w, h] = [0.866 * r + HULL, r + HULL];
+  if (n) boxes.push([Math.min(...cells.map(([x]) => x)) - w, Math.min(...cells.map(([, y]) => y)) - h, Math.max(...cells.map(([x]) => x)) + w, Math.max(...cells.map(([, y]) => y)) + h]);
+  return { cells, fill, boxes };
 }
-// Rounded corners for an orthogonal route.
-function wireD(points) {
-  const pts = points.filter((p, i) => !i || Math.hypot(p[0] - points[i - 1][0], p[1] - points[i - 1][1]) > 0.5);
-  let d = `M${pts[0][0]} ${pts[0][1]}`;
-  for (let i = 1; i < pts.length - 1; i++) {
-    const [px, py] = pts[i - 1], [x, y] = pts[i], [nx, ny] = pts[i + 1];
-    const a = Math.hypot(x - px, y - py), b = Math.hypot(nx - x, ny - y), r = Math.min(12, a / 2, b / 2);
-    d += ` L${x - ((x - px) / a) * r} ${y - ((y - py) / a) * r} Q${x} ${y} ${x + ((nx - x) / b) * r} ${y + ((ny - y) / b) * r}`;
-  }
-  const end = pts.at(-1);
-  return `${d} L${end[0]} ${end[1]}`;
-}
+// A flat hexagon as two boxes, which its neighbours keep clear of: its wide middle, and its full height.
+const flatBoxes = (R, high, pad = 0) => [[-R - pad, -high / 4, R + pad, high / 4], [-0.75 * R - pad, -high / 2 - pad, 0.75 * R + pad, high / 2 + pad]];
+const outline = (boxes) => [Math.min(...boxes.map((b) => b[0])), Math.min(...boxes.map((b) => b[1])), Math.max(...boxes.map((b) => b[2])), Math.max(...boxes.map((b) => b[3]))];
 
 // ---------------------------------------------------------------- orbit: the camera
 const Orbit = (() => {
@@ -1287,8 +1219,9 @@ const Orbit = (() => {
   let view = null; // null: the whole floor; { scope }: a team, a desk or a meeting; { free }: where the reader left it
   let detail = null; // the scope whose block shows its members by name; everywhere else they are faces only
   let text = 0; // --u: the text's size in the world
+  let solved = {}; // the last arrangement worked out, and what for
   let gliding = 0, owed = false; // the timer of a camera move under way, and whether a layout waits for its end
-  let kept = null; // which side each block stands on
+  let oval = null; // the shape of the ring the blocks stand on, kept unless another shows them a good deal larger
   let bounds = null;
   let drawn = false;
   const placed = new Map(); // node -> its place, to glide from
@@ -1331,14 +1264,14 @@ const Orbit = (() => {
     x: clamp(x, EDGE - (bounds.x + bounds.w) * k, stage.clientWidth - EDGE - bounds.x * k),
     y: clamp(y, EDGE - (bounds.y + bounds.h) * k, stage.clientHeight - EDGE - bounds.y * k),
   });
-  // What a conversation looks like on the floor: a member stands for its whole team.
+  // What a conversation looks like on the floor: a member stands for its whole team. Nothing, for someone who
+  // has finished and left the canvas.
   function targetOf(scope) {
     if (scope.kind === "room") return state.roomRecs.get(scope.id)?.el || el.boss;
     const key = scope.key || scope.lead;
     if (!key) return el.boss;
-    const node = state.deskRecs.get(key)?.el || state.deskRecs.get(scope.lead)?.el
-      || [...el.desks.querySelectorAll(".optimized .desk")].find((desk) => desk.dataset.key === key);
-    return node?.closest(".pod, .folded-team") || node || el.desks.querySelector(".optimized");
+    const node = state.deskRecs.get(key)?.el || state.deskRecs.get(scope.lead)?.el;
+    return node?.closest(".pod") || node || null;
   }
   function apply(next, raw = false) {
     cam = next;
@@ -1379,7 +1312,7 @@ const Orbit = (() => {
   }
   const wide = () => look(null);
   function follow(scope) {
-    if (!on() || !scope || scope.kind === "isolated") return;
+    if (!on() || !scope || scope.kind === "isolated" || !targetOf(scope)) return;
     look(scope.kind === "all" || scope.kind === "origin" ? null : scope);
   }
   // A gesture takes over from wherever a running move has got to.
@@ -1408,46 +1341,88 @@ const Orbit = (() => {
     return { x: r.x - b.x + r.w / 2, y: r.y - b.y + r.h * 0.42 };
   };
   const sizes = new ResizeObserver(() => requestAnimationFrame(() => place()));
-  const block = (node) => ({ id: node, w: node.offsetWidth, h: node.offsetHeight });
-  // A team's size beside the supervisor and its size above or below. Both are measured once and again only
-  // when the team itself has changed.
-  const shapes = new WeakMap();
-  function team(node) {
-    const side = node.dataset.side, what = [node.className.includes("shut"), node.style.getPropertyValue("--n"), text].join();
-    const known = shapes.get(node), now = known && (side === "L" || side === "R" ? known.across : known.upright);
-    if (side && known?.what === what && now.w === node.offsetWidth && now.h === node.offsetHeight) return known;
-    const turned = (to) => {
-      setAttr(node, "data-side", to);
-      return { ...block(node), eye: figureOf(node).y };
-    };
-    const shape = { id: node, what, across: turned("L"), upright: turned("T") };
-    if (side) setAttr(node, "data-side", side);
-    shapes.set(node, shape);
-    return shape;
-  }
+  const boxOf = (node) => { const w = node.offsetWidth / 2, h = node.offsetHeight / 2; return [-w, -h, w, h]; };
+  const crowd = (node) => (node.classList.contains("shut") ? [] : [...node.querySelectorAll(".worker")]);
   // Everyone's place at the present size of the text. Nothing moves yet.
-  function survey({ pods, rooms, solos, rest }) {
-    const cells = [...pods.map(team), ...rooms.map(block)], scene = state.bossRec.scene, actions = el.boss.querySelector(".boss-actions");
-    // Blocks keep the order they arrived in, whatever the payload sorts first.
-    if (kept) cells.sort((a, b) => (kept.order.get(a.id) ?? Infinity) - (kept.order.get(b.id) ?? Infinity) || 0);
-    const boss = { ...block(el.boss), eye: figureOf(el.boss).y, eyeHalf: scene.offsetWidth / 2 + 6, waist: actions && box(actions).y - box(el.boss).y - 6 };
-    const plan = choosePlan({ boss, cells, rest: rest && block(rest),
-      solos: solos.map((node) => ({ ...block(node), eye: figureOf(node).y, gate: node.querySelector(".say:empty") ? 20 * text + 6 : 0 })) },
-    { w: stage.clientWidth - 2 * PAD.x, h: stage.clientHeight - PAD.top - PAD.bottom }, kept, Boolean(view));
-    const spots = new Map(plan.at);
-    let b = plan.bounds;
+  function survey({ blocks, rest }) {
+    const size = cellSizes(text);
+    // A team has a shape for each side of the supervisor.
+    const forms = blocks.map((node) => {
+      if (!node.classList.contains("pod")) { const boxes = node.classList.contains("room") ? [boxOf(node)] : flatBoxes(size.R, size.high); return () => ({ boxes }); }
+      const n = crowd(node).length, made = {};
+      return (side) => (made[side] ||= comb(n, side, size));
+    });
+    // The supervisor in three parts: the figure with its state above it, the name under it, the buttons.
+    const w = el.boss.offsetWidth, h = el.boss.offsetHeight, scene = box(state.bossRec.scene), actions = el.boss.querySelector(".boss-actions");
+    const eye = figureOf(el.boss).y, foot = scene.y - box(el.boss).y + scene.h, waist = actions ? box(actions).y - box(el.boss).y : foot;
+    const core = [[-scene.w / 2, 0, scene.w / 2, foot], [-160, foot, 160, waist], [-w / 2, waist, w / 2, h]].map(([l, t, r, b]) => [l, t - eye, r, b - eye]);
+    const room = { w: stage.clientWidth - 2 * PAD.x, h: stage.clientHeight - PAD.top - PAD.bottom };
+    // Polls ask again and again; only another question is worth solving.
+    const key = JSON.stringify([text, blocks.map((node, i) => (node.classList.contains("pod") ? crowd(node).length : forms[i]("T").boxes)), core, room, oval, Boolean(view)]);
+    if (solved.key !== key) solved = { key, plan: ChatSwarm.ring(forms.map((form) => (side) => form(side).boxes), core, room, { gap: GAP.blocks, clear: GAP.boss, oval, loyal: view ? Infinity : 1.08 }) };
+    const { plan } = solved;
+    const shapes = forms.map((form, i) => form(plan.sides[i]));
+    const spots = new Map([[el.boss, { x: Math.round(-w / 2), y: 0, w, h, fx: 0, fy: eye }]]);
+    blocks.forEach((node, i) => {
+      const [l, t, r, b] = outline(shapes[i].boxes), fx = Math.round(plan.spots[i][0]), fy = Math.round(plan.spots[i][1] + eye);
+      spots.set(node, { x: Math.round(fx + l), y: Math.round(fy + t), w: Math.round(r - l), h: Math.round(b - t), fx, fy, ...shapes[i] });
+    });
+    let { x, y, w: wide, h: high } = plan.bounds;
+    y += eye;
     if (rest) {
-      rest.style.setProperty("--rest-w", `${Math.round(Math.max(b.w, 720))}px`);
-      const w = rest.offsetWidth, h = rest.offsetHeight, y = b.y + b.h + GAP.rest, x = Math.round(-w / 2), left = Math.min(b.x, x);
-      spots.set(rest, { x, y, w, h });
-      b = { x: left, y: b.y, w: Math.max(b.x + b.w, x + w) - left, h: y + h - b.y };
+      const half = rest.offsetWidth / 2, tall = rest.offsetHeight, top = Math.round(y + high + GAP.rest);
+      spots.set(rest, { x: Math.round(-half), y: top, w: 2 * half, h: tall, fx: 0, fy: top });
+      wide = Math.max(x + wide, half) - Math.min(x, -half);
+      x = Math.min(x, -half);
+      high = top + tall - y;
     }
-    return { spots, lines: plan.lines, bounds: b, reads: fit(b).k * text,
-      kept: { sides: plan.sides, front: plan.front, loose: plan.loose, crew: view ? kept?.crew : plan.crew, order: new Map(cells.map((cell, i) => [cell.id, i])) } };
+    const bounds = { x, y, w: wide, h: high };
+    // One straight line to each, from the supervisor's edge to the near edge of the lead, the desk or the meeting.
+    const lines = blocks.map((node) => {
+      const spot = spots.get(node), dx = spot.fx, dy = spot.fy - eye, far = Math.hypot(dx, dy) || 1, d = [dx / far, dy / far];
+      const from = Math.max(...core.map((part) => leaves(d, part))) + 8;
+      const [r, b] = [spot.w / 2, spot.h / 2], pad = node.classList.contains("pod") ? HULL : 0;
+      const near = node.classList.contains("room") ? Math.min(r / Math.abs(d[0] || 1e-9), b / Math.abs(d[1] || 1e-9))
+        : (size.high / 2 + pad) / Math.max(...[0, 1, 2].map((i) => Math.abs(d[0] * Math.cos(((2 * i + 1) * Math.PI) / 6) + d[1] * Math.sin(((2 * i + 1) * Math.PI) / 6))));
+      return { to: node, pts: [from, far - near].map((at) => [d[0] * at, d[1] * at + eye].map((v) => Math.round(v * 10) / 10)) };
+    });
+    return { spots, lines, bounds, oval: plan.oval, reads: fit(bounds).k * text };
+  }
+  // How far a ray from 0,0 runs until it has left a box for good; 0 if it never enters.
+  function leaves(d, [l, t, r, b]) {
+    let from = 0, to = Infinity;
+    for (const [v, low, high] of [[d[0], l, r], [d[1], t, b]]) {
+      if (Math.abs(v) < 1e-9) { if (low > 0 || high < 0) return 0; continue; }
+      from = Math.max(from, Math.min(low / v, high / v));
+      to = Math.min(to, Math.max(low / v, high / v));
+    }
+    return from < to ? to : 0;
+  }
+  // Puts a team's cells on its lattice and draws the ground under them, once for each shape it takes.
+  const dressed = new WeakMap();
+  function dress(node, spot) {
+    const size = cellSizes(text), people = crowd(node), lead = [spot.fx - spot.x, spot.fy - spot.y];
+    const key = JSON.stringify([text, spot.w, spot.h, lead, spot.cells, people.map((desk) => desk.dataset.key)]);
+    if (dressed.get(node) === key) return;
+    dressed.set(node, key);
+    Object.assign(node.style, { width: `${spot.w}px`, height: `${spot.h}px` });
+    node.style.setProperty("--lx", `${lead[0]}px`);
+    node.style.setProperty("--ly", `${lead[1]}px`);
+    const at = spot.cells.map(([x, y]) => [lead[0] + x, lead[1] + y]);
+    people.forEach((desk, i) => Object.assign(desk.style, { left: `${(at[i][0] - 0.866 * size.r).toFixed(2)}px`, top: `${(at[i][1] - size.r).toFixed(2)}px` }));
+    // The same cells twice, each with a broad edge: the lower ones show as a hairline around them all.
+    const under = [...at, ...spot.fill.map(([x, y]) => [lead[0] + x, lead[1] + y])];
+    const cells = () => [svg("polygon", { points: hexagon(size.R, false, ...lead) }), ...under.map((middle) => svg("polygon", { points: hexagon(size.r, true, ...middle) }))];
+    const ground = node.querySelector(".comb");
+    ground.setAttribute("viewBox", `0 0 ${spot.w} ${spot.h}`);
+    ground.replaceChildren(svg("g", { class: "rim" }, ...cells()), svg("g", { class: "ground" }, ...cells()));
   }
   function arrange(blocks) {
     const at = (size) => {
-      if (size !== text) world.style.setProperty("--u", `${(text = size)}px`);
+      if (size !== text) {
+        const { R, r } = cellSizes((text = size));
+        for (const [name, value] of Object.entries({ "--u": size, "--R": R, "--r": r })) world.style.setProperty(name, `${Number(value.toFixed(2))}px`);
+      }
       return survey(blocks);
     };
     let found = at(text || TEXT[0]);
@@ -1458,20 +1433,26 @@ const Orbit = (() => {
   function place() {
     if (!visible() || !state.bossRec) return;
     mark();
-    const pods = [...el.desks.querySelectorAll(".pod")], rooms = [...el.rooms.children];
-    const solos = el.direct.hidden ? [] : [...el.direct.querySelector(".pod-grid").children];
-    const rest = el.desks.querySelector(".optimized") || el.desks.querySelector(".zone-empty");
-    const all = [el.boss, ...pods, ...rooms, ...solos, ...(rest ? [rest] : [])];
+    const nodeOf = (id) => { const desk = state.deskRecs.get(id)?.el; return id.startsWith("room:") ? state.roomRecs.get(id.slice(5))?.el : desk?.closest(".pod") || desk; };
+    const there = new Set([...el.desks.querySelectorAll(".pod"), ...(el.direct.hidden ? [] : el.direct.querySelector(".pod-grid").children), ...[...el.rooms.children].filter((node) => !node.classList.contains("closing"))]);
+    const blocks = [...new Set([...ChatSwarm.clock(state.ctx).map(nodeOf).filter((node) => there.has(node)), ...there])];
+    const rest = el.desks.querySelector(".zone-empty");
+    const all = [el.boss, ...blocks, ...(rest ? [rest] : [])];
     // While the camera is on its way only someone who has no place yet is worth laying out for.
     owed = Boolean(gliding) && all.length === placed.size && all.every((node) => placed.has(node));
     if (owed) return settle();
-    const { spots, lines, ...found } = arrange({ pods, rooms, solos, rest });
-    ({ bounds, kept } = found);
+    const { spots, lines, ...found } = arrange({ blocks, rest });
+    // Under a camera the reader has put somewhere, what is in the middle of the view stays there.
+    if (drawn && view?.free) {
+      const { x, y, k } = cam, off = (r) => Math.hypot(r.fx * k + x - stage.clientWidth / 2, r.fy * k + y - stage.clientHeight / 2);
+      const [node, was] = [...placed].filter(([one]) => spots.has(one)).sort((a, b) => off(a[1]) - off(b[1]))[0], now = spots.get(node);
+      if (was.fx !== now.fx || was.fy !== now.fy) view = { free: { k, x: x + (was.fx - now.fx) * k, y: y + (was.fy - now.fy) * k } };
+    }
+    ({ bounds, oval } = found);
     let moved = false;
-    for (const node of pods) setAttr(node, "data-side", spots.get(node).side);
     for (const [node, spot] of spots) {
-      const was = placed.get(node), figure = figureOf(node);
-      Object.assign(spot, { fx: spot.x + figure.x, fy: spot.y + figure.y });
+      if (spot.cells) dress(node, spot);
+      const was = placed.get(node);
       if (!was) sizes.observe(node);
       if (was?.x === spot.x && was.y === spot.y && was.fx === spot.fx && was.fy === spot.fy && node.style.left) continue;
       node.style.left = `${spot.x}px`;
@@ -1496,7 +1477,7 @@ const Orbit = (() => {
     routes.clear();
     const paths = lines.map(({ to, pts }) => {
       const color = to.style.getPropertyValue("--team") || (to.classList.contains("room") ? "var(--show)" : "var(--office-wire)");
-      const d = wireD(pts);
+      const d = `M${pts[0].join(" ")} L${pts[1].join(" ")}`;
       routes.set(to, { from: el.boss, d, color });
       if (to.classList.contains("pod") && !to.classList.contains("shut")) {
         const middle = (node) => { const r = box(node), f = figureOf(node); return `${r.x + f.x} ${r.y + f.y}`; };
@@ -1508,12 +1489,7 @@ const Orbit = (() => {
     const key = JSON.stringify(paths);
     if (key === el.wires.dataset.key) return;
     el.wires.dataset.key = key;
-    const svg = (tag, attrs) => {
-      const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-      for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
-      return node;
-    };
-    // Where lines share a stretch, work lies over rest and a question over both.
+    // Work lies over rest and a question over both.
     const rank = { rest: 0, run: 1, ask: 2 };
     paths.sort((a, b) => rank[a.tone] - rank[b.tone]);
     el.wires.replaceChildren(...paths.flatMap(({ d, color, tone, port }) => {
@@ -1527,17 +1503,20 @@ const Orbit = (() => {
   function reset() {
     for (const node of placed.keys()) {
       sizes.unobserve(node);
-      node.style.left = node.style.top = "";
-      setAttr(node, "data-side", null);
+      if (node.classList.contains("pod")) {
+        dressed.delete(node);
+        for (const desk of node.querySelectorAll(".desk")) desk.style.left = desk.style.top = "";
+      }
+      for (const name of ["left", "top", "width", "height"]) node.style[name] = "";
     }
     placed.clear();
     world.style.transform = shown = "";
     world.classList.remove("raw");
     hidePeek();
     for (const node of world.querySelectorAll("[data-detail]")) setAttr(node, "data-detail", null);
-    world.style.setProperty("--u", "");
+    for (const name of ["--u", "--R", "--r"]) world.style.setProperty(name, "");
     clearTimeout(gliding);
-    kept = bounds = view = detail = null;
+    oval = bounds = view = detail = null;
     text = gliding = 0;
     owed = drawn = false;
   }
@@ -1551,7 +1530,7 @@ const Orbit = (() => {
   };
   stage.addEventListener("pointerdown", (e) => {
     swallow = false;
-    if (!visible() || !bounds || e.button || e.target.closest(".cam")) return;
+    if (!visible() || !bounds || e.button || e.target.closest(".cam, .corner")) return;
     pan = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
   });
   window.addEventListener("pointermove", (e) => {
@@ -1586,7 +1565,7 @@ const Orbit = (() => {
   }, true);
   stage.addEventListener("dragstart", (e) => on() && e.preventDefault());
   stage.addEventListener("wheel", (e) => {
-    if (!visible() || !bounds) return;
+    if (!visible() || !bounds || e.target.closest(".corner")) return; // the list in the corner scrolls by itself
     const pinch = e.ctrlKey || e.metaKey;
     if (!pinch && scrolls(e.target)) return;
     e.preventDefault();
@@ -1608,12 +1587,12 @@ const Orbit = (() => {
     still();
   });
   stage.addEventListener("click", (e) => {
-    if (view && on() && !e.target.closest(".desk, .pod, .zone, .optimized, button, a, .cam")) wide();
+    if (view && on() && !e.target.closest(".desk, .pod, .zone, button, a, .cam, .corner")) wide();
   });
   // Tabbing to a desk outside the view brings it in; the browser's own scrolling would tear the world off the camera.
   stage.addEventListener("scroll", () => { if (on()) stage.scrollTop = stage.scrollLeft = 0; });
   stage.addEventListener("focusin", (e) => {
-    if (!visible() || !bounds || !e.target.matches(":focus-visible") || e.target.closest(".cam")) return;
+    if (!visible() || !bounds || !e.target.matches(":focus-visible") || e.target.closest(".cam, .corner")) return;
     const r = box(e.target), w = stage.clientWidth - covered(), h = stage.clientHeight;
     const x = r.x * cam.k + cam.x, y = r.y * cam.k + cam.y;
     const dx = clamp(0, 24 - x, w - 24 - x - r.w * cam.k), dy = clamp(0, 24 - y, h - 24 - y - r.h * cam.k);
@@ -1622,11 +1601,16 @@ const Orbit = (() => {
   // Whatever lies over the office has Escape first.
   const OVER = ["dialog[open]", ...[".ctx", ".side-popover", ".voice-menu", ".office-settings", ".office-usage", ".office-score"].map((cls) => `${cls}:not([hidden])`)].join(", ");
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || e.defaultPrevented || !view || !visible()) return;
+    if (e.key !== "Escape" || e.defaultPrevented || !visible()) return;
     if (e.target.closest?.("input, textarea, select, [contenteditable], dialog, [role=menu]")) return;
     if (document.querySelector(OVER)) return;
-    wide();
+    if (state.optimizedOpen) {
+      e.preventDefault();
+      showOptimized(false);
+    } else if (view) wide();
   });
+  // Before the click does what it does: the hive may open the list again to show someone in it.
+  document.addEventListener("click", (e) => { if (on() && state.optimizedOpen && !e.target.closest?.(".corner")) showOptimized(false, false); }, true);
   const buttons = { out: () => zoom(1 / 1.25), fit: wide, in: () => zoom(1.25) };
   for (const button of $("cam")?.querySelectorAll("button") || []) button.addEventListener("click", buttons[button.dataset.cam]);
 

@@ -1016,6 +1016,7 @@ All checks passed!
       const to = [{ key, identity: d.identity }];
       const prefix = { desk: key, conversation, thread, task_id: "1", turn_index: 1, visibility: "private" };
       const reply_to = id + ":prompt";
+      d.last_prompted = time(-600 + desks.length * 24);
       delegations.push({ ...link, desk: key, message: reply_to, label: role, status, swarm_role: lead ? "worker" : leader ? "sub_boss" : null });
       messages.push({ ...prefix, id: reply_to, speaker, to, time: time(-600 + desks.length * 24), kind: "prompt", text: prompt, delegation: link });
       if (result) messages.push({ ...prefix, id: id + ":result", speaker: member(d), time: time(-130 + desks.length), kind: "reply", text: result, status, delegation: link, reply_to });
@@ -1038,6 +1039,7 @@ All checks passed!
     const win = task("windows", "Windows 托盘", 2, null, "确认高分屏的图标和托盘菜单。", null, { leader: true, question: "缩放比例是否沿用系统设置？" });
     task("notes", "发布说明", 1, null, "汇总本次界面调整。", "已整理双布局与分级群聊的使用说明。");
     task("design", "视觉设计", 3, null, "核对手绘角色与状态色。", "角色保留原画，待答复使用琥珀色。", { bot: "design" }).last_active = time(-10);
+    if (q.has("fresh")) task("bench", "性能基线", 1, null, "先跑一遍基线，再决定怎么分工。", null, { leader: true });
     if (q.has("history")) {
       const docs = task("docs", "文档同步", 1, null, "整理文档。", "已核对。", { leader: true });
       task("links", "链接检查", 2, docs, "核对链接。", "无失效链接。", { access: "read" }).swarm.review = true;

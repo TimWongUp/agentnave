@@ -726,6 +726,7 @@ body:has(:is(.office-settings,.office-usage,.office-score):not([hidden])) #floor
 .hive-map .c.boss { fill: var(--ink); stroke: var(--ink); }
 .hive-map .one:is(:hover, :focus-visible, .cur) .c:not(.boss) { stroke: var(--ink); }
 .hive-map .one:focus-visible .boss { stroke: var(--office-ask); }
+.hive-map .past { opacity: .62; } /* not on the canvas */
 .hive-map .off { opacity: .18; }
 .hive-map .ld { fill: var(--t); stroke: var(--bg); stroke-width: .16; pointer-events: none; }
 .hive-map .rise { fill: none; stroke: var(--office-ask); stroke-width: .24; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
@@ -810,7 +811,7 @@ html[lang^="en"] .floor .zone-h .listen-here { width: calc(156 * var(--u)); }
 .stage.panning, .stage.panning * { cursor: grabbing !important; }
 .stage > .floor { position: absolute; left: 0; top: 0; display: block; width: 0; height: 0; padding: 0; transform-origin: 0 0; will-change: transform; transition: transform var(--dur-camera) var(--ease-camera); }
 .stage > .floor.raw { transition: none; }
-.stage :is(.boss-zone, .pod, .room, .optimized, .zone-empty, #direct .desk) { position: absolute; margin: 0; }
+.stage :is(.boss-zone, .pod, .room, .zone-empty, #direct .desk) { position: absolute; margin: 0; }
 .stage :is(#direct:not([hidden]), #direct .pod-grid) { display: contents; }
 .stage #direct .zone-h { display: none; }
 .stage :is(#wires, .fx) { position: absolute; inset: 0 auto auto 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
@@ -818,32 +819,53 @@ html[lang^="en"] .floor .zone-h .listen-here { width: calc(156 * var(--u)); }
 /* solid while there is work on it, a faint dotted line at rest */
 #wires path { stroke: var(--wire); stroke-width: calc(1.9 * var(--u)); stroke-linecap: round; stroke-linejoin: round; }
 #wires circle { fill: var(--bg); stroke: var(--wire); stroke-width: 2.4; }
-#wires path.rest { stroke-width: 2.8; stroke-dasharray: .1 8.4; opacity: .42; }
+#wires path.rest { stroke-width: calc(2.2 * var(--u)); stroke-dasharray: .1px calc(6 * var(--u)); opacity: .6; }
 #wires circle.rest { stroke: color-mix(in srgb, var(--wire) 62%, var(--bg)); }
 #wires .ask { --wire: var(--office-ask) !important; }
 #wires path.ask { stroke-width: calc(2.4 * var(--u)); }
 #wires circle.ask { fill: var(--wire); }
 
-/* a figure at its desk: status, scene, role, name, model, one under the other */
-.stage .desk { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 0; width: 196px; padding: 10px 6px 12px; border: 0; border-radius: 18px; text-align: center; }
-.stage .desk:hover { background: var(--office-selection); }
-.stage .desk.sel { background: var(--office-selection); }
+/* ---- cells. Everyone but the supervisor sits in a hexagon, and the line around it is their state: green
+   works, amber waits for an answer, red has failed, a quiet grey rests. The figure's own ring goes. ---- */
+.frame, .comb { display: none; }
+.stage .frame { display: block; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.frame polygon { fill: none; stroke: var(--state, var(--office-cell)); stroke-linejoin: miter; }
+.frame .glow { opacity: 0; }
+.stage [data-tone="run"] { --state: var(--office-run-line); }
+.stage [data-tone="ask"] { --state: var(--office-ask); }
+.stage [data-tone="bad"] { --state: var(--office-bad-line); }
+.stage :is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .glow { opacity: .2; }
+.stage .desk:is(:hover, .sel):not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) { --state: var(--muted); }
+.stage .desk.sel .glow { stroke: var(--ink); opacity: .42; }
+.stage .desk:focus-visible { --state: var(--ink); outline: none; }
+
+/* level two: a figure in a cell that lies flat; status, scene, role, mark and model, one under the other */
+.stage .desk:not(.compact) { display: grid; grid-template-columns: auto auto; justify-content: center; justify-items: center; align-content: center; gap: 0 6px; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(1.7320508 * var(--R)); padding: 0 0 calc(17 * var(--u)); border: 0; border-radius: 0; background: none; text-align: center; /* a lead's tally goes into the padding */
+  clip-path: polygon(-8px 50%, calc(25% - 4px) -7px, calc(75% + 4px) -7px, calc(100% + 8px) 50%, calc(75% + 4px) calc(100% + 7px), calc(25% - 4px) calc(100% + 7px)); }
+.stage .desk:not(.compact) > .frame { z-index: -1; }
+.stage .desk:not(.compact) .line { fill: var(--office-ground); stroke-width: .8; }
+.stage .desk:not(.compact) .glow { stroke-width: 6; }
+.stage .desk:not(.compact):is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .line { stroke-width: 1.5; }
+.stage .desk:not(.compact):is(:hover, .sel) .line { fill: color-mix(in srgb, var(--ink) 4%, var(--office-ground)); }
 .stage .scene { max-width: none; margin: 0 auto; flex: none; }
-.stage .desk > .scene { width: 168px; order: 1; }
-.stage .scene::before { content: ""; position: absolute; top: -2%; left: 15%; width: 70%; aspect-ratio: 1; border-radius: 50%; background: color-mix(in srgb, var(--disc) var(--office-disc), var(--bg)); box-shadow: 0 0 0 2px var(--rim, transparent); }
-.stage :is([data-mood="working"], [data-mood="speaking"]) { --rim: var(--run); }
-.stage [data-mood="review"] { --rim: var(--office-ask); --tint: var(--office-amber); }
+.stage .desk > .scene { width: 168px; grid-column: 1 / -1; order: 1; }
+.stage .boss-zone .scene::before { content: ""; position: absolute; top: -2%; left: 15%; width: 70%; aspect-ratio: 1; border-radius: 50%; background: color-mix(in srgb, var(--disc) var(--office-disc), var(--bg)); box-shadow: 0 0 0 2px var(--rim, transparent); }
 .stage [data-mood="failed"] { --rim: var(--bad); }
 /* the status keeps its line while there is nothing to say, so no block moves when someone starts or stops */
 .stage :is(.desk:not(.compact) > .say, .boss-zone .st) { position: static; order: 0; flex: none; display: block; max-width: 100%; height: calc(20 * var(--u)); margin: 0 0 calc(10px + 4 * var(--u)); padding: 0 calc(10 * var(--u)); border-radius: 99px; font-size: calc(12 * var(--u)); font-weight: 600; line-height: calc(20 * var(--u)); color: var(--tint, var(--rim, var(--muted))); background: color-mix(in srgb, var(--rim, var(--muted)) 14%, var(--bg)); }
+.stage .desk:not(.compact) > .say { grid-column: 1 / -1; margin-bottom: 8px; }
 .stage .desk > .say:empty { visibility: hidden; }
-.stage .desk-tags { position: static; order: 2; flex-direction: row; justify-content: center; align-items: center; gap: 5px; max-width: 100%; margin-top: 6px; }
+.stage .desk-tags { position: static; order: 3; flex-direction: row; justify-content: center; justify-self: end; align-items: center; gap: 5px; max-width: 100%; margin: 0; }
 .stage .desk-tags:not(:has(> :not([hidden], .tag-access, .tag-effort))) { display: none; }
+.stage .desk-tags:not(:has(> :not([hidden], .tag-access, .tag-effort))) ~ .label .nm { grid-column: 1 / -1; justify-self: center; }
 .stage :is(.tag-access, .tag-effort) { display: none; }
-.stage .desk .label { order: 3; margin-top: 8px; gap: 1px; }
-.stage .desk .role:not(:empty) { display: block; order: -1; min-height: 0; margin: 0; font-size: calc(13 * var(--u)); line-height: calc(19 * var(--u)); font-weight: 650; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.stage .desk .nm { font-size: calc(13 * var(--u)); line-height: calc(19 * var(--u)); }
-.stage .desk .label:has(.role:not(:empty)) .nm { font-size: calc(12 * var(--u)); line-height: calc(17 * var(--u)); font-weight: 450; color: var(--muted); }
+.stage .desk:not(.compact) .label { display: contents; }
+.stage .desk:not(.compact) .label > * { max-width: calc(1.36 * var(--R)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage .desk:not(.compact) .role:not(:empty) { display: block; order: 2; grid-column: 1 / -1; min-height: 0; margin: 4px 0 0; font-size: calc(13 * var(--u)); line-height: calc(20 * var(--u)); font-weight: 650; color: var(--ink); }
+.stage .desk:not(.compact) .nm { order: 4; justify-self: start; align-self: center; min-width: 0; max-width: calc(1.16 * var(--R)); font-size: calc(12 * var(--u)); line-height: calc(19 * var(--u)); font-weight: 450; color: var(--muted); }
+.stage .desk:not(.compact) .label:not(:has(.role:not(:empty))) .nm { margin-top: 4px; font-size: calc(13 * var(--u)); color: var(--ink); }
+.stage .desk:not(.compact) .desk-tags:has(> :not([hidden], .tag-access, .tag-effort)) ~ .label .nm { max-width: calc(.86 * var(--R)); }
+html[lang^="en"] .stage .desk:not(.compact):has(.tag-specialist:not([hidden])) .label .nm { max-width: calc(.6 * var(--R)); }
 .stage .desk .cli { display: none; }
 
 /* the supervisor has the centre, and no frame */
@@ -872,98 +894,115 @@ html[lang^="en"] .floor .zone-h .listen-here { width: calc(156 * var(--u)); }
 .stage .td-heads { padding-right: 6px; }
 .stage .td-heads .head { width: calc(20 * var(--u)); height: calc(20 * var(--u)); margin-right: -6px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bg); }
 
-/* a team is a rug: its lead at a desk on the side of the supervisor, the others' faces on the far side */
-.stage .pod { --lead: max(206px, 127 * var(--u)); --head: calc(172 * var(--u)); --marks: calc(81.5 * var(--u)); width: max-content; padding: 12px 14px; border-radius: 24px; border: 1.5px solid color-mix(in srgb, var(--team) var(--office-rugline), var(--bg)); background: color-mix(in srgb, var(--team) var(--office-rug), var(--bg)); cursor: pointer; transition: border-color var(--dur-in) var(--ease-out), box-shadow var(--dur-in) var(--ease-out); }
-.stage .pod:hover { border-color: color-mix(in srgb, var(--team) 72%, var(--bg)); }
-.stage .pod:has(.sel), .stage .pod.sel { border-color: var(--team); box-shadow: 0 0 0 4px color-mix(in srgb, var(--team) 18%, transparent); }
+/* a team is a comb: the lead's cell nearest the supervisor, the members' packed on its far side, and under them
+   one ground cut to the same edges. Orbit places the cells (--lx --ly: the middle of the lead's). */
+.stage .pod { padding: 0; border: 0; background: none; cursor: pointer; pointer-events: none; }
+.stage .pod :is(.comb polygon, .desk, .pod-ask, .pod-toggle > *) { pointer-events: auto; }
 .floor .pod::before { content: none; }
-html[lang^="en"] .stage .pod { --lead: max(206px, 146 * var(--u)); --head: calc(190 * var(--u)); --marks: calc(92 * var(--u)); }
-/* the head takes the width the figures give the card, and always two lines */
-.stage .pod-h { position: relative; gap: 6px; align-items: flex-start; width: 0; min-width: 100%; height: calc(43 * var(--u)); }
-.stage .pod.shut .pod-h { width: auto; min-width: 262px; height: auto; }
-.stage :is(.desk-tags .tag, .pod-ask, .boss-group, .boss-all, .zone-h .listen-here, .side-rows .td-row) { font-size: calc(12 * var(--u)); }
-.stage .pod-toggle { display: grid; grid-template-columns: fit-content(calc(100% - 8px - var(--marks))) auto minmax(0, 1fr); align-items: center; gap: 0 4px; min-height: 0; padding: 0; background: none; border-radius: 6px; }
-.stage .pod-name { max-width: 100%; font-size: calc(13 * var(--u)); line-height: calc(25 * var(--u)); }
-.stage .pod-h:has(> .pod-ask[hidden]) .pod-toggle { grid-template-columns: fit-content(calc(100% - 8px - 18 * var(--u))) auto minmax(0, 1fr); }
-.stage .pod-ask { position: absolute; right: 0; top: 0; padding: 0 calc(8 * var(--u)); }
-.stage .pod .pod-talk { display: none; } /* the whole team opens it */
-.stage .pod .pod-caret { order: 1; position: relative; width: calc(18 * var(--u)); height: calc(22 * var(--u)); margin: 0; border: 0; border-radius: 7px; transform: none; }
-.stage .pod-caret::before { content: ""; position: absolute; left: calc(6 * var(--u)); top: calc(6 * var(--u)); width: calc(6 * var(--u)); height: calc(6 * var(--u)); border: solid currentColor; border-width: 0 calc(1.5 * var(--u)) calc(1.5 * var(--u)) 0; transform: rotate(45deg); }
-.stage .pod.shut .pod-caret::before { left: calc(4 * var(--u)); top: calc(8 * var(--u)); transform: rotate(-45deg); }
+.stage .comb { display: block; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.comb polygon { stroke-linejoin: miter; }
+.comb .rim polygon { --edge: color-mix(in srgb, var(--team) var(--office-rugline), var(--office-cell)); fill: var(--edge); stroke: var(--edge); stroke-width: 20; transition: fill var(--dur-in) var(--ease-out), stroke var(--dur-in) var(--ease-out); }
+.comb .ground polygon { --fill: color-mix(in srgb, var(--team) var(--office-rug), var(--office-comb)); fill: var(--fill); stroke: var(--fill); stroke-width: 17.6; }
+.stage .pod:is(:hover, :has(.sel), .sel) .rim polygon { --edge: color-mix(in srgb, var(--team) 78%, var(--bg)); }
+.stage .pod.shut:is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .rim polygon { --edge: var(--state); } /* the lead's own line is folded away with them */
+.stage .pod-grid:not([hidden]) { display: contents; }
+.stage .pod .desk { position: absolute; margin: 0; }
+.stage .pod .desk:not(.worker) { left: calc(var(--lx) - var(--R)); top: calc(var(--ly) - .8660254 * var(--R)); }
+.stage .pod .desk:not(.worker) .role { visibility: hidden; height: calc(20 * var(--u)); } /* the team's name stands here */
+/* the name and the tally lie on the lead's cell, above and below its mark and model: the shortest line comes last, where the cell is narrowest */
+.stage .pod-h { position: absolute; z-index: 2; left: var(--lx); top: calc(var(--ly) + 71.6px - 18 * var(--u)); display: block; width: calc(1.42 * var(--R)); transform: translateX(-50%); pointer-events: none; }
+.stage .pod-toggle { display: flex; flex-flow: row wrap; justify-content: center; align-items: center; gap: 0 calc(4 * var(--u)); width: 100%; min-height: 0; padding: 0; border-radius: 6px; background: none; pointer-events: none; }
+.stage .pod-name { flex: 0 1 auto; max-width: calc(100% - 22 * var(--u)); margin-left: calc(20 * var(--u)); font-size: calc(13 * var(--u)); line-height: calc(20 * var(--u)); }
+.stage .pod .pod-caret { order: 1; position: relative; width: calc(16 * var(--u)); height: calc(18 * var(--u)); margin: 0; border: 0; border-radius: 6px; transform: none; }
+.stage .pod-caret::before { content: ""; position: absolute; left: calc(5 * var(--u)); top: calc(5 * var(--u)); width: calc(5 * var(--u)); height: calc(5 * var(--u)); border: solid currentColor; border-width: 0 calc(1.4 * var(--u)) calc(1.4 * var(--u)) 0; transform: rotate(45deg); }
+.stage .pod.shut .pod-caret::before { left: calc(3.5 * var(--u)); top: calc(6 * var(--u)); transform: rotate(-45deg); }
 .stage .pod-caret:hover { color: var(--ink); background: var(--office-selection); }
-.stage .pod .pod-tally { order: 2; grid-column: 1 / -1; flex-wrap: nowrap; margin: 0; gap: 0 calc(6 * var(--u)); overflow: hidden; font-size: calc(12 * var(--u)); line-height: calc(18 * var(--u)); }
-.stage .pod-heads:not(:empty) { order: 3; grid-column: 1 / -1; margin-top: 10px; }
-.stage .pod-heads .head { width: 34px; height: 34px; }
-/* above or below the supervisor: the lead on a line of its own, the faces in rows */
-.stage .pod-grid:not([hidden]) { display: flex; flex-flow: row wrap; justify-content: center; gap: 0; width: max(74px * var(--per), var(--head)); margin: calc(3px + 4 * var(--u)) 0 0; }
-.stage .pod-grid:has(.worker)::before { content: ""; order: 1; flex: 1 0 100%; height: 1px; margin: 4px 0; background: color-mix(in srgb, var(--team) 26%, var(--line)); }
-.stage .pod-grid > .desk:not(.worker) { flex: none; margin-inline: calc((100% - var(--lead)) / 2); }
-.stage .pod[data-side="T"] .worker.desk { order: 0; }
-.stage .pod[data-side="T"] .pod-grid > .desk:not(.worker) { order: 2; }
-/* beside the supervisor: the lead in the near column, the faces in the far ones; the left mirrors the right */
-.stage .pod:is([data-side="L"], [data-side="R"]) .pod-grid:has(.worker):not([hidden]) { display: grid; grid-template: repeat(var(--rows), auto) / var(--lead) 13px repeat(var(--cols), 74px); align-items: center; width: auto; }
-.stage .pod[data-side="L"] .pod-grid { direction: rtl; }
-.stage .pod[data-side="L"] .pod-grid > * { direction: ltr; }
-.stage .pod:is([data-side="L"], [data-side="R"]) .pod-grid::before { grid-area: 1 / 2 / -1 / 3; align-self: stretch; justify-self: center; width: 1px; height: auto; margin: 10px 0; }
-.stage .pod:is([data-side="L"], [data-side="R"]) .pod-grid > .desk:not(.worker) { grid-area: 1 / 1 / -1 / 2; margin: 0; }
-/* the lead's mark and model share a line */
-.stage .pod .desk:not(.worker) { display: grid; grid-template-columns: auto auto; justify-content: center; justify-items: center; column-gap: 6px; width: var(--lead); padding: 4px 4px 6px; }
-.stage .pod .desk:not(.worker) > :is(.say, .scene) { grid-column: 1 / -1; }
-.stage .pod .desk:not(.worker) > .desk-tags { justify-self: end; margin-top: 6px; }
-.stage .pod .desk:not(.worker) > .label { justify-self: start; min-width: 0; margin-top: 6px; }
-.stage .pod .desk:not(.worker) .role { display: none; } /* the rug is already named after it */
+.stage .pod-tally { order: 2; flex: 1 0 100%; justify-content: center; margin: calc(19 * var(--u)) 0 0; }
+.stage .pod.shut .pod-tally { margin-top: 0; }
+.stage .pod .pod-tally { gap: 0 calc(9 * var(--u)); font-size: calc(12 * var(--u)); line-height: calc(17 * var(--u)); }
+.stage .pod-heads:not(:empty) { order: 3; margin-top: calc(6 * var(--u)); padding: 0; }
+.stage .pod-heads .head { width: 36px; height: 41.5px; margin-right: -5px; border-radius: 0; box-shadow: none; clip-path: var(--upright); }
+.stage .pod.shut .pod-h { top: var(--ly); transform: translate(-50%, -50%); }
+.stage .pod .pod-ask { position: absolute; left: 50%; bottom: calc(100% + 143.2px); height: calc(20 * var(--u)); padding: 0 calc(9 * var(--u)); transform: translateX(-50%); white-space: nowrap; }
+.stage .pod.shut .pod-ask { bottom: calc(100% + 8px); }
+.stage .pod:not(.shut) .pod-h:has(> .pod-ask:not([hidden])) ~ .pod-grid > .desk:not(.worker) > .say { visibility: hidden; } /* the question's button takes its place */
+.stage .pod .pod-talk { display: none; } /* the whole team opens it */
+.stage :is(.desk-tags .tag, .pod-ask, .boss-group, .boss-all, .zone-h .listen-here, .side-rows .td-row) { font-size: calc(12 * var(--u)); }
 .stage .pod .tag-role { color: color-mix(in srgb, var(--team) 82%, var(--ink)); background: color-mix(in srgb, var(--team) 18%, var(--bg)); }
+/* on the canvas a tally is numbers, each behind a small cell in the colour of its state */
+.stage .pod-n { display: inline-flex; align-items: center; gap: calc(4 * var(--u, 1px)); color: var(--soft); }
+.stage .pod-n b { font-weight: 600; }
+.stage .pod-n span { display: none; }
+.stage .pod-n::before { content: ""; width: calc(7.8 * var(--u)); height: calc(9 * var(--u)); background: var(--office-rest); clip-path: var(--upright); }
+.stage .pod-n.run::before { background: var(--office-run-line); }
+.stage .pod-n.bad::before { background: var(--office-bad-line); }
 
-/* level three, and finished direct reports: a face, a name and at most one quiet line */
-.floor[data-layout="orbit"] .worker { order: 2; }
-.stage .folded-direct .desk { flex: none; width: 78px; padding: 9px 2px 8px; border-radius: 14px; }
+/* level three: a face cut to a cell that stands on its point */
+.stage { --upright: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
 .finished-face .head { display: block; width: 42px; height: 42px; border-radius: 50%; background: var(--card) center/cover; }
-.stage .finished-face .head { background-color: color-mix(in srgb, var(--disc) var(--office-disc), var(--bg)); }
-.stage .worker:is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .head { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--rim, var(--dot)); }
-.stage .worker[data-tone="off"] .head { opacity: .5; }
-.stage .folded-direct .desk .label { width: 100%; margin-top: 9px; }
-.stage .folded-direct .desk .role:not(:empty) { font-size: calc(12 * var(--u)); line-height: calc(17 * var(--u)); font-weight: 500; }
+.stage .compact .finished-face { display: block; position: relative; flex: none; width: 36px; height: 41.57px; }
+.stage .finished-face .head { width: 100%; height: 100%; border-radius: 0; background-color: color-mix(in srgb, var(--disc) var(--office-disc), var(--bg)); clip-path: var(--upright); }
+.stage .finished-face .line { stroke-width: 4.6; }
+.stage .finished-face .glow { stroke-width: 15; }
+.stage :is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .finished-face .line { stroke-width: 6.4; }
+.stage [data-tone="off"] .finished-face .head { opacity: .5; }
+
+/* Up close a member's name and state fade in over the lower part of the face. Its cell has one size wherever the
+   camera is: --near is 1 on the team the camera has gone to, and only opacity reads it. */
+.stage .pod .worker.desk { --near: 0; display: block; width: calc(1.7320508 * var(--r)); height: calc(2 * var(--r)); padding: 0; border: 0; border-radius: 0; background: none; transform: none;
+  clip-path: polygon(50% -4px, calc(100% + 3.5px) calc(25% - 2px), calc(100% + 3.5px) calc(75% + 2px), 50% calc(100% + 4px), -3.5px calc(75% + 2px), -3.5px calc(25% - 2px)); }
+.stage .pod[data-detail] .worker.desk { --near: 1; }
+.stage .pod .worker .finished-face { width: 100%; height: 100%; }
+.stage .pod .worker:hover .head { filter: brightness(1.12); }
+.stage .worker::after { content: ""; position: absolute; inset: 0; background: linear-gradient(transparent 42%, color-mix(in srgb, var(--bg) 82%, transparent) 62%); clip-path: var(--upright); }
+.stage .worker :is(.label, .desk-tags) { position: absolute; z-index: 1; left: 0; right: 0; justify-self: stretch; margin: 0; }
+.stage .worker :is(.label, .desk-tags), .stage .worker::after { opacity: var(--near); transition: opacity var(--dur-view) var(--ease-out); pointer-events: none; }
+.stage .worker .label { top: 57%; padding: 0 5%; }
+.stage .worker .label :is(.role:not(:empty), .nm) { display: block; margin: 0; min-height: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(.27 * var(--r)); line-height: calc(.36 * var(--r)); font-weight: 600; color: var(--ink); }
 .stage .worker .label:has(.role:not(:empty)) .nm { display: none; }
-.stage .worker.finished .label > :is(.role:not(:empty), .nm)::before { content: "✓"; margin-right: 2px; font-size: 10px; font-weight: 700; color: var(--run); }
-.floor[data-layout="orbit"] .worker .desk-tags { position: static; order: 2; }
-.stage .worker .label { order: 1; }
-.stage .worker .desk-tags { flex-wrap: nowrap; gap: 0 4px; margin-top: 0; font-size: 11px; line-height: 14px; color: var(--muted); }
-.stage .worker .worker-badge { flex: none; padding: 0; background: none; color: inherit; font: inherit; }
+.stage .worker .desk-tags { top: 76%; max-width: none; flex-wrap: nowrap; }
+.stage .worker .desk-tags > * { flex: none; padding: 0; background: none; font-size: calc(.23 * var(--r)); line-height: calc(.28 * var(--r)); font-weight: 550; color: var(--muted); }
 .stage .worker .tone-word { color: var(--dot); }
+.stage .worker .desk-tags > :not([hidden]) ~ .tone-word { display: none; } /* one word fits; the line has the state */
 
-/* A member's cell holds both looks at once. From afar the face fills it: a ring says who works, waits or
-   failed, a tick below who is done. Up close it draws back and the name and state under it appear. */
-.stage .worker.desk { --near: 0; flex: none; width: 74px; height: max(80px, 58px + 14 * var(--u)); padding: 6px 1px 0; border-radius: 14px; }
-.stage [data-detail] .worker { --near: 1; }
-.stage .worker .finished-face { transform: scale(calc(1.42 - .42 * var(--near))); transform-origin: 50% 0; transition: transform var(--dur-camera) var(--ease-camera); }
-.stage .worker .finished-face .head { width: 34px; height: 34px; }
-.stage .worker .label { width: 100%; margin-top: 6px; }
-.stage .worker.desk .label :is(.role:not(:empty), .nm) { font-size: 12px; line-height: 16px; font-weight: 500; }
-.stage .worker :is(.label, .desk-tags) { opacity: var(--near); transition: opacity var(--dur-view) var(--ease-out); }
-.stage .worker::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: calc(14 * var(--u)); font-size: calc(12 * var(--u)); line-height: calc(14 * var(--u)); font-weight: 700; color: var(--run); opacity: calc(1 - var(--near)); transition: opacity var(--dur-view) var(--ease-out); pointer-events: none; }
-.stage .worker.finished::after { content: "✓"; }
-.stage :is(.pod, .folded-team):not([data-detail]) .worker { background: none; }
-.stage :is(.pod, .folded-team):not([data-detail]) .worker:hover .head { filter: brightness(1.12); }
-
-/* desks past the limit rest below everyone, still in their teams */
-.stage .optimized { display: flex; flex-direction: column; align-items: center; gap: 14px; width: max-content; max-width: var(--rest-w, 900px); padding: 0; border: 0; border-radius: 0; cursor: default; }
-.stage .optimized-h { width: auto; height: calc(30 * var(--u)); gap: 8px; padding: 0 calc(14 * var(--u)); font-size: calc(12 * var(--u)); border-radius: 99px; background: var(--hover); font-weight: 500; }
-.stage .optimized-h:hover { background: var(--office-active); color: var(--ink); }
-.stage .optimized-h :is(b, .r) { margin: 0; font-weight: 500; color: inherit; }
-.stage .optimized-h .r { color: var(--faint); }
-.stage .optimized-rows { flex-direction: row; flex-wrap: wrap; justify-content: center; align-items: stretch; gap: 16px; max-height: none; overflow: visible; scrollbar-gutter: auto; }
-.stage :is(.folded-team, .folded-direct) { padding: 12px 16px; border: 1.5px dashed var(--line-strong); border-radius: 24px; }
+/* whoever has finished waits in the corner, opposite the camera's buttons: off the canvas, so neither the list
+   nor its length ever moves or shrinks it */
+.corner { display: none; }
+.stage > .corner { --u: 1px; position: absolute; z-index: 13; left: 16px; bottom: 14px; display: block; cursor: default; }
+.corner .optimized { padding: 0; border: 0; }
+.corner .optimized-h { width: auto; height: 32px; gap: 6px; padding: 0 13px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 80%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--muted); font-size: 12px; font-weight: 550; line-height: 32px; white-space: nowrap; }
+.corner .optimized-h:is(:hover, [aria-expanded="true"]) { color: var(--ink); }
+.corner .optimized-h:focus-visible { outline: 1px solid var(--muted); outline-offset: 1px; }
+.corner .optimized-h b { color: inherit; font-weight: inherit; }
+.corner .optimized-h .r { width: 5px; height: 5px; margin: 0 1px -3px 4px; overflow: hidden; border: solid currentColor; border-width: 1.5px 0 0 1.5px; font-size: 0; transform: rotate(45deg); }
+.corner .optimized-h[aria-expanded="true"] .r { margin-bottom: 3px; transform: rotate(225deg); }
+.corner .optimized-rows { position: absolute; left: 0; bottom: calc(100% + 10px); box-sizing: border-box; width: 304px; max-height: min(440px, 62vh); gap: 2px; padding: 6px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--office-pop); box-shadow: 0 10px 30px #0003; scrollbar-gutter: auto; animation: peek var(--dur-in) var(--ease-out); }
+.corner .folded-team { position: relative; padding: 4px; border-radius: 10px; }
+.corner .folded-team + .folded-team::before { content: ""; position: absolute; left: 10px; right: 10px; top: -1px; height: 1px; background: var(--line); }
+.corner .desk:not(.worker) { display: flex; flex-direction: row; align-items: center; gap: 10px; width: 100%; padding: 6px; border: 0; border-radius: 8px; background: none; text-align: left; transform: none; color: var(--ink); }
+.corner .desk:not(.worker):is(:hover, .sel) { background: var(--office-selection); }
+.corner :is(.say, .cli, .tag-effort, .tag-access, .pod-talk) { display: none; }
+.corner .desk .label { order: 1; flex: 1; display: block; min-width: 0; }
+.corner .desk .role:not(:empty) { font-size: 13px; line-height: 18px; font-weight: 600; min-height: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.corner .desk .label { display: flex; flex-direction: column; text-align: left; }
+.corner .desk .role { order: -1; }
+.corner .desk .nm { font-size: 12px; line-height: 16px; font-weight: 450; color: var(--muted); }
+.corner .desk:not(.worker) .desk-tags { order: 2; flex: none; }
+.corner .folded-head { display: flex; align-items: center; }
+.corner .folded-head .desk { flex: 1; width: auto; min-width: 0; }
+.corner .pod-tally { flex: none; gap: 0 9px; margin: 0 8px 0 4px; font-size: 12px; }
+.corner .folded-team .pod-grid { display: flex; flex-wrap: wrap; gap: 5px 4px; margin: 0; padding: 2px 6px 6px 52px; }
+.corner .worker.desk { width: 28px; height: 32.33px; padding: 0; border: 0; border-radius: 0; background: none; transform: none; }
+.stage .corner .worker .finished-face { width: 28px; height: 32.33px; }
+.corner .worker :is(.label, .desk-tags), .corner .worker::after { display: none; }
+.corner .worker.sel { --state: var(--ink); }
+.corner .worker:hover .head { filter: brightness(1.12); }
+.corner .worker .line { stroke-width: 6; }
+.corner .folded-direct { margin-top: 4px; padding: 4px; border-top: 1px solid var(--line); }
+.corner .folded-direct:first-child { margin-top: 0; border-top: 0; }
+.corner .folded-direct h3 { margin: 0; padding: 4px 6px 2px; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--muted); }
+.corner .td-more { padding: 6px 10px; font-size: 12px; color: var(--muted); }
 .folded-head { display: flex; align-items: center; gap: 10px; }
-.floor .optimized .desk:not(.worker) .desk-tags { position: static; order: 2; }
-.stage .folded-head .desk { flex: 1 1 auto; flex-direction: row; gap: 10px; width: auto; padding: 5px 8px 5px 5px; text-align: left; }
-.stage .folded-head .desk .finished-face .head { width: 34px; height: 34px; }
-.stage .folded-head .desk .label { order: 1; margin: 0; }
-.stage .folded-head .desk .desk-tags { margin: 0; }
-.stage .folded-head .pod-tally { font-size: calc(12 * var(--u)); line-height: calc(17 * var(--u)); }
-.stage .folded-team .pod-grid { width: calc(74px * min(var(--n), 6)); min-width: 100%; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
-.stage .folded-team .pod-grid::before { content: none; }
-.stage .folded-direct { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 4px 2px; }
-.folded-direct h3 { flex-basis: 100%; margin: 0; font-size: calc(12 * var(--u)); font-weight: 500; line-height: calc(26 * var(--u)); color: var(--muted); }
 .stage .zone-empty { left: -170px; width: 340px; }
 
 /* a meeting in session is a room of its own: straight walls among round rugs */
@@ -1104,6 +1143,8 @@ html[lang^="en"] .stage .pod { --lead: max(206px, 146 * var(--u)); --head: calc(
 .m-role:empty { display: none; }
 .m-who { font-size: 11px; color: var(--faint); white-space: nowrap; }
 .m-who:empty { display: none; }
+.m-way { font-size: 11px; font-weight: 550; color: var(--muted); white-space: nowrap; }
+.m-way:empty { display: none; }
 .m-verb { white-space: nowrap; }
 .m-verb:empty { display: none; }
 .m-tag { padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 18px; font-weight: 650; color: var(--ink); background: color-mix(in srgb, var(--accent) 16%, transparent); }

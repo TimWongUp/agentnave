@@ -305,6 +305,7 @@ function createMessage(m) {
   rec.name = h("b.m-name");
   rec.who = h("span.m-who");
   rec.rank = h("span.m-rank");
+  rec.way = h("span.m-way");
   if (m.kind === "notice" || m.kind === "approval") {
     rec.pending = h("b.ask-status", { hidden: true }, L("待答复", "Needs answer"));
     rec.question = h("div.ask-question", { hidden: true });
@@ -319,6 +320,7 @@ function createMessage(m) {
       rec.name,
       rec.who,
       rec.rank,
+      rec.way,
       rec.pending,
       rec.text_,
       rec.question,
@@ -369,6 +371,7 @@ function createMessage(m) {
       rec.name,
       rec.who,
       rec.rank,
+      rec.way,
       rec.verb,
       rec.verb2,
       rec.lock,
@@ -537,6 +540,14 @@ function messageRank(m, ctx) {
   return "";
 }
 
+// A lead's list has the supervisor on one side and the members on the other, so each answer in it says whom it is
+// for. What is handed down names its addressee in the bubble.
+function messageWay(m, ctx) {
+  const d = state.drawer;
+  if (d?.kind !== "channel" || !(d.key || d.lead) || !ChatSwarm.isLead(ctx, d) || isBoss(m) || isDelegator(m) || isUser(m)) return "";
+  return ctx.channels.owner.get(m.id) ? L("↑ 组长", "↑ Lead") : L("↑ 主管", "↑ Supervisor");
+}
+
 function updateMessage(rec, m, ctx, id) {
   rec.id = id;
   rec.message = m;
@@ -556,6 +567,7 @@ function updateMessage(rec, m, ctx, id) {
   setAttr(rec.el, "data-peer", peer ? m.desk : null);
   setFace(rec, m, ctx);
   setText(rec.rank, messageRank(m, ctx));
+  setText(rec.way, messageWay(m, ctx));
   setText(rec.role, speakerRole(m));
   setText(rec.name, speakerName(m));
   setText(rec.who, speakerSub(m));

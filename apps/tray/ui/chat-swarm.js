@@ -24,6 +24,93 @@ const ChatSwarm = (() => {
     return found;
   }
 
+  // ---- the clock: everyone who answers to the supervisor stands around them, the latest given work at
+  // twelve, the others clockwise. The canvas and the hive both take their places from here.
+  function clock(ctx) {
+    const units = new Map(), at = (time) => AN.at?.(time) || 0;
+    const count = (id, d) => units.set(id, Math.max(units.get(id) || 0, at(d.last_prompted || d.last_active)));
+    for (const d of ctx.desks.values()) {
+      if (!d.room) count(ctx.desks.has(d.swarm?.lead) ? d.swarm.lead : d.key, d);
+      else if (ctx.fullRooms?.has(d.room)) count(`room:${d.room}`, d);
+    }
+    for (const id of ctx.fullRooms || []) if (!units.has(`room:${id}`)) units.set(`room:${id}`, 0); // nobody has sat down yet
+    return [...units].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([id]) => id);
+  }
+  // The hours of a clock with n of them, as ways from its middle.
+  const hours = (n) => Array.from({ length: n }, (_, i) => { const turn = (i / n) * 2 * Math.PI; return { x: Math.sin(turn), y: -Math.cos(turn) }; });
+  // The side of the middle something lies on, by its main axis. On a diagonal it stays on the side it `was`.
+  const sideOf = ([x, y], was) => (Math.abs(x) * (!was ? 1 : "LR".includes(was) ? 1.1 : 0.9) >= Math.abs(y) - 1e-9 ? (x < 0 ? "L" : "R") : y < 0 ? "T" : "D");
+  // Stands blocks on those hours, as close to the middle as they fit, on the oval that shows them largest in
+  // `room`, with the lines from the middle to each block's point clear. A block and the middle are boxes
+  // [left, top, right, bottom] around their own point; a block may be a function that gives them for a side.
+  // An `oval` once chosen stays unless another shows them `loyal` times as large.
+  function ring(blocks, core, room, { gap, clear = gap, oval = null, loyal = 1, widest = 2 }) {
+    const n = blocks.length, dial = hours(n);
+    const extent = (key, pick) => pick(...core.map((box) => box[key]));
+    const low = Math.max(0, extent(3, Math.max) + extent(1, Math.min)); // the middle reaches further down than up
+    // From this scale on, a box moving by v from c no longer meets the other one.
+    const past = (v, c, after, before) => (Math.abs(v) < 1e-9 ? (c >= after || c <= before ? 0 : Infinity) : ((v > 0 ? after : before) - c) / v);
+    const free = (v, c, a, b, room_) => Math.max(0, Math.min(
+      past(v[0], c[0], a[2] - b[0] + room_, a[0] - b[2] - room_), past(v[1], c[1], a[3] - b[1] + room_, a[1] - b[3] - room_)));
+    // Does the way from the middle to (x, y) enter this box?
+    const crosses = (x, y, l, t, r, b) => {
+      let from = 0, to = 1;
+      if (Math.abs(x) < 1e-9) { if (l >= 0 || r <= 0) return false; } else { from = Math.max(from, Math.min(l / x, r / x)); to = Math.min(to, Math.max(l / x, r / x)); }
+      if (Math.abs(y) < 1e-9) { if (t >= 0 || b <= 0) return false; } else { from = Math.max(from, Math.min(t / y, b / y)); to = Math.min(to, Math.max(t / y, b / y)); }
+      return from < to;
+    };
+    let best = null;
+    for (const bend of [2, 3, 5]) for (const wide of [0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.35, 1.5, 1.7, 1.9].filter((w) => w <= widest)) {
+      const way = dial.map(({ x, y }) => { const f = (Math.abs(x) ** bend + Math.abs(y) ** bend) ** (-1 / bend); return [x * f * wide, y * f]; });
+      const base = way.map(([, y]) => [0, Math.max(0, y) * low]);
+      // A block's shape depends on the side it ends up on, and where it ends up on its shape.
+      let sides = way.map((at) => sideOf(at)), found, settled = false;
+      for (let round = 0; round < 4 && !settled; round++) {
+        found = { ...stand(way, base, blocks.map((block, i) => (typeof block === "function" ? block(sides[i]) : block))), sides };
+        sides = found.spots.map((at, i) => sideOf(at, found.sides[i]));
+        settled = sides.every((side, i) => side === found.sides[i]);
+      }
+      const [l, t, r, b] = found.edges, same = oval?.[0] === bend && oval[1] === wide;
+      const value = Math.min(room.w / (r - l), room.h / (b - t)) * (same ? loyal : 1) * (settled ? 1 : 0.1);
+      if (!best || value > best.value * 1.001) best = { spots: found.spots, sides: found.sides, value, oval: [bend, wide], bounds: { x: l, y: t, w: r - l, h: b - t } };
+    }
+    return best;
+
+    function stand(way, base, blocks) {
+      let scale = 0;
+      for (let i = 0; i < n; i++) {
+        for (const a of core) for (const b of blocks[i]) scale = Math.max(scale, free(way[i], base[i], a, b, clear));
+        for (let j = i + 1; j < n; j++) {
+          const v = [way[j][0] - way[i][0], way[j][1] - way[i][1]], c = [0, base[j][1] - base[i][1]];
+          for (const a of blocks[i]) for (const b of blocks[j]) scale = Math.max(scale, free(v, c, a, b, gap));
+        }
+      }
+      const put = (i, by) => [way[i][0] * by, way[i][1] * by + base[i][1]];
+      const reach = blocks.map((boxes) => Math.max(...boxes.flat().map(Math.abs)) * Math.SQRT2 + gap);
+      const tangled = (spots) => spots.some(([x, y], k) => {
+        const far = Math.hypot(x, y);
+        return spots.some(([X, Y], j) => j !== k && Math.abs(x * Y - y * X) < reach[j] * far // else its line passes well clear
+          && blocks[j].some((box) => crosses(x, y, X + box[0] - gap / 4, Y + box[1] - gap / 4, X + box[2] + gap / 4, Y + box[3] + gap / 4)));
+      });
+      let spots = way.map((_, i) => put(i, scale));
+      for (let i = 0; i < 40 && tangled(spots); i++) spots = way.map((_, k) => put(k, scale *= 1.04 ** (1 / n)));
+      // The hour that needed the most room set the scale; the others now come in, each with its mirror image.
+      for (let i = 0; i < n && i <= n / 2; i++) {
+        const j = (n - i) % n, pair = i === j ? [i] : [i, j];
+        let by = 0;
+        for (const one of pair) for (const b of blocks[one]) {
+          for (const a of core) by = Math.max(by, free(way[one], base[one], a, b, clear));
+          for (let k = 0; k < n; k++) if (!pair.includes(k)) for (const a of blocks[k]) by = Math.max(by, free(way[one], [base[one][0] - spots[k][0], base[one][1] - spots[k][1]], a, b, gap));
+        }
+        if (i !== j) for (const a of blocks[i]) for (const b of blocks[j]) by = Math.max(by, free([way[j][0] - way[i][0], way[j][1] - way[i][1]], [0, 0], a, b, gap));
+        const nearer = spots.map((spot, k) => (pair.includes(k) ? put(k, Math.min(by, scale)) : spot));
+        if (!tangled(nearer)) spots = nearer;
+      }
+      const all = [...core, ...blocks.flatMap((boxes, k) => boxes.map(([l, t, r, b]) => [spots[k][0] + l, spots[k][1] + t, spots[k][0] + r, spots[k][1] + b]))];
+      return { spots, edges: [0, 1, 2, 3].map((i) => (i < 2 ? Math.min : Math.max)(...all.map((box) => box[i]))) };
+    }
+  }
+
   function tone(d) {
     if (d.swarm?.asking || d.status === "review") return "ask";
     if (open(d)) return "run";
@@ -52,6 +139,8 @@ const ChatSwarm = (() => {
       ["bad", n.bad, L(`${n.bad} 未成功`, `${n.bad} unsuccessful`)],
     ].filter(([, count]) => count);
   }
+
+  const tallied = (list) => list.map(([tone, count, text]) => h(`span.pod-n.${tone}`, {}, h("b", {}, String(count)), h("span", {}, text.slice(String(count).length))));
 
   // Resolve historical turns by invocation before using the desk's *current* assignment.
   // Steers, native prompts and live tails point back to their dispatch via reply_to.
@@ -103,9 +192,19 @@ const ChatSwarm = (() => {
     return { kind: "channel", lead, key };
   }
 
-  function channelMessages(ctx, lead) {
-    const current = ctx.aliases.get(lead) || lead;
-    return ctx.c.messages.filter(m => ctx.channels.owner.get(m.id) === current);
+  // A conversation is where two layers meet. The supervisor's is with everyone who answers to them; a lead's is
+  // both with the supervisor and with each member; anyone else's is theirs alone with whoever gave them the work.
+  const idIn = (ctx, key) => (key && (ctx.aliases.get(key) || key)) || null;
+  const isLead = (ctx, { lead, key }) => ctx.channels.leadKeys.has(idIn(ctx, key || lead));
+  function channelMessages(ctx, scope) {
+    const id = (key) => idIn(ctx, key), who = id(scope.key || scope.lead), lead = isLead(ctx, scope) ? who : id(scope.lead);
+    const theirs = (m) => id(m.desk) === who || (Array.isArray(m.to) && m.to.some((t) => id(t?.key) === who));
+    return ctx.c.messages.filter((m) => {
+      if (!ctx.channels.owner.has(m.id)) return false; // a meeting's
+      const over = ctx.channels.owner.get(m.id); // the lead it was said under, or null for the supervisor
+      if (!who) return over === null;
+      return who === lead ? over === lead || (over === null && theirs(m)) : over === lead && theirs(m);
+    });
   }
 
   function create() {
@@ -119,6 +218,7 @@ const ChatSwarm = (() => {
     };
     rec.toggle = h("button.pod-toggle", { type: "button" }, h("i.pod-caret", { "aria-hidden": "true" }), rec.name, rec.heads, rec.tally);
     rec.el = h("section.pod", {}, h("div.pod-h", {}, rec.toggle, rec.ask, rec.talk), rec.grid);
+    rec.el.prepend(sv("svg", { class: "comb", "aria-hidden": "true" })); // the ground orbit draws under a team
     const unfold = () => { for (const key of foldKeys(rec.team.lead)) folded.delete(key); };
     const talk = (opener) => openScope({ kind: "channel", lead: rec.team.lead.key, key: rec.team.lead.key }, opener);
     rec.talk.addEventListener("click", () => talk(rec.talk));
@@ -144,8 +244,7 @@ const ChatSwarm = (() => {
       for (const key of foldKeys(rec.team.lead)) folded.delete(key);
       if (state.chat) renderAll(state.chat);
       const node = state.deskRecs.get(next.key)?.el;
-      const top = next.key === rec.team.lead.key && state.ctx?.channels;
-      openScope(top ? { kind: "channel", lead: null, key: next.key } : { kind: "desk", key: next.key }, node);
+      openScope({ kind: "desk", key: next.key }, node);
       if (!canvas()) node?.scrollIntoView?.({ block: "nearest" });
     });
     return rec;
@@ -163,12 +262,6 @@ const ChatSwarm = (() => {
     const inside = shut && [lead, ...team.workers].some((d) => d.key === selected);
     setClass(rec.el, `pod${shut ? " shut" : ""}${inside ? " sel" : ""}`);
     rec.el.style.setProperty("--team", `var(--m${deskHash(lead.key) % 8})`);
-    // Even rows: five side by side, then two or more rows of about the same length.
-    rec.el.style.setProperty("--per", String(Math.ceil(workers.length / Math.ceil(workers.length / 5 || 1)) || 1));
-    rec.el.style.setProperty("--n", String(workers.length || 1));
-    // Beside the supervisor: columns of up to three.
-    rec.el.style.setProperty("--cols", String(Math.ceil(workers.length / 3) || 1));
-    rec.el.style.setProperty("--rows", String(Math.ceil(workers.length / Math.ceil(workers.length / 3 || 1)) || 1));
     setText(rec.name, name);
     setAttr(rec.talk, "aria-label", L(`打开${name}小组群聊`, `Open ${name} team chat`));
     const who = L(`组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
@@ -176,12 +269,13 @@ const ChatSwarm = (() => {
     setAttr(rec.toggle, "aria-expanded", String(!shut));
     setAttr(rec.toggle, "aria-label", [L(`小组 ${name}`, `Team ${name}`), who, ...tally.map(([, , text]) => text)].join(L("，", ", ")));
     rec.grid.hidden = shut;
+    setAttr(rec.el, "data-tone", shut ? tone(lead) : null);
     const faces = shut && !linearOffice() ? [lead, ...workers].slice(0, 5).map(deskChar) : [];
     const key = JSON.stringify([faces, tally, ART.version()]);
     if (rec.key !== key) {
       rec.key = key;
       rec.heads.replaceChildren(...faces.map((face) => ART.head(face)));
-      rec.tally.replaceChildren(...tally.map(([tone, , text]) => h(`span.pod-n.${tone}`, {}, text)));
+      rec.tally.replaceChildren(...tallied(tally));
     }
     if (!asking && globalThis.document?.activeElement === rec.ask) rec.toggle.focus({ preventScroll: true });
     rec.ask.hidden = !asking;
@@ -220,7 +314,7 @@ const ChatSwarm = (() => {
         direct.push(head.el);
         continue;
       }
-      const tally = progress(team.workers).map(([tone, , text]) => h(`span.pod-n.${tone}`, {}, text));
+      const tally = tallied(progress(team.workers));
       const talk = h("button.pod-talk", { type: "button" }, L("群聊", "Group chat"));
       talk.onclick = () => openScope({ kind: "channel", lead: d.key, key: d.key }, talk);
       const children = team.workers.map(w => {
@@ -230,29 +324,29 @@ const ChatSwarm = (() => {
       });
       const section = h("section.folded-team", {}, h("div.folded-head", {}, head.el, h("span.pod-tally", {}, tally), talk),
         h("div.pod-grid", {}, children));
-      section.style.setProperty("--n", String(children.length || 1));
       rows.push(section);
     }
     if (direct.length) rows.push(h("section.folded-direct", {}, h("h3", {}, L("直属员工", "Direct reports")), direct));
     return rows;
   }
 
-  // ---- the hive: the workspace in miniature. The supervisor sits in the middle, direct reports lean on
-  // them, and every team is a flower of up to seven cells with its lead at the heart.
+  // ---- the hive: the workspace in miniature. The supervisor sits in the middle; whoever is on the canvas
+  // has the same hour of the clock here, and what has finished fills the free spots around them. Every team
+  // is a flower of up to seven cells with its lead at the heart.
   const R3 = Math.sqrt(3);
   const lattice = (q, r) => [R3 * (q + r / 2), 1.5 * r];
-  const ROSE = [[1, 0], [-1, 0], [1, -1], [-1, 1], [0, 1], [0, -1]];
-  const BESIDE = [[-1, 0], [1, 0], [-1, 1], [1, -1], [0, -1], [0, 1]]; // left and right of the supervisor in turn
+  const ROSE = [[1, 0], [-1, 0], [1, -1], [-1, 1], [0, 1], [0, -1]].map((spot) => lattice(...spot));
+  const APART = 5.4; // from one flower of a large team to its next
   const hex = (x, y, size, from = Math.PI / 6) => Array.from({ length: 6 }, (_, i) =>
     `${(x + size * Math.cos(from + (i * Math.PI) / 3)).toFixed(2)},${(y + size * Math.sin(from + (i * Math.PI) / 3)).toFixed(2)}`).join(" ");
-  // Where flowers fit without touching, nearest first; the map is wide, so sideways counts as nearer.
+  // Nearest first; the map is wide, so sideways counts as nearer.
   const SPOTS = (() => {
     const list = [], far = ([x, y]) => Math.hypot(x / 1.9, y);
-    for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) if (i || j) list.push(lattice(2 * i - j, i + 3 * j).map((v) => v * 1.13));
+    for (let x = -30; x <= 30; x += 0.5) for (let y = -16; y <= 16; y += 0.5) list.push([x, y]);
     return list.sort((a, b) => far(a) - far(b));
   })();
+  const MAP = { w: 25.2, h: 15.8 }; // a small workspace is not drawn larger than this
   const MEETINGS = 4; // those in session, then the latest ones; the supervisor's desk lists them all
-  const hives = new Map(); // workspace -> where everyone was put; a place once given is kept
   let only = null, sifted = null; // the state the reader picked, and the workspace it was picked in
   const sv = (tag, attrs, ...children) => {
     const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -260,45 +354,6 @@ const ChatSwarm = (() => {
     node.append(...children);
     return node;
   };
-  // A desk's key changes once its session is known; its place does not.
-  const remembered = (map, d) => map.get([d.key, ...(d.aliases || [])].find((key) => map.has(key)));
-
-  function settle(place, units) {
-    const fresh = units.filter((u) => !place.sides.has(u.id));
-    const first = !place.sides.size;
-    const put = (u, side) => {
-      place.sides.set(u.id, side);
-      if (side in place.load) place.load[side] += u.room ? 1.2 : 1 + u.size / 3;
-    };
-    const teams = [...new Map(fresh.filter((u) => u.lead).map((u) => [u.id, u])).values()].sort((a, b) => b.size - a.size);
-    if (first && (teams.length === 1 || teams.length > 2)) put(teams.shift(), "T");
-    for (const u of [...teams, ...fresh.filter((x) => !x.lead)])
-      if (!place.sides.has(u.id)) put(u, place.load.L <= place.load.R ? "L" : "R");
-    const side = (u) => place.sides.get(u.id);
-    if (!place.spots.size) {
-      // The first time round the nearest places are shared out: the top one, then left and right from top to bottom.
-      let free = SPOTS.slice(0, units.length);
-      const give = (u, spot) => { place.spots.set(u.key, spot); free = free.filter((x) => x !== spot); };
-      for (const u of units.filter((x) => side(x) === "T")) give(u, free.reduce((best, spot) => (spot[1] < best[1] ? spot : best)));
-      free.sort((a, b) => a[0] - b[0]);
-      const left = units.filter((u) => side(u) === "L"), right = units.filter((u) => side(u) === "R");
-      const west = free.slice(0, left.length), east = free.slice(left.length);
-      for (const [list, spots] of [[left, west], [right, east]]) {
-        spots.sort((a, b) => a[1] - b[1]);
-        list.forEach((u, i) => spots[i] && give(u, spots[i]));
-      }
-    }
-    const taken = new Set(place.spots.values());
-    for (const u of units) {
-      if (place.spots.has(u.key)) continue;
-      const free = SPOTS.filter((spot) => !taken.has(spot));
-      const spot = free.find(([x]) => side(u) === "T" || (side(u) === "L" ? x < 0 : x > 0)) || free[0];
-      if (!spot) continue;
-      taken.add(spot);
-      place.spots.set(u.key, spot);
-    }
-  }
-
   const KEYS = () => [["run", L("进行中", "Running")], ["ask", L("待答复", "Waiting")], ["done", L("已完成", "Done")], ["bad", L("未成功", "Other")]];
   // Built once per page: only the map inside it is drawn again, so nothing around it can move.
   function hiveParts() {
@@ -336,11 +391,13 @@ const ChatSwarm = (() => {
 
   function drawHive(ctx) {
     const desks = [...ctx.desks.values()].filter(d => !d.room);
-    const leads = [...ctx.channels.leadKeys].sort();
+    const order = clock(ctx), rank = new Map(order.map((id, i) => [id, i]));
+    const latest = (a, b) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity) || (a < b ? -1 : 1);
+    const leads = [...ctx.channels.leadKeys].sort(latest);
     const pending = new Set(ctx.c.messages.filter(m => m.approval?.status === "pending").map(m => m.desk));
     const status = d => pending.has(d.key) ? "ask" : tone(d);
     const kind = d => status(d) === "off" ? "bad" : status(d); // what it counts as below
-    const solo = desks.filter(d => !d.swarm?.lead && !leads.includes(d.key));
+    const solo = desks.filter(d => !d.swarm?.lead && !leads.includes(d.key)).sort((a, b) => latest(a.key, b.key));
     const recent = (r) => AN.at?.(r.last_active) || 0;
     const live = (r) => Number(Boolean(ctx.fullRooms?.has(r.id)));
     const at = state.drawer || {};
@@ -350,45 +407,61 @@ const ChatSwarm = (() => {
     const boss = state.bossRec?.st?.textContent || "";
     const parts = hiveParts();
     const lang = document.documentElement.lang;
-    const key = JSON.stringify([ctx.c.group, lang, looked, boss, rooms.length, leads,
+    const key = JSON.stringify([ctx.c.group, lang, looked, boss, rooms.length, order, [...ctx.drawn || []],
       desks.map(d => [d.key, d.role, d.swarm?.lead, status(d), d.status]),
       drawn.map(r => [r.id, r.title, r.seats.map(s => ctx.desks.get(s.desk)).map(d => d && status(d))])]);
     if (sifted !== ctx.c.group) { sifted = ctx.c.group; only = null; }
     if (el.hive.dataset.key === key && parts.map.firstChild) return;
     el.hive.dataset.key = key;
 
-    let place = hives.get(ctx.c.group);
-    if (!place) hives.set(ctx.c.group, (place = { sides: new Map(), spots: new Map(), load: { L: 0, R: 0 }, beside: new Map() }));
-    // Six direct reports fit around the supervisor; more share a flower of their own.
-    const near = new Map();
-    for (const d of solo) { const slot = remembered(place.beside, d); if (slot != null && !near.has(slot)) near.set(slot, d); }
-    for (const d of solo) {
-      if ([...near.values()].includes(d)) continue;
-      const slot = BESIDE.findIndex((_, i) => !near.has(i));
-      if (slot >= 0) near.set(slot, d);
-    }
-    for (const [slot, d] of near) place.beside.set(d.key, slot);
-    const seated = new Set(near.values());
-
-    const units = [];
-    const flowers = (unit, cells) => {
-      for (let i = 0; i < Math.max(cells.length, 1); i += 7) units.push({ ...unit, size: cells.length, key: unit.id + (i ? `+${i / 7}` : ""), cells: cells.length ? cells.slice(i, i + 7) : [null], heart: !i && Boolean(unit.lead) });
+    // Who is on the canvas, by hour, and what else there is, the latest first.
+    const dial = new Map(order.filter((id) => id.startsWith("room:") || ctx.drawn?.has(id)).map((id) => [id, null]));
+    const others = [];
+    const seat = (unit, people) => {
+      if (dial.has(unit.id)) dial.set(unit.id, { ...unit, people });
+      else others.push({ ...unit, people });
     };
     for (const id of leads) {
       const lead = ctx.desks.get(id);
       const workers = desks.filter(d => d.swarm?.lead === id);
-      for (const map of lead ? [place.sides, place.spots] : []) if (!map.has(id) && remembered(map, lead)) map.set(id, remembered(map, lead));
       const back = workers.filter(d => !open(d)).length;
       const busy = (lead && open(lead)) || back < workers.length;
       const word = busy || (lead && kind(lead) === "ask") ? workers.length ? L(`${back}/${workers.length} 交回`, `${back}/${workers.length} back`) : L("还没派人", "No workers yet")
         : { bad: L("未成功", "Unsuccessful"), off: L("已取消", "Cancelled") }[lead ? tone(lead) : ""] || L("已交付", "Delivered");
-      flowers({ id, lead: true, title: channelName(ctx, id), say: `${channelName(ctx, id)} · ${word}`, color: `var(--m${deskHash(id) % 8})`, scope: { kind: "channel", lead: id, key: id } }, [lead || null, ...workers]);
+      seat({ id, lead: true, title: channelName(ctx, id), say: `${channelName(ctx, id)} · ${word}`, color: `var(--m${deskHash(id) % 8})`, scope: { kind: "channel", lead: id, key: id } }, [lead || null, ...workers]);
     }
     for (const r of drawn)
-      flowers({ id: `room:${r.id}`, room: true, title: r.title, say: L(`会议 · ${r.title}`, `Meeting · ${r.title}`), scope: { kind: "room", id: r.id } }, [null, ...r.seats.map(s => ctx.desks.get(s.desk) || null)]);
-    const crowd = solo.filter(d => !seated.has(d));
-    if (crowd.length) flowers({ id: "@direct", title: L("直属员工", "Direct reports"), say: L(`直属员工 · 另外 ${crowd.length} 人`, `Direct reports · ${crowd.length} more`), scope: { kind: "channel", lead: null } }, crowd);
-    settle(place, units);
+      seat({ id: `room:${r.id}`, title: r.title, say: L(`会议 · ${r.title}`, `Meeting · ${r.title}`), scope: { kind: "room", id: r.id } }, [null, ...r.seats.map(s => ctx.desks.get(s.desk) || null)]);
+    const words = { run: L("进行中", "Running"), ask: L("待答复", "Waiting"), done: L("已完成", "Done"), bad: L("未成功", "Unsuccessful"), off: L("已取消", "Cancelled") };
+    for (const d of solo.filter((x) => dial.has(x.key))) {
+      const name = d.role || deskName(d);
+      seat({ id: d.key, one: true, title: name, say: `${name} · ${d.status === "pending" ? L("排队中", "Queued") : words[status(d)]}`, scope: { kind: "channel", lead: null, key: d.key } }, [d]);
+    }
+    const crowd = solo.filter((d) => !dial.has(d.key));
+    if (crowd.length) seat({ id: "@direct", title: L("直属员工", "Direct reports"), say: L(`直属员工 · 另外 ${crowd.length} 人`, `Direct reports · ${crowd.length} more`), scope: { kind: "channel", lead: null } }, crowd);
+
+    // A flower opens away from the supervisor, as the team does on the canvas; past seven people it has a second one.
+    const grow = ({ people }, hour, side) => {
+      const rose = [[0, 0], ...(hour ? [...ROSE].sort((a, b) => b[0] * hour.x + b[1] * hour.y - a[0] * hour.x - a[1] * hour.y) : ROSE)];
+      return people.map((_, i) => {
+        const n = Math.floor(i / 7), [x, y] = rose[i % 7];
+        const along = !hour ? n : side === "L" ? -n : side === "R" ? n : Math.ceil(n / 2) * (n % 2 ? 1 : -1);
+        return [x + along * APART, y];
+      });
+    };
+    const around = (cells) => [Math.min(...cells.map(([x]) => x)) - 0.87, Math.min(...cells.map(([, y]) => y)) - 1, Math.max(...cells.map(([x]) => x)) + 0.87, Math.max(...cells.map(([, y]) => y)) + 1];
+    const units = [...dial.values()].filter(Boolean), dialled = hours(units.length);
+    const heart = [-1, -1.15, 1, 1.15], found = ring(units.map((u, i) => (side) => [around(grow(u, dialled[i], side))]), [heart], MAP, { gap: 0.6, clear: 0.8, widest: 1.1 });
+    units.forEach((u, i) => Object.assign(u, { spot: found.spots[i], cells: grow(u, dialled[i], found.sides[i]) }));
+    const taken = [heart, ...units.map((u) => around(u.cells).map((v, i) => v + u.spot[i % 2]))];
+    for (const u of others) {
+      u.cells = grow(u);
+      const [l, t, r, b] = around(u.cells), clear = ([x, y]) => taken.every((q) => x + l >= q[2] + 0.6 || x + r <= q[0] - 0.6 || y + t >= q[3] + 0.6 || y + b <= q[1] - 0.6);
+      u.spot = SPOTS.find(clear);
+      if (!u.spot) continue;
+      taken.push([l, t, r, b].map((v, i) => v + u.spot[i % 2]));
+      units.push(u);
+    }
 
     const spots = new Map(), box = [], kids = [];
     parts.names.clear();
@@ -405,17 +478,11 @@ const ChatSwarm = (() => {
       return g;
     };
     for (const u of units) {
-      const spot = place.spots.get(u.key);
-      if (!spot) continue;
-      const [x, y] = spot;
-      const petals = u.cells.map((d, i) => { const [dx, dy] = i ? lattice(...ROSE[i - 1]) : [0, 0]; return cell(d, x + dx, y + dy); });
-      if (u.heart) petals.push(sv("circle", { class: "ld", cx: x.toFixed(2), cy: y.toFixed(2), r: .42 }));
-      kids.push(hit(u, "", sv("polygon", { class: "hull", points: hex(x, y, 2.86, 0) }), ...petals));
-    }
-    const words = { run: L("进行中", "Running"), ask: L("待答复", "Waiting"), done: L("已完成", "Done"), bad: L("未成功", "Unsuccessful"), off: L("已取消", "Cancelled") };
-    for (const [slot, d] of [...near].sort((a, b) => a[0] - b[0])) {
-      const name = d.role || deskName(d);
-      kids.push(hit({ id: d.key, title: name, say: `${name} · ${d.status === "pending" ? L("排队中", "Queued") : words[status(d)]}`, scope: { kind: "channel", lead: null, key: d.key } }, " one", cell(d, ...lattice(...BESIDE[slot]))));
+      const [x, y] = u.spot, put = u.cells.map(([dx, dy]) => [x + dx, y + dy]);
+      const kin = u.people.map((d, i) => cell(d, ...put[i]));
+      if (u.lead) kin.push(sv("circle", { class: "ld", cx: x.toFixed(2), cy: y.toFixed(2), r: .42 }));
+      const hulls = u.one ? [] : put.filter((_, i) => i % 7 === 0).map((at) => sv("polygon", { class: "hull", points: hex(...at, 2.86, 0) }));
+      kids.push(hit(u, `${u.one ? " one" : ""}${dial.has(u.id) ? "" : " past"}`, ...hulls, ...kin));
     }
     // A question goes from whoever asks through their lead to the supervisor, who answers it.
     for (const d of ctx.desks.values()) {
@@ -462,5 +529,5 @@ const ChatSwarm = (() => {
     const node = scope.id ? state.roomRecs?.get(scope.id)?.el : key ? state.deskRecs?.get(key)?.el || folded_() : el.boss;
     (node?.closest?.(".pod, .folded-team") || node)?.scrollIntoView?.({ block: "nearest", behavior: globalThis.ANMotion?.scrollBehavior?.() || "auto" });
   }
-  return { teams, tone, mood, arrange, foldedGroups, channels, deskScope, channelMessages, drawHive };
+  return { clock, hours, ring, teams, tone, mood, arrange, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
 })();

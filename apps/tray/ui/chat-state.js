@@ -92,6 +92,7 @@ const el = {
   fx: $("fx"),
   hive: $("hive"),
   wires: $("wires"),
+  corner: $("corner"),
   channels: $("channels"),
   memberTerminal: $("member-terminal"),
   deskCount: $("desks-count"),

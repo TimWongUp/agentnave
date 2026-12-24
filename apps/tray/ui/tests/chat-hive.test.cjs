@@ -24,7 +24,7 @@ function hive({ orbit = false } = {}) {
   const swarm = page.run("ChatSwarm");
   const draw = (desks, { rooms = [], group = "ws", asks = [], leads } = {}) => {
     const ctx = { c: { group, messages: asks.map((desk) => ({ desk, approval: { status: "pending" } })) }, desks: new Map(desks.map((d) => [d.key, d])),
-      rooms: new Map(rooms.map((r) => [r.id, r])), fullRooms: new Set(), drawn: new Set(desks.filter((d) => !d.past).map((d) => d.key)),
+      rooms: new Map(rooms.map((r) => [r.id, r])), fullRooms: new Set(rooms.filter((r) => r.live).map((r) => r.id)), aliases: new Map(), drawn: new Set(desks.filter((d) => !d.past).map((d) => d.key)),
       channels: { leadKeys: new Set(leads || desks.filter((d) => d.swarm && !d.swarm.lead).map((d) => d.key)) } };
     for (const d of desks) if (!d.past) state.deskRecs.set(d.key, { el: Object.assign(state.deskRecs.get(d.key)?.el || add("button"), { id_: d.key }) });
     swarm.drawHive(ctx);
@@ -36,7 +36,7 @@ function hive({ orbit = false } = {}) {
     return [0, 1].map((axis) => points.reduce((sum, p) => sum + p[axis], 0) / 6);
   };
   const cells = (id) => (id ? unit(id) : el.hive).querySelectorAll(".c").map(centre);
-  return { ...page, el, state, calls, draw, unit, centre, cells, cap: () => el.hive.querySelector(".hive-cap").textContent,
+  return { ...page, page, el, state, calls, draw, unit, centre, cells, cap: () => el.hive.querySelector(".hive-cap").textContent,
     button: (k) => el.hive.querySelector(`.hive-only [data-k="${k}"]`), svg: () => el.hive.querySelector("svg") };
 }
 const desk = (key, status = "idle", swarm = null, extra = {}) => ({ key, role: `职责 ${key}`, status, swarm, aliases: [], room: null, ...extra });
@@ -45,20 +45,23 @@ const team = (key, ...workers) => [desk(key, "idle", done), ...workers.map((w) =
 const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const names = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix}${i}`);
 
-test("cells sit on one honeycomb: the supervisor in the middle, direct reports against them, every team a tight flower of its own", () => {
+test("no two cells overlap: the supervisor in the middle, direct reports a cell each, every team a tight flower of its own", () => {
   for (const teams of [0, 1, 2, 3, 6, 14, 24]) for (const direct of [0, 1, 6, 9]) {
     const o = hive();
     const leads = names("lead", teams);
     const desks = [...leads.flatMap((key, i) => team(key, ...names(`${key}-w`, (i * 5) % 9))), ...names("solo", direct).map((key) => desk(key))];
     o.draw(desks, { rooms: [{ id: "r", title: "评审", seats: [{ desk: "x" }, { desk: "y" }] }] });
     assert.deepEqual(o.cells("@boss")[0].map(Math.round), [0, 0]);
-    for (const key of names("solo", Math.min(direct, 6))) assert.ok(Math.abs(apart(o.cells(key)[0], [0, 0]) - STEP) < 0.02, "a direct report touches the supervisor");
+    for (const key of names("solo", direct)) assert.ok(o.unit(key) && !o.unit(key).querySelector(".hull"), "a direct report has a cell of their own on the clock");
     const flowers = o.el.hive.querySelectorAll(".u").filter((n) => n.querySelector(".hull"));
     for (const flower of flowers) {
-      const [heart, ...petals] = flower.querySelectorAll(".c").map(o.centre);
-      assert.ok(petals.length <= 6);
-      for (const petal of petals) assert.ok(Math.abs(apart(heart, petal) - STEP) < 0.02, "petals touch the heart");
-      assert.ok(apart(o.centre(flower.querySelector(".hull")), heart) < 0.02);
+      const people = flower.querySelectorAll(".c").map(o.centre), hulls = flower.querySelectorAll(".hull").map(o.centre);
+      assert.equal(hulls.length, Math.ceil(people.length / 7), "seven to a flower");
+      hulls.forEach((hull, i) => {
+        const [heart, ...petals] = people.slice(i * 7, i * 7 + 7);
+        for (const petal of petals) assert.ok(Math.abs(apart(heart, petal) - STEP) < 0.02, "petals touch the heart");
+        assert.ok(apart(hull, heart) < 0.02);
+      });
     }
     const all = o.cells();
     assert.equal(all.length, desks.length + 1 + 3, "everyone has a cell, and a meeting its table and seats");
@@ -74,19 +77,49 @@ test("cells sit on one honeycomb: the supervisor in the middle, direct reports a
   assert.equal(o.el.hive.querySelectorAll(".hull").length, 2, "ten people take a second flower");
 });
 
-test("a place once given is kept as teams come, grow, go and return, and when a desk's key changes", () => {
-  const o = hive();
-  const a = team("alpha", "a1"), b = team("beta", "b1", "b2"), solo = desk("solo");
-  o.draw([...a, ...b, solo]);
-  const before = Object.fromEntries(["alpha", "beta", "solo"].map((key) => [key, o.cells(key)[0]]));
-  o.draw([...team("aaa", "n1", "n2", "n3"), ...a, ...b, desk("another"), solo, ...team("zeta")]);
-  for (const key of Object.keys(before)) assert.deepEqual(o.cells(key)[0], before[key], key);
-  o.draw([...team("alpha", "a1", "a2", "a3"), solo]);
-  assert.deepEqual(o.cells("alpha")[0], before.alpha);
-  o.draw([...b, ...team("gamma")], { group: "elsewhere" });
-  o.draw([...b, { ...solo, key: "thread:solo", aliases: ["solo"] }]);
-  assert.deepEqual(o.cells("beta")[0], before.beta, "also after a look at another workspace");
-  assert.deepEqual(o.cells("thread:solo")[0], before.solo);
+const minute = (n) => new Date(Date.UTC(2026, 11, 24, 8, n)).toISOString();
+const given = (n, desks) => [desks].flat().map((d) => ({ ...d, last_prompted: minute(n) }));
+test("whoever is on the canvas has the same hour here: the latest at twelve, the others clockwise, a flower opening outwards", () => {
+  const turn = ([x, y]) => { const a = Math.atan2(x, -y); return a < -1e-6 ? a + 2 * Math.PI : a; };
+  for (let n = 1; n <= 12; n++) {
+    const o = hive({ orbit: true }), units = names("u", n);
+    // Every third is a team, one is a meeting under way; they arrive in any order.
+    const rooms = n > 4 ? [{ id: "r", title: "评审", live: true, seats: [{ desk: "seat" }] }] : [];
+    const desks = units.flatMap((key, i) => given(50 - i, i % 3 ? desk(key) : team(key, ...names(`${key}-w`, i + 2)))).reverse();
+    const ctx = o.draw([...desks, ...(rooms.length ? given(1, desk("seat", "running", null, { room: "r" })) : [])], { rooms });
+    const order = Array.from(o.page.run("ChatSwarm").clock(ctx));
+    assert.deepEqual(order, [...units, ...(rooms.length ? ["room:r"] : [])]);
+    const at = order.map((id) => o.cells(id)[0]);
+    assert.ok(Math.abs(at[0][0]) < 0.01 && at[0][1] < 0, `${n}: the latest is right above the supervisor`);
+    at.forEach((spot, i) => {
+      if (i) assert.ok(turn(spot) > (i > 1 ? turn(at[i - 1]) : 0), `${n}: ${order[i]} comes after ${order[i - 1]}, clockwise`);
+      const even = Math.abs(turn(spot) - (i / order.length) * 2 * Math.PI);
+      assert.ok(even < 0.5, `${n}: ${order[i]} is ${even} off its hour`);
+      const petals = o.cells(order[i]).slice(1, 3);
+      for (const petal of petals) assert.ok(Math.hypot(...petal) > Math.hypot(...spot) - 0.01, `${n}: ${order[i]} opens away from the supervisor`);
+    });
+  }
+  // Given work again, someone comes to the top here as on the canvas; a new key for the same desk changes nothing.
+  const o = hive(), a = given(3, team("alpha", "a1")), b = given(2, desk("beta")), c = given(1, desk("gamma"));
+  o.draw([...a, ...b, ...c]);
+  const top = o.cells("alpha")[0], second = o.cells("beta")[0];
+  o.draw([...a, ...b.map((d) => ({ ...d, key: "thread:beta", aliases: ["beta"] })), ...c]);
+  assert.deepEqual([o.cells("alpha")[0], o.cells("thread:beta")[0]], [top, second]);
+  o.draw([...a, ...b, ...given(9, desk("gamma"))]);
+  assert.ok(Math.abs(o.cells("gamma")[0][0]) < 0.01 && o.cells("gamma")[0][1] < 0);
+  assert.ok(o.cells("alpha")[0][0] > 1 && o.cells("beta")[0][0] < -1);
+});
+
+test("whoever has left the canvas is drawn fainter around the clock and never takes an hour", () => {
+  const o = hive(), live = [...given(9, team("lead", "w1", "w2")), ...given(8, desk("solo"))];
+  o.draw(live);
+  const was = ["lead", "solo"].map((id) => o.cells(id)[0]);
+  const past = [...given(30, team("old", "o1")), ...given(31, desk("gone")), ...given(32, desk("left"))].map((d) => ({ ...d, past: true }));
+  o.draw([...live, ...past], { rooms: [{ id: "r", title: "旧会", seats: [{ desk: "x" }] }] });
+  assert.deepEqual(["lead", "solo"].map((id) => o.cells(id)[0]), was);
+  assert.deepEqual(o.el.hive.querySelectorAll(".past").map((n) => n.getAttribute("data-unit")).sort(), ["@direct", "old", "room:r"]);
+  assert.equal(o.cells("@direct").length, 2, "direct reports who have finished are one heap");
+  assert.match(readFileSync(`${__dirname}/../chat.css`, "utf8"), /\.hive-map \.past \{ opacity: \.62; \}/);
 });
 
 test("a question is drawn from whoever asks, through their lead, to the supervisor", () => {

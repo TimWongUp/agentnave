@@ -308,7 +308,6 @@ el.inner.addEventListener("click", (event) => {
 function inScope(m, ctx) {
   const d = state.drawer;
   if (d.kind === "all") return true;
-  if (d.kind === "channel") return ctx.channels.owner.get(m.id) === d.lead;
   if (d.kind === "room") return m.conversation === d.id;
   return inDesk(m, d.key, ctx);
 }
@@ -460,9 +459,9 @@ function renderConv(c, ctx, forceMeasure = false) {
   const desk = state.drawer.kind === "desk" ? state.drawer.key : null;
   // A group's listening queue follows the same channel even after the reader navigates away.
   if (state.drawer.kind === "channel") {
-    const { lead } = state.drawer;
-    const shown = chat => ChatSwarm.channelMessages(contextOf(chat), lead);
-    const channel = voiceChannel(ctx, lead);
+    const scope = state.drawer;
+    const shown = chat => ChatSwarm.channelMessages(contextOf(chat), scope);
+    const channel = voiceChannel(ctx, scope);
     AN.voice?.controls(true, null, { ...ctx, channel }, channel.id, shown);
   } else AN.voice?.controls(true, state.drawer.kind === "room" ? { group: c.group, id: state.drawer.id } : null, ctx,
     desk, desk ? chat => deskStream(chat.messages, contextOf(chat), desk).shown : null,
@@ -486,8 +485,8 @@ function renderConv(c, ctx, forceMeasure = false) {
   const becameVisible = forceMeasure || (wasHidden && !el.drawer.hidden) || (wasFolded && !folded) || !wasVisible;
   const stream = state.drawer.kind === "desk" ? deskStream(c.messages, ctx, state.drawer.key) : null;
   state.peers = stream?.peers || new Set();
-  const combined = stream ? stream.shown : c.messages.filter((m) => inScope(m, ctx));
-  const shown = state.drawer.kind === "channel" ? combined : threaded(combined);
+  const shown = state.drawer.kind === "channel" ? ChatSwarm.channelMessages(ctx, state.drawer)
+    : threaded(stream ? stream.shown : c.messages.filter((m) => inScope(m, ctx)));
   applyConvHead(scopeHead(c, ctx, shown), L);
   renderConversationMessages(shown, ctx, reset, becameVisible);
 }

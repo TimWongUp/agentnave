@@ -123,7 +123,8 @@ test("progress counts every worker by how its call really ended, also those past
   assert.equal(pod.querySelector(".pod-ask").textContent, "1 待答复");
   assert.equal(o.state.deskRecs.get("ask").say.textContent, "待答复");
   assert.equal(o.state.deskRecs.get("stop").say.textContent, "已取消");
-  const retired = pod.querySelector(".desk.finished");
+  const retired = o.desk("gone");
+  assert.equal(retired.closest(".pod"), pod);
   assert.equal(retired.querySelector(".role").textContent, "职责 gone");
   retired.click();
   assert.equal(o.state.drawer.key, "gone");
@@ -199,25 +200,26 @@ test("only leads and direct employees get scenes, workers keep their button and 
   o.draw(chat([...team(), specialist, desk("solo", "idle", null, { bot: "artist" }),
     worker("wait", "running", { asking: 1 }), worker("fail", "failed"), worker("audit", "idle", { review: true })]), true);
   const done = o.desk("w1");
-  assert.equal(done.classList.contains("finished"), true);
-  assert.equal(done.querySelector(".finished-face").children.length, 1);
+  // A face and, around it, the line that carries the state: nothing else marks who is done.
+  const cell = (key) => o.desk(key).querySelector(".finished-face").children.map((n) => n.getAttribute("class"));
+  const [, line] = cell("w1");
+  assert.equal(line, "frame");
   for (const [key, tone] of Object.entries({ art: "done", w1: "done", w2: "run", fail: "bad", wait: "ask", audit: "done" })) {
     assert.equal(o.desk(key).dataset.tone, tone);
     assert.equal(o.desk(key).querySelector(".scene"), null);
-    assert.equal(o.desk(key).querySelector(".finished-face").children.length, 1);
+    assert.deepEqual([cell(key).length, cell(key)[1]], [2, "frame"]);
+    assert.doesNotMatch(o.desk(key).textContent, /✓/);
   }
   assert.equal(o.desk("art").querySelector(".worker-badge").textContent, "专业");
   assert.equal(o.desk("audit").querySelector(".worker-badge").textContent, "评审");
   for (const key of ["lead", "solo", "new", "old"]) {
     const node = o.desk(key);
-    assert.equal(node.classList.contains("finished"), false);
     assert.ok(node.querySelector(".scene .l-chair"));
     assert.ok(node.querySelector(".scene .l-desk"));
   }
   assert.equal(o.state.deskRecs.get("art").specialist.hidden, false);
   o.draw(chat([worker("w1", "running"), lead()]));
   assert.equal(o.desk("w1"), done);
-  assert.equal(done.classList.contains("finished"), false);
   assert.equal(done.querySelector(".scene"), null);
   assert.equal(done.dataset.tone, "run");
 });
@@ -232,8 +234,11 @@ test("folded Orbit workers place specialist and review captions below their name
   const badges = o.el.desks.querySelectorAll(".folded-team .worker .desk-tags .worker-badge");
   assert.deepEqual(Array.from(badges, badge => badge.textContent).sort(), ["专业", "评审"]);
   const css = require("node:fs").readFileSync(__dirname + "/../chat.css", "utf8");
-  assert.match(css, /\.optimized \.desk:not\(\.worker\) \.desk-tags\s*\{[^}]*position: static/);
-  assert.match(css, /\[data-layout="orbit"\] \.worker \.desk-tags\s*\{[^}]*position: static; order: 2/);
+  // In orbit's corner list a member is a face in a cell; what the mark says is in the name read out for it.
+  assert.match(css, /\.corner \.worker :is\(\.label, \.desk-tags\), \.corner \.worker::after \{ display: none; \}/);
+  assert.match(css, /\.corner \.desk:not\(\.worker\) \.desk-tags \{ order: 2; flex: none; \}/);
+  const spoken = o.el.desks.querySelectorAll(".folded-team .worker").map((n) => n.getAttribute("aria-label"));
+  for (const word of ["专业", "评审"]) assert.ok(spoken.some((label) => label.includes(word)), `${word}: ${spoken}`);
 });
 
 test("swarm preview distinguishes undeclared, read and write access on visible and folded desks", async () => {

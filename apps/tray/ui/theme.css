@@ -22,6 +22,12 @@
   --office-rug: 0%; /* how much of a team's colour its ground and its edge take */
   --office-rugline: 46%;
   --office-disc: 25%; /* how much of a character's colour the disc behind it takes */
+  --office-run-line: #2fd07c; /* the line around a cell, by state; amber is --office-ask */
+  --office-bad-line: #ff6b61;
+  --office-cell: #34343a; /* and at rest */
+  --office-comb: #0b0b0d; /* the ground under a team, and the floor of a cell on it */
+  --office-ground: #050506;
+  --office-pop: #0a0a0c;
   --bg: #171719;
   --solid: #171719;
   --surface: #212124;
@@ -144,6 +150,12 @@
   --office-rug: 4%;
   --office-rugline: 38%;
   --office-disc: 62%;
+  --office-run-line: #12a35c;
+  --office-bad-line: #e5484d;
+  --office-cell: #d3d3d9;
+  --office-comb: #f7f7f9;
+  --office-ground: #ffffff;
+  --office-pop: #ffffff;
   --bg: #f7f7f8;
   --solid: #f7f7f8;
   --surface: #fff;
@@ -242,6 +254,12 @@
     --office-rug: 4%;
     --office-rugline: 38%;
     --office-disc: 62%;
+    --office-run-line: #12a35c;
+    --office-bad-line: #e5484d;
+    --office-cell: #d3d3d9;
+    --office-comb: #f7f7f9;
+    --office-ground: #ffffff;
+    --office-pop: #ffffff;
     --bg: #f7f7f8;
     --solid: #f7f7f8;
     --surface: #fff;

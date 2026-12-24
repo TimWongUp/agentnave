@@ -25,51 +25,56 @@ function tpScopeOf(m, ctx) {
   if (!m) return { kind: "all" };
   if (m.thread?.kind === "room" && ctx.rooms.has(m.conversation)) return { kind: "room", id: m.conversation };
   if (ctx.channels?.owner.has(m.id))
-    return { kind: "channel", lead: ctx.channels.owner.get(m.id), key: m.desk };
+    return { kind: "channel", lead: ctx.channels.owner.get(m.id) || (ctx.channels.leadKeys.has(m.desk) ? m.desk : null), key: m.desk };
   return ctx.desks.has(m.desk) ? { kind: "desk", key: m.desk } : { kind: "all" };
 }
 
-// Members of one group share its list: going from one to another only moves the reader within it.
-const scopeKeyOf = (group, d) => group + JSON.stringify(d.kind === "channel" ? { ...d, key: undefined } : d);
-// A list that has only just appeared starts at the member instead of travelling there.
+// Everyone has a list of their own: whom it is about tells one from another.
+const scopeKeyOf = (group, d) => group + JSON.stringify(d.kind === "channel" ? { kind: d.kind, lead: d.lead || null, key: d.key || d.lead || null } : d);
+// Takes the reader to what a member waits for, else to their latest words; a lead's list just opens at its end.
 function locateMember(key, jump = false) {
   // In the chat's order: a member's typing bubble is an old node with their newest words.
   const messages = state.chat.messages.filter(m => m.desk === key && state.nodes.has(m.id)).map(m => state.nodes.get(m.id));
-  const target = messages.find(rec => rec.message.approval?.status === "pending") || messages.at(-1);
+  const target = messages.find(rec => rec.message.approval?.status === "pending") || (key === state.drawer.lead ? null : messages.at(-1));
   if (target) flash(target.el, jump);
 }
 function channelName(ctx, lead) {
   const desk = ctx.desks.get(lead);
   return lead ? (desk?.role || (desk && deskName(desk)) || lead) : L("主管大群", "Supervisor chat");
 }
-function channelTitle(ctx, lead) {
-  const title = channelName(ctx, lead);
-  return lead ? L(`${title} · 小组群`, `${title} · Team`) : title;
+function channelTitle(ctx, d) {
+  const key = d.key || d.lead, title = channelName(ctx, key);
+  return key && ChatSwarm.isLead(ctx, d) ? L(`${title} · 小组群`, `${title} · Team`) : title;
 }
-function voiceChannel(ctx, lead) {
-  const channelId = key => "channel:" + (key || "@boss");
-  const aliases = (ctx.desks.get(lead)?.aliases || []).map(channelId);
-  const ids = new Set(ChatSwarm.channelMessages(ctx, lead).map(m => m.id));
-  const members = [...ctx.desks.values()].filter(d => !d.room && (d.swarm?.lead || null) === lead);
-  return { id: channelId(lead), title: channelTitle(ctx, lead), lead, aliases, ids, members };
+// The same list for the ear. Its host is whoever hands out the work in it.
+function voiceChannel(ctx, d) {
+  const key = d.key || d.lead, team = key && ChatSwarm.isLead(ctx, d), under = team ? null : d.lead;
+  const names = k => [k, ...(ctx.desks.get(k)?.aliases || [])];
+  const ids = !key ? ["channel:@boss"] : team ? names(key).map(k => "channel:" + k)
+    : names(under || "@boss").flatMap(l => names(key).map(k => `channel:${l}/${k}`));
+  const members = [...ctx.desks.values()].filter(m => !m.room && (!key ? !m.swarm?.lead : m.key === key || (team && m.swarm?.lead === key)));
+  if (team) members.sort((a, b) => Number(b.key === key) - Number(a.key === key));
+  return { id: ids[0], title: channelTitle(ctx, d), lead: under, aliases: ids.slice(1),
+    ids: new Set(ChatSwarm.channelMessages(ctx, d).map(m => m.id)), members };
 }
 function channelHead(ctx, d, shown) {
-  const lead = ctx.desks.get(d.lead);
-  const icon = lead || (ctx.logo && { provider: ctx.c.host, model: ctx.c.boss_art_model || seatHolder(ctx.c).model });
-  const member = ctx.desks.get(d.key);
-  const sub = member ? [member.role, deskName(member), cliOf(member)].filter(Boolean).join(" · ")
-    : L(`组长与直属员工 · ${shown.length} 条消息`, `Leads and direct reports · ${shown.length} messages`);
+  const key = d.key || d.lead, who = ctx.desks.get(key);
+  const icon = who || (ctx.logo && { provider: ctx.c.host, model: ctx.c.boss_art_model || seatHolder(ctx.c).model });
+  const team = [...ctx.desks.values()].filter(m => key && m.swarm?.lead === key).length;
+  const about = !key ? L(`组长与直属员工 · ${shown.length} 条消息`, `Leads and direct reports · ${shown.length} messages`)
+    : ChatSwarm.isLead(ctx, d) ? team ? L(`与主管、${team} 位组员的对话`, `With the supervisor and ${team} members`) : L("与主管的对话 · 还没派组员", "With the supervisor · no members yet")
+    : d.lead ? L(`与组长「${channelName(ctx, d.lead)}」的对话`, `With their lead, ${channelName(ctx, d.lead)}`) : L("与主管的对话", "With the supervisor");
   return {
-    key: `channel|${!!ctx.logo}|${d.lead}|${ctx.logo ? modelLogoKey(icon) : lead ? deskChar(lead) : ctx.c.host}`,
+    key: `channel|${!!ctx.logo}|${key}|${ctx.logo ? modelLogoKey(icon) : who ? deskChar(who) : ctx.c.host}`,
     ico: () => ctx.logo?.(icon)
-      || (lead ? ART.head(deskChar(lead)) : hostTile(ctx.c.app || ctx.c.host, ctx.c.label)),
-    title: channelTitle(ctx, d.lead), sub,
+      || (who ? ART.head(deskChar(who)) : hostTile(ctx.c.app || ctx.c.host, ctx.c.label)),
+    title: channelTitle(ctx, d), sub: [who && deskName(who), about].filter(Boolean).join(" · "),
   };
 }
 function taskDispatchLabel(m, ctx) {
   const desk = ctx.desks.get(m.desk);
   const target = desk?.role || (desk && deskName(desk)) || L("员工", "worker");
-  const who = state.drawer.lead ? L("组长", "Team lead") : speakerName(m);
+  const who = ctx.channels.owner.get(m.id) ? L("组长", "Team lead") : speakerName(m);
   return L(`${clock(m.time)} · ${who}派发任务给 ${target}`, `${clock(m.time)} · ${who} assigned a task to ${target}`);
 }
 

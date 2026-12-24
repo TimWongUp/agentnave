@@ -1526,6 +1526,7 @@ test("clicking boss desk returns to terminal with focus, and at most one selecti
     classList: makeClasses(), listeners: {},
     setAttribute(k, v) { if (v == null) delete this.attributes[k]; else this.attributes[k] = v; },
     append(...items) { this.children.push(...items.flat()); },
+    prepend(...items) { this.children.unshift(...items.flat()); },
     before() {}, after() {}, remove() {},
     insertBefore(c, b) { c.parentNode = this; c.nextSibling = b; },
     replaceChildren(...items) { this.children = items.flat(); },
@@ -1608,6 +1609,7 @@ test("clicking boss desk returns to terminal with focus, and at most one selecti
     addEventListener() {},
     location: { origin: "null" },
     Date,
+    document: { createElementNS: (_, tag) => makeNode(tag) },
     overlay: { matches: false },
   });
   context.h = (tag, attrs = {}, ...children) => (tag.startsWith("iframe") ? frameProto() : h(tag, attrs, ...children));
