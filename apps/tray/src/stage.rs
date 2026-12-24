@@ -5,11 +5,13 @@ mod origin;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use crate::accounts::Names;
 use crate::data::boss_app::CliTitle;
 use crate::data::snapshot::{Item, Snapshot};
 use crate::data_files::valid_id;
@@ -201,6 +203,47 @@ fn cli_label<'a>(identity: &'a Value, provider: &'a str) -> &'a str {
     }
 }
 
+/// The account a call ran on, as saved with it; `settle` gives it its name. None for a meeting's
+/// seat, whose view does not say.
+fn account_of(call: &Value) -> Value {
+    call.get("account").map_or(
+        Value::Null,
+        |id| json!({"id": id, "label": call["account_label"]}),
+    )
+}
+
+/// What the projections leave to the files beside the database: the names of the accounts, and
+/// whether a task left a record of its steps.
+fn settle(value: &mut Value, places: &Places) {
+    let name = |who: &mut Value| {
+        if who["account"].is_object() {
+            let saved = who["account"].take();
+            who["account"] =
+                places
+                    .accounts
+                    .of(text(who, "provider"), &saved["id"], &saved["label"]);
+        }
+    };
+    fn rows<'a>(value: &'a mut Value, at: &str) -> impl Iterator<Item = &'a mut Value> {
+        let rows = value.pointer_mut(at).and_then(Value::as_array_mut);
+        rows.into_iter().flatten()
+    }
+    rows(value, "/desks").for_each(name);
+    rows(value, "/optimized/desks").for_each(name);
+    for message in rows(value, "/messages") {
+        message.get_mut("speaker").into_iter().for_each(name);
+        rows(message, "/to").for_each(name);
+        rows(message, "/recipients").for_each(name);
+        if message["kind"] == "prompt" && message["task_id"].is_string() {
+            message["has_timeline"] = json!(crate::data::timeline::recorded(
+                places.root,
+                text(message, "conversation"),
+                text(message, "task_id"),
+            ));
+        }
+    }
+}
+
 fn member_speaker(identity: &Value) -> Value {
     let provider = text(identity, "provider");
     let mut who = speaker(
@@ -212,6 +255,7 @@ fn member_speaker(identity: &Value) -> Value {
     who["effort"] = identity["effort"].clone();
     who["identity"] = identity["identity"].clone();
     who["handle"] = identity["identity"]["handle"].clone();
+    who["account"] = account_of(identity);
     who
 }
 
@@ -250,13 +294,13 @@ fn recipient(desk: &str, identity: &Value) -> Value {
     json!({"key": desk, "provider": provider, "model": model,
         "label": cli_label(identity, provider), "seat": text(identity, "seat"),
         "effort": identity["effort"], "identity": identity["identity"],
-        "handle": identity["identity"]["handle"]})
+        "handle": identity["identity"]["handle"], "account": account_of(identity)})
 }
 
 /// A `to` chip: whom a message addresses, as the service named them for that message.
 fn addressee(recipient: &Value) -> Value {
-    json!({"key": recipient["key"], "handle": recipient["handle"],
-        "effort": recipient["effort"], "identity": recipient["identity"]})
+    json!({"key": recipient["key"], "handle": recipient["handle"], "provider": recipient["provider"],
+        "effort": recipient["effort"], "identity": recipient["identity"], "account": recipient["account"]})
 }
 
 /// The desk a committed entry belongs to: the speaking seat, or a single task recipient.
@@ -420,7 +464,7 @@ type Preview = (
 );
 static PREVIEWS: LazyLock<Mutex<HashMap<String, Preview>>> = LazyLock::new(Mutex::default);
 
-/// At most this many undrawn desks are listed; the count still covers all of them.
+/// List this many folded roots, plus all teams and any referenced desks.
 const OPTIMIZED_LISTED: usize = 200;
 /// How many desks besides the running ones the panel receives: its cards show four, the idle
 /// rows pick up to eight faces from them.
@@ -517,6 +561,9 @@ pub(crate) struct Places<'a> {
     pub titles: &'a HashMap<String, CliTitle>,
     /// The conversations the user renamed in the App.
     pub renamed: &'a BTreeSet<String>,
+    /// The data root, for whether a task left a record of its steps.
+    pub root: &'a Path,
+    pub accounts: &'a Names,
 }
 
 pub(crate) use origin::origin_cwds;
@@ -526,7 +573,7 @@ pub(crate) fn watched_group(path: &str) -> Option<String> {
     requested_group(path).map(str::to_owned)
 }
 
-/// `limit` is the App's running limit (`settings.json`), which also caps the desks drawn.
+/// `limit` counts only team leads and direct employees (ADR-0169).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn respond(
     path: &str,
@@ -580,12 +627,13 @@ pub(crate) fn respond(
             value["omitted"] = json!(omitted);
             value["threads"] = json!(group.threads());
             value["delegations"] = json!(group.delegations());
+            settle(&mut value, places);
             value
         };
         return Response::json(&value);
     }
     if path == "/app/stage" {
-        panel_response(groups, &snapshots, &stage_ids, data_exists)
+        panel_response(groups, &snapshots, &stage_ids, data_exists, places)
     } else {
         list_response(groups, &snapshots, places.manual_projects, places.sidebar)
     }
@@ -783,6 +831,7 @@ fn panel_response(
     snapshots: &[Snapshot],
     stage_ids: &[String],
     data_exists: bool,
+    places: &Places,
 ) -> Response {
     let managers: Vec<_> = groups
         .into_iter()
@@ -801,6 +850,7 @@ fn panel_response(
             value["desks"] = json!(desks);
             value["optimized"] = optimized;
             value["rooms"] = json!(rooms);
+            settle(&mut value, places);
             value
         })
         .collect();

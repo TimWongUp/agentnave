@@ -63,7 +63,7 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
     load() {}
   }
   const AN = { ...common(), h, L: (zh, en) => String(document.documentElement.lang || "zh").startsWith("en") ? en : zh, setLanguage: lang => { document.documentElement.lang = lang; }, href: path => path, updateFlow: () => navigations.push("check-update"),
-    art: { character: (provider, model) => model || provider || "default", head: name => h("span.head", { name }) },
+    art: { character: (provider, model) => model || provider || "default", head: name => h("span.head", { name }), roundHead: name => h("span.head", { name }) },
     reconcile: (root, items) => { root.children = items; },
   };
   const context = vm.createContext({
@@ -112,7 +112,7 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
   AN.voice.controls(true, null, ctx);
   if (listening) await command("listen", { group: "workspace" });
   return {
-    AN, document, avatars: context.Avatars, voice: AN.voice, requests, sounds, playbacks, ctx, feed, nodes, navigations, published, located, rooms, navLinks,
+    AN, document, avatars: context.Avatars, voice: AN.voice, listenHere: surface.elements.get("dr-listen"), requests, sounds, playbacks, ctx, feed, nodes, navigations, published, located, rooms, navLinks,
     clickLink(link) { document.listeners.click({ button: 0, target: { closest: () => link }, preventDefault() {} }); },
     tick, advance(ms) { now += ms; },
     // A click in the menu bar panel's copy of the top bar control.
@@ -155,7 +155,7 @@ async function panel(managers = [], commandReply = async () => ({ ok: true, json
   const data = { managers, counts: { running: 0 }, empty: null };
   const config = { enabled: true, engine: "elevenlabs", keys: { elevenlabs: true } };
   const AN = { ...common(), h, $: id => document.getElementById(id), L: zh => zh, href: path => path,
-    art: { character: (_provider, model) => model || "default", head: name => h("span.head", { name }) },
+    art: { character: (_provider, model) => model || "default", head: name => h("span.head", { name }), roundHead: name => h("span.head", { name }) },
     themeSwitch: () => h("span.theme"), load: async path => path === "/app/voice" ? config : path === "/app/voice/player" ? null : path === "/app/stage" ? data : {},
     setText: (el, text) => { el.textContent = text; }, setAttr: (el, key, value) => el.setAttribute(key, value), setClass: (el, value) => { el.className = value; },
     reconcile: (el, children) => { el.children = children; }, stickyOrder: (_old, items) => items.sort((a, b) => a.rank - b.rank).map(item => item.id),

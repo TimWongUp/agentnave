@@ -22,6 +22,7 @@
   });
   window.addEventListener("focus", probeWhenStale);
   document.addEventListener("visibilitychange", probeWhenStale);
+  $("office-desk-limit").addEventListener("change", () => { void S.saveOfficeLimit(); });
   $("max-running").addEventListener("change", () => { void S.saveLimitImmediate?.(); });
 
   $("btn-check-update").addEventListener("click", () => triggerCheckUpdate());

@@ -1783,6 +1783,109 @@ fn a_private_desk_goes_by_its_latest_call_while_each_message_keeps_its_own_name(
 }
 
 #[test]
+fn every_call_names_the_account_it_ran_on_as_that_account_is_called_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let calls = [
+        (
+            "a",
+            "claude",
+            json!({"account": "a4", "account_label": "旧名 · 干净"}),
+        ),
+        (
+            "b",
+            "claude",
+            json!({"account": null, "account_label": null}),
+        ),
+        (
+            "c",
+            "claude",
+            json!({"account": "gone", "account_label": "Hotmail"}),
+        ),
+        ("d", "claude", json!({"account": "lost"})),
+        ("e", "pi", json!({"account": null, "account_label": null})),
+        ("f", "claude", json!({})), // saved before tasks kept their account
+    ];
+    for (id, provider, account) in &calls {
+        let mut task = task_snapshot(id, "succeeded", "2099-01-01T01:00:00Z");
+        let saved = task["director"]["tasks"][0].as_object_mut().unwrap();
+        saved.insert("provider".into(), json!(provider));
+        saved.extend(account.as_object().unwrap().clone());
+        save(root, &task);
+    }
+    let registered = |label: &str, defaults: Value| {
+        let mut file = json!({"version": 1, "accounts": [
+            {"id": "work", "provider": "claude", "label": "工作", "dir": "/tmp/work", "managed": true},
+            {"id": "a4", "provider": "claude", "label": label, "dir": "/tmp/a4", "managed": true, "kind": "clean", "shares": "work"},
+        ]});
+        if defaults.is_object() {
+            file["default_labels"] = defaults;
+        }
+        crate::accounts::validate(&file).unwrap();
+        write(&root.join("accounts.json"), &file);
+    };
+    let reader = Reader::new(root.to_path_buf());
+    let named = || {
+        let chat = state(&reader, &format!("/app/chats/{MANAGER}"));
+        calls
+            .iter()
+            .map(|(id, ..)| {
+                let said = |kind: &str| {
+                    let messages = chat["messages"].as_array().unwrap();
+                    let mut found = messages.iter().filter(|m| m["conversation"] == *id);
+                    found.find(|m| m["kind"] == kind).unwrap().clone()
+                };
+                let account = said("reply")["speaker"]["account"].clone();
+                // The bubble, the addressee, and the desk on the floor all say the same.
+                assert_eq!(said("prompt")["to"][0]["account"], account);
+                assert_eq!(said("prompt")["recipients"][0]["account"], account);
+                let desks = chat["desks"].as_array().unwrap();
+                let desk = desks
+                    .iter()
+                    .find(|d| d["key"] == format!("task:{id}:t-{id}"));
+                assert_eq!(desk.unwrap()["account"], account);
+                account
+            })
+            .collect::<Vec<_>>()
+    };
+    // With one account there is nothing to tell apart; what was saved still names its own.
+    assert_eq!(
+        named(),
+        [
+            json!({"name": "旧名 · 干净"}),
+            Value::Null,
+            json!({"name": "Hotmail"}),
+            json!({"name": "lost"}),
+            Value::Null,
+            Value::Null
+        ]
+    );
+    registered("Gmail", Value::Null);
+    let names = crate::accounts::Names::read(root);
+    assert_eq!(
+        names.of("codex", &json!("a4"), &json!("旧账号")),
+        json!({"name": "旧账号"})
+    );
+    assert_eq!(
+        names.of("codex", &json!("gone"), &json!(" ")),
+        json!({"name": "gone"})
+    );
+    assert_eq!(names.of("codex", &json!(""), &Value::Null), Value::Null);
+    let several = named();
+    assert_eq!(several[0], json!({"name": "Gmail", "clean": true}));
+    assert_eq!(several[1], json!({"name": null, "default": true}));
+    assert_eq!(several[2], json!({"name": "Hotmail"}));
+    assert_eq!(several[4..], [Value::Null, Value::Null]);
+    // Renamed in the settings: the next poll says so, though no task has changed.
+    registered("Gmail 2", json!({"claude": "个人"}));
+    let renamed = named();
+    assert_eq!(renamed[0], json!({"name": "Gmail 2", "clean": true}));
+    assert_eq!(renamed[1], json!({"name": "个人", "default": true}));
+    registered("Gmail 2", json!({"claude": " 个人 "}));
+    assert_eq!(named()[1], renamed[1]);
+}
+
+#[test]
 fn a_seat_shows_its_current_name_and_each_entry_the_name_it_recorded() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -2229,11 +2332,14 @@ fn office_counts_activities_and_threads_preserve_concurrent_calls() {
         .collect();
     arts.sort();
     assert_eq!(arts, ["m", "m", "m", "m", "native-model"]);
-    // Running and reviewed desks are drawn even past the limit; idle seats fold away.
+    // Meeting seats are always available to the room and never consume a direct desk.
     crate::settings::save(dir.path(), &json!({"version": 1, "max_running": 1})).unwrap();
     let limited = state(&reader, &format!("/app/chats/{MANAGER}"));
-    assert_eq!(limited["desks"].as_array().unwrap().len(), 3);
-    assert_eq!(limited["optimized"]["count"], 2);
+    assert_eq!(limited["desks"], chat["desks"]);
+    crate::settings::save(dir.path(), &json!({"version": 1, "office_desk_limit": 1})).unwrap();
+    let limited = state(&reader, &format!("/app/chats/{MANAGER}"));
+    assert_eq!(limited["desks"].as_array().unwrap().len(), 5);
+    assert_eq!(limited["optimized"]["count"], 0);
     // The panel draws idle seats among the desks instead of folding them away.
     let stage = state(&reader, "/app/stage");
     assert_eq!(stage["managers"][0]["optimized"]["count"], 0);
@@ -2272,7 +2378,7 @@ fn office_timeline_reports_omitted_and_counts_full_threads() {
     // Calls without a native session are separate desks of two messages each.
     assert_eq!(chat["threads"].as_array().unwrap().len(), 211);
     assert_eq!(chat["threads"][0]["count"], 2);
-    // The office draws as many desks as the running limit; the rest are "optimized", listed
+    // The office draws as many desks as the office limit; the rest are "optimized", listed
     // up to 200 plus any the returned messages name, so every message finds its desk.
     let resolves = |chat: &Value| {
         let listed: Vec<_> = chat["desks"]
@@ -2296,6 +2402,8 @@ fn office_timeline_reports_omitted_and_counts_full_threads() {
     assert_eq!(chat["optimized"]["count"], 203);
     assert!((200..=203).contains(&resolves(&chat)));
     crate::settings::save(dir.path(), &json!({"version": 1, "max_running": 3})).unwrap();
+    assert_eq!(state(&reader, &path)["desks"], chat["desks"]);
+    crate::settings::save(dir.path(), &json!({"version": 1, "office_desk_limit": 3})).unwrap();
     let limited = state(&reader, &path);
     assert_eq!(limited["desks"].as_array().unwrap().len(), 3);
     assert_eq!(limited["optimized"]["count"], 208);

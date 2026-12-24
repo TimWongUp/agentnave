@@ -260,7 +260,7 @@ test("reopening the retained settings frame with ?uninstall opens the uninstall 
   const sent = [], events = new Map();
   const frameWindow = { postMessage(data) { sent.push(data); } };
   const frame = { hidden: true, src: "", contentWindow: frameWindow };
-  const header = { querySelectorAll: () => [] };
+  const header = { querySelectorAll: () => [], setAttribute() {}, removeAttribute() {} };
   const office = {
     AN: { h: () => frame, L: zh => zh, href: path => path },
     location: { href: "http://agentnave.localhost/chat/", origin: "http://agentnave.localhost", protocol: "http:", host: "agentnave.localhost" },

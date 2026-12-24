@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn settings_default_validate_and_save_atomically() {
     let root = tempfile::tempdir().unwrap();
+    assert_eq!(DEFAULT_MAX_RUNNING, 12);
     assert_eq!(max_running(root.path()), DEFAULT_MAX_RUNNING);
     assert_eq!(state(root.path())["saved"], false);
     for bad in [
@@ -33,6 +34,7 @@ fn settings_default_validate_and_save_atomically() {
         json!({
             "version": 1,
             "max_running": 2,
+            "office_desk_limit": 8,
             "history_retention_days": null,
             "account_concurrency": {},
             "memory": {"root": null, "apps": {}}
@@ -49,6 +51,7 @@ fn settings_default_validate_and_save_atomically() {
         json!({
             "version": 1,
             "max_running": 5,
+            "office_desk_limit": 8,
             "future": true,
             "x": 1,
             "history_retention_days": null,
@@ -76,6 +79,33 @@ fn settings_default_validate_and_save_atomically() {
     let broken = state(root.path());
     assert!(broken["error"].as_str().unwrap().contains("损坏"));
     assert_eq!(broken["settings"]["max_running"], DEFAULT_MAX_RUNNING);
+}
+
+#[test]
+fn desk_limit_is_independent_and_bad_display_settings_do_not_reset_concurrency() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join(FILE), br#"{"version":1,"max_running":2}"#).unwrap();
+    assert_eq!(office_desk_limit(root), 8);
+    for n in [1, 20] {
+        save(root, &json!({"version":1,"office_desk_limit":n})).unwrap();
+        assert_eq!(max_running(root), 2);
+        assert_eq!(office_desk_limit(root), n);
+    }
+    save(root, &json!({"version":1,"max_running":3})).unwrap();
+    for bad in [json!(0), json!(21), json!(1.5), json!(false), json!(null)] {
+        assert!(save(root, &json!({"version":1,"office_desk_limit":bad})).is_err());
+    }
+    assert_eq!(office_desk_limit(root), 20);
+    fs::write(
+        root.join(FILE),
+        br#"{"version":1,"max_running":3,"office_desk_limit":0}"#,
+    )
+    .unwrap();
+    assert_eq!(max_running(root), 3);
+    assert_eq!(office_desk_limit(root), 8);
+    save(root, &json!({"version":1,"history_retention_days":30})).unwrap();
+    assert_eq!(max_running(root), 3);
 }
 
 #[test]
@@ -144,13 +174,11 @@ fn partial_saves_preserve_other_settings_and_retired_switches_are_ignored() {
 }
 
 #[test]
-fn account_concurrency_defaults_to_five_and_null_means_no_limit() {
+fn account_concurrency_defaults_to_six_for_every_cli_and_null_means_no_limit() {
     let root = tempfile::tempdir().unwrap();
-    assert_eq!(account_concurrency(root.path(), "claude"), Some(5));
-    assert_eq!(account_concurrency(root.path(), "codex"), Some(5));
-    assert_eq!(account_concurrency(root.path(), "antigravity"), Some(5));
-    assert_eq!(account_concurrency(root.path(), "pi"), None);
-    assert_eq!(account_concurrency(root.path(), "grok"), None);
+    for provider in ["claude", "codex", "antigravity", "pi", "grok"] {
+        assert_eq!(account_concurrency(root.path(), provider), Some(6));
+    }
     assert_eq!(
         state(root.path())["settings"]["account_concurrency"],
         json!({})
@@ -167,9 +195,9 @@ fn account_concurrency_defaults_to_five_and_null_means_no_limit() {
     .unwrap();
     assert_eq!(account_concurrency(root.path(), "claude"), Some(1));
     assert_eq!(account_concurrency(root.path(), "codex"), Some(10));
-    assert_eq!(account_concurrency(root.path(), "antigravity"), Some(5));
+    assert_eq!(account_concurrency(root.path(), "antigravity"), Some(6));
     assert_eq!(account_concurrency(root.path(), "grok"), None);
-    assert_eq!(account_concurrency(root.path(), "pi"), None);
+    assert_eq!(account_concurrency(root.path(), "pi"), Some(6));
     assert_eq!(
         state(root.path())["settings"]["account_concurrency"],
         limits
@@ -210,7 +238,7 @@ fn account_concurrency_is_strict_and_a_broken_saved_map_does_not_block_saving() 
         )
         .unwrap();
         assert!(state(root.path())["error"].is_string(), "{bad}");
-        assert_eq!(account_concurrency(root.path(), "claude"), Some(5));
+        assert_eq!(account_concurrency(root.path(), "claude"), Some(6));
         save(root.path(), &json!({"version": 1, "future": true})).unwrap();
         let healed = state(root.path());
         assert_eq!(healed["error"], Value::Null, "{bad}");

@@ -218,16 +218,14 @@
     return [...pool, ...scenes, ...seats].map((text) => el("p", { className: "member-error" }, text));
   }
 
-  const DEFAULT_CONCURRENCY_CLIS = new Set(["codex", "antigravity", "claude"]);
+  const DEFAULT_CONCURRENCY = 6; // for every CLI, as the service has it (ADR-0127)
 
   function renderConcurrency(provider) {
-    const hasDefaultFive = DEFAULT_CONCURRENCY_CLIS.has(provider);
     const saved = S.limitDoc?.account_concurrency?.[provider];
-    const chosen = saved === undefined ? (hasDefaultFive ? "5" : "") : String(saved ?? "");
+    const chosen = String((saved === undefined ? DEFAULT_CONCURRENCY : saved) ?? "");
     const label = L("单账号并发上限", "Per-account concurrency");
-    const unlimitedLabel = hasDefaultFive ? L("不限", "Unlimited") : L("不限（默认）", "Unlimited (default)");
-    const choices = [["", unlimitedLabel], ...Array.from({ length: 10 }, (_, i) => String(i + 1))
-      .map((n) => [n, hasDefaultFive && n === "5" ? L("5（默认）", "5 (default)") : n])];
+    const choices = [["", L("不限", "Unlimited")], ...Array.from({ length: 10 }, (_, i) => i + 1)
+      .map((n) => [String(n), n === DEFAULT_CONCURRENCY ? L(`${n}（默认）`, `${n} (default)`) : String(n)])];
     return el("div", { className: "s-row" },
       el("span", { className: "s-label" }, label),
       el("div", { className: "s-control" },
@@ -531,7 +529,7 @@
         })));
     }
 
-    // Common items (Rule 6): Accounts & Isolated Environments, Default Model & Effort, Permissions.
+    // Common items (Rule 6): Accounts & Isolated Environments, Default Model & Effort, Permissions, Per-account concurrency.
     const split = executable && enabled && isSplit(provider);
     const commonNodes = [];
     if (executable) {
@@ -548,6 +546,7 @@
         commonNodes.push(...slotList);
         const perm = renderPermission(provider);
         if (perm) commonNodes.push(perm);
+        commonNodes.push(renderConcurrency(provider));
       } else if (group.connectedCount > 0 && info.installed) {
         commonNodes.push(el("div", { className: "s-row is-compact" },
           el("span", { className: "s-muted" }, L("已关闭执行任务；打开上方开关可恢复原有模型和档位设置。", "Task execution is off; switch on above to restore saved model and effort settings."))));
@@ -557,8 +556,8 @@
       }
     }
 
-    // Advanced disclosure (Rule 6): Available models, Split scenes, Per-account concurrency,
-    // Same-CLI tasks, Codex source, DeepSeek route, Host connection details, Disconnect.
+    // Advanced disclosure (Rule 6): Available models, Split scenes, Same-CLI tasks,
+    // Codex source, DeepSeek route, Host connection details, Disconnect.
     const advNodes = [];
     if (isAdvOpen) {
       if (executable && enabled) {
@@ -575,7 +574,6 @@
                 dataset: { focusKey: `${provider}/split/${value}` },
                 onClick: () => value !== split && setSplit(provider, value),
               }, text))))));
-        advNodes.push(renderConcurrency(provider));
       }
       if (provider === "codex") {
         const installs = renderCliInstallations("codex");

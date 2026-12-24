@@ -12,14 +12,16 @@ use std::sync::Mutex;
 use serde_json::{Map, Value, json};
 
 const FILE: &str = "settings.json";
-pub const DEFAULT_MAX_RUNNING: u64 = 8;
+pub const DEFAULT_MAX_RUNNING: u64 = 12;
+const DEFAULT_OFFICE_DESK_LIMIT: u64 = 8;
+const OFFICE_DESK_LIMIT: std::ops::RangeInclusive<u64> = 1..=20;
 const MAX_RUNNING: std::ops::RangeInclusive<u64> = 1..=32;
 const ACCOUNT_CONCURRENCY: std::ops::RangeInclusive<u64> = 1..=10;
 static WRITE: Mutex<()> = Mutex::new(());
 /// Runs at once per account for a CLI that `account_concurrency` does not name (ADR-0127).
-// Like the helper below, no tray view needs the effective limit yet; the tests pin it.
+// Like the reader below, no tray view needs the effective limit yet; the tests pin it.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const DEFAULT_ACCOUNT_CONCURRENCY: u64 = 5;
+pub const DEFAULT_ACCOUNT_CONCURRENCY: u64 = 6;
 
 fn default_memory() -> Value {
     json!({"root": null, "apps": {}})
@@ -29,6 +31,7 @@ pub fn defaults() -> Value {
     json!({
         "version": 1,
         "max_running": DEFAULT_MAX_RUNNING,
+        "office_desk_limit": DEFAULT_OFFICE_DESK_LIMIT,
         "history_retention_days": null,
         "account_concurrency": {},
         "memory": default_memory(),
@@ -190,6 +193,16 @@ pub(crate) fn too_broad_dir(dir: &str, home: Option<&Path>) -> bool {
     false
 }
 
+fn desk_limit(document: &Value) -> Result<u64, String> {
+    match document.get("office_desk_limit") {
+        None => Ok(DEFAULT_OFFICE_DESK_LIMIT),
+        Some(value) => value
+            .as_u64()
+            .filter(|n| OFFICE_DESK_LIMIT.contains(n))
+            .ok_or_else(|| "office_desk_limit 必须为 1–20 的整数".into()),
+    }
+}
+
 fn validate_core(document: &Value) -> Result<Map<String, Value>, String> {
     let object = document.as_object().ok_or("设置必须为 JSON 对象")?;
     if object.get("version").and_then(Value::as_u64) != Some(1) {
@@ -229,6 +242,7 @@ fn validate_core(document: &Value) -> Result<Map<String, Value>, String> {
 /// ADR-0056) or `scorer` (retired in ADR-0149); they are ignored like any unknown key.
 pub fn validate(document: &Value) -> Result<Value, String> {
     let mut normalized = validate_core(document)?;
+    normalized.insert("office_desk_limit".into(), json!(desk_limit(document)?));
     let memory = memory_settings(document.get("memory"))?;
     normalized.insert("memory".into(), memory);
     Ok(Value::Object(normalized))
@@ -245,6 +259,10 @@ pub(crate) struct SectionErrors {
 /// falls back to its defaults and its error is returned separately.
 pub(crate) fn validate_isolated(document: &Value) -> Result<(Value, SectionErrors), String> {
     let mut normalized = validate_core(document)?;
+    normalized.insert(
+        "office_desk_limit".into(),
+        json!(desk_limit(document).unwrap_or(DEFAULT_OFFICE_DESK_LIMIT)),
+    );
     let (memory, memory_error) = match memory_settings(document.get("memory")) {
         Ok(value) => (value, None),
         Err(error) => (default_memory(), Some(error)),
@@ -315,19 +333,21 @@ pub fn memory_root(root: &Path) -> Option<PathBuf> {
 }
 
 /// The effective limit: the saved one, or the default when the file is missing or broken.
+pub fn office_desk_limit(root: &Path) -> usize {
+    read(root)
+        .ok()
+        .flatten()
+        .and_then(|doc| doc["office_desk_limit"].as_u64())
+        .unwrap_or(DEFAULT_OFFICE_DESK_LIMIT) as usize
+}
+
+#[cfg(test)]
 pub fn max_running(root: &Path) -> u64 {
     read(root)
         .ok()
         .flatten()
         .and_then(|document| document["max_running"].as_u64())
         .unwrap_or(DEFAULT_MAX_RUNNING)
-}
-
-/// Default per-account limit when `account_concurrency` omits a CLI: 5 for Codex, Antigravity
-/// and Claude, unlimited for the rest (ADR-0127).
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn default_account_concurrency(provider: &str) -> Option<u64> {
-    matches!(provider, "codex" | "antigravity" | "claude").then_some(DEFAULT_ACCOUNT_CONCURRENCY)
 }
 
 /// A CLI's effective per-account limit, `None` for no limit; the default when the file is missing
@@ -340,7 +360,7 @@ pub fn account_concurrency(root: &Path, provider: &str) -> Option<u64> {
         .and_then(|document| document["account_concurrency"].get(provider))
     {
         Some(limit) => limit.as_u64(),
-        None => default_account_concurrency(provider),
+        None => Some(DEFAULT_ACCOUNT_CONCURRENCY),
     }
 }
 
@@ -413,6 +433,13 @@ pub(crate) fn save_with_home(
     let saved_limit = merged.get("max_running").and_then(Value::as_u64);
     if !saved_limit.is_some_and(|limit| MAX_RUNNING.contains(&limit)) {
         merged.remove("max_running");
+    }
+    if !merged
+        .get("office_desk_limit")
+        .and_then(Value::as_u64)
+        .is_some_and(|n| OFFICE_DESK_LIMIT.contains(&n))
+    {
+        merged.remove("office_desk_limit");
     }
     // The same for a broken saved account map.
     if account_limits(merged.get("account_concurrency")).is_err() {

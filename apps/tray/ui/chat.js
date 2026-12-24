@@ -2,10 +2,7 @@
 setInterval(() => {
   if (document.hidden) return;
   for (const rec of state.nodes.values()) {
-    if (rec.kind !== "typing" || !rec.statusMessage || !rec.status?.isConnected) continue;
-    const status = typingStatus(rec.statusMessage);
-    setText(rec.status, status);
-    rec.status.hidden = !status;
+    if (rec.kind === "typing" && rec.el.isConnected) tickTyping(rec);
   }
 }, 1000);
 function applyFolds(records) {
@@ -45,8 +42,8 @@ function openScope(scope, opener, options = {}) {
   const floorW = el.floor?.clientWidth ?? 0;
   const anchor = opener && el.office?.contains?.(opener) ? opener : null;
   const anchorTop = anchor?.getBoundingClientRect?.().top ?? null;
-  state.drawer = scope.kind === "desk" && state.ctx?.channels && !options.individual
-    ? ChatSwarm.deskScope(scope.key, state.ctx) : scope;
+  const before = state.scopeKey;
+  state.drawer = scope.kind === "desk" && state.ctx?.channels ? ChatSwarm.deskScope(scope.key, state.ctx) : scope;
   state.convOpen = true;
   ChatTerminal.readMessages(Boolean(options.terminal));
   // picking a desk or room is asking to read it; a click inside the peeking column keeps it folded
@@ -59,7 +56,8 @@ function openScope(scope, opener, options = {}) {
       el.office.scrollTop = officeTop + (anchor.getBoundingClientRect().top - anchorTop);
     }
   }
-  if (state.drawer.kind === "channel" && state.drawer.key) locateMember(state.drawer.key);
+  if (typeof Orbit !== "undefined") Orbit?.follow(state.drawer);
+  if (state.drawer.kind === "channel" && state.drawer.key) locateMember(state.drawer.key, state.scopeKey !== before);
   if (overlay.matches) el.tl.focus({ preventScroll: true });
 }
 function closeConv() {
@@ -230,7 +228,7 @@ function maxShare(name) {
   const sideW = state.sideCollapsed ? 0 : (el.app.querySelector(".side")?.getBoundingClientRect().width || 248);
   return Math.max(SPLITS[name].min, (appW - sideW - 350) / appW);
 }
-function applySplit(name, share) {
+function applySplit(name, share, max = share == null ? 0 : maxShare(name)) {
   const s = SPLITS[name];
   const handle = el.app.querySelector(`[data-split="${name === "side" ? "side" : "conv"}"]`);
   if (share == null) {
@@ -238,7 +236,7 @@ function applySplit(name, share) {
     handle.removeAttribute("aria-valuenow");
     return;
   }
-  const clamped = Math.min(maxShare(name), Math.max(s.min, share));
+  const clamped = Math.min(max, Math.max(s.min, share));
   if (name === "side") {
     el.app.style.setProperty(s.css, `max(${s.floor}px, ${(clamped * 100).toFixed(2)}%)`);
   } else {
@@ -256,10 +254,6 @@ for (const slot of ["side", "conv"]) {
   const activeName = () => (slot === "side" ? "side" : el.app.dataset.hasTerm === "1" ? "convTerm" : "conv");
   handle.setAttribute("aria-valuemin", String(SPLITS[slot].min * 100));
   handle.setAttribute("aria-valuemax", String(slot === "side" ? SPLITS.side.max * 100 : 75));
-  const shareAt = (x) => {
-    const r = el.app.getBoundingClientRect();
-    return (slot === "side" ? x - r.left : r.right - x) / r.width;
-  };
   const current = () => {
     const col = slot === "side" ? handle.parentElement : el.drawer;
     return col.getBoundingClientRect().width / el.app.getBoundingClientRect().width;
@@ -269,18 +263,28 @@ for (const slot of ["side", "conv"]) {
     if (e.button !== 0) return;
     e.preventDefault();
     const name = activeName();
+    // Measured once, written once a frame: asked for between two writes, a size has the page laid out for every report of the mouse.
+    const r = el.app.getBoundingClientRect(), max = maxShare(name);
     handle.setPointerCapture(e.pointerId);
     el.app.classList.add("resizing");
-    let last = null;
-    const move = (ev) => { last = applySplit(name, shareAt(ev.clientX)); };
+    let last = null, x = 0, beat = 0;
+    const draw = () => {
+      beat = 0;
+      last = applySplit(name, (slot === "side" ? x - r.left : r.right - x) / r.width, max);
+    };
+    const move = (ev) => { x = ev.clientX; beat ||= requestAnimationFrame(draw); };
     const end = () => {
       handle.removeEventListener("pointermove", move);
+      if (beat) { cancelAnimationFrame(beat); draw(); }
       el.app.classList.remove("resizing");
-      if (last != null) save(name, last);
+      if (last == null) return;
+      save(name, last);
+      dispatchEvent(new Event("agentnave:resized"));
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("lostpointercapture", end, { once: true });
   });
+  handle.addEventListener("mousedown", (e) => e.preventDefault()); // selects no text on the way
   // Double-click returns to the default width.
   handle.addEventListener("dblclick", () => {
     const name = activeName();
@@ -307,7 +311,6 @@ el.inner.addEventListener("click", (event) => {
 function inScope(m, ctx) {
   const d = state.drawer;
   if (d.kind === "all") return true;
-  if (d.kind === "channel") return ctx.channels.owner.get(m.id) === d.lead;
   if (d.kind === "room") return m.conversation === d.id;
   return inDesk(m, d.key, ctx);
 }
@@ -329,21 +332,23 @@ function scopeHead(c, ctx, shown) {
     const desk = ctx.desks.get(d.key);
     if (desk)
       return {
-        key: `desk|${d.key}|${deskChar(desk)}`,
-        ico: () => ART.head(deskChar(desk)),
+        key: `desk|${d.key}|${ctx.logo ? modelLogoKey(desk) : deskChar(desk)}|${!!ctx.logo}`,
+        ico: () => ctx.logo?.(desk) || ART.head(deskChar(desk)),
         title: deskName(desk),
         sub: `${cliOf(desk)}${desk.role ? ` · ${desk.role}` : ""} · ${L(`${real} 条消息`, `${real} messages`)}`,
       };
   }
   if (d.kind === "room") {
     const room = ctx.rooms.get(d.id);
-    if (room)
+    if (room) {
+      const first = ctx.desks.get(room.seats[0]?.desk) || {};
       return {
-        key: `room|${d.id}`,
-        ico: roomIcon,
+        key: `room|${d.id}|${ctx.logo ? modelLogoKey(first) : ""}`,
+        ico: () => ctx.logo?.(first) || roomIcon(),
         title: room.title,
         sub: L(`会议室 · ${room.seats.length} 位 · ${roundText(room)}`, `Meeting room · ${room.seats.length} seats · ${roundText(room)}`),
       };
+    }
   }
   return {
     key: `all|${c.host}|${c.label}`,
@@ -391,9 +396,10 @@ function applyConvHead(head, L) {
     el.drIco.dataset.key = head.key;
     el.drIco.replaceChildren(head.ico());
   }
-  setText(el.drTitle, head.title);
-  setText(el.drSub, head.sub);
-  setAttr(el.drSub, "title", null);
+  for (const [node, text] of [[el.drTitle, head.title], [el.drSub, head.sub]]) {
+    setText(node, text);
+    setAttr(node, "title", text); // a narrow column cuts them
+  }
   el.drAll.hidden = state.drawer.kind === "all";
   setAttr(el.drawer, "aria-label", L(`${head.title} 的对话`, `${head.title} conversation`));
 }
@@ -448,26 +454,26 @@ function renderConv(c, ctx, forceMeasure = false) {
   const d = state.drawer;
   if (
     (d.kind === "desk" && !ctx.desks.has(d.key)) ||
+    (d.kind === "channel" && d.key && !ctx.desks.has(d.key) && !ChatSwarm.channelMessages(ctx, d).length) ||
     (d.kind === "room" && !ctx.rooms.has(d.id)) ||
     (d.kind === "isolated" && !c.isolated?.length && !(typeof ChatIsolatedCleanup !== "undefined" && ChatIsolatedCleanup.doneCount(c.group)))
   )
     state.drawer = { kind: "all" };
-  if (ctx.channels) renderChannels(ctx);
   el.drawer.classList.toggle("tp-room", state.drawer.kind === "room");
   const desk = state.drawer.kind === "desk" ? state.drawer.key : null;
   // A group's listening queue follows the same channel even after the reader navigates away.
   if (state.drawer.kind === "channel") {
-    const { lead } = state.drawer;
-    const shown = chat => ChatSwarm.channelMessages(contextOf(chat), lead);
-    const channel = voiceChannel(ctx, lead);
+    const scope = state.drawer;
+    const shown = chat => ChatSwarm.channelMessages(contextOf(chat), scope);
+    const channel = voiceChannel(ctx, scope);
     AN.voice?.controls(true, null, { ...ctx, channel }, channel.id, shown);
-  } else AN.voice?.controls(true, state.drawer.kind === "room" ? { group: c.group, id: state.drawer.id } : null, ctx,
+  } else AN.voice?.controls(state.drawer.kind !== "isolated", state.drawer.kind === "room" ? { group: c.group, id: state.drawer.id } : null, ctx,
     desk, desk ? chat => deskStream(chat.messages, contextOf(chat), desk).shown : null,
     desk ? chat => { const next = contextOf(chat); return chat.messages.filter(m => inDesk(m, desk, next)); } : null);
   if (!["channel", "desk"].includes(state.drawer.kind)) globalThis.ChatTimeline?.clear();
   if (state.drawer.kind === "all") return renderDirectory(c, ctx);
   if (state.drawer.kind === "isolated") return renderIsolatedDrawer(c, ctx);
-  const scopeKey = c.group + JSON.stringify(state.drawer);
+  const scopeKey = scopeKeyOf(c.group, state.drawer);
   const reset = state.scopeKey !== scopeKey;
   if (reset) {
     globalThis.ChatTimeline?.clear();
@@ -483,15 +489,15 @@ function renderConv(c, ctx, forceMeasure = false) {
   const becameVisible = forceMeasure || (wasHidden && !el.drawer.hidden) || (wasFolded && !folded) || !wasVisible;
   const stream = state.drawer.kind === "desk" ? deskStream(c.messages, ctx, state.drawer.key) : null;
   state.peers = stream?.peers || new Set();
-  const combined = stream ? stream.shown : c.messages.filter((m) => inScope(m, ctx));
-  const shown = state.drawer.kind === "channel" ? combined : threaded(combined);
+  const shown = state.drawer.kind === "channel" ? ChatSwarm.channelMessages(ctx, state.drawer)
+    : threaded(stream ? stream.shown : c.messages.filter((m) => inScope(m, ctx)));
   applyConvHead(scopeHead(c, ctx, shown), L);
   renderConversationMessages(shown, ctx, reset, becameVisible);
 }
 function renderConversationMessages(shown, ctx, reset, remeasure = false) {
   const L = AN.L || ((zh) => zh);
   // Geometry is the truth: a reader who is at the bottom follows new content, anyone else is left alone.
-  const follow = reset || nearBottom();
+  const follow = reset || (nearBottom() && !state.nodes.has(state.flashId));
   const order = [];
   const ordered = new Set();
   let day = null,
@@ -567,8 +573,8 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
 }
 
 function updateJump() {
-  el.jump.hidden = !(state.unseen > 0 && !nearBottom());
-  el.jump.textContent = L(`${state.unseen} 条新消息 ↓`, `${state.unseen} new messages ↓`);
+  setHidden(el.jump, !(state.unseen > 0 && !nearBottom())); // called with every frame of a scroll
+  setText(el.jump, L(`${state.unseen} 条新消息 ↓`, `${state.unseen} new messages ↓`));
 }
 el.tl.addEventListener(
   "scroll",
@@ -581,15 +587,13 @@ el.tl.addEventListener(
 el.jump.addEventListener("click", () => {
   el.tl.scrollTo({ top: el.tl.scrollHeight, behavior: globalThis.ANMotion?.scrollBehavior?.() || "smooth" });
 });
+el.tl.addEventListener("wheel", () => { state.flashId = null; }, { passive: true }); // the reader takes over
 window.addEventListener("resize", () => measureAll());
 if (document.fonts?.ready) document.fonts.ready.then(measureAll);
 
 // The poll rewrites class names, so the highlight is kept in state until its animation is over.
-function flash(target) {
-  target.scrollIntoView({
-    block: "center",
-    behavior: reduceMotion.matches ? "auto" : "smooth",
-  });
+function flash(target, jump = false) {
+  target.scrollIntoView({ block: "center", behavior: jump || reduceMotion.matches ? "auto" : "smooth" });
   state.flashId = target.dataset.id;
   target.classList.remove("flash");
   void target.offsetWidth;
@@ -599,31 +603,12 @@ function flash(target) {
     state.flashId = null;
   }, 1700);
 }
-// Jump to the message a forward quotes. The original may belong to another desk or room, so widen the
-// scope to the whole workspace when it is not in the current one.
-function jumpToMessage(mid) {
-  const find = () =>
-    [...el.inner.querySelectorAll("[data-mid]")]
-      .filter((n) => n.dataset.mid === mid)
-      .pop();
-  let target = find();
-  if (!target) {
-    const message = state.chat.messages.find((m) => m.message_id === mid);
-    state.drawer = tpScopeOf(message, state.ctx);
-    renderAll(state.chat);
-    target = find();
-  }
-  if (target) flash(target);
-}
 // Open a dispatched task where it is read and point at its prompt.
 function jumpToTask(id) {
   const message = state.chat?.messages.find((m) => m.id === id);
   if (!message) return;
   const scope = tpScopeOf(message, state.ctx);
-  if (JSON.stringify(scope) !== JSON.stringify(state.drawer)) {
-    state.drawer = scope;
-    renderAll(state.chat);
-  }
+  if (JSON.stringify(scope) !== JSON.stringify(state.drawer)) showMessageScope(scope);
   const target = state.nodes.get(id)?.el;
   if (target) flash(target);
 }
@@ -732,6 +717,7 @@ function contextOf(c) {
   const ctx = {
     c,
     seatDesk,
+    logo: el.floor?.dataset?.layout === "linear" ? modelLogo : null,
     // Drawn desks plus the listed "optimized" ones, so their messages and links still resolve.
     desks: new Map([...c.desks, ...(c.optimized?.desks || [])].map((d) => [d.key, d])),
     drawn: new Set(c.desks.map((d) => d.key)),
@@ -773,12 +759,12 @@ function followAlias(c, ctx) {
   const key = ctx.aliases.get(d.key) || d.key;
   const lead = ctx.aliases.get(d.lead) || d.lead;
   if (d.kind === "channel" && lead && !ctx.channels.leadKeys.has(lead)) {
-    state.drawer = { kind: "channel", lead: null };
+    state.drawer = { kind: "all" };
     return;
   }
   if (key === d.key && lead === d.lead) return;
   const moved = d.kind === "channel" ? { ...d, lead, key } : { ...d, key };
-  if (state.scopeKey === c.group + JSON.stringify(d)) state.scopeKey = c.group + JSON.stringify(moved);
+  if (state.scopeKey === scopeKeyOf(c.group, d)) state.scopeKey = scopeKeyOf(c.group, moved);
   state.drawer = moved;
 }
 function renderAll(c, newGroup = false) {
@@ -945,7 +931,7 @@ async function refresh() {
       return;
     }
     if (newGroup) {
-      state.drawer = chat.desks.some(d => d.swarm) ? { kind: "channel", lead: null } : { kind: "all" };
+      state.drawer = { kind: "all" };
       state.convOpen = false;
       state.opener = null;
       state.scopeKey = "";
@@ -994,4 +980,6 @@ addEventListener("agentnave:voice", () => {
   }
 });
 sync();
-poll(refresh);
+// A border being dragged has the page to itself: what changes meanwhile is drawn when it is let go.
+poll(async () => { if (!el.app.classList.contains("resizing")) await refresh(); });
+addEventListener("agentnave:resized", () => refresh());

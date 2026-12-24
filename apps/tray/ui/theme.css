@@ -5,10 +5,28 @@
 :root {
   color-scheme: dark;
   --office-bg: #000000;
-  --office-panel: #0b0b0d;
+  --office-panel: #09090b;
+  --office-line: #1e1e24;
+  --office-shadow: none;
+  --office-active: #202024;
+  --office-selection: rgb(255 255 255 / 6.5%);
+  --office-edge: #3c3c41;
+  --office-hover: #17171a;
   --office-message: #222226;
   --office-muted: #aaaab2;
   --office-amber: #ffae35;
+  --office-ask: #ffae35; /* the same amber where no text has to be read in it */
+  --office-wire: #6f6f78;
+  --office-run: #3bb868; /* running, as a filled shape */
+  --office-rest: #8d8d95;
+  --office-disc: 25%; /* how much of a character's colour the disc behind it takes */
+  --office-run-line: #2fd07c; /* the line around a cell, by state; amber is --office-ask */
+  --office-bad-line: #ff6b61;
+  --office-cell: #34343a; /* and at rest */
+  --office-ground: #070708;
+  --office-aura: 34%; /* and the glow in the supervisor's ring */
+  --office-pro: #9d8cff; /* a specialist's inner ring */
+  --office-pop: #0a0a0c;
   --bg: #171719;
   --solid: #171719;
   --surface: #212124;
@@ -60,6 +78,7 @@
   --im-member-ink: #e8e8ea;
   --im-boss: #2a6235;
   --im-boss-ink: #eef7ef;
+  --im-boss-edge: #ffffff10;
   --im-aside: #204928;
   /* terminal skin: text on a few steps of grey like Grok's, hues from the status colours */
   --term-fg: #e1e1e1;
@@ -111,10 +130,28 @@
 :root[data-theme="light"] {
   color-scheme: light;
   --office-bg: #ffffff;
-  --office-panel: #fafafb;
+  --office-panel: #ffffff;
+  --office-line: #e6e6eb;
+  --office-shadow: 0 1px 3px rgb(0 0 0 / 4%);
+  --office-active: #ededf0;
+  --office-selection: rgb(0 0 0 / 4.5%);
+  --office-edge: #cfcfd5;
+  --office-hover: #f2f2f5;
   --office-message: #efeff2;
   --office-muted: #60606b;
   --office-amber: #904600;
+  --office-ask: #ff9a1f;
+  --office-wire: #9a9aa4;
+  --office-run: #1b8045; /* running, as a filled shape */
+  --office-rest: #85858c;
+  --office-disc: 62%;
+  --office-run-line: #12a35c;
+  --office-bad-line: #e5484d;
+  --office-cell: #d3d3d9;
+  --office-ground: #ffffff;
+  --office-aura: 78%;
+  --office-pro: #7a5cf0;
+  --office-pop: #ffffff;
   --bg: #f7f7f8;
   --solid: #f7f7f8;
   --surface: #fff;
@@ -162,9 +199,10 @@
   --term-bg: #eeeeee;
   --im-member: var(--surface);
   --im-member-ink: #1d1d1f;
-  --im-boss: #a9ea7a;
-  --im-boss-ink: #1d1d1f;
-  --im-aside: #d2f3ba;
+  --im-boss: #d4f5df;
+  --im-boss-ink: #111827;
+  --im-boss-edge: #b7eacd;
+  --im-aside: #e1f8e9;
   /* terminal skin: the 16 colours read at 4.5:1 or more on --term-bg without the renderer's help */
   --term-fg: #1f1f1f;
   --term-cursor: #3a3a3a;
@@ -195,10 +233,28 @@
   :root[data-theme="system"] {
     color-scheme: light;
     --office-bg: #ffffff;
-    --office-panel: #fafafb;
+    --office-panel: #ffffff;
+    --office-line: #e6e6eb;
+    --office-shadow: 0 1px 3px rgb(0 0 0 / 4%);
+    --office-active: #ededf0;
+    --office-selection: rgb(0 0 0 / 4.5%);
+    --office-edge: #cfcfd5;
+    --office-hover: #f2f2f5;
     --office-message: #efeff2;
     --office-muted: #60606b;
     --office-amber: #904600;
+    --office-ask: #ff9a1f;
+    --office-wire: #9a9aa4;
+    --office-run: #1b8045; /* running, as a filled shape */
+    --office-rest: #85858c;
+    --office-disc: 62%;
+    --office-run-line: #12a35c;
+    --office-bad-line: #e5484d;
+    --office-cell: #d3d3d9;
+    --office-ground: #ffffff;
+    --office-aura: 78%;
+    --office-pro: #7a5cf0;
+    --office-pop: #ffffff;
     --bg: #f7f7f8;
     --solid: #f7f7f8;
     --surface: #fff;
@@ -246,9 +302,10 @@
     --term-bg: #eeeeee;
     --im-member: var(--surface);
     --im-member-ink: #1d1d1f;
-    --im-boss: #a9ea7a;
-    --im-boss-ink: #1d1d1f;
-    --im-aside: #d2f3ba;
+    --im-boss: #d4f5df;
+    --im-boss-ink: #111827;
+    --im-boss-edge: #b7eacd;
+    --im-aside: #e1f8e9;
     /* terminal skin: the 16 colours read at 4.5:1 or more on --term-bg without the renderer's help */
     --term-fg: #1f1f1f;
     --term-cursor: #3a3a3a;
@@ -341,7 +398,7 @@
 :root[data-motion="reduce"] .bot-member[data-stage="working"] .bot-stage,
 :root[data-motion="reduce"] .say .dots i,
 :root[data-motion="reduce"] .zz,
-:root[data-motion="reduce"] .typing i,
+:root[data-motion="reduce"] .run-dot,
 :root[data-motion="reduce"] .fig,
 :root[data-motion="reduce"] .fig *,
 :root[data-motion="reduce"] .fig *::before,
@@ -362,7 +419,7 @@
 :root[data-motion="reduce"] .u-refresh[data-busy="true"] svg,
 :root[data-motion="reduce"] .spin,
 :root[data-motion="reduce"] .ob-spin { animation-duration: 2.4s !important; }
-:root[data-motion="reduce"] .tail:not([hidden])::after { animation: none !important; visibility: visible; }
+:root[data-motion="reduce"] .run-text ::after { animation: none !important; visibility: visible; }
 
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion="reduce"]):not([data-motion="full"]) {
@@ -390,7 +447,7 @@
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .bot-member[data-stage="working"] .bot-stage,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .say .dots i,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .zz,
-  :root:not([data-motion="reduce"]):not([data-motion="full"]) .typing i,
+  :root:not([data-motion="reduce"]):not([data-motion="full"]) .run-dot,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .fig,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .fig *,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .fig *::before,
@@ -411,5 +468,5 @@
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .u-refresh[data-busy="true"] svg,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .spin,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .ob-spin { animation-duration: 2.4s !important; }
-  :root:not([data-motion="reduce"]):not([data-motion="full"]) .tail:not([hidden])::after { animation: none !important; visibility: visible; }
+  :root:not([data-motion="reduce"]):not([data-motion="full"]) .run-text ::after { animation: none !important; visibility: visible; }
 }

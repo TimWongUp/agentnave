@@ -110,7 +110,7 @@ class CapacityError(ValueError):
     """Starting would exceed the App's limit on concurrently running CLI processes."""
 
 
-DEFAULT_MAX_RUNNING = 8
+DEFAULT_MAX_RUNNING = 12
 
 
 @dataclass(frozen=True)
@@ -123,15 +123,8 @@ class MemorySettings:
     apps: Mapping[str, bool] = field(default_factory=lambda: dict[str, bool]())
 
 
-# Runs at once per account for subscription-throttled CLIs when settings.json omits them (ADR-0127).
-DEFAULT_ACCOUNT_CONCURRENCY = 5
-DEFAULT_ACCOUNT_CONCURRENCY_PROVIDERS = frozenset({"codex", "antigravity", "claude"})
-
-
-def default_account_concurrency(provider: str) -> int | None:
-    return (
-        DEFAULT_ACCOUNT_CONCURRENCY if provider in DEFAULT_ACCOUNT_CONCURRENCY_PROVIDERS else None
-    )
+# Runs at once per account of a CLI that settings.json does not name (ADR-0127).
+DEFAULT_ACCOUNT_CONCURRENCY = 6
 
 
 # Cached native identity is advisory: execution controls saved for one model must not
@@ -554,13 +547,13 @@ def read_account_concurrencies() -> dict[str, int | None]:
     saved = cast(dict[str, int | None], _read_settings().get("account_concurrency", {}))
     # get keeps an explicit null (no limit) apart from an absent CLI; unknown CLIs are ignored.
     return {
-        provider: saved.get(provider, default_account_concurrency(provider))
+        provider: saved.get(provider, DEFAULT_ACCOUNT_CONCURRENCY)
         for provider in get_args(ProviderName.__value__)
     }
 
 
 def read_account_concurrency(provider: str) -> int | None:
-    return read_account_concurrencies().get(provider, default_account_concurrency(provider))
+    return read_account_concurrencies().get(provider, DEFAULT_ACCOUNT_CONCURRENCY)
 
 
 def read_memory_settings(root: Path | None = None) -> MemorySettings:

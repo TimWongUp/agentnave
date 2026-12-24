@@ -388,7 +388,7 @@ def test_invalid_retention_warns_each_pass_but_dispatch_settings_are_unchanged(
     assert caplog.text.count("History cleanup is disabled") == 2
     assert "30, 90 or 180" in caplog.text
     assert str(tmp_path / "settings.json") in caplog.text
-    assert read_max_running() == 8
+    assert read_max_running() == 12
     (tmp_path / "settings.json").write_text('{"version":true,"history_retention_days":30}')
     assert cleanup(tmp_path, now=_NOW) == 0
     assert caplog.text.count("History cleanup is disabled") == 3

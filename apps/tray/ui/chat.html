@@ -72,7 +72,7 @@
     <div class="split split-side" data-split="side" role="separator" aria-orientation="vertical" aria-label="调整项目列表宽度" data-en-label="Resize project list" tabindex="0"></div>
   </aside>
   <main id="pane" class="floor-wrap">
-    <header id="head" class="floor-head" hidden></header>
+    <div class="floor-top"><header id="head" class="floor-head" hidden></header></div>
     <div id="office" class="office" hidden>
       <div id="floor" class="floor">
         <div class="management">
@@ -87,9 +87,16 @@
           <h2 class="zone-h" id="desks-title" data-en="Open desks">开放工位<span id="desks-count" class="zone-count"></span></h2>
           <div id="desks" class="desks"></div>
         </section>
-        <svg id="wires" aria-hidden="true"></svg>
+        <div id="wires" aria-hidden="true"></div>
         <div id="fx" class="fx" aria-hidden="true"></div>
       </div>
+      <div id="cam" class="cam" role="group" aria-label="镜头" data-en-label="Camera">
+        <button type="button" data-cam="out" aria-label="缩小" data-en-label="Zoom out">−</button>
+        <button type="button" data-cam="fit" title="全景（Esc）" data-en-title="Fit everything (Esc)" data-en="Fit">全景</button>
+        <button type="button" data-cam="in" aria-label="放大" data-en-label="Zoom in">+</button>
+      </div>
+      <div id="corner" class="corner"></div>
+      <div id="peek" class="peek" aria-hidden="true" hidden></div>
     </div>
     <div id="blank" class="blank" hidden><div id="blank-note" class="blank-note"></div></div>
     <footer id="ticker" class="ticker" hidden><span class="lbl" data-en="Live">动态</span><span id="tick" class="tick"></span></footer>
@@ -99,13 +106,11 @@
     <header class="conv-head">
       <span id="dr-ico" class="dr-ico" aria-hidden="true"></span>
       <div class="dr-id"><b id="dr-title" class="dr-title"></b><span id="dr-sub" class="dr-sub"></span></div>
+      <button id="dr-listen" class="dr-listen" type="button" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 9.4V8a5.4 5.4 0 0 1 10.8 0v1.4"/><rect x="1.9" y="8.9" width="3" height="4.4" rx="1.3"/><rect x="11.1" y="8.9" width="3" height="4.4" rx="1.3"/></svg></button>
       <button id="dr-all" class="dr-all" type="button" hidden data-en="‹ All">‹ 全部</button>
       <button id="dr-close" class="dr-close" type="button" aria-label="关闭对话栏" data-en-label="Close conversation drawer">×</button>
     </header>
-    <div id="channels" hidden></div>
-    <section id="voice-actions" class="voice-channel" aria-label="语音频道" data-en-label="Voice channel" hidden></section>
     <div id="timeline" class="tl" role="log" aria-label="消息" data-en-label="Messages" tabindex="0"><div id="tl-inner" class="tl-inner"></div></div>
-    <section id="member-terminal" hidden></section>
     <button id="jump" class="jump" type="button" hidden data-en="New messages ↓">有新消息 ↓</button>
   </aside>
 </div>

@@ -120,7 +120,11 @@ window.TerminalView = (() => {
       this.term.onResize(({ cols, rows }) => {
         if (this.running) act(`/app/terminal/resize?session=${this.id}`, JSON.stringify({ cols, rows })).catch(() => {});
       });
-      this.observer = new ResizeObserver(() => this.layout());
+      // Every other width is another grid of cells, for the terminal and for the CLI in it: once the size rests, not on the way.
+      this.observer = new ResizeObserver(() => {
+        clearTimeout(this.sizing);
+        this.sizing = setTimeout(() => this.layout(), this.sizing ? 120 : 0);
+      });
       this.observer.observe(this.element);
       this.motion = new MutationObserver(() => this.blink());
       this.motion.observe(root, { attributes: true, attributeFilter: ["data-motion"] });
@@ -226,6 +230,7 @@ window.TerminalView = (() => {
       this.writeDone?.();
       this.writeDone = null;
       this.observer?.disconnect();
+      clearTimeout(this.sizing);
       this.motion?.disconnect();
       reducedMotion.removeEventListener("change", this.blinking);
       this.term.dispose();

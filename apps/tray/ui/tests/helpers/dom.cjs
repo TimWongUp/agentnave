@@ -23,6 +23,8 @@ function createDocument() {
       });
     }
     get children() { return this.childNodes.filter((node) => node instanceof Element); }
+    get firstChild() { return this.children[0]; }
+    get lastChild() { return this.children.at(-1); }
     get textContent() { return this.childNodes.map((node) => (node instanceof Element ? node.textContent : node.text)).join(""); }
     set textContent(text) { this.replaceChildren(String(text)); }
     setAttribute(key, value) {
@@ -34,6 +36,7 @@ function createDocument() {
     getAttribute(key) { return this.attributes[key] ?? null; }
     hasAttribute(key) { return key in this.attributes; }
     removeAttribute(key) { delete this.attributes[key]; }
+    toggleAttribute(key, on) { if (on) this.setAttribute(key, ""); else this.removeAttribute(key); }
     adopt(node) {
       if (!(node instanceof Element)) return { text: String(node.text ?? node) };
       node.remove();

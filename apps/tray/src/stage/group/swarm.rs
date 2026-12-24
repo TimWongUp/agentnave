@@ -5,21 +5,31 @@ use super::*;
 pub(super) type Swarm = BTreeMap<String, Value>;
 
 impl Group {
-    /// A worker joins the sub-boss its latest call names as parent, when that call ran in this
-    /// workspace and the sub-boss's desk is still on swarm work. Anything else (no role, as on
-    /// ordinary tasks, bots and older records, or a parent that is not here) stays ordinary.
+    /// A desk can outlive a turn. Keep a lead's frame even before the first dispatch and
+    /// after a direct continuation. A new worker assignment takes precedence over history.
     pub(super) fn swarm(&self) -> Swarm {
         let mut swarm = Swarm::new();
-        for desk in self.desks.values() {
-            let Some(lead) = self.swarm_lead(desk) else {
-                continue;
-            };
-            swarm.insert(desk.key.clone(), self.swarm_seat(desk, Some(&lead.key)));
-            swarm
-                .entry(lead.key.clone())
-                .or_insert_with(|| self.swarm_seat(lead, None));
+        for call in self.delegations.values().map(|node| &node.value) {
+            if call["swarm_role"] == "sub_boss"
+                && let Some(desk) = call["desk"].as_str().and_then(|key| self.desks.get(key))
+                && !self.is_worker(desk)
+            {
+                swarm
+                    .entry(desk.key.clone())
+                    .or_insert_with(|| self.swarm_seat(desk, None));
+            }
+        }
+        for desk in self.desks.values().filter(|desk| self.is_worker(desk)) {
+            if let Some(lead) = self.swarm_lead(desk) {
+                swarm.insert(desk.key.clone(), self.swarm_seat(desk, Some(&lead.key)));
+            }
         }
         swarm
+    }
+
+    fn is_worker(&self, desk: &Desk) -> bool {
+        self.latest_call(desk)
+            .is_some_and(|call| call["swarm_role"] == "worker")
     }
 
     fn latest_call(&self, desk: &Desk) -> Option<&Value> {
@@ -29,23 +39,38 @@ impl Group {
 
     fn swarm_lead(&self, desk: &Desk) -> Option<&Desk> {
         let call = self.latest_call(desk)?;
-        if call["swarm_role"] != "worker" {
-            return None;
-        }
         let parent = &self
             .delegations
             .get(call["parent_invocation_id"].as_str()?)?
             .value;
         let lead = self.desks.get(parent["desk"].as_str()?)?;
-        let leads = |call: &Value| call["swarm_role"] == "sub_boss";
-        (leads(parent) && self.latest_call(lead).is_some_and(leads)).then_some(lead)
+        (parent["swarm_role"] == "sub_boss" && !self.is_worker(lead)).then_some(lead)
     }
 
     fn swarm_seat(&self, desk: &Desk, lead: Option<&str>) -> Value {
-        json!({
+        let call = self.latest_call(desk);
+        // A direct continuation keeps the lead's team but has no delegation record.
+        let status = call.and_then(|c| c["status"].as_str()).unwrap_or_else(|| {
+            if desk.active {
+                "running"
+            } else {
+                desk.latest.as_ref().map_or("pending", |(_, s)| s.as_str())
+            }
+        });
+        let mut seat = json!({
             "lead": lead,
-            "status": self.latest_call(desk).map_or(&Value::Null, |call| &call["status"]),
+            "status": status,
             "asking": desk.asking,
-        })
+        });
+        if call.is_some_and(|call| {
+            call["kind"] == "seat"
+                && matches!(
+                    call["target"].as_str(),
+                    Some("review-main" | "review-quick" | "review-verify")
+                )
+        }) {
+            seat["review"] = json!(true);
+        }
+        seat
     }
 }

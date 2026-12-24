@@ -1,6 +1,6 @@
 // The conversation column's reading: one card per meeting or private task, then a chat stream.
 // In a desk's stream the other seats of its rounds stay one line each.
-const tp = { key: "" };
+const tp = { key: "", cards: new Map() };
 // The first line that says something: answers often open with a bare heading such as "结论".
 function tpFirst(text) {
   const lines = plain(text).split("\n").map((l) => l.trim().replace(/^([-*+]|\d+[.)])\s+/, "")).filter(Boolean);
@@ -24,82 +24,54 @@ function deskStream(list, ctx, key) {
 function tpScopeOf(m, ctx) {
   if (!m) return { kind: "all" };
   if (m.thread?.kind === "room" && ctx.rooms.has(m.conversation)) return { kind: "room", id: m.conversation };
-  if (ctx.channels?.owner.has(m.id))
-    return { kind: "channel", lead: ctx.channels.owner.get(m.id), key: m.desk };
+  if (m.desk && ctx.channels?.owner.has(m.id))
+    return { kind: "channel", lead: ctx.channels.owner.get(m.id) || (ctx.channels.leadKeys.has(m.desk) ? m.desk : null), key: m.desk };
   return ctx.desks.has(m.desk) ? { kind: "desk", key: m.desk } : { kind: "all" };
 }
 
-function locateMember(key) {
-  const messages = [...state.nodes.values()].filter(rec => rec.message?.desk === key);
-  const target = messages.find(rec => rec.message.approval?.status === "pending") || messages.at(-1);
-  if (target) flash(target.el);
+// Everyone has a list of their own: whom it is about tells one from another.
+const scopeKeyOf = (group, d) => group + JSON.stringify(d.kind === "channel" ? { kind: d.kind, lead: d.lead || null, key: d.key || d.lead || null } : d);
+// Takes the reader to what a member waits for, else to their latest words; a lead's list just opens at its end.
+function locateMember(key, jump = false) {
+  // In the chat's order: a member's typing bubble is an old node with their newest words.
+  const messages = state.chat.messages.filter(m => m.desk === key && state.nodes.has(m.id)).map(m => state.nodes.get(m.id));
+  const target = messages.find(rec => rec.message.approval?.status === "pending") || (key === state.drawer.lead ? null : messages.at(-1));
+  if (target) flash(target.el, jump);
 }
 function channelName(ctx, lead) {
   const desk = ctx.desks.get(lead);
-  return lead ? (desk?.role || (desk && deskName(desk)) || lead) : L("主管大群", "Supervisor chat");
+  return desk?.role || (desk && deskName(desk)) || lead;
 }
-function channelTitle(ctx, lead) {
-  const title = channelName(ctx, lead);
-  return lead ? L(`${title} · 小组群`, `${title} · Team`) : title;
+function channelTitle(ctx, d) {
+  const key = d.key || d.lead, title = channelName(ctx, key);
+  return ChatSwarm.isLead(ctx, d) ? L(`${title} · 小组群`, `${title} · Team`) : title;
 }
-function voiceChannel(ctx, lead) {
-  const channelId = key => "channel:" + (key || "@boss");
-  const aliases = (ctx.desks.get(lead)?.aliases || []).map(channelId);
-  const ids = new Set(ChatSwarm.channelMessages(ctx, lead).map(m => m.id));
-  const members = [...ctx.desks.values()].filter(d => !d.room && (d.swarm?.lead || null) === lead);
-  return { id: channelId(lead), title: channelTitle(ctx, lead), lead, aliases, ids, members };
+// The same list for the ear. Its host is whoever hands out the work in it.
+function voiceChannel(ctx, d) {
+  const key = d.key || d.lead, team = ChatSwarm.isLead(ctx, d), under = team ? null : d.lead;
+  const names = k => [k, ...(ctx.desks.get(k)?.aliases || [])];
+  const ids = team ? names(key).map(k => "channel:" + k)
+    : names(under || "@boss").flatMap(l => names(key).map(k => `channel:${l}/${k}`));
+  return { id: ids[0], title: channelTitle(ctx, d), lead: under, aliases: ids.slice(1) };
 }
-function channelHead(ctx, d, shown) {
-  const lead = ctx.desks.get(d.lead);
-  const member = ctx.desks.get(d.key);
-  const sub = member ? [member.role, deskName(member), cliOf(member)].filter(Boolean).join(" · ")
-    : L(`组长与直属员工 · ${shown.length} 条消息`, `Leads and direct reports · ${shown.length} messages`);
+function channelHead(ctx, d) {
+  const key = d.key || d.lead, who = ctx.desks.get(key);
+  const icon = who || (ctx.logo && { provider: ctx.c.host, model: ctx.c.boss_art_model || seatHolder(ctx.c).model });
+  const team = [...ctx.desks.values()].filter(m => m.swarm?.lead === key).length;
+  const about = ChatSwarm.isLead(ctx, d) ? team ? L(`与主管、${team} 位组员`, `With the supervisor and ${team} members`) : L("与主管 · 还没派组员", "With the supervisor · no members yet")
+    : d.lead ? L(`与组长「${channelName(ctx, d.lead)}」`, `With their lead, ${channelName(ctx, d.lead)}`) : L("与主管", "With the supervisor");
   return {
-    key: `channel|${d.lead}|${lead ? deskChar(lead) : ctx.c.host}`,
-    ico: () => lead ? ART.head(deskChar(lead)) : hostTile(ctx.c.app || ctx.c.host, ctx.c.label),
-    title: channelTitle(ctx, d.lead), sub,
+    key: `channel|${!!ctx.logo}|${key}|${ctx.logo ? modelLogoKey(icon) : who ? deskChar(who) : ctx.c.host}`,
+    ico: () => ctx.logo?.(icon)
+      || (who ? ART.head(deskChar(who)) : hostTile(ctx.c.app || ctx.c.host, ctx.c.label)),
+    title: channelTitle(ctx, d), sub: [who && deskName(who), accountOf(who), about].filter(Boolean).join(" · "),
   };
 }
 function taskDispatchLabel(m, ctx) {
   const desk = ctx.desks.get(m.desk);
   const target = desk?.role || (desk && deskName(desk)) || L("员工", "worker");
-  const who = state.drawer.lead ? L("组长", "Team lead") : speakerName(m);
+  const who = ctx.channels.owner.get(m.id) ? L("组长", "Team lead") : speakerName(m);
   return L(`${clock(m.time)} · ${who}派发任务给 ${target}`, `${clock(m.time)} · ${who} assigned a task to ${target}`);
-}
-
-// Navigation is separate from the message list so a late ACK never resets the reader.
-function renderChannels(ctx) {
-  const d = state.drawer;
-  const nav = el.channels;
-  const member = ctx.desks.get(d.key);
-  const active = d.kind === "channel" || d.kind === "desk" || d.kind === "room";
-  nav.hidden = !active;
-  ChatTerminal.memberOutput(ctx, active && member);
-  if (!active) return;
-  const entries = [[channelName(ctx, null), { kind: "channel", lead: null }]];
-  for (const lead of ctx.channels.leadKeys)
-    entries.push([channelName(ctx, lead), { kind: "channel", lead, key: lead }]);
-  for (const room of ctx.rooms.values())
-    entries.push([L("会议 · ", "Meeting · ") + room.title, { kind: "room", id: room.id }]);
-  const key = JSON.stringify([ctx.c.group, d, entries, Boolean(member), document.documentElement.lang]);
-  if (nav.dataset.key === key) return;
-  nav.dataset.key = key;
-  const tabs = h("div.channel-list");
-  for (const [name, scope] of entries) {
-    const on = d.kind === scope.kind && d.lead === scope.lead && d.id === scope.id;
-    const tab = h("button", { type: "button", title: name, "aria-pressed": String(on) }, name);
-    tab.onclick = () => openScope(scope, tab);
-    tabs.append(tab);
-  }
-  if (member) {
-    const individual = h("button", { type: "button", "aria-pressed": String(d.kind === "desk") }, L("本工位", "Desk"));
-    individual.onclick = () => openScope({ kind: "desk", key: d.key }, individual, { individual: true });
-    tabs.append(individual);
-  }
-  nav.replaceChildren(tabs);
-  if (member) ChatTerminal.memberControls(nav);
-  const current = tabs.querySelector('[aria-pressed="true"]');
-  if (current) tabs.scrollLeft = current.offsetLeft - tabs.offsetLeft;
 }
 
 function tpTopics(list) {
@@ -153,12 +125,12 @@ function tpDirectory(c, ctx) {
     const live = running && last ? [...last.replies].reverse().find((m) => m.kind === "typing" && tpSummary(m)) : null;
     const total = last ? Math.max(last.replies.length, last.prompt?.recipients?.length || 0) : 0;
     items.push({
-      weight: review ? 0 : running ? 1 : 2,
-      time: last?.time || "",
+      id: `room:${room.id}`,
+      ...tpWhen(last, last?.replies.some((m) => m.kind === "typing")),
       tag: AN.L("会议", "Meeting"),
       title: room.title,
       status: review ? [AN.L("待审核", "Review"), "review"] : failed ? [AN.L("有失败", "Failed"), "bad"] : running ? [AN.L("进行中", "Running"), "run"] : [AN.L("已结束", "Ended"), "idle"],
-      faces: room.seats.map((s) => ctx.desks.get(s.desk)).filter(Boolean).slice(0, 4).map((d) => ART.head(deskChar(d))),
+      faces: room.seats.map((s) => ctx.desks.get(s.desk)).filter(Boolean).slice(0, 4),
       meta: last ? AN.L(`第 ${last.round} 轮 · ${last.replies.filter((m) => m.kind === "reply").length}/${total} 已答`, `Round ${last.round} · ${last.replies.filter((m) => m.kind === "reply").length}/${total} replied`) : AN.L("还没开始", "Not started"),
       line: said ? tpFirst(said.text) : live ? tpSummary(live) : last?.prompt ? tpFirst(last.prompt.text) : "",
       scope: { kind: "room", id: room.id },
@@ -173,13 +145,13 @@ function tpDirectory(c, ctx) {
     const running = t.replies.some((m) => m.kind === "typing");
     const bad = tpBad(last);
     items.push({
-      weight: running ? 1 : 2,
-      time: t.time,
+      id: t.prompt.id,
+      ...tpWhen(t, running),
       tag: AN.L("任务", "Task"),
       title: tpFirst(t.prompt.text),
       status: bad ? [AN.L("失败", "Failed"), "bad"] : running ? [AN.L("进行中", "Running"), "run"] : last ? [AN.L("已完成", "Done"), "done"] : [AN.L("等待中", "Pending"), "idle"],
-      faces: desk ? [ART.head(deskChar(desk))] : [],
-      meta: deskName(named),
+      faces: desk ? [desk] : [],
+      meta: [deskName(named), accountOf(named)].filter(Boolean).join(" · "),
       line: last ? tpSummary(last) : "",
       scope: ctx.channels ? tpScopeOf(t.prompt, ctx) : desk ? { kind: "desk", key: desk.key } : null,
     });
@@ -196,36 +168,52 @@ function tpDirectory(c, ctx) {
   for (const m of handoffs) {
     const awaiting = isPendingCard(m);
     items.push({
-      weight: awaiting ? 0 : 2,
-      time: m.time,
+      id: m.id,
+      ...tpWhen(m),
       tag: AN.L("交接", "Handoff"),
       title: m.speaker?.label || AN.L("agent 交接", "Agent handoff"),
       faces: [],
       meta: "",
       line: m.text,
-      next: awaiting ? handoffNext(c) : null,
+      next: awaiting,
       note: m.detail ? { id: m.id, text: m.detail } : null,
       scope: null,
     });
   }
-  items.sort((x, y) => x.weight - y.weight || AN.at(y.time) - AN.at(x.time));
+  // The latest word is always on top.
+  items.sort((x, y) => y.at - x.at || y.since - x.since);
   const omitted = c.omitted ? [h("div.sep", {}, AN.L(`更早的 ${c.omitted} 条没有列出`, `${c.omitted} earlier items omitted`))] : [];
+  const was = tp.cards;
+  tp.cards = new Map(items.map((item) => [item.id, tpCard(item, was.get(item.id), c, ctx)]));
   if (!items.length) return [...omitted, h("div.dr-empty", {}, AN.L("这里还没有消息。", "No messages yet."))];
-  const cards = items.map((item) => {
-    const card = h(
-      item.scope ? "button.tp-card" : "div.tp-card",
-      item.scope ? { type: "button" } : {},
-      h("span.tp-card-top", {}, h("span.tp-tag", {}, item.tag), h("b", {}, item.title), tpBadge(item.status)),
-      h("span.tp-card-meta", {}, h("span.tp-faces", {}, item.faces), h("span", {}, item.meta), h("time", {}, item.time ? clock(item.time) : "")),
-      item.line ? h("span.tp-card-line", {}, item.line) : null,
-      item.next,
-      item.note ? handoffNote(item.note) : null,
-    );
-    if (item.scope) card.onclick = () => openScope(item.scope, card);
-    if (item.scope?.kind === "room") card.addEventListener?.("contextmenu", (e) => Actions.roomMenu(item.scope.id, e));
-    return card;
-  });
-  return [...cards, ...omitted];
+  return [...[...tp.cards.values()].map((card) => card.el), ...omitted];
+}
+// When a card's last word was said. Whoever is still at it speaks now: those come first, the latest dispatched on top,
+// so they do not change places with every word.
+const tpWhen = (t, live) => ({ time: t?.time || "", at: live ? Number.MAX_VALUE : AN.at(t?.time) || 0, since: AN.at(t?.prompt?.time) || 0 });
+function tpClock(time) {
+  if (!time) return "";
+  const today = new Date(AN.at(time)).toDateString() === new Date().toDateString();
+  return today ? clock(time) : `${dayLabel(time)} ${clock(time)}`;
+}
+// A card stays the same node for as long as it says the same, so the list is drawn again under the reader's pointer.
+function tpCard(item, old, c, ctx) {
+  const time = tpClock(item.time);
+  const key = JSON.stringify([document.documentElement.lang, c.group, item.tag, item.title, item.status, item.meta, item.line, time, item.scope, item.note,
+    item.next && AN.chatName(c), ART.version(), item.faces.map((d) => (ctx.logo ? modelLogoKey(d) : deskChar(d)))]);
+  if (old?.key === key) return Object.assign(old, { at: item.at });
+  const card = h(
+    item.scope ? "button.tp-card" : "div.tp-card",
+    item.scope ? { type: "button" } : {},
+    h("span.tp-card-top", {}, h("span.tp-tag", {}, item.tag), h("b", {}, item.title), tpBadge(item.status)),
+    h("span.tp-card-meta", {}, h("span.tp-faces", {}, item.faces.map((d) => ctx.logo?.(d) || ART.head(deskChar(d)))), h("span.tp-card-who", { title: item.meta }, item.meta), h("time", {}, time)),
+    item.line ? h("span.tp-card-line", {}, item.line) : null,
+    item.next ? handoffNext(c) : null,
+    item.note ? handoffNote(item.note) : null,
+  );
+  if (item.scope) card.onclick = () => openScope(item.scope, card);
+  if (item.scope?.kind === "room") card.addEventListener?.("contextmenu", (e) => Actions.roomMenu(item.scope.id, e));
+  return { key, at: item.at, el: card };
 }
 function handoffNext(c) {
   const name = AN.chatName(c);
@@ -252,9 +240,12 @@ function handoffNote(note) {
   box.ontoggle = () => (box.open ? state.expanded.add(note.id) : state.expanded.delete(note.id));
   return box;
 }
+// Everything that goes on in the workspace, the latest first. It opens at its top; new words come in above without moving
+// what the reader has scrolled to.
 function renderDirectory(c, ctx) {
+  const scope = scopeKeyOf(c.group, { kind: "all" }), opened = state.scopeKey !== scope;
+  state.scopeKey = scope;
   // The stream's nodes are not on screen; picking a card builds them afresh.
-  state.scopeKey = "";
   state.nodes.clear();
   const head = `dir|${c.host}|${c.label}`;
   if (el.drIco.dataset.key !== head) {
@@ -263,24 +254,38 @@ function renderDirectory(c, ctx) {
   }
   setText(el.drTitle, AN.L("全部消息", "All messages"));
   setText(el.drSub, c.label);
-  setAttr(el.drSub, "title", null);
+  for (const node of [el.drTitle, el.drSub]) setAttr(node, "title", null);
   el.drAll.hidden = true;
   el.jump.hidden = true;
   setAttr(el.drawer, "aria-label", AN.L("全部消息", "All messages"));
   const key = JSON.stringify([
     document.documentElement.lang, c.group, c.handoff, AN.chatName(c),
     Array.isArray(c.conversations) ? c.conversations.length : Boolean(c.conversations),
-    ART.version(),
-    c.messages.map((m) => [m.id, m.status, m.kind === "typing" ? m.text : (m.text || "").length, m.detail, m.doing, m.speaker?.identity, m.speaker?.effort]),
+    !!ctx.logo, ART.version(), new Date().toDateString(),
+    c.messages.map((m) => [m.id, m.status, m.kind === "typing" ? m.text : (m.text || "").length, m.detail, m.doing, m.speaker?.identity, m.speaker?.effort, m.speaker?.account, m.to?.[0]?.account]),
     [...ctx.rooms.values()].map((r) => [r.id, r.title, r.status, r.pending_review]),
     [...ctx.desks.values()].map((d) => [d.key, deskName(d)]),
     c.omitted,
   ]);
-  if (tp.key === key && el.inner.querySelector(".tp-card, .dr-empty")) return;
-  tp.key = key;
-  const top = el.tl.scrollTop;
-  el.inner.replaceChildren(...tpDirectory(c, ctx));
-  el.tl.scrollTop = top;
+  if (opened || tp.key !== key || !el.inner.querySelector(".tp-card, .dr-empty")) {
+    tp.key = key;
+    const held = !opened && el.tl.scrollTop > 0 ? tpHold() : null;
+    const nodes = tpDirectory(c, ctx);
+    AN.reconcile(el.inner, nodes);
+    held?.();
+  }
+  if (opened) el.tl.scrollTop = 0;
+}
+// Keeps what the reader looks at where it is: the first card mostly in view that has nothing new to say. One that has
+// goes up, maybe to right below a card of which only the foot still shows.
+function tpHold() {
+  const top = el.tl.getBoundingClientRect().top;
+  const seen = [...tp.cards].map(([id, { at, el }]) => ({ id, at, box: el.getBoundingClientRect() })).filter(({ box }) => box.bottom > top);
+  return () => {
+    const still = seen.filter(({ id, at }) => tp.cards.get(id)?.at === at), same = still.find(({ box }) => (box.top + box.bottom) / 2 >= top) || still[0];
+    const by = same ? tp.cards.get(same.id).el.getBoundingClientRect().top - same.box.top : 0;
+    if (by) el.tl.scrollTop += by;
+  };
 }
 
 // ---------------------------------------------------------------- isolated directories

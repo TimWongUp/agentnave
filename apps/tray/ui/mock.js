@@ -20,6 +20,7 @@
   const hostScene = q.get("hosts") || "typical";
   const SCENE = q.get("scene") || (hostScene === "fresh" ? "empty" : "live");
   const enabled = () => q.has("mock") || location.protocol === "file:";
+  if (q.has("video")) document.documentElement.dataset.characterStyle = "video-544";
   if (!enabled()) return;
 
   const mockHealth = q.has("health") ? { antigravity: { models: { "gemini-3.8-flash-high": { code: "quota", until: new Date(Date.now() + 3600000).toISOString() } } } } : {};
@@ -857,15 +858,23 @@ All checks passed!
     return [...out, ...typing].slice(-300);
   }
 
-  // The running limit caps drawn desks (?limit=N previews "已优化"); busy desks always show.
+  // Preview pages share the same saved controls, just as the tray's two windows do.
+  const mockLimits = () => ({
+    max_running: Number(localStorage.getItem("mock.max_running") || 12),
+    office_desk_limit: Number(localStorage.getItem("mock.office_desk_limit") || q.get("limit") || 8),
+  });
   function limited(all, countOnly = false) {
-    const limit = Number(q.get("limit") || 8);
-    const busy = (d) => d.status === "running";
+    const limit = countOnly ? 8 : mockLimits().office_desk_limit;
+    const active = d => isActive(d.status) || Boolean(d.swarm && (d.swarm.asking || d.status === "pending"));
+    const parents = new Set(all.filter(active).map(d => d.swarm?.lead));
+    const busy = d => countOnly ? isActive(d.status) : active(d) || parents.has(d.key);
+    const roots = countOnly ? all : all.filter(d => !d.room && !d.swarm?.lead);
     const stampOf = (d) => Date.parse(countOnly ? d.last_prompted || d.last_active : d.last_active);
-    const order = [...all].sort((a, b) => Number(busy(b)) - Number(busy(a)) || stampOf(b) - stampOf(a));
-    const cap = countOnly ? all.filter(busy).length + limit : Math.max(limit, all.filter(busy).length);
+    const order = [...roots].sort((a, b) => Number(busy(b)) - Number(busy(a)) || stampOf(b) - stampOf(a));
+    const cap = countOnly ? all.filter(busy).length + limit : Math.max(limit, roots.filter(busy).length);
     const keep = new Set(order.slice(0, cap).map((d) => d.key));
-    const rest = order.filter((d) => !keep.has(d.key));
+    if (!countOnly) for (const d of all) if (d.room || keep.has(d.swarm?.lead)) keep.add(d.key);
+    const rest = all.filter((d) => !keep.has(d.key));
     return {
       desks: (countOnly ? order : all).filter((d) => keep.has(d.key)),
       optimized: countOnly ? { count: rest.length } : { count: rest.length, desks: rest },
@@ -984,33 +993,39 @@ All checks passed!
     const desks = [], messages = [], delegations = [], rooms = [];
     const models = [["claude", "claude-opus-4-6"], ["codex", "gpt-5.4"], ["antigravity", "gemini-3.1-pro"], ["deepseek", "deepseek-v4"]];
     const time = s => stamp(w, s);
+    // Which account each member's calls run on, as the tray names it: several for Claude, a clean one beside the default for Codex.
+    const accounts = { ui: { name: "Gmail", clean: true }, palette: null, menu: { name: "Hotmail", clean: true }, audit: { name: "Northwind 平台基础设施组的共享工作账号" },
+      notes: { name: null, default: true }, review: { name: "Tur", clean: true }, icon: { name: "Tur", clean: true }, bench: { name: null, default: true }, docs: { name: "Tur", clean: true }, windows: { name: "GG", clean: true }, shots: { name: "GG", clean: true } };
+    const recorded = key => !["notes", "design", "audit", "wide"].includes(key); // tasks from before there was a record have none
     const create = (key, role, index, status, room = null) => {
       const [provider, model] = models[index];
       const identity = identityOf({ desk: key, role, provider, model });
       const activities = status === "running" ? [{ kind: room ? "meeting" : "private", room, seat: key, status }] : [];
-      const d = { key, kind: room ? "seat" : "task", provider, model, role, identity, room, status, activities,
-        access: "read", first_seen: time(-600), last_active: time(-20), aliases: [] };
+      const d = { key, kind: room ? "seat" : "task", provider, model, role, identity, room, status, activities, effort: index === 0 ? "xhigh" : null, account: accounts[key] ?? null,
+        access: null, first_seen: time(-600), last_active: time(-20), aliases: [] };
       desks.push(d);
       return d;
     };
-    const member = d => ({ role: "member", provider: d.provider, model: d.model, identity: d.identity });
-    const task = (key, role, index, lead, prompt, result, { bot, question, tools, leader } = {}) => {
+    const member = d => ({ role: "member", provider: d.provider, model: d.model, identity: d.identity, effort: d.effort, account: d.account });
+    const task = (key, role, index, lead, prompt, result, { bot, question, tools, leader, access = null } = {}) => {
       const d = create(key, role, index, result ? "idle" : "running");
       const status = result ? "succeeded" : "running";
       d.bot = bot;
+      d.access = access;
       if (lead || leader) d.swarm = { lead: lead?.key || null, status, asking: question ? 1 : 0 };
       const conversation = "task-" + key;
       const id = conversation + ":task:1";
       const link = { invocation_id: key, parent_invocation_id: lead?.key || null, root_invocation_id: lead?.key || key, depth: lead ? 2 : 1, bot };
       const speaker = lead ? { role: "delegator", desk: lead.key, provider: lead.provider, model: lead.model, label: lead.role } : manager;
       const thread = { kind: "desk", key };
-      const to = [{ key, identity: d.identity }];
+      const to = [{ key, identity: d.identity, effort: d.effort, account: d.account }];
       const prefix = { desk: key, conversation, thread, task_id: "1", turn_index: 1, visibility: "private" };
       const reply_to = id + ":prompt";
+      d.last_prompted = time(-600 + desks.length * 24);
       delegations.push({ ...link, desk: key, message: reply_to, label: role, status, swarm_role: lead ? "worker" : leader ? "sub_boss" : null });
-      messages.push({ ...prefix, id: reply_to, speaker, to, time: time(-600 + desks.length * 24), kind: "prompt", text: prompt, delegation: link });
+      messages.push({ ...prefix, id: reply_to, speaker, to, time: time(-600 + desks.length * 24), kind: "prompt", text: prompt, delegation: link, has_timeline: recorded(key) });
       if (result) messages.push({ ...prefix, id: id + ":result", speaker: member(d), time: time(-130 + desks.length), kind: "reply", text: result, status, delegation: link, reply_to });
-      if (tools) messages.push({ ...prefix, id: "typing:" + key, speaker: member(d), time: time(-60), kind: "typing",
+      if (!result) messages.push({ ...prefix, id: "typing:" + key, speaker: member(d), time: time(-60), kind: "typing",
         text: "已核对 " + (3 + Math.floor(w.s / 4)) + " 个文件，正在检查边界情况。", tools, reply_to });
       if (question) messages.push({ ...prefix, id: id + ":approval:ask", speaker: member(d), time: time(-30), kind: "approval", text: "", reply_to,
         approval: { kind: "question", status: "pending", invocation_id: key, questions: [{ question, options: [{ label: "沿用现有设置" }, { label: "单独调整" }] }] } });
@@ -1027,13 +1042,26 @@ All checks passed!
         time: time(10), text: "根据员工回报核对配色与布局。" });
     }
     const win = task("windows", "Windows 托盘", 2, null, "确认高分屏的图标和托盘菜单。", null, { leader: true, question: "缩放比例是否沿用系统设置？" });
-    task("notes", "发布说明", 1, null, "汇总本次界面调整。", "已整理双布局与分级群聊的使用说明。");
-    task("design", "视觉设计", 3, null, "核对手绘角色与状态色。", "角色保留原画，待答复使用琥珀色。", { bot: "design" });
+    task("notes", "发布说明", 1, null, "汇总本次界面调整。", "已整理双布局与小组对话的使用说明。");
+    task("design", "视觉设计", 3, null, "核对手绘角色与状态色。", "角色保留原画，待答复使用琥珀色。", { bot: "design" }).last_active = time(-10);
+    if (q.has("fresh")) task("bench", "性能基线", 1, null, "先跑一遍基线，再决定怎么分工。", null, { leader: true });
+    if (q.has("history")) {
+      const docs = task("docs", "文档同步", 1, null, "整理文档。", "已核对。", { leader: true });
+      task("links", "链接检查", 2, docs, "核对链接。", "无失效链接。", { access: "read" }).swarm.review = true;
+      task("proof", "英文校对", 3, docs, "核对英文。", "已校对。", { bot: "proofreader" });
+      task("audit", "配置核对", 0, null, "核查设置。", "已核查。");
+    }
     task("wide", "长标题适配", 2, ui, "检查连续英文名称。", "窄栏超长标题已省略，悬停可以查看全文。");
-    task("review", "独立评审", 1, ui, "复核分组与搜索。", "切换会话后搜索词仍在，蜂巢高度保持不变。");
-    task("palette", "纯黑色板", 3, ui, "替换底色并核对气泡对比度。", null, { tools: ["Read theme.css", "Read chat.css", "git diff --stat", "node --test tests/chat-steers.test.cjs"], question: "终端底色也跟着改成纯黑，还是保留原有层次？" });
-    task("shots", "截图比对", 2, ui, "比对修改前后截图。", null, { bot: "screen" });
+    task("review", "独立评审", 1, ui, "复核分组与搜索。", "切换会话后搜索词仍在，蜂巢高度保持不变。\n\n| 检查项 | 受测提交 | 结果 |\n|:--|:--|--:|\n| 搜索词保留 | `1afa939efc8f371b19f865ebc5fca9ef8cf2aa5f` | **通过** |\n| 蜂巢高度 | `db1d9340` | 226 px |\n| 输入 `a \\| b` | `25cf56b8` | 不报错 |\n\n以上都在两套主题下看过。", { access: "read" }).swarm.review = true;
+    task("palette", "纯黑色板", 3, ui, "替换底色并核对气泡对比度。", null, { access: "write", tools: ["Read theme.css", "Read chat.css", "git diff --stat", "node --test tests/chat-steers.test.cjs"], question: "终端底色也跟着改成纯黑，还是保留原有层次？" });
+    // &finish: this one hands in its result while the page is open.
+    task("shots", "截图比对", 2, ui, "比对修改前后截图。", q.has("finish") && w.s >= 12 ? "两套主题逐张比对完毕，没有发现差异。\n\n- 深色 12 张一致\n- 浅色 12 张一致" : null, { bot: "screen" });
     task("icon", "图标缩放", 1, win, "核对 150% 缩放效果。", null, { tools: ["Read tray.rs", "cargo test tray"] });
+    if (q.has("history")) {
+      const failed = task("scale", "缩放测试", 1, win, "复现高分屏问题。", "缩放测试未通过。");
+      failed.status = failed.swarm.status = delegations.at(-1).status = "failed";
+      Object.assign(messages.at(-1), { kind: "notice", status: "failed", text: "失败", detail: "缩放测试未通过。" });
+    }
     task("menu", "菜单项", 0, win, "检查快捷键。", "快捷键和菜单顺序都已确认。");
     for (const [id, title] of [["theme", "配色评审"], ["release", "发布检查"]]) {
       const seats = [create(id + "-a", "体验", 2, "idle", id), create(id + "-b", "工程", 0, "idle", id)];
@@ -1050,8 +1078,8 @@ All checks passed!
     messages.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
     return { group, label: manager.label, host: "claude", title: "办公室重绘与发布验收", project: "agentnave",
       project_key: "/work/agentnave", project_label: "agentnave", project_path: "/work/agentnave", status: "running",
-      updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], desks, rooms, delegations, messages,
-      optimized: { count: 0, desks: [] }, isolated: [], members: [] };
+      updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], ...limited(desks), rooms, delegations, messages,
+      isolated: [], members: [] };
   }
 
   function chats() {
@@ -1433,7 +1461,7 @@ All checks passed!
     const task = swarmOffice(w).messages.filter(m => m.conversation === cid && m.task_id === tid);
     const prompt = task.find(m => m.kind === "prompt");
     if (!prompt) throw Object.assign(new Error("404"), { status: 404 });
-    const old = fault === "legacy";
+    const old = fault === "legacy" || !prompt.has_timeline;
     const second = tid === "2";
     const finished = task.find(m => m.kind === "reply");
     const end = finished?.text || (key === "ui" && !second ? "已收到员工回报。" : "已核对" + prompt.text.replace(/。$/, "") + "。");
@@ -1454,18 +1482,24 @@ All checks passed!
     step(3, "assistant", "m1", "append", "running", { text: second ? "回报已汇总。" : "两份文件已读完。" });
     step(4, "assistant", "m2", "finish", "succeeded", { text: "开始比对" + prompt.text });
     if (q.has("long")) for (let i = 0; i < 48; i++) step(4, "assistant", "log" + i, "finish", "succeeded", { text: "第 " + (i + 1) + " 项 · 两套主题下的文本和图标均已核对。" });
+    step(4, "tool", "c", "start", "running", { name: "Grep" });
+    step(5, "tool", "c", "finish", "succeeded", { duration_ms: 640 });
+    step(5, "tool", "d", "start", "running", { name: "Bash" });
+    step(7, "tool", "d", "finish", "succeeded", { duration_ms: 1870, exit_code: 0 });
+    step(7, "thinking", "thought2", "start", "running");
     if (key === "ui" && !second) step(6, "phase", "wait", "point", "waiting", { phase: "waiting_children", pending_asks: 1 });
     if (key === "palette") step(6, "tool", "err", "finish", "failed", { name: "Test", exit_code: 1 });
     const steers = task.filter(m => m.kind === "steer").map(m => ({ steer_id: "s", sent_at: m.time, message: m.text, delivery_status: m.status }));
     const prompts = task.filter(m => m.kind === "approval" && now >= 6).map(m => ({ ...m.approval, prompt_id: "ask", created_at: time(6),
       status: done ? "answered" : "pending", answer: done ? { actor: "boss", answers: { [m.approval.questions[0].question]: "沿用系统设置" } } : {} }));
     if (done) {
+      step(7, "thinking", "thought2", "finish", "succeeded", { duration_ms: 2210 });
       step(7, "assistant", "final-text", "finish", "succeeded", { text: end });
       step(8, "phase", "finished", "finish", "", { phase: "finished" });
     }
     const offset = Number(cursor || 0);
     return { v: 1, conversation_id: cid, task_id: tid, cursor: String(events.length), reset: false, has_more: false,
-      incomplete: old || fault === "partial" || fault === "damaged", events: events.slice(offset),
+      incomplete: fault === "partial" || fault === "damaged", missing: old, events: events.slice(offset),
       snapshot: { dispatch: { text: prompt.text, at: prompt.time }, turn_index: Number(tid), status: done ? "succeeded" : "running",
         steers, prompts, final: done ? { output: end } : null } };
   }
@@ -1904,9 +1938,11 @@ All checks passed!
       };
     }
     if (path === "/app/memory/l0") return { root: mockMemory.root || "/Users/preview/.agentnave-memory", text: "# 身份\n- [stated] Tim，无机检测工程师\n\n# 偏好\n- [stated] 默认使用中文回复\n- [stated] 回复先给结论" };
-    if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) } };
+    if (path === "/app/settings") return { settings: { version: 1, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) } };
     if (path === "/app/preferences") return preferencesView();
-    if (path === "/app/characters" || path === "/avatars/avatar-settings" || path === "/app/video-packs") return {};
+    // &video: the installed 544px clips, if the server behind the preview has them under /art/video.
+    if (path === "/app/video-packs") return q.has("video") ? { packs: { 544: { installed: true, stamp: "preview" } }, ext: "mov" } : {};
+    if (path === "/app/characters" || path === "/avatars/avatar-settings") return {};
     if (path === "/app/storage") return { path: "/preview/.agentnave", bytes: 48234496, retention_days: mockRetentionDays };
     const storagePreview = /^\/app\/storage\/preview\?days=(\d+)$/.exec(path);
     if (storagePreview) {
@@ -2206,7 +2242,9 @@ All checks passed!
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
       if (Object.hasOwn(body, "history_retention_days")) mockRetentionDays = body.history_retention_days;
       if (body.memory && typeof body.memory === "object") mockMemory = structuredClone(body.memory);
-      return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) } };
+      for (const key of ["office_desk_limit", "max_running"])
+        if (Object.hasOwn(body, key)) localStorage.setItem("mock." + key, String(body[key]));
+      return { settings: { version: 1, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) } };
     }
     if (path === "/app/memory/pick") {
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });

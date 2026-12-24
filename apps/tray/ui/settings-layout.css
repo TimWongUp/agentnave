@@ -51,6 +51,8 @@ html { overflow-y: scroll; }
 .s-row.is-off > :not(.s-label) { opacity: .5; }
 .s-label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; min-width: 0; margin: 0; font-size: 14px; font-weight: 400; line-height: 1.4; color: var(--ink); }
 label.s-label { cursor: pointer; }
+.s-card:has(#office-desk-limit) { --row-label: 232px; }
+label[for="office-desk-limit"] { flex-wrap: nowrap; }
 .s-label > .badge { flex: none; }
 .s-control { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .s-row > .s-control { width: 100%; }

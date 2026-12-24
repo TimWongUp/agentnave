@@ -36,6 +36,8 @@ pub(super) struct Desk {
     pub(super) access: Option<(i64, String)>,
     // The latest private call's invocation, which places the desk in a swarm.
     pub(super) invocation: Option<String>,
+    // The account the latest private call ran on, as `account_of` gives it.
+    pub(super) account: Value,
     // Prompts its running calls are waiting on.
     pub(super) asking: usize,
 }
@@ -151,11 +153,9 @@ impl Desk {
     }
 
     /// A failure nobody needs to act on stops standing out once the office has moved on from it.
-    pub(super) fn failure_settled(&self, now: i64) -> bool {
+    pub(super) fn failure_settled(&self, now: i64, last_activity: Option<i64>) -> bool {
         matches!(self.status(), "failed" | "unknown")
-            && self
-                .last
-                .is_some_and(|last| now - last > FAILURE_SETTLES_AFTER)
+            && last_activity.is_some_and(|last| now - last > FAILURE_SETTLES_AFTER)
     }
 
     pub(super) fn value(&self) -> Value {
@@ -180,6 +180,7 @@ impl Desk {
             "bot": self.bot,
             "access": self.access.as_ref().map(|(_, access)| access),
             "identity": self.identity,
+            "account": self.account,
             "art_model": self.art_model(),
             "activities": self.activities.iter().rev().collect::<Vec<_>>(),
             "first_seen": iso(self.first.unwrap_or_default()),

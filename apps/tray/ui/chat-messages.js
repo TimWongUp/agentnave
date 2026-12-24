@@ -30,6 +30,21 @@ function inline(parent, text, allowLinks = true) {
   if (last < text.length) parent.append(text.slice(last));
   return parent;
 }
+// A table row's cells. A bar the text itself needs is written \|.
+const tableCells = (line) => line.replaceAll("\\|", "\0").trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.replaceAll("\0", "|").trim());
+// The table that starts at lines[at], as [node, the line after it]; nothing if none does.
+function markdownTable(lines, at) {
+  if (!lines[at].includes("|") || !AN.TABLE_RULE.test(lines[at + 1] || "")) return null;
+  const head = tableCells(lines[at]), rule = tableCells(lines[at + 1]);
+  if (head.length !== rule.length) return null;
+  const sides = rule.map((cell) => (cell.endsWith(":") ? (cell.startsWith(":") ? "center" : "right") : null));
+  // A word or two stays on one line; the long cells give way instead.
+  const row = (tag, cells) => h("tr", {}, sides.map((side, i) => inline(h(tag, { "data-side": side, "data-short": (cells[i] || "").length <= 10 ? "" : null }), cells[i] || "")));
+  let next = at + 2;
+  const body = [];
+  for (; next < lines.length && lines[next].includes("|") && !/^\s*```/.test(lines[next]); next++) body.push(row("td", tableCells(lines[next])));
+  return [h("div.md-table", {}, h("table", {}, h("thead", {}, row("th", head)), h("tbody", {}, body))), next];
+}
 function renderMarkdown(root, text) {
   const raw = String(text || "").trim();
   const candidate = raw.replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, "$1");
@@ -55,8 +70,13 @@ function renderMarkdown(root, text) {
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    const table = markdownTable(lines, i);
     let m;
-    if (/^\s*```/.test(line)) {
+    if (table) {
+      flush();
+      out.push(table[0]);
+      i = table[1] - 1;
+    } else if (/^\s*```/.test(line)) {
       flush();
       const code = [];
       while (++i < lines.length && !/^\s*```/.test(lines[i]))
@@ -102,20 +122,25 @@ function speakerName(m) {
   // A message signs with the name it was said under, not what its desk goes by now.
   return AN.deskName(s);
 }
-// The role leads the name and the CLI follows it, so several "默认模型" desks stay apart.
+// The role leads the name; the account it ran on follows, or its CLI where that says nothing.
 function speakerRole(m) {
   return isSender(m) ? "" : m.speaker?.identity?.role || "";
 }
-function speakerSub(m) {
+function speakerSub(m, all = false) {
   const s = m.speaker || {};
   if (s.role === "system" || isBoss(m) || isUser(m)) return "";
-  return AN.cliOf(s);
+  const account = AN.accountOf(s);
+  return all ? [AN.cliOf(s), account].filter(Boolean).join(" · ") : account || AN.cliOf(s);
 }
 function speakerFace(m, ctx) {
   const s = m.speaker || {};
   if (s.role === "system") return null;
   if (isUser(m)) return h("span.avatar.user-ava", {}, L("用", "U"));
   // A boss wears the character of the model it ran when it spoke, a former boss included.
+  if (ctx.logo) {
+    const desk = isDelegator(m) ? ctx.desks.get(s.desk) : speakerDesk(m, ctx);
+    return ctx.logo(isBoss(m) ? { provider: s.provider || ctx.c.host, model: s.model } : desk || s);
+  }
   if (isBoss(m)) return ART.head(ART.character(s.provider || ctx.c.host, s.model), "idle");
   const d = isDelegator(m) ? ctx.desks.get(s.desk) : speakerDesk(m, ctx);
   return ART.head(d ? deskChar(d) : ART.character(s.provider, s.model), "idle");
@@ -143,7 +168,7 @@ function targets(m, ctx) {
 }
 // A historical recipient only carries the identity recorded on that message.
 const targetWho = (t) => t.who || {};
-function chip(t) {
+function chip(t, logo) {
   if (t.kind === "boss") return h("span.at.boss", {}, "@boss");
   if (t.kind === "all")
     return h("span.at.all", { title: L("会议室里的所有人", "Everyone in the meeting room") }, "@all");
@@ -157,7 +182,7 @@ function chip(t) {
       "span.at-name",
       {},
       "@",
-      t.d ? ART.head(deskChar(t.d)) : null,
+      t.d ? logo?.(t.d) || ART.head(deskChar(t.d)) : null,
       role ? h("span.at-role", {}, role) : null,
       AN.deskName(who),
     ),
@@ -175,7 +200,7 @@ function verbOf(m, ctx) {
   const t = m.thread;
   const room = t?.kind === "room" ? ctx.rooms.get(t.id) : null;
   if (m.kind === "handoff") return ["", []];
-  if (m.kind === "typing") return ["", [], L("正在输入…", "Typing…"), ""];
+  if (m.kind === "typing") return ["", []]; // its bubble says what it is at
   if (isUser(m)) return ["", []];
   if (m.kind === "instruction") return ["", targets(m, ctx), "", L("仅 TA 可见", "Private")];
   // A private task has one recipient, so only a meeting names who a message is for.
@@ -301,6 +326,7 @@ function createMessage(m) {
   rec.name = h("b.m-name");
   rec.who = h("span.m-who");
   rec.rank = h("span.m-rank");
+  rec.way = h("span.m-way");
   if (m.kind === "notice" || m.kind === "approval") {
     rec.pending = h("b.ask-status", { hidden: true }, L("待答复", "Needs answer"));
     rec.question = h("div.ask-question", { hidden: true });
@@ -315,6 +341,7 @@ function createMessage(m) {
       rec.name,
       rec.who,
       rec.rank,
+      rec.way,
       rec.pending,
       rec.text_,
       rec.question,
@@ -336,16 +363,19 @@ function createMessage(m) {
     if (origin) flash(origin.el);
   });
   rec.md = h("div.md");
-  rec.dots = h("span.typing", {}, h("i"), h("i"), h("i"));
-  rec.tail = h("div.tail");
-  rec.trail = h("div.tool-trail", { hidden: true });
-  rec.status = h("div.typing-status", { hidden: true });
+  if (m.kind === "typing") {
+    rec.roll = h("div.run-roll");
+    rec.since = h("span.run-since");
+    rec.stream = h("div.run-text", { hidden: true });
+    rec.said = new Map();
+  }
   rec.tree = h("div.dlg-tree", { hidden: true });
   const expanded = typeof state !== "undefined" && state?.expanded?.has?.(m.id);
   rec.bub = h(
     m.kind === "typing" || expanded ? "div.bub" : "div.bub.fold",
     {},
-    m.kind === "typing" ? [rec.tail, rec.trail, rec.status, rec.dots] : [rec.fwd, rec.to, rec.md, rec.quote],
+    // Read aloud, every step would be an announcement.
+    m.kind === "typing" ? [h("div.run-strip", { "aria-live": "off" }, h("i.run-dot"), h("div.run-window", {}, rec.roll), rec.since), rec.stream] : [rec.fwd, rec.to, rec.md, rec.quote],
   );
   rec.metaFaces = h("span.tp-faces");
   rec.metaText = h("span");
@@ -365,6 +395,7 @@ function createMessage(m) {
       rec.name,
       rec.who,
       rec.rank,
+      rec.way,
       rec.verb,
       rec.verb2,
       rec.lock,
@@ -379,7 +410,7 @@ function createMessage(m) {
 }
 function setFace(rec, m, ctx) {
   const s = m.speaker || {};
-  const key = `${s.role}|${s.provider}|${s.model}|${m.desk}|${s.desk || ""}|${isBoss(m) ? `${ctx.c.host}|${ctx.c.app || ""}` : ""}|${ART.version()}`;
+  const key = `${!!ctx.logo}|${s.role}|${s.provider}|${s.model}|${m.desk}|${s.desk || ""}|${isBoss(m) ? `${ctx.c.host}|${ctx.c.app || ""}` : ""}|${ART.version()}`;
   if (rec.avKey === key) return;
   rec.avKey = key;
   const face = speakerFace(m, ctx);
@@ -394,19 +425,84 @@ function activityDuration(start) {
   const seconds = Math.max(0, Math.floor((Date.now() - at) / 1000));
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s`;
 }
-function typingStatus(m) {
+function typingDoing(m) {
   // Tool names stay as the CLI reports them; only the app's own words follow the language.
   const d = m.doing || "";
-  const doing = d === "thinking"
+  return d === "thinking"
     ? L("思考中", "Thinking")
     : d === "retrying"
       ? L("重试中", "Retrying")
       : d.startsWith("tool:")
         ? d.slice(5) || L("使用工具中", "Using a tool")
         : "";
+}
+function typingQuiet(m) {
   const quiet = m.text && m.output_at && Date.now() - Date.parse(m.output_at) >= STALE_TAIL_MS;
-  const duration = doing && m.doing_since ? activityDuration(m.doing_since) : "";
-  return [doing, duration, quiet ? L(`上次输出 ${relTime(m.output_at)}`, `Last output ${relTime(m.output_at)}`) : ""].filter(Boolean).join(" · ");
+  return quiet ? L(`上次输出 ${relTime(m.output_at)}`, `Last output ${relTime(m.output_at)}`) : "";
+}
+function typingStatus(m) {
+  const doing = typingDoing(m);
+  return [doing, doing && m.doing_since ? activityDuration(m.doing_since) : "", typingQuiet(m)].filter(Boolean).join(" · ");
+}
+
+// ---------------------------------------------------------------- a running member's bubble
+// Its first line says what the member is doing and rolls on with every step, always one line high; below it streams
+// what the member writes. Both are read from the task's record where there is one, else from the few facts the office
+// polls. Once the result is in, none of this is left: the bubble holds the result alone.
+const STEP_LINE = 20; // px: .run-window in chat-timeline.css
+function drawTyping(rec) {
+  const m = rec.message, live = globalThis.ChatTimeline?.live(rec);
+  const tools = (Array.isArray(m.tools) ? m.tools : []).map(String);
+  const own = typingDoing(m) || tools.at(-1);
+  const steps = live?.steps.length ? live.steps : [{ id: JSON.stringify([m.doing, m.doing_since, tools]), state: "running", at: own ? m.doing_since : null,
+    text: own || (m.text || live?.said.length ? L("正在输出", "Writing") : L("正在处理", "Working")) }];
+  rollSteps(rec, steps);
+  tickTyping(rec);
+  const said = live?.said.length ? live.said : m.text ? [{ id: "", text: m.text }] : [];
+  const { stream } = rec, tail = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 32;
+  const was = rec.said;
+  rec.said = new Map(said.map(({ id, text }) => {
+    const part = was.get(id) || { el: h(id ? "div.md" : "div.tail") };
+    if (part.text !== text) id ? renderMarkdown(part.el, text) : setText(part.el, text);
+    return [id, Object.assign(part, { text })];
+  }));
+  AN.reconcile(stream, [...rec.said.values()].map((part) => part.el));
+  setHidden(stream, !said.length);
+  if (tail) stream.scrollTop = stream.scrollHeight; // a long run scrolls inside its bubble
+}
+// The step in hand: the one that began last and is not over, else the last one there was.
+function rollSteps(rec, steps) {
+  const now = steps.findLast((step) => step.state === "running") || steps.at(-1);
+  const line = (step) => h("div.run-step", { "data-state": step.state, title: step.text }, step.text);
+  const { roll } = rec, first = !rec.step;
+  if (!first && rec.step.id === now.id) {
+    setText(roll.lastChild, now.text);
+    setAttr(roll.lastChild, "title", now.text);
+    setAttr(roll.lastChild, "data-state", now.state);
+  } else {
+    // Steps that came and went between two looks still pass by, the last few of them.
+    const passed = first ? [] : steps.slice(rec.steps).filter((step) => step !== now).slice(-2);
+    rec.settle?.();
+    roll.append(...[...passed, now].map(line));
+    const settle = rec.settle = () => {
+      rec.settle = null;
+      roll.replaceChildren(roll.lastChild);
+      run?.cancel();
+    };
+    const motion = globalThis.ANMotion, count = roll.children.length - 1;
+    const run = count && roll.animate && motion?.visibleAndFocused() && !motion.reduced()
+      ? roll.animate([{ transform: "none" }, { transform: `translateY(${-count * STEP_LINE}px)` }], { duration: 160 + 120 * count, easing: motion.EASE_OUT, fill: "forwards" }) : null;
+    if (run) run.onfinish = settle; else settle();
+  }
+  rec.step = now;
+  rec.steps = steps.length;
+  setAttr(rec.bub, "data-state", now.state);
+}
+// The only part that moves with the clock.
+function tickTyping(rec) {
+  const { state: at, ms, at: since } = rec.step;
+  const took = at === "running" ? since && activityDuration(since) : ms != null ? (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`) : "";
+  setText(rec.since, [took, typingQuiet(rec.message)].filter(Boolean).join(" · "));
 }
 const SOURCE_STAMP = / · (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))$/;
 function localizeSourceTime(text) {
@@ -418,6 +514,28 @@ function localizeSourceTime(text) {
     return ` · ${shown}`;
   });
 }
+function showMessageScope(scope) {
+  state.drawer = scope;
+  renderAll(state.chat);
+  if (typeof Orbit !== "undefined") Orbit?.follow(state.drawer);
+}
+
+// A forward may quote a message from another desk or room.
+function jumpToMessage(mid) {
+  const find = () =>
+    [...el.inner.querySelectorAll("[data-mid]")]
+      .filter((n) => n.dataset.mid === mid)
+      .pop();
+  let target = find();
+  if (!target) {
+    const message = state.chat.messages.find((m) => m.message_id === mid);
+    if (!message) return;
+    showMessageScope(tpScopeOf(message, state.ctx));
+    target = find();
+  }
+  if (target) flash(target);
+}
+
 // A forwarded entry quotes a message by id, and a private task lists the ones it carries; each
 // card jumps to its message while that message is still listed.
 function showForwards(rec, m, ctx) {
@@ -533,6 +651,14 @@ function messageRank(m, ctx) {
   return "";
 }
 
+// A lead's list has the supervisor on one side and the members on the other, so each answer in it says whom it is
+// for. What is handed down names its addressee in the bubble.
+function messageWay(m, ctx) {
+  const d = state.drawer;
+  if (d?.kind !== "channel" || !(d.key || d.lead) || !ChatSwarm.isLead(ctx, d) || isBoss(m) || isDelegator(m) || isUser(m)) return "";
+  return ctx.channels.owner.get(m.id) ? L("↑ 组长", "↑ Lead") : L("↑ 主管", "↑ Supervisor");
+}
+
 function updateMessage(rec, m, ctx, id) {
   rec.id = id;
   rec.message = m;
@@ -552,9 +678,11 @@ function updateMessage(rec, m, ctx, id) {
   setAttr(rec.el, "data-peer", peer ? m.desk : null);
   setFace(rec, m, ctx);
   setText(rec.rank, messageRank(m, ctx));
+  setText(rec.way, messageWay(m, ctx));
   setText(rec.role, speakerRole(m));
   setText(rec.name, speakerName(m));
   setText(rec.who, speakerSub(m));
+  setAttr(rec.who, "title", speakerSub(m, true) || null);
   setText(rec.time, m.kind === "typing" ? "" : clock(m.time));
   setAttr(rec.time, "title", m.kind === "typing" ? null : fullTime(m.time));
   if (m.kind === "notice" || m.kind === "approval") {
@@ -585,10 +713,10 @@ function updateMessage(rec, m, ctx, id) {
   setText(rec.verb, verb);
   setText(rec.verb2, verb2);
   setText(rec.lock, lock);
-  const toKey = JSON.stringify([ART.version(), ...to.map((t) => [t.kind, t.d?.key, t.kind === "desk" && [AN.deskName(targetWho(t)), AN.fullHandle(targetWho(t))]])]);
+  const toKey = JSON.stringify([!!ctx.logo, ART.version(), ...to.map((t) => [t.kind, t.d?.key, t.kind === "desk" && [AN.deskName(targetWho(t)), AN.fullHandle(targetWho(t))]])]);
   if (rec.toKey !== toKey) {
     rec.toKey = toKey;
-    rec.to.replaceChildren(...to.map(chip));
+    rec.to.replaceChildren(...to.map(t => chip(t, ctx.logo)));
   }
   const meta = metaOf(m, ctx);
   rec.meta.hidden = !meta;
@@ -596,32 +724,20 @@ function updateMessage(rec, m, ctx, id) {
   setText(rec.metaText, meta);
   const faces = answeringDesks(m, ctx);
   setAttr(rec.meta, "title", faces.length ? faces.map(AN.fullHandle).join("\n") : null);
-  const facesKey = JSON.stringify([ART.version(), ...faces.map((d) => d.key)]);
+  const facesKey = JSON.stringify([!!ctx.logo, ART.version(), ...faces.map((d) => d.key)]);
   if (rec.facesKey !== facesKey) {
     rec.facesKey = facesKey;
-    rec.metaFaces.replaceChildren(...faces.map((d) => ART.head(deskChar(d))));
+    rec.metaFaces.replaceChildren(...faces.map((d) => ctx.logo?.(d) || ART.head(deskChar(d))));
   }
   if (m.kind !== "typing") {
     showForwards(rec, m, ctx);
   }
   if (m.kind === "typing") {
-    rec.statusMessage = m;
-    const status = typingStatus(m);
-    setText(rec.status, status);
-    rec.status.hidden = !status;
-    // Before any reply text the latest tool calls show what the CLI is doing, newest last,
-    // under the names the CLI itself reports.
-    const trail = m.text ? [] : (Array.isArray(m.tools) ? m.tools : []).slice(-5).map(String);
-    const trailKey = JSON.stringify(trail);
-    if (rec.trailKey !== trailKey) {
-      rec.trailKey = trailKey;
-      rec.trail.replaceChildren(...trail.map((line) => h("div", {}, line)));
-      rec.trail.hidden = !trail.length;
-    }
-    rec.dots.hidden = !!m.text || !!trail.length;
+    drawTyping(rec);
+  } else renderMessageBody(rec, m, peer);
+  if (!peer && ["prompt", "reply"].includes(m.kind)) {
+    globalThis.ChatTimeline?.sync(rec, m);
   }
-  renderMessageBody(rec, m, peer);
-  if (!peer && m.kind === "prompt") globalThis.ChatTimeline?.sync(rec, m, state.drawer.kind === "desk");
   if (rec.tree) renderDelegationTree(rec, m, ctx);
 }
 
@@ -690,7 +806,7 @@ function renderMessageBody(rec, m, peer) {
   const id = rec.id;
   const open = state.expanded.has(id);
   const text = open ? cachedMessage(rec) ?? m.text : m.text;
-  const summary = peer && m.kind !== "typing" && !open;
+  const summary = peer && !open;
   // Keep the handoff detail and peer summary in the same existing fold control.
   const brief = m.kind === "handoff" && !!m.detail;
   rec.el.toggleAttribute("data-brief", brief);
@@ -703,11 +819,6 @@ function renderMessageBody(rec, m, peer) {
   if (rec.text === body && rec.summary === summary) return;
   rec.text = body;
   rec.summary = summary;
-  if (m.kind === "typing") {
-    setText(rec.tail, m.text);
-    rec.tail.hidden = !m.text;
-    return;
-  }
   if (m.kind === "handoff") {
     setClass(rec.md, "md handoff-text");
     setText(rec.md, body);

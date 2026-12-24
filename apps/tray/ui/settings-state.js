@@ -837,6 +837,8 @@
 
     const maxRunning = $("max-running");
     if (maxRunning) maxRunning.disabled = busy;
+    const officeLimit = $("office-desk-limit");
+    if (officeLimit) officeLimit.disabled = busy || !limitDoc || Boolean(limitError);
     if (typeof document.querySelectorAll === "function") {
       for (const sw of document.querySelectorAll(".app-exec-switch")) {
         const provider = sw.dataset?.provider || sw.dataset?.focusKey?.split("/")?.[0];
@@ -871,14 +873,27 @@
   let limitDoc = null;
   let limitError = null;
   let limitRevision = 0; // Ignore reads started before an immediate save.
-  const limitSaved = () => limitDoc?.max_running ?? 8;
+  const DEFAULT_MAX_RUNNING = 12; // as the service and the tray have it
+  const limitSaved = () => limitDoc?.max_running ?? DEFAULT_MAX_RUNNING;
   const limitChanged = () => Boolean($("max-running").options.length) && Number($("max-running").value) !== limitSaved();
+
+  const syncOfficeLimit = () => {
+    const menu = $("office-desk-limit");
+    if (!menu) return;
+    $("office-limit-label").textContent = L("办公室最多显示的完整小人数", "Max full desks in office");
+    if (!menu.options.length) {
+      for (let n = 1; n <= 20; n += 1)
+        menu.append(el("option", { value: String(n) }, n === 8 ? L("8（默认）", "8 (default)") : String(n)));
+    }
+    menu.value = String(limitDoc?.office_desk_limit ?? 8);
+    menu.disabled = busy || !limitDoc || Boolean(limitError);
+  };
 
   async function loadLimit() {
     const revision = limitRevision;
     if (!$("max-running").options.length) {
-      for (let n = 1; n <= 32; n += 1) $("max-running").append(el("option", { value: String(n) }, n === 8 ? L("8（默认）", "8 (default)") : String(n)));
-      $("max-running").value = "8";
+      for (let n = 1; n <= 32; n += 1) $("max-running").append(el("option", { value: String(n) }, n === DEFAULT_MAX_RUNNING ? L(`${n}（默认）`, `${n} (default)`) : String(n)));
+      $("max-running").value = String(DEFAULT_MAX_RUNNING);
     }
     try {
       const response = await fetch("/app/settings", { cache: "no-store" });
@@ -896,6 +911,7 @@
       limitError = null;
       showNotice(L(`无法读取员工运行设置：${error.message}`, `Failed to load worker runtime settings: ${error.message}`), true);
     }
+    syncOfficeLimit();
     S.refreshDirty();
     S.renderCards();
   }
@@ -929,18 +945,22 @@
     busy = true;
     limitRevision += 1;
     S.updateControls();
+    // A repair can preserve a valid office limit that the failed read did not expose.
+    const reload = !limitDoc || limitError;
     try {
       await saveLimit();
       showNotice(L("设置已保存", "Settings saved"));
     } catch (error) {
       $("max-running").value = String(limitSaved());
       showNotice(error.message, true);
+      return;
     } finally {
       busy = false;
       limitRevision += 1;
       S.refreshDirty();
       S.updateControls();
     }
+    if (reload) await loadLimit();
   }
 
   // A setting that applies to both scenes and is saved as soon as it is selected. A failed write
@@ -961,6 +981,12 @@
       limitRevision += 1;
       S.renderCards();
     }
+  }
+
+  async function saveOfficeLimit() {
+    await saveNow({ office_desk_limit: Number($("office-desk-limit").value) },
+      reason => L(`办公室显示上限保存失败：${reason}`, `Failed to save office desk limit: ${reason}`));
+    syncOfficeLimit();
   }
 
   // The whole map goes out, so the other CLIs' limits, unknown ones included, stay.
@@ -1040,7 +1066,7 @@
     apiGetReviewSlots, postJson, takeReview, renderPermission, apiPostMembers, apiPostMemberToggle, apiGetStatus, apiCheckUpdate, SCENES,
     bossMode, withModes, memberValidationError, TABS, MOVED_TABS,
     showNotice, enqueueMemberOp, isMemberOpBusy, rebaseMembers, applyServerMembers, formatDroppedNotice, deferIfPressed, isPointerPressed, syncHosts, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
-    updateControls, countPermissionOptions, grantsPermission, limitChanged, loadLimit, saveLimit, saveLimitImmediate, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF
+    updateControls, countPermissionOptions, grantsPermission, limitChanged, loadLimit, saveLimit, saveLimitImmediate, saveOfficeLimit, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF
   });
   S.share({
     currentDoc: [() => currentDoc, (v) => { currentDoc = v; }],

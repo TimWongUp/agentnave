@@ -13,38 +13,27 @@
   let sequence = Date.now();
   // The office owns playback; the menu bar panel sends its clicks here too.
   const menu = AN.voiceMenu(document.querySelector?.("header.bar .bar-end"), command);
-  const actions = document.getElementById("voice-actions");
-  const roster = h("div.voice-roster");
-  const more = h("div.voice-more");
   const sameListen = target => Boolean(target && follow && follow.group === target.group
     && follow.room === (target.room || null)
     && (follow.desk === (target.desk || null) || target.aliases?.includes(follow.desk)));
-  // Starts listening to `target()`, or stops when that is what is being listened to.
-  function listenButton(zh, en, target) {
-    const name = h("span");
-    const button = h("button.listen-here", { type: "button", hidden: true, "aria-pressed": "false" }, name);
-    button.addEventListener("click", event => {
-      event?.stopPropagation();
-      if (sameListen(target())) keepAfterStop(() => unlisten()); else void listen(target());
-    });
-    const draw = () => {
-      const on = sameListen(target());
-      button.hidden = !config?.enabled || !target();
-      button.disabled = !ready();
-      button.setAttribute("aria-pressed", String(on));
-      name.textContent = on ? L("停止收听", "Stop listening") : L(zh, en);
-    };
-    return { el: button, draw };
-  }
-  const workspaceListen = listenButton("收听 agent", "Listen to agent", () => group && { group });
-  const columnListen = listenButton("收听此列消息", "Listen to this column", () => group && (roomView || privateView) && ({
+  // One small button in the conversation's header: it listens to what the column shows, or stops.
+  const listenHere = document.getElementById("dr-listen");
+  const target = () => group && (!roomView && !privateView ? { group } : {
     group, room: roomView?.id, desk: privateView, shown: deskListenShown,
     aliases: channelContext?.channel?.aliases, title: channelContext?.channel?.title,
-  }));
-  actions.append(roster, columnListen.el);
+  });
+  listenHere.addEventListener("click", () => {
+    if (sameListen(target())) keepAfterStop(() => unlisten()); else void listen(target());
+  });
+  function drawListen() {
+    const on = sameListen(target()), text = on ? L("停止收听", "Stop listening") : L("收听这里的消息", "Listen to these messages");
+    // Drawn with every poll: it writes only what is new.
+    for (const [name, value] of [["hidden", !channelVisible || !config?.enabled || !target()], ["disabled", !ready()]])
+      if (listenHere[name] !== value) listenHere[name] = value;
+    for (const [name, value] of [["aria-pressed", String(on)], ["aria-label", text], ["title", text]])
+      if (listenHere.getAttribute(name) !== value) listenHere.setAttribute(name, value);
+  }
   let channelContext = null;
-  const participants = new Map();
-  const ROSTER_LIMIT = 6;
   const REWIND_SECONDS = 2;
   const FOLLOW_EVERY = 2000;
   const MAX_WAIT = 5 * 60000;
@@ -54,7 +43,7 @@
   const EXCERPT_CHARS = 120;
   const RECENT_MS = 60e3;
   const ready = () => Boolean(config?.enabled && config.keys?.[config.engine]);
-  const changed = () => { updateChannel(); window.dispatchEvent(new Event("agentnave:voice")); };
+  const changed = () => { publish(); window.dispatchEvent(new Event("agentnave:voice")); };
   let shownError = null;
   function error(message, source, job = null, retry = null) {
     shownError = { source, job, message, retry };
@@ -768,57 +757,6 @@
     deskShown = shown; deskListenShown = listenShown;
     channelVisible = visible;
     channelContext = ctx;
-    updateChannel();
-  }
-  function updateChannel() {
-    const ctx = channelContext;
-    const c = ctx?.c;
-    // The boss of this meeting or chat: whoever last spoke here, not who holds the workspace now.
-    const channel = ctx?.channel;
-    const lead = ctx?.desks?.get(channel?.lead);
-    const said = [...(c?.messages || [])].reverse().find(m => m.speaker?.role === "manager"
-      && (channel ? channel.ids.has(m.id) : roomView ? m.conversation === roomView.id : privateView ? privateMessage(m, privateView) : true));
-    // Only a clip of this workspace and of this view is shown here; another's stays in the top bar.
-    const here = current && current.group === c?.group
-      && (channel ? channel.ids.has(current.id) : roomView ? current.room === roomView.id : privateView ? current.desk === privateView : true) ? current : null;
-    const boss = here?.boss ? here : bossIdentity(said || null, c || {});
-    let speaking = null;
-    const people = [lead
-      ? { key: "@boss", provider: lead.provider, model: lead.art_model || lead.model, label: lead.role || L("组长", "Lead"), host: true }
-      : { key: "@boss", provider: boss.provider, model: boss.model, label: L("主管", "Supervisor"), host: true }];
-    const room = roomView && ctx?.rooms?.get(roomView.id);
-    const desks = channel ? channel.members : room ? room.seats.map(s => ctx.desks.get(s.desk)).filter(Boolean)
-      : privateView ? [ctx?.desks.get(privateView)].filter(Boolean) : [];
-    for (const d of desks) people.push({ key: d.key, provider: d.provider, model: d.art_model || d.model, role: d.role, label: AN.deskName(d) });
-    if (here && !here.boss && !people.some(p => p.key === here.desk))
-      people.push({ key: here.desk || here.id, provider: here.provider, model: here.model, role: here.role, label: here.label });
-    const keep = new Set();
-    for (const person of people) {
-      keep.add(person.key);
-      const character = AN.art.character(person.provider, person.model);
-      let rec = participants.get(person.key);
-      if (!rec) {
-        rec = { el: h(person.host ? "div.voice-person.boss" : "div.voice-person"), head: h("div.voice-person-head") };
-        rec.el.append(rec.head); participants.set(person.key, rec);
-      }
-      if (rec.character !== character) { rec.head.replaceChildren(AN.art.head(character)); rec.character = character; }
-      const active = here && (person.host ? here.boss : !here.boss && person.key === (here.desk || here.id));
-      const name = person.role || person.label;
-      if (active) speaking = person.key;
-      rec.el.dataset.speaking = String(Boolean(active && here.speaking));
-      rec.el.dataset.preparing = String(Boolean(active && !here.speaking));
-      rec.el.setAttribute("aria-label", `${person.host ? L("主持人", "Host") : L("发言人", "Speaker")} ${name}${active ? paused ? L("，已暂停", ", paused") : here.speaking ? L("，正在播放", ", playing") : L("，正在准备", ", preparing") : ""}`);
-      rec.el.title = person.host || !person.role ? name : `${name} · ${person.label}`;
-    }
-    for (const [key, rec] of participants) if (!keep.has(key)) { rec.el.remove(); participants.delete(key); }
-    // A long roster folds, but whoever is speaking always stays in view.
-    const shown = people.length <= ROSTER_LIMIT ? people : people.slice(0, ROSTER_LIMIT - 1);
-    if (speaking && !shown.some(p => p.key === speaking)) shown[shown.length - 1] = people.find(p => p.key === speaking);
-    more.textContent = `+${people.length - shown.length}`;
-    more.title = people.filter(p => !shown.includes(p)).map(p => p.role || p.label).join(L("、", ", "));
-    AN.reconcile(roster, [...shown.map(p => participants.get(p.key).el), ...people.length > shown.length ? [more] : []]);
-    actions.hidden = !channelVisible || !config?.enabled || !(roomView || privateView);
-    actions.dataset.live = String(Boolean(here?.speaking));
     publish();
   }
   // What the top bar control draws, here and in the menu bar panel: the clip playing first, then
@@ -847,8 +785,7 @@
     });
   }
   function publish() {
-    workspaceListen.draw();
-    columnListen.draw();
+    drawListen();
     const snap = snapshot();
     menu.render(snap);
     // The panel needs only the album playing; queue changes alone are not sent.
@@ -934,16 +871,17 @@
       });
       rec.bub.prepend(rec.read); // Keep the action inside the chat bubble, above its text.
     }
-    rec.read.hidden = !eligible(m) || !config?.enabled;
-    rec.read.disabled = !ready() || halted;
+    AN.setHidden(rec.read, !eligible(m) || !config?.enabled); // every poll comes by every message: only what differs is written
+    if (rec.read.disabled !== (!ready() || halted)) rec.read.disabled = !ready() || halted;
     if (eligible(m)) rec.voiceSource = [m, ctx];
     const reading = (current || paused && queue[0])?.id === m.id;
     const idleLabel = L("读摘要", "Read summary");
-    rec.readLabel.textContent = reading ? paused ? L("继续", "Resume") : L("暂停", "Pause") : idleLabel;
-    rec.read.title = reading ? paused ? L("继续朗读", "Resume reading") : L("暂停朗读", "Pause reading") : ready() ? idleLabel : L("请在设置 → 语音中开启语音播报并配置音色引擎", "Enable voice readout and configure an engine in Settings → Voice");
-    rec.read.setAttribute("aria-label", rec.read.title);
-    rec.read.setAttribute("aria-pressed", String(Boolean(reading)));
-    rec.read.dataset.sounding = String(Boolean(reading && !paused && current.speaking));
+    AN.setText(rec.readLabel, reading ? paused ? L("继续", "Resume") : L("暂停", "Pause") : idleLabel);
+    const title = reading ? paused ? L("继续朗读", "Resume reading") : L("暂停朗读", "Pause reading") : ready() ? idleLabel : L("请在设置 → 语音中开启语音播报并配置音色引擎", "Enable voice readout and configure an engine in Settings → Voice");
+    AN.setAttr(rec.read, "title", title);
+    AN.setAttr(rec.read, "aria-label", title);
+    AN.setAttr(rec.read, "aria-pressed", String(Boolean(reading)));
+    AN.setAttr(rec.read, "data-sounding", String(Boolean(reading && !paused && current.speaking)));
   }
   // Back one message; what it interrupts comes back after it.
   function previous() {
@@ -979,7 +917,7 @@
   document.addEventListener("visibilitychange", expire);
   // Leaving the page publishes nothing more: the tray has already cleared what it showed.
   window.addEventListener("pagehide", () => { leaving = true; unlisten(false); stop(false); });
-  AN.voice = { ingest, decorate, controls, stop, beforeAnswers, workspaceListen: workspaceListen.el,
+  AN.voice = { ingest, decorate, controls, stop, beforeAnswers,
     refresh: () => reload().catch(failure => error(failure.message, "load")) };
   void reload().catch(failure => error(failure.message, "load"));
 }

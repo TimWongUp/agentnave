@@ -71,6 +71,23 @@ test("a new read replaces what previous set aside when chaining is off", async (
   assert.equal(app.published.at(-1).jobs.length, 0, "m2 does not carry on after it");
 });
 
+test("a poll that changes nothing writes nothing on a message's read button", async () => {
+  const app = await office(false), [m1, m2] = roomMessages(), rec = { bub: { prepend() {} } };
+  app.voice.decorate(rec, m1, app.ctx);
+  const writes = [], own = rec.read.setAttribute;
+  rec.read.setAttribute = (key, value) => { writes.push(key); own.call(rec.read, key, value); };
+  for (const [node, key] of [[rec.readLabel, "textContent"], [rec.read, "hidden"], [rec.read, "disabled"]]) {
+    let value = node[key];
+    Object.defineProperty(node, key, { configurable: true, get: () => value, set: (next) => { writes.push(key); value = next; } });
+  }
+  app.voice.decorate(rec, m1, app.ctx);
+  assert.deepEqual(writes, []);
+  rec.read.listeners.click(); await flush();
+  app.voice.decorate(rec, m1, app.ctx);
+  assert.deepEqual(writes.sort(), ["aria-label", "aria-pressed", "data-sounding", "textContent", "title"], "being read out it says so");
+  assert.equal(rec.readLabel.textContent, "暂停");
+});
+
 test("the chain button in the top bar menu switches continued reading", async () => {
   const app = await office();
   await app.feed(roomMessages());
@@ -114,11 +131,11 @@ test("the bar labels waiting, pause, preparation and missing configuration witho
   await app.settings({ keys: { elevenlabs: false } });
   assert.equal(node(app, "span.bar-voice-label").textContent, "未配置");
   assert.equal(node(app, "button.voice-primary").attributes["aria-label"], "语音设置");
-  assert.equal(node(app, "button.listen-here").hidden, false);
-  assert.equal(node(app, "button.listen-here").disabled, true);
+  assert.equal(app.listenHere.hidden, false);
+  assert.equal(app.listenHere.disabled, true);
   await app.settings({ enabled: false });
   assert.equal(node(app, "div.bar-voice-wrap").hidden, true);
-  assert.equal(node(app, "button.listen-here").hidden, true);
+  assert.equal(app.listenHere.hidden, true);
 });
 
 test("next skips the current clip, remains paused when paused and does not mark skipped audio as heard", async () => {
@@ -249,28 +266,25 @@ test("stopping a listen that said nothing does not bring back an earlier message
   assert.equal(app.published.at(-1).recent, null);
 });
 
-test("listen buttons remain pure listening controls", async () => {
+test("the listen button remains a pure listening control, an icon that says what it does", async () => {
   const app = await office(false);
   await app.command("listen", { group: "workspace" });
   open(app);
   assert.equal(node(app, "p.voice-status").textContent, "等待新消息");
-  const [workspace, column] = app.nodes.filter(item => item.tag === "button.listen-here");
-  const label = workspace.children[0];
-  assert.equal(label.textContent, "停止收听");
-  assert.equal(workspace.children.length, 1);
+  const button = app.listenHere, says = () => [button.attributes["aria-label"], button.attributes.title, button.attributes["aria-pressed"]];
+  assert.deepEqual(says(), ["停止收听", "停止收听", "true"]);
   await app.command("toggle");
-  assert.equal(label.textContent, "停止收听");
+  assert.deepEqual(says(), ["停止收听", "停止收听", "true"], "a pause is still listening");
   assert.equal(node(app, "button.voice-primary").attributes["aria-label"], "继续");
   assert.equal(app.nodes.some(item => item.id === "voice-banner"), false);
   await app.command("unlisten");
   app.AN.setLanguage("en");
   await app.voice.refresh();
-  assert.equal(workspace.children[0].textContent, "Listen to agent");
-  assert.equal(column.children[0].textContent, "Listen to this column");
+  assert.deepEqual(says(), ["Listen to these messages", "Listen to these messages", "false"]);
   app.AN.setLanguage("zh-CN");
   await app.voice.refresh();
-  assert.equal(workspace.children[0].textContent, "收听 agent");
-  assert.equal(column.children[0].textContent, "收听此列消息");
+  assert.deepEqual(says(), ["收听这里的消息", "收听这里的消息", "false"]);
+  assert.equal(app.nodes.filter(item => /listen|voice-roster|voice-person/.test(`${item.tag} ${item.id || ""}`)).length, 1, "one button, and no row of its own");
 });
 
 const desk = (key, running = false, kind = "task") => ({ key, kind, provider: "codex", model: key, status: running ? "running" : "idle", last_active: "2026-11-01T00:00:01Z", activities: running ? [{ kind: "private", status: "running" }] : [] });

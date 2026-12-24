@@ -908,6 +908,26 @@ test("a settings read started before an immediate save cannot restore its old va
   assert.equal(app.run("limitDoc.account_concurrency.claude"), 2);
 });
 
+test("office desk limit defaults independently, posts only its key and rolls back a failed save", async () => {
+  const sent = [];
+  const app = runtimeEditor(async (_url, options) => {
+    if (options.method !== "POST") return { ok: true, json: async () => ({ settings: { version: 1, max_running: 2 } }) };
+    sent.push(JSON.parse(options.body));
+    return { ok: sent.length === 1, status: 400, json: async () => ({}) };
+  });
+  await app.run("loadLimit()");
+  assert.equal(app.run("$('office-desk-limit').value"), "8");
+  assert.equal(app.run("$('office-limit-label').textContent"), "办公室最多显示的完整小人数");
+  app.run("$('office-desk-limit').value = '6'");
+  await app.run("AN.settings.saveOfficeLimit()");
+  assert.deepEqual(sent[0], { version: 1, office_desk_limit: 6 });
+  assert.equal(app.run("limitDoc.max_running"), 2);
+  app.run("$('office-desk-limit').value = '1'");
+  await app.run("AN.settings.saveOfficeLimit()");
+  assert.equal(app.run("$('office-desk-limit').value"), "6");
+  assert.equal(app.run("$('max-running').value"), "2");
+});
+
 test("a failed settings read cannot make a limit save reset other settings", async () => {
   let sent;
   const app = runtimeEditor(async (_url, options) => {
@@ -917,9 +937,31 @@ test("a failed settings read cannot make a limit save reset other settings", asy
   });
   await app.run("loadLimit()");
   assert.equal(app.run("renderConcurrency('claude').children[1].children[0].attrs.disabled"), true);
+  assert.equal(app.run("$('max-running').value"), "12", "the default, as the service and the tray have it");
   app.run("$('max-running').value = '3'");
   await app.run("saveLimit()");
   assert.deepEqual(sent, { version: 1, max_running: 3 });
+});
+
+test("repairing a broken running limit reloads the preserved office limit", async () => {
+  let repaired = false;
+  const app = runtimeEditor(async (_url, options) => {
+    if (options.method === "POST") {
+      assert.equal("office_desk_limit" in JSON.parse(options.body), false);
+      repaired = true;
+      return { ok: true, json: async () => ({ saved: true }) };
+    }
+    return { ok: true, json: async () => repaired
+      ? { settings: { version: 1, max_running: 4, office_desk_limit: 5 } }
+      : { settings: { version: 1, max_running: 8, office_desk_limit: 8 }, error: "invalid max_running" } };
+  });
+  await app.run("loadLimit()");
+  assert.equal(app.run("$('office-desk-limit').disabled"), true);
+  app.run("$('max-running').value = '4'");
+  await app.run("saveLimitImmediate()");
+  assert.equal(app.run("$('office-desk-limit').disabled"), false);
+  assert.equal(app.run("$('office-desk-limit').value"), "5");
+  assert.equal(app.run("$('max-running').value"), "4");
 });
 
 // The row's select, and which of its options is selected.
@@ -934,15 +976,12 @@ test("per-account concurrency shows the default, no limit and a saved number", a
   await app.run("loadLimit()");
   assert.equal(app.run("renderConcurrency('pi').children[0].children[0]"), "单账号并发上限");
   assert.equal(concurrency(app, "pi").attrs.disabled, false);
-  assert.equal(picked(app, "antigravity"), "5");
-  assert.equal(picked(app, "pi"), "");
+  for (const provider of ["antigravity", "pi", "grok"]) assert.equal(picked(app, provider), "6", `${provider}: every CLI has the same default`);
   assert.equal(picked(app, "codex"), "");
   assert.equal(picked(app, "claude"), "2");
   const agyOptions = concurrency(app, "antigravity").children.flat();
   assert.equal(agyOptions.map((option) => option.attrs.value).join(), ["", ...Array.from({ length: 10 }, (_, i) => String(i + 1))].join());
-  assert.equal([0, 1, 5].map((i) => agyOptions[i].children[0]).join(), "不限,1,5（默认）");
-  const piOptions = concurrency(app, "pi").children.flat();
-  assert.equal([0, 1, 5].map((i) => piOptions[i].children[0]).join(), "不限（默认）,1,5");
+  assert.equal(agyOptions.map((option) => option.children[0]).join(), "不限,1,2,3,4,5,6（默认）,7,8,9,10");
 });
 
 test("per-account concurrency saves the whole map at once and rolls a failed write back", async () => {
