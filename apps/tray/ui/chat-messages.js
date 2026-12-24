@@ -514,6 +514,23 @@ function localizeSourceTime(text) {
     return ` · ${shown}`;
   });
 }
+// Jump to the message a forward quotes. The original may belong to another desk or room, so widen the
+// scope to the whole workspace when it is not in the current one.
+function jumpToMessage(mid) {
+  const find = () =>
+    [...el.inner.querySelectorAll("[data-mid]")]
+      .filter((n) => n.dataset.mid === mid)
+      .pop();
+  let target = find();
+  if (!target) {
+    const message = state.chat.messages.find((m) => m.message_id === mid);
+    state.drawer = tpScopeOf(message, state.ctx);
+    renderAll(state.chat);
+    target = find();
+  }
+  if (target) flash(target);
+}
+
 // A forwarded entry quotes a message by id, and a private task lists the ones it carries; each
 // card jumps to its message while that message is still listed.
 function showForwards(rec, m, ctx) {

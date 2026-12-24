@@ -602,22 +602,6 @@ function flash(target, jump = false) {
     state.flashId = null;
   }, 1700);
 }
-// Jump to the message a forward quotes. The original may belong to another desk or room, so widen the
-// scope to the whole workspace when it is not in the current one.
-function jumpToMessage(mid) {
-  const find = () =>
-    [...el.inner.querySelectorAll("[data-mid]")]
-      .filter((n) => n.dataset.mid === mid)
-      .pop();
-  let target = find();
-  if (!target) {
-    const message = state.chat.messages.find((m) => m.message_id === mid);
-    state.drawer = tpScopeOf(message, state.ctx);
-    renderAll(state.chat);
-    target = find();
-  }
-  if (target) flash(target);
-}
 // Open a dispatched task where it is read and point at its prompt.
 function jumpToTask(id) {
   const message = state.chat?.messages.find((m) => m.id === id);
