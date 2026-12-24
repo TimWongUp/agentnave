@@ -222,6 +222,32 @@ test("only leads and direct employees get scenes, workers keep their button and 
   assert.equal(done.dataset.tone, "run");
 });
 
+test("role labels follow the layout, language and the worker's current assignment", () => {
+  const o = office();
+  const pro = { ...worker("pro", "idle"), bot: "artist", access: "read" };
+  const reviewer = worker("audit", "idle", { review: true });
+  o.el.floor.dataset.layout = "linear";
+  o.draw(chat([lead(), pro, reviewer]), true);
+  const tag = (who, name) => o.desk(who).querySelector(".desk-tags .tag-" + name);
+  assert.equal(o.el.desks.querySelector(".worker-badge"), null);
+  for (const [who, name, label] of [
+    ["lead", "role", "组长"], ["pro", "specialist", "专业"], ["pro", "access", "只读"], ["audit", "review", "评审"],
+  ]) {
+    assert.equal(tag(who, name).hidden, false);
+    assert.equal(tag(who, name).textContent, label);
+  }
+  o.document.documentElement.lang = "en";
+  o.draw();
+  assert.equal(tag("pro", "specialist").textContent, "Specialist");
+  assert.equal(tag("audit", "review").textContent, "Review");
+  o.el.floor.dataset.layout = "orbit";
+  o.draw();
+  assert.equal(o.desk("audit").querySelector(".worker-badge").textContent, "Rev");
+  o.draw(chat([lead(), pro, worker("audit", "idle")]));
+  assert.equal(o.desk("audit").querySelector(".worker-badge"), null);
+  assert.equal(tag("audit", "review").hidden, true);
+});
+
 test("linear tree uses model logos on every level and folds whole teams separately from direct staff", () => {
   const o = office();
   o.el.floor.dataset.layout = "linear";
@@ -246,6 +272,9 @@ test("linear tree uses model logos on every level and folds whole teams separate
   assert.equal(o.el.desks.querySelectorAll(".folded-team .model-logo").length, 2);
   assert.equal(o.el.desks.querySelectorAll(".folded-direct .desk").length, 1);
   assert.equal(o.el.desks.querySelector(".folded-team .pod-tally").textContent, "1 完成");
+  member.access = "read";
+  o.draw();
+  assert.equal(o.el.desks.querySelector(".folded-team .worker .tag-access").textContent, "只读");
   o.document.documentElement.lang = "en";
   o.draw();
   assert.match(o.el.desks.querySelector(".optimized-h").textContent, /Optimized/);

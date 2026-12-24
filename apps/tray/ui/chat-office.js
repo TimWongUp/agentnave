@@ -510,19 +510,19 @@ function createDesk(d) {
     cliText: h("span"),
     role: h("div.role"),
     effort: h("span.tag.tag-effort", { hidden: true, title: L("努力程度", "Effort level") }),
-    lead: h("span.tag.tag-role", { hidden: true }, L("组长", "Team lead")),
-    specialist: h("span.tag.tag-specialist", { hidden: true }, L("专业员工", "Specialist")),
+    lead: h("span.tag.tag-role", { hidden: true }),
+    specialist: h("span.tag.tag-specialist", { hidden: true }),
+    reviewer: h("span.tag.tag-review", { hidden: true }),
     access: h("span.tag.tag-access", {
       hidden: true,
       title: L("主管声明的访问等级，只是约定，不改变 CLI 的实际权限", "Access level declared by the supervisor; advisory only, does not change actual CLI permissions"),
     }),
   };
   rec.avatar = h("span.finished-face");
-  rec.badge = h("span.worker-badge", { hidden: true });
   rec.label = h("div.label", {}, rec.nm, h("div.cli", {}, rec.cliText), rec.role);
   rec.el = h("button.desk", { type: "button" },
-    h("span.desk-tags", {}, rec.lead, rec.specialist, rec.effort, rec.access),
-    rec.say, rec.avatar, rec.badge, rec.label);
+    h("span.desk-tags", {}, rec.lead, rec.specialist, rec.reviewer, rec.effort, rec.access),
+    rec.say, rec.avatar, rec.label);
   rec.d = d;
   rec.el.addEventListener("click", () => {
     const current = rec.d || d;
@@ -561,13 +561,20 @@ function updateDesk(rec, d, ctx, folded = false) {
   const team = ctx.teams?.get(d.key);
   if (team) s = ChatSwarm.mood(s, d, team);
   const led = team && team.lead.key !== d.key ? L(`由 ${handleOf(team.lead)} 派出`, `Dispatched by ${handleOf(team.lead)}`) : "";
-  rec.lead.hidden = !team || Boolean(led);
+  const linear = linearOffice();
   const worker = Boolean(led);
-  const compact = worker || folded || linearOffice() || Boolean(d.room);
+  const compact = worker || folded || linear || Boolean(d.room);
   const tone = typeof ChatSwarm !== "undefined" ? ChatSwarm.tone(d) : "";
-  const badge = d.bot ? L("专", "Pro") : d.swarm?.review ? L("审", "Rev") : "";
-  rec.badge.hidden = !worker || !badge;
-  setText(rec.badge, badge);
+  const corner = worker && !linear;
+  rec.lead.hidden = !team || worker;
+  setText(rec.lead, L("组长", "Lead"));
+  rec.specialist.hidden = !d.bot;
+  rec.reviewer.hidden = !worker || !d.swarm?.review || Boolean(d.bot);
+  rec.specialist.classList.toggle("worker-badge", corner && !rec.specialist.hidden);
+  rec.reviewer.classList.toggle("worker-badge", corner && !rec.reviewer.hidden);
+  setText(rec.specialist, corner ? L("专", "Pro") : L(linear ? "专业" : "专业员工", "Specialist"));
+  setText(rec.reviewer, corner ? L("审", "Rev") : L("评审", "Review"));
+  setAttr(rec.specialist, "title", d.bot || null);
   rec.el.dataset.tone = tone;
   deskArt(rec, d, compact);
   rec.el.dataset.key = d.key;
@@ -592,9 +599,6 @@ function updateDesk(rec, d, ctx, folded = false) {
   setText(rec.cliText, cliOf(d));
   setText(rec.role, d.role || "");
   setAttr(rec.role, "title", d.role || null);
-  // A specialist's call: its name is the role line, its stable id the tag's tooltip.
-  rec.specialist.hidden = !d.bot;
-  setAttr(rec.specialist, "title", d.bot || null);
   setText(
     rec.access,
     d.access === "read" ? L("只读", "Read-only") : d.access === "write" ? L("可写", "Writable") : "",
@@ -963,7 +967,7 @@ function reopenFold(rec) {
 function optimizedNode(opt, ctx) {
   const listed = opt.desks || [];
   const key = JSON.stringify([document.documentElement.lang, state.optimizedOpen, opt.count, ART.version(),
-    listed.map(d => [d.key, handleOf(d), d.status, d.last_active, d.swarm, d.bot, d.role, d.provider, d.art_model || d.model])]);
+    listed.map(d => [d.key, handleOf(d), d.status, d.last_active, d.swarm, d.bot, d.access, d.role, d.provider, d.art_model || d.model])]);
   let node = state.optimizedEl;
   if (node && node.dataset.key === key) {
     const sel = activeSelection();
