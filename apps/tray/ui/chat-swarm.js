@@ -314,23 +314,16 @@ const ChatSwarm = (() => {
     return rows;
   }
 
-  // ---- the hive: the workspace in miniature. The supervisor sits in the middle; whoever is on the canvas
-  // has the same hour of the clock here, and what has finished fills the free spots around them. Every team
-  // is a flower of up to seven cells with its lead at the heart.
+  // ---- the hive: the canvas in miniature. The supervisor sits in the middle; whoever is drawn on the canvas has
+  // the same hour of the clock here, and nobody else is here. Every team is a flower of up to seven cells with its
+  // lead at the heart.
   const R3 = Math.sqrt(3);
   const lattice = (q, r) => [R3 * (q + r / 2), 1.5 * r];
   const ROSE = [[1, 0], [-1, 0], [1, -1], [-1, 1], [0, 1], [0, -1]].map((spot) => lattice(...spot));
   const APART = 5.4; // from one flower of a large team to its next
   const hex = (x, y, size, from = Math.PI / 6) => Array.from({ length: 6 }, (_, i) =>
     `${(x + size * Math.cos(from + (i * Math.PI) / 3)).toFixed(2)},${(y + size * Math.sin(from + (i * Math.PI) / 3)).toFixed(2)}`).join(" ");
-  // Nearest first; the map is wide, so sideways counts as nearer.
-  const SPOTS = (() => {
-    const list = [], far = ([x, y]) => Math.hypot(x / 1.9, y);
-    for (let x = -30; x <= 30; x += 0.5) for (let y = -16; y <= 16; y += 0.5) list.push([x, y]);
-    return list.sort((a, b) => far(a) - far(b));
-  })();
   const MAP = { w: 25.2, h: 15.8 }; // a small workspace is not drawn larger than this
-  const MEETINGS = 4; // those in session, then the latest ones; the supervisor's desk lists them all
   let only = null, sifted = null; // the state the reader picked, and the workspace it was picked in
   const sv = (tag, attrs, ...children) => {
     const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -374,80 +367,58 @@ const ChatSwarm = (() => {
   }
 
   function drawHive(ctx) {
-    const desks = [...ctx.desks.values()].filter(d => !d.room);
-    const order = clock(ctx), rank = new Map(order.map((id, i) => [id, i]));
-    const latest = (a, b) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity) || (a < b ? -1 : 1);
-    const leads = [...ctx.channels.leadKeys].sort(latest);
+    // Exactly whom the canvas shows (ctx.floor): the teams, the direct reports and the meetings in session.
+    const desks = ctx.floor.filter(d => !d.room || !ctx.rooms.has(d.room));
+    const crews = [...new Set(desks.map(d => ctx.teams.get(d.key)).filter(Boolean))];
+    const solo = desks.filter(d => !ctx.teams.has(d.key));
+    const rooms = [...ctx.rooms.values()].filter(r => ctx.fullRooms.has(r.id));
     const pending = new Set(ctx.c.messages.filter(m => m.approval?.status === "pending").map(m => m.desk));
     const status = d => pending.has(d.key) ? "ask" : tone(d);
     const kind = d => status(d) === "off" ? "bad" : status(d); // what it counts as below
-    const solo = desks.filter(d => !d.swarm?.lead && !leads.includes(d.key)).sort((a, b) => latest(a.key, b.key));
-    const recent = (r) => AN.at?.(r.last_active) || 0;
-    const live = (r) => Number(Boolean(ctx.fullRooms?.has(r.id)));
-    const at = state.drawer || {};
-    const rooms = [...ctx.rooms.values()].sort((a, b) => live(b) - live(a) || recent(b) - recent(a));
-    const drawn = rooms.filter((r, i) => i < MEETINGS || live(r) || (at.kind === "room" && at.id === r.id));
+    const at = state.drawer || {}, order = clock(ctx);
     const looked = at.kind === "room" ? `room:${at.id}` : at.lead || ctx.desks.get(at.key)?.swarm?.lead || at.key || (at.kind === "channel" ? "@boss" : null);
     const boss = state.bossRec?.st?.textContent || "";
     const parts = hiveParts();
     const lang = document.documentElement.lang;
-    const key = JSON.stringify([ctx.c.group, lang, looked, boss, rooms.length, order, [...ctx.drawn || []],
+    const key = JSON.stringify([ctx.c.group, lang, looked, boss, order,
       desks.map(d => [d.key, d.role, d.swarm?.lead, status(d), d.status]),
-      drawn.map(r => [r.id, r.title, r.seats.map(s => ctx.desks.get(s.desk)).map(d => d && status(d))])]);
+      rooms.map(r => [r.id, r.title, r.seats.map(s => ctx.desks.get(s.desk)).map(d => d && status(d))])]);
     if (sifted !== ctx.c.group) { sifted = ctx.c.group; only = null; }
     if (el.hive.dataset.key === key && parts.map.firstChild) return;
     el.hive.dataset.key = key;
 
-    // Who is on the canvas, by hour, and what else there is, the latest first.
-    const dial = new Map(order.filter((id) => id.startsWith("room:") || ctx.drawn?.has(id)).map((id) => [id, null]));
-    const others = [];
-    const seat = (unit, people) => {
-      if (dial.has(unit.id)) dial.set(unit.id, { ...unit, people });
-      else others.push({ ...unit, people });
-    };
-    for (const id of leads) {
-      const lead = ctx.desks.get(id);
-      const workers = desks.filter(d => d.swarm?.lead === id);
-      const back = workers.filter(d => !open(d)).length;
-      const busy = (lead && open(lead)) || back < workers.length;
-      const word = busy || (lead && kind(lead) === "ask") ? workers.length ? L(`${back}/${workers.length} 交回`, `${back}/${workers.length} back`) : L("还没派人", "No workers yet")
-        : { bad: L("未成功", "Unsuccessful"), off: L("已取消", "Cancelled") }[lead ? tone(lead) : ""] || L("已交付", "Delivered");
-      seat({ id, lead: true, title: channelName(ctx, id), say: `${channelName(ctx, id)} · ${word}`, color: `var(--m${deskHash(id) % 8})`, scope: { kind: "channel", lead: id, key: id } }, [lead || null, ...workers]);
+    const dial = new Map();
+    const seat = (unit, people) => dial.set(unit.id, { ...unit, people });
+    for (const { lead, workers } of crews) {
+      const id = lead.key, back = workers.filter(d => !open(d)).length;
+      const busy = open(lead) || back < workers.length;
+      const word = busy || kind(lead) === "ask" ? workers.length ? L(`${back}/${workers.length} 交回`, `${back}/${workers.length} back`) : L("还没派人", "No workers yet")
+        : { bad: L("未成功", "Unsuccessful"), off: L("已取消", "Cancelled") }[tone(lead)] || L("已交付", "Delivered");
+      seat({ id, lead: true, title: channelName(ctx, id), say: `${channelName(ctx, id)} · ${word}`, color: `var(--m${deskHash(id) % 8})`, scope: { kind: "channel", lead: id, key: id } }, [lead, ...workers]);
     }
-    for (const r of drawn)
+    for (const r of rooms)
       seat({ id: `room:${r.id}`, title: r.title, say: L(`会议 · ${r.title}`, `Meeting · ${r.title}`), scope: { kind: "room", id: r.id } }, [null, ...r.seats.map(s => ctx.desks.get(s.desk) || null)]);
     const words = { run: L("进行中", "Running"), ask: L("待答复", "Waiting"), done: L("已完成", "Done"), bad: L("未成功", "Unsuccessful"), off: L("已取消", "Cancelled") };
-    for (const d of solo.filter((x) => dial.has(x.key))) {
+    for (const d of solo) {
       const name = d.role || deskName(d);
       seat({ id: d.key, one: true, title: name, say: `${name} · ${d.status === "pending" ? L("排队中", "Queued") : words[status(d)]}`, scope: { kind: "channel", lead: null, key: d.key } }, [d]);
     }
-    const crowd = solo.filter((d) => !dial.has(d.key));
-    if (crowd.length) seat({ id: "@direct", title: L("直属员工", "Direct reports"), say: L(`直属员工 · 另外 ${crowd.length} 人`, `Direct reports · ${crowd.length} more`), scope: { kind: "channel", lead: null } }, crowd);
 
     // A flower opens away from the supervisor, as the team does on the canvas; past seven people it has a second one.
     const grow = ({ people }, hour) => {
-      const rose = [[0, 0], ...(hour ? [...ROSE].sort((a, b) => b[0] * hour.x + b[1] * hour.y - a[0] * hour.x - a[1] * hour.y) : ROSE)];
+      const rose = [[0, 0], ...[...ROSE].sort((a, b) => b[0] * hour.x + b[1] * hour.y - a[0] * hour.x - a[1] * hour.y)];
       return people.map((_, i) => {
         const n = Math.floor(i / 7), [x, y] = rose[i % 7];
-        const along = !hour ? n : Math.abs(hour.x) > Math.abs(hour.y) ? n * Math.sign(hour.x) : Math.ceil(n / 2) * (n % 2 ? 1 : -1);
+        const along = Math.abs(hour.x) > Math.abs(hour.y) ? n * Math.sign(hour.x) : Math.ceil(n / 2) * (n % 2 ? 1 : -1);
         return [x + along * APART, y];
       });
     };
     const around = (cells) => [Math.min(...cells.map(([x]) => x)) - 0.87, Math.min(...cells.map(([, y]) => y)) - 1, Math.max(...cells.map(([x]) => x)) + 0.87, Math.max(...cells.map(([, y]) => y)) + 1];
-    const units = [...dial.values()].filter(Boolean), dialled = hours(units.length);
+    const units = [...new Set([...order, ...dial.keys()])].map((id) => dial.get(id)).filter(Boolean), dialled = hours(units.length); // by hour, as on the canvas
     const part = ([l, t, r, b]) => [(l + r) / 2, (t + b) / 2, (r - l) / 2, (b - t) / 2, 0];
     units.forEach((u, i) => { u.cells = grow(u, dialled[i]); });
     const heart = [-1, -1.15, 1, 1.15], found = ring(units.map((u) => ({ parts: [part(around(u.cells))], still: true })), [part(heart)], MAP, { gap: 0.6, clear: 0.8, widest: 1.1 });
     units.forEach((u, i) => { u.spot = found.spots[i]; });
-    const taken = [heart, ...units.map((u) => around(u.cells).map((v, i) => v + u.spot[i % 2]))];
-    for (const u of others) {
-      u.cells = grow(u);
-      const [l, t, r, b] = around(u.cells), clear = ([x, y]) => taken.every((q) => x + l >= q[2] + 0.6 || x + r <= q[0] - 0.6 || y + t >= q[3] + 0.6 || y + b <= q[1] - 0.6);
-      u.spot = SPOTS.find(clear);
-      if (!u.spot) continue;
-      taken.push([l, t, r, b].map((v, i) => v + u.spot[i % 2]));
-      units.push(u);
-    }
 
     const spots = new Map(), box = [], kids = [];
     parts.names.clear();
@@ -468,10 +439,10 @@ const ChatSwarm = (() => {
       const kin = u.people.map((d, i) => cell(d, ...put[i]));
       if (u.lead) kin.push(sv("circle", { class: "ld", cx: x.toFixed(2), cy: y.toFixed(2), r: .42 }));
       const hulls = u.one ? [] : put.filter((_, i) => i % 7 === 0).map((at) => sv("polygon", { class: "hull", points: hex(...at, 2.86, 0) }));
-      kids.push(hit(u, `${u.one ? " one" : ""}${dial.has(u.id) ? "" : " past"}`, ...hulls, ...kin));
+      kids.push(hit(u, u.one ? " one" : "", ...hulls, ...kin));
     }
     // A question goes from whoever asks through their lead to the supervisor, who answers it.
-    for (const d of ctx.desks.values()) {
+    for (const d of ctx.floor) {
       if (status(d) !== "ask" || !spots.has(d.key)) continue;
       const way = [spots.get(d.key), spots.get(d.swarm?.lead), [0, 0]].filter(Boolean);
       const points = way.map((p) => p.map((v) => v.toFixed(2)).join()).join(" ");
@@ -485,7 +456,7 @@ const ChatSwarm = (() => {
     if (held) [...parts.map.querySelectorAll(".u")].find((n) => n.getAttribute("data-unit") === held)?.focus({ preventScroll: true });
 
     const people = desks.length - solo.length;
-    parts.summary = [leads.length && L(`${leads.length} 个组 ${people} 人`, `${leads.length} teams (${people})`), solo.length && L(`直属 ${solo.length} 人`, `${solo.length} direct`),
+    parts.summary = [crews.length && L(`${crews.length} 个组 ${people} 人`, `${crews.length} teams (${people})`), solo.length && L(`直属 ${solo.length} 人`, `${solo.length} direct`),
       rooms.length && L(`${rooms.length} 场会`, `${rooms.length} meetings`)].filter(Boolean).join(" · ") || L("还没派人", "Nobody dispatched yet");
     setText(parts.cap, parts.names.get(parts.on) || parts.summary);
     const counts = { run: 0, ask: 0, done: 0, bad: 0 };
@@ -504,16 +475,13 @@ const ChatSwarm = (() => {
   // Opens what was clicked and brings it into view: orbit's camera goes there, linear scrolls to it.
   function visit(ctx, id, scope, opener) {
     const key = scope.key;
-    // A finished team or desk waits in the folded area; going to it opens that.
-    if (key && !ctx.drawn?.has(key)) state.optimizedOpen = true;
     openScope(scope, opener);
     if (canvas()) {
       if (id === "@boss") Orbit.wide();
       return;
     }
-    const folded_ = () => [...el.desks?.querySelectorAll?.(".optimized .desk") || []].find((n) => n.dataset.key === key);
-    const node = scope.id ? state.roomRecs?.get(scope.id)?.el : key ? state.deskRecs?.get(key)?.el || folded_() : el.boss;
-    (node?.closest?.(".pod, .folded-team") || node)?.scrollIntoView?.({ block: "nearest", behavior: globalThis.ANMotion?.scrollBehavior?.() || "auto" });
+    const node = scope.id ? state.roomRecs?.get(scope.id)?.el : key ? state.deskRecs?.get(key)?.el : el.boss;
+    (node?.closest?.(".pod") || node)?.scrollIntoView?.({ block: "nearest", behavior: globalThis.ANMotion?.scrollBehavior?.() || "auto" });
   }
   return { clock, hours, fan, ring, teams, tone, mood, arrange, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
 })();

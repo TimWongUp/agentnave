@@ -342,10 +342,10 @@ test("the supervisor is by far the largest, and a figure and its desk fill every
   const [ring, inRing, foot, share] = ["RING", "inRing", "DESK_FOOT", "FIG_SHARE"].map((name) => page.run(name));
   assert.deepEqual({ ...ring }, RING);
   assert.ok(ring.boss / ring.lead >= 1.6, `${ring.boss / ring.lead} times as wide as a lead's ring`);
-  for (const [u, least] of [[1.3, 0.51], [1.6, 0.51], [2.2, 0.42]]) {
-    const lead = inRing(ring.lead, u, 18, 0.88, 0.85), boss = inRing(ring.boss, u, 43, 0.84, 0.908);
+  for (const [u, least] of [[1.3, 0.51], [1.6, 0.51], [2.2, 0.39]]) {
+    const lead = inRing(ring.lead, u, 32, 0.88, 0.89), boss = inRing(ring.boss, u, 43, 0.84, 0.908);
     assert.ok(boss.scene / lead.scene >= 1.5, `${u}: and its figure ${(boss.scene / lead.scene).toFixed(2)} times as large`);
-    for (const [R, { scene, say, top, name }, lines] of [[ring.lead, lead, 18], [ring.boss, boss, 43]]) {
+    for (const [R, { scene, say, top, name }, lines] of [[ring.lead, lead, 33], [ring.boss, boss, 43]]) {
       // From the top of the hair, 12% down a figure two thirds as wide as the scene, to the end of the desk's legs.
       const high = scene * (foot - 0.12 * share), what = `${u}, ring of ${R}`;
       if (R === ring.lead) assert.ok(high / (2 * R) >= least, `${what}: ${(high / 2 / R).toFixed(3)} of the height`);
@@ -1026,14 +1026,14 @@ test("envelopes and lines share the world's coordinates, and linear keeps nothin
   assert.equal(o.el.office.classList.contains("stage"), true);
 });
 
-test("rings say state by colour alone: no model and no word for it on either level, and a name never on a face", () => {
+test("rings say state by colour alone, no word for it on either level; the model stands in a lead's ring and never on a member", () => {
   const o = office();
   o.draw(chat(team("ui"), desk("ask", { lead: "ui", status: "running", asking: 1 }, { status: "running" }),
     desk("pro", { lead: "ui", status: "succeeded", asking: 0 }, { bot: "artist" }), desk("bad", { lead: "ui", status: "failed", asking: 0 }, { status: "failed" })), true);
   for (const key of ["ui", "ask", "pro", "bad"]) assert.equal(o.node(key).querySelector(".tone-word").hidden, true, key);
   assert.deepEqual(["ask", "pro", "bad"].map((key) => o.node(key).dataset.tone), ["ask", "done", "bad"]);
   assert.match(o.node("pro").getAttribute("aria-label"), /已完成/, "it is read out all the same");
-  // Without a name of its own a team or a member shows none; the model is not a name.
+  // Without a name of its own a team has its model there, once; a member shows nothing.
   o.draw(chat(team("ui"), [desk("a", { lead: "ui", status: "succeeded", asking: 0 }, { role: null })], [desk("anon", { lead: null, status: "succeeded", asking: 0 }, { role: null }), desk("w", { lead: "anon", status: "succeeded", asking: 0 })]), true);
   assert.deepEqual([o.pod("ui").querySelector(".pod-name").textContent, o.pod("anon").querySelector(".pod-name").textContent, o.node("a").querySelector(".role").textContent], ["职责 ui", "", ""]);
   assert.deepEqual([o.node("ui").dataset.named, o.node("anon").dataset.named], ["", undefined]);
@@ -1043,7 +1043,8 @@ test("rings say state by colour alone: no model and no word for it on either lev
   assert.ok(!rules.some(([selector, body]) => /voice-person\.boss::(after|before)/.test(selector) && /content/.test(body)), "nor onto the supervisor's");
   const rule = (one) => rules.find(([selector]) => selector === one)?.[1];
   assert.ok(!rules.some(([selector]) => /finished-face\S*::(after|before)/.test(selector)), "and nothing shades it");
-  assert.equal(rule(".stage > .floor .desk .nm").trim(), "display: none;");
+  assert.equal(rule(".stage > .floor .worker .nm").trim(), "display: none;");
+  assert.ok(!rules.some(([selector, body]) => /\.nm\b/.test(selector) && /^\.stage/.test(selector) && !/worker/.test(selector) && /display: none|visibility: hidden/.test(body)), "a lead's and a direct report's stays");
   assert.equal(rule(".stage .worker .desk-tags").trim(), "display: none;");
   // A member's own name stands at the bottom of the round: 16 of its 78px, and 3 below it.
   assert.match(rule(".stage .worker .label"), /bottom: -3px;/);
@@ -1053,8 +1054,30 @@ test("rings say state by colour alone: no model and no word for it on either lev
   // In a ring every line has its own place, worked out with the ring (inRing).
   const at = (selector, name) => rules.filter(([one]) => one === selector).some(([, body]) => body.includes(`top: ${name};`));
   for (const [selector, name] of [[".stage .desk:not(.compact) > .say", "var(--say)"], [".stage .boss-zone .st", "var(--say)"], [".stage .pod .pod-ask", "var(--say)"], [".stage :is(.desk:not(.compact), .boss-zone) .scene", "var(--top)"],
-    [".stage .desk:not(.compact) .role:not(:empty)", "var(--name)"], [".stage .pod-toggle", "var(--name)"], [".stage .boss-zone .cli", "var(--name)"]]) assert.ok(at(selector, name), selector);
+    [".stage .desk:not(.compact) .role:not(:empty)", "var(--name)"], [".stage .desk:not(.compact) .nm", "calc(var(--name) + 18 * var(--u))"], [".stage .desk:not(.compact, [data-named]) .nm", "var(--name)"], [".stage .pod-toggle", "var(--name)"], [".stage .boss-zone .cli", "var(--name)"]]) assert.ok(at(selector, name), selector);
   assert.equal(o.el.floor.style.getPropertyValue("--say") !== "" && o.el.boss.style.getPropertyValue("--say") !== "", true);
+});
+
+test("the hive has whom the canvas has, each at the same hour, and nobody the list in the corner holds", () => {
+  const o = office(), hive = (o.el.hive = o.page.add("section", { id: "hive" }));
+  Object.assign(o.context, { channelName: (ctx, id) => id, deskHash: () => 0 });
+  Object.defineProperty(Object.getPrototypeOf(hive), "firstChild", { configurable: true, get() { return this.children[0]; } });
+  const all = [...Array.from({ length: 5 }, (_, i) => later(9 - i, crew(`t${i}`, i))), later(3, [desk("solo")]), later(2, [desk("other")])];
+  const turn = ([x, y]) => (Math.atan2(x, -y) + 2 * Math.PI + 0.01) % (2 * Math.PI);
+  for (const shown of [1, 3, 7, 6, 2]) {
+    const rest = all.slice(shown).flat();
+    o.draw({ ...chat(...all.slice(0, shown)), optimized: { count: rest.length, desks: rest } });
+    o.page.run("ChatSwarm").drawHive(o.state.ctx);
+    const units = hive.querySelectorAll(".u").filter((n) => n.getAttribute("data-unit") !== "@boss");
+    const onCanvas = [...o.el.floor.querySelectorAll(".pod"), ...o.el.direct.querySelectorAll(".desk")].map((n) => ({ id: n.dataset.key || n.querySelectorAll(".desk").find((one) => !one.classList.contains("worker")).dataset.key, people: n.querySelectorAll(".worker").length + 1 }));
+    const people = Object.fromEntries(onCanvas.map((one) => [one.id, one.people]));
+    assert.deepEqual(Object.fromEntries(units.map((n) => [n.getAttribute("data-unit"), n.querySelectorAll(".c").length])), people, `${shown} shown`);
+    assert.equal(Object.values(people).reduce((a, b) => a + b, 0), all.slice(0, shown).flat().length);
+    // Clockwise from twelve both have them in the same order.
+    const spot = (n) => { const points = n.querySelector(".c").getAttribute("points").split(" ").map((p) => p.split(",").map(Number)); return [0, 1].map((axis) => points.reduce((sum, p) => sum + p[axis], 0) / 6); };
+    const byHour = units.map((n) => [turn(spot(n)), n.getAttribute("data-unit")]).sort((a, b) => a[0] - b[0]).map(([, id]) => id);
+    assert.deepEqual(byHour, all.slice(0, shown).map((desks) => desks[0].key));
+  }
 });
 
 test("a head in a round frame is a window onto the whole figure, with the ears it wears as layers", async () => {

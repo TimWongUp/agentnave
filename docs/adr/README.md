@@ -119,7 +119,7 @@
 | 0123 | [决策模型支持多平台与本机 System One 端点](0123-multi-decision-model-providers.md) | 部分修订 | 0149 |
 | 0125 | [建隔离目录和 git worktree add 一样执行仓库的 hooks、filter 与 LFS](0125-isolated-dirs-follow-git-worktree.md) | 已接受 | — |
 | 0126 | [托盘的 Git 与 PR 只显示状态，不再提供提交、推送、开 PR 等操作](0126-tray-git-status-read-only.md) | 已接受 | — |
-| 0127 | [按 CLI 配置单账号并发上限，跨服务进程计数并在选位时按顺位回退](0127-per-account-concurrency-limit.md) | 部分修订 | 0139、0117、0144 |
+| 0127 | [按 CLI 配置单账号并发上限，跨服务进程计数并在选位时按顺位回退](0127-per-account-concurrency-limit.md) | 部分修订 | 0139、0117、0144、0169 |
 | 0128 | [派生会话显示整段对话、boss 按需读取，boss 工位按真实活动显示，派生派出的子代理挂在它下面](0128-derived-session-full-conversation.md) | 部分修订 | 0130、0139 |
 | 0129 | [用量统计扩至 90 天预聚合小时桶、本机全项目归因与常用本机 Agent 自动发现](0129-usage-90d-all-agents-and-projects.md) | 已接受 | — |
 | 0131 | [支持 MCP Tasks 的连接上，`wait` 以懒收取的等待任务运行](0131-wait-as-mcp-task.md) | 已接受 | 0149 |

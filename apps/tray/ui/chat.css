@@ -742,7 +742,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .hive-map .c.boss { fill: var(--ink); stroke: var(--ink); }
 .hive-map .one:is(:hover, :focus-visible, .cur) .c:not(.boss) { stroke: var(--ink); }
 .hive-map .one:focus-visible .boss { stroke: var(--office-ask); }
-.hive-map .past { opacity: .62; } /* not on the canvas */
 .hive-map .off { opacity: .18; }
 .hive-map .ld { fill: var(--t); stroke: var(--bg); stroke-width: .16; pointer-events: none; }
 .hive-map .rise { fill: none; stroke: var(--office-ask); stroke-width: .24; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
@@ -908,7 +907,7 @@ html[lang^="en"] .floor .zone-h .listen-here { width: calc(156 * var(--u)); }
 .stage .td-heads { padding-right: 6px; }
 .stage .td-heads .head { width: calc(20 * var(--u)); height: calc(20 * var(--u)); margin-right: -6px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bg); }
 
-/* level two: a figure at its desk, filling the ring; its status over the hair, the name of the team or the task under the desk */
+/* level two: a figure at its desk, filling the ring; its status over the hair, the name of the team or the task and its model under the desk */
 .stage :is(.pod, #direct) .desk:not(.compact) { position: absolute; display: block; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); padding: 0; border: 0; border-radius: 50%; background: none; text-align: center; }
 .stage .desk:not(.compact) > .frame { z-index: -1; }
 .stage .desk:not(.compact) .line { fill: var(--office-ground); stroke-width: 1; }
@@ -924,8 +923,11 @@ html[lang^="en"] .floor .zone-h .listen-here { width: calc(156 * var(--u)); }
 .stage .desk:not(.compact) .label { display: contents; }
 .stage .desk:not(.compact) .label > * { position: absolute; left: 0; right: 0; width: max-content; min-height: 0; margin: 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stage .desk:not(.compact) .role:not(:empty) { display: block; top: var(--name); max-width: calc(1.36 * var(--R)); font-size: calc(13 * var(--u)); line-height: calc(18 * var(--u)); font-weight: 650; color: var(--ink); }
-.stage > .floor .desk .nm { display: none; } /* the model: in the card on hover and over the conversation */
-.stage .desk:not(.compact, [data-named]) > .scene { margin-top: calc(9 * var(--u)); } /* without a name under it the figure keeps the middle */
+.stage .desk:not(.compact) .nm { top: calc(var(--name) + 18 * var(--u)); max-width: calc(1.12 * var(--R)); font-size: calc(11 * var(--u)); line-height: calc(14 * var(--u)); font-weight: 450; color: var(--muted); }
+/* without a name of its own the model is what stands under the desk, and one line less keeps the middle */
+.stage .desk:not(.compact, [data-named]) .nm { top: var(--name); max-width: calc(1.36 * var(--R)); font-size: calc(13 * var(--u)); line-height: calc(18 * var(--u)); font-weight: 650; color: var(--ink); }
+.stage .desk:not(.compact, [data-named]) :is(.scene, .nm) { margin-top: calc(7 * var(--u)); }
+.stage > .floor .worker .nm { display: none; } /* a member's model: in the card on hover and over the conversation */
 
 /* a team: the lead's ring nearest the supervisor (--lx --ly: its middle) and its members behind it in one or more bands
    around the same middle, a piece each */

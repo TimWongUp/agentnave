@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn settings_default_validate_and_save_atomically() {
     let root = tempfile::tempdir().unwrap();
+    assert_eq!(DEFAULT_MAX_RUNNING, 12);
     assert_eq!(max_running(root.path()), DEFAULT_MAX_RUNNING);
     assert_eq!(state(root.path())["saved"], false);
     for bad in [
@@ -173,13 +174,11 @@ fn partial_saves_preserve_other_settings_and_retired_switches_are_ignored() {
 }
 
 #[test]
-fn account_concurrency_defaults_to_five_and_null_means_no_limit() {
+fn account_concurrency_defaults_to_six_for_every_cli_and_null_means_no_limit() {
     let root = tempfile::tempdir().unwrap();
-    assert_eq!(account_concurrency(root.path(), "claude"), Some(5));
-    assert_eq!(account_concurrency(root.path(), "codex"), Some(5));
-    assert_eq!(account_concurrency(root.path(), "antigravity"), Some(5));
-    assert_eq!(account_concurrency(root.path(), "pi"), None);
-    assert_eq!(account_concurrency(root.path(), "grok"), None);
+    for provider in ["claude", "codex", "antigravity", "pi", "grok"] {
+        assert_eq!(account_concurrency(root.path(), provider), Some(6));
+    }
     assert_eq!(
         state(root.path())["settings"]["account_concurrency"],
         json!({})
@@ -196,9 +195,9 @@ fn account_concurrency_defaults_to_five_and_null_means_no_limit() {
     .unwrap();
     assert_eq!(account_concurrency(root.path(), "claude"), Some(1));
     assert_eq!(account_concurrency(root.path(), "codex"), Some(10));
-    assert_eq!(account_concurrency(root.path(), "antigravity"), Some(5));
+    assert_eq!(account_concurrency(root.path(), "antigravity"), Some(6));
     assert_eq!(account_concurrency(root.path(), "grok"), None);
-    assert_eq!(account_concurrency(root.path(), "pi"), None);
+    assert_eq!(account_concurrency(root.path(), "pi"), Some(6));
     assert_eq!(
         state(root.path())["settings"]["account_concurrency"],
         limits
@@ -239,7 +238,7 @@ fn account_concurrency_is_strict_and_a_broken_saved_map_does_not_block_saving() 
         )
         .unwrap();
         assert!(state(root.path())["error"].is_string(), "{bad}");
-        assert_eq!(account_concurrency(root.path(), "claude"), Some(5));
+        assert_eq!(account_concurrency(root.path(), "claude"), Some(6));
         save(root.path(), &json!({"version": 1, "future": true})).unwrap();
         let healed = state(root.path());
         assert_eq!(healed["error"], Value::Null, "{bad}");

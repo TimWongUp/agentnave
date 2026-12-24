@@ -873,7 +873,8 @@
   let limitDoc = null;
   let limitError = null;
   let limitRevision = 0; // Ignore reads started before an immediate save.
-  const limitSaved = () => limitDoc?.max_running ?? 8;
+  const DEFAULT_MAX_RUNNING = 12; // as the service and the tray have it
+  const limitSaved = () => limitDoc?.max_running ?? DEFAULT_MAX_RUNNING;
   const limitChanged = () => Boolean($("max-running").options.length) && Number($("max-running").value) !== limitSaved();
 
   const syncOfficeLimit = () => {
@@ -891,8 +892,8 @@
   async function loadLimit() {
     const revision = limitRevision;
     if (!$("max-running").options.length) {
-      for (let n = 1; n <= 32; n += 1) $("max-running").append(el("option", { value: String(n) }, n === 8 ? L("8（默认）", "8 (default)") : String(n)));
-      $("max-running").value = "8";
+      for (let n = 1; n <= 32; n += 1) $("max-running").append(el("option", { value: String(n) }, n === DEFAULT_MAX_RUNNING ? L(`${n}（默认）`, `${n} (default)`) : String(n)));
+      $("max-running").value = String(DEFAULT_MAX_RUNNING);
     }
     try {
       const response = await fetch("/app/settings", { cache: "no-store" });

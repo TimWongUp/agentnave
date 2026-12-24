@@ -12,16 +12,16 @@ use std::sync::Mutex;
 use serde_json::{Map, Value, json};
 
 const FILE: &str = "settings.json";
-pub const DEFAULT_MAX_RUNNING: u64 = 8;
+pub const DEFAULT_MAX_RUNNING: u64 = 12;
 const DEFAULT_OFFICE_DESK_LIMIT: u64 = 8;
 const OFFICE_DESK_LIMIT: std::ops::RangeInclusive<u64> = 1..=20;
 const MAX_RUNNING: std::ops::RangeInclusive<u64> = 1..=32;
 const ACCOUNT_CONCURRENCY: std::ops::RangeInclusive<u64> = 1..=10;
 static WRITE: Mutex<()> = Mutex::new(());
 /// Runs at once per account for a CLI that `account_concurrency` does not name (ADR-0127).
-// Like the helper below, no tray view needs the effective limit yet; the tests pin it.
+// Like the reader below, no tray view needs the effective limit yet; the tests pin it.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const DEFAULT_ACCOUNT_CONCURRENCY: u64 = 5;
+pub const DEFAULT_ACCOUNT_CONCURRENCY: u64 = 6;
 
 fn default_memory() -> Value {
     json!({"root": null, "apps": {}})
@@ -350,13 +350,6 @@ pub fn max_running(root: &Path) -> u64 {
         .unwrap_or(DEFAULT_MAX_RUNNING)
 }
 
-/// Default per-account limit when `account_concurrency` omits a CLI: 5 for Codex, Antigravity
-/// and Claude, unlimited for the rest (ADR-0127).
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn default_account_concurrency(provider: &str) -> Option<u64> {
-    matches!(provider, "codex" | "antigravity" | "claude").then_some(DEFAULT_ACCOUNT_CONCURRENCY)
-}
-
 /// A CLI's effective per-account limit, `None` for no limit; the default when the file is missing
 /// or broken.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -367,7 +360,7 @@ pub fn account_concurrency(root: &Path, provider: &str) -> Option<u64> {
         .and_then(|document| document["account_concurrency"].get(provider))
     {
         Some(limit) => limit.as_u64(),
-        None => default_account_concurrency(provider),
+        None => Some(DEFAULT_ACCOUNT_CONCURRENCY),
     }
 }
 

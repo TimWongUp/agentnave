@@ -93,20 +93,17 @@ def slot_files(provider: str, bucket: str = "default") -> list[Path]:
     return [path for path in directory.glob("*.lock") if path.name != "gate.lock"]
 
 
-def test_limit_defaults_to_five_and_null_means_unlimited() -> None:
-    expected_defaults = {
-        provider: (5 if provider in ("codex", "antigravity", "claude") else None)
-        for provider in get_args(ProviderName.__value__)
-    }
-    assert read_account_concurrencies() == expected_defaults
+def test_every_cli_defaults_to_six_and_null_means_unlimited() -> None:
+    providers = get_args(ProviderName.__value__)
+    assert read_account_concurrencies() == dict.fromkeys(providers, 6)
     write_settings(account_concurrency={"claude": None, "codex": 1, "grok": 10, "future": 2})
     limits = read_account_concurrencies()
     assert limits["claude"] is None and read_account_concurrency("claude") is None
     assert (limits["codex"], limits["grok"], limits["antigravity"], limits["pi"]) == (
         1,
         10,
-        5,
-        None,
+        6,
+        6,
     )
     assert "future" not in limits
 

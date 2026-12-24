@@ -660,8 +660,8 @@ Use `"version": 1` and an `"accounts"` array. Each entry needs a unique `id`, a
   meeting member, or a seat. A resumed task keeps its original account.
 
 Without the App (Linux, or a host that skips it), the service runs on defaults: each CLI uses its
-own model and effort, the permission tier is `full`, at most 8 CLI runs are active at once (and at
-most 5 per account of each CLI), no
+own model and effort, the permission tier is `full`, at most 12 CLI runs are active at once (and at
+most 6 per account of each CLI), no
 review or orchestration seats exist (the review Skill picks members itself), and saved history is
 kept forever. App-only features (voice, notifications, appearance, updates) are not available.
 
@@ -670,13 +670,13 @@ root (`~/.agentnave/`, or `AGENTNAVE_DATA_DIR`). Do not hand-edit it when the Ap
 change the setting in the App instead.
 
 ```json
-{"version": 1, "max_running": 8, "history_retention_days": 90}
+{"version": 1, "max_running": 12, "history_retention_days": 90}
 ```
 
 `version` must be `1`. `max_running` is an integer from 1 to 32. `history_retention_days` is 30, 90
 or 180; omit it to keep history forever. `account_concurrency` is optional and maps a CLI to the
 number of runs one of its accounts may have at once across all AgentNave servers: 1 to 10, or
-`null` for no limit, as in `{"claude": 2, "codex": null}`; omitted CLIs default to 5 for `codex`, `antigravity` and `claude`, and no limit for the rest. Running services read the file without a restart: the
+`null` for no limit, as in `{"claude": 2, "codex": null}`; an omitted CLI defaults to 6. Running services read the file without a restart: the
 run limits on the next call, cleanup at its next daily pass or when a service starts. A
 cleanup deletes whole workspaces whose last activity is older than the limit and cannot be undone.
 Invalid `version`, `max_running` or `account_concurrency` makes calls fail with the file's path and disables history

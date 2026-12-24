@@ -677,10 +677,17 @@ test("Round 2 #3 & #4: Advanced host entries collapse technical details by defau
   assert.match(textOf(claudeItem), /Skill 无法安装/);
   assert.match(textOf(claudeItem), /符号链接/);
 
+  // The per-account limit is in plain sight before Advanced is opened, and in no second place after.
+  const limits = () => walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "claude/concurrency");
+  const inAdvanced = () => walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-adv-body")).flatMap((body) => walk(body, (n) => n.dataset?.focusKey === "claude/concurrency"));
+  assert.equal(walk(claudeItem, (n) => n.dataset?.focusKey === "claude/adv")[0].getAttribute("aria-expanded"), "false");
+  assert.equal(limits().length, 1);
+
   // Open Advanced -> 3 compact host rows, each with collapsed "接入详情" (aria-expanded="false"), technical metadata hidden until expanded.
   walk(claudeItem, (n) => n.dataset?.focusKey === "claude/adv")[0].listeners.click[0]();
   const detailToggles = walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-adv-detail-toggle"));
   assert.equal(detailToggles.length, 3);
+  assert.deepEqual([limits().length, inAdvanced().length], [1, 0]);
   assert.ok(detailToggles.every((btn) => btn.getAttribute("aria-expanded") === "false"));
   assert.equal(walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-adv-host-details")).length, 0);
 

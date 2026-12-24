@@ -943,7 +943,7 @@ function renderOffice(c, ctx, n, newGroup) {
 
   ctx.teams = typeof ChatSwarm !== "undefined" ? ChatSwarm.teams(ctx) : null;
   const onFloor = d => ctx.drawn.has(ctx.teams?.get(d.key)?.lead.key || d.key);
-  const floor = [...ctx.desks.values()].filter(onFloor);
+  const floor = (ctx.floor = [...ctx.desks.values()].filter(onFloor)); // the hive shows the same people
   for (const key of state.deskRecs.keys())
     if (!ctx.desks.has(key) || !onFloor(ctx.desks.get(key))) state.deskRecs.delete(key);
   let deskNodes = floor.map((d) => {
@@ -1422,7 +1422,7 @@ const Orbit = (() => {
     const at = (size) => {
       if (size !== text) {
         text = size;
-        write(world, { u: size, R: RING.lead, face: RING.face, ...inRing(RING.lead, size, 18, 0.88, 0.85) });
+        write(world, { u: size, R: RING.lead, face: RING.face, ...inRing(RING.lead, size, 32, 0.88, 0.89) });
         write(el.boss, { R: RING.boss, ...inRing(RING.boss, size, 43, 0.84, 0.908) });
       }
       return survey(blocks);
@@ -1664,7 +1664,7 @@ const Orbit = (() => {
       showOptimized(false);
     } else if (view) wide();
   });
-  // Before the click does what it does: the hive may open the list again to show someone in it.
+  // Before the click does what it does, which may draw the page anew.
   document.addEventListener("click", (e) => { if (on() && state.optimizedOpen && !e.target.closest?.(".corner")) showOptimized(false, false); }, true);
   const buttons = { out: () => zoom(1 / 1.25), fit: wide, in: () => zoom(1.25) };
   for (const button of $("cam")?.querySelectorAll("button") || []) button.addEventListener("click", buttons[button.dataset.cam]);

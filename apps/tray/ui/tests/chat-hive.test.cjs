@@ -22,10 +22,11 @@ function hive({ orbit = false } = {}) {
   if (orbit) context.Orbit = { on: () => true, wide: () => calls.push(["wide"]) };
   page.load("chat-swarm.js");
   const swarm = page.run("ChatSwarm");
-  const draw = (desks, { rooms = [], group = "ws", asks = [], leads } = {}) => {
+  const draw = (desks, { rooms = [], group = "ws", asks = [] } = {}) => {
     const ctx = { c: { group, messages: asks.map((desk) => ({ desk, approval: { status: "pending" } })) }, desks: new Map(desks.map((d) => [d.key, d])),
-      rooms: new Map(rooms.map((r) => [r.id, r])), fullRooms: new Set(rooms.filter((r) => r.live).map((r) => r.id)), aliases: new Map(), drawn: new Set(desks.filter((d) => !d.past).map((d) => d.key)),
-      channels: { leadKeys: new Set(leads || desks.filter((d) => d.swarm && !d.swarm.lead).map((d) => d.key)) } };
+      rooms: new Map(rooms.map((r) => [r.id, r])), fullRooms: new Set(rooms.filter((r) => r.live).map((r) => r.id)), aliases: new Map() };
+    // As renderOffice leaves it: the teams, and whom the canvas has drawn.
+    Object.assign(ctx, { teams: swarm.teams(ctx), floor: desks.filter((d) => !d.past) });
     for (const d of desks) if (!d.past) state.deskRecs.set(d.key, { el: Object.assign(state.deskRecs.get(d.key)?.el || add("button"), { id_: d.key }) });
     swarm.drawHive(ctx);
     return ctx;
@@ -50,7 +51,7 @@ test("no two cells overlap: the supervisor in the middle, direct reports a cell 
     const o = hive();
     const leads = names("lead", teams);
     const desks = [...leads.flatMap((key, i) => team(key, ...names(`${key}-w`, (i * 5) % 9))), ...names("solo", direct).map((key) => desk(key))];
-    o.draw(desks, { rooms: [{ id: "r", title: "评审", seats: [{ desk: "x" }, { desk: "y" }] }] });
+    o.draw(desks, { rooms: [{ id: "r", title: "评审", live: true, seats: [{ desk: "x" }, { desk: "y" }] }] });
     assert.deepEqual(o.cells("@boss")[0].map(Math.round), [0, 0]);
     for (const key of names("solo", direct)) assert.ok(o.unit(key) && !o.unit(key).querySelector(".hull"), "a direct report has a cell of their own on the clock");
     const flowers = o.el.hive.querySelectorAll(".u").filter((n) => n.querySelector(".hull"));
@@ -110,16 +111,18 @@ test("whoever is on the canvas has the same hour here: the latest at twelve, the
   assert.ok(o.cells("alpha")[0][0] > 1 && o.cells("beta")[0][0] < -1);
 });
 
-test("whoever has left the canvas is drawn fainter around the clock and never takes an hour", () => {
+test("whoever the canvas does not show is not here either: no cell, no hour, no number", () => {
   const o = hive(), live = [...given(9, team("lead", "w1", "w2")), ...given(8, desk("solo"))];
   o.draw(live);
-  const was = ["lead", "solo"].map((id) => o.cells(id)[0]);
+  const was = o.cells(), numbers = () => ["run", "ask", "done", "bad"].map((k) => o.button(k).textContent), said = [o.cap(), numbers()];
   const past = [...given(30, team("old", "o1")), ...given(31, desk("gone")), ...given(32, desk("left"))].map((d) => ({ ...d, past: true }));
   o.draw([...live, ...past], { rooms: [{ id: "r", title: "旧会", seats: [{ desk: "x" }] }] });
-  assert.deepEqual(["lead", "solo"].map((id) => o.cells(id)[0]), was);
-  assert.deepEqual(o.el.hive.querySelectorAll(".past").map((n) => n.getAttribute("data-unit")).sort(), ["@direct", "old", "room:r"]);
-  assert.equal(o.cells("@direct").length, 2, "direct reports who have finished are one heap");
-  assert.match(readFileSync(`${__dirname}/../chat.css`, "utf8"), /\.hive-map \.past \{ opacity: \.62; \}/);
+  assert.deepEqual(o.el.hive.querySelectorAll(".u").map((n) => n.getAttribute("data-unit")), ["lead", "solo", "@boss"]);
+  assert.deepEqual([o.cells(), [o.cap(), numbers()]], [was, said]);
+  assert.equal(o.cap(), "1 个组 3 人 · 直属 1 人");
+  // The room for them grows or shrinks, or one of them gets to work: the hive goes along with the canvas.
+  o.draw([...live, ...past.map((d) => ({ ...d, past: d.key !== "gone" }))]);
+  assert.deepEqual(o.el.hive.querySelectorAll(".u").map((n) => n.getAttribute("data-unit")), ["gone", "lead", "solo", "@boss"], "the latest given work is at twelve");
 });
 
 test("a question is drawn from whoever asks, through their lead, to the supervisor", () => {
@@ -139,7 +142,7 @@ test("a question is drawn from whoever asks, through their lead, to the supervis
 test("hovering or focusing a part names it in the caption, and leaving brings the workspace back", () => {
   const o = hive();
   const desks = [...team("lead", { key: "w1", status: "running" }, "w2", "w3"), ...team("fin", "f1"), ...team("stop", { key: "s1", end: "failed" }).map((d, i) => (i ? d : { ...d, status: "failed" })), desk("solo", "running")];
-  o.draw(desks, { rooms: [{ id: "r", title: "配色评审", seats: [] }] });
+  o.draw(desks, { rooms: [{ id: "r", title: "配色评审", live: true, seats: [] }] });
   const summary = "3 个组 8 人 · 直属 1 人 · 1 场会";
   assert.equal(o.cap(), summary);
   for (const [id, text] of [["lead", "职责 lead · 2/3 交回"], ["fin", "职责 fin · 已交付"], ["stop", "职责 stop · 未成功"], ["@boss", "主管 · 等 2 个回复"], ["room:r", "会议 · 配色评审"], ["solo", "职责 solo · 进行中"]]) {
@@ -154,25 +157,23 @@ test("hovering or focusing a part names it in the caption, and leaving brings th
     assert.equal(o.cap(), summary);
   }
   o.unit("lead").emit("pointerover");
-  o.draw(desks.map((d) => (d.key === "w1" ? { ...d, status: "idle" } : d)), { rooms: [{ id: "r", title: "配色评审", seats: [] }] });
+  o.draw(desks.map((d) => (d.key === "w1" ? { ...d, status: "idle" } : d)), { rooms: [{ id: "r", title: "配色评审", live: true, seats: [] }] });
   assert.equal(o.cap(), "职责 lead · 已交付", "a poll under the pointer keeps naming it, with its new state");
 });
 
 test("a click opens what it stands for: orbit's camera follows, linear scrolls there, the supervisor is the overview", () => {
-  const rooms = [{ id: "r", title: "评审", seats: [] }];
-  const desks = [...team("lead", "w"), ...team("past", "p").map((d) => ({ ...d, past: true })), desk("solo")];
+  const rooms = [{ id: "r", title: "评审", live: true, seats: [] }];
+  const desks = [...team("lead", "w"), desk("solo")];
   const o = hive({ orbit: true });
   const press = (id) => { o.calls.length = 0; o.unit(id).onclick(); return o.calls; };
   o.draw(desks, { rooms });
   assert.deepEqual(press("lead"), [["open", { kind: "channel", lead: "lead", key: "lead" }]]);
-  assert.equal(o.state.optimizedOpen, undefined);
   assert.deepEqual(press("solo"), [["open", { kind: "channel", lead: null, key: "solo" }]]);
   assert.deepEqual(press("room:r"), [["open", { kind: "room", id: "r" }]]);
   assert.deepEqual(press("@boss"), [["open", { kind: "channel", lead: null }], ["wide"]]);
-  press("past");
-  assert.equal(o.state.optimizedOpen, true, "a finished team is unfolded first");
+  press("solo");
   o.draw(desks, { rooms });
-  assert.deepEqual(o.el.hive.querySelectorAll(".cur").map((n) => n.getAttribute("data-unit")), ["past"], "and what is open is marked");
+  assert.deepEqual(o.el.hive.querySelectorAll(".cur").map((n) => n.getAttribute("data-unit")), ["solo"], "what is open is marked");
   o.calls.length = 0;
   const event = o.unit("lead").emit("keydown", { key: "Enter" });
   assert.deepEqual([event.defaultPrevented, o.calls[0][1].lead], [true, "lead"], "the keyboard opens it too");
@@ -189,8 +190,8 @@ test("a click opens what it stands for: orbit's camera follows, linear scrolls t
 test("picking a state dims everyone else in place, on the map and on the floor, and a second press lets go", () => {
   const o = hive();
   const desks = [...team("lead", { key: "w1", status: "running" }, { key: "w2", status: "failed", end: "failed" }, { key: "w3", end: "cancelled" }), desk("solo", "running")];
-  // The seats of a meeting that is over are nobody's state.
-  const seat = desk("seat", "idle", null, { room: "r" }), rooms = [{ id: "r", title: "评审", seats: [{ desk: "seat" }] }];
+  // A seat in a meeting that has nothing to do is nobody's state.
+  const seat = desk("seat", "idle", null, { room: "r" }), rooms = [{ id: "r", title: "评审", live: true, seats: [{ desk: "seat" }] }];
   o.draw([...desks, seat], { asks: ["solo"], rooms });
   o.button("done").onclick();
   assert.deepEqual(o.unit("room:r").querySelectorAll(".c").map((n) => [n.getAttribute("data-s"), n.classList.contains("off")]), [["none", true], ["idle", true]]);

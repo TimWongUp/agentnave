@@ -1,12 +1,12 @@
 # ADR-0025：工位即原生线程，并发上限决定显示上限
 
 - 状态：部分取代
-- 显示上限与折叠规则由 [ADR-0169](0169-office-desk-limit.md) 修订。
+- 显示上限与折叠规则、同时运行上限的默认值（8 改为 12）由 [ADR-0169](0169-office-desk-limit.md) 修订。
 - 派生会话计数由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉。
 - 称呼生成、重名消歧与历史署名由 [ADR-0062](0062-service-owned-member-names.md) 修订。
 - 日期：2026-10-24
 - 同时运行上限在终端模式下的口径由 [ADR-0109](0109-in-app-derived-sessions.md) 修订：派生终端只在 boss 派发的那一轮计入，空闲的派生终端与用户自己发起的回合不占名额。
-- 跨服务进程、按账号维度的单账号并发上限由 [ADR-0127](0127-per-account-concurrency-limit.md) 补充：保留本 ADR 的单服务进程全局上限（默认 8）与办公室工位显示上限不变，另增按 CLI 配置、按账号跨进程计数的槽位上限。
+- 跨服务进程、按账号维度的单账号并发上限由 [ADR-0127](0127-per-account-concurrency-limit.md) 补充：保留本 ADR 的单服务进程全局上限与办公室工位显示上限不变，另增按 CLI 配置、按账号跨进程计数的槽位上限。
 - 取代 [ADR-0023](0023-explicit-desk-continuation.md) 的 `continue_desk`，修订 [ADR-0018](0018-office-workspace-desks-and-meeting-rooms.md) 的工位身份；会议室、转发与 Manager 拥有编排决策的约定不变。
 - `role` 与访问等级只作显示标签的条款由 [ADR-0038](0038-role-applies-app-seat.md) 修订：私聊工位可套用参数并推断访问等级。
 

@@ -937,6 +937,7 @@ test("a failed settings read cannot make a limit save reset other settings", asy
   });
   await app.run("loadLimit()");
   assert.equal(app.run("renderConcurrency('claude').children[1].children[0].attrs.disabled"), true);
+  assert.equal(app.run("$('max-running').value"), "12", "the default, as the service and the tray have it");
   app.run("$('max-running').value = '3'");
   await app.run("saveLimit()");
   assert.deepEqual(sent, { version: 1, max_running: 3 });
@@ -975,15 +976,12 @@ test("per-account concurrency shows the default, no limit and a saved number", a
   await app.run("loadLimit()");
   assert.equal(app.run("renderConcurrency('pi').children[0].children[0]"), "单账号并发上限");
   assert.equal(concurrency(app, "pi").attrs.disabled, false);
-  assert.equal(picked(app, "antigravity"), "5");
-  assert.equal(picked(app, "pi"), "");
+  for (const provider of ["antigravity", "pi", "grok"]) assert.equal(picked(app, provider), "6", `${provider}: every CLI has the same default`);
   assert.equal(picked(app, "codex"), "");
   assert.equal(picked(app, "claude"), "2");
   const agyOptions = concurrency(app, "antigravity").children.flat();
   assert.equal(agyOptions.map((option) => option.attrs.value).join(), ["", ...Array.from({ length: 10 }, (_, i) => String(i + 1))].join());
-  assert.equal([0, 1, 5].map((i) => agyOptions[i].children[0]).join(), "不限,1,5（默认）");
-  const piOptions = concurrency(app, "pi").children.flat();
-  assert.equal([0, 1, 5].map((i) => piOptions[i].children[0]).join(), "不限（默认）,1,5");
+  assert.equal(agyOptions.map((option) => option.children[0]).join(), "不限,1,2,3,4,5,6（默认）,7,8,9,10");
 });
 
 test("per-account concurrency saves the whole map at once and rolls a failed write back", async () => {

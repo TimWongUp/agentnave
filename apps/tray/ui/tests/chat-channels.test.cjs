@@ -50,6 +50,14 @@ function office() {
   load([]);
   return { ...page, el, state, swarm, ctx, opened, load, orbit, linear, saved: () => saved };
 }
+// What the canvas has drawn, as renderOffice leaves it for the hive: everyone but who is named.
+function drawn({ ctx, swarm }, ...folded) {
+  for (const key of ["a", "b"]) ctx.desks.get(key).swarm = { lead: null };
+  ctx.fullRooms ||= new Set();
+  ctx.teams = swarm.teams(ctx);
+  ctx.floor = [...ctx.desks.values()].filter((d) => !folded.includes(d.key));
+  return ctx;
+}
 test("linear conversation header refreshes when the supervisor model or first seat arrives", () => {
   const { ctx, context, state, run } = office();
   const src = readFileSync(__dirname + "/../chat.js", "utf8");
@@ -190,9 +198,9 @@ test("whoever is clicked, the list is them with the layer above and the layer be
 
 test("the hive and the list of the finished open the same views", () => {
   const o = day(), { context, ctx, el } = o, views = new Map(VIEWS.map(([key, list]) => [key, list]));
-  o.swarm.drawHive(ctx);
+  o.swarm.drawHive(drawn(o, "bot"));
   const units = el.hive.querySelectorAll(".u").filter(n => views.has(n.getAttribute("data-unit")));
-  assert.deepEqual(units.map(n => n.getAttribute("data-unit")).sort(), ["@boss", "a", "b", "solo"], "bot has finished and is in the heap");
+  assert.deepEqual(units.map(n => n.getAttribute("data-unit")).sort(), ["@boss", "a", "b", "solo"], "bot has finished and is in the corner, not here");
   for (const unit of units) {
     unit.onclick();
     assert.deepEqual(o.shown(), views.get(unit.getAttribute("data-unit")), unit.getAttribute("data-unit"));
@@ -399,10 +407,10 @@ test("the tabs name the supervisor's chat, the teams and the meetings, and nothi
 });
 
 test("group navigation and hive select the requested scope, split view only shows the selected desk's output", () => {
-  const { ctx, context, el, state, load, swarm, opened } = office();
+  const o = office(), { ctx, context, el, state, load, swarm, opened } = o;
   const tail = { ...prompt("x"), kind: "typing", tools: ["Read theme.css"], text: "working" };
   load([tail, { ...tail, id: "other", desk: "y", text: "not this desk" }]);
-  swarm.drawHive(ctx);
+  swarm.drawHive(drawn(o));
   el.hive.querySelector('[title="b"]').onclick();
   assert.equal(opened.pop().lead, "b");
   context.renderChannels(ctx);

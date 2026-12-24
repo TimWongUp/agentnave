@@ -860,7 +860,7 @@ All checks passed!
 
   // Preview pages share the same saved controls, just as the tray's two windows do.
   const mockLimits = () => ({
-    max_running: Number(localStorage.getItem("mock.max_running") || 8),
+    max_running: Number(localStorage.getItem("mock.max_running") || 12),
     office_desk_limit: Number(localStorage.getItem("mock.office_desk_limit") || q.get("limit") || 8),
   });
   function limited(all, countOnly = false) {
