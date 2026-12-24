@@ -165,6 +165,7 @@ const ChatSwarm = (() => {
     rec.el.style.setProperty("--team", `var(--m${deskHash(lead.key) % 8})`);
     // Even rows: five side by side, then two or more rows of about the same length.
     rec.el.style.setProperty("--per", String(Math.ceil(workers.length / Math.ceil(workers.length / 5 || 1)) || 1));
+    rec.el.style.setProperty("--n", String(workers.length || 1));
     setText(rec.name, name);
     setAttr(rec.talk, "aria-label", L(`打开${name}小组群聊`, `Open ${name} team chat`));
     const who = L(`组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
@@ -224,8 +225,10 @@ const ChatSwarm = (() => {
         updateDesk(row, w, ctx, true);
         return row.el;
       });
-      rows.push(h("section.folded-team", {}, h("div.folded-head", {}, head.el, h("span.pod-tally", {}, tally), talk),
-        h("div.pod-grid", {}, children)));
+      const section = h("section.folded-team", {}, h("div.folded-head", {}, head.el, h("span.pod-tally", {}, tally), talk),
+        h("div.pod-grid", {}, children));
+      section.style.setProperty("--n", String(children.length || 1));
+      rows.push(section);
     }
     if (direct.length) rows.push(h("section.folded-direct", {}, h("h3", {}, L("直属员工", "Direct reports")), direct));
     return rows;

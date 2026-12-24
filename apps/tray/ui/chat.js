@@ -45,8 +45,8 @@ function openScope(scope, opener, options = {}) {
   const floorW = el.floor?.clientWidth ?? 0;
   const anchor = opener && el.office?.contains?.(opener) ? opener : null;
   const anchorTop = anchor?.getBoundingClientRect?.().top ?? null;
-  state.drawer = scope.kind === "desk" && state.ctx?.channels && !options.individual
-    ? ChatSwarm.deskScope(scope.key, state.ctx) : scope;
+  const before = state.scopeKey;
+  state.drawer = scope.kind === "desk" && state.ctx?.channels ? ChatSwarm.deskScope(scope.key, state.ctx) : scope;
   state.convOpen = true;
   ChatTerminal.readMessages(Boolean(options.terminal));
   // picking a desk or room is asking to read it; a click inside the peeking column keeps it folded
@@ -60,7 +60,7 @@ function openScope(scope, opener, options = {}) {
     }
   }
   if (typeof Orbit !== "undefined") Orbit?.follow(state.drawer);
-  if (state.drawer.kind === "channel" && state.drawer.key) locateMember(state.drawer.key);
+  if (state.drawer.kind === "channel" && state.drawer.key) locateMember(state.drawer.key, state.scopeKey !== before);
   if (overlay.matches) el.tl.focus({ preventScroll: true });
 }
 function closeConv() {
@@ -470,7 +470,7 @@ function renderConv(c, ctx, forceMeasure = false) {
   if (!["channel", "desk"].includes(state.drawer.kind)) globalThis.ChatTimeline?.clear();
   if (state.drawer.kind === "all") return renderDirectory(c, ctx);
   if (state.drawer.kind === "isolated") return renderIsolatedDrawer(c, ctx);
-  const scopeKey = c.group + JSON.stringify(state.drawer);
+  const scopeKey = scopeKeyOf(c.group, state.drawer);
   const reset = state.scopeKey !== scopeKey;
   if (reset) {
     globalThis.ChatTimeline?.clear();
@@ -494,7 +494,7 @@ function renderConv(c, ctx, forceMeasure = false) {
 function renderConversationMessages(shown, ctx, reset, remeasure = false) {
   const L = AN.L || ((zh) => zh);
   // Geometry is the truth: a reader who is at the bottom follows new content, anyone else is left alone.
-  const follow = reset || nearBottom();
+  const follow = reset || (nearBottom() && !state.nodes.has(state.flashId));
   const order = [];
   const ordered = new Set();
   let day = null,
@@ -584,15 +584,13 @@ el.tl.addEventListener(
 el.jump.addEventListener("click", () => {
   el.tl.scrollTo({ top: el.tl.scrollHeight, behavior: globalThis.ANMotion?.scrollBehavior?.() || "smooth" });
 });
+el.tl.addEventListener("wheel", () => { state.flashId = null; }, { passive: true }); // the reader takes over
 window.addEventListener("resize", () => measureAll());
 if (document.fonts?.ready) document.fonts.ready.then(measureAll);
 
 // The poll rewrites class names, so the highlight is kept in state until its animation is over.
-function flash(target) {
-  target.scrollIntoView({
-    block: "center",
-    behavior: reduceMotion.matches ? "auto" : "smooth",
-  });
+function flash(target, jump = false) {
+  target.scrollIntoView({ block: "center", behavior: jump || reduceMotion.matches ? "auto" : "smooth" });
   state.flashId = target.dataset.id;
   target.classList.remove("flash");
   void target.offsetWidth;
@@ -782,7 +780,7 @@ function followAlias(c, ctx) {
   }
   if (key === d.key && lead === d.lead) return;
   const moved = d.kind === "channel" ? { ...d, lead, key } : { ...d, key };
-  if (state.scopeKey === c.group + JSON.stringify(d)) state.scopeKey = c.group + JSON.stringify(moved);
+  if (state.scopeKey === scopeKeyOf(c.group, d)) state.scopeKey = scopeKeyOf(c.group, moved);
   state.drawer = moved;
 }
 function renderAll(c, newGroup = false) {

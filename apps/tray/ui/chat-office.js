@@ -535,12 +535,9 @@ function createDesk(d) {
     h("span.desk-tags", {}, rec.lead, rec.specialist, rec.reviewer, rec.tone, rec.effort, rec.access),
     rec.say, rec.avatar, rec.label);
   rec.d = d;
-  rec.el.addEventListener("click", () => {
-    const current = rec.d || d;
-    // The first click locates the member in its group. A second click opens just this desk.
-    const individual = state.drawer?.kind === "channel" && state.drawer.key === current.key && drawerVisible();
-    openScope({ kind: "desk", key: current.key }, rec.el, { individual });
-  });
+  // Always its group chat, however often it is clicked: a lead's and a member's is the team's, a direct
+  // report's the supervisor's.
+  rec.el.addEventListener("click", () => openScope({ kind: "desk", key: (rec.d || d).key }, rec.el));
   return rec;
 }
 // Mount artwork only for a full desk. The button remains focused across role changes.
@@ -1131,9 +1128,10 @@ function ingest(c, ctx, newGroup) {
 // ---------------------------------------------------------------- orbit: the floor plan
 // Orbit is an open floor: #office is the stage and #floor the world under its camera. World coordinates
 // start at the top centre of the supervisor, so a team that joins or leaves never moves what is in view.
-const GAP = { x: 32, y: 28, row: 60, side: 34, lane: 9, rest: 52 };
+const GAP = { x: 28, y: 24, row: 56, side: 34, lane: 9, rest: 36 };
 const SIDES = ["L", "R", "T", "D"];
 const total = (list, key, gap) => list.reduce((sum, item) => sum + item[key] + gap, -gap);
+const FIT = 1.35; // the overview never shows the floor larger than this
 const spanX = (list, width = total(list, "w", GAP.x)) => {
   let x = -width / 2;
   return list.map((item) => { const at = x; x += item.w + GAP.x; return at; });
@@ -1235,7 +1233,7 @@ function* spreads(cells) {
 function choosePlan(blocks, room, kept, settled) {
   const { cells, solos, rest } = blocks;
   const score = (plan, { uneven = 0, below = 0 } = {}) =>
-    Math.min(room.w / Math.max(plan.bounds.w, rest?.w || 0), room.h / (plan.bounds.h + (rest ? rest.h + GAP.rest : 0)), 1.25) - 0.03 * uneven - 0.02 * below;
+    Math.min(room.w / Math.max(plan.bounds.w, rest?.w || 0), room.h / (plan.bounds.h + (rest ? rest.h + GAP.rest : 0)), FIT) - 0.03 * uneven - 0.02 * below;
   const wings = solos.length ? [true, false] : [true];
   const draw = (sides, wing) => ({ ...planFloor(blocks, sides, wing), sides, wing: wing || !solos.length });
   const open = (wing) => (!wing && solos.length ? SIDES.filter((side) => side !== "D") : SIDES); // rows of desks already stand below
@@ -1283,14 +1281,20 @@ function wireD(points) {
 const Orbit = (() => {
   const stage = el.office, world = el.floor;
   if (!el.wires || !stage?.addEventListener) return null;
-  const ZOOM = { min: 0.45, max: 2.4, fit: 1.25, focus: 1.7 };
+  const ZOOM = { min: 0.45, max: 2.4, focus: 1.7 };
   const PAD = { x: 28, top: 14, bottom: 58 }; // the overview leaves the camera buttons' strip free
   const FOCUS_PAD = 36;
   const EDGE = 120; // this much of the floor always stays in view
   const DRAG = 5;
+  // The overview's text is this large on the stage, however far out the camera is: the text is set larger in
+  // the world by what the camera takes away (--rf), up to a limit where a very full floor starts to shrink.
+  const READ = 1.2, RF_MAX = 2.6;
   const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
   let cam = { x: 0, y: 0, k: 1 };
+  let shown = ""; // the transform as written: read back, a browser spells it its own way
   let view = null; // null: the whole floor; { scope }: a team, a desk or a meeting; { free }: where the reader left it
+  let detail = null; // the scope whose block shows its members by name; everywhere else they are a row of faces
+  let rf = 0; // the text's scale in the world, 0 until it is first measured
   let kept = null; // which side each block stands on
   let bounds = null;
   let drawn = false;
@@ -1312,10 +1316,10 @@ const Orbit = (() => {
     const width = el.drawer.offsetWidth;
     return stage.clientWidth - width >= 280 ? width : 0;
   };
-  function fit() {
+  function fit(b = bounds) {
     const w = stage.clientWidth, h = stage.clientHeight - PAD.top - PAD.bottom;
-    const k = Math.min((w - 2 * PAD.x) / bounds.w, h / bounds.h, ZOOM.fit);
-    return { k, x: w / 2 - (bounds.x + bounds.w / 2) * k, y: PAD.top + h / 2 - (bounds.y + bounds.h / 2) * k };
+    const k = Math.min((w - 2 * PAD.x) / b.w, h / b.h, FIT);
+    return { k, x: w / 2 - (b.x + b.w / 2) * k, y: PAD.top + h / 2 - (b.y + b.h / 2) * k };
   }
   function aim(r) {
     const w = stage.clientWidth - covered(), h = stage.clientHeight;
@@ -1340,8 +1344,8 @@ const Orbit = (() => {
     cam = next;
     world.classList.toggle("raw", raw);
     const transform = `translate(${cam.x.toFixed(1)}px, ${cam.y.toFixed(1)}px) scale(${cam.k.toFixed(4)})`;
-    if (world.style.transform === transform) return;
-    world.style.transform = transform;
+    if (shown === transform) return;
+    world.style.transform = shown = transform;
     hidePeek();
   }
   // A poll only re-aims: at the whole floor, at the same target, or exactly where the reader left the camera.
@@ -1353,16 +1357,18 @@ const Orbit = (() => {
     }
     apply(view ? hold(view.free) : fit(), raw);
   }
-  // Back at the overview the blocks may also move to where the stage now shows them largest.
+  // Back at the overview every team closes to its row of faces, and the blocks may also move to where the
+  // stage now shows them largest.
   function wide() {
-    view = null;
+    view = detail = null;
     if (bounds) place();
   }
   function follow(scope) {
     if (!on() || !scope || scope.kind === "isolated") return;
     if (scope.kind === "all" || scope.kind === "origin") return wide();
     view = { scope };
-    if (visible() && bounds) settle(false);
+    detail = scope;
+    if (visible() && bounds) place();
   }
   // A gesture takes over from wherever a running move has got to.
   function grab() {
@@ -1387,8 +1393,14 @@ const Orbit = (() => {
     return scene ? box(scene).y - box(node).y + scene.offsetHeight * 0.42 : node.offsetHeight / 2;
   };
   const sizes = new ResizeObserver(() => requestAnimationFrame(() => place()));
-  function place() {
-    if (!visible() || !state.bossRec) return;
+  // How far down in its block the figure sits, which the text above it decides.
+  const figureOf = (node) => {
+    const scene = node.querySelector(".scene");
+    return scene ? box(scene).y - box(node).y : 0;
+  };
+  // Measures everything at one scale of the text and finds each its place, without moving anything yet.
+  function survey(scale) {
+    if (scale !== rf) world.style.setProperty("--rf", String((rf = scale)));
     const pods = [...el.desks.querySelectorAll(".pod")], rooms = [...el.rooms.children];
     const solos = el.direct.hidden ? [] : [...el.direct.querySelector(".pod-grid").children];
     const rest = el.desks.querySelector(".optimized") || el.desks.querySelector(".zone-empty");
@@ -1400,33 +1412,54 @@ const Orbit = (() => {
     const blocks = { boss, cells, solos: solos.map((node) => ({ ...block(node), eye: eyeOf(node), gate: node.querySelector(".say:empty") ? 26 : 0 })), rest: rest && block(rest) };
     const room = { w: stage.clientWidth - 2 * PAD.x, h: stage.clientHeight - PAD.top - PAD.bottom };
     const plan = choosePlan(blocks, room, kept, Boolean(view));
-    kept = { sides: plan.sides, wing: plan.wing, order: new Map(cells.map((cell, i) => [cell.id, i])) };
-    bounds = { ...plan.bounds };
-    const spots = new Map([...plan.at].map(([node, { x, y }]) => [node, { x, y }]));
+    let b = plan.bounds;
+    const spots = new Map([...plan.at].map(([node, { x, y, w }]) => [node, { x, y, w }]));
     if (rest) {
-      const middle = bounds.x + bounds.w / 2;
-      rest.style.setProperty("--rest-w", `${Math.round(Math.max(bounds.w, 720))}px`);
-      const w = rest.offsetWidth, h = rest.offsetHeight, y = bounds.y + bounds.h + GAP.rest, x = Math.round(middle - w / 2);
-      spots.set(rest, { x, y });
-      const left = Math.min(bounds.x, x);
-      bounds = { x: left, y: bounds.y, w: Math.max(bounds.x + bounds.w, x + w) - left, h: y + h - bounds.y };
+      const middle = b.x + b.w / 2;
+      rest.style.setProperty("--rest-w", `${Math.round(Math.max(b.w, 720))}px`);
+      const w = rest.offsetWidth, h = rest.offsetHeight, y = b.y + b.h + GAP.rest, x = Math.round(middle - w / 2);
+      spots.set(rest, { x, y, w });
+      const left = Math.min(b.x, x);
+      b = { x: left, y: b.y, w: Math.max(b.x + b.w, x + w) - left, h: y + h - b.y };
     }
+    return { spots, bounds: b, lines: plan.lines, kept: { sides: plan.sides, wing: plan.wing, order: new Map(cells.map((cell, i) => [cell.id, i])) } };
+  }
+  // Larger text needs larger blocks, which put the camera further out, so the scale is approached from below.
+  // It stays as it is while the reader looks at something, and while the overview still reads well.
+  function legible() {
+    let found = survey(rf || 1);
+    const size = () => fit(found.bounds).k * rf;
+    if (drawn && (view || (size() >= READ * 0.94 && (rf === 1 || size() <= READ * 1.1)))) return found;
+    if (rf !== 1) found = survey(1);
+    for (let i = 0; i < 8 && size() < READ * 0.99 && rf < RF_MAX; i++)
+      found = survey(Math.min(RF_MAX, Math.ceil((READ / fit(found.bounds).k) * 50) / 50));
+    return found;
+  }
+  function place() {
+    if (!visible() || !state.bossRec) return;
+    const near = detail && targetOf(detail);
+    for (const node of world.querySelectorAll("[data-detail]")) if (node !== near) setAttr(node, "data-detail", null);
+    if (near) setAttr(near, "data-detail", "");
+    const { spots, lines, ...found } = legible();
+    ({ bounds, kept } = found);
     let moved = false;
     for (const [node, spot] of spots) {
       const was = placed.get(node);
+      spot.figure = figureOf(node);
       if (!was) sizes.observe(node);
-      if (was?.x === spot.x && was.y === spot.y && node.style.left) continue;
+      if (was?.x === spot.x && was.y === spot.y && was.w === spot.w && was.figure === spot.figure && node.style.left) continue;
       node.style.left = `${spot.x}px`;
       node.style.top = `${spot.y}px`;
       if (!was || !drawn || !canAnimate()) continue;
       moved = true;
-      node.animate([{ translate: `${was.x - spot.x}px ${was.y - spot.y}px` }, { translate: "0px 0px" }],
+      // A block that opens or closes does so around the figure in it.
+      node.animate([{ translate: `${was.x + was.w / 2 - spot.x - spot.w / 2}px ${was.y + was.figure - spot.y - spot.figure}px` }, { translate: "0px 0px" }],
         { duration: 420, easing: globalThis.ANMotion?.EASE_INOUT ?? "ease-in-out" });
     }
     for (const node of placed.keys()) if (!spots.has(node)) sizes.unobserve(node);
     placed.clear();
     for (const entry of spots) placed.set(...entry);
-    wire(plan.lines, moved);
+    wire(lines, moved);
     settle(!drawn);
     drawn = true;
   }
@@ -1456,8 +1489,9 @@ const Orbit = (() => {
       for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
       return node;
     };
-    // A line that asks for an answer lies over the others.
-    paths.sort((a, b) => (a.tone === "ask") - (b.tone === "ask"));
+    // Where lines share a stretch, work lies over rest and a question over both.
+    const rank = { rest: 0, run: 1, ask: 2 };
+    paths.sort((a, b) => rank[a.tone] - rank[b.tone]);
     el.wires.replaceChildren(...paths.flatMap(({ d, color, tone, port }) => {
       const nodes = [svg("path", { d, class: tone }), svg("circle", { cx: port[0], cy: port[1], r: 4.5, class: tone })];
       for (const node of nodes) node.style.setProperty("--wire", color);
@@ -1472,10 +1506,12 @@ const Orbit = (() => {
       node.style.left = node.style.top = "";
     }
     placed.clear();
-    world.style.transform = "";
+    world.style.transform = shown = "";
     world.classList.remove("raw");
     hidePeek();
-    kept = bounds = view = null;
+    for (const node of world.querySelectorAll("[data-detail]")) setAttr(node, "data-detail", null);
+    kept = bounds = view = detail = null;
+    rf = 0;
     drawn = false;
   }
 
@@ -1597,7 +1633,8 @@ const Orbit = (() => {
       hidePeek();
       if (!node || e.buttons) return;
       peekKey = node.dataset.key;
-      peekTimer = setTimeout(() => drawPeek(node), 420);
+      // A face without a name under it says at once whose it is.
+      peekTimer = setTimeout(() => drawPeek(node), node.matches(".worker") && !node.closest("[data-detail]") ? 120 : 420);
     });
     stage.addEventListener("pointerleave", hidePeek);
     stage.addEventListener("pointerdown", hidePeek);

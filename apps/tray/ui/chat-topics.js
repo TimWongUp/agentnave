@@ -29,10 +29,14 @@ function tpScopeOf(m, ctx) {
   return ctx.desks.has(m.desk) ? { kind: "desk", key: m.desk } : { kind: "all" };
 }
 
-function locateMember(key) {
-  const messages = [...state.nodes.values()].filter(rec => rec.message?.desk === key);
+// Members of one group share its list: going from one to another only moves the reader within it.
+const scopeKeyOf = (group, d) => group + JSON.stringify(d.kind === "channel" ? { ...d, key: undefined } : d);
+// A list that has only just appeared starts at the member instead of travelling there.
+function locateMember(key, jump = false) {
+  // In the chat's order: a member's typing bubble is an old node with their newest words.
+  const messages = state.chat.messages.filter(m => m.desk === key && state.nodes.has(m.id)).map(m => state.nodes.get(m.id));
   const target = messages.find(rec => rec.message.approval?.status === "pending") || messages.at(-1);
-  if (target) flash(target.el);
+  if (target) flash(target.el, jump);
 }
 function channelName(ctx, lead) {
   const desk = ctx.desks.get(lead);
@@ -92,11 +96,6 @@ function renderChannels(ctx) {
     const tab = h("button", { type: "button", title: name, "aria-pressed": String(on) }, name);
     tab.onclick = () => openScope(scope, tab);
     tabs.append(tab);
-  }
-  if (member) {
-    const individual = h("button", { type: "button", "aria-pressed": String(d.kind === "desk") }, L("本工位", "Desk"));
-    individual.onclick = () => openScope({ kind: "desk", key: d.key }, individual, { individual: true });
-    tabs.append(individual);
   }
   nav.replaceChildren(tabs);
   if (member) {

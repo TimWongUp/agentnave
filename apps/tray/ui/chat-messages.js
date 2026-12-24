@@ -626,9 +626,7 @@ function updateMessage(rec, m, ctx, id) {
   }
   renderMessageBody(rec, m, peer);
   if (!peer && ["prompt", "reply"].includes(m.kind)) {
-    // A desk opens the steps of what it is doing now; a task that has its answer keeps them folded.
-    ctx.ended ||= new Set(ctx.c.messages.filter((x) => ["reply", "notice"].includes(x.kind)).map((x) => x.reply_to));
-    globalThis.ChatTimeline?.sync(rec, m, state.drawer.kind === "desk", ctx.ended.has(m.id));
+    globalThis.ChatTimeline?.sync(rec, m);
   }
   if (rec.tree) renderDelegationTree(rec, m, ctx);
 }

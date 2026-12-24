@@ -1661,9 +1661,10 @@ test("clicking boss desk returns to terminal with focus, and at most one selecti
   assert.equal(el.boss.classList.contains("sel"), true);
   assert.equal(selCount(), 1);
   assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{ type: "agentnave:terminal", action: "shown" }]);
-  assert.equal(state.drawer.kind, "all");
+  // Behind the terminal, and once it is put away, are the supervisor's own chat's messages: the boss opens no other list.
+  assert.deepEqual({ ...state.drawer }, { kind: "channel", lead: null });
   modes.children[0].listeners.click[0]();
-  assert.equal(state.drawer.kind, "all");
+  assert.deepEqual({ ...state.drawer }, { kind: "channel", lead: null });
   assert.equal(el.boss.classList.contains("sel"), true);
   assert.equal(deskEl.classList.contains("sel"), false);
 

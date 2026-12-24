@@ -1,6 +1,6 @@
 "use strict";
 // The task snapshot and file cursor advance independently. Only mounted, expanded tasks poll.
-// The steps live with the member's own bubble: inside it while the task runs, folded under it once it holds the result.
+// The steps live with the member's own bubble: open inside it while the task runs, folded under it once it holds the result.
 globalThis.ChatTimeline = (() => {
   const active = new Set();
   const settled = s => s && !["running", "pending"].includes(s.status);
@@ -93,7 +93,7 @@ globalThis.ChatTimeline = (() => {
       default: return "";
     }
   }
-  function render(entry, e, desk) {
+  function render(entry, e) {
     const d = e.data || {};
     entry.dataset.kind = e.kind;
     entry.dataset.state = e.state || "";
@@ -110,9 +110,8 @@ globalThis.ChatTimeline = (() => {
       setText(entry.firstChild, L("主管插话", "Supervisor steer") + " · " + steerDelivery(d.delivery_status));
       setText(entry.lastChild, d.message || "");
     } else if (e.kind === "prompt") {
-      const question = desk && !d.answer?.actor ? (d.questions || []).map(q => q.question).filter(Boolean).join("\n") : "";
-      const summary = desk ? approvalText({ approval: d }) : d.status === "pending" ? L("待答复", "Needs answer") : L("请求已结束", "Request closed");
-      setText(entry, [summary, question].filter(Boolean).join("\n"));
+      const question = d.answer?.actor ? "" : (d.questions || []).map(q => q.question).filter(Boolean).join("\n");
+      setText(entry, [approvalText({ approval: d }), question].filter(Boolean).join("\n"));
     } else if (e.kind === "final") {
       entry.replaceChildren(h("small", {}, e.state === "succeeded" ? L("最终交付", "Final result") : status(e.state)),
         h("span", {}, [d.output, d.error].filter(Boolean).join("\n")));
@@ -139,8 +138,12 @@ globalThis.ChatTimeline = (() => {
     }
   }
   function paint(flow) {
-    const follow = nearBottom();
+    // The message the reader is being taken to comes first: steps that arrive on the way do not leave them short of it.
+    const aim = state.nodes.get(state.flashId)?.el;
+    const follow = nearBottom() && !aim;
     const top = el.tl.scrollTop;
+    const box = flow.host.el.getBoundingClientRect(), above = box.bottom <= el.tl.getBoundingClientRect().top;
+    const { list } = flow, tail = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
     const ended = ["reply", "notice"].includes(flow.answer);
     const visible = rows(flow);
     const count = flow.nodes.size;
@@ -153,7 +156,7 @@ globalThis.ChatTimeline = (() => {
       const node = flow.nodes.get(e.item_id) || h(["thinking", "tools"].includes(e.kind) ? "details" : "div");
       const signature = JSON.stringify(e);
       if (node.signature !== signature) {
-        render(node, e, flow.desk);
+        render(node, e);
         if (e.kind === "tools") {
           node.toolIds = e.tools.map(tool => tool.item_id);
           node.open = node.toolIds.some(id => expandedTools.has(id));
@@ -169,10 +172,16 @@ globalThis.ChatTimeline = (() => {
     reconcile(flow.list, [flow.heading, ...children]);
     cover(flow, true);
     flow.stale = false;
-    if (flow.answer === "typing") flow.tall = flow.host.bub.offsetHeight;
-    if (follow && !ended && (flow.desk || count || flow.answer)) el.tl.scrollTop = el.tl.scrollHeight;
+    if (flow.answer === "typing") {
+      flow.tall = flow.host.bub.offsetHeight;
+      if (tail) list.scrollTop = list.scrollHeight; // a long run scrolls inside its bubble
+    }
+    if (follow && !ended && (count || flow.answer)) el.tl.scrollTop = el.tl.scrollHeight;
+    else if (aim) aim.scrollIntoView({ block: "center" });
     else {
-      el.tl.scrollTop = top;
+      // What comes in above the reader does not push what they read.
+      const at = top + (above ? flow.host.el.getBoundingClientRect().height - box.height : 0);
+      el.tl.scrollTop = at;
       if (!follow && !ended && count && children.length > count) state.unseen += children.length - count;
     }
     updateJump();
@@ -256,6 +265,10 @@ globalThis.ChatTimeline = (() => {
       flow.answer = kind;
       flow.stale = true;
     }
+    if (kind === "typing" && flow.auto == null) {
+      flow.auto = flow.open = true;
+      flow.show();
+    }
     if (flow.auto && ["reply", "notice"].includes(kind)) {
       // Only what the reader opened stays open.
       flow.auto = flow.open = false;
@@ -269,7 +282,7 @@ globalThis.ChatTimeline = (() => {
     }
     if (flow.open && flow.stale && flow.snapshot) paint(flow);
   }
-  function sync(rec, m, desk, ended = false) {
+  function sync(rec, m) {
     if (m.kind === "reply") {
       const flow = state.nodes.get(m.reply_to)?.flow;
       if (flow?.auto && flow.answer === "typing") flow.was = flow.host.el.getBoundingClientRect();
@@ -278,17 +291,17 @@ globalThis.ChatTimeline = (() => {
     if (m.kind !== "prompt" || !taskKey(m) || m.thread?.kind !== "desk" || ![m.task_id, m.conversation].every(id => /^[\w-]{1,64}$/.test(id))) return;
     let flow = rec.flow;
     if (!flow) {
-      const auto = desk && !ended;
-      const toggle = h("button", { type: "button", hidden: auto });
+      const toggle = h("button", { type: "button" });
       const heading = h("div", { "data-kind": "round" }, L("正在读取…", "Loading…"));
       const list = h("div.execution-flow", {}, heading);
       const section = h("section.execution", {}, toggle, list);
       rec.el.append(section);
-      flow = rec.flow = { rec, desk, auto, section, parent: rec.el, host: rec, list, heading, scope: state.scopeKey, group: state.selected, nodes: new Map(),
-        cid: m.conversation, tid: m.task_id, key: taskKey(m), open: auto };
+      // `auto` until the reader folds or unfolds it: null before the task runs, true while it does, then false.
+      flow = rec.flow = { rec, auto: null, section, parent: rec.el, host: rec, list, heading, scope: state.scopeKey, group: state.selected, nodes: new Map(),
+        cid: m.conversation, tid: m.task_id, key: taskKey(m), open: false };
       rec.execution = section;
       const show = flow.show = () => {
-        toggle.hidden = flow.auto;
+        toggle.hidden = Boolean(flow.auto);
         list.hidden = !flow.open;
         toggle.setAttribute("aria-expanded", String(flow.open));
         setText(toggle, flow.open ? L("收起执行过程", "Hide execution") : L("查看执行过程", "View execution"));
@@ -296,6 +309,7 @@ globalThis.ChatTimeline = (() => {
         else stop(flow);
       };
       toggle.onclick = () => {
+        flow.auto = false;
         flow.open = !flow.open;
         show();
         if (flow.open && flow.snapshot) flow.stale ? paint(flow) : cover(flow, true);

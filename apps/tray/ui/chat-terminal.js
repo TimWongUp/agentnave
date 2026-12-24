@@ -443,7 +443,7 @@ const ChatTerminal = (() => {
     if (!x || !bossOpensTerminal(state.loaded)) return false;
     const alreadyShown = t.shown === x.id;
     t.terminal.set(state.loaded, true);
-    state.drawer = { kind: "all" };
+    state.drawer = { kind: "channel", lead: null }; // what its messages side shows, as without a terminal
     state.opener = el.boss;
     state.convOpen = true;
     if (!state.convPeek && typeof setCollapsed === "function") setCollapsed(false);

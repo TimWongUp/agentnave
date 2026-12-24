@@ -15,21 +15,24 @@ function fixture() {
     return { tag, children, isConnected: true, dataset: {}, ...props,
       append(...kids) { this.children.push(...kids); }, replaceChildren(...kids) { this.children = kids; },
       get firstChild() { return this.children[0]; }, get lastChild() { return this.children.at(-1); },
-      setAttribute(k, v) { this[k] = v; }, toggleAttribute(k, v) { this[k] = v; } };
+      setAttribute(k, v) { this[k] = v; }, toggleAttribute(k, v) { this[k] = v; },
+      getBoundingClientRect: () => ({ top: 0, bottom: 10, height: 10 }) };
   }
   const state = { scopeKey: "one", selected: "office", convVisible: true, unseen: 0, nodes: new Map() };
-  const tl = { scrollTop: 150, scrollHeight: 2000 };
+  const tl = { scrollTop: 150, scrollHeight: 2000, getBoundingClientRect: () => ({ top: 0 }) };
   const context = { h, state, el: { tl }, document: {}, AbortController,
     AN: { fetchJson(url, { signal }) { return new Promise(resolve => requests.push({ url, signal, resolve })); } },
     setText(node, text) { node.text = text; }, L: zh => zh, steerDelivery: value => value, nearBottom: () => false,
     updateJump() {}, reconcile(node, children) { node.children = children; tl.scrollTop = 800; } };
   vm.runInNewContext(source, context);
   const api = context.ChatTimeline;
-  function mount(desk = true, thread = "desk") {
+  // A task nobody has answered yet keeps its steps under the dispatch, where only the reader opens them.
+  function mount(open = true, thread = "desk") {
     const message = { id: "c123:task:t456:prompt", conversation: task.cid, task_id: task.tid, kind: "prompt", thread: { kind: thread } };
     const rec = { id: message.id, el: h("div"), message };
     state.nodes.set(message.id, rec);
-    api.sync(rec, message, desk);
+    api.sync(rec, message);
+    if (open) rec.flow?.section.firstChild.onclick();
     return rec;
   }
   return { api, state, mount, requests, tl };
@@ -156,7 +159,7 @@ test("wrong task and mixed event payloads cannot populate an open task", async (
 });
 
 // The same module on the page's real message nodes: which bubble holds the steps, and what is left once a task ends.
-function conversation(kind = "desk") {
+function conversation() {
   const page = require("./helpers/dom.cjs").createPage({});
   const { context, add, document } = page;
   const proto = Object.getPrototypeOf(document.body);
@@ -171,7 +174,7 @@ function conversation(kind = "desk") {
   });
   const tl = Object.assign(add("div"), { scrollTop: 0, scrollHeight: 900, clientHeight: 400 });
   const requests = [];
-  const state = { nodes: new Map(), expanded: new Set(), peers: new Set(), drawer: kind === "desk" ? { kind, key: "x" } : { kind, lead: null },
+  const state = { nodes: new Map(), expanded: new Set(), peers: new Set(), drawer: { kind: "channel", lead: null },
     scopeKey: "one", selected: "office", convVisible: true, unseen: 0 };
   Object.assign(context, context.AN, { AbortController, state, el: { tl }, nearBottom: () => true, updateJump() {}, deskChar: () => "codex",
     ART: { ...context.AN.art, character: () => "codex", head: () => add("span"), version: () => 1 } });
@@ -211,7 +214,7 @@ test("a running member streams wholly inside its own bubble, and the finished bu
   const c = conversation();
   const { prompt, typing, reply } = c.message;
   c.draw(prompt(), typing());
-  assert.equal(c.requests.length, 1, "a desk follows what it is doing without being asked");
+  assert.equal(c.requests.length, 1, "a group follows what its members are doing without being asked");
   const live = c.node(typing());
   await c.answer(page(events.slice(0, 6)));
   const [list, ...more] = c.list();
@@ -243,20 +246,21 @@ test("a running member streams wholly inside its own bubble, and the finished bu
   assert.ok(c.shown(c.list()[0]), "and polls leave it open");
 });
 
-test("a finished task opens folded and unread; in a group only the reader opens steps, and theirs stay open", async () => {
+test("a finished task opens folded and unread, and what the reader opened stays open", async () => {
   const past = conversation();
   past.draw(past.message.prompt(), past.message.reply());
   assert.equal(past.requests.length, 0);
   assert.equal(past.shown(past.list()[0]), false);
   assert.equal(past.list()[0].closest(".msg"), past.node(past.message.reply()).el);
 
-  const c = conversation("channel");
+  const c = conversation();
   const { prompt, typing, reply, steer } = c.message;
+  c.draw(prompt());
+  assert.equal(c.requests.length, 0, "a task that has not started has no steps to follow");
+  c.node(prompt()).el.querySelector(".execution").children[0].onclick();
   c.draw(prompt(), steer(), typing());
-  assert.equal(c.requests.length, 0);
   const live = c.node(typing());
-  assert.equal(live.el.hasAttribute("data-streamed"), false, "its tail keeps streaming");
-  live.bub.querySelector(".execution").children[0].onclick();
+  assert.equal(live.el.hasAttribute("data-streamed"), false, "its tail keeps streaming until the steps are read");
   const steers = [{ steer_id: "s", sent_at: events[1].at, message: "先看深色", delivery_status: "delivered_to_runtime" }];
   await c.answer(page(events, { steers }));
   assert.equal(c.list()[0].closest(".bub"), live.bub);
@@ -270,11 +274,10 @@ test("a finished task opens folded and unread; in a group only the reader opens 
 });
 
 test("a desk's next turn takes over the typing bubble without the last one's steps or marks", async () => {
-  const c = conversation("channel");
+  const c = conversation();
   const { prompt, typing, reply } = c.message;
   c.draw(prompt(), typing());
   const live = c.node(typing());
-  live.bub.querySelector(".execution").children[0].onclick();
   await c.answer(page(events));
   assert.ok(live.el.hasAttribute("data-streamed"));
   c.draw(prompt(), reply(), prompt("t457"), typing("t457", "第二轮"));
@@ -299,6 +302,46 @@ test("a task that ends with only a notice keeps its steps under the dispatch, fo
   assert.match(bubble, /border-radius: 6px; background: var\(--im-member\)/);
   assert.match(bubble, /padding: 4px var\(--pad\)/);
   assert.match(css, /\.typing-msg\[data-steps\] \.tool-trail, \.typing-msg\[data-streamed\] \.tail \{ display: none; \}/);
+});
+
+test("every running member of a group streams in its own bubble, and each folds when its own answer comes", async () => {
+  const c = conversation();
+  const { prompt, typing, reply } = c.message;
+  const other = (m) => ({ ...m, desk: "y", id: m.id.replace("x:c123", "y:c123") });
+  c.draw(prompt(), prompt("t457"), typing(), other(typing("t457")));
+  assert.deepEqual(c.requests.map((r) => r.url.split("/").at(-1)), ["t456", "t457"]);
+  assert.deepEqual(c.list().map((list) => [list.closest(".msg"), c.shown(list)]), [[c.node(typing()).el, true], [c.node(other(typing("t457"))).el, true]]);
+  c.requests[0].resolve(page(events.slice(0, 5)));
+  await tick();
+  c.draw(prompt(), prompt("t457"), reply(), other(typing("t457")));
+  assert.deepEqual(c.list().map((list) => [list.closest(".msg"), c.shown(list)]), [[c.node(reply()).el, false], [c.node(other(typing("t457"))).el, true]]);
+  const css = fs.readFileSync(path.join(__dirname, "../chat-timeline.css"), "utf8");
+  assert.match(css, /\.typing-msg \.execution-flow \{[^}]*max-height: [^;]+; overflow: hidden auto/, "a long run scrolls inside its bubble");
+});
+
+test("steps that come in above what is being read do not move it, and a member just picked is brought into view all the way", async () => {
+  // [the running bubble's box before, its height after, whether a message was just picked, how far the list scrolls to make up]
+  for (const [box, after, pick, moved] of [
+    [{ top: -300, bottom: -100, height: 200 }, 260, false, 60],
+    [{ top: 100, bottom: 300, height: 200 }, 260, false, 0],
+    [{ top: 100, bottom: 300, height: 200 }, 260, true, "picked"],
+  ]) {
+    const c = conversation();
+    const { prompt, typing } = c.message;
+    c.draw(prompt(), typing());
+    c.context.nearBottom = () => pick; // the end of the list does not take a picked message away either
+    if (pick) c.state.flashId = prompt().id;
+    c.tl.scrollTop = 1000;
+    let grown = false;
+    c.context.reconcile = (parent, nodes) => { parent.replaceChildren(...nodes); grown = true; };
+    const live = c.node(typing()).el;
+    c.node(prompt()).el.scrollIntoView = () => { c.tl.scrollTop = "picked"; };
+    Object.getPrototypeOf(c.document.body).getBoundingClientRect = function () {
+      return this === live ? (grown ? { ...box, height: after } : box) : { top: 0, bottom: 400 };
+    };
+    await c.answer(page(events.slice(0, 5)));
+    assert.equal(pick ? c.tl.scrollTop : c.tl.scrollTop - 1000, moved);
+  }
 });
 
 test("someone reading inside the steps lands on the result, someone below them does not move", async () => {

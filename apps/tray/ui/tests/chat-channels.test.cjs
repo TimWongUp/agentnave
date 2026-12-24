@@ -220,6 +220,68 @@ test("lead dispatches and steers are right-aligned, replies quote their source a
   assert.equal(ask.el.classList.contains("ask-card"), false);
 });
 
+test("a figure always opens the one group it belongs to, however often it is clicked, and going between members keeps the list", () => {
+  const { ctx, context, state, load, run } = office();
+  const src = readFileSync(__dirname + "/../chat.js", "utf8");
+  const located = [], drawn = [];
+  Object.assign(context, { overlay: { matches: false }, setCollapsed() {}, applyConvHead() {}, fullRoom: () => false, flash: (node, jump) => located.push([node, jump]) });
+  run(src.slice(src.indexOf("function openScope("), src.indexOf("function closeConv(")));
+  run(src.slice(src.indexOf("function inScope("), src.indexOf("function threaded(")));
+  const say = (id, desk, extra) => ({ ...prompt(desk), id, kind: "reply", reply_to: "task:" + desk, ...extra });
+  load(["a", "b", "x", "y", "solo", "bot"].map(prompt).concat(say("x1", "x"), say("x2", "x"), say("solo1", "solo")));
+  Object.assign(state, { ctx, chat: ctx.c });
+  // What renderConv does with the open scope: its messages, on a list that is built anew only for another group.
+  context.renderAll = () => {
+    const key = run("scopeKeyOf")(ctx.c.group, state.drawer);
+    if (key !== state.scopeKey) { state.nodes.clear(); drawn.push(key); }
+    state.scopeKey = key;
+    for (const m of ctx.c.messages.filter((m) => context.inScope(m, ctx))) if (!state.nodes.has(m.id)) state.nodes.set(m.id, { message: m, el: m.id });
+  };
+  const list = () => [...state.nodes.keys()];
+  const team = ["task:x", "x1", "x2"], whole = ["task:a", "task:b", "task:solo", "task:bot", "solo1"];
+  for (const [key, lead, messages, last] of [["a", "a", team, null], ["x", "a", team, "x2"], ["solo", null, whole, "solo1"], ["bot", null, whole, "task:bot"], ["b", "b", ["task:y"], null]]) {
+    const node = context.createDesk(ctx.desks.get(key)).el;
+    for (let click = 0; click < 3; click++) {
+      located.length = 0;
+      node.click();
+      assert.deepEqual({ ...state.drawer }, { kind: "channel", lead, key }, `${key}, click ${click + 1}`);
+      assert.deepEqual(list(), messages);
+      assert.equal(located[0]?.[0] ?? null, last, "the reader is taken to that member's latest message");
+    }
+  }
+  assert.equal(drawn.length, 3, "one list per group: a lead and their member, or two direct reports, share theirs");
+  context.createDesk(ctx.desks.get("seat")).el.click();
+  assert.deepEqual({ ...state.drawer }, { kind: "room", id: "m1", key: "seat" });
+  // A list that has just appeared starts at the member; within one the reader travels.
+  context.createDesk(ctx.desks.get("x")).el.click();
+  assert.equal(located.at(-1)[1], true);
+  context.createDesk(ctx.desks.get("x")).el.click();
+  assert.equal(located.at(-1)[1], false);
+});
+
+test("the tabs name the supervisor's chat, the teams and the meetings, and nothing else", () => {
+  const { ctx, context, el, state } = office();
+  const names = () => el.channels.querySelectorAll(".channel-list button").map((n) => n.textContent);
+  const every = ["主管大群", "a", "b", "会议 · m1", "会议 · m2"];
+  for (const drawer of [{ kind: "channel", lead: null }, { kind: "channel", lead: null, key: "solo" }, { kind: "channel", lead: "a", key: "x" }, { kind: "channel", lead: "a", key: "a" }, { kind: "room", id: "m1" }]) {
+    state.drawer = drawer;
+    context.renderChannels(ctx);
+    assert.deepEqual(names(), every);
+    assert.equal(el.channels.querySelectorAll('.channel-list [aria-pressed="true"]').length, 1);
+    assert.equal(Boolean(el.channels.querySelector(".channel-output")), Boolean(drawer.key), "one member's own output is a view beside it, not a list");
+  }
+  // An office that never had a swarm: everyone reports to the supervisor, and all of it is in their chat.
+  const old = office();
+  for (const d of old.ctx.desks.values()) delete d.swarm;
+  old.ctx.delegations.clear();
+  old.load(["a", "x", "solo"].map((key) => ({ ...prompt(key), delegation: undefined })));
+  old.state.drawer = old.swarm.deskScope("x", old.ctx);
+  assert.deepEqual({ ...old.state.drawer }, { kind: "channel", lead: null, key: "x" });
+  old.context.renderChannels(old.ctx);
+  assert.deepEqual(old.el.channels.querySelectorAll(".channel-list button").map((n) => n.textContent), ["主管大群", "会议 · m1", "会议 · m2"]);
+  assert.equal(old.swarm.channelMessages(old.ctx, null).length, 3);
+});
+
 test("group navigation and hive select the requested scope, split view only shows the selected desk's output", () => {
   const { ctx, context, el, state, load, swarm, opened } = office();
   const tail = { ...prompt("x"), kind: "typing", tools: ["Read theme.css"], text: "working" };

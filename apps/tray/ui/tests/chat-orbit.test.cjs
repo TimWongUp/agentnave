@@ -7,14 +7,15 @@ const { readFileSync } = require("node:fs");
 const { createPage } = require("./helpers/dom.cjs");
 
 const SIZE = { boss: [336, 330], pod: [350, 410], room: [300, 240], desk: [156, 234], optimized: [140, 30], stage: [1020, 1080] };
-function office({ width = SIZE.stage[0], height = SIZE.stage[1] } = {}) {
+// `text`: how much of a block's size is text and grows with it.
+function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0 } = {}) {
   const page = createPage({});
   const { context, document } = page;
   const proto = Object.getPrototypeOf(document.body);
   const has = (node, name) => node.classList.contains(name);
   const placed = (node) => ["boss", "pod", "room", "desk", "optimized"].find((name) => has(node, name));
   const room = { width, height };
-  const sizeOf = (node) => (node.hidden ? [0, 0] : has(node, "office") ? [room.width, room.height] : has(node, "conv") ? [420, 1080] : SIZE[placed(node)] || [0, 0]);
+  const sizeOf = (node) => (node.hidden ? [0, 0] : has(node, "office") ? [room.width, room.height] : has(node, "conv") ? [420, 1080] : (SIZE[placed(node)] || [0, 0]).map((v) => v * (1 + text * ((Number(floor.style.getPropertyValue("--rf")) || 1) - 1))));
   const define = (name, get) => Object.defineProperty(proto, name, { configurable: true, get });
   define("offsetWidth", function () { return sizeOf(this)[0]; });
   define("offsetHeight", function () { return sizeOf(this)[1]; });
@@ -184,6 +185,76 @@ test("the office opens on the whole floor, centred, and shows it larger when the
   o.draw();
   assert.ok(o.orbit.camera().k >= c.k);
   assert.equal(o.el.wires.querySelectorAll("path").length, 3, "one line to each team and direct report");
+});
+
+test("the overview's text keeps a readable size on the stage, however many teams there are, and polls leave it alone", () => {
+  for (const [width, height] of [[1020, 1080], [760, 760], [1400, 900]]) for (const teams of [1, 3, 5, 8]) {
+    const o = office({ width, height, text: 0.5 });
+    const all = Array.from({ length: teams }, (_, i) => team(`lead${i}`, `w${i}`));
+    o.draw(chat(...all, desk("solo")), true);
+    const rf = () => Number(o.el.floor.style.getPropertyValue("--rf"));
+    const c = o.orbit.camera(), scale = rf();
+    assert.ok(scale >= 1 && scale <= 2.6);
+    // 11.5px is the smallest text of a team's card. The limit gives way only on a floor too full for it.
+    assert.ok(11.5 * scale * c.k >= 12 || scale === 2.6, `${teams} teams at ${width}x${height}: ${(11.5 * scale * c.k).toFixed(1)}px`);
+    if (teams <= 3) assert.ok(11.5 * scale * c.k >= 12, "a few teams always read well");
+    if (scale > 1) assert.ok(scale * c.k <= 1.4, "and it is no larger than it needs to be");
+    for (let i = 0; i < 3; i++) o.draw();
+    assert.deepEqual([o.orbit.camera(), rf()], [c, scale]);
+    // Going to a team and back changes nothing about the overview.
+    o.fire(o.node("lead0"), "click");
+    o.draw();
+    assert.equal(rf(), scale);
+    o.escape();
+    assert.deepEqual([o.orbit.camera(), rf()], [c, scale]);
+  }
+});
+
+test("only the team the camera is on shows its members by name; going back closes it to a row of faces", () => {
+  const o = office();
+  const past = team("docs", "d").map((d) => ({ ...d }));
+  o.draw({ ...chat(team("ui", "a", "b"), team("win", "c"), desk("solo")), optimized: { count: 2, desks: past } }, true);
+  const open = () => o.el.floor.querySelectorAll("[data-detail]");
+  assert.equal(open().length, 0, "the overview opens with everyone closed");
+  for (const back of [() => o.escape(), () => o.button("fit"), () => o.fire(o.el.office, "click")]) {
+    o.fire(o.pod("ui").querySelector(".pod-name"), "click");
+    assert.deepEqual(open(), [o.pod("ui")]);
+    o.draw();
+    assert.deepEqual(open(), [o.pod("ui")], "a poll keeps it open");
+    o.drag(o.el.office, 80, 20);
+    o.button("in");
+    assert.deepEqual(open(), [o.pod("ui")], "so does looking around");
+    o.fire(o.node("c"), "click");
+    assert.deepEqual(open(), [o.pod("win")], "a face goes to its team, and the last one closes");
+    back();
+    assert.equal(open().length, 0);
+  }
+  o.button("in");
+  assert.equal(open().length, 0, "the zoom buttons alone open nobody");
+  o.state.optimizedOpen = true;
+  o.draw();
+  o.fire(o.el.desks.querySelector(".optimized .desk"), "click");
+  assert.deepEqual(open().map((n) => n.className), ["folded-team"], "a team that has finished opens the same way");
+  o.draw({ ...chat(team("ui", "a")), group: "other" }, true);
+  assert.equal(open().length, 0);
+
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  assert.match(css, /\.stage :is\(\.pod, \.folded-team\):not\(\[data-detail\]\) \.worker :is\(\.label, \.desk-tags\) \{ display: none; \}/);
+  assert.match(css, /not\(\[data-detail\]\) \.worker\.finished::after \{ content: "✓"; \}/, "who is done has a tick below the face, not on it");
+  assert.match(css, /not\(\[data-detail\]\) \.worker \{[^}]*width: min\(48px, 336px \/ var\(--n\)\)/, "one row, however many they are");
+});
+
+test("a line is solid while there is work on it and dotted at rest", () => {
+  const o = office();
+  const busy = { status: "running" };
+  o.draw(chat(team("rest", "r"), desk("run", { lead: null, status: "succeeded", asking: 0 }), desk("w", { lead: "run", status: "running", asking: 0 }, busy),
+    desk("ask", { lead: null, status: "running", asking: 0 }, busy), desk("q", { lead: "ask", status: "running", asking: 1 }, busy), desk("idle"), desk("solo", null, busy)), true);
+  const tones = o.el.wires.querySelectorAll("path").map((n) => n.getAttribute("class"));
+  assert.deepEqual(tones, ["rest", "rest", "run", "run", "ask"], "resting lines lie below working ones, a question over all");
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  const rule = (selector) => css.split("\n").filter((line) => line.startsWith(`${selector} {`)).join("");
+  for (const selector of ["#wires path", "#wires path.ask", "#wires .ask", "#wires path.run"]) assert.doesNotMatch(rule(selector), /dasharray/);
+  assert.match(rule("#wires path.rest"), /stroke-dasharray: \.1 8\.4; opacity: \.42/);
 });
 
 test("dragging past 5px pans the floor and swallows the click it ends with; less is a click", () => {
@@ -370,12 +441,13 @@ test("marks of role and state are lines of text, never pinned to a ring, a face 
   assert.ok(!rules.some(([selector, body]) => /voice-person\.boss::(after|before)/.test(selector) && /content/.test(body)), "nor onto the supervisor's");
   const status = rules.find(([selector]) => selector.startsWith(".stage :is(.desk:not(.compact) > .say"));
   assert.match(status[1], /position: static/);
-  assert.ok(Number(/margin: 0 0 (\d+)px/.exec(status[1])[1]) - 5 >= 8, "8px left after the ring's own reach above the scene");
+  assert.ok(Number(/margin: 0 0 calc\((\d+)px \+ 4 \* var\(--u\)\)/.exec(status[1])[1]) + 4 - 5 >= 8, "8px left after the ring's own reach above the scene");
   const tags = rules.filter(([selector]) => /\.stage \.desk-tags$|\.worker \.desk-tags$/.test(selector));
   assert.ok(tags.length >= 2 && tags.every(([, body]) => !/position: absolute/.test(body)) && tags.some(([, body]) => /position: static/.test(body)));
+  const padding = /padding: (?:(\d+)px|calc\((\d+)px \+ (\d+) \* var\(--u\)\)) (?:(\d+)px|calc\((\d+)px \+ (\d+) \* var\(--u\)\))/;
   for (const cls of ["pod", "room", "folded-team, .folded-direct"]) {
-    const card = rules.find(([selector, body]) => selector.includes(`.stage`) && selector.includes(cls) && /padding: \d+px \d+px/.test(body) && /border/.test(body));
-    const [, y, x] = /padding: (\d+)px (\d+)px/.exec(card[1]);
-    assert.ok(Number(y) >= 8 && Number(x) >= 8, `${cls} keeps its marks off its edge`);
+    const card = rules.find(([selector, body]) => selector.includes(`.stage`) && selector.includes(cls) && padding.test(body) && /border/.test(body));
+    const size = padding.exec(card[1]).slice(1).map((v) => Number(v) || 0), y = size[0] + size[1] + size[2], x = size[3] + size[4] + size[5]; // --u is never below 1px
+    assert.ok(y >= 8 && x >= 8, `${cls} keeps its marks off its edge`);
   }
 });

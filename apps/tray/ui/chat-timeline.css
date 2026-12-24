@@ -13,7 +13,9 @@
 /* running: tail or steps, then what it is doing now, then the way to unfold */
 .tp-im .typing-msg .bub { display: flex; flex-direction: column; }
 .typing-msg .bub > .execution { display: contents; }
-.typing-msg .execution-flow { --pad: 0px; margin: 0; padding-block: 0; background: none; }
+/* Several members may run in one group, so a long run scrolls inside its bubble, on a line that scrolls with it. */
+.typing-msg .execution-flow { --pad: 0px; width: auto; max-height: min(44vh, 380px); overflow: hidden auto; scrollbar-width: thin; margin: 0; padding-block: 0; background: linear-gradient(var(--line-strong), var(--line-strong)) 2.5px 10px / 1px calc(100% - 20px) no-repeat local; }
+.typing-msg .execution-flow::before { content: none; }
 .typing-msg .execution-flow > :first-child { margin-top: 0; }
 .typing-msg .bub > :is(.typing-status, .typing) { order: 1; align-self: flex-start; }
 .typing-msg .execution > button { order: 2; padding-bottom: 0; align-self: flex-start; }
