@@ -5,6 +5,7 @@ const ChatSwarm = (() => {
   const pods = new WeakMap(); // the lead's desk record -> its frame, gone with the desk
   const folded = new Set(); // lead desk keys the reader folded
   const open = (d) => d.status === "running" || d.status === "pending";
+  const canvas = () => typeof Orbit !== "undefined" && Boolean(Orbit?.on()); // orbit's camera goes to what is opened
   const foldKeys = (lead) => [lead.key, ...(lead.aliases || [])];
 
   // Index both lists once. A lead owns the entire roster, even on an older split snapshot.
@@ -118,12 +119,21 @@ const ChatSwarm = (() => {
     };
     rec.toggle = h("button.pod-toggle", { type: "button" }, h("i.pod-caret", { "aria-hidden": "true" }), rec.name, rec.heads, rec.tally);
     rec.el = h("section.pod", {}, h("div.pod-h", {}, rec.toggle, rec.ask, rec.talk), rec.grid);
-    rec.talk.addEventListener("click", () => openScope({ kind: "channel", lead: rec.team.lead.key, key: rec.team.lead.key }, rec.talk));
-    rec.toggle.addEventListener("click", () => {
+    const unfold = () => { for (const key of foldKeys(rec.team.lead)) folded.delete(key); };
+    const talk = (opener) => openScope({ kind: "channel", lead: rec.team.lead.key, key: rec.team.lead.key }, opener);
+    rec.talk.addEventListener("click", () => talk(rec.talk));
+    rec.toggle.addEventListener("click", (e) => {
+      // On the canvas a click anywhere on the team goes to it; the caret, or the keyboard, folds it.
+      if (canvas() && e.detail && !e.target.closest(".pod-caret")) return;
       const shut = isFolded(rec.team.lead);
-      for (const key of foldKeys(rec.team.lead)) folded.delete(key);
+      unfold();
       if (!shut) folded.add(rec.team.lead.key);
       if (state.chat) renderAll(state.chat);
+    });
+    rec.el.addEventListener("click", (e) => {
+      if (!canvas() || e.target.closest(".desk, .pod-ask, .pod-talk, .pod-caret") || (e.target.closest("button") && !e.detail)) return;
+      unfold();
+      talk(rec.toggle);
     });
     // Each press goes on to the next question, so several are all within reach.
     rec.ask.addEventListener("click", () => {
@@ -136,7 +146,7 @@ const ChatSwarm = (() => {
       const node = state.deskRecs.get(next.key)?.el;
       const top = next.key === rec.team.lead.key && state.ctx?.channels;
       openScope(top ? { kind: "channel", lead: null, key: next.key } : { kind: "desk", key: next.key }, node);
-      node?.scrollIntoView?.({ block: "nearest" });
+      if (!canvas()) node?.scrollIntoView?.({ block: "nearest" });
     });
     return rec;
   }
@@ -153,6 +163,8 @@ const ChatSwarm = (() => {
     const inside = shut && [lead, ...team.workers].some((d) => d.key === selected);
     setClass(rec.el, `pod${shut ? " shut" : ""}${inside ? " sel" : ""}`);
     rec.el.style.setProperty("--team", `var(--m${deskHash(lead.key) % 8})`);
+    // Even rows: five side by side, then two or more rows of about the same length.
+    rec.el.style.setProperty("--per", String(Math.ceil(workers.length / Math.ceil(workers.length / 5 || 1)) || 1));
     setText(rec.name, name);
     setAttr(rec.talk, "aria-label", L(`打开${name}小组群聊`, `Open ${name} team chat`));
     const who = L(`组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
@@ -257,7 +269,10 @@ const ChatSwarm = (() => {
         button.append(h(`i.${tone}`, { style: `left:${50 + dx * 31}%;top:${50 + dy * 34}%` }));
       }
       button.onclick = () => {
+        // A finished team waits in the folded area; going to it opens that.
+        if (canvas() && scope.lead && !ctx.drawn.has(scope.lead)) state.optimizedOpen = true;
         openScope(scope, button);
+        if (canvas()) return;
         const target = scope.id ? state.roomRecs.get(scope.id)?.el : scope.lead
           ? state.deskRecs.get(scope.lead)?.el.closest(".pod") : el.boss;
         target?.scrollIntoView({ block: "nearest" });

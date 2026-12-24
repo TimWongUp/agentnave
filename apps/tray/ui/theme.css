@@ -15,6 +15,11 @@
   --office-message: #222226;
   --office-muted: #aaaab2;
   --office-amber: #ffae35;
+  --office-ask: #ffae35; /* the same amber where no text has to be read in it */
+  --office-wire: #6f6f78;
+  --office-rug: 0%; /* how much of a team's colour its ground and its edge take */
+  --office-rugline: 46%;
+  --office-disc: 25%; /* how much of a character's colour the disc behind it takes */
   --bg: #171719;
   --solid: #171719;
   --surface: #212124;
@@ -107,12 +112,14 @@
   --dur-view: 280ms;
   --dur-slide-out: 220ms;
   --dur-slide: 280ms;
+  --dur-camera: 620ms;
   --shift-sm: 4px;
   --shift-md: 6px;
   --scale-pop: 0.97;
   --scale-card-press: 0.985;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-inout: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-camera: cubic-bezier(0.65, 0, 0.2, 1);
   --ease-loop: cubic-bezier(0.4, 0, 0.2, 1); /* endless pulses and bobs: strong curves would make them lurch */
 }
 :root[data-theme="light"] {
@@ -128,6 +135,11 @@
   --office-message: #efeff2;
   --office-muted: #60606b;
   --office-amber: #904600;
+  --office-ask: #ff9a1f;
+  --office-wire: #9a9aa4;
+  --office-rug: 4%;
+  --office-rugline: 38%;
+  --office-disc: 62%;
   --bg: #f7f7f8;
   --solid: #f7f7f8;
   --surface: #fff;
@@ -219,6 +231,11 @@
     --office-message: #efeff2;
     --office-muted: #60606b;
     --office-amber: #904600;
+    --office-ask: #ff9a1f;
+    --office-wire: #9a9aa4;
+    --office-rug: 4%;
+    --office-rugline: 38%;
+    --office-disc: 62%;
     --bg: #f7f7f8;
     --solid: #f7f7f8;
     --surface: #fff;
@@ -348,6 +365,7 @@
   --dur-view: 110ms;
   --dur-slide-out: 0ms;
   --dur-slide: 0ms;
+  --dur-camera: 0ms;
   --shift-sm: 0px;
   --shift-md: 0px;
   --scale-pop: 1;
@@ -397,6 +415,7 @@
     --dur-view: 110ms;
     --dur-slide-out: 0ms;
     --dur-slide: 0ms;
+    --dur-camera: 0ms;
     --shift-sm: 0px;
     --shift-md: 0px;
     --scale-pop: 1;

@@ -59,6 +59,7 @@ function openScope(scope, opener, options = {}) {
       el.office.scrollTop = officeTop + (anchor.getBoundingClientRect().top - anchorTop);
     }
   }
+  if (typeof Orbit !== "undefined") Orbit?.follow(state.drawer);
   if (state.drawer.kind === "channel" && state.drawer.key) locateMember(state.drawer.key);
   if (overlay.matches) el.tl.focus({ preventScroll: true });
 }

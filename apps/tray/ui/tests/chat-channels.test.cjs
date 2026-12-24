@@ -265,7 +265,9 @@ test("layout restores and persists the choice, with one default grid column, fix
   const css = readFileSync(__dirname + "/../chat.css", "utf8");
   assert.match(css, /#hive \{ height: 226px; flex: 0 0 226px/);
   assert.match(css, /\.floor \{[^}]+grid-template-columns: minmax\(0, 1fr\)/);
-  assert.match(css, /\.floor\[data-layout="orbit"\] \{ grid-template-columns: repeat\(2/);
+  // Orbit is a canvas instead of columns: a frameless stage clips the world its camera moves.
+  assert.match(css, /\.stage \{[^}]*overflow: hidden; cursor: grab; touch-action: none/);
+  assert.match(css, /\.stage > \.floor \{ position: absolute;[^}]*transform-origin: 0 0/);
   const html = readFileSync(__dirname + "/../chat.html", "utf8");
   assert.equal(html.match(/<input|<textarea|contenteditable/g).length, 1);
   assert.match(html, /<input id="side-search-input"/);

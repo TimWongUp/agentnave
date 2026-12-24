@@ -782,7 +782,7 @@ test("boss office keeps only the meetings list (including ended meetings) and om
   vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
   const rec = context.createBoss();
   assert.equal(rec.chats, undefined, "private chat side list is removed");
-  const allButton = boss.children[0].children.find(x => x.tag === "button.boss-all");
+  const allButton = boss.children[0].children.find(x => x.tag === "span.boss-actions").children.find(x => x.tag === "button.boss-all");
   let stopped = false;
   allButton.listeners.click[0]({ stopPropagation() { stopped = true; } });
   assert.deepEqual(opened, [["all", boss]], "the header button opens every message even when the boss opens a terminal");

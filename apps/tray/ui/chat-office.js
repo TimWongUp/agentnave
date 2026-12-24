@@ -83,6 +83,14 @@ function dress(rec, name, slot, before) {
   if (rec.fig.parentNode !== slot || rec.fig.nextSibling !== before)
     slot.insertBefore(rec.fig, before);
 }
+// The disc behind a figure carries its character's colour; chat.css mixes it into either ground.
+const DISC = { claude: "#ffd0bb", codex: "#ded7ff", gemini: "#c9e0ff", grok: "#ecd2fb", deepseek: "#bdd2fb", glm: "#bfeed8",
+  kimi: "#dfe3ee", minimax: "#ffbfd0", qwen: "#dacdfb", hunyuan: "#bfe9fd", doubao: "#fde09a", muse: "#ffc8cd" };
+const FAMILY_DISC = { gpt: "codex" };
+function paintDisc(node, char) {
+  const family = /^@([^@]+)@/.exec(char)?.[1] || char;
+  node.style?.setProperty?.("--disc", DISC[FAMILY_DISC[family] || family] || "#d5d5da");
+}
 function dressLid(rec, provider) {
   const key = `${provider}|${!!window.Avatars?.custom("host", provider, "")}`;
   if (rec.lidKey === key) return;
@@ -246,7 +254,8 @@ function createBoss() {
   });
   const usage = typeof ChatUsage !== "undefined" ? ChatUsage.mount() : null;
   el.boss.replaceChildren(
-    h("h2.zone-h", {}, L("主管办公室", "Supervisor’s office"), rec.state, group, allMessages, AN.voice?.workspaceListen),
+    h("h2.zone-h", {}, h("span.zone-name", {}, L("主管办公室", "Supervisor’s office")), rec.state,
+      h("span.boss-actions", {}, group, allMessages, AN.voice?.workspaceListen)),
     (rec.row = h(
       "div.boss-row",
       {},
@@ -256,7 +265,7 @@ function createBoss() {
     )),
   );
   el.boss.onclick = () => {
-    if (typeof ChatTerminal !== "undefined" && ChatTerminal?.openBoss?.()) return;
+    if (typeof ChatTerminal !== "undefined" && ChatTerminal?.openBoss?.()) return void Orbit?.follow({ kind: "channel", lead: null });
     openScope({ kind: "channel", lead: null }, el.boss);
   };
   return rec;
@@ -362,6 +371,7 @@ function updateBoss(rec, c, n) {
     }
   } else {
     dress(rec, ART.character(holder.host, artModel), rec.scene, rec.desk);
+    paintDisc(rec.scene, rec.char);
     dressBossSet(rec, c.host);
     dressLid(rec, c.app || c.host);
     hangPortrait(rec, c, holder.former);
@@ -513,6 +523,7 @@ function createDesk(d) {
     lead: h("span.tag.tag-role", { hidden: true }),
     specialist: h("span.tag.tag-specialist", { hidden: true }),
     reviewer: h("span.tag.tag-review", { hidden: true }),
+    tone: h("span.tone-word", { hidden: true }),
     access: h("span.tag.tag-access", {
       hidden: true,
       title: L("主管声明的访问等级，只是约定，不改变 CLI 的实际权限", "Access level declared by the supervisor; advisory only, does not change actual CLI permissions"),
@@ -521,7 +532,7 @@ function createDesk(d) {
   rec.avatar = h("span.finished-face");
   rec.label = h("div.label", {}, rec.nm, h("div.cli", {}, rec.cliText), rec.role);
   rec.el = h("button.desk", { type: "button" },
-    h("span.desk-tags", {}, rec.lead, rec.specialist, rec.reviewer, rec.effort, rec.access),
+    h("span.desk-tags", {}, rec.lead, rec.specialist, rec.reviewer, rec.tone, rec.effort, rec.access),
     rec.say, rec.avatar, rec.label);
   rec.d = d;
   rec.el.addEventListener("click", () => {
@@ -540,6 +551,7 @@ function deskArt(rec, d, compact) {
     if (rec.faceKey !== key) {
       rec.faceKey = key;
       rec.avatar.replaceChildren(officeFace(d));
+      paintDisc(rec.avatar, deskChar(d));
     }
     return;
   }
@@ -552,6 +564,7 @@ function deskArt(rec, d, compact) {
   }
   if (rec.scene.parentNode !== rec.el) rec.el.insertBefore(rec.scene, rec.label);
   dress(rec, deskChar(d), rec.scene, rec.desk);
+  paintDisc(rec.scene, rec.char);
   dressLid(rec, d.provider);
 }
 
@@ -575,6 +588,11 @@ function updateDesk(rec, d, ctx, folded = false) {
   setText(rec.specialist, L(worker || linear ? "专业" : "专业员工", "Specialist"));
   setText(rec.reviewer, L("评审", "Review"));
   setAttr(rec.specialist, "title", d.bot || null);
+  // On the canvas a tick before the name says done; linear spells every state out in its last column.
+  const words = { run: L("进行中", "Running"), ask: L("待答复", "Waiting"), bad: L("未成功", "Failed"), off: L("已停止", "Stopped"), done: linear ? L("已完成", "Done") : "" };
+  const toneWord = caption || (linear && rec.lead.hidden) ? words[tone] : "";
+  rec.tone.hidden = !toneWord;
+  setText(rec.tone, toneWord || "");
   rec.el.dataset.tone = tone;
   deskArt(rec, d, compact);
   rec.el.dataset.key = d.key;
@@ -605,10 +623,11 @@ function updateDesk(rec, d, ctx, folded = false) {
   );
   setAttr(rec.access, "data-access", d.access || null);
   rec.access.hidden = d.access !== "read" && d.access !== "write";
+  // On the canvas the hover card says this, so the browser's own tooltip would only cover it.
   setAttr(
     rec.el,
     "title",
-    `${s.word}${led && `\n${led}`}\n${fullHandle(d)}\n${L(`首次出现 ${fullTime(d.first_seen)} · 最近 ${fullTime(d.last_active)}`, `First seen ${fullTime(d.first_seen)} · Last active ${fullTime(d.last_active)}`)}${d.identity?.model_source === "unknown" ? UNKNOWN_MODEL_NOTE : ""}`,
+    Orbit?.on() ? null : `${s.word}${led && `\n${led}`}\n${fullHandle(d)}\n${L(`首次出现 ${fullTime(d.first_seen)} · 最近 ${fullTime(d.last_active)}`, `First seen ${fullTime(d.first_seen)} · Last active ${fullTime(d.last_active)}`)}${d.identity?.model_source === "unknown" ? UNKNOWN_MODEL_NOTE : ""}`,
   );
   setAttr(
     rec.el,
@@ -735,9 +754,10 @@ function updateRoom(rec, r, ctx) {
 const DESK_FRAME = 18; // a desk's side padding and border around its scene
 const DESK_PAD = 16; // the same padding alone, inside the card's border
 const FIG_SHARE = 2 / 3; // a figure's width within its scene, as in chat.css
+const DESK_W = 132; // a full desk's scene on the canvas, whose scale is the camera's
 function deskSceneWidth() {
   const desk = el.floor?.querySelector?.(".desk:not(.finished)") || el.desks.querySelector(".desk");
-  if (el.direct) return 112;
+  if (el.direct) return DESK_W;
   if (desk?.clientWidth) return desk.clientWidth - DESK_PAD; // none while its team is folded
   const grid = getComputedStyle(el.desks);
   const cols = parseInt(grid.getPropertyValue("--cols"), 10) || 1;
@@ -746,6 +766,8 @@ function deskSceneWidth() {
 }
 // The boss is always this many desks wide, so boss and staff keep one scale on every floor.
 const BOSS_SCALE = 1.3;
+const BOSS_ORBIT = 1.55; // on the canvas the boss has the centre to itself
+const ROOM_SEATS = 4; // seats side by side in a meeting on the canvas
 const MEETINGS_MIN = 225; // the meetings panel's narrowest width beside the boss, as in chat.css
 // How wide the boss's scene may grow: its whole row, less the meetings panel when that sits beside
 // it. When the boss would have to shrink to keep the panel beside it, the panel moves below instead.
@@ -773,21 +795,22 @@ function layoutRooms() {
     state.deskCap = cap;
     el.desks.style.setProperty("--desk-scene", cap);
   }
-  const bossWidth = deskWidth > 0 ? `${Math.round(deskWidth * BOSS_SCALE)}px` : "";
+  const bossWidth = deskWidth > 0 ? `${Math.round(deskWidth * (Orbit?.on() ? BOSS_ORBIT : BOSS_SCALE))}px` : "";
   if (state.bossRec && state.bossRec.scene.style.width !== bossWidth)
     state.bossRec.scene.style.width = bossWidth;
   // Desks scale with the floor, so seats take the size their figures have at the desks.
   const drawn = el.desks.querySelector(".desk > .scene > .fig");
-  const fig = drawn?.offsetWidth || (drawn && deskWidth > 0 ? Math.round(deskWidth * FIG_SHARE) : FIG);
+  const fig = (Orbit?.on() && Math.round(DESK_W * FIG_SHARE)) || drawn?.offsetWidth || (drawn && deskWidth > 0 ? Math.round(deskWidth * FIG_SHARE) : FIG);
   for (const rec of state.roomRecs.values()) {
     const m = rec.scene;
     if (!m.isConnected) continue;
-    const avail = rec.el.clientWidth - 26;
+    const avail = Orbit?.on() ? fig * ROOM_SEATS : rec.el.clientWidth - 26;
     const slots = m.children.length;
     if (avail <= 0) complete = false;
     if (avail <= 0 || !slots) continue;
     const size = Math.min(fig, avail);
-    const perRow = Math.min(slots, Math.max(1, Math.floor(avail / size)));
+    let perRow = Math.min(slots, Math.max(1, Math.floor(avail / size)));
+    if (Orbit?.on()) perRow = Math.ceil(slots / Math.ceil(slots / perRow)); // rows of about the same length
     m.style.setProperty("--S", `${size}px`);
     m.style.width = `${size * perRow}px`;
     // the table texture continues across the seats of one row
@@ -853,6 +876,7 @@ function renderOffice(c, ctx, n, newGroup) {
     el.rooms.replaceChildren();
     el.office.scrollTop = 0;
     laidOutFor = "";
+    Orbit?.reset();
   }
   if (!state.bossRec) state.bossRec = createBoss();
   updateBoss(state.bossRec, c, n);
@@ -1050,51 +1074,12 @@ function wirePath(a, b, base, internal = false) {
 }
 const routes = new Map();
 function drawWires() {
+  if (Orbit?.on()) return Orbit.place();
   routes.clear();
-  if (linearOffice()) {
-    if (el.wires.dataset.key) {
-      el.wires.replaceChildren();
-      el.wires.dataset.key = "";
-    }
-    return;
+  if (el.wires.dataset.key) {
+    el.wires.replaceChildren();
+    el.wires.dataset.key = "";
   }
-  const base = el.fx.getBoundingClientRect();
-  if (!base.width) return;
-  const paths = [];
-  const link = (from, to, color, internal = false) => {
-    const a = from.getBoundingClientRect(), b = to.getBoundingClientRect();
-    if (!a.width || !b.width) return;
-    const d = wirePath(a, b, base, internal);
-    routes.set(to, { from, d, color });
-    if (!to.classList.contains("worker")) paths.push([d, color, internal]);
-  };
-  for (const pod of el.desks.querySelectorAll(".pod")) {
-    const color = pod.style.getPropertyValue("--team");
-    link(el.boss, pod, color);
-    const [lead, ...workers] = pod.querySelectorAll(".desk");
-    if (lead && !pod.classList.contains("shut"))
-      for (const desk of workers) link(lead, desk, color, true);
-  }
-  if (!el.direct.hidden) link(el.boss, el.direct, "var(--task)");
-  for (const room of el.rooms.children) link(el.boss, room, "var(--show)");
-  const key = JSON.stringify(paths);
-  if (key === el.wires.dataset.key) return;
-  el.wires.dataset.key = key;
-  el.wires.replaceChildren(...paths.flatMap(([d, color, internal]) => {
-    const node = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    node.setAttribute("d", d);
-    node.style.stroke = color;
-    if (internal) return [node];
-    const port = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    const end = node.getPointAtLength(node.getTotalLength());
-    port.setAttribute("cx", end.x);
-    port.setAttribute("cy", end.y);
-    port.setAttribute("r", "4");
-    port.style.fill = "var(--bg)";
-    port.style.stroke = color;
-    port.style.strokeDasharray = "none";
-    return [node, port];
-  }));
 }
 
 function fly(kind, from, to, delay) {
@@ -1132,7 +1117,7 @@ function ingest(c, ctx, newGroup) {
     else {
       const desk = state.deskRecs.get(m.desk)?.el;
       const pod = desk?.closest(".pod");
-      dest = pod && ctx.channels.owner.get(m.id) && !pod.classList.contains("shut") ? desk : pod || el.direct;
+      dest = pod && !(ctx.channels.owner.get(m.id) && !pod.classList.contains("shut")) ? pod : desk;
     }
     const route = routes.get(dest);
     if (!route) return;
@@ -1143,11 +1128,491 @@ function ingest(c, ctx, newGroup) {
   });
 }
 
+// ---------------------------------------------------------------- orbit: the floor plan
+// Orbit is an open floor: #office is the stage and #floor the world under its camera. World coordinates
+// start at the top centre of the supervisor, so a team that joins or leaves never moves what is in view.
+const GAP = { x: 32, y: 28, row: 60, side: 34, lane: 9, rest: 52 };
+const SIDES = ["L", "R", "T", "D"];
+const total = (list, key, gap) => list.reduce((sum, item) => sum + item[key] + gap, -gap);
+const spanX = (list, width = total(list, "w", GAP.x)) => {
+  let x = -width / 2;
+  return list.map((item) => { const at = x; x += item.w + GAP.x; return at; });
+};
+// Places every block and routes one line to each. `sides` says where a block stands around the supervisor
+// (above, below, left, right); direct reports flank the supervisor (`wing`) or stand in rows below.
+function planFloor({ boss, cells, solos }, sides, wing) {
+  const at = new Map(), lines = [];
+  const put = (item, x, y) => at.set(item.id, { x: Math.round(x), y: Math.round(y), w: item.w, h: item.h });
+  const on = (side) => cells.filter((cell) => sides.get(cell.id) === side);
+  const top0 = -8, foot = boss.h + 8; // lines stop short of the supervisor's own text
+  put(boss, -boss.w / 2, 0);
+  const mid = { half: boss.w / 2, top: 0, bottom: boss.h };
+  const wings = wing ? [solos.filter((_, i) => i % 2), solos.filter((_, i) => !(i % 2))] : [[], []];
+  const desk = solos[0];
+  wings.forEach((list, right) => {
+    const s = right ? 1 : -1, rows = Math.min(2, list.length), high = rows * desk?.h + (rows - 1) * GAP.y;
+    list.forEach((item, i) => {
+      const col = Math.floor(i / 2), near = s * (boss.w / 2 + GAP.side + col * (item.w + 12));
+      const y = rows === 1 ? boss.eye - item.eye : boss.eye - high / 2 + (i % 2) * (item.h + GAP.y);
+      put(item, right ? near : near - item.w, y);
+      mid.half = Math.max(mid.half, Math.abs(near) + item.w);
+      mid.top = Math.min(mid.top, y);
+      mid.bottom = Math.max(mid.bottom, y + item.h);
+      // The nearest desk is reached from its side; a line to one behind it runs over the row and comes in from above.
+      const upper = y < boss.eye - item.eye - 1, turn = s * (boss.eyeHalf + 24 + (col ? (upper ? -9 : 9) : 0));
+      const cx = near + (s * item.w) / 2, over = y - 12;
+      lines.push({ to: item.id, pts: [[s * boss.eyeHalf, boss.eye], [turn, boss.eye],
+        ...(col ? [[turn, over], [cx, over], [cx, y + (item.gate || 0)]] : [[turn, y + item.eye], [near + s * 6, y + item.eye]])] });
+    });
+  });
+  if (!wing) {
+    const per = solos.length > 4 ? Math.ceil(solos.length / Math.ceil(solos.length / 4)) : solos.length || 1;
+    let rail = 0; // later rows are reached through the gap nearest the middle of the first one
+    for (let i = 0; i < solos.length; i += per) {
+      const row = solos.slice(i, i + per), y = mid.bottom + GAP.row - 8, xs = spanX(row);
+      if (!i) rail = xs.slice(1).map((x) => x - GAP.x / 2).sort((a, b) => Math.abs(a) - Math.abs(b))[0] ?? 0;
+      row.forEach((item, j) => {
+        put(item, xs[j], y);
+        const cx = xs[j] + item.w / 2, bus = y - 24;
+        const door = y + (item.gate || 0);
+        lines.push({ to: item.id, pts: i ? [[0, foot], [0, boss.h + 28], [rail, boss.h + 28], [rail, bus], [cx, bus], [cx, door]] : [[0, foot], [0, bus], [cx, bus], [cx, door]] });
+      });
+      mid.half = Math.max(mid.half, -xs[0]);
+      mid.bottom = y + Math.max(...row.map((item) => item.h));
+    }
+  }
+  const stacks = { L: on("L"), R: on("R") };
+  const lanes = Math.max(stacks.L.length, stacks.R.length);
+  const bus = wing && solos.length && lanes ? lanes * GAP.lane + 14 : 0; // lines pass over the desks beside the boss
+  const rows = { T: on("T"), D: on("D") };
+  for (const side of ["T", "D"]) {
+    const row = rows[side];
+    if (!row.length) continue;
+    const xs = spanX(row), top = side === "T", edge = top ? mid.top - GAP.row - bus : mid.bottom + GAP.row;
+    row.forEach((item, i) => {
+      put(item, xs[i], top ? edge - item.h : edge);
+      const cx = xs[i] + item.w / 2, turn = top ? edge + 24 : edge - 24;
+      lines.push({ to: item.id, pts: [[0, top ? top0 : foot], [0, turn], [cx, turn], [cx, edge]] });
+    });
+    mid.half = Math.max(mid.half, -xs[0]);
+  }
+  for (const side of ["L", "R"]) {
+    const list = stacks[side], s = side === "L" ? -1 : 1, edge = mid.half + GAP.side + list.length * GAP.lane;
+    let y = boss.eye - total(list, "h", GAP.y) / 2;
+    const ports = list.map((item) => {
+      put(item, side === "L" ? -edge - item.w : edge, y);
+      const port = { item, top: y, end: y + item.h };
+      y += item.h + GAP.y;
+      return port;
+    });
+    // Lines leave in the order they arrive and the outermost block takes the lane nearest the boss, so none cross.
+    ports.forEach((port, i) => {
+      const leave = bus ? mid.top - bus + 4 + i * GAP.lane : boss.eye + (i - (list.length - 1) / 2) * GAP.lane;
+      const arrive = Math.min(Math.max(leave, port.top + 30), port.end - 30);
+      const lane = arrive < leave ? i : list.length - 1 - i;
+      const x = s * (mid.half + GAP.side / 2 + lane * GAP.lane), start = s * (14 + i * GAP.lane);
+      const from = bus ? [[start, top0], [start, leave]] : [[s * boss.eyeHalf, leave]];
+      lines.push({ to: port.item.id, pts: [...from, [x, leave], [x, arrive], [s * edge, arrive]] });
+    });
+  }
+  const all = [...at.values()];
+  const x = Math.min(...all.map((r) => r.x)), top = Math.min(...all.map((r) => r.y));
+  const bounds = { x, y: top, w: Math.max(...all.map((r) => r.x + r.w)) - x, h: Math.max(...all.map((r) => r.y + r.h)) - top };
+  return { at, lines, bounds };
+}
+// Every way to spread the blocks over the four sides, in their standing order.
+function* spreads(cells) {
+  const n = cells.length;
+  for (let t = 0; t <= Math.min(n, 4); t++)
+    for (let d = 0; d <= Math.min(n - t, 4); d++)
+      for (let l = 0; l <= n - t - d; l++) {
+        const count = { L: l, R: n - t - d - l, T: t, D: d }, sides = new Map();
+        for (let i = 0; i < n;) for (const side of SIDES) if (count[side] > 0) { count[side]--; sides.set(cells[i++].id, side); }
+        yield { sides, uneven: Math.abs(n - t - d - 2 * l), below: d };
+      }
+}
+// The spread that shows the whole floor largest; near ties go to the even, truly surrounding one.
+function choosePlan(blocks, room, kept, settled) {
+  const { cells, solos, rest } = blocks;
+  const score = (plan, { uneven = 0, below = 0 } = {}) =>
+    Math.min(room.w / Math.max(plan.bounds.w, rest?.w || 0), room.h / (plan.bounds.h + (rest ? rest.h + GAP.rest : 0)), 1.25) - 0.03 * uneven - 0.02 * below;
+  const wings = solos.length ? [true, false] : [true];
+  const draw = (sides, wing) => ({ ...planFloor(blocks, sides, wing), sides, wing: wing || !solos.length });
+  const open = (wing) => (!wing && solos.length ? SIDES.filter((side) => side !== "D") : SIDES); // rows of desks already stand below
+  let old = null;
+  if (kept) {
+    // What already stands keeps its side. A newcomer takes the best one left, or, while the reader is looking
+    // at something, the one that moves the others least.
+    const shift = (a, b) => [...a].reduce((sum, [id, r]) => sum + Math.abs(r.x - b.get(id).x) + Math.abs(r.y - b.get(id).y), 0);
+    const sides = new Map(cells.filter((cell) => kept.sides.has(cell.id)).map((cell) => [cell.id, kept.sides.get(cell.id)]));
+    for (const cell of cells.filter((item) => !sides.has(item.id))) {
+      const standing = cells.filter((item) => sides.has(item.id));
+      const before = planFloor({ ...blocks, cells: standing }, sides, kept.wing).at;
+      const best = open(kept.wing).map((side) => {
+        const plan = planFloor({ ...blocks, cells: [...standing, cell] }, new Map(sides).set(cell.id, side), kept.wing);
+        return { side, value: score(plan), moved: settled ? shift(before, plan.at) : 0 };
+      }).sort((a, b) => a.moved - b.moved || b.value - a.value)[0];
+      sides.set(cell.id, best.side);
+    }
+    old = draw(sides, kept.wing);
+    if (settled) return old;
+  }
+  let best = null;
+  for (const spread of spreads(cells))
+    for (const wing of wings) {
+      if (spread.below && !open(wing).includes("D")) continue;
+      const plan = draw(spread.sides, wing), value = score(plan, spread);
+      if (!best || value > best.value) best = { plan, value };
+    }
+  return old && score(old) >= best.value * 0.96 ? old : best.plan;
+}
+// Rounded corners for an orthogonal route.
+function wireD(points) {
+  const pts = points.filter((p, i) => !i || Math.hypot(p[0] - points[i - 1][0], p[1] - points[i - 1][1]) > 0.5);
+  let d = `M${pts[0][0]} ${pts[0][1]}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [px, py] = pts[i - 1], [x, y] = pts[i], [nx, ny] = pts[i + 1];
+    const a = Math.hypot(x - px, y - py), b = Math.hypot(nx - x, ny - y), r = Math.min(12, a / 2, b / 2);
+    d += ` L${x - ((x - px) / a) * r} ${y - ((y - py) / a) * r} Q${x} ${y} ${x + ((nx - x) / b) * r} ${y + ((ny - y) / b) * r}`;
+  }
+  const end = pts.at(-1);
+  return `${d} L${end[0]} ${end[1]}`;
+}
+
+// ---------------------------------------------------------------- orbit: the camera
+const Orbit = (() => {
+  const stage = el.office, world = el.floor;
+  if (!el.wires || !stage?.addEventListener) return null;
+  const ZOOM = { min: 0.45, max: 2.4, fit: 1.25, focus: 1.7 };
+  const PAD = { x: 28, top: 14, bottom: 58 }; // the overview leaves the camera buttons' strip free
+  const FOCUS_PAD = 36;
+  const EDGE = 120; // this much of the floor always stays in view
+  const DRAG = 5;
+  const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
+  let cam = { x: 0, y: 0, k: 1 };
+  let view = null; // null: the whole floor; { scope }: a team, a desk or a meeting; { free }: where the reader left it
+  let kept = null; // which side each block stands on
+  let bounds = null;
+  let drawn = false;
+  const placed = new Map(); // node -> its place, to glide from
+  const on = () => world.dataset.layout === "orbit";
+  const visible = () => on() && stage.clientWidth > 0 && stage.clientHeight > 0;
+
+  const box = (node) => {
+    const r = { x: 0, y: 0, w: node.offsetWidth, h: node.offsetHeight };
+    for (let n = node; n && n !== world; n = n.offsetParent) {
+      r.x += n.offsetLeft + (n === node ? 0 : n.clientLeft);
+      r.y += n.offsetTop + (n === node ? 0 : n.clientTop);
+    }
+    return r;
+  };
+  // The conversation is a column of its own on a wide window; on a narrow one, or peeking, it lies over the stage.
+  const covered = () => {
+    if (!el.drawer || el.drawer.hidden || !(overlay.matches || state.convPeek)) return 0;
+    const width = el.drawer.offsetWidth;
+    return stage.clientWidth - width >= 280 ? width : 0;
+  };
+  function fit() {
+    const w = stage.clientWidth, h = stage.clientHeight - PAD.top - PAD.bottom;
+    const k = Math.min((w - 2 * PAD.x) / bounds.w, h / bounds.h, ZOOM.fit);
+    return { k, x: w / 2 - (bounds.x + bounds.w / 2) * k, y: PAD.top + h / 2 - (bounds.y + bounds.h / 2) * k };
+  }
+  function aim(r) {
+    const w = stage.clientWidth - covered(), h = stage.clientHeight;
+    const k = clamp(Math.min((w - 2 * FOCUS_PAD) / r.w, (h - 2 * FOCUS_PAD) / r.h), ZOOM.min, ZOOM.focus);
+    return { k, x: w / 2 - (r.x + r.w / 2) * k, y: h / 2 - (r.y + r.h / 2) * k };
+  }
+  const hold = ({ x, y, k }) => ({
+    k,
+    x: clamp(x, EDGE - (bounds.x + bounds.w) * k, stage.clientWidth - EDGE - bounds.x * k),
+    y: clamp(y, EDGE - (bounds.y + bounds.h) * k, stage.clientHeight - EDGE - bounds.y * k),
+  });
+  // What a conversation looks like on the floor: a member stands for its whole team.
+  function targetOf(scope) {
+    if (scope.kind === "room") return state.roomRecs.get(scope.id)?.el || el.boss;
+    const key = scope.key || scope.lead;
+    if (!key) return el.boss;
+    const node = state.deskRecs.get(key)?.el || state.deskRecs.get(scope.lead)?.el
+      || [...el.desks.querySelectorAll(".optimized .desk")].find((desk) => desk.dataset.key === key);
+    return node?.closest(".pod, .folded-team") || node || el.desks.querySelector(".optimized");
+  }
+  function apply(next, raw = false) {
+    cam = next;
+    world.classList.toggle("raw", raw);
+    const transform = `translate(${cam.x.toFixed(1)}px, ${cam.y.toFixed(1)}px) scale(${cam.k.toFixed(4)})`;
+    if (world.style.transform === transform) return;
+    world.style.transform = transform;
+    hidePeek();
+  }
+  // A poll only re-aims: at the whole floor, at the same target, or exactly where the reader left the camera.
+  function settle(raw) {
+    if (view?.scope) {
+      const node = targetOf(view.scope);
+      if (node?.isConnected && node.offsetWidth) return apply(aim(box(node)), raw);
+      view = { free: cam };
+    }
+    apply(view ? hold(view.free) : fit(), raw);
+  }
+  // Back at the overview the blocks may also move to where the stage now shows them largest.
+  function wide() {
+    view = null;
+    if (bounds) place();
+  }
+  function follow(scope) {
+    if (!on() || !scope || scope.kind === "isolated") return;
+    if (scope.kind === "all" || scope.kind === "origin") return wide();
+    view = { scope };
+    if (visible() && bounds) settle(false);
+  }
+  // A gesture takes over from wherever a running move has got to.
+  function grab() {
+    const now = getComputedStyle(world).transform;
+    if (!now || now === "none") return;
+    const m = new DOMMatrixReadOnly(now);
+    cam = { x: m.e, y: m.f, k: m.a };
+  }
+  function moveTo(next, raw) {
+    view = { free: hold(next) };
+    apply(view.free, raw);
+  }
+  function zoom(factor, px = (stage.clientWidth - covered()) / 2, py = stage.clientHeight / 2, raw = false) {
+    if (!visible() || !bounds) return;
+    const k = clamp(cam.k * factor, Math.min(ZOOM.min, fit().k), ZOOM.max);
+    moveTo({ k, x: px - ((px - cam.x) / cam.k) * k, y: py - ((py - cam.y) / cam.k) * k }, raw);
+  }
+
+  // ---- placing the blocks
+  const eyeOf = (node) => {
+    const scene = node.querySelector(".scene");
+    return scene ? box(scene).y - box(node).y + scene.offsetHeight * 0.42 : node.offsetHeight / 2;
+  };
+  const sizes = new ResizeObserver(() => requestAnimationFrame(() => place()));
+  function place() {
+    if (!visible() || !state.bossRec) return;
+    const pods = [...el.desks.querySelectorAll(".pod")], rooms = [...el.rooms.children];
+    const solos = el.direct.hidden ? [] : [...el.direct.querySelector(".pod-grid").children];
+    const rest = el.desks.querySelector(".optimized") || el.desks.querySelector(".zone-empty");
+    const block = (node) => ({ id: node, w: node.offsetWidth, h: node.offsetHeight });
+    const boss = { ...block(el.boss), eye: eyeOf(el.boss), eyeHalf: state.bossRec.scene.offsetWidth / 2 + 6 };
+    const cells = [...pods, ...rooms].map(block);
+    // Blocks keep the order they arrived in, whatever the payload sorts first.
+    if (kept) cells.sort((a, b) => (kept.order.get(a.id) ?? Infinity) - (kept.order.get(b.id) ?? Infinity) || 0);
+    const blocks = { boss, cells, solos: solos.map((node) => ({ ...block(node), eye: eyeOf(node), gate: node.querySelector(".say:empty") ? 26 : 0 })), rest: rest && block(rest) };
+    const room = { w: stage.clientWidth - 2 * PAD.x, h: stage.clientHeight - PAD.top - PAD.bottom };
+    const plan = choosePlan(blocks, room, kept, Boolean(view));
+    kept = { sides: plan.sides, wing: plan.wing, order: new Map(cells.map((cell, i) => [cell.id, i])) };
+    bounds = { ...plan.bounds };
+    const spots = new Map([...plan.at].map(([node, { x, y }]) => [node, { x, y }]));
+    if (rest) {
+      const middle = bounds.x + bounds.w / 2;
+      rest.style.setProperty("--rest-w", `${Math.round(Math.max(bounds.w, 720))}px`);
+      const w = rest.offsetWidth, h = rest.offsetHeight, y = bounds.y + bounds.h + GAP.rest, x = Math.round(middle - w / 2);
+      spots.set(rest, { x, y });
+      const left = Math.min(bounds.x, x);
+      bounds = { x: left, y: bounds.y, w: Math.max(bounds.x + bounds.w, x + w) - left, h: y + h - bounds.y };
+    }
+    let moved = false;
+    for (const [node, spot] of spots) {
+      const was = placed.get(node);
+      if (!was) sizes.observe(node);
+      if (was?.x === spot.x && was.y === spot.y && node.style.left) continue;
+      node.style.left = `${spot.x}px`;
+      node.style.top = `${spot.y}px`;
+      if (!was || !drawn || !canAnimate()) continue;
+      moved = true;
+      node.animate([{ translate: `${was.x - spot.x}px ${was.y - spot.y}px` }, { translate: "0px 0px" }],
+        { duration: 420, easing: globalThis.ANMotion?.EASE_INOUT ?? "ease-in-out" });
+    }
+    for (const node of placed.keys()) if (!spots.has(node)) sizes.unobserve(node);
+    placed.clear();
+    for (const entry of spots) placed.set(...entry);
+    wire(plan.lines, moved);
+    settle(!drawn);
+    drawn = true;
+  }
+  const toneOf = (node) => {
+    if (node.classList.contains("room")) return "run";
+    const tones = (node.classList.contains("pod") ? [...node.querySelectorAll(".desk")] : [node]).map((desk) => desk.dataset.tone);
+    return tones.includes("ask") ? "ask" : tones.includes("run") ? "run" : "rest";
+  };
+  function wire(lines, moved) {
+    routes.clear();
+    const paths = lines.map(({ to, pts }) => {
+      const color = to.style.getPropertyValue("--team") || (to.classList.contains("room") ? "var(--show)" : "var(--office-wire)");
+      const d = wireD(pts);
+      routes.set(to, { from: el.boss, d, color });
+      if (to.classList.contains("pod") && !to.classList.contains("shut")) {
+        const rect = (node) => { const r = box(node); return { left: r.x, top: r.y, width: r.w, height: r.h }; };
+        const [lead, ...workers] = to.querySelectorAll(".desk");
+        for (const desk of workers) routes.set(desk, { from: lead, d: wirePath(rect(lead), rect(desk), { left: 0, top: 0 }, true), color });
+      }
+      return { d, color, tone: toneOf(to), port: pts.at(-1) };
+    });
+    const key = JSON.stringify(paths);
+    if (key === el.wires.dataset.key) return;
+    el.wires.dataset.key = key;
+    const svg = (tag, attrs) => {
+      const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+      return node;
+    };
+    // A line that asks for an answer lies over the others.
+    paths.sort((a, b) => (a.tone === "ask") - (b.tone === "ask"));
+    el.wires.replaceChildren(...paths.flatMap(({ d, color, tone, port }) => {
+      const nodes = [svg("path", { d, class: tone }), svg("circle", { cx: port[0], cy: port[1], r: 4.5, class: tone })];
+      for (const node of nodes) node.style.setProperty("--wire", color);
+      return nodes;
+    }));
+    if (moved) el.wires.animate([{ opacity: 0 }, { opacity: 0, offset: 0.7 }, { opacity: 1 }], { duration: 600 });
+  }
+  // Another workspace, or linear, which lays the same nodes out as a page: nothing of the canvas may stay on them.
+  function reset() {
+    for (const node of placed.keys()) {
+      sizes.unobserve(node);
+      node.style.left = node.style.top = "";
+    }
+    placed.clear();
+    world.style.transform = "";
+    world.classList.remove("raw");
+    hidePeek();
+    kept = bounds = view = null;
+    drawn = false;
+  }
+
+  // ---- the hand
+  let pan = null, swallow = false, rawTimer = 0;
+  const still = () => { clearTimeout(rawTimer); rawTimer = setTimeout(() => { if (!pan?.moved) world.classList.remove("raw"); }, 120); };
+  const scrolls = (target) => {
+    const list = target.closest?.(".side-sec");
+    return list && list.scrollHeight > list.clientHeight;
+  };
+  stage.addEventListener("pointerdown", (e) => {
+    swallow = false;
+    if (!visible() || !bounds || e.button || e.target.closest(".cam")) return;
+    pan = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+  });
+  window.addEventListener("pointermove", (e) => {
+    if (!pan || e.pointerId !== pan.id) return;
+    const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
+    if (!pan.moved) {
+      if (Math.hypot(dx, dy) <= DRAG) return;
+      grab();
+      Object.assign(pan, { moved: true, from: cam });
+      stage.classList.add("panning");
+      // Keeps the drag going over the conversation's frames and outside the window.
+      stage.setPointerCapture?.(pan.id);
+    }
+    moveTo({ k: pan.from.k, x: pan.from.x + dx, y: pan.from.y + dy }, true);
+  });
+  const drop = (e) => {
+    if (!pan || e.pointerId !== pan.id) return;
+    swallow = pan.moved;
+    pan = null;
+    stage.classList.remove("panning");
+    if (!swallow) return;
+    world.classList.remove("raw");
+    setTimeout(() => { swallow = false; }, 80); // no click follows a drag that ended elsewhere
+  };
+  window.addEventListener("pointerup", drop);
+  window.addEventListener("pointercancel", drop);
+  window.addEventListener("click", (e) => {
+    if (!swallow) return;
+    swallow = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  stage.addEventListener("dragstart", (e) => on() && e.preventDefault());
+  stage.addEventListener("wheel", (e) => {
+    if (!visible() || !bounds) return;
+    const pinch = e.ctrlKey || e.metaKey;
+    if (!pinch && scrolls(e.target)) return;
+    e.preventDefault();
+    if (!world.classList.contains("raw")) grab();
+    const r = stage.getBoundingClientRect(), unit = e.deltaMode === 1 ? 16 : 1;
+    if (pinch) zoom(Math.exp(-clamp(e.deltaY * unit, -60, 60) * 0.01), e.clientX - r.left, e.clientY - r.top, true);
+    else moveTo({ k: cam.k, x: cam.x - e.deltaX * unit, y: cam.y - e.deltaY * unit }, true);
+    still();
+  }, { passive: false });
+  // WebKit reports a trackpad pinch as gesture events instead of a wheel with Ctrl held.
+  let pinched = 1;
+  stage.addEventListener("gesturestart", (e) => { if (visible()) { e.preventDefault(); grab(); pinched = 1; } });
+  stage.addEventListener("gesturechange", (e) => {
+    if (!visible() || !bounds) return;
+    e.preventDefault();
+    const r = stage.getBoundingClientRect();
+    zoom(e.scale / pinched, e.clientX - r.left, e.clientY - r.top, true);
+    pinched = e.scale;
+    still();
+  });
+  stage.addEventListener("click", (e) => {
+    if (view && on() && !e.target.closest(".desk, .pod, .zone, .optimized, button, a, .cam")) wide();
+  });
+  // Tabbing to a desk outside the view brings it in; the browser's own scrolling would tear the world off the camera.
+  stage.addEventListener("scroll", () => { if (on()) stage.scrollTop = stage.scrollLeft = 0; });
+  stage.addEventListener("focusin", (e) => {
+    if (!visible() || !bounds || !e.target.matches(":focus-visible") || e.target.closest(".cam")) return;
+    const r = box(e.target), w = stage.clientWidth - covered(), h = stage.clientHeight;
+    const x = r.x * cam.k + cam.x, y = r.y * cam.k + cam.y;
+    const dx = clamp(0, 24 - x, w - 24 - x - r.w * cam.k), dy = clamp(0, 24 - y, h - 24 - y - r.h * cam.k);
+    if (dx || dy) moveTo({ k: cam.k, x: cam.x + dx, y: cam.y + dy }, false);
+  });
+  // Whatever lies over the office has Escape first.
+  const OVER = ["dialog[open]", ...[".ctx", ".side-popover", ".voice-menu", ".office-settings", ".office-usage", ".office-score"].map((cls) => `${cls}:not([hidden])`)].join(", ");
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.defaultPrevented || !view || !visible()) return;
+    if (e.target.closest?.("input, textarea, select, [contenteditable], dialog, [role=menu]")) return;
+    if (document.querySelector(OVER)) return;
+    wide();
+  });
+  const buttons = { out: () => zoom(1 / 1.25), fit: wide, in: () => zoom(1.25) };
+  for (const button of $("cam")?.querySelectorAll("button") || []) button.addEventListener("click", buttons[button.dataset.cam]);
+
+  // ---- a look without opening: rest the pointer on someone
+  const peek = $("peek");
+  let peekTimer = 0, peekKey = null;
+  function hidePeek() {
+    clearTimeout(peekTimer);
+    peekKey = null;
+    if (peek) peek.hidden = true;
+  }
+  function drawPeek(node) {
+    const d = state.ctx?.desks.get(node.dataset.key);
+    if (!d || !node.isConnected || pan?.moved) return;
+    const last = state.ctx.c.messages.findLast((m) => m.desk === d.key && m.kind !== "typing" && m.text);
+    peek.replaceChildren(...[
+      h("b", {}, d.role || deskName(d)),
+      h("small", {}, [d.role && deskName(d), cliOf(d), state.deskRecs.get(d.key)?.mood?.word].filter(Boolean).join(" · ")),
+      last && h("p", {}, plain(last.text).slice(0, 160)),
+    ].filter(Boolean));
+    peek.hidden = false;
+    const r = node.getBoundingClientRect(), s = stage.getBoundingClientRect(), half = peek.offsetWidth / 2, high = peek.offsetHeight;
+    const above = r.top - s.top - 10 - high >= 8;
+    peek.style.left = `${clamp(r.left + r.width / 2 - s.left, half + 10, s.width - half - 10)}px`;
+    peek.style.top = `${above ? r.top - s.top - 10 - high : Math.min(r.bottom - s.top + 10, s.height - high - 10)}px`;
+  }
+  if (peek) {
+    stage.addEventListener("pointerover", (e) => {
+      const node = on() && e.pointerType !== "touch" ? e.target.closest(".desk") : null;
+      if ((node?.dataset.key ?? null) === peekKey) return;
+      hidePeek();
+      if (!node || e.buttons) return;
+      peekKey = node.dataset.key;
+      peekTimer = setTimeout(() => drawPeek(node), 420);
+    });
+    stage.addEventListener("pointerleave", hidePeek);
+    stage.addEventListener("pointerdown", hidePeek);
+  }
+
+  new ResizeObserver(() => { if (visible() && state.bossRec && drawn) place(); }).observe(stage);
+  return { on, place, reset, follow, wide, zoom, camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };
+})();
+
 if (el.wires) {
   const layoutKey = "agentnave.office.layout";
   const choices = $("floor-layout").querySelectorAll("button");
   const choose = layout => {
     el.floor.dataset.layout = layout;
+    el.office?.classList?.toggle("stage", layout === "orbit");
     for (const button of choices) setAttr(button, "aria-pressed", String(button.dataset.layout === layout));
   };
   choose(stored(layoutKey) === "linear" ? "linear" : "orbit");
@@ -1161,5 +1626,4 @@ if (el.wires) {
     layoutRooms();
     drawWires();
   };
-  new ResizeObserver(() => requestAnimationFrame(drawWires)).observe(el.floor);
 }
