@@ -19,7 +19,7 @@ const Actions = {};
 
   // ---- context menu -----------------------------------------------------------------------
   function closeMenu() {
-    menu.hidden = true;
+    if (!menu.hidden) menu.hidden = true; // every scroll in the page calls this
   }
   function openMenu(e, items) {
     e.preventDefault();

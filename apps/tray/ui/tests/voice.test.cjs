@@ -634,7 +634,7 @@ test("a private album is titled by the role and its model line goes to the messa
   app.voice.decorate(rec, said, app.ctx);
   rec.read.listeners.click(); await flush();
   app.voice.decorate(rec, said, app.ctx);
-  assert.equal(rec.read.dataset.sounding, "true");
+  assert.equal(rec.read.getAttribute("data-sounding"), "true");
   assert.equal(app.published.at(-1).jobs[0].album.title, "评审");
   const bar = app.nodes.find(n => n.tag === "button.bar-voice");
   bar.listeners.click();

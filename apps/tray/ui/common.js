@@ -539,7 +539,8 @@
     videoPackKey = nextKey;
     version++;
     for (const el of document.querySelectorAll?.(".head[data-char]") || []) {
-      el.style.backgroundImage = `url("${frameUrl(el.dataset.char, "h", el.dataset.state || "idle")}")`;
+      if (el.classList.contains("round")) roundFrame(el);
+      else el.style.backgroundImage = `url("${frameUrl(el.dataset.char, "h", el.dataset.state || "idle")}")`;
     }
     for (const fig of document.querySelectorAll?.(".fig[data-char]") || []) {
       if (fig.dataset.staticOnly === "true") continue;
@@ -1061,6 +1062,24 @@
   window.addEventListener("pagehide", () => { for (const fig of [...videoPlayers.keys()]) releaseFigure(fig); });
   window.addEventListener("pageshow", () => scheduleVideoTree(root));
   window.matchMedia?.("(prefers-reduced-motion: reduce)")?.addEventListener?.("change", syncAllVideos);
+  // A head in a round frame is a window onto the whole figure: the head frames are cut square, close enough to lose the
+  // tips of ears and horns, and a circle takes their corners as well. [middle across, middle down, width] in percent of
+  // the figure: the smallest circle round the hair, the ears, the horns and whatever is worn on the head.
+  const ROUND = { claude: [50.3, 36.3, 55.4], codex: [50.2, 28.7, 63.3], deepseek: [50.2, 35.1, 68.7], default: [50, 36.2, 50.4], doubao: [50.8, 42, 62.7],
+    gemini: [49, 31.4, 69.1], glm: [49.1, 33.5, 57], grok: [49.7, 37.7, 70.6], hunyuan: [58, 34.2, 68.9], kimi: [49.6, 32.6, 59.7],
+    minimax: [50, 33.5, 44.9], muse: [48.6, 37, 52.6], qwen: [52, 35.6, 52.9] };
+  const ROUND_OWN = [50, 35, 69]; // a replacement set stands in the same frame, but nobody has measured its head
+  const ON_HEAD = ["ear-l", "ear-r", "lop-l", "lop-r", "tuft", "pendant"]; // parts that are layers of their own
+  function roundFrame(el) {
+    const name = el.dataset.char, own = name.startsWith("@") && !activeVideoPack(), char = videoChar(name);
+    const [x, y, wide] = own ? ROUND_OWN : ROUND[char] || ROUND.default, at = (middle) => `${((100 * (middle - wide / 2)) / (100 - wide)).toFixed(2)}%`;
+    const draw = (worn) => { el.style.backgroundImage = [...worn, "idle"].map((frame) => `url("${frameUrl(name, own ? "m" : "s", frame)}")`).join(", "); };
+    Object.assign(el.style, { backgroundRepeat: "no-repeat", backgroundSize: `${(1e4 / wide).toFixed(1)}%`, backgroundPosition: `${at(x)} ${at(y)}` });
+    if (own) draw([]);
+    else parts.then((all) => { if (el.dataset.char === name) draw(ON_HEAD.filter((part) => all[char]?.[part]?.idle).map((part) => `${part}-idle`)); });
+    return el;
+  }
+  const roundHead = (name) => roundFrame(h("span.head.round", { "data-char": name, "aria-hidden": "true" }));
   const head = (name, state = "idle") => h("span.head", { "data-char": name, "data-state": state, "aria-hidden": "true", style: `background-image:url("${frameUrl(name, "h", state)}")` });
   // A CLI's or host app's own mark (LobeHub icons, art/cli); models never borrow it. The value is its tile, if any;
   // a desktop app's mark takes the colours of its app icon.
@@ -1195,7 +1214,7 @@
   // A reviewed answer waits only briefly on the boss: it reads as work going on, not a state of its own.
   const ongoing = (status) => (status === "review" ? "running" : status);
 
-  const art = { url: artUrl, character, figure, canWarp, warp, head, lid, STATES, EXTRA, charactersChanged, loadVideoPacks, videoPacksChanged,
+  const art = { url: artUrl, character, figure, canWarp, warp, head, roundHead, lid, STATES, EXTRA, charactersChanged, loadVideoPacks, videoPacksChanged,
     // Bumped whenever a set is replaced or restored: views fold it into their render caches.
     version: () => version };
 

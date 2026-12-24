@@ -229,7 +229,7 @@ function modelLogo(d) {
 }
 
 function officeFace(d) {
-  return linearOffice() ? modelLogo(d) : ART.head(deskChar(d));
+  return linearOffice() ? modelLogo(d) : ART.roundHead(deskChar(d));
 }
 
 function createBoss() {
@@ -607,9 +607,9 @@ function updateDesk(rec, d, ctx, folded = false) {
   setText(rec.specialist, L(worker || linear || Orbit?.on() ? "专业" : "专业员工", "Specialist"));
   setText(rec.reviewer, L("评审", "Review"));
   setAttr(rec.specialist, "title", d.bot || null);
-  // Linear spells every state out in its last column, the canvas under a member's name.
+  // Linear spells every state out in its last column; on the canvas its colour says it.
   const words = { run: L("进行中", "Running"), ask: L("待答复", "Waiting"), bad: L("未成功", "Failed"), off: L("已停止", "Stopped"), done: L("已完成", "Done") };
-  const toneWord = caption || (linear && rec.lead.hidden) ? words[tone] : "";
+  const toneWord = linear && rec.lead.hidden ? words[tone] : "";
   setHidden(rec.tone, !toneWord);
   setText(rec.tone, toneWord || "");
   setAttr(rec.el, "data-tone", tone);
@@ -620,7 +620,7 @@ function updateDesk(rec, d, ctx, folded = false) {
   const settled = s.mood === "idle" && !s.away && !s.held;
   if (rec.mood?.mood === "working" && settled) rec.doneUntil = Date.now() + DONE_FOR;
   if (settled && rec.doneUntil > Date.now())
-    s = { ...s, mood: "done", say: L("搞定", "Done") };
+    s = { ...s, mood: "done", say: Orbit?.on() ? "" : L("搞定", "Done") };
   rec.mood = s;
   setAttr(rec.el, "data-mood", s.mood);
   const sel = activeSelection();
@@ -637,6 +637,7 @@ function updateDesk(rec, d, ctx, folded = false) {
   setText(rec.cliText, cliOf(d));
   setText(rec.role, d.role || "");
   setAttr(rec.role, "title", d.role || null);
+  setAttr(rec.el, "data-named", d.role ? "" : null);
   setText(
     rec.access,
     d.access === "read" ? L("只读", "Read-only") : d.access === "write" ? L("可写", "Writable") : "",
@@ -1160,11 +1161,12 @@ const GAP = { blocks: 26, boss: 40, rest: 34 };
 const FIT = 1.35; // the overview never shows the floor larger than this
 const HAIR = 0.028; // the open strip over a figure in its scene, as a share of the scene's width; horns and sparks reach that high
 // What stands in a ring of radius R at text size u, from the top: the status, the figure at its desk and `lines` of
-// text. The scene is as large as they leave room for, up to `most` of the ring's width.
-function inRing(R, u, lines, most) {
+// text that end at `end` of its height, where the ring is still wide enough for them. The scene is as large as they leave
+// room for, up to `most` of the ring's width.
+function inRing(R, u, lines, most, end) {
   // The status is a pill some 64u wide with round ends of 10u: so far down the ring is wide enough for it.
   const wide = 2 * R, least = Math.max(0.045 * wide, R - 10 * u - Math.sqrt((0.945 * R - 10 * u) ** 2 - (22 * u) ** 2));
-  const room = 0.908 * wide - least - (20 + lines) * u, scene = Math.min(most * wide, room / (DESK_FOOT - HAIR));
+  const room = end * wide - least - (20 + lines) * u, scene = Math.min(most * wide, room / (DESK_FOOT - HAIR));
   const say = least + 0.4 * (room - (DESK_FOOT - HAIR) * scene), top = say + 20 * u - HAIR * scene, foot = DESK_FOOT * scene;
   return { scene, say, top, foot, name: top + foot + 0.012 * wide };
 }
@@ -1172,30 +1174,29 @@ function inRing(R, u, lines, most) {
 // ---- springs. What moves on the canvas moves like a weight on a damped spring: the camera, whose whole way is known
 // when it sets off, and the blocks, which push and pull one another and are worked out frame by frame.
 const CAMERA = { pull: 160, drag: 21.7, time: 0.68 };
-const HANG = { pull: 170, drag: 17, push: 85, tie: 20, near: 34 };
+const HANG = { pull: 170, drag: 18, push: 85, tie: 20, line: 60, near: 34, mass: 5 }; // tie: to the neighbours; line: to the supervisor, who weighs `mass`
 // A spring let go `a` from its rest with speed `v`: where it is after t seconds, and how fast.
 function swing(a, v, t, { pull, drag }) {
   const z = drag / 2, w = Math.sqrt(pull - z * z), b = (v + z * a) / w, e = Math.exp(-z * t), c = Math.cos(w * t), s = Math.sin(w * t);
   return [e * (a * c + b * s), e * ((b * w - z * a) * c - (a * w + z * b) * s)];
 }
 // One step of dt seconds for blocks hanging side by side at their places { x, y, reach }, each off by { dx, dy } with a
-// speed { vx, vy }. Neighbours draw each other along a little; two that come too near push each other away. One that
-// is `held` goes where the hand puts it. At their places nothing pulls, so there they rest. Says whether any still moves.
+// speed { vx, vy }. Neighbours draw each other along a little, and so does the line between each and the supervisor, the
+// one with a `mass`; two that come too near push each other away. One that is `held` goes where the hand puts it. At
+// their places nothing pulls, so there they rest. Says whether any still moves.
 function sway(bodies, dt) {
-  const n = bodies.length;
+  const ring = bodies.filter((b) => !b.mass), core = bodies.filter((b) => b.mass), all = [...ring, ...core], n = ring.length;
   let busy = false;
-  const force = bodies.map((a, i) => {
-    let fx = -HANG.pull * a.dx - HANG.drag * a.vx, fy = -HANG.pull * a.dy - HANG.drag * a.vy;
-    if (n > 1) for (const b of new Set([bodies[(i + 1) % n], bodies[(i + n - 1) % n]])) { fx += HANG.tie * (b.dx - a.dx); fy += HANG.tie * (b.dy - a.dy); }
-    for (const b of bodies) {
-      if (b === a) continue;
-      const x = a.x - b.x, y = a.y - b.y, X = x + a.dx - b.dx, Y = y + a.dy - b.dy, now = Math.hypot(X, Y) || 1;
-      const short = Math.min(Math.hypot(x, y), a.reach + b.reach + HANG.near) - now;
-      if (short > 0) { fx += (HANG.push * short * X) / now; fy += (HANG.push * short * Y) / now; }
-    }
-    return [fx, fy];
-  });
-  bodies.forEach((a, i) => {
+  const force = all.map((a) => [-HANG.pull * a.dx - HANG.drag * a.vx, -HANG.pull * a.dy - HANG.drag * a.vy]);
+  for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+    const a = all[i], b = all[j], x = a.x - b.x, y = a.y - b.y, X = x + a.dx - b.dx, Y = y + a.dy - b.dy, now = Math.hypot(X, Y) || 1;
+    const tie = j >= n ? HANG.line : j - i === 1 || (i === 0 && j === n - 1) ? HANG.tie : 0;
+    const push = (HANG.push * Math.max(0, Math.min(Math.hypot(x, y), a.reach + b.reach + HANG.near) - now)) / now;
+    const fx = tie * (b.dx - a.dx) + push * X, fy = tie * (b.dy - a.dy) + push * Y, ma = a.mass || 1, mb = b.mass || 1;
+    force[i][0] += fx / ma; force[i][1] += fy / ma;
+    force[j][0] -= fx / mb; force[j][1] -= fy / mb;
+  }
+  all.forEach((a, i) => {
     if (a.held) return;
     const [fx, fy] = force[i];
     a.vx += fx * dt; a.vy += fy * dt;
@@ -1388,24 +1389,13 @@ const Orbit = (() => {
       high = top + tall - y;
     }
     const bounds = { x, y, w: across, h: high };
-    // One straight line to each, from the edge of the supervisor's part to the middle of the lead, the desk or the meeting.
+    // One straight line to each, from the supervisor's outer ring to the edge of the lead's, the desk's or the meeting.
     const lines = blocks.map((node) => {
       const spot = spots.get(node), far = Math.hypot(spot.fx, spot.fy) || 1, d = [spot.fx / far, spot.fy / far];
-      const from = Math.max(out, ...core.slice(1).map(([X, Y, W, H]) => leaves(d, [X - W, Y - H, X + W, Y + H]))) + 8;
       const edge = isRoom(node) ? Math.min(spot.w / 2 / Math.abs(d[0] || 1e-9), spot.h / 2 / Math.abs(d[1] || 1e-9)) : RING.lead;
-      return { to: node, from: [d[0] * from, d[1] * from], edge: [d[0] * (far - edge), d[1] * (far - edge)], slack: (isRoom(node) ? Math.min(spot.w, spot.h) / 2 : RING.lead) - 10 };
+      return { to: node, start: [d[0] * out, d[1] * out], edge: [d[0] * (far - edge), d[1] * (far - edge)], slack: (isRoom(node) ? Math.min(spot.w, spot.h) / 2 : RING.lead) - 10 };
     });
     return { spots, lines, bounds, oval: plan.oval, reads: fit(bounds).k * text };
-  }
-  // How far a ray from 0,0 runs until it has left a box for good; 0 if it never enters.
-  function leaves(d, [l, t, r, b]) {
-    let from = 0, to = Infinity;
-    for (const [v, low, high] of [[d[0], l, r], [d[1], t, b]]) {
-      if (Math.abs(v) < 1e-9) { if (low > 0 || high < 0) return 0; continue; }
-      from = Math.max(from, Math.min(low / v, high / v));
-      to = Math.min(to, Math.max(low / v, high / v));
-    }
-    return from < to ? to : 0;
   }
   // Draws a team's fan, once for each shape it takes: every member's piece of a band, the line of their state along its
   // outer edge, and their face in its middle. They read from left to right, or from the top down.
@@ -1432,8 +1422,8 @@ const Orbit = (() => {
     const at = (size) => {
       if (size !== text) {
         text = size;
-        write(world, { u: size, R: RING.lead, face: RING.face, ...inRing(RING.lead, size, 35, 0.86) });
-        write(el.boss, { R: RING.boss, ...inRing(RING.boss, size, 43, 0.84) });
+        write(world, { u: size, R: RING.lead, face: RING.face, ...inRing(RING.lead, size, 18, 0.88, 0.85) });
+        write(el.boss, { R: RING.boss, ...inRing(RING.boss, size, 43, 0.84, 0.908) });
       }
       return survey(blocks);
     };
@@ -1468,12 +1458,12 @@ const Orbit = (() => {
       const was = placed.get(node);
       if (!was) sizes.observe(node);
       if (was?.x !== spot.x || was.y !== spot.y || !node.style.left) Object.assign(node.style, { left: `${spot.x}px`, top: `${spot.y}px` });
-      if (node === el.boss || node === rest) continue;
+      if (node === rest) continue;
       // Whoever gets another place starts from the old one; a newcomer comes out from behind the supervisor.
       const body = before.get(node) || { dx: 0, dy: 0, vx: 0, vy: 0 }, [mx, my] = was ? [was.fx - spot.fx, was.fy - spot.fy] : [-0.45 * spot.fx, -0.45 * spot.fy];
       if (lively) { body.dx += mx; body.dy += my; }
       if (lively && was && pull?.node === node) { pull.dx += mx; pull.dy += my; }
-      bodies.set(node, Object.assign(body, { node, x: spot.fx, y: spot.fy, reach: spot.reach }));
+      bodies.set(node, Object.assign(body, { node, x: spot.fx, y: spot.fy, reach: spot.reach }, node === el.boss && { mass: HANG.mass, reach: RING.boss + RING.halo }));
     }
     for (const node of placed.keys()) if (!spots.has(node)) sizes.unobserve(node);
     placed.clear();
@@ -1489,16 +1479,18 @@ const Orbit = (() => {
     const tones = (node.classList.contains("pod") ? [...node.querySelectorAll(".desk")] : [node]).map((desk) => desk.dataset.tone);
     return tones.includes("ask") ? "ask" : tones.includes("run") ? "run" : "rest";
   };
-  // The line to each block, made once and patched after that. It runs on under the block to its middle, so it still
-  // reaches the block's edge when the block is drawn aside: a line only ever turns, and stretches when that is not enough.
+  // The line to each block, made once and patched after that. It begins a little under the supervisor's outer ring and
+  // runs on under the block to its middle, so it still reaches the block's edge when the block is drawn aside: a line only
+  // ever turns, and stretches when that is not enough.
+  const ROOT = RING.boss + RING.halo - 8;
   const strands = new Map();
   function wire(lines) {
     routes.clear();
     const ends = new Set(lines.map(({ to }) => to));
     for (const [to, { node }] of strands) if (!ends.has(to)) { node.remove(); strands.delete(to); }
-    for (const { to, from, edge, slack } of lines) {
+    for (const { to, start, edge, slack } of lines) {
       const color = to.style.getPropertyValue("--team") || (isRoom(to) ? "var(--show)" : "var(--office-wire)"), at = (p) => p.map((v) => Math.round(v * 10) / 10).join(" ");
-      routes.set(to, { from: el.boss, d: `M${at(from)} L${at(edge)}`, color });
+      routes.set(to, { from: el.boss, d: `M${at(start)} L${at(edge)}`, color });
       if (to.classList.contains("pod")) {
         const middle = (node) => { const r = box(node); return `${r.x + r.w / 2} ${r.y + r.h / 2}`; };
         const lead = to.querySelector(".desk:not(.worker)");
@@ -1508,14 +1500,14 @@ const Orbit = (() => {
         strands.set(to, { node: h("i.strand") });
         el.wires.append(strands.get(to).node);
       }
-      const strand = Object.assign(strands.get(to), { from, slack }), { fx, fy } = placed.get(to), long = Math.round(Math.hypot(fx - from[0], fy - from[1]));
+      const strand = Object.assign(strands.get(to), { slack }), { fx, fy } = placed.get(to), long = Math.round(Math.hypot(fx, fy) - ROOT);
       setClass(strand.node, `strand ${toneOf(to)}`);
       if (strand.long !== long) strand.node.style.width = `${(strand.long = long)}px`;
     }
   }
 
-  // ---- the blocks hang at their places on springs. A block is off its place by a transform of its own and nothing
-  // else, so no frame lays anything out or paints anything.
+  // ---- the blocks hang at their places on springs, the supervisor in the middle as well, only heavier. A block is off its
+  // place by a transform of its own and nothing else, so no frame lays anything out or paints anything.
   const bodies = new Map(); // node -> its place, how far off it and how fast, in the clock's order
   let pull = null; // the block in the reader's hand: { node, dx, dy, x, y }, where it was taken and the way of the hand
   let beat = 0, last = 0;
@@ -1524,8 +1516,9 @@ const Orbit = (() => {
     move(node, `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0px)`);
     const strand = strands.get(node);
     if (!strand) return;
-    const { from: [sx, sy], long, slack } = strand, X = x + dx - sx, Y = y + dy - sy, far = Math.hypot(X, Y);
-    move(strand.node, `translate3d(${sx.toFixed(2)}px, ${sy.toFixed(2)}px, 0px) rotate(${Math.atan2(Y, X).toFixed(4)}rad) scaleX(${(clamp(long, far - slack, far + slack) / long).toFixed(4)})`);
+    // Always along the way from the supervisor's middle to the block's, wherever the two have got to: so its ends stay on both rings.
+    const { long, slack } = strand, boss = bodies.get(el.boss), X = x + dx - boss.dx, Y = y + dy - boss.dy, whole = Math.hypot(X, Y) || 1, far = whole - ROOT;
+    move(strand.node, `translate3d(${(boss.dx + (X / whole) * ROOT).toFixed(2)}px, ${(boss.dy + (Y / whole) * ROOT).toFixed(2)}px, 0px) rotate(${Math.atan2(Y, X).toFixed(4)}rad) scaleX(${(Math.max(1, clamp(long, far - slack, far + slack)) / long).toFixed(4)})`);
   }
   const wake = () => { beat ||= requestAnimationFrame(tick); };
   function tick(time) {
@@ -1567,7 +1560,7 @@ const Orbit = (() => {
     world.style.transform = shown = "";
     hidePeek();
     for (const node of world.querySelectorAll("[data-detail]")) setAttr(node, "data-detail", null);
-    for (const node of [world, el.boss]) for (const name of ["u", "R", "face", ...Object.keys(inRing(1, 1, 1, 1))]) node.style.setProperty(`--${name}`, "");
+    for (const node of [world, el.boss]) for (const name of ["u", "R", "face", ...Object.keys(inRing(1, 1, 1, 1, 1))]) node.style.setProperty(`--${name}`, "");
     oval = bounds = view = detail = null;
     text = 0;
     owed = drawn = false;
@@ -1582,7 +1575,9 @@ const Orbit = (() => {
   stage.addEventListener("pointerdown", (e) => {
     swallow = false;
     if (!visible() || !bounds || e.button || e.target.closest(".cam, .corner")) return;
-    const node = e.target.closest(".pod, .room") || e.target.closest(".desk");
+    // The supervisor is taken by the ring; the buttons and the meetings under it are floor.
+    const boss = el.boss.contains(e.target) && !e.target.closest("button, .side-sec, .boss-usage") ? el.boss : null;
+    const node = boss || e.target.closest(".pod, .room") || e.target.closest(".desk");
     pan = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, node: bodies.has(node) ? node : null };
   });
   window.addEventListener("pointermove", (e) => {
@@ -1712,7 +1707,28 @@ const Orbit = (() => {
     stage.addEventListener("pointerdown", hidePeek);
   }
 
-  new ResizeObserver(() => { if (visible() && state.bossRec && drawn) place(); }).observe(stage);
+  // The stage takes another size: at once if it is a step, as when a column folds. While a border is dragged, the window's
+  // or the conversation's, it is another size with every frame, and the picture as it stands only slides along; a closer or
+  // farther camera, or another arrangement, waits until the size rests.
+  let size = null, sizing = 0;
+  const held = () => el.app?.classList.contains("resizing");
+  const rest = () => {
+    sizing = 0;
+    if (visible() && state.bossRec && drawn && !held()) place();
+  };
+  new ResizeObserver(() => {
+    const was = size, step = !sizing && !held();
+    size = [stage.clientWidth, stage.clientHeight];
+    clearTimeout(sizing);
+    if (step || !was?.[0]) rest();
+    else if (drawn && !view?.free) {
+      grab();
+      cam = { k: cam.k, x: cam.x + (size[0] - was[0]) / 2, y: cam.y + (size[1] - was[1]) / 2 };
+      world.style.transform = shown = written(cam);
+    }
+    sizing = setTimeout(rest, 140);
+  }).observe(stage);
+  window.addEventListener("agentnave:resized", rest);
   return { on, place, reset, follow, wide, zoom, camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };
 })();
 

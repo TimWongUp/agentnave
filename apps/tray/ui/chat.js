@@ -231,7 +231,7 @@ function maxShare(name) {
   const sideW = state.sideCollapsed ? 0 : (el.app.querySelector(".side")?.getBoundingClientRect().width || 248);
   return Math.max(SPLITS[name].min, (appW - sideW - 350) / appW);
 }
-function applySplit(name, share) {
+function applySplit(name, share, max = share == null ? 0 : maxShare(name)) {
   const s = SPLITS[name];
   const handle = el.app.querySelector(`[data-split="${name === "side" ? "side" : "conv"}"]`);
   if (share == null) {
@@ -239,7 +239,7 @@ function applySplit(name, share) {
     handle.removeAttribute("aria-valuenow");
     return;
   }
-  const clamped = Math.min(maxShare(name), Math.max(s.min, share));
+  const clamped = Math.min(max, Math.max(s.min, share));
   if (name === "side") {
     el.app.style.setProperty(s.css, `max(${s.floor}px, ${(clamped * 100).toFixed(2)}%)`);
   } else {
@@ -257,10 +257,6 @@ for (const slot of ["side", "conv"]) {
   const activeName = () => (slot === "side" ? "side" : el.app.dataset.hasTerm === "1" ? "convTerm" : "conv");
   handle.setAttribute("aria-valuemin", String(SPLITS[slot].min * 100));
   handle.setAttribute("aria-valuemax", String(slot === "side" ? SPLITS.side.max * 100 : 75));
-  const shareAt = (x) => {
-    const r = el.app.getBoundingClientRect();
-    return (slot === "side" ? x - r.left : r.right - x) / r.width;
-  };
   const current = () => {
     const col = slot === "side" ? handle.parentElement : el.drawer;
     return col.getBoundingClientRect().width / el.app.getBoundingClientRect().width;
@@ -270,18 +266,28 @@ for (const slot of ["side", "conv"]) {
     if (e.button !== 0) return;
     e.preventDefault();
     const name = activeName();
+    // Measured once, written once a frame: asked for between two writes, a size has the page laid out for every report of the mouse.
+    const r = el.app.getBoundingClientRect(), max = maxShare(name);
     handle.setPointerCapture(e.pointerId);
     el.app.classList.add("resizing");
-    let last = null;
-    const move = (ev) => { last = applySplit(name, shareAt(ev.clientX)); };
+    let last = null, x = 0, beat = 0;
+    const draw = () => {
+      beat = 0;
+      last = applySplit(name, (slot === "side" ? x - r.left : r.right - x) / r.width, max);
+    };
+    const move = (ev) => { x = ev.clientX; beat ||= requestAnimationFrame(draw); };
     const end = () => {
       handle.removeEventListener("pointermove", move);
+      if (beat) { cancelAnimationFrame(beat); draw(); }
       el.app.classList.remove("resizing");
-      if (last != null) save(name, last);
+      if (last == null) return;
+      save(name, last);
+      dispatchEvent(new Event("agentnave:resized"));
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("lostpointercapture", end, { once: true });
   });
+  handle.addEventListener("mousedown", (e) => e.preventDefault()); // selects no text on the way
   // Double-click returns to the default width.
   handle.addEventListener("dblclick", () => {
     const name = activeName();
@@ -569,8 +575,8 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
 }
 
 function updateJump() {
-  el.jump.hidden = !(state.unseen > 0 && !nearBottom());
-  el.jump.textContent = L(`${state.unseen} 条新消息 ↓`, `${state.unseen} new messages ↓`);
+  setHidden(el.jump, !(state.unseen > 0 && !nearBottom())); // called with every frame of a scroll
+  setText(el.jump, L(`${state.unseen} 条新消息 ↓`, `${state.unseen} new messages ↓`));
 }
 el.tl.addEventListener(
   "scroll",
@@ -996,4 +1002,6 @@ addEventListener("agentnave:voice", () => {
   }
 });
 sync();
-poll(refresh);
+// A border being dragged has the page to itself: what changes meanwhile is drawn when it is let go.
+poll(async () => { if (!el.app.classList.contains("resizing")) await refresh(); });
+addEventListener("agentnave:resized", () => refresh());

@@ -248,7 +248,7 @@ const ChatSwarm = (() => {
     const inside = shut && [lead, ...team.workers].some((d) => d.key === selected);
     setClass(rec.el, `pod${shut ? " shut" : ""}${inside ? " sel" : ""}`);
     rec.el.style.setProperty("--team", `var(--m${deskHash(lead.key) % 8})`);
-    setText(rec.name, name);
+    setText(rec.name, canvas() ? lead.role || "" : name); // a figure without a name is its model already
     setAttr(rec.talk, "aria-label", L(`打开${name}小组群聊`, `Open ${name} team chat`));
     const who = L(`组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
     setAttr(rec.toggle, "title", `${name}\n${who}`);
@@ -262,6 +262,7 @@ const ChatSwarm = (() => {
     }
     if (!asking && globalThis.document?.activeElement === rec.ask) rec.toggle.focus({ preventScroll: true });
     setHidden(rec.ask, !asking);
+    setAttr(rec.el, "data-asking", asking ? "" : null);
     setText(rec.ask, L(`${asking} 待答复`, `${asking} to answer`));
     setAttr(rec.ask, "aria-label", L(`${asking} 个工位待答复，查看`, `${asking} desks waiting for an answer, view`));
   }

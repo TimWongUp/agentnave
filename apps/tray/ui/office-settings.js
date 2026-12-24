@@ -28,7 +28,9 @@
     return url;
   }
   function highlight() {
-    const active = current()?.prefix || "/chat/";
+    const page = current(), active = page?.prefix || "/chat/";
+    if (page) header.setAttribute("data-away", "");
+    else header.removeAttribute("data-away");
     for (const link of header.querySelectorAll("nav a")) {
       if (targetOf(link.href)?.pathname.startsWith(active)) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");

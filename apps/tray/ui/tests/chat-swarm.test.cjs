@@ -32,7 +32,7 @@ function office(routes = {}) {
   const figure = () => document.createElement("span");
   Object.assign(context, context.AN, {
     el, state, FIG: 100, DONE_FOR: 8000, UNKNOWN_MODEL_NOTE: "", deskChar: () => "c", reduceMotion: { matches: true },
-    ART: { ...context.AN.art, character: () => "c", figure, head: figure, lid: figure, url: (p) => p, version: () => 1 },
+    ART: { ...context.AN.art, character: () => "c", figure, head: figure, roundHead: figure, lid: figure, url: (p) => p, version: () => 1 },
     Laptop: { create: () => Object.assign(document.createElement("i"), { laptop: { dress() {} } }) },
     ResizeObserver: class { observe() {} },
     getComputedStyle: () => ({ getPropertyValue: () => "2", columnGap: "10px", gridTemplateColumns: "1fr" }),
@@ -236,7 +236,7 @@ test("folded Orbit workers place specialist and review captions below their name
   assert.deepEqual(Array.from(badges, badge => badge.textContent).sort(), ["专业", "评审"]);
   const css = require("node:fs").readFileSync(__dirname + "/../chat.css", "utf8");
   // In orbit's corner list a member is a face in a cell; what the mark says is in the name read out for it.
-  assert.match(css, /\.corner \.worker :is\(\.label, \.desk-tags\), \.stage \.corner \.worker \.finished-face::after \{ display: none; \}/);
+  assert.match(css, /\.corner \.worker :is\(\.label, \.desk-tags\) \{ display: none; \}/);
   assert.match(css, /\.corner \.desk:not\(\.worker\) \.desk-tags \{ position: static; order: 2; flex: none; flex-direction: row; gap: 5px; max-width: none; \}/);
   const spoken = o.el.desks.querySelectorAll(".folded-team .worker").map((n) => n.getAttribute("aria-label"));
   for (const word of ["专业", "评审"]) assert.ok(spoken.some((label) => label.includes(word)), `${word}: ${spoken}`);
@@ -343,7 +343,7 @@ test("a finished face follows replacement and restoration of its character set",
   const o = office(routes);
   const { context } = o.page;
   context.window.Avatars = { family: () => "gpt", custom: () => false };
-  context.ART = { ...context.ART, head: context.AN.art.head };
+  context.ART = { ...context.ART, head: context.AN.art.head, roundHead: context.AN.art.roundHead };
   context.deskChar = d => context.AN.art.character(d.provider, d.model);
   const face = () => o.desk("w1").querySelector(".finished-face").children[0].dataset.char;
   o.draw(chat(team()), true);

@@ -803,7 +803,7 @@
         rec = { el: h(person.host ? "div.voice-person.boss" : "div.voice-person"), head: h("div.voice-person-head") };
         rec.el.append(rec.head); participants.set(person.key, rec);
       }
-      if (rec.character !== character) { rec.head.replaceChildren(ctx?.logo?.(person) || AN.art.head(character)); rec.character = character; }
+      if (rec.character !== character) { rec.head.replaceChildren(ctx?.logo?.(person) || AN.art.roundHead(character)); rec.character = character; }
       const active = here && (person.host ? here.boss : !here.boss && person.key === (here.desk || here.id));
       const name = person.role || person.label;
       if (active) speaking = person.key;
@@ -936,16 +936,17 @@
       });
       rec.bub.prepend(rec.read); // Keep the action inside the chat bubble, above its text.
     }
-    rec.read.hidden = !eligible(m) || !config?.enabled;
-    rec.read.disabled = !ready() || halted;
+    AN.setHidden(rec.read, !eligible(m) || !config?.enabled); // every poll comes by every message: only what differs is written
+    if (rec.read.disabled !== (!ready() || halted)) rec.read.disabled = !ready() || halted;
     if (eligible(m)) rec.voiceSource = [m, ctx];
     const reading = (current || paused && queue[0])?.id === m.id;
     const idleLabel = L("读摘要", "Read summary");
-    rec.readLabel.textContent = reading ? paused ? L("继续", "Resume") : L("暂停", "Pause") : idleLabel;
-    rec.read.title = reading ? paused ? L("继续朗读", "Resume reading") : L("暂停朗读", "Pause reading") : ready() ? idleLabel : L("请在设置 → 语音中开启语音播报并配置音色引擎", "Enable voice readout and configure an engine in Settings → Voice");
-    rec.read.setAttribute("aria-label", rec.read.title);
-    rec.read.setAttribute("aria-pressed", String(Boolean(reading)));
-    rec.read.dataset.sounding = String(Boolean(reading && !paused && current.speaking));
+    AN.setText(rec.readLabel, reading ? paused ? L("继续", "Resume") : L("暂停", "Pause") : idleLabel);
+    const title = reading ? paused ? L("继续朗读", "Resume reading") : L("暂停朗读", "Pause reading") : ready() ? idleLabel : L("请在设置 → 语音中开启语音播报并配置音色引擎", "Enable voice readout and configure an engine in Settings → Voice");
+    AN.setAttr(rec.read, "title", title);
+    AN.setAttr(rec.read, "aria-label", title);
+    AN.setAttr(rec.read, "aria-pressed", String(Boolean(reading)));
+    AN.setAttr(rec.read, "data-sounding", String(Boolean(reading && !paused && current.speaking)));
   }
   // Back one message; what it interrupts comes back after it.
   function previous() {

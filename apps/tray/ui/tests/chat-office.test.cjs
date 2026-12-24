@@ -27,7 +27,7 @@ function office(character = (_host, model) => model || "default", terminal = und
   const context = vm.createContext({
     AN: { at: Date.parse }, window: { addEventListener() {} }, ResizeObserver: class { observe() {} },
     ART: { character, figure: node,
-      head: name => ({ name }), lid: host => ({ host }), url: path => path },
+      head: name => ({ name }), roundHead: name => ({ name }), lid: host => ({ host }), url: path => path },
     el: { boss: node() }, state: { groupsData: [], drawer: {} },
     L: zh => zh, cliName: host => host, modelName: model => model,
     setText: (element, text) => { element.textContent = text; },
@@ -295,7 +295,7 @@ function auditUI(english = false) {
   const context = vm.createContext({
     AN, Actions: { cancelHandoff: id => cancelled.push(id), markTakenOver: id => marked.push(id), deleteIsolated: (group, d) => deletedIsolated.push([group, d.id]) }, state: { peers: new Set(), expanded: new Set() }, h,
     L: (zh, en) => english ? en : zh,
-    ART: { version: () => 1, character: () => "claude", head: () => h("img") },
+    ART: { version: () => 1, character: () => "claude", head: () => h("img"), roundHead: () => h("img") },
     deskChar: () => "claude",
     cliName: name => name,
     clock: time => `clock:${time}`, fullTime: time => `full:${time}`,
@@ -691,7 +691,7 @@ test("a side list patches its relative times in place and lays out only when des
   const read = [];
   const context = vm.createContext({
     AN: { at: Date.parse }, window: { addEventListener() {} }, ResizeObserver: class { observe() {} },
-    ART: { head: d => d, version: () => 1 }, deskChar: d => d.key, setText: (node, text) => { node.textContent = text; },
+    ART: { roundHead: d => d, version: () => 1 }, deskChar: d => d.key, setText: (node, text) => { node.textContent = text; },
     h: (tag, _attrs, ...kids) => ({ tag, kids: kids.flat(), textContent: kids.find(k => typeof k === "string"), addEventListener() {} }),
     getComputedStyle: () => ({ getPropertyValue: () => "", columnGap: "" }),
     el: { desks: { querySelector: () => { read.push("desk"); return null; } } }, state: { bossRec: null, roomRecs: new Map() }, FIG: 100,
@@ -776,7 +776,7 @@ test("boss office keeps only the meetings list (including ended meetings) and om
     openScope: (scope, opener) => opened.push([scope.kind, opener]),
     AN: { at: Date.parse, dozing: () => false, ongoing: s => s }, window: { addEventListener() {} }, ResizeObserver: class { observe() {} },
     state: { groupsData: [], drawer: { kind: "all" } }, el: { boss }, FIG: 100, L: zh => zh, h,
-    ART: { head: d => d, url: p => p, version: () => 1 }, Laptop: { create: () => h("div.laptop") },
+    ART: { head: d => d, roundHead: d => d, url: p => p, version: () => 1 }, Laptop: { create: () => h("div.laptop") },
     deskChar: d => d.key, activities: () => [], cliOf: () => "Codex", relTime: () => "刚刚", fullRoom: r => r.status === "running",
     urgent: s => s === "running", pick: (_m, s) => [s, s], GROUP: {},
     setText: (n, t) => { n.textContent = t; }, setAttr: (n, k, v) => { n.attrs[k] = v; },
@@ -980,7 +980,7 @@ test("linked handoff workspaces keep boss character intact and render plain stat
   function linkedOffice(english = false) {
     const context = vm.createContext({
       AN: { at: Date.parse }, window: { addEventListener() {} }, ResizeObserver: class { observe() {} },
-      ART: { character: (_host, model) => model || "default", figure: h, head: name => ({ name }), lid: host => ({ host }), url: path => path },
+      ART: { character: (_host, model) => model || "default", figure: h, head: name => ({ name }), roundHead: name => ({ name }), lid: host => ({ host }), url: path => path },
       el: { boss: h("section#boss") }, state: { groupsData: [], drawer: {} },
       L: (zh, en) => (english ? en : zh), cliName: host => host, modelName: model => model,
       h, href: path => path, go: path => routes.push(path),
@@ -1589,7 +1589,7 @@ test("clicking boss desk returns to terminal with focus, and at most one selecti
       GROUP: { idle: ["空闲", "idle"] }, pick: () => ["空闲", "idle"], urgent: () => false,
     },
     h, L: zh => zh, el, state, FIG: 100,
-    ART: { character: () => "c", figure: makeNode, head: makeNode, lid: makeNode, url: p => p, version: () => 1, canWarp: () => false },
+    ART: { character: () => "c", figure: makeNode, head: makeNode, roundHead: makeNode, lid: makeNode, url: p => p, version: () => 1, canWarp: () => false },
     Laptop: { create: () => ({ laptop: { dress() {} } }) },
     Actions: { openMenu() {}, say() {}, roomMenu() {} },
     activities: () => [], cliOf: () => "Codex", deskChar: () => "c", modelName: model => model, deskName: d => d.model, deskParts: d => ({ name: d.model, effort: "" }),
@@ -1874,7 +1874,7 @@ test("removing the last ended meeting recomputes boss office layout", () => {
   const context = vm.createContext({
     AN: { h, L: zh => zh, at: Date.parse, ongoing: s => s, isHidden: () => false, dozing: () => false },
     h, L: zh => zh, el, state, FIG: 100,
-    ART: { character: () => "c", figure: makeNode, head: makeNode, lid: makeNode, url: p => p, version: () => 1, canWarp: () => false },
+    ART: { character: () => "c", figure: makeNode, head: makeNode, roundHead: makeNode, lid: makeNode, url: p => p, version: () => 1, canWarp: () => false },
     Laptop: { create: () => ({ laptop: { dress() {} } }) },
     Actions: { roomMenu() {} },
     GROUP: { idle: ["空闲", "idle"] }, pick: () => ["空闲", "idle"], urgent: () => false,
@@ -2118,7 +2118,7 @@ test("leaving terminal mode clears .term-mode before applyFolds and long/peer/br
     h,
     $: id => byId[id] || null,
     L: AN.L,
-    ART: { character: () => "c", figure: () => makeNode("div"), head: () => makeNode("span"), lid: () => makeNode("span"), url: p => p, version: () => 1, canWarp: () => false },
+    ART: { character: () => "c", figure: () => makeNode("div"), head: () => makeNode("span"), roundHead: () => makeNode("span"), lid: () => makeNode("span"), url: p => p, version: () => 1, canWarp: () => false },
     Laptop: { create: () => ({ laptop: { dress() {} } }) },
     Actions: { openMenu() {}, say() {}, roomMenu() {} },
     activities: () => [],
@@ -3267,4 +3267,44 @@ test("office retires legacy bot rooms on restart and recovers from legacy bot-ro
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(fromUnlistedWs.replaced, ["/chat/"]);
   assert.deepEqual(fromUnlistedWs.rendered, ["ws-normal"]);
+});
+
+test("dragging a column's border measures once, writes once a frame, holds the polls back and says when it is over", () => {
+  const source = readFileSync(`${__dirname}/../chat.js`, "utf8");
+  const listeners = {}, style = {}, classes = new Set(), saved = {}, frames = [], said = [];
+  let measured = 0, writes = 0;
+  const handle = { setAttribute() {}, removeAttribute() {}, setPointerCapture() {}, addEventListener: (type, fn) => { listeners[type] = fn; }, removeEventListener: (type) => { delete listeners[type]; } };
+  const app = { dataset: {}, classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name), contains: (name) => classes.has(name) },
+    style: { setProperty(name, value) { writes++; style[name] = value; }, removeProperty(name) { delete style[name]; } },
+    getBoundingClientRect() { measured++; return { left: 0, right: 1500, width: 1500 }; }, querySelector: (selector) => (selector === ".side" ? { getBoundingClientRect: () => ({ width: 250 }) } : handle) };
+  const context = { el: { app, drawer: null }, state: {}, stored: () => null, store: (key, value) => { saved[key] = value; }, Event: class { constructor(type) { this.type = type; } }, dispatchEvent: (event) => said.push(event.type),
+    requestAnimationFrame: (fn) => frames.push(fn), cancelAnimationFrame: (id) => { frames[id - 1] = null; } };
+  vm.runInNewContext(source.slice(source.indexOf("const SPLITS = {"), source.indexOf('el.drAll.addEventListener("click"')), context);
+  listeners.pointerdown({ button: 0, pointerId: 1, preventDefault() {} });
+  assert.ok(classes.has("resizing"));
+  measured = writes = 0;
+  // Several reports of the mouse in one frame are one write.
+  for (let i = 1; i <= 180; i++) { listeners.pointermove({ clientX: 1000 - i }); if (i % 3 === 0) for (const fn of frames.splice(0)) fn?.(); }
+  assert.deepEqual([measured, writes], [0, 60]);
+  listeners.pointermove({ clientX: 750 });
+  listeners.lostpointercapture();
+  assert.match(style["--conv-w"], /50\.00%/, "the last report counts even if its frame never came");
+  assert.deepEqual([saved["agentnave.office.conv"], classes.size, said.join()], ["0.5000", 0, "agentnave:resized"]);
+  assert.match(source, /poll\(async \(\) => \{ if \(!el\.app\.classList\.contains\("resizing"\)\) await refresh\(\); \}\);/);
+});
+
+test("nothing on the office page restyles all of it: no inherited width, no size container around the canvas, no far-reaching :has", () => {
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, ""), html = readFileSync(`${__dirname}/../chat.html`, "utf8");
+  for (const name of ["--side-w", "--conv-w", "--conv-term-w", "--side-used", "--conv-track"]) assert.ok(css.includes(`@property ${name} { syntax: "*"; inherits: false; }`), name);
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]);
+  const containers = rules.filter(([, body]) => /container-type/.test(body)).map(([selector]) => selector);
+  assert.deepEqual(containers, [".floor-top, .office:not(.stage)", ".voice-channel"]);
+  assert.match(html, /<div class="floor-top"><header id="head"[^>]*><\/header><\/div>\s*<div id="office"/);
+  // `hidden` comes and goes with every poll. Asked for inside something else to style a third element, each time costs a pass over the page.
+  const wide = css.replace(/@media \(max-width: 680px\) \{[\s\S]*?\n\}/g, "");
+  for (const [, selector] of wide.matchAll(/(?:^|\})\s*([^{}@]*:has\([^{}]*\[hidden\][^{}]*)\{/g)) for (const one of selector.split(/,(?![^(]*\))/)) {
+    if (!/:has\(.*\[hidden\]/.test(one)) continue;
+    assert.match(one.trim(), /:has\((?:[^()]|\([^()]*(?:\([^()]*\))?[^()]*\))*\)\)?(?:::\w+)?$/, `${one.trim()} styles something other than what it asks`);
+    assert.match(one, /:has\(\s*[>~+]/, `${one.trim()} looks further than its own children or siblings`);
+  }
 });

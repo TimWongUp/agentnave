@@ -4,6 +4,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
+const vm = require("node:vm");
 const { createPage } = require("./helpers/dom.cjs");
 
 // Rings and teams get their size from the code; the rest is given. The supervisor's block is its ring and what lies under it.
@@ -71,16 +72,16 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
     wires: zone("div", "", floor), fx: zone("div", "fx", floor), deskCount: zone("span", ""), head: zone("header", ""), drawer: zone("aside", "conv") };
   const state = { groupsData: [], drawer: { kind: "all" }, ready: true, bossRec: null, deskRecs: new Map(), roomRecs: new Map(), seatRecs: new Map(), closing: new Map(), known: new Set() };
   const figure = () => document.createElement("span");
-  const opened = [];
+  const opened = [], resized = [];
   Object.assign(context, context.AN, {
     el, state, FIG: 100, DONE_FOR: 8000, UNKNOWN_MODEL_NOTE: "", deskChar: () => "codex", reduceMotion: { matches: true }, overlay: { matches: false },
     stored: () => null, store() {}, requestAnimationFrame: (fn) => fn(), cancelAnimationFrame() {},
-    ART: { ...context.AN.art, character: () => "codex", figure, head: figure, lid: figure, url: (p) => p, version: () => 1 },
+    ART: { ...context.AN.art, character: () => "codex", figure, head: figure, roundHead: figure, lid: figure, url: (p) => p, version: () => 1 },
     Laptop: { create: () => Object.assign(document.createElement("i"), { laptop: { dress() {} } }) },
-    ResizeObserver: class { observe() {} unobserve() {} },
+    ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(node) { if (node === stage) resized.push(this.fn); } unobserve() {} },
     getComputedStyle: () => ({ transform: "none", getPropertyValue: () => "", columnGap: "0", gridTemplateColumns: "1fr" }),
   });
-  const glides = [], runs = [], queue = [];
+  const glides = [], runs = [], queue = [], rests = [];
   let clock = 1000;
   if (motion) {
     context.requestAnimationFrame = (fn) => queue.push(fn);
@@ -88,9 +89,11 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
     context.AN.isHidden = () => false;
     context.Element = { prototype: { animate() {} } };
     proto.animate = function (frames, timing) { const run = { node: this, frames, timing, currentTime: 0, finished: Promise.resolve(), cancel() {} }; runs.push(run); return run; };
-    context.setTimeout = (fn, ms) => (ms > 600 && ms < 900 ? glides.push(fn) : 0);
-    context.clearTimeout = (id) => { if (id) glides[id - 1] = null; };
+    context.setTimeout = (fn, ms) => (ms > 600 && ms < 900 ? glides.push(fn) : ms === 140 ? -rests.push(fn) : 0);
+    context.clearTimeout = (id) => { if (id > 0) glides[id - 1] = null; if (id < 0) rests[-id - 1] = null; };
   }
+  const resize = (width, height) => { Object.assign(room, { width, height }); for (const fn of resized) fn(); };
+  const rest = () => { for (const fn of rests.splice(0)) fn?.(); };
   const arrive = () => { for (const fn of glides.splice(0)) fn?.(); };
   // Lets time pass and says how many frames were asked for in it.
   const run = (ms, step = 1000 / 60) => { let count = 0; for (const end = clock + ms; clock < end; clock += step) for (const fn of queue.splice(0)) { count++; fn(clock); } return count; };
@@ -137,7 +140,7 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
     const c = orbit.camera(), [w, h] = sizeOf(block);
     return { x: block.offsetLeft * c.k + c.x, y: block.offsetTop * c.k + c.y, w: w * c.k, h: h * c.k };
   };
-  return { page, context, el, state, orbit, arrive, run, queue, runs, draw, fire, take, drag, escape, node, seen, opened, room, overlay: context.overlay,
+  return { page, context, el, state, orbit, arrive, resize, rest, run, queue, runs, draw, fire, take, drag, escape, node, seen, opened, room, overlay: context.overlay,
     pod: (key) => node(key).closest(".pod"), button: (name) => fire(cam.querySelector(`[data-cam="${name}"]`), "click") };
 }
 const at = "2026-12-24T00:00:00Z";
@@ -339,10 +342,10 @@ test("the supervisor is by far the largest, and a figure and its desk fill every
   const [ring, inRing, foot, share] = ["RING", "inRing", "DESK_FOOT", "FIG_SHARE"].map((name) => page.run(name));
   assert.deepEqual({ ...ring }, RING);
   assert.ok(ring.boss / ring.lead >= 1.6, `${ring.boss / ring.lead} times as wide as a lead's ring`);
-  for (const [u, least] of [[1.3, 0.51], [1.6, 0.51], [2.2, 0.39]]) {
-    const lead = inRing(ring.lead, u, 35, 0.86), boss = inRing(ring.boss, u, 43, 0.84);
+  for (const [u, least] of [[1.3, 0.51], [1.6, 0.51], [2.2, 0.42]]) {
+    const lead = inRing(ring.lead, u, 18, 0.88, 0.85), boss = inRing(ring.boss, u, 43, 0.84, 0.908);
     assert.ok(boss.scene / lead.scene >= 1.5, `${u}: and its figure ${(boss.scene / lead.scene).toFixed(2)} times as large`);
-    for (const [R, { scene, say, top, name }, lines] of [[ring.lead, lead, 35], [ring.boss, boss, 43]]) {
+    for (const [R, { scene, say, top, name }, lines] of [[ring.lead, lead, 18], [ring.boss, boss, 43]]) {
       // From the top of the hair, 12% down a figure two thirds as wide as the scene, to the end of the desk's legs.
       const high = scene * (foot - 0.12 * share), what = `${u}, ring of ${R}`;
       if (R === ring.lead) assert.ok(high / (2 * R) >= least, `${what}: ${(high / 2 / R).toFixed(3)} of the height`);
@@ -352,6 +355,8 @@ test("the supervisor is by far the largest, and a figure and its desk fill every
       // Four characters and the pill around them, whose ends are round, stay within the inner line of the ring.
       assert.ok(Math.hypot((4 * 12 + 16 - 20) * u / 2, R - say - 10 * u) + 10 * u <= 0.95 * R, `${what}: the status`);
       assert.ok(top + 0.12 * share * scene >= say + 20 * u - 1, `${what}: the hair begins under the status`);
+      // A team's name of some length has room where it stands.
+      if (R === ring.lead && u < 2) assert.ok(Math.hypot(0.62 * R, name + 15 * u - R) <= 0.957 * R, `${what}: the ends of the name`);
     }
   }
 });
@@ -406,7 +411,7 @@ test("only the team the camera is on shows its members by name; going back leave
   assert.equal(open().length, 0);
 
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
-  assert.ok(css.includes(".stage .pod:not([data-detail]) .worker :is(.label, .desk-tags), .stage .pod:not([data-detail]) .worker .finished-face::after { visibility: hidden; }"));
+  assert.ok(css.includes(".stage .pod:not([data-detail]) .worker .label { visibility: hidden; }"));
 });
 
 test("colour is state and form is identity, on both levels, and nothing carries a tick", () => {
@@ -642,7 +647,9 @@ test("a team drawn aside pulls its neighbours a little, keeps its line, swings b
     o.run(700);
     assert.deepEqual(shift(pods[1]), [60, 45], "right under the hand");
     const beside = [0, 2].map((i) => Math.hypot(...shift(pods[i]))), across = Math.hypot(...shift(pods[4]));
-    assert.ok(beside.every((v) => v > 3 && v < 30) && across < 1, `the neighbours give a little: ${beside} ${across}`);
+    assert.ok(beside.every((v) => v > 3 && v < 30) && across < 3, `the neighbours give a little: ${beside} ${across}`);
+    const middleOf = Math.hypot(...shift(o.el.boss));
+    assert.ok(middleOf > 2 && middleOf < Math.min(...beside), `and the supervisor, who is heavy, less: ${middleOf}`);
     assert.equal(o.run(300), 0, "a hand that holds still costs nothing");
     const end = lineEnd(o.el.wires.children[1]), middle = [all[1].at[0] + 60, all[1].at[1] + 45];
     assert.ok(Math.hypot(end[0] - middle[0], end[1] - middle[1]) < RING.lead - 5, "the line still ends under the ring");
@@ -654,7 +661,7 @@ test("a team drawn aside pulls its neighbours a little, keeps its line, swings b
     assert.ok(Math.min(...way) < -1 && Math.min(...way) > -15, `past its place by a little: ${Math.min(...way)}`);
     assert.ok(way.findIndex((_, i) => way.slice(i).every((v) => Math.abs(v) < 1)) < 45, "within three quarters of a second");
     assert.ok(frames < 75, `asleep after ${frames} frames`);
-    assert.ok(pods.every((n) => shift(n).every((v) => v === 0)), "everyone exactly at their hour");
+    assert.ok([o.el.boss, ...pods].every((n) => shift(n).every((v) => v === 0)), "everyone exactly at their hour");
     assert.equal(o.run(1000), 0, "and not a frame more");
   }
   assert.deepEqual([html(), o.orbit.camera(), o.opened.length], [laid, camera, 0], "nothing was laid out, no node made or moved, the camera stood still");
@@ -668,6 +675,74 @@ test("a team drawn aside pulls its neighbours a little, keeps its line, swings b
   o.draw();
   assert.deepEqual(shift(pods[1]), [dx, dy]);
   o.escape();
+});
+
+test("the supervisor hangs in the middle on a spring of its own: drawn by the ring it takes everyone along a little, and no line ever leaves either ring", () => {
+  const o = office({ motion: true }), names = ["a", "b", "c", "d", "e"];
+  o.draw(chat(...names.map((key, i) => later(50 - i, crew(key, i % 3)))), true);
+  const all = standing(o), camera = o.orbit.camera(), pods = names.map(o.pod);
+  // Every line: where it begins, how far that is from the supervisor's middle, and how far its end is from its team's.
+  const lines = () => o.el.wires.children.map((node, i) => {
+    const [x, y] = /^translate3d\((\S+)px, (\S+)px, 0px\)/.exec(node.style.transform).slice(1).map(Number), [bx, by] = shift(o.el.boss), [dx, dy] = shift(pods[i]), end = lineEnd(node);
+    return [Math.hypot(x - bx, y - by), Math.hypot(end[0] - all[i].at[0] - dx, end[1] - all[i].at[1] - dy)];
+  });
+  const tight = (what) => { for (const [root, end] of lines()) { assert.ok(root < RING.boss + RING.halo && root > RING.boss, `${what}: begins under the outer ring, ${root}`); assert.ok(end < RING.lead - 5, `${what}: ends under the team's, ${end}`); } };
+  tight("at rest");
+  const grip = o.el.boss.querySelector(".boss-ring");
+  o.take(grip, 70 * camera.k, -50 * camera.k);
+  for (let i = 0; i < 40; i++) { o.run(1000 / 60 - 0.01); tight(`on the way, frame ${i}`); }
+  assert.deepEqual(shift(o.el.boss), [70, -50], "right under the hand");
+  assert.ok(o.el.boss.classList.contains("held"));
+  for (const node of pods) { const [dx, dy] = shift(node); assert.ok(dx > 8 && dx < 45 && dy < -6 && dy > -35, `everyone gives way: ${dx} ${dy}`); }
+  assert.equal(o.run(300), 0, "a hand that holds still costs nothing");
+  o.fire(grip, "pointerup", {});
+  o.fire(grip, "click");
+  let frames = 0;
+  for (let i = 0; i < 90; i++) { frames += o.run(1000 / 60 - 0.01); tight(`on the way back, frame ${i}`); }
+  assert.ok(frames > 20 && frames < 75, `asleep after ${frames} frames`);
+  assert.ok([o.el.boss, ...pods].every((n) => shift(n).every((v) => v === 0)), "everyone exactly at their place");
+  assert.equal(o.run(1000), 0);
+  assert.deepEqual([o.orbit.camera(), o.opened.length, o.el.boss.classList.contains("held")], [camera, 0, false], "the camera stood still and nothing was opened");
+  // What lies under the ring is floor.
+  o.drag(o.el.boss.querySelector("button"), 60, 30);
+  assert.ok(shift(o.el.boss).every((v) => v === 0));
+  near(o.orbit.camera().x - camera.x, 60, "a hand on a button under the ring moves the floor");
+});
+
+test("with less motion wanted, the supervisor still comes along with the hand and is back at once", () => {
+  const o = office();
+  o.draw(chat(team("ui", "a"), team("win", "c")), true);
+  const { k } = o.orbit.camera(), ring = o.el.boss.querySelector(".boss-ring");
+  o.context.requestAnimationFrame = (fn) => { o.queue.push(fn); return 1; };
+  o.take(ring, 40 * k, 0);
+  o.run(40);
+  assert.deepEqual([shift(o.el.boss)[0], shift(o.pod("ui"))[0]], [40, 0]);
+  o.fire(ring, "pointerup", {});
+  o.run(40);
+  assert.deepEqual(shift(o.el.boss), [0, 0]);
+});
+
+test("while a border is dragged the picture only slides along; it is arranged and aimed again once, when the size rests", () => {
+  const o = office({ motion: true });
+  o.draw(chat(team("ui", "a", "b"), team("win", "c"), team("docs", "d")), true);
+  const before = o.orbit.camera(), pods = ["ui", "win", "docs"].map(o.pod), html = () => JSON.stringify(pods.map((n) => [n.style.left, n.style.top, n.style.width])), laid = html(), plan = o.page.run("ChatSwarm"), ring = plan.ring;
+  let solved = 0;
+  plan.ring = (...args) => { solved++; return ring(...args); };
+  const app = o.el.app = o.page.add("div", { class: "app resizing" });
+  o.resize(1020, 1080);
+  o.runs.length = solved = 0;
+  for (let i = 1; i <= 60; i++) { o.resize(1020 - 4 * i, 1080); assert.equal(o.orbit.camera().k, before.k); }
+  near(o.orbit.camera().x - before.x, -120, "the middle of the stage keeps what it showed");
+  assert.deepEqual([solved, o.runs.length, html()], [0, 0, laid], "sixty steps: nothing worked out, no move of the camera, nothing laid out");
+  app.classList.remove("resizing");
+  o.fire(o.el.office, "agentnave:resized");
+  assert.ok(o.runs.length === 1 && o.orbit.camera().k < before.k, "let go, the camera glides to the whole floor again");
+  // A step, as when a column folds, is followed at once.
+  o.arrive();
+  o.rest();
+  o.runs.length = 0;
+  o.resize(1020, 1080);
+  assert.equal(o.runs.length, 1);
 });
 
 test("someone who joins comes out from behind the supervisor and the others make room, all on springs", () => {
@@ -951,22 +1026,28 @@ test("envelopes and lines share the world's coordinates, and linear keeps nothin
   assert.equal(o.el.office.classList.contains("stage"), true);
 });
 
-test("marks of role and state are lines of text, never pinned to a ring, a face or an edge", () => {
+test("rings say state by colour alone: no model and no word for it on either level, and a name never on a face", () => {
   const o = office();
   o.draw(chat(team("ui"), desk("ask", { lead: "ui", status: "running", asking: 1 }, { status: "running" }),
     desk("pro", { lead: "ui", status: "succeeded", asking: 0 }, { bot: "artist" }), desk("bad", { lead: "ui", status: "failed", asking: 0 }, { status: "failed" })), true);
-  const words = (key) => o.node(key).querySelectorAll(".desk-tags > span, .desk-tags span").filter((n) => !n.hidden).map((n) => n.textContent);
-  assert.deepEqual([...new Set(words("ask"))], ["待答复"]);
-  assert.deepEqual([...new Set(words("pro"))], ["专业", "已完成"]);
-  assert.deepEqual([...new Set(words("bad"))], ["未成功"]);
+  for (const key of ["ui", "ask", "pro", "bad"]) assert.equal(o.node(key).querySelector(".tone-word").hidden, true, key);
+  assert.deepEqual(["ask", "pro", "bad"].map((key) => o.node(key).dataset.tone), ["ask", "done", "bad"]);
+  assert.match(o.node("pro").getAttribute("aria-label"), /已完成/, "it is read out all the same");
+  // Without a name of its own a team or a member shows none; the model is not a name.
+  o.draw(chat(team("ui"), [desk("a", { lead: "ui", status: "succeeded", asking: 0 }, { role: null })], [desk("anon", { lead: null, status: "succeeded", asking: 0 }, { role: null }), desk("w", { lead: "anon", status: "succeeded", asking: 0 })]), true);
+  assert.deepEqual([o.pod("ui").querySelector(".pod-name").textContent, o.pod("anon").querySelector(".pod-name").textContent, o.node("a").querySelector(".role").textContent], ["职责 ui", "", ""]);
+  assert.deepEqual([o.node("ui").dataset.named, o.node("anon").dataset.named], ["", undefined]);
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]);
   assert.ok(!rules.some(([selector, body]) => /finished-face\S*::(after|before)/.test(selector) && /content: "[^"]/.test(body)), "nothing is written onto a member's face");
   assert.ok(!rules.some(([selector, body]) => /voice-person\.boss::(after|before)/.test(selector) && /content/.test(body)), "nor onto the supervisor's");
-  // Up close it is the member's name and state, over a shade of their own; what they are is said by the ring.
-  assert.match(rules.find(([selector]) => selector === ".stage .worker .finished-face::after")[1], /linear-gradient/);
-  assert.equal(rules.find(([selector]) => selector === ".stage .worker .desk-tags > *")[1].trim(), "display: none;");
-  assert.match(rules.find(([selector]) => selector === ".stage .worker .desk-tags > .tone-word:not([hidden])")[1], /display: block/);
+  const rule = (one) => rules.find(([selector]) => selector === one)?.[1];
+  assert.ok(!rules.some(([selector]) => /finished-face\S*::(after|before)/.test(selector)), "and nothing shades it");
+  assert.equal(rule(".stage > .floor .desk .nm").trim(), "display: none;");
+  assert.equal(rule(".stage .worker .desk-tags").trim(), "display: none;");
+  // A member's own name stands at the bottom of the round: 16 of its 78px, and 3 below it.
+  assert.match(rule(".stage .worker .label"), /bottom: -3px;/);
+  assert.match(rule(".stage .worker .role:not(:empty)"), /line-height: 16px;/);
   // In the corner's list a lead's mark stands beside the name.
   assert.match(rules.find(([selector]) => selector === ".corner .desk:not(.worker) .desk-tags")[1], /position: static/);
   // In a ring every line has its own place, worked out with the ring (inRing).
@@ -974,4 +1055,42 @@ test("marks of role and state are lines of text, never pinned to a ring, a face 
   for (const [selector, name] of [[".stage .desk:not(.compact) > .say", "var(--say)"], [".stage .boss-zone .st", "var(--say)"], [".stage .pod .pod-ask", "var(--say)"], [".stage :is(.desk:not(.compact), .boss-zone) .scene", "var(--top)"],
     [".stage .desk:not(.compact) .role:not(:empty)", "var(--name)"], [".stage .pod-toggle", "var(--name)"], [".stage .boss-zone .cli", "var(--name)"]]) assert.ok(at(selector, name), selector);
   assert.equal(o.el.floor.style.getPropertyValue("--say") !== "" && o.el.boss.style.getPropertyValue("--say") !== "", true);
+});
+
+test("a head in a round frame is a window onto the whole figure, with the ears it wears as layers", async () => {
+  const parts = JSON.parse(readFileSync(`${__dirname}/../art/parts.json`, "utf8")), { readdirSync, existsSync } = require("node:fs");
+  const { context } = createPage({ "/art/parts.json": parts });
+  await new Promise(setImmediate);
+  const { roundHead } = context.AN.art, sizes = new Set();
+  for (const name of readdirSync(`${__dirname}/../art/h`)) {
+    const node = roundHead(name);
+    await new Promise(setImmediate);
+    const files = [...node.style.backgroundImage.matchAll(/\/art\/(s\/[^?"]+)/g)].map(([, file]) => file);
+    assert.equal(files.at(-1), `s/${name}/idle.webp`, "the figure lies undermost");
+    for (const part of ["ear-l", "ear-r", "lop-l", "lop-r", "tuft", "pendant"]) assert.equal(files.includes(`s/${name}/${part}-idle.webp`), Boolean(parts[name]?.[part]?.idle), `${name}: ${part}`);
+    for (const file of files) assert.ok(existsSync(`${__dirname}/../art/${file}`), file);
+    const size = parseFloat(node.style.backgroundSize);
+    assert.ok(size > 140 && size < 225, `${name}: ${size}`);
+    assert.equal(node.style.backgroundRepeat, "no-repeat");
+    sizes.add(size);
+  }
+  assert.ok(sizes.size >= 12, "each measured by itself");
+  // A replacement set has no layers and nobody measured it: more of the figure is shown.
+  assert.match(roundHead("@qwen@7").style.backgroundImage, /^url\("\/character\/qwen\/m\/idle\.webp\?v=7"\)$/);
+  // Everywhere the office draws a round face.
+  assert.match(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), /function officeFace\(d\) \{\s*return linearOffice\(\) \? modelLogo\(d\) : ART\.roundHead\(deskChar\(d\)\);/);
+});
+
+test("a scroll writes nothing to the page while nothing about it changes", () => {
+  const take = (file, name) => readFileSync(`${__dirname}/../${file}`, "utf8").match(new RegExp(`^ *function ${name}\\(\\) \\{[\\s\\S]*?^ *\\}`, "m"))[0];
+  const writes = [], node = (values) => new Proxy(values, { set: (on, key, value) => { writes.push(key); on[key] = value; return true; } });
+  const { setText, setHidden } = createPage().context.AN, state = { unseen: 0 };
+  const el = { jump: node({ hidden: true, textContent: "0 条新消息 ↓" }) }, menu = node({ hidden: true });
+  const page = vm.createContext({ el, menu, state, setText, setHidden, L: (zh) => zh, nearBottom: () => false });
+  vm.runInContext(`${take("chat.js", "updateJump")}\n${take("actions.js", "closeMenu")}`, page);
+  for (let frame = 0; frame < 5; frame++) vm.runInContext("updateJump(); closeMenu();", page);
+  assert.deepEqual(writes, []);
+  state.unseen = 2; menu.hidden = false; writes.length = 0;
+  vm.runInContext("updateJump(); closeMenu();", page);
+  assert.deepEqual([writes, el.jump.textContent, menu.hidden], [["hidden", "textContent", "hidden"], "2 条新消息 ↓", true]);
 });

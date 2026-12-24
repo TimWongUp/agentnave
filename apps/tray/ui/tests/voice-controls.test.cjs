@@ -71,6 +71,23 @@ test("a new read replaces what previous set aside when chaining is off", async (
   assert.equal(app.published.at(-1).jobs.length, 0, "m2 does not carry on after it");
 });
 
+test("a poll that changes nothing writes nothing on a message's read button", async () => {
+  const app = await office(false), [m1, m2] = roomMessages(), rec = { bub: { prepend() {} } };
+  app.voice.decorate(rec, m1, app.ctx);
+  const writes = [], own = rec.read.setAttribute;
+  rec.read.setAttribute = (key, value) => { writes.push(key); own.call(rec.read, key, value); };
+  for (const [node, key] of [[rec.readLabel, "textContent"], [rec.read, "hidden"], [rec.read, "disabled"]]) {
+    let value = node[key];
+    Object.defineProperty(node, key, { configurable: true, get: () => value, set: (next) => { writes.push(key); value = next; } });
+  }
+  app.voice.decorate(rec, m1, app.ctx);
+  assert.deepEqual(writes, []);
+  rec.read.listeners.click(); await flush();
+  app.voice.decorate(rec, m1, app.ctx);
+  assert.deepEqual(writes.sort(), ["aria-label", "aria-pressed", "data-sounding", "textContent", "title"], "being read out it says so");
+  assert.equal(rec.readLabel.textContent, "暂停");
+});
+
 test("the chain button in the top bar menu switches continued reading", async () => {
   const app = await office();
   await app.feed(roomMessages());
