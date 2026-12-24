@@ -1034,6 +1034,28 @@ def test_codex_adapter_preserves_standalone_error() -> None:
     assert result.error_message == "Authentication required"
 
 
+@pytest.mark.parametrize(
+    ("phase", "expected"),
+    [("final_answer", "delivery"), ("commentary", "latest"), (None, "latest")],
+)
+def test_codex_captured_phase_precedence(phase: str | None, expected: str) -> None:
+    events = [
+        {
+            "type": "item.completed",
+            "item": {"type": "agent_message", "phase": phase, "text": "delivery"},
+        },
+        {
+            "type": "item.completed",
+            "item": {"type": "agent_message", "phase": "commentary", "text": "latest"},
+        },
+        {"type": "turn.completed"},
+    ]
+    payload = b"".join(codex._capture_line(json.dumps(event).encode()) for event in events)  # pyright: ignore[reportPrivateUsage]
+    result = CodexAdapter().parse(0, payload, b"")
+    assert result.status is InvocationStatus.SUCCEEDED
+    assert result.output == expected
+
+
 def test_codex_adapter_requires_a_terminal_turn_event() -> None:
     payload = json.dumps(
         {"type": "item.completed", "item": {"type": "agent_message", "text": "partial"}}

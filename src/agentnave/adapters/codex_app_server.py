@@ -49,6 +49,9 @@ from agentnave.native_sessions import clean_model
 from agentnave.windows_supervisor import popen_args
 
 LINE_LIMIT = 64 * 1024 * 1024
+RPC_TIMEOUT = 120.0
+STEER_TIMEOUT = 5.0
+END_TURN_TIMEOUT = 1.0
 TURN_OPTIONS = ("model", "effort")
 # Notifications no turn event is made of; opting out keeps the pipe quiet.
 _OPT_OUT = [
@@ -242,7 +245,10 @@ class Connection:
             self._responses[request_id] = response
         try:
             self.send({"id": request_id, "method": method, "params": params})
-            message = response.get()
+            timeout = STEER_TIMEOUT if method == "turn/steer" else RPC_TIMEOUT
+            message = response.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError(f"codex app-server {method} timed out") from None
         finally:
             with self._state:
                 self._responses.pop(request_id, None)
@@ -417,6 +423,8 @@ def item_event(kind: str, item: dict[str, Any], cwd: str = "") -> dict[str, Any]
     if item_type == "agentMessage" and kind != "item.completed":
         return None  # exec reports a reply once it is complete
     mapped: dict[str, Any] = {"id": item.get("id"), "type": _snake(item_type)}
+    if item_type == "agentMessage" and isinstance(phase := item.get("phase"), str):
+        mapped["phase"] = phase
     if isinstance(status := item.get("status"), str):
         mapped["status"] = _snake(status)
     for source, target in _ITEM_FIELDS:
@@ -552,7 +560,7 @@ class TurnInput:
         self._active = False
         self._seq = 0
         self._target: tuple[Connection, str, str] | None = None
-        self._in_flight = 0
+        self._in_flight: set[threading.Thread] = set()
         # Use a separate stream so one-shot shutdown never waits on the stdin buffer's lock.
         fd = os.dup(sys.stdin.fileno())
         threading.Thread(target=self._read, args=(fd,), daemon=True).start()
@@ -589,7 +597,9 @@ class TurnInput:
         with self._condition:
             self._active = False
             self._target = None
-            self._condition.wait_for(lambda: self._in_flight == 0)
+            self._condition.wait_for(lambda: not self._in_flight, timeout=END_TURN_TIMEOUT)
+            # A late reply must not emit an ACK after the terminal event or in another turn.
+            self._in_flight.clear()
 
     def _steer(self, frame: dict[str, Any]) -> None:
         steer_id, message = frame.get("steer_id"), frame.get("message")
@@ -607,10 +617,11 @@ class TurnInput:
                 )
                 emit({**ack, "status": "rejected", "reason": reason})
                 return
-            self._in_flight += 1
-            threading.Thread(
+            worker = threading.Thread(
                 target=self._send_steer, args=(*self._target, message, ack), daemon=True
-            ).start()
+            )
+            self._in_flight.add(worker)
+            worker.start()
 
     def _send_steer(
         self,
@@ -629,17 +640,21 @@ class TurnInput:
                     "input": [{"type": "text", "text": message, "text_elements": []}],
                 },
             )
-            if isinstance(provider_ref := result.get("turnId"), str) and provider_ref:
-                emit({**ack, "status": "accepted", "provider_ref": provider_ref})
+            if result.get("turnId") == turn_id:
+                ack.update(status="accepted", provider_ref=turn_id)
         except RequestError as exc:
-            emit({**ack, "status": "rejected", "reason": str(exc.message)})
+            ack.update(status="rejected", reason=str(exc.message))
         except (OSError, RuntimeError):
             # Losing the transport does not prove that Codex rejected the steer.
             pass
         finally:
             with self._condition:
-                self._in_flight -= 1
-                self._condition.notify_all()
+                worker = threading.current_thread()
+                if worker in self._in_flight:
+                    self._in_flight.remove(worker)
+                    self._condition.notify_all()
+                    if "status" in ack:
+                        emit(ack)
 
 
 @dataclass(frozen=True, slots=True)
