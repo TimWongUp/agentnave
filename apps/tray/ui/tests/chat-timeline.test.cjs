@@ -154,3 +154,168 @@ test("wrong task and mixed event payloads cannot populate an open task", async (
   await tick();
   assert.equal(flow.nodes.size, 0);
 });
+
+// The same module on the page's real message nodes: which bubble holds the steps, and what is left once a task ends.
+function conversation(kind = "desk") {
+  const page = require("./helpers/dom.cjs").createPage({});
+  const { context, add, document } = page;
+  const proto = Object.getPrototypeOf(document.body);
+  for (const [name, get] of Object.entries({
+    firstChild() { return this.children[0]; }, lastChild() { return this.children.at(-1); },
+    isConnected() { return document.documentElement.contains(this); },
+  })) Object.defineProperty(proto, name, { configurable: true, get });
+  Object.assign(proto, {
+    contains(node) { for (; node; node = node.parentNode) if (node === this) return true; return false; },
+    toggleAttribute(name, on) { if (on) this.setAttribute(name, ""); else this.removeAttribute(name); },
+    getBoundingClientRect: () => ({ top: 0, bottom: 0 }),
+  });
+  const tl = Object.assign(add("div"), { scrollTop: 0, scrollHeight: 900, clientHeight: 400 });
+  const requests = [];
+  const state = { nodes: new Map(), expanded: new Set(), peers: new Set(), drawer: kind === "desk" ? { kind, key: "x" } : { kind, lead: null },
+    scopeKey: "one", selected: "office", convVisible: true, unseen: 0 };
+  Object.assign(context, context.AN, { AbortController, state, el: { tl }, nearBottom: () => true, updateJump() {}, deskChar: () => "codex",
+    ART: { ...context.AN.art, character: () => "codex", head: () => add("span"), version: () => 1 } });
+  context.AN.fetchJson = (url, { signal }) => new Promise(resolve => requests.push({ url, signal, resolve }));
+  page.load("chat-messages.js");
+  page.load("chat-timeline.js");
+  const speaker = { role: "member", provider: "codex", model: "m" };
+  const base = { conversation: "c123", desk: "x", thread: { kind: "desk", key: "x" }, visibility: "private", time: events[0].at, to: [] };
+  const id = (tid, end) => `c123:task:${tid}:${end}`;
+  const message = {
+    prompt: (tid = "t456") => ({ ...base, id: id(tid, "prompt"), kind: "prompt", task_id: tid, turn_index: 1, text: "核对两份文件", speaker: { role: "manager" } }),
+    // As the tray sends it: one typing bubble per desk, whatever the turn, and no task id of its own.
+    typing: (tid = "t456", text = "片段") => ({ ...base, id: "typing:x:c123:", kind: "typing", text, tools: ["Read"], speaker, reply_to: id(tid, "prompt") }),
+    reply: (tid = "t456", text = "你好，世界") => ({ ...base, id: id(tid, "result"), kind: "reply", task_id: tid, status: "succeeded", text, speaker, reply_to: id(tid, "prompt") }),
+    notice: (tid = "t456") => ({ ...base, id: id(tid, "result"), kind: "notice", task_id: tid, status: "failed", text: "失败", detail: "exit 1", speaker, reply_to: id(tid, "prompt") }),
+    steer: (tid = "t456") => ({ ...base, id: id(tid, "steer:s"), kind: "steer", status: "delivered_to_runtime", text: "先看深色", speaker: { role: "manager" }, reply_to: id(tid, "prompt") }),
+  };
+  // One poll of the chat, as chat.js draws it.
+  const draw = (...messages) => {
+    const ctx = { c: { group: "ws", host: "pi", messages }, desks: new Map([["x", { key: "x", provider: "codex", role: "" }]]), rooms: new Map(), aliases: new Map(), sources: new Map(), delegations: new Map() };
+    for (const m of messages) {
+      let rec = state.nodes.get(m.id);
+      if (!rec || rec.kind !== m.kind) state.nodes.set(m.id, (rec = context.createMessage(m)));
+      context.updateMessage(rec, m, ctx, m.id);
+    }
+    const keep = messages.map((m) => m.id);
+    for (const key of state.nodes.keys()) if (!keep.includes(key)) state.nodes.delete(key);
+    tl.replaceChildren(...keep.map((key) => state.nodes.get(key).el));
+    context.ChatTimeline.refresh();
+  };
+  const node = (m) => state.nodes.get(m.id);
+  const answer = async (body) => { requests.at(-1).resolve(body); await tick(); };
+  return { ...page, state, tl, requests, message, draw, node, answer, list: () => tl.querySelectorAll(".execution-flow"), shown: (n) => !n.hidden };
+}
+
+test("a running member streams wholly inside its own bubble, and the finished bubble holds the result alone", async () => {
+  const c = conversation();
+  const { prompt, typing, reply } = c.message;
+  c.draw(prompt(), typing());
+  assert.equal(c.requests.length, 1, "a desk follows what it is doing without being asked");
+  const live = c.node(typing());
+  await c.answer(page(events.slice(0, 6)));
+  const [list, ...more] = c.list();
+  assert.equal(more.length, 0);
+  assert.equal(list.closest(".bub"), live.bub, "every step is inside the bubble");
+  assert.ok(list.children.length > 3 && c.shown(list));
+  assert.equal(c.node(prompt()).el.querySelector(".execution"), null, "nothing hangs off the dispatch");
+  assert.ok(live.el.hasAttribute("data-steps"), "the steps replace the short trail");
+  assert.equal(live.el.hasAttribute("data-streamed"), events.slice(0, 6).some(e => e.kind === "assistant"));
+
+  // The file ends before the chat hears of it: the text stays where it streamed, without a second copy.
+  c.draw(prompt(), typing());
+  await c.answer(page(events.slice(6), { status: "succeeded", final: { output: "你好，世界" } }));
+  assert.equal(c.list()[0].textContent.split("你好，世界").length, 2);
+  assert.equal(c.list()[0].querySelector('[data-kind="final"]'), null);
+
+  c.draw(prompt(), reply());
+  const done = c.node(reply());
+  assert.equal(done.md.textContent, "你好，世界");
+  assert.equal(done.bub.querySelector(".execution"), null, "no steps in the finished bubble");
+  assert.equal(c.shown(c.list()[0]), false, "they fold by themselves");
+  const toggle = done.el.querySelector(".execution").children[0];
+  assert.deepEqual([toggle.hidden, toggle.textContent, toggle.getAttribute("aria-expanded")], [false, "查看执行过程", "false"]);
+  toggle.onclick();
+  assert.ok(c.shown(c.list()[0]) && c.list()[0].children.length > 3);
+  assert.doesNotMatch(c.list()[0].textContent, /你好，世界/, "opened again, the result is still told once");
+  assert.equal(done.el.hasAttribute("data-timeline-covered"), false);
+  c.draw(prompt(), reply());
+  assert.ok(c.shown(c.list()[0]), "and polls leave it open");
+});
+
+test("a finished task opens folded and unread; in a group only the reader opens steps, and theirs stay open", async () => {
+  const past = conversation();
+  past.draw(past.message.prompt(), past.message.reply());
+  assert.equal(past.requests.length, 0);
+  assert.equal(past.shown(past.list()[0]), false);
+  assert.equal(past.list()[0].closest(".msg"), past.node(past.message.reply()).el);
+
+  const c = conversation("channel");
+  const { prompt, typing, reply, steer } = c.message;
+  c.draw(prompt(), steer(), typing());
+  assert.equal(c.requests.length, 0);
+  const live = c.node(typing());
+  assert.equal(live.el.hasAttribute("data-streamed"), false, "its tail keeps streaming");
+  live.bub.querySelector(".execution").children[0].onclick();
+  const steers = [{ steer_id: "s", sent_at: events[1].at, message: "先看深色", delivery_status: "delivered_to_runtime" }];
+  await c.answer(page(events, { steers }));
+  assert.equal(c.list()[0].closest(".bub"), live.bub);
+  assert.equal(c.node(steer()).el.hasAttribute("data-timeline-covered"), false, "the supervisor's words keep their own bubble");
+  assert.equal(c.list()[0].querySelector('[data-kind="steer"]'), null);
+  c.draw(prompt(), steer(), reply());
+  assert.ok(c.shown(c.list()[0]));
+  assert.equal(c.list()[0].closest(".bub"), null);
+  assert.equal(c.list()[0].closest(".msg"), c.node(reply()).el);
+  assert.ok(c.list()[0].querySelector('[data-kind="steer"]'), "the finished record has them in their place");
+});
+
+test("a desk's next turn takes over the typing bubble without the last one's steps or marks", async () => {
+  const c = conversation("channel");
+  const { prompt, typing, reply } = c.message;
+  c.draw(prompt(), typing());
+  const live = c.node(typing());
+  live.bub.querySelector(".execution").children[0].onclick();
+  await c.answer(page(events));
+  assert.ok(live.el.hasAttribute("data-streamed"));
+  c.draw(prompt(), reply(), prompt("t457"), typing("t457", "第二轮"));
+  assert.equal(c.node(typing()), live, "the bubble is the same one");
+  assert.equal(live.el.hasAttribute("data-streamed") || live.el.hasAttribute("data-steps"), false, "so its new tail shows");
+  assert.equal(live.bub.querySelectorAll(".execution").length, 1);
+  assert.equal(live.bub.querySelector(".execution"), c.node(prompt("t457")).flow.section);
+  assert.equal(c.node(reply()).el.querySelector(".execution"), c.node(prompt()).flow.section);
+});
+
+test("a task that ends with only a notice keeps its steps under the dispatch, folded and in a bubble", async () => {
+  const c = conversation();
+  const { prompt, typing, notice } = c.message;
+  c.draw(prompt(), typing());
+  await c.answer(page(events.slice(0, 5)));
+  c.draw(prompt(), notice());
+  const [list] = c.list();
+  assert.equal(list.closest(".msg"), c.node(prompt()).el);
+  assert.equal(c.shown(list), false);
+  const css = fs.readFileSync(path.join(__dirname, "../chat-timeline.css"), "utf8");
+  const bubble = /^\.execution-flow \{([^}]*)\}/m.exec(css)[1];
+  assert.match(bubble, /border-radius: 6px; background: var\(--im-member\)/);
+  assert.match(bubble, /padding: 4px var\(--pad\)/);
+  assert.match(css, /\.typing-msg\[data-steps\] \.tool-trail, \.typing-msg\[data-streamed\] \.tail \{ display: none; \}/);
+});
+
+test("someone reading inside the steps lands on the result, someone below them does not move", async () => {
+  // Where the running bubble was, where the finished one lands, and how far the reader is moved. The view is 0–400.
+  for (const [was, now, moved] of [
+    [{ top: -300, bottom: 500 }, { top: -300, bottom: -200 }, -312],
+    [{ top: -900, bottom: -100 }, { top: -900, bottom: -800 }, -700],
+    [{ top: 40, bottom: 500 }, { top: 40, bottom: 140 }, 0],
+  ]) {
+    const c = conversation();
+    const { prompt, typing, reply } = c.message;
+    c.draw(prompt(), typing());
+    await c.answer(page(events.slice(0, 6)));
+    c.tl.scrollTop = 1000;
+    const rects = [was, now, { top: 0, bottom: 400 }];
+    Object.getPrototypeOf(c.document.body).getBoundingClientRect = () => rects.shift();
+    c.draw(prompt(), reply());
+    assert.equal(c.tl.scrollTop - 1000, moved);
+  }
+});

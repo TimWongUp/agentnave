@@ -1019,7 +1019,7 @@ All checks passed!
       delegations.push({ ...link, desk: key, message: reply_to, label: role, status, swarm_role: lead ? "worker" : leader ? "sub_boss" : null });
       messages.push({ ...prefix, id: reply_to, speaker, to, time: time(-600 + desks.length * 24), kind: "prompt", text: prompt, delegation: link });
       if (result) messages.push({ ...prefix, id: id + ":result", speaker: member(d), time: time(-130 + desks.length), kind: "reply", text: result, status, delegation: link, reply_to });
-      if (tools) messages.push({ ...prefix, id: "typing:" + key, speaker: member(d), time: time(-60), kind: "typing",
+      if (!result) messages.push({ ...prefix, id: "typing:" + key, speaker: member(d), time: time(-60), kind: "typing",
         text: "已核对 " + (3 + Math.floor(w.s / 4)) + " 个文件，正在检查边界情况。", tools, reply_to });
       if (question) messages.push({ ...prefix, id: id + ":approval:ask", speaker: member(d), time: time(-30), kind: "approval", text: "", reply_to,
         approval: { kind: "question", status: "pending", invocation_id: key, questions: [{ question, options: [{ label: "沿用现有设置" }, { label: "单独调整" }] }] } });
@@ -1047,7 +1047,8 @@ All checks passed!
     task("wide", "长标题适配", 2, ui, "检查连续英文名称。", "窄栏超长标题已省略，悬停可以查看全文。");
     task("review", "独立评审", 1, ui, "复核分组与搜索。", "切换会话后搜索词仍在，蜂巢高度保持不变。", { access: "read" }).swarm.review = true;
     task("palette", "纯黑色板", 3, ui, "替换底色并核对气泡对比度。", null, { access: "write", tools: ["Read theme.css", "Read chat.css", "git diff --stat", "node --test tests/chat-steers.test.cjs"], question: "终端底色也跟着改成纯黑，还是保留原有层次？" });
-    task("shots", "截图比对", 2, ui, "比对修改前后截图。", null, { bot: "screen" });
+    // &finish: this one hands in its result while the page is open.
+    task("shots", "截图比对", 2, ui, "比对修改前后截图。", q.has("finish") && w.s >= 12 ? "两套主题逐张比对完毕，没有发现差异。\n\n- 深色 12 张一致\n- 浅色 12 张一致" : null, { bot: "screen" });
     task("icon", "图标缩放", 1, win, "核对 150% 缩放效果。", null, { tools: ["Read tray.rs", "cargo test tray"] });
     if (q.has("history")) {
       const failed = task("scale", "缩放测试", 1, win, "复现高分屏问题。", "缩放测试未通过。");

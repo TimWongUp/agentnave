@@ -1,13 +1,25 @@
-/* Task details live below the dispatch bubble. Keep the surrounding chat's theme and type. */
-.tp-im .msg .execution { order: 3; min-width: 0; max-width: 100%; margin-top: 4px; color: var(--ink); text-align: left; align-self: stretch; }
-.execution > button { display: flex; align-items: center; gap: 6px; margin-inline-start: auto; padding: 4px 1px; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; background: none; border: 0; }
+/* The steps of a task always sit in a bubble: the member's own while it runs, one of their own under the
+   finished answer. Keep the surrounding chat's theme and type. */
+.tp-im .msg .execution { order: 3; min-width: 0; max-width: 100%; margin-top: 4px; color: var(--im-member-ink); text-align: left; align-self: stretch; }
+.execution > button { display: flex; align-items: center; gap: 6px; padding: 4px 1px; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; background: none; border: 0; }
 .execution > button::before { content: ''; width: 5px; height: 5px; border-right: 1.5px solid; border-bottom: 1.5px solid; transform: rotate(-45deg); }
 .execution > button[aria-expanded="true"]::before { transform: translateY(-1px) rotate(45deg); }
 .execution > button:hover, .execution summary:hover { color: var(--accent); }
 .execution :is(summary, button):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.execution-flow { margin: 7px 0 3px 6px; padding-left: 14px; border-left: 1px solid var(--line-strong); font-size: 12px; line-height: 1.55; font-variant-numeric: tabular-nums; }
+.msg.boss .execution > button { margin-inline-start: auto; }
+.execution-flow { --pad: 11px; position: relative; box-sizing: border-box; width: fit-content; max-width: 100%; margin: 3px 0; padding: 4px var(--pad) 4px calc(var(--pad) + 17px); border-radius: 6px; background: var(--im-member); font-size: 12px; line-height: 1.55; font-variant-numeric: tabular-nums; }
+.execution-flow[hidden] { display: none; }
+.execution-flow::before { content: ''; position: absolute; top: 14px; bottom: 14px; left: calc(var(--pad) + 2.5px); width: 1px; background: var(--line-strong); }
+/* running: tail or steps, then what it is doing now, then the way to unfold */
+.tp-im .typing-msg .bub { display: flex; flex-direction: column; }
+.typing-msg .bub > .execution { display: contents; }
+.typing-msg .execution-flow { --pad: 0px; margin: 0; padding-block: 0; background: none; }
+.typing-msg .execution-flow > :first-child { margin-top: 0; }
+.typing-msg .bub > :is(.typing-status, .typing) { order: 1; align-self: flex-start; }
+.typing-msg .execution > button { order: 2; padding-bottom: 0; align-self: flex-start; }
+.typing-msg[data-steps] .tool-trail, .typing-msg[data-streamed] .tail { display: none; }
 .execution-flow > * { position: relative; margin-block: 6px; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
-.execution-flow > *::before { content: ''; position: absolute; top: 6px; left: -18px; width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); box-shadow: 0 0 0 3px var(--bg); }
+.execution-flow > *::before { content: ''; position: absolute; top: 6px; left: -17px; width: 6px; height: 6px; border-radius: 50%; background: var(--idle); box-shadow: 0 0 0 3px var(--im-member); }
 .execution-flow summary { cursor: pointer; width: fit-content; max-width: 100%; }
 .execution-flow summary::marker { font-size: .85em; }
 .execution-flow details > div { padding: 3px 0 2px 14px; }
@@ -16,10 +28,10 @@
 .execution-flow [data-state="failed"]::before, .execution-flow [data-kind="error"]::before { background: var(--bad); }
 .execution-flow [data-state="waiting"] { color: var(--review); }
 .execution-flow [data-state="waiting"]::before { background: var(--review); }
-.execution-flow [data-kind="assistant"], .execution-flow [data-kind="final"] { color: var(--ink); font-size: 13px; line-height: 1.65; white-space: pre-wrap; user-select: text; }
+.execution-flow [data-kind="assistant"], .execution-flow [data-kind="final"] { color: inherit; font-size: 13px; line-height: 1.65; white-space: pre-wrap; user-select: text; }
 .execution-flow [data-kind="final"]::before { background: var(--accent); }
-.execution-flow [data-kind="steer"], .execution-flow [data-kind="prompt"] { padding: 7px 10px; background: var(--card-hover); border-radius: 6px; white-space: pre-wrap; }
-.execution-flow [data-kind="steer"] { color: var(--ink); background: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
+.execution-flow [data-kind="steer"], .execution-flow [data-kind="prompt"] { padding: 7px 10px; background: color-mix(in srgb, currentColor 8%, transparent); border-radius: 6px; white-space: pre-wrap; }
+.execution-flow [data-kind="steer"] { color: inherit; background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .execution-flow :is([data-kind="steer"], [data-kind="prompt"])::before { top: 14px; }
 .execution-flow small { display: block; font-size: 11px; font-weight: 550; color: var(--muted); }
 .execution-flow [data-kind="round"] { color: var(--soft); font-weight: 550; }
