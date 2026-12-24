@@ -17,6 +17,8 @@
   --office-amber: #ffae35;
   --office-ask: #ffae35; /* the same amber where no text has to be read in it */
   --office-wire: #6f6f78;
+  --office-run: #3bb868; /* running, as a filled shape */
+  --office-rest: #8d8d95;
   --office-rug: 0%; /* how much of a team's colour its ground and its edge take */
   --office-rugline: 46%;
   --office-disc: 25%; /* how much of a character's colour the disc behind it takes */
@@ -137,6 +139,8 @@
   --office-amber: #904600;
   --office-ask: #ff9a1f;
   --office-wire: #9a9aa4;
+  --office-run: #1b8045; /* running, as a filled shape */
+  --office-rest: #85858c;
   --office-rug: 4%;
   --office-rugline: 38%;
   --office-disc: 62%;
@@ -233,6 +237,8 @@
     --office-amber: #904600;
     --office-ask: #ff9a1f;
     --office-wire: #9a9aa4;
+    --office-run: #1b8045; /* running, as a filled shape */
+    --office-rest: #85858c;
     --office-rug: 4%;
     --office-rugline: 38%;
     --office-disc: 62%;

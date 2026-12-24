@@ -705,35 +705,48 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 }
 body:has(:is(.office-settings,.office-usage,.office-score):not([hidden])) #floor-layout { visibility: hidden; }
 
-/* The list starts at the same y even when loading an empty workspace. */
-#hive { height: 226px; flex: 0 0 226px; box-sizing: border-box; margin: 0 9px 9px; padding: 8px 10px 12px;
-  border: 1px solid var(--line); border-radius: 15px; overflow: hidden; color: var(--muted); font-size: 11.5px; }
+/* The hive is one fixed block: map 132, caption 18, states 2 × 24. The list below starts at the same y in
+   every workspace, also while one loads. */
+#hive { height: 226px; flex: 0 0 226px; box-sizing: border-box; margin: 2px 10px 6px; padding: 7px 8px 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 @media (max-width: 1100px) {
   @media not all and (max-width: 760px) { .app:not([data-side-peek]) #hive { display: none; } }
 }
-.hive-map { height: 139px; position: relative; max-width: 290px; margin: auto; }
-.hive-map::before { content: ""; position: absolute; inset: 18% 16%; border-radius: 50%; border: 1px dashed var(--line-strong); }
-.hive-unit { position: absolute; width: 54px; height: 52px; border-radius: 50%; margin: -26px -27px; border: 0; padding: 0; background: none; cursor: pointer; }
-.hive-unit:hover { background: var(--hover); }
-#hive .run { --dot: var(--run); }
-#hive .done { --dot: var(--idle); }
-#hive .bad { --dot: var(--bad); }
-#hive .ask { --dot: #ffab32; }
-.hive-unit i { position: absolute; width: 16px; height: 18px; margin: -9px -8px; background: var(--team); clip-path: polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%); }
-.hive-unit i::before { content: ""; position: absolute; inset: 1px; background: color-mix(in srgb, var(--team) 22%, var(--bg)); clip-path: inherit; }
-.hive-unit i::after { content: ""; position: absolute; inset: 6px 5px; background: var(--dot); border-radius: 50%; }
-.hive-unit i:first-child::before { background: var(--team); }
-.hive-unit i:only-child { transform: scale(1.3); }
-.hive-map.crowded { display: flex; flex-wrap: wrap; justify-content: center; overflow-y: auto; scrollbar-width: thin; }
-.hive-map.crowded::before { display: none; }
-.hive-map.crowded .hive-unit { position: relative; inset: auto !important; margin: 0; width: 46px; height: 46px; transform: scale(.85); }
-.hive-unit .boss { --team: var(--ink); }
-.hive-unit .room { --team: var(--show); }
-.hive-caption { text-align: center; padding: 4px 0 9px; white-space: nowrap; }
-.hive-key { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 16px; }
-.hive-key span { display: flex; align-items: center; gap: 6px; }
-.hive-key span::before { content: ""; background: var(--dot); border-radius: 50%; width: 7px; height: 7px; }
-.hive-key b { color: var(--ink); font-variant-numeric: tabular-nums; margin-left: auto; }
+.hive-map, .hive-map svg { display: block; width: 100%; height: 132px; }
+.hive-map { --t: var(--office-rest); }
+.hive-map .u { cursor: pointer; outline: none; -webkit-tap-highlight-color: transparent; }
+.hive-map .hull { fill: transparent; stroke: transparent; stroke-width: .17; }
+.hive-map .u:is(:hover, :focus-visible) .hull { stroke: var(--office-edge); }
+.hive-map .u.cur .hull { stroke: var(--ink); }
+.hive-map .c { fill: color-mix(in srgb, var(--t) 20%, var(--bg)); stroke: color-mix(in srgb, var(--t) 70%, var(--bg)); stroke-width: .14; transition: opacity .25s, fill .3s; }
+.hive-map .c[data-s="run"] { fill: var(--office-run); stroke: var(--office-run); }
+.hive-map .c[data-s="ask"] { fill: var(--office-ask); stroke: var(--office-ask); }
+.hive-map .c[data-s="bad"] { fill: var(--bad); stroke: var(--bad); }
+.hive-map .c[data-s="queue"] { fill: none; stroke-dasharray: .45 .3; }
+.hive-map .c:is([data-s="off"], [data-s="idle"], [data-s="none"]) { fill: none; stroke: var(--office-edge); }
+.hive-map .c.boss { fill: var(--ink); stroke: var(--ink); }
+.hive-map .one:is(:hover, :focus-visible, .cur) .c:not(.boss) { stroke: var(--ink); }
+.hive-map .one:focus-visible .boss { stroke: var(--office-ask); }
+.hive-map .off { opacity: .18; }
+.hive-map .ld { fill: var(--t); stroke: var(--bg); stroke-width: .16; pointer-events: none; }
+.hive-map .rise { fill: none; stroke: var(--office-ask); stroke-width: .24; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.hive-map .rise.b { stroke: var(--bg); stroke-width: .6; }
+.hive-cap { height: 18px; margin: 6px 2px 5px; font-size: 12px; line-height: 18px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hive-only { display: grid; grid-template: 24px 24px / 1fr 1fr; gap: 0 3px; }
+.hive-only button { display: flex; align-items: center; gap: 6px; min-width: 0; height: 24px; padding: 0 7px; border: 0; border-radius: 7px; background: none; font: inherit; font-size: 12px; color: var(--soft); cursor: pointer; }
+.hive-only button:hover { background: var(--office-hover); color: var(--ink); }
+.hive-only button:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
+.hive-only i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--office-rest); }
+.hive-only [data-k="run"] i { background: var(--office-run); }
+.hive-only [data-k="ask"] i { background: var(--office-ask); }
+.hive-only [data-k="bad"] i { background: var(--bad); }
+.hive-only b { margin-left: auto; color: var(--ink); font-variant-numeric: tabular-nums; }
+.hive-only .nil, .hive-only .nil b { color: var(--muted); font-weight: 400; }
+.hive-only .nil i { opacity: .45; }
+.hive-only button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.hive-only [aria-pressed="true"] b { color: inherit; }
+/* the picked state is the only one left standing on the floor too */
+.floor[data-only="run"] .desk:not([data-tone="run"]), .floor[data-only="ask"] .desk:not([data-tone="ask"]), .floor[data-only="done"] .desk:not([data-tone="done"]),
+.floor[data-only="bad"] .desk:not([data-tone="bad"], [data-tone="off"]), .floor[data-only]:not([data-only="run"]) .room { opacity: .2; }
 
 /* Shared by both layouts. */
 .floor { padding: 14px 18px 24px; align-items: start; }
