@@ -250,8 +250,10 @@ html:has(body.chat-page) { scrollbar-gutter: auto; }
 .zone-count { margin-left: 2px; color: var(--muted); letter-spacing: 0; font-variant-numeric: tabular-nums; }
 .zone-empty { grid-column: 1 / -1; padding: 22px 14px; border-radius: 14px; border: 1.5px dashed var(--line-strong); text-align: center; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
 
-/* ---- painted scene: chair → character → desk → laptop → lid logo, one 1536×1200 stage ---- */
-.scene { position: relative; aspect-ratio: 1536 / 1200; max-width: 250px; margin-inline: auto; }
+/* ---- painted scene: chair → character → front (desk → laptop → lid logo), one 1536×1200 stage. A character may be a
+   video, which always has a layer of its own; WebKit gives the images over it one only while it finds them
+   overlapping, and it does not look again while a camera moves. So the front has its own layer at all times. ---- */
+.scene { position: relative; isolation: isolate; aspect-ratio: 1536 / 1200; max-width: 250px; margin-inline: auto; }
 /* chat-office.js sets the width, 1.3 desks (and narrows the desks when that will not fit); 250px only holds until the first layout */
 .boss-zone .scene { width: 250px; max-width: none; margin-top: 10px; margin-bottom: -10px; }
 /* asymmetric boss office: boss desk on the left, meetings panel beside it; narrow floors stack them */
@@ -282,9 +284,10 @@ html:has(body.chat-page) { scrollbar-gutter: auto; }
 .l-chair, .l-desk { position: absolute; display: block; pointer-events: none; user-select: none; -webkit-user-drag: none; }
 .l-chair { left: 16.667%; top: 0; width: 66.667%; z-index: 1; }
 .scene > .fig { position: absolute; left: 16.667%; top: 0; width: 66.667%; aspect-ratio: 1; z-index: 2; transition: opacity var(--dur-in) var(--ease-out); }
-.l-desk { left: 0; top: 35%; width: 100%; z-index: 3; }
+.front { position: absolute; inset: 0; z-index: 3; pointer-events: none; will-change: transform; }
+.l-desk { left: 0; top: 35%; width: 100%; }
 /* drawn by laptop.js; the box is the model's 4:3 view, which overhangs the desk layer */
-.laptop { position: absolute; left: 27%; top: 32.9%; width: 46%; aspect-ratio: 4 / 3; z-index: 4; pointer-events: none; }
+.laptop { position: absolute; left: 27%; top: 32.9%; width: 46%; aspect-ratio: 4 / 3; pointer-events: none; }
 .boss-zone .laptop { left: 28.65%; width: 42.7%; }
 .laptop svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .laptop .lid { position: absolute; left: 0; top: 0; transform-origin: 0 0; border-radius: 3px; overflow: hidden; }
@@ -604,7 +607,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .pod-caret { flex: none; width: 6px; height: 6px; margin: 0 3px 2px 2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
 .pod.shut .pod-caret { margin-bottom: 0; transform: rotate(-45deg); }
 .pod-name { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 22px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; color: var(--ink); }
-.pod-heads:empty { display: none; }
 .pod-tally { display: flex; flex-wrap: wrap; gap: 0 8px; margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pod-n.run { color: var(--run); }
 .pod-n.bad { color: var(--bad); }
@@ -634,7 +636,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 /* ---- meeting rooms: each seat brings its own stretch of table; layoutRooms() sets --S ---- */
 .mscene { --S: var(--fig); display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; gap: 22px 0; margin: 28px auto 4px; }
 .seat { position: relative; flex: none; width: var(--S); height: calc(var(--S) * 1.104 + 24px); }
-.seat::after { content: ""; position: absolute; left: 0; right: 0; top: calc(var(--S) * 0.684); height: calc(var(--S) * 0.42); z-index: 2; background: url(/art/office/meeting-strip.webp) repeat-x var(--x, 0) top / auto 100%; }
+.seat::after { content: ""; position: absolute; left: 0; right: 0; top: calc(var(--S) * 0.684); height: calc(var(--S) * 0.42); z-index: 2; will-change: transform; background: url(/art/office/meeting-strip.webp) repeat-x var(--x, 0) top / auto 100%; }
 .seat .l-chair { left: 0; width: 100%; }
 .seat > .fig { position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; z-index: 1; transition: opacity var(--dur-in) var(--ease-out); }
 .seat.empty > .fig { opacity: 0; }
@@ -825,47 +827,57 @@ html[lang^="en"] .floor .zone-h .listen-here { width: calc(156 * var(--u)); }
 #wires path.ask { stroke-width: calc(2.4 * var(--u)); }
 #wires circle.ask { fill: var(--wire); }
 
-/* ---- cells. Everyone but the supervisor sits in a hexagon, and the line around it is their state: green
+/* ---- one picture. All cells, lines and text are painted into the world itself, and over it lies nothing but the
+   scenes, each a video and its front. So no block of the canvas may make a layer or a stacking context of its own
+   (clip-path, filter, transform, isolation, a running animation): what comes and goes with the camera flickers. ---- */
+.stage > .floor :is(.pod, .desk, .desk:active) { isolation: auto; transform: none; }
+.stage > .floor :is(.say, .desk-tags, .boss-usage, .plate, .seat-nm) { z-index: auto; }
+.stage > .floor :is(.scene, .mscene) { position: relative; z-index: 6; isolation: isolate; }
+.stage > .floor .say :is(.dots i, .zz) { animation: none; }
+.stage > .floor .say .dots i { opacity: .7; }
+
+/* ---- cells. Everyone but the supervisor sits in a hexagon, and the one line around it is their state: green
    works, amber waits for an answer, red has failed, a quiet grey rests. The figure's own ring goes. ---- */
-.frame, .comb { display: none; }
+.stage { --cell: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%); }
+.frame { display: none; }
 .stage .frame { display: block; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .frame polygon { fill: none; stroke: var(--state, var(--office-cell)); stroke-linejoin: miter; }
-.frame .glow { opacity: 0; }
 .stage [data-tone="run"] { --state: var(--office-run-line); }
 .stage [data-tone="ask"] { --state: var(--office-ask); }
 .stage [data-tone="bad"] { --state: var(--office-bad-line); }
-.stage :is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .glow { opacity: .2; }
 .stage .desk:is(:hover, .sel):not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) { --state: var(--muted); }
-.stage .desk.sel .glow { stroke: var(--ink); opacity: .42; }
 .stage .desk:focus-visible { --state: var(--ink); outline: none; }
+/* only the cell itself is there for the pointer: the corners of its box lie on its neighbours */
+.stage > .floor .desk { pointer-events: none; }
+.stage > .floor .desk .line { pointer-events: all; }
 
 /* level two: a figure in a cell that lies flat; status, scene, role, mark and model, one under the other */
-.stage .desk:not(.compact) { display: grid; grid-template-columns: auto auto; justify-content: center; justify-items: center; align-content: center; gap: 0 6px; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(1.7320508 * var(--R)); padding: 0 0 calc(17 * var(--u)); border: 0; border-radius: 0; background: none; text-align: center; /* a lead's tally goes into the padding */
-  clip-path: polygon(-8px 50%, calc(25% - 4px) -7px, calc(75% + 4px) -7px, calc(100% + 8px) 50%, calc(75% + 4px) calc(100% + 7px), calc(25% - 4px) calc(100% + 7px)); }
+.stage .desk:not(.compact) { display: grid; grid-template-columns: auto auto; justify-content: center; justify-items: center; align-content: start; gap: 0 6px; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(1.7320508 * var(--R)); padding: 7px 0 0; border: 0; border-radius: 0; background: none; text-align: center; }
+.stage #direct .desk:not(.compact) { padding-top: calc(7px + 2 * var(--u)); } /* no tally under them */
 .stage .desk:not(.compact) > .frame { z-index: -1; }
 .stage .desk:not(.compact) .line { fill: var(--office-ground); stroke-width: .8; }
-.stage .desk:not(.compact) .glow { stroke-width: 6; }
-.stage .desk:not(.compact):is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .line { stroke-width: 1.5; }
-.stage .desk:not(.compact):is(:hover, .sel) .line { fill: color-mix(in srgb, var(--ink) 4%, var(--office-ground)); }
+.stage .desk:not(.compact):is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .line { stroke-width: 1.3; }
+.stage .desk:not(.compact):is(:hover, .sel) .line { fill: color-mix(in srgb, var(--ink) 5%, var(--office-ground)); }
+.stage .desk:not(.compact).sel .line { stroke-width: 2.2; }
 .stage .scene { max-width: none; margin: 0 auto; flex: none; }
-.stage .desk > .scene { width: 168px; grid-column: 1 / -1; order: 1; }
+.stage .desk > .scene { width: var(--scene); height: calc(var(--foot) + 3px); aspect-ratio: auto; grid-column: 1 / -1; order: 1; }
 .stage .boss-zone .scene::before { content: ""; position: absolute; top: -2%; left: 15%; width: 70%; aspect-ratio: 1; border-radius: 50%; background: color-mix(in srgb, var(--disc) var(--office-disc), var(--bg)); box-shadow: 0 0 0 2px var(--rim, transparent); }
 .stage [data-mood="failed"] { --rim: var(--bad); }
 /* the status keeps its line while there is nothing to say, so no block moves when someone starts or stops */
 .stage :is(.desk:not(.compact) > .say, .boss-zone .st) { position: static; order: 0; flex: none; display: block; max-width: 100%; height: calc(20 * var(--u)); margin: 0 0 calc(10px + 4 * var(--u)); padding: 0 calc(10 * var(--u)); border-radius: 99px; font-size: calc(12 * var(--u)); font-weight: 600; line-height: calc(20 * var(--u)); color: var(--tint, var(--rim, var(--muted))); background: color-mix(in srgb, var(--rim, var(--muted)) 14%, var(--bg)); }
-.stage .desk:not(.compact) > .say { grid-column: 1 / -1; margin-bottom: 8px; }
+.stage .desk:not(.compact) > .say { grid-column: 1 / -1; margin-bottom: -8px; } /* a figure has open space over its hair */
 .stage .desk > .say:empty { visibility: hidden; }
 .stage .desk-tags { position: static; order: 3; flex-direction: row; justify-content: center; justify-self: end; align-items: center; gap: 5px; max-width: 100%; margin: 0; }
 .stage .desk-tags:not(:has(> :not([hidden], .tag-access, .tag-effort))) { display: none; }
 .stage .desk-tags:not(:has(> :not([hidden], .tag-access, .tag-effort))) ~ .label .nm { grid-column: 1 / -1; justify-self: center; }
 .stage :is(.tag-access, .tag-effort) { display: none; }
 .stage .desk:not(.compact) .label { display: contents; }
-.stage .desk:not(.compact) .label > * { max-width: calc(1.36 * var(--R)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stage .desk:not(.compact) .role:not(:empty) { display: block; order: 2; grid-column: 1 / -1; min-height: 0; margin: 4px 0 0; font-size: calc(13 * var(--u)); line-height: calc(20 * var(--u)); font-weight: 650; color: var(--ink); }
-.stage .desk:not(.compact) .nm { order: 4; justify-self: start; align-self: center; min-width: 0; max-width: calc(1.16 * var(--R)); font-size: calc(12 * var(--u)); line-height: calc(19 * var(--u)); font-weight: 450; color: var(--muted); }
-.stage .desk:not(.compact) .label:not(:has(.role:not(:empty))) .nm { margin-top: 4px; font-size: calc(13 * var(--u)); color: var(--ink); }
-.stage .desk:not(.compact) .desk-tags:has(> :not([hidden], .tag-access, .tag-effort)) ~ .label .nm { max-width: calc(.86 * var(--R)); }
-html[lang^="en"] .stage .desk:not(.compact):has(.tag-specialist:not([hidden])) .label .nm { max-width: calc(.6 * var(--R)); }
+.stage .desk:not(.compact) .label > * { max-width: calc(1.2 * var(--R)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage .desk:not(.compact) .role:not(:empty) { display: block; order: 2; grid-column: 1 / -1; min-height: 0; margin: 0; font-size: calc(13 * var(--u)); line-height: calc(18 * var(--u)); font-weight: 650; color: var(--ink); }
+.stage .desk:not(.compact) .nm { order: 4; justify-self: start; align-self: center; min-width: 0; max-width: calc(1.04 * var(--R)); font-size: calc(12 * var(--u)); line-height: calc(17 * var(--u)); font-weight: 450; color: var(--muted); }
+.stage .desk:not(.compact) .label:not(:has(.role:not(:empty))) .nm { font-size: calc(13 * var(--u)); line-height: calc(18 * var(--u)); color: var(--ink); }
+.stage .desk:not(.compact) .desk-tags:has(> :not([hidden], .tag-access, .tag-effort)) ~ .label .nm { max-width: calc(.85 * var(--R)); }
+html[lang^="en"] .stage .desk:not(.compact):has(.tag-specialist:not([hidden])) .label .nm { max-width: calc(.56 * var(--R)); }
 .stage .desk .cli { display: none; }
 
 /* the supervisor has the centre, and no frame */
@@ -894,38 +906,21 @@ html[lang^="en"] .stage .desk:not(.compact):has(.tag-specialist:not([hidden])) .
 .stage .td-heads { padding-right: 6px; }
 .stage .td-heads .head { width: calc(20 * var(--u)); height: calc(20 * var(--u)); margin-right: -6px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bg); }
 
-/* a team is a comb: the lead's cell nearest the supervisor, the members' packed on its far side, and under them
-   one ground cut to the same edges. Orbit places the cells (--lx --ly: the middle of the lead's). */
-.stage .pod { padding: 0; border: 0; background: none; cursor: pointer; pointer-events: none; }
-.stage .pod :is(.comb polygon, .desk, .pod-ask, .pod-toggle > *) { pointer-events: auto; }
+/* a team is a honeycomb: the lead's cell nearest the supervisor and the members' on its far side, on one lattice.
+   Orbit places the cells (--lx --ly: the middle of the lead's). */
+.stage .pod { padding: 0; border: 0; background: none; pointer-events: none; }
 .floor .pod::before { content: none; }
-.stage .comb { display: block; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.comb polygon { stroke-linejoin: miter; }
-.comb .rim polygon { --edge: color-mix(in srgb, var(--team) var(--office-rugline), var(--office-cell)); fill: var(--edge); stroke: var(--edge); stroke-width: 20; transition: fill var(--dur-in) var(--ease-out), stroke var(--dur-in) var(--ease-out); }
-.comb .ground polygon { --fill: color-mix(in srgb, var(--team) var(--office-rug), var(--office-comb)); fill: var(--fill); stroke: var(--fill); stroke-width: 17.6; }
-.stage .pod:is(:hover, :has(.sel), .sel) .rim polygon { --edge: color-mix(in srgb, var(--team) 78%, var(--bg)); }
-.stage .pod.shut:is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .rim polygon { --edge: var(--state); } /* the lead's own line is folded away with them */
 .stage .pod-grid:not([hidden]) { display: contents; }
 .stage .pod .desk { position: absolute; margin: 0; }
 .stage .pod .desk:not(.worker) { left: calc(var(--lx) - var(--R)); top: calc(var(--ly) - .8660254 * var(--R)); }
-.stage .pod .desk:not(.worker) .role { visibility: hidden; height: calc(20 * var(--u)); } /* the team's name stands here */
-/* the name and the tally lie on the lead's cell, above and below its mark and model: the shortest line comes last, where the cell is narrowest */
-.stage .pod-h { position: absolute; z-index: 2; left: var(--lx); top: calc(var(--ly) + 71.6px - 18 * var(--u)); display: block; width: calc(1.42 * var(--R)); transform: translateX(-50%); pointer-events: none; }
-.stage .pod-toggle { display: flex; flex-flow: row wrap; justify-content: center; align-items: center; gap: 0 calc(4 * var(--u)); width: 100%; min-height: 0; padding: 0; border-radius: 6px; background: none; pointer-events: none; }
-.stage .pod-name { flex: 0 1 auto; max-width: calc(100% - 22 * var(--u)); margin-left: calc(20 * var(--u)); font-size: calc(13 * var(--u)); line-height: calc(20 * var(--u)); }
-.stage .pod .pod-caret { order: 1; position: relative; width: calc(16 * var(--u)); height: calc(18 * var(--u)); margin: 0; border: 0; border-radius: 6px; transform: none; }
-.stage .pod-caret::before { content: ""; position: absolute; left: calc(5 * var(--u)); top: calc(5 * var(--u)); width: calc(5 * var(--u)); height: calc(5 * var(--u)); border: solid currentColor; border-width: 0 calc(1.4 * var(--u)) calc(1.4 * var(--u)) 0; transform: rotate(45deg); }
-.stage .pod.shut .pod-caret::before { left: calc(3.5 * var(--u)); top: calc(6 * var(--u)); transform: rotate(-45deg); }
-.stage .pod-caret:hover { color: var(--ink); background: var(--office-selection); }
-.stage .pod-tally { order: 2; flex: 1 0 100%; justify-content: center; margin: calc(19 * var(--u)) 0 0; }
-.stage .pod.shut .pod-tally { margin-top: 0; }
-.stage .pod .pod-tally { gap: 0 calc(9 * var(--u)); font-size: calc(12 * var(--u)); line-height: calc(17 * var(--u)); }
-.stage .pod-heads:not(:empty) { order: 3; margin-top: calc(6 * var(--u)); padding: 0; }
-.stage .pod-heads .head { width: 36px; height: 41.5px; margin-right: -5px; border-radius: 0; box-shadow: none; clip-path: var(--upright); }
-.stage .pod.shut .pod-h { top: var(--ly); transform: translate(-50%, -50%); }
-.stage .pod .pod-ask { position: absolute; left: 50%; bottom: calc(100% + 143.2px); height: calc(20 * var(--u)); padding: 0 calc(9 * var(--u)); transform: translateX(-50%); white-space: nowrap; }
-.stage .pod.shut .pod-ask { bottom: calc(100% + 8px); }
-.stage .pod:not(.shut) .pod-h:has(> .pod-ask:not([hidden])) ~ .pod-grid > .desk:not(.worker) > .say { visibility: hidden; } /* the question's button takes its place */
+.stage .pod .desk:not(.worker) .role { visibility: hidden; height: calc(18 * var(--u)); } /* the team's name stands here */
+/* the name right under the desk, the lead's own mark and model in their cell, then the tally where the cell is narrowest */
+.stage .pod-h { position: absolute; left: calc(var(--lx) - .6 * var(--R)); top: calc(var(--ly) - .8660254 * var(--R) + var(--foot) + 2px + 20 * var(--u)); display: block; width: calc(1.2 * var(--R)); pointer-events: none; }
+.stage .pod-toggle { display: block; width: 100%; min-height: 0; padding: 0; border-radius: 6px; background: none; text-align: center; pointer-events: none; }
+.stage .pod-name { display: block; max-width: none; font-size: calc(13 * var(--u)); line-height: calc(18 * var(--u)); }
+.stage .pod .pod-tally { justify-content: center; gap: 0 calc(9 * var(--u)); margin: calc(17 * var(--u)) 0 0; font-size: calc(12 * var(--u)); line-height: calc(16 * var(--u)); }
+.stage .pod .pod-ask { position: absolute; left: 0; right: 0; top: calc(5px - var(--foot) - 20 * var(--u)); width: max-content; height: calc(20 * var(--u)); margin: 0 auto; padding: 0 calc(9 * var(--u)); white-space: nowrap; pointer-events: auto; }
+.stage .pod .pod-h:has(> .pod-ask:not([hidden])) ~ .pod-grid > .desk:not(.worker) > .say { visibility: hidden; } /* the question's button takes its place */
 .stage .pod .pod-talk { display: none; } /* the whole team opens it */
 .stage :is(.desk-tags .tag, .pod-ask, .boss-group, .boss-all, .zone-h .listen-here, .side-rows .td-row) { font-size: calc(12 * var(--u)); }
 .stage .pod .tag-role { color: color-mix(in srgb, var(--team) 82%, var(--ink)); background: color-mix(in srgb, var(--team) 18%, var(--bg)); }
@@ -933,35 +928,32 @@ html[lang^="en"] .stage .desk:not(.compact):has(.tag-specialist:not([hidden])) .
 .stage .pod-n { display: inline-flex; align-items: center; gap: calc(4 * var(--u, 1px)); color: var(--soft); }
 .stage .pod-n b { font-weight: 600; }
 .stage .pod-n span { display: none; }
-.stage .pod-n::before { content: ""; width: calc(7.8 * var(--u)); height: calc(9 * var(--u)); background: var(--office-rest); clip-path: var(--upright); }
+.stage .pod-n::before { content: ""; width: calc(9 * var(--u)); height: calc(7.8 * var(--u)); background: var(--office-rest); clip-path: var(--cell); }
 .stage .pod-n.run::before { background: var(--office-run-line); }
 .stage .pod-n.bad::before { background: var(--office-bad-line); }
 
-/* level three: a face cut to a cell that stands on its point */
-.stage { --upright: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
+/* level three: a face cut to a cell */
 .finished-face .head { display: block; width: 42px; height: 42px; border-radius: 50%; background: var(--card) center/cover; }
-.stage .compact .finished-face { display: block; position: relative; flex: none; width: 36px; height: 41.57px; }
-.stage .finished-face .head { width: 100%; height: 100%; border-radius: 0; background-color: color-mix(in srgb, var(--disc) var(--office-disc), var(--bg)); clip-path: var(--upright); }
-.stage .finished-face .line { stroke-width: 4.6; }
-.stage .finished-face .glow { stroke-width: 15; }
-.stage :is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .finished-face .line { stroke-width: 6.4; }
+.stage .compact .finished-face { display: block; position: relative; flex: none; width: 41.57px; height: 36px; }
+.stage .finished-face .head { width: 100%; height: 100%; border-radius: 0; background-position: 50% 100%; background-size: 108%; background-color: color-mix(in srgb, var(--disc) var(--office-disc), var(--bg)); clip-path: var(--cell); }
+.stage .finished-face .line { stroke-width: 2.6; }
+.stage :is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .finished-face .line { stroke-width: 4; }
+.stage .worker:is(:hover, .sel) .finished-face .line { stroke-width: 6; }
 .stage [data-tone="off"] .finished-face .head { opacity: .5; }
 
-/* Up close a member's name and state fade in over the lower part of the face. Its cell has one size wherever the
-   camera is: --near is 1 on the team the camera has gone to, and only opacity reads it. */
-.stage .pod .worker.desk { --near: 0; display: block; width: calc(1.7320508 * var(--r)); height: calc(2 * var(--r)); padding: 0; border: 0; border-radius: 0; background: none; transform: none;
-  clip-path: polygon(50% -4px, calc(100% + 3.5px) calc(25% - 2px), calc(100% + 3.5px) calc(75% + 2px), 50% calc(100% + 4px), -3.5px calc(75% + 2px), -3.5px calc(25% - 2px)); }
-.stage .pod[data-detail] .worker.desk { --near: 1; }
+/* Up close a member's name and state lie over the lower part of the face: on the team the camera has gone to, from
+   the moment it sets off. The cell has one size wherever the camera is. */
+.stage .pod .worker.desk { display: block; width: calc(2 * var(--r)); height: calc(1.7320508 * var(--r)); padding: 0; border: 0; border-radius: 0; background: none; }
 .stage .pod .worker .finished-face { width: 100%; height: 100%; }
-.stage .pod .worker:hover .head { filter: brightness(1.12); }
-.stage .worker::after { content: ""; position: absolute; inset: 0; background: linear-gradient(transparent 42%, color-mix(in srgb, var(--bg) 82%, transparent) 62%); clip-path: var(--upright); }
+.stage .worker .finished-face::after { content: ""; position: absolute; inset: 0; background: linear-gradient(transparent 50%, color-mix(in srgb, var(--bg) 88%, transparent) 68%); clip-path: var(--cell); }
+.stage .worker .frame { z-index: 1; }
 .stage .worker :is(.label, .desk-tags) { position: absolute; z-index: 1; left: 0; right: 0; justify-self: stretch; margin: 0; }
-.stage .worker :is(.label, .desk-tags), .stage .worker::after { opacity: var(--near); transition: opacity var(--dur-view) var(--ease-out); pointer-events: none; }
-.stage .worker .label { top: 57%; padding: 0 5%; }
-.stage .worker .label :is(.role:not(:empty), .nm) { display: block; margin: 0; min-height: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(.27 * var(--r)); line-height: calc(.36 * var(--r)); font-weight: 600; color: var(--ink); }
+.stage .pod:not([data-detail]) .worker :is(.label, .desk-tags), .stage .pod:not([data-detail]) .worker .finished-face::after { visibility: hidden; }
+.stage .worker .label { top: 59%; padding: 0 12%; }
+.stage .worker .label :is(.role:not(:empty), .nm) { display: block; margin: 0; min-height: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(.25 * var(--r)); line-height: calc(.34 * var(--r)); font-weight: 600; color: var(--ink); }
 .stage .worker .label:has(.role:not(:empty)) .nm { display: none; }
-.stage .worker .desk-tags { top: 76%; max-width: none; flex-wrap: nowrap; }
-.stage .worker .desk-tags > * { flex: none; padding: 0; background: none; font-size: calc(.23 * var(--r)); line-height: calc(.28 * var(--r)); font-weight: 550; color: var(--muted); }
+.stage .worker .desk-tags { top: 77%; max-width: none; flex-wrap: nowrap; }
+.stage .worker .desk-tags > * { flex: none; padding: 0; background: none; font-size: calc(.21 * var(--r)); line-height: calc(.27 * var(--r)); font-weight: 550; color: var(--muted); }
 .stage .worker .tone-word { color: var(--dot); }
 .stage .worker .desk-tags > :not([hidden]) ~ .tone-word { display: none; } /* one word fits; the line has the state */
 
@@ -970,7 +962,7 @@ html[lang^="en"] .stage .desk:not(.compact):has(.tag-specialist:not([hidden])) .
 .corner { display: none; }
 .stage > .corner { --u: 1px; position: absolute; z-index: 13; left: 16px; bottom: 14px; display: block; cursor: default; }
 .corner .optimized { padding: 0; border: 0; }
-.corner .optimized-h { width: auto; height: 32px; gap: 6px; padding: 0 13px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 80%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--muted); font-size: 12px; font-weight: 550; line-height: 32px; white-space: nowrap; }
+.corner .optimized-h { width: auto; height: 32px; gap: 6px; padding: 0 13px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 94%, transparent); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--muted); font-size: 12px; font-weight: 550; line-height: 32px; white-space: nowrap; }
 .corner .optimized-h:is(:hover, [aria-expanded="true"]) { color: var(--ink); }
 .corner .optimized-h:focus-visible { outline: 1px solid var(--muted); outline-offset: 1px; }
 .corner .optimized-h b { color: inherit; font-weight: inherit; }
@@ -992,9 +984,9 @@ html[lang^="en"] .stage .desk:not(.compact):has(.tag-specialist:not([hidden])) .
 .corner .folded-head .desk { flex: 1; width: auto; min-width: 0; }
 .corner .pod-tally { flex: none; gap: 0 9px; margin: 0 8px 0 4px; font-size: 12px; }
 .corner .folded-team .pod-grid { display: flex; flex-wrap: wrap; gap: 5px 4px; margin: 0; padding: 2px 6px 6px 52px; }
-.corner .worker.desk { width: 28px; height: 32.33px; padding: 0; border: 0; border-radius: 0; background: none; transform: none; }
-.stage .corner .worker .finished-face { width: 28px; height: 32.33px; }
-.corner .worker :is(.label, .desk-tags), .corner .worker::after { display: none; }
+.corner .worker.desk { width: 32.33px; height: 28px; padding: 0; border: 0; border-radius: 0; background: none; transform: none; }
+.stage .corner .worker .finished-face { width: 32.33px; height: 28px; }
+.corner .worker :is(.label, .desk-tags), .stage .corner .worker .finished-face::after { display: none; }
 .corner .worker.sel { --state: var(--ink); }
 .corner .worker:hover .head { filter: brightness(1.12); }
 .corner .worker .line { stroke-width: 6; }
@@ -1020,7 +1012,7 @@ html[lang^="en"] .stage .desk:not(.compact):has(.tag-specialist:not([hidden])) .
 
 /* the camera's buttons, and the card that shows on resting the pointer on someone */
 .cam, .peek { display: none; }
-.stage > .cam { position: absolute; z-index: 12; right: 16px; bottom: 14px; display: flex; gap: 2px; padding: 3px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 80%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: inset 0 0 0 1px var(--line-strong); cursor: default; }
+.stage > .cam { position: absolute; z-index: 12; right: 16px; bottom: 14px; display: flex; gap: 2px; padding: 3px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 94%, transparent); box-shadow: inset 0 0 0 1px var(--line-strong); cursor: default; }
 .cam button { min-width: 28px; height: 26px; padding: 0 9px; border-radius: 99px; color: var(--muted); font-size: 12px; font-weight: 550; line-height: 26px; text-align: center; cursor: pointer; }
 .cam button:not([data-cam="fit"]) { padding: 0; font-size: 16px; font-weight: 400; }
 .cam button:hover { color: var(--ink); background: var(--office-active); }

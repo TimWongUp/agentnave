@@ -1,9 +1,9 @@
 "use strict";
-// Swarm teams in the open desks: which drawn desks stand together, and the foldable frame around
-// them. Both full and folded rosters use the same desk renderer in chat-office.js.
+// Swarm teams in the open desks: which drawn desks stand together, and the frame around them, which
+// folds in linear. Both full and folded rosters use the same desk renderer in chat-office.js.
 const ChatSwarm = (() => {
   const pods = new WeakMap(); // the lead's desk record -> its frame, gone with the desk
-  const folded = new Set(); // lead desk keys the reader folded
+  const folded = new Set(); // lead desk keys the reader folded in linear; on the canvas a team is always open
   const open = (d) => d.status === "running" || d.status === "pending";
   const canvas = () => typeof Orbit !== "undefined" && Boolean(Orbit?.on()); // orbit's camera goes to what is opened
   const foldKeys = (lead) => [lead.key, ...(lead.aliases || [])];
@@ -210,30 +210,22 @@ const ChatSwarm = (() => {
   function create() {
     const rec = {
       name: h("span.pod-name"),
-      heads: h("span.td-heads.pod-heads"),
       tally: h("span.pod-tally"),
       ask: h("button.tag.pod-ask", { type: "button" }),
       talk: h("button.pod-talk", { type: "button" }, L("群聊", "Group chat")),
       grid: h("div.pod-grid"),
     };
-    rec.toggle = h("button.pod-toggle", { type: "button" }, h("i.pod-caret", { "aria-hidden": "true" }), rec.name, rec.heads, rec.tally);
+    rec.toggle = h("button.pod-toggle", { type: "button" }, linearOffice() ? h("i.pod-caret", { "aria-hidden": "true" }) : null, rec.name, rec.tally);
     rec.el = h("section.pod", {}, h("div.pod-h", {}, rec.toggle, rec.ask, rec.talk), rec.grid);
-    rec.el.prepend(sv("svg", { class: "comb", "aria-hidden": "true" })); // the ground orbit draws under a team
     const unfold = () => { for (const key of foldKeys(rec.team.lead)) folded.delete(key); };
     const talk = (opener) => openScope({ kind: "channel", lead: rec.team.lead.key, key: rec.team.lead.key }, opener);
     rec.talk.addEventListener("click", () => talk(rec.talk));
-    rec.toggle.addEventListener("click", (e) => {
-      // On the canvas a click anywhere on the team goes to it; the caret, or the keyboard, folds it.
-      if (canvas() && e.detail && !e.target.closest(".pod-caret")) return;
+    rec.toggle.addEventListener("click", () => {
+      if (!linearOffice()) return talk(rec.toggle);
       const shut = isFolded(rec.team.lead);
       unfold();
       if (!shut) folded.add(rec.team.lead.key);
       if (state.chat) renderAll(state.chat);
-    });
-    rec.el.addEventListener("click", (e) => {
-      if (!canvas() || e.target.closest(".desk, .pod-ask, .pod-talk, .pod-caret") || (e.target.closest("button") && !e.detail)) return;
-      unfold();
-      talk(rec.toggle);
     });
     // Each press goes on to the next question, so several are all within reach.
     rec.ask.addEventListener("click", () => {
@@ -249,7 +241,7 @@ const ChatSwarm = (() => {
     });
     return rec;
   }
-  const isFolded = (lead) => foldKeys(lead).some((key) => folded.has(key));
+  const isFolded = (lead) => linearOffice() && foldKeys(lead).some((key) => folded.has(key));
   const askers = (team) => [team.lead, ...team.workers].filter((d) => d.swarm.asking);
 
   function update(rec, team, selected) {
@@ -266,19 +258,16 @@ const ChatSwarm = (() => {
     setAttr(rec.talk, "aria-label", L(`打开${name}小组群聊`, `Open ${name} team chat`));
     const who = L(`组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
     setAttr(rec.toggle, "title", `${name}\n${who}`);
-    setAttr(rec.toggle, "aria-expanded", String(!shut));
+    setAttr(rec.toggle, "aria-expanded", linearOffice() ? String(!shut) : null);
     setAttr(rec.toggle, "aria-label", [L(`小组 ${name}`, `Team ${name}`), who, ...tally.map(([, , text]) => text)].join(L("，", ", ")));
-    rec.grid.hidden = shut;
-    setAttr(rec.el, "data-tone", shut ? tone(lead) : null);
-    const faces = shut && !linearOffice() ? [lead, ...workers].slice(0, 5).map(deskChar) : [];
-    const key = JSON.stringify([faces, tally, ART.version()]);
+    setHidden(rec.grid, shut);
+    const key = JSON.stringify(tally);
     if (rec.key !== key) {
       rec.key = key;
-      rec.heads.replaceChildren(...faces.map((face) => ART.head(face)));
       rec.tally.replaceChildren(...tallied(tally));
     }
     if (!asking && globalThis.document?.activeElement === rec.ask) rec.toggle.focus({ preventScroll: true });
-    rec.ask.hidden = !asking;
+    setHidden(rec.ask, !asking);
     setText(rec.ask, L(`${asking} 待答复`, `${asking} to answer`));
     setAttr(rec.ask, "aria-label", L(`${asking} 个工位待答复，查看`, `${asking} desks waiting for an answer, view`));
   }
@@ -297,7 +286,7 @@ const ChatSwarm = (() => {
       if (linearOffice()) {
         if (desk.el.parentNode !== rec.el) rec.el.insertBefore(desk.el, rec.grid);
         reconcile(rec.grid, children);
-      } else reconcile(rec.grid, [desk.el, ...children]);
+      } else reconcile(rec.grid, [desk.el, ...children], canvas());
       nodes.push(rec.el);
     }
     return nodes;

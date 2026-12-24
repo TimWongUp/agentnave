@@ -156,8 +156,9 @@ test("unchanged polls move nothing, and a desk keeps its node and focus as it jo
   assert.deepEqual(o.top(), ["new", "w2", "w1", "lead", "old"]);
 });
 
-test("a folded team stays folded across polls and leads to each question in turn", () => {
+test("in linear a folded team stays folded across polls and leads to each question in turn", () => {
   const o = office();
+  o.el.floor.dataset.layout = "linear";
   const desks = () => [worker("b", "running", { asking: 1 }), worker("a", "running", { asking: 1 }), worker("w", "running"), lead()];
   o.draw(chat(desks()), true);
   const [pod] = o.pods();
@@ -166,7 +167,7 @@ test("a folded team stays folded across polls and leads to each question in turn
   toggle.click();
   assert.equal(grid.hidden, true);
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
-  assert.equal(pod.querySelector(".pod-heads").children.length, 4);
+  assert.ok(toggle.querySelector(".pod-caret"));
   assert.equal(o.document.activeElement, toggle);
   // Its session was named meanwhile: the desk has a new key and its old one as an alias.
   o.draw(chat(desks()));
@@ -235,7 +236,7 @@ test("folded Orbit workers place specialist and review captions below their name
   assert.deepEqual(Array.from(badges, badge => badge.textContent).sort(), ["专业", "评审"]);
   const css = require("node:fs").readFileSync(__dirname + "/../chat.css", "utf8");
   // In orbit's corner list a member is a face in a cell; what the mark says is in the name read out for it.
-  assert.match(css, /\.corner \.worker :is\(\.label, \.desk-tags\), \.corner \.worker::after \{ display: none; \}/);
+  assert.match(css, /\.corner \.worker :is\(\.label, \.desk-tags\), \.stage \.corner \.worker \.finished-face::after \{ display: none; \}/);
   assert.match(css, /\.corner \.desk:not\(\.worker\) \.desk-tags \{ order: 2; flex: none; \}/);
   const spoken = o.el.desks.querySelectorAll(".folded-team .worker").map((n) => n.getAttribute("aria-label"));
   for (const word of ["专业", "评审"]) assert.ok(spoken.some((label) => label.includes(word)), `${word}: ${spoken}`);

@@ -29,10 +29,12 @@
     });
     const draw = () => {
       const on = sameListen(target());
-      button.hidden = !config?.enabled || !target();
-      button.disabled = !ready();
-      button.setAttribute("aria-pressed", String(on));
-      name.textContent = on ? L("停止收听", "Stop listening") : L(zh, en);
+      // Drawn with every poll: it writes only what is new.
+      const hidden = !config?.enabled || !target(), text = on ? L("停止收听", "Stop listening") : L(zh, en);
+      if (button.hidden !== hidden) button.hidden = hidden;
+      if (button.disabled !== !ready()) button.disabled = !ready();
+      if (button.getAttribute("aria-pressed") !== String(on)) button.setAttribute("aria-pressed", String(on));
+      if (name.textContent !== text) name.textContent = text;
     };
     return { el: button, draw };
   }

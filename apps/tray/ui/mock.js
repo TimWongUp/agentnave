@@ -20,6 +20,7 @@
   const hostScene = q.get("hosts") || "typical";
   const SCENE = q.get("scene") || (hostScene === "fresh" ? "empty" : "live");
   const enabled = () => q.has("mock") || location.protocol === "file:";
+  if (q.has("video")) document.documentElement.dataset.characterStyle = "video-544";
   if (!enabled()) return;
 
   const mockHealth = q.has("health") ? { antigravity: { models: { "gemini-3.8-flash-high": { code: "quota", until: new Date(Date.now() + 3600000).toISOString() } } } } : {};
@@ -1928,7 +1929,9 @@ All checks passed!
     if (path === "/app/memory/l0") return { root: mockMemory.root || "/Users/preview/.agentnave-memory", text: "# 身份\n- [stated] Tim，无机检测工程师\n\n# 偏好\n- [stated] 默认使用中文回复\n- [stated] 回复先给结论" };
     if (path === "/app/settings") return { settings: { version: 1, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) } };
     if (path === "/app/preferences") return preferencesView();
-    if (path === "/app/characters" || path === "/avatars/avatar-settings" || path === "/app/video-packs") return {};
+    // &video: the installed 544px clips, if the server behind the preview has them under /art/video.
+    if (path === "/app/video-packs") return q.has("video") ? { packs: { 544: { installed: true, stamp: "preview" } }, ext: "mov" } : {};
+    if (path === "/app/characters" || path === "/avatars/avatar-settings") return {};
     if (path === "/app/storage") return { path: "/preview/.agentnave", bytes: 48234496, retention_days: mockRetentionDays };
     const storagePreview = /^\/app\/storage\/preview\?days=(\d+)$/.exec(path);
     if (storagePreview) {

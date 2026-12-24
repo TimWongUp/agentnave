@@ -250,12 +250,19 @@
     if (value == null) { if (node.hasAttribute(name)) node.removeAttribute(name); }
     else if (node.getAttribute(name) !== value) node.setAttribute(name, value);
   };
+  const setHidden = (node, hidden) => { if (node.hidden !== Boolean(hidden)) node.hidden = Boolean(hidden); };
   const setClass = (node, className) => { if (node.className !== className) node.className = className; };
   // Make parent's children equal `nodes`, touching the DOM only where the order differs. What is
   // gone leaves first, so the rows after it stay put: moving a pressed row loses its click.
-  function reconcile(parent, nodes) {
+  // Where position alone places the children (`still`), their order in the page says nothing, and following it
+  // would restart the animations and rebuild the layers of whoever moves: they stay, and new ones join at the end.
+  function reconcile(parent, nodes, still = false) {
     const kept = new Set(nodes);
     for (const child of [...parent.children]) if (!kept.has(child)) child.remove();
+    if (still) {
+      for (const node of nodes) if (node.parentNode !== parent) parent.append(node);
+      return;
+    }
     nodes.forEach((node, i) => {
       if (parent.children[i] !== node) parent.insertBefore(node, parent.children[i] || null);
     });
@@ -1201,5 +1208,5 @@
   };
   const roleTag = (key) => h(`span.role-tag.${ROLES[key].required ? "is-required" : "is-optional"}`, {},
     ROLES[key].required ? L("必选", "Required") : L("可选", "Optional"));
-  window.AN = { h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, deskState, avatar, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames };
+  window.AN = { h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, deskState, avatar, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames };
 }

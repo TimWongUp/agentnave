@@ -31,7 +31,8 @@ function office(character = (_host, model) => model || "default", terminal = und
     el: { boss: node() }, state: { groupsData: [], drawer: {} },
     L: zh => zh, cliName: host => host, modelName: model => model,
     setText: (element, text) => { element.textContent = text; },
-    setAttr: (element, key, value) => { element[key] = value; },
+    setHidden: (element, hidden) => { element.hidden = Boolean(hidden); },
+    setAttr: (element, key, value) => { if (key.startsWith("data-")) element.dataset[key.slice(5)] = value; else element[key] = value; },
     ChatTerminal: terminal,
   });
   vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
@@ -300,6 +301,7 @@ function auditUI(english = false) {
     clock: time => `clock:${time}`, fullTime: time => `full:${time}`,
     setText: (element, text) => { element.textContent = text; },
     setAttr: (element, key, value) => { element.attributes[key] = value; },
+    setHidden: (element, hidden) => { element.hidden = Boolean(hidden); },
     setClass: (element, value) => { element.className = value; },
   });
   vm.runInContext(readFileSync(`${__dirname}/../chat-messages.js`, "utf8"), context);
@@ -982,7 +984,8 @@ test("linked handoff workspaces keep boss character intact and render plain stat
       el: { boss: h("section#boss") }, state: { groupsData: [], drawer: {} },
       L: (zh, en) => (english ? en : zh), cliName: host => host, modelName: model => model,
       h, href: path => path, go: path => routes.push(path),
-      setText: (element, text) => { element.textContent = text; },
+      setHidden: (element, hidden) => { element.hidden = Boolean(hidden); },
+    setText: (element, text) => { element.textContent = text; },
       setAttr: (element, key, value) => { element[key] = value; },
     });
     vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
@@ -1242,6 +1245,7 @@ test("sidebar ignores legacy groupBy storage, renders empty manual projects, rev
       clock: () => "", fullTime: () => "", dayLabel: () => "",
       setText: (el, v) => { el.textContent = v == null ? "" : String(v); },
       setAttr: (el, k, v) => el.setAttribute(k, v),
+      setHidden: (el, hidden) => { el.hidden = Boolean(hidden); },
       setClass: (el, v) => { el.className = v; },
       reconcile: (parent, nodes) => { parent.children = [...nodes]; },
       stickyOrder: items => items, poll() {}, plain: x => x,
@@ -1593,6 +1597,7 @@ test("clicking boss desk returns to terminal with focus, and at most one selecti
     shownName: g => g.display_title || g.title || g.label,
     setText: (n, v) => { n.textContent = v; },
     setAttr: (n, k, v) => n.setAttribute(k, v),
+    setHidden: (n, hidden) => { n.hidden = Boolean(hidden); },
     setClass: (n, v) => {
       n.className = v;
       n.classList.set.clear();
@@ -1878,6 +1883,7 @@ test("removing the last ended meeting recomputes boss office layout", () => {
     fullHandle: d => d.key, relTime: () => "刚刚", fullTime: () => "2026", shownName: g => g.display_title || g.title || g.label,
     setText: (n, v) => { n.textContent = v; },
     setAttr: (n, k, v) => n.setAttribute(k, v),
+    setHidden: (n, hidden) => { n.hidden = Boolean(hidden); },
     setClass: (n, v) => {
       n.className = v;
       n.classList.set.clear();
@@ -2130,6 +2136,7 @@ test("leaving terminal mode clears .term-mode before applyFolds and long/peer/br
     hostTile: p => makeNode(p),
     setText: (n, v) => { n.textContent = v; },
     setAttr: (n, k, v) => n.setAttribute(k, v),
+    setHidden: (n, hidden) => { n.hidden = Boolean(hidden); },
     setClass: (n, v) => {
       n.className = v;
       n.classList.set.clear();

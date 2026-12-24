@@ -23,6 +23,7 @@ const {
   fullTime,
   dayLabel,
   setText,
+  setHidden,
   setAttr,
   setClass,
   reconcile,

@@ -89,14 +89,9 @@ const svg = (tag, attrs, ...children) => {
   node.append(...children);
   return node;
 };
-// A regular hexagon of radius r: `upright` stands on a point like a member's cell, else it lies flat like a lead's.
-const hexagon = (r, upright, x = 0, y = 0) => Array.from({ length: 6 }, (_, i) => {
-  const turn = ((i + (upright ? 0.5 : 0)) * Math.PI) / 3;
-  return `${(x + r * Math.cos(turn)).toFixed(2)},${(y + r * Math.sin(turn)).toFixed(2)}`;
-}).join(" ");
-// The line around someone's cell; its colour is their state (chat.css, by data-tone).
-const cellFrame = (upright) => svg("svg", { class: "frame", viewBox: upright ? "-86.6 -100 173.2 200" : "-100 -86.6 200 173.2", "aria-hidden": "true" },
-  ...["glow", "line"].map((name) => svg("polygon", { class: name, points: hexagon(100, upright) })));
+// The line around someone's cell, a hexagon that lies flat; its colour is their state (chat.css, by data-tone).
+const cellFrame = () => svg("svg", { class: "frame", viewBox: "-100 -86.6 200 173.2", "aria-hidden": "true" },
+  svg("polygon", { class: "line", points: "100,0 50,86.6 -50,86.6 -100,0 -50,-86.6 50,-86.6" }));
 // The disc behind a figure carries its character's colour; chat.css mixes it into either ground.
 const DISC = { claude: "#ffd0bb", codex: "#ded7ff", gemini: "#c9e0ff", grok: "#ecd2fb", deepseek: "#bdd2fb", glm: "#bfeed8",
   kimi: "#dfe3ee", minimax: "#ffbfd0", qwen: "#dacdfb", hunyuan: "#bfe9fd", doubao: "#fde09a", muse: "#ffc8cd" };
@@ -250,7 +245,8 @@ function createBoss() {
     rec.chair = img("l-chair", "chair");
     rec.desk = img("l-desk", "boss-desk");
     rec.laptop = Laptop.create(rec.lid);
-    rec.scene = h("div.scene", {}, rec.portrait, rec.chair, rec.desk, rec.laptop);
+    rec.front = h("div.front", {}, rec.desk, rec.laptop);
+    rec.scene = h("div.scene", {}, rec.portrait, rec.chair, rec.front);
   }
   // boss sits on the left; meetings sit beside it (or below on narrow floors)
   rec.meetsSec = h("div.side-sec", { hidden: true });
@@ -384,7 +380,7 @@ function updateBoss(rec, c, n) {
       rec.scene.replaceChildren(modelLogo({ provider: holder.host, model: artModel }));
     }
   } else {
-    dress(rec, ART.character(holder.host, artModel), rec.scene, rec.desk);
+    dress(rec, ART.character(holder.host, artModel), rec.scene, rec.front);
     paintDisc(rec.scene, rec.char);
     dressBossSet(rec, c.host);
     dressLid(rec, c.app || c.host);
@@ -412,7 +408,7 @@ function updateBoss(rec, c, n) {
           : act === "unknown"
             ? L("终端运行中", "Terminal running")
             : L("空闲", "Idle");
-  el.boss.dataset.mood = mood;
+  setAttr(el.boss, "data-mood", mood);
   setText(rec.cli, c.label);
   setText(rec.st, statusText);
   const notes = renderBossState(rec, handoffParts(c), c.took_over, model);
@@ -433,7 +429,7 @@ function updateBoss(rec, c, n) {
 // Once the new boss has spoken, a different former character hangs on the wall to its left.
 function hangPortrait(rec, c, former) {
   const face = former ? ART.character(former.host, former.model) : "";
-  rec.portrait.hidden = !former || face === rec.char;
+  setHidden(rec.portrait, !former || face === rec.char);
   setAttr(rec.portrait, "title", c.took_over || null);
   if (rec.portraitFace === face) return;
   rec.portraitFace = face;
@@ -514,10 +510,10 @@ function sideList(node, title, items) {
 function renderSides(rec, c, ctx) {
   const meets = sideItems(c, ctx);
   const hasMeets = meets.length > 0;
-  rec.meets.hidden = !hasMeets;
-  rec.meetsSec.hidden = !hasMeets;
+  setHidden(rec.meets, !hasMeets);
+  setHidden(rec.meetsSec, !hasMeets);
   if (hasMeets) sideList(rec.meetsSec, L("会议", "Meetings"), meets);
-  else {
+  else if (rec.meetsSec.dataset.key) {
     rec.meetsSec.dataset.key = "";
     rec.meetsSec.replaceChildren?.();
   }
@@ -561,23 +557,23 @@ function deskArt(rec, d, compact) {
     const key = linearOffice() ? JSON.stringify([d.provider, d.model, d.art_model]) : deskChar(d);
     if (rec.faceKey !== key) {
       rec.faceKey = key;
-      rec.avatar.replaceChildren(officeFace(d), ...(linearOffice() ? [] : [cellFrame(true)]));
+      rec.avatar.replaceChildren(officeFace(d), ...(linearOffice() ? [] : [cellFrame()]));
       paintDisc(rec.avatar, deskChar(d));
     }
     return;
   }
   if (!rec.scene) {
     const idx = deskHash(d.key || "");
-    rec.desk = img("l-desk", "desk");
-    rec.scene = h("div.scene", {}, img("l-chair", "chair"), rec.desk,
+    rec.front = h("div.front", {}, img("l-desk", "desk"),
       img("l-desk", MUGS[idx % MUGS.length]),
       img("l-desk", PLANTS[Math.floor(idx / MUGS.length) % PLANTS.length]), Laptop.create(rec.lid));
+    rec.scene = h("div.scene", {}, img("l-chair", "chair"), rec.front);
   }
   if (rec.scene.parentNode !== rec.el) {
     rec.el.insertBefore(rec.scene, rec.label);
-    rec.el.prepend((rec.frame ||= cellFrame(false)));
+    rec.el.prepend((rec.frame ||= cellFrame()));
   }
-  dress(rec, deskChar(d), rec.scene, rec.desk);
+  dress(rec, deskChar(d), rec.scene, rec.front);
   paintDisc(rec.scene, rec.char);
   dressLid(rec, d.provider);
 }
@@ -593,10 +589,10 @@ function updateDesk(rec, d, ctx, folded = false) {
   const compact = worker || folded || linear || Boolean(d.room);
   const tone = typeof ChatSwarm !== "undefined" ? ChatSwarm.tone(d) : "";
   const caption = worker && !linear;
-  rec.lead.hidden = !team || worker;
+  setHidden(rec.lead, !team || worker);
   setText(rec.lead, L("组长", "Lead"));
-  rec.specialist.hidden = !d.bot;
-  rec.reviewer.hidden = !worker || !d.swarm?.review || Boolean(d.bot);
+  setHidden(rec.specialist, !d.bot);
+  setHidden(rec.reviewer, !worker || !d.swarm?.review || Boolean(d.bot));
   rec.specialist.classList.toggle("worker-badge", caption && !rec.specialist.hidden);
   rec.reviewer.classList.toggle("worker-badge", caption && !rec.reviewer.hidden);
   setText(rec.specialist, L(worker || linear || Orbit?.on() ? "专业" : "专业员工", "Specialist"));
@@ -605,18 +601,18 @@ function updateDesk(rec, d, ctx, folded = false) {
   // On the canvas the line around a cell says who is done; linear spells every state out in its last column.
   const words = { run: L("进行中", "Running"), ask: L("待答复", "Waiting"), bad: L("未成功", "Failed"), off: L("已停止", "Stopped"), done: linear ? L("已完成", "Done") : "" };
   const toneWord = caption || (linear && rec.lead.hidden) ? words[tone] : "";
-  rec.tone.hidden = !toneWord;
+  setHidden(rec.tone, !toneWord);
   setText(rec.tone, toneWord || "");
-  rec.el.dataset.tone = tone;
+  setAttr(rec.el, "data-tone", tone);
   deskArt(rec, d, compact);
-  rec.el.dataset.key = d.key;
+  setAttr(rec.el, "data-key", d.key);
   // The backend reports a finished task as idle; a desk that just stopped working cheers briefly.
   const settled = s.mood === "idle" && !s.away && !s.held;
   if (rec.mood?.mood === "working" && settled) rec.doneUntil = Date.now() + DONE_FOR;
   if (settled && rec.doneUntil > Date.now())
     s = { ...s, mood: "done", say: L("搞定", "Done") };
   rec.mood = s;
-  rec.el.dataset.mood = s.mood;
+  setAttr(rec.el, "data-mood", s.mood);
   const sel = activeSelection();
   setClass(
     rec.el,
@@ -627,7 +623,7 @@ function updateDesk(rec, d, ctx, folded = false) {
   setText(rec.nm, bare);
   setText(rec.effort, effort);
   setAttr(rec.effort, "data-effort", effort || null);
-  rec.effort.hidden = !effort;
+  setHidden(rec.effort, !effort);
   setText(rec.cliText, cliOf(d));
   setText(rec.role, d.role || "");
   setAttr(rec.role, "title", d.role || null);
@@ -636,7 +632,7 @@ function updateDesk(rec, d, ctx, folded = false) {
     d.access === "read" ? L("只读", "Read-only") : d.access === "write" ? L("可写", "Writable") : "",
   );
   setAttr(rec.access, "data-access", d.access || null);
-  rec.access.hidden = d.access !== "read" && d.access !== "write";
+  setHidden(rec.access, d.access !== "read" && d.access !== "write");
   // On the canvas the hover card says this, so the browser's own tooltip would only cover it.
   setAttr(
     rec.el,
@@ -742,8 +738,8 @@ function updateRoom(rec, r, ctx) {
     const s = seatRec(`${r.id}|${seat.seat}`);
     const d = ctx.desks.get(seat.desk);
     const m = seatMood(r, seat, d);
-    s.el.dataset.mood = m.mood;
-    s.el.dataset.key = `${r.id}|${seat.seat}`;
+    setAttr(s.el, "data-mood", m.mood);
+    setAttr(s.el, "data-key", `${r.id}|${seat.seat}`);
     setAttr(s.el, "data-desk", seat.desk || null);
     // a seat always names its desk; one missing from the payload is unknown, not absent
     const absent = !d && !seat.desk;
@@ -755,7 +751,7 @@ function updateRoom(rec, r, ctx) {
     const tag = d ? d.role || "" : absent ? L("缺席", "Absent") : "";
     setText(s.nm, name);
     setText(s.plate, tag);
-    s.plate.hidden = !tag;
+    setHidden(s.plate, !tag);
     setClass(s.plate, `plate tag${d ? " tag-role" : ""}`);
     setAttr(s.el, "title", d || seat.identity ? fullHandle(d || seat) : L(`席位 ${seat.seat}`, `Seat ${seat.seat}`));
     nodes.push(s.el);
@@ -768,7 +764,9 @@ function updateRoom(rec, r, ctx) {
 const DESK_FRAME = 18; // a desk's side padding and border around its scene
 const DESK_PAD = 16; // the same padding alone, inside the card's border
 const FIG_SHARE = 2 / 3; // a figure's width within its scene, as in chat.css
-const DESK_W = 168; // a full desk's scene on the canvas, whose scale is the camera's; as in chat.css
+const DESK_W = 248; // a full desk's scene on the canvas, whose scale is the camera's
+const DESK_FOOT = 0.708; // where the legs of a desk end in its scene, as a share of its width; the rest under them is empty
+const SEAT_W = 112; // a figure's width at a meeting there
 function deskSceneWidth() {
   const desk = el.floor?.querySelector?.(".desk:not(.worker)") || el.desks.querySelector(".desk");
   if (el.direct) return DESK_W;
@@ -780,7 +778,7 @@ function deskSceneWidth() {
 }
 // The boss is always this many desks wide, so boss and staff keep one scale on every floor.
 const BOSS_SCALE = 1.3;
-const BOSS_ORBIT = 1.22; // on the canvas: a lead or direct report stands 82% as tall as the boss
+const BOSS_ORBIT = 1.08; // on the canvas: a lead or direct report stands 93% as tall as the boss
 const ROOM_SEATS = 4; // seats side by side in a meeting on the canvas
 const MEETINGS_MIN = 225; // the meetings panel's narrowest width beside the boss, as in chat.css
 // How wide the boss's scene may grow: its whole row, less the meetings panel when that sits beside
@@ -814,7 +812,7 @@ function layoutRooms() {
     state.bossRec.scene.style.width = bossWidth;
   // Desks scale with the floor, so seats take the size their figures have at the desks.
   const drawn = el.desks.querySelector(".desk > .scene > .fig");
-  const fig = (Orbit?.on() && Math.round(DESK_W * FIG_SHARE)) || drawn?.offsetWidth || (drawn && deskWidth > 0 ? Math.round(deskWidth * FIG_SHARE) : FIG);
+  const fig = (Orbit?.on() && SEAT_W) || drawn?.offsetWidth || (drawn && deskWidth > 0 ? Math.round(deskWidth * FIG_SHARE) : FIG);
   for (const rec of state.roomRecs.values()) {
     const m = rec.scene;
     if (!m.isConnected) continue;
@@ -925,11 +923,12 @@ function renderOffice(c, ctx, n, newGroup) {
   });
   for (const id of state.seatRecs.keys())
     if (!live.has(id)) state.seatRecs.delete(id);
+  const still = Boolean(Orbit?.on()); // the canvas places everyone itself
   const removedRoom = !newGroup && (el.rooms.children?.length || 0) > roomNodes.length;
   if (removedRoom && globalThis.ANMotion?.flipY) {
-    globalThis.ANMotion.flipY([...roomNodes, el.desksZone], () => reconcile(el.rooms, roomNodes));
+    globalThis.ANMotion.flipY([...roomNodes, el.desksZone], () => reconcile(el.rooms, roomNodes, still));
   } else {
-    reconcile(el.rooms, roomNodes);
+    reconcile(el.rooms, roomNodes, still);
   }
 
   ctx.teams = typeof ChatSwarm !== "undefined" ? ChatSwarm.teams(ctx) : null;
@@ -950,18 +949,19 @@ function renderOffice(c, ctx, n, newGroup) {
     deskNodes = ChatSwarm.arrange({ desks: floor }, ctx, sel?.kind === "desk" ? sel.key : null);
   }
   const meetsCount = renderSides(state.bossRec, c, ctx);
-  if (el.desksZone) el.desksZone.hidden = false;
+  if (el.desksZone) setHidden(el.desksZone, false);
   if (el.direct) {
     const loose = floor.filter(d => !ctx.teams?.has(d.key));
     const ordinary = new Set(loose.map(d => state.deskRecs.get(d.key).el));
     deskNodes = deskNodes.filter(node => !ordinary.has(node));
     const solo = loose.filter(d => !d.room || !ctx.rooms.has(d.room));
-    el.direct.hidden = !solo.length;
-    reconcile(el.direct.querySelector(".pod-grid"), solo.map(d => state.deskRecs.get(d.key).el));
+    setHidden(el.direct, !solo.length);
+    reconcile(el.direct.querySelector(".pod-grid"), solo.map(d => state.deskRecs.get(d.key).el), still);
     el.floor.classList.toggle("has-teams", floor.some(d => ctx.teams?.has(d.key)));
   }
   if (!deskNodes.length && !c.desks.length)
-    deskNodes.push(h("div.zone-empty", {}, L("主管派活后，工位出现在这里", "Desks appear here once the supervisor dispatches work")));
+    deskNodes.push((state.emptyEl ||= h("div.zone-empty")));
+  if (state.emptyEl) setText(state.emptyEl, L("主管派活后，工位出现在这里", "Desks appear here once the supervisor dispatches work"));
   // In orbit they wait behind a button in the corner, off the canvas; linear lists them under its tree.
   const corner = [];
   if (c.optimized?.count) {
@@ -970,7 +970,7 @@ function renderOffice(c, ctx, n, newGroup) {
     if (count) (el.corner && Orbit?.on() ? corner : deskNodes).push(optimizedNode({ count, desks: rest }, ctx));
   }
   if (el.corner) reconcile(el.corner, corner);
-  reconcile(el.desks, deskNodes);
+  reconcile(el.desks, deskNodes, still);
   if (focused && focused !== document.body && document.activeElement === document.body && (el.desks.contains(focused) || el.direct?.contains(focused))) focused.focus({ preventScroll: true });
   setText(el.deskCount, c.desks.length ? ` · ${c.desks.length}` : "");
   layoutIfChanged(JSON.stringify([c.desks.length, meetsCount, !state.bossRec.meets.hidden, rooms.map((r) => [r.id, r.seats.length])]));
@@ -1007,8 +1007,9 @@ function reopenFold(rec) {
 // Only create the folded roster on demand. Keep the same view until a member changes.
 function optimizedNode(opt, ctx) {
   const listed = opt.desks || [];
+  // Closed it shows a number only; the canvas has no times in its list.
   const key = JSON.stringify([document.documentElement.lang, state.optimizedOpen, opt.count, ART.version(),
-    listed.map(d => [d.key, handleOf(d), d.status, d.last_active, d.swarm, d.bot, d.access, d.role, d.provider, d.art_model || d.model])]);
+    state.optimizedOpen && listed.map(d => [d.key, handleOf(d), d.status, Orbit?.on() ? 0 : d.last_active, d.swarm, d.bot, d.access, d.role, d.provider, d.art_model || d.model])]);
   let node = state.optimizedEl;
   if (node && node.dataset.key === key) {
     const sel = activeSelection();
@@ -1093,10 +1094,6 @@ const routes = new Map();
 function drawWires() {
   if (Orbit?.on()) return Orbit.place();
   routes.clear();
-  if (el.wires.dataset.key) {
-    el.wires.replaceChildren();
-    el.wires.dataset.key = "";
-  }
 }
 
 function fly(kind, from, to, delay) {
@@ -1134,7 +1131,7 @@ function ingest(c, ctx, newGroup) {
     else {
       const desk = state.deskRecs.get(m.desk)?.el;
       const pod = desk?.closest(".pod");
-      dest = pod && !(ctx.channels.owner.get(m.id) && !pod.classList.contains("shut")) ? pod : desk;
+      dest = pod && !ctx.channels.owner.get(m.id) ? pod : desk;
     }
     const route = routes.get(dest);
     if (!route) return;
@@ -1151,53 +1148,36 @@ function ingest(c, ctx, newGroup) {
 // (ChatSwarm.clock and ring). World coordinates start at the top centre of the supervisor.
 const GAP = { blocks: 26, boss: 46, rest: 34 };
 const FIT = 1.35; // the overview never shows the floor larger than this
-const HULL = 9; // how far a team's ground reaches past its cells
-// The cells at text size u. A lead's or a direct report's lies flat and holds a figure, its state and three lines
-// of text; a member's stands on its point. `pitch` spaces those on a lattice that the large cell fits into: seven
-// halves of it make half the large one's height, and the two are 8px apart.
+const GUTTER = 6 / Math.sqrt(3); // the open line between two cells, 6px, as what it takes off a side
+// The cells at text size u: a lead's or a direct report's holds a figure, its state and three lines of text, a
+// member's a face. All lie flat on one honeycomb, whose cells have sides of `side`. A large one has three of them
+// to a side, so it takes the place of seven cells and a third of each of the six at its points.
 function cellSizes(u) {
-  const high = 166 + 75 * u, pitch = (high / 2 + 8) / 3.5;
-  return { R: high / Math.sqrt(3), high, pitch, r: pitch - 3 };
+  const high = 8 + DESK_FOOT * DESK_W + 71 * u, R = high / Math.sqrt(3), side = (R + GUTTER) / 3;
+  return { R, high, side, r: side - GUTTER };
 }
 // A team of n members on the side of the supervisor it stands on: the lead's cell at 0,0 and the members' on its
-// far side, on one lattice with it, evenly to both sides of its middle and as close as they come.
-function comb(n, side, { R, high, pitch, r }) {
+// far side. Beside the supervisor they grow around the lead's outer point, the first two flat against the edges
+// that meet there; above and below, around the one that lies flat against the outer edge. Everyone has the same
+// place however many there are, so nobody moves when another joins.
+function comb(n, side, { R, high, side: s, r }) {
   const across = side === "L" || side === "R", flip = side === "L" || side === "T" ? -1 : 1;
-  const step = Math.sqrt(3) * pitch, row = 1.5 * pitch, reach = 5 + Math.ceil(Math.sqrt(n));
-  let best = { cost: Infinity, cells: [] };
-  // Beyond the lead's flat edge the rows may also be shifted by half a cell, so an odd number has its middle.
-  for (const shift of across ? [0] : [0, 0.5]) {
-    const lone = [], pairs = [];
-    for (let j = -reach; j <= reach; j++) for (let i = -reach; i <= reach; i++) {
-      const col = i + (Math.abs(j) % 2) / 2 + shift, x = col * step, y = j * row, q = col - j / 2;
-      const [out, aside] = across ? [x, y] : [y, x];
-      if (aside < -1e-6 || out < (across ? 1.4 * step : 1.9 * row)) continue; // the other half is its mirror image
-      if (shift ? j < 3 : Math.max(Math.abs(q), Math.abs(j), Math.abs(q + j)) < 2.9) continue; // the lead stands there
-      const cost = (out - (across ? 0.6 * R : high / 2)) ** 2 + aside ** 2;
-      (aside < 1e-6 ? lone : pairs).push({ x, y, cost });
-    }
-    for (const list of [lone, pairs]) list.sort((a, b) => a.cost - b.cost);
-    // From three on, the cell right behind the lead's point is taken, so there is no hole in the middle.
-    for (let k = across && n > 2 && n % 2 === 0 ? 2 : n % 2; k <= Math.min(n, lone.length); k += 2) {
-      const chosen = [...lone.slice(0, k), ...pairs.slice(0, (n - k) / 2).flatMap((at) => [at, { ...at, [across ? "y" : "x"]: -at[across ? "y" : "x"] }])];
-      const cost = chosen.reduce((sum, at) => sum + at.cost, 0);
-      if (chosen.length === n && cost < best.cost) best = { cost, cells: chosen };
-    }
+  const reach = 4 + Math.ceil(Math.sqrt(n)), found = [];
+  for (let q = -reach; q <= reach; q++) for (let p = -2 * reach; p <= 2 * reach; p++) {
+    const x = 1.5 * q, y = Math.sqrt(3) * (p + q / 2), [out, aside] = across ? [x, y] : [y, x];
+    // The lead stands there, or it would be nearer to the supervisor than the lead.
+    if (Math.hypot(x, y) < 3.01 || out < 2 || Math.abs(aside) > 1.05 * out) continue;
+    const cost = (across ? (out - 3) ** 2 + aside ** 2 : 1.4 * (out - 2 * Math.sqrt(3)) ** 2 + 0.5 * aside ** 2) - (Math.abs(aside) < 1e-6 ? 0.5 : 0);
+    found.push({ x, y, out, aside, cost });
   }
-  const cells = best.cells.map(({ x, y }) => (across ? [x * flip, y] : [x, y * flip])).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
-  // Between two members and the lead there is a chink, which the ground fills with a cell of its own.
-  const fill = [], touch = (a, b) => Math.abs(Math.hypot(a[0] - b[0], a[1] - b[1]) - step) < 1;
-  for (const a of cells) for (const b of cells) if (a !== b && touch(a, b))
-    for (const turn of [1, -1]) {
-      const at = [(a[0] + b[0]) / 2 + turn * (b[1] - a[1]) * 0.8660254, (a[1] + b[1]) / 2 - turn * (b[0] - a[0]) * 0.8660254];
-      if (Math.hypot(...at) < 2.7 * step && ![...cells, ...fill].some((c) => Math.hypot(c[0] - at[0], c[1] - at[1]) < step / 2)) fill.push(at);
-    }
-  const boxes = flatBoxes(R, high, HULL), [w, h] = [0.866 * r + HULL, r + HULL];
-  if (n) boxes.push([Math.min(...cells.map(([x]) => x)) - w, Math.min(...cells.map(([, y]) => y)) - h, Math.max(...cells.map(([x]) => x)) + w, Math.max(...cells.map(([, y]) => y)) + h]);
-  return { cells, fill, boxes };
+  found.sort((a, b) => (Math.abs(a.cost - b.cost) > 1e-6 ? a.cost - b.cost : Math.abs(a.out - b.out) > 1e-6 ? a.out - b.out : a.aside - b.aside));
+  const cells = found.slice(0, n).map(({ x, y }) => (across ? [x * flip * s, y * s] : [x * s, y * flip * s]));
+  const boxes = flatBoxes(R, high), h = (r * Math.sqrt(3)) / 2;
+  if (n) boxes.push([Math.min(...cells.map(([x]) => x)) - r, Math.min(...cells.map(([, y]) => y)) - h, Math.max(...cells.map(([x]) => x)) + r, Math.max(...cells.map(([, y]) => y)) + h]);
+  return { cells, boxes };
 }
 // A flat hexagon as two boxes, which its neighbours keep clear of: its wide middle, and its full height.
-const flatBoxes = (R, high, pad = 0) => [[-R - pad, -high / 4, R + pad, high / 4], [-0.75 * R - pad, -high / 2 - pad, 0.75 * R + pad, high / 2 + pad]];
+const flatBoxes = (R, high) => [[-R, -high / 4, R, high / 4], [-0.75 * R, -high / 2, 0.75 * R, high / 2]];
 const outline = (boxes) => [Math.min(...boxes.map((b) => b[0])), Math.min(...boxes.map((b) => b[1])), Math.max(...boxes.map((b) => b[2])), Math.max(...boxes.map((b) => b[3]))];
 
 // ---------------------------------------------------------------- orbit: the camera
@@ -1212,7 +1192,7 @@ const Orbit = (() => {
   // The further out the overview's camera has to be, the larger the text is set in the world, so that it reads
   // on the stage. The size is picked with the arrangement, at rest in the overview, and never by the camera:
   // zooming only moves and scales the finished picture.
-  const TEXT = [1.2, 1.4, 1.6, 1.8, 2], READ = 1.15;
+  const TEXT = [1.3, 1.45, 1.6, 1.8, 2, 2.2], READ = 1.08;
   const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
   let cam = { x: 0, y: 0, k: 1 };
   let shown = ""; // the transform as written: read back, a browser spells it its own way
@@ -1300,7 +1280,7 @@ const Orbit = (() => {
     for (const node of world.querySelectorAll("[data-detail]")) if (node !== near) setAttr(node, "data-detail", null);
     if (near) setAttr(near, "data-detail", "");
   }
-  // Going to a block or back moves the camera and fades names in or out. Nothing is laid out for it: what the
+  // Going to a block or back moves the camera and shows or hides names. Nothing is laid out for it: what the
   // blocks may gain from another arrangement waits until the camera has arrived.
   function look(scope) {
     view = scope && { scope };
@@ -1342,7 +1322,7 @@ const Orbit = (() => {
   };
   const sizes = new ResizeObserver(() => requestAnimationFrame(() => place()));
   const boxOf = (node) => { const w = node.offsetWidth / 2, h = node.offsetHeight / 2; return [-w, -h, w, h]; };
-  const crowd = (node) => (node.classList.contains("shut") ? [] : [...node.querySelectorAll(".worker")]);
+  const crowd = (node) => [...node.querySelectorAll(".worker")];
   // Everyone's place at the present size of the text. Nothing moves yet.
   function survey({ blocks, rest }) {
     const size = cellSizes(text);
@@ -1381,9 +1361,9 @@ const Orbit = (() => {
     const lines = blocks.map((node) => {
       const spot = spots.get(node), dx = spot.fx, dy = spot.fy - eye, far = Math.hypot(dx, dy) || 1, d = [dx / far, dy / far];
       const from = Math.max(...core.map((part) => leaves(d, part))) + 8;
-      const [r, b] = [spot.w / 2, spot.h / 2], pad = node.classList.contains("pod") ? HULL : 0;
+      const [r, b] = [spot.w / 2, spot.h / 2];
       const near = node.classList.contains("room") ? Math.min(r / Math.abs(d[0] || 1e-9), b / Math.abs(d[1] || 1e-9))
-        : (size.high / 2 + pad) / Math.max(...[0, 1, 2].map((i) => Math.abs(d[0] * Math.cos(((2 * i + 1) * Math.PI) / 6) + d[1] * Math.sin(((2 * i + 1) * Math.PI) / 6))));
+        : size.high / 2 / Math.max(...[0, 1, 2].map((i) => Math.abs(d[0] * Math.cos(((2 * i + 1) * Math.PI) / 6) + d[1] * Math.sin(((2 * i + 1) * Math.PI) / 6))));
       return { to: node, pts: [from, far - near].map((at) => [d[0] * at, d[1] * at + eye].map((v) => Math.round(v * 10) / 10)) };
     });
     return { spots, lines, bounds, oval: plan.oval, reads: fit(bounds).k * text };
@@ -1398,7 +1378,7 @@ const Orbit = (() => {
     }
     return from < to ? to : 0;
   }
-  // Puts a team's cells on its lattice and draws the ground under them, once for each shape it takes.
+  // Puts a team's cells on its lattice, once for each shape it takes.
   const dressed = new WeakMap();
   function dress(node, spot) {
     const size = cellSizes(text), people = crowd(node), lead = [spot.fx - spot.x, spot.fy - spot.y];
@@ -1409,24 +1389,18 @@ const Orbit = (() => {
     node.style.setProperty("--lx", `${lead[0]}px`);
     node.style.setProperty("--ly", `${lead[1]}px`);
     const at = spot.cells.map(([x, y]) => [lead[0] + x, lead[1] + y]);
-    people.forEach((desk, i) => Object.assign(desk.style, { left: `${(at[i][0] - 0.866 * size.r).toFixed(2)}px`, top: `${(at[i][1] - size.r).toFixed(2)}px` }));
-    // The same cells twice, each with a broad edge: the lower ones show as a hairline around them all.
-    const under = [...at, ...spot.fill.map(([x, y]) => [lead[0] + x, lead[1] + y])];
-    const cells = () => [svg("polygon", { points: hexagon(size.R, false, ...lead) }), ...under.map((middle) => svg("polygon", { points: hexagon(size.r, true, ...middle) }))];
-    const ground = node.querySelector(".comb");
-    ground.setAttribute("viewBox", `0 0 ${spot.w} ${spot.h}`);
-    ground.replaceChildren(svg("g", { class: "rim" }, ...cells()), svg("g", { class: "ground" }, ...cells()));
+    people.forEach((desk, i) => Object.assign(desk.style, { left: `${(at[i][0] - size.r).toFixed(2)}px`, top: `${(at[i][1] - 0.866 * size.r).toFixed(2)}px` }));
   }
   function arrange(blocks) {
     const at = (size) => {
       if (size !== text) {
         const { R, r } = cellSizes((text = size));
-        for (const [name, value] of Object.entries({ "--u": size, "--R": R, "--r": r })) world.style.setProperty(name, `${Number(value.toFixed(2))}px`);
+        for (const [name, value] of Object.entries({ "--u": size, "--R": R, "--r": r, "--scene": DESK_W, "--foot": DESK_FOOT * DESK_W })) world.style.setProperty(name, `${Number(value.toFixed(2))}px`);
       }
       return survey(blocks);
     };
     let found = at(text || TEXT[0]);
-    if (drawn && (view || ((found.reads >= READ * 0.9 || text === TEXT.at(-1)) && (found.reads <= READ * 1.3 || text === TEXT[0])))) return found;
+    if (drawn && (view || ((found.reads >= READ * 0.94 || text === TEXT.at(-1)) && (found.reads <= READ * 1.3 || text === TEXT[0])))) return found;
     for (const size of TEXT) if ((found = at(size)).reads >= READ) break;
     return found;
   }
@@ -1473,30 +1447,34 @@ const Orbit = (() => {
     const tones = (node.classList.contains("pod") ? [...node.querySelectorAll(".desk")] : [node]).map((desk) => desk.dataset.tone);
     return tones.includes("ask") ? "ask" : tones.includes("run") ? "run" : "rest";
   };
+  // The line to each block and the dot it ends in are made once and patched after that.
+  const strands = new Map();
   function wire(lines, moved) {
     routes.clear();
-    const paths = lines.map(({ to, pts }) => {
+    const ends = new Set(lines.map(({ to }) => to));
+    for (const [to, nodes] of strands) if (!ends.has(to)) { for (const node of nodes) node.remove(); strands.delete(to); }
+    for (const { to, pts } of lines) {
       const color = to.style.getPropertyValue("--team") || (to.classList.contains("room") ? "var(--show)" : "var(--office-wire)");
       const d = `M${pts[0].join(" ")} L${pts[1].join(" ")}`;
       routes.set(to, { from: el.boss, d, color });
-      if (to.classList.contains("pod") && !to.classList.contains("shut")) {
+      if (to.classList.contains("pod")) {
         const middle = (node) => { const r = box(node), f = figureOf(node); return `${r.x + f.x} ${r.y + f.y}`; };
-        const [lead, ...workers] = to.querySelectorAll(".desk");
-        for (const desk of workers) routes.set(desk, { from: lead, d: `M${middle(lead)} L${middle(desk)}`, color });
+        const lead = to.querySelector(".desk:not(.worker)");
+        for (const desk of crowd(to)) routes.set(desk, { from: lead, d: `M${middle(lead)} L${middle(desk)}`, color });
       }
-      return { d, color, tone: toneOf(to), port: pts.at(-1) };
-    });
-    const key = JSON.stringify(paths);
-    if (key === el.wires.dataset.key) return;
-    el.wires.dataset.key = key;
-    // Work lies over rest and a question over both.
-    const rank = { rest: 0, run: 1, ask: 2 };
-    paths.sort((a, b) => rank[a.tone] - rank[b.tone]);
-    el.wires.replaceChildren(...paths.flatMap(({ d, color, tone, port }) => {
-      const nodes = [svg("path", { d, class: tone }), svg("circle", { cx: port[0], cy: port[1], r: 4.5, class: tone })];
-      for (const node of nodes) node.style.setProperty("--wire", color);
-      return nodes;
-    }));
+      if (!strands.has(to)) {
+        strands.set(to, [svg("path", {}), svg("circle", { r: 4.5 })]);
+        el.wires.append(...strands.get(to));
+      }
+      const [line, dot] = strands.get(to), [cx, cy] = pts[1];
+      for (const node of [line, dot]) {
+        setAttr(node, "class", toneOf(to));
+        if (node.style.getPropertyValue("--wire") !== color) node.style.setProperty("--wire", color);
+      }
+      setAttr(line, "d", d);
+      setAttr(dot, "cx", String(cx));
+      setAttr(dot, "cy", String(cy));
+    }
     if (moved) el.wires.animate([{ opacity: 0 }, { opacity: 0, offset: 0.6 }, { opacity: 1 }], { duration: motion().duration });
   }
   // Another workspace, or linear, which lays the same nodes out as a page: nothing of the canvas may stay on them.
@@ -1510,11 +1488,13 @@ const Orbit = (() => {
       for (const name of ["left", "top", "width", "height"]) node.style[name] = "";
     }
     placed.clear();
+    strands.clear();
+    el.wires.replaceChildren();
     world.style.transform = shown = "";
     world.classList.remove("raw");
     hidePeek();
     for (const node of world.querySelectorAll("[data-detail]")) setAttr(node, "data-detail", null);
-    for (const name of ["--u", "--R", "--r"]) world.style.setProperty(name, "");
+    for (const name of ["--u", "--R", "--r", "--scene", "--foot"]) world.style.setProperty(name, "");
     clearTimeout(gliding);
     oval = bounds = view = detail = null;
     text = gliding = 0;
