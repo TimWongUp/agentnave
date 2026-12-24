@@ -3214,6 +3214,15 @@ test("office retires legacy bot rooms on restart and recovers from legacy bot-ro
     "/app/chats/ws-bot-room-old": { group: "ws-bot-room-old", host: "bot-room", desks: [], rooms: [], messages: [] },
   };
 
+  const folded = boot({ routes: {
+    ...baseRoutes,
+    "/app/chats/ws-normal": { ...normalChat, desks: [{ key: "solo" }],
+      optimized: { count: 1, desks: [{ key: "lead", swarm: { lead: null } }] } },
+  } });
+  folded.context.sync();
+  await folded.context.refresh();
+  assert.deepEqual({ ...folded.context.state.drawer }, { kind: "channel", lead: null });
+
   // 1. Legacy ?botRoom=dm-steward#conv:old link on restart: strips param + hash, never fetches /app/bots, opens normal workspace.
   const fromQuery = boot({ search: "?botRoom=dm-steward&mock=1", hash: "#conv:old", routes: baseRoutes });
   fromQuery.context.sync();

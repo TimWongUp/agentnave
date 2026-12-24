@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "max_running": 4,
+  "office_desk_limit": 13,
+  "history_retention_days": 30,
+  "account_concurrency": { "claude": 2 }
+}

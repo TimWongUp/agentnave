@@ -246,6 +246,10 @@ test("linear tree uses model logos on every level and folds whole teams separate
   assert.equal(o.el.desks.querySelectorAll(".folded-team .model-logo").length, 2);
   assert.equal(o.el.desks.querySelectorAll(".folded-direct .desk").length, 1);
   assert.equal(o.el.desks.querySelector(".folded-team .pod-tally").textContent, "1 完成");
+  o.document.documentElement.lang = "en";
+  o.draw();
+  assert.match(o.el.desks.querySelector(".optimized-h").textContent, /Optimized/);
+  assert.equal(o.el.desks.querySelector(".folded-team .pod-tally").textContent, "1 done");
   assert.equal(o.el.desks.querySelector(".folded-team .worker").dataset.key, "x");
   assert.equal(o.pods()[0].querySelectorAll(".worker").length, 2);
   o.el.desks.querySelector(".folded-team .worker").click();

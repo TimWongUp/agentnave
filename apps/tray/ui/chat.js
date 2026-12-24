@@ -329,7 +329,7 @@ function scopeHead(c, ctx, shown) {
     const desk = ctx.desks.get(d.key);
     if (desk)
       return {
-        key: `desk|${d.key}|${deskChar(desk)}|${!!ctx.logo}`,
+        key: `desk|${d.key}|${ctx.logo ? modelLogoKey(desk) : deskChar(desk)}|${!!ctx.logo}`,
         ico: () => ctx.logo?.(desk) || ART.head(deskChar(desk)),
         title: deskName(desk),
         sub: `${cliOf(desk)}${desk.role ? ` · ${desk.role}` : ""} · ${L(`${real} 条消息`, `${real} messages`)}`,
@@ -337,13 +337,15 @@ function scopeHead(c, ctx, shown) {
   }
   if (d.kind === "room") {
     const room = ctx.rooms.get(d.id);
-    if (room)
+    if (room) {
+      const first = ctx.desks.get(room.seats[0]?.desk) || {};
       return {
-        key: `room|${d.id}|${!!ctx.logo}`,
-        ico: () => ctx.logo?.(ctx.desks.get(room.seats[0]?.desk) || {}) || roomIcon(),
+        key: `room|${d.id}|${ctx.logo ? modelLogoKey(first) : ""}`,
+        ico: () => ctx.logo?.(first) || roomIcon(),
         title: room.title,
         sub: L(`会议室 · ${room.seats.length} 位 · ${roundText(room)}`, `Meeting room · ${room.seats.length} seats · ${roundText(room)}`),
       };
+    }
   }
   return {
     key: `all|${c.host}|${c.label}`,
@@ -946,7 +948,8 @@ async function refresh() {
       return;
     }
     if (newGroup) {
-      state.drawer = chat.desks.some(d => d.swarm) ? { kind: "channel", lead: null } : { kind: "all" };
+      const hasTeam = chat.desks.some(d => d.swarm) || chat.optimized?.desks?.some(d => d.swarm);
+      state.drawer = hasTeam ? { kind: "channel", lead: null } : { kind: "all" };
       state.convOpen = false;
       state.opener = null;
       state.scopeKey = "";

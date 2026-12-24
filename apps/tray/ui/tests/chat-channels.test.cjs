@@ -50,6 +50,27 @@ function office() {
   load([]);
   return { ...page, el, state, swarm, ctx, opened, load, orbit, linear, saved: () => saved };
 }
+test("linear conversation header refreshes when the supervisor model or first seat arrives", () => {
+  const { ctx, context, state, run } = office();
+  const src = readFileSync(__dirname + "/../chat.js", "utf8");
+  run(src.slice(src.indexOf("function scopeHead("), src.indexOf("function threaded(")));
+  context.roundText = () => "1";
+  ctx.logo = d => d.model;
+  const head = () => context.scopeHead(ctx.c, ctx, []);
+  state.drawer = { kind: "channel", lead: null };
+  ctx.c.boss_art_model = "opus";
+  const before = head().key;
+  ctx.c.boss_art_model = "gpt";
+  assert.notEqual(head().key, before);
+  assert.equal(head().ico(), "gpt");
+  state.drawer = { kind: "room", id: "m1" };
+  const empty = head().key;
+  ctx.rooms.get("m1").seats.push({ desk: "seat" });
+  ctx.desks.get("seat").model = "gemini";
+  assert.notEqual(head().key, empty);
+  assert.equal(head().ico(), "gemini");
+});
+
 const prompt = key => ({
   id: "task:" + key, kind: "prompt", time: "2026-12-23T00:00:00Z", desk: key, text: "Check " + key,
   speaker: { role: "manager" }, thread: { kind: "desk", key }, delegation: { invocation_id: key },

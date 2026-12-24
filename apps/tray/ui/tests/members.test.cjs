@@ -942,6 +942,27 @@ test("a failed settings read cannot make a limit save reset other settings", asy
   assert.deepEqual(sent, { version: 1, max_running: 3 });
 });
 
+test("repairing a broken running limit reloads the preserved office limit", async () => {
+  let repaired = false;
+  const app = runtimeEditor(async (_url, options) => {
+    if (options.method === "POST") {
+      assert.equal("office_desk_limit" in JSON.parse(options.body), false);
+      repaired = true;
+      return { ok: true, json: async () => ({ saved: true }) };
+    }
+    return { ok: true, json: async () => repaired
+      ? { settings: { version: 1, max_running: 4, office_desk_limit: 5 } }
+      : { settings: { version: 1, max_running: 8, office_desk_limit: 8 }, error: "invalid max_running" } };
+  });
+  await app.run("loadLimit()");
+  assert.equal(app.run("$('office-desk-limit').disabled"), true);
+  app.run("$('max-running').value = '4'");
+  await app.run("saveLimitImmediate()");
+  assert.equal(app.run("$('office-desk-limit').disabled"), false);
+  assert.equal(app.run("$('office-desk-limit').value"), "5");
+  assert.equal(app.run("$('max-running').value"), "4");
+});
+
 // The row's select, and which of its options is selected.
 const concurrency = (app, provider) => app.run(`renderConcurrency('${provider}').children[1].children[0]`);
 const picked = (app, provider) => concurrency(app, provider).children.flat()

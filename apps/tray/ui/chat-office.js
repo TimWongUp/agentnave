@@ -198,6 +198,10 @@ function linearOffice() {
   return el.floor?.dataset?.layout === "linear";
 }
 
+function modelLogoKey(d) {
+  return JSON.stringify([d?.provider, d?.art_model || d?.model]);
+}
+
 function modelLogo(d) {
   const model = d.art_model || d.model || "";
   const family = window.Avatars?.family(d.provider, model);
@@ -958,7 +962,8 @@ function reopenFold(rec) {
 // Only create the folded roster on demand. Keep the same view until a member changes.
 function optimizedNode(opt, ctx) {
   const listed = opt.desks || [];
-  const key = JSON.stringify([state.optimizedOpen, opt.count, ART.version(), listed.map(d => [d.key, handleOf(d), d.status, d.last_active, d.swarm, d.bot, d.role, d.art_model])]);
+  const key = JSON.stringify([document.documentElement.lang, state.optimizedOpen, opt.count, ART.version(),
+    listed.map(d => [d.key, handleOf(d), d.status, d.last_active, d.swarm, d.bot, d.role, d.provider, d.art_model || d.model])]);
   let node = state.optimizedEl;
   if (node && node.dataset.key === key) {
     const sel = activeSelection();

@@ -48,12 +48,21 @@ impl Group {
     }
 
     fn swarm_seat(&self, desk: &Desk, lead: Option<&str>) -> Value {
+        let call = self.latest_call(desk);
+        // A direct continuation keeps the lead's team but has no delegation record.
+        let status = call.and_then(|c| c["status"].as_str()).unwrap_or_else(|| {
+            if desk.active {
+                "running"
+            } else {
+                desk.latest.as_ref().map_or("pending", |(_, s)| s.as_str())
+            }
+        });
         let mut seat = json!({
             "lead": lead,
-            "status": self.latest_call(desk).map_or(&Value::Null, |call| &call["status"]),
+            "status": status,
             "asking": desk.asking,
         });
-        if self.latest_call(desk).is_some_and(|call| {
+        if call.is_some_and(|call| {
             call["kind"] == "seat"
                 && matches!(
                     call["target"].as_str(),

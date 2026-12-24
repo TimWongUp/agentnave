@@ -220,14 +220,27 @@ fn a_resumed_sub_boss_keeps_its_team_across_direct_continuations() {
     store(root, "leads", MANAGER, json!([first, resumed]));
     assert_eq!(swarm(&office(root), "w")["lead"], LEAD);
 
-    let ordinary = call("lead", "inv-3", "2026-10-15T03:00:00Z", json!({}));
-    store(root, "leads", MANAGER, json!([first, resumed, ordinary]));
-    let chat = office(root);
-    assert_eq!(swarm(&chat, "w")["lead"], LEAD);
-    assert_eq!(
-        swarm(&chat, "lead"),
-        &json!({"lead": null, "status": "succeeded", "asking": 0})
-    );
+    // An ordinary session_id continuation has no lineage in the service's saved view.
+    for (invocation, status) in [
+        (json!("inv-3"), "succeeded"),
+        (Value::Null, "succeeded"),
+        (Value::Null, "cancelled"),
+        (Value::Null, "running"),
+    ] {
+        let ordinary = call(
+            "lead",
+            "inv-3",
+            "2026-10-15T03:00:00Z",
+            json!({"invocation_id": invocation, "status": status}),
+        );
+        store(root, "leads", MANAGER, json!([first, resumed, ordinary]));
+        let chat = office(root);
+        assert_eq!(swarm(&chat, "w")["lead"], LEAD);
+        assert_eq!(
+            swarm(&chat, "lead"),
+            &json!({"lead": null, "status": status, "asking": 0})
+        );
+    }
 }
 
 /// Forty later ordinary calls, well past what the office and the panel show.

@@ -77,10 +77,12 @@ fn a_failed_desk_settles_after_half_an_hour_unless_it_runs_again() {
     let mut desk = Desk::default();
     let minutes = |n: i64| n * 60 * 1_000_000;
     desk.observe(0, "failed");
-    assert!(!desk.failure_settled(minutes(30)));
-    assert!(desk.failure_settled(minutes(31)));
+    assert!(!desk.failure_settled(minutes(30), desk.last));
+    assert!(desk.failure_settled(minutes(31), desk.last));
+    // A worker on this lead's team just finished.
+    assert!(!desk.failure_settled(minutes(31), Some(minutes(30))));
     desk.observe(minutes(32), "succeeded");
-    assert!(!desk.failure_settled(minutes(90)));
+    assert!(!desk.failure_settled(minutes(90), desk.last));
 }
 
 #[test]

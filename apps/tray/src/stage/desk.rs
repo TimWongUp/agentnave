@@ -151,11 +151,9 @@ impl Desk {
     }
 
     /// A failure nobody needs to act on stops standing out once the office has moved on from it.
-    pub(super) fn failure_settled(&self, now: i64) -> bool {
+    pub(super) fn failure_settled(&self, now: i64, last_activity: Option<i64>) -> bool {
         matches!(self.status(), "failed" | "unknown")
-            && self
-                .last
-                .is_some_and(|last| now - last > FAILURE_SETTLES_AFTER)
+            && last_activity.is_some_and(|last| now - last > FAILURE_SETTLES_AFTER)
     }
 
     pub(super) fn value(&self) -> Value {

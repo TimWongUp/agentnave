@@ -51,12 +51,13 @@ function voiceChannel(ctx, lead) {
 }
 function channelHead(ctx, d, shown) {
   const lead = ctx.desks.get(d.lead);
+  const icon = lead || (ctx.logo && { provider: ctx.c.host, model: ctx.c.boss_art_model || seatHolder(ctx.c).model });
   const member = ctx.desks.get(d.key);
   const sub = member ? [member.role, deskName(member), cliOf(member)].filter(Boolean).join(" · ")
     : L(`组长与直属员工 · ${shown.length} 条消息`, `Leads and direct reports · ${shown.length} messages`);
   return {
-    key: `channel|${!!ctx.logo}|${d.lead}|${lead ? deskChar(lead) : ctx.c.host}`,
-    ico: () => ctx.logo?.(lead || { provider: ctx.c.host, model: ctx.c.boss_art_model || seatHolder(ctx.c).model })
+    key: `channel|${!!ctx.logo}|${d.lead}|${ctx.logo ? modelLogoKey(icon) : lead ? deskChar(lead) : ctx.c.host}`,
+    ico: () => ctx.logo?.(icon)
       || (lead ? ART.head(deskChar(lead)) : hostTile(ctx.c.app || ctx.c.host, ctx.c.label)),
     title: channelTitle(ctx, d.lead), sub,
   };

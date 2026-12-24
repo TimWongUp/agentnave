@@ -483,6 +483,27 @@ def test_legacy_scorer_section_is_ignored(
     assert read_memory_settings().root is None
 
 
+def test_office_limit_never_affects_service_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.members import (
+        read_account_concurrency,
+        read_history_retention_days,
+        read_memory_settings,
+    )
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    sample = APP_FILES / "settings" / "valid-office-desk-limit.json"
+    settings = json.loads(sample.read_bytes())
+    for limit in (settings["office_desk_limit"], 0, "invalid"):
+        settings["office_desk_limit"] = limit
+        (tmp_path / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        assert read_max_running() == 4
+        assert read_account_concurrency("claude") == 2
+        assert read_history_retention_days(tmp_path) == 30
+        assert read_memory_settings().root is None
+
+
 def test_named_accounts_are_chosen_cooled_and_hosted_apart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

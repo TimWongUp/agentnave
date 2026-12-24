@@ -280,7 +280,7 @@ impl Group {
         let mut rest = Vec::new();
         let mut used = 0;
         for d in roots {
-            if busy(d) || (used < limit && (panel || !d.failure_settled(now))) {
+            if busy(d) || (used < limit && (panel || !d.failure_settled(now, recent(d)))) {
                 if !panel || !d.active {
                     used += 1;
                 }

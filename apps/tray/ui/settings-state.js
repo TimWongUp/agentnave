@@ -944,18 +944,22 @@
     busy = true;
     limitRevision += 1;
     S.updateControls();
+    // A repair can preserve a valid office limit that the failed read did not expose.
+    const reload = !limitDoc || limitError;
     try {
       await saveLimit();
       showNotice(L("设置已保存", "Settings saved"));
     } catch (error) {
       $("max-running").value = String(limitSaved());
       showNotice(error.message, true);
+      return;
     } finally {
       busy = false;
       limitRevision += 1;
       S.refreshDirty();
       S.updateControls();
     }
+    if (reload) await loadLimit();
   }
 
   // A setting that applies to both scenes and is saved as soon as it is selected. A failed write
