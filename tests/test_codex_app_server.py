@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
+import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -13,6 +15,7 @@ import pytest
 from fake_cli import write_fake_cli
 
 from agentnave.adapters import codex
+from agentnave.adapters import codex_app_server as bridge
 from agentnave.adapters.codex_app_server import cancelled_elicitation, warning
 from agentnave.core import InvocationManager
 from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus, ProviderOption
@@ -215,8 +218,10 @@ async def test_codex_bridge_steer_ack_order_idle_and_one_shot(
         }
         text = "reject" if keep_alive else "steered final"
         stdin.write(adapter.encode_steer(text, steer_id="first", turn_seq=1))
-        assert (await event())["item"]["text"] == "working"
-        assert (await event())["item"]["text"] == text
+        progress = (await event())["item"]
+        assert (progress["text"], progress["phase"]) == ("working", "commentary")
+        answer = (await event())["item"]
+        assert (answer["text"], answer["phase"]) == (text, "final_answer")
         ack = await event()
         assert ack["type"] == "agentnave_steer_ack" and ack["steer_id"] == "first"
         if keep_alive:
@@ -711,6 +716,67 @@ async def test_codex_handshake_failure_is_reported_not_retried(
     assert result.error is not None
     assert "initialize failed: not signed in" in result.error.message
     assert len([entry for entry in _logged(fake_codex) if "argv" in entry]) == 1
+
+
+@pytest.mark.parametrize("method", ["turn/start", "turn/steer"])
+def test_missing_rpc_reply_times_out(method: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bridge, "STEER_TIMEOUT", 0.05)
+    monkeypatch.setattr(bridge, "RPC_TIMEOUT", 0.1)
+    connection = bridge.Connection([sys.executable, "-c", "import sys; sys.stdin.read()"])
+    watchdog = threading.Timer(5, connection.process.kill)
+    watchdog.start()
+    try:
+        with pytest.raises(TimeoutError, match=method):
+            connection.request(method, {})
+    finally:
+        watchdog.cancel()
+        connection.close()
+
+
+@pytest.mark.parametrize("reply", ["late", "empty", "timeout"])
+def test_end_turn_bounds_steer_without_false_ack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    started, release = threading.Event(), threading.Event()
+    workers: list[threading.Thread] = []
+    events: list[dict[str, Any]] = []
+
+    class FakeConnection(bridge.Connection):
+        def __init__(self) -> None:
+            pass
+
+        def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+            workers.append(threading.current_thread())
+            started.set()
+            if reply == "timeout":
+                raise TimeoutError
+            if reply == "empty":
+                return {}
+            release.wait(5)
+            return {"turnId": "turn-1"}
+
+    monkeypatch.setattr(bridge, "END_TURN_TIMEOUT", 0.05)
+    monkeypatch.setattr(bridge, "emit", events.append)
+    source = tmp_path / "input"
+    source.write_bytes(b"{}\n")
+    with source.open("rb") as stream:
+        monkeypatch.setattr(sys, "stdin", stream)
+        inputs = bridge.TurnInput()
+        assert inputs.read_turn() == {}
+        assert inputs.read_turn() is None
+    inputs.set_target(FakeConnection(), "thread", "turn-1")
+    inputs._steer({"turn_seq": 1, "steer_id": "s", "message": "hello"})  # pyright: ignore[reportPrivateUsage]
+    assert started.wait(2)
+    closer = threading.Thread(target=inputs.end_turn)
+    closer.start()
+    try:
+        closer.join(1)
+        assert not closer.is_alive()
+    finally:
+        release.set()
+        workers[0].join(2)
+    assert not workers[0].is_alive()
+    assert events == []
 
 
 def test_config_warnings_are_reported_as_exec_reports_them() -> None:
