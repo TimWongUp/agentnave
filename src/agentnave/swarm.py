@@ -429,7 +429,7 @@ class SwarmCoordinator:
             self.yield_child(child.id)
         elif (
             child.yielded
-            and not self.conversations.collab.sidecar.pending_ask_count(child.id)
+            and not self.conversations.collab.sidecar.has_waiting_ask(child.id)
             and self._claim(child.id)
         ):
             child.yielded = False

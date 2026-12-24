@@ -78,7 +78,8 @@ if '<swarm_updates>' in task:
     event=data['events'][0]
     handle=event['invocation_id']
     if event.get('truncated'):
-        assert len(event['output'])==16000 and event['capture_incomplete'] is False,event.keys()
+        assert len(event['output'])==16000
+        assert event['capture_incomplete'] is Path('incomplete').exists()
         assert call('status',invocation_id='not-mine',offset=0)['code']=='not_in_group'
         for invalid in ({'limit':16001},{'offset':-1},{'offset':True},{'limit':0}):
             assert call('status',invocation_id=handle,**invalid)['code']=='invalid_argument'
@@ -88,6 +89,7 @@ if '<swarm_updates>' in task:
             assert page['next_offset']==len(report)
             page=cli('status','--invocation',handle,'--offset',str(page['next_offset']),'--limit','9000')['child']
             assert page['total_chars']==event['total_chars'] and page['offset']==len(report)
+            assert page['capture_incomplete'] is event['capture_incomplete']
             report+=page['output']
         assert report=='评😀'*17000+'BLOCKER' and len(report)==event['total_chars']
         done(call('cancel',invocation_id=handle)['status'])
@@ -106,7 +108,7 @@ if '<swarm_updates>' in task:
             reply=call('ask',question=handle+' '+event['prompt_id'])
             assert reply.get('reply')=='allowed',reply
             done('escalated')
-        if mode=='ignored':
+        if mode in ('ignored','ignored-ask'):
             Path('parent-answered').touch()
             until('parent-ends')
             done('left open')
@@ -119,6 +121,9 @@ if '<swarm_updates>' in task:
             until('parent-ends')
         done('answered')
     if event['event']=='child_ask':
+        if event['question']=='deferred?':
+            assert data['events'][-1]['event']=='child_result'
+            done(json.dumps(dict(events=data['events'][1:])))
         assert event['question']=='which?'
         reply=call('ask',question='Escalated?')
         assert reply.get('reply')=='blue',reply
@@ -223,8 +228,10 @@ if task.startswith('native-'):
     emit(type='agentnave_prompt',prompt_id='d'*32,kind='question' if question else 'permission',
          tool_name='AskUserQuestion' if question else 'Bash',tool_input=mode,
          questions=[dict(question='Which?',options=[dict(label='A'),dict(label='B')])] if question else [])
-    if mode in ('closed','ignored'):
+    if mode in ('closed','ignored','ignored-ask'):
         until('close-prompt')
+        if mode=='ignored-ask':
+            assert call('ask',question='deferred?',wait_reply=False)['status']=='pending'
         emit(type='agentnave_prompt_closed',prompt_id='d'*32)
         until('finish')
         done('closed')
@@ -232,7 +239,13 @@ if task.startswith('native-'):
     assert line,'stdin closed without an answer'
     done(json.dumps(dict(answer=json.loads(line),slots=slots())))
 if task=='report':
-    done('评😀'*17000+'BLOCKER')
+    report='评😀'*17000+'BLOCKER'
+    if Path('incomplete').exists():
+        # A complete result at the exact capture limit is conservatively marked incomplete.
+        raw=json.dumps(dict(type='result',result=report,session_id=session,num_turns=1,is_error=False))
+        sys.stdout.buffer.write(raw.encode().ljust(1024*1024-1)+b'\n')
+        sys.exit(0)
+    done(report)
 if task=='guided':
     Path('ready').touch()
     until('finish-child')
@@ -372,7 +385,12 @@ async def test_unattended_ask_can_retrieve_saved_answer(swarm: Path, mode: str) 
         assert (await _result(client, start["invocation_id"]))["output"] == "blue"
 
 
-async def test_report_pages_reach_tail_and_cancel_reports_terminal_status(swarm: Path) -> None:
+@pytest.mark.parametrize("incomplete", [False, True])
+async def test_report_pages_reach_tail_and_cancel_reports_terminal_status(
+    swarm: Path, incomplete: bool
+) -> None:
+    if incomplete:
+        (swarm / "incomplete").touch()
     async with Client(mcp) as client:
         start = await _start(client, swarm, "boss-report")
         result = await _result(client, start["invocation_id"])
@@ -662,7 +680,7 @@ async def test_cancelling_the_group_closes_a_pending_prompt(
         await _assert_all_released(client)
 
 
-@pytest.mark.parametrize("mode", ["closed", "ignored"])
+@pytest.mark.parametrize("mode", ["closed", "ignored", "ignored-ask"])
 async def test_prompt_closed_by_the_cli_takes_the_slot_back(
     swarm: Path, native_prompts: None, mode: str
 ) -> None:
@@ -683,6 +701,8 @@ async def test_prompt_closed_by_the_cli_takes_the_slot_back(
                 if now["swarm"]["phase"] == "waiting_children" and _held_slots() == 1:
                     break
                 await asyncio.sleep(0.02)
+        if mode == "ignored-ask":
+            assert _saved_turns(start["conversation_id"])[-1].swarm_pending_asks == 1
         (swarm / "finish").touch()
         result = await _result(client, start["invocation_id"])
         [event] = json.loads(result["output"])["events"]

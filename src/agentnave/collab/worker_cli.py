@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import http.client
 import json
 import os
 import sys
@@ -92,7 +93,7 @@ def call_channel(payload: dict[str, object], *, timeout: float = 310.0) -> dict[
                 return json.loads(exc.read().decode("utf-8"))
             except Exception:
                 return {"ok": False, "code": f"http_{exc.code}", "error": str(exc)}
-        except (urllib.error.URLError, OSError, TimeoutError):
+        except (urllib.error.URLError, OSError, http.client.HTTPException):
             if not dropbox_raw:
                 return {"ok": False, "code": "unreachable", "error": "Worker endpoint unreachable"}
     if dropbox_raw:

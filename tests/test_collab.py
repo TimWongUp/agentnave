@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import http.client
 import json
 import os
 import sqlite3
@@ -35,7 +36,7 @@ from agentnave.collab.dropbox import (
     ensure_dropbox_dir,
     remove_worktree_mail_dir,
 )
-from agentnave.collab.mail_db import MAIL_DB_NAME, MAIL_SCHEMA_VERSION, MailDB
+from agentnave.collab.mail_db import MAIL_DB_NAME, MAIL_SCHEMA_VERSION, MailDB, MailRecord
 from agentnave.collab.queue import MAX_QUEUE_PER_TASK, TurnQueue
 from agentnave.collab.sidecar import (
     ENV_AUTH,
@@ -293,12 +294,14 @@ async def test_lost_http_reply_replays_once_across_transports(
     db = MailDB(tmp_path)
     calls: list[str] = []
     replies: list[dict[str, object]] = []
-    http = worker_cli._send_http  # pyright: ignore[reportPrivateUsage]
+    send_http = worker_cli._send_http  # pyright: ignore[reportPrivateUsage]
 
     def lose_response(
         endpoint: str, token: str, payload: dict[str, object], timeout: float
     ) -> dict[str, object]:
-        replies.append(http(endpoint, token, payload, timeout))
+        replies.append(send_http(endpoint, token, payload, timeout))
+        if len(replies) == 2:
+            raise http.client.IncompleteRead(b"{")
         raise TimeoutError
 
     async def execute(
@@ -341,6 +344,41 @@ async def test_lost_http_reply_replays_once_across_transports(
     finally:
         await sidecar.close()
     assert sidecar.restart_safe()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoke", [False, True])
+async def test_ask_completion_wins_same_tick_timeout(tmp_path: Path, revoke: bool) -> None:
+    db = MailDB(tmp_path)
+    delivered: list[bool] = []
+
+    def finish(handle: str, ask: MailRecord) -> None:
+        if revoke:
+            sidecar.revoke(handle)
+        else:
+            db.reply_ask(ask.id, "blue", "boss")
+            delivered.append(sidecar.deliver_ask_reply(handle, ask.id, "blue"))
+
+    def on_ask(handle: str, ask: MailRecord) -> None:
+        # Queue completion first, then let wait_for schedule its deadline for the
+        # same loop iteration, before the waiting task can run again.
+        asyncio.get_running_loop().call_soon(finish, handle, ask)
+
+    sidecar = WorkerSidecar(db, data_root=tmp_path, fetch_ref=lambda _b, _r, _a: {}, on_ask=on_ask)
+    try:
+        env = await sidecar.register(invocation_id="worker", workspace_id="ws", conversation_id="c")
+        result = await sidecar.dispatch_action(
+            None, env[ENV_AUTH], {"action": "ask", "question": "which?", "timeout_seconds": 1e-15}
+        )
+        if revoke:
+            assert result["status"] == "closed"
+        else:
+            assert delivered == [True]
+            assert result["status"] == "replied" and result["reply"] == "blue"
+        assert "timed_out" not in result
+        assert sidecar.pending_ask_count("worker") == 0
+    finally:
+        await sidecar.close()
 
 
 @pytest.mark.asyncio

@@ -380,6 +380,11 @@ class WorkerSidecar:
         binding = self._bindings.get(invocation_id)
         return binding.pending_ask_slots if binding and binding.active else 0
 
+    def has_waiting_ask(self, invocation_id: str) -> bool:
+        """Only a blocking ask keeps a worker's execution slot yielded."""
+        binding = self._bindings.get(invocation_id)
+        return binding is not None and any(not w.done() for w in binding.ask_waiters.values())
+
     def has_active_asks(self, invocation_id: str) -> bool:
         binding = self._bindings.get(invocation_id)
         return (
@@ -1137,7 +1142,11 @@ class WorkerSidecar:
         try:
             reply = await asyncio.wait_for(waiter, timeout=timeout)
         except TimeoutError:
-            return {**pending, "timed_out": True}
+            # A reply or revoke can resolve the future just before the deadline
+            # cancels this task, before it gets a chance to observe the result.
+            if waiter.cancelled():
+                return {**pending, "timed_out": True}
+            reply = waiter.result()
         finally:
             if wait_started and self._on_ask_wait_end is not None:
                 await self._on_ask_wait_end(binding.invocation_id)
