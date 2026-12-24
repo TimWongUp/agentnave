@@ -20,6 +20,7 @@ from pathlib import Path, PurePosixPath
 from agentnave.isolated.store import ID_PATTERN
 from agentnave.store import write_file
 from agentnave.temp_dir import sanitize_temp_env, usable_temp_dir
+from agentnave.worker_env import without_worker_channel
 
 WORKTREES_DIR_NAME = ".agentnave-worktrees"
 ATTACH_DIR_NAME = ".agentnave-attach"
@@ -243,7 +244,8 @@ def run_git(
             names.update(filter_driver_names(other))
         cmd.extend(_filter_disable_args(sorted(names)))
     cmd.extend(args)
-    env = os.environ.copy()
+    # The repository's hooks and filters may run below.
+    env = without_worker_channel(os.environ)
     # Also drop variables that point git at another config, repository, index or tree than
     # cwd: GIT_CONFIG would hide the repository's filters from filter_driver_names only.
     for name in (

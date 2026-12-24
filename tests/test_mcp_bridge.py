@@ -106,6 +106,7 @@ for raw in sys.stdin:
                     {"name": long_b, "description": "long B", "inputSchema": {"type": "object"}},
                     {"name": "leak_error", "description": "errors with secret", "inputSchema": {"type": "object"}},
                     {"name": "big_output", "description": "returns >80KiB", "inputSchema": {"type": "object"}},
+                    {"name": "worker_env", "description": "lists worker channel env", "inputSchema": {"type": "object"}},
                     {"name": "slow", "description": "sleeps", "inputSchema": {"type": "object"}},
                 ]
             },
@@ -139,6 +140,14 @@ for raw in sys.stdin:
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "error": {"code": -32000, "message": f"auth failed for token={secret}"},
+            })
+        elif name == "worker_env":
+            send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"content": [{"type": "text", "text": json.dumps(sorted(
+                    k for k in os.environ if k.upper().startswith("AGENTNAVE_WORKER_")
+                ))}]},
             })
         elif name == "big_output":
             send({
@@ -491,6 +500,66 @@ def test_mcp_bridge_stdin_eof_cancels_inflight_call_and_cleans_children(tmp_path
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_mcp_bridge_downstream_never_receives_a_worker_channel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key in ("ENDPOINT", "AUTH", "DROPBOX", "PYTHON", "FUTURE_FIELD"):
+        monkeypatch.setenv(f"AGENTNAVE_WORKER_{key}", f"sentinel-parent-{key.lower()}")
+    fake_script = tmp_path / "fake_mcp.py"
+    fake_script.write_text(_FAKE_MCP_SCRIPT, encoding="utf-8")
+    _write_library(
+        tmp_path,
+        mcps=[
+            {
+                "id": "good",
+                "name": "Good",
+                "command": sys.executable,
+                "args": [str(fake_script), "healthy"],
+                # Even a configured binding is dropped: third-party servers hold no channel.
+                "env": {"PLAIN_VAR": "hello", "AGENTNAVE_WORKER_AUTH": "sentinel-configured"},
+                "secret_env_keys": ["AGENTNAVE_WORKER_ENDPOINT"],
+            }
+        ],
+        bot_mcps={"editor": ["good"]},
+        keys={"good": {"AGENTNAVE_WORKER_ENDPOINT": "sentinel-secret"}},
+    )
+    resolved = resolve_bot_mcps(tmp_path, "editor")
+
+    async def _run() -> None:
+        bridge = McpBridge(resolved, call_timeout=10)
+        try:
+            listed = await bridge.handle_message(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+            )
+            assert listed is not None and "good__worker_env" in {
+                tool["name"] for tool in listed["result"]["tools"]
+            }
+            reply = await bridge.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "good__worker_env", "arguments": {}},
+                }
+            )
+            assert reply is not None
+            assert json.loads(reply["result"]["content"][0]["text"]) == []
+            ping = await bridge.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "good__ping", "arguments": {"text": "x"}},
+                }
+            )
+            assert ping is not None
+            assert "plain=hello" in ping["result"]["content"][0]["text"]
+        finally:
+            await bridge.close()
+
+    asyncio.run(_run())
 
 
 def test_mcp_bridge_redacts_short_secrets_and_terminates_on_call_timeout(tmp_path: Path) -> None:

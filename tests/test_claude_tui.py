@@ -1012,6 +1012,11 @@ path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / "fake-project" / (si
 path.parent.mkdir(parents=True, exist_ok=True)
 assert not any(k in os.environ for k in ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT"))
 
+if channel_path := os.environ.get("FAKE_CHANNEL_PATH"):
+    channel = {k: v for k, v in os.environ.items() if k.startswith("AGENTNAVE_WORKER_")}
+    Path(channel_path + ".part").write_text(json.dumps(channel))
+    os.replace(channel_path + ".part", channel_path)
+
 def output(text):
     os.write(1, text.encode())
 
@@ -1202,6 +1207,42 @@ def test_fake_claude_turn_through_the_standalone_helper(
         assert "without a corresponding hook" in str(parsed.error_message)
         assert not unexpected_key.exists()
     assert not Path(hook_path.read_text()).parent.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX PTY runtime")
+@pytest.mark.asyncio
+async def test_claude_receives_the_issued_worker_channel_and_nothing_inherited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """spawn_process strips the service's own channel; the helper hands the issued one on."""
+    executable = tmp_path / "claude"
+    executable.write_text(f"#!{sys.executable}\n" + FAKE_CLAUDE)
+    executable.chmod(0o755)
+    seen = tmp_path / "channel.json"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("FAKE_HOOK_PATH", str(tmp_path / "hook-path"))
+    monkeypatch.setenv("FAKE_CHANNEL_PATH", str(seen))
+    for key in ("ENDPOINT", "AUTH", "DROPBOX", "PYTHON", "FUTURE_FIELD"):
+        monkeypatch.setenv(f"AGENTNAVE_WORKER_{key}", "sentinel-parent")
+    issued = {
+        f"AGENTNAVE_WORKER_{key}": f"sentinel-child-{key.lower()}"
+        for key in ("ENDPOINT", "AUTH", "DROPBOX", "PYTHON")
+    }
+    adapter = ClaudeAdapter()
+    monkeypatch.setattr(adapter, "executable_path", lambda: str(executable))
+    command = adapter.prepare(InvocationRequest("claude", "work", tmp_path))
+    supervised = await spawn_process(command.argv, tmp_path, extra_env=issued)
+    try:
+        assert supervised.process.stdin is not None
+        supervised.process.stdin.write(command.stdin or b"")
+        await supervised.process.stdin.drain()
+        deadline = time.monotonic() + 15
+        while not seen.exists() and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        assert json.loads(seen.read_text()) == issued
+    finally:
+        await terminate_process_tree(supervised.process)
+        await supervised.process.communicate()
 
 
 def test_turn_waits_for_background_tool_notifications() -> None:

@@ -725,6 +725,28 @@ def test_host_eof_ends_observation_and_prevents_swap_while_child_exits(tmp_path:
     assert [json.loads(p.read_bytes()) for p in data.glob("connections/*.json")] == [receipt]
 
 
+def test_server_child_starts_without_an_inherited_worker_channel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Served(Exception):
+        pass
+
+    seen: dict[str, str] = {}
+
+    def serve(*_args: object, env: dict[str, str], **_kwargs: object) -> int:
+        seen.update(env)
+        raise Served
+
+    monkeypatch.setenv("AGENTNAVE_WORKER_AUTH", "sentinel-parent")
+    monkeypatch.setenv("AGENTNAVE_HOST", "codex")
+    monkeypatch.setattr(launcher, "hold", contextlib.nullcontext)
+    monkeypatch.setattr(launcher, "serve", serve)
+    with pytest.raises(Served):
+        launcher.main()
+    assert seen["AGENTNAVE_HOST"] == "codex" and "AGENTNAVE_MANAGER_SESSION" in seen
+    assert "AGENTNAVE_WORKER_AUTH" not in seen
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows hosts do not deliver POSIX signals")
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT], ids=["term", "int"])
 def test_termination_signal_closes_the_connection_like_a_host_exit(
