@@ -514,8 +514,13 @@ function localizeSourceTime(text) {
     return ` · ${shown}`;
   });
 }
-// Jump to the message a forward quotes. The original may belong to another desk or room, so widen the
-// scope to the whole workspace when it is not in the current one.
+function showMessageScope(scope) {
+  state.drawer = scope;
+  renderAll(state.chat);
+  if (typeof Orbit !== "undefined") Orbit?.follow(state.drawer);
+}
+
+// A forward may quote a message from another desk or room.
 function jumpToMessage(mid) {
   const find = () =>
     [...el.inner.querySelectorAll("[data-mid]")]
@@ -524,8 +529,8 @@ function jumpToMessage(mid) {
   let target = find();
   if (!target) {
     const message = state.chat.messages.find((m) => m.message_id === mid);
-    state.drawer = tpScopeOf(message, state.ctx);
-    renderAll(state.chat);
+    if (!message) return;
+    showMessageScope(tpScopeOf(message, state.ctx));
     target = find();
   }
   if (target) flash(target);

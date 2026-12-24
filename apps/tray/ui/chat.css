@@ -1493,7 +1493,7 @@ button.pill { border: 0; font-family: inherit; cursor: pointer; }
 .conv.has-term .conv-head { flex-wrap: wrap; gap: 6px; }
 .conv-head .dr-id { min-width: min(132px, 52%); }
 .dr-listen { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; color: var(--muted); cursor: pointer; transition: background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out); }
-.dr-listen[hidden] { display: none; }
+.dr-listen[hidden], .conv.term-mode .dr-listen { display: none; }
 .dr-listen svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
 .dr-listen:hover:enabled { background: var(--card-hover); color: var(--ink); }
 .dr-listen[aria-pressed="true"] { color: var(--run); background: color-mix(in srgb, var(--run) 14%, transparent); }

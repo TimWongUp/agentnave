@@ -428,7 +428,8 @@ const ChatSwarm = (() => {
       return sv("polygon", { points: hex(x, y, extra ? 1.02 : .9), class: `c${extra}`, "data-s": extra ? null : s, "data-k": extra ? null : ["none", "idle"].includes(s) ? "" : kind(d) });
     };
     const hit = ({ id, title, say, scope, color }, extra, ...children) => {
-      const g = sv("g", { class: `u${extra}${looked === id ? " cur" : ""}`, role: "button", tabindex: "0", title, "aria-label": say, "data-unit": id, style: color && `--t:${color}` }, ...children);
+      const g = sv("g", { class: `u${extra}${looked === id ? " cur" : ""}`, role: "button", tabindex: "0", title, "aria-label": say, "data-unit": id }, ...children);
+      if (color) g.style.setProperty("--t", color);
       g.onclick = () => visit(ctx, id, scope, g);
       parts.names.set(id, say);
       return g;

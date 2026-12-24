@@ -9,6 +9,12 @@ const STEP = Math.sqrt(3); // from one cell to the next
 function hive({ orbit = false } = {}) {
   const page = createPage({});
   const { context, add, document } = page;
+  const createSvg = document.createElementNS;
+  document.createElementNS = (...args) => {
+    const node = createSvg(...args);
+    node.style.setProperty = (key, value) => { node.style[key] = value; };
+    return node;
+  };
   const proto = Object.getPrototypeOf(document.body);
   Object.defineProperty(proto, "firstChild", { configurable: true, get() { return this.children[0]; } });
   Object.assign(proto, { scrollIntoView(options) { calls.push(["scroll", this.id_ || this.className, options.behavior]); }, focus() { document.activeElement = this; } });
@@ -74,6 +80,8 @@ test("no two cells overlap: the supervisor in the middle, direct reports a cell 
   }
   const o = hive();
   o.draw(team("lead", ...names("w", 9)));
+  assert.equal(o.unit("lead").style["--t"], "var(--m4)", "team color uses CSSOM under style-src self");
+  assert.equal(o.unit("lead").hasAttribute("style"), false);
   assert.equal(o.unit("lead").querySelectorAll(".ld").length, 1, "the lead's cell carries the team's dot");
   assert.equal(o.el.hive.querySelectorAll(".hull").length, 2, "ten people take a second flower");
 });

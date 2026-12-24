@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::fs::{self, File, Metadata};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const PAGE: usize = 256 * 1024;
@@ -83,15 +83,10 @@ fn current(reader: &Reader, cid: &str, tid: &str) -> Option<Value> {
 pub(crate) fn recorded(root: &Path, cid: &str, tid: &str) -> bool {
     identity(cid)
         && identity(tid)
-        && fs::symlink_metadata(
-            root.join("timelines")
-                .join(cid)
-                .join(format!("{tid}.jsonl")),
-        )
-        .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+        && checked_path(root, cid, tid).is_ok_and(|(_, meta)| meta.len() > 0)
 }
 
-fn open(root: &Path, cid: &str, tid: &str) -> io::Result<(File, Metadata)> {
+fn checked_path(root: &Path, cid: &str, tid: &str) -> io::Result<(PathBuf, Metadata)> {
     let base = root.join("timelines");
     let dir = base.join(cid);
     let path = dir.join(format!("{tid}.jsonl"));
@@ -105,6 +100,11 @@ fn open(root: &Path, cid: &str, tid: &str) -> io::Result<(File, Metadata)> {
     if !before.is_file() || !crate::db::plain_entry(&before) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    Ok((path, before))
+}
+
+fn open(root: &Path, cid: &str, tid: &str) -> io::Result<(File, Metadata)> {
+    let (path, _before) = checked_path(root, cid, tid)?;
     let mut options = File::options();
     options.read(true);
     #[cfg(unix)]
@@ -125,7 +125,7 @@ fn open(root: &Path, cid: &str, tid: &str) -> io::Result<(File, Metadata)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if meta.nlink() != 1 || (meta.dev(), meta.ino()) != (before.dev(), before.ino()) {
+        if meta.nlink() != 1 || (meta.dev(), meta.ino()) != (_before.dev(), _before.ino()) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
     }

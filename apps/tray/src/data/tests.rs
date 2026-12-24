@@ -1861,6 +1861,16 @@ fn every_call_names_the_account_it_ran_on_as_that_account_is_called_now() {
         ]
     );
     registered("Gmail", Value::Null);
+    let names = crate::accounts::Names::read(root);
+    assert_eq!(
+        names.of("codex", &json!("a4"), &json!("旧账号")),
+        json!({"name": "旧账号"})
+    );
+    assert_eq!(
+        names.of("codex", &json!("gone"), &json!(" ")),
+        json!({"name": "gone"})
+    );
+    assert_eq!(names.of("codex", &json!(""), &Value::Null), Value::Null);
     let several = named();
     assert_eq!(several[0], json!({"name": "Gmail", "clean": true}));
     assert_eq!(several[1], json!({"name": null, "default": true}));
@@ -1871,6 +1881,8 @@ fn every_call_names_the_account_it_ran_on_as_that_account_is_called_now() {
     let renamed = named();
     assert_eq!(renamed[0], json!({"name": "Gmail 2", "clean": true}));
     assert_eq!(renamed[1], json!({"name": "个人", "default": true}));
+    registered("Gmail 2", json!({"claude": " 个人 "}));
+    assert_eq!(named()[1], renamed[1]);
 }
 
 #[test]

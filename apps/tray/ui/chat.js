@@ -454,6 +454,7 @@ function renderConv(c, ctx, forceMeasure = false) {
   const d = state.drawer;
   if (
     (d.kind === "desk" && !ctx.desks.has(d.key)) ||
+    (d.kind === "channel" && d.key && !ctx.desks.has(d.key) && !ChatSwarm.channelMessages(ctx, d).length) ||
     (d.kind === "room" && !ctx.rooms.has(d.id)) ||
     (d.kind === "isolated" && !c.isolated?.length && !(typeof ChatIsolatedCleanup !== "undefined" && ChatIsolatedCleanup.doneCount(c.group)))
   )
@@ -607,10 +608,7 @@ function jumpToTask(id) {
   const message = state.chat?.messages.find((m) => m.id === id);
   if (!message) return;
   const scope = tpScopeOf(message, state.ctx);
-  if (JSON.stringify(scope) !== JSON.stringify(state.drawer)) {
-    state.drawer = scope;
-    renderAll(state.chat);
-  }
+  if (JSON.stringify(scope) !== JSON.stringify(state.drawer)) showMessageScope(scope);
   const target = state.nodes.get(id)?.el;
   if (target) flash(target);
 }

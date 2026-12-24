@@ -267,12 +267,19 @@ fn neither_linked_parent_nor_linked_leaf_is_read() {
     fs::write(root.join("other/c123/t456.jsonl"), GOLDEN).unwrap();
     symlink(root.join("other"), root.join("timelines")).unwrap();
     assert!(page(root, "c123", "t456", None).is_err());
+    assert!(!recorded(root, "c123", "t456"));
     fs::remove_file(root.join("timelines")).unwrap();
-    fs::create_dir_all(root.join("timelines/c123")).unwrap();
+    fs::create_dir(root.join("timelines")).unwrap();
+    symlink(root.join("other/c123"), root.join("timelines/c123")).unwrap();
+    assert!(!recorded(root, "c123", "t456"));
+    assert!(page(root, "c123", "t456", None).is_err());
+    fs::remove_file(root.join("timelines/c123")).unwrap();
+    fs::create_dir(root.join("timelines/c123")).unwrap();
     symlink(
         root.join("other/c123/t456.jsonl"),
         root.join("timelines/c123/t456.jsonl"),
     )
     .unwrap();
+    assert!(!recorded(root, "c123", "t456"));
     assert!(page(root, "c123", "t456", None).is_err());
 }

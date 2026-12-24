@@ -365,16 +365,35 @@ impl Names {
         let Some(id) = account.as_str() else {
             let several = self.accounts.iter().any(|a| a.provider == provider);
             return if account.is_null() && several {
-                json!({"name": self.defaults.get(provider), "default": true})
+                let name = self
+                    .defaults
+                    .get(provider)
+                    .and_then(Value::as_str)
+                    .map(str::trim);
+                json!({"name": name, "default": true})
             } else {
                 Value::Null
             };
         };
-        match self.accounts.iter().find(|a| a.id == id) {
+        if id.trim().is_empty() {
+            return Value::Null;
+        }
+        match self
+            .accounts
+            .iter()
+            .find(|a| a.provider == provider && a.id == id)
+        {
             Some(account) => {
                 json!({"name": account.label, "clean": account.kind == Kind::Clean})
             }
-            None => json!({"name": label.as_str().unwrap_or(id)}),
+            None => {
+                let name = label
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(id);
+                json!({"name": name})
+            }
         }
     }
 }

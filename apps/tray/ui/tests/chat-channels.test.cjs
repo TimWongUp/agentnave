@@ -311,6 +311,38 @@ test("the hive and the list of the finished open the same views", () => {
     row.click();
     assert.deepEqual(o.shown(), views.get(row.dataset.key), `finished ${row.dataset.key}`);
   }
+  ctx.desks.get("x").account = { name: "Renamed" };
+  const refreshed = context.optimizedNode({ count: desks.length, desks }, ctx);
+  assert.notEqual(refreshed, node, "an account rename invalidates the expanded list");
+});
+
+test("links follow their desk and a vanished message does not move the reader", () => {
+  const { ctx, run, state } = day();
+  const src = readFileSync(__dirname + "/../chat.js", "utf8");
+  const messages = readFileSync(__dirname + "/../chat-messages.js", "utf8");
+  const followed = [];
+  const { jumpToMessage, jumpToTask } = run(`(Orbit => {
+    ${messages.slice(messages.indexOf("function showMessageScope("), messages.indexOf("function showForwards("))}
+    ${src.slice(src.indexOf("function jumpToTask("), src.indexOf("function playingMessage("))}
+    return { jumpToMessage, jumpToTask };
+  })`)({ follow: scope => followed.push(scope.key) });
+  ctx.c.messages.find(m => m.id === "solo-reply").message_id = "forward";
+  jumpToMessage("forward");
+  assert.equal(state.drawer.key, "solo");
+  jumpToMessage("gone");
+  assert.equal(state.drawer.key, "solo");
+  jumpToTask("task:x");
+  assert.deepEqual(followed, ["solo", "x"]);
+});
+
+test("a channel disappears only once both the desk and its messages are gone", () => {
+  const { ctx, context, state, load } = day();
+  ctx.desks.delete("x");
+  context.renderConv(ctx.c, ctx);
+  assert.equal(state.drawer.key, "x");
+  load([]);
+  context.renderConv(ctx.c, ctx);
+  assert.equal(state.drawer.kind, "all");
 });
 
 test("in a lead's list every answer says which way it goes, and none of the lists can be written in", () => {

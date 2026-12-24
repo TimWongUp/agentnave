@@ -2954,6 +2954,7 @@ test("an account is told by the name it has now, and only where there is one to 
     assert.equal(accountOf({ account: { name: "Gmail", clean: true } }), clean);
     assert.equal(accountOf({ account: { name: "Gmail", clean: false } }), "Gmail");
     assert.equal(accountOf({ account: { name: null, default: true } }), fallback);
+    assert.equal(accountOf({ account: { name: "" } }), "");
     for (const who of [null, {}, { account: null }]) assert.equal(accountOf(who), "");
   }
 });

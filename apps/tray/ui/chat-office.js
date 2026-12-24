@@ -1009,7 +1009,7 @@ function optimizedNode(opt, ctx) {
   const listed = opt.desks || [];
   // Closed it shows a number only; the canvas has no times in its list.
   const key = JSON.stringify([document.documentElement.lang, state.optimizedOpen, opt.count, ART.version(),
-    state.optimizedOpen && listed.map(d => [d.key, handleOf(d), d.status, Orbit?.on() ? 0 : d.last_active, d.swarm, d.bot, d.access, d.role, d.provider, d.art_model || d.model])]);
+    state.optimizedOpen && listed.map(d => [d.key, handleOf(d), d.account, d.status, Orbit?.on() ? 0 : d.last_active, d.swarm, d.bot, d.access, d.role, d.provider, d.art_model || d.model])]);
   let node = state.optimizedEl;
   if (node && node.dataset.key === key) {
     const sel = activeSelection();

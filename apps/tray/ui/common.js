@@ -1186,7 +1186,7 @@
   // The account a call ran on, under the name it has now. Nothing where its CLI has only one, or no record says.
   const accountOf = (who) => {
     const { name, clean } = who?.account || {};
-    if (!who?.account) return "";
+    if (!name && who?.account?.default !== true) return "";
     return clean ? L(`${name} · 干净`, `${name} · clean`) : name || L("默认账号", "Default account");
   };
   // A workspace is named by its CLI/app display title or first dispatch's title; where it runs is the boss's CLI and project.
