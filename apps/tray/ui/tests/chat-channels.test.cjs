@@ -7,18 +7,11 @@ function office() {
   const page = createPage({});
   const { context, add, document } = page;
   const proto = Object.getPrototypeOf(document.body);
-  Object.defineProperties(proto, {
-    firstChild: { get() { return this.children[0]; } },
-    lastChild: { get() { return this.children.at(-1); } },
-  });
-  Object.assign(proto, {
-    after() {}, before() {},
-    toggleAttribute(name, on) { if (on) this.setAttribute(name, ""); else this.removeAttribute(name); },
-  });
+  Object.assign(proto, { after() {}, before() {} });
   const buttons = add("div", { id: "floor-layout" });
   const orbit = add("button", { "data-layout": "orbit" }, buttons);
   const linear = add("button", { "data-layout": "linear" }, buttons);
-  const el = Object.fromEntries(["floor", "wires", "fx", "hive", "channels", "drawer", "memberTerminal", "drAll", "tl"].map(key => [key, add("div")]));
+  const el = Object.fromEntries(["floor", "wires", "fx", "hive", "drawer", "drIco", "drTitle", "drSub", "drAll", "jump", "tl"].map(key => [key, add("div")]));
   let saved = "linear";
   const state = { deskRecs: new Map(), roomRecs: new Map(), drawer: { kind: "channel", lead: "a", key: "x" }, nodes: new Map(), expanded: new Set() };
   const opened = [];
@@ -28,6 +21,7 @@ function office() {
     stored: () => saved, addEventListener() {}, measureAll() {},
     ART: { ...context.AN.art, character: () => "boss", head: () => add("span"), version: () => 1 },
     ResizeObserver: class { observe() {} },
+    Laptop: { create: () => Object.assign(add("i"), { laptop: { dress() {} } }) },
   });
   for (const name of ["chat-swarm", "chat-office", "chat-messages", "chat-topics", "chat-terminal"]) page.load(name + ".js");
   const swarm = page.run("ChatSwarm");
@@ -58,17 +52,17 @@ function drawn({ ctx, swarm }, ...folded) {
   ctx.floor = [...ctx.desks.values()].filter((d) => !folded.includes(d.key));
   return ctx;
 }
-test("linear conversation header refreshes when the supervisor model or first seat arrives", () => {
+test("linear conversation header refreshes when a member's model or the first seat arrives", () => {
   const { ctx, context, state, run } = office();
   const src = readFileSync(__dirname + "/../chat.js", "utf8");
   run(src.slice(src.indexOf("function scopeHead("), src.indexOf("function threaded(")));
   context.roundText = () => "1";
   ctx.logo = d => d.model;
   const head = () => context.scopeHead(ctx.c, ctx, []);
-  state.drawer = { kind: "channel", lead: null };
-  ctx.c.boss_art_model = "opus";
+  state.drawer = { kind: "channel", lead: "a", key: "a" };
+  ctx.desks.get("a").model = "opus";
   const before = head().key;
-  ctx.c.boss_art_model = "gpt";
+  ctx.desks.get("a").model = "gpt";
   assert.notEqual(head().key, before);
   assert.equal(head().ico(), "gpt");
   state.drawer = { kind: "room", id: "m1" };
@@ -139,7 +133,14 @@ function conversation() {
   Object.assign(state, { ctx, chat: ctx.c, seenIds: new Set() });
   Object.assign(ctx, { aliases: new Map([["old-x", "x"]]), fullRooms: new Set(["m1"]), drawn: new Set(["a", "b", "x", "y", "solo"]) });
   context.renderAll = () => context.renderConv(ctx.c, ctx);
-  return { ...o, shown: () => Array.from(shown, m => m.id), title: () => context.channelTitle(ctx, state.drawer), sub: () => context.channelHead(ctx, state.drawer, shown).sub };
+  // All messages is a list of cards of its own, and the reader scrolls it: cards are 100 high.
+  Object.assign(el.tl, { scrollTop: 0 });
+  Object.getPrototypeOf(el.tl).getBoundingClientRect = function () {
+    const i = el.inner.children.indexOf(this), top = i < 0 ? 0 : i * 100 - el.tl.scrollTop;
+    return { top, bottom: top + (i < 0 ? 600 : 100), height: 100 };
+  };
+  const cards = () => el.inner.querySelectorAll(".tp-card");
+  return { ...o, cards, titles: () => cards().map(n => n.querySelector("b").textContent), shown: () => Array.from(shown, m => m.id), title: () => context.channelTitle(ctx, state.drawer), sub: () => context.channelHead(ctx, state.drawer, shown).sub };
 }
 // A day in the office: a has two members, b was only just given its task, solo and bot answer to the supervisor.
 function day() {
@@ -158,18 +159,16 @@ function day() {
   return o;
 }
 const VIEWS = [
-  // the supervisor: everyone on the second layer
-  ["@boss", ["task:a", "task:solo", "task:b", "a-steer", "b-steer", "task:bot", "solo-reply", "a-reply", "b-typing"], "主管大群", /组长与直属员工/],
   // a lead: the supervisor above and every member below, on one time line
-  ["a", ["task:a", "task:x", "task:z", "x-steer", "x-reply", "a-steer", "z-reply", "a-reply"], "a · 小组群", /与主管、2 位组员的对话/],
+  ["a", ["task:a", "task:x", "task:z", "x-steer", "x-reply", "a-steer", "z-reply", "a-reply"], "a · 小组群", /与主管、2 位组员$/],
   // a lead who has nobody yet: what came down from the supervisor, and the lead's own words as they come
-  ["b", ["task:b", "b-steer", "b-typing"], "b · 小组群", /与主管的对话 · 还没派组员/],
+  ["b", ["task:b", "b-steer", "b-typing"], "b · 小组群", /与主管 · 还没派组员$/],
   // someone who answers to the supervisor directly: those two
-  ["solo", ["task:solo", "solo-reply"], "solo", /与主管的对话$/],
-  ["bot", ["task:bot"], "bot", /与主管的对话$/],
+  ["solo", ["task:solo", "solo-reply"], "solo", /与主管$/],
+  ["bot", ["task:bot"], "bot", /与主管$/],
   // the third layer: that member and their lead
-  ["x", ["task:x", "x-steer", "x-reply"], "x", /与组长「a」的对话/],
-  ["z", ["task:z", "z-reply"], "z", /与组长「a」的对话/],
+  ["x", ["task:x", "x-steer", "x-reply"], "x", /与组长「a」$/],
+  ["z", ["task:z", "z-reply"], "z", /与组长「a」$/],
 ];
 
 test("whoever is clicked, the list is them with the layer above and the layer below, in orbit and in linear", () => {
@@ -179,8 +178,7 @@ test("whoever is clicked, the list is them with the layer above and the layer be
   for (const layout of [orbit, linear]) {
     layout.onclick();
     for (const [key, list, title, about] of VIEWS) {
-      if (key === "@boss") context.openScope({ kind: "channel", lead: null });
-      else context.createDesk(ctx.desks.get(key)).el.click();
+      context.createDesk(ctx.desks.get(key)).el.click();
       assert.deepEqual(o.shown(), list, `${layout.getAttribute("data-layout")}: ${key}`);
       assert.deepEqual([o.title(), about.test(o.sub())], [title, true], o.sub());
       const times = list.map(id => ctx.c.messages.find(m => m.id === id).time);
@@ -190,23 +188,118 @@ test("whoever is clicked, the list is them with the layer above and the layer be
     context.createDesk(ctx.desks.get("seat")).el.click();
     assert.deepEqual([{ ...state.drawer }, o.shown()], [{ kind: "room", id: "m1", key: "seat" }, ["seat-1"]]);
   }
-  assert.equal(new Set(VIEWS.slice(1).map(([key]) => o.run("scopeKeyOf")("ws", o.swarm.deskScope(key, ctx)))).size, 6, "each is a list of its own");
+  assert.equal(new Set(VIEWS.map(([key]) => o.run("scopeKeyOf")("ws", o.swarm.deskScope(key, ctx)))).size, 6, "each is a list of its own");
   // The desk's old name still finds it.
   context.openScope({ kind: "channel", lead: "a", key: "old-x" });
   assert.deepEqual(o.shown(), ["task:x", "x-steer", "x-reply"]);
+});
+
+// Everything there is in day(), the latest word on top: b is still at it, the two meetings have not begun.
+const ALL = ["Check b", "Check a", "Check solo", "Check bot", "Check z", "Check x", "m1", "m2"];
+
+test("the supervisor is all messages: the latest on top, opened at its top, and never taken to the bottom", () => {
+  const o = day(), { context, ctx, state, el } = o;
+  for (const layout of [o.orbit, o.linear]) {
+    el.office = {};
+    context.layoutRooms = context.drawWires = () => {};
+    layout.onclick();
+    context.openScope({ kind: "channel", lead: "a", key: "x" });
+    el.tl.scrollTop = 900;
+    const boss = el.boss = o.add("section");
+    context.createBoss();
+    boss.onclick();
+    assert.deepEqual({ ...state.drawer }, { kind: "all" });
+    assert.deepEqual([o.titles(), el.tl.scrollTop], [ALL, 0]);
+    assert.deepEqual([el.drTitle.textContent, el.drAll.hidden, el.jump.hidden], ["全部消息", true, true]);
+  }
+  // Someone's answer comes in: its card goes to the top of those that are done, and the list stays where it opened.
+  const say = (id, desk, extra) => ctx.c.messages.push({ id, desk, kind: "reply", time: new Date(Date.UTC(2026, 11, 24, 9, ctx.c.messages.length)).toISOString(), text: id, reply_to: "task:" + desk, speaker: { role: "member" }, ...extra });
+  say("z-more", "z");
+  const kept = new Map(o.cards().map((n, i) => [ALL[i], n]));
+  context.renderAll();
+  assert.deepEqual([o.titles().slice(0, 3), el.tl.scrollTop], [["Check b", "Check z", "Check a"], 0]);
+  for (const title of ["Check a", "Check x", "m2"]) assert.equal(o.cards()[o.titles().indexOf(title)], kept.get(title), "a card with nothing new is the same one");
+  // A reader further down keeps the card they look at under their eyes.
+  el.tl.scrollTop = 330;
+  const reading = o.cards()[3], before = reading.getBoundingClientRect().top;
+  say("bot-reply", "bot");
+  say("x-more", "x");
+  context.renderAll();
+  assert.deepEqual(o.titles().slice(0, 4), ["Check b", "Check x", "Check bot", "Check z"]);
+  assert.equal(reading.querySelector("b").textContent, "Check solo");
+  assert.equal(reading.getBoundingClientRect().top, before);
+  const at = el.tl.scrollTop;
+  context.renderAll();
+  assert.equal(el.tl.scrollTop, at, "a poll with nothing new does not touch it");
+  // Only the foot of the card above shows, and what is new comes right between the two.
+  el.tl.scrollTop = 60;
+  const next = o.cards()[1], stood = next.getBoundingClientRect().top;
+  say("solo-more", "solo");
+  context.renderAll();
+  assert.deepEqual(o.titles().slice(0, 3), ["Check b", "Check solo", "Check x"]);
+  assert.deepEqual([next.querySelector("b").textContent, next.getBoundingClientRect().top], ["Check x", stood]);
+  // The card leads into the conversation, and back is the top again.
+  o.cards()[o.titles().indexOf("Check x")].onclick();
+  assert.deepEqual({ ...state.drawer }, { kind: "channel", lead: "a", key: "x" });
+  context.openScope({ kind: "all" });
+  assert.equal(el.tl.scrollTop, 0);
+});
+
+test("the column has one header row and nothing under it, the supervisor's block no buttons", () => {
+  const read = name => readFileSync(`${__dirname}/../${name}`, "utf8");
+  const html = read("chat.html"), conv = html.slice(html.indexOf('<header class="conv-head"'), html.indexOf("</aside>", html.indexOf('<header class="conv-head"')));
+  assert.deepEqual([...conv.matchAll(/ id="([^"]+)"/g)].map(m => m[1]), ["dr-ico", "dr-title", "dr-sub", "dr-listen", "dr-all", "dr-close", "timeline", "tl-inner", "jump"]);
+  assert.match(conv, /<\/header>\s*<div id="timeline"/, "the messages begin right under it");
+  const sources = ["chat.html", "chat.css", "chat.js", "chat-office.js", "chat-swarm.js", "chat-topics.js", "chat-terminal.js", "voice.js", "voice-menu.css"].map(read).join("\n");
+  for (const gone of ["主管大群", "Supervisor chat", "收听 agent", "收听此列消息", "并排", "data-output", "member-terminal", "voice-roster", "channel-list", "boss-actions"]) assert.ok(!sources.includes(gone), gone);
+  const o = day(), { context, el } = o;
+  el.boss = o.add("section");
+  context.createBoss();
+  assert.equal(el.boss.querySelectorAll("button").length, 0);
+});
+
+test("the account a call ran on is told on its card, in its bubble, in the header, on hover and in a linear row, never on the canvas", () => {
+  const o = day(), { context, ctx, state, el, orbit, linear } = o;
+  const gmail = { name: "Gmail", clean: true };
+  const identity = { model: "opus", model_short: "Opus 4.6", model_source: "native", cli: "Claude Code", handle: "@opus", handle_short: "@opus" };
+  ctx.desks.set("x", { ...ctx.desks.get("x"), account: gmail, identity, effort: "xhigh" });
+  for (const m of ctx.c.messages) if (m.id === "x-reply") m.speaker = { role: "member", identity, effort: "xhigh", account: gmail };
+  context.openScope({ kind: "all" });
+  assert.equal(o.cards()[o.titles().indexOf("Check x")].querySelector(".tp-card-who").textContent, "Opus 4.6 · xhigh · Gmail · 干净");
+  assert.doesNotMatch(o.cards()[o.titles().indexOf("Check solo")].querySelector(".tp-card-who").textContent, /账号|·/, "nothing to tell, nothing told");
+  state.drawer = { kind: "channel", lead: "a", key: "x" };
+  assert.equal(o.sub(), "Opus 4.6 · xhigh · Gmail · 干净 · 与组长「a」");
+  const m = ctx.c.messages.find(one => one.id === "x-reply"), rec = context.createMessage(m);
+  context.updateMessage(rec, m, ctx, m.id);
+  assert.equal(rec.who.textContent, "Gmail · 干净");
+  assert.equal(rec.who.getAttribute("title"), "Claude Code · Gmail · 干净");
+  el.office = {};
+  context.layoutRooms = context.drawWires = () => {};
+  const row = context.createDesk(ctx.desks.get("x"));
+  const d = { ...ctx.desks.get("x"), activities: [] };
+  linear.onclick();
+  context.updateDesk(row, d, { ...ctx, layout: "linear" });
+  assert.deepEqual([row.account.textContent, row.account.hidden], ["Gmail · 干净", false]);
+  orbit.onclick();
+  context.updateDesk(row, d, ctx);
+  assert.deepEqual([row.account.textContent, row.account.hidden], ["", true]);
+  assert.doesNotMatch(row.el.textContent, /Gmail/);
+  assert.match(row.el.getAttribute("aria-label"), /Gmail · 干净/);
 });
 
 test("the hive and the list of the finished open the same views", () => {
   const o = day(), { context, ctx, el } = o, views = new Map(VIEWS.map(([key, list]) => [key, list]));
   o.swarm.drawHive(drawn(o, "bot"));
   const units = el.hive.querySelectorAll(".u").filter(n => views.has(n.getAttribute("data-unit")));
-  assert.deepEqual(units.map(n => n.getAttribute("data-unit")).sort(), ["@boss", "a", "b", "solo"], "bot has finished and is in the corner, not here");
+  assert.deepEqual(units.map(n => n.getAttribute("data-unit")).sort(), ["a", "b", "solo"], "bot has finished and is in the corner, not here");
   for (const unit of units) {
     unit.onclick();
     assert.deepEqual(o.shown(), views.get(unit.getAttribute("data-unit")), unit.getAttribute("data-unit"));
   }
   el.hive.querySelectorAll(".u").find(n => n.getAttribute("data-unit") === "room:m1").onclick();
   assert.deepEqual(o.shown(), ["seat-1"]);
+  el.hive.querySelectorAll(".u").find(n => n.getAttribute("data-unit") === "@boss").onclick();
+  assert.deepEqual([{ ...o.state.drawer }, o.cards().length], [{ kind: "all" }, 8], "the supervisor is all messages");
   // Everyone finished: the corner's list has them all, by team.
   o.state.optimizedOpen = true;
   context.sources = () => [];
@@ -231,13 +324,13 @@ test("in a lead's list every answer says which way it goes, and none of the list
   state.drawer = { kind: "channel", lead: "a", key: "a" };
   assert.deepEqual(["a-reply", "x-reply", "z-reply"].map(way), [["↑ 主管", false], ["↑ 组长", false], ["↑ 组长", false]]);
   assert.deepEqual(["task:a", "a-steer", "task:x"].map(way), [["", true], ["", true], ["", true]], "what goes down is on the other side and names its addressee");
-  for (const drawer of [{ kind: "channel", lead: null }, { kind: "channel", lead: "a", key: "x" }, { kind: "channel", lead: null, key: "solo" }, { kind: "all" }]) {
+  for (const drawer of [{ kind: "channel", lead: "a", key: "x" }, { kind: "channel", lead: null, key: "solo" }, { kind: "all" }]) {
     state.drawer = drawer;
     assert.deepEqual(way("x-reply"), ["", false], "with only two sides there is nothing to tell apart");
   }
 });
 
-test("a native session rename preserves reading, member output and ongoing group listening", async () => {
+test("a native session rename preserves reading and ongoing group listening", async () => {
   const { office: player, flush, message } = require("./helpers/voice.cjs");
   const app = await player(false);
   const { el, state, context, run, add, ctx } = office();
@@ -261,12 +354,10 @@ test("a native session rename preserves reading, member output and ongoing group
   };
   const first = message("first", "2026-11-01T00:00:01Z", { desk: "x", reply_to: "task:x" });
   const initial = poll("a", "x", [first]);
-  el.channels.querySelector('[data-output="wide"]').onclick();
-  const output = el.memberTerminal.lastChild;
   state.expanded.add("first");
   el.tl.scrollTop = 123;
   app.rooms.set("/app/chats/workspace/history", initial);
-  const column = app.nodes.filter(n => n.tag === "button.listen-here")[1];
+  const column = app.listenHere;
   column.listeners.click();
   await flush();
   assert.equal(app.published.at(-1).follow.title, "未记录身份", "listening follows the member's own list");
@@ -280,30 +371,11 @@ test("a native session rename preserves reading, member output and ongoing group
   assert.equal(state.drawer.key, "thread:x");
   assert.equal(el.tl.scrollTop, 123);
   assert.ok(state.expanded.has("first"));
-  assert.ok(el.drawer.classList.contains("member-wide"));
-  assert.equal(el.memberTerminal.lastChild, output);
-  assert.match(output.textContent, /next/);
   assert.equal(column.attributes["aria-pressed"], "true");
   app.voice.controls(false);
   app.voice.ingest(after, { whole: true });
   await flush();
   assert.deepEqual(app.sounds.map(sound => sound.text), ["first", "next"]);
-  state.drawer = { kind: "channel", lead: "thread:a", key: "thread:a" };
-  poll("thread:a", "thread:x", after.messages);
-  assert.equal(el.memberTerminal.hidden, true);
-});
-
-test("the supervisor roster uses the latest manager in its own channel after a handoff", async () => {
-  const { office: player } = require("./helpers/voice.cjs");
-  const app = await player(false);
-  const messages = ["here", "elsewhere"].map((id, i) => ({
-    id, time: "2026-11-01T00:00:0" + i + "Z", kind: "prompt", speaker: { role: "manager", provider: "claude", model: id },
-  }));
-  await app.feed(messages);
-  const channel = { lead: null, ids: new Set(["here"]), members: [] };
-  app.voice.controls(true, null, { ...app.ctx, channel }, "channel:@boss");
-  const roster = app.nodes.find(n => n.tag === "div.voice-roster");
-  assert.equal(roster.children[0].children[0].children[0].attributes.name, "here");
 });
 
 test("lead dispatches and steers are right-aligned, replies quote their source and pending questions keep literal options", () => {
@@ -381,60 +453,6 @@ test("a figure always opens the same one list, however often it is clicked, and 
   assert.equal(located.at(-1)[1], true);
   context.createDesk(ctx.desks.get("x")).el.click();
   assert.equal(located.at(-1)[1], false);
-});
-
-test("the tabs name the supervisor's chat, the teams and the meetings, and nothing else", () => {
-  const { ctx, context, el, state } = office();
-  const names = () => el.channels.querySelectorAll(".channel-list button").map((n) => n.textContent);
-  const every = ["主管大群", "a", "b", "会议 · m1", "会议 · m2"];
-  for (const drawer of [{ kind: "channel", lead: null }, { kind: "channel", lead: null, key: "solo" }, { kind: "channel", lead: "a", key: "x" }, { kind: "channel", lead: "a", key: "a" }, { kind: "room", id: "m1" }]) {
-    state.drawer = drawer;
-    context.renderChannels(ctx);
-    assert.deepEqual(names(), every);
-    assert.equal(el.channels.querySelectorAll('.channel-list [aria-pressed="true"]').length, 1);
-    assert.equal(Boolean(el.channels.querySelector(".channel-output")), Boolean(drawer.key), "one member's own output is a view beside it, not a list");
-  }
-  // An office that never had a swarm: everyone reports to the supervisor, and all of it is in their chat.
-  const old = office();
-  for (const d of old.ctx.desks.values()) delete d.swarm;
-  old.ctx.delegations.clear();
-  old.load(["a", "x", "solo"].map((key) => ({ ...prompt(key), delegation: undefined })));
-  old.state.drawer = old.swarm.deskScope("x", old.ctx);
-  assert.deepEqual({ ...old.state.drawer }, { kind: "channel", lead: null, key: "x" });
-  old.context.renderChannels(old.ctx);
-  assert.deepEqual(old.el.channels.querySelectorAll(".channel-list button").map((n) => n.textContent), ["主管大群", "会议 · m1", "会议 · m2"]);
-  assert.equal(old.swarm.channelMessages(old.ctx, { lead: null }).length, 3);
-});
-
-test("group navigation and hive select the requested scope, split view only shows the selected desk's output", () => {
-  const o = office(), { ctx, context, el, state, load, swarm, opened } = o;
-  const tail = { ...prompt("x"), kind: "typing", tools: ["Read theme.css"], text: "working" };
-  load([tail, { ...tail, id: "other", desk: "y", text: "not this desk" }]);
-  swarm.drawHive(drawn(o));
-  el.hive.querySelector('[title="b"]').onclick();
-  assert.equal(opened.pop().lead, "b");
-  context.renderChannels(ctx);
-  const tabs = el.channels.querySelector(".channel-list");
-  const controls = el.channels.querySelector(".channel-output");
-  assert.deepEqual(el.channels.children, [tabs, controls]);
-  assert.equal(tabs.querySelector("[data-output]"), null);
-  assert.equal(controls.querySelectorAll("[data-output]").length, 2);
-  el.channels.querySelector(".channel-list button").onclick();
-  assert.equal(opened.pop().lead, null);
-  el.channels.querySelector('[data-output="wide"]').onclick();
-  assert.ok(el.drawer.classList.contains("member-wide"));
-  assert.match(el.memberTerminal.textContent, /Read theme.css/);
-  assert.doesNotMatch(el.memberTerminal.textContent, /not this desk/);
-  tail.text = "updated";
-  context.renderChannels(ctx);
-  assert.match(el.memberTerminal.textContent, /updated/);
-  el.channels.querySelector('[data-output="only"]').onclick();
-  assert.ok(el.drawer.classList.contains("member-only"));
-  state.drawer = { kind: "room", id: "m1" };
-  context.renderChannels(ctx);
-  assert.equal(el.memberTerminal.hidden, true);
-  assert.equal(el.channels.querySelector(".channel-output"), null);
-  assert.ok(!el.drawer.classList.contains("member-only"));
 });
 
 test("layout restores and persists the choice, with one default grid column, fixed hive and read-only chat", () => {

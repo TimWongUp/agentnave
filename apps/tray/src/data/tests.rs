@@ -1783,6 +1783,97 @@ fn a_private_desk_goes_by_its_latest_call_while_each_message_keeps_its_own_name(
 }
 
 #[test]
+fn every_call_names_the_account_it_ran_on_as_that_account_is_called_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let calls = [
+        (
+            "a",
+            "claude",
+            json!({"account": "a4", "account_label": "旧名 · 干净"}),
+        ),
+        (
+            "b",
+            "claude",
+            json!({"account": null, "account_label": null}),
+        ),
+        (
+            "c",
+            "claude",
+            json!({"account": "gone", "account_label": "Hotmail"}),
+        ),
+        ("d", "claude", json!({"account": "lost"})),
+        ("e", "pi", json!({"account": null, "account_label": null})),
+        ("f", "claude", json!({})), // saved before tasks kept their account
+    ];
+    for (id, provider, account) in &calls {
+        let mut task = task_snapshot(id, "succeeded", "2099-01-01T01:00:00Z");
+        let saved = task["director"]["tasks"][0].as_object_mut().unwrap();
+        saved.insert("provider".into(), json!(provider));
+        saved.extend(account.as_object().unwrap().clone());
+        save(root, &task);
+    }
+    let registered = |label: &str, defaults: Value| {
+        let mut file = json!({"version": 1, "accounts": [
+            {"id": "work", "provider": "claude", "label": "工作", "dir": "/tmp/work", "managed": true},
+            {"id": "a4", "provider": "claude", "label": label, "dir": "/tmp/a4", "managed": true, "kind": "clean", "shares": "work"},
+        ]});
+        if defaults.is_object() {
+            file["default_labels"] = defaults;
+        }
+        crate::accounts::validate(&file).unwrap();
+        write(&root.join("accounts.json"), &file);
+    };
+    let reader = Reader::new(root.to_path_buf());
+    let named = || {
+        let chat = state(&reader, &format!("/app/chats/{MANAGER}"));
+        calls
+            .iter()
+            .map(|(id, ..)| {
+                let said = |kind: &str| {
+                    let messages = chat["messages"].as_array().unwrap();
+                    let mut found = messages.iter().filter(|m| m["conversation"] == *id);
+                    found.find(|m| m["kind"] == kind).unwrap().clone()
+                };
+                let account = said("reply")["speaker"]["account"].clone();
+                // The bubble, the addressee, and the desk on the floor all say the same.
+                assert_eq!(said("prompt")["to"][0]["account"], account);
+                assert_eq!(said("prompt")["recipients"][0]["account"], account);
+                let desks = chat["desks"].as_array().unwrap();
+                let desk = desks
+                    .iter()
+                    .find(|d| d["key"] == format!("task:{id}:t-{id}"));
+                assert_eq!(desk.unwrap()["account"], account);
+                account
+            })
+            .collect::<Vec<_>>()
+    };
+    // With one account there is nothing to tell apart; what was saved still names its own.
+    assert_eq!(
+        named(),
+        [
+            json!({"name": "旧名 · 干净"}),
+            Value::Null,
+            json!({"name": "Hotmail"}),
+            json!({"name": "lost"}),
+            Value::Null,
+            Value::Null
+        ]
+    );
+    registered("Gmail", Value::Null);
+    let several = named();
+    assert_eq!(several[0], json!({"name": "Gmail", "clean": true}));
+    assert_eq!(several[1], json!({"name": null, "default": true}));
+    assert_eq!(several[2], json!({"name": "Hotmail"}));
+    assert_eq!(several[4..], [Value::Null, Value::Null]);
+    // Renamed in the settings: the next poll says so, though no task has changed.
+    registered("Gmail 2", json!({"claude": "个人"}));
+    let renamed = named();
+    assert_eq!(renamed[0], json!({"name": "Gmail 2", "clean": true}));
+    assert_eq!(renamed[1], json!({"name": "个人", "default": true}));
+}
+
+#[test]
 fn a_seat_shows_its_current_name_and_each_entry_the_name_it_recorded() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

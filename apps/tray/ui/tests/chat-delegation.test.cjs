@@ -11,8 +11,7 @@ function drawer(chat) {
   const start = chatSource.indexOf("function delegationContext");
   const end = chatSource.indexOf("\n}\n", start) + 3;
   page.run(`
-    Object.getPrototypeOf(document.body).toggleAttribute = function (key, on) { if (on) this.setAttribute(key, ""); else this.removeAttribute(key); };
-    const { h, L, pick, setText, setAttr, setClass, clock, fullTime, relTime, dayLabel, plain } = AN;
+    const { h, L, pick, setText, setAttr, setClass, setHidden, accountOf, clock, fullTime, relTime, dayLabel, plain } = AN;
     const ART = { head: () => document.createElement("span"), character: () => "c", version: () => 1 };
     const deskChar = () => "c";
     const state = { expanded: new Set(), messageBodies: new Map(), peers: new Set() };

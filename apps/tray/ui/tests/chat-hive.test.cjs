@@ -170,7 +170,7 @@ test("a click opens what it stands for: orbit's camera follows, linear scrolls t
   assert.deepEqual(press("lead"), [["open", { kind: "channel", lead: "lead", key: "lead" }]]);
   assert.deepEqual(press("solo"), [["open", { kind: "channel", lead: null, key: "solo" }]]);
   assert.deepEqual(press("room:r"), [["open", { kind: "room", id: "r" }]]);
-  assert.deepEqual(press("@boss"), [["open", { kind: "channel", lead: null }], ["wide"]]);
+  assert.deepEqual(press("@boss"), [["open", { kind: "all" }], ["wide"]]);
   press("solo");
   o.draw(desks, { rooms });
   assert.deepEqual(o.el.hive.querySelectorAll(".cur").map((n) => n.getAttribute("data-unit")), ["solo"], "what is open is marked");

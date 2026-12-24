@@ -398,7 +398,7 @@
 :root[data-motion="reduce"] .bot-member[data-stage="working"] .bot-stage,
 :root[data-motion="reduce"] .say .dots i,
 :root[data-motion="reduce"] .zz,
-:root[data-motion="reduce"] .typing i,
+:root[data-motion="reduce"] .run-dot,
 :root[data-motion="reduce"] .fig,
 :root[data-motion="reduce"] .fig *,
 :root[data-motion="reduce"] .fig *::before,
@@ -419,7 +419,7 @@
 :root[data-motion="reduce"] .u-refresh[data-busy="true"] svg,
 :root[data-motion="reduce"] .spin,
 :root[data-motion="reduce"] .ob-spin { animation-duration: 2.4s !important; }
-:root[data-motion="reduce"] .tail:not([hidden])::after { animation: none !important; visibility: visible; }
+:root[data-motion="reduce"] .run-text ::after { animation: none !important; visibility: visible; }
 
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion="reduce"]):not([data-motion="full"]) {
@@ -447,7 +447,7 @@
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .bot-member[data-stage="working"] .bot-stage,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .say .dots i,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .zz,
-  :root:not([data-motion="reduce"]):not([data-motion="full"]) .typing i,
+  :root:not([data-motion="reduce"]):not([data-motion="full"]) .run-dot,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .fig,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .fig *,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .fig *::before,
@@ -468,5 +468,5 @@
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .u-refresh[data-busy="true"] svg,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .spin,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .ob-spin { animation-duration: 2.4s !important; }
-  :root:not([data-motion="reduce"]):not([data-motion="full"]) .tail:not([hidden])::after { animation: none !important; visibility: visible; }
+  :root:not([data-motion="reduce"]):not([data-motion="full"]) .run-text ::after { animation: none !important; visibility: visible; }
 }

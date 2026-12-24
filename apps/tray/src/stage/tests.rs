@@ -276,6 +276,8 @@ fn panel_desks_include_idle_seats_and_order_by_latest_boss_prompt() {
             sidebar: &Default::default(),
             titles: &Default::default(),
             renamed: &Default::default(),
+            root: "".as_ref(),
+            accounts: &Default::default(),
         };
         let res = super::respond(
             path,
@@ -331,6 +333,8 @@ fn panel_desks_include_idle_seats_and_order_by_latest_boss_prompt() {
         sidebar: &Default::default(),
         titles: &titles,
         renamed: &renamed,
+        root: "".as_ref(),
+        accounts: &Default::default(),
     };
     for path in [
         "/app/chats/s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -421,6 +425,8 @@ fn untitled_dispatches_fall_back_to_first_prompt_line_before_project_name() {
         sidebar: &Default::default(),
         titles: &Default::default(),
         renamed: &Default::default(),
+        root: "".as_ref(),
+        accounts: &Default::default(),
     };
     let long_prompt = format!("\n  {}  \n第二行不该出现", "a".repeat(70));
     let res = super::respond(
@@ -479,6 +485,8 @@ fn a_title_cut_from_the_prompt_does_not_name_the_chat() {
         sidebar: &Default::default(),
         titles: &Default::default(),
         renamed: &Default::default(),
+        root: "".as_ref(),
+        accounts: &Default::default(),
     };
     let shown = |snapshots: Vec<crate::data::snapshot::Snapshot>| {
         let res = super::respond(
@@ -577,6 +585,8 @@ fn chat_list_includes_earliest_created_and_falls_back_to_updated() {
         sidebar: &sidebar,
         titles: &Default::default(),
         renamed: &Default::default(),
+        root: "".as_ref(),
+        accounts: &Default::default(),
     };
     let res = super::respond(
         "/app/chats",
@@ -658,6 +668,8 @@ fn historical_terminal_mode_tasks_project_as_ordinary_desks() {
         sidebar: &Default::default(),
         titles: &Default::default(),
         renamed: &Default::default(),
+        root: "".as_ref(),
+        accounts: &Default::default(),
     };
 
     let list_res = super::respond(
@@ -724,6 +736,8 @@ fn a_specialist_desk_names_the_specialist_and_an_interrupted_call_reads_as_unkno
         sidebar: &Default::default(),
         titles: &Default::default(),
         renamed: &Default::default(),
+        root: "".as_ref(),
+        accounts: &Default::default(),
     };
     let res = super::respond(
         "/app/chats/s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -818,6 +832,8 @@ fn dispatch_trees_merge_turns_and_name_the_dispatching_bot() {
         sidebar: &Default::default(),
         titles: &Default::default(),
         renamed: &Default::default(),
+        root: "".as_ref(),
+        accounts: &Default::default(),
     };
     let res = super::respond(
         "/app/chats/s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -917,6 +933,8 @@ fn delegation_body(snapshots: Vec<crate::data::snapshot::Snapshot>) -> serde_jso
         sidebar: &Default::default(),
         titles: &Default::default(),
         renamed: &Default::default(),
+        root: "".as_ref(),
+        accounts: &Default::default(),
     };
     let res = super::respond(
         "/app/chats/s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

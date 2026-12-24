@@ -269,7 +269,7 @@ test("seat listening uses its own messages while manual chaining can still inclu
   const list = [own, peer];
   app.private({ key: "seat:one", provider: "codex" }, list, chat => chat.messages);
   app.voice.controls(true, null, app.ctx, "seat:one", chat => chat.messages, chat => chat.messages.filter(m => m.desk === "seat:one"));
-  await app.nodes.filter(node => node.tag === "button.listen-here")[1].listeners.click(); await flush();
+  await app.listenHere.listeners.click(); await flush();
   await app.end();
   list.push({ ...peer, id: "peer-new", text: "peer-new" }, { ...own, id: "own-new", text: "own-new" });
   await app.feed(list);

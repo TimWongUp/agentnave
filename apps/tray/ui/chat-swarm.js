@@ -186,8 +186,8 @@ const ChatSwarm = (() => {
     return { kind: "channel", lead, key };
   }
 
-  // A conversation is where two layers meet. The supervisor's is with everyone who answers to them; a lead's is
-  // both with the supervisor and with each member; anyone else's is theirs alone with whoever gave them the work.
+  // A conversation is where two layers meet. A lead's is both with the supervisor and with each member; anyone
+  // else's is theirs alone with whoever gave them the work. The supervisor has the list of everything instead.
   const idIn = (ctx, key) => (key && (ctx.aliases.get(key) || key)) || null;
   const isLead = (ctx, { lead, key }) => ctx.channels.leadKeys.has(idIn(ctx, key || lead));
   function channelMessages(ctx, scope) {
@@ -196,7 +196,6 @@ const ChatSwarm = (() => {
     return ctx.c.messages.filter((m) => {
       if (!ctx.channels.owner.has(m.id)) return false; // a meeting's
       const over = ctx.channels.owner.get(m.id); // the lead it was said under, or null for the supervisor
-      if (!who) return over === null;
       return who === lead ? over === lead || (over === null && theirs(m)) : over === lead && theirs(m);
     });
   }
@@ -376,7 +375,7 @@ const ChatSwarm = (() => {
     const status = d => pending.has(d.key) ? "ask" : tone(d);
     const kind = d => status(d) === "off" ? "bad" : status(d); // what it counts as below
     const at = state.drawer || {}, order = clock(ctx);
-    const looked = at.kind === "room" ? `room:${at.id}` : at.lead || ctx.desks.get(at.key)?.swarm?.lead || at.key || (at.kind === "channel" ? "@boss" : null);
+    const looked = at.kind === "room" ? `room:${at.id}` : at.lead || ctx.desks.get(at.key)?.swarm?.lead || at.key || (at.kind === "all" ? "@boss" : null);
     const boss = state.bossRec?.st?.textContent || "";
     const parts = hiveParts();
     const lang = document.documentElement.lang;
@@ -449,7 +448,7 @@ const ChatSwarm = (() => {
       for (const name of ["rise b", "rise"]) kids.push(sv("polyline", { class: name, points }));
     }
     const chief = L("主管", "Supervisor");
-    kids.push(hit({ id: "@boss", title: L("主管大群", "Supervisor chat"), say: [chief, boss].filter(Boolean).join(" · "), scope: { kind: "channel", lead: null } }, " one", cell(null, 0, 0, " boss")));
+    kids.push(hit({ id: "@boss", title: L("全部消息", "All messages"), say: [chief, boss].filter(Boolean).join(" · "), scope: { kind: "all" } }, " one", cell(null, 0, 0, " boss")));
     const X = Math.max(12.6, ...box.map(([x]) => x)), Y = Math.max(7.9, ...box.map(([, y]) => y));
     const held = document.activeElement?.closest?.(".hive-map .u")?.getAttribute("data-unit");
     parts.map.replaceChildren(sv("svg", { viewBox: `${-X.toFixed(2)} ${-Y.toFixed(2)} ${(2 * X).toFixed(2)} ${(2 * Y).toFixed(2)}`, role: "group", "aria-label": L("当前工作区的蜂巢图", "This workspace as a hive") }, ...kids));

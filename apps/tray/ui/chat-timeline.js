@@ -1,6 +1,7 @@
 "use strict";
-// The task snapshot and file cursor advance independently. Only mounted, expanded tasks poll.
-// The steps live with the member's own bubble: open inside it while the task runs, folded under it once it holds the result.
+// The task snapshot and file cursor advance independently. Only mounted tasks that run or are unfolded poll.
+// While a task runs its record feeds the member's bubble (drawTyping): the latest step and the words. The whole of it
+// is folded under that bubble, then under the result. A finished task that left no record offers nothing to unfold.
 globalThis.ChatTimeline = (() => {
   const active = new Set();
   const settled = s => s && !["running", "pending"].includes(s.status);
@@ -30,18 +31,42 @@ globalThis.ChatTimeline = (() => {
     flow.incomplete = Boolean(page.incomplete || flow.gap);
   }
 
-  function rows(flow) {
-    const snapshot = flow.snapshot;
+  const running = flow => flow.answer === "typing";
+  // What happened, without the marks that say nothing to a reader.
+  function events(flow) {
+    const { snapshot } = flow;
     const result = [...flow.items.values()].filter(e => e.kind !== "gap" && !["executing", "finished"].includes(e.data.phase));
-    const last = result.findLast(e => e.kind === "assistant");
-    if (!flow.finished && snapshot.phase && !result.some(e => e.data.phase === snapshot.phase))
+    if (!flow.finished && snapshot?.phase && !result.some(e => e.data.phase === snapshot.phase))
       result.push({ kind: "phase", item_id: "phase:current", state: "waiting", at: result.at(-1)?.at,
         data: { phase: snapshot.phase, pending_asks: snapshot.pending_asks } });
-    const final = snapshot.final, live = flow.answer === "typing";
+    return result;
+  }
+  // For the bubble of a running member: its steps in the order they began, and what it wrote between them.
+  function live(rec) {
+    const flow = rec.source;
+    if (!flow?.items || flow.rec.id !== rec.message.reply_to) return null;
+    const steps = [], said = [];
+    for (const e of events(flow)) {
+      if (e.kind === "assistant") {
+        if (e.data.text?.trim()) said.push({ id: e.item_id, text: e.data.text });
+      } else if (e.kind !== "usage") steps.push({ id: e.item_id, text: stepText(e), state: e.state, at: e.at, ms: e.data.duration_ms });
+    }
+    return { steps, said };
+  }
+  function stepText(e) {
+    if (e.kind === "thinking") return e.state === "running" ? L("思考中", "Thinking") : L("思考", "Thought");
+    return e.kind === "tool" ? [toolName(e.data), e.state !== "running" && e.state !== "succeeded" && status(e.state)].filter(Boolean).join(" · ") : label(e);
+  }
+
+  function rows(flow) {
+    const snapshot = flow.snapshot, live = running(flow);
+    // Words that stream in the bubble above are not repeated here.
+    const result = events(flow).filter(e => !live || e.kind !== "assistant");
+    const last = result.findLast(e => e.kind === "assistant");
+    const final = snapshot.final;
     const said = last?.data.text?.trim(), told = final?.output?.trim();
-    // The result is told once: where it streamed while that bubble stands, then by the answer that replaces it.
-    const same = said && told && (final.truncated ? flow.answer === "reply" && said.startsWith(told.slice(0, 200)) : said === told);
-    if (same && !live) result.splice(result.indexOf(last), 1);
+    // The answer above tells the result already.
+    if (said && told && (final.truncated ? flow.answer === "reply" && said.startsWith(told.slice(0, 200)) : said === told)) result.splice(result.indexOf(last), 1);
     // What the supervisor says or is asked has messages of its own beside a running member's bubble.
     for (const s of (!live && snapshot.steers) || []) {
       result.push({ kind: "steer", item_id: `steer:${s.steer_id}`, at: s.sent_at, data: s });
@@ -69,10 +94,10 @@ globalThis.ChatTimeline = (() => {
       failed: L("失败", "Failed"), cancelled: L("已取消", "Cancelled"), interrupted: L("已中断", "Interrupted"),
       blocked: L("受阻", "Blocked"), pending: L("排队中", "Queued"), unknown: L("结果未知", "Unknown") })[value] || "";
   }
+  const toolName = d => d.name || ({ command: L("命令", "Command"), mcp: "MCP", search: L("搜索", "Search"), file: L("文件", "File") })[d.category] || L("工具", "Tool");
   function toolText(e) {
     const d = e.data;
-    const name = d.name || ({ command: L("命令", "Command"), mcp: "MCP", search: L("搜索", "Search"), file: L("文件", "File") })[d.category] || L("工具", "Tool");
-    return [name, status(e.state), d.exit_code != null && L(`退出码 ${d.exit_code}`, `Exit ${d.exit_code}`),
+    return [toolName(d), status(e.state), d.exit_code != null && L(`退出码 ${d.exit_code}`, `Exit ${d.exit_code}`),
       d.duration_ms != null && `${d.duration_ms} ms`].filter(Boolean).join(" · ");
   }
   function label(e) {
@@ -118,14 +143,8 @@ globalThis.ChatTimeline = (() => {
     } else setText(entry, label(e));
   }
 
-  // Nothing is shown twice: in a running member's bubble the steps take the place of its short tail, and steps
-  // that hang under their dispatch stand in for the messages they repeat.
+  // Nothing is shown twice: steps that hang under their dispatch stand in for the messages they repeat.
   function cover(flow, on) {
-    if (flow.answer === "typing") {
-      const kinds = on && flow.snapshot ? [...flow.items.values()].map(e => e.kind) : [];
-      flow.host.el.toggleAttribute("data-steps", kinds.length > 1);
-      flow.host.el.toggleAttribute("data-streamed", kinds.includes("assistant"));
-    }
     if (flow.answer) on = false;
     for (const rec of state.nodes.values()) {
       const m = rec.message;
@@ -137,16 +156,9 @@ globalThis.ChatTimeline = (() => {
       rec.el.toggleAttribute("data-timeline-covered", !!hide);
     }
   }
-  function paint(flow) {
-    // The message the reader is being taken to comes first: steps that arrive on the way do not leave them short of it.
-    const aim = state.nodes.get(state.flashId)?.el;
-    const follow = nearBottom() && !aim;
-    const top = el.tl.scrollTop;
-    const box = flow.host.el.getBoundingClientRect(), above = box.bottom <= el.tl.getBoundingClientRect().top;
-    const { list } = flow, tail = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
-    const ended = ["reply", "notice"].includes(flow.answer);
-    const visible = rows(flow);
-    const count = flow.nodes.size;
+  // The unfolded record. Returns how many entries are new to a reader who had it open.
+  function list(flow) {
+    const visible = rows(flow), count = flow.nodes.size;
     const next = new Map();
     const expandedTools = new Set();
     for (const node of flow.nodes.values()) {
@@ -168,21 +180,26 @@ globalThis.ChatTimeline = (() => {
     });
     flow.nodes = next;
     const turn = flow.snapshot.turn_index || flow.rec.message.turn_index || 1;
-    setText(flow.heading, L(`第 ${turn} 轮`, `Turn ${turn}`) + " · " + status(flow.snapshot.status));
+    setText(flow.heading, [L(`第 ${turn} 轮`, `Turn ${turn}`), status(flow.snapshot.status), !children.length && L("还没有记录", "Nothing recorded yet")].filter(Boolean).join(" · "));
     reconcile(flow.list, [flow.heading, ...children]);
     cover(flow, true);
-    flow.stale = false;
-    if (flow.answer === "typing") {
-      flow.tall = flow.host.bub.offsetHeight;
-      if (tail) list.scrollTop = list.scrollHeight; // a long run scrolls inside its bubble
-    }
-    if (follow && !ended && (count || flow.answer)) el.tl.scrollTop = el.tl.scrollHeight;
+    return count ? Math.max(0, children.length - count) : 0;
+  }
+  function paint(flow) {
+    // The message the reader is being taken to comes first: steps that arrive on the way do not leave them short of it.
+    const aim = state.nodes.get(state.flashId)?.el;
+    const follow = nearBottom() && !aim, top = el.tl.scrollTop;
+    const box = flow.host.el.getBoundingClientRect(), above = box.bottom <= el.tl.getBoundingClientRect().top;
+    if (running(flow)) drawTyping(flow.host);
+    flow.show();
+    const read = flow.nodes.size, fresh = flow.open ? list(flow) : 0;
+    if (follow && (running(flow) || (read && !flow.answer))) el.tl.scrollTop = el.tl.scrollHeight;
     else if (aim) aim.scrollIntoView({ block: "center" });
     else {
       // What comes in above the reader does not push what they read.
-      const at = top + (above ? flow.host.el.getBoundingClientRect().height - box.height : 0);
-      el.tl.scrollTop = at;
-      if (!follow && !ended && count && children.length > count) state.unseen += children.length - count;
+      const to = top + (above ? flow.host.el.getBoundingClientRect().height - box.height : 0);
+      if (el.tl.scrollTop !== to) el.tl.scrollTop = to;
+      if (!follow) state.unseen += fresh;
     }
     updateJump();
   }
@@ -224,6 +241,7 @@ globalThis.ChatTimeline = (() => {
       if (current(flow, ctrl)) {
         setText(flow.heading, L("执行过程暂不可用", "Execution details unavailable"));
         flow.list.replaceChildren(flow.heading);
+        flow.nodes.clear();
         flow.snapshot = null;
         flow.cursor = null;
         flow.items = null;
@@ -246,46 +264,44 @@ globalThis.ChatTimeline = (() => {
       rec.md.animate([{ opacity: 0 }, { opacity: 1 }], timing);
     });
   }
-  // Puts a task's steps with the message that answers it. A task that ended with only a notice, or has not
-  // started, keeps them under its dispatch.
+  // A running task is followed for its bubble, a finished one only while it is unfolded.
+  function tend(flow) {
+    if (!flow.open && !running(flow)) return stop(flow);
+    active.add(flow);
+    read(flow);
+  }
+  // Puts a task's record under the message that answers it. A task that ended with only a notice, or has not
+  // started, keeps it under its dispatch.
   function place(flow, host) {
-    const kind = host?.message.kind;
+    const kind = host?.message.kind, was = flow.answer;
     const home = ["typing", "reply"].includes(kind) ? host : flow.rec;
-    const parent = kind === "typing" ? home.bub : home.el;
-    if (flow.parent !== parent) {
-      // A desk's next turn types in the same bubble: leave it as it was, and take out steps nobody moved on.
+    if (flow.host !== home) {
+      // A desk's next turn types in the same bubble: take out the record nobody moved on.
       cover(flow, false);
-      if (home.execution?.parentNode === parent) home.execution.remove();
+      if (home.execution?.parentNode === home.el) home.execution.remove();
       home.execution = flow.section;
-      flow.parent = parent;
-      parent.append(flow.section);
+      home.el.append(flow.section);
+      flow.host = home;
     }
-    flow.host = home;
-    if (flow.answer !== kind) {
-      flow.answer = kind;
-      flow.stale = true;
+    if (kind === was) return;
+    flow.answer = kind;
+    flow.show();
+    if (kind === "typing") {
+      home.source = flow;
+      drawTyping(home);
+    } else if (was === "typing" && kind === "reply" && flow.left) {
+      const { box, tall } = flow.left, now = home.el.getBoundingClientRect(), view = el.tl.getBoundingClientRect();
+      // A reader inside the running bubble lands on the result; one further down stays where they are.
+      if (box.top < view.top) el.tl.scrollTop += box.bottom <= view.top ? now.bottom - box.bottom : now.top - view.top - 12;
+      shrink(home, tall);
     }
-    if (kind === "typing" && flow.auto == null) {
-      flow.auto = flow.open = true;
-      flow.show();
-    }
-    if (flow.auto && ["reply", "notice"].includes(kind)) {
-      // Only what the reader opened stays open.
-      flow.auto = flow.open = false;
-      flow.show();
-      if (kind === "reply") {
-        const was = flow.was, now = home.el.getBoundingClientRect(), view = el.tl.getBoundingClientRect();
-        // A reader inside the steps lands on the result; one further down stays where they are.
-        if (was && was.top < view.top) el.tl.scrollTop += was.bottom <= view.top ? now.bottom - was.bottom : now.top - view.top - 12;
-        shrink(home, flow.tall);
-      }
-    }
-    if (flow.open && flow.stale && flow.snapshot) paint(flow);
+    tend(flow);
+    if (flow.open && flow.snapshot) paint(flow);
   }
   function sync(rec, m) {
     if (m.kind === "reply") {
       const flow = state.nodes.get(m.reply_to)?.flow;
-      if (flow?.auto && flow.answer === "typing") flow.was = flow.host.el.getBoundingClientRect();
+      if (flow && running(flow)) flow.left = { box: flow.host.el.getBoundingClientRect(), tall: flow.host.bub.offsetHeight };
       return;
     }
     if (m.kind !== "prompt" || !taskKey(m) || m.thread?.kind !== "desk" || ![m.task_id, m.conversation].every(id => /^[\w-]{1,64}$/.test(id))) return;
@@ -296,28 +312,29 @@ globalThis.ChatTimeline = (() => {
       const list = h("div.execution-flow", {}, heading);
       const section = h("section.execution", {}, toggle, list);
       rec.el.append(section);
-      // `auto` until the reader folds or unfolds it: null before the task runs, true while it does, then false.
-      flow = rec.flow = { rec, auto: null, section, parent: rec.el, host: rec, list, heading, scope: state.scopeKey, group: state.selected, nodes: new Map(),
+      flow = rec.flow = { rec, section, host: rec, list, heading, scope: state.scopeKey, group: state.selected, nodes: new Map(),
         cid: m.conversation, tid: m.task_id, key: taskKey(m), open: false };
       rec.execution = section;
-      const show = flow.show = () => {
-        toggle.hidden = Boolean(flow.auto);
-        list.hidden = !flow.open;
-        toggle.setAttribute("aria-expanded", String(flow.open));
+      flow.show = () => {
+        // Only what is there is offered: a task at work, or one that left a record.
+        const offered = running(flow) || flow.rec.message.has_timeline === true || flow.items?.size > 0;
+        if (!offered) flow.open = false;
+        setHidden(section, !offered);
+        setHidden(list, !flow.open);
+        setAttr(toggle, "aria-expanded", String(flow.open));
         setText(toggle, flow.open ? L("收起执行过程", "Hide execution") : L("查看执行过程", "View execution"));
-        if (flow.open) { active.add(flow); read(flow); }
-        else stop(flow);
       };
       toggle.onclick = () => {
-        flow.auto = false;
         flow.open = !flow.open;
-        show();
-        if (flow.open && flow.snapshot) flow.stale ? paint(flow) : cover(flow, true);
+        flow.show();
+        tend(flow);
+        if (flow.open && flow.snapshot) paint(flow);
+        else cover(flow, false);
       };
-      show();
     }
+    flow.show();
     flow.scope = state.scopeKey;
-    if (flow.open) active.add(flow);
+    if (flow.open || running(flow)) active.add(flow);
   }
   function refresh() {
     const answers = new Map();
@@ -337,5 +354,5 @@ globalThis.ChatTimeline = (() => {
     }
   }
   globalThis.addEventListener?.("pagehide", clear);
-  return { sync, clear, refresh, merge, rows };
+  return { sync, clear, refresh, merge, rows, live };
 })();

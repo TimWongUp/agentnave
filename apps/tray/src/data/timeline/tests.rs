@@ -192,6 +192,71 @@ fn task_membership_hidden_sessions_and_late_ack() {
     }
 }
 
+#[test]
+fn a_task_without_a_record_is_told_from_a_damaged_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let reader = Reader::new(root.to_owned());
+    let manager = "s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let saved = |output: &str| {
+        let task = json!({"id":"c123-t0", "provider":"codex", "status":"succeeded", "prompt":"check", "output":output});
+        crate::db::put(
+            root,
+            "c123",
+            &json!({"tasks":[task]}),
+            &json!({"version":1, "summary":{"id":"c123","mode":"task","host":"pi","manager_session":manager},
+                "director":{"tasks":[task]}}),
+        );
+    };
+    let offered = || {
+        let response = reader.respond(&format!("/app/chats/{manager}"));
+        let chat: Value = serde_json::from_slice(&response.body).unwrap();
+        let mut prompts = chat["messages"].as_array().unwrap().iter();
+        prompts.find(|m| m["kind"] == "prompt").unwrap()["has_timeline"].clone()
+    };
+    saved("one");
+    assert_eq!(offered(), false);
+    let none = fetch(&reader, None);
+    assert_eq!(none["missing"], true);
+    assert_eq!(none["incomplete"], false);
+    assert_eq!(none["events"], json!([]));
+    assert_eq!(
+        none["snapshot"]["final"]["output"], "one",
+        "its result is there"
+    );
+
+    let dir = root.join("timelines/c123");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("c123-t0.jsonl");
+    fs::write(
+        &path,
+        String::from_utf8_lossy(GOLDEN).replace("t456", "c123-t0"),
+    )
+    .unwrap();
+    saved("two");
+    assert_eq!(offered(), true);
+    assert!(fetch(&reader, None).get("missing").is_none());
+
+    // Something is there and cannot be read: that is said, not passed over as never recorded.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let broken = fetch(&reader, None);
+    assert_eq!(
+        (&broken["missing"], &broken["incomplete"]),
+        (&json!(false), &json!(true))
+    );
+    saved("three");
+    assert_eq!(offered(), false);
+    for (cid, tid) in [
+        ("..", "c123-t0"),
+        ("c123", ".."),
+        ("c123", "a/b"),
+        ("CON", "c123-t0"),
+    ] {
+        assert!(!recorded(root, cid, tid));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn neither_linked_parent_nor_linked_leaf_is_read() {

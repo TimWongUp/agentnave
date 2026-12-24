@@ -173,6 +173,7 @@ impl Group {
             if entry.labelled == Some(started_at) {
                 entry.bot = opt_text(task, "bot");
                 entry.invocation = opt_text(task, "invocation_id");
+                entry.account = account_of(task);
             }
             entry.identify(started_at, &task["identity"]);
             entry.seen(started_at);

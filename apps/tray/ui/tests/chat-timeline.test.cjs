@@ -22,13 +22,13 @@ function fixture() {
   const tl = { scrollTop: 150, scrollHeight: 2000, getBoundingClientRect: () => ({ top: 0 }) };
   const context = { h, state, el: { tl }, document: {}, AbortController,
     AN: { fetchJson(url, { signal }) { return new Promise(resolve => requests.push({ url, signal, resolve })); } },
-    setText(node, text) { node.text = text; }, L: zh => zh, steerDelivery: value => value, nearBottom: () => false,
+    setText(node, text) { node.text = text; }, setHidden(node, on) { node.hidden = on; }, setAttr(node, key, value) { node[key] = value; }, L: zh => zh, steerDelivery: value => value, nearBottom: () => false,
     updateJump() {}, reconcile(node, children) { node.children = children; tl.scrollTop = 800; } };
   vm.runInNewContext(source, context);
   const api = context.ChatTimeline;
-  // A task nobody has answered yet keeps its steps under the dispatch, where only the reader opens them.
+  // A recorded task nobody has answered keeps its steps under the dispatch, where only the reader opens them.
   function mount(open = true, thread = "desk") {
-    const message = { id: "c123:task:t456:prompt", conversation: task.cid, task_id: task.tid, kind: "prompt", thread: { kind: thread } };
+    const message = { id: "c123:task:t456:prompt", conversation: task.cid, task_id: task.tid, kind: "prompt", has_timeline: true, thread: { kind: thread } };
     const rec = { id: message.id, el: h("div"), message };
     state.nodes.set(message.id, rec);
     api.sync(rec, message);
@@ -163,13 +163,9 @@ function conversation() {
   const page = require("./helpers/dom.cjs").createPage({});
   const { context, add, document } = page;
   const proto = Object.getPrototypeOf(document.body);
-  for (const [name, get] of Object.entries({
-    firstChild() { return this.children[0]; }, lastChild() { return this.children.at(-1); },
-    isConnected() { return document.documentElement.contains(this); },
-  })) Object.defineProperty(proto, name, { configurable: true, get });
+  Object.defineProperty(proto, "isConnected", { configurable: true, get() { return document.documentElement.contains(this); } });
   Object.assign(proto, {
     contains(node) { for (; node; node = node.parentNode) if (node === this) return true; return false; },
-    toggleAttribute(name, on) { if (on) this.setAttribute(name, ""); else this.removeAttribute(name); },
     getBoundingClientRect: () => ({ top: 0, bottom: 0 }),
   });
   const tl = Object.assign(add("div"), { scrollTop: 0, scrollHeight: 900, clientHeight: 400 });
@@ -185,9 +181,9 @@ function conversation() {
   const base = { conversation: "c123", desk: "x", thread: { kind: "desk", key: "x" }, visibility: "private", time: events[0].at, to: [] };
   const id = (tid, end) => `c123:task:${tid}:${end}`;
   const message = {
-    prompt: (tid = "t456") => ({ ...base, id: id(tid, "prompt"), kind: "prompt", task_id: tid, turn_index: 1, text: "核对两份文件", speaker: { role: "manager" } }),
+    prompt: (tid = "t456", has_timeline = true) => ({ ...base, id: id(tid, "prompt"), kind: "prompt", task_id: tid, turn_index: 1, text: "核对两份文件", has_timeline, speaker: { role: "manager" } }),
     // As the tray sends it: one typing bubble per desk, whatever the turn, and no task id of its own.
-    typing: (tid = "t456", text = "片段") => ({ ...base, id: "typing:x:c123:", kind: "typing", text, tools: ["Read"], speaker, reply_to: id(tid, "prompt") }),
+    typing: (tid = "t456", text = "片段", extra = {}) => ({ ...base, id: "typing:x:c123:", kind: "typing", text, tools: ["Read"], speaker, reply_to: id(tid, "prompt"), ...extra }),
     reply: (tid = "t456", text = "你好，世界") => ({ ...base, id: id(tid, "result"), kind: "reply", task_id: tid, status: "succeeded", text, speaker, reply_to: id(tid, "prompt") }),
     notice: (tid = "t456") => ({ ...base, id: id(tid, "result"), kind: "notice", task_id: tid, status: "failed", text: "失败", detail: "exit 1", speaker, reply_to: id(tid, "prompt") }),
     steer: (tid = "t456") => ({ ...base, id: id(tid, "steer:s"), kind: "steer", status: "delivered_to_runtime", text: "先看深色", speaker: { role: "manager" }, reply_to: id(tid, "prompt") }),
@@ -207,43 +203,138 @@ function conversation() {
   };
   const node = (m) => state.nodes.get(m.id);
   const answer = async (body) => { requests.at(-1).resolve(body); await tick(); };
-  return { ...page, state, tl, requests, message, draw, node, answer, list: () => tl.querySelectorAll(".execution-flow"), shown: (n) => !n.hidden };
+  return { ...page, state, tl, requests, message, draw, node, answer, list: () => tl.querySelectorAll(".execution-flow"), shown: (n) => !n.hidden,
+    // What a running bubble says: the one line on top, and the words below it.
+    strip: (rec) => { assert.equal(rec.roll.children.length, 1, "one line, never a list"); return rec.roll.textContent; },
+    words: (rec) => rec.stream.children.map((part) => part.textContent),
+    // The entry under a message: null where nothing is offered.
+    entry: (rec) => { const box = rec.el.querySelector(".execution"); return !box || box.hidden ? null : box.children[0]; } };
 }
 
-test("a running member streams wholly inside its own bubble, and the finished bubble holds the result alone", async () => {
+const at = (seq, kind, op, state, item, data = {}) => ({ ...events[0], seq, at: `2026-12-24T00:00:${String(seq).padStart(2, "0")}.000+00:00`, kind, op, state, item_id: item, data });
+const work = [
+  at(1, "thinking", "start", "running", "k1"),
+  at(2, "thinking", "finish", "succeeded", "k1", { duration_ms: 1000 }),
+  at(3, "assistant", "append", "running", "a1", { text: "先看**配色**" }),
+  at(4, "tool", "start", "running", "t1", { category: "command", name: "Bash" }),
+  at(5, "tool", "finish", "succeeded", "t1", { exit_code: 0, duration_ms: 240 }),
+  at(6, "tool", "start", "running", "t2", { category: "file", name: "Read" }),
+  at(7, "assistant", "append", "running", "a2", { text: "两份文件" }),
+  at(8, "assistant", "append", "running", "a2", { text: "都已核对" }),
+];
+
+test("a running bubble rolls its steps through one line and streams the words below, and the finished one holds the result alone", async () => {
   const c = conversation();
   const { prompt, typing, reply } = c.message;
   c.draw(prompt(), typing());
   assert.equal(c.requests.length, 1, "a group follows what its members are doing without being asked");
   const live = c.node(typing());
-  await c.answer(page(events.slice(0, 6)));
-  const [list, ...more] = c.list();
-  assert.equal(more.length, 0);
-  assert.equal(list.closest(".bub"), live.bub, "every step is inside the bubble");
-  assert.ok(list.children.length > 3 && c.shown(list));
-  assert.equal(c.node(prompt()).el.querySelector(".execution"), null, "nothing hangs off the dispatch");
-  assert.ok(live.el.hasAttribute("data-steps"), "the steps replace the short trail");
-  assert.equal(live.el.hasAttribute("data-streamed"), events.slice(0, 6).some(e => e.kind === "assistant"));
+  // Until the record is read, the bubble says what the poll knows.
+  assert.deepEqual([c.strip(live), c.words(live)], ["Read", ["片段"]]);
+  const seen = [];
+  for (const [upto, line, words] of [
+    [1, "思考中", ["片段"]],
+    [3, "思考", ["先看配色"]],
+    [4, "Bash", ["先看配色"]],
+    [5, "Bash", ["先看配色"]],
+    [7, "Read", ["先看配色", "两份文件"]],
+    [8, "Read", ["先看配色", "两份文件都已核对"]],
+  ]) {
+    if (upto > 1) c.draw(prompt(), typing());
+    await c.answer(page(work.slice(seen.length, upto)));
+    seen.push(...work.slice(seen.length, upto));
+    assert.deepEqual([c.strip(live), c.words(live)], [line, words], `after ${upto} events`);
+  }
+  assert.equal(live.stream.querySelector("strong").textContent, "配色", "what it writes is formatted as it comes");
+  assert.equal(live.roll.closest(".bub"), live.bub);
+  assert.equal(live.stream.closest(".bub"), live.bub, "both are inside the bubble");
+  assert.equal(live.bub.querySelector(".execution"), null, "and no tree of steps with them");
+  // The whole record is folded below; unfolded it does not repeat the words that stream above.
+  const toggle = c.entry(live);
+  assert.deepEqual([toggle.textContent, toggle.getAttribute("aria-expanded"), c.shown(c.list()[0])], ["查看执行过程", "false", false]);
+  toggle.onclick();
+  assert.ok(c.shown(c.list()[0]) && c.list()[0].children.length > 2);
+  assert.doesNotMatch(c.list()[0].textContent, /已核对/);
+  toggle.onclick();
 
-  // The file ends before the chat hears of it: the text stays where it streamed, without a second copy.
+  // The record ends before the chat hears of it, then the result comes.
   c.draw(prompt(), typing());
-  await c.answer(page(events.slice(6), { status: "succeeded", final: { output: "你好，世界" } }));
-  assert.equal(c.list()[0].textContent.split("你好，世界").length, 2);
-  assert.equal(c.list()[0].querySelector('[data-kind="final"]'), null);
-
+  await c.answer(page([at(9, "tool", "finish", "succeeded", "t2", { duration_ms: 12 }), at(10, "phase", "finish", "", "p", { phase: "finished" })], { status: "succeeded", final: { output: "你好，世界" } }));
+  assert.equal(c.strip(live), "Read");
   c.draw(prompt(), reply());
   const done = c.node(reply());
   assert.equal(done.md.textContent, "你好，世界");
-  assert.equal(done.bub.querySelector(".execution"), null, "no steps in the finished bubble");
-  assert.equal(c.shown(c.list()[0]), false, "they fold by themselves");
-  const toggle = done.el.querySelector(".execution").children[0];
-  assert.deepEqual([toggle.hidden, toggle.textContent, toggle.getAttribute("aria-expanded")], [false, "查看执行过程", "false"]);
-  toggle.onclick();
-  assert.ok(c.shown(c.list()[0]) && c.list()[0].children.length > 3);
-  assert.doesNotMatch(c.list()[0].textContent, /你好，世界/, "opened again, the result is still told once");
-  assert.equal(done.el.hasAttribute("data-timeline-covered"), false);
+  assert.equal(done.bub.querySelector(".run-strip, .run-text, .execution"), null, "only the result is left in the bubble");
+  assert.doesNotMatch(done.bub.textContent, /Read|Bash|先看配色|都已核对/);
+  assert.equal(c.shown(c.list()[0]), false, "the record stays folded");
+  const entry = c.entry(done);
+  assert.deepEqual([entry.textContent, entry.getAttribute("aria-expanded")], ["查看执行过程", "false"]);
+  entry.onclick();
+  assert.match(c.list()[0].textContent, /先看\*\*配色\*\*.*两份文件都已核对/, "unfolded, all of it is there");
   c.draw(prompt(), reply());
   assert.ok(c.shown(c.list()[0]), "and polls leave it open");
+});
+
+test("the line rolls: a new step pushes the old one up and one line is left, with less motion it just changes", () => {
+  for (const reduced of [false, true]) {
+    const c = conversation(), { prompt, typing } = c.message;
+    const runs = [];
+    c.context.ANMotion = { EASE_OUT: "ease", visibleAndFocused: () => true, reduced: () => reduced, ms: () => 0 };
+    Object.getPrototypeOf(c.document.body).animate = function (frames) { const run = { frames, node: this, cancel() {} }; runs.push(run); return run; };
+    c.draw(prompt(), typing("t456", "", { doing: "tool:Read", doing_since: events[0].at }));
+    const { roll } = c.node(typing());
+    c.draw(prompt(), typing("t456", "", { doing: "tool:Read", doing_since: events[0].at }));
+    assert.equal(runs.length, 0, "the same step again is no news");
+    c.draw(prompt(), typing("t456", "", { doing: "tool:Bash", doing_since: events[1].at }));
+    if (!reduced) {
+      assert.deepEqual([runs.length, runs[0].node === roll, runs[0].frames[1].transform], [1, true, "translateY(-20px)"]);
+      assert.deepEqual(roll.children.map((n) => n.textContent), ["Read", "Bash"]);
+      runs[0].onfinish();
+    }
+    assert.equal(runs.length, reduced ? 0 : 1);
+    assert.equal(c.strip(c.node(typing())), "Bash");
+  }
+  const css = fs.readFileSync(path.join(__dirname, "../chat-timeline.css"), "utf8");
+  assert.match(css, /\.run-window \{[^}]*height: 20px; overflow: hidden/);
+  assert.match(css, /\.run-step \{[^}]*height: 20px;[^}]*white-space: nowrap/);
+  assert.match(source + fs.readFileSync(path.join(__dirname, "../chat-messages.js"), "utf8"), /const STEP_LINE = 20;/);
+  assert.match(css, /\.run-text \{[^}]*max-height: [^;]+;[^}]*overflow: hidden auto/, "a long run scrolls inside its bubble");
+});
+
+test("only a task that is running or left a record offers its execution", async () => {
+  const c = conversation();
+  const { prompt, typing, reply, notice } = c.message;
+  const old = prompt("t1", false), recorded = prompt("t2");
+  c.draw(old, reply("t1"), recorded, reply("t2"), prompt("t3", false), notice("t3"));
+  assert.equal(c.requests.length, 0, "asking costs nothing: the tray says which are there");
+  assert.equal(c.entry(c.node(reply("t1"))), null);
+  assert.equal(c.entry(c.node(reply("t2"))).textContent, "查看执行过程");
+  assert.equal(c.entry(c.node(prompt("t3", false))), null);
+  // A tray that does not say yet: nothing is promised.
+  const silent = { ...prompt("t4") };
+  delete silent.has_timeline;
+  c.draw(silent, reply("t4"));
+  assert.equal(c.entry(c.node(reply("t4"))), null);
+
+  // A running task has the entry before its first step is written, and an empty one says so instead of an error.
+  const run = conversation();
+  run.draw(prompt("t456", false), typing());
+  await run.answer({ ...page([]), missing: true });
+  const live = run.node(typing());
+  run.entry(live).onclick();
+  assert.match(run.list()[0].textContent, /还没有记录/);
+  assert.doesNotMatch(run.list()[0].textContent, /不可用/);
+  // It ended without ever writing one: the entry goes with the run, even though it was open.
+  run.draw(prompt("t456", false), reply());
+  assert.equal(run.entry(run.node(reply())), null);
+  assert.equal(run.shown(run.list()[0]), false);
+
+  // Damage is still told.
+  const bad = conversation();
+  bad.draw(prompt(), reply());
+  bad.entry(bad.node(reply())).onclick();
+  await bad.answer({ ...page([], { status: "succeeded" }), missing: false, incomplete: true });
+  assert.match(bad.list()[0].textContent, /部分执行过程不可用/);
 });
 
 test("a finished task opens folded and unread, and what the reader opened stays open", async () => {
@@ -255,15 +346,15 @@ test("a finished task opens folded and unread, and what the reader opened stays 
 
   const c = conversation();
   const { prompt, typing, reply, steer } = c.message;
-  c.draw(prompt());
-  assert.equal(c.requests.length, 0, "a task that has not started has no steps to follow");
-  c.node(prompt()).el.querySelector(".execution").children[0].onclick();
+  c.draw(prompt("t456", false));
+  assert.equal(c.requests.length, 0);
+  assert.equal(c.entry(c.node(prompt())), null, "a task that has not started has no steps to follow");
   c.draw(prompt(), steer(), typing());
   const live = c.node(typing());
-  assert.equal(live.el.hasAttribute("data-streamed"), false, "its tail keeps streaming until the steps are read");
+  c.entry(live).onclick();
   const steers = [{ steer_id: "s", sent_at: events[1].at, message: "先看深色", delivery_status: "delivered_to_runtime" }];
-  await c.answer(page(events, { steers }));
-  assert.equal(c.list()[0].closest(".bub"), live.bub);
+  await c.answer(page(events, { steers, status: "succeeded", final: { output: "你好，世界" } }));
+  assert.equal(c.list()[0].closest(".msg"), live.el);
   assert.equal(c.node(steer()).el.hasAttribute("data-timeline-covered"), false, "the supervisor's words keep their own bubble");
   assert.equal(c.list()[0].querySelector('[data-kind="steer"]'), null);
   c.draw(prompt(), steer(), reply());
@@ -271,20 +362,22 @@ test("a finished task opens folded and unread, and what the reader opened stays 
   assert.equal(c.list()[0].closest(".bub"), null);
   assert.equal(c.list()[0].closest(".msg"), c.node(reply()).el);
   assert.ok(c.list()[0].querySelector('[data-kind="steer"]'), "the finished record has them in their place");
+  assert.equal(c.node(reply()).md.textContent, "你好，世界");
+  assert.doesNotMatch(c.list()[0].textContent, /你好，世界/, "the result is told once");
 });
 
-test("a desk's next turn takes over the typing bubble without the last one's steps or marks", async () => {
+test("a desk's next turn takes over the typing bubble without the last one's steps or words", async () => {
   const c = conversation();
   const { prompt, typing, reply } = c.message;
   c.draw(prompt(), typing());
   const live = c.node(typing());
-  await c.answer(page(events));
-  assert.ok(live.el.hasAttribute("data-streamed"));
+  await c.answer(page(work));
+  assert.deepEqual(c.words(live), ["先看配色", "两份文件都已核对"]);
   c.draw(prompt(), reply(), prompt("t457"), typing("t457", "第二轮"));
   assert.equal(c.node(typing()), live, "the bubble is the same one");
-  assert.equal(live.el.hasAttribute("data-streamed") || live.el.hasAttribute("data-steps"), false, "so its new tail shows");
-  assert.equal(live.bub.querySelectorAll(".execution").length, 1);
-  assert.equal(live.bub.querySelector(".execution"), c.node(prompt("t457")).flow.section);
+  assert.deepEqual([c.strip(live), c.words(live)], ["Read", ["第二轮"]]);
+  assert.equal(live.el.querySelectorAll(".execution").length, 1);
+  assert.equal(live.el.querySelector(".execution"), c.node(prompt("t457")).flow.section);
   assert.equal(c.node(reply()).el.querySelector(".execution"), c.node(prompt()).flow.section);
 });
 
@@ -297,26 +390,27 @@ test("a task that ends with only a notice keeps its steps under the dispatch, fo
   const [list] = c.list();
   assert.equal(list.closest(".msg"), c.node(prompt()).el);
   assert.equal(c.shown(list), false);
+  assert.ok(c.entry(c.node(prompt())));
   const css = fs.readFileSync(path.join(__dirname, "../chat-timeline.css"), "utf8");
   const bubble = /^\.execution-flow \{([^}]*)\}/m.exec(css)[1];
   assert.match(bubble, /border-radius: 6px; background: var\(--im-member\)/);
   assert.match(bubble, /padding: 4px var\(--pad\)/);
-  assert.match(css, /\.typing-msg\[data-steps\] \.tool-trail, \.typing-msg\[data-streamed\] \.tail \{ display: none; \}/);
 });
 
-test("every running member of a group streams in its own bubble, and each folds when its own answer comes", async () => {
+test("every running member of a group has its own line and words, and each closes when its own answer comes", async () => {
   const c = conversation();
   const { prompt, typing, reply } = c.message;
   const other = (m) => ({ ...m, desk: "y", id: m.id.replace("x:c123", "y:c123") });
-  c.draw(prompt(), prompt("t457"), typing(), other(typing("t457")));
+  const second = other(typing("t457", "另一位"));
+  c.draw(prompt(), prompt("t457"), typing(), second);
   assert.deepEqual(c.requests.map((r) => r.url.split("/").at(-1)), ["t456", "t457"]);
-  assert.deepEqual(c.list().map((list) => [list.closest(".msg"), c.shown(list)]), [[c.node(typing()).el, true], [c.node(other(typing("t457"))).el, true]]);
-  c.requests[0].resolve(page(events.slice(0, 5)));
+  c.requests[0].resolve(page(work));
   await tick();
-  c.draw(prompt(), prompt("t457"), reply(), other(typing("t457")));
-  assert.deepEqual(c.list().map((list) => [list.closest(".msg"), c.shown(list)]), [[c.node(reply()).el, false], [c.node(other(typing("t457"))).el, true]]);
-  const css = fs.readFileSync(path.join(__dirname, "../chat-timeline.css"), "utf8");
-  assert.match(css, /\.typing-msg \.execution-flow \{[^}]*max-height: [^;]+; overflow: hidden auto/, "a long run scrolls inside its bubble");
+  assert.deepEqual([typing(), second].map((m) => c.words(c.node(m)).at(-1)), ["两份文件都已核对", "另一位"]);
+  assert.deepEqual(c.list().map((list) => [list.closest(".msg"), c.shown(list)]), [[c.node(typing()).el, false], [c.node(second).el, false]]);
+  c.draw(prompt(), prompt("t457"), reply(), second);
+  assert.deepEqual(c.list().map((list) => list.closest(".msg")), [c.node(reply()).el, c.node(second).el]);
+  assert.deepEqual(c.words(c.node(second)), ["另一位"]);
 });
 
 test("steps that come in above what is being read do not move it, and a member just picked is brought into view all the way", async () => {
@@ -333,7 +427,8 @@ test("steps that come in above what is being read do not move it, and a member j
     if (pick) c.state.flashId = prompt().id;
     c.tl.scrollTop = 1000;
     let grown = false;
-    c.context.reconcile = (parent, nodes) => { parent.replaceChildren(...nodes); grown = true; };
+    const draw = c.context.drawTyping;
+    c.context.drawTyping = (rec) => { draw(rec); grown = true; };
     const live = c.node(typing()).el;
     c.node(prompt()).el.scrollIntoView = () => { c.tl.scrollTop = "picked"; };
     Object.getPrototypeOf(c.document.body).getBoundingClientRect = function () {

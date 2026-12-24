@@ -200,7 +200,7 @@ test("live private briefings wait for their own completed answers across polls",
   assert.equal(app.requests.length, 4);
 });
 
-test("returning to the directory keeps playing and hides the whole voice channel", async () => {
+test("returning to all messages keeps playing what a meeting had begun", async () => {
   const app = await office();
   app.room([]);
   const roomReply = message("meeting-answer", "2026-11-01T00:00:01Z", {
@@ -219,7 +219,6 @@ test("returning to the directory keeps playing and hides the whole voice channel
   renderConv(app.ctx.c, app.ctx);
   assert.equal(directory, true);
   assert.equal(clip.paused, false);
-  assert.equal(app.nodes.find(n => n.id === "voice-actions").hidden, true);
   await app.feed([roomReply, message("private-answer", "2026-11-01T00:00:02Z")]);
   await app.end();
   assert.deepEqual(app.requests.map(r => r.text), ["meeting-answer", "private-answer"]);
@@ -318,38 +317,24 @@ test("pausing during synthesis does not start audio until resumed", async () => 
   await app.end();
 });
 
-test("private channel shows boss and the selected employee role before playback", async () => {
-  const app = await office(false);
-  app.private({ key: "employee", provider: "codex", model: "model", role: "正确性评审" });
-  const roster = app.nodes.find(n => n.tag === "div.voice-roster");
-  assert.equal(roster.children.length, 2);
-  assert.match(roster.children[0].attributes["aria-label"], /主管/);
-  assert.match(roster.children[1].attributes["aria-label"], /正确性评审/);
-  app.private({ key: "other", provider: "claude", model: "other-model", role: "实现" });
-  assert.equal(roster.children.length, 2);
-  assert.match(roster.children[1].attributes["aria-label"], /实现/);
-});
-
-test("the boss box listens to the workspace and the column button to what the column shows", async () => {
+test("the one listen button listens to what the column shows: everything, a meeting or a conversation", async () => {
   const app = await office(false);
   const messages = [message("latest", "2026-11-01T00:00:01Z", { conversation: "room" })];
   await app.feed(messages);
-  const [workspace, column] = app.nodes.filter(n => n.tag === "button.listen-here");
-  assert.equal(app.voice.workspaceListen, workspace);
-  let stopped = false;
-  await workspace.listeners.click({ stopPropagation() { stopped = true; } }); await flush();
-  assert.ok(stopped, "a click here does not also open the boss's conversation");
-  assert.equal(workspace.attributes["aria-pressed"], "true");
-  assert.deepEqual([app.published.at(-1).follow.group, app.published.at(-1).follow.room], ["workspace", null]);
-  assert.equal(column.hidden, true, "the whole workspace's column leaves listening to the boss box");
-  await workspace.listeners.click(); await flush();
-  assert.equal(app.published.at(-1).follow, null);
+  const button = app.listenHere, follow = () => app.published.at(-1).follow;
+  assert.equal(button.hidden, false);
+  await button.listeners.click(); await flush();
+  assert.equal(button.attributes["aria-pressed"], "true");
+  assert.deepEqual([follow().group, follow().room], ["workspace", null], "beside all messages it listens to the workspace");
   app.room(messages);
-  assert.equal(column.hidden, false);
-  await column.listeners.click(); await flush();
-  assert.equal(app.published.at(-1).follow.room, "room");
-  assert.equal(workspace.attributes["aria-pressed"], "false");
-  assert.equal(column.attributes["aria-pressed"], "true");
+  assert.equal(button.attributes["aria-pressed"], "false", "the meeting is not what is being listened to");
+  await button.listeners.click(); await flush();
+  assert.equal(follow().room, "room");
+  assert.equal(button.attributes["aria-pressed"], "true");
+  await button.listeners.click(); await flush();
+  assert.equal(follow(), null);
+  app.voice.controls(false, null, app.ctx);
+  assert.equal(button.hidden, true, "a column that is away has nothing to listen to");
 });
 
 test("listening to a private chat reads its column and nothing else in the workspace", async () => {
@@ -358,7 +343,7 @@ test("listening to a private chat reads its column and nothing else in the works
   const messages = [own];
   app.private({ key: "desk", provider: "codex", model: "desk" }, messages);
   await app.feed(messages);
-  await app.nodes.filter(n => n.tag === "button.listen-here")[1].listeners.click(); await flush();
+  await app.listenHere.listeners.click(); await flush();
   assert.equal(app.published.at(-1).follow.desk, "desk");
   assert.equal(app.published.at(-1).follow.room, null);
   await app.end();
@@ -693,16 +678,6 @@ test("speech preserves service duplicate ordinals and duties for speakers and ad
   assert.equal(app.requests[1].family, "claude");
 });
 
-test("the drawer shows only a speaker of the view it is on", async () => {
-  const app = await office();
-  app.room([]);
-  await app.feed([message("private", "2026-11-01T00:00:01Z")]);
-  const roster = app.nodes.find(n => n.tag === "div.voice-roster");
-  assert.equal(app.sounds[0].paused, false);
-  assert.deepEqual([...roster.children].map(el => el.tag), ["div.voice-person.boss"], "a private clip stays out of the meeting's channel");
-  assert.equal(roster.children[0].dataset.speaking, "false");
-});
-
 test("with chaining off a clicked message is read alone", async () => {
   const app = await office(false);
   const messages = [1, 2].map(n => message(`c${n}`, `2026-11-01T00:00:0${n}Z`, {
@@ -713,46 +688,6 @@ test("with chaining off a clicked message is read alone", async () => {
   await start.listeners.click();
   await app.end();
   assert.deepEqual(app.requests.map(r => r.text), ["c1"]);
-});
-
-test("the voice channel shows host and speaker avatars without office animation state", async () => {
-  const app = await office(false);
-  const question = message("boss-question", "2026-11-01T00:00:01Z", {
-    conversation: "room", thread: { kind: "room", id: "room" }, kind: "prompt", speaker: { role: "manager" },
-  });
-  const answer = message("employee", "2026-11-01T00:00:02Z", {
-    conversation: "room", thread: { kind: "room", id: "room" },
-  });
-  const button = app.room([question, answer]);
-  const roster = app.nodes.find(n => n.tag === "div.voice-roster");
-  assert.equal(roster.children.length, 2);
-  assert.match(roster.children[0].attributes["aria-label"], /主持人/);
-  assert.match(roster.children[1].attributes["aria-label"], /发言人/);
-  await button.listeners.click();
-  await flush();
-  assert.equal(roster.children[0].dataset.speaking, "true");
-  assert.equal(roster.children[1].dataset.speaking, "false");
-  await app.end();
-  assert.equal(roster.children[0].dataset.speaking, "false");
-  assert.equal(roster.children[1].dataset.speaking, "true");
-  await app.feed([question, answer, message("live-task", "2026-11-01T00:00:03Z", { kind: "typing", status: "running" })]);
-  assert.equal(roster.children[1].dataset.speaking, "true", "workspace activity does not interrupt the independent audio channel");
-  app.stop();
-  await flush();
-  assert.ok(roster.children.every(p => p.dataset.speaking === "false"));
-});
-
-test("after a handoff the channel keeps the boss who spoke until the new boss speaks there", async () => {
-  const app = await office(false);
-  app.ctx.c.host = "claude";
-  const old = message("old", "2026-11-01T00:00:01Z", { conversation: "room", thread: { kind: "room", id: "room" }, kind: "prompt", speaker: { role: "manager", provider: "codex", model: "gpt-old" } });
-  app.room([old]);
-  const roster = app.nodes.find(n => n.tag === "div.voice-roster");
-  assert.equal(roster.children[0].children[0].children[0].attributes.name, "gpt-old");
-  const next = message("new", "2026-11-01T00:00:02Z", { conversation: "room", thread: { kind: "room", id: "room" }, kind: "prompt", speaker: { role: "manager", provider: "claude", model: "claude-new" } });
-  app.ctx.c.messages = [old, next];
-  app.voice.controls(true, { group: "workspace", id: "room" }, app.ctx);
-  assert.equal(roster.children[0].children[0].children[0].attributes.name, "claude-new");
 });
 
 test("speech says who is talking, to whom, and names the one employee a boss message is for", async () => {

@@ -293,12 +293,13 @@ function auditUI(english = false) {
   });
   const AN = common(english);
   const context = vm.createContext({
+    document: { documentElement: { lang: english ? "en" : "zh" } },
     AN, Actions: { cancelHandoff: id => cancelled.push(id), markTakenOver: id => marked.push(id), deleteIsolated: (group, d) => deletedIsolated.push([group, d.id]) }, state: { peers: new Set(), expanded: new Set() }, h,
     L: (zh, en) => english ? en : zh,
     ART: { version: () => 1, character: () => "claude", head: () => h("img"), roundHead: () => h("img") },
     deskChar: () => "claude",
     cliName: name => name,
-    clock: time => `clock:${time}`, fullTime: time => `full:${time}`,
+    clock: time => `clock:${time}`, fullTime: time => `full:${time}`, dayLabel: AN.dayLabel, accountOf: AN.accountOf, deskName: AN.deskName,
     setText: (element, text) => { element.textContent = text; },
     setAttr: (element, key, value) => { element.attributes[key] = value; },
     setHidden: (element, hidden) => { element.hidden = Boolean(hidden); },
@@ -773,7 +774,7 @@ test("boss office keeps only the meetings list (including ended meetings) and om
   const boss = h("section#boss");
   const opened = [];
   const context = vm.createContext({
-    openScope: (scope, opener) => opened.push([scope.kind, opener]),
+    openScope: (scope, opener) => opened.push([{ ...scope }, opener]),
     AN: { at: Date.parse, dozing: () => false, ongoing: s => s }, window: { addEventListener() {} }, ResizeObserver: class { observe() {} },
     state: { groupsData: [], drawer: { kind: "all" } }, el: { boss }, FIG: 100, L: zh => zh, h,
     ART: { head: d => d, roundHead: d => d, url: p => p, version: () => 1 }, Laptop: { create: () => h("div.laptop") },
@@ -784,11 +785,10 @@ test("boss office keeps only the meetings list (including ended meetings) and om
   vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
   const rec = context.createBoss();
   assert.equal(rec.chats, undefined, "private chat side list is removed");
-  const allButton = boss.children[0].children.find(x => x.tag === "span.boss-actions").children.find(x => x.tag === "button.boss-all");
-  let stopped = false;
-  allButton.listeners.click[0]({ stopPropagation() { stopped = true; } });
-  assert.deepEqual(opened, [["all", boss]], "the header button opens every message even when the boss opens a terminal");
-  assert.equal(stopped, true);
+  const all = node => [node, ...(node.children || []).flatMap(all)];
+  assert.deepEqual(all(boss).filter(n => /^button/.test(n.tag)), [], "nothing to press under the boss but the boss");
+  boss.onclick();
+  assert.deepEqual(opened, [[{ kind: "all" }, boss]], "the boss is every message of the workspace");
   assert.ok(rec.meets, "meetings side list is kept");
   const sides = context.sideItems(
     {
@@ -1592,7 +1592,7 @@ test("clicking boss desk returns to terminal with focus, and at most one selecti
     ART: { character: () => "c", figure: makeNode, head: makeNode, roundHead: makeNode, lid: makeNode, url: p => p, version: () => 1, canWarp: () => false },
     Laptop: { create: () => ({ laptop: { dress() {} } }) },
     Actions: { openMenu() {}, say() {}, roomMenu() {} },
-    activities: () => [], cliOf: () => "Codex", deskChar: () => "c", modelName: model => model, deskName: d => d.model, deskParts: d => ({ name: d.model, effort: "" }),
+    activities: () => [], cliOf: () => "Codex", accountOf: () => "", deskChar: () => "c", modelName: model => model, deskName: d => d.model, deskParts: d => ({ name: d.model, effort: "" }),
     fullHandle: d => d.key, relTime: () => "刚刚", fullTime: () => "2026", chatName: g => g.display_title || g.title || g.label,
     shownName: g => g.display_title || g.title || g.label,
     setText: (n, v) => { n.textContent = v; },
@@ -1668,10 +1668,10 @@ test("clicking boss desk returns to terminal with focus, and at most one selecti
   assert.equal(el.boss.classList.contains("sel"), true);
   assert.equal(selCount(), 1);
   assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{ type: "agentnave:terminal", action: "shown" }]);
-  // Behind the terminal, and once it is put away, are the supervisor's own chat's messages: the boss opens no other list.
-  assert.deepEqual({ ...state.drawer }, { kind: "channel", lead: null });
+  // Behind the terminal, and once it is put away, is every message: the boss opens no other list.
+  assert.deepEqual({ ...state.drawer }, { kind: "all" });
   modes.children[0].listeners.click[0]();
-  assert.deepEqual({ ...state.drawer }, { kind: "channel", lead: null });
+  assert.deepEqual({ ...state.drawer }, { kind: "all" });
   assert.equal(el.boss.classList.contains("sel"), true);
   assert.equal(deskEl.classList.contains("sel"), false);
 
@@ -1814,6 +1814,7 @@ test("display_title unifies names across sidebar/office/right column, directory 
   const roomMenus = [];
   ui.context.Actions.roomMenu = id => roomMenus.push(id);
   ui.context.document = { documentElement: { lang: "zh" } };
+  AN.reconcile = ui.AN.reconcile = (parent, nodes) => parent.replaceChildren(...nodes);
   ui.context.state.nodes = new Map();
   ui.context.el = { drIco: ui.context.h("span"), drTitle: ui.context.h("span"), drSub: ui.context.h("span"), drAll: ui.context.h("button"), jump: ui.context.h("button"), drawer: ui.context.h("aside"), inner: ui.context.h("div"), tl: { scrollTop: 0 } };
   ui.context.hostTile = () => ui.context.h("span");
@@ -1879,7 +1880,7 @@ test("removing the last ended meeting recomputes boss office layout", () => {
     Actions: { roomMenu() {} },
     GROUP: { idle: ["空闲", "idle"] }, pick: () => ["空闲", "idle"], urgent: () => false,
     activities: () => [],
-    cliOf: () => "Codex", deskChar: () => "c", modelName: model => model, deskName: d => d.model, deskParts: d => ({ name: d.model, effort: "" }),
+    cliOf: () => "Codex", accountOf: () => "", deskChar: () => "c", modelName: model => model, deskName: d => d.model, deskParts: d => ({ name: d.model, effort: "" }),
     fullHandle: d => d.key, relTime: () => "刚刚", fullTime: () => "2026", shownName: g => g.display_title || g.title || g.label,
     setText: (n, v) => { n.textContent = v; },
     setAttr: (n, k, v) => n.setAttribute(k, v),
@@ -1948,6 +1949,8 @@ test("leaving terminal mode clears .term-mode before applyFolds and long/peer/br
         const collect = n => typeof n === "string" ? n : `${n?.textContent || ""} ${(n?.children || []).map(collect).join(" ")}`;
         return collect(node).includes("LONG_BUBBLE") ? 640 : 120;
       },
+      get firstChild() { return node.children[0]; },
+      get lastChild() { return node.children.at(-1); },
       get isConnected() {
         let cur = node;
         while (cur) {
@@ -1957,7 +1960,7 @@ test("leaving terminal mode clears .term-mode before applyFolds and long/peer/br
         return false;
       },
       get offsetParent() {
-        // Mimic .conv.term-mode :is(.tl, .jump, .voice-channel) { display: none; } and [hidden].
+        // Mimic .conv.term-mode :is(.tl, .jump) { display: none; } and [hidden].
         let cur = node;
         while (cur) {
           if (cur.hidden) return null;
@@ -2099,6 +2102,7 @@ test("leaving terminal mode clears .term-mode before applyFolds and long/peer/br
     AN: {
       ...AN,
       h,
+      reconcile: (p, nodes) => { p.replaceChildren(...nodes); },
       $: id => byId[id] || null,
       load: async () => ({ sessions: termSessions, cwd: "/repo" }),
       cliName: p => p,
@@ -2123,6 +2127,7 @@ test("leaving terminal mode clears .term-mode before applyFolds and long/peer/br
     Actions: { openMenu() {}, say() {}, roomMenu() {} },
     activities: () => [],
     cliOf: () => "Codex",
+    accountOf: () => "",
     deskChar: () => "c",
     modelName: model => model, deskName: d => d.model || "desk",
     deskParts: d => ({ name: d.model || "desk", effort: "" }),
@@ -2916,6 +2921,43 @@ test("renderMarkdown renders http(s) as external anchors, file:// as text withou
   assert.match(chatCss, /\.md \.md-file\s*\{/);
 });
 
+test("a Markdown table is drawn as one, and what only looks like a table stays text", () => {
+  const page = require("./helpers/dom.cjs").createPage({}), { context } = page;
+  Object.assign(context, context.AN);
+  page.load("chat-messages.js");
+  const draw = (...lines) => { const root = context.document.createElement("div"); context.renderMarkdown(root, lines.join("\n")); return root; };
+  const grid = (root) => root.querySelectorAll("tr").map((row) => row.children.map((cell) => cell.textContent));
+  const sides = (root, tag) => root.querySelectorAll(tag).map((cell) => cell.getAttribute("data-side"));
+
+  const md = draw("结论如下。", "| 检查项 | 结果 | 耗时 |", "|:---|:---:|---:|", "| **搜索** | `a \\| b` | 12 ms |", "| <b>粘贴</b> | 通过 |", "", "以上。");
+  assert.deepEqual(md.children.map((n) => n.tagName), ["P", "DIV", "P"]);
+  assert.deepEqual(grid(md), [["检查项", "结果", "耗时"], ["搜索", "a | b", "12 ms"], ["<b>粘贴</b>", "通过", ""]], "a bar in the text, a missing cell and markup are all just text");
+  assert.deepEqual(sides(md, "th"), [null, "center", "right"]);
+  assert.deepEqual(sides(md, "td").slice(0, 3), [null, "center", "right"]);
+  assert.deepEqual([md.querySelectorAll("strong").length, md.querySelectorAll("code").length, md.querySelectorAll("b").length], [1, 1, 0]);
+  assert.deepEqual(grid(draw("a | b", "--- | ---", "1 | 2")), [["a", "b"], ["1", "2"]], "the outer bars may be left out");
+  assert.deepEqual(grid(draw("| 单列 |", "| --- |", "| 1 |")), [["单列"], ["1"]]);
+
+  for (const text of [["甲 | 乙", "普通的下一行"], ["| a | b |", "| --- |"], ["标题", "---"], ["```", "| a | b |", "| --- | --- |", "```"], ["| a | b |"]])
+    assert.equal(draw(...text).querySelector("table"), null, text.join(" / "));
+  // While it streams, the head is there first and the rows follow.
+  assert.deepEqual(grid(draw("| a | b |", "| --- | --- |")), [["a", "b"]]);
+  // A one-line summary has the words without the drawing.
+  assert.equal(context.AN.plain("| 检查项 | 结果 |\n| --- | ---: |\n| 搜索 | 通过 |"), "检查项 · 结果\n搜索 · 通过");
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  assert.match(css, /\.md-table \{[^}]*overflow-x: auto/, "a wide one scrolls inside its bubble");
+});
+
+test("an account is told by the name it has now, and only where there is one to tell", () => {
+  for (const [english, clean, fallback] of [[false, "Gmail · 干净", "默认账号"], [true, "Gmail · clean", "Default account"]]) {
+    const { accountOf } = common(english);
+    assert.equal(accountOf({ account: { name: "Gmail", clean: true } }), clean);
+    assert.equal(accountOf({ account: { name: "Gmail", clean: false } }), "Gmail");
+    assert.equal(accountOf({ account: { name: null, default: true } }), fallback);
+    for (const who of [null, {}, { account: null }]) assert.equal(accountOf(who), "");
+  }
+});
+
 test("ChatGit delays hover open by 400ms, cancels on leave/hide/detach, switches cleanly, and keeps click/keyboard immediate", () => {
   const docListeners = {};
   const bodyChildren = [];
@@ -3231,7 +3273,7 @@ test("office retires legacy bot rooms on restart and recovers from legacy bot-ro
   } });
   folded.context.sync();
   await folded.context.refresh();
-  assert.deepEqual({ ...folded.context.state.drawer }, { kind: "channel", lead: null });
+  assert.deepEqual({ ...folded.context.state.drawer }, { kind: "all" }, "a workspace opens on all messages, with a team or without");
 
   // 1. Legacy ?botRoom=dm-steward#conv:old link on restart: strips param + hash, never fetches /app/bots, opens normal workspace.
   const fromQuery = boot({ search: "?botRoom=dm-steward&mock=1", hash: "#conv:old", routes: baseRoutes });
@@ -3298,7 +3340,7 @@ test("nothing on the office page restyles all of it: no inherited width, no size
   for (const name of ["--side-w", "--conv-w", "--conv-term-w", "--side-used", "--conv-track"]) assert.ok(css.includes(`@property ${name} { syntax: "*"; inherits: false; }`), name);
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]);
   const containers = rules.filter(([, body]) => /container-type/.test(body)).map(([selector]) => selector);
-  assert.deepEqual(containers, [".floor-top, .office:not(.stage)", ".voice-channel"]);
+  assert.deepEqual(containers, [".floor-top, .office:not(.stage)"]);
   assert.match(html, /<div class="floor-top"><header id="head"[^>]*><\/header><\/div>\s*<div id="office"/);
   // `hidden` comes and goes with every poll. Asked for inside something else to style a third element, each time costs a pass over the page.
   const wide = css.replace(/@media \(max-width: 680px\) \{[\s\S]*?\n\}/g, "");

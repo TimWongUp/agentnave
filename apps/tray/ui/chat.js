@@ -2,10 +2,7 @@
 setInterval(() => {
   if (document.hidden) return;
   for (const rec of state.nodes.values()) {
-    if (rec.kind !== "typing" || !rec.statusMessage || !rec.status?.isConnected) continue;
-    const status = typingStatus(rec.statusMessage);
-    setText(rec.status, status);
-    rec.status.hidden = !status;
+    if (rec.kind === "typing" && rec.el.isConnected) tickTyping(rec);
   }
 }, 1000);
 function applyFolds(records) {
@@ -399,9 +396,10 @@ function applyConvHead(head, L) {
     el.drIco.dataset.key = head.key;
     el.drIco.replaceChildren(head.ico());
   }
-  setText(el.drTitle, head.title);
-  setText(el.drSub, head.sub);
-  setAttr(el.drSub, "title", null);
+  for (const [node, text] of [[el.drTitle, head.title], [el.drSub, head.sub]]) {
+    setText(node, text);
+    setAttr(node, "title", text); // a narrow column cuts them
+  }
   el.drAll.hidden = state.drawer.kind === "all";
   setAttr(el.drawer, "aria-label", L(`${head.title} 的对话`, `${head.title} conversation`));
 }
@@ -460,7 +458,6 @@ function renderConv(c, ctx, forceMeasure = false) {
     (d.kind === "isolated" && !c.isolated?.length && !(typeof ChatIsolatedCleanup !== "undefined" && ChatIsolatedCleanup.doneCount(c.group)))
   )
     state.drawer = { kind: "all" };
-  if (ctx.channels) renderChannels(ctx);
   el.drawer.classList.toggle("tp-room", state.drawer.kind === "room");
   const desk = state.drawer.kind === "desk" ? state.drawer.key : null;
   // A group's listening queue follows the same channel even after the reader navigates away.
@@ -469,7 +466,7 @@ function renderConv(c, ctx, forceMeasure = false) {
     const shown = chat => ChatSwarm.channelMessages(contextOf(chat), scope);
     const channel = voiceChannel(ctx, scope);
     AN.voice?.controls(true, null, { ...ctx, channel }, channel.id, shown);
-  } else AN.voice?.controls(true, state.drawer.kind === "room" ? { group: c.group, id: state.drawer.id } : null, ctx,
+  } else AN.voice?.controls(state.drawer.kind !== "isolated", state.drawer.kind === "room" ? { group: c.group, id: state.drawer.id } : null, ctx,
     desk, desk ? chat => deskStream(chat.messages, contextOf(chat), desk).shown : null,
     desk ? chat => { const next = contextOf(chat); return chat.messages.filter(m => inDesk(m, desk, next)); } : null);
   if (!["channel", "desk"].includes(state.drawer.kind)) globalThis.ChatTimeline?.clear();
@@ -780,7 +777,7 @@ function followAlias(c, ctx) {
   const key = ctx.aliases.get(d.key) || d.key;
   const lead = ctx.aliases.get(d.lead) || d.lead;
   if (d.kind === "channel" && lead && !ctx.channels.leadKeys.has(lead)) {
-    state.drawer = { kind: "channel", lead: null };
+    state.drawer = { kind: "all" };
     return;
   }
   if (key === d.key && lead === d.lead) return;
@@ -952,8 +949,7 @@ async function refresh() {
       return;
     }
     if (newGroup) {
-      const hasTeam = chat.desks.some(d => d.swarm) || chat.optimized?.desks?.some(d => d.swarm);
-      state.drawer = hasTeam ? { kind: "channel", lead: null } : { kind: "all" };
+      state.drawer = { kind: "all" };
       state.convOpen = false;
       state.opener = null;
       state.scopeKey = "";

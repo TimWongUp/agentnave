@@ -254,21 +254,9 @@ function createBoss() {
   // boss sits on the left; meetings sit beside it (or below on narrow floors)
   rec.meetsSec = h("div.side-sec", { hidden: true });
   rec.meets = h("div.boss-side", { hidden: true }, rec.meetsSec);
-  // Clicking the boss may open its terminal; this always opens every message of the workspace.
-  const allMessages = h("button.boss-all", { type: "button" }, L("全部消息", "All messages"));
-  allMessages.addEventListener("click", (e) => {
-    e?.stopPropagation?.();
-    openScope({ kind: "all" }, el.boss);
-  });
-  const group = h("button.boss-group", { type: "button" }, L("主管大群", "Supervisor chat"));
-  group.addEventListener("click", e => {
-    e.stopPropagation();
-    openScope({ kind: "channel", lead: null }, group);
-  });
   const usage = typeof ChatUsage !== "undefined" ? ChatUsage.mount() : null;
   el.boss.replaceChildren(
-    h("h2.zone-h", {}, h("span.zone-name", {}, L("主管办公室", "Supervisor’s office")), rec.state,
-      h("span.boss-actions", {}, group, allMessages, AN.voice?.workspaceListen)),
+    h("h2.zone-h", {}, h("span.zone-name", {}, L("主管办公室", "Supervisor’s office")), rec.state),
     (rec.row = h(
       "div.boss-row",
       {},
@@ -277,9 +265,10 @@ function createBoss() {
       rec.meets,
     )),
   );
+  // The supervisor stands for everything that goes on here.
   el.boss.onclick = () => {
-    if (typeof ChatTerminal !== "undefined" && ChatTerminal?.openBoss?.()) return void Orbit?.follow({ kind: "channel", lead: null });
-    openScope({ kind: "channel", lead: null }, el.boss);
+    if (typeof ChatTerminal !== "undefined" && ChatTerminal?.openBoss?.()) return void Orbit?.follow({ kind: "all" });
+    openScope({ kind: "all" }, el.boss);
   };
   return rec;
 }
@@ -295,9 +284,7 @@ function activeSelection() {
   if (el.drawer?.classList?.contains?.("term-mode")) return { kind: "boss" };
   if (!state.drawer) return null;
   if (state.drawer.kind === "all" || state.drawer.kind === "origin") return { kind: "boss" };
-  if (state.drawer.kind === "channel")
-    return state.drawer.key ? { kind: "desk", key: state.drawer.key } : { kind: "boss" };
-  if (state.drawer.kind === "desk") return { kind: "desk", key: state.drawer.key };
+  if (state.drawer.kind === "channel" || state.drawer.kind === "desk") return { kind: "desk", key: state.drawer.key || state.drawer.lead };
   if (state.drawer.kind === "room") return { kind: "room", id: state.drawer.id };
   return null;
 }
@@ -531,6 +518,7 @@ function createDesk(d) {
     lid: h("span.lid"),
     nm: h("div.nm"),
     cliText: h("span"),
+    account: h("span.acct", { hidden: true }),
     role: h("div.role"),
     effort: h("span.tag.tag-effort", { hidden: true, title: L("努力程度", "Effort level") }),
     lead: h("span.tag.tag-role", { hidden: true }),
@@ -543,13 +531,12 @@ function createDesk(d) {
     }),
   };
   rec.avatar = h("span.finished-face");
-  rec.label = h("div.label", {}, rec.nm, h("div.cli", {}, rec.cliText), rec.role);
+  rec.label = h("div.label", {}, rec.nm, rec.account, h("div.cli", {}, rec.cliText), rec.role);
   rec.el = h("button.desk", { type: "button" },
     h("span.desk-tags", {}, rec.lead, rec.specialist, rec.reviewer, rec.tone, rec.effort, rec.access),
     rec.say, rec.avatar, rec.label);
   rec.d = d;
-  // Always its group chat, however often it is clicked: a lead's and a member's is the team's, a direct
-  // report's the supervisor's.
+  // Always its own conversation, however often it is clicked.
   rec.el.addEventListener("click", () => openScope({ kind: "desk", key: (rec.d || d).key }, rec.el));
   return rec;
 }
@@ -635,6 +622,9 @@ function updateDesk(rec, d, ctx, folded = false) {
   setAttr(rec.effort, "data-effort", effort || null);
   setHidden(rec.effort, !effort);
   setText(rec.cliText, cliOf(d));
+  // Never on the canvas: its rings and pieces have no room for it, and the hover card says it.
+  setText(rec.account, linear ? accountOf(d) : "");
+  setHidden(rec.account, !rec.account.textContent);
   setText(rec.role, d.role || "");
   setAttr(rec.role, "title", d.role || null);
   setAttr(rec.el, "data-named", d.role ? "" : null);
@@ -648,12 +638,12 @@ function updateDesk(rec, d, ctx, folded = false) {
   setAttr(
     rec.el,
     "title",
-    Orbit?.on() ? null : `${s.word}${led && `\n${led}`}\n${fullHandle(d)}\n${L(`首次出现 ${fullTime(d.first_seen)} · 最近 ${fullTime(d.last_active)}`, `First seen ${fullTime(d.first_seen)} · Last active ${fullTime(d.last_active)}`)}${d.identity?.model_source === "unknown" ? UNKNOWN_MODEL_NOTE : ""}`,
+    Orbit?.on() ? null : `${s.word}${led && `\n${led}`}\n${[fullHandle(d), accountOf(d)].filter(Boolean).join(" · ")}\n${L(`首次出现 ${fullTime(d.first_seen)} · 最近 ${fullTime(d.last_active)}`, `First seen ${fullTime(d.first_seen)} · Last active ${fullTime(d.last_active)}`)}${d.identity?.model_source === "unknown" ? UNKNOWN_MODEL_NOTE : ""}`,
   );
   setAttr(
     rec.el,
     "aria-label",
-    [deskName(d), cliOf(d), d.role, caption && [rec.specialist, rec.reviewer].find((n) => !n.hidden)?.textContent, s.word, led, L("查看对话", "view conversation")].filter(Boolean).join(L("，", ", ")),
+    [deskName(d), cliOf(d), accountOf(d), d.role, caption && [rec.specialist, rec.reviewer].find((n) => !n.hidden)?.textContent, s.word, led, L("查看对话", "view conversation")].filter(Boolean).join(L("，", ", ")),
   );
 }
 
@@ -1684,7 +1674,7 @@ const Orbit = (() => {
     const last = state.ctx.c.messages.findLast((m) => m.desk === d.key && m.kind !== "typing" && m.text);
     peek.replaceChildren(...[
       h("b", {}, d.role || deskName(d)),
-      h("small", {}, [d.role && deskName(d), cliOf(d), KIND[node.dataset.kind]?.(), state.deskRecs.get(d.key)?.mood?.word].filter(Boolean).join(" · ")),
+      h("small", {}, [d.role && deskName(d), accountOf(d), cliOf(d), KIND[node.dataset.kind]?.(), state.deskRecs.get(d.key)?.mood?.word].filter(Boolean).join(" · ")),
       last && h("p", {}, plain(last.text).slice(0, 160)),
     ].filter(Boolean));
     peek.hidden = false;

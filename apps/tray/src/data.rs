@@ -7,7 +7,7 @@ mod cleanup_inputs;
 mod git_pr;
 mod orphaned;
 mod request;
-mod timeline;
+pub(crate) mod timeline;
 pub(crate) use git_pr::is_non_isolated_in_dir;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -49,13 +49,13 @@ type Cached = (SystemTime, u64, u64, Option<Arc<Value>>);
 type CachedView = (i64, Arc<Value>);
 
 /// What identifies a route answer: snapshots, stage top-5 IDs (for single-group routes),
-/// whether the data root exists, the reuse window, office desk limit, handoffs, boss apps, CLI titles and the titles the user renamed.
+/// whether the data root exists, the reuse window, office desk limit and the accounts' names, handoffs, boss apps, CLI titles and the titles the user renamed.
 type RouteKey = (
     Vec<crate::stage::SourceKey>,
     Vec<String>,
     bool,
     u64,
-    usize,
+    (usize, crate::accounts::Names),
     Vec<(String, crate::stage::Handoff)>,
     Vec<(String, &'static str)>,
     (Vec<(String, boss_app::CliTitle)>, BTreeSet<String>),
@@ -416,6 +416,7 @@ impl Reader {
             .as_secs()
             / ROUTE_REUSE.as_secs();
         let limit = crate::settings::office_desk_limit(&self.root);
+        let accounts = crate::accounts::Names::read(&self.root);
         let (handoffs, links, apps, titles) = match &database {
             Ok(Some(connection)) => (
                 handoffs(connection),
@@ -520,7 +521,7 @@ impl Reader {
             stage_ids,
             data_exists,
             window,
-            limit,
+            (limit, accounts.clone()),
             key_handoffs,
             key_apps,
             (key_titles, renamed.clone()),
@@ -551,6 +552,8 @@ impl Reader {
                 sidebar: &sidebar,
                 titles: &title_map,
                 renamed: &renamed,
+                root: &self.root,
+                accounts: &accounts,
             },
         );
         // Focus routes vary; keep the few most recently asked for, not every group ever opened.

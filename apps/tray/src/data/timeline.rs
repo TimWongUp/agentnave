@@ -79,6 +79,18 @@ fn current(reader: &Reader, cid: &str, tid: &str) -> Option<Value> {
     Some(result)
 }
 
+/// Whether a task left a record to open: the office asks for every task it lists, so nothing is read.
+pub(crate) fn recorded(root: &Path, cid: &str, tid: &str) -> bool {
+    identity(cid)
+        && identity(tid)
+        && fs::symlink_metadata(
+            root.join("timelines")
+                .join(cid)
+                .join(format!("{tid}.jsonl")),
+        )
+        .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
 fn open(root: &Path, cid: &str, tid: &str) -> io::Result<(File, Metadata)> {
     let base = root.join("timelines");
     let dir = base.join(cid);
@@ -233,9 +245,11 @@ pub(super) fn respond(reader: &Reader, rest: &str) -> Response {
     let Some(snapshot) = current(reader, cid, tid) else {
         return Response::not_found();
     };
-    let mut result = page(reader.root(), cid, tid, after.as_ref()).unwrap_or_else(|_| {
+    // Older tasks and those of a CLI without events never had a record; that is no damage to it.
+    let mut result = page(reader.root(), cid, tid, after.as_ref()).unwrap_or_else(|error| {
+        let missing = error.kind() == io::ErrorKind::NotFound;
         json!({
-            "cursor":"", "reset":after.is_some(), "has_more":false, "incomplete":true,"events":[]
+            "cursor":"", "reset":after.is_some(), "has_more":false, "missing":missing, "incomplete":!missing, "events":[]
         })
     });
     result["v"] = json!(1);

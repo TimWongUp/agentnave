@@ -66,6 +66,7 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
   const cam = zone("div", "cam", stage);
   cam.setAttribute("id", "cam");
   for (const name of ["out", "fit", "in"]) page.add("button", { "data-cam": name }, cam);
+  const peek = page.add("div", { id: "peek", hidden: "" }, stage);
   const switcher = page.add("div", { id: "floor-layout" });
   for (const layout of ["orbit", "linear"]) page.add("button", { "data-layout": layout }, switcher);
   const el = { office: stage, floor, corner, boss: zone("section", "zone boss", floor), direct, desks: zone("div", "desks", floor), rooms: zone("div", "rooms", floor),
@@ -140,7 +141,7 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
     const c = orbit.camera(), [w, h] = sizeOf(block);
     return { x: block.offsetLeft * c.k + c.x, y: block.offsetTop * c.k + c.y, w: w * c.k, h: h * c.k };
   };
-  return { page, context, el, state, orbit, arrive, resize, rest, run, queue, runs, draw, fire, take, drag, escape, node, seen, opened, room, overlay: context.overlay,
+  return { page, context, el, state, orbit, arrive, resize, rest, run, queue, runs, draw, fire, take, drag, escape, node, seen, opened, room, peek, overlay: context.overlay,
     pod: (key) => node(key).closest(".pod"), button: (name) => fire(cam.querySelector(`[data-cam="${name}"]`), "click") };
 }
 const at = "2026-12-24T00:00:00Z";
@@ -704,9 +705,9 @@ test("the supervisor hangs in the middle on a spring of its own: drawn by the ri
   assert.equal(o.run(1000), 0);
   assert.deepEqual([o.orbit.camera(), o.opened.length, o.el.boss.classList.contains("held")], [camera, 0, false], "the camera stood still and nothing was opened");
   // What lies under the ring is floor.
-  o.drag(o.el.boss.querySelector("button"), 60, 30);
+  o.drag(o.el.boss.querySelector(".side-sec"), 60, 30);
   assert.ok(shift(o.el.boss).every((v) => v === 0));
-  near(o.orbit.camera().x - camera.x, 60, "a hand on a button under the ring moves the floor");
+  near(o.orbit.camera().x - camera.x, 60, "a hand on the meetings under the ring moves the floor");
 });
 
 test("with less motion wanted, the supervisor still comes along with the hand and is back at once", () => {
@@ -1102,6 +1103,19 @@ test("a head in a round frame is a window onto the whole figure, with the ears i
   assert.match(roundHead("@qwen@7").style.backgroundImage, /^url\("\/character\/qwen\/m\/idle\.webp\?v=7"\)$/);
   // Everywhere the office draws a round face.
   assert.match(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), /function officeFace\(d\) \{\s*return linearOffice\(\) \? modelLogo\(d\) : ART\.roundHead\(deskChar\(d\)\);/);
+});
+
+test("the account is told on the card a resting pointer brings up, and nowhere in the picture itself", () => {
+  const o = office(), account = { name: "Hotmail", clean: true };
+  o.draw(chat([desk("ui", { lead: null }, { account }), desk("a", { lead: "ui" }, { account }), desk("solo", null, { account })]), true);
+  assert.doesNotMatch(o.el.floor.textContent, /Hotmail|干净/, "rings and slices have no words for it");
+  assert.ok([...o.state.deskRecs.values()].every((rec) => rec.account.hidden));
+  o.context.setTimeout = (fn) => { fn(); return 1; };
+  for (const key of ["ui", "a", "solo"]) {
+    o.fire(o.node(key), "pointerover", { pointerType: "mouse", buttons: 0 });
+    assert.equal(o.peek.hidden, false);
+    assert.match(o.peek.querySelector("small").textContent, / · Hotmail · 干净 · Codex/, key);
+  }
 });
 
 test("a scroll writes nothing to the page while nothing about it changes", () => {

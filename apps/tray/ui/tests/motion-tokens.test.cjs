@@ -425,7 +425,7 @@ test("update-dialog reuses download progress bar and creates .upd-detail when do
 test("chat.css keeps .jump visibility inherited and hides .jump[hidden] in term-mode", () => {
   const chatCss = read("chat.css");
   assert.match(chatCss, /\.jump\s*\{[^}]*visibility:\s*inherit;/, ".jump must inherit visibility so .conv.folded hides it");
-  assert.match(chatCss, /\.conv\.term-mode\s+:is\(\.tl,\s*\.jump,\s*\.voice-channel\)\s*\{\s*display:\s*none\s*!important;\s*\}/);
+  assert.match(chatCss, /\.conv\.term-mode\s+:is\(\.tl,\s*\.jump\)\s*\{\s*display:\s*none\s*!important;\s*\}/);
 });
 
 test("update dialog: reopening mid-exit keeps it open, and a check closed by the user cannot reopen it", async () => {

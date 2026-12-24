@@ -310,8 +310,11 @@
     return run;
   }
   // Markdown punctuation dropped; blank runs collapsed (used for one-line previews).
+  // The line under a table's head: dashes, a colon where a column is aligned, a bar between columns.
+  const TABLE_RULE = /^\s{0,3}(?=[^|]*\|)\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
   const plain = (text) =>
-    String(text || "").split("\n").filter((l) => !/^\s*```/.test(l))
+    String(text || "").split("\n").filter((l) => !/^\s*```/.test(l) && !TABLE_RULE.test(l))
+      .map((l) => (/^\s*\|.*\|\s*$/.test(l) ? l.trim().slice(1, -1).split("|").map((cell) => cell.trim()).join(" · ") : l))
       .map((l) => l.replace(/^\s{0,3}(#{1,6}|>)\s*/, "").replace(/(\*\*|__|`)/g, "").trimEnd())
       .join("\n").replace(/\n{3,}/g, "\n\n").trim();
 
@@ -1180,6 +1183,12 @@
   const handleOf = (who) => localizedHandle(who.identity, fullModelNames() ? who.identity?.handle : who.identity?.handle_short) || deskName(who);
   const fullHandle = (who) => localizedHandle(who.identity, who.identity?.handle) || L("未记录身份，重连宿主后更新", "Identity not recorded; reconnect the host to update");
   const cliOf = (who) => who.identity?.cli || cliName(who.provider);
+  // The account a call ran on, under the name it has now. Nothing where its CLI has only one, or no record says.
+  const accountOf = (who) => {
+    const { name, clean } = who?.account || {};
+    if (!who?.account) return "";
+    return clean ? L(`${name} · 干净`, `${name} · clean`) : name || L("默认账号", "Default account");
+  };
   // A workspace is named by its CLI/app display title or first dispatch's title; where it runs is the boss's CLI and project.
   const chatName = (g) => [g.display_title, g.title, g.project, g.label].map((v) => (typeof v === "string" ? v.trim() : "")).find(Boolean) || "";
   // The title a reader sees: a workspace waiting for a new boss says so until one takes it over.
@@ -1227,5 +1236,5 @@
   };
   const roleTag = (key) => h(`span.role-tag.${ROLES[key].required ? "is-required" : "is-optional"}`, {},
     ROLES[key].required ? L("必选", "Required") : L("可选", "Optional"));
-  window.AN = { h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, deskState, avatar, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames };
+  window.AN = { h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, deskState, avatar, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames };
 }
