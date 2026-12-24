@@ -6,6 +6,9 @@
   color-scheme: dark;
   --office-bg: #000000;
   --office-panel: #0b0b0d;
+  --office-line: #232326;
+  --office-edge: #3c3c41;
+  --office-hover: #17171a;
   --office-message: #222226;
   --office-muted: #aaaab2;
   --office-amber: #ffae35;
@@ -112,6 +115,9 @@
   color-scheme: light;
   --office-bg: #ffffff;
   --office-panel: #fafafb;
+  --office-line: #e8e8eb;
+  --office-edge: #cfcfd5;
+  --office-hover: #f2f2f5;
   --office-message: #efeff2;
   --office-muted: #60606b;
   --office-amber: #904600;
@@ -196,6 +202,9 @@
     color-scheme: light;
     --office-bg: #ffffff;
     --office-panel: #fafafb;
+    --office-line: #e8e8eb;
+    --office-edge: #cfcfd5;
+    --office-hover: #f2f2f5;
     --office-message: #efeff2;
     --office-muted: #60606b;
     --office-amber: #904600;

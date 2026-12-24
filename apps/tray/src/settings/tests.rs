@@ -33,6 +33,7 @@ fn settings_default_validate_and_save_atomically() {
         json!({
             "version": 1,
             "max_running": 2,
+            "office_desk_limit": 8,
             "history_retention_days": null,
             "account_concurrency": {},
             "memory": {"root": null, "apps": {}}
@@ -49,6 +50,7 @@ fn settings_default_validate_and_save_atomically() {
         json!({
             "version": 1,
             "max_running": 5,
+            "office_desk_limit": 8,
             "future": true,
             "x": 1,
             "history_retention_days": null,
@@ -76,6 +78,33 @@ fn settings_default_validate_and_save_atomically() {
     let broken = state(root.path());
     assert!(broken["error"].as_str().unwrap().contains("损坏"));
     assert_eq!(broken["settings"]["max_running"], DEFAULT_MAX_RUNNING);
+}
+
+#[test]
+fn desk_limit_is_independent_and_bad_display_settings_do_not_reset_concurrency() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join(FILE), br#"{"version":1,"max_running":2}"#).unwrap();
+    assert_eq!(office_desk_limit(root), 8);
+    for n in [1, 20] {
+        save(root, &json!({"version":1,"office_desk_limit":n})).unwrap();
+        assert_eq!(max_running(root), 2);
+        assert_eq!(office_desk_limit(root), n);
+    }
+    save(root, &json!({"version":1,"max_running":3})).unwrap();
+    for bad in [json!(0), json!(21), json!(1.5), json!(false), json!(null)] {
+        assert!(save(root, &json!({"version":1,"office_desk_limit":bad})).is_err());
+    }
+    assert_eq!(office_desk_limit(root), 20);
+    fs::write(
+        root.join(FILE),
+        br#"{"version":1,"max_running":3,"office_desk_limit":0}"#,
+    )
+    .unwrap();
+    assert_eq!(max_running(root), 3);
+    assert_eq!(office_desk_limit(root), 8);
+    save(root, &json!({"version":1,"history_retention_days":30})).unwrap();
+    assert_eq!(max_running(root), 3);
 }
 
 #[test]

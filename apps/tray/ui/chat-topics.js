@@ -55,8 +55,9 @@ function channelHead(ctx, d, shown) {
   const sub = member ? [member.role, deskName(member), cliOf(member)].filter(Boolean).join(" · ")
     : L(`组长与直属员工 · ${shown.length} 条消息`, `Leads and direct reports · ${shown.length} messages`);
   return {
-    key: `channel|${d.lead}|${lead ? deskChar(lead) : ctx.c.host}`,
-    ico: () => lead ? ART.head(deskChar(lead)) : hostTile(ctx.c.app || ctx.c.host, ctx.c.label),
+    key: `channel|${!!ctx.logo}|${d.lead}|${lead ? deskChar(lead) : ctx.c.host}`,
+    ico: () => ctx.logo?.(lead || { provider: ctx.c.host, model: ctx.c.boss_art_model || seatHolder(ctx.c).model })
+      || (lead ? ART.head(deskChar(lead)) : hostTile(ctx.c.app || ctx.c.host, ctx.c.label)),
     title: channelTitle(ctx, d.lead), sub,
   };
 }
@@ -158,7 +159,7 @@ function tpDirectory(c, ctx) {
       tag: AN.L("会议", "Meeting"),
       title: room.title,
       status: review ? [AN.L("待审核", "Review"), "review"] : failed ? [AN.L("有失败", "Failed"), "bad"] : running ? [AN.L("进行中", "Running"), "run"] : [AN.L("已结束", "Ended"), "idle"],
-      faces: room.seats.map((s) => ctx.desks.get(s.desk)).filter(Boolean).slice(0, 4).map((d) => ART.head(deskChar(d))),
+      faces: room.seats.map((s) => ctx.desks.get(s.desk)).filter(Boolean).slice(0, 4).map((d) => ctx.logo?.(d) || ART.head(deskChar(d))),
       meta: last ? AN.L(`第 ${last.round} 轮 · ${last.replies.filter((m) => m.kind === "reply").length}/${total} 已答`, `Round ${last.round} · ${last.replies.filter((m) => m.kind === "reply").length}/${total} replied`) : AN.L("还没开始", "Not started"),
       line: said ? tpFirst(said.text) : live ? tpSummary(live) : last?.prompt ? tpFirst(last.prompt.text) : "",
       scope: { kind: "room", id: room.id },
@@ -178,7 +179,7 @@ function tpDirectory(c, ctx) {
       tag: AN.L("任务", "Task"),
       title: tpFirst(t.prompt.text),
       status: bad ? [AN.L("失败", "Failed"), "bad"] : running ? [AN.L("进行中", "Running"), "run"] : last ? [AN.L("已完成", "Done"), "done"] : [AN.L("等待中", "Pending"), "idle"],
-      faces: desk ? [ART.head(deskChar(desk))] : [],
+      faces: desk ? [ctx.logo?.(desk) || ART.head(deskChar(desk))] : [],
       meta: deskName(named),
       line: last ? tpSummary(last) : "",
       scope: ctx.channels ? tpScopeOf(t.prompt, ctx) : desk ? { kind: "desk", key: desk.key } : null,
@@ -270,7 +271,7 @@ function renderDirectory(c, ctx) {
   const key = JSON.stringify([
     document.documentElement.lang, c.group, c.handoff, AN.chatName(c),
     Array.isArray(c.conversations) ? c.conversations.length : Boolean(c.conversations),
-    ART.version(),
+    !!ctx.logo, ART.version(),
     c.messages.map((m) => [m.id, m.status, m.kind === "typing" ? m.text : (m.text || "").length, m.detail, m.doing, m.speaker?.identity, m.speaker?.effort]),
     [...ctx.rooms.values()].map((r) => [r.id, r.title, r.status, r.pending_review]),
     [...ctx.desks.values()].map((d) => [d.key, deskName(d)]),

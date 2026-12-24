@@ -24,7 +24,7 @@
 | 0021 | [关闭自选时保留各 CLI 的默认模型](0021-keep-default-models-when-unrestricted.md) | 部分取代 | 0028、0035、0054 |
 | 0022 | [新会话自动消除宿主重新加载提醒](0022-auto-clear-host-reload.md) | 部分修订 | 0097、0118、0164 |
 | 0024 | [工具收敛为 8 个，审核改为公开／不公开](0024-consolidated-tools-and-private-review.md) | 部分取代 | 0033、0037、0038、0045、0057、0081、0142、0143、0144、0149 |
-| 0025 | [工位即原生线程，并发上限决定显示上限](0025-session-desks-and-running-limit.md) | 部分取代 | 0038、0062、0109、0127、0139 |
+| 0025 | [工位即原生线程，并发上限决定显示上限](0025-session-desks-and-running-limit.md) | 部分取代 | 0038、0062、0109、0127、0139、0169 |
 | 0026 | [会话存储改为 SQLite](0026-sqlite-conversation-store.md) | 部分取代 | 0033、0048、0060、0142 |
 | 0027 | [DeepSeek 官方路由自动恢复已存认证](0027-deepseek-official-route-stored-credentials.md) | 已接受 | — |
 | 0028 | [默认模型与档位跟随 CLI 自身设置](0028-follow-cli-default-model.md) | 部分取代 | 0035、0042、0062、0144 |
@@ -160,6 +160,7 @@
 | 0166 | [开会席位可固定模型，编排相关设置并成一页并改完即存](0166-orchestration-page-and-pinned-meeting-seats.md) | 已接受 | 0167 |
 | 0167 | [统一主管、组长、员工称呼和舰队模式入口](0167-supervisor-team-lead-and-fleet-mode.md) | 已接受 | — |
 | 0168 | [办公室按任务只读展示执行过程](0168-read-only-office-task-timeline.md) | 已接受 | — |
+| 0169 | [办公室按直属关系显示，完整小人数独立设置](0169-office-desk-limit.md) | 已接受 | — |
 
 ## 已取代或撤销
 

@@ -795,13 +795,13 @@
     const keep = new Set();
     for (const person of people) {
       keep.add(person.key);
-      const character = AN.art.character(person.provider, person.model);
+      const character = ctx?.logo ? JSON.stringify([person.provider, person.model]) : AN.art.character(person.provider, person.model);
       let rec = participants.get(person.key);
       if (!rec) {
         rec = { el: h(person.host ? "div.voice-person.boss" : "div.voice-person"), head: h("div.voice-person-head") };
         rec.el.append(rec.head); participants.set(person.key, rec);
       }
-      if (rec.character !== character) { rec.head.replaceChildren(AN.art.head(character)); rec.character = character; }
+      if (rec.character !== character) { rec.head.replaceChildren(ctx?.logo?.(person) || AN.art.head(character)); rec.character = character; }
       const active = here && (person.host ? here.boss : !here.boss && person.key === (here.desk || here.id));
       const name = person.role || person.label;
       if (active) speaking = person.key;

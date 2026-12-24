@@ -92,20 +92,26 @@ test("a team stands in one frame at its lead's place and ordinary desks stay as 
   assert.equal(plain.pods().length, 0);
 });
 
-test("payloads without the field, absent leads and leads with nobody on the floor make no team and lose no desk", () => {
+test("legacy payloads retain all desks and a split team follows its lead on either side of the limit", () => {
   const o = office();
   const legacy = team().map(({ swarm, ...d }) => d);
   o.draw(chat(legacy), true);
   assert.equal(o.pods().length, 0);
   assert.equal(o.top().length, 5);
-  // The lead is past the running limit: its worker stands alone.
+  // Even a legacy split payload cannot create orphaned or duplicate desks.
+  o.state.optimizedOpen = true;
   o.draw(chat([worker("w1", "idle"), desk("old")], { optimized: { count: 1, desks: [lead()] } }));
-  assert.deepEqual(o.top().slice(0, 2), ["w1", "old"]);
+  assert.deepEqual(o.top().slice(0, 1), ["old"]);
   assert.equal(o.pods().length, 0);
-  // All its workers are: the lead is a plain desk, without a frame or a tag.
+  assert.equal(o.el.desks.querySelectorAll(".folded-team .desk").length, 2);
   o.draw(chat([lead(), desk("old")], { optimized: { count: 1, desks: [worker("w1", "idle")] } }));
-  assert.equal(o.pods().length, 0);
-  assert.equal(o.state.deskRecs.get("lead").lead.hidden, true);
+  assert.equal(o.pods().length, 1);
+  assert.equal(o.state.deskRecs.get("lead").lead.hidden, false);
+  assert.equal(o.el.desks.querySelector(".optimized"), null);
+  assert.equal(o.pods()[0].querySelector(".worker"), o.desk("w1"));
+  o.draw(chat([lead(), desk("old")]));
+  assert.equal(o.pods().length, 1, "a childless lead still has its group chat");
+  assert.equal(o.pods()[0].querySelector(".desk"), o.desk("lead"));
 });
 
 test("progress counts every worker by how its call really ended, also those past the running limit", () => {
@@ -119,7 +125,7 @@ test("progress counts every worker by how its call really ended, also those past
   assert.equal(o.state.deskRecs.get("stop").say.textContent, "已取消");
   const retired = pod.querySelector(".desk.finished");
   assert.equal(retired.querySelector(".role").textContent, "职责 gone");
-  retired.onclick();
+  retired.click();
   assert.equal(o.state.drawer.key, "gone");
 });
 
@@ -187,14 +193,22 @@ test("a folded team stays folded across polls and leads to each question in turn
   assert.equal(o.document.activeElement, o.pods()[0].querySelector(".pod-toggle"));
 });
 
-test("finished workers keep their button and avatar, leads, specialists and active workers keep desks", () => {
+test("only leads and direct employees get scenes, workers keep their button and status avatar", () => {
   const o = office();
   const specialist = { ...worker("art", "idle"), bot: "artist" };
-  o.draw(chat([...team(), specialist]), true);
+  o.draw(chat([...team(), specialist, desk("solo", "idle", null, { bot: "artist" }),
+    worker("wait", "running", { asking: 1 }), worker("fail", "failed"), worker("audit", "idle", { review: true })]), true);
   const done = o.desk("w1");
   assert.equal(done.classList.contains("finished"), true);
   assert.equal(done.querySelector(".finished-face").children.length, 1);
-  for (const key of ["lead", "art", "w2"]) {
+  for (const [key, tone] of Object.entries({ art: "done", w1: "done", w2: "run", fail: "bad", wait: "ask", audit: "done" })) {
+    assert.equal(o.desk(key).dataset.tone, tone);
+    assert.equal(o.desk(key).querySelector(".scene"), null);
+    assert.equal(o.desk(key).querySelector(".finished-face").children.length, 1);
+  }
+  assert.equal(o.desk("art").querySelector(".worker-badge").textContent, "专");
+  assert.equal(o.desk("audit").querySelector(".worker-badge").textContent, "审");
+  for (const key of ["lead", "solo", "new", "old"]) {
     const node = o.desk(key);
     assert.equal(node.classList.contains("finished"), false);
     assert.ok(node.querySelector(".scene .l-chair"));
@@ -204,6 +218,44 @@ test("finished workers keep their button and avatar, leads, specialists and acti
   o.draw(chat([worker("w1", "running"), lead()]));
   assert.equal(o.desk("w1"), done);
   assert.equal(done.classList.contains("finished"), false);
+  assert.equal(done.querySelector(".scene"), null);
+  assert.equal(done.dataset.tone, "run");
+});
+
+test("linear tree uses model logos on every level and folds whole teams separately from direct staff", () => {
+  const o = office();
+  o.el.floor.dataset.layout = "linear";
+  o.state.optimizedOpen = true;
+  o.page.context.window.Avatars = {
+    family: (_, model) => model === "m" ? "gpt" : null,
+    create: (kind, family) => {
+      assert.equal(kind, "family");
+      assert.equal(family, "gpt");
+      return o.document.createElement("img");
+    },
+  };
+  const archived = { ...lead(), key: "archive" };
+  const member = worker("x", "idle", { lead: "archive" });
+  const meeting = { id: "r", status: "running", seats: [{ seat: "s", desk: "seat" }], title: "讨论" };
+  o.draw(chat([...team(), desk("seat", "idle", null, { room: "r" })], {
+    optimized: { count: 3, desks: [member, desk("direct"), archived] }, rooms: [meeting],
+  }), true);
+  assert.equal(o.el.boss.querySelectorAll(".model-logo").length, 2);
+  assert.equal(o.el.boss.querySelector(".scene"), null);
+  assert.equal(o.el.desks.querySelector(".scene"), null);
+  assert.equal(o.el.desks.querySelectorAll(".folded-team .model-logo").length, 2);
+  assert.equal(o.el.desks.querySelectorAll(".folded-direct .desk").length, 1);
+  assert.equal(o.el.desks.querySelector(".folded-team .pod-tally").textContent, "1 完成");
+  assert.equal(o.el.desks.querySelector(".folded-team .worker").dataset.key, "x");
+  assert.equal(o.pods()[0].querySelectorAll(".worker").length, 2);
+  o.el.desks.querySelector(".folded-team .worker").click();
+  assert.equal(o.state.drawer.key, "x");
+  o.el.desks.querySelector(".folded-head .desk").click();
+  assert.equal(o.state.drawer.key, "archive");
+  o.page.context.reduceMotion.matches = false;
+  assert.equal(o.page.run("canAnimate()"), false);
+  const css = require("node:fs").readFileSync(__dirname + "/../chat.css", "utf8");
+  assert.match(css, /\[data-layout="linear"\] \*[^{}]+\{ animation: none !important; transition: none !important/);
 });
 
 test("a finished face follows replacement and restoration of its character set", async () => {

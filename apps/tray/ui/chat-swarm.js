@@ -1,29 +1,33 @@
 "use strict";
 // Swarm teams in the open desks: which drawn desks stand together, and the foldable frame around
-// them. The desks themselves are drawn and patched by chat-office.js; this file only moves them.
+// them. Both full and folded rosters use the same desk renderer in chat-office.js.
 const ChatSwarm = (() => {
   const pods = new WeakMap(); // the lead's desk record -> its frame, gone with the desk
   const folded = new Set(); // lead desk keys the reader folded
   const open = (d) => d.status === "running" || d.status === "pending";
   const foldKeys = (lead) => [lead.key, ...(lead.aliases || [])];
 
-  // Desk key -> team, for a drawn lead and its drawn workers. `workers` also has the ones past the
-  // running limit, which count toward progress; a lead with no worker on the floor stays a plain desk.
-  function teams(c, ctx) {
+  // Index both lists once. A lead owns the entire roster, even on an older split snapshot.
+  function teams(ctx) {
     const found = new Map();
-    for (const d of c.desks) {
-      const key = d.swarm?.lead;
-      if (!key || !ctx.drawn.has(key)) continue;
-      let team = found.get(key);
-      if (!team) {
-        const workers = [...ctx.desks.values()].filter((x) => x.swarm?.lead === key);
-        found.set(key, (team = { lead: ctx.desks.get(key), workers, drawn: [] }));
-      }
-      // Oldest first: a worker that joins is added at the end and moves nobody.
-      team.drawn.unshift(d);
+    const values = [...ctx.desks.values()];
+    for (const lead of values) {
+      if (lead.swarm && !lead.swarm.lead) found.set(lead.key, { lead, workers: [] });
+    }
+    for (const d of values.reverse()) {
+      const team = found.get(d.swarm?.lead);
+      if (!team || team.lead.key !== d.swarm.lead) continue;
+      team.workers.push(d);
       found.set(d.key, team);
     }
     return found;
+  }
+
+  function tone(d) {
+    if (d.swarm?.asking || d.status === "review") return "ask";
+    if (open(d)) return "run";
+    if (d.status === "idle" && (!d.swarm || d.swarm.status === "succeeded")) return "done";
+    return d.status === "failed" || d.swarm?.status === "failed" ? "bad" : "off";
   }
 
   // What a team adds to a desk's usual mood: a question waiting for an answer, a cancelled call,
@@ -56,7 +60,7 @@ const ChatSwarm = (() => {
     const owner = new Map();
     const byId = new Map(c.messages.map(m => [m.id, m]));
     const resolve = key => aliases.get(key) || key;
-    for (const d of desks.values()) if (d.swarm?.lead) leadKeys.add(resolve(d.swarm.lead));
+    for (const d of desks.values()) if (d.swarm) leadKeys.add(resolve(d.swarm.lead || d.key));
     const byPrompt = new Map();
     for (const node of delegations.values()) {
       if (node.swarm_role === "sub_boss" && node.desk) leadKeys.add(resolve(node.desk));
@@ -109,7 +113,6 @@ const ChatSwarm = (() => {
       heads: h("span.td-heads.pod-heads"),
       tally: h("span.pod-tally"),
       ask: h("button.tag.pod-ask", { type: "button" }),
-      archived: new Map(),
       talk: h("button.pod-talk", { type: "button" }, L("群聊", "Group chat")),
       grid: h("div.pod-grid"),
     };
@@ -138,7 +141,7 @@ const ChatSwarm = (() => {
     return rec;
   }
   const isFolded = (lead) => foldKeys(lead).some((key) => folded.has(key));
-  const askers = (team) => [team.lead, ...team.drawn].filter((d) => d.swarm.asking);
+  const askers = (team) => [team.lead, ...team.workers].filter((d) => d.swarm.asking);
 
   function update(rec, team, selected) {
     rec.team = team;
@@ -147,7 +150,7 @@ const ChatSwarm = (() => {
     const name = lead.role || deskName(lead);
     const tally = progress(workers);
     const asking = askers(team).length;
-    const inside = shut && [lead, ...team.drawn].some((d) => d.key === selected);
+    const inside = shut && [lead, ...team.workers].some((d) => d.key === selected);
     setClass(rec.el, `pod${shut ? " shut" : ""}${inside ? " sel" : ""}`);
     rec.el.style.setProperty("--team", `var(--m${deskHash(lead.key) % 8})`);
     setText(rec.name, name);
@@ -157,7 +160,7 @@ const ChatSwarm = (() => {
     setAttr(rec.toggle, "aria-expanded", String(!shut));
     setAttr(rec.toggle, "aria-label", [L(`小组 ${name}`, `Team ${name}`), who, ...tally.map(([, , text]) => text)].join(L("，", ", ")));
     rec.grid.hidden = shut;
-    const faces = shut ? [lead, ...team.drawn].slice(0, 5).map(deskChar) : [];
+    const faces = shut && !linearOffice() ? [lead, ...workers].slice(0, 5).map(deskChar) : [];
     const key = JSON.stringify([faces, tally, ART.version()]);
     if (rec.key !== key) {
       rec.key = key;
@@ -170,32 +173,6 @@ const ChatSwarm = (() => {
     setAttr(rec.ask, "aria-label", L(`${asking} 个工位待答复，查看`, `${asking} desks waiting for an answer, view`));
   }
 
-  // The snapshot may retire finished desks while the rest of their team is still
-  // working. Keep their faces in the team without instantiating off-floor scenes.
-  function archivedFaces(rec, team, selected) {
-    const nodes = [];
-    const keep = new Set();
-    const drawn = new Set(team.drawn.map(d => d.key));
-    for (const d of team.workers) {
-      if (drawn.has(d.key) || d.bot || d.status !== "idle" || d.swarm.status !== "succeeded") continue;
-      const key = JSON.stringify([d.key, d.role, deskName(d), deskChar(d), ART.version()]);
-      let node = rec.archived.get(key);
-      if (!node) {
-        node = h("button.desk.finished", { type: "button", title: fullHandle(d) },
-          h("span.finished-face", {}, ART.head(deskChar(d))),
-          h("span.label", {}, h("span.role", {}, d.role || deskName(d))));
-        node.onclick = () => openScope({ kind: "desk", key: d.key }, node);
-        rec.archived.set(key, node);
-      }
-      node.classList.toggle("sel", d.key === selected);
-      nodes.push(node);
-      keep.add(key);
-    }
-    for (const key of rec.archived.keys()) if (!keep.has(key)) rec.archived.delete(key);
-    return nodes;
-  }
-
-  // The open desks' nodes in order, each team in one frame where its lead stands.
   function arrange(c, ctx, selected) {
     const nodes = [];
     for (const d of c.desks) {
@@ -206,19 +183,47 @@ const ChatSwarm = (() => {
       let rec = pods.get(desk);
       if (!rec) pods.set(desk, (rec = create()));
       update(rec, team, selected);
-      const active = [d, ...team.drawn].map(x => state.deskRecs.get(x.key).el);
-      reconcile(rec.grid, [...active, ...archivedFaces(rec, team, selected)]);
+      const children = team.workers.map(x => state.deskRecs.get(x.key).el);
+      if (linearOffice()) {
+        if (desk.el.parentNode !== rec.el) rec.el.insertBefore(desk.el, rec.grid);
+        reconcile(rec.grid, children);
+      } else reconcile(rec.grid, [desk.el, ...children]);
       nodes.push(rec.el);
     }
     return nodes;
   }
 
+  function foldedGroups(list, ctx) {
+    const rows = [], direct = [];
+    for (const d of list) {
+      const team = ctx.teams?.get(d.key);
+      if (team && team.lead !== d) continue;
+      const head = createDesk(d);
+      updateDesk(head, d, ctx, true);
+      if (!team) {
+        direct.push(head.el);
+        continue;
+      }
+      const tally = progress(team.workers).map(([tone, , text]) => h(`span.pod-n.${tone}`, {}, text));
+      const talk = h("button.pod-talk", { type: "button" }, L("群聊", "Group chat"));
+      talk.onclick = () => openScope({ kind: "channel", lead: d.key, key: d.key }, talk);
+      const children = team.workers.map(w => {
+        const row = createDesk(w);
+        updateDesk(row, w, ctx, true);
+        return row.el;
+      });
+      rows.push(h("section.folded-team", {}, h("div.folded-head", {}, head.el, h("span.pod-tally", {}, tally), talk),
+        h("div.pod-grid", {}, children)));
+    }
+    if (direct.length) rows.push(h("section.folded-direct", {}, h("h3", {}, L("直属员工", "Direct reports")), direct));
+    return rows;
+  }
+
   function drawHive(ctx) {
     const desks = [...ctx.desks.values()].filter(d => !d.room);
-    const leads = [...ctx.channels.leadKeys];
+    const leads = [...ctx.channels.leadKeys].sort();
     const pending = new Set(ctx.c.messages.filter(m => m.approval?.status === "pending").map(m => m.desk));
-    const status = d => pending.has(d.key) || d.swarm?.asking ? "ask" : open(d) ? "run"
-      : d.status === "idle" && (!d.swarm || d.swarm.status === "succeeded") ? "done" : "bad";
+    const status = d => pending.has(d.key) ? "ask" : tone(d) === "off" ? "bad" : tone(d);
     const solo = desks.filter(d => !d.swarm?.lead && !leads.includes(d.key));
     const key = JSON.stringify([ctx.c.group, leads, desks.map(d => [d.key, d.role, d.swarm?.lead, status(d)]),
       ctx.c.rooms.map(r => [r.id, r.title, r.status]), document.documentElement.lang]);
@@ -266,5 +271,5 @@ const ChatSwarm = (() => {
     el.hive.replaceChildren(map, h("div.hive-caption", {}, summary),
       h("div.hive-key", {}, legend.map(([k, name]) => h(`span.${k}`, {}, name, h("b", {}, String(counts[k]))))));
   }
-  return { teams, mood, arrange, channels, deskScope, channelMessages, drawHive };
+  return { teams, tone, mood, arrange, foldedGroups, channels, deskScope, channelMessages, drawHive };
 })();

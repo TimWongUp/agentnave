@@ -26,7 +26,7 @@ function office() {
     el, state, openScope: scope => opened.push(scope), deskChar: d => d.key,
     store: (key, value) => { assert.equal(key, "agentnave.office.layout"); saved = value; },
     stored: () => saved, addEventListener() {}, measureAll() {},
-    ART: { character: () => "boss", head: () => add("span"), version: () => 1 },
+    ART: { ...context.AN.art, character: () => "boss", head: () => add("span"), version: () => 1 },
     ResizeObserver: class { observe() {} },
   });
   for (const name of ["chat-swarm", "chat-office", "chat-messages", "chat-topics", "chat-terminal"]) page.load(name + ".js");

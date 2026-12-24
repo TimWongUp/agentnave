@@ -329,8 +329,8 @@ function scopeHead(c, ctx, shown) {
     const desk = ctx.desks.get(d.key);
     if (desk)
       return {
-        key: `desk|${d.key}|${deskChar(desk)}`,
-        ico: () => ART.head(deskChar(desk)),
+        key: `desk|${d.key}|${deskChar(desk)}|${!!ctx.logo}`,
+        ico: () => ctx.logo?.(desk) || ART.head(deskChar(desk)),
         title: deskName(desk),
         sub: `${cliOf(desk)}${desk.role ? ` · ${desk.role}` : ""} · ${L(`${real} 条消息`, `${real} messages`)}`,
       };
@@ -339,8 +339,8 @@ function scopeHead(c, ctx, shown) {
     const room = ctx.rooms.get(d.id);
     if (room)
       return {
-        key: `room|${d.id}`,
-        ico: roomIcon,
+        key: `room|${d.id}|${!!ctx.logo}`,
+        ico: () => ctx.logo?.(ctx.desks.get(room.seats[0]?.desk) || {}) || roomIcon(),
         title: room.title,
         sub: L(`会议室 · ${room.seats.length} 位 · ${roundText(room)}`, `Meeting room · ${room.seats.length} seats · ${roundText(room)}`),
       };
@@ -732,6 +732,7 @@ function contextOf(c) {
   const ctx = {
     c,
     seatDesk,
+    logo: el.floor?.dataset?.layout === "linear" ? modelLogo : null,
     // Drawn desks plus the listed "optimized" ones, so their messages and links still resolve.
     desks: new Map([...c.desks, ...(c.optimized?.desks || [])].map((d) => [d.key, d])),
     drawn: new Set(c.desks.map((d) => d.key)),

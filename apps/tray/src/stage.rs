@@ -420,7 +420,7 @@ type Preview = (
 );
 static PREVIEWS: LazyLock<Mutex<HashMap<String, Preview>>> = LazyLock::new(Mutex::default);
 
-/// At most this many undrawn desks are listed; the count still covers all of them.
+/// List this many folded roots, plus all teams and any referenced desks.
 const OPTIMIZED_LISTED: usize = 200;
 /// How many desks besides the running ones the panel receives: its cards show four, the idle
 /// rows pick up to eight faces from them.
@@ -526,7 +526,7 @@ pub(crate) fn watched_group(path: &str) -> Option<String> {
     requested_group(path).map(str::to_owned)
 }
 
-/// `limit` is the App's running limit (`settings.json`), which also caps the desks drawn.
+/// `limit` counts only team leads and direct employees (ADR-0169).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn respond(
     path: &str,

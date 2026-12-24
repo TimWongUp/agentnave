@@ -49,7 +49,7 @@ type Cached = (SystemTime, u64, u64, Option<Arc<Value>>);
 type CachedView = (i64, Arc<Value>);
 
 /// What identifies a route answer: snapshots, stage top-5 IDs (for single-group routes),
-/// whether the data root exists, the reuse window, running limit, handoffs, boss apps, CLI titles and the titles the user renamed.
+/// whether the data root exists, the reuse window, office desk limit, handoffs, boss apps, CLI titles and the titles the user renamed.
 type RouteKey = (
     Vec<crate::stage::SourceKey>,
     Vec<String>,
@@ -415,7 +415,7 @@ impl Reader {
             .unwrap_or_default()
             .as_secs()
             / ROUTE_REUSE.as_secs();
-        let limit = crate::settings::max_running(&self.root) as usize;
+        let limit = crate::settings::office_desk_limit(&self.root);
         let (handoffs, links, apps, titles) = match &database {
             Ok(Some(connection)) => (
                 handoffs(connection),

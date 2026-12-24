@@ -128,6 +128,9 @@
     <div class="s-group apps-page-level"><div class="s-card"><div class="s-row">
       <label class="s-label" for="max-running" data-en="Max concurrent tasks">同时执行的任务上限<span class="setting-tip" tabindex="0" role="note" aria-label="到上限后，主管要等有任务做完才能再派" data-en-label="Once reached, the supervisor waits for a task to finish before dispatching more">?</span></label>
       <select id="max-running"></select>
+    </div><div class="s-row">
+      <label class="s-label" for="office-desk-limit"><span id="office-limit-label"></span><span class="setting-tip" tabindex="0" role="note" aria-label="只计组长和直属员工，活跃人员始终显示" data-en-label="Only team leads and direct employees count. Active teams and employees always appear.">?</span></label>
+      <select id="office-desk-limit" disabled></select>
     </div></div></div>
 
     <div class="s-group apps-page-level"><div id="backups-line" class="s-card"></div></div>

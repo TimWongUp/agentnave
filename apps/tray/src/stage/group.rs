@@ -236,13 +236,8 @@ impl Group {
         messages.sort_by_key(|m| timestamp(text(m, "time")));
         messages
     }
-    /// The desks an office draws, at most `limit` (the App's running limit) unless more are
-    /// running or under review, plus the rest as the "optimized" list, most recent first. A
-    /// desk whose failure has settled goes there whatever the limit. With `panel`, `limit` counts
-    /// only the desks beyond the running ones, seats and settled failures count like any other
-    /// idle desk, and both selection and order follow when the boss last messaged each desk. The
-    /// list holds the `listed` most recent and every one the payload refers to, so seats and
-    /// messages always find their desk.
+    /// Select whole teams in the office. The panel keeps its independent flat, prompt-ordered
+    /// list of active desks plus the latest idle desks.
     pub(super) fn desks(
         &self,
         limit: usize,
@@ -254,50 +249,73 @@ impl Group {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_micros() as i64);
         let swarm = self.swarm();
-        // A worker with work left, waiting to start included, keeps its place in the office and its
-        // sub-boss beside it. The panel is a short list without teams, so its own limit stands.
-        let unfinished = |d: &Desk| d.active || d.status() == "pending";
-        let teamed: BTreeSet<&str> = swarm
-            .iter()
-            .filter(|(key, _)| !panel && unfinished(&self.desks[*key]))
-            .flat_map(|(key, seat)| [Some(key.as_str()), seat["lead"].as_str()])
-            .flatten()
-            .collect();
-        let busy = |d: &Desk| d.active || teamed.contains(d.key.as_str());
+        let mut children: BTreeMap<&str, Vec<&Desk>> = BTreeMap::new();
+        let mut roots = Vec::new();
+        let mut shown = Vec::new();
+        for d in self.desks.values() {
+            if !panel && let Some(lead) = swarm.get(&d.key).and_then(|s| s["lead"].as_str()) {
+                children.entry(lead).or_default().push(d);
+            } else if !panel && d.room.is_some() {
+                shown.push(d);
+            } else {
+                roots.push(d);
+            }
+        }
+        let members = |d: &Desk| children.get(d.key.as_str()).into_iter().flatten().copied();
+        let working = |d: &Desk| {
+            d.active
+                || (!panel
+                    && swarm.contains_key(&d.key)
+                    && (d.status() == "pending" || d.asking > 0))
+        };
+        let busy = |d: &Desk| working(d) || members(d).any(working);
+        let recent = |d: &Desk| {
+            if panel {
+                d.prompted()
+            } else {
+                members(d).fold(d.last, |last, m| last.max(m.last))
+            }
+        };
+        roots.sort_by_cached_key(|d| (!busy(d), Reverse(recent(d)), &d.key));
+        let mut rest = Vec::new();
+        let mut used = 0;
+        for d in roots {
+            if busy(d) || (used < limit && (panel || !d.failure_settled(now))) {
+                if !panel || !d.active {
+                    used += 1;
+                }
+                shown.push(d);
+                shown.extend(members(d));
+            } else {
+                rest.push(d);
+            }
+        }
+        if !panel {
+            shown.sort_by_key(|d| (Reverse(d.first.unwrap_or_default()), &d.key));
+        }
         let value = |d: &Desk| {
             let mut value = d.value();
             value["swarm"] = swarm.get(&d.key).cloned().unwrap_or_default();
             value
         };
-        let (mut rest, mut desks): (Vec<_>, Vec<_>) = self
-            .desks
-            .values()
-            .partition(|desk| !panel && !busy(desk) && desk.failure_settled(now));
-        let recent = |d: &Desk| if panel { d.prompted() } else { d.last };
-        desks.sort_by_key(|d| (!busy(d), Reverse(recent(d)), &d.key));
-        let working = desks.iter().filter(|d| busy(d)).count();
-        let keep = if panel {
-            working + limit
-        } else {
-            limit.max(working)
-        };
-        rest.extend(desks.split_off(keep.min(desks.len())));
-        rest.sort_by_key(|d| (Reverse(recent(d)), &d.key));
-        if !panel {
-            // Drawn desks put the newest first; the others keep their order as new ones arrive.
-            desks.sort_by_key(|d| (Reverse(d.first.unwrap_or_default()), &d.key));
+        // Keep the flat key index for chat, timeline and voice. Resolve references before
+        // truncating history so a message can never pull in just part of a team.
+        let mut folded = Vec::new();
+        let mut count = 0;
+        for (index, d) in rest.into_iter().enumerate() {
+            let team = std::iter::once(d).chain(members(d));
+            count += team.clone().count();
+            if index < listed
+                || (!panel && swarm.contains_key(&d.key))
+                || team.clone().any(|m| referenced.contains(&m.key))
+            {
+                folded.extend(team.map(value));
+            }
         }
-        let shown = desks.into_iter().map(value).collect();
-        let optimized = json!({
-            "count": rest.len(),
-            "desks": rest
-                .iter()
-                .enumerate()
-                .filter(|(index, desk)| *index < listed || referenced.contains(&desk.key))
-                .map(|(_, desk)| value(desk))
-                .collect::<Vec<_>>(),
-        });
-        (shown, optimized)
+        (
+            shown.into_iter().map(value).collect(),
+            json!({"count": count, "desks": folded}),
+        )
     }
 
     pub(super) fn rooms(&self) -> Vec<Value> {

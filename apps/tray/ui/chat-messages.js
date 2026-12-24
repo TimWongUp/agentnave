@@ -116,6 +116,10 @@ function speakerFace(m, ctx) {
   if (s.role === "system") return null;
   if (isUser(m)) return h("span.avatar.user-ava", {}, L("用", "U"));
   // A boss wears the character of the model it ran when it spoke, a former boss included.
+  if (ctx.logo) {
+    const desk = isDelegator(m) ? ctx.desks.get(s.desk) : speakerDesk(m, ctx);
+    return ctx.logo(isBoss(m) ? { provider: s.provider || ctx.c.host, model: s.model } : desk || s);
+  }
   if (isBoss(m)) return ART.head(ART.character(s.provider || ctx.c.host, s.model), "idle");
   const d = isDelegator(m) ? ctx.desks.get(s.desk) : speakerDesk(m, ctx);
   return ART.head(d ? deskChar(d) : ART.character(s.provider, s.model), "idle");
@@ -143,7 +147,7 @@ function targets(m, ctx) {
 }
 // A historical recipient only carries the identity recorded on that message.
 const targetWho = (t) => t.who || {};
-function chip(t) {
+function chip(t, logo) {
   if (t.kind === "boss") return h("span.at.boss", {}, "@boss");
   if (t.kind === "all")
     return h("span.at.all", { title: L("会议室里的所有人", "Everyone in the meeting room") }, "@all");
@@ -157,7 +161,7 @@ function chip(t) {
       "span.at-name",
       {},
       "@",
-      t.d ? ART.head(deskChar(t.d)) : null,
+      t.d ? logo?.(t.d) || ART.head(deskChar(t.d)) : null,
       role ? h("span.at-role", {}, role) : null,
       AN.deskName(who),
     ),
@@ -379,7 +383,7 @@ function createMessage(m) {
 }
 function setFace(rec, m, ctx) {
   const s = m.speaker || {};
-  const key = `${s.role}|${s.provider}|${s.model}|${m.desk}|${s.desk || ""}|${isBoss(m) ? `${ctx.c.host}|${ctx.c.app || ""}` : ""}|${ART.version()}`;
+  const key = `${!!ctx.logo}|${s.role}|${s.provider}|${s.model}|${m.desk}|${s.desk || ""}|${isBoss(m) ? `${ctx.c.host}|${ctx.c.app || ""}` : ""}|${ART.version()}`;
   if (rec.avKey === key) return;
   rec.avKey = key;
   const face = speakerFace(m, ctx);
@@ -585,10 +589,10 @@ function updateMessage(rec, m, ctx, id) {
   setText(rec.verb, verb);
   setText(rec.verb2, verb2);
   setText(rec.lock, lock);
-  const toKey = JSON.stringify([ART.version(), ...to.map((t) => [t.kind, t.d?.key, t.kind === "desk" && [AN.deskName(targetWho(t)), AN.fullHandle(targetWho(t))]])]);
+  const toKey = JSON.stringify([!!ctx.logo, ART.version(), ...to.map((t) => [t.kind, t.d?.key, t.kind === "desk" && [AN.deskName(targetWho(t)), AN.fullHandle(targetWho(t))]])]);
   if (rec.toKey !== toKey) {
     rec.toKey = toKey;
-    rec.to.replaceChildren(...to.map(chip));
+    rec.to.replaceChildren(...to.map(t => chip(t, ctx.logo)));
   }
   const meta = metaOf(m, ctx);
   rec.meta.hidden = !meta;
@@ -596,10 +600,10 @@ function updateMessage(rec, m, ctx, id) {
   setText(rec.metaText, meta);
   const faces = answeringDesks(m, ctx);
   setAttr(rec.meta, "title", faces.length ? faces.map(AN.fullHandle).join("\n") : null);
-  const facesKey = JSON.stringify([ART.version(), ...faces.map((d) => d.key)]);
+  const facesKey = JSON.stringify([!!ctx.logo, ART.version(), ...faces.map((d) => d.key)]);
   if (rec.facesKey !== facesKey) {
     rec.facesKey = facesKey;
-    rec.metaFaces.replaceChildren(...faces.map((d) => ART.head(deskChar(d))));
+    rec.metaFaces.replaceChildren(...faces.map((d) => ctx.logo?.(d) || ART.head(deskChar(d))));
   }
   if (m.kind !== "typing") {
     showForwards(rec, m, ctx);

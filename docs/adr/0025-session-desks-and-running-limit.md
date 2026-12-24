@@ -1,6 +1,7 @@
 # ADR-0025：工位即原生线程，并发上限决定显示上限
 
 - 状态：部分取代
+- 显示上限与折叠规则由 [ADR-0169](0169-office-desk-limit.md) 修订。
 - 派生会话计数由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉。
 - 称呼生成、重名消歧与历史署名由 [ADR-0062](0062-service-owned-member-names.md) 修订。
 - 日期：2026-10-24

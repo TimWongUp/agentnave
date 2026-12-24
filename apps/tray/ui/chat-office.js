@@ -194,6 +194,21 @@ function dressBossSet(rec, host) {
   rec.desk.src = ART.url(`office/${set ? `boss-desk-${set}` : "boss-desk"}.webp`);
   rec.laptop.laptop.dress(set);
 }
+function linearOffice() {
+  return el.floor?.dataset?.layout === "linear";
+}
+
+function modelLogo(d) {
+  const model = d.art_model || d.model || "";
+  const family = window.Avatars?.family(d.provider, model);
+  const mark = family ? window.Avatars.create("family", family) : ART.lid(d.provider);
+  return h("span.model-logo", { "aria-hidden": "true" }, mark);
+}
+
+function officeFace(d) {
+  return linearOffice() ? modelLogo(d) : ART.head(deskChar(d));
+}
+
 function createBoss() {
   const rec = {
     lid: h("span.lid"),
@@ -203,17 +218,14 @@ function createBoss() {
     st: h("div.st"),
     state: h("span.r"),
   };
-  rec.chair = img("l-chair", "chair");
-  rec.desk = img("l-desk", "boss-desk");
-  rec.laptop = Laptop.create(rec.lid);
-  rec.scene = h(
-    "div.scene",
-    {},
-    rec.portrait,
-    rec.chair,
-    rec.desk,
-    rec.laptop,
-  );
+  if (linearOffice()) {
+    rec.scene = h("span.boss-logo");
+  } else {
+    rec.chair = img("l-chair", "chair");
+    rec.desk = img("l-desk", "boss-desk");
+    rec.laptop = Laptop.create(rec.lid);
+    rec.scene = h("div.scene", {}, rec.portrait, rec.chair, rec.desk, rec.laptop);
+  }
   // boss sits on the left; meetings sit beside it (or below on narrow floors)
   rec.meetsSec = h("div.side-sec", { hidden: true });
   rec.meets = h("div.boss-side", { hidden: true }, rec.meetsSec);
@@ -338,10 +350,18 @@ function updateBoss(rec, c, n) {
   const artModel = !holder.model && !holder.former && holder.host === c.host
     ? (c.boss_art_model || model)
     : model;
-  dress(rec, ART.character(holder.host, artModel), rec.scene, rec.desk);
-  dressBossSet(rec, c.host);
-  dressLid(rec, c.app || c.host);
-  hangPortrait(rec, c, holder.former);
+  if (linearOffice()) {
+    const key = JSON.stringify([holder.host, artModel]);
+    if (rec.logoKey !== key) {
+      rec.logoKey = key;
+      rec.scene.replaceChildren(modelLogo({ provider: holder.host, model: artModel }));
+    }
+  } else {
+    dress(rec, ART.character(holder.host, artModel), rec.scene, rec.desk);
+    dressBossSet(rec, c.host);
+    dressLid(rec, c.app || c.host);
+    hangPortrait(rec, c, holder.former);
+  }
   const inTerminal = typeof ChatTerminal !== "undefined" && Boolean(ChatTerminal?.running?.(c.group));
   const hasBossAct = typeof ChatTerminal !== "undefined" && typeof ChatTerminal?.bossActivity === "function";
   const act = hasBossAct ? ChatTerminal.bossActivity(c.group) : (inTerminal ? "working" : null);
@@ -425,7 +445,7 @@ function sideList(node, title, items) {
       sub: item.sub,
       tone: item.tone,
       sel: isSideSelected(item, sel),
-      heads: item.heads.slice(0, 3).map((d) => deskChar(d)),
+      heads: item.heads.map(d => linearOffice() ? [d.provider, d.art_model, d.model] : deskChar(d)),
       time: Boolean(item.time),
     })),
     ART.version(),
@@ -442,7 +462,7 @@ function sideList(node, title, items) {
     const row = h(
       `button.td-row${item.tone ? `.${item.tone}` : ""}${selected ? ".sel" : ""}`,
       { type: "button", title: `${item.name}\n${item.sub}` },
-      h("span.td-heads", {}, item.heads.slice(0, 3).map((d) => ART.head(deskChar(d)))),
+      h("span.td-heads", {}, (linearOffice() ? item.heads : item.heads.slice(0, 3)).map(officeFace)),
       h("span.td-main", {}, h("span.td-name", {}, item.name), h("span.td-sub", {}, item.sub)),
       item.time && (node.times[rows.length] = h("span.td-time", {}, item.time)),
     );
@@ -493,29 +513,12 @@ function createDesk(d) {
       title: L("主管声明的访问等级，只是约定，不改变 CLI 的实际权限", "Access level declared by the supervisor; advisory only, does not change actual CLI permissions"),
     }),
   };
-  const idx = deskHash(d.key || "");
-  rec.desk = img("l-desk", "desk");
-  rec.mug = img("l-desk", MUGS[idx % MUGS.length]);
-  rec.plant = img("l-desk", PLANTS[Math.floor(idx / MUGS.length) % PLANTS.length]);
-  rec.scene = h(
-    "div.scene",
-    {},
-    img("l-chair", "chair"),
-    rec.desk,
-    rec.mug,
-    rec.plant,
-    Laptop.create(rec.lid),
-  );
-  rec.el = h(
-    "button.desk",
-    { type: "button" },
-    // effort, access and status sit in the top-left corner; the role is the label's last line
+  rec.avatar = h("span.finished-face");
+  rec.badge = h("span.worker-badge", { hidden: true });
+  rec.label = h("div.label", {}, rec.nm, h("div.cli", {}, rec.cliText), rec.role);
+  rec.el = h("button.desk", { type: "button" },
     h("span.desk-tags", {}, rec.lead, rec.specialist, rec.effort, rec.access),
-    rec.say,
-    (rec.avatar = h("span.finished-face")),
-    rec.scene,
-    h("div.label", {}, rec.nm, h("div.cli", {}, rec.cliText), rec.role),
-  );
+    rec.say, rec.avatar, rec.badge, rec.label);
   rec.d = d;
   rec.el.addEventListener("click", () => {
     const current = rec.d || d;
@@ -525,19 +528,44 @@ function createDesk(d) {
   });
   return rec;
 }
-function updateDesk(rec, d, ctx) {
+// Mount artwork only for a full desk. The button remains focused across role changes.
+function deskArt(rec, d, compact) {
+  if (compact) {
+    if (rec.scene?.parentNode) rec.scene.remove();
+    const key = linearOffice() ? JSON.stringify([d.provider, d.model, d.art_model]) : deskChar(d);
+    if (rec.faceKey !== key) {
+      rec.faceKey = key;
+      rec.avatar.replaceChildren(officeFace(d));
+    }
+    return;
+  }
+  if (!rec.scene) {
+    const idx = deskHash(d.key || "");
+    rec.desk = img("l-desk", "desk");
+    rec.scene = h("div.scene", {}, img("l-chair", "chair"), rec.desk,
+      img("l-desk", MUGS[idx % MUGS.length]),
+      img("l-desk", PLANTS[Math.floor(idx / MUGS.length) % PLANTS.length]), Laptop.create(rec.lid));
+  }
+  if (rec.scene.parentNode !== rec.el) rec.el.insertBefore(rec.scene, rec.label);
+  dress(rec, deskChar(d), rec.scene, rec.desk);
+  dressLid(rec, d.provider);
+}
+
+function updateDesk(rec, d, ctx, folded = false) {
   rec.d = d;
   let s = deskMood(d, ctx);
   const team = ctx.teams?.get(d.key);
   if (team) s = ChatSwarm.mood(s, d, team);
   const led = team && team.lead.key !== d.key ? L(`由 ${handleOf(team.lead)} 派出`, `Dispatched by ${handleOf(team.lead)}`) : "";
-  rec.lead.hidden = !ctx.channels?.leadKeys.has(d.key) && (!team || Boolean(led));
-  const finished = d.status === "idle" && !d.bot && rec.lead.hidden && !s.away && !d.room &&
-    (!d.swarm || (d.swarm.status === "succeeded" && !d.swarm.asking));
-  if (finished && rec.faceKey !== deskChar(d)) {
-    rec.faceKey = deskChar(d);
-    rec.avatar.replaceChildren(ART.head(rec.faceKey));
-  }
+  rec.lead.hidden = !team || Boolean(led);
+  const worker = Boolean(led);
+  const compact = worker || folded || linearOffice() || Boolean(d.room);
+  const tone = typeof ChatSwarm !== "undefined" ? ChatSwarm.tone(d) : "";
+  const badge = d.bot ? L("专", "Pro") : d.swarm?.review ? L("审", "Rev") : "";
+  rec.badge.hidden = !worker || !badge;
+  setText(rec.badge, badge);
+  rec.el.dataset.tone = tone;
+  deskArt(rec, d, compact);
   rec.el.dataset.key = d.key;
   // The backend reports a finished task as idle; a desk that just stopped working cheers briefly.
   const settled = s.mood === "idle" && !s.away && !s.held;
@@ -545,13 +573,11 @@ function updateDesk(rec, d, ctx) {
   if (settled && rec.doneUntil > Date.now())
     s = { ...s, mood: "done", say: L("搞定", "Done") };
   rec.mood = s;
-  dress(rec, deskChar(d), rec.scene, rec.desk);
-  dressLid(rec, d.provider);
   rec.el.dataset.mood = s.mood;
   const sel = activeSelection();
   setClass(
     rec.el,
-    `desk${finished ? " finished" : ""}${s.away ? " away" : ""}${sel?.kind === "desk" && sel.key === d.key ? " sel" : ""}`,
+    `desk${compact ? " compact" : ""}${worker ? " worker" : ""}${worker && tone === "done" ? " finished" : ""}${s.away ? " away" : ""}${sel?.kind === "desk" && sel.key === d.key ? " sel" : ""}`,
   );
   setSay(rec.say, s.say);
   const { name: bare, effort } = deskParts(d);
@@ -703,7 +729,7 @@ const DESK_PAD = 16; // the same padding alone, inside the card's border
 const FIG_SHARE = 2 / 3; // a figure's width within its scene, as in chat.css
 function deskSceneWidth() {
   const desk = el.floor?.querySelector?.(".desk:not(.finished)") || el.desks.querySelector(".desk");
-  if (el.direct) return 132;
+  if (el.direct) return 112;
   if (desk?.clientWidth) return desk.clientWidth - DESK_PAD; // none while its team is folded
   const grid = getComputedStyle(el.desks);
   const cols = parseInt(grid.getPropertyValue("--cols"), 10) || 1;
@@ -729,6 +755,7 @@ function bossRoom(natural) {
 // Seats and workstations share one scale. Rows wrap to fit the room.
 // The boss's scene is BOSS_SCALE desks; on a floor too narrow for that the desks give way instead.
 function layoutRooms() {
+  if (linearOffice()) return true;
   let complete = true;
   const natural = deskSceneWidth();
   const room = bossRoom(natural);
@@ -783,7 +810,7 @@ new ResizeObserver(([entry]) => {
 // ---------------------------------------------------------------- the office, patched in place
 const blurred = () => document.documentElement.classList.contains("blurred");
 const canAnimate = () =>
-  !reduceMotion.matches &&
+  !linearOffice() && !reduceMotion.matches &&
   !AN.isHidden() &&
   !blurred() &&
   typeof Element.prototype.animate === "function";
@@ -801,16 +828,19 @@ window.addEventListener("agentnave:pause", () => {
 });
 
 function renderOffice(c, ctx, n, newGroup) {
-  if (newGroup) {
+  const changed = state.officeLayout !== linearOffice() && state.officeLayout != null;
+  state.officeLayout = linearOffice();
+  if (newGroup || changed) {
     for (const map of [
       state.deskRecs,
       state.roomRecs,
       state.seatRecs,
       state.closing,
-      state.known,
     ])
       map.clear();
+    if (newGroup) state.known.clear();
     state.bossRec = null;
+    state.optimizedEl = null;
     el.desks.replaceChildren();
     el.rooms.replaceChildren();
     el.office.scrollTop = 0;
@@ -839,7 +869,7 @@ function renderOffice(c, ctx, n, newGroup) {
   }
   for (const [id, until] of state.closing)
     if (until <= now || !ctx.rooms.has(id)) state.closing.delete(id);
-  const rooms = c.rooms.filter((r) => fullRoom(r) || state.closing.has(r.id));
+  const rooms = linearOffice() ? [] : c.rooms.filter((r) => fullRoom(r) || state.closing.has(r.id));
   const roomNodes = rooms.map((r) => {
     let rec = state.roomRecs.get(r.id);
     if (!rec) state.roomRecs.set(r.id, (rec = createRoom(r)));
@@ -856,10 +886,12 @@ function renderOffice(c, ctx, n, newGroup) {
     reconcile(el.rooms, roomNodes);
   }
 
+  ctx.teams = typeof ChatSwarm !== "undefined" ? ChatSwarm.teams(ctx) : null;
+  const onFloor = d => ctx.drawn.has(ctx.teams?.get(d.key)?.lead.key || d.key);
+  const floor = [...ctx.desks.values()].filter(onFloor);
   for (const key of state.deskRecs.keys())
-    if (!ctx.drawn.has(key)) state.deskRecs.delete(key);
-  ctx.teams = c.desks.some((d) => d.swarm) ? ChatSwarm.teams(c, ctx) : null;
-  let deskNodes = c.desks.map((d) => {
+    if (!ctx.desks.has(key) || !onFloor(ctx.desks.get(key))) state.deskRecs.delete(key);
+  let deskNodes = floor.map((d) => {
     let rec = state.deskRecs.get(d.key);
     if (!rec) state.deskRecs.set(d.key, (rec = createDesk(d)));
     updateDesk(rec, d, ctx);
@@ -869,22 +901,26 @@ function renderOffice(c, ctx, n, newGroup) {
   const focused = globalThis.document?.activeElement;
   if (ctx.teams?.size) {
     const sel = activeSelection();
-    deskNodes = ChatSwarm.arrange(c, ctx, sel?.kind === "desk" ? sel.key : null);
+    deskNodes = ChatSwarm.arrange({ desks: floor }, ctx, sel?.kind === "desk" ? sel.key : null);
   }
   const meetsCount = renderSides(state.bossRec, c, ctx);
   if (el.desksZone) el.desksZone.hidden = false;
   if (el.direct) {
-    const loose = c.desks.filter(d => !ctx.teams?.has(d.key));
+    const loose = floor.filter(d => !ctx.teams?.has(d.key));
     const ordinary = new Set(loose.map(d => state.deskRecs.get(d.key).el));
     deskNodes = deskNodes.filter(node => !ordinary.has(node));
     const solo = loose.filter(d => !d.room || !ctx.rooms.has(d.room));
     el.direct.hidden = !solo.length;
     reconcile(el.direct.querySelector(".pod-grid"), solo.map(d => state.deskRecs.get(d.key).el));
-    el.floor.classList.toggle("has-teams", Boolean(ctx.teams?.size));
+    el.floor.classList.toggle("has-teams", floor.some(d => ctx.teams?.has(d.key)));
   }
   if (!deskNodes.length && !c.desks.length)
     deskNodes.push(h("div.zone-empty", {}, L("主管派活后，工位出现在这里", "Desks appear here once the supervisor dispatches work")));
-  if (c.optimized?.count) deskNodes.push(optimizedNode(c.optimized, ctx));
+  if (c.optimized?.count) {
+    const rest = [...ctx.desks.values()].filter(d => !onFloor(d));
+    const count = c.optimized.count + c.desks.length - floor.length;
+    if (count) deskNodes.push(optimizedNode({ count, desks: rest }, ctx));
+  }
   reconcile(el.desks, deskNodes);
   if (focused && focused !== document.body && document.activeElement === document.body && (el.desks.contains(focused) || el.direct?.contains(focused))) focused.focus({ preventScroll: true });
   setText(el.deskCount, c.desks.length ? ` · ${c.desks.length}` : "");
@@ -919,12 +955,17 @@ function reopenFold(rec) {
   node.animate([from, { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 }], { duration: Math.round(FOLD_MS / 2), easing: motionEaseOut() });
 }
 
-// Desks past the running limit are not drawn: a text list, opened on demand, links to each one.
+// Only create the folded roster on demand. Keep the same view until a member changes.
 function optimizedNode(opt, ctx) {
   const listed = opt.desks || [];
-  const key = JSON.stringify([state.optimizedOpen, opt.count, ART.version(), listed.map((d) => [d.key, handleOf(d), d.status, d.last_active])]);
+  const key = JSON.stringify([state.optimizedOpen, opt.count, ART.version(), listed.map(d => [d.key, handleOf(d), d.status, d.last_active, d.swarm, d.bot, d.role, d.art_model])]);
   let node = state.optimizedEl;
-  if (node && node.dataset.key === key) return node;
+  if (node && node.dataset.key === key) {
+    const sel = activeSelection();
+    for (const row of node.querySelectorAll(".desk"))
+      row.classList.toggle("sel", sel?.kind === "desk" && row.dataset.key === sel.key);
+    return node;
+  }
   const toggle = h(
     "button.optimized-h",
     { type: "button", "aria-expanded": String(Boolean(state.optimizedOpen)) },
@@ -939,21 +980,7 @@ function optimizedNode(opt, ctx) {
   });
   const rows = [];
   if (state.optimizedOpen) {
-    for (const d of listed) {
-      const s = deskMood(d, ctx);
-      const row = h(
-        "button.td-row",
-        { type: "button", title: `${fullHandle(d)}\n${s.word}` },
-        h("span.td-heads", {}, ART.head(deskChar(d))),
-        h("span.td-main", {}, h("span.td-name", {}, handleOf(d)), h("span.td-sub", {}, s.word)),
-        h("span.td-time", {}, relTime(d.last_active)),
-      );
-      row.addEventListener("click", (e) => {
-        e.stopPropagation();
-        openScope({ kind: "desk", key: d.key }, row);
-      });
-      rows.push(row);
-    }
+    rows.push(...ChatSwarm.foldedGroups(listed, ctx));
     if (opt.count > listed.length)
       rows.push(h("div.td-more", {}, L(`另有 ${opt.count - listed.length} 个更早的工位未列出`, `${opt.count - listed.length} earlier desks omitted`)));
   }
@@ -1015,6 +1042,13 @@ function wirePath(a, b, base, internal = false) {
 const routes = new Map();
 function drawWires() {
   routes.clear();
+  if (linearOffice()) {
+    if (el.wires.dataset.key) {
+      el.wires.replaceChildren();
+      el.wires.dataset.key = "";
+    }
+    return;
+  }
   const base = el.fx.getBoundingClientRect();
   if (!base.width) return;
   const paths = [];
@@ -1022,8 +1056,8 @@ function drawWires() {
     const a = from.getBoundingClientRect(), b = to.getBoundingClientRect();
     if (!a.width || !b.width) return;
     const d = wirePath(a, b, base, internal);
-    routes.set(to, { from, d });
-    if (!to.classList.contains("finished")) paths.push([d, color, internal]);
+    routes.set(to, { from, d, color });
+    if (!to.classList.contains("worker")) paths.push([d, color, internal]);
   };
   for (const pod of el.desks.querySelectorAll(".pod")) {
     const color = pod.style.getPropertyValue("--team");
@@ -1047,7 +1081,9 @@ function drawWires() {
     port.setAttribute("cx", end.x);
     port.setAttribute("cy", end.y);
     port.setAttribute("r", "4");
-    port.style.fill = color;
+    port.style.fill = "var(--bg)";
+    port.style.stroke = color;
+    port.style.strokeDasharray = "none";
     return [node, port];
   }));
 }
@@ -1058,6 +1094,7 @@ function fly(kind, from, to, delay) {
   const route = routes.get(backwards ? from : to);
   const path = route?.d || wirePath(from.getBoundingClientRect(), to.getBoundingClientRect(), el.fx.getBoundingClientRect());
   const token = h(`span.token.token-${kind}`);
+  if (kind === "dispatch" && route?.color) token.style.setProperty("--mail", route.color);
   token.style.offsetPath = `path("${path}")`;
   el.fx.append(token);
   const run = moves(token.animate([
@@ -1091,7 +1128,8 @@ function ingest(c, ctx, newGroup) {
     const route = routes.get(dest);
     if (!route) return;
     const outgoing = isSender(m);
-    const kind = m.kind === "approval" ? "ask" : m.kind === "steer" || m.kind === "forward" ? "forward" : outgoing ? "dispatch" : "return";
+    const kind = m.kind === "approval" ? "ask" : m.status === "failed" ? "failed"
+      : m.kind === "steer" || m.kind === "forward" ? "forward" : outgoing ? "dispatch" : "return";
     fly(kind, outgoing ? route.from : dest, outgoing ? dest : route.from, i * 160);
   });
 }
@@ -1105,7 +1143,10 @@ if (el.wires) {
   };
   choose(stored(layoutKey) === "linear" ? "linear" : "orbit");
   for (const button of choices) button.onclick = () => {
+    if (button.dataset.layout === el.floor.dataset.layout) return;
     choose(button.dataset.layout);
+    if (linearOffice()) for (const run of moving) run.cancel();
+    if (state.chat) renderAll(state.chat);
     store(layoutKey, button.dataset.layout);
     el.office.scrollTop = 0;
     layoutRooms();

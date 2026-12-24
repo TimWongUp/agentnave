@@ -109,7 +109,7 @@ fn workers_join_the_sub_boss_their_call_names_and_everyone_else_stays_ordinary()
                 "inv-stopped",
                 "inv-lead",
                 "2026-10-15T01:06:00Z",
-                json!({"status": "cancelled"})
+                json!({"status": "cancelled", "seat": "review-verify"})
             ),
             // The same display name as the lead, but a parent that ran nowhere here.
             worker(
@@ -183,11 +183,14 @@ fn workers_join_the_sub_boss_their_call_names_and_everyone_else_stays_ordinary()
     );
     assert_eq!(
         swarm(&chat, "stopped"),
-        &json!({"lead": LEAD, "status": "cancelled", "asking": 0})
+        &json!({"lead": LEAD, "status": "cancelled", "asking": 0, "review": true})
+    );
+    assert_eq!(
+        swarm(&chat, "childless"),
+        &json!({"lead": null, "status": "succeeded", "asking": 0})
     );
     for who in [
         "plain",
-        "childless",
         "orphan",
         "abroad",
         "nested",
@@ -201,7 +204,7 @@ fn workers_join_the_sub_boss_their_call_names_and_everyone_else_stays_ordinary()
 }
 
 #[test]
-fn a_resumed_sub_boss_keeps_its_workers_until_its_session_takes_ordinary_work() {
+fn a_resumed_sub_boss_keeps_its_team_across_direct_continuations() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let crew = json!([worker(
@@ -220,8 +223,11 @@ fn a_resumed_sub_boss_keeps_its_workers_until_its_session_takes_ordinary_work() 
     let ordinary = call("lead", "inv-3", "2026-10-15T03:00:00Z", json!({}));
     store(root, "leads", MANAGER, json!([first, resumed, ordinary]));
     let chat = office(root);
-    assert_eq!(swarm(&chat, "w"), &Value::Null);
-    assert_eq!(swarm(&chat, "lead"), &Value::Null);
+    assert_eq!(swarm(&chat, "w")["lead"], LEAD);
+    assert_eq!(
+        swarm(&chat, "lead"),
+        &json!({"lead": null, "status": "succeeded", "asking": 0})
+    );
 }
 
 /// Forty later ordinary calls, well past what the office and the panel show.
@@ -242,7 +248,7 @@ fn keys(office: &Value) -> Vec<&str> {
 }
 
 #[test]
-fn a_sub_boss_waiting_on_its_workers_stays_on_the_floor_past_the_running_limit() {
+fn a_sub_boss_waiting_on_its_workers_stays_on_the_floor_past_the_office_limit() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     store(
@@ -324,7 +330,82 @@ fn a_worker_waiting_to_start_stays_with_its_lead_past_the_limit_but_an_ordinary_
     assert!(drawn.contains(&LEAD) && drawn.contains(&"thread:w"));
     assert_eq!(swarm(&chat, "w")["lead"], LEAD);
     assert!(!drawn.contains(&"thread:queued"), "ordinary waiting desks");
-    assert!(!drawn.contains(&"thread:done"), "finished workers");
+    assert!(
+        drawn.contains(&"thread:done"),
+        "finished workers remain with their lead"
+    );
+    assert_eq!(drawn.len(), 8 + 2);
+    crate::settings::save(dir.path(), &json!({"version":1,"office_desk_limit":1})).unwrap();
+    let one = office(dir.path());
+    assert_eq!(keys(&one), ["thread:w", "thread:done", LEAD]);
+    assert_eq!(one["optimized"]["count"], 41);
+}
+
+#[test]
+fn over_limit_active_roots_keep_all_workers_and_displace_only_idle_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    early_team(root, "running");
+    let busy = json!({"status": "running", "output": ""});
+    store(
+        root,
+        "direct",
+        MANAGER,
+        json!([
+            call("direct", "inv-direct", "2026-10-15T00:04:00Z", busy),
+            call(
+                "expert",
+                "inv-expert",
+                "2026-10-15T00:03:00Z",
+                json!({"bot":"artist", "status":"running","output":""})
+            ),
+        ]),
+    );
+    crate::settings::save(
+        root,
+        &json!({"version":1,"office_desk_limit":1,"max_running":32}),
+    )
+    .unwrap();
+    let chat = office(root);
+    let drawn = keys(&chat);
+    assert_eq!(drawn.len(), 5);
+    for key in [
+        LEAD,
+        "thread:direct",
+        "thread:expert",
+        "thread:w",
+        "thread:done",
+    ] {
+        assert!(drawn.contains(&key));
+    }
+    assert_eq!(chat["optimized"]["count"], 41);
+}
+
+#[test]
+fn folded_teams_include_every_worker_in_the_same_list() {
+    let dir = tempfile::tempdir().unwrap();
+    early_team(dir.path(), "succeeded");
+    // Neither the recent 200 roots nor the last 300 messages include this team.
+    let newer: Vec<_> = (0..210)
+        .map(|i| {
+            call(
+                &format!("new{i}"),
+                &format!("inv-new{i}"),
+                "2026-10-15T05:00:00Z",
+                json!({}),
+            )
+        })
+        .collect();
+    store(dir.path(), "newer", MANAGER, json!(newer));
+    let chat = office(dir.path());
+    assert_eq!(chat["optimized"]["count"], 246);
+    assert_eq!(keys(&chat).len(), 8);
+    let folded = keys(&chat["optimized"]);
+    for who in [LEAD, "thread:w", "thread:done"] {
+        assert!(folded.contains(&who));
+    }
+    assert_eq!(swarm(&chat, "done")["lead"], LEAD);
+    assert_eq!(swarm(&chat, "w")["lead"], LEAD);
 }
 
 #[test]

@@ -908,6 +908,26 @@ test("a settings read started before an immediate save cannot restore its old va
   assert.equal(app.run("limitDoc.account_concurrency.claude"), 2);
 });
 
+test("office desk limit defaults independently, posts only its key and rolls back a failed save", async () => {
+  const sent = [];
+  const app = runtimeEditor(async (_url, options) => {
+    if (options.method !== "POST") return { ok: true, json: async () => ({ settings: { version: 1, max_running: 2 } }) };
+    sent.push(JSON.parse(options.body));
+    return { ok: sent.length === 1, status: 400, json: async () => ({}) };
+  });
+  await app.run("loadLimit()");
+  assert.equal(app.run("$('office-desk-limit').value"), "8");
+  assert.equal(app.run("$('office-limit-label').textContent"), "办公室最多显示的完整小人数");
+  app.run("$('office-desk-limit').value = '6'");
+  await app.run("AN.settings.saveOfficeLimit()");
+  assert.deepEqual(sent[0], { version: 1, office_desk_limit: 6 });
+  assert.equal(app.run("limitDoc.max_running"), 2);
+  app.run("$('office-desk-limit').value = '1'");
+  await app.run("AN.settings.saveOfficeLimit()");
+  assert.equal(app.run("$('office-desk-limit').value"), "6");
+  assert.equal(app.run("$('max-running').value"), "2");
+});
+
 test("a failed settings read cannot make a limit save reset other settings", async () => {
   let sent;
   const app = runtimeEditor(async (_url, options) => {
