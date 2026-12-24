@@ -361,7 +361,10 @@ class WorkerSidecar:
             and not self._pending_ask_closes
             and not self._requests_in_flight
             and all(
-                binding.bot_memory is None and not binding.requests and not binding.ask_ids
+                binding.bot_memory is None
+                and not binding.requests
+                and not binding.ask_ids
+                and not binding.ask_waiters
                 for binding in self._bindings.values()
             )
         )
@@ -373,7 +376,8 @@ class WorkerSidecar:
             binding is not None
             and binding.active
             and not binding.revoked.is_set()
-            and ask_id in binding.ask_ids
+            # A reply can race the return from insert_mail after its transaction commits.
+            and (ask_id in binding.ask_waiters or ask_id in binding.ask_ids)
         )
 
     def pending_ask_count(self, invocation_id: str) -> int:
@@ -1074,7 +1078,6 @@ class WorkerSidecar:
         waiter: asyncio.Future[str] = loop.create_future()
         binding.ask_count += 1
         binding.pending_ask_slots += 1
-        binding.ask_ids.add(ask_id)
         binding.ask_waiters[ask_id] = waiter
         try:
             record = await asyncio.to_thread(
@@ -1091,7 +1094,6 @@ class WorkerSidecar:
             )
         except RuntimeError as exc:
             binding.ask_count = max(0, binding.ask_count - 1)
-            binding.ask_ids.discard(ask_id)
             if binding.ask_waiters.pop(ask_id, None) is not None:
                 binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
             if binding.revoked.is_set():
@@ -1099,7 +1101,6 @@ class WorkerSidecar:
             raise
         except BaseException:
             binding.ask_count = max(0, binding.ask_count - 1)
-            binding.ask_ids.discard(ask_id)
             if binding.ask_waiters.pop(ask_id, None) is not None:
                 binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
             raise
@@ -1109,12 +1110,14 @@ class WorkerSidecar:
             or binding.revoked.is_set()
             or binding.invocation_id not in self._bindings
         ):
-            binding.ask_ids.discard(ask_id)
             if binding.ask_waiters.pop(ask_id, None) is not None:
                 binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
             with suppress(Exception):
                 await asyncio.to_thread(self.mail_db.close_ask, record.id)
             raise SidecarError(401, "unauthorized", "Worker invocation revoked")
+        # Pollers may query mail_messages as soon as an id is visible. The first
+        # insert creates that table on the DB thread, so publish only after commit.
+        binding.ask_ids.add(ask_id)
         if self._on_ask is not None and ask_id in binding.ask_waiters:
             self._on_ask(binding.invocation_id, record)
         pending: dict[str, object] = {

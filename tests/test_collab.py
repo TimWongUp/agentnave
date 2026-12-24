@@ -10,6 +10,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 from collections.abc import AsyncIterator
 from contextlib import closing
 from pathlib import Path
@@ -344,6 +345,43 @@ async def test_lost_http_reply_replays_once_across_transports(
     finally:
         await sidecar.close()
     assert sidecar.restart_safe()
+
+
+@pytest.mark.asyncio
+async def test_first_ask_is_not_polled_before_mail_schema_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = MailDB(tmp_path)
+    loop = asyncio.get_running_loop()
+    creating = asyncio.Event()
+    release = threading.Event()
+    migrate = db._migrate  # pyright: ignore[reportPrivateUsage]
+
+    def pause_migration(conn: sqlite3.Connection) -> None:
+        loop.call_soon_threadsafe(creating.set)
+        assert release.wait(timeout=5)
+        migrate(conn)
+
+    monkeypatch.setattr(db, "_migrate", pause_migration)
+    sidecar = WorkerSidecar(db, data_root=tmp_path, fetch_ref=lambda _b, _r, _a: {})
+    try:
+        env = await sidecar.register(invocation_id="worker", workspace_id="ws", conversation_id="c")
+        ask = asyncio.create_task(
+            sidecar.dispatch_action(
+                None, env[ENV_AUTH], {"action": "ask", "question": "which?", "wait_reply": False}
+            )
+        )
+        try:
+            await asyncio.wait_for(creating.wait(), 3)
+            assert db.exists() and not sidecar.restart_safe()
+            assert not sidecar.has_active_asks("worker")
+        finally:
+            release.set()
+            receipt = await ask
+        assert sidecar.has_active_asks("worker")
+        assert [row.id for row in db.pending_asks("worker")] == [receipt["ask_id"]]
+    finally:
+        await sidecar.close()
 
 
 @pytest.mark.asyncio
