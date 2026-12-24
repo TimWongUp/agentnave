@@ -121,7 +121,7 @@
   --scale-card-press: 0.985;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-inout: cubic-bezier(0.77, 0, 0.175, 1);
-  --ease-camera: cubic-bezier(0.65, 0, 0.2, 1);
+  --ease-camera: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-loop: cubic-bezier(0.4, 0, 0.2, 1); /* endless pulses and bobs: strong curves would make them lurch */
 }
 :root[data-theme="light"] {

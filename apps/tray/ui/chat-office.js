@@ -751,7 +751,7 @@ function updateRoom(rec, r, ctx) {
 const DESK_FRAME = 18; // a desk's side padding and border around its scene
 const DESK_PAD = 16; // the same padding alone, inside the card's border
 const FIG_SHARE = 2 / 3; // a figure's width within its scene, as in chat.css
-const DESK_W = 132; // a full desk's scene on the canvas, whose scale is the camera's
+const DESK_W = 168; // a full desk's scene on the canvas, whose scale is the camera's; as in chat.css
 function deskSceneWidth() {
   const desk = el.floor?.querySelector?.(".desk:not(.finished)") || el.desks.querySelector(".desk");
   if (el.direct) return DESK_W;
@@ -763,7 +763,7 @@ function deskSceneWidth() {
 }
 // The boss is always this many desks wide, so boss and staff keep one scale on every floor.
 const BOSS_SCALE = 1.3;
-const BOSS_ORBIT = 1.55; // on the canvas the boss has the centre to itself
+const BOSS_ORBIT = 1.22; // on the canvas: a lead or direct report stands 82% as tall as the boss
 const ROOM_SEATS = 4; // seats side by side in a meeting on the canvas
 const MEETINGS_MIN = 225; // the meetings panel's narrowest width beside the boss, as in chat.css
 // How wide the boss's scene may grow: its whole row, less the meetings panel when that sits beside
@@ -1042,20 +1042,13 @@ const teleportArrivals = new WeakMap(); // the pending arrival of a figure; a ne
 
 // One geometry for the dotted reporting lines and for the envelopes on them.
 // Routes turn in the gutters between cards and terminate at their borders.
-function wirePath(a, b, base, internal = false) {
+function wirePath(a, b, base) {
   const rect = r => ({
     x: r.left - base.left, y: r.top - base.top,
     right: r.left - base.left + r.width, bottom: r.top - base.top + r.height,
     mid: r.left - base.left + r.width / 2,
   });
   const p = rect(a), q = rect(b);
-  if (internal) {
-    const turn = q.y - 10;
-    if (turn <= p.bottom + 24)
-      return `M${p.mid} ${p.bottom} V${turn} H${q.mid} V${q.y}`;
-    const edge = p.x - 6;
-    return `M${p.mid} ${p.bottom} v10 H${edge} V${turn} H${q.mid} V${q.y}`;
-  }
   if (q.y < p.bottom && q.bottom > p.y) {
     const y = (Math.max(p.y, q.y) + Math.min(p.bottom, q.bottom)) / 2;
     return `M${q.mid < p.mid ? p.x : p.right} ${y} H${q.mid < p.mid ? q.right : q.x}`;
@@ -1126,91 +1119,73 @@ function ingest(c, ctx, newGroup) {
 }
 
 // ---------------------------------------------------------------- orbit: the floor plan
-// Orbit is an open floor: #office is the stage and #floor the world under its camera. World coordinates
-// start at the top centre of the supervisor, so a team that joins or leaves never moves what is in view.
-const GAP = { x: 28, y: 24, row: 56, side: 34, lane: 9, rest: 36 };
+// Orbit is an open floor: #office is the stage and #floor the world under its camera. The supervisor stands
+// in the middle with the teams around, each with its lead turned to the supervisor and its members on the
+// far side. World coordinates start at the top centre of the supervisor, so a team that joins or leaves
+// never moves what is in view.
+const GAP = { x: 26, y: 24, row: 44, side: 46, tight: 66, lane: 10, rest: 34 };
 const SIDES = ["L", "R", "T", "D"];
 const total = (list, key, gap) => list.reduce((sum, item) => sum + item[key] + gap, -gap);
 const FIT = 1.35; // the overview never shows the floor larger than this
-const spanX = (list, width = total(list, "w", GAP.x)) => {
-  let x = -width / 2;
+const spanX = (list) => {
+  let x = -total(list, "w", GAP.x) / 2;
   return list.map((item) => { const at = x; x += item.w + GAP.x; return at; });
 };
-// Places every block and routes one line to each. `sides` says where a block stands around the supervisor
-// (above, below, left, right); direct reports flank the supervisor (`wing`) or stand in rows below.
-function planFloor({ boss, cells, solos }, sides, wing) {
-  const at = new Map(), lines = [];
-  const put = (item, x, y) => at.set(item.id, { x: Math.round(x), y: Math.round(y), w: item.w, h: item.h });
-  const on = (side) => cells.filter((cell) => sides.get(cell.id) === side);
-  const top0 = -8, foot = boss.h + 8; // lines stop short of the supervisor's own text
-  put(boss, -boss.w / 2, 0);
-  const mid = { half: boss.w / 2, top: 0, bottom: boss.h };
-  const wings = wing ? [solos.filter((_, i) => i % 2), solos.filter((_, i) => !(i % 2))] : [[], []];
-  const desk = solos[0];
-  wings.forEach((list, right) => {
-    const s = right ? 1 : -1, rows = Math.min(2, list.length), high = rows * desk?.h + (rows - 1) * GAP.y;
-    list.forEach((item, i) => {
-      const col = Math.floor(i / 2), near = s * (boss.w / 2 + GAP.side + col * (item.w + 12));
-      const y = rows === 1 ? boss.eye - item.eye : boss.eye - high / 2 + (i % 2) * (item.h + GAP.y);
-      put(item, right ? near : near - item.w, y);
-      mid.half = Math.max(mid.half, Math.abs(near) + item.w);
-      mid.top = Math.min(mid.top, y);
-      mid.bottom = Math.max(mid.bottom, y + item.h);
-      // The nearest desk is reached from its side; a line to one behind it runs over the row and comes in from above.
-      const upper = y < boss.eye - item.eye - 1, turn = s * (boss.eyeHalf + 24 + (col ? (upper ? -9 : 9) : 0));
-      const cx = near + (s * item.w) / 2, over = y - 12;
-      lines.push({ to: item.id, pts: [[s * boss.eyeHalf, boss.eye], [turn, boss.eye],
-        ...(col ? [[turn, over], [cx, over], [cx, y + (item.gate || 0)]] : [[turn, y + item.eye], [near + s * 6, y + item.eye]])] });
-    });
-  });
-  if (!wing) {
-    const per = solos.length > 4 ? Math.ceil(solos.length / Math.ceil(solos.length / 4)) : solos.length || 1;
-    let rail = 0; // later rows are reached through the gap nearest the middle of the first one
-    for (let i = 0; i < solos.length; i += per) {
-      const row = solos.slice(i, i + per), y = mid.bottom + GAP.row - 8, xs = spanX(row);
-      if (!i) rail = xs.slice(1).map((x) => x - GAP.x / 2).sort((a, b) => Math.abs(a) - Math.abs(b))[0] ?? 0;
-      row.forEach((item, j) => {
-        put(item, xs[j], y);
-        const cx = xs[j] + item.w / 2, bus = y - 24;
-        const door = y + (item.gate || 0);
-        lines.push({ to: item.id, pts: i ? [[0, foot], [0, boss.h + 28], [rail, boss.h + 28], [rail, bus], [cx, bus], [cx, door]] : [[0, foot], [0, bus], [cx, bus], [cx, door]] });
-      });
-      mid.half = Math.max(mid.half, -xs[0]);
-      mid.bottom = y + Math.max(...row.map((item) => item.h));
-    }
-  }
-  const stacks = { L: on("L"), R: on("R") };
-  const lanes = Math.max(stacks.L.length, stacks.R.length);
-  const bus = wing && solos.length && lanes ? lanes * GAP.lane + 14 : 0; // lines pass over the desks beside the boss
-  const rows = { T: on("T"), D: on("D") };
-  for (const side of ["T", "D"]) {
-    const row = rows[side];
-    if (!row.length) continue;
-    const xs = spanX(row), top = side === "T", edge = top ? mid.top - GAP.row - bus : mid.bottom + GAP.row;
-    row.forEach((item, i) => {
-      put(item, xs[i], top ? edge - item.h : edge);
-      const cx = xs[i] + item.w / 2, turn = top ? edge + 24 : edge - 24;
-      lines.push({ to: item.id, pts: [[0, top ? top0 : foot], [0, turn], [cx, turn], [cx, edge]] });
-    });
-    mid.half = Math.max(mid.half, -xs[0]);
-  }
+// Places every block and routes one line to each, to its edge nearest the supervisor. `sides` says where a
+// block stands (left, right, top, down), `front` the side the direct reports stand on. A team is
+// `across` beside the supervisor and `upright` above or below, each with a size of its own. `loose` keeps
+// the sides clear of the supervisor's whole width instead of coming in to the figure.
+function planFloor({ boss, cells, solos }, sides, front, loose = false) {
+  const at = new Map(), lines = [], half = boss.w / 2;
+  const put = (item, x, y, side) => at.set(item.id, { x: Math.round(x), y: Math.round(y), w: item.w, h: item.h, side });
+  const on = (side) => cells.filter((cell) => sides.get(cell.id) === side)
+    .map((cell) => ({ id: cell.id, ...((side === "L" || side === "R" ? cell.across : cell.upright) || cell) }));
+  put(boss, -half, 0);
+  const beside = []; // how near the middle each side comes, and how far up and down
+  const eye = (item) => Math.round(item.eye ?? item.h / 2), pairs = ["L", "R"].map((side) => [...on(side), ...(front === side ? solos : [])]);
+  // One block on a side may come in to the figure itself, if it ends above the supervisor's buttons.
+  const tight = !loose && pairs.every((list) => list.length < 2 && list.every((item) => boss.eye + item.h - eye(item) <= (boss.waist ?? 0)));
+  const flank = tight ? boss.eyeHalf + GAP.tight - GAP.side : half;
   for (const side of ["L", "R"]) {
-    const list = stacks[side], s = side === "L" ? -1 : 1, edge = mid.half + GAP.side + list.length * GAP.lane;
-    let y = boss.eye - total(list, "h", GAP.y) / 2;
-    const ports = list.map((item) => {
-      put(item, side === "L" ? -edge - item.w : edge, y);
-      const port = { item, top: y, end: y + item.h };
+    const list = pairs[side === "L" ? 0 : 1], n = list.length, s = side === "L" ? -1 : 1;
+    if (!n) continue;
+    const middle = (n - 1) / 2, edge = flank + GAP.side + (n - 1) * GAP.lane;
+    // The one in the middle faces the supervisor eye to eye, on a straight line.
+    let y = Math.round(boss.eye - (n % 2 ? total([...list.slice(0, middle), { h: eye(list[middle]) }], "h", GAP.y) : total(list, "h", GAP.y) / 2));
+    const top = y;
+    // Lines leave in the order they arrive, and the outermost block takes the lane nearest the supervisor, so none cross.
+    list.forEach((item, i) => {
+      put(item, s < 0 ? -edge - item.w : edge, y, side);
+      const leave = Math.round(boss.eye) + (i - middle) * GAP.lane, arrive = y + eye(item);
+      const x = s * (flank + GAP.side / 2 + (arrive < leave ? i : n - 1 - i) * GAP.lane);
+      lines.push({ to: item.id, pts: [[s * boss.eyeHalf, leave], [x, leave], [x, arrive], [s * edge, arrive]] });
       y += item.h + GAP.y;
-      return port;
     });
-    // Lines leave in the order they arrive and the outermost block takes the lane nearest the boss, so none cross.
-    ports.forEach((port, i) => {
-      const leave = bus ? mid.top - bus + 4 + i * GAP.lane : boss.eye + (i - (list.length - 1) / 2) * GAP.lane;
-      const arrive = Math.min(Math.max(leave, port.top + 30), port.end - 30);
-      const lane = arrive < leave ? i : list.length - 1 - i;
-      const x = s * (mid.half + GAP.side / 2 + lane * GAP.lane), start = s * (14 + i * GAP.lane);
-      const from = bus ? [[start, top0], [start, leave]] : [[s * boss.eyeHalf, leave]];
-      lines.push({ to: port.item.id, pts: [...from, [x, leave], [x, arrive], [s * edge, arrive]] });
+    beside.push({ x: n > 1 ? flank + GAP.side / 2 : edge, top, bottom: y - GAP.y });
+  }
+  for (const side of ["T", "D"]) {
+    const up = side === "T", teams = on(side), desks = front === side ? solos : [], left = Math.floor(desks.length / 2);
+    // Direct reports flank a team that stands on their side, which keeps the middle. By themselves they may take rows.
+    const per = teams.length || desks.length < 5 ? Infinity : Math.ceil(desks.length / Math.ceil(desks.length / 4));
+    const rows = [];
+    for (let i = 0; i < desks.length && per < Infinity; i += per) rows.push(desks.slice(i, i + per));
+    if (!rows.length && teams.length + desks.length) rows.push([...desks.slice(0, left), ...teams, ...desks.slice(left)]);
+    if (!rows.length) continue;
+    const lean = teams.length ? (total([...desks.slice(left), { w: 0 }], "w", GAP.x) - total([...desks.slice(0, left), { w: 0 }], "w", GAP.x)) / 2 : 0;
+    // As near as the supervisor allows, or past whoever stands beside them where the row is too wide for that.
+    const reach = total(rows[0], "w", GAP.x) / 2 + lean + GAP.y, s = up ? -1 : 1, start = up ? -8 : boss.h + 8;
+    let near = beside.reduce((y, b) => (reach <= b.x ? y : up ? Math.min(y, b.top) : Math.max(y, b.bottom)), up ? 0 : boss.h) + s * GAP.row;
+    const first = near - s * GAP.row / 2;
+    let rail = 0; // later rows are reached through the gap nearest the middle of the first one
+    rows.forEach((row, r) => {
+      const xs = spanX(row).map((x) => x + lean), bus = near - s * GAP.row / 2;
+      if (!r) rail = xs.slice(1).map((x) => x - GAP.x / 2).sort((a, b) => Math.abs(a) - Math.abs(b))[0] ?? 0;
+      row.forEach((item, i) => {
+        put(item, xs[i], up ? near - item.h : near, side);
+        const cx = Math.round(xs[i]) + item.w / 2, end = up ? near : near + (item.gate || 0);
+        lines.push({ to: item.id, pts: [[0, start], [0, first], ...(r ? [[rail, first], [rail, bus]] : []), [cx, bus], [cx, end]] });
+      });
+      near += s * (Math.max(...row.map((item) => item.h)) + GAP.row);
     });
   }
   const all = [...at.values()];
@@ -1218,7 +1193,7 @@ function planFloor({ boss, cells, solos }, sides, wing) {
   const bounds = { x, y: top, w: Math.max(...all.map((r) => r.x + r.w)) - x, h: Math.max(...all.map((r) => r.y + r.h)) - top };
   return { at, lines, bounds };
 }
-// Every way to spread the blocks over the four sides, in their standing order.
+// Every way to spread the teams over the four sides, in their standing order: left, right, above, below.
 function* spreads(cells) {
   const n = cells.length;
   for (let t = 0; t <= Math.min(n, 4); t++)
@@ -1226,17 +1201,33 @@ function* spreads(cells) {
       for (let l = 0; l <= n - t - d; l++) {
         const count = { L: l, R: n - t - d - l, T: t, D: d }, sides = new Map();
         for (let i = 0; i < n;) for (const side of SIDES) if (count[side] > 0) { count[side]--; sides.set(cells[i++].id, side); }
-        yield { sides, uneven: Math.abs(n - t - d - 2 * l), below: d };
+        yield sides;
       }
 }
-// The spread that shows the whole floor largest; near ties go to the even, truly surrounding one.
+// What an arrangement gives up for not being an even circle: teams crowded on a side, a side without its
+// opposite, and direct reports on a side that is taken. Up to four teams always stand left and right, then
+// above, then below; with more the shape of the window has a say.
+function uneven(sides, solos, front) {
+  const count = { L: 0, R: 0, T: 0, D: 0 };
+  for (const side of sides.values()) count[side]++;
+  const taken = count[front];
+  if (front === "R") count.R++;
+  const { L: l, R: r, T: t, D: d } = count, n = l + r + t + d, low = Math.floor(n / 4);
+  const crowd = l * l + r * r + t * t + d * d - (4 * low * low + (n % 4) * (2 * low + 1)); // over an even spread
+  return (n > 4 ? 0.04 : 0.25) * crowd + 0.35 * Math.abs(l - r) + (n > 1 && !l && !r ? 0.4 : 0) + 0.02 * d + 0.03 * Math.max(0, d - t)
+    + (solos.length ? (taken ? (count[front === "T" ? "D" : "T"] ? 0.1 : 0.3) : 0) + (front === "D" ? 0.01 : 0) : 0);
+}
+// The arrangement that shows the whole floor largest among the even ones.
 function choosePlan(blocks, room, kept, settled) {
   const { cells, solos, rest } = blocks;
-  const score = (plan, { uneven = 0, below = 0 } = {}) =>
-    Math.min(room.w / Math.max(plan.bounds.w, rest?.w || 0), room.h / (plan.bounds.h + (rest ? rest.h + GAP.rest : 0)), FIT) - 0.03 * uneven - 0.02 * below;
-  const wings = solos.length ? [true, false] : [true];
-  const draw = (sides, wing) => ({ ...planFloor(blocks, sides, wing), sides, wing: wing || !solos.length });
-  const open = (wing) => (!wing && solos.length ? SIDES.filter((side) => side !== "D") : SIDES); // rows of desks already stand below
+  const draw = (sides, front, loose) => {
+    const plan = planFloor(blocks, sides, front, loose), b = plan.bounds;
+    const size = Math.min(room.w / Math.max(b.w, rest?.w || 0), room.h / (b.h + (rest ? rest.h + GAP.rest : 0)), FIT);
+    return { ...plan, sides, front, loose, crew, value: size * (1 - Math.min(0.9, uneven(sides, solos, front))) };
+  };
+  const crew = [...cells, ...solos].map((item) => item.id);
+  // One or two of them balance a single team from the other side.
+  const fronts = !solos.length ? ["T"] : cells.length === 1 && solos.length < 3 ? ["T", "D", "R"] : ["T", "D"];
   let old = null;
   if (kept) {
     // What already stands keeps its side. A newcomer takes the best one left, or, while the reader is looking
@@ -1245,24 +1236,24 @@ function choosePlan(blocks, room, kept, settled) {
     const sides = new Map(cells.filter((cell) => kept.sides.has(cell.id)).map((cell) => [cell.id, kept.sides.get(cell.id)]));
     for (const cell of cells.filter((item) => !sides.has(item.id))) {
       const standing = cells.filter((item) => sides.has(item.id));
-      const before = planFloor({ ...blocks, cells: standing }, sides, kept.wing).at;
-      const best = open(kept.wing).map((side) => {
-        const plan = planFloor({ ...blocks, cells: [...standing, cell] }, new Map(sides).set(cell.id, side), kept.wing);
-        return { side, value: score(plan), moved: settled ? shift(before, plan.at) : 0 };
-      }).sort((a, b) => a.moved - b.moved || b.value - a.value)[0];
+      const before = planFloor({ ...blocks, cells: standing }, sides, kept.front, kept.loose).at;
+      const best = SIDES.map((side) => {
+        const next = new Map(sides).set(cell.id, side), plan = planFloor({ ...blocks, cells: [...standing, cell] }, next, kept.front, kept.loose);
+        return { side, off: uneven(next, solos, kept.front), moved: settled ? shift(before, plan.at) : 0 };
+      }).sort((a, b) => a.moved - b.moved || a.off - b.off)[0];
       sides.set(cell.id, best.side);
     }
-    old = draw(sides, kept.wing);
+    old = draw(sides, kept.front, kept.loose);
     if (settled) return old;
   }
   let best = null;
-  for (const spread of spreads(cells))
-    for (const wing of wings) {
-      if (spread.below && !open(wing).includes("D")) continue;
-      const plan = draw(spread.sides, wing), value = score(plan, spread);
-      if (!best || value > best.value) best = { plan, value };
-    }
-  return old && score(old) >= best.value * 0.96 ? old : best.plan;
+  for (const sides of spreads(cells)) for (const front of fronts) for (const loose of [false, true]) {
+    const plan = draw(sides, front, loose);
+    if (!best || plan.value > best.value) best = plan;
+  }
+  // The same people stay where they are when the window changes, unless that costs them a good deal of size.
+  const same = kept?.crew?.length === crew.length && crew.every((id) => kept.crew.includes(id));
+  return old && old.value >= best.value * (same ? 0.75 : 0.96) ? old : best;
 }
 // Rounded corners for an orthogonal route.
 function wireD(points) {
@@ -1281,27 +1272,34 @@ function wireD(points) {
 const Orbit = (() => {
   const stage = el.office, world = el.floor;
   if (!el.wires || !stage?.addEventListener) return null;
-  const ZOOM = { min: 0.45, max: 2.4, focus: 1.7 };
-  const PAD = { x: 28, top: 14, bottom: 58 }; // the overview leaves the camera buttons' strip free
+  const ZOOM = { min: 0.45, max: 2.4, focus: 1.45 };
+  const PAD = { x: 22, top: 12, bottom: 54 }; // the overview leaves the camera buttons' strip free
   const FOCUS_PAD = 36;
   const EDGE = 120; // this much of the floor always stays in view
   const DRAG = 5;
-  // The overview's text is this large on the stage, however far out the camera is: the text is set larger in
-  // the world by what the camera takes away (--rf), up to a limit where a very full floor starts to shrink.
-  const READ = 1.2, RF_MAX = 2.6;
+  // The further out the overview's camera has to be, the larger the text is set in the world, so that it reads
+  // on the stage. The size is picked with the arrangement, at rest in the overview, and never by the camera:
+  // zooming only moves and scales the finished picture.
+  const TEXT = [1.2, 1.4, 1.6, 1.8, 2], READ = 1.15;
   const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
   let cam = { x: 0, y: 0, k: 1 };
   let shown = ""; // the transform as written: read back, a browser spells it its own way
   let view = null; // null: the whole floor; { scope }: a team, a desk or a meeting; { free }: where the reader left it
-  let detail = null; // the scope whose block shows its members by name; everywhere else they are a row of faces
-  let rf = 0; // the text's scale in the world, 0 until it is first measured
+  let detail = null; // the scope whose block shows its members by name; everywhere else they are faces only
+  let text = 0; // --u: the text's size in the world
+  let gliding = 0, owed = false; // the timer of a camera move under way, and whether a layout waits for its end
   let kept = null; // which side each block stands on
   let bounds = null;
   let drawn = false;
   const placed = new Map(); // node -> its place, to glide from
   const on = () => world.dataset.layout === "orbit";
   const visible = () => on() && stage.clientWidth > 0 && stage.clientHeight > 0;
+  const motion = () => {
+    const css = getComputedStyle(world);
+    return { duration: parseFloat(css.getPropertyValue("--dur-camera")) || 0, easing: css.getPropertyValue("--ease-camera").trim() || "ease" };
+  };
 
+  // A place in the world, from the layout alone: what the camera does never shows in it.
   const box = (node) => {
     const r = { x: 0, y: 0, w: node.offsetWidth, h: node.offsetHeight };
     for (let n = node; n && n !== world; n = n.offsetParent) {
@@ -1319,11 +1317,13 @@ const Orbit = (() => {
   function fit(b = bounds) {
     const w = stage.clientWidth, h = stage.clientHeight - PAD.top - PAD.bottom;
     const k = Math.min((w - 2 * PAD.x) / b.w, h / b.h, FIT);
-    return { k, x: w / 2 - (b.x + b.w / 2) * k, y: PAD.top + h / 2 - (b.y + b.h / 2) * k };
+    // The supervisor stands in the middle, as far as uneven sides leave room for it.
+    return { k, x: clamp(w / 2, PAD.x - b.x * k, w - PAD.x - (b.x + b.w) * k), y: PAD.top + h / 2 - (b.y + b.h / 2) * k };
   }
   function aim(r) {
     const w = stage.clientWidth - covered(), h = stage.clientHeight;
-    const k = clamp(Math.min((w - 2 * FOCUS_PAD) / r.w, (h - 2 * FOCUS_PAD) / r.h), ZOOM.min, ZOOM.focus);
+    const most = clamp(2.2 / text, 1.2, ZOOM.focus); // text set large needs less of it
+    const k = clamp(Math.min((w - 2 * FOCUS_PAD) / r.w, (h - 2 * FOCUS_PAD) / r.h), ZOOM.min, most);
     return { k, x: w / 2 - (r.x + r.w / 2) * k, y: h / 2 - (r.y + r.h / 2) * k };
   }
   const hold = ({ x, y, k }) => ({
@@ -1343,10 +1343,15 @@ const Orbit = (() => {
   function apply(next, raw = false) {
     cam = next;
     world.classList.toggle("raw", raw);
-    const transform = `translate(${cam.x.toFixed(1)}px, ${cam.y.toFixed(1)}px) scale(${cam.k.toFixed(4)})`;
+    const transform = `translate3d(${cam.x.toFixed(2)}px, ${cam.y.toFixed(2)}px, 0) scale(${cam.k.toFixed(4)})`;
     if (shown === transform) return;
     world.style.transform = shown = transform;
     hidePeek();
+    clearTimeout(gliding);
+    gliding = raw || !drawn || !canAnimate() ? 0 : setTimeout(() => {
+      gliding = 0;
+      if (owed) place();
+    }, motion().duration + 40);
   }
   // A poll only re-aims: at the whole floor, at the same target, or exactly where the reader left the camera.
   function settle(raw) {
@@ -1357,18 +1362,25 @@ const Orbit = (() => {
     }
     apply(view ? hold(view.free) : fit(), raw);
   }
-  // Back at the overview every team closes to its row of faces, and the blocks may also move to where the
-  // stage now shows them largest.
-  function wide() {
-    view = detail = null;
-    if (bounds) place();
+  function mark() {
+    const near = detail && targetOf(detail);
+    for (const node of world.querySelectorAll("[data-detail]")) if (node !== near) setAttr(node, "data-detail", null);
+    if (near) setAttr(near, "data-detail", "");
   }
+  // Going to a block or back moves the camera and fades names in or out. Nothing is laid out for it: what the
+  // blocks may gain from another arrangement waits until the camera has arrived.
+  function look(scope) {
+    view = scope && { scope };
+    detail = scope;
+    if (!visible() || !bounds) return;
+    mark();
+    settle();
+    place();
+  }
+  const wide = () => look(null);
   function follow(scope) {
     if (!on() || !scope || scope.kind === "isolated") return;
-    if (scope.kind === "all" || scope.kind === "origin") return wide();
-    view = { scope };
-    detail = scope;
-    if (visible() && bounds) place();
+    look(scope.kind === "all" || scope.kind === "origin" ? null : scope);
   }
   // A gesture takes over from wherever a running move has got to.
   function grab() {
@@ -1388,73 +1400,85 @@ const Orbit = (() => {
   }
 
   // ---- placing the blocks
-  const eyeOf = (node) => {
-    const scene = node.querySelector(".scene");
-    return scene ? box(scene).y - box(node).y + scene.offsetHeight * 0.42 : node.offsetHeight / 2;
-  };
-  const sizes = new ResizeObserver(() => requestAnimationFrame(() => place()));
-  // How far down in its block the figure sits, which the text above it decides.
+  // The middle of the figure in a block, which a line to it meets and which stays put when the block changes.
   const figureOf = (node) => {
     const scene = node.querySelector(".scene");
-    return scene ? box(scene).y - box(node).y : 0;
+    if (!scene?.offsetWidth) return { x: node.offsetWidth / 2, y: node.offsetHeight / 2 };
+    const r = box(scene), b = box(node);
+    return { x: r.x - b.x + r.w / 2, y: r.y - b.y + r.h * 0.42 };
   };
-  // Measures everything at one scale of the text and finds each its place, without moving anything yet.
-  function survey(scale) {
-    if (scale !== rf) world.style.setProperty("--rf", String((rf = scale)));
-    const pods = [...el.desks.querySelectorAll(".pod")], rooms = [...el.rooms.children];
-    const solos = el.direct.hidden ? [] : [...el.direct.querySelector(".pod-grid").children];
-    const rest = el.desks.querySelector(".optimized") || el.desks.querySelector(".zone-empty");
-    const block = (node) => ({ id: node, w: node.offsetWidth, h: node.offsetHeight });
-    const boss = { ...block(el.boss), eye: eyeOf(el.boss), eyeHalf: state.bossRec.scene.offsetWidth / 2 + 6 };
-    const cells = [...pods, ...rooms].map(block);
+  const sizes = new ResizeObserver(() => requestAnimationFrame(() => place()));
+  const block = (node) => ({ id: node, w: node.offsetWidth, h: node.offsetHeight });
+  // A team's size beside the supervisor and its size above or below. Both are measured once and again only
+  // when the team itself has changed.
+  const shapes = new WeakMap();
+  function team(node) {
+    const side = node.dataset.side, what = [node.className.includes("shut"), node.style.getPropertyValue("--n"), text].join();
+    const known = shapes.get(node), now = known && (side === "L" || side === "R" ? known.across : known.upright);
+    if (side && known?.what === what && now.w === node.offsetWidth && now.h === node.offsetHeight) return known;
+    const turned = (to) => {
+      setAttr(node, "data-side", to);
+      return { ...block(node), eye: figureOf(node).y };
+    };
+    const shape = { id: node, what, across: turned("L"), upright: turned("T") };
+    if (side) setAttr(node, "data-side", side);
+    shapes.set(node, shape);
+    return shape;
+  }
+  // Everyone's place at the present size of the text. Nothing moves yet.
+  function survey({ pods, rooms, solos, rest }) {
+    const cells = [...pods.map(team), ...rooms.map(block)], scene = state.bossRec.scene, actions = el.boss.querySelector(".boss-actions");
     // Blocks keep the order they arrived in, whatever the payload sorts first.
     if (kept) cells.sort((a, b) => (kept.order.get(a.id) ?? Infinity) - (kept.order.get(b.id) ?? Infinity) || 0);
-    const blocks = { boss, cells, solos: solos.map((node) => ({ ...block(node), eye: eyeOf(node), gate: node.querySelector(".say:empty") ? 26 : 0 })), rest: rest && block(rest) };
-    const room = { w: stage.clientWidth - 2 * PAD.x, h: stage.clientHeight - PAD.top - PAD.bottom };
-    const plan = choosePlan(blocks, room, kept, Boolean(view));
+    const boss = { ...block(el.boss), eye: figureOf(el.boss).y, eyeHalf: scene.offsetWidth / 2 + 6, waist: actions && box(actions).y - box(el.boss).y - 6 };
+    const plan = choosePlan({ boss, cells, rest: rest && block(rest),
+      solos: solos.map((node) => ({ ...block(node), eye: figureOf(node).y, gate: node.querySelector(".say:empty") ? 20 * text + 6 : 0 })) },
+    { w: stage.clientWidth - 2 * PAD.x, h: stage.clientHeight - PAD.top - PAD.bottom }, kept, Boolean(view));
+    const spots = new Map(plan.at);
     let b = plan.bounds;
-    const spots = new Map([...plan.at].map(([node, { x, y, w }]) => [node, { x, y, w }]));
     if (rest) {
-      const middle = b.x + b.w / 2;
       rest.style.setProperty("--rest-w", `${Math.round(Math.max(b.w, 720))}px`);
-      const w = rest.offsetWidth, h = rest.offsetHeight, y = b.y + b.h + GAP.rest, x = Math.round(middle - w / 2);
-      spots.set(rest, { x, y, w });
-      const left = Math.min(b.x, x);
+      const w = rest.offsetWidth, h = rest.offsetHeight, y = b.y + b.h + GAP.rest, x = Math.round(-w / 2), left = Math.min(b.x, x);
+      spots.set(rest, { x, y, w, h });
       b = { x: left, y: b.y, w: Math.max(b.x + b.w, x + w) - left, h: y + h - b.y };
     }
-    return { spots, bounds: b, lines: plan.lines, kept: { sides: plan.sides, wing: plan.wing, order: new Map(cells.map((cell, i) => [cell.id, i])) } };
+    return { spots, lines: plan.lines, bounds: b, reads: fit(b).k * text,
+      kept: { sides: plan.sides, front: plan.front, loose: plan.loose, crew: view ? kept?.crew : plan.crew, order: new Map(cells.map((cell, i) => [cell.id, i])) } };
   }
-  // Larger text needs larger blocks, which put the camera further out, so the scale is approached from below.
-  // It stays as it is while the reader looks at something, and while the overview still reads well.
-  function legible() {
-    let found = survey(rf || 1);
-    const size = () => fit(found.bounds).k * rf;
-    if (drawn && (view || (size() >= READ * 0.94 && (rf === 1 || size() <= READ * 1.1)))) return found;
-    if (rf !== 1) found = survey(1);
-    for (let i = 0; i < 8 && size() < READ * 0.99 && rf < RF_MAX; i++)
-      found = survey(Math.min(RF_MAX, Math.ceil((READ / fit(found.bounds).k) * 50) / 50));
+  function arrange(blocks) {
+    const at = (size) => {
+      if (size !== text) world.style.setProperty("--u", `${(text = size)}px`);
+      return survey(blocks);
+    };
+    let found = at(text || TEXT[0]);
+    if (drawn && (view || ((found.reads >= READ * 0.9 || text === TEXT.at(-1)) && (found.reads <= READ * 1.3 || text === TEXT[0])))) return found;
+    for (const size of TEXT) if ((found = at(size)).reads >= READ) break;
     return found;
   }
   function place() {
     if (!visible() || !state.bossRec) return;
-    const near = detail && targetOf(detail);
-    for (const node of world.querySelectorAll("[data-detail]")) if (node !== near) setAttr(node, "data-detail", null);
-    if (near) setAttr(near, "data-detail", "");
-    const { spots, lines, ...found } = legible();
+    mark();
+    const pods = [...el.desks.querySelectorAll(".pod")], rooms = [...el.rooms.children];
+    const solos = el.direct.hidden ? [] : [...el.direct.querySelector(".pod-grid").children];
+    const rest = el.desks.querySelector(".optimized") || el.desks.querySelector(".zone-empty");
+    const all = [el.boss, ...pods, ...rooms, ...solos, ...(rest ? [rest] : [])];
+    // While the camera is on its way only someone who has no place yet is worth laying out for.
+    owed = Boolean(gliding) && all.length === placed.size && all.every((node) => placed.has(node));
+    if (owed) return settle();
+    const { spots, lines, ...found } = arrange({ pods, rooms, solos, rest });
     ({ bounds, kept } = found);
     let moved = false;
+    for (const node of pods) setAttr(node, "data-side", spots.get(node).side);
     for (const [node, spot] of spots) {
-      const was = placed.get(node);
-      spot.figure = figureOf(node);
+      const was = placed.get(node), figure = figureOf(node);
+      Object.assign(spot, { fx: spot.x + figure.x, fy: spot.y + figure.y });
       if (!was) sizes.observe(node);
-      if (was?.x === spot.x && was.y === spot.y && was.w === spot.w && was.figure === spot.figure && node.style.left) continue;
+      if (was?.x === spot.x && was.y === spot.y && was.fx === spot.fx && was.fy === spot.fy && node.style.left) continue;
       node.style.left = `${spot.x}px`;
       node.style.top = `${spot.y}px`;
       if (!was || !drawn || !canAnimate()) continue;
       moved = true;
-      // A block that opens or closes does so around the figure in it.
-      node.animate([{ translate: `${was.x + was.w / 2 - spot.x - spot.w / 2}px ${was.y + was.figure - spot.y - spot.figure}px` }, { translate: "0px 0px" }],
-        { duration: 420, easing: globalThis.ANMotion?.EASE_INOUT ?? "ease-in-out" });
+      node.animate([{ translate: `${was.fx - spot.fx}px ${was.fy - spot.fy}px` }, { translate: "0px 0px" }], motion());
     }
     for (const node of placed.keys()) if (!spots.has(node)) sizes.unobserve(node);
     placed.clear();
@@ -1475,9 +1499,9 @@ const Orbit = (() => {
       const d = wireD(pts);
       routes.set(to, { from: el.boss, d, color });
       if (to.classList.contains("pod") && !to.classList.contains("shut")) {
-        const rect = (node) => { const r = box(node); return { left: r.x, top: r.y, width: r.w, height: r.h }; };
+        const middle = (node) => { const r = box(node), f = figureOf(node); return `${r.x + f.x} ${r.y + f.y}`; };
         const [lead, ...workers] = to.querySelectorAll(".desk");
-        for (const desk of workers) routes.set(desk, { from: lead, d: wirePath(rect(lead), rect(desk), { left: 0, top: 0 }, true), color });
+        for (const desk of workers) routes.set(desk, { from: lead, d: `M${middle(lead)} L${middle(desk)}`, color });
       }
       return { d, color, tone: toneOf(to), port: pts.at(-1) };
     });
@@ -1497,22 +1521,25 @@ const Orbit = (() => {
       for (const node of nodes) node.style.setProperty("--wire", color);
       return nodes;
     }));
-    if (moved) el.wires.animate([{ opacity: 0 }, { opacity: 0, offset: 0.7 }, { opacity: 1 }], { duration: 600 });
+    if (moved) el.wires.animate([{ opacity: 0 }, { opacity: 0, offset: 0.6 }, { opacity: 1 }], { duration: motion().duration });
   }
   // Another workspace, or linear, which lays the same nodes out as a page: nothing of the canvas may stay on them.
   function reset() {
     for (const node of placed.keys()) {
       sizes.unobserve(node);
       node.style.left = node.style.top = "";
+      setAttr(node, "data-side", null);
     }
     placed.clear();
     world.style.transform = shown = "";
     world.classList.remove("raw");
     hidePeek();
     for (const node of world.querySelectorAll("[data-detail]")) setAttr(node, "data-detail", null);
+    world.style.setProperty("--u", "");
+    clearTimeout(gliding);
     kept = bounds = view = detail = null;
-    rf = 0;
-    drawn = false;
+    text = gliding = 0;
+    owed = drawn = false;
   }
 
   // ---- the hand

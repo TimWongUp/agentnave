@@ -166,6 +166,9 @@ const ChatSwarm = (() => {
     // Even rows: five side by side, then two or more rows of about the same length.
     rec.el.style.setProperty("--per", String(Math.ceil(workers.length / Math.ceil(workers.length / 5 || 1)) || 1));
     rec.el.style.setProperty("--n", String(workers.length || 1));
+    // Beside the supervisor: columns of up to three.
+    rec.el.style.setProperty("--cols", String(Math.ceil(workers.length / 3) || 1));
+    rec.el.style.setProperty("--rows", String(Math.ceil(workers.length / Math.ceil(workers.length / 3 || 1)) || 1));
     setText(rec.name, name);
     setAttr(rec.talk, "aria-label", L(`打开${name}小组群聊`, `Open ${name} team chat`));
     const who = L(`组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);

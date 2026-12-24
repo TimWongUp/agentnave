@@ -6,16 +6,24 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { createPage } = require("./helpers/dom.cjs");
 
-const SIZE = { boss: [336, 330], pod: [350, 410], room: [300, 240], desk: [156, 234], optimized: [140, 30], stage: [1020, 1080] };
-// `text`: how much of a block's size is text and grows with it.
-function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0 } = {}) {
+// A team is one size beside the supervisor (`pod`) and another above or below (`upright`).
+const SIZE = { boss: [350, 340], pod: [390, 300], upright: [320, 420], room: [300, 240], desk: [196, 250], optimized: [140, 30], scene: [168, 132], stage: [1020, 1080] };
+// `text`: how much of a block's height is text and grows with it. `motion`: the camera glides, and `o.arrive()` ends it.
+function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motion = false } = {}) {
   const page = createPage({});
   const { context, document } = page;
   const proto = Object.getPrototypeOf(document.body);
   const has = (node, name) => node.classList.contains(name);
   const placed = (node) => ["boss", "pod", "room", "desk", "optimized"].find((name) => has(node, name));
   const room = { width, height };
-  const sizeOf = (node) => (node.hidden ? [0, 0] : has(node, "office") ? [room.width, room.height] : has(node, "conv") ? [420, 1080] : (SIZE[placed(node)] || [0, 0]).map((v) => v * (1 + text * ((Number(floor.style.getPropertyValue("--rf")) || 1) - 1))));
+  const upright = (node) => ["T", "D"].includes(node.dataset.side);
+  const sizeOf = (node) => {
+    if (node.hidden) return [0, 0];
+    if (has(node, "office")) return [room.width, room.height];
+    if (has(node, "conv")) return [420, 1080];
+    const [w, h] = SIZE[has(node, "scene") ? "scene" : placed(node) === "pod" && upright(node) ? "upright" : placed(node)] || [0, 0];
+    return [w, Math.round(h * (1 + text * ((parseFloat(floor.style.getPropertyValue("--u")) || 1) - 1)))];
+  };
   const define = (name, get) => Object.defineProperty(proto, name, { configurable: true, get });
   define("offsetWidth", function () { return sizeOf(this)[0]; });
   define("offsetHeight", function () { return sizeOf(this)[1]; });
@@ -66,8 +74,18 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0 } = {}
     ART: { ...context.AN.art, character: () => "codex", figure, head: figure, lid: figure, url: (p) => p, version: () => 1 },
     Laptop: { create: () => Object.assign(document.createElement("i"), { laptop: { dress() {} } }) },
     ResizeObserver: class { observe() {} unobserve() {} },
-    getComputedStyle: () => ({ transform: "none", getPropertyValue: () => "", columnGap: "0", gridTemplateColumns: "1fr" }),
+    getComputedStyle: () => ({ transform: "none", getPropertyValue: (name) => ({ "--dur-camera": "620ms", "--ease-camera": " ease" })[name] || "", columnGap: "0", gridTemplateColumns: "1fr" }),
   });
+  const glides = [], runs = [];
+  if (motion) {
+    context.reduceMotion.matches = false;
+    context.AN.isHidden = () => false;
+    context.Element = { prototype: { animate() {} } };
+    proto.animate = function (frames, timing) { const run = { node: this, frames, timing, finished: Promise.resolve(), cancel() {} }; runs.push(run); return run; };
+    context.setTimeout = (fn, ms) => (ms > 600 && ms < 700 ? glides.push(fn) : 0);
+    context.clearTimeout = (id) => { if (id) glides[id - 1] = null; };
+  }
+  const arrive = () => { for (const fn of glides.splice(0)) fn?.(); };
   const draw = (chat = state.chat, newGroup = false) => {
     state.chat = chat;
     const listed = [...chat.desks, ...(chat.optimized?.desks || [])];
@@ -108,7 +126,7 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0 } = {}
     const c = orbit.camera(), [w, h] = sizeOf(block);
     return { x: block.offsetLeft * c.k + c.x, y: block.offsetTop * c.k + c.y, w: w * c.k, h: h * c.k };
   };
-  return { page, context, el, state, orbit, draw, fire, drag, escape, node, seen, opened, room, overlay: context.overlay,
+  return { page, context, el, state, orbit, arrive, runs, draw, fire, drag, escape, node, seen, opened, room, overlay: context.overlay,
     pod: (key) => node(key).closest(".pod"), button: (name) => fire(cam.querySelector(`[data-cam="${name}"]`), "click") };
 }
 const at = "2026-12-24T00:00:00Z";
@@ -125,7 +143,8 @@ const near = (a, b, message, by = 1) => assert.ok(Math.abs(a - b) <= by, `${mess
 function checkPlan(plan, ids, what) {
   const blocks = [...plan.at];
   assert.deepEqual(blocks.map(([id]) => id).sort(), ["boss", ...ids].sort(), what);
-  assert.deepEqual({ ...plan.at.get("boss") }, { x: -168, y: 0, w: 336, h: 330 }, `${what}: the supervisor is where the world begins`);
+  const boss = plan.at.get("boss");
+  assert.deepEqual([boss.x, boss.y, boss.w, boss.h], [-168, 0, 336, 330], `${what}: the supervisor is where the world begins`);
   blocks.forEach(([a, r], i) => blocks.slice(i + 1).forEach(([b, q]) =>
     assert.ok(r.x + r.w <= q.x || q.x + q.w <= r.x || r.y + r.h <= q.y || q.y + q.h <= r.y, `${what}: ${a} covers ${b}`)));
   assert.deepEqual([...plan.lines].map((line) => line.to).sort(), [...ids].sort(), `${what}: one line to each`);
@@ -133,20 +152,36 @@ function checkPlan(plan, ids, what) {
     const [x1, y1] = pts[i];
     for (const [id, r] of blocks) {
       // Beside the supervisor a line starts at the desk, inside the block its name and buttons widen.
-      if (id === to || id === "boss") continue;
+      if (id === "boss") continue;
+      if (id === to) {
+        // It ends at the edge that faces the supervisor, in the middle of a team above or below.
+        const [x, y] = pts.at(-1), side = r.side;
+        if (side === "L") near(x, r.x + r.w, `${what}: ${to} is reached from the right`);
+        if (side === "R") near(x, r.x, `${what}: ${to} is reached from the left`);
+        if (side === "T") near(y, r.y + r.h, `${what}: ${to} is reached from below`);
+        if (side === "D") near(y, r.y, `${what}: ${to} is reached from above`, 40);
+        if (side === "T" || side === "D") near(x, r.x + r.w / 2, `${what}: ${to} is reached in the middle`);
+        else assert.ok(y > r.y && y < r.y + r.h);
+        assert.ok({ L: r.x + r.w < -100, R: r.x > 100, T: r.y + r.h < 0, D: r.y > 330 }[side], `${what}: ${to} stands on its side`);
+        continue;
+      }
       const through = Math.max(x1, x2) > r.x + 1 && Math.min(x1, x2) < r.x + r.w - 1 && Math.max(y1, y2) > r.y + 1 && Math.min(y1, y2) < r.y + r.h - 1;
       assert.ok(!through, `${what}: the line to ${to} runs through ${id}`);
     }
   });
 }
-const BOSS = { id: "boss", w: 336, h: 330, eye: 118, eyeHalf: 108 };
-const solo = (i) => ({ id: `desk ${i}`, w: 156, h: 234, eye: 80, gate: 0 });
+const BOSS = { id: "boss", w: 336, h: 330, eye: 118, eyeHalf: 108, waist: 250 };
+const solo = (i) => ({ id: `desk ${i}`, w: 196, h: 250, gate: 26 });
+const cellOf = (id, random) => {
+  const across = { w: random(290, 520), h: random(90, 380) };
+  return { id, w: 1, h: 1, across: { ...across, eye: Math.round(across.h * random(4, 7) / 10) }, upright: { w: random(240, 440), h: random(90, 560) } };
+};
 const dice = (seed) => (low, high) => { seed = (seed * 16807) % 2147483647; return low + (seed % (high - low + 1)); };
 
 test("no block covers another and no line runs through one, however many teams, meetings and desks there are", () => {
   const { context } = office(), random = dice(7);
   for (let teams = 0; teams <= 7; teams++) for (let direct = 0; direct <= 9; direct++) {
-    const cells = Array.from({ length: teams }, (_, i) => ({ id: `team ${i}`, w: random(296, 440), h: random(90, 560) }));
+    const cells = Array.from({ length: teams }, (_, i) => cellOf(`team ${i}`, random));
     const solos = Array.from({ length: direct }, (_, i) => solo(i));
     const ids = [...cells, ...solos].map((item) => item.id);
     for (const [w, h] of [[964, 1010], [1400, 1010], [600, 700], [2200, 900]])
@@ -161,12 +196,12 @@ test("the same holds as teams and desks come and go, whether or not the reader i
     let cells = [], direct = 0, kept = null, next = 0;
     for (let step = 0; step < 14; step++) {
       const what = random(0, 5);
-      if (what <= 2 && cells.length < 6) cells = [...cells, { id: `team ${next++}`, w: random(296, 440), h: random(90, 560) }];
+      if (what <= 2 && cells.length < 6) cells = [...cells, cellOf(`team ${next++}`, random)];
       else if (what === 3) cells = cells.filter((_, i) => i !== 0);
       else direct = random(0, 7);
       const solos = Array.from({ length: direct }, (_, i) => solo(i));
       const plan = context.choosePlan({ boss: BOSS, cells, solos, rest: null }, room, kept, Boolean(random(0, 1)));
-      kept = { sides: plan.sides, wing: plan.wing };
+      kept = plan;
       checkPlan(plan, [...cells, ...solos].map((item) => item.id), `run ${run}, step ${step}`);
     }
   }
@@ -179,7 +214,7 @@ test("the office opens on the whole floor, centred, and shows it larger when the
   assert.equal(c.view, "all");
   const blocks = [o.el.boss, o.pod("ui"), o.pod("win"), o.node("solo")].map(o.seen);
   const left = Math.min(...blocks.map((r) => r.x)), right = Math.max(...blocks.map((r) => r.x + r.w));
-  assert.ok(left >= 27 && right <= 1020 - 27 && blocks.every((r) => r.y >= 13 && r.y + r.h <= 1080 - 57), "all of it, clear of the edges and the camera's buttons");
+  assert.ok(left >= 21 && right <= 1020 - 21 && blocks.every((r) => r.y >= 11 && r.y + r.h <= 1080 - 53), "all of it, clear of the edges and the camera's buttons");
   near(left, 1020 - right, "as much room on the left as on the right");
   o.room.width = 1460;
   o.draw();
@@ -187,30 +222,78 @@ test("the office opens on the whole floor, centred, and shows it larger when the
   assert.equal(o.el.wires.querySelectorAll("path").length, 3, "one line to each team and direct report");
 });
 
-test("the overview's text keeps a readable size on the stage, however many teams there are, and polls leave it alone", () => {
-  for (const [width, height] of [[1020, 1080], [760, 760], [1400, 900]]) for (const teams of [1, 3, 5, 8]) {
-    const o = office({ width, height, text: 0.5 });
-    const all = Array.from({ length: teams }, (_, i) => team(`lead${i}`, `w${i}`));
-    o.draw(chat(...all, desk("solo")), true);
-    const rf = () => Number(o.el.floor.style.getPropertyValue("--rf"));
-    const c = o.orbit.camera(), scale = rf();
-    assert.ok(scale >= 1 && scale <= 2.6);
-    // 11.5px is the smallest text of a team's card. The limit gives way only on a floor too full for it.
-    assert.ok(11.5 * scale * c.k >= 12 || scale === 2.6, `${teams} teams at ${width}x${height}: ${(11.5 * scale * c.k).toFixed(1)}px`);
-    if (teams <= 3) assert.ok(11.5 * scale * c.k >= 12, "a few teams always read well");
-    if (scale > 1) assert.ok(scale * c.k <= 1.4, "and it is no larger than it needs to be");
-    for (let i = 0; i < 3; i++) o.draw();
-    assert.deepEqual([o.orbit.camera(), rf()], [c, scale]);
-    // Going to a team and back changes nothing about the overview.
-    o.fire(o.node("lead0"), "click");
-    o.draw();
-    assert.equal(rf(), scale);
-    o.escape();
-    assert.deepEqual([o.orbit.camera(), rf()], [c, scale]);
+test("teams stand evenly around the supervisor: two left and right, a third above, a fourth below", () => {
+  const { context } = office();
+  const cells = (n) => Array.from({ length: n }, (_, i) => ({ id: i, w: 1, h: 1, across: { w: 390, h: 300, eye: 175 }, upright: { w: 320, h: 420 } }));
+  const count = (plan) => ["L", "R", "T", "D"].map((side) => [...plan.sides.values()].filter((s) => s === side).length).join("");
+  for (const [w, h] of [[980, 1010], [760, 720], [1400, 800]]) {
+    const plan = (n, direct = 0) => context.choosePlan({ boss: BOSS, cells: cells(n), solos: Array.from({ length: direct }, (_, i) => solo(i)), rest: null }, { w, h }, null, false);
+    assert.deepEqual([1, 2, 3, 4].map((n) => count(plan(n))), ["0010", "1100", "1110", "1111"], `${w}x${h}`);
+    for (const n of [5, 6, 7, 8]) { const [l, r, t, d] = [...count(plan(n))].map(Number); assert.ok(l === r && Math.max(l, r, t, d) <= 3, `${n} teams at ${w}x${h}: ${count(plan(n))}`); }
+    // The lines to the two beside the supervisor are straight, at the height of the figures.
+    const two = plan(2, 1);
+    for (const { to, pts } of two.lines.filter((line) => typeof line.to === "number")) assert.ok(pts.every(([, y]) => y === BOSS.eye), `${to}: ${pts}`);
+    near(two.at.get(0).x + two.at.get(0).w, -two.at.get(1).x, "as far on the left as on the right");
+    assert.ok(two.at.get("desk 0").side === "T" && two.at.get("desk 0").x === -98, "a direct report has a side of its own, clear of those lines");
+    assert.equal(plan(3, 3).front, "D");
   }
 });
 
-test("only the team the camera is on shows its members by name; going back closes it to a row of faces", () => {
+test("each team turns to the supervisor, and only its place decides which way", () => {
+  const o = office();
+  o.draw(chat(team("ui", "a", "b"), team("win", "c"), team("docs", "d"), team("ops", "e")), true);
+  const sides = ["ui", "win", "docs", "ops"].map((key) => o.pod(key).dataset.side);
+  assert.deepEqual([...sides].sort(), ["D", "L", "R", "T"]);
+  const place = (key) => { const n = o.pod(key); return { x: parseFloat(n.style.left), y: parseFloat(n.style.top) }; };
+  ["ui", "win", "docs", "ops"].forEach((key, i) => {
+    const { x, y } = place(key);
+    assert.ok({ L: x < -300, R: x > 100, T: y < -400, D: y > 340 }[sides[i]], `${key} ${sides[i]} ${x} ${y}`);
+  });
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  // Beside: the lead in the first column, next to the supervisor on the right; the left is its mirror image.
+  assert.match(css, /\.pod:is\(\[data-side="L"\], \[data-side="R"\]\) \.pod-grid > \.desk:not\(\.worker\) \{ grid-area: 1 \/ 1 \/ -1 \/ 2;/);
+  assert.match(css, /\.pod\[data-side="L"\] \.pod-grid \{ direction: rtl; \}/);
+  // Above: the members first and the lead last, nearest the supervisor; below: the lead first.
+  assert.match(css, /\.pod\[data-side="T"\] \.worker\.desk \{ order: 0; \}/);
+  assert.match(css, /\.pod\[data-side="T"\] \.pod-grid > \.desk:not\(\.worker\) \{ order: 2; \}/);
+});
+
+test("a lead and a direct report stand about four fifths as large as the supervisor", () => {
+  const { page } = office();
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  const desk = Number(/\.stage \.desk > \.scene \{ width: (\d+)px/.exec(css)[1]);
+  assert.equal(page.run("DESK_W"), desk, "the script and the stylesheet agree");
+  const share = 1 / page.run("BOSS_ORBIT");
+  assert.ok(share >= 0.78 && share <= 0.85, `${share}`);
+});
+
+test("the overview's text keeps a readable size on the stage, however many teams there are, and nothing the camera does changes it", () => {
+  for (const [width, height] of [[1020, 1080], [760, 760], [1400, 900]]) for (const teams of [1, 3, 5, 8]) {
+    const o = office({ width, height, text: 0.3 });
+    const all = Array.from({ length: teams }, (_, i) => team(`lead${i}`, `w${i}`));
+    o.draw(chat(...all, desk("solo")), true);
+    const size = () => parseFloat(o.el.floor.style.getPropertyValue("--u"));
+    const c = o.orbit.camera(), text = size();
+    assert.ok(text >= 1.2 && text <= 2);
+    // 12px is the smallest text of a team's card. The limit gives way only on a floor too full for it.
+    assert.ok(12 * text * c.k >= 12 || text === 2, `${teams} teams at ${width}x${height}: ${(12 * text * c.k).toFixed(1)}px`);
+    if (teams <= 3) assert.ok(12 * text * c.k >= 11.5, `a few teams read well: ${(12 * text * c.k).toFixed(1)}px`);
+    for (let i = 0; i < 3; i++) o.draw();
+    assert.deepEqual([o.orbit.camera(), size()], [c, text]);
+    o.fire(o.node("lead0"), "click");
+    o.draw();
+    o.button("in");
+    // A window that shrinks meanwhile does not reset the text under the reader's eyes either.
+    Object.assign(o.room, { width: 420, height: 420 });
+    o.draw();
+    assert.equal(size(), text);
+    Object.assign(o.room, { width, height });
+    o.escape();
+    assert.deepEqual([o.orbit.camera(), size()], [c, text]);
+  }
+});
+
+test("only the team the camera is on shows its members by name; going back leaves their faces", () => {
   const o = office();
   const past = team("docs", "d").map((d) => ({ ...d }));
   o.draw({ ...chat(team("ui", "a", "b"), team("win", "c"), desk("solo")), optimized: { count: 2, desks: past } }, true);
@@ -239,9 +322,66 @@ test("only the team the camera is on shows its members by name; going back close
   assert.equal(open().length, 0);
 
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
-  assert.match(css, /\.stage :is\(\.pod, \.folded-team\):not\(\[data-detail\]\) \.worker :is\(\.label, \.desk-tags\) \{ display: none; \}/);
-  assert.match(css, /not\(\[data-detail\]\) \.worker\.finished::after \{ content: "✓"; \}/, "who is done has a tick below the face, not on it");
-  assert.match(css, /not\(\[data-detail\]\) \.worker \{[^}]*width: min\(48px, 336px \/ var\(--n\)\)/, "one row, however many they are");
+  assert.match(css, /\.stage \.worker :is\(\.label, \.desk-tags\) \{ opacity: var\(--near\);/, "names and marks fade");
+  assert.match(css, /\.stage \.worker\.finished::after \{ content: "✓"; \}/, "who is done has a tick below the face, not on it");
+});
+
+test("going to a team and back changes no block's size or place, no line and no text: only the camera moves", () => {
+  const o = office({ motion: true, text: 0.3 });
+  o.draw(chat(team("ui", "a", "b"), team("win", "c"), team("docs", "d"), team("ops", "e"), desk("solo")), true);
+  o.arrive();
+  const blocks = () => [o.el.boss, ...["ui", "win", "docs", "ops"].map(o.pod), o.node("solo")];
+  const world = () => JSON.stringify([blocks().map((n) => [n.offsetLeft, n.offsetTop, n.offsetWidth, n.offsetHeight, n.dataset.side]), o.el.floor.style.getPropertyValue("--u"), o.el.wires.dataset.key]);
+  const still = world(), lines = [...o.el.wires.children], camera = o.orbit.camera();
+  o.runs.length = 0;
+  const check = (what) => {
+    assert.equal(world(), still, what);
+    assert.ok(o.el.wires.children.length === lines.length && lines.every((n, i) => n === o.el.wires.children[i]), `${what}: the lines are the same nodes`);
+    assert.equal(o.runs.length, 0, `${what}: nothing but the camera is animated`);
+  };
+  for (const key of ["ui", "win", "docs", "ops"]) {
+    o.fire(o.node(key), "click");
+    check(`setting off to ${key}`);
+    o.draw();
+    check("a poll on the way");
+    o.arrive();
+    check(`at ${key}`);
+    o.escape();
+    check("setting off back");
+    o.arrive();
+    check("back");
+    assert.deepEqual(o.orbit.camera(), camera);
+  }
+  // Up close differs from afar by one number, which only opacity and transform read.
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]);
+  for (const [selector, body] of rules.filter(([name]) => name.includes("data-detail")))
+    assert.ok(body.split(";").map((part) => part.split(":")[0].trim()).filter(Boolean).every((name) => ["--near", "background", "filter"].includes(name)), `${selector} {${body}}`);
+  for (const [selector, body] of rules) for (const part of body.split(";")) if (part.includes("var(--near)")) assert.match(part, /^\s*(opacity|transform):/, selector);
+  const floor = rules.find(([selector]) => selector === ".stage > .floor")[1];
+  assert.match(floor, /will-change: transform/);
+  assert.match(floor, /transition: transform var\(--dur-camera\) var\(--ease-camera\)/);
+  assert.match(readFileSync(`${__dirname}/../theme.css`, "utf8"), /--ease-camera: cubic-bezier\(0\.22, 1, 0\.36, 1\)/);
+});
+
+test("a layout that comes up while the camera is on its way waits until it has arrived, unless someone has no place yet", () => {
+  const o = office({ motion: true });
+  o.draw(chat(team("ui", "a"), team("win", "c")), true);
+  o.arrive();
+  const left = () => o.pod("ui").style.left;
+  const before = left();
+  o.fire(o.node("ui"), "click");
+  SIZE.boss = [500, 340];
+  try {
+    o.draw();
+    assert.equal(left(), before, "on the way");
+    o.arrive();
+    assert.notEqual(left(), before, "arrived");
+    o.arrive();
+    o.fire(o.el.office, "click");
+    o.draw(chat(team("ui", "a"), team("win", "c"), team("docs", "d")));
+    assert.ok(o.pod("docs").style.left && o.pod("docs").dataset.side, "a newcomer is placed at once");
+  } finally { SIZE.boss = [350, 340]; }
 });
 
 test("a line is solid while there is work on it and dotted at rest", () => {
@@ -414,7 +554,7 @@ test("envelopes and lines share the world's coordinates, and linear keeps nothin
   o.button("in");
   o.drag(o.el.office, 50, 50);
   assert.deepEqual([...o.page.run("routes").values()].map((r) => r.d), before, "the camera moves the world, never the routes in it");
-  assert.match(o.el.floor.style.transform, /^translate\(.+px, .+px\) scale\(.+\)$/);
+  assert.match(o.el.floor.style.transform, /^translate3d\(.+px, .+px, 0\) scale\(.+\)$/);
   const [orbit, linear] = o.page.document.getElementById("floor-layout").children;
   linear.onclick();
   assert.equal(o.el.floor.style.transform, "");
