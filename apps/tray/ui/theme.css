@@ -5,8 +5,11 @@
 :root {
   color-scheme: dark;
   --office-bg: #000000;
-  --office-panel: #0b0b0d;
-  --office-line: #232326;
+  --office-panel: #09090b;
+  --office-line: #1e1e24;
+  --office-shadow: none;
+  --office-active: #202024;
+  --office-selection: rgb(255 255 255 / 6.5%);
   --office-edge: #3c3c41;
   --office-hover: #17171a;
   --office-message: #222226;
@@ -63,6 +66,7 @@
   --im-member-ink: #e8e8ea;
   --im-boss: #2a6235;
   --im-boss-ink: #eef7ef;
+  --im-boss-edge: #ffffff10;
   --im-aside: #204928;
   /* terminal skin: text on a few steps of grey like Grok's, hues from the status colours */
   --term-fg: #e1e1e1;
@@ -114,8 +118,11 @@
 :root[data-theme="light"] {
   color-scheme: light;
   --office-bg: #ffffff;
-  --office-panel: #fafafb;
-  --office-line: #e8e8eb;
+  --office-panel: #ffffff;
+  --office-line: #e6e6eb;
+  --office-shadow: 0 1px 3px rgb(0 0 0 / 4%);
+  --office-active: #ededf0;
+  --office-selection: rgb(0 0 0 / 4.5%);
   --office-edge: #cfcfd5;
   --office-hover: #f2f2f5;
   --office-message: #efeff2;
@@ -168,9 +175,10 @@
   --term-bg: #eeeeee;
   --im-member: var(--surface);
   --im-member-ink: #1d1d1f;
-  --im-boss: #a9ea7a;
-  --im-boss-ink: #1d1d1f;
-  --im-aside: #d2f3ba;
+  --im-boss: #d4f5df;
+  --im-boss-ink: #111827;
+  --im-boss-edge: #b7eacd;
+  --im-aside: #e1f8e9;
   /* terminal skin: the 16 colours read at 4.5:1 or more on --term-bg without the renderer's help */
   --term-fg: #1f1f1f;
   --term-cursor: #3a3a3a;
@@ -201,8 +209,11 @@
   :root[data-theme="system"] {
     color-scheme: light;
     --office-bg: #ffffff;
-    --office-panel: #fafafb;
-    --office-line: #e8e8eb;
+    --office-panel: #ffffff;
+    --office-line: #e6e6eb;
+    --office-shadow: 0 1px 3px rgb(0 0 0 / 4%);
+    --office-active: #ededf0;
+    --office-selection: rgb(0 0 0 / 4.5%);
     --office-edge: #cfcfd5;
     --office-hover: #f2f2f5;
     --office-message: #efeff2;
@@ -255,9 +266,10 @@
     --term-bg: #eeeeee;
     --im-member: var(--surface);
     --im-member-ink: #1d1d1f;
-    --im-boss: #a9ea7a;
-    --im-boss-ink: #1d1d1f;
-    --im-aside: #d2f3ba;
+    --im-boss: #d4f5df;
+    --im-boss-ink: #111827;
+    --im-boss-edge: #b7eacd;
+    --im-aside: #e1f8e9;
     /* terminal skin: the 16 colours read at 4.5:1 or more on --term-bg without the renderer's help */
     --term-fg: #1f1f1f;
     --term-cursor: #3a3a3a;

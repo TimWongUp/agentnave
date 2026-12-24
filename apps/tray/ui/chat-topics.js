@@ -99,9 +99,13 @@ function renderChannels(ctx) {
     tabs.append(individual);
   }
   nav.replaceChildren(tabs);
-  if (member) ChatTerminal.memberControls(nav);
+  if (member) {
+    const controls = h("div.channel-output", { role: "group", "aria-label": L("工位视图", "Desk view") });
+    ChatTerminal.memberControls(controls);
+    nav.append(controls);
+  }
   const current = tabs.querySelector('[aria-pressed="true"]');
-  if (current) tabs.scrollLeft = current.offsetLeft - tabs.offsetLeft;
+  if (current) tabs.scrollLeft = current.offsetLeft - tabs.firstChild.offsetLeft;
 }
 
 function tpTopics(list) {

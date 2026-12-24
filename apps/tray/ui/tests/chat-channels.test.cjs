@@ -228,6 +228,11 @@ test("group navigation and hive select the requested scope, split view only show
   el.hive.querySelector('[title="b"]').onclick();
   assert.equal(opened.pop().lead, "b");
   context.renderChannels(ctx);
+  const tabs = el.channels.querySelector(".channel-list");
+  const controls = el.channels.querySelector(".channel-output");
+  assert.deepEqual(el.channels.children, [tabs, controls]);
+  assert.equal(tabs.querySelector("[data-output]"), null);
+  assert.equal(controls.querySelectorAll("[data-output]").length, 2);
   el.channels.querySelector(".channel-list button").onclick();
   assert.equal(opened.pop().lead, null);
   el.channels.querySelector('[data-output="wide"]').onclick();
@@ -242,6 +247,7 @@ test("group navigation and hive select the requested scope, split view only show
   state.drawer = { kind: "room", id: "m1" };
   context.renderChannels(ctx);
   assert.equal(el.memberTerminal.hidden, true);
+  assert.equal(el.channels.querySelector(".channel-output"), null);
   assert.ok(!el.drawer.classList.contains("member-only"));
 });
 

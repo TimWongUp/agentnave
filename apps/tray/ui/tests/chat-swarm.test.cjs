@@ -206,8 +206,8 @@ test("only leads and direct employees get scenes, workers keep their button and 
     assert.equal(o.desk(key).querySelector(".scene"), null);
     assert.equal(o.desk(key).querySelector(".finished-face").children.length, 1);
   }
-  assert.equal(o.desk("art").querySelector(".worker-badge").textContent, "专");
-  assert.equal(o.desk("audit").querySelector(".worker-badge").textContent, "审");
+  assert.equal(o.desk("art").querySelector(".worker-badge").textContent, "专业");
+  assert.equal(o.desk("audit").querySelector(".worker-badge").textContent, "评审");
   for (const key of ["lead", "solo", "new", "old"]) {
     const node = o.desk(key);
     assert.equal(node.classList.contains("finished"), false);
@@ -222,7 +222,7 @@ test("only leads and direct employees get scenes, workers keep their button and 
   assert.equal(done.dataset.tone, "run");
 });
 
-test("folded Orbit workers keep specialist and review badges at the avatar corner", () => {
+test("folded Orbit workers place specialist and review captions below their names", () => {
   const o = office();
   o.el.floor.dataset.layout = "orbit";
   o.state.optimizedOpen = true;
@@ -230,10 +230,37 @@ test("folded Orbit workers keep specialist and review badges at the avatar corne
   const audit = worker("audit", "idle", { review: true });
   o.draw(chat([], { optimized: { count: 3, desks: [lead(), pro, audit] } }), true);
   const badges = o.el.desks.querySelectorAll(".folded-team .worker .desk-tags .worker-badge");
-  assert.deepEqual(Array.from(badges, badge => badge.textContent).sort(), ["专", "审"]);
-  // Only the horizontal rows place tags in the normal flow below the fold.
+  assert.deepEqual(Array.from(badges, badge => badge.textContent).sort(), ["专业", "评审"]);
   const css = require("node:fs").readFileSync(__dirname + "/../chat.css", "utf8");
   assert.match(css, /\.optimized \.desk:not\(\.worker\) \.desk-tags\s*\{[^}]*position: static/);
+  assert.match(css, /\[data-layout="orbit"\] \.worker \.desk-tags\s*\{[^}]*position: static; order: 2/);
+});
+
+test("swarm preview distinguishes undeclared, read and write access on visible and folded desks", async () => {
+  const page = createPage({}, { Response, setTimeout() {}, location: new URL("http://localhost/preview.html?mock&scene=swarm&history&limit=3") });
+  page.context.window.fetch = page.context.fetch;
+  page.load("mock.js");
+  const data = await (await page.context.window.fetch("/app/chats/swarm-office")).json();
+  const access = Object.fromEntries([...data.desks, ...data.optimized.desks].map(d => [d.key, d.access]));
+  for (const key of ["ui", "design", "docs"]) assert.equal(access[key], null);
+  assert.equal(access.review, "read");
+  assert.equal(access.links, "read");
+  assert.equal(access.palette, "write");
+});
+
+test("linear desks show Read-only only for declared read access, even after the same desk changes", () => {
+  const o = office();
+  o.el.floor.dataset.layout = "linear";
+  const who = lead();
+  for (const [access, label] of [["read", "只读"], ["write", "可写"], [null, ""], [undefined, ""], ["read", "只读"]]) {
+    o.draw(chat([{ ...who, access }, desk("design", "idle", null, { bot: "artist" })]));
+    const tag = o.desk("lead").querySelector(".tag-access");
+    assert.equal(tag.hidden, !label);
+    assert.equal(tag.textContent, label);
+    assert.equal(o.desk("design").querySelector(".tag-access").hidden, true);
+  }
+  const css = require("node:fs").readFileSync(__dirname + "/../chat.css", "utf8");
+  assert.match(css, /\.desk-tags \[hidden\]\s*\{\s*display: none !important/);
 });
 
 test("role labels follow the layout, language and the worker's current assignment", () => {
@@ -256,7 +283,7 @@ test("role labels follow the layout, language and the worker's current assignmen
   assert.equal(tag("audit", "review").textContent, "Review");
   o.el.floor.dataset.layout = "orbit";
   o.draw();
-  assert.equal(o.desk("audit").querySelector(".worker-badge").textContent, "Rev");
+  assert.equal(o.desk("audit").querySelector(".worker-badge").textContent, "Review");
   o.draw(chat([lead(), pro, worker("audit", "idle")]));
   assert.equal(o.desk("audit").querySelector(".worker-badge"), null);
   assert.equal(tag("audit", "review").hidden, true);

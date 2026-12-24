@@ -997,15 +997,16 @@ All checks passed!
       const identity = identityOf({ desk: key, role, provider, model });
       const activities = status === "running" ? [{ kind: room ? "meeting" : "private", room, seat: key, status }] : [];
       const d = { key, kind: room ? "seat" : "task", provider, model, role, identity, room, status, activities,
-        access: "read", first_seen: time(-600), last_active: time(-20), aliases: [] };
+        access: null, first_seen: time(-600), last_active: time(-20), aliases: [] };
       desks.push(d);
       return d;
     };
     const member = d => ({ role: "member", provider: d.provider, model: d.model, identity: d.identity });
-    const task = (key, role, index, lead, prompt, result, { bot, question, tools, leader } = {}) => {
+    const task = (key, role, index, lead, prompt, result, { bot, question, tools, leader, access = null } = {}) => {
       const d = create(key, role, index, result ? "idle" : "running");
       const status = result ? "succeeded" : "running";
       d.bot = bot;
+      d.access = access;
       if (lead || leader) d.swarm = { lead: lead?.key || null, status, asking: question ? 1 : 0 };
       const conversation = "task-" + key;
       const id = conversation + ":task:1";
@@ -1039,13 +1040,13 @@ All checks passed!
     task("design", "视觉设计", 3, null, "核对手绘角色与状态色。", "角色保留原画，待答复使用琥珀色。", { bot: "design" }).last_active = time(-10);
     if (q.has("history")) {
       const docs = task("docs", "文档同步", 1, null, "整理文档。", "已核对。", { leader: true });
-      task("links", "链接检查", 2, docs, "核对链接。", "无失效链接。").swarm.review = true;
+      task("links", "链接检查", 2, docs, "核对链接。", "无失效链接。", { access: "read" }).swarm.review = true;
       task("proof", "英文校对", 3, docs, "核对英文。", "已校对。", { bot: "proofreader" });
       task("audit", "配置核对", 0, null, "核查设置。", "已核查。");
     }
     task("wide", "长标题适配", 2, ui, "检查连续英文名称。", "窄栏超长标题已省略，悬停可以查看全文。");
-    task("review", "独立评审", 1, ui, "复核分组与搜索。", "切换会话后搜索词仍在，蜂巢高度保持不变。").swarm.review = true;
-    task("palette", "纯黑色板", 3, ui, "替换底色并核对气泡对比度。", null, { tools: ["Read theme.css", "Read chat.css", "git diff --stat", "node --test tests/chat-steers.test.cjs"], question: "终端底色也跟着改成纯黑，还是保留原有层次？" });
+    task("review", "独立评审", 1, ui, "复核分组与搜索。", "切换会话后搜索词仍在，蜂巢高度保持不变。", { access: "read" }).swarm.review = true;
+    task("palette", "纯黑色板", 3, ui, "替换底色并核对气泡对比度。", null, { access: "write", tools: ["Read theme.css", "Read chat.css", "git diff --stat", "node --test tests/chat-steers.test.cjs"], question: "终端底色也跟着改成纯黑，还是保留原有层次？" });
     task("shots", "截图比对", 2, ui, "比对修改前后截图。", null, { bot: "screen" });
     task("icon", "图标缩放", 1, win, "核对 150% 缩放效果。", null, { tools: ["Read tray.rs", "cargo test tray"] });
     if (q.has("history")) {

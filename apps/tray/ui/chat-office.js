@@ -565,15 +565,15 @@ function updateDesk(rec, d, ctx, folded = false) {
   const worker = Boolean(led);
   const compact = worker || folded || linear || Boolean(d.room);
   const tone = typeof ChatSwarm !== "undefined" ? ChatSwarm.tone(d) : "";
-  const corner = worker && !linear;
+  const caption = worker && !linear;
   rec.lead.hidden = !team || worker;
   setText(rec.lead, L("组长", "Lead"));
   rec.specialist.hidden = !d.bot;
   rec.reviewer.hidden = !worker || !d.swarm?.review || Boolean(d.bot);
-  rec.specialist.classList.toggle("worker-badge", corner && !rec.specialist.hidden);
-  rec.reviewer.classList.toggle("worker-badge", corner && !rec.reviewer.hidden);
-  setText(rec.specialist, corner ? L("专", "Pro") : L(linear ? "专业" : "专业员工", "Specialist"));
-  setText(rec.reviewer, corner ? L("审", "Rev") : L("评审", "Review"));
+  rec.specialist.classList.toggle("worker-badge", caption && !rec.specialist.hidden);
+  rec.reviewer.classList.toggle("worker-badge", caption && !rec.reviewer.hidden);
+  setText(rec.specialist, L(worker || linear ? "专业" : "专业员工", "Specialist"));
+  setText(rec.reviewer, L("评审", "Review"));
   setAttr(rec.specialist, "title", d.bot || null);
   rec.el.dataset.tone = tone;
   deskArt(rec, d, compact);
@@ -604,7 +604,7 @@ function updateDesk(rec, d, ctx, folded = false) {
     d.access === "read" ? L("只读", "Read-only") : d.access === "write" ? L("可写", "Writable") : "",
   );
   setAttr(rec.access, "data-access", d.access || null);
-  rec.access.hidden = !d.access;
+  rec.access.hidden = d.access !== "read" && d.access !== "write";
   setAttr(
     rec.el,
     "title",
