@@ -639,8 +639,33 @@ def cli_default_effort(provider: str, model: str | None) -> str | None:
     return effort if isinstance(effort, str) and effort else None
 
 
+def cli_models(provider: str) -> dict[str, str]:
+    """Every model the CLI itself listed when the App last detected it, id to the name its own
+    picker shows; empty before the App published any."""
+    listed = _field(_cli_defaults(provider), "models")
+    result: dict[str, str] = {}
+    for item in cast(list[object], listed) if isinstance(listed, list) else ():
+        model, label = _field(item, "id"), _field(item, "label")
+        if isinstance(model, str) and model:
+            result[model] = label if isinstance(label, str) and label else model
+    return result
+
+
 def read_members() -> MemberFile | None:
     return _read_app_file("members.json", MemberFile, MemberFileError)
+
+
+def selectable_models(document: MemberFile | None, provider: ProviderName) -> dict[str, str]:
+    """The models the CLI lists that the App's own list for it, if any, allows."""
+    cli = document.clis.get(provider) if document is not None else None
+    result: dict[str, str] = {}
+    for model, label in cli_models(provider).items():
+        try:
+            check_cli_model(cli, provider, model)
+        except ValueError:
+            continue
+        result[model] = label
+    return result
 
 
 def _catalog():

@@ -20,6 +20,8 @@ use std::path::Path;
 pub(crate) const MAX_SKILLS: usize = 256;
 pub(crate) const MAX_MCPS: usize = 128;
 pub(crate) const MAX_ASSIGNMENTS: usize = 32;
+const MAX_NEW_BOTS: usize = 8;
+const MAX_PERSONA_CHARS: usize = 20_000;
 pub(crate) const RESERVED_MCP_IDS: [&str; 3] = ["agentnave", "agentnave-lib", "agn"];
 const ID_MAX: usize = 64;
 
@@ -88,6 +90,26 @@ pub(crate) struct ProposalBotAssignment {
     pub remove_mcps: Vec<String>,
 }
 
+/// A specialist the user creates by confirming the proposal (ADR-0170); its skills and MCP
+/// servers come from the assignment of the same id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProposalNewBot {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub persona: String,
+    pub provider: String,
+    #[serde(default)]
+    pub account: Option<String>,
+    pub model: String,
+    #[serde(default)]
+    pub effort: String,
+    #[serde(default)]
+    pub fallbacks: Vec<Value>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LibraryProposal {
@@ -103,6 +125,8 @@ pub(crate) struct LibraryProposal {
     pub mcps: Vec<LibraryMcp>,
     #[serde(default)]
     pub bot_assignments: Vec<ProposalBotAssignment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_bots: Vec<ProposalNewBot>,
 }
 
 pub(crate) fn valid_id(value: &str) -> bool {
@@ -347,7 +371,10 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
     {
         return Err("invalid proposal metadata".into());
     }
-    if proposal.skills.is_empty() && proposal.mcps.is_empty() && proposal.bot_assignments.is_empty()
+    if proposal.skills.is_empty()
+        && proposal.mcps.is_empty()
+        && proposal.bot_assignments.is_empty()
+        && proposal.new_bots.is_empty()
     {
         return Err("proposal must contain a change".into());
     }
@@ -371,6 +398,7 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
     if proposal.skills.len() > MAX_SKILLS
         || proposal.mcps.len() > MAX_MCPS
         || proposal.bot_assignments.len() > MAX_SKILLS
+        || proposal.new_bots.len() > MAX_NEW_BOTS
     {
         return Err("proposal exceeds maximum item limits".into());
     }
@@ -394,6 +422,18 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
                 && assignment.remove_mcps.is_empty()
         {
             return Err("invalid or empty bot assignment".into());
+        }
+    }
+    let mut new_ids = HashSet::new();
+    for bot in &proposal.new_bots {
+        // The seat itself is checked where every saved specialist's is (`save_bot_with`).
+        if !bots::slug(&bot.id)
+            || !new_ids.insert(&bot.id)
+            || !valid_text(&bot.name, 120, true)
+            || !valid_text(&bot.description, 200, true)
+            || !valid_text(&bot.persona, MAX_PERSONA_CHARS, false)
+        {
+            return Err("invalid or duplicate new specialist".into());
         }
     }
     Ok(())
@@ -523,6 +563,7 @@ pub(crate) fn pending_proposals(root: &Path) -> Vec<Value> {
                 "skills": proposal.skills,
                 "mcps": proposal.mcps,
                 "bot_assignments": proposal.bot_assignments,
+                "new_bots": proposal.new_bots,
             })
         })
         .collect()

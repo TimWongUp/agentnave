@@ -310,7 +310,8 @@ fn published_defaults_keep_a_failed_probe_and_drop_what_is_gone() {
             "codex": {"installed": true, "error": null,
                       "native": {"model": "gpt-6.1-sol", "effort": "medium"},
                       "models": [{"id": "gpt-6.1-sol", "effort": "medium"}, {"id": "gpt-x"}]},
-            "claude": {"installed": true, "error": null, "native": {"model": null, "effort": null}},
+            "claude": {"installed": true, "error": null, "native": {"model": null, "effort": null},
+                       "models": [{"id": "opus", "label": "Opus 5.6"}]},
             "codebuddy": {"installed": true, "error": null, "native": {"model": null, "effort": null},
                           "models": [{"id": "glm-5.3", "effort": "high"}]},
             "grok": {"installed": true, "error": "超时", "native": {"model": null, "effort": null}},
@@ -319,8 +320,12 @@ fn published_defaults_keep_a_failed_probe_and_drop_what_is_gone() {
         native_document(&all, &previous),
         json!({"version": 1, "clis": {
                 "codex": {"model": "gpt-6.1-sol", "effort": "medium",
-                          "efforts": {"gpt-6.1-sol": "medium"}},
-                "codebuddy": {"model": null, "effort": null, "efforts": {"glm-5.3": "high"}},
+                          "efforts": {"gpt-6.1-sol": "medium"},
+                          "models": [{"id": "gpt-6.1-sol", "label": null}, {"id": "gpt-x", "label": null}]},
+                "claude": {"model": null, "effort": null, "efforts": {},
+                           "models": [{"id": "opus", "label": "Opus 5.6"}]},
+                "codebuddy": {"model": null, "effort": null, "efforts": {"glm-5.3": "high"},
+                              "models": [{"id": "glm-5.3", "label": null}]},
                 "grok": {"model": "grok-4.6", "effort": "high"}}})
     );
     let root = tempfile::tempdir().unwrap();

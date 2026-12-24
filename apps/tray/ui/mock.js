@@ -1175,6 +1175,16 @@ All checks passed!
   });
 
   let mockLibrary = { version: 1, skills: [], mcps: [], bot_mcps: {} };
+  // ?proposal: a supervisor's proposal for a new specialist waits for confirmation.
+  const mockSkills = [["cut", "粗剪、精剪和删除停顿"], ["captions", "生成并校对字幕"], ["motion", "制作标题与转场动画"], ["export", "导出成片并检查画面与声音"]]
+    .map(([id, description]) => ({ id, name: `chatcut-${id}`, description, root: "/Users/preview/.claude/skills", path: `chatcut-${id}/SKILL.md` }));
+  let mockProposals = q.has("proposal") ? [{
+    id: "prop-preview", created_at: "2026-12-25T00:00:00Z", source_host: "claude", summary: "新建视频制作师，负责宣传片与演示视频",
+    skills: mockSkills,
+    mcps: [{ id: "chatcut", name: "ChatCut", description: "读取和修改本机剪辑工程", command: "/Applications/ChatCut.app/chatcut-mcp", args: [], env: {}, secret_env_keys: [] }],
+    bot_assignments: [{ bot: "video-maker", add_skills: mockSkills.map((s) => s.id), remove_skills: [], add_mcps: ["chatcut"], remove_mcps: [] }],
+    new_bots: [{ id: "video-maker", name: "视频制作师", description: "做软件宣传片、录屏演示和口播短片", persona: "新片先交脚本和分镜，确认后再剪。\n修改直接做。", provider: "claude", account: "c1", model: "claude-opus-5-5", effort: "high", fallbacks: [{ provider: "codex", account: "a3", model: "gpt-6.1-sol", effort: "medium" }] }],
+  }] : [];
   function botFetch(path) {
     const url = new URL(path, "http://mock");
     if (url.pathname === "/app/bots") return botsView();
@@ -1185,7 +1195,7 @@ All checks passed!
         configured_secret_keys: {},
         masked_keys: {},
         native_mcp_names: [],
-        proposals: [],
+        proposals: mockProposals,
       });
     }
     const bot = url.searchParams.get("bot");
@@ -1219,6 +1229,15 @@ All checks passed!
         if (at >= 0) mockBots.bots[at] = bot;
         else mockBots.bots.push(bot);
         return { ok: true, bot };
+      }
+      if (path.startsWith("/app/bots/library/proposals/")) {
+        const prop = mockProposals.find((p) => p.id === body.id);
+        mockProposals = mockProposals.filter((p) => p !== prop);
+        if (path.endsWith("/confirm")) {
+          mockLibrary = { ...mockLibrary, skills: prop.skills, mcps: prop.mcps, bot_mcps: { "video-maker": ["chatcut"] } };
+          for (const { persona, ...bot } of prop.new_bots) mockBots.bots.push({ ...bot, persona_text: persona, persona_filename: "PERSONA.md", dir_exists: true, dir: `/Users/preview/.agentnave-bots/${bot.id}`, skills: prop.skills.map(({ root, path }) => ({ root, path })) });
+        }
+        return { ok: true };
       }
       if (path === "/app/bots/delete") {
         mockBots.bots = mockBots.bots.filter((b) => b.id !== body.id);

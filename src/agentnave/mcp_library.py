@@ -9,10 +9,12 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from agentnave.library import (
+    MAX_NEW_BOTS,
     LibraryConfigError,
     LibraryMcp,
     LibrarySkill,
     ProposalBotAssignment,
+    ProposalNewBot,
     create_proposal,
     library_snapshot_for_agent,
 )
@@ -39,6 +41,10 @@ async def specialist_library(
         list[ProposalBotAssignment] | None,
         Field(default=None, max_length=256, description="specialist skill and MCP assignments"),
     ] = None,
+    new_bots: Annotated[
+        list[ProposalNewBot] | None,
+        Field(default=None, max_length=MAX_NEW_BOTS, description="specialists to create"),
+    ] = None,
     *,
     ctx: Context[Runtime],
 ) -> dict[str, Any]:
@@ -52,6 +58,11 @@ async def specialist_library(
     local skill or local stdio MCP the same on every CLI: propose it; 3) shared by the whole
     account, a remote MCP, or a version or config one CLI needs: ask the user, then install it
     into that CLI and account's own skills folder or MCP config yourself.
+
+    To create a specialist, put it in `new_bots` and its skills and MCPs in `bot_assignments`
+    under the same id: the user confirms the whole specialist once. First ask the user, one
+    question at a time, for its duty, account, model, effort and working habits; recommend the
+    skills and MCPs yourself. Describe each skill and MCP in the user's language.
     """
     del ctx
     root = data_root()
@@ -61,6 +72,7 @@ async def specialist_library(
             or skills is not None
             or mcps is not None
             or bot_assignments is not None
+            or new_bots is not None
         ):
             raise ToolError("specialist_library list accepts only action=list")
         try:
@@ -77,6 +89,7 @@ async def specialist_library(
             skills=skills,
             mcps=mcps,
             bot_assignments=bot_assignments,
+            new_bots=new_bots,
         )
     except LibraryConfigError as exc:
         raise ToolError(str(exc)) from None

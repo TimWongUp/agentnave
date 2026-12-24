@@ -23,6 +23,11 @@ class ProviderDetails(BaseModel):
     permitted: bool  # start_agent; host exclusions apply
     show_permitted: bool  # run_round seats; discussion member limits apply
     supported_options: str
+    # What the CLI lists itself and the App allows, id to display name: every model a seat may
+    # name, where `members` holds only those the App saved settings for.
+    selectable_models: dict[str, str] = Field(
+        default_factory=dict[str, str], exclude_if=lambda value: not value
+    )
 
 
 class BotSummary(BaseModel):

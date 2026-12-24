@@ -12,7 +12,7 @@
 
 ## Skill 与 MCP 库
 
-专业员工设置页提供 Specialists、Skills、MCPs 三个标签。服务从数据根只读 `library.json` 与 `library-keys.json`，Agent 通过 `specialist_library` 读取安全快照或提交待用户确认的原子 proposal。Skill 绑定仍使用 `bots.json` 的 `bot.skills`，执行前核验路径，并把 `SKILL.md` frontmatter 的 `name` 与 `description` 摘要和绝对路径交给员工，正文由员工按需读取。已绑定本地 stdio MCP 的专业员工在派发时自动通过按任务启动的 `agentnave-lib` stdio bridge 接入八家 CLI，不修改各 CLI 的原生账号配置，并随任务退出回收下游进程树。
+专业员工设置页提供 Specialists、Skills、MCPs 三个标签。服务从数据根只读 `library.json` 与 `library-keys.json`，Agent 通过 `specialist_library` 读取安全快照或提交待用户确认的原子 proposal，也可把新员工的工位、人设、技能与 MCP 放进同一份 proposal，由用户确认一次建好。Skill 绑定仍使用 `bots.json` 的 `bot.skills`，执行前核验路径，并把 `SKILL.md` frontmatter 的 `name` 与 `description` 摘要和绝对路径交给员工，正文由员工按需读取。已绑定本地 stdio MCP 的专业员工在派发时自动通过按任务启动的 `agentnave-lib` stdio bridge 接入八家 CLI，不修改各 CLI 的原生账号配置，并随任务退出回收下游进程树。
 
 
 | 入口 | 用户决定 | AgentNave 负责 |

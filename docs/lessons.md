@@ -2,6 +2,7 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。
 
+- 给 `list_members` 加返回字段时只改了 `mcp_history.py`，T3 会话里实测仍拿不到新字段。T3 主线程和子线程由 `t3_mcp.py` 的 `t3_list_members` 单独拼回执与工具说明，普通宿主的测试全部通过也不会发现。改 `list_members` 或 `recommend_seat` 的回执、说明时，两处一起改，并在 T3 夹具里断言同一字段。适用范围：T3 有独立定义的 MCP 工具。（出处：PR #768，`tests/test_t3_sub_boss_and_guardrails.py`） [2026-12-24]
 - 托盘静态预览曾在启动时请求头像和角色配置并收到 404，另一次状态刷新因同名全局函数覆盖 `window.dispatchEvent` 而失败。`preview.html` 里多个经典脚本共享浏览器全局对象，单文件 DOM 测试没有覆盖启动顺序和全局名称冲突。预览需在第一个资源请求前装好 mock，再在 `common.js` 加载后挂接 `AN`。改动共享脚本时用真实浏览器从冷启动观察网络和控制台，至少走过一次轮询。（出处：`apps/tray/ui/preview.js`、`chat-topics.js`，Chromium 实测） [2026-12-23]
 - 测试刚通知子进程退出便调用 `wait_settled()`，读到的托盘视图仍可能是 `running`。该方法对活跃调用直接返回，只等待已结束任务的结算。验证任务结束后的持久化记录或视图时，先等 `manager.wait(invocation_id)`，再等 `wait_settled(invocation_id)`。（出处：`tests/test_collab.py::test_steer_timeout_saves_unknown_and_late_ack_updates_one_entry`） [2026-12-23]
 

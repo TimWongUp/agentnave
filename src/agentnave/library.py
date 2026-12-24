@@ -17,16 +17,26 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from agentnave.accounts import AccountsFile
 from agentnave.bots import (
     STEWARD_BOT_ID,
+    BotsFile,
     _absolute,  # pyright: ignore[reportPrivateUsage]
     _bot_id,  # pyright: ignore[reportPrivateUsage]
+    _read_config,  # pyright: ignore[reportPrivateUsage]
     _root_dedup_key,  # pyright: ignore[reportPrivateUsage]
     _skill_rel_path,  # pyright: ignore[reportPrivateUsage]
     _skill_root,  # pyright: ignore[reportPrivateUsage]
     read_bots,
 )
+from agentnave.members import MemberFile, check_cli_model
 from agentnave.models import BotMcpBridgeSpec
+from agentnave.orchestration_roles import (
+    ProviderName,
+    ReviewSeat,
+    SeatChoice,
+    reject_weights,
+)
 
 LIBRARY_FILE = "library.json"
 LIBRARY_KEYS_FILE = "library-keys.json"
@@ -34,6 +44,8 @@ LIBRARY_KEYS_FILE = "library-keys.json"
 LIBRARY_INVENTORY_FILE = "library-inventory.json"
 PROPOSALS_DIR = "library-proposals"
 MAX_PENDING_PROPOSALS = 32
+MAX_NEW_BOTS = 8
+MAX_PERSONA_CHARS = 20_000
 _RESERVED_MCP_IDS = {"agentnave", "agentnave-lib", "agn"}
 _ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")
 _ENV_KEY = re.compile(r"[^=\x00\r\n]+\Z")
@@ -334,6 +346,52 @@ class ProposalBotAssignment(_Document):
         return self
 
 
+class ProposalNewBot(_Document):
+    """A specialist the user creates by confirming the proposal; its skills and MCP servers come
+    from the bot_assignments entry of the same id."""
+
+    id: str = Field(description="English slug such as video-maker; permanent, also its folder name")
+    name: str = Field(description="display name")
+    description: str = Field(description="one line on what it does, at most 200 characters")
+    persona: str = Field(default="", max_length=MAX_PERSONA_CHARS, description="PERSONA.md text")
+    provider: ProviderName
+    account: str | None = Field(default=None, description="account id; null for the default one")
+    model: str
+    effort: str = ""
+    fallbacks: list[SeatChoice] = Field(default_factory=list[SeatChoice], max_length=3)
+
+    @field_validator("id")
+    @classmethod
+    def new_id(cls, value: str) -> str:
+        if value == STEWARD_BOT_ID:
+            raise ValueError("reserved specialist id")
+        return _bot_id(value)
+
+    @field_validator("name")
+    @classmethod
+    def name_limit(cls, value: str) -> str:
+        return _nonblank_bounded(value, 120)
+
+    @field_validator("description")
+    @classmethod
+    def short_description(cls, value: str) -> str:
+        return _nonblank_bounded(value, 200)
+
+    @model_validator(mode="after")
+    def valid_seat(self) -> ProposalNewBot:
+        reject_weights(self.seat().weights(), "a specialist's seat")
+        return self
+
+    def seat(self) -> ReviewSeat:
+        return ReviewSeat(
+            provider=self.provider,
+            account=self.account,
+            model=self.model,
+            effort=self.effort,
+            fallbacks=self.fallbacks,
+        )
+
+
 class LibraryProposal(_Versioned):
     id: str
     created_at: str
@@ -344,6 +402,12 @@ class LibraryProposal(_Versioned):
     mcps: list[LibraryMcp] = Field(default_factory=lambda: list[LibraryMcp](), max_length=128)
     bot_assignments: list[ProposalBotAssignment] = Field(
         default_factory=lambda: list[ProposalBotAssignment](), max_length=256
+    )
+    # Left out when empty, so an App without it still reads every other proposal (ADR-0170).
+    new_bots: list[ProposalNewBot] = Field(
+        default_factory=lambda: list[ProposalNewBot](),
+        max_length=MAX_NEW_BOTS,
+        exclude_if=lambda value: not value,
     )
 
     @field_validator("id")
@@ -381,7 +445,7 @@ class LibraryProposal(_Versioned):
 
     @model_validator(mode="after")
     def has_change(self) -> LibraryProposal:
-        if not self.skills and not self.mcps and not self.bot_assignments:
+        if not (self.skills or self.mcps or self.bot_assignments or self.new_bots):
             raise ValueError("proposal must contain at least one change")
         if len({item.id for item in self.skills}) != len(self.skills):
             raise ValueError("proposal skill ids must be unique")
@@ -395,6 +459,8 @@ class LibraryProposal(_Versioned):
             raise ValueError("proposal MCP ids must be unique")
         if len({item.bot for item in self.bot_assignments}) != len(self.bot_assignments):
             raise ValueError("proposal bot assignments must be unique")
+        if len({item.id for item in self.new_bots}) != len(self.new_bots):
+            raise ValueError("proposal new specialist ids must be unique")
         return self
 
 
@@ -573,6 +639,40 @@ def _mkdir_private(path: Path) -> None:
         os.chmod(path, 0o700)
 
 
+def _check_new_bots(root: Path, new_bots: Sequence[ProposalNewBot], bots: BotsFile | None) -> None:
+    """Refuse now what the App would refuse, or could never run, once the user confirms."""
+    if not new_bots:
+        return
+    if bots is not None and bots.bots and bots.version < 3:
+        raise LibraryConfigError(
+            "bots.json is in an older format; ask the user to save any specialist once in "
+            "AgentNave Settings → Specialists, then propose again"
+        )
+    taken = {item.id for item in bots.bots} if bots is not None else set[str]()
+    try:
+        accounts = _read_config("accounts.json", AccountsFile, root)
+        members = _read_config("members.json", MemberFile, root)
+    except ValueError:
+        raise LibraryConfigError("Invalid accounts.json or members.json") from None
+    registered = {(item.provider, item.id) for item in (accounts.accounts if accounts else ())}
+    for bot in new_bots:
+        if bot.id in taken:
+            raise LibraryConfigError(f"specialist id {bot.id!r} is already taken")
+        for choice in (bot.seat(), *bot.fallbacks):
+            if choice.account is not None and (choice.provider, choice.account) not in registered:
+                raise LibraryConfigError(
+                    f"account {choice.account!r} is not registered for {choice.provider}"
+                )
+            try:
+                check_cli_model(
+                    members.clis.get(choice.provider) if members else None,
+                    choice.provider,
+                    choice.model,
+                )
+            except ValueError as exc:
+                raise LibraryConfigError(str(exc)) from None
+
+
 def create_proposal(
     data_dir: Path | str,
     *,
@@ -581,6 +681,7 @@ def create_proposal(
     skills: Sequence[LibrarySkill | dict[str, Any]] | None = None,
     mcps: Sequence[LibraryMcp | dict[str, Any]] | None = None,
     bot_assignments: Sequence[ProposalBotAssignment | dict[str, Any]] | None = None,
+    new_bots: Sequence[ProposalNewBot | dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     root = _root(data_dir)
     library, digest = load_library(root)
@@ -608,6 +709,10 @@ def create_proposal(
                 else ProposalBotAssignment.model_validate(item)
                 for item in (bot_assignments or [])
             ],
+            new_bots=[
+                item if isinstance(item, ProposalNewBot) else ProposalNewBot.model_validate(item)
+                for item in (new_bots or [])
+            ],
         )
     except (ValueError, TypeError) as exc:
         raise LibraryConfigError(f"Invalid proposal: {type(exc).__name__}") from None
@@ -615,14 +720,22 @@ def create_proposal(
         bots = read_bots(root)
     except ValueError:
         raise LibraryConfigError("Invalid bots.json") from None
+    _check_new_bots(root, proposal.new_bots, bots)
+    created = {item.id for item in proposal.new_bots}
     known_bots: set[str] = {item.id for item in bots.bots} if bots else set()
     known_bots.discard(STEWARD_BOT_ID)
+    known_bots |= created
     known_skills = {item.id for item in library.skills} | {item.id for item in proposal.skills}
     known_mcps = {item.id for item in library.mcps} | {item.id for item in proposal.mcps}
     for assignment in proposal.bot_assignments:
         if assignment.bot not in known_bots:
             raise LibraryConfigError("proposal assignment references an unknown specialist")
-        if bots is not None and bots.version < 2 and assignment.add_skills:
+        if (
+            bots is not None
+            and bots.version < 2
+            and assignment.add_skills
+            and assignment.bot not in created
+        ):
             raise LibraryConfigError(
                 "bots.json v1 does not support skills; upgrade in AgentNave App first"
             )
@@ -731,6 +844,7 @@ __all__ = [
     "LibraryMcp",
     "LibraryProposal",
     "ProposalBotAssignment",
+    "ProposalNewBot",
     "ResolvedBotMcp",
     "MAX_PENDING_PROPOSALS",
     "load_library",

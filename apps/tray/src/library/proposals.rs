@@ -1,11 +1,13 @@
 //! Atomic Agent proposal confirmation & rejection (`library-proposals/<id>.json`).
 
 use super::{
-    LibraryProposal, read_json, read_keys, read_library, read_library_sha, root_key, save_keys,
-    save_library, valid_id, validate_keys, validate_library, validate_proposal,
+    LibraryProposal, ProposalNewBot, read_json, read_keys, read_library, read_library_sha,
+    root_key, save_keys, save_library, valid_id, validate_keys, validate_library,
+    validate_proposal,
 };
-use crate::bots::{self, BotSkillRef};
+use crate::bots::{self, BotSkillRef, store::UpgradeQuiescence};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -49,7 +51,86 @@ fn restore_snapshot(path: &Path, previous: Option<&[u8]>) {
     }
 }
 
-pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u16, String)> {
+/// The specialists one confirmation creates, undone together when a later write fails.
+struct CreatedBots {
+    bots_path: PathBuf,
+    previous: Option<Vec<u8>>,
+    /// Each home, and its PERSONA.md when the folder was there already (a specialist deleted
+    /// without its folder); None for a folder this confirmation makes.
+    homes: Vec<(PathBuf, Option<Option<Vec<u8>>>)>,
+}
+
+impl CreatedBots {
+    fn undo(&self) {
+        restore_snapshot(&self.bots_path, self.previous.as_deref());
+        for (home, before) in &self.homes {
+            match before {
+                Some(persona) => {
+                    restore_snapshot(&home.join(bots::PERSONA_FILENAME), persona.as_deref());
+                }
+                None if bots::store::plain_dir(home) => {
+                    let _ = fs::remove_dir_all(home);
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+/// Saves each new specialist the way the settings page does, or none of them.
+fn create_bots(
+    root: &Path,
+    home: &Path,
+    new_bots: &[ProposalNewBot],
+    skills: &BTreeMap<String, Vec<BotSkillRef>>,
+    quiescence: Option<&UpgradeQuiescence<'_>>,
+) -> Result<CreatedBots, (u16, String)> {
+    let bots_path = root.join("bots.json");
+    let bots_root = bots::store::read_bots(root)
+        .map_err(|e| (e.status, e.message))?
+        .bots_root(home);
+    let mut created = CreatedBots {
+        previous: snapshot_file(&bots_path),
+        bots_path,
+        homes: Vec::new(),
+    };
+    for bot in new_bots {
+        let dir = bots::store::bot_home(&bots_root, &bot.id);
+        let before = fs::symlink_metadata(&dir)
+            .is_ok()
+            .then(|| snapshot_file(&dir.join(bots::PERSONA_FILENAME)));
+        created.homes.push((dir, before));
+        let saved = bots::store::save_bot_with(
+            root,
+            home,
+            &json!({
+                "id": bot.id,
+                "name": bot.name,
+                "description": bot.description,
+                "persona_text": bot.persona,
+                "provider": bot.provider,
+                "account": bot.account,
+                "model": bot.model,
+                "effort": bot.effort,
+                "fallbacks": bot.fallbacks,
+                "skills": skills.get(&bot.id).cloned().unwrap_or_default(),
+            }),
+            quiescence,
+        );
+        if let Err(err) = saved {
+            created.undo();
+            return Err((err.status, format!("{}：{}", bot.name, err.message)));
+        }
+    }
+    Ok(created)
+}
+
+pub(crate) fn confirm_proposal(
+    root: &Path,
+    home: &Path,
+    payload: &Value,
+    quiescence: Option<&UpgradeQuiescence<'_>>,
+) -> Result<Value, (u16, String)> {
     let Some(id) = payload.get("id").and_then(Value::as_str) else {
         return Err((400, "缺少有效提议 ID".to_owned()));
     };
@@ -63,11 +144,17 @@ pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u
         return Err((409, "库配置已变化，请拒绝此提议并让主管重新生成".to_owned()));
     }
 
-    let touches_bot_skills = proposal
-        .bot_assignments
+    // The skills of the specialists this proposal creates; saved with them, not onto `bots.json`.
+    let mut new_skills: BTreeMap<String, Vec<BotSkillRef>> = proposal
+        .new_bots
         .iter()
-        .any(|a| !a.add_skills.is_empty() || !a.remove_skills.is_empty());
-    if touches_bot_skills
+        .map(|bot| (bot.id.clone(), Vec::new()))
+        .collect();
+    let touches_bot_skills = proposal.bot_assignments.iter().any(|a| {
+        !new_skills.contains_key(&a.bot)
+            && (!a.add_skills.is_empty() || !a.remove_skills.is_empty())
+    });
+    if (touches_bot_skills || !proposal.new_bots.is_empty())
         && let Some(msg) = crate::update::guard::blocking_message(root)
             .or_else(|| bots::roots::blocking_message(root))
     {
@@ -90,34 +177,58 @@ pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u
         }
     }
 
-    let mut bots_file_opt = if !proposal.bot_assignments.is_empty() {
+    let mut bots_file_opt = if !proposal.bot_assignments.is_empty() || !proposal.new_bots.is_empty()
+    {
         Some(bots::store::read_bots(root).map_err(|e| (e.status, e.message))?)
     } else {
         None
     };
 
+    if !proposal.new_bots.is_empty()
+        && let Some(file) = &bots_file_opt
+    {
+        // Moving an older file's folders over cannot be undone if a later write fails.
+        if file.version < bots::roots::BOTS_VERSION && !file.bots.is_empty() {
+            return Err((
+                409,
+                "员工文件还是旧版格式，请先在「专业员工」页保存一次任意员工，再同意此提议"
+                    .to_owned(),
+            ));
+        }
+        if let Some(bot) = proposal
+            .new_bots
+            .iter()
+            .find(|bot| file.bots.iter().any(|b| b.id == bot.id))
+        {
+            return Err((409, format!("标识 `{}` 已被其他员工使用", bot.id)));
+        }
+    }
+
     for assignment in &proposal.bot_assignments {
         let bots_file = bots_file_opt
             .as_mut()
             .expect("bots_file loaded when assignments non-empty");
-        if touches_bot_skills && bots_file.version < 2 && !assignment.add_skills.is_empty() {
+        let is_new = new_skills.contains_key(&assignment.bot);
+        if !is_new && bots_file.version < 2 && !assignment.add_skills.is_empty() {
             return Err((
                 400,
                 "当前 bots.json 为旧版格式（v1），请先在「专业员工」页保存一次员工以升级格式"
                     .to_owned(),
             ));
         }
-        let Some(bot) = bots_file
-            .bots
-            .iter_mut()
-            .find(|b| b.id == assignment.bot && b.id != bots::STEWARD_BOT_ID)
-        else {
+        let Some(bot_skills) = new_skills.get_mut(&assignment.bot).or_else(|| {
+            bots_file
+                .bots
+                .iter_mut()
+                .find(|b| b.id == assignment.bot && b.id != bots::STEWARD_BOT_ID)
+                .map(|b| &mut b.skills)
+        }) else {
             return Err((404, format!("提议包含不存在的员工：{}", assignment.bot)));
         };
         for skill_id in &assignment.remove_skills {
             if let Some(target_skill) = library.skills.iter().find(|s| s.id == *skill_id) {
                 let target_key = root_key(&target_skill.root);
-                bot.skills.retain(|existing| {
+                bot_skills.retain(|existing| {
                     !(root_key(&existing.root) == target_key && existing.path == target_skill.path)
                 });
             }
@@ -127,22 +238,21 @@ pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u
                 return Err((400, format!("提议包含不存在的技能：{skill_id}")));
             };
             let target_key = root_key(&skill.root);
-            let already = bot
-                .skills
+            let already = bot_skills
                 .iter()
                 .any(|s| root_key(&s.root) == target_key && s.path == skill.path);
             if !already {
-                bot.skills.push(BotSkillRef {
+                bot_skills.push(BotSkillRef {
                     root: skill.root.clone(),
                     path: skill.path.clone(),
                 });
             }
         }
-        if touches_bot_skills {
-            bots::skills::validate_skills(&bot.id, &bot.skills).map_err(|e| (400, e))?;
+        if is_new || touches_bot_skills {
+            bots::skills::validate_skills(&assignment.bot, bot_skills).map_err(|e| (400, e))?;
         }
 
-        let current = library.bot_mcps.entry(bot.id.clone()).or_default();
+        let current = library.bot_mcps.entry(assignment.bot.clone()).or_default();
         for mcp_id in &assignment.remove_mcps {
             current.retain(|v| v != mcp_id);
         }
@@ -155,7 +265,7 @@ pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u
             }
         }
         if current.is_empty() {
-            library.bot_mcps.remove(&bot.id);
+            library.bot_mcps.remove(&assignment.bot);
         }
     }
 
@@ -217,8 +327,28 @@ pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u
         }
         wrote_bots = true;
     }
+    // After the edits of other specialists: creating one reads the file again.
+    let created = if proposal.new_bots.is_empty() {
+        None
+    } else {
+        match create_bots(root, home, &proposal.new_bots, &new_skills, quiescence) {
+            Ok(created) => Some(created),
+            Err(err) => {
+                if wrote_bots {
+                    restore_snapshot(&bots_path, prev_bots.as_deref());
+                }
+                if wrote_keys {
+                    restore_snapshot(&keys_path, prev_keys.as_deref());
+                }
+                return Err(err);
+            }
+        }
+    };
     // Commit library.json last (its SHA-256 is the proposal commit anchor).
     if let Err(err) = save_library(root, &library) {
+        if let Some(created) = &created {
+            created.undo();
+        }
         if wrote_bots {
             restore_snapshot(&bots_path, prev_bots.as_deref());
         }

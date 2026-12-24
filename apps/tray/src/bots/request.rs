@@ -157,7 +157,7 @@ pub(crate) fn request_with(
         }
         ("POST", "/app/bots/library/proposals/confirm") => {
             response::post(method, action, body, |payload| {
-                post_library_proposal_confirm(ctx, &payload)
+                update_roster(ctx, || post_library_proposal_confirm(ctx, &payload))
             })
         }
         ("POST", "/app/bots/library/proposals/reject") => {
@@ -469,7 +469,13 @@ fn post_library_mcp_save(ctx: &RequestContext<'_>, payload: &Value) -> Response 
 }
 
 fn post_library_proposal_confirm(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    match crate::library::proposals::confirm_proposal(ctx.root, payload) {
+    let quiescence = upgrade_quiescence(ctx);
+    match crate::library::proposals::confirm_proposal(
+        ctx.root,
+        &ctx.home,
+        payload,
+        Some(&quiescence),
+    ) {
         Ok(value) => Response::json(&value),
         Err((status, msg)) => Response::error(status, &msg),
     }
@@ -537,13 +543,17 @@ fn get_recall(ctx: &RequestContext<'_>, query: &str) -> Response {
     }
 }
 
-fn post_save_bot(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    let quiescence = store::UpgradeQuiescence {
+fn upgrade_quiescence<'a>(ctx: &'a RequestContext<'_>) -> store::UpgradeQuiescence<'a> {
+    store::UpgradeQuiescence {
         runtime: ctx.runtime,
         app_data: ctx.app_data.as_deref(),
         tool_dirs: ctx.tool_dirs.as_ref(),
         wait_budget: crate::update::guard::PREFLIGHT_WAIT,
-    };
+    }
+}
+
+fn post_save_bot(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let quiescence = upgrade_quiescence(ctx);
     match store::save_bot_with(ctx.root, &ctx.home, payload, Some(&quiescence)) {
         Ok(bot) => Response::json(&json!({ "ok": true, "bot": bot })),
         Err(err) => store_error(err),
@@ -555,12 +565,7 @@ fn post_switch_root(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         Ok(target) => target,
         Err(reply) => return reply,
     };
-    let quiescence = store::UpgradeQuiescence {
-        runtime: ctx.runtime,
-        app_data: ctx.app_data.as_deref(),
-        tool_dirs: ctx.tool_dirs.as_ref(),
-        wait_budget: crate::update::guard::PREFLIGHT_WAIT,
-    };
+    let quiescence = upgrade_quiescence(ctx);
     match store::switch_root(ctx.root, &ctx.home, target, Some(&quiescence)) {
         Ok(done) => Response::json(&done),
         Err(err) => store_error(err),

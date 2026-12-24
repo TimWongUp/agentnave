@@ -281,6 +281,17 @@ async def test_t3_child_can_call_selected_catalog_from_an_unselected_cli(
         assert "worker-easy" in _payload(response.structured_content)["seats"]
         listed = await client.call_tool("list_members", {})
         assert "task" in _payload(listed.structured_content)["restricted"]
+        # T3 threads answer list_members themselves; a user picking a model sees every one there too.
+        listing = [{"id": "opus", "label": "Opus 5.6"}, {"id": "claude-opus-5-5"}]
+        (tmp_path / "cli-defaults.json").write_text(
+            json.dumps({"version": 1, "clis": {"claude": {"models": listing}}})
+        )
+        expanded = await client.call_tool("list_members", {"provider": "claude"})
+        details = _payload(_payload(expanded.structured_content)["provider_details"])
+        assert details["selectable_models"] == {
+            "opus": "Opus 5.6",
+            "claude-opus-5-5": "claude-opus-5-5",
+        }
         for preset, allowed in (("meetings", False), ("off", True)):
             (tmp_path / "orchestration.json").write_text(
                 json.dumps({"version": 1, "preset": preset})

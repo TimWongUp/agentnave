@@ -47,6 +47,7 @@ from agentnave.members import (
     MemberFileError,
     ProviderName,
     read_members,
+    selectable_models,
 )
 from agentnave.members import list_members as read_member_list
 from agentnave.models import ACCOUNT_ID
@@ -268,6 +269,8 @@ async def list_members(
     """Read current App members, accounts, permissions, and configured seats.
     Omit provider for CLI summaries and seats, or pass it for only that CLI's model rows,
     permitted status and supported options. Missing modes means all modes; [] means none.
+    With provider, provider_details.selectable_models names every model the CLI offers; use it
+    when the user picks a model, as member rows cover only models with saved settings.
     A default account can be omitted. any_model allows a concrete unlisted model.
     With dispatch enabled, orchestration lists the picker, group and custom seat IDs, duties,
     access, difficulty and image seats. See review for slots and meeting for meeting seats. An unavailable seat
@@ -325,6 +328,7 @@ async def list_members(
             permitted=provider not in runtime.task_excluded_providers(),
             show_permitted=discussion is None or provider in discussion,
             supported_options="model, effort, " + runtime.PROVIDER_OPTIONS[provider],
+            selectable_models=selectable_models(document, provider),
         )
     return payload
 
