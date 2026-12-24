@@ -1039,8 +1039,8 @@ All checks passed!
     task("design", "视觉设计", 3, null, "核对手绘角色与状态色。", "角色保留原画，待答复使用琥珀色。", { bot: "design" }).last_active = time(-10);
     if (q.has("history")) {
       const docs = task("docs", "文档同步", 1, null, "整理文档。", "已核对。", { leader: true });
-      task("links", "链接检查", 2, docs, "核对链接。", "无失效链接。");
-      task("proof", "英文校对", 3, docs, "核对英文。", "已校对。");
+      task("links", "链接检查", 2, docs, "核对链接。", "无失效链接。").swarm.review = true;
+      task("proof", "英文校对", 3, docs, "核对英文。", "已校对。", { bot: "proofreader" });
       task("audit", "配置核对", 0, null, "核查设置。", "已核查。");
     }
     task("wide", "长标题适配", 2, ui, "检查连续英文名称。", "窄栏超长标题已省略，悬停可以查看全文。");

@@ -222,6 +222,20 @@ test("only leads and direct employees get scenes, workers keep their button and 
   assert.equal(done.dataset.tone, "run");
 });
 
+test("folded Orbit workers keep specialist and review badges at the avatar corner", () => {
+  const o = office();
+  o.el.floor.dataset.layout = "orbit";
+  o.state.optimizedOpen = true;
+  const pro = { ...worker("pro", "idle"), bot: "artist" };
+  const audit = worker("audit", "idle", { review: true });
+  o.draw(chat([], { optimized: { count: 3, desks: [lead(), pro, audit] } }), true);
+  const badges = o.el.desks.querySelectorAll(".folded-team .worker .desk-tags .worker-badge");
+  assert.deepEqual(Array.from(badges, badge => badge.textContent).sort(), ["专", "审"]);
+  // Only the horizontal rows place tags in the normal flow below the fold.
+  const css = require("node:fs").readFileSync(__dirname + "/../chat.css", "utf8");
+  assert.match(css, /\.optimized \.desk:not\(\.worker\) \.desk-tags\s*\{[^}]*position: static/);
+});
+
 test("role labels follow the layout, language and the worker's current assignment", () => {
   const o = office();
   const pro = { ...worker("pro", "idle"), bot: "artist", access: "read" };

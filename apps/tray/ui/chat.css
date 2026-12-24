@@ -836,7 +836,7 @@ body:has(:is(.office-settings,.office-usage,.office-score):not([hidden])) #floor
 .folded-direct h3 { font-size: 11px; color: var(--muted); margin: 3px 6px; }
 .floor .folded-head .desk { flex: 1 1 140px; }
 .floor .optimized .desk:not(.worker) { flex-direction: row; padding: 4px; gap: 8px; text-align: left; }
-.floor .optimized .desk-tags { position: static; order: 2; }
+.floor .optimized .desk:not(.worker) .desk-tags { position: static; order: 2; }
 .floor .optimized .head { width: 28px; height: 28px; }
 .floor .folded-team .pod-grid { justify-content: start; margin: 0 0 0 24px; }
 #wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; fill: none; stroke-width: 2; stroke-dasharray: .1 5; stroke-linecap: round; }
