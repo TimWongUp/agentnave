@@ -22,6 +22,7 @@ from agentnave.host import NATIVE_SESSION_ENV
 from agentnave.t3_env import t3_injected_env
 from agentnave.temp_dir import sanitize_temp_env, usable_temp_dir
 from agentnave.windows_supervisor import server_identity
+from agentnave.worker_env import without_worker_channel
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +107,7 @@ def provider_environment(
     inherited PATH (so the host's toolchain choice wins), then the existing common
     install directories.
     """
-    env = dict(os.environ)
+    env = without_worker_channel(os.environ)
     # Judged on the untouched copy: GEMINI_HOME's origin depends on markers removed with it.
     for name in t3_injected_env(env):
         env.pop(name, None)

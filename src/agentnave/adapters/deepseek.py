@@ -31,6 +31,7 @@ from agentnave.models import (
 )
 from agentnave.temp_dir import sanitize_temp_env, usable_temp_dir
 from agentnave.windows_supervisor import popen_args
+from agentnave.worker_env import without_worker_channel
 
 _DESKTOP_DSH_PATHS = (
     "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
@@ -88,7 +89,7 @@ def profile_routes(executable: str) -> tuple[tuple[str, str] | None, dict[str, s
 
     dsh replaces that entry's config as a whole, so a model override must restate a route.
     """
-    env = os.environ.copy()
+    env = without_worker_channel(os.environ)
     sanitize_temp_env(env)
     try:
         args, application = popen_args([executable, "--profile", "headless", "--dump-config"])

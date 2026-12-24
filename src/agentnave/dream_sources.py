@@ -34,6 +34,7 @@ from agentnave.dispatch_prompt import TASK_SEPARATOR
 from agentnave.native_sessions import object_dict, parse_json_object, zcode_database
 from agentnave.store import BOT_ROOM_HOST
 from agentnave.t3 import DELEGATED_THREAD_PREFIX, t3_home
+from agentnave.worker_env import without_worker_channel
 
 type Provenance = Literal["user", "unknown"]
 
@@ -550,6 +551,7 @@ def _decompress_zstd(path: Path) -> bytes | None:
     try:
         proc = subprocess.run(
             [zstd_bin, "-dc", str(path)],
+            env=without_worker_channel(os.environ),
             capture_output=True,
             check=False,
             timeout=_ZSTD_TIMEOUT_SECS,

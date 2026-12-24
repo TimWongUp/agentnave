@@ -2140,6 +2140,18 @@ def test_deepseek_options_become_a_temporary_patch_overlay(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell script")
+def test_deepseek_profile_routes_withhold_the_worker_channel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen, dump = tmp_path / "seen", tmp_path / "dsh"
+    monkeypatch.setenv("AGENTNAVE_WORKER_AUTH", "sentinel-parent")
+    dump.write_text(f"#!/bin/sh\n/usr/bin/env > '{seen}'\nexit 3\n")
+    dump.chmod(0o755)
+    assert deepseek_adapter.profile_routes(str(dump)) == (None, {})
+    assert "PATH=" in seen.read_text() and "AGENTNAVE_WORKER_" not in seen.read_text()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell script")
 def test_deepseek_profile_routes_run_where_a_deleted_temp_dir_cannot_break_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
