@@ -1034,6 +1034,28 @@ def test_codex_adapter_preserves_standalone_error() -> None:
     assert result.error_message == "Authentication required"
 
 
+@pytest.mark.parametrize(
+    ("phase", "expected"),
+    [("final_answer", "delivery"), ("commentary", "latest"), (None, "latest")],
+)
+def test_codex_captured_phase_precedence(phase: str | None, expected: str) -> None:
+    events = [
+        {
+            "type": "item.completed",
+            "item": {"type": "agent_message", "phase": phase, "text": "delivery"},
+        },
+        {
+            "type": "item.completed",
+            "item": {"type": "agent_message", "phase": "commentary", "text": "latest"},
+        },
+        {"type": "turn.completed"},
+    ]
+    payload = b"".join(codex._capture_line(json.dumps(event).encode()) for event in events)  # pyright: ignore[reportPrivateUsage]
+    result = CodexAdapter().parse(0, payload, b"")
+    assert result.status is InvocationStatus.SUCCEEDED
+    assert result.output == expected
+
+
 def test_codex_adapter_requires_a_terminal_turn_event() -> None:
     payload = json.dumps(
         {"type": "item.completed", "item": {"type": "agent_message", "text": "partial"}}
@@ -2137,6 +2159,18 @@ def test_deepseek_options_become_a_temporary_patch_overlay(
     monkeypatch.setattr(deepseek_adapter, "profile_routes", unavailable)
     with pytest.raises(ValueError, match="Unable to read deepseek's default model"):
         adapter.prepare(request(tmp_path, "deepseek", provider_options={"effort": "high"}))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell script")
+def test_deepseek_profile_routes_withhold_the_worker_channel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen, dump = tmp_path / "seen", tmp_path / "dsh"
+    monkeypatch.setenv("AGENTNAVE_WORKER_AUTH", "sentinel-parent")
+    dump.write_text(f"#!/bin/sh\n/usr/bin/env > '{seen}'\nexit 3\n")
+    dump.chmod(0o755)
+    assert deepseek_adapter.profile_routes(str(dump)) == (None, {})
+    assert "PATH=" in seen.read_text() and "AGENTNAVE_WORKER_" not in seen.read_text()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell script")

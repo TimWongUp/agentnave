@@ -14,7 +14,7 @@ from typing import cast
 import pytest
 from fake_cli import write_fake_cli
 
-from agentnave import processes, supervisor
+from agentnave import processes, supervisor, worker_env
 
 
 @pytest.mark.asyncio
@@ -66,6 +66,74 @@ async def test_provider_does_not_inherit_host_listener(
         "AGENTNAVE_SERVER_PID": None,
     }
     assert {name: os.environ[name] for name in inherited} == inherited
+
+
+_INHERITED_CHANNEL = {
+    "AGENTNAVE_WORKER_ENDPOINT": "sentinel-parent-endpoint",
+    "AGENTNAVE_WORKER_AUTH": "sentinel-parent-auth",
+    "AGENTNAVE_WORKER_DROPBOX": "sentinel-parent-dropbox",
+    "AGENTNAVE_WORKER_PYTHON": "sentinel-parent-python",
+    "AGENTNAVE_WORKER_FUTURE_FIELD": "sentinel-parent-future",
+}
+
+
+def test_provider_environment_strips_every_inherited_worker_channel_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in _INHERITED_CHANNEL.items():
+        monkeypatch.setenv(name, value)
+    env = processes.provider_environment(("agy",))
+    assert not {name for name in env if name.upper().startswith("AGENTNAVE_WORKER_")}
+    assert not set(_INHERITED_CHANNEL.values()) & set(env.values())
+    assert {name: os.environ[name] for name in _INHERITED_CHANNEL} == _INHERITED_CHANNEL
+
+
+@pytest.mark.parametrize(("os_name", "folds"), [("nt", True), ("posix", False)])
+def test_worker_channel_names_fold_case_only_on_windows(
+    monkeypatch: pytest.MonkeyPatch, os_name: str, folds: bool
+) -> None:
+    env = {"AGENTNAVE_WORKER_AUTH": "a", "Agentnave_Worker_Auth": "b", "AGENTNAVE_HOST": "c"}
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "name", os_name)
+        kept = worker_env.without_worker_channel(env)
+    assert set(kept) == (
+        {"AGENTNAVE_HOST"} if folds else {"Agentnave_Worker_Auth", "AGENTNAVE_HOST"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_spawned_child_holds_only_the_worker_channel_issued_to_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in _INHERITED_CHANNEL.items():
+        monkeypatch.setenv(name, value)
+    script = (
+        "import json,os; print(json.dumps({k: v for k, v in os.environ.items() "
+        "if k.upper().startswith('AGENTNAVE_WORKER_')}))"
+    )
+
+    async def child_channel(extra_env: dict[str, str] | None) -> dict[str, str]:
+        supervised = await processes.spawn_process(
+            (sys.executable, "-c", script), tmp_path, extra_env=extra_env
+        )
+        try:
+            completion = await asyncio.wait_for(supervised.completion, 10)
+        finally:
+            await processes.terminate_process_tree(supervised.process)
+        stdout, stderr = await supervised.process.communicate()
+        assert completion.returncode == 0, stderr
+        return cast(dict[str, str], json.loads(stdout))
+
+    # A child without a channel of its own sees none of the parent's.
+    assert await child_channel(None) == {}
+    # A lawful child channel arrives intact through extra_env, with no inherited leftovers.
+    issued = {
+        "AGENTNAVE_WORKER_ENDPOINT": "sentinel-child-endpoint",
+        "AGENTNAVE_WORKER_AUTH": "sentinel-child-auth",
+        "AGENTNAVE_WORKER_DROPBOX": "sentinel-child-dropbox",
+        "AGENTNAVE_WORKER_PYTHON": "sentinel-child-python",
+    }
+    assert await child_channel(issued) == issued
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX status pipe")

@@ -24,6 +24,7 @@ from agentnave.process_info import (
     read_process_parent,
     read_process_started,
 )
+from agentnave.worker_env import without_worker_channel
 
 WAIT_SECONDS = 270
 LONG_WAIT_SECONDS = 1500
@@ -533,6 +534,7 @@ def _read_cli_version(executable: str) -> str | None:
     try:
         completed = subprocess.run(
             [executable, "--version"],
+            env=without_worker_channel(os.environ),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

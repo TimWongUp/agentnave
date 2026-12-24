@@ -972,6 +972,7 @@ def test_zstd_fallback_creationflags(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, flags: int
 ) -> None:
     path = tmp_path / "file.zst"
+    monkeypatch.setenv("AGENTNAVE_WORKER_AUTH", "sentinel-parent")
     with (
         patch("shutil.which", return_value="zstd"),
         patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, b"ok")) as run,
@@ -980,6 +981,7 @@ def test_zstd_fallback_creationflags(
         monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
         assert ds._decompress_zstd(path) == b"ok"
         assert run.call_args.kwargs.get("creationflags", 0) == flags
+        assert "AGENTNAVE_WORKER_AUTH" not in run.call_args.kwargs["env"]
 
 
 @pytest.mark.parametrize(

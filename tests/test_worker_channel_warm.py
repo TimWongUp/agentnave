@@ -6,6 +6,7 @@ End-to-end cases run bots on the fake agy ACP process, whose `worker` case calls
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -186,6 +187,11 @@ async def _finished(rt: mcp_runtime.Runtime, invocation_id: str) -> InvocationRe
     return result
 
 
+def _fingerprint(token: str) -> str:
+    """The fake CLI reports a token by this fingerprint, never verbatim."""
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
 def _turn(result: InvocationResult) -> dict[str, Any]:
     assert result.status is InvocationStatus.SUCCEEDED, result
     return json.loads(result.output)
@@ -246,7 +252,11 @@ async def test_bot_resume_reuses_kept_process_and_its_idle_channel(
         assert first["dropbox"] == first_id
         token = manager.warm_channel_auth("antigravity", first["sid"])
         assert token is not None and token in native_prompts._EPHEMERAL_SECRETS
-        assert token not in first_result.output and first["auth"] != token
+        assert token not in first_result.output
+        # The kept process holds this very channel, reported by fingerprint only.
+        assert first["auth"] == _fingerprint(token)
+        # The fake no longer prints the token, so check here that a leak would be masked.
+        assert token not in native_prompts.mask_secrets(f"leaked {token}")
         # Idle between turns: the kept process holds the slot, but nothing is served.
         await _assert_idle(sidecar, token)
         dropbox = data_dir / "mail-drop" / first["dropbox"]

@@ -85,7 +85,9 @@ _SUBSCRIPTION_KEY = "io.modelcontextprotocol/subscriptionId"
 def main() -> None:
     """Entry point of `agentnave-mcp`; one connection identity survives child upgrades."""
     env = {
-        **os.environ,
+        # The server never uses a worker channel its host inherited (as worker_env.py does,
+        # which this launcher may not import). os.environ has upper-case names on Windows.
+        **{k: v for k, v in os.environ.items() if not k.startswith("AGENTNAVE_WORKER_")},
         SESSION_ENV: uuid4().hex,
         STARTED_ENV: datetime.now(UTC).isoformat(),
     }

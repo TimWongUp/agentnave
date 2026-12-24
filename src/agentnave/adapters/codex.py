@@ -76,7 +76,8 @@ def _capture_line(line: bytes) -> bytes:
         item = object_dict(event.get("item"))
         if item.get("type") != "agent_message":
             return b""
-        kept = {"type": kind, "item": {"type": "agent_message", "text": item.get("text")}}
+        message = {key: item[key] for key in ("type", "text", "phase") if key in item}
+        kept = {"type": kind, "item": message}
     elif kind == "turn.completed":
         kept = {"type": kind, "usage": event.get("usage")}
     elif kind in ("turn.failed", "error"):
@@ -610,16 +611,19 @@ class CodexAdapter(AdapterHooks):
             ),
             None,
         )
-        output = next(
-            (
-                text
-                for event in reversed(events)
-                if event.get("type") == "item.completed"
-                and (item := object_dict(event.get("item"))).get("type") == "agent_message"
-                and isinstance(text := item.get("text"), str)
-            ),
-            "",
-        )
+        output: str | None = None
+        for event in reversed(events):
+            if event.get("type") != "item.completed":
+                continue
+            item = object_dict(event.get("item"))
+            if item.get("type") != "agent_message" or not isinstance(text := item.get("text"), str):
+                continue
+            if item.get("phase") == "final_answer":
+                output = text
+                break
+            if output is None:
+                output = text
+        output = output or ""
         terminal = next(
             (
                 event

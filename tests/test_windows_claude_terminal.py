@@ -66,6 +66,10 @@ settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
 transcript = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / "fake" / (session + ".jsonl")
 transcript.parent.mkdir(parents=True, exist_ok=True)
 
+Path(os.environ["FAKE_CHANNEL_PATH"]).write_text(
+    json.dumps({k: v for k, v in os.environ.items() if k.startswith("AGENTNAVE_WORKER_")})
+)
+
 def send(text):
     os.write(1, text.encode("utf-8"))
 
@@ -103,7 +107,13 @@ time.sleep(60)
     adapter = ClaudeAdapter()
     monkeypatch.setattr(adapter, "executable_path", lambda: str(wrapper))
     command = adapter.prepare(InvocationRequest("claude", "你好 hello", tmp_path))
-    supervised = await spawn_process(command.argv, tmp_path)
+    # The service's own worker channel stays behind; the issued one reaches Claude.
+    channel_path = tmp_path / "channel.json"
+    monkeypatch.setenv("FAKE_CHANNEL_PATH", str(channel_path))
+    monkeypatch.setenv("AGENTNAVE_WORKER_AUTH", "sentinel-parent")
+    monkeypatch.setenv("agentnave_worker_future", "sentinel-parent")
+    issued = {"AGENTNAVE_WORKER_AUTH": "sentinel-child"}
+    supervised = await spawn_process(command.argv, tmp_path, extra_env=issued)
     process = supervised.process
     assert process.stdin is not None and process.stdout is not None and process.stderr is not None
     events: list[dict[str, object]] = []
@@ -133,6 +143,7 @@ time.sleep(60)
         assert completion.kind == "exit" and completion.returncode == 0
         assert any(event.get("type") == "agentnave_prompt" for event in events)
         assert events[-1].get("result") == "done"
+        assert json.loads(channel_path.read_text()) == issued
     finally:
         if process.returncode is None:
             await terminate_process_tree(process)

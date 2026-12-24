@@ -28,7 +28,12 @@ from agentnave.library import (
     _command_self_invokes,  # pyright: ignore[reportPrivateUsage]
     resolve_bot_mcps,
 )
-from agentnave.processes import SupervisedProcess, spawn_process, terminate_process_tree
+from agentnave.processes import (
+    SupervisedProcess,
+    spawn_process,
+    terminate_process_tree,
+)
+from agentnave.worker_env import without_worker_channel
 
 MAX_TOOL_NAME_LEN = 64
 STARTUP_TIMEOUT_SECONDS = 15.0
@@ -158,7 +163,9 @@ class _DownstreamClient:
             self.error = f"MCP '{self.mcp.id}' working directory does not exist"
             return
         executable = resolve_executable(self.mcp.command)
-        extra_env = {**self.mcp.env, **self.resolved.secret_values}
+        # A third-party MCP server never holds a worker channel: the inherited one is stripped
+        # by spawn_process, and a configured one is dropped here.
+        extra_env = without_worker_channel({**self.mcp.env, **self.resolved.secret_values})
         try:
             self._supervised = await spawn_process(
                 (executable, *self.mcp.args),

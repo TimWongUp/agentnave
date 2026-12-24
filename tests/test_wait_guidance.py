@@ -45,6 +45,18 @@ def _watch_all(_host: str) -> bool:
     return True
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell script")
+def test_version_probe_withholds_the_worker_channel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_WORKER_AUTH", "sentinel-parent")
+    cli = tmp_path / "cli"
+    cli.write_text("#!/bin/sh\nenv\n")
+    cli.chmod(0o755)
+    seen = wait_guidance._read_cli_version(str(cli))  # pyright: ignore[reportPrivateUsage]
+    assert seen is not None and "PATH=" in seen and "AGENTNAVE_WORKER_" not in seen
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable path")
 def test_read_process_executable_returns_current_python() -> None:
     exe = read_process_executable(os.getpid())

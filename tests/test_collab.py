@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import http.client
 import json
 import os
 import sqlite3
 import subprocess
 import sys
+import threading
 from collections.abc import AsyncIterator
 from contextlib import closing
 from pathlib import Path
@@ -19,6 +21,7 @@ import pytest_asyncio
 
 from agentnave import adapters
 from agentnave.adapters.base import AdapterHooks, ParsedProviderResult, PreparedCommand
+from agentnave.collab import worker_cli
 from agentnave.collab.board import (
     MAX_FACT_VALUE_BYTES,
     confirm_fact,
@@ -34,7 +37,7 @@ from agentnave.collab.dropbox import (
     ensure_dropbox_dir,
     remove_worktree_mail_dir,
 )
-from agentnave.collab.mail_db import MAIL_DB_NAME, MAIL_SCHEMA_VERSION, MailDB
+from agentnave.collab.mail_db import MAIL_DB_NAME, MAIL_SCHEMA_VERSION, MailDB, MailRecord
 from agentnave.collab.queue import MAX_QUEUE_PER_TASK, TurnQueue
 from agentnave.collab.sidecar import (
     ENV_AUTH,
@@ -45,6 +48,7 @@ from agentnave.collab.sidecar import (
     MAX_PENDING_ASKS_PER_INVOCATION,
     AllowedRef,
     SidecarError,
+    SwarmSpec,
     WorkerBinding,
     WorkerSidecar,
     build_allowed_refs,
@@ -57,7 +61,7 @@ from agentnave.core import (
     SteerRejectedError,
     SteerUnsupportedError,
 )
-from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
+from agentnave.models import Host, InvocationRequest, InvocationResult, InvocationStatus
 from agentnave.native_prompts import NativePrompt, encode_answer, mask_secrets
 from agentnave.store import Conversation, TaskRecord
 
@@ -282,6 +286,179 @@ def test_turn_queue_bounds_restart_safe_and_voiding() -> None:
     ]
     q.cancel_all("inv2", "cleanup")
     assert q.restart_safe() is True
+
+
+@pytest.mark.asyncio
+async def test_lost_http_reply_replays_once_across_transports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = MailDB(tmp_path)
+    calls: list[str] = []
+    replies: list[dict[str, object]] = []
+    send_http = worker_cli._send_http  # pyright: ignore[reportPrivateUsage]
+
+    def lose_response(
+        endpoint: str, token: str, payload: dict[str, object], timeout: float
+    ) -> dict[str, object]:
+        replies.append(send_http(endpoint, token, payload, timeout))
+        if len(replies) == 2:
+            raise http.client.IncompleteRead(b"{")
+        raise TimeoutError
+
+    async def execute(
+        binding: WorkerBinding, action: str, payload: dict[str, object]
+    ) -> dict[str, object]:
+        assert "request_id" not in payload
+        calls.append(action)
+        return {"ok": True, "sequence": len(calls)}
+
+    sidecar = WorkerSidecar(
+        db, data_root=tmp_path, fetch_ref=lambda _b, _r, _a: {}, on_swarm_action=execute
+    )
+    try:
+        env = await sidecar.register(
+            invocation_id="lead",
+            workspace_id="ws",
+            conversation_id="thread",
+            swarm=SwarmSpec(1, "lead", "thread", "read", tmp_path, False, Host()),
+        )
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.setattr(worker_cli, "_send_http", lose_response)
+        for action in ("dispatch", "dispatch", "cancel", "ask"):
+            result = await asyncio.to_thread(
+                call_channel, {"action": action, "question": "ok?", "wait_reply": False}, timeout=5
+            )
+            assert result == replies[-1]
+        assert calls == ["dispatch", "dispatch", "cancel"]
+        [ask] = db.pending_asks("lead")
+        assert ask.id == replies[-1]["ask_id"]
+        assert not sidecar.restart_safe()
+
+        other = await sidecar.register(
+            invocation_id="other", workspace_id="ws", conversation_id="thread"
+        )
+        with pytest.raises(SidecarError, match="Unknown ask"):
+            await sidecar.dispatch_action(
+                None, other[ENV_AUTH], {"action": "ask-status", "ask_id": ask.id}
+            )
+    finally:
+        await sidecar.close()
+    assert sidecar.restart_safe()
+
+
+@pytest.mark.asyncio
+async def test_first_ask_is_not_polled_before_mail_schema_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = MailDB(tmp_path)
+    loop = asyncio.get_running_loop()
+    creating = asyncio.Event()
+    release = threading.Event()
+    migrate = db._migrate  # pyright: ignore[reportPrivateUsage]
+
+    def pause_migration(conn: sqlite3.Connection) -> None:
+        loop.call_soon_threadsafe(creating.set)
+        assert release.wait(timeout=5)
+        migrate(conn)
+
+    monkeypatch.setattr(db, "_migrate", pause_migration)
+    sidecar = WorkerSidecar(db, data_root=tmp_path, fetch_ref=lambda _b, _r, _a: {})
+    try:
+        env = await sidecar.register(invocation_id="worker", workspace_id="ws", conversation_id="c")
+        ask = asyncio.create_task(
+            sidecar.dispatch_action(
+                None, env[ENV_AUTH], {"action": "ask", "question": "which?", "wait_reply": False}
+            )
+        )
+        try:
+            await asyncio.wait_for(creating.wait(), 3)
+            assert db.exists() and not sidecar.restart_safe()
+            assert not sidecar.has_active_asks("worker")
+        finally:
+            release.set()
+            receipt = await ask
+        assert sidecar.has_active_asks("worker")
+        assert [row.id for row in db.pending_asks("worker")] == [receipt["ask_id"]]
+    finally:
+        await sidecar.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoke", [False, True])
+async def test_ask_completion_wins_same_tick_timeout(tmp_path: Path, revoke: bool) -> None:
+    db = MailDB(tmp_path)
+    delivered: list[bool] = []
+
+    def finish(handle: str, ask: MailRecord) -> None:
+        if revoke:
+            sidecar.revoke(handle)
+        else:
+            db.reply_ask(ask.id, "blue", "boss")
+            delivered.append(sidecar.deliver_ask_reply(handle, ask.id, "blue"))
+
+    def on_ask(handle: str, ask: MailRecord) -> None:
+        # Queue completion first, then let wait_for schedule its deadline for the
+        # same loop iteration, before the waiting task can run again.
+        asyncio.get_running_loop().call_soon(finish, handle, ask)
+
+    sidecar = WorkerSidecar(db, data_root=tmp_path, fetch_ref=lambda _b, _r, _a: {}, on_ask=on_ask)
+    try:
+        env = await sidecar.register(invocation_id="worker", workspace_id="ws", conversation_id="c")
+        result = await sidecar.dispatch_action(
+            None, env[ENV_AUTH], {"action": "ask", "question": "which?", "timeout_seconds": 1e-15}
+        )
+        if revoke:
+            assert result["status"] == "closed"
+        else:
+            assert delivered == [True]
+            assert result["status"] == "replied" and result["reply"] == "blue"
+        assert "timed_out" not in result
+        assert sidecar.pending_ask_count("worker") == 0
+    finally:
+        await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_request_joins_pending_ask_and_expires_with_binding(tmp_path: Path) -> None:
+    db = MailDB(tmp_path)
+    notified = asyncio.Event()
+    sidecar = WorkerSidecar(
+        db,
+        data_root=tmp_path,
+        fetch_ref=lambda _b, _r, _a: {},
+        on_ask=lambda _inv, _mail: notified.set(),
+    )
+    payload: dict[str, object] = {"action": "ask", "question": "which?", "request_id": "shared"}
+    try:
+        env = await sidecar.register(invocation_id="worker", workspace_id="ws", conversation_id="c")
+        token = env[ENV_AUTH]
+        first = asyncio.create_task(sidecar.dispatch_action(None, token, payload))
+        await asyncio.wait_for(notified.wait(), 3)
+        replay = asyncio.create_task(sidecar.dispatch_action(None, token, payload))
+        await asyncio.sleep(0)
+        assert not replay.done() and sidecar.pending_ask_count("worker") == 1
+        with pytest.raises(SidecarError, match="different data"):
+            await sidecar.dispatch_action(None, token, {**payload, "question": "other"})
+        [ask] = db.pending_asks("worker")
+        db.reply_ask(ask.id, "yes", "boss")
+        assert sidecar.deliver_ask_reply("worker", ask.id, "yes")
+        assert (
+            await first
+            == await replay
+            == {"ok": True, "ask_id": ask.id, "status": "replied", "reply": "yes"}
+        )
+        assert sidecar.pending_ask_count("worker") == 0
+        sidecar.revoke("worker")
+        env = await sidecar.register(invocation_id="worker", workspace_id="ws", conversation_id="c")
+        with pytest.raises(SidecarError, match="Unknown ask"):
+            await sidecar.dispatch_action(
+                None, env[ENV_AUTH], {"action": "ask-status", "ask_id": ask.id}
+            )
+        fresh = await sidecar.dispatch_action(None, env[ENV_AUTH], {**payload, "wait_reply": False})
+        assert fresh["ask_id"] != ask.id
+    finally:
+        await sidecar.close()
 
 
 @pytest.mark.asyncio

@@ -146,6 +146,7 @@ PLATFORM_CODE: dict[str, tuple[str, ...]] = {
     "src/agentnave/wait_task_status.py": ("tests/test_wait_tasks.py",),
     "src/agentnave/warm_pool.py": ("tests/test_warm_pool.py",),
     "src/agentnave/windows_supervisor.py": ("tests/test_windows_supervisor.py",),
+    "src/agentnave/worker_env.py": ("tests/test_processes.py", "tests/test_mcp_bridge.py"),
     # Names the platform markers without branching on them.
     "scripts/ci_scope.py": (),
     "scripts/dispatch_evals.py": ("tests/test_dispatch_evals.py",),

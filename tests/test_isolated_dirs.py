@@ -255,6 +255,26 @@ def test_post_checkout_hook_runs_when_the_isolated_directory_is_created(tmp_path
     dirs.close()
 
 
+def test_repository_hooks_and_filters_never_see_the_worker_channel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    (repo / ".gitattributes").write_text("*.md filter=probe\n", encoding="utf-8")
+    _git(repo, "add", ".gitattributes")
+    _git(repo, "commit", "-m", "attributes")
+    hook_env, filter_env = tmp_path / "hook-env", tmp_path / "filter-env"
+    _script(repo / ".git" / "hooks" / "post-checkout", f"env > '{hook_env.as_posix()}'\n")
+    smudge = _script(tmp_path / "smudge.sh", f"env > '{filter_env.as_posix()}'\ncat\n")
+    _git(repo, "config", "filter.probe.smudge", smudge)
+    monkeypatch.setenv("AGENTNAVE_WORKER_AUTH", "sentinel-parent")
+    dirs = IsolatedDirs(tmp_path / "data")
+    dirs.create(repo, workspace_id="ws-1").lease.release()
+    dirs.close()
+    for path in (hook_env, filter_env):
+        seen = path.read_text(encoding="utf-8", errors="replace")
+        assert "PATH=" in seen and "AGENTNAVE_WORKER_" not in seen
+
+
 @pytest.mark.parametrize("failing", ["hook", "filter"])
 def test_failing_hook_or_filter_fails_creation_and_rolls_back(tmp_path: Path, failing: str) -> None:
     repo = _init_repo(tmp_path / "repo")

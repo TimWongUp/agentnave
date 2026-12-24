@@ -1959,6 +1959,22 @@ def test_claude_session_init_yields_to_main_response_models(tmp_path: Path) -> N
     assert record.reported_model == "final"
 
 
+def test_next_turn_forgets_native_model_but_keeps_session(tmp_path: Path) -> None:
+    record = _InvocationRecord(InvocationRequest("claude", "first", tmp_path))
+    record.session_id = "same-session"
+    record.reported_model = "old-native-model"
+    record.reset_for_next_turn(
+        InvocationRequest("claude", "next", tmp_path, provider_options={"model": "different"}),
+        session_id=None,
+        extra_secrets=(),
+        keep_stdin_open=False,
+        prompt_encode=None,
+        prompt_changed=None,
+    )
+    assert record.reported_model is None
+    assert record.session_id == "same-session"
+
+
 def test_stream_blocker_without_model_records_cli_cooldown(tmp_path: Path) -> None:
     record = _InvocationRecord(InvocationRequest("claude", "work", tmp_path), health_root=tmp_path)
     adapter = ClaudeAdapter()
@@ -2783,6 +2799,52 @@ def test_a_background_wait_that_starts_and_ends_restarts_the_progress_clock(
         record.progress.at = 1.0
         record.observe_background_tasks(BackgroundTasksState(waiting=waiting, task_ids=("bg",)))
         assert record.progress.at is not None and record.progress.at > 1.0
+
+
+@pytest.mark.asyncio
+async def test_next_turn_model_lookup_excludes_previous_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cutoffs: list[datetime] = []
+
+    class Lookup(FakeAdapter):
+        def session_model(
+            self, session_id: str | None, *, since: datetime, home: Path | None = None
+        ) -> str | None:
+            cutoffs.append(since)
+            return "first-model" if since == cutoffs[0] else None
+
+    def adapter_for(_provider: str) -> Lookup:
+        return Lookup()
+
+    request = InvocationRequest("claude", "first", tmp_path)
+    turns: list[str | None] = []
+
+    async def next_turn(handle: str, result: InvocationResult) -> core.TurnContinuation | None:
+        turns.append(result.reported_model)
+        if len(turns) == 1:
+            return core.TurnContinuation(
+                request=replace(
+                    request,
+                    prompt="next",
+                    session_id=result.session_id,
+                    provider_options={"model": "other"},
+                )
+            )
+        return None
+
+    monkeypatch.setattr(core, "get_adapter", adapter_for)
+    manager = InvocationManager()
+    try:
+        result = await asyncio.wait_for(
+            manager.wait(manager.start(request, on_turn_complete=next_turn)), 5
+        )
+        assert result is not None and result.status == InvocationStatus.SUCCEEDED
+        assert turns == ["first-model", None]
+        assert len(cutoffs) == 2 and cutoffs[1] > cutoffs[0]
+        assert result.reported_model is None and result.session_id == "provider-session"
+    finally:
+        await manager.shutdown()
 
 
 @pytest.mark.asyncio

@@ -282,7 +282,7 @@ for line in sys.stdin:
             continue
         elif case == "worker":
             # Runs worker_cli calls named by a `PLAN={...}` line of the prompt (ADR-0146).
-            import re, subprocess, time
+            import hashlib, re, subprocess, time
             prompt_text = "".join(block.get("text", "") for block in params["prompt"])
             texts = [prompt_text]
             for line in prompt_text.splitlines():
@@ -317,7 +317,10 @@ for line in sys.stdin:
                 "pid": os.getpid(), "turn": turn, "woken": woken, "sid": sid,
                 "dropbox": os.path.basename(os.environ.get("AGENTNAVE_WORKER_DROPBOX", "")),
                 "env": sorted(k for k in os.environ if k.startswith("AGENTNAVE_WORKER_")),
-                "auth": os.environ.get("AGENTNAVE_WORKER_AUTH", ""), "calls": calls,
+                # Never echo the credential itself: a fingerprint is enough to tell tokens apart.
+                "auth": (hashlib.sha256(auth.encode()).hexdigest()[:16]
+                         if (auth := os.environ.get("AGENTNAVE_WORKER_AUTH", "")) else ""),
+                "calls": calls,
             }))
         elif case == "request-burst":
             for idx in range(150):
