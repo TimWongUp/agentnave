@@ -1583,7 +1583,9 @@ class Conversations(ConversationStore):
             if owned:
                 record.release()
 
-    def record_turn(self, invocation_id: str, result: InvocationResult) -> list[str]:
+    def record_turn(
+        self, invocation_id: str, result: InvocationResult, *, waiting_children: bool = False
+    ) -> list[str]:
         """Save one finished turn of a run that goes on under the same invocation id, and settle
         that turn's bot memory; returns the memory notes (ADR-0144 §8)."""
         located = self.task_invocations.get(invocation_id)
@@ -1592,9 +1594,9 @@ class Conversations(ConversationStore):
             return []
         task = next(item for item in record.state.tasks if item.id == located[1])
         error = result.error
-        task.status = result.status.value
-        task.swarm_phase = None
-        task.swarm_pending_asks = None
+        task.status = "running" if waiting_children else result.status.value
+        task.swarm_phase = "waiting_children" if waiting_children else None
+        task.swarm_pending_asks = 0 if waiting_children else None
         task.output = result.output
         task.capture_incomplete = result.capture_incomplete
         task.session_id = result.session_id or task.session_id
@@ -1623,6 +1625,15 @@ class Conversations(ConversationStore):
         turn = self.manager.turn_duration_ms(invocation_id)
         return result.duration_ms if turn is None else turn
 
+    @staticmethod
+    def _finish_swarm_wait(task: TaskRecord) -> None:
+        # Only a successful lead turn can enter this phase. Close it in the same
+        # save as its successor (including a cancellation while waiting).
+        if task.swarm_role == "sub_boss" and task.swarm_phase == "waiting_children":
+            task.status = "succeeded"
+            task.swarm_phase = None
+            task.swarm_pending_asks = None
+
     async def append_turn_task(
         self, invocation_id: str, request: InvocationRequest, prompt: str
     ) -> TaskRecord:
@@ -1632,6 +1643,7 @@ class Conversations(ConversationStore):
             raise KeyError(f"invocation {invocation_id} has no saved task")
         await self.timelines.drain(invocation_id)
         previous = next(item for item in record.state.tasks if item.id == located[1])
+        self._finish_swarm_wait(previous)
         task = self._next_turn_record(previous, prompt, request.session_id)
         record.state.tasks.append(task)
         self._persist(record)
@@ -1659,7 +1671,7 @@ class Conversations(ConversationStore):
                 "turn_index": (previous.turn_index or 1) + 1,
                 "isolation_facts": None,
                 "forward": [],
-                "swarm_phase": "waiting_children" if previous.swarm_role == "sub_boss" else None,
+                "swarm_phase": "processing_updates" if previous.swarm_role == "sub_boss" else None,
                 "swarm_pending_asks": 0,
             },
             deep=True,
@@ -1679,6 +1691,7 @@ class Conversations(ConversationStore):
             current = next(item for item in record.state.tasks if item.id == task_id)
             # Its last turn is saved already: the run ended while it waited on its children,
             # so its end gets a record of its own rather than overwrite that turn.
+            self._finish_swarm_wait(current)
             closing = current.status != "running"
             if closing:
                 ending = self._next_turn_record(current, "", current.session_id)

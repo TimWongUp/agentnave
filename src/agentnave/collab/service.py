@@ -34,6 +34,7 @@ from agentnave.collab.sidecar import (
     WorkerSidecar,
 )
 from agentnave.core import (
+    SteerAwaitingDelegatesError,
     SteerBlockedByPromptError,
     SteerRejectedError,
     SteerUnsupportedError,
@@ -73,11 +74,11 @@ def worker_channel_instruction(
 ) -> str:
     exe = (python_exe or sys.executable).strip()
     is_win = _IS_WINDOWS if windows is None else windows
-    commands = "ask|milestone|note|fetch-ref" if allow_ask else "milestone|note|fetch-ref"
+    commands = (
+        "ask|ask-status|milestone|note|fetch-ref" if allow_ask else "milestone|note|fetch-ref"
+    )
     if sub_boss:
-        commands = (
-            "list-seats|recommend-seat|dispatch|status|reply|answer-prompt|cancel|ask|fetch-ref"
-        )
+        commands = "list-seats|recommend-seat|dispatch|status|reply|answer-prompt|cancel|ask|ask-status|fetch-ref"
     if exe and is_win:
         usage = (
             f'PowerShell: `& "{exe}" -m agentnave.collab.worker_cli <{commands}>` '
@@ -202,7 +203,6 @@ class CollabHub:
     def _on_worker_ask(self, invocation_id: str, record: MailRecord) -> None:
         if self.swarm.is_child(invocation_id):
             return
-        self._conversations.set_swarm_phase(invocation_id, "waiting_children")
         question = str(record.payload.get("question", ""))
         context = record.payload.get("context")
         notice = WorkerAskNotice(
@@ -361,13 +361,21 @@ class CollabHub:
                 raise ValueError(f"Ask {ask_id} is already closed")
             raise ValueError(f"Ask {ask_id} is already {mail.status}")
         replied = self.mail_db.reply_ask(ask_id, message, boss_key)
-        self.sidecar.deliver_ask_reply(invocation_id, ask_id, replied.reply_text or message)
-        return {
+        waiting = self.sidecar.deliver_ask_reply(
+            invocation_id, ask_id, replied.reply_text or message
+        )
+        receipt: dict[str, object] = {
             "invocation_id": invocation_id,
             "mode": "reply",
             "ask_id": ask_id,
-            "delivery_status": "replied",
+            "delivery_status": "replied" if waiting else "stored",
         }
+        if not waiting:
+            receipt["next"] = (
+                f"No worker is waiting. Reply saved for retrieval with ask-status {ask_id} "
+                "during this worker turn."
+            )
+        return receipt
 
     async def send_to_agent(
         self,
@@ -397,6 +405,8 @@ class CollabHub:
             raise ValueError("send_to_agent does not accept private memory import invocations")
         if mode == "cancel_queue":
             voided = self.queue.cancel_all(invocation_id, "cancelled_by_boss")
+            if group := self.swarm.groups.get(invocation_id):
+                group.guidance_ids.clear()
             return {
                 "invocation_id": invocation_id,
                 "mode": mode,
@@ -418,6 +428,12 @@ class CollabHub:
             self._require_running(invocation_id)
 
         def enqueue(exc: ValueError | None = None) -> dict[str, object]:
+            group = self.swarm.groups.get(invocation_id)
+            wake = (
+                isinstance(exc, SteerAwaitingDelegatesError)
+                and group is not None
+                and group.sleeping
+            )
             queued = self.queue.enqueue(
                 invocation_id=invocation_id,
                 workspace_id=workspace_id,
@@ -425,6 +441,7 @@ class CollabHub:
                 authorized_by=boss_key,
                 message=message,
                 source="queue" if exc is None else "steer_fallback",
+                front=wake,
             )
             receipt: dict[str, object] = {
                 "invocation_id": invocation_id,
@@ -439,6 +456,12 @@ class CollabHub:
                 receipt["authorized_by"] = queued.authorized_by
             else:
                 receipt.update(fallback_used="queue", fallback_reason=str(exc))
+            if wake and group is not None:
+                group.guidance_ids.add(queued.queue_id)
+                receipt.update(
+                    takes_effect="next_wake",
+                    next="Guidance queued for the team lead's next wake. Call wait for updates.",
+                )
             return receipt
 
         if mode == "queue":
@@ -460,6 +483,7 @@ class CollabHub:
                     invocation_id, message, task_id=task_id
                 )
             except (
+                SteerAwaitingDelegatesError,
                 SteerUnsupportedError,
                 SteerBlockedByPromptError,
                 SteerRejectedError,
@@ -498,7 +522,7 @@ class CollabHub:
             self._conversations.manager.check_steer_preconditions(
                 invocation_id, require_live_steer=False
             )
-        except SteerBlockedByPromptError as exc:
+        except (SteerAwaitingDelegatesError, SteerBlockedByPromptError) as exc:
             if fallback == "queue":
                 self._require_task_owner(invocation_id, manager_session_id)
                 return enqueue(exc)

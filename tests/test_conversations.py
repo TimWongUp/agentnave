@@ -3607,7 +3607,8 @@ async def test_dispatch_brief_and_resume_at_fake_cli(tmp_path: Path, data_root: 
             if channel:
                 assert (
                     "受控数据通道" in received
-                    and "agentnave.collab.worker_cli <ask|milestone|note|fetch-ref>" in received
+                    and "agentnave.collab.worker_cli <ask|ask-status|milestone|note|fetch-ref>"
+                    in received
                 )
             else:
                 assert "agentnave.collab.worker_cli" not in received

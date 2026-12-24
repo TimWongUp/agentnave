@@ -331,6 +331,7 @@ class _InvocationRecord:
     ) -> None:
         self.request = request
         self.session_id = session_id or self.session_id
+        self.reported_model = None
         self.turn_started_at = time.monotonic()
         self.turn_ms = None
         self.phase = InvocationPhase.PREPARING
@@ -1910,6 +1911,7 @@ class InvocationManager:
     ) -> InvocationResult:
         outcome = InvocationStatus.FAILED
         current_prepared = prepared
+        turn_wall_at = record.started_wall_at
         held_claim = initial_claim
         locked_session = record.request.session_id if held_claim is not None else None
         try:
@@ -1945,7 +1947,7 @@ class InvocationManager:
                     reported = await asyncio.to_thread(
                         adapter.session_model,
                         result.session_id,
-                        since=record.started_wall_at,
+                        since=turn_wall_at,
                         home=Path(home)
                         if (home := current_prepared.extra_env.get(adapter.account_env or ""))
                         else None,
@@ -2006,6 +2008,8 @@ class InvocationManager:
                     prompt_encode=adapter.encode_prompt_answer,
                     prompt_changed=lambda: self._prompts_changed(invocation_id),
                 )
+                # Session transcript fallback must not rediscover the previous turn's model.
+                turn_wall_at = datetime.now(UTC)
                 current_prepared = next_prepared
         except Exception:
             record.end_seq = record.end_seq or self._next_seq()
