@@ -89,9 +89,11 @@ const svg = (tag, attrs, ...children) => {
   node.append(...children);
   return node;
 };
-// The line around someone's cell, a hexagon that lies flat; its colour is their state (chat.css, by data-tone).
-const cellFrame = () => svg("svg", { class: "frame", viewBox: "-100 -86.6 200 173.2", "aria-hidden": "true" },
-  svg("polygon", { class: "line", points: "100,0 50,86.6 -50,86.6 -100,0 -50,-86.6 50,-86.6" }));
+// The rings around someone. The outer one is their state, by its colour; what is drawn inside it is what they are, by
+// its form (chat.css, by data-tone and data-kind). A member has a piece of its lead's fan, lit along its edge.
+const ringFrame = () => svg("svg", { class: "frame", viewBox: "-100 -100 200 200", "aria-hidden": "true" },
+  svg("circle", { class: "line", r: "99" }), svg("circle", { class: "mark", r: "95", pathLength: "144" }));
+const sliceFrame = () => svg("svg", { class: "slice", "aria-hidden": "true" }, svg("path", { class: "line" }), svg("path", { class: "lit" }));
 // The disc behind a figure carries its character's colour; chat.css mixes it into either ground.
 const DISC = { claude: "#ffd0bb", codex: "#ded7ff", gemini: "#c9e0ff", grok: "#ecd2fb", deepseek: "#bdd2fb", glm: "#bfeed8",
   kimi: "#dfe3ee", minimax: "#ffbfd0", qwen: "#dacdfb", hunyuan: "#bfe9fd", doubao: "#fde09a", muse: "#ffc8cd" };
@@ -248,6 +250,7 @@ function createBoss() {
     rec.front = h("div.front", {}, rec.desk, rec.laptop);
     rec.scene = h("div.scene", {}, rec.portrait, rec.chair, rec.front);
   }
+  const ring = linearOffice() ? null : h("i.boss-ring");
   // boss sits on the left; meetings sit beside it (or below on narrow floors)
   rec.meetsSec = h("div.side-sec", { hidden: true });
   rec.meets = h("div.boss-side", { hidden: true }, rec.meetsSec);
@@ -270,7 +273,7 @@ function createBoss() {
       "div.boss-row",
       {},
       // no speech bubble: the label below already says what the boss is waiting for
-      h("div.boss-mid", {}, rec.scene, h("div.label", {}, rec.cli, rec.st), usage),
+      h("div.boss-mid", {}, ring, rec.scene, h("div.label", {}, rec.cli, rec.st), usage),
       rec.meets,
     )),
   );
@@ -381,7 +384,7 @@ function updateBoss(rec, c, n) {
     }
   } else {
     dress(rec, ART.character(holder.host, artModel), rec.scene, rec.front);
-    paintDisc(rec.scene, rec.char);
+    paintDisc(el.boss, rec.char);
     dressBossSet(rec, c.host);
     dressLid(rec, c.app || c.host);
     hangPortrait(rec, c, holder.former);
@@ -551,13 +554,19 @@ function createDesk(d) {
   return rec;
 }
 // Mount artwork only for a full desk. The button remains focused across role changes.
-function deskArt(rec, d, compact) {
+function deskArt(rec, d, compact, inFan) {
+  inFan &&= compact;
+  if (inFan !== Boolean(rec.slice)) {
+    rec.slice?.remove();
+    rec.slice = inFan ? sliceFrame() : null;
+    if (inFan) rec.el.prepend(rec.slice);
+  }
   if (compact) {
     if (rec.scene?.parentNode) { rec.scene.remove(); rec.frame.remove(); }
     const key = linearOffice() ? JSON.stringify([d.provider, d.model, d.art_model]) : deskChar(d);
     if (rec.faceKey !== key) {
       rec.faceKey = key;
-      rec.avatar.replaceChildren(officeFace(d), ...(linearOffice() ? [] : [cellFrame()]));
+      rec.avatar.replaceChildren(officeFace(d), ...(linearOffice() ? [] : [ringFrame()]));
       paintDisc(rec.avatar, deskChar(d));
     }
     return;
@@ -571,7 +580,7 @@ function deskArt(rec, d, compact) {
   }
   if (rec.scene.parentNode !== rec.el) {
     rec.el.insertBefore(rec.scene, rec.label);
-    rec.el.prepend((rec.frame ||= cellFrame()));
+    rec.el.prepend((rec.frame ||= ringFrame()));
   }
   dress(rec, deskChar(d), rec.scene, rec.front);
   paintDisc(rec.scene, rec.char);
@@ -598,13 +607,14 @@ function updateDesk(rec, d, ctx, folded = false) {
   setText(rec.specialist, L(worker || linear || Orbit?.on() ? "专业" : "专业员工", "Specialist"));
   setText(rec.reviewer, L("评审", "Review"));
   setAttr(rec.specialist, "title", d.bot || null);
-  // On the canvas the line around a cell says who is done; linear spells every state out in its last column.
-  const words = { run: L("进行中", "Running"), ask: L("待答复", "Waiting"), bad: L("未成功", "Failed"), off: L("已停止", "Stopped"), done: linear ? L("已完成", "Done") : "" };
+  // Linear spells every state out in its last column, the canvas under a member's name.
+  const words = { run: L("进行中", "Running"), ask: L("待答复", "Waiting"), bad: L("未成功", "Failed"), off: L("已停止", "Stopped"), done: L("已完成", "Done") };
   const toneWord = caption || (linear && rec.lead.hidden) ? words[tone] : "";
   setHidden(rec.tone, !toneWord);
   setText(rec.tone, toneWord || "");
   setAttr(rec.el, "data-tone", tone);
-  deskArt(rec, d, compact);
+  setAttr(rec.el, "data-kind", !rec.lead.hidden ? "lead" : d.bot ? "pro" : !rec.reviewer.hidden ? "review" : null);
+  deskArt(rec, d, compact, worker && !folded && !linear);
   setAttr(rec.el, "data-key", d.key);
   // The backend reports a finished task as idle; a desk that just stopped working cheers briefly.
   const settled = s.mood === "idle" && !s.away && !s.held;
@@ -764,7 +774,7 @@ function updateRoom(rec, r, ctx) {
 const DESK_FRAME = 18; // a desk's side padding and border around its scene
 const DESK_PAD = 16; // the same padding alone, inside the card's border
 const FIG_SHARE = 2 / 3; // a figure's width within its scene, as in chat.css
-const DESK_W = 248; // a full desk's scene on the canvas, whose scale is the camera's
+const DESK_W = 248; // about a full desk's scene on the canvas, whose scale is the camera's
 const DESK_FOOT = 0.708; // where the legs of a desk end in its scene, as a share of its width; the rest under them is empty
 const SEAT_W = 112; // a figure's width at a meeting there
 function deskSceneWidth() {
@@ -778,7 +788,6 @@ function deskSceneWidth() {
 }
 // The boss is always this many desks wide, so boss and staff keep one scale on every floor.
 const BOSS_SCALE = 1.3;
-const BOSS_ORBIT = 1.08; // on the canvas: a lead or direct report stands 93% as tall as the boss
 const ROOM_SEATS = 4; // seats side by side in a meeting on the canvas
 const MEETINGS_MIN = 225; // the meetings panel's narrowest width beside the boss, as in chat.css
 // How wide the boss's scene may grow: its whole row, less the meetings panel when that sits beside
@@ -807,7 +816,7 @@ function layoutRooms() {
     state.deskCap = cap;
     el.desks.style.setProperty("--desk-scene", cap);
   }
-  const bossWidth = deskWidth > 0 ? `${Math.round(deskWidth * (Orbit?.on() ? BOSS_ORBIT : BOSS_SCALE))}px` : "";
+  const bossWidth = deskWidth > 0 && !Orbit?.on() ? `${Math.round(deskWidth * BOSS_SCALE)}px` : ""; // on the canvas the ring sets it
   if (state.bossRec && state.bossRec.scene.style.width !== bossWidth)
     state.bossRec.scene.style.width = bossWidth;
   // Desks scale with the floor, so seats take the size their figures have at the desks.
@@ -1143,48 +1152,64 @@ function ingest(c, ctx, newGroup) {
 }
 
 // ---------------------------------------------------------------- orbit: the floor plan
-// Orbit is an open floor: #office is the stage and #floor the world under its camera. The supervisor stands in
-// the middle; everyone who answers to them stands around like the hours on a clock, the latest at twelve
-// (ChatSwarm.clock and ring). World coordinates start at the top centre of the supervisor.
-const GAP = { blocks: 26, boss: 46, rest: 34 };
+// Orbit is an open floor: #office is the stage and #floor the world under its camera. The supervisor's ring has its
+// middle at 0,0; everyone who answers to them stands around like the hours on a clock, the latest at twelve
+// (ChatSwarm.clock and ring), each in a ring of their own, and a lead's members fan out behind it (ChatSwarm.fan).
+const RING = { boss: 232, halo: 22, lead: 144, face: 78 }; // px in the world: radii, the halo around the supervisor's, a member's face
+const GAP = { blocks: 26, boss: 40, rest: 34 };
 const FIT = 1.35; // the overview never shows the floor larger than this
-const GUTTER = 6 / Math.sqrt(3); // the open line between two cells, 6px, as what it takes off a side
-// The cells at text size u: a lead's or a direct report's holds a figure, its state and three lines of text, a
-// member's a face. All lie flat on one honeycomb, whose cells have sides of `side`. A large one has three of them
-// to a side, so it takes the place of seven cells and a third of each of the six at its points.
-function cellSizes(u) {
-  const high = 8 + DESK_FOOT * DESK_W + 71 * u, R = high / Math.sqrt(3), side = (R + GUTTER) / 3;
-  return { R, high, side, r: side - GUTTER };
+const HAIR = 0.028; // the open strip over a figure in its scene, as a share of the scene's width; horns and sparks reach that high
+// What stands in a ring of radius R at text size u, from the top: the status, the figure at its desk and `lines` of
+// text. The scene is as large as they leave room for, up to `most` of the ring's width.
+function inRing(R, u, lines, most) {
+  // The status is a pill some 64u wide with round ends of 10u: so far down the ring is wide enough for it.
+  const wide = 2 * R, least = Math.max(0.045 * wide, R - 10 * u - Math.sqrt((0.945 * R - 10 * u) ** 2 - (22 * u) ** 2));
+  const room = 0.908 * wide - least - (20 + lines) * u, scene = Math.min(most * wide, room / (DESK_FOOT - HAIR));
+  const say = least + 0.4 * (room - (DESK_FOOT - HAIR) * scene), top = say + 20 * u - HAIR * scene, foot = DESK_FOOT * scene;
+  return { scene, say, top, foot, name: top + foot + 0.012 * wide };
 }
-// A team of n members on the side of the supervisor it stands on: the lead's cell at 0,0 and the members' on its
-// far side. Beside the supervisor they grow around the lead's outer point, the first two flat against the edges
-// that meet there; above and below, around the one that lies flat against the outer edge. Everyone has the same
-// place however many there are, so nobody moves when another joins.
-function comb(n, side, { R, high, side: s, r }) {
-  const across = side === "L" || side === "R", flip = side === "L" || side === "T" ? -1 : 1;
-  const reach = 4 + Math.ceil(Math.sqrt(n)), found = [];
-  for (let q = -reach; q <= reach; q++) for (let p = -2 * reach; p <= 2 * reach; p++) {
-    const x = 1.5 * q, y = Math.sqrt(3) * (p + q / 2), [out, aside] = across ? [x, y] : [y, x];
-    // The lead stands there, or it would be nearer to the supervisor than the lead.
-    if (Math.hypot(x, y) < 3.01 || out < 2 || Math.abs(aside) > 1.05 * out) continue;
-    const cost = (across ? (out - 3) ** 2 + aside ** 2 : 1.4 * (out - 2 * Math.sqrt(3)) ** 2 + 0.5 * aside ** 2) - (Math.abs(aside) < 1e-6 ? 0.5 : 0);
-    found.push({ x, y, out, aside, cost });
-  }
-  found.sort((a, b) => (Math.abs(a.cost - b.cost) > 1e-6 ? a.cost - b.cost : Math.abs(a.out - b.out) > 1e-6 ? a.out - b.out : a.aside - b.aside));
-  const cells = found.slice(0, n).map(({ x, y }) => (across ? [x * flip * s, y * s] : [x * s, y * flip * s]));
-  const boxes = flatBoxes(R, high), h = (r * Math.sqrt(3)) / 2;
-  if (n) boxes.push([Math.min(...cells.map(([x]) => x)) - r, Math.min(...cells.map(([, y]) => y)) - h, Math.max(...cells.map(([x]) => x)) + r, Math.max(...cells.map(([, y]) => y)) + h]);
-  return { cells, boxes };
+
+// ---- springs. What moves on the canvas moves like a weight on a damped spring: the camera, whose whole way is known
+// when it sets off, and the blocks, which push and pull one another and are worked out frame by frame.
+const CAMERA = { pull: 160, drag: 21.7, time: 0.68 };
+const HANG = { pull: 170, drag: 17, push: 85, tie: 20, near: 34 };
+// A spring let go `a` from its rest with speed `v`: where it is after t seconds, and how fast.
+function swing(a, v, t, { pull, drag }) {
+  const z = drag / 2, w = Math.sqrt(pull - z * z), b = (v + z * a) / w, e = Math.exp(-z * t), c = Math.cos(w * t), s = Math.sin(w * t);
+  return [e * (a * c + b * s), e * ((b * w - z * a) * c - (a * w + z * b) * s)];
 }
-// A flat hexagon as two boxes, which its neighbours keep clear of: its wide middle, and its full height.
-const flatBoxes = (R, high) => [[-R, -high / 4, R, high / 4], [-0.75 * R, -high / 2, 0.75 * R, high / 2]];
-const outline = (boxes) => [Math.min(...boxes.map((b) => b[0])), Math.min(...boxes.map((b) => b[1])), Math.max(...boxes.map((b) => b[2])), Math.max(...boxes.map((b) => b[3]))];
+// One step of dt seconds for blocks hanging side by side at their places { x, y, reach }, each off by { dx, dy } with a
+// speed { vx, vy }. Neighbours draw each other along a little; two that come too near push each other away. One that
+// is `held` goes where the hand puts it. At their places nothing pulls, so there they rest. Says whether any still moves.
+function sway(bodies, dt) {
+  const n = bodies.length;
+  let busy = false;
+  const force = bodies.map((a, i) => {
+    let fx = -HANG.pull * a.dx - HANG.drag * a.vx, fy = -HANG.pull * a.dy - HANG.drag * a.vy;
+    if (n > 1) for (const b of new Set([bodies[(i + 1) % n], bodies[(i + n - 1) % n]])) { fx += HANG.tie * (b.dx - a.dx); fy += HANG.tie * (b.dy - a.dy); }
+    for (const b of bodies) {
+      if (b === a) continue;
+      const x = a.x - b.x, y = a.y - b.y, X = x + a.dx - b.dx, Y = y + a.dy - b.dy, now = Math.hypot(X, Y) || 1;
+      const short = Math.min(Math.hypot(x, y), a.reach + b.reach + HANG.near) - now;
+      if (short > 0) { fx += (HANG.push * short * X) / now; fy += (HANG.push * short * Y) / now; }
+    }
+    return [fx, fy];
+  });
+  bodies.forEach((a, i) => {
+    if (a.held) return;
+    const [fx, fy] = force[i];
+    a.vx += fx * dt; a.vy += fy * dt;
+    a.dx += a.vx * dt; a.dy += a.vy * dt;
+    if (Math.hypot(a.vx, a.vy) > 2 || Math.hypot(fx, fy) > 20) busy = true;
+  });
+  return busy;
+}
 
 // ---------------------------------------------------------------- orbit: the camera
 const Orbit = (() => {
   const stage = el.office, world = el.floor;
   if (!el.wires || !stage?.addEventListener) return null;
-  const ZOOM = { min: 0.45, max: 2.4, focus: 1.45 };
+  const ZOOM = { min: 0.45, max: 2.4, focus: 1.6 };
   const PAD = { x: 22, top: 12, bottom: 54 }; // the overview leaves the camera buttons' strip free
   const FOCUS_PAD = 36;
   const EDGE = 120; // this much of the floor always stays in view
@@ -1200,19 +1225,16 @@ const Orbit = (() => {
   let detail = null; // the scope whose block shows its members by name; everywhere else they are faces only
   let text = 0; // --u: the text's size in the world
   let solved = {}; // the last arrangement worked out, and what for
-  let gliding = 0, owed = false; // the timer of a camera move under way, and whether a layout waits for its end
+  let flight = null; // the camera's move under way: { run, from, speed, to }
+  let gliding = 0, owed = false; // the timer of that move, and whether a layout waits for its end
   let oval = null; // the shape of the ring the blocks stand on, kept unless another shows them a good deal larger
   let bounds = null;
   let drawn = false;
-  const placed = new Map(); // node -> its place, to glide from
+  const placed = new Map(); // node -> its place
   const on = () => world.dataset.layout === "orbit";
   const visible = () => on() && stage.clientWidth > 0 && stage.clientHeight > 0;
-  const motion = () => {
-    const css = getComputedStyle(world);
-    return { duration: parseFloat(css.getPropertyValue("--dur-camera")) || 0, easing: css.getPropertyValue("--ease-camera").trim() || "ease" };
-  };
 
-  // A place in the world, from the layout alone: what the camera does never shows in it.
+  // A place in the world, from the layout alone: what the camera or a spring does never shows in it.
   const box = (node) => {
     const r = { x: 0, y: 0, w: node.offsetWidth, h: node.offsetHeight };
     for (let n = node; n && n !== world; n = n.offsetParent) {
@@ -1235,7 +1257,7 @@ const Orbit = (() => {
   }
   function aim(r) {
     const w = stage.clientWidth - covered(), h = stage.clientHeight;
-    const most = clamp(2.2 / text, 1.2, ZOOM.focus); // text set large needs less of it
+    const most = clamp(2.5 / text, 1.3, ZOOM.focus); // text set large needs less of it
     const k = clamp(Math.min((w - 2 * FOCUS_PAD) / r.w, (h - 2 * FOCUS_PAD) / r.h), ZOOM.min, most);
     return { k, x: w / 2 - (r.x + r.w / 2) * k, y: h / 2 - (r.y + r.h / 2) * k };
   }
@@ -1253,18 +1275,41 @@ const Orbit = (() => {
     const node = state.deskRecs.get(key)?.el || state.deskRecs.get(scope.lead)?.el;
     return node?.closest(".pod") || node || null;
   }
+  const written = ({ x, y, k }) => `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${k.toFixed(4)})`;
+  // Where the camera is this very moment, and how fast. Its way is known, so nothing is read back from the page.
+  function pose(t = Math.min((flight?.run.currentTime ?? 0) / 1000, CAMERA.time)) {
+    if (!flight) return { at: cam, speed: { x: 0, y: 0, k: 0 } };
+    const at = {}, speed = {}, left = 1 - (t / CAMERA.time) ** 8; // the last hair's breadth is gone by the end
+    for (const key of ["x", "y", "k"]) {
+      const [off, by] = swing(flight.from[key] - flight.to[key], flight.speed[key], t, CAMERA);
+      at[key] = flight.to[key] + off * left;
+      speed[key] = by * left;
+    }
+    return { at, speed };
+  }
+  function land() {
+    clearTimeout(gliding);
+    gliding = 0;
+    flight?.run.cancel();
+    flight = null;
+  }
+  // The compositor plays the whole move by itself, however busy the page is meanwhile.
   function apply(next, raw = false) {
-    cam = next;
-    world.classList.toggle("raw", raw);
-    const transform = `translate3d(${cam.x.toFixed(2)}px, ${cam.y.toFixed(2)}px, 0) scale(${cam.k.toFixed(4)})`;
+    const transform = written(next);
     if (shown === transform) return;
+    const { at: from, speed } = pose();
+    land();
+    cam = next;
     world.style.transform = shown = transform;
     hidePeek();
-    clearTimeout(gliding);
-    gliding = raw || !drawn || !canAnimate() ? 0 : setTimeout(() => {
-      gliding = 0;
+    if (raw || !drawn || !canAnimate()) return;
+    flight = { from, speed, to: next, run: { currentTime: 0 } };
+    const count = Math.round(CAMERA.time * 60), frames = Array.from({ length: count + 1 }, (_, i) => ({ transform: written(pose((i / count) * CAMERA.time).at) }));
+    flight.run = world.animate(frames, { duration: CAMERA.time * 1000, easing: "linear" });
+    gliding = setTimeout(() => {
+      land();
       if (owed) place();
-    }, motion().duration + 40);
+    }, CAMERA.time * 1000 + 40);
   }
   // A poll only re-aims: at the whole floor, at the same target, or exactly where the reader left the camera.
   function settle(raw) {
@@ -1297,10 +1342,10 @@ const Orbit = (() => {
   }
   // A gesture takes over from wherever a running move has got to.
   function grab() {
-    const now = getComputedStyle(world).transform;
-    if (!now || now === "none") return;
-    const m = new DOMMatrixReadOnly(now);
-    cam = { x: m.e, y: m.f, k: m.a };
+    if (!flight) return;
+    cam = pose().at;
+    land();
+    world.style.transform = shown = written(cam);
   }
   function moveTo(next, raw) {
     view = { free: hold(next) };
@@ -1313,58 +1358,42 @@ const Orbit = (() => {
   }
 
   // ---- placing the blocks
-  // The middle of the figure in a block, which a line to it meets and which stays put when the block changes.
-  const figureOf = (node) => {
-    const scene = node.querySelector(".scene");
-    if (!scene?.offsetWidth) return { x: node.offsetWidth / 2, y: node.offsetHeight / 2 };
-    const r = box(scene), b = box(node);
-    return { x: r.x - b.x + r.w / 2, y: r.y - b.y + r.h * 0.42 };
-  };
   const sizes = new ResizeObserver(() => requestAnimationFrame(() => place()));
-  const boxOf = (node) => { const w = node.offsetWidth / 2, h = node.offsetHeight / 2; return [-w, -h, w, h]; };
   const crowd = (node) => [...node.querySelectorAll(".worker")];
+  const isRoom = (node) => node.classList.contains("room");
   // Everyone's place at the present size of the text. Nothing moves yet.
   function survey({ blocks, rest }) {
-    const size = cellSizes(text);
-    // A team has a shape for each side of the supervisor.
-    const forms = blocks.map((node) => {
-      if (!node.classList.contains("pod")) { const boxes = node.classList.contains("room") ? [boxOf(node)] : flatBoxes(size.R, size.high); return () => ({ boxes }); }
-      const n = crowd(node).length, made = {};
-      return (side) => (made[side] ||= comb(n, side, size));
-    });
-    // The supervisor in three parts: the figure with its state above it, the name under it, the buttons.
-    const w = el.boss.offsetWidth, h = el.boss.offsetHeight, scene = box(state.bossRec.scene), actions = el.boss.querySelector(".boss-actions");
-    const eye = figureOf(el.boss).y, foot = scene.y - box(el.boss).y + scene.h, waist = actions ? box(actions).y - box(el.boss).y : foot;
-    const core = [[-scene.w / 2, 0, scene.w / 2, foot], [-160, foot, 160, waist], [-w / 2, waist, w / 2, h]].map(([l, t, r, b]) => [l, t - eye, r, b - eye]);
+    const fans = blocks.map((node) => (isRoom(node) ? null : ChatSwarm.fan(crowd(node).length, RING.lead)));
+    const units = blocks.map((node, i) => fans[i] || { parts: [[0, 0, node.offsetWidth / 2, node.offsetHeight / 2, 0]], still: true });
+    // The supervisor: the ring with its halo, and what lies under it, the buttons and the meetings.
+    const w = el.boss.offsetWidth, h = el.boss.offsetHeight, under = Math.max(0, h - 2 * RING.boss), out = RING.boss + RING.halo;
+    const core = [[0, 0, 0, 0, out], ...(under ? [[0, RING.boss + under / 2, w / 2, under / 2, 0]] : [])];
     const room = { w: stage.clientWidth - 2 * PAD.x, h: stage.clientHeight - PAD.top - PAD.bottom };
     // Polls ask again and again; only another question is worth solving.
-    const key = JSON.stringify([text, blocks.map((node, i) => (node.classList.contains("pod") ? crowd(node).length : forms[i]("T").boxes)), core, room, oval, Boolean(view)]);
-    if (solved.key !== key) solved = { key, plan: ChatSwarm.ring(forms.map((form) => (side) => form(side).boxes), core, room, { gap: GAP.blocks, clear: GAP.boss, oval, loyal: view ? Infinity : 1.08 }) };
+    const key = JSON.stringify([units.map(({ parts, cells }) => cells?.length ?? parts), core, room, oval, Boolean(view)]);
+    if (solved.key !== key) solved = { key, plan: ChatSwarm.ring(units, core, room, { gap: GAP.blocks, clear: GAP.boss, oval, loyal: view ? Infinity : 1.08 }) };
     const { plan } = solved;
-    const shapes = forms.map((form, i) => form(plan.sides[i]));
-    const spots = new Map([[el.boss, { x: Math.round(-w / 2), y: 0, w, h, fx: 0, fy: eye }]]);
+    const spots = new Map([[el.boss, { x: Math.round(-w / 2), y: -RING.boss, w, h, fx: 0, fy: 0 }]]);
     blocks.forEach((node, i) => {
-      const [l, t, r, b] = outline(shapes[i].boxes), fx = Math.round(plan.spots[i][0]), fy = Math.round(plan.spots[i][1] + eye);
-      spots.set(node, { x: Math.round(fx + l), y: Math.round(fy + t), w: Math.round(r - l), h: Math.round(b - t), fx, fy, ...shapes[i] });
+      const [fx, fy] = plan.spots[i].map(Math.round), side = (at, pick, sign) => pick(...plan.parts[i].map((p) => p[at] + sign * (p[at + 2] + p[4])));
+      const l = Math.floor(side(0, Math.min, -1)), t = Math.floor(side(1, Math.min, -1)), r = Math.ceil(side(0, Math.max, 1)), b = Math.ceil(side(1, Math.max, 1));
+      spots.set(node, { x: fx + l, y: fy + t, w: r - l, h: b - t, fx, fy, turn: Math.atan2(plan.spots[i][1], plan.spots[i][0]), cells: fans[i]?.cells, reach: isRoom(node) ? Math.hypot(r, b) : RING.lead });
     });
-    let { x, y, w: wide, h: high } = plan.bounds;
-    y += eye;
+    let { x, y, w: across, h: high } = plan.bounds;
     if (rest) {
       const half = rest.offsetWidth / 2, tall = rest.offsetHeight, top = Math.round(y + high + GAP.rest);
       spots.set(rest, { x: Math.round(-half), y: top, w: 2 * half, h: tall, fx: 0, fy: top });
-      wide = Math.max(x + wide, half) - Math.min(x, -half);
+      across = Math.max(x + across, half) - Math.min(x, -half);
       x = Math.min(x, -half);
       high = top + tall - y;
     }
-    const bounds = { x, y, w: wide, h: high };
-    // One straight line to each, from the supervisor's edge to the near edge of the lead, the desk or the meeting.
+    const bounds = { x, y, w: across, h: high };
+    // One straight line to each, from the edge of the supervisor's part to the middle of the lead, the desk or the meeting.
     const lines = blocks.map((node) => {
-      const spot = spots.get(node), dx = spot.fx, dy = spot.fy - eye, far = Math.hypot(dx, dy) || 1, d = [dx / far, dy / far];
-      const from = Math.max(...core.map((part) => leaves(d, part))) + 8;
-      const [r, b] = [spot.w / 2, spot.h / 2];
-      const near = node.classList.contains("room") ? Math.min(r / Math.abs(d[0] || 1e-9), b / Math.abs(d[1] || 1e-9))
-        : size.high / 2 / Math.max(...[0, 1, 2].map((i) => Math.abs(d[0] * Math.cos(((2 * i + 1) * Math.PI) / 6) + d[1] * Math.sin(((2 * i + 1) * Math.PI) / 6))));
-      return { to: node, pts: [from, far - near].map((at) => [d[0] * at, d[1] * at + eye].map((v) => Math.round(v * 10) / 10)) };
+      const spot = spots.get(node), far = Math.hypot(spot.fx, spot.fy) || 1, d = [spot.fx / far, spot.fy / far];
+      const from = Math.max(out, ...core.slice(1).map(([X, Y, W, H]) => leaves(d, [X - W, Y - H, X + W, Y + H]))) + 8;
+      const edge = isRoom(node) ? Math.min(spot.w / 2 / Math.abs(d[0] || 1e-9), spot.h / 2 / Math.abs(d[1] || 1e-9)) : RING.lead;
+      return { to: node, from: [d[0] * from, d[1] * from], edge: [d[0] * (far - edge), d[1] * (far - edge)], slack: (isRoom(node) ? Math.min(spot.w, spot.h) / 2 : RING.lead) - 10 };
     });
     return { spots, lines, bounds, oval: plan.oval, reads: fit(bounds).k * text };
   }
@@ -1378,24 +1407,33 @@ const Orbit = (() => {
     }
     return from < to ? to : 0;
   }
-  // Puts a team's cells on its lattice, once for each shape it takes.
+  // Draws a team's fan, once for each shape it takes: every member's piece of a band, the line of their state along its
+  // outer edge, and their face in its middle. They read from left to right, or from the top down.
   const dressed = new WeakMap();
   function dress(node, spot) {
-    const size = cellSizes(text), people = crowd(node), lead = [spot.fx - spot.x, spot.fy - spot.y];
-    const key = JSON.stringify([text, spot.w, spot.h, lead, spot.cells, people.map((desk) => desk.dataset.key)]);
+    const people = crowd(node), key = JSON.stringify([spot.w, spot.h, spot.fx - spot.x, spot.fy - spot.y, spot.turn, people.map((desk) => desk.dataset.key)]);
     if (dressed.get(node) === key) return;
     dressed.set(node, key);
+    const lead = [spot.fx - spot.x, spot.fy - spot.y], flip = (Math.abs(Math.cos(spot.turn)) > Math.SQRT1_2 ? Math.cos(spot.turn) < 0 : Math.sin(spot.turn) > 0) ? -1 : 1;
     Object.assign(node.style, { width: `${spot.w}px`, height: `${spot.h}px` });
     node.style.setProperty("--lx", `${lead[0]}px`);
     node.style.setProperty("--ly", `${lead[1]}px`);
-    const at = spot.cells.map(([x, y]) => [lead[0] + x, lead[1] + y]);
-    people.forEach((desk, i) => Object.assign(desk.style, { left: `${(at[i][0] - size.r).toFixed(2)}px`, top: `${(at[i][1] - 0.866 * size.r).toFixed(2)}px` }));
+    people.forEach((desk, i) => {
+      const [middle, half, near, far] = spot.cells[i], turn = spot.turn + flip * middle, mid = (near + far) / 2, x = mid * Math.cos(turn), y = mid * Math.sin(turn);
+      const at = (r, a) => `${(r * Math.cos(turn + a) - x).toFixed(1)} ${(r * Math.sin(turn + a) - y).toFixed(1)}`;
+      const n = half - 4.5 / near, f = half - 4.5 / far, e = half - 9 / far; // the slit is as wide outside as inside; 3px of the edge are the outline's
+      Object.assign(desk.style, { left: `${(lead[0] + x - RING.face / 2).toFixed(1)}px`, top: `${(lead[1] + y - RING.face / 2).toFixed(1)}px` });
+      setAttr(desk.querySelector(".slice .line"), "d", `M${at(near + 3, -n)}A${near + 3} ${near + 3} 0 0 1 ${at(near + 3, n)}L${at(far - 3, f)}A${far - 3} ${far - 3} 0 0 0 ${at(far - 3, -f)}Z`);
+      setAttr(desk.querySelector(".slice .lit"), "d", `M${at(far - 2.5, -e)}A${far - 2.5} ${far - 2.5} 0 0 1 ${at(far - 2.5, e)}`);
+    });
   }
+  const write = (node, vars) => { for (const [name, value] of Object.entries(vars)) node.style.setProperty(`--${name}`, `${Number(value.toFixed(2))}px`); };
   function arrange(blocks) {
     const at = (size) => {
       if (size !== text) {
-        const { R, r } = cellSizes((text = size));
-        for (const [name, value] of Object.entries({ "--u": size, "--R": R, "--r": r, "--scene": DESK_W, "--foot": DESK_FOOT * DESK_W })) world.style.setProperty(name, `${Number(value.toFixed(2))}px`);
+        text = size;
+        write(world, { u: size, R: RING.lead, face: RING.face, ...inRing(RING.lead, size, 35, 0.86) });
+        write(el.boss, { R: RING.boss, ...inRing(RING.boss, size, 43, 0.84) });
       }
       return survey(blocks);
     };
@@ -1423,87 +1461,120 @@ const Orbit = (() => {
       if (was.fx !== now.fx || was.fy !== now.fy) view = { free: { k, x: x + (was.fx - now.fx) * k, y: y + (was.fy - now.fy) * k } };
     }
     ({ bounds, oval } = found);
-    let moved = false;
+    const before = new Map(bodies), lively = drawn && canAnimate();
+    bodies.clear();
     for (const [node, spot] of spots) {
       if (spot.cells) dress(node, spot);
       const was = placed.get(node);
       if (!was) sizes.observe(node);
-      if (was?.x === spot.x && was.y === spot.y && was.fx === spot.fx && was.fy === spot.fy && node.style.left) continue;
-      node.style.left = `${spot.x}px`;
-      node.style.top = `${spot.y}px`;
-      if (!was || !drawn || !canAnimate()) continue;
-      moved = true;
-      node.animate([{ translate: `${was.fx - spot.fx}px ${was.fy - spot.fy}px` }, { translate: "0px 0px" }], motion());
+      if (was?.x !== spot.x || was.y !== spot.y || !node.style.left) Object.assign(node.style, { left: `${spot.x}px`, top: `${spot.y}px` });
+      if (node === el.boss || node === rest) continue;
+      // Whoever gets another place starts from the old one; a newcomer comes out from behind the supervisor.
+      const body = before.get(node) || { dx: 0, dy: 0, vx: 0, vy: 0 }, [mx, my] = was ? [was.fx - spot.fx, was.fy - spot.fy] : [-0.45 * spot.fx, -0.45 * spot.fy];
+      if (lively) { body.dx += mx; body.dy += my; }
+      if (lively && was && pull?.node === node) { pull.dx += mx; pull.dy += my; }
+      bodies.set(node, Object.assign(body, { node, x: spot.fx, y: spot.fy, reach: spot.reach }));
     }
     for (const node of placed.keys()) if (!spots.has(node)) sizes.unobserve(node);
     placed.clear();
     for (const entry of spots) placed.set(...entry);
-    wire(lines, moved);
+    wire(lines);
+    for (const body of bodies.values()) hang(body);
+    if ([...bodies.values()].some((body) => body.dx || body.dy || body.vx || body.vy)) wake();
     settle(!drawn);
     drawn = true;
   }
   const toneOf = (node) => {
-    if (node.classList.contains("room")) return "run";
+    if (isRoom(node)) return "run";
     const tones = (node.classList.contains("pod") ? [...node.querySelectorAll(".desk")] : [node]).map((desk) => desk.dataset.tone);
     return tones.includes("ask") ? "ask" : tones.includes("run") ? "run" : "rest";
   };
-  // The line to each block and the dot it ends in are made once and patched after that.
+  // The line to each block, made once and patched after that. It runs on under the block to its middle, so it still
+  // reaches the block's edge when the block is drawn aside: a line only ever turns, and stretches when that is not enough.
   const strands = new Map();
-  function wire(lines, moved) {
+  function wire(lines) {
     routes.clear();
     const ends = new Set(lines.map(({ to }) => to));
-    for (const [to, nodes] of strands) if (!ends.has(to)) { for (const node of nodes) node.remove(); strands.delete(to); }
-    for (const { to, pts } of lines) {
-      const color = to.style.getPropertyValue("--team") || (to.classList.contains("room") ? "var(--show)" : "var(--office-wire)");
-      const d = `M${pts[0].join(" ")} L${pts[1].join(" ")}`;
-      routes.set(to, { from: el.boss, d, color });
+    for (const [to, { node }] of strands) if (!ends.has(to)) { node.remove(); strands.delete(to); }
+    for (const { to, from, edge, slack } of lines) {
+      const color = to.style.getPropertyValue("--team") || (isRoom(to) ? "var(--show)" : "var(--office-wire)"), at = (p) => p.map((v) => Math.round(v * 10) / 10).join(" ");
+      routes.set(to, { from: el.boss, d: `M${at(from)} L${at(edge)}`, color });
       if (to.classList.contains("pod")) {
-        const middle = (node) => { const r = box(node), f = figureOf(node); return `${r.x + f.x} ${r.y + f.y}`; };
+        const middle = (node) => { const r = box(node); return `${r.x + r.w / 2} ${r.y + r.h / 2}`; };
         const lead = to.querySelector(".desk:not(.worker)");
         for (const desk of crowd(to)) routes.set(desk, { from: lead, d: `M${middle(lead)} L${middle(desk)}`, color });
       }
       if (!strands.has(to)) {
-        strands.set(to, [svg("path", {}), svg("circle", { r: 4.5 })]);
-        el.wires.append(...strands.get(to));
+        strands.set(to, { node: h("i.strand") });
+        el.wires.append(strands.get(to).node);
       }
-      const [line, dot] = strands.get(to), [cx, cy] = pts[1];
-      for (const node of [line, dot]) {
-        setAttr(node, "class", toneOf(to));
-        if (node.style.getPropertyValue("--wire") !== color) node.style.setProperty("--wire", color);
-      }
-      setAttr(line, "d", d);
-      setAttr(dot, "cx", String(cx));
-      setAttr(dot, "cy", String(cy));
+      const strand = Object.assign(strands.get(to), { from, slack }), { fx, fy } = placed.get(to), long = Math.round(Math.hypot(fx - from[0], fy - from[1]));
+      setClass(strand.node, `strand ${toneOf(to)}`);
+      if (strand.long !== long) strand.node.style.width = `${(strand.long = long)}px`;
     }
-    if (moved) el.wires.animate([{ opacity: 0 }, { opacity: 0, offset: 0.6 }, { opacity: 1 }], { duration: motion().duration });
+  }
+
+  // ---- the blocks hang at their places on springs. A block is off its place by a transform of its own and nothing
+  // else, so no frame lays anything out or paints anything.
+  const bodies = new Map(); // node -> its place, how far off it and how fast, in the clock's order
+  let pull = null; // the block in the reader's hand: { node, dx, dy, x, y }, where it was taken and the way of the hand
+  let beat = 0, last = 0;
+  const move = (node, transform) => { if (node.style.transform !== transform) node.style.transform = transform; };
+  function hang({ node, x, y, dx, dy }) {
+    move(node, `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0px)`);
+    const strand = strands.get(node);
+    if (!strand) return;
+    const { from: [sx, sy], long, slack } = strand, X = x + dx - sx, Y = y + dy - sy, far = Math.hypot(X, Y);
+    move(strand.node, `translate3d(${sx.toFixed(2)}px, ${sy.toFixed(2)}px, 0px) rotate(${Math.atan2(Y, X).toFixed(4)}rad) scaleX(${(clamp(long, far - slack, far + slack) / long).toFixed(4)})`);
+  }
+  const wake = () => { beat ||= requestAnimationFrame(tick); };
+  function tick(time) {
+    const all = [...bodies.values()], dt = last ? clamp((time - last) / 1000, 0.001, 0.05) : 1 / 60, held = pull && bodies.get(pull.node), free = canAnimate();
+    beat = 0;
+    let busy = false, moving = false;
+    if (held) {
+      // The hand leads the block freely at first, then against more and more of a pull.
+      const x = pull.dx + pull.x, y = pull.dy + pull.y, far = Math.hypot(x, y), by = far > 90 ? (90 + 150 * (1 - Math.exp((90 - far) / 150))) / far : 1;
+      [held.vx, held.vy] = [(x * by - held.dx) / dt, (y * by - held.dy) / dt].map((v) => clamp(v, -1600, 1600));
+      Object.assign(held, { held: true, dx: x * by, dy: y * by });
+    }
+    if (held && Math.hypot(held.vx, held.vy) > 2) moving = true; // once more, so a hand that stops lets go at no speed
+    if (free) for (let i = 0, steps = Math.ceil(dt * 240); i < steps; i++) busy = sway(all, dt / steps);
+    if (!busy) for (const body of all) if (!body.held && (!free || !held)) Object.assign(body, { dx: 0, dy: 0, vx: 0, vy: 0 });
+    for (const body of all) hang(body);
+    last = busy || moving ? time : 0; // at rest nothing asks for another frame
+    if (last) wake();
   }
   // Another workspace, or linear, which lays the same nodes out as a page: nothing of the canvas may stay on them.
   function reset() {
+    land();
+    if (beat) cancelAnimationFrame(beat);
+    beat = last = 0;
+    pull?.node.classList.remove("held");
+    pull = null;
     for (const node of placed.keys()) {
       sizes.unobserve(node);
       if (node.classList.contains("pod")) {
         dressed.delete(node);
         for (const desk of node.querySelectorAll(".desk")) desk.style.left = desk.style.top = "";
       }
-      for (const name of ["left", "top", "width", "height"]) node.style[name] = "";
+      for (const name of ["left", "top", "width", "height", "transform"]) node.style[name] = "";
     }
     placed.clear();
+    bodies.clear();
     strands.clear();
     el.wires.replaceChildren();
     world.style.transform = shown = "";
-    world.classList.remove("raw");
     hidePeek();
     for (const node of world.querySelectorAll("[data-detail]")) setAttr(node, "data-detail", null);
-    for (const name of ["--u", "--R", "--r", "--scene", "--foot"]) world.style.setProperty(name, "");
-    clearTimeout(gliding);
+    for (const node of [world, el.boss]) for (const name of ["u", "R", "face", ...Object.keys(inRing(1, 1, 1, 1))]) node.style.setProperty(`--${name}`, "");
     oval = bounds = view = detail = null;
-    text = gliding = 0;
+    text = 0;
     owed = drawn = false;
   }
 
-  // ---- the hand
-  let pan = null, swallow = false, rawTimer = 0;
-  const still = () => { clearTimeout(rawTimer); rawTimer = setTimeout(() => { if (!pan?.moved) world.classList.remove("raw"); }, 120); };
+  // ---- the hand. On a block it draws that block out of its place; anywhere else it moves the whole floor.
+  let pan = null, swallow = false;
   const scrolls = (target) => {
     const list = target.closest?.(".side-sec");
     return list && list.scrollHeight > list.clientHeight;
@@ -1511,7 +1582,8 @@ const Orbit = (() => {
   stage.addEventListener("pointerdown", (e) => {
     swallow = false;
     if (!visible() || !bounds || e.button || e.target.closest(".cam, .corner")) return;
-    pan = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+    const node = e.target.closest(".pod, .room") || e.target.closest(".desk");
+    pan = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, node: bodies.has(node) ? node : null };
   });
   window.addEventListener("pointermove", (e) => {
     if (!pan || e.pointerId !== pan.id) return;
@@ -1520,20 +1592,30 @@ const Orbit = (() => {
       if (Math.hypot(dx, dy) <= DRAG) return;
       grab();
       Object.assign(pan, { moved: true, from: cam });
+      const body = bodies.get(pan.node);
+      if (body) { pull = { node: pan.node, dx: body.dx, dy: body.dy, x: 0, y: 0 }; pan.node.classList.add("held"); }
+      hidePeek();
       stage.classList.add("panning");
       // Keeps the drag going over the conversation's frames and outside the window.
       stage.setPointerCapture?.(pan.id);
     }
-    moveTo({ k: pan.from.k, x: pan.from.x + dx, y: pan.from.y + dy }, true);
+    if (!pull) return moveTo({ k: pan.from.k, x: pan.from.x + dx, y: pan.from.y + dy }, true);
+    Object.assign(pull, { x: dx / cam.k, y: dy / cam.k });
+    wake();
   });
   const drop = (e) => {
     if (!pan || e.pointerId !== pan.id) return;
     swallow = pan.moved;
+    if (pull) {
+      const body = bodies.get(pull.node);
+      if (body) body.held = false;
+      pull.node.classList.remove("held");
+      pull = null;
+      wake();
+    }
     pan = null;
     stage.classList.remove("panning");
-    if (!swallow) return;
-    world.classList.remove("raw");
-    setTimeout(() => { swallow = false; }, 80); // no click follows a drag that ended elsewhere
+    if (swallow) setTimeout(() => { swallow = false; }, 80); // no click follows a drag that ended elsewhere
   };
   window.addEventListener("pointerup", drop);
   window.addEventListener("pointercancel", drop);
@@ -1549,11 +1631,10 @@ const Orbit = (() => {
     const pinch = e.ctrlKey || e.metaKey;
     if (!pinch && scrolls(e.target)) return;
     e.preventDefault();
-    if (!world.classList.contains("raw")) grab();
+    grab();
     const r = stage.getBoundingClientRect(), unit = e.deltaMode === 1 ? 16 : 1;
     if (pinch) zoom(Math.exp(-clamp(e.deltaY * unit, -60, 60) * 0.01), e.clientX - r.left, e.clientY - r.top, true);
     else moveTo({ k: cam.k, x: cam.x - e.deltaX * unit, y: cam.y - e.deltaY * unit }, true);
-    still();
   }, { passive: false });
   // WebKit reports a trackpad pinch as gesture events instead of a wheel with Ctrl held.
   let pinched = 1;
@@ -1564,7 +1645,6 @@ const Orbit = (() => {
     const r = stage.getBoundingClientRect();
     zoom(e.scale / pinched, e.clientX - r.left, e.clientY - r.top, true);
     pinched = e.scale;
-    still();
   });
   stage.addEventListener("click", (e) => {
     if (view && on() && !e.target.closest(".desk, .pod, .zone, button, a, .cam, .corner")) wide();
@@ -1597,6 +1677,7 @@ const Orbit = (() => {
   // ---- a look without opening: rest the pointer on someone
   const peek = $("peek");
   let peekTimer = 0, peekKey = null;
+  const KIND = { lead: () => L("组长", "Lead"), pro: () => L("专业员工", "Specialist"), review: () => L("评审", "Review") }; // what the form of a ring means
   function hidePeek() {
     clearTimeout(peekTimer);
     peekKey = null;
@@ -1608,7 +1689,7 @@ const Orbit = (() => {
     const last = state.ctx.c.messages.findLast((m) => m.desk === d.key && m.kind !== "typing" && m.text);
     peek.replaceChildren(...[
       h("b", {}, d.role || deskName(d)),
-      h("small", {}, [d.role && deskName(d), cliOf(d), state.deskRecs.get(d.key)?.mood?.word].filter(Boolean).join(" · ")),
+      h("small", {}, [d.role && deskName(d), cliOf(d), KIND[node.dataset.kind]?.(), state.deskRecs.get(d.key)?.mood?.word].filter(Boolean).join(" · ")),
       last && h("p", {}, plain(last.text).slice(0, 160)),
     ].filter(Boolean));
     peek.hidden = false;

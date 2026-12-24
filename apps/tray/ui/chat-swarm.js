@@ -38,77 +38,71 @@ const ChatSwarm = (() => {
   }
   // The hours of a clock with n of them, as ways from its middle.
   const hours = (n) => Array.from({ length: n }, (_, i) => { const turn = (i / n) * 2 * Math.PI; return { x: Math.sin(turn), y: -Math.cos(turn) }; });
-  // The side of the middle something lies on, by its main axis. On a diagonal it stays on the side it `was`.
-  const sideOf = ([x, y], was) => (Math.abs(x) * (!was ? 1 : "LR".includes(was) ? 1.1 : 0.9) >= Math.abs(y) - 1e-9 ? (x < 0 ? "L" : "R") : y < 0 ? "T" : "D");
-  // Stands blocks on those hours, as close to the middle as they fit, on the oval that shows them largest in
-  // `room`, with the lines from the middle to each block's point clear. A block and the middle are boxes
-  // [left, top, right, bottom] around their own point; a block may be a function that gives them for a side.
+
+  // ---- rings. Whoever answers to the supervisor sits in a disc of radius `R`; a lead's members fan out behind it
+  // in bands around the same middle. A fan is worked out pointing along +x, away from the supervisor.
+  const BAND = { open: 6, thick: 92, slit: 3, face: 78, arc: 100, least: 84, half: 1.36 }; // px; `half`: a fan's widest half angle
+  // For n members: each one's piece of a band [middle angle, half its angle, inner radius, outer radius], from one
+  // end of the fan to the other, the near band first; and the round parts neighbours keep clear of.
+  function fan(n, R) {
+    const mid = (b) => R + BAND.open + BAND.thick / 2 + b * (BAND.thick + BAND.slit), most = (b) => Math.floor((2 * BAND.half * mid(b)) / BAND.least);
+    let bands = n ? 1 : 0;
+    for (let room = most(0); room < n; room += most(bands++));
+    // Every band gets its share by length, so all pieces are about as wide.
+    const total = Array.from({ length: bands }, (_, b) => mid(b)).reduce((a, b) => a + b, 0), counts = [];
+    for (let b = 0, left = n; b < bands; b++) counts.push((left -= counts[b - 1] || 0) && (b === bands - 1 ? left : Math.min(most(b), Math.round((n * mid(b)) / total))));
+    const half = Math.min(BAND.half, Math.max(0, ...counts.map((k, b) => (k * BAND.arc) / mid(b) / 2)));
+    const cells = [], parts = [[0, 0, 0, 0, R]];
+    counts.forEach((k, b) => {
+      const r = mid(b), step = (2 * half) / k;
+      for (let i = 0; i < k; i++) cells.push([-half + step * (i + 0.5), step / 2, r - BAND.thick / 2, r + BAND.thick / 2]);
+      const beads = Math.ceil((2 * half * r) / (0.5 * BAND.thick)), inset = BAND.thick / 2 / r; // round parts along the band
+      for (let i = 0; i <= beads; i++) { const a = (half - inset) * ((2 * i) / beads - 1); parts.push([r * Math.cos(a), r * Math.sin(a), 0, 0, BAND.thick / 2 + 5]); }
+      for (const side of [-1, 1]) for (const by of [-1, 1]) { const R = r + by * (BAND.thick / 2 - 14), a = side * (half - 14 / R); parts.push([R * Math.cos(a), R * Math.sin(a), 0, 0, 18]); } // its corners
+    });
+    return { cells, parts, half, reach: bands ? mid(bands - 1) + BAND.thick / 2 : R };
+  }
+  // A part is a box with round corners [x, y, half its width, half its height, corner]: a disc has no box, a box no
+  // corner. How far part b, moved by (x, y), is from part a.
+  const between = (a, b, x, y) => Math.hypot(Math.max(0, Math.abs(x + b[0] - a[0]) - a[2] - b[2]), Math.max(0, Math.abs(y + b[1] - a[1]) - a[3] - b[3])) - a[4] - b[4];
+  const turned = (parts, x, y) => { const far = Math.hypot(x, y) || 1, c = x / far, s = y / far; return parts.map(([px, py, w, h, r]) => [px * c - py * s, px * s + py * c, w, h, r]); };
+  // Stands units on those hours around the middle at 0,0, on the smallest orbit that keeps them all apart and every
+  // line to the middle clear; of the ovals tried it is the one that shows everything largest in `room`. A unit is
+  // { parts, still }: its parts turn with the way it stands, unless it is `still`. `core`: the middle's own parts.
   // An `oval` once chosen stays unless another shows them `loyal` times as large.
-  function ring(blocks, core, room, { gap, clear = gap, oval = null, loyal = 1, widest = 2 }) {
-    const n = blocks.length, dial = hours(n);
-    const extent = (key, pick) => pick(...core.map((box) => box[key]));
-    const low = Math.max(0, extent(3, Math.max) + extent(1, Math.min)); // the middle reaches further down than up
-    // From this scale on, a box moving by v from c no longer meets the other one.
-    const past = (v, c, after, before) => (Math.abs(v) < 1e-9 ? (c >= after || c <= before ? 0 : Infinity) : ((v > 0 ? after : before) - c) / v);
-    const free = (v, c, a, b, room_) => Math.max(0, Math.min(
-      past(v[0], c[0], a[2] - b[0] + room_, a[0] - b[2] - room_), past(v[1], c[1], a[3] - b[1] + room_, a[1] - b[3] - room_)));
-    // Does the way from the middle to (x, y) enter this box?
-    const crosses = (x, y, l, t, r, b) => {
-      let from = 0, to = 1;
-      if (Math.abs(x) < 1e-9) { if (l >= 0 || r <= 0) return false; } else { from = Math.max(from, Math.min(l / x, r / x)); to = Math.min(to, Math.max(l / x, r / x)); }
-      if (Math.abs(y) < 1e-9) { if (t >= 0 || b <= 0) return false; } else { from = Math.max(from, Math.min(t / y, b / y)); to = Math.min(to, Math.max(t / y, b / y)); }
-      return from < to;
-    };
-    let best = null;
-    for (const bend of [2, 3, 5]) for (const wide of [0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.35, 1.5, 1.7, 1.9].filter((w) => w <= widest)) {
-      const way = dial.map(({ x, y }) => { const f = (Math.abs(x) ** bend + Math.abs(y) ** bend) ** (-1 / bend); return [x * f * wide, y * f]; });
-      const base = way.map(([, y]) => [0, Math.max(0, y) * low]);
-      // A block's shape depends on the side it ends up on, and where it ends up on its shape.
-      let sides = way.map((at) => sideOf(at)), found, settled = false;
-      for (let round = 0; round < 4 && !settled; round++) {
-        found = { ...stand(way, base, blocks.map((block, i) => (typeof block === "function" ? block(sides[i]) : block))), sides };
-        sides = found.spots.map((at, i) => sideOf(at, found.sides[i]));
-        settled = sides.every((side, i) => side === found.sides[i]);
-      }
-      const [l, t, r, b] = found.edges, same = oval?.[0] === bend && oval[1] === wide;
-      const value = Math.min(room.w / (r - l), room.h / (b - t)) * (same ? loyal : 1) * (settled ? 1 : 0.1);
-      if (!best || value > best.value * 1.001) best = { spots: found.spots, sides: found.sides, value, oval: [bend, wide], bounds: { x: l, y: t, w: r - l, h: b - t } };
+  function ring(units, core, room, { gap, clear = gap, oval = null, loyal = 1, widest = 2 }) {
+    const n = units.length, dial = hours(n);
+    const low = Math.max(0, Math.max(...core.map((p) => p[1] + p[3] + p[4])) + Math.min(...core.map((p) => p[1] - p[3] - p[4]))); // it reaches further down than up
+    const wide = units.map(({ parts }) => Math.max(...parts.map(([x, y, w, h, r]) => Math.hypot(Math.abs(x) + w, Math.abs(y) + h) + r)));
+    const middle = Math.max(...core.map(([x, y, w, h, r]) => Math.hypot(Math.abs(x) + w, Math.abs(y) + h) + r));
+    const stand = (way, by) => way.map(([x, y], i) => { const at = [x * by, y * by + Math.max(0, y) * low]; return { at, parts: units[i].still ? units[i].parts : turned(units[i].parts, ...at) }; });
+    const fits = (all) => all.every(({ at: [x, y], parts }, i) => {
+      if (Math.hypot(x, y) < middle + wide[i] + clear && core.some((a) => parts.some((b) => between(a, b, x, y) < clear))) return false;
+      return all.every(({ at: [X, Y], parts: others }, j) => {
+        if (i === j) return true;
+        // Does the line to number i pass through number j?
+        const far = Math.hypot(x, y) || 1, along = (X * x + Y * y) / far;
+        if (along > 0 && along < far + wide[j] && Math.abs(X * y - Y * x) / far < wide[j] + gap / 4 && others.some(([px, py, w, h, r]) => {
+          const on = ((X + px) * x + (Y + py) * y) / far;
+          return on > 0 && on < far && Math.abs((X + px) * y - (Y + py) * x) / far < Math.hypot(w, h) + r + gap / 4;
+        })) return false;
+        return j < i || Math.hypot(X - x, Y - y) > wide[i] + wide[j] + gap || !parts.some((a) => others.some((b) => between(a, b, X - x, Y - y) < gap));
+      });
+    });
+    let best = null, guess = middle + Math.max(0, ...wide);
+    for (const bend of [2, 2.6, 4]) for (const across of [0.7, 0.8, 0.9, 1, 1.12, 1.25, 1.4, 1.6, 1.8, 2].filter((v) => v <= widest)) {
+      const way = dial.map(({ x, y }) => { const f = (Math.abs(x) ** bend + Math.abs(y) ** bend) ** (-1 / bend); return [x * f * across, y * f]; });
+      let from = 0, to = guess;
+      while (!fits(stand(way, to)) && to < 1e5) { from = to; to *= 1.3; }
+      while (to - from > to / 400) { const by = (from + to) / 2; if (fits(stand(way, by))) to = by; else from = by; }
+      guess = to;
+      const all = stand(way, to), edges = [[0, 0, core], ...all.map(({ at, parts }) => [...at, parts])].flatMap(([x, y, parts]) => parts.map(([px, py, w, h, r]) => [x + px - w - r, y + py - h - r, x + px + w + r, y + py + h + r]));
+      const [l, t, r, b] = [0, 1, 2, 3].map((i) => edges.reduce((v, e) => (i < 2 ? Math.min : Math.max)(v, e[i]), i < 2 ? Infinity : -Infinity));
+      // How large it shows everyone, with a little more for a rounder one.
+      const value = Math.min(room.w / (r - l), room.h / (b - t)) * (1 - 0.05 * Math.abs(Math.log(across)) - 0.01 * (bend - 2)) * (oval?.[0] === bend && oval[1] === across ? loyal : 1);
+      if (!best || value > best.value * 1.001) best = { spots: all.map(({ at }) => at), parts: all.map(({ parts }) => parts), value, oval: [bend, across], bounds: { x: l, y: t, w: r - l, h: b - t } };
     }
     return best;
-
-    function stand(way, base, blocks) {
-      let scale = 0;
-      for (let i = 0; i < n; i++) {
-        for (const a of core) for (const b of blocks[i]) scale = Math.max(scale, free(way[i], base[i], a, b, clear));
-        for (let j = i + 1; j < n; j++) {
-          const v = [way[j][0] - way[i][0], way[j][1] - way[i][1]], c = [0, base[j][1] - base[i][1]];
-          for (const a of blocks[i]) for (const b of blocks[j]) scale = Math.max(scale, free(v, c, a, b, gap));
-        }
-      }
-      const put = (i, by) => [way[i][0] * by, way[i][1] * by + base[i][1]];
-      const reach = blocks.map((boxes) => Math.max(...boxes.flat().map(Math.abs)) * Math.SQRT2 + gap);
-      const tangled = (spots) => spots.some(([x, y], k) => {
-        const far = Math.hypot(x, y);
-        return spots.some(([X, Y], j) => j !== k && Math.abs(x * Y - y * X) < reach[j] * far // else its line passes well clear
-          && blocks[j].some((box) => crosses(x, y, X + box[0] - gap / 4, Y + box[1] - gap / 4, X + box[2] + gap / 4, Y + box[3] + gap / 4)));
-      });
-      let spots = way.map((_, i) => put(i, scale));
-      for (let i = 0; i < 40 && tangled(spots); i++) spots = way.map((_, k) => put(k, scale *= 1.04 ** (1 / n)));
-      // The hour that needed the most room set the scale; the others now come in, each with its mirror image.
-      for (let i = 0; i < n && i <= n / 2; i++) {
-        const j = (n - i) % n, pair = i === j ? [i] : [i, j];
-        let by = 0;
-        for (const one of pair) for (const b of blocks[one]) {
-          for (const a of core) by = Math.max(by, free(way[one], base[one], a, b, clear));
-          for (let k = 0; k < n; k++) if (!pair.includes(k)) for (const a of blocks[k]) by = Math.max(by, free(way[one], [base[one][0] - spots[k][0], base[one][1] - spots[k][1]], a, b, gap));
-        }
-        if (i !== j) for (const a of blocks[i]) for (const b of blocks[j]) by = Math.max(by, free([way[j][0] - way[i][0], way[j][1] - way[i][1]], [0, 0], a, b, gap));
-        const nearer = spots.map((spot, k) => (pair.includes(k) ? put(k, Math.min(by, scale)) : spot));
-        if (!tangled(nearer)) spots = nearer;
-      }
-      const all = [...core, ...blocks.flatMap((boxes, k) => boxes.map(([l, t, r, b]) => [spots[k][0] + l, spots[k][1] + t, spots[k][0] + r, spots[k][1] + b]))];
-      return { spots, edges: [0, 1, 2, 3].map((i) => (i < 2 ? Math.min : Math.max)(...all.map((box) => box[i]))) };
-    }
   }
 
   function tone(d) {
@@ -430,18 +424,20 @@ const ChatSwarm = (() => {
     if (crowd.length) seat({ id: "@direct", title: L("直属员工", "Direct reports"), say: L(`直属员工 · 另外 ${crowd.length} 人`, `Direct reports · ${crowd.length} more`), scope: { kind: "channel", lead: null } }, crowd);
 
     // A flower opens away from the supervisor, as the team does on the canvas; past seven people it has a second one.
-    const grow = ({ people }, hour, side) => {
+    const grow = ({ people }, hour) => {
       const rose = [[0, 0], ...(hour ? [...ROSE].sort((a, b) => b[0] * hour.x + b[1] * hour.y - a[0] * hour.x - a[1] * hour.y) : ROSE)];
       return people.map((_, i) => {
         const n = Math.floor(i / 7), [x, y] = rose[i % 7];
-        const along = !hour ? n : side === "L" ? -n : side === "R" ? n : Math.ceil(n / 2) * (n % 2 ? 1 : -1);
+        const along = !hour ? n : Math.abs(hour.x) > Math.abs(hour.y) ? n * Math.sign(hour.x) : Math.ceil(n / 2) * (n % 2 ? 1 : -1);
         return [x + along * APART, y];
       });
     };
     const around = (cells) => [Math.min(...cells.map(([x]) => x)) - 0.87, Math.min(...cells.map(([, y]) => y)) - 1, Math.max(...cells.map(([x]) => x)) + 0.87, Math.max(...cells.map(([, y]) => y)) + 1];
     const units = [...dial.values()].filter(Boolean), dialled = hours(units.length);
-    const heart = [-1, -1.15, 1, 1.15], found = ring(units.map((u, i) => (side) => [around(grow(u, dialled[i], side))]), [heart], MAP, { gap: 0.6, clear: 0.8, widest: 1.1 });
-    units.forEach((u, i) => Object.assign(u, { spot: found.spots[i], cells: grow(u, dialled[i], found.sides[i]) }));
+    const part = ([l, t, r, b]) => [(l + r) / 2, (t + b) / 2, (r - l) / 2, (b - t) / 2, 0];
+    units.forEach((u, i) => { u.cells = grow(u, dialled[i]); });
+    const heart = [-1, -1.15, 1, 1.15], found = ring(units.map((u) => ({ parts: [part(around(u.cells))], still: true })), [part(heart)], MAP, { gap: 0.6, clear: 0.8, widest: 1.1 });
+    units.forEach((u, i) => { u.spot = found.spots[i]; });
     const taken = [heart, ...units.map((u) => around(u.cells).map((v, i) => v + u.spot[i % 2]))];
     for (const u of others) {
       u.cells = grow(u);
@@ -518,5 +514,5 @@ const ChatSwarm = (() => {
     const node = scope.id ? state.roomRecs?.get(scope.id)?.el : key ? state.deskRecs?.get(key)?.el || folded_() : el.boss;
     (node?.closest?.(".pod, .folded-team") || node)?.scrollIntoView?.({ block: "nearest", behavior: globalThis.ANMotion?.scrollBehavior?.() || "auto" });
   }
-  return { clock, hours, ring, teams, tone, mood, arrange, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
+  return { clock, hours, fan, ring, teams, tone, mood, arrange, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
 })();

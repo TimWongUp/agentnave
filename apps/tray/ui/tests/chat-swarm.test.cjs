@@ -237,7 +237,7 @@ test("folded Orbit workers place specialist and review captions below their name
   const css = require("node:fs").readFileSync(__dirname + "/../chat.css", "utf8");
   // In orbit's corner list a member is a face in a cell; what the mark says is in the name read out for it.
   assert.match(css, /\.corner \.worker :is\(\.label, \.desk-tags\), \.stage \.corner \.worker \.finished-face::after \{ display: none; \}/);
-  assert.match(css, /\.corner \.desk:not\(\.worker\) \.desk-tags \{ order: 2; flex: none; \}/);
+  assert.match(css, /\.corner \.desk:not\(\.worker\) \.desk-tags \{ position: static; order: 2; flex: none; flex-direction: row; gap: 5px; max-width: none; \}/);
   const spoken = o.el.desks.querySelectorAll(".folded-team .worker").map((n) => n.getAttribute("aria-label"));
   for (const word of ["专业", "评审"]) assert.ok(spoken.some((label) => label.includes(word)), `${word}: ${spoken}`);
 });
