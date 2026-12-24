@@ -43,6 +43,15 @@ if TYPE_CHECKING:
     from agentnave.store import TaskRecord
 
 
+_OUTPUT_LIMIT = 16_000
+
+
+class _OutputPage(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=_OUTPUT_LIMIT, gt=0, le=_OUTPUT_LIMIT)
+
+
 class _Reply(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     ask_id: str = Field(min_length=1)
@@ -86,6 +95,7 @@ class _Group:
     refs: dict[str, tuple[AllowedRef, ...]]
     workspace: str | None = None
     sleeping: bool = False
+    guidance_ids: set[str] = field(default_factory=set[str])
     children: dict[str, _Child] = field(default_factory=dict[str, _Child])
 
 
@@ -105,6 +115,7 @@ class SwarmCoordinator:
         self.in_flight = 0
 
     def restart_safe(self) -> bool:
+        # Active groups own the wake guidance ids; their messages also block via TurnQueue.
         # Finished snapshots are disposable, just like the manager's completed listings.
         return not self.groups and not self.in_flight
 
@@ -165,11 +176,12 @@ class SwarmCoordinator:
             if not isinstance(handle, str) or handle not in group.children:
                 raise SidecarError(403, "not_in_group", "Use a child of this group")
             child = group.children[handle]
-            if action == "status" and not data:
-                return {"ok": True, "child": self._detail(child, output=True)}
+            if action == "status":
+                page = _OutputPage.model_validate(data)
+                return {"ok": True, "child": self._detail(child, page=page)}
             if action == "cancel" and not data:
                 await self._cancel(child)
-                return {"ok": True, "status": "cancelled"}
+                return {"ok": True, "status": self._detail(child)["status"]}
             if action == "reply":
                 reply = _Reply.model_validate(data)
                 receipt = self.conversations.collab.reply_ask(
@@ -257,7 +269,7 @@ class SwarmCoordinator:
             "children": [self._detail(c) for c in group.children.values()],
         }
 
-    def _detail(self, child: _Child, *, output: bool = False) -> dict[str, object]:
+    def _detail(self, child: _Child, *, page: _OutputPage | None = None) -> dict[str, object]:
         task = self._task(child.id)
         status = task.status if task else "queued_for_launch"
         if child.cancelled:
@@ -297,8 +309,19 @@ class SwarmCoordinator:
             if task.isolation_path:
                 info["isolation_path"] = task.isolation_path
                 info["isolation_branch"] = task.isolation_branch
-            if output:
-                info["output"] = task.output[:16000]
+            if page is not None:
+                total = len(task.output)
+                end = min(page.offset + page.limit, total)
+                info.update(
+                    output=task.output[page.offset : end],
+                    offset=page.offset,
+                    total_chars=total,
+                    truncated=end < total,
+                    capture_incomplete=task.capture_incomplete,
+                )
+                if end < total:
+                    info["next_offset"] = end
+                    info["next"] = f"status --invocation {child.id} --offset {end}"
             if task.status == "running":
                 info["pending"] = self._pending(child)
         return info
@@ -637,7 +660,7 @@ class SwarmCoordinator:
                 self._sync_prompt_slot(child)
                 continue
             await self.conversations.wait_settled(child.id)
-            events.append({"event": "child_result", **self._detail(child, output=True)})
+            events.append({"event": "child_result", **self._detail(child, page=_OutputPage())})
             self.manager.mark_result_read(child.id)
             child.received = True
         return events
@@ -676,7 +699,7 @@ class SwarmCoordinator:
         request = self.manager.request_of(handle)
         assert request and result.session_id
         await conversations.collab.wait_for_steers(handle)
-        conversations.record_turn(handle, result)
+        conversations.record_turn(handle, result, waiting_children=True)
         conversations.collab.revoke_worker_channel(handle)
         conversations.release_run_slot(handle)
         group.sleeping = True
@@ -688,10 +711,12 @@ class SwarmCoordinator:
                 self.conversations.collab.sidecar.pending_ask_count(child.id)
                 for child in group.children.values()
             )
-            # The previous turn is already settled in SQLite, but still owns this wait.
+            # Keep the completed turn's output visible while this invocation still waits.
             conversations.timelines.phase(handle, "waiting_children", pending_asks)
             conversations.set_swarm_phase(handle, "waiting_children", pending_asks=pending_asks)
-            if events and not cancel.is_set() and self._claim(handle):
+            head = conversations.collab.queue.peek_next(handle)
+            guided = head is not None and head.queue_id in group.guidance_ids
+            if (events or guided) and not cancel.is_set() and self._claim(handle):
                 break
             await _pause(cancel)
         if cancel.is_set():
@@ -704,7 +729,6 @@ class SwarmCoordinator:
                 )
             )
         group.sleeping = False
-        conversations.set_swarm_phase(handle, "processing_updates")
         active = [c.id for c in group.children.values() if not c.received]
         data = json.dumps({"events": events, "pending": active}, ensure_ascii=False)
         message = (
@@ -714,6 +738,21 @@ class SwarmCoordinator:
             "答复提问、验收或用 --session-id 返工。权限申请只能拒绝，或用 ask 将两个 ID 报给上级处理。"
             "待下级完成时结束本轮，全部验收后汇总交付。"
         )
+        # Only sleeping steers are at the front, newest first. Leave ordinary queued
+        # turns to settlement, and keep supervisor instructions outside untrusted child data.
+        queue = conversations.collab.queue
+        guidance: list[str] = []
+        while (item := queue.peek_next(handle)) and item.queue_id in group.guidance_ids:
+            queue.pop_next(handle)
+            guidance.append(mask_secrets(item.message))
+        group.guidance_ids.clear()
+        if guidance:
+            instructions = json.dumps(guidance[::-1], ensure_ascii=False)
+            message += (
+                "\n主管指导（按发送顺序）\n<supervisor_guidance>"
+                + escape(instructions, quote=False)
+                + "</supervisor_guidance>"
+            )
         env = await conversations.collab.register_worker_channel(
             invocation_id=handle,
             workspace_id=group.workspace or "",

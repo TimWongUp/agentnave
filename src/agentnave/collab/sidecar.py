@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
@@ -27,6 +28,7 @@ from agentnave.collab.dropbox import (
     write_dropbox_response,
 )
 from agentnave.collab.mail_db import MailDB, MailRecord
+from agentnave.collab.worker_cli import MUTATING_ACTIONS
 from agentnave.models import Host
 from agentnave.native_prompts import (
     mask_secrets,
@@ -38,6 +40,7 @@ from agentnave.transport.references import ForwardSliceSpec, Reference, parse_re
 _LOG = logging.getLogger(__name__)
 
 MAX_REQUEST_BYTES = 32 * 1024
+MAX_REQUEST_IDS_PER_BINDING = 1024
 MAX_NOTE_BYTES = 1024
 MAX_NOTES_PER_INVOCATION = 5
 MAX_ASKS_PER_INVOCATION = 10
@@ -219,6 +222,9 @@ class ChannelSpec:
     swarm: SwarmSpec | None = None
 
 
+type _Receipt = dict[str, object] | tuple[int, str, str]
+
+
 @dataclass
 class WorkerBinding:
     invocation_id: str
@@ -240,6 +246,9 @@ class WorkerBinding:
     asks_closed: bool = False
     ask_close_task: asyncio.Task[None] | None = None
     ask_ids: set[str] = field(default_factory=lambda: set[str]())
+    requests: dict[str, tuple[bytes, asyncio.Future[_Receipt]]] = field(
+        default_factory=dict[str, tuple[bytes, asyncio.Future[_Receipt]]]
+    )
     revoked: threading.Event = field(default_factory=threading.Event)
     ask_waiters: dict[str, asyncio.Future[str]] = field(
         default_factory=lambda: dict[str, asyncio.Future[str]]()
@@ -325,6 +334,7 @@ class WorkerSidecar:
         self._on_ask_wait_end = on_ask_wait_end
         # Active turns only: restart_safe and polling look at these, never at idle slots.
         self._bindings: dict[str, WorkerBinding] = {}
+        self._requests_in_flight = 0
         self._slots: dict[str, _ChannelSlot] = {}
         self._token_to_slot: dict[str, _ChannelSlot] = {}
         self._busy_dropbox_counts: dict[str, int] = {}
@@ -349,7 +359,11 @@ class WorkerSidecar:
         return (
             not self._busy_dropbox_counts
             and not self._pending_ask_closes
-            and all(binding.bot_memory is None for binding in self._bindings.values())
+            and not self._requests_in_flight
+            and all(
+                binding.bot_memory is None and not binding.requests and not binding.ask_ids
+                for binding in self._bindings.values()
+            )
         )
 
     def accepts_ask_reply(self, invocation_id: str, ask_id: str) -> bool:
@@ -858,15 +872,16 @@ class WorkerSidecar:
                     if not self._spawn_bg(self._clear_idle_slot(slot)):
                         self._leave_busy_dropbox(slot)
 
-    def deliver_ask_reply(self, invocation_id: str, ask_id: str, reply_text: str) -> None:
+    def deliver_ask_reply(self, invocation_id: str, ask_id: str, reply_text: str) -> bool:
+        """Release the pending quota even if the worker is no longer waiting."""
         binding = self._bindings.get(invocation_id)
-        if binding is None:
-            return
-        future = binding.ask_waiters.pop(ask_id, None)
-        if future is not None:
-            binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
-            if not future.done():
-                future.set_result(reply_text)
+        if binding is None or (future := binding.ask_waiters.pop(ask_id, None)) is None:
+            return False
+        binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
+        if future.done():
+            return False
+        future.set_result(reply_text)
+        return True
 
     def latest_milestone(self, invocation_id: str) -> dict[str, object] | None:
         if cached := self._latest_milestones.get(invocation_id):
@@ -903,7 +918,64 @@ class WorkerSidecar:
         self, invocation_id: str | None, token: str, payload: dict[str, object]
     ) -> dict[str, object]:
         binding = self._authenticate(invocation_id, token)
+        if "request_id" not in payload:
+            return await self._execute(binding, payload)
+        payload = payload.copy()
+        request_id = _check_utf8_bound(payload.pop("request_id"), 128, "request_id")
         action = payload.get("action")
+        if not isinstance(action, str) or action not in MUTATING_ACTIONS:
+            return await self._execute(binding, payload)
+
+        # Reserve before the first await. A duplicate can join an in-flight operation,
+        # but cannot cancel it, reuse its id for another payload or cross a turn boundary.
+        fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).digest()
+        if existing := binding.requests.get(request_id):
+            if existing[0] != fingerprint:
+                raise SidecarError(409, "request_conflict", "request_id reused for different data")
+            receipt = await asyncio.shield(existing[1])
+            if isinstance(receipt, tuple):
+                raise SidecarError(*receipt)
+            return receipt
+        if len(binding.requests) >= MAX_REQUEST_IDS_PER_BINDING:
+            raise SidecarError(429, "quota_exceeded", "Too many distinct requests this turn")
+        result: asyncio.Future[_Receipt] = asyncio.get_running_loop().create_future()
+        binding.requests[request_id] = (fingerprint, result)
+        self._requests_in_flight += 1
+        try:
+            response = await self._execute(binding, payload)
+        except SidecarError as exc:
+            result.set_result((exc.status, exc.code, exc.message))
+            raise
+        except BaseException:
+            result.set_result((500, "request_failed", "Original request did not complete"))
+            raise
+        else:
+            result.set_result(response)
+            return response
+        finally:
+            self._requests_in_flight -= 1
+
+    async def _execute(
+        self, binding: WorkerBinding, payload: dict[str, object]
+    ) -> dict[str, object]:
+        action = payload.get("action")
+        if action == "ask-status":
+            ask_id = _check_utf8_bound(payload.get("ask_id"), 128, "ask_id")
+            if ask_id not in binding.ask_ids:
+                raise SidecarError(404, "unknown_ask", "Unknown ask for this turn")
+            mail = await asyncio.to_thread(self.mail_db.get_mail, ask_id)
+            if (
+                not binding.active
+                or mail is None
+                or mail.kind != "ask"
+                or mail.invocation_id != binding.invocation_id
+                or mail.workspace_id != binding.workspace_id
+            ):
+                raise SidecarError(404, "unknown_ask", "Unknown ask for this turn")
+            info: dict[str, object] = {"ok": True, "ask_id": ask_id, "status": mail.status}
+            if mail.status == "replied":
+                info["reply"] = mail.reply_text
+            return info
         if action == "ask":
             return await self._handle_ask(binding, payload)
         if action == "milestone":
@@ -921,7 +993,7 @@ class WorkerSidecar:
                     "swarm_not_authorized",
                     "This invocation is not authorized for team lead actions in Swarm mode",
                 )
-            if token in json.dumps(payload, ensure_ascii=False):
+            if binding.token in json.dumps(payload, ensure_ascii=False):
                 raise SidecarError(
                     403, "private_channel", "Never forward this channel's credentials"
                 )
@@ -1038,13 +1110,20 @@ class WorkerSidecar:
             with suppress(Exception):
                 await asyncio.to_thread(self.mail_db.close_ask, record.id)
             raise SidecarError(401, "unauthorized", "Worker invocation revoked")
-        if self._on_ask is not None and not waiter.done():
+        if self._on_ask is not None and ask_id in binding.ask_waiters:
             self._on_ask(binding.invocation_id, record)
-        wait_reply = payload.get("wait_reply", True)
-        if not wait_reply:
+        pending: dict[str, object] = {
+            "ok": True,
+            "ask_id": ask_id,
+            "status": "pending",
+            "next": f"ask-status {ask_id}",
+        }
+        if not payload.get("wait_reply", True):
             if waiter.done() and (early := waiter.result()):
                 return {"ok": True, "ask_id": record.id, "status": "replied", "reply": early}
-            return {"ok": True, "ask_id": record.id, "status": "pending"}
+            # As on timeout, keep the pending slot but stop claiming a live recipient.
+            waiter.cancel()
+            return pending
         raw_timeout = payload.get("timeout_seconds", DEFAULT_ASK_WAIT_SECONDS)
         timeout = (
             float(raw_timeout)
@@ -1056,12 +1135,10 @@ class WorkerSidecar:
             self._on_ask_wait_start(binding.invocation_id)
             wait_started = True
         try:
-            reply = await asyncio.wait_for(asyncio.shield(waiter), timeout=timeout)
+            reply = await asyncio.wait_for(waiter, timeout=timeout)
         except TimeoutError:
-            return {"ok": True, "ask_id": record.id, "status": "pending", "timed_out": True}
+            return {**pending, "timed_out": True}
         finally:
-            if waiter.done() and binding.ask_waiters.pop(record.id, None) is not None:
-                binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
             if wait_started and self._on_ask_wait_end is not None:
                 await self._on_ask_wait_end(binding.invocation_id)
         if not reply and not binding.active:

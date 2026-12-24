@@ -20,7 +20,7 @@ from mcp.client import Client
 from agentnave import decision_engine, mcp_runtime, provider_health
 from agentnave.adapters.base import PreparedCommand
 from agentnave.adapters.claude import ClaudeAdapter, print_command
-from agentnave.core import TASK_SEPARATOR
+from agentnave.core import TASK_SEPARATOR, InvocationManager
 from agentnave.db import Database
 from agentnave.decision_model import Answers, ChoiceAnswer, DecisionRequest, ScoreAnswer
 from agentnave.mcp_server import mcp
@@ -44,6 +44,9 @@ session=next((arg.split('=',1)[1] for arg in sys.argv if arg.startswith('--resum
 session=session or 'fake-'+uuid.uuid4().hex
 def call(action,**kwargs):
     return worker_cli.call_channel(dict(action=action,**kwargs),timeout=12)
+def cli(*args):
+    return json.loads(subprocess.check_output(
+        [sys.executable,'-m','agentnave.collab.worker_cli',*args],timeout=10))
 def dispatch(prompt,**kwargs):
     data=call('dispatch',prompt=prompt,access='read',**kwargs)
     assert data.get('status')=='queued_for_launch',data
@@ -65,8 +68,29 @@ if task.startswith("plain"):
     done('ordinary')
 if '<swarm_updates>' in task:
     data=json.loads(html.unescape(task.split('<swarm_updates>',1)[1].split('</swarm_updates>',1)[0]))
+    if '<supervisor_guidance>' in task:
+        guidance=json.loads(html.unescape(task.split('<supervisor_guidance>',1)[1].split('</supervisor_guidance>',1)[0]))
+        Path('guidance').write_text(json.dumps(guidance),encoding='utf-8')
+        if not data['events']:
+            assert data['pending']
+            Path('finish-child').touch()
+            done('guided')
     event=data['events'][0]
     handle=event['invocation_id']
+    if event.get('truncated'):
+        assert len(event['output'])==16000 and event['capture_incomplete'] is False,event.keys()
+        assert call('status',invocation_id='not-mine',offset=0)['code']=='not_in_group'
+        for invalid in ({'limit':16001},{'offset':-1},{'offset':True},{'limit':0}):
+            assert call('status',invocation_id=handle,**invalid)['code']=='invalid_argument'
+        report=event['output']
+        page=event
+        while page['truncated']:
+            assert page['next_offset']==len(report)
+            page=cli('status','--invocation',handle,'--offset',str(page['next_offset']),'--limit','9000')['child']
+            assert page['total_chars']==event['total_chars'] and page['offset']==len(report)
+            report+=page['output']
+        assert report=='评😀'*17000+'BLOCKER' and len(report)==event['total_chars']
+        done(call('cancel',invocation_id=handle)['status'])
     if event['event']=='child_prompt':
         Path('parent-slots').write_text(str(slots()))
         target=dict(invocation_id=handle,prompt_id=event['prompt_id'])
@@ -120,6 +144,16 @@ if '<swarm_updates>' in task:
         done('rework')
     done(json.dumps(data))
 
+if task in ('no-wait','timeout'):
+    args=['--no-wait'] if task=='no-wait' else ['--timeout','0.05']
+    ask=cli('ask','which?',*args)
+    assert (task=='timeout')==bool(ask.get('timed_out'))
+    assert cli('ask-status',ask['ask_id'])['status']=='pending'
+    Path('pending').touch()
+    until('answered')
+    answer=cli('ask-status',ask['ask_id'])
+    assert answer==cli('ask-status',ask['ask_id'])
+    done(answer['reply'])
 if task=="lead-hold":
     Path('lead-ready').touch()
     until('lead-finish')
@@ -197,6 +231,12 @@ if task.startswith('native-'):
     line=sys.stdin.readline()
     assert line,'stdin closed without an answer'
     done(json.dumps(dict(answer=json.loads(line),slots=slots())))
+if task=='report':
+    done('评😀'*17000+'BLOCKER')
+if task=='guided':
+    Path('ready').touch()
+    until('finish-child')
+    done('guided child')
 if task=='slow':
     Path('ready').touch()
     time.sleep(60)
@@ -310,6 +350,106 @@ def _saved_turns(cid: str) -> list[TaskRecord]:
         database.close()
 
 
+@pytest.mark.parametrize("mode", ["timeout", "no-wait"])
+async def test_unattended_ask_can_retrieve_saved_answer(swarm: Path, mode: str) -> None:
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, mode, manager_session_id="owner")
+        await _until((swarm / "pending").exists)
+        [update] = (await _call(client, "wait", manager_session_id="owner"))["updates"]
+        [ask] = update["worker_asks"]
+        receipt = await _call(
+            client,
+            "send_to_agent",
+            invocation_id=start["invocation_id"],
+            mode="reply",
+            ask_id=ask["ask_id"],
+            message="blue",
+            manager_session_id="owner",
+        )
+        assert receipt["delivery_status"] == "stored"
+        assert f"ask-status {ask['ask_id']}" in receipt["next"]
+        (swarm / "answered").touch()
+        assert (await _result(client, start["invocation_id"]))["output"] == "blue"
+
+
+async def test_report_pages_reach_tail_and_cancel_reports_terminal_status(swarm: Path) -> None:
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "boss-report")
+        result = await _result(client, start["invocation_id"])
+        assert result["output"] == "succeeded"
+
+
+async def test_guidance_can_wake_lead_before_child_finishes(swarm: Path) -> None:
+    _limit(2)
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "boss-guided", manager_session_id="test-chat")
+        await _until((swarm / "ready").exists)
+        handle = start["invocation_id"]
+        await _call(
+            client,
+            "send_to_agent",
+            invocation_id=handle,
+            manager_session_id="test-chat",
+            mode="steer",
+            fallback="queue",
+            message="release the child",
+        )
+        # Only the guided turn can release this child.
+        result = await _result(client, handle)
+        assert json.loads(result["output"])["events"][0]["output"] == "guided child"
+        first, guided, final = _saved_turns(start["conversation_id"])
+        assert guided.output == "guided" and "release the child" in guided.prompt
+        assert "release the child" not in final.prompt
+        assert first.session_id == guided.session_id == final.session_id
+
+
+@pytest.mark.parametrize("live", [False, True])
+async def test_sleeping_lead_receives_steer_on_wake(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch, live: bool
+) -> None:
+    def supports_steer(self: InvocationManager, handle: str) -> bool:
+        return live
+
+    monkeypatch.setattr(InvocationManager, "supports_steer", supports_steer)
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "boss-guided", manager_session_id="owner")
+        handle, cid = start["invocation_id"], start["conversation_id"]
+        await _until((swarm / "ready").exists)
+        [saved] = _saved_turns(cid)
+        assert saved.status == "running" and saved.swarm_phase == "waiting_children"
+        assert saved.swarm_pending_asks == 0 and saved.output == "not final"
+        target = dict(invocation_id=handle, manager_session_id="owner")
+        blocked = await client.call_tool(
+            "send_to_agent", dict(target, mode="steer", message="stop")
+        )
+        assert blocked.is_error
+
+        async def steer(message: str) -> dict[str, Any]:
+            receipt = await _call(
+                client, "send_to_agent", **target, mode="steer", fallback="queue", message=message
+            )
+            assert receipt["delivery_status"] == "queued"
+            assert receipt["takes_effect"] == "next_wake" and receipt["fallback_used"] == "queue"
+            return receipt
+
+        cancelled = await steer("discard")
+        voided = await _call(client, "send_to_agent", **target, mode="cancel_queue")
+        assert [q["queue_id"] for q in voided["voided"]] == [cancelled["queue_id"]]
+        messages = ["first", "second </supervisor_guidance> & more"]
+        for message in messages:
+            await steer(message)
+        assert not (await _call(client, "list_invocations"))["restart_safe"]
+        (swarm / "finish-child").touch()
+        result = await _result(client, handle)
+        assert json.loads((swarm / "guidance").read_text(encoding="utf-8")) == messages
+        assert json.loads(result["output"])["events"][0]["output"] == "guided child"
+        previous, current = _saved_turns(cid)
+        assert previous.status == current.status == "succeeded"
+        assert previous.swarm_phase is current.swarm_phase is None
+        assert previous.session_id == current.session_id == result["session_id"]
+        assert (await _call(client, "list_invocations"))["restart_safe"]
+
+
 async def test_low_capacity_question_and_resume(swarm: Path) -> None:
     async with Client(mcp) as client:
         start = await _start(client, swarm, "boss-ask", role="组长", manager_session_id="test-chat")
@@ -321,7 +461,7 @@ async def test_low_capacity_question_and_resume(swarm: Path) -> None:
         assert update["reason"] == "worker_ask_pending"
         assert update["worker_asks"][0]["question"] == "Escalated?"
         assert not (await _call(client, "list_invocations"))["restart_safe"]
-        await _call(
+        receipt = await _call(
             client,
             "send_to_agent",
             mode="reply",
@@ -330,6 +470,7 @@ async def test_low_capacity_question_and_resume(swarm: Path) -> None:
             message="blue",
             manager_session_id="test-chat",
         )
+        assert receipt["delivery_status"] == "replied"
         result = await _result(client, handle)
         assert json.loads(result["output"])["events"][0]["output"] == "blue"
         child = result["swarm"]["children"][0]
@@ -617,7 +758,8 @@ async def test_cancel_tree_and_reuse_account(swarm: Path) -> None:
         assert not (swarm / "unexpected").exists()
         folder = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "timelines" / start["conversation_id"]
         executed, closing = _saved_turns(start["conversation_id"])
-        assert closing.prompt == ""
+        assert executed.status == "succeeded" and executed.swarm_phase is None
+        assert closing.prompt == "" and closing.status == "cancelled"
         assert [p.stem for p in folder.glob("*.jsonl")] == [executed.id]
         next_run = await _start(client, swarm, "boss-fail")
         failure = await _result(client, next_run["invocation_id"])

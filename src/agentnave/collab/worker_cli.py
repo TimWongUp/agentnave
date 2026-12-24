@@ -1,6 +1,6 @@
 """Minimal stdlib-only worker client for AgentNave's controlled primitives (ADR-0143, ADR-0160).
 
-Physically exposes only data primitives (ask, milestone, note, fetch-ref, recall-memory) and
+Physically exposes only data primitives (ask, ask-status, milestone, note, fetch-ref, recall-memory) and
 server-authorized operations for team leads (list-seats, recommend-seat, dispatch, status,
 reply, answer-prompt, cancel). Imports zero orchestration, MCP, or management code.
 """
@@ -21,6 +21,12 @@ from pathlib import Path
 ENV_ENDPOINT = "AGENTNAVE_WORKER_ENDPOINT"
 ENV_AUTH = "AGENTNAVE_WORKER_AUTH"
 ENV_DROPBOX = "AGENTNAVE_WORKER_DROPBOX"
+
+# The transport envelope has its own filename. This id follows a logical operation
+# even if the HTTP response is lost and the client switches to the file drop.
+MUTATING_ACTIONS = frozenset(
+    {"ask", "milestone", "note", "dispatch", "recommend-seat", "cancel", "reply", "answer-prompt"}
+)
 
 
 def _send_http(
@@ -75,6 +81,9 @@ def call_channel(payload: dict[str, object], *, timeout: float = 310.0) -> dict[
             "code": "not_configured",
             "error": "Worker channel environment variables are not set",
         }
+    action = payload.get("action")
+    if isinstance(action, str) and action in MUTATING_ACTIONS:
+        payload = {"request_id": uuid.uuid4().hex, **payload}
     if endpoint:
         try:
             return _send_http(endpoint, token, payload, timeout=timeout)
@@ -102,6 +111,9 @@ def _build_parser() -> argparse.ArgumentParser:
     ask.add_argument("--context", default=None, help="Optional brief context")
     ask.add_argument("--no-wait", action="store_true", help="Return immediately with ask_id")
     ask.add_argument("--timeout", type=float, default=300.0, help="Wait timeout in seconds")
+
+    check = sub.add_parser("ask-status", help="Read a pending or answered ask from this turn")
+    check.add_argument("ask_id", help="Id returned by ask, including after timeout or --no-wait")
 
     ms = sub.add_parser("milestone", help="Record a persistent progress milestone")
     ms.add_argument("--phase", required=True, help="Short phase label")
@@ -151,6 +163,11 @@ def _build_parser() -> argparse.ArgumentParser:
     st = sub.add_parser("status", help="Inspect children of this team lead's group")
     st.add_argument("--invocation", default=None, help="Inspect one child invocation_id in detail")
 
+    st.add_argument(
+        "--offset", type=int, help="Start character for one child's output (zero-based)"
+    )
+    st.add_argument("--limit", type=int, help="Characters to read from one child (1-16000)")
+
     rep = sub.add_parser("reply", help="Answer a pending ask from a child in this group")
     rep.add_argument("--invocation", required=True, help="Child invocation_id")
     rep.add_argument("--ask-id", required=True, help="Pending ask_id")
@@ -185,6 +202,8 @@ def _payload_for_args(args: argparse.Namespace) -> tuple[dict[str, object], floa
         if args.context:
             payload["context"] = args.context
         return payload, max(10.0, args.timeout + 10.0)
+    if cmd == "ask-status":
+        return {"action": "ask-status", "ask_id": args.ask_id}, 30.0
     if cmd == "milestone":
         payload = {"action": "milestone", "phase": args.phase, "summary": args.summary}
         if args.commit_oid:
@@ -230,6 +249,11 @@ def _payload_for_args(args: argparse.Namespace) -> tuple[dict[str, object], floa
         payload = {"action": "status"}
         if args.invocation:
             payload["invocation_id"] = args.invocation
+        for name in ("offset", "limit"):
+            if (value := getattr(args, name)) is not None:
+                if not args.invocation:
+                    raise ValueError("Paging requires --invocation")
+                payload[name] = value
         return payload, 30.0
     if cmd == "reply":
         return {
