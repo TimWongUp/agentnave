@@ -327,7 +327,6 @@ class ConversationStore(Groups):
         # Record.save rolls state back on failure. Keep acknowledged and uncertain writes here
         # until their task has been saved, including when it rolls over under the same handle.
         self._pending_steers: dict[tuple[str, str, str], dict[str, object]] = {}
-        self._launch_probes = 0  # Starts waiting for their CLI's answer, not yet a run.
         manager.on_warm_admit = self.collab.on_warm_admit
         manager.on_warm_end = self.collab.on_warm_end
         manager.on_turn_channel_activate = self.collab.sidecar.activate_turn

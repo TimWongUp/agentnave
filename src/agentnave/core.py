@@ -1221,6 +1221,7 @@ class InvocationManager:
         try:
             adapter = get_adapter(request.provider)
             prepared = prepared if prepared is not None else self.prepare(request)
+            request = replace(request, launch_probe=None)
             prepared = _apply_extra_env(prepared, extra_env)
             supports_steer = adapter.supports_steer(request)
             if supports_steer:
@@ -1984,6 +1985,7 @@ class InvocationManager:
                     held_claim = self.reserve(next_request, ignore_invocation_id=invocation_id)
                     locked_session = next_request.session_id if held_claim is not None else None
                 next_prepared = self.prepare(next_request)
+                next_request = replace(next_request, launch_probe=None)
                 next_prepared = _apply_extra_env(next_prepared, continuation.extra_env)
                 if record.supports_steer:
                     next_prepared = _keep_steer_stdin_open(next_prepared)
