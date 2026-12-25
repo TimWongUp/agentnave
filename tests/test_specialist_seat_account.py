@@ -262,7 +262,7 @@ async def test_default_account_thread_starts_resumes_and_keeps_its_home(
     claude.chmod(0o755)
     if os.name == "nt":
         (tmp_path / "claude.cmd").write_text(
-            f'@"{sys.executable}" "%~dp0claude.py" %*\n', encoding="utf-8"
+            f'@"{sys.executable}" -X utf8 "%~dp0claude.py" %*\n', encoding="utf-8"
         )
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env", "claude"))

@@ -11,16 +11,22 @@ def write_fake_cli(directory: Path, name: str, body: str) -> Path:
     """Write a fake executable `name` whose Python source is body.
 
     POSIX gets a shebang script; Windows gets name.py plus the name.cmd wrapper it resolves.
-    Prompts arrive as UTF-8, which Windows Python would otherwise read in the system code page.
+    Prompts arrive as UTF-8, which Python would otherwise read in the system code page or locale;
+    both launchers therefore turn UTF-8 mode on (a shebang takes a single argument).
     """
     script = directory / (f"{name}.py" if os.name == "nt" else name)
-    script.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+    script.write_text(f"#!{sys.executable} -Xutf8\n{body}", encoding="utf-8")
     script.chmod(0o755)
     if os.name == "nt":
         (directory / f"{name}.cmd").write_text(
             f'@"{sys.executable}" -X utf8 "%~dp0{name}.py" %*\n', encoding="utf-8"
         )
     return script
+
+
+def fake_cli_launcher(script: Path) -> Path:
+    """What to execute for a script `write_fake_cli` returned: the wrapper on Windows."""
+    return script.with_suffix(".cmd") if os.name == "nt" else script
 
 
 # Fake Claude CLIs speak `--print` stream-json, which Claude dispatch no longer uses (ADR-0056).

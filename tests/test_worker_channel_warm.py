@@ -80,7 +80,7 @@ def _setup(
     executable = program
     if os.name == "nt":
         executable = tmp_path / "agy.cmd"
-        executable.write_text(f'@"{sys.executable}" "{program}" %*\r\n', encoding="utf-8")
+        executable.write_text(f'@"{sys.executable}" -X utf8 "{program}" %*\r\n', encoding="utf-8")
 
     def resolve(_adapter: AntigravityAdapter) -> str:
         return str(executable)

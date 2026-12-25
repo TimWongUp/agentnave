@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fake_cli import fake_cli_launcher, write_fake_cli
 
 from agentnave import provider_health
 from agentnave.adapters.antigravity import AntigravityAdapter
@@ -28,13 +29,7 @@ from agentnave.usage_probe import run_usage_query
 
 @pytest.fixture
 def acp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_agy: str) -> Path:
-    program = tmp_path / ("agy.py" if os.name == "nt" else "agy")
-    program.write_text(f"#!{sys.executable}\n" + fake_agy, encoding="utf-8")
-    program.chmod(0o755)
-    executable = program
-    if os.name == "nt":
-        executable = tmp_path / "agy.cmd"
-        executable.write_text(f'@"{sys.executable}" "{program}" %*\r\n', encoding="utf-8")
+    executable = fake_cli_launcher(write_fake_cli(tmp_path, "agy", fake_agy))
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -932,13 +927,7 @@ while (req := inbox.get()) is not None:
 
 
 def _install_fake_steer_agy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    program = tmp_path / ("agy.py" if os.name == "nt" else "agy")
-    program.write_text(f"#!{sys.executable}\n" + _FAKE_STEER_AGY, encoding="utf-8")
-    program.chmod(0o755)
-    executable = program
-    if os.name == "nt":
-        executable = tmp_path / "agy.cmd"
-        executable.write_text(f'@"{sys.executable}" "{program}" %*\r\n', encoding="utf-8")
+    executable = fake_cli_launcher(write_fake_cli(tmp_path, "agy", _FAKE_STEER_AGY))
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
@@ -1370,13 +1359,7 @@ for line in sys.stdin:
 async def test_progress_text_before_tools_is_isolated_from_final_reply_and_thinking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    program = tmp_path / ("agy.py" if os.name == "nt" else "agy")
-    program.write_text(f"#!{sys.executable}\n" + _FAKE_PROGRESS_AGY, encoding="utf-8")
-    program.chmod(0o755)
-    executable = program
-    if os.name == "nt":
-        executable = tmp_path / "agy.cmd"
-        executable.write_text(f'@"{sys.executable}" "{program}" %*\r\n', encoding="utf-8")
+    executable = fake_cli_launcher(write_fake_cli(tmp_path, "agy", _FAKE_PROGRESS_AGY))
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(home))

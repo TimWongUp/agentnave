@@ -85,7 +85,7 @@ def _install_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
     claude.chmod(0o755)
     if os.name == "nt":
         (tmp_path / "claude.cmd").write_text(
-            f'@"{sys.executable}" "%~dp0claude.py" %*\n', encoding="utf-8"
+            f'@"{sys.executable}" -X utf8 "%~dp0claude.py" %*\n', encoding="utf-8"
         )
     monkeypatch.setattr(codex_adapter, "_DESKTOP_CODEX_PATHS", ())
     monkeypatch.setattr(codex_adapter, "_WINDOWS_DESKTOP_CODEX_PATHS", ())

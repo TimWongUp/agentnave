@@ -101,7 +101,7 @@ def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     claude.chmod(0o755)
     if os.name == "nt":
         (tmp_path / "claude.cmd").write_text(
-            f'@"{sys.executable}" "%~dp0claude.py" %*\n', encoding="utf-8"
+            f'@"{sys.executable}" -X utf8 "%~dp0claude.py" %*\n', encoding="utf-8"
         )
 
     codex = tmp_path / ("codex.py" if os.name == "nt" else "codex")
@@ -152,7 +152,7 @@ def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     codex.chmod(0o755)
     if os.name == "nt":
         (tmp_path / "codex.cmd").write_text(
-            f'@"{sys.executable}" "%~dp0codex.py" %*\n', encoding="utf-8"
+            f'@"{sys.executable}" -X utf8 "%~dp0codex.py" %*\n', encoding="utf-8"
         )
 
     monkeypatch.setattr(codex_adapter, "_DESKTOP_CODEX_PATHS", ())

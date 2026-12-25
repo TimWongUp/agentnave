@@ -102,7 +102,7 @@ time.sleep(60)
         encoding="utf-8",
     )
     wrapper = tmp_path / "fake-claude.cmd"
-    wrapper.write_text(f'@"{sys.executable}" -u "{fake}" %*\r\n')
+    wrapper.write_text(f'@"{sys.executable}" -X utf8 -u "{fake}" %*\r\n')
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
     adapter = ClaudeAdapter()
     monkeypatch.setattr(adapter, "executable_path", lambda: str(wrapper))
@@ -192,7 +192,7 @@ async def test_cancelling_invocation_removes_private_hook_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     wrapper = tmp_path / "waiting-claude.cmd"
-    wrapper.write_text(f'@"{sys.executable}" -c "import time; time.sleep(60)"\r\n')
+    wrapper.write_text(f'@"{sys.executable}" -X utf8 -c "import time; time.sleep(60)"\r\n')
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
     def executable(_adapter: ClaudeAdapter) -> str:

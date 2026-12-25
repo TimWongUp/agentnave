@@ -122,7 +122,7 @@ time.sleep(60)
         encoding="utf-8",
     )
     wrapper = tmp_path / "fake-agy.cmd"
-    wrapper.write_text(f'@"{sys.executable}" -u "{fake}" %*\r\n', encoding="utf-8")
+    wrapper.write_text(f'@"{sys.executable}" -X utf8 -u "{fake}" %*\r\n', encoding="utf-8")
 
     scratch = tmp_path / "scratch"
     scratch.mkdir()
@@ -204,7 +204,7 @@ time.sleep(60)
         encoding="utf-8",
     )
     wrapper = tmp_path / "waiting-agy.cmd"
-    wrapper.write_text(f'@"{sys.executable}" -u "{fake}" %*\r\n', encoding="utf-8")
+    wrapper.write_text(f'@"{sys.executable}" -X utf8 -u "{fake}" %*\r\n', encoding="utf-8")
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
     def executable(_adapter: AntigravityAdapter) -> str:
@@ -383,7 +383,7 @@ time.sleep(60)
         encoding="utf-8",
     )
     wrapper = tmp_path / "fake-agy.cmd"
-    wrapper.write_text(f'@"{sys.executable}" -u "{fake}" %*\r\n', encoding="utf-8")
+    wrapper.write_text(f'@"{sys.executable}" -X utf8 -u "{fake}" %*\r\n', encoding="utf-8")
     adapter = AntigravityAdapter()
     monkeypatch.setattr(adapter, "executable_path", lambda: str(wrapper))
     query = adapter.usage_query("gemini-3.8-flash")

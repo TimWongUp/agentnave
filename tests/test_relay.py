@@ -1060,7 +1060,7 @@ def test_real_server_keeps_pending_review_and_unsaved_results_during_upgrade(
     )
     provider.chmod(0o755)
     if os.name == "nt":
-        (tmp_path / "claude.cmd").write_text(f'@"{sys.executable}" "%~dp0claude.py" %*\n')
+        (tmp_path / "claude.cmd").write_text(f'@"{sys.executable}" -X utf8 "%~dp0claude.py" %*\n')
     bootstrap = """
 from pathlib import Path
 import sys
@@ -1400,7 +1400,7 @@ def test_relay_passes_wait_tasks_through_and_swaps_only_after_they_end(tmp_path:
     )
     provider.chmod(0o755)
     if os.name == "nt":
-        (tmp_path / "claude.cmd").write_text(f'@"{sys.executable}" "%~dp0claude.py" %*\n')
+        (tmp_path / "claude.cmd").write_text(f'@"{sys.executable}" -X utf8 "%~dp0claude.py" %*\n')
     data = tmp_path / "data"
     data.mkdir()
     host = Host(
