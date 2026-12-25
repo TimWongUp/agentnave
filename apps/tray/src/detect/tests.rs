@@ -402,18 +402,55 @@ fn listing_commands_get_empty_stdin_a_completed_path_and_a_failure_reason() {
 
     // A grandchild keeping the pipe open after the CLI exited is stopped with its group.
     let lingering = directory.path().join("lingering");
+    let pid_file = directory.path().join("grandchild.pid");
+    let natural_exit = directory.path().join("natural.exit");
     std::fs::write(
         &lingering,
-        "#!/bin/sh
-echo listed
-sleep 30 &
-",
+        "#!/bin/sh\necho listed\n(sleep 60; : > \"$2\") &\necho $! > \"$1\"\n",
     )
     .unwrap();
     std::fs::set_permissions(&lingering, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let started = Instant::now();
-    assert_eq!(run(&lingering, &[]).unwrap(), "listed\n");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        run(
+            &lingering,
+            &[pid_file.to_str().unwrap(), natural_exit.to_str().unwrap()],
+        )
+        .unwrap(),
+        "listed\n"
+    );
+    let grandchild: libc::pid_t = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    struct KillGuard(Option<libc::pid_t>);
+    impl Drop for KillGuard {
+        fn drop(&mut self) {
+            if let Some(pid) = self.0 {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+    let mut guard = KillGuard(Some(grandchild));
+    // Allow PID 1 a brief moment to reap the already-killed orphan after `kill_group`.
+    let mut gone = false;
+    for _ in 0..80 {
+        if unsafe { libc::kill(grandchild, 0) } != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            gone = true;
+            guard.0 = None;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(gone, "grandchild pid {grandchild} survived kill_group");
+    assert!(
+        !natural_exit.exists(),
+        "grandchild exited naturally instead of being killed by kill_group"
+    );
 
     // Pi naming no models is a failed probe, not an empty catalog: an empty list would leave the
     // settings page showing the last models it saw and report nothing.
