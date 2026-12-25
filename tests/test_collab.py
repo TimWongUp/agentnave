@@ -109,7 +109,18 @@ else:
         for key in ("AUTH", "ENDPOINT", "DROPBOX", "PYTHON", "FUTURE")
     }
     subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", str(probe)],
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "--basetemp",
+            str(tmp_path / "basetemp"),
+            "-o",
+            f"cache_dir={tmp_path / 'cache'}",
+            str(probe),
+        ],
+        cwd=tmp_path,
         env={**os.environ, **inherited},
         check=True,
     )
