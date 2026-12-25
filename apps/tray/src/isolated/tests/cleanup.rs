@@ -17,7 +17,6 @@ struct Pass {
     rules: Rules,
     now: i64,
     inputs: Inputs,
-    terminal_busy: bool,
     gh: GhClient,
     /// When the worktree's HEAD reflog last changed; the registry time unless a test says.
     reflog_at: Option<i64>,
@@ -30,7 +29,6 @@ impl Pass {
             rules,
             now: updated + 2 * DAY,
             inputs: Inputs::default(),
-            terminal_busy: false,
             gh: GhClient::system(),
             reflog_at: None,
         }
@@ -63,14 +61,12 @@ impl Pass {
                 .set_modified(when)
                 .unwrap();
         }
-        let busy = |_: &store::Record| self.terminal_busy;
         let env = Env {
             root: &fx.root,
             gh: &self.gh,
             now: self.now,
             rules: self.rules,
             inputs: &self.inputs,
-            terminal_busy: &busy,
         };
         run(&env, Trigger::Manual)
     }
@@ -403,9 +399,6 @@ fn working_leased_recent_and_unready_directories_stay() {
 
     let working = setup_worktree_fixture("wt-000000000001");
     let mut pass = Pass::new(rules);
-    pass.terminal_busy = true;
-    assert_eq!(verdict(&pass.run(&working), &working.id), kept("busy"));
-    pass.terminal_busy = false;
     fs::create_dir_all(working.wt_path.join("src")).unwrap();
     pass.inputs.running.push(working.wt_path.join("src"));
     assert_eq!(verdict(&pass.run(&working), &working.id), kept("busy"));

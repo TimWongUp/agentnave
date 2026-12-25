@@ -49,7 +49,6 @@ pub(super) struct Output {
     /// The offset of the first kept byte in everything the CLI wrote.
     pub(super) start: u64,
     exit: Option<u32>,
-    wrote: Option<Instant>,
     /// Where the output handed to a page so far ends: the watermark between replay and new.
     delivered: u64,
     /// Ordered view IDs seen so far; only the back (latest) advances `delivered`.
@@ -124,11 +123,10 @@ pub(crate) struct Session {
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    #[cfg(unix)]
     pid: Option<u32>,
     output: Mutex<Output>,
     changed: Condvar,
-    #[cfg(test)]
-    writes: Mutex<Option<Vec<Vec<u8>>>>,
 }
 
 impl Session {
@@ -161,13 +159,12 @@ impl Session {
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let session = Arc::new(Self {
             killer: Mutex::new(child.clone_killer()),
+            #[cfg(unix)]
             pid: child.process_id(),
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
             output: Mutex::default(),
             changed: Condvar::new(),
-            #[cfg(test)]
-            writes: Mutex::default(),
         });
         let pump = session.clone();
         thread::spawn(move || pump.pump(reader, child));
@@ -182,7 +179,6 @@ impl Session {
             let mut output = self.output();
             let queries = output.status.feed(&buffer[..read]);
             output.push(&buffer[..read]);
-            output.wrote = Some(Instant::now());
             drop(output);
             for _ in 0..queries {
                 let _ = self.write(status::REPLY);
@@ -219,19 +215,8 @@ impl Session {
         output.take_for(from, view)
     }
 
-    /// Whether the CLI wrote anything within `span`, which the office shows as working.
-    pub(crate) fn wrote_within(&self, span: Duration) -> bool {
-        let output = self.output();
-        output.exit.is_none() && output.wrote.is_some_and(|at| at.elapsed() < span)
-    }
-
     pub(crate) fn exit(&self) -> Option<u32> {
         self.output().exit
-    }
-
-    /// The CLI's own pid: the login shell execs it in place.
-    pub(crate) fn pid(&self) -> Option<u32> {
-        self.pid
     }
 
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), String> {
@@ -240,44 +225,7 @@ impl Session {
             .write_all(bytes)
             .and_then(|()| writer.flush())
             .map_err(|error| format!("无法写入终端：{error}"))?;
-        #[cfg(test)]
-        if let Some(record) = &mut *self.writes.lock().unwrap_or_else(|p| p.into_inner()) {
-            record.push(bytes.to_vec());
-        }
         Ok(())
-    }
-
-    pub(crate) fn osc_snapshot(&self) -> (u64, Option<String>, Option<String>) {
-        let output = self.output();
-        (
-            output.status.seq,
-            output.status.state.clone(),
-            output.status.kind.clone(),
-        )
-    }
-
-    #[cfg(all(test, unix))]
-    pub(crate) fn recent_screen_text(&self, max_bytes: usize) -> String {
-        let raw: Vec<u8> = {
-            let output = self.output();
-            let skip = output.kept.len().saturating_sub(max_bytes);
-            output.kept.iter().skip(skip).copied().collect()
-        };
-        strip_ansi(&raw)
-    }
-
-    #[cfg(all(test, unix))]
-    pub(super) fn record_writes(&self) {
-        *self.writes.lock().unwrap_or_else(|p| p.into_inner()) = Some(Vec::new());
-    }
-
-    #[cfg(all(test, unix))]
-    pub(super) fn recorded_writes(&self) -> Vec<Vec<u8>> {
-        self.writes
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()
-            .unwrap_or_default()
     }
 
     pub(crate) fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
@@ -394,49 +342,4 @@ pub(super) fn command(program: &Path, args: &[String], cwd: &Path) -> CommandBui
         command.env("LANG", "en_US.UTF-8");
     }
     command
-}
-
-#[cfg(all(test, unix))]
-fn strip_ansi(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') | Some('P') => {
-                    let kind = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                        if kind == Some(']') && c == '\n' {
-                            break;
-                        }
-                    }
-                }
-                Some(_) => {
-                    chars.next();
-                }
-                None => {}
-            }
-            continue;
-        }
-        if ch == '\r' || ch == '\n' || !ch.is_control() {
-            out.push(ch);
-        }
-    }
-    out
 }

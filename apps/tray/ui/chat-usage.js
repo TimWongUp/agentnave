@@ -1,20 +1,6 @@
 "use strict";
 window.ChatUsage = (() => {
-  const num = (value) => Number(value) || 0;
-  const compactFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 3 });
-  const compact = (value) => compactFormat.format(num(value));
-  const money = (value) => {
-    const v = num(value);
-    return v > 0 && v < 0.01 ? "<$0.01" : `$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  };
-  const unpricedAll = (item) => num(item.total_tokens) > 0 && num(item.unpriced_tokens) >= num(item.total_tokens);
-  const costText = (item) => unpricedAll(item) ? "—" : `${num(item.unpriced_tokens) > 0 ? "≈ " : ""}${money(item.cost_usd)}`;
-  function pct(rate) {
-    if (rate == null || !Number.isFinite(Number(rate))) return "—";
-    const p = (Number(rate) > 1 ? Number(rate) / 100 : Number(rate)) * 100;
-    if (p > 0 && p < 1) return "<1%";
-    return p < 100 ? `${Math.min(99, Math.round(p))}%` : "100%";
-  }
+  const { num, compact, unpricedAll, costText, pct } = AN.usageFormat;
 
   let root, costEl, tokensEl, hitEl, refreshBtn;
   let group = "";

@@ -1,8 +1,8 @@
 //! Read-only Git & GitHub PR status for CLI sessions and isolated directories (ADR-0115).
 //!
 //! Strictly read-only, in-memory only (nothing written to the data root), and scoped strictly to
-//! CLI sessions (embedded terminals, terminal-CLI boss workspaces, and isolated
-//! directories). Desktop host workspaces are excluded; unknown hosts default to desktop.
+//! CLI sessions (terminal-CLI boss workspaces and isolated directories). Desktop host workspaces
+//! are excluded; unknown hosts default to desktop.
 
 mod cache;
 pub(crate) mod gh;
@@ -24,7 +24,6 @@ use crate::data::Reader;
 use crate::data::boss_app::{ANTIGRAVITY_CLI, CLAUDE_CLI, CODEX_CLI, Homes};
 use crate::isolated::git::GitRunner;
 use crate::response::{self, Response};
-use crate::terminal::Terminals;
 
 use cache::Cache;
 use gh::{
@@ -176,7 +175,6 @@ impl GitPr {
         let Ok(git_runner) = GitRunner::new() else {
             return json!({
                 "gh_status": gh_status,
-                "terminals": {},
                 "workspaces": {},
                 "isolated": {},
                 "updated_at": now_unix_ms(),
@@ -184,14 +182,6 @@ impl GitPr {
         };
 
         let mut git_cache: HashMap<PathBuf, Option<GitWorkspaceStatus>> = HashMap::new();
-        let (terminal_map, terminal_prs) = self.inspect_terminals(
-            &git_runner,
-            &mut git_cache,
-            &input,
-            now,
-            bypass_git_ttl,
-            gh_ready,
-        );
         let (isolated_map, isolated_prs_by_workspace) = self.inspect_isolated_dirs(
             &git_runner,
             &mut git_cache,
@@ -204,7 +194,6 @@ impl GitPr {
             &git_runner,
             &mut git_cache,
             &input,
-            &terminal_prs,
             &isolated_prs_by_workspace,
             now,
             bypass_git_ttl,
@@ -213,7 +202,6 @@ impl GitPr {
 
         json!({
             "gh_status": gh_status,
-            "terminals": terminal_map,
             "workspaces": workspace_map,
             "isolated": isolated_map,
             "updated_at": now_unix_ms(),
@@ -251,40 +239,6 @@ impl GitPr {
         };
         local.insert(cwd.to_path_buf(), value.clone());
         value
-    }
-
-    fn inspect_terminals(
-        &self,
-        git_runner: &GitRunner,
-        git_cache: &mut HashMap<PathBuf, Option<GitWorkspaceStatus>>,
-        input: &RefreshInput,
-        now: Instant,
-        bypass_git_ttl: bool,
-        gh_ready: bool,
-    ) -> (Map<String, Value>, HashMap<u64, Vec<PrInfo>>) {
-        let mut terminal_map = Map::new();
-        let mut terminal_prs = HashMap::new();
-        for term in &input.terminals {
-            let git_status =
-                self.read_git_cached(git_runner, git_cache, &term.cwd, now, bypass_git_ttl);
-            let log_files = links::terminal_log_files(
-                &input.homes,
-                &term.provider,
-                term.native.as_deref(),
-                term.account_dir.as_deref(),
-            );
-            let prs = if gh_ready {
-                self.collect_session_prs(git_status.as_ref(), &log_files, now)
-            } else {
-                Vec::new()
-            };
-            terminal_prs.insert(term.id, prs.clone());
-            terminal_map.insert(
-                term.id.to_string(),
-                json!({ "git": git_status, "prs": prs, "working": term.working }),
-            );
-        }
-        (terminal_map, terminal_prs)
     }
 
     fn inspect_isolated_dirs(
@@ -348,7 +302,6 @@ impl GitPr {
         git_runner: &GitRunner,
         git_cache: &mut HashMap<PathBuf, Option<GitWorkspaceStatus>>,
         input: &RefreshInput,
-        terminal_prs: &HashMap<u64, Vec<PrInfo>>,
         isolated_prs_by_workspace: &HashMap<String, Vec<PrInfo>>,
         now: Instant,
         bypass_git_ttl: bool,
@@ -356,29 +309,22 @@ impl GitPr {
     ) -> Map<String, Value> {
         let mut workspace_map = Map::new();
         for ws in &input.workspaces {
-            let own_term = input
-                .terminals
-                .iter()
-                .find(|t| t.workspaces.last().map(String::as_str) == Some(&ws.id));
-            let cwd = own_term.map(|t| t.cwd.as_path()).or(ws.cwd.as_deref());
-            let git_status = cwd
+            let git_status = ws
+                .cwd
+                .as_deref()
                 .and_then(|p| self.read_git_cached(git_runner, git_cache, p, now, bypass_git_ttl));
             let mut prs = if gh_ready {
-                if let Some(term) = own_term {
-                    terminal_prs.get(&term.id).cloned().unwrap_or_default()
-                } else {
-                    let log_files = match (&ws.host, &ws.owner_key) {
-                        (Some(host), Some(key)) => links::workspace_log_files(
-                            &input.homes,
-                            host,
-                            key,
-                            ws.owner_file.as_deref(),
-                            ws.account_dir.as_deref(),
-                        ),
-                        _ => Vec::new(),
-                    };
-                    self.collect_session_prs(git_status.as_ref(), &log_files, now)
-                }
+                let log_files = match (&ws.host, &ws.owner_key) {
+                    (Some(host), Some(key)) => links::workspace_log_files(
+                        &input.homes,
+                        host,
+                        key,
+                        ws.owner_file.as_deref(),
+                        ws.account_dir.as_deref(),
+                    ),
+                    _ => Vec::new(),
+                };
+                self.collect_session_prs(git_status.as_ref(), &log_files, now)
             } else {
                 Vec::new()
             };
@@ -388,10 +334,9 @@ impl GitPr {
                 }
                 dedupe_and_sort_prs(&mut prs);
             }
-            let ws_working = own_term.is_some_and(|t| t.working) || ws.working;
             workspace_map.insert(
                 ws.id.clone(),
-                json!({ "git": git_status, "prs": prs, "working": ws_working }),
+                json!({ "git": git_status, "prs": prs, "working": ws.working }),
             );
         }
         workspace_map
@@ -576,17 +521,6 @@ pub(crate) fn inspect_merged_pr_for_isolated(
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct TerminalTarget {
-    pub id: u64,
-    pub provider: String,
-    pub cwd: PathBuf,
-    pub native: Option<String>,
-    pub account_dir: Option<PathBuf>,
-    pub workspaces: Vec<String>,
-    pub working: bool,
-}
-
-#[derive(Clone, Debug)]
 pub(crate) struct WorkspaceTarget {
     pub id: String,
     pub host: Option<String>,
@@ -608,7 +542,6 @@ pub(crate) struct IsolatedTarget {
 pub(crate) struct RefreshInput {
     pub reason: String,
     pub homes: Homes,
-    pub terminals: Vec<TerminalTarget>,
     pub workspaces: Vec<WorkspaceTarget>,
     pub isolated: Vec<IsolatedTarget>,
 }
@@ -631,29 +564,11 @@ pub(crate) fn request(
                 .as_str()
                 .filter(|id| !id.is_empty())
                 .map(str::to_owned);
-            let mut terminals = app.state::<Terminals>().git_pr_targets();
-            let terminal_ws: HashSet<String> = terminals
-                .iter()
-                .filter_map(|t| t.workspaces.last().cloned())
-                .collect();
             let (homes, workspaces, isolated) =
-                reader.git_pr_targets(selected.as_deref(), &terminal_ws, MAX_CLI_WORKSPACES);
-            let isolated_paths: Vec<PathBuf> =
-                isolated.iter().map(|i| PathBuf::from(&i.path)).collect();
-            let running_cwds = reader.running_cwds();
-            for term in &mut terminals {
-                if !term.working
-                    && running_cwds
-                        .iter()
-                        .any(|c| crate::data::is_non_isolated_in_dir(c, &term.cwd, &isolated_paths))
-                {
-                    term.working = true;
-                }
-            }
+                reader.git_pr_targets(selected.as_deref(), MAX_CLI_WORKSPACES);
             let snap = git_pr.refresh(RefreshInput {
                 reason,
                 homes,
-                terminals,
                 workspaces,
                 isolated,
             });

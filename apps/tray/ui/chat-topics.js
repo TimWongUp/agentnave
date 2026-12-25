@@ -298,8 +298,8 @@ const isolatedStatus = (status) =>
   })[status] || [L("任务已结束", "Task ended"), "tone-idle"];
 function isolatedCard(d, ctx) {
   const gitExtra = typeof ChatGit !== "undefined" ? ChatGit.isolatedNodes?.(d, ctx) : null;
-  const inUse = d.status === "using" || Boolean(gitExtra?.hasActiveTerminal);
-  const [word, tone] = isolatedStatus(inUse ? "using" : d.status);
+  const inUse = d.status === "using";
+  const [word, tone] = isolatedStatus(d.status);
   const desk = d.task && ctx.desks.get(d.task.desk);
   const who = [desk && deskName(desk), d.task?.text].filter(Boolean).join(" · ");
   const workspace = ctx.c?.group || state?.chat?.group || "";

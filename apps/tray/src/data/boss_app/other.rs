@@ -4,24 +4,20 @@
 //! `session/title` event. ZCode keeps sessions in a shared database or a binary format,
 //! so their chats have no name here; Antigravity CLI (`agy`) is read by `super::antigravity`.
 
-use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
+use super::file_name;
 use super::title::{self, CliTitle, cached};
-use super::{file_name, session_cwd};
 
 /// The hosts whose chat names can be read.
 pub(super) const HOSTS: [&str; 5] = ["codebuddy", "workbuddy", "grok", "pi", "deepseek"];
 
 /// How much of a DeepSeek session is decoded when looking for its title, which it logs early.
 const DECODED: u64 = 4 << 20;
-/// A new chat's record may be created a moment before the terminal's start time is taken.
-const CLOCK_SLACK: Duration = Duration::from_secs(2);
 
 /// The chat's name in its CLI, from the session record the workspace saved.
 pub(super) fn title_of(host: &str, record: &Path) -> Option<CliTitle> {
@@ -92,81 +88,6 @@ fn deepseek_entries(text: &[u8]) -> Option<CliTitle> {
         text,
         custom: false,
     })
-}
-
-/// A session record started by a terminal, whose path stands in for the chat's ID.
-pub(super) fn started(
-    host: &str,
-    home: &Path,
-    cwd: &Path,
-    since: SystemTime,
-    exclude: &HashSet<String>,
-) -> Option<PathBuf> {
-    let folder = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
-    let (root, depth) = match host {
-        "codebuddy" | "workbuddy" => ("projects", 1),
-        "pi" => ("sessions", 1),
-        "grok" => ("sessions", 2),
-        _ => return None,
-    };
-    let mut found: Vec<PathBuf> = Vec::new();
-    let mut look = |record: &Path| {
-        let excluded = if host == "grok" {
-            record
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-                .is_some_and(|id| exclude.contains(id))
-        } else {
-            exclude.contains(&record.display().to_string())
-        };
-        if !excluded
-            && created_since(record, since)
-            && cwd_of(host, record).is_some_and(|there| there == folder)
-        {
-            found.push(record.to_owned());
-        }
-    };
-    // A folder gains an entry only when a session begins in it, so older folders are skipped by
-    // their own modification time.
-    visit(&home.join(root), depth, since, &mut |record| match host {
-        "grok" if file_name(record) == "summary.json" => look(record),
-        "pi" | "codebuddy" | "workbuddy" if file_name(record).ends_with(".jsonl") => look(record),
-        _ => {}
-    });
-    (found.len() == 1).then(|| found.remove(0))
-}
-
-/// Visits the files `depth` folders under `dir`, entering only folders changed since `since`.
-fn visit(dir: &Path, depth: usize, since: SystemTime, each: &mut dyn FnMut(&Path)) {
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if depth == 0 {
-            each(&path);
-        } else if fs::metadata(&path)
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|changed| changed + CLOCK_SLACK >= since)
-        {
-            visit(&path, depth - 1, since, each);
-        }
-    }
-}
-
-fn created_since(record: &Path, since: SystemTime) -> bool {
-    fs::metadata(record)
-        .and_then(|meta| meta.created().or(meta.modified()))
-        .is_ok_and(|at| at + CLOCK_SLACK >= since)
-}
-
-/// The folder a session record says it ran in.
-pub(super) fn cwd_of(host: &str, record: &Path) -> Option<PathBuf> {
-    let cwd = if host == "grok" {
-        let summary: Value = serde_json::from_slice(&fs::read(record).ok()?).ok()?;
-        PathBuf::from(summary["info"]["cwd"].as_str()?)
-    } else {
-        session_cwd(record)?
-    };
-    Some(fs::canonicalize(&cwd).unwrap_or(cwd))
 }
 
 /// Where a host keeps its sessions: the variable that moves it, else the default under home.

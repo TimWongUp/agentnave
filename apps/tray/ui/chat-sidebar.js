@@ -120,22 +120,15 @@
     go(`/chat/${encodeURIComponent(target)}`);
   }
 
-  function isTerminalFocused(e) {
+  function isFrameFocused(e) {
     if (document.activeElement?.tagName === "IFRAME") return true;
-    return Boolean(e.target?.closest?.(".dr-term, iframe"));
+    return Boolean(e.target?.closest?.("iframe"));
   }
 
-  function isTextInput(target) {
-    if (!target) return false;
-    if (target.isContentEditable) return true;
-    const tag = target.tagName;
-    if (tag === "TEXTAREA" || tag === "SELECT") return true;
-    if (tag === "INPUT") {
-      const nonText = new Set(["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image", "hidden"]);
-      return !nonText.has(target.type);
-    }
-    return false;
-  }
+  const isEditable = (target) => (AN.isEditableTarget ? AN.isEditableTarget(target) : Boolean(
+    target && (target.isContentEditable || target.tagName === "TEXTAREA" || target.tagName === "SELECT"
+      || (target.tagName === "INPUT" && !["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image", "hidden"].includes(target.type)))
+  ));
 
   function focusSearch() {
     if (typeof state !== "undefined" && typeof narrow !== "undefined" && !narrow.matches) {
@@ -514,13 +507,13 @@
         return;
       }
       if (e.key.toLowerCase() === "f" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
-        if (isTerminalFocused(e)) return;
+        if (isFrameFocused(e)) return;
         e.preventDefault();
         focusSearch();
         return;
       }
       if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (isTextInput(e.target) || isTerminalFocused(e)) return;
+        if (isEditable(e.target) || isFrameFocused(e)) return;
         if (document.querySelector("dialog[open]")) return;
         e.preventDefault();
         focusSearch();

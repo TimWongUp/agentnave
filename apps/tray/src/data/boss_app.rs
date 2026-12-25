@@ -34,24 +34,6 @@ mod other;
 mod title;
 pub(crate) use title::CliTitle;
 
-/// Locate a Claude Code session transcript by UUID within `homes`.
-pub(crate) fn claude_transcript_in(homes: &[PathBuf], id: &str) -> Option<PathBuf> {
-    title::claude_file(homes, id)
-}
-
-/// A terminal's chat, whether its session record was located, and its CLI's title for it.
-pub(crate) fn terminal_title(
-    provider: &str,
-    native: Option<&str>,
-    cwd: &Path,
-    since: std::time::SystemTime,
-    exclude: &HashSet<String>,
-    claude_home: Option<&Path>,
-) -> (Option<String>, bool, Option<CliTitle>) {
-    let homes = Homes::here().with_claude(claude_home);
-    title::of_terminal_located(&homes, provider, native, cwd, since, exclude)
-}
-
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Homes {
     pub claude: Vec<PathBuf>,
@@ -63,14 +45,6 @@ pub(crate) struct Homes {
 }
 
 impl Homes {
-    /// These homes, with Claude's replaced by a named account's folder.
-    fn with_claude(mut self, folder: Option<&Path>) -> Self {
-        if let Some(folder) = folder {
-            self.claude = vec![folder.to_owned()];
-        }
-        self
-    }
-
     /// Before the hosts page has probed the login shell, only the app's own variables are known.
     pub(super) fn here() -> Self {
         if cfg!(test) {
@@ -633,7 +607,7 @@ pub(crate) fn native_session(
     key: &str,
     file: Option<&Path>,
 ) -> Option<(String, PathBuf)> {
-    native_session_in(&Homes::here().with_claude(None), host, key, file)
+    native_session_in(&Homes::here(), host, key, file)
 }
 
 pub(crate) fn native_session_in(

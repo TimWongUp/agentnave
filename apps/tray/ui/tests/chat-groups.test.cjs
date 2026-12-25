@@ -141,13 +141,13 @@ test("pending handoffs move into a pinned top section without counting against t
   assert.equal(capped.sections[0].shown.length, pending.length);
 });
 
-test("search supports multi-term AND, case-insensitivity, aliases, paths, preview, group ID, pending terminals, and empty manual projects", () => {
+test("search supports multi-term AND, case-insensitivity, aliases, paths, preview, group ID, and empty manual projects", () => {
   const { arrangeFlat } = context.window.ChatGroups;
   const projects = [{ key: "/w/solo", label: "solo", path: "/w/solo", added_at: 100 }];
   const sidebar = { project_aliases: { "/w/app": "核心服务" } };
   const groups = [
     ws("ws-alpha", "/w/app", "2026-11-12T10:00:00Z", "idle", { display_title: "Fix Login Bug", preview: "check oauth token", label: "Claude Code", host: "claude" }),
-    ws("term-7", "/w/beta", "2026-11-12T11:00:00Z", "running", { display_title: "新 agent", preview: "beta", label: "Codex", host: "codex" }),
+    ws("ws-beta", "/w/beta", "2026-11-12T11:00:00Z", "running", { display_title: "新 agent", preview: "beta", label: "Codex", host: "codex" }),
     ws("ws-other", other, "2026-11-12T09:00:00Z", "idle", { title: "Quick Chat", preview: "misc" }),
   ];
 
@@ -156,10 +156,10 @@ test("search supports multi-term AND, case-insensitivity, aliases, paths, previe
     arrange(groups, { ...env, projects, sidebar, query: "核心 oauth CLAUDE" }).map(s => s.items.map(i => i.group)),
     [["ws-alpha"]],
   );
-  // Matches group ID and synthetic term-* pending items
+  // Matches group ID and host label
   assert.deepEqual(
-    plain(arrangeFlat(groups, { ...env, projects, sidebar, query: "term-7 codex" })).map(s => [s.key, s.items.map(g => g.group)]),
-    [[running, ["term-7"]]],
+    plain(arrangeFlat(groups, { ...env, projects, sidebar, query: "ws-beta codex" })).map(s => [s.key, s.items.map(g => g.group)]),
+    [[running, ["ws-beta"]]],
   );
   // Matches empty manual project by name/path
   assert.deepEqual(
@@ -336,17 +336,6 @@ test("ChatSidebar manages search keyboard navigation, Cmd/Ctrl+F, '/', and view 
   assert.equal(els.get("side-search-clear").hidden, true);
 });
 
-test("the office offers no new-chat entry: chats start in the host (ADR-0153)", () => {
-  const html = readFileSync(`${__dirname}/../chat.html`, "utf8");
-  assert.doesNotMatch(html, /id="new-chat"/);
-  const sidebar = readFileSync(`${__dirname}/../chat-sidebar.js`, "utf8");
-  assert.doesNotMatch(sidebar, /newChat|ChatTerminal/);
-  const terminal = readFileSync(`${__dirname}/../chat-terminal.js`, "utf8");
-  assert.doesNotMatch(terminal, /\/app\/terminal\/(start|resume|restart|handoff|pick)|terminal\/clis/);
-  const actions = readFileSync(`${__dirname}/../actions.js`, "utf8");
-  assert.doesNotMatch(actions, /newAgent|新开 agent/);
-});
-
 test("ChatSidebar preserves popover focus on setPrefs, hides fold actions in flat view, and handles drop target and edge scroll", () => {
   const storage = new Map();
   const bodyChildren = [];
@@ -400,7 +389,6 @@ test("ChatSidebar preserves popover focus on setPrefs, hides fold actions in fla
   const els = new Map([
     ["side-view-btn", makeEl("button")],
     ["side-more-btn", makeEl("button")],
-    ["new-chat", makeEl("button")],
     ["side-search-input", makeEl("input")],
     ["side-search-clear", makeEl("button")],
     ["list", list],
@@ -452,7 +440,6 @@ test("ChatSidebar preserves popover focus on setPrefs, hides fold actions in fla
   sbContext.window = sbContext;
   vm.runInContext(readFileSync(`${__dirname}/../chat-sidebar.js`, "utf8"), sbContext);
   const { ChatSidebar } = sbContext.window;
-  assert.equal(ChatSidebar.closeNewChat, undefined);
 
   // M5: popover keeps focus on the active option after setPrefs re-renders it
   els.get("side-view-btn").listeners.click[0]({ stopPropagation() {} });

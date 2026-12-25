@@ -266,10 +266,7 @@ function createBoss() {
     )),
   );
   // The supervisor stands for everything that goes on here.
-  el.boss.onclick = () => {
-    if (typeof ChatTerminal !== "undefined" && ChatTerminal?.openBoss?.()) return void Orbit?.follow({ kind: "all" });
-    openScope({ kind: "all" }, el.boss);
-  };
+  el.boss.onclick = () => openScope({ kind: "all" }, el.boss);
   return rec;
 }
 function drawerVisible() {
@@ -280,10 +277,8 @@ function drawerVisible() {
 }
 function activeSelection() {
   if (!drawerVisible()) return null;
-  if (typeof ChatTerminal !== "undefined" && ChatTerminal?.showing?.()) return { kind: "boss" };
-  if (el.drawer?.classList?.contains?.("term-mode")) return { kind: "boss" };
   if (!state.drawer) return null;
-  if (state.drawer.kind === "all" || state.drawer.kind === "origin") return { kind: "boss" };
+  if (state.drawer.kind === "all") return { kind: "boss" };
   if (state.drawer.kind === "channel" || state.drawer.kind === "desk") return { kind: "desk", key: state.drawer.key || state.drawer.lead };
   if (state.drawer.kind === "room") return { kind: "room", id: state.drawer.id };
   return null;
@@ -376,41 +371,26 @@ function updateBoss(rec, c, n) {
     dressLid(rec, c.app || c.host);
     hangPortrait(rec, c, holder.former);
   }
-  const inTerminal = typeof ChatTerminal !== "undefined" && Boolean(ChatTerminal?.running?.(c.group));
-  const hasBossAct = typeof ChatTerminal !== "undefined" && typeof ChatTerminal?.bossActivity === "function";
-  const act = hasBossAct ? ChatTerminal.bossActivity(c.group) : (inTerminal ? "working" : null);
-  const blocked = act === "blocked";
-  const mood = blocked
-    ? "review"
-    : n.running || n.review || act === "working"
-      ? "working"
-      : recentlyActive(c)
-        ? "idle"
-        : "sleep";
-  const statusText = blocked
-    ? L("等待确认", "Needs confirmation")
-    : n.running
-      ? L(`等 ${n.running} 个回复`, `Waiting on ${n.running}`)
-      : n.review
-        ? L("会议进行中", "In meeting")
-        : act === "working"
-          ? L("工作中", "Working")
-          : act === "unknown"
-            ? L("终端运行中", "Terminal running")
-            : L("空闲", "Idle");
+  const mood = n.running || n.review
+    ? "working"
+    : recentlyActive(c)
+      ? "idle"
+      : "sleep";
+  const statusText = n.running
+    ? L(`等 ${n.running} 个回复`, `Waiting on ${n.running}`)
+    : n.review
+      ? L("会议进行中", "In meeting")
+      : L("空闲", "Idle");
   setAttr(el.boss, "data-mood", mood);
   setText(rec.cli, c.label);
   setText(rec.st, statusText);
   const notes = renderBossState(rec, handoffParts(c), c.took_over, model);
   const zhNote = notes.length ? `${notes.join("，")}，` : "";
   const enNote = notes.length ? `${notes.join(", ")}, ` : "";
-  const hasTerm = typeof ChatTerminal !== "undefined" && Boolean(ChatTerminal?.bossOpensTerminal?.(c.group));
   setAttr(
     el.boss,
     "aria-label",
-    hasTerm
-      ? L(`主管办公室，${zhNote}${rec.st.textContent}，查看终端`, `Supervisor’s office, ${enNote}${rec.st.textContent}, view terminal`)
-      : L(`主管办公室，${zhNote}${rec.st.textContent}，查看全部消息`, `Supervisor’s office, ${enNote}${rec.st.textContent}, view all messages`),
+    L(`主管办公室，${zhNote}${rec.st.textContent}，查看全部消息`, `Supervisor’s office, ${enNote}${rec.st.textContent}, view all messages`),
   );
   el.boss.classList.toggle("sel", activeSelection()?.kind === "boss");
   if (typeof ChatUsage !== "undefined") ChatUsage.show(c.group);
@@ -1053,21 +1033,6 @@ function showOptimized(open, focus = true) {
   if (focus) state.optimizedEl?.querySelector(".optimized-h").focus({ preventScroll: true });
 }
 
-// In-place appearance effects only. Characters never cross the floor.
-const TELEPORT_GAP_MS = 900;
-function teleport(start, end, name) {
-  if (start.dataset.char === name) ART.warp(start, "out");
-  if (end.dataset.char !== name) return;
-  end.style.visibility = "hidden";
-  clearTimeout(teleportArrivals.get(end));
-  teleportArrivals.set(end, setTimeout(() => {
-    teleportArrivals.delete(end);
-    end.style.visibility = "";
-    if (end.isConnected && canAnimate()) ART.warp(end, "in");
-  }, TELEPORT_GAP_MS));
-}
-const teleportArrivals = new WeakMap(); // the pending arrival of a figure; a newer teleport replaces it
-
 // One geometry for the dotted reporting lines and for the envelopes on them.
 // Routes turn in the gutters between cards and terminate at their borders.
 function wirePath(a, b, base) {
@@ -1329,7 +1294,7 @@ const Orbit = (() => {
   const wide = () => look(null);
   function follow(scope) {
     if (!on() || !scope || scope.kind === "isolated" || !targetOf(scope)) return;
-    look(scope.kind === "all" || scope.kind === "origin" ? null : scope);
+    look(scope.kind === "all" ? null : scope);
   }
   // A gesture takes over from wherever a running move has got to.
   function grab() {
