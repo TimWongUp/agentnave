@@ -159,22 +159,16 @@
     return { text: parts.join(" · "), tone: "run" };
   }
 
-  async function readState(id, force = false, { quiet = false } = {}) {
+  async function readState(id, force = false) {
     if (!tellsState(id) || (!force && states.has(id))) return states.get(id)?.state || null;
-    const prev = states.get(id);
-    const prevKey = prev && !prev.loading ? JSON.stringify(prev) : null;
-    if (!quiet) states.set(id, { loading: true });
-    let next;
+    states.set(id, { loading: true });
     try {
       const state = await (await fetch(`/app/accounts/status?id=${encodeURIComponent(id)}`, { cache: "no-store" })).json();
-      next = state.error ? { error: state.error } : { state };
+      states.set(id, state.error ? { error: state.error } : { state });
     } catch (error) {
-      next = { error: String(error?.message || error) };
+      states.set(id, { error: String(error?.message || error) });
     }
-    states.set(id, next);
-    // Rebuilding inert #cli-cards behind an open showModal() dialog clears WKWebView's AXWebArea
-    // children on macOS; skip redundant card re-renders while a quiet poll sees no state change.
-    if (!quiet || JSON.stringify(next) !== prevKey) S.renderCards();
+    S.renderCards();
     renderWizardStatus();
     return states.get(id)?.state || null;
   }
@@ -275,6 +269,10 @@
       tag ? el("span", { className: "member-muted" }, `· ${tag}`) : null);
   }
 
+  // Rebuilding inert #cli-cards behind an open modal dialog clears macOS WKWebView's AXWebArea
+  // children; hold card redraws while either account modal is open and flush once it closes.
+  const syncDialogDeferred = () => S.setAccountDialogOpen?.(Boolean(login || addDialog));
+
   // ------------------------------------------------------------------ standalone sign-in dialog
   function closeLogin() {
     if (!login) return;
@@ -284,6 +282,7 @@
     const gone = () => { dialog.remove(); };
     if (dialog.open && globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog, gone);
     else { if (dialog.open) dialog.close(); gone(); }
+    syncDialogDeferred();
     void readState(id, true);
   }
 
@@ -295,7 +294,7 @@
       session,
       tellsState: tellsState(account.id),
       reauth: Boolean(states.get(account.id)?.state?.logged_in),
-      readState: () => readState(account.id, true, { quiet: true }),
+      readState: () => readState(account.id, true),
       onRetry: async () => (await post("/app/accounts/login", { id: account.id, cols: 96, rows: 22 })).session,
       onClose: closeLogin,
       onTerminalToggle: (open) => {
@@ -307,6 +306,7 @@
     dialog.addEventListener("cancel", (event) => { event.preventDefault(); closeLogin(); });
     document.body.appendChild(dialog);
     login = { dialog, session, ctrl, id: account.id };
+    syncDialogDeferred();
     dialog.showModal();
     globalThis.ANMotion?.dialogEnter?.(dialog);
   }
@@ -365,8 +365,9 @@
     }
     if (dialog.open && globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog, () => dialog.remove());
     else { if (dialog.open) dialog.close(); dialog.remove(); }
+    syncDialogDeferred();
     if (account) {
-      void readState(account.id, true, { quiet: true });
+      void readState(account.id, true);
       window.dispatchEvent(new CustomEvent("agentnave:accounts-changed", { detail: { account } }));
     }
   }
@@ -385,7 +386,7 @@
       session: null,
       isWizard: true,
       tellsState: tellsState(account.id),
-      readState: () => readState(account.id, true, { quiet: true }),
+      readState: () => readState(account.id, true),
       onRetry: async () => {
         const next = (await post("/app/accounts/login", { id: account.id, cols: 96, rows: 22 })).session;
         if (addDialog && addDialog.account?.id === account.id) addDialog.session = next;
@@ -417,7 +418,7 @@
       if (!addDialog || addDialog.account?.id !== account.id) return;
       ctrl.setFailed(`${L("无法启动登录：", "Could not start sign-in: ")}${error.message}`);
     }
-    void readState(account.id, true, { quiet: true });
+    void readState(account.id, true);
   }
 
   async function createFromDialog() {
@@ -671,6 +672,7 @@
       candidates: null, pickedDir: "", pick: null, cleanProvider, shares: "",
     };
     document.body.appendChild(dialog);
+    syncDialogDeferred();
     dialog.showModal();
     globalThis.ANMotion?.dialogEnter?.(dialog);
     input.focus?.({ preventScroll: true });
