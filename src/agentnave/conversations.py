@@ -882,11 +882,14 @@ class Conversations(ConversationStore):
         probe = get_adapter(request.provider).launch_probe(request)
         if probe is None:
             return request
+        running = asyncio.ensure_future(asyncio.to_thread(probe))
         self._launch_probes += 1
-        try:
-            return replace(request, launch_probe=await asyncio.to_thread(probe))
-        finally:
-            self._launch_probes -= 1
+        # Counted until the thread ends: a cancelled dispatch leaves it, and its CLI, running.
+        running.add_done_callback(self._launch_probe_ended)
+        return replace(request, launch_probe=await asyncio.shield(running))
+
+    def _launch_probe_ended(self, _running: asyncio.Future[object]) -> None:
+        self._launch_probes -= 1
 
     def start_task(
         self,

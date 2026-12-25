@@ -25,8 +25,10 @@ from agentnave.mcp_server import mcp
 from agentnave.models import InvocationResult
 
 _DSH = """
-import json, sys
-sys.stdin.read()
+import json, pathlib, sys, time
+if "hold" in sys.stdin.read():
+    while not pathlib.Path("go").exists():
+        time.sleep(0.02)
 for event in (
     {"type": "session", "sessionId": "dsh-1"},
     {"type": "final", "text": "done"},
@@ -146,10 +148,12 @@ async def test_cancelling_during_the_probe_starts_and_holds_nothing(
         start.cancel()
         with pytest.raises(asyncio.CancelledError):
             await start
+        await asyncio.sleep(0)
+        assert not rt.conversations.restart_safe()  # The thread and its dsh are still running.
+        probe.release.set()
         async with asyncio.timeout(5):
             while not rt.conversations.restart_safe():
                 await asyncio.sleep(0.01)
-        probe.release.set()
         # The only run slot and the only account slot are free for the next dispatch.
         await _finish(rt, await _dispatch(client, tmp_path, "next"))
         prompts = [
@@ -158,6 +162,45 @@ async def test_cancelling_during_the_probe_starts_and_holds_nothing(
             for task in record.state.tasks
         ]
         assert prompts == ["next"] and probe.on_loop == 0
+
+
+@pytest.mark.asyncio
+async def test_a_queued_message_can_be_withdrawn_while_its_launch_probes(
+    tmp_path: Path, probe: _Probe, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    async with Client(mcp) as client:
+        [rt] = runtimes
+        collab = rt.conversations.collab
+        probe.release.set()
+        arguments = {
+            "tasks": [{"provider": "deepseek", "prompt": "hold"}],
+            "cwd": str(tmp_path),
+            "manager_session_id": "boss",
+        }
+        started = await client.call_tool("start_agent", arguments)
+        assert not started.is_error, started.content
+        invocation_id = cast(dict[str, Any], started.structured_content)["invocation_id"]
+        await collab.send_to_agent(
+            invocation_id=invocation_id, mode="queue", manager_session_id="boss", message="later"
+        )
+        probe.release.clear()
+        (tmp_path / "go").touch()
+        await probe.started(2)
+        withdrawn = await collab.send_to_agent(
+            invocation_id=invocation_id, mode="cancel_queue", manager_session_id="boss"
+        )
+        assert [item["preview"] for item in cast(Any, withdrawn["voided"])] == ["later"]
+        probe.release.set()
+        await rt.conversations.wait_settled(invocation_id)
+        async with asyncio.timeout(5):
+            while not rt.conversations.restart_safe():
+                await asyncio.sleep(0.01)
+        prompts = [
+            task.prompt
+            for record in rt.conversations.records.values()
+            for task in record.state.tasks
+        ]
+        assert prompts == ["hold"] and invocation_id not in collab.continuations
 
 
 @pytest.mark.asyncio

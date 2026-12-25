@@ -1363,6 +1363,7 @@ class WorkerSidecar:
         failing: set[str] = set()  # Channels whose current outage is already logged.
         while True:
             await asyncio.sleep(DROPBOX_POLL_INTERVAL)
+            failing &= self._slots.keys()
             for slot in list(self._slots.values()):
                 try:
                     await self._poll_dropbox(slot)

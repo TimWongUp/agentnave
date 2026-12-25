@@ -23,7 +23,7 @@ from agentnave.collab.board import (
     transition_fact,
 )
 from agentnave.collab.mail_db import FactStatus, MailDB, MailRecord
-from agentnave.collab.queue import TurnQueue
+from agentnave.collab.queue import QueuedTurn, TurnQueue
 from agentnave.collab.sidecar import (
     ENV_AUTH,
     AllowedRef,
@@ -667,16 +667,22 @@ class CollabHub:
                 self.queue.cancel_all(invocation_id, "no_resumable_session_id")
                 return
             self.queue.mark_transitioning(invocation_id)
-            queued = self.queue.pop_next(invocation_id)
-            if queued is None:
-                self.queue.clear_transitioning(invocation_id)
-                return
+            queued: QueuedTurn | None = None
             reserved_id: str | None = None
             try:
-                next_request = self._build_continuation_request(
-                    record, task, session_id, queued.message
+                # Probe while the message is still queued, so cancel_queue can withdraw it meanwhile.
+                probed = await self._conversations.probe_launch(
+                    self._build_continuation_request(
+                        record, task, session_id, head.message if head is not None else ""
+                    )
                 )
-                next_request = await self._conversations.probe_launch(next_request)
+                queued = self.queue.pop_next(invocation_id)
+                if queued is None:
+                    return
+                next_request = replace(
+                    self._build_continuation_request(record, task, session_id, queued.message),
+                    launch_probe=probed.launch_probe,
+                )
                 worker_env: dict[str, str] | None = None
                 next_general_memory = task.bot_general_memory
                 bot_config = None
@@ -808,7 +814,8 @@ class CollabHub:
                     "Auto-continuation of queued turn failed for %s: %s", invocation_id, exc
                 )
                 reason = f"auto_resume_failed: {exc}"
-                self.queue.record_voided(invocation_id, [queued.summary(reason=reason)])
+                if queued is not None:
+                    self.queue.record_voided(invocation_id, [queued.summary(reason=reason)])
                 self.queue.cancel_all(invocation_id, reason)
             finally:
                 self.queue.clear_transitioning(invocation_id)
