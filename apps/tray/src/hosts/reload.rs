@@ -22,22 +22,18 @@ impl Hosts {
     /// Only the MCP entries a relay starts from matter. Agents read the Skill from disk on use,
     /// and release numbers do not change what a connection runs.
     pub(super) fn reload_token(&self, host: &Host) -> Option<String> {
-        let summaries: Vec<_> = host
-            .user_layers
-            .iter()
-            .map(|path| self.read_path_summary(path, host.format, host.key))
-            .collect();
-        self.reload_token_from(host, &summaries)
+        let docs = snapshot::read_user_layers(host);
+        self.reload_token_from(host, &docs)
     }
     pub(super) fn reload_token_from(
         &self,
         host: &Host,
-        layer_summaries: &[Result<read_cache::ReadSummary, String>],
+        layer_docs: &[Result<Document, String>],
     ) -> Option<String> {
         let mut entries = Vec::new();
-        for (path, summary) in host.user_layers.iter().zip(layer_summaries.iter()) {
-            let summary = summary.as_ref().ok()?;
-            if let Some(entry) = &summary.entry {
+        for (path, doc) in host.user_layers.iter().zip(layer_docs.iter()) {
+            let doc = doc.as_ref().ok()?;
+            if let Some(entry) = &doc.entry {
                 if !managed_entry(host, entry) {
                     return None;
                 }
@@ -53,11 +49,11 @@ impl Hosts {
     }
     pub(super) fn reload_state(&self, host: &Host, token: &str) -> Value {
         let rows = self.registry();
-        let summary = self.read_host_summary(host).ok();
+        let doc = host.read().ok();
         self.reload_state_in(
             &rows,
             host,
-            summary.as_ref().and_then(|s| s.entry.as_ref()),
+            doc.as_ref().and_then(|d| d.entry.as_ref()),
             token,
         )
     }
@@ -323,22 +319,23 @@ impl Hosts {
     }
     /// A new connection proves the current entry loaded; keep that proof once it closes.
     pub(crate) fn remember_reloads(&mut self) {
+        let rows = self.registry();
+        let all_docs: Vec<_> = rows.iter().map(snapshot::read_user_layers).collect();
+        self.remember_reloads_with(&rows, &all_docs);
+    }
+    pub(super) fn remember_reloads_with(
+        &mut self,
+        rows: &[Host],
+        all_docs: &[Vec<Result<Document, String>>],
+    ) {
         let mut settings = self.settings.clone();
         let mut proved = false;
-        let rows = self.registry();
         let install = self.install();
-        for host in &rows {
-            let layer_summaries: Vec<_> = host
-                .user_layers
-                .iter()
-                .map(|path| self.read_path_summary(path, host.format, host.key))
-                .collect();
-            let entry = host
-                .user_layers
-                .iter()
-                .position(|path| path == &host.config)
-                .and_then(|idx| layer_summaries[idx].as_ref().ok()?.entry.as_ref());
-            let sole = Self::sole_row_in(&rows, host);
+        for (host, layer_docs) in rows.iter().zip(all_docs.iter()) {
+            let entry = snapshot::config_doc(host, layer_docs)
+                .and_then(|doc| doc.as_ref().ok())
+                .and_then(|doc| doc.entry.as_ref());
+            let sole = Self::sole_row_in(rows, host);
             if let Some(at) = self.tools_upgrade(host, &install, sole)
                 && {
                     let receipts =
@@ -350,15 +347,14 @@ impl Hosts {
                 settings[host.id]["reload_tools_confirmed"] = json!(at);
                 proved = true;
             }
-            let Some(token) = self.reload_token_from(host, &layer_summaries) else {
+            let Some(token) = self.reload_token_from(host, layer_docs) else {
                 continue;
             };
             let record = &self.settings[host.id];
             if record["reload_changed"]["v"] != RELOAD_FORMAT
                 || record["reload_changed"]["token"] != token.as_str()
                 || record["reload_confirmed"]["token"] == token.as_str()
-                || self.reload_state_with(&rows, host, entry, &token, &install)["state"]
-                    != "current"
+                || self.reload_state_with(rows, host, entry, &token, &install)["state"] != "current"
             {
                 continue;
             }

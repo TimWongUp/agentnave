@@ -13,7 +13,6 @@ mod faults;
 mod hooks;
 pub(crate) use decision::decision_request;
 mod permissions;
-mod read_cache;
 mod t3;
 pub(crate) use t3::t3_request;
 mod installed;
@@ -315,7 +314,6 @@ pub struct Hosts {
     detected_at: String,
     cached: Value,
     processes: Mutex<processes::Probe>,
-    read_cache: read_cache::ReadCache,
 }
 impl Hosts {
     #[cfg(test)]
@@ -345,7 +343,6 @@ impl Hosts {
             detected_at: timestamp(),
             cached: Value::Null,
             processes: Mutex::default(),
-            read_cache: read_cache::ReadCache::default(),
         };
         hosts.codex_homes = hosts.other_codex_homes();
         hosts.t3_antigravity_homes = hosts.other_t3_antigravity_homes();
@@ -415,40 +412,14 @@ impl Hosts {
             .as_ref()
             .map(|shell| ToolDirs::resolve(&self.context, shell))
     }
-    fn read_path_summary_fresh(
-        &self,
-        path: &Path,
-        format: Format,
-        key: &'static str,
-    ) -> Result<read_cache::ReadSummary, String> {
-        read_cache::read_fresh(&self.context.home, path, format, key)
-    }
-    fn read_path_summary(
-        &self,
-        path: &Path,
-        format: Format,
-        key: &'static str,
-    ) -> Result<read_cache::ReadSummary, String> {
-        self.read_cache.read(&self.context.home, path, format, key)
-    }
-    fn read_host_summary(&self, host: &Host) -> Result<read_cache::ReadSummary, String> {
-        self.read_path_summary(&host.config, host.format, host.key)
-    }
-    fn invalidate_read_cache(&self, path: &Path) {
-        self.read_cache.invalidate(path);
-    }
     /// What a connected host's entry points at, when a versioned install expects another
     /// launcher. Rewriting someone else's hand-edited entry is worse than saying so.
-    fn launcher_note_from(
-        &self,
-        host: &Host,
-        layer_summaries: &[Result<read_cache::ReadSummary, String>],
-    ) -> Value {
+    fn launcher_note_from(&self, host: &Host, layer_docs: &[Result<Document, String>]) -> Value {
         let Some(expected) = crate::update::active_launcher(&self.context.app) else {
             return Value::Null;
         };
-        let current = layer_summaries.iter().find_map(|summary| {
-            let entry = summary.as_ref().ok()?.entry.as_ref()?;
+        let current = layer_docs.iter().find_map(|doc| {
+            let entry = doc.as_ref().ok()?.entry.as_ref()?;
             host.command(entry).map(str::to_owned)
         });
         let Some(current) = current else {
@@ -524,13 +495,8 @@ impl Hosts {
         }
     }
     /// The installed boss apps that are connected, which alone get the orchestration block.
-    /// Read-only routes (`rule_files`) reuse the read summary cache; write-time syncs call
-    /// `connected_rule_apps_fresh` to inspect the disk directly.
     pub fn connected_rule_apps(&self) -> Vec<crate::rules::App> {
-        self.rule_apps_where(|rows, host| self.is_connected(rows, host, true))
-    }
-    pub(super) fn connected_rule_apps_fresh(&self) -> Vec<crate::rules::App> {
-        self.rule_apps_where(|rows, host| self.is_connected(rows, host, false))
+        self.rule_apps_where(|rows, host| self.is_connected(rows, host))
     }
     /// Write the orchestration block into the connected apps' rules and take it out of the rest,
     /// backing up each file first. Returns the files that could not be written.
@@ -539,7 +505,7 @@ impl Hosts {
         let connected = if self.uninstalling {
             Vec::new()
         } else {
-            self.connected_rule_apps_fresh()
+            self.connected_rule_apps()
         };
         let document = crate::rules::rules_document(document, &self.context.data);
         let memory_root = crate::memory::effective_root(&self.context.data, &self.context.home);
@@ -579,7 +545,7 @@ impl Hosts {
         let connected = if self.uninstalling {
             Vec::new()
         } else {
-            self.connected_rule_apps_fresh()
+            self.connected_rule_apps()
         };
         let memory_root = crate::memory::effective_root(&self.context.data, &self.context.home);
         let l0 = crate::memory::current_l0(&self.context.data, &self.context.home);
@@ -973,7 +939,6 @@ fn scan_places(
         detected_at: String::new(),
         cached: Value::Null,
         processes: Mutex::default(),
-        read_cache: read_cache::ReadCache::default(),
     };
     let mut out = Vec::new();
     for host in hosts.registry() {

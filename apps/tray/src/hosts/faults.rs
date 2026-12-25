@@ -90,8 +90,8 @@ impl Hosts {
     }
     pub(super) fn fault_state(&self, host: &Host) -> Value {
         let rows = self.registry();
-        let summary = self.read_host_summary(host).ok();
-        self.fault_state_in(&rows, host, summary.as_ref().and_then(|s| s.entry.as_ref()))
+        let doc = host.read().ok();
+        self.fault_state_in(&rows, host, doc.as_ref().and_then(|d| d.entry.as_ref()))
     }
     pub(super) fn fault_state_in(
         &self,
@@ -135,8 +135,8 @@ impl Hosts {
     /// The user has seen the notice; only records this host's relays wrote are removed.
     pub(super) fn dismiss_faults(&mut self, host: &Host) -> Result<Value, String> {
         let rows = self.registry();
-        let summary = self.read_host_summary(host).ok();
-        let faults = self.faults_in(&rows, host, summary.as_ref().and_then(|s| s.entry.as_ref()));
+        let doc = host.read().ok();
+        let faults = self.faults_in(&rows, host, doc.as_ref().and_then(|d| d.entry.as_ref()));
         let paths = faults.open.into_iter().map(|(path, _, _)| path);
         for path in paths.chain(faults.recovered) {
             match fs::remove_file(path) {
@@ -154,7 +154,7 @@ impl Hosts {
         let rows = self.registry();
         let entries: Vec<Option<Value>> = rows
             .iter()
-            .map(|row| self.read_host_summary(row).ok().and_then(|s| s.entry))
+            .map(|row| row.read().ok().and_then(|d| d.entry))
             .collect();
         for (host, entry) in rows.iter().zip(entries.iter()) {
             let mut stale = self.faults_in(&rows, host, entry.as_ref()).recovered;

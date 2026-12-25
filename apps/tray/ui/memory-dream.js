@@ -6,7 +6,7 @@
 // proposals already on top), so a memory never shows twice. Manual run stays beside the view switch.
 // Repository lessons live apart in a folded "Project lessons" block with their own switch.
 {
-  const { h, $, L, load, post } = AN;
+  const { h, $, L, load, post, isHidden, onVisibility } = AN;
   const S = AN.settings ||= {};
   const root = $("memory-dream");
   const POLL_MS = 3000;
@@ -1479,7 +1479,7 @@
     );
   }
 
-  const visible = () => !$("pane-memory")?.hidden && !(AN.isHidden ? AN.isHidden() : document.hidden);
+  const visible = () => !$("pane-memory")?.hidden && !isHidden();
   const shouldPoll = () => visible() && Boolean(data?.running || data?.schedule?.enabled || usage?.scanning);
   const controlsKey = (d) => JSON.stringify({ schedule: d?.schedule || null, seats: d?.seats || null, error: d?.error || null });
 
@@ -1538,7 +1538,7 @@
     else watch();
   }
 
-  (AN.onVisibility || ((fn) => document.addEventListener("visibilitychange", fn)))(onVisibilityOrRoute);
+  onVisibility(onVisibilityOrRoute);
   addEventListener("focus", () => visible() && void refresh());
   addEventListener("hashchange", () => {
     wasVisible = visible();

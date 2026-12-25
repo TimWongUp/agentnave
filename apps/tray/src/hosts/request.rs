@@ -282,10 +282,11 @@ pub(crate) fn request(
     }
     match path {
         "/app/hosts" => {
-            if !crate::PREVIEW {
-                hosts.remember_reloads();
+            if crate::PREVIEW {
+                Response::json(&hosts.snapshot())
+            } else {
+                Response::json(&hosts.remember_reloads_and_snapshot())
             }
-            Response::json(&hosts.snapshot())
         }
         "/app/hosts/refresh" => {
             hosts.refresh();

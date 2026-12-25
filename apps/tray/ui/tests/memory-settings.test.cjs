@@ -584,8 +584,8 @@ function createDreamHarness({
       $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
       L: (zh, en) => (lang === "en" ? en : zh),
       modelName: (id) => id.replace(/^codex\//, ""),
-      ...(isHidden ? { isHidden } : {}),
-      ...(onVisibility ? { onVisibility } : {}),
+      isHidden: isHidden || (() => doc.hidden),
+      onVisibility: onVisibility || ((fn) => doc.addEventListener("visibilitychange", fn)),
       settings: S,
       load: async (path) => {
         if (onLoad) return onLoad(path, () => structuredClone(current));
@@ -1508,6 +1508,8 @@ test("memory-dream renders structured runs timeline with filter, diffs, reject r
       $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
       L: (zh) => zh,
       modelName: (id) => id,
+      isHidden: () => false,
+      onVisibility() {},
       settings: {
         PROVIDERS: ["codex"],
         PROVIDER_NAMES: { codex: "Codex" },
@@ -1678,6 +1680,8 @@ test("memory dream audit renders split items with moved lines and supports undo"
       $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
       L: (zh) => zh,
       modelName: (id) => id,
+      isHidden: () => false,
+      onVisibility() {},
       settings: {
         PROVIDERS: ["codex"],
         PROVIDER_NAMES: { codex: "Codex" },
@@ -1835,6 +1839,8 @@ test("memory-dream shows 24h newly added memories with delete button, keeps unad
       $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
       L: (zh) => zh,
       modelName: (id) => id,
+      isHidden: () => false,
+      onVisibility() {},
       settings: {
         PROVIDERS: ["codex"],
         PROVIDER_NAMES: { codex: "Codex" },
@@ -2092,6 +2098,8 @@ test("memory-dream pins pending proposals above the block, moves an adopted one 
       $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
       L: (zh) => zh,
       modelName: (id) => id,
+      isHidden: () => false,
+      onVisibility() {},
       settings: {
         PROVIDERS: ["codex"],
         PROVIDER_NAMES: { codex: "Codex" },

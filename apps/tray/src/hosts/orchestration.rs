@@ -180,11 +180,7 @@ fn drop_self_exclusion(env: &mut serde_json::Map<String, Value>, own: &str) {
 impl Hosts {
     /// Every connected row's mode as the rules files apply it, kept in orchestration.json.
     pub fn effective_apps(&self, document: &Value) -> Value {
-        crate::rules::effective(
-            &self.connected_rule_apps_fresh(),
-            &self.context.home,
-            document,
-        )
+        crate::rules::effective(&self.connected_rule_apps(), &self.context.home, document)
     }
 
     pub(super) fn sync_dispatch(
@@ -216,7 +212,7 @@ impl Hosts {
                 if !path.exists() {
                     continue;
                 }
-                match transaction::edit(
+                if let Err(error) = transaction::edit(
                     transaction::Target {
                         path,
                         home: &self.context.home,
@@ -264,12 +260,7 @@ impl Hosts {
                         Ok(())
                     },
                 ) {
-                    Ok(true) => self.invalidate_read_cache(path),
-                    Ok(false) => {}
-                    Err(error) => {
-                        self.invalidate_read_cache(path);
-                        failures.push(json!({"path": path, "error": error}));
-                    }
+                    failures.push(json!({"path": path, "error": error}));
                 }
             }
         }

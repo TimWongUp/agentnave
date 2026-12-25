@@ -11,7 +11,7 @@ use self::yaml::*;
 use serde_json::{Value, json};
 use std::ops::Range;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug)]
 pub enum Format {
     Json,
     Zcode,
@@ -38,7 +38,9 @@ thread_local! {
 impl Document {
     pub fn parse(raw: &str, format: Format, key: &'static str) -> Result<Self, String> {
         #[cfg(test)]
-        PARSE_COUNT.with(|c| c.set(c.get() + 1));
+        if !raw.trim().is_empty() {
+            PARSE_COUNT.with(|c| c.set(c.get() + 1));
+        }
         if matches!(format, Format::Zcode) {
             return Self::parse_zcode(raw, format, key);
         }
@@ -136,14 +138,22 @@ impl Document {
     }
 
     fn parse_zcode(raw: &str, format: Format, key: &'static str) -> Result<Self, String> {
-        let raw_object = if raw.trim().is_empty() { "{}" } else { raw };
-        let clean = clean_json(raw_object)?;
+        if raw.trim().is_empty() {
+            return Ok(Self {
+                raw: raw.into(),
+                entry: None,
+                rest: json!({}),
+                format,
+                key,
+            });
+        }
+        let clean = clean_json(raw)?;
         let mut rest: Value = serde_json::from_str(&clean)
             .map_err(|_| "配置文件的 JSON 格式有误，请先修复该文件后重试")?;
         let fields = json_fields_cleaned(&clean)?;
         let nested = fields.iter().find(|f| f.0 == "mcp");
         let document = Self::parse(
-            nested.map_or("{}", |f| &raw_object[f.1.clone()]),
+            nested.map_or("{}", |f| &raw[f.1.clone()]),
             Format::Json,
             "servers",
         )?;

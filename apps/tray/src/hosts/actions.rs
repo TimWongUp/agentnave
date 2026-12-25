@@ -95,7 +95,7 @@ impl Hosts {
         before: &Document,
         desired: Option<&Value>,
     ) -> Result<bool, String> {
-        let result = transaction::edit(
+        transaction::edit(
             transaction::Target {
                 path: &host.config,
                 home: &self.context.home,
@@ -121,11 +121,7 @@ impl Hosts {
                 }
                 Ok(())
             },
-        );
-        if !matches!(result, Ok(false)) {
-            self.invalidate_read_cache(&host.config);
-        }
-        result
+        )
     }
     /// Installs the manager Skill and those required beside it, and each optional Skill the user
     /// switched on; App copies of all of them are updated to this release.
@@ -313,7 +309,6 @@ impl Hosts {
 
     /// Shared directories take manager if any connected row using them is not meetings-only.
     /// None when the orchestration file cannot be read, so nothing is switched on a guess.
-    /// Write paths (`ensure_skill`) call this directly so disk state is always read fresh.
     pub(super) fn main_skill_is_meeting(&self, host: &Host) -> Option<bool> {
         let document = crate::members::read_orchestration(&self.context.data).ok()?;
         let modes = &document["effective_apps"];
@@ -328,33 +323,32 @@ impl Hosts {
         }))
     }
 
-    /// Read-only display helper for `state_in`; reuses the registry slice and read summary cache.
-    pub(super) fn main_skill_is_meeting_cached(&self, rows: &[Host], host: &Host) -> Option<bool> {
+    /// Reuses already-parsed per-row documents within a single snapshot request.
+    pub(super) fn main_skill_is_meeting_in(
+        &self,
+        rows: &[Host],
+        all_layer_docs: Option<&[Vec<Result<Document, String>>]>,
+        host: &Host,
+    ) -> Option<bool> {
         let document = crate::members::read_orchestration(&self.context.data).ok()?;
         let modes = &document["effective_apps"];
         if modes[host.id] != "meetings" {
             return Some(false);
         }
-        Some(!rows.iter().any(|other| {
+        Some(!rows.iter().enumerate().any(|(idx, other)| {
             other.id != host.id
                 && other.skill == host.skill
-                && self.has_managed_entry_cached(other).unwrap_or(false)
                 && modes[other.id] != "meetings"
+                && match all_layer_docs {
+                    Some(docs) => docs[idx].iter().any(|doc| {
+                        doc.as_ref()
+                            .ok()
+                            .and_then(|d| d.entry.as_ref())
+                            .is_some_and(|entry| managed_entry(other, entry))
+                    }),
+                    None => self.has_managed_entry(other).unwrap_or(false),
+                }
         }))
-    }
-
-    fn has_managed_entry_cached(&self, host: &Host) -> Result<bool, String> {
-        for path in &host.user_layers {
-            if self
-                .read_path_summary(path, host.format, host.key)?
-                .entry
-                .as_ref()
-                .is_some_and(|entry| managed_entry(host, entry))
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     pub(super) fn sync_main_skills(&self) -> Vec<Value> {

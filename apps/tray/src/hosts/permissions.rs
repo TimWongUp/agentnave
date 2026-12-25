@@ -231,7 +231,7 @@ impl Hosts {
         let connected = if self.uninstalling {
             Vec::new()
         } else {
-            self.connected_rule_apps_fresh()
+            self.connected_rule_apps()
         };
         let switches = if self.uninstalling {
             json!({})
@@ -254,7 +254,7 @@ impl Hosts {
                 _ => continue,
             };
             let enabled = !self.uninstalling
-                && self.is_connected(&rows, host, false)
+                && self.is_connected(&rows, host)
                 && switches.get(host.id).and_then(Value::as_bool) == Some(true);
             if let Some(existing) = targets
                 .iter_mut()
@@ -305,9 +305,6 @@ impl Hosts {
                 Removable::Only(&owned),
             ) {
                 Ok(Some(change)) => {
-                    if target.kind == PermKind::CodexConfig {
-                        self.invalidate_read_cache(&target.path);
-                    }
                     let mut next = owned;
                     next.retain(|entry| !change.removed.contains(entry));
                     next.extend(change.added);
@@ -319,12 +316,7 @@ impl Hosts {
                     owners_changed = true;
                 }
                 Ok(None) => {}
-                Err(error) => {
-                    if target.kind == PermKind::CodexConfig {
-                        self.invalidate_read_cache(&target.path);
-                    }
-                    failures.push(json!({"path": target.path, "error": error}));
-                }
+                Err(error) => failures.push(json!({"path": target.path, "error": error})),
             }
         }
         if owners_changed && let Err(error) = save_owners(&self.context.data, &owners) {
