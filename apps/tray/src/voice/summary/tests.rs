@@ -1011,3 +1011,33 @@ fn chatgpt_models_cache_isolates_different_accounts() {
     );
     assert_eq!(server.finish().len(), 2);
 }
+
+#[test]
+fn chatgpt_models_cache_refetches_after_ttl_expires() {
+    let server = FakeServer::start(1, |_| Reply {
+        status: 200,
+        body: json!({"models":[
+            {"slug":"gpt-5.4-mini","visibility":"list","supported_reasoning_levels":[{"effort":"high"}]}
+        ]}),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    save_chatgpt_account(root, "ttl@example.com", "client-ttl", "plus", "tok-ttl");
+    let account = chatgpt::access_token(root).unwrap();
+    chatgpt::seed_expired_models_cache(
+        &server.root,
+        &account,
+        vec![SummaryModel {
+            id: "gpt-5.4-mini".into(),
+            display_name: "gpt-5.4-mini".into(),
+            owned_by: None,
+            reasoning_levels: vec!["low".into()],
+        }],
+    );
+
+    assert_eq!(
+        chatgpt::effort_at(&server.root, &account, "gpt-5.4-mini", "").unwrap(),
+        Some("high".into())
+    );
+    assert_eq!(server.finish().len(), 1);
+}

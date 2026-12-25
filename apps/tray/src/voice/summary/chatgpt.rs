@@ -710,6 +710,19 @@ fn cached_models(base: &str, account: &Account) -> Result<Vec<SummaryModel>, Str
     models_at(base, account)
 }
 
+#[cfg(test)]
+pub(super) fn seed_expired_models_cache(base: &str, account: &Account, models: Vec<SummaryModel>) {
+    let expired = Instant::now()
+        .checked_sub(MODELS_CACHE_TTL + Duration::from_secs(1))
+        .expect("monotonic clock past TTL");
+    MODELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(account.id.clone())
+        .or_default()
+        .insert(base.to_string(), (expired, models));
+}
+
 /// The models Codex CLI last cached, in its order.
 fn codex_models() -> Vec<SummaryModel> {
     let home = std::env::var_os("CODEX_HOME")
