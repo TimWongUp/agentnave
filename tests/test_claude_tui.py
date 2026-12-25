@@ -1901,6 +1901,78 @@ def test_read_hooks_rechecks_answered_race_after_hook_exits(
     assert not turn.denials
 
 
+def test_read_hooks_tolerates_permission_error_on_read_and_dead_prompt_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agentnave.claude_tui import hooks as hooks_module
+
+    prompt_id = "e" * 32
+    prompt_path = tmp_path / f"prompt-{prompt_id}.json"
+    tui.atomic_json(
+        prompt_path,
+        {
+            "hook_event_name": "PermissionRequest",
+            "tool_name": "Bash",
+            "tool_input": {"cmd": "rm"},
+            "hook_pid": os.getpid(),
+        },
+    )
+    turn = tui.Turn("session")
+
+    real_read_text = Path.read_text
+    block_read = True
+
+    def flaky_read_text(self: Path, encoding: str | None = None, errors: str | None = None) -> str:
+        if block_read and self == prompt_path:
+            raise PermissionError(32, "delete pending", str(self))
+        return real_read_text(self, encoding=encoding, errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read_text)
+    # Transient PermissionError during initial discovery must not crash or emit anything.
+    tui.read_hooks(tmp_path, turn)
+    assert not capsys.readouterr().out and not turn.pending_prompts
+
+    block_read = False
+    tui.read_hooks(tmp_path, turn)
+    assert json.loads(capsys.readouterr().out)["type"] == "agentnave_prompt"
+    assert turn.pending_prompts == {prompt_id}
+
+    # Transient PermissionError while polling an active pending prompt defers to the next tick.
+    block_read = True
+    tui.read_hooks(tmp_path, turn)
+    assert not capsys.readouterr().out
+    assert turn.pending_prompts == {prompt_id} and not turn.denials
+
+    # Unanswered dead hook whose prompt file cannot be unlinked yet must only deny/close once.
+    block_read = False
+    real_unlink = Path.unlink
+
+    def locked_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == prompt_path:
+            raise PermissionError(32, "used by another process", str(self))
+        real_unlink(self, missing_ok=missing_ok)
+
+    def dead_process(_pid: int) -> bool:
+        return False
+
+    monkeypatch.setattr(Path, "unlink", locked_unlink)
+    monkeypatch.setattr(hooks_module, "_process_alive", dead_process)
+
+    tui.read_hooks(tmp_path, turn)
+    assert json.loads(capsys.readouterr().out) == {
+        "type": "agentnave_prompt_closed",
+        "prompt_id": prompt_id,
+    }
+    assert not turn.pending_prompts
+    assert turn.denials == [{"tool_name": "Bash", "tool_input": {"cmd": "rm"}}]
+
+    # Next scan must not re-discover or double-deny the leftover prompt file.
+    tui.read_hooks(tmp_path, turn)
+    assert not capsys.readouterr().out
+    assert not turn.pending_prompts
+    assert turn.denials == [{"tool_name": "Bash", "tool_input": {"cmd": "rm"}}]
+
+
 def test_events_are_utf8_without_escapes(capsysbinary: pytest.CaptureFixture[bytes]) -> None:
     from agentnave.claude_tui.turn import emit
 

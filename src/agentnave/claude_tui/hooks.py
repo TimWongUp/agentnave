@@ -337,7 +337,7 @@ def read_hooks(
             ):
                 try:
                     event = object_dict(json.loads(path.read_text(encoding="utf-8")))
-                except FileNotFoundError:
+                except (FileNotFoundError, PermissionError):
                     continue
                 emit(prompt_event(prompt_id, event))
                 turn.pending_prompts.add(prompt_id)
@@ -353,6 +353,8 @@ def read_hooks(
             event = object_dict(json.loads(path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             event = None  # Answered: the hook removed its prompt before replying.
+        except PermissionError:
+            continue
         if event is not None and not answered_path.exists():
             pid = event.get("hook_pid")
             if not isinstance(pid, int) or _process_alive(pid):
@@ -368,6 +370,9 @@ def read_hooks(
         try:
             path.unlink(missing_ok=True)
         except PermissionError:
+            # Keep the prompt suppressed if Windows still holds a handle on it.
+            with suppress(OSError):
+                answered_path.write_bytes(b"")
             continue
         with suppress(PermissionError):
             answered_path.unlink(missing_ok=True)
