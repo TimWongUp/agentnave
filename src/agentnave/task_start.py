@@ -300,6 +300,11 @@ def role_access(role: str | None) -> Literal["read", "write"] | None:
     return "read" if is_review_slot(name) or is_legacy_review_role(name) else None
 
 
+NATIVE_FAST_WARNING = (
+    "The host's own subagent takes no fast setting, so this seat runs at the host's speed there."
+)
+
+
 class NativeSeat(Exception):
     """The chosen seat belongs to this host's CLI, so the service can start nothing for it."""
 
@@ -328,8 +333,8 @@ class StartArguments:
     defaults: list[str] = field(default_factory=lambda: [])
     warnings: list[str] = field(default_factory=lambda: [])
     review_notes: list[str] = field(default_factory=lambda: [])
-    # Model and effort the resumed thread last ran with; see apply_history.
-    history: dict[str, str] = field(default_factory=lambda: {})
+    # Model, effort and speed the resumed thread last ran with; see apply_history.
+    history: dict[str, ProviderOption] = field(default_factory=lambda: {})
     selected: ReviewSeat | None = None
     resumed_task: TaskRecord | None = None
     account: str | None = None  # a registered account of the provider; None: the default one
@@ -355,6 +360,8 @@ class StartArguments:
             self.history["model"] = task.model
             if task.effort:
                 self.history["effort"] = task.effort
+            if task.fast is not None:
+                self.history["fast"] = task.fast
         if task.explicit_model and same_seat:
             self.explicit_model = True
 
@@ -368,9 +375,10 @@ class StartArguments:
             return options
         result = {**options, "model": self.history["model"]}
         self.defaults.append("model (session_id history)")
-        if "effort" in self.history and "effort" not in result:
-            result["effort"] = self.history["effort"]
-            self.defaults.append("effort (session_id history)")
+        for key in ("effort", "fast"):
+            if key in self.history and key not in result:
+                result[key] = self.history[key]
+                self.defaults.append(f"{key} (session_id history)")
         return result
 
     def _inherited[T](self, explicit: T | None, saved: T | None, key: str) -> T | None:
@@ -472,6 +480,8 @@ class StartArguments:
                     document.clis.get(seat.provider) if document else None, seat.provider, model
                 )
             provider_health.check(data_root(), [(seat.provider, self.account, model)])
+            if options.get("fast") is True:
+                self.warnings.append(NATIVE_FAST_WARNING)
             raise NativeSeat(
                 name,
                 ReviewSeat(

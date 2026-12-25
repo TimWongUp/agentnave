@@ -105,7 +105,8 @@ class StartTask(BaseModel):
         dict[str, ProviderOption] | None,
         Field(
             description=(
-                "Only what the user named, usually model and effort; "
+                "Only what the user named, usually model and effort; fast costs more, so set it "
+                "only when the user explicitly asks for it (App seats bring their own); "
                 "list_members(provider=...) shows each CLI's models and other keys."
             )
         ),

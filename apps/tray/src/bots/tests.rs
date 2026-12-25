@@ -173,6 +173,17 @@ fn a_specialist_keeps_its_own_seat_on_any_cli_and_account() {
     assert_eq!(save(edit(json!({"model": null}))).status, 400);
     let twice = json!({"fallbacks": [{"provider": "zcode", "model": "glm"}]});
     assert_eq!(save(edit(twice)).status, 400);
+    // Fast mode is saved only while it is on, for the seat and its fallbacks (ADR-0171).
+    assert_eq!(save(edit(json!({"fast": "on"}))).status, 400);
+    let fast = json!({"provider": "claude", "model": "claude-opus-5-5", "fast": true,
+        "fallbacks": [{"provider": "codex", "model": "m", "fast": true}]});
+    let kept = save(edit(fast));
+    assert_eq!(kept.status, 200, "{}", String::from_utf8_lossy(&kept.body));
+    assert_eq!(parse_body(&kept)["bot"]["fast"], true);
+    assert!(saved()["fast"] == true && saved()["fallbacks"][0]["fast"] == true);
+    let moved = json!({"model": "sonnet", "fast": null, "fallbacks": fallbacks});
+    assert_eq!(save(edit(moved)).status, 200);
+    assert!(saved().get("fast").is_none());
     let cleared = json!({"provider": null, "model": null, "fallbacks": []});
     assert_eq!(save(edit(cleared)).status, 200);
     assert!(saved().get("provider").is_none() && saved().get("fallbacks").is_none());

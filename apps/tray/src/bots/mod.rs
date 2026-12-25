@@ -123,6 +123,8 @@ pub struct BotConfig {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<Value>,
     /// The per-Bot memory switch earlier versions kept (ADR-0152 dropped it): read and ignored,
@@ -165,6 +167,9 @@ impl BotConfig {
             if let Some(value) = value {
                 seat[key] = Value::from(value.as_str());
             }
+        }
+        if self.fast {
+            seat["fast"] = Value::from(true);
         }
         if !self.fallbacks.is_empty() {
             seat["fallbacks"] = Value::from(self.fallbacks.clone());

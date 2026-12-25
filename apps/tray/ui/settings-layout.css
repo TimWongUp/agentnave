@@ -78,6 +78,9 @@ label[for="office-desk-limit"] { flex-wrap: nowrap; }
 .s-row .s-seat > .seat-weight > select { flex: none; width: 58px; min-width: 0; }
 .seat-weight-label { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .seat-share { flex: 1 0 auto; min-width: 56px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+/* A seat's fast switch, on a line of its own under the selects, so the columns never move. */
+.s-seat > .seat-fast { order: 1; grid-column: 1 / -1; justify-self: start; display: inline-flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; }
+.seat-fast > .s-muted { font-size: 12px; }
 .s-row[data-fallback="true"] { min-height: 44px; padding-top: 2px; padding-bottom: 10px; border-top: 0; }
 .s-row[data-fallback="true"] > .s-label { padding-left: 32px; font-size: 13px; color: var(--muted); }
 /* Several controls stacked in the control column; the label stays level with the first. */

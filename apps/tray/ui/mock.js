@@ -194,6 +194,7 @@
             default: false,
             efforts: ["low", "medium", "high", "xhigh"],
             effort: "medium",
+            fast: true,
           },
           { id: "gpt-5.4-turbo", label: "gpt-5.4-turbo", default: false, effort: "low" },
         ],
@@ -208,6 +209,7 @@
         error: null,
         models: [
           { id: "claude-3-7-sonnet", label: "claude-3-7-sonnet", default: true },
+          { id: "claude-opus-5-5", label: "Opus 5.5", default: false, fast: true },
           { id: "claude-3-5-haiku", label: "claude-3-5-haiku", default: false },
           ...(WORST ? [{ id: "openrouter/anthropic/claude-sonnet-4.5-20250929:thinking-extended-context-1m", label: "openrouter/anthropic/claude-sonnet-4.5-20250929:thinking-extended-context-1m", default: false }] : []),
         ],

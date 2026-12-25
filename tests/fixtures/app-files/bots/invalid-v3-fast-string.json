@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "steward_enabled": true,
+  "root": "/Users/someone/.agentnave-bots",
+  "bots": [
+    {
+      "id": "video-maker",
+      "name": "视频制作师",
+      "description": "负责版本宣传片脚本与剪辑",
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "fast": "on"
+    }
+  ]
+}

@@ -237,6 +237,7 @@ fn proposal_confirm_upserts_validates_conflict_and_reject_deletes() {
             account: None,
             model: None,
             effort: None,
+            fast: false,
             fallbacks: vec![],
             retired_memory: None,
             legacy_dir: None,

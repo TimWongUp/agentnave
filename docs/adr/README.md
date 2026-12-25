@@ -33,7 +33,7 @@
 | 0031 | [单向编排使用派发指令约束](0031-prompt-only-orchestration.md) | 部分修订 | 0043、0143、0144、0160 |
 | 0032 | [App 按 CLI 设权限档位](0032-cli-permission-tiers.md) | 部分取代 | 0057、0059、0076、0136、0141 |
 | 0033 | [boss 工作区交接](0033-boss-workspace-handover.md) | 部分取代 | 0048、0099 |
-| 0034 | [模型与档位以 CLI 自己给出的为准](0034-models-and-efforts-from-each-cli.md) | 部分修订 | 0075 |
+| 0034 | [模型与档位以 CLI 自己给出的为准](0034-models-and-efforts-from-each-cli.md) | 部分修订 | 0075、0171 |
 | 0035 | [员工卡片一行设好一个 CLI，需要时再分开两个场景](0035-member-cards-one-row-per-cli.md) | 部分取代 | 0042、0050 |
 | 0036 | [本服务的 Skill 只由 App 管理](0036-app-owns-service-skills.md) | 已接受 | 0091 |
 | 0037 | [App 写入编排规则，Explorer 与 Worker 分简单、困难两档](0037-app-writes-orchestration-rules.md) | 部分取代 | 0038、0041、0044、0051、0052、0068、0083、0087、0121、0122、0152 |
@@ -113,7 +113,7 @@
 | 0117 | [普通私聊派发不必先读 Skill，用法放进工具描述与回执](0117-private-dispatch-without-skill.md) | 部分修订 | 0121、0122、0161 |
 | 0118 | [App 添加 Claude 账号可关联已有配置目录](0118-link-existing-claude-account-dirs.md) | 已接受 | — |
 | 0119 | [撤掉 Devin CLI 支持](0119-remove-devin.md) | 已接受 | — |
-| 0120 | [Provider 进程答完后保留一段时间，供续接复用](0120-idle-keep-for-resume.md) | 部分修订 | 0141、0146 |
+| 0120 | [Provider 进程答完后保留一段时间，供续接复用](0120-idle-keep-for-resume.md) | 部分修订 | 0141、0146、0171 |
 | 0121 | [接入 T3 Code：T3 里由 T3 执行单独指派，AgentNave 只选工位、开会和转交](0121-t3-code-orchestration.md) | 部分修订 | 0081、0133、0137、0138、0139、0140、0143、0117、0144、0149、0150、0153、0155、0161 |
 | 0122 | [并行分工并入分工协作，两个派活档共用正文和三个开关](0122-merge-split-and-parallel-presets.md) | 部分修订 | 0133、0139、0117、0155 |
 | 0123 | [决策模型支持多平台与本机 System One 端点](0123-multi-decision-model-providers.md) | 部分修订 | 0149 |
@@ -162,6 +162,7 @@
 | 0168 | [办公室按任务只读展示执行过程](0168-read-only-office-task-timeline.md) | 已接受 | — |
 | 0169 | [办公室按直属关系显示，完整小人数独立设置](0169-office-desk-limit.md) | 已接受 | — |
 | 0170 | [账号登录弹窗改为原生界面优先、内嵌终端作后备](0170-native-account-login-dialog.md) | 已接受 | — |
+| 0171 | [Codex 与 Claude 共用一个 `fast` 选项，默认不开，只在有依据的模型上可用](0171-one-fast-option-for-codex-and-claude.md) | 已接受 | — |
 
 ## 已取代或撤销
 

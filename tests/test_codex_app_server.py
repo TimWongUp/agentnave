@@ -352,6 +352,25 @@ async def test_codex_warm_override_does_not_claim_the_original_thread_model(
 
 
 @pytest.mark.asyncio
+async def test_codex_fast_is_sent_per_turn_and_a_resume_turns_it_on_or_off(
+    fake_codex: Path, tmp_path: Path
+) -> None:
+    base: dict[str, ProviderOption] = {"model": "gpt-test", "approve_for_me": True}
+    manager = InvocationManager()
+    try:
+        first = await _codex(manager, tmp_path, "plain", options=base)
+        for fast in (True, False):
+            await _codex(manager, tmp_path, "go", first.session_id, {**base, "fast": fast})
+        await _codex(manager, tmp_path, "plain again", first.session_id, base)
+    finally:
+        await manager.shutdown()
+    tiers = [turn.get("serviceTierForTurn", "absent") for turn in _sent(fake_codex, "turn/start")]
+    assert tiers == ["absent", "priority", "default", "absent"]
+    # Never the sticky field: it would stay with the thread after AgentNave's turn.
+    assert '"serviceTier"' not in fake_codex.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
 async def test_codex_observation_is_not_a_second_result(
     fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

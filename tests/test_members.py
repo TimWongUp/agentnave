@@ -2008,6 +2008,7 @@ def test_app_files_naming_a_retired_cli_are_read_without_it(
                     "access": "read",
                     "difficulty": "easy",
                     **devin,
+                    "fast": True,
                     "fallbacks": [claude],
                 },
                 {
@@ -2052,8 +2053,9 @@ def test_app_files_naming_a_retired_cli_are_read_without_it(
     assert orchestration.meeting.seats[1].provider == "codex"
     assert orchestration.meeting.seats[1].fallbacks == []
     decision = _read_app_file("seats.json", SeatsFile, SeatsFileError)
-    assert decision is not None and [(s.id, s.provider) for s in decision.seats] == [
-        ("scout", "claude")
+    # The retired choice's speed goes with it.
+    assert decision is not None and [(s.id, s.provider, s.fast) for s in decision.seats] == [
+        ("scout", "claude", False)
     ]
 
 

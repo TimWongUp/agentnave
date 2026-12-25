@@ -159,6 +159,17 @@ def test_fallbacks_are_tried_in_order_and_the_receipt_says_why(data: Path) -> No
     assert [item["provider"] for item in target.seat_fallback["skipped"]] == ["claude", "codex"]
 
 
+def test_a_specialist_seat_gives_its_fast_setting_and_skips_a_model_without_it(data: Path) -> None:
+    fallback = {"provider": "claude", "model": "claude-opus-5-5", "fast": True}
+    bot = _bot("claude", model="sonnet", fast=True, fallbacks=[fallback])
+    target = _resolve(bot, data)
+    assert (target.model, target.fast) == ("claude-opus-5-5", True)
+    assert target.seat_fallback is not None
+    assert "no fast mode" in target.seat_fallback["skipped"][0]["reason"]
+    assert _bot_provider_options(target)[0]["fast"] is True
+    assert "fast" not in _bot_provider_options(_resolve(_bot("claude"), data))[0]
+
+
 @pytest.mark.parametrize(
     ("provider", "model", "saved"),
     [

@@ -36,6 +36,7 @@
     ...(bot.account ? { account: bot.account } : {}),
     model: bot.model,
     ...(bot.effort ? { effort: bot.effort } : {}),
+    ...(bot.fast ? { fast: true } : {}),
     ...(bot.fallbacks?.length ? { fallbacks: bot.fallbacks } : {}),
   } : null);
   const accountOf = (id) => [...(S.accounts || []), ...(S.clean || []), ...(data?.clean_accounts || [])].find((account) => account.id === id);
@@ -44,6 +45,7 @@
     pick.account && (accountOf(pick.account)?.label || pick.account),
     S.modelText?.(pick.provider, pick.model) ?? AN.modelName(pick.model),
     pick.effort,
+    pick.fast && "Fast",
   ].filter(Boolean).join(" · ");
   const openClientEnv = () => {
     if (typeof S.openClientEnvironment === "function") S.openClientEnvironment(null);
@@ -804,7 +806,7 @@
         }
         if (seatTouched) {
           if (seat) await S.listSeatModel(seat);
-          for (const key of ["provider", "account", "model", "effort"]) body[key] = seat?.[key] ?? null;
+          for (const key of ["provider", "account", "model", "effort", "fast"]) body[key] = seat?.[key] ?? null;
           body.fallbacks = seat?.fallbacks ?? [];
         }
         const res = await AN.post("/app/bots/save", body);

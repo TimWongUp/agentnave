@@ -146,6 +146,27 @@ test("a specialist's own seat is picked in its form, with fallbacks in order, an
   assert.deepEqual(seatOf(bodies(page, "/app/bots/save")[1]), { provider: null, account: null, model: null, effort: null, fallbacks: [] });
 });
 
+test("a specialist's seat offers fast for a model that has it, saves it and drops it with the model", async () => {
+  const page = await settings({ "/app/bots": botsView({ bots: [bot("reviewer", "老王", { fast: true })] }) });
+  page.context.AN.settings.detected.claude.models = [{ id: "opus", fast: true }, { id: "sonnet" }];
+  const fast = () => page.$('dialog [data-focus-key="bot-seat/fast"]');
+  await page.click('.bot-card[data-bot="reviewer"] .bot-edit');
+  assert.equal(fast().checked, true, "read back from the file");
+  await pick(page, "model", "sonnet");
+  assert.equal(fast(), null);
+  await page.click(".bot-dialog-ok");
+  assert.equal(bodies(page, "/app/bots/save")[0].fast, null);
+
+  await page.click('.bot-card[data-bot="reviewer"] .bot-edit');
+  await pick(page, "model", "opus");
+  assert.equal(fast().checked, false);
+  fast().checked = true;
+  fast().emit("change");
+  await settle();
+  await page.click(".bot-dialog-ok");
+  assert.equal(bodies(page, "/app/bots/save")[1].fast, true);
+});
+
 test("a specialist's form opens before the client settings are read", async () => {
   const page = await settings();
   Object.assign(page.context.AN.settings, { detected: {}, currentDoc: { version: 1, clis: {}, modes: {} }, savedSnapshot: "", accounts: [], clean: [] });

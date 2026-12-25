@@ -191,6 +191,7 @@ impl Group {
                 started_at,
                 text(task, "model"),
                 opt_text(task, "effort"),
+                task["fast"] == true,
                 message.name.clone(),
             );
             if entry.labelled == Some(started_at) {

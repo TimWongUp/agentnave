@@ -213,15 +213,30 @@ fn native_document(all: &Value, previous: &Value) -> Value {
                     Some((listed["id"].as_str()?.to_owned(), json!(effort)))
                 })
                 .collect();
-            json!({"model": result["native"]["model"], "effort": result["native"]["effort"],
-                "efforts": efforts})
+            let mut entry = json!({"model": result["native"]["model"],
+                "effort": result["native"]["effort"], "efforts": efforts});
+            // Claude's own list of what takes fast mode, aliases included; for Codex the service
+            // reads the catalog itself (ADR-0171).
+            if provider == "claude" {
+                let fast: Vec<&str> = result["models"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|listed| listed["fast"] == true)
+                    .filter_map(|listed| listed["id"].as_str())
+                    .collect();
+                if !fast.is_empty() {
+                    entry["fast"] = json!(fast);
+                }
+            }
+            entry
         } else if result["installed"] == true {
             previous["clis"][provider].clone()
         } else {
             Value::Null
         };
         let has_efforts = entry["efforts"].as_object().is_some_and(|e| !e.is_empty());
-        if entry["model"].is_string() || has_efforts {
+        if entry["model"].is_string() || has_efforts || entry["fast"].is_array() {
             clis.insert((*provider).to_owned(), entry);
         }
     }

@@ -16,6 +16,8 @@
     const listed = S.detected[provider]?.models || [];
     return listed.find((m) => m.id === id) || listed.find((m) => m.aliases?.includes(id));
   };
+  // Whether the CLI's own listing says the model runs in its fast mode (ADR-0171).
+  const takesFast = (provider, id) => Boolean(id) && listedEntry(provider, id)?.fast === true;
   // The listed name of a model; a name the listing lacks stands for itself.
   const modelKey = (provider, id) => (id && listedEntry(provider, id)?.id) || id;
   // What to call a model on screen; what is saved stays the ID. A Claude alias (`opus`) goes by the
@@ -374,7 +376,7 @@
   let pickerOpen = null; // "provider/pool" whose model list is open
 
   Object.assign(S, {
-    isRestricted, hasPool, listedPool, outOfPool, unlisted, modelKey, modelText, modelChoice, sameModel, findModel, hasModel, nativeDefault, cliEffort, effortLevels,
+    isRestricted, hasPool, listedPool, outOfPool, unlisted, takesFast, modelKey, modelText, modelChoice, sameModel, findModel, hasModel, nativeDefault, cliEffort, effortLevels,
     savedEffort, getAllModelIds, sceneEffort, slot, shownPool, isSplit, known, restrict,
     confirmScenes, writePool, edited, setDeepSeekRoute, changeSlot, useProvider, setProviderEnabled, setSplit
   });

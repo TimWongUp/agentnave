@@ -1013,7 +1013,7 @@ async def test_isolated_show_runs_seats_in_own_directories(
                 ],
             },
         )
-        assert invalid.is_error and "only model and effort" in str(invalid.content)
+        assert invalid.is_error and "only model, effort and fast" in str(invalid.content)
         assert "permission_mode" in str(invalid.content)
         assert not (data_root / "agentnave.db").exists()  # a rejected show saves nothing
         show = await _open(client, {"title": "Isolated", "isolated": True, "seats": seats})

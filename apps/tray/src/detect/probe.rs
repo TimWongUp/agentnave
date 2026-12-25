@@ -161,6 +161,9 @@ pub(super) fn claude_picker(response: &Value) -> Vec<Value> {
             if let Some(resolved) = entry["resolvedModel"].as_str().filter(|r| *r != id) {
                 listed["resolved"] = json!(resolved);
             }
+            if entry["supportsFastMode"] == true {
+                listed["fast"] = json!(true);
+            }
             Some(listed)
         })
         .collect()
@@ -557,6 +560,13 @@ pub(super) fn parse_codex_cache(text: &str) -> Result<(Vec<Value>, Vec<String>),
         }
         if let Some(level) = entry["default_reasoning_level"].as_str() {
             listed["effort"] = json!(level);
+        }
+        // The Fast tier's id; `ultrafast` and other tiers are not offered (ADR-0171).
+        if entry["service_tiers"]
+            .as_array()
+            .is_some_and(|tiers| tiers.iter().any(|tier| tier["id"] == "priority"))
+        {
+            listed["fast"] = json!(true);
         }
         models.push(listed);
     }

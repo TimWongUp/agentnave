@@ -19,7 +19,7 @@ from agentnave.account_limits import (
     claim_known_slots,
 )
 from agentnave.adapters import get_adapter
-from agentnave.adapters.base import PreparedCommand
+from agentnave.adapters.base import PreparedCommand, fast_option
 from agentnave.bots import STEWARD_BOT_ID
 from agentnave.collab.dropbox import cleanup_invocation_dropbox
 from agentnave.collab.service import worker_channel_instruction
@@ -1142,6 +1142,7 @@ class Conversations(ConversationStore):
             effort=str(request.provider_options["effort"])
             if "effort" in request.provider_options
             else None,
+            fast=fast_option(request),
             explicit_model=explicit_model,
             account=request.account,
             account_label=accounts.label_of(request.account),

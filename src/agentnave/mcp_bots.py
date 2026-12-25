@@ -119,6 +119,8 @@ def _bot_provider_options(target: SpecialistTarget) -> tuple[dict[str, ProviderO
     options: dict[str, ProviderOption] = {"model": target.model}
     if target.effort is not None and target.effort.strip():
         options["effort"] = target.effort.strip()
+    if target.fast is not None:
+        options["fast"] = target.fast
     applied: list[str] = [CLEAN_ACCOUNT_APPLIED] if target.account_kind == "clean" else []
     try:
         if (members := read_members()) is not None:
@@ -147,6 +149,7 @@ def _resolve_resumed_target(
         account=resumed.account,
         model=resumed.model or choice.model,
         effort=(resumed.effort or "").strip() or None,
+        fast=resumed.fast,
         account_kind=account.kind if account is not None else None,
     )
 

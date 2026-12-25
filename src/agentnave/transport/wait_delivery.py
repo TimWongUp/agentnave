@@ -26,6 +26,7 @@ _CURSOR = "0" * 32
 _TERMINAL_FIELDS = (
     "model",
     "effort",
+    "fast",
     "elapsed_ms",
     "defaults_applied",
     "progress_heads",

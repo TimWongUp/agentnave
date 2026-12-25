@@ -46,9 +46,9 @@ def _catalog(home: Path) -> Path | None:
     return path if path.is_absolute() else home / path
 
 
-def listed_models(home: Path) -> frozenset[str] | None:
-    """The names Codex under `home` lists: its configured catalog, else its own cache; None when
-    neither can be read."""
+def _entries(home: Path) -> dict[str, dict[str, object]] | None:
+    """What Codex under `home` lists, by name: its configured catalog, else its own cache; None
+    when neither can be read."""
     catalog = _catalog(home)
     text: str | None = None
     for path in (*(() if catalog is None else (catalog,)), home / "models_cache.json"):
@@ -66,11 +66,39 @@ def listed_models(home: Path) -> frozenset[str] | None:
     entries = cast(dict[str, object], loaded).get("models") if isinstance(loaded, dict) else None
     if not isinstance(entries, list):
         return None
-    names: set[str] = set()
+    listed: dict[str, dict[str, object]] = {}
     for entry in cast(list[object], entries):
         if isinstance(entry, dict):
             fields = cast(dict[str, object], entry)
             name = fields.get("slug") or fields.get("id")
             if isinstance(name, str) and name:
-                names.add(name)
+                listed[name] = fields
+    return listed
+
+
+def listed_models(home: Path) -> frozenset[str] | None:
+    """The names Codex under `home` lists; None when its list cannot be read."""
+    entries = _entries(home)
+    return None if entries is None else frozenset(entries)
+
+
+# The Fast tier's id in the catalog, which is also the value a request carries: Codex maps its own
+# setting `fast` to it. `default` is standard speed (ADR-0171).
+FAST_TIER = "priority"
+STANDARD_TIER = "default"
+
+
+def fast_models(home: Path) -> frozenset[str] | None:
+    """The listed names whose `service_tiers` advertise Fast; None when the list cannot be read."""
+    entries = _entries(home)
+    if entries is None:
+        return None
+    names: set[str] = set()
+    for name, fields in entries.items():
+        tiers = fields.get("service_tiers")
+        if isinstance(tiers, list) and any(
+            isinstance(tier, dict) and cast(dict[str, object], tier).get("id") == FAST_TIER
+            for tier in cast(list[object], tiers)
+        ):
+            names.add(name)
     return frozenset(names)

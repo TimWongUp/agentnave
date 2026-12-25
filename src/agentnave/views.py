@@ -87,6 +87,7 @@ def _show(state: Conversation) -> dict[str, object]:
                 "identity": seat_identity(state, seat.id, current=True),
                 "model": str(seat.provider_options.get("model", "")),
                 "effort": seat.provider_options.get("effort"),
+                **({"fast": True} if seat.provider_options.get("fast") is True else {}),
                 "provider": seat.provider,
                 "role": seat.role,
                 "access": seat.access,

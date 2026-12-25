@@ -102,6 +102,7 @@ class Recommendation:
     # A native seat's or specialist's saved model and effort.
     model: str | None = None
     effort: str | None = None
+    fast: bool | None = None  # a specialist's saved speed, when on
     provider: ProviderName | None = None
     account: str | None = None
     bot: str | None = None
@@ -970,6 +971,7 @@ def _chosen(decision: ChoiceAnswer, options: Mapping[str, _DecisionOption]) -> R
         candidates,
         model=chosen.target.model,
         effort=chosen.target.effort,
+        fast=chosen.target.fast,
         provider=chosen.target.provider,
         account=chosen.target.account,
         bot=chosen.bot.id,

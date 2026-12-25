@@ -946,6 +946,20 @@ async def test_auto_leader_mixed_batch_keeps_specialty_and_worker_grading(
             assert result["invocation_id"] == handle
 
 
+async def test_a_worker_of_a_fast_seat_runs_and_resumes_fast(swarm: Path) -> None:
+    file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
+    doc = json.loads(file.read_text())
+    doc["seats"][0].update(model="claude-opus-5-5", fast=True)
+    file.write_text(json.dumps(doc))
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "boss-first")
+        assert start["fast"] is True
+        children = (await _result(client, start["invocation_id"]))["swarm"]["children"]
+    # The worker, and its resume by session id, both keep the seat's speed.
+    [saved] = {child["conversation_id"] for child in children}
+    assert [task.fast for task in _saved_turns(saved)] == [True, True]
+
+
 async def test_auto_decision_single_ordinary_seat(
     swarm: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
