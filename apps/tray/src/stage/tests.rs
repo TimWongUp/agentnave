@@ -793,6 +793,16 @@ fn a_desk_without_a_role_goes_by_the_title_its_boss_wrote() {
         snapshot("both", "宣传片场景插画", json!({"role": "画场景"})),
         snapshot("default", "antigravity 任务", json!({})),
         snapshot("cut", &opening[..opening.find("/ends").unwrap()], json!({})),
+        snapshot(
+            "line",
+            "轮次：第 2 轮",
+            json!({"prompt": "轮次：第 2 轮\n只看增量"}),
+        ),
+        snapshot(
+            "bot",
+            "宣传片场景插画",
+            json!({"role": "美术", "bot": "b1"}),
+        ),
     ];
     let mut group = super::Group::new("g".into());
     for (index, snapshot) in snapshots.iter().enumerate() {
@@ -805,6 +815,8 @@ fn a_desk_without_a_role_goes_by_the_title_its_boss_wrote() {
     // Neither the service's default nor the opening of a prompt says what the desk is for.
     assert_eq!(role("default"), Value::Null);
     assert_eq!(role("cut"), Value::Null);
+    assert_eq!(role("line"), Value::Null);
+    assert_eq!(role("bot"), "美术");
     let label = |id: &str| {
         let invocation = format!("i-{id}");
         let nodes = group.delegations();
@@ -812,7 +824,16 @@ fn a_desk_without_a_role_goes_by_the_title_its_boss_wrote() {
         node.unwrap()["label"].clone()
     };
     assert_eq!(label("titled"), "宣传片场景插画");
-    assert_eq!(label("default"), "gemini");
+    assert_eq!(label("both"), "画场景");
+    for id in ["default", "cut", "line"] {
+        assert_eq!(label(id), "gemini");
+    }
+    // Renaming the agent rewrites its first conversation's title: that names the agent, not a desk.
+    group.renamed = true;
+    group.project(&snapshots, true);
+    let role = |id: &str| group.desks[&format!("thread:{id}")].value()["role"].clone();
+    assert_eq!(role("titled"), Value::Null);
+    assert_eq!(role("both"), "画场景");
 }
 
 #[test]
