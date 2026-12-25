@@ -208,11 +208,16 @@ def test_a_named_codex_account_is_judged_by_its_own_catalog(tmp_path: Path) -> N
 def test_a_claude_alias_is_fast_once_the_app_published_it(tmp_path: Path) -> None:
     assert fast_refusal("claude", None, "fable", tmp_path) is not None
     (tmp_path / "data" / "cli-defaults.json").write_text(
-        json.dumps({"version": 1, "clis": {"claude": {"model": "opus", "fast": ["fable"]}}}),
+        json.dumps(
+            {"version": 1, "clis": {"claude": {"model": "opus", "fast": ["fable", "best[1m]"]}}}
+        ),
         encoding="utf-8",
     )
     assert fast_refusal("claude", None, "fable", tmp_path) is None
     assert fast_refusal("claude", None, "fable[1m]", tmp_path) is None
+    # Claude's picker may list only the long-context name, which says nothing about the bare one.
+    assert fast_refusal("claude", None, "best[1m]", tmp_path) is None
+    assert fast_refusal("claude", None, "best", tmp_path) is not None
     assert fast_refusal("claude", None, "opus", tmp_path) is not None
 
 

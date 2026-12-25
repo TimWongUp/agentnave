@@ -256,7 +256,7 @@ class ClaudeAdapter(AdapterHooks):
     def fast_refusal(
         self, model: str, cwd: Path, published: Collection[str], account_dir: str | None
     ) -> str | None:
-        if model.removesuffix("[1m]") in {*_FAST_MODELS, *published}:
+        if model in published or model.removesuffix("[1m]") in {*_FAST_MODELS, *published}:
             return None
         return (
             f"{model} has no fast mode in Claude Code; models with it: "
