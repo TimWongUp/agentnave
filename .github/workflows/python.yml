@@ -137,6 +137,35 @@ jobs:
           if [ "$RELEASE" = true ]; then release=(--release); fi
           python3 scripts/ci_scope.py --event "$EVENT" --base "$BASE_SHA" --head "$HEAD_SHA" "${release[@]}"
 
+  lint:
+    name: Lint and type check
+    needs: scope
+    if: needs.scope.outputs.lint == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+
+      - name: Install dependencies
+        run: uv sync --locked --all-groups
+      - name: Check formatting
+        run: uv run ruff format --check .
+      - name: Lint
+        run: uv run ruff check .
+      - name: Type check
+        run: |
+          uv run pyright
+          uv run pyright --pythonplatform Windows
+          uv run pyright --pythonplatform Darwin
+
   verify:
     name: Python 3.12 / ${{ matrix.os }}
     needs: scope
@@ -168,18 +197,6 @@ jobs:
 
       - name: Install dependencies
         run: uv sync --locked --all-groups
-      - name: Check formatting
-        if: runner.os == 'Linux' && needs.scope.outputs.lint == 'true'
-        run: uv run ruff format --check .
-      - name: Lint
-        if: runner.os == 'Linux' && needs.scope.outputs.lint == 'true'
-        run: uv run ruff check .
-      - name: Type check
-        if: runner.os == 'Linux' && needs.scope.outputs.lint == 'true'
-        run: |
-          uv run pyright
-          uv run pyright --pythonplatform Windows
-          uv run pyright --pythonplatform Darwin
       - name: Test
         shell: bash
         env:
@@ -251,8 +268,19 @@ jobs:
     name: Publish version release
     outputs:
       draft: ${{ steps.prepare.outputs.draft }}
-    needs: [release-metadata, verify]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-metadata.outputs.changed == 'true'
+    needs: [release-metadata, scope, lint, verify]
+    # Because `lint` is skipped when scope.outputs.lint != 'true', `!cancelled()` suppresses the
+    # implicit success() check; gate every dependency explicitly so a failed or unexpectedly
+    # skipped check can never publish a release.
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.release-metadata.result == 'success' &&
+      needs.release-metadata.outputs.changed == 'true' &&
+      needs.scope.result == 'success' &&
+      needs.verify.result == 'success' &&
+      (needs.lint.result == 'success' ||
+      (needs.lint.result == 'skipped' && needs.scope.outputs.lint != 'true'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
