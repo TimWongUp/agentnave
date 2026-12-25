@@ -172,7 +172,6 @@ impl Reader {
     pub(crate) fn git_pr_targets(
         &self,
         selected: Option<&str>,
-        terminal_workspaces: &HashSet<String>,
         limit: usize,
     ) -> (
         boss_app::Homes,
@@ -222,8 +221,7 @@ impl Reader {
             .into_iter()
             .filter_map(|(id, (at, host))| {
                 let app = app_map.get(&id).copied();
-                let in_terminal = terminal_workspaces.contains(&id);
-                if !in_terminal && !crate::git_pr::is_cli_boss(host.as_deref(), app) {
+                if !crate::git_pr::is_cli_boss(host.as_deref(), app) {
                     return None;
                 }
                 let owner = owner_map.get(&id);

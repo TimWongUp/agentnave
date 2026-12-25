@@ -28,26 +28,12 @@
   let timer = 0, seq = 0;
 
   // ---- formats & helpers -------------------------------------------------------------
-  const num = v => Number(v) || 0;
+  const { num, compact, money, unpricedAll, costText, pct } = AN.usageFormat;
   const pad = v => String(v).padStart(2, "0");
   const trim = s => s.replace(/\.0+$/, "").replace(/(\.\d*[1-9])0+$/, "$1");
-  const compactFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 3 });
-  const compact = v => compactFormat.format(num(v));
   const count = v => Math.round(num(v)).toLocaleString("en-US");
-  const money = v => {
-    const n = num(v);
-    return n > 0 && n < 0.01 ? "<$0.01" : `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  };
   const fraction = r => Number(r) > 1 ? Number(r) / 100 : Number(r);
-  function pct(rate) {
-    if (rate == null || !Number.isFinite(Number(rate))) return "—";
-    const p = fraction(rate) * 100;
-    if (p > 0 && p < 1) return "<1%";
-    return p < 100 ? `${Math.min(99, Math.round(p))}%` : "100%";
-  }
   const hitExact = rate => rate == null || !Number.isFinite(Number(rate)) ? "—" : `${(fraction(rate) * 100).toFixed(2)}%`;
-  const unpricedAll = item => num(item?.total_tokens) > 0 && num(item?.unpriced_tokens) >= num(item?.total_tokens);
-  const costText = item => unpricedAll(item) ? "—" : `${num(item?.unpriced_tokens) > 0 ? "≈ " : ""}${money(item?.cost_usd)}`;
   const writes = item => num(item?.cache_write ?? num(item?.cache_write_5m) + num(item?.cache_write_1h));
   const netTokens = item => item?.net_tokens != null ? num(item.net_tokens) : Math.max(0, num(item?.total_tokens) - num(item?.cache_read));
   const isNet = () => state.metric === "tokens" && state.cache === "net";

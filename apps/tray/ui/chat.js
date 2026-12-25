@@ -36,7 +36,7 @@ function measureAll() {
 }
 
 // ---------------------------------------------------------------- conversation column
-function openScope(scope, opener, options = {}) {
+function openScope(scope, opener) {
   if (opener) state.opener = opener;
   const officeTop = el.office?.scrollTop ?? 0;
   const floorW = el.floor?.clientWidth ?? 0;
@@ -45,7 +45,6 @@ function openScope(scope, opener, options = {}) {
   const before = state.scopeKey;
   state.drawer = scope.kind === "desk" && state.ctx?.channels ? ChatSwarm.deskScope(scope.key, state.ctx) : scope;
   state.convOpen = true;
-  ChatTerminal.readMessages(Boolean(options.terminal));
   // picking a desk or room is asking to read it; a click inside the peeking column keeps it folded
   if (!state.convPeek) setCollapsed(false);
   if (state.chat) renderAll(state.chat);
@@ -214,12 +213,10 @@ document.addEventListener("pointermove", (e) => {
 });
 
 // Drag the borders between the three columns. Each width is a share of the window, kept between
-// a minimum and a maximum so the office in the middle never gets squeezed out. The right column
-// remembers its width separately for agents with and without a terminal.
+// a minimum and a maximum so the office in the middle never gets squeezed out.
 const SPLITS = {
   side: { key: "agentnave.office.side", min: 0.14, max: 0.28, floor: 240, css: "--side-w" },
   conv: { key: "agentnave.office.conv", min: 0.22, floor: 300, css: "--conv-w" },
-  convTerm: { key: "agentnave.office.conv.term", min: 0.22, floor: 300, css: "--conv-term-w" },
 };
 function maxShare(name) {
   if (name === "side") return SPLITS.side.max;
@@ -251,7 +248,7 @@ for (const [name, s] of Object.entries(SPLITS)) {
 }
 for (const slot of ["side", "conv"]) {
   const handle = el.app.querySelector(`[data-split="${slot}"]`);
-  const activeName = () => (slot === "side" ? "side" : el.app.dataset.hasTerm === "1" ? "convTerm" : "conv");
+  const activeName = () => slot;
   handle.setAttribute("aria-valuemin", String(SPLITS[slot].min * 100));
   handle.setAttribute("aria-valuemax", String(slot === "side" ? SPLITS.side.max * 100 : 75));
   const current = () => {
@@ -403,7 +400,7 @@ function applyConvHead(head, L) {
   el.drAll.hidden = state.drawer.kind === "all";
   setAttr(el.drawer, "aria-label", L(`${head.title} 的对话`, `${head.title} conversation`));
 }
-function renderConv(c, ctx, forceMeasure = false) {
+function renderConv(c, ctx) {
   const L = AN.L || ((zh) => zh);
   // Beside the floor a folded drawer stays in the page, out to the right, so it can slide; only the overlay hides it.
   const visible = overlay.matches ? state.convOpen : !state.convCollapsed || state.convPeek;
@@ -486,7 +483,7 @@ function renderConv(c, ctx, forceMeasure = false) {
     el.inner.replaceChildren();
     el.tl.scrollTop = 0;
   }
-  const becameVisible = forceMeasure || (wasHidden && !el.drawer.hidden) || (wasFolded && !folded) || !wasVisible;
+  const becameVisible = (wasHidden && !el.drawer.hidden) || (wasFolded && !folded) || !wasVisible;
   const stream = state.drawer.kind === "desk" ? deskStream(c.messages, ctx, state.drawer.key) : null;
   state.peers = stream?.peers || new Set();
   const shown = state.drawer.kind === "channel" ? ChatSwarm.channelMessages(ctx, state.drawer)
@@ -772,11 +769,7 @@ function renderAll(c, newGroup = false) {
   followAlias(c, ctx);
   const n = counts(c);
   renderHead(c, n);
-  const wasTerm = Boolean(el.drawer?.classList?.contains?.("term-mode"));
-  ChatTerminal.prepare?.(c.group, c.host);
-  const leftTerm = wasTerm && !el.drawer?.classList?.contains?.("term-mode");
-  renderConv(c, ctx, leftTerm);
-  ChatTerminal.column(c.group, c.host, c.app);
+  renderConv(c, ctx);
   if (typeof syncListSelection === "function") syncListSelection();
   renderSideToggle();
   renderTicker(c, ctx);
@@ -807,7 +800,6 @@ function applyHash(ctx) {
 }
 
 async function loadOffice(selected, focus) {
-  if (ChatTerminal.pendingId(selected) != null) return ChatTerminal.office(selected);
   return await load(
     `/app/chats/${encodeURIComponent(selected)}${focus ? `/focus/${encodeURIComponent(focus)}` : ""}`,
   );
@@ -834,7 +826,6 @@ async function refresh() {
       return;
     }
     el.banner.hidden = true;
-    await ChatTerminal.refresh();
     const allGroups = chats.groups || [];
     const botRoomGroups = new Set(allGroups.filter((g) => g.host === "bot-room").map((g) => g.group));
     const groups = allGroups.filter((g) => g.host !== "bot-room");
@@ -842,7 +833,7 @@ async function refresh() {
     state.sidebar = typeof ChatGroups !== "undefined" && ChatGroups.normalizeSidebar
       ? ChatGroups.normalizeSidebar(chats.sidebar)
       : (chats.sidebar || null);
-    state.groupsData = [...groups, ...ChatTerminal.pending()];
+    state.groupsData = groups;
     state.groupsLoaded = true;
     if (state.selected && botRoomGroups.has(state.selected)) {
       state.selected = null;
@@ -850,11 +841,6 @@ async function refresh() {
       state.auto = !narrow.matches;
       history.replaceState({}, "", href("/chat/"));
       if (narrow.matches) el.app.dataset.view = "list";
-    }
-    const followed = ChatTerminal.follow(state.selected);
-    if (followed !== state.selected) {
-      state.selected = followed;
-      history.replaceState({}, "", href(`/chat/${followed}${state.hashKey ? `#${encodeURI(state.hashKey)}` : ""}`));
     }
     if (
       state.auto &&
@@ -869,7 +855,7 @@ async function refresh() {
       renderList();
     }
     if (typeof ChatGit !== "undefined") {
-      ChatGit.observe?.(state.groupsData, ChatTerminal.all?.() || [], state.selected);
+      ChatGit.observe?.(state.groupsData, state.selected);
     }
     if (!state.selected) {
       showBlank(groups.length ? "pick" : "nogroups");
@@ -878,9 +864,7 @@ async function refresh() {
     const selected = state.selected;
     const hashKey = state.hashKey;
     const focus = hashKey?.startsWith("conv:") ? hashKey.slice(5) : null;
-    // An agent that has not dispatched has an office with only its boss, drawn here.
-    const agent = ChatTerminal.pendingId(selected) != null;
-    if (!state.loaded && !agent) showBlank("loading");
+    if (!state.loaded) showBlank("loading");
     let chat;
     try {
       chat = await loadOffice(selected, focus);
@@ -921,7 +905,7 @@ async function refresh() {
     state.loaded = chat.group;
     // The same payload within the same tick draws the same office; only things that move with
     // the clock or wait for this load need a fresh pass.
-    const chatKey = JSON.stringify([selected, hashKey, chat, ChatTerminal.displayState(selected), tickOf(), ART.version(), document.documentElement.lang]);
+    const chatKey = JSON.stringify([selected, hashKey, chat, tickOf(), ART.version(), document.documentElement.lang]);
     const unchanged = state.ready && !newGroup && chatKey === state.chatKey && !state.locate
       && !(state.hashKey && !state.focused) && !timeDriven();
     // The voice player keeps following the workspace and reloads its own settings sparingly.
@@ -938,9 +922,6 @@ async function refresh() {
       state.tickId = null;
       if (state.wantIsolated === chat.group) {
         state.drawer = { kind: "isolated" };
-        state.convOpen = true;
-        setCollapsed(false);
-      } else if (ChatTerminal.consumeOpen?.(chat.group)) {
         state.convOpen = true;
         setCollapsed(false);
       }
@@ -974,10 +955,7 @@ addEventListener("agentnave:model-names", () => {
   refresh();
 });
 addEventListener("agentnave:voice", () => {
-  if (state.chat) {
-    renderConv(state.chat, state.ctx);
-    ChatTerminal.column(state.chat.group, state.chat.host, state.chat.app);
-  }
+  if (state.chat) renderConv(state.chat, state.ctx);
 });
 sync();
 // A border being dragged has the page to itself: what changes meanwhile is drawn when it is let go.

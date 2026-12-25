@@ -10,7 +10,7 @@ const ChatGit = (() => {
   const HOVER_COOLDOWN_MS = 1000;
 
   const store = {
-    snap: { gh_status: "unknown", terminals: {}, workspaces: {}, isolated: {}, updated_at: 0 },
+    snap: { gh_status: "unknown", workspaces: {}, isolated: {}, updated_at: 0 },
     version: 0,
     loaded: false,
     inflight: false,
@@ -24,21 +24,8 @@ const ChatGit = (() => {
     lastHoverAt: 0,
     lastHoverAnchor: null,
     prevWsBusy: new Map(),
-    prevTermBusy: new Map(),
     selected: null,
   };
-
-  function isEditableTarget(target) {
-    if (!target) return false;
-    if (target.isContentEditable) return true;
-    const tag = String(target.tagName || "").toUpperCase();
-    if (tag === "TEXTAREA" || tag === "SELECT") return true;
-    if (tag === "INPUT") {
-      const type = String(target.type || "text").toLowerCase();
-      return !["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image", "hidden"].includes(type);
-    }
-    return false;
-  }
 
   // ---- small SVG glyphs (standard Git/PR UI symbols, not brand logos) ---------------------
   function icon(kind) {
@@ -109,27 +96,16 @@ const ChatGit = (() => {
 
   // ---- eligibility, targets & status priority ---------------------------------------------
   function isCliSession(g) {
-    if (!g) return false;
-    if (g.terminal != null) return true;
-    if (typeof ChatTerminal !== "undefined" && ChatTerminal?.hasTerminal?.(g.group)) return true;
-    return g.cli_session === true;
+    return Boolean(g?.cli_session === true);
   }
 
   function targetOf(g) {
     if (!g || !isCliSession(g)) return null;
-    if (g.terminal != null) return { kind: "terminal", id: g.terminal };
-    if (typeof g.group === "string" && g.group.startsWith("term-")) {
-      const tid = Number(g.group.slice(5));
-      if (Number.isFinite(tid)) return { kind: "terminal", id: tid };
-    }
     return g.group ? { kind: "workspace", id: g.group } : null;
   }
 
-  function isWorking(g, entry) {
-    if (entry?.working) return true;
-    if (!g) return false;
-    if (g.terminal != null && store.prevTermBusy.get(g.terminal) === true) return true;
-    return false;
+  function isWorking(_g, entry) {
+    return Boolean(entry?.working);
   }
 
   function prPriority(pr) {
@@ -170,10 +146,6 @@ const ChatGit = (() => {
 
   function entryOf(g) {
     if (!g || !isCliSession(g)) return null;
-    if (g.terminal != null) return store.snap.terminals?.[String(g.terminal)] || null;
-    if (typeof g.group === "string" && g.group.startsWith("term-")) {
-      return store.snap.terminals?.[g.group.slice(5)] || null;
-    }
     return store.snap.workspaces?.[g.group] || null;
   }
 
@@ -459,7 +431,7 @@ const ChatGit = (() => {
       else showCard(node, payload, true);
     });
     node.addEventListener("keydown", (e) => {
-      if (isEditableTarget(e.target)) return;
+      if (AN.isEditableTarget?.(e.target)) return;
       if (e.key !== "Enter" && e.key !== " ") return;
       e.preventDefault();
       e.stopPropagation();
@@ -549,29 +521,7 @@ const ChatGit = (() => {
   }
 
   // ---- isolated directory drawer enrichment -----------------------------------------------
-  function normalizePath(p) {
-    return String(p || "").replace(/[\\/]+$/, "");
-  }
-
   function findIsolatedUser(d, ctx) {
-    const dirPath = normalizePath(d.path);
-    const terms = typeof ChatTerminal !== "undefined" ? (ChatTerminal?.all?.() || []) : [];
-    const term = terms.find(
-      (x) =>
-        x.exit == null &&
-        dirPath &&
-        x.cwd &&
-        (normalizePath(x.cwd) === dirPath || normalizePath(x.cwd).startsWith(`${dirPath}/`)),
-    );
-    if (term) {
-      return {
-        kind: "terminal",
-        group: term.workspaces?.at(-1) || `term-${term.id}`,
-        label: term.display_title || AN.cliName?.(term.provider) || term.provider,
-        active: Boolean(term.active),
-        open: true,
-      };
-    }
     const desk = d.task?.desk && ctx?.desks?.get?.(d.task.desk);
     if (desk || d.task?.desk) {
       const name = desk ? AN.deskName(desk) : "";
@@ -587,7 +537,6 @@ const ChatGit = (() => {
     const git = info?.git;
     const ghReady = store.snap.gh_status === "ready";
     const user = findIsolatedUser(d, ctx);
-    const hasActiveTerminal = Boolean(user?.kind === "terminal" && (user.active || user.open));
 
     if (git?.is_git) {
       const chunks = [];
@@ -643,27 +592,23 @@ const ChatGit = (() => {
     }
 
     if (user) {
-      const userLabel = user.kind === "terminal"
-        ? L(`终端：${user.label || ""}`, `Terminal: ${user.label || ""}`)
-        : L(`会话：${user.label || ""}`, `Session: ${user.label || ""}`);
+      const userLabel = L(`会话：${user.label || ""}`, `Session: ${user.label || ""}`);
       const btn = h(
         "button.iso-user-btn",
         { type: "button", title: userLabel },
         userLabel,
       );
       btn.addEventListener("click", () => {
-        if (user.kind === "terminal") {
-          if (typeof go === "function") go(`/chat/${user.group}`);
-        } else if (user.kind === "desk" && typeof openScope === "function") openScope({ kind: "desk", key: user.key }, btn);
+        if (user.kind === "desk" && typeof openScope === "function") openScope({ kind: "desk", key: user.key }, btn);
       });
       nodes.push(h("div.iso-user", {}, btn));
     }
-    return { nodes, hasActiveTerminal };
+    return { nodes };
   }
 
   // ---- refresh triggers (event-driven only, no background polling) ------------------------
   function applySnapshot(next) {
-    if (!next || typeof next !== "object" || (!next.terminals && !next.workspaces && !next.isolated)) return;
+    if (!next || typeof next !== "object" || (!next.workspaces && !next.isolated)) return;
     store.snap = next;
     store.loaded = true;
     store.version += 1;
@@ -742,7 +687,7 @@ const ChatGit = (() => {
     }, merged === "manual" ? 0 : delayMs);
   }
 
-  function observe(groups, terminals, selected) {
+  function observe(groups, selected) {
     store.selected = selected || null;
     let turnEnded = false;
 
@@ -753,14 +698,6 @@ const ChatGit = (() => {
       nextWs.set(g.group, busy);
     }
     store.prevWsBusy = nextWs;
-
-    const nextTerm = new Map();
-    for (const t of terminals || []) {
-      const busy = Boolean(t.active && t.exit == null);
-      if (store.prevTermBusy.get(t.id) === true && !busy) turnEnded = true;
-      nextTerm.set(t.id, busy);
-    }
-    store.prevTermBusy = nextTerm;
 
     if (!store.loaded) {
       scheduleRefresh("init", selected, 80);

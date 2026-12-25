@@ -1,21 +1,12 @@
-//! Terminals that run a named account (ADR-0108): the account the page picked or the workspace
-//! belongs to, the way its CLI is started, and the sign-in terminal that belongs to no workspace.
+//! Sign-in terminals for named accounts (ADR-0108): how each CLI's login is started with its
+//! isolated configuration folder.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::session::Session;
 
-/// A named account a CLI runs as.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Active {
-    pub id: String,
-    pub label: String,
-    pub dir: PathBuf,
-}
-
-/// A sign-in terminal: the CLI's sign-in for one account. It is no agent of the office, so it
-/// is neither listed beside the others nor given wake-ups, and nothing can be continued from it.
+/// A sign-in terminal: the CLI's sign-in for one account.
 pub(super) struct Login {
     pub id: u64,
     pub account: String,

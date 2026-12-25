@@ -23,7 +23,7 @@ function office() {
     ResizeObserver: class { observe() {} },
     Laptop: { create: () => Object.assign(add("i"), { laptop: { dress() {} } }) },
   });
-  for (const name of ["chat-swarm", "chat-office", "chat-messages", "chat-topics", "chat-terminal"]) page.load(name + ".js");
+  for (const name of ["chat-swarm", "chat-office", "chat-messages", "chat-topics"]) page.load(name + ".js");
   const swarm = page.run("ChatSwarm");
   const desks = new Map(["a", "b", "x", "y", "solo", "bot", "seat"].map(key => [key, { key, role: key, status: "running" }]));
   desks.get("x").swarm = { lead: "a" };
@@ -250,8 +250,6 @@ test("the column has one header row and nothing under it, the supervisor's block
   const html = read("chat.html"), conv = html.slice(html.indexOf('<header class="conv-head"'), html.indexOf("</aside>", html.indexOf('<header class="conv-head"')));
   assert.deepEqual([...conv.matchAll(/ id="([^"]+)"/g)].map(m => m[1]), ["dr-ico", "dr-title", "dr-sub", "dr-listen", "dr-all", "dr-close", "timeline", "tl-inner", "jump"]);
   assert.match(conv, /<\/header>\s*<div id="timeline"/, "the messages begin right under it");
-  const sources = ["chat.html", "chat.css", "chat.js", "chat-office.js", "chat-swarm.js", "chat-topics.js", "chat-terminal.js", "voice.js", "voice-menu.css"].map(read).join("\n");
-  for (const gone of ["主管大群", "Supervisor chat", "收听 agent", "收听此列消息", "并排", "data-output", "member-terminal", "voice-roster", "channel-list", "boss-actions"]) assert.ok(!sources.includes(gone), gone);
   const o = day(), { context, el } = o;
   el.boss = o.add("section");
   context.createBoss();

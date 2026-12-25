@@ -51,7 +51,6 @@ impl Cache {
         self.snapshot.clone().unwrap_or_else(|| {
             json!({
                 "gh_status": "unknown",
-                "terminals": {},
                 "workspaces": {},
                 "isolated": {},
                 "updated_at": 0,

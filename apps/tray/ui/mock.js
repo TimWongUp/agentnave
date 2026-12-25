@@ -1768,11 +1768,6 @@ All checks passed!
     openrouter: ["liquid/d1.2", "liquid/d1.2-ultra", "liquid/d1.3-ultra", "perplexity/pplx-decider-v1.3:free", "zeta/decider-small"],
     custom: ["decider-large", "decider-small"],
   };
-  // Terminals the office started (ADR-0103): the first one's CLI is the boss of the first workspace.
-  const mockTerminals = [
-    { id: 1, provider: "claude", cwd: "/work/app", exit: null, active: true, workspaces: ["s-3f9c1d7a5b2e4c808f6d9a1b7e2c4d50"], project_key: "/work/app", project_label: "app", project_path: "/work/app", display_title: null },
-    { id: 2, provider: "codex", cwd: "/work/docs", exit: null, active: false, workspaces: [], project_key: "/work/docs", project_label: "docs", project_path: "/work/docs", display_title: "整理迁移文档" },
-  ];
   const mockGitPr = () => {
     const ghStatus = q.get("gh") === "off" ? "not_installed" : "ready";
     const prFixLogin = {
@@ -1802,20 +1797,6 @@ All checks passed!
     const prs = (list) => (ghStatus === "ready" ? list : []);
     return {
       gh_status: ghStatus,
-      terminals: {
-        "1": {
-          git: { is_git: true, branch: "feat/auth-cleanup", detached: false, head_sha: "aa11", is_worktree: false, upstream: "origin/feat/auth-cleanup", ahead: 2, behind: 0, default_branch: "main", ahead_of_default: 2, integrated_into_default: false, changed_files: 3, staged_files: 1, unstaged_files: 2, untracked_files: 0, additions: 42, deletions: 9, github_repo: "acme/app" },
-          prs: prs([prFixLogin]),
-        },
-        "2": {
-          git: { is_git: true, branch: "docs/v2-migration", detached: false, head_sha: "998877", is_worktree: false, upstream: "origin/docs/v2-migration", ahead: 1, behind: 0, default_branch: "main", ahead_of_default: 1, integrated_into_default: false, changed_files: 1, staged_files: 0, unstaged_files: 1, untracked_files: 0, additions: 18, deletions: 3, github_repo: "acme/docs" },
-          prs: prs([prDraft]),
-        },
-        "3": {
-          git: { is_git: true, branch: "agentnave/fix-login", detached: false, head_sha: "abc123", is_worktree: true, upstream: "origin/agentnave/fix-login", ahead: 1, behind: 0, default_branch: "main", ahead_of_default: 3, integrated_into_default: false, changed_files: 2, staged_files: 0, unstaged_files: 1, untracked_files: 1, additions: 27, deletions: 5, github_repo: "acme/app" },
-          prs: prs([prFixLogin]),
-        },
-      },
       workspaces: {
         "s-3f9c1d7a5b2e4c808f6d9a1b7e2c4d50": {
           git: { is_git: true, branch: "feat/auth-cleanup", detached: false, head_sha: "aa11", is_worktree: false, upstream: "origin/feat/auth-cleanup", ahead: 2, behind: 0, default_branch: "main", ahead_of_default: 2, integrated_into_default: false, changed_files: 3, staged_files: 1, unstaged_files: 2, untracked_files: 0, additions: 42, deletions: 9, github_repo: "acme/app" },
@@ -1842,20 +1823,6 @@ All checks passed!
       updated_at: Date.now(),
     };
   };
-  if (q.has("handoff") || SCENE === "swarm") mockTerminals.shift();
-  function terminalPost(path, body) {
-    const query = new URLSearchParams(path.split("?")[1] || "");
-    const id = Number(query.get("session"));
-    const route = path.split("?")[0];
-    if (["/app/terminal/pick", "/app/terminal/clis", "/app/terminal/start", "/app/terminal/handover", "/app/terminal/resume", "/app/terminal/restart"].includes(route)) {
-      throw Object.assign(new Error("托盘内的聊天终端已移除：新开、续接或转交聊天请回到宿主"), { status: 410 });
-    }
-    const at = mockTerminals.findIndex((t) => t.id === id);
-    if (route === "/app/terminal/close" && at >= 0) {
-      mockTerminals.splice(at, 1);
-    }
-    return { ok: true };
-  }
   function projectPost(path, body) {
     if (path === "/app/projects/pick") return { cwd: "/work/sandbox" };
     if (path === "/app/projects/add") {
@@ -1867,7 +1834,7 @@ All checks passed!
       const pathShown = known?.project_path || cwd;
       const existing = mockProjects.find((p) => p.key === key);
       if (existing) return { project: structuredClone(existing), added: false, projects: structuredClone(mockProjects) };
-      if (chats().groups.some((g) => g.project_key === key) || mockTerminals.some((t) => t.project_key === key)) {
+      if (chats().groups.some((g) => g.project_key === key)) {
         return { project: { key, label, path: pathShown, added_at: Date.now() }, added: false, projects: structuredClone(mockProjects) };
       }
       const entry = { key, label, path: pathShown, added_at: Date.now() };
@@ -1887,10 +1854,6 @@ All checks passed!
     if (path === "/app/git-pr/state") return mockGitPr();
     if (path === "/app/isolated/cleanup" && q.has("isolated")) return mockCleanup();
     if (path === "/app/isolated/cleanup") return { running: false, report: null, recent: [] };
-    if (path.split("?")[0] === "/app/terminal/state") return {
-      sessions: structuredClone(mockTerminals),
-      cwd: "/work/app",
-    };
     if (path === "/app/accounts") return mockAccountState();
     if (path === "/app/accounts/discover") {
       return { candidates: mockFoundDirs.filter((found) => !mockAccounts.some((a) => a.dir === found.dir)).map((found) => structuredClone(found)) };
@@ -2032,7 +1995,7 @@ All checks passed!
     }
     if (path === "/app/isolated/delete") return { status: "deleted", id: body.id, message: "已删除隔离目录" };
     if (path.startsWith("/app/projects/")) return projectPost(path, body);
-    if (path.startsWith("/app/terminal/")) return terminalPost(path, body);
+    if (path.split("?")[0] === "/app/terminal/close") return { ok: true };
     if (path.startsWith("/app/accounts/")) return accountPost(path, body);
     if (path === "/app/voice/player") { mockPlayer = structuredClone(body); window.dispatchEvent(new CustomEvent("agentnave:voice-player", { detail: mockPlayer })); return { ok: true }; }
     if (path === "/app/voice/player/command") { window.dispatchEvent(new CustomEvent("agentnave:voice-command", { detail: body })); return { ok: true, opening: false }; }
@@ -2157,7 +2120,6 @@ All checks passed!
       mockMembersData.disabled_members = structuredClone(mockDisabledMembers);
       return { saved: true, document: structuredClone(merged), disabled_members: structuredClone(mockDisabledMembers), dropped_providers: droppedProviders };
     }
-    if (path === "/app/review") { mockMembersData.review = structuredClone(body); return { saved: true }; }
     if (path === "/app/review-slots") { mockReviewSlots.document = structuredClone(body); return { saved: true }; }
     if (path === "/app/permissions") { mockMembersData.permissions = structuredClone(body); return { saved: true }; }
     if (path === "/app/seats") {

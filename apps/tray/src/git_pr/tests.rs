@@ -21,9 +21,9 @@ use super::git::{
     resolve_default_branch,
 };
 use super::is_cli_boss;
-use super::links::{extract_pr_links_from_files, terminal_log_files};
+use super::links::{extract_pr_links_from_files, workspace_log_files};
 #[cfg(unix)]
-use super::{GitPr, IsolatedTarget, RefreshInput, TerminalTarget, WorkspaceTarget};
+use super::{GitPr, IsolatedTarget, RefreshInput, WorkspaceTarget};
 use crate::data::boss_app::{
     ANTIGRAVITY_CLI, ANTIGRAVITY_DESKTOP, CLAUDE_CLI, CLAUDE_DESKTOP, CODEX_CLI, CODEX_DESKTOP,
     Homes,
@@ -305,7 +305,8 @@ fn extracts_github_remote_and_pr_links_from_native_logs() {
         claude: vec![claude_home],
         ..Homes::default()
     };
-    let found_files = terminal_log_files(&homes, "claude", Some(sid), None);
+    let owner_key = crate::data::boss_app::boss_key("claude", sid);
+    let found_files = workspace_log_files(&homes, "claude", &owner_key, None, None);
     assert_eq!(found_files, vec![log]);
     let mut cache = Cache::default();
     let extracted = extract_pr_links_from_files(&mut cache, &found_files);
@@ -395,36 +396,17 @@ exit 1"#,
     .unwrap();
 
     let git_pr = GitPr::with_client(GhClient::with_program(fake_gh));
+    let owner_key = crate::data::boss_app::boss_key("claude", sid);
     let input = || RefreshInput {
         reason: "focus".to_owned(),
         homes: Homes {
             claude: vec![claude_home.clone()],
             ..Homes::default()
         },
-        terminals: vec![
-            TerminalTarget {
-                id: 1,
-                provider: "claude".to_owned(),
-                cwd: repo.clone(),
-                native: Some(sid.to_owned()),
-                account_dir: None,
-                workspaces: vec!["s-ws1".to_owned()],
-                working: false,
-            },
-            TerminalTarget {
-                id: 2,
-                provider: "claude".to_owned(),
-                cwd: wt.clone(),
-                native: None,
-                account_dir: None,
-                workspaces: Vec::new(),
-                working: false,
-            },
-        ],
         workspaces: vec![WorkspaceTarget {
             id: "s-ws1".to_owned(),
             host: Some("claude".to_owned()),
-            owner_key: None,
+            owner_key: Some(owner_key.clone()),
             owner_file: None,
             account_dir: None,
             cwd: Some(repo.clone()),
@@ -440,12 +422,7 @@ exit 1"#,
 
     let snap = git_pr.refresh(input());
     assert_eq!(snap["gh_status"], "ready");
-    // Terminal 1 has PR #55 from native log.
-    assert_eq!(snap["terminals"]["1"]["prs"].as_array().unwrap().len(), 1);
-    assert_eq!(snap["terminals"]["1"]["prs"][0]["number"], 55);
-    // Terminal 2 (derived in worktree) has PR #99 from its branch.
-    assert_eq!(snap["terminals"]["2"]["prs"][0]["number"], 99);
-    // Workspace aggregates both #55 (open, rank 4) and #99 (merged, rank 2).
+    // Workspace aggregates both #55 (open, rank 4) from native log and #99 (merged, rank 2) from isolated dir.
     let ws_prs = snap["workspaces"]["s-ws1"]["prs"].as_array().unwrap();
     assert_eq!(ws_prs.len(), 2);
     assert_eq!(ws_prs[0]["number"], 55);
@@ -463,9 +440,9 @@ exit 1"#,
     let no_gh = GitPr::with_client(GhClient::with_program(tmp.path().join("does-not-exist")));
     let offline = no_gh.refresh(input());
     assert_eq!(offline["gh_status"], "not_installed");
-    assert_eq!(offline["terminals"]["1"]["git"]["branch"], "main");
+    assert_eq!(offline["workspaces"]["s-ws1"]["git"]["branch"], "main");
     assert!(
-        offline["terminals"]["1"]["prs"]
+        offline["workspaces"]["s-ws1"]["prs"]
             .as_array()
             .unwrap()
             .is_empty()
@@ -678,7 +655,6 @@ exit 1"#,
     let input = |reason: &str| RefreshInput {
         reason: reason.to_owned(),
         homes: Homes::default(),
-        terminals: Vec::new(),
         workspaces: vec![WorkspaceTarget {
             id: "s-ws-hover".to_owned(),
             host: Some("claude".to_owned()),
@@ -942,15 +918,6 @@ exit 1"#,
     let mk_input = |reason: &str, working: bool| RefreshInput {
         reason: reason.to_owned(),
         homes: Homes::default(),
-        terminals: vec![TerminalTarget {
-            id: 9,
-            provider: "claude".to_owned(),
-            cwd: repo.clone(),
-            native: None,
-            account_dir: None,
-            workspaces: vec!["s-ws".to_owned()],
-            working,
-        }],
         workspaces: vec![WorkspaceTarget {
             id: "s-ws".to_owned(),
             host: Some("claude".to_owned()),
@@ -958,7 +925,7 @@ exit 1"#,
             owner_file: None,
             account_dir: None,
             cwd: Some(repo.clone()),
-            working: false,
+            working,
         }],
         isolated: Vec::new(),
     };

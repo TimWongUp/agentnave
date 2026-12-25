@@ -3,28 +3,23 @@
 //! under `~/.gemini/antigravity/` are rejected for terminal resume because the desktop app has no
 //! terminal resume entry.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, NaiveDateTime, Utc};
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde_json::Value;
 
 use super::title::CliTitle;
 use super::{boss_key, file_name, is_uuid};
 
-/// A new chat's record may be created a moment before the terminal's start time is taken.
-const CLOCK_SLACK: Duration = Duration::from_secs(2);
 const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 struct SummaryRow {
     title: String,
-    workspace_uris: String,
-    last_modified_time: String,
 }
 
 type Stamp = (u64, Option<SystemTime>);
@@ -216,111 +211,12 @@ pub(super) fn title_for_workspace(
     roots.iter().find_map(|root| title_for_id(root, &id))
 }
 
-pub(super) fn terminal_title(
-    roots: &[PathBuf],
-    native: Option<&str>,
-    cwd: &Path,
-    since: SystemTime,
-    exclude: &HashSet<String>,
-) -> (Option<String>, bool, Option<CliTitle>) {
-    if let Some(id) = native {
-        let mut located = false;
-        for root in roots {
-            let in_summary = summaries(root).is_some_and(|rows| rows.contains_key(id));
-            let has_files = root
-                .join("conversations")
-                .join(format!("{id}.db"))
-                .is_file()
-                || root.join("brain").join(id).is_dir();
-            if in_summary || has_files {
-                located = true;
-                if let Some(title) = title_for_id(root, id) {
-                    return (Some(id.to_owned()), true, Some(title));
-                }
-            }
-        }
-        return (Some(id.to_owned()), located, None);
-    }
-    let folder = normalize_folder(cwd);
-    let mut found: Vec<(PathBuf, String)> = Vec::new();
-    for root in roots {
-        let Some(rows) = summaries(root) else {
-            continue;
-        };
-        for (id, row) in rows.iter() {
-            if !is_uuid(id) || exclude.contains(id) {
-                continue;
-            }
-            let Some(there) = first_cwd(&row.workspace_uris) else {
-                continue;
-            };
-            if normalize_folder(&there) == folder && started_since(root, id, row, since) {
-                found.push((root.clone(), id.clone()));
-            }
-        }
-    }
-    if found.len() != 1 {
-        return (None, false, None);
-    }
-    let (root, id) = found.remove(0);
-    let title = title_for_id(&root, &id);
-    (Some(id), true, title)
-}
-
-fn normalize_folder(path: &Path) -> PathBuf {
-    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    plain_folder_for(&resolved, cfg!(windows))
-}
-
-pub(super) fn plain_folder_for(path: &Path, windows: bool) -> PathBuf {
-    if !windows {
-        return path.to_path_buf();
-    }
-    let plain = crate::projects::path::plain_windows(&path.to_string_lossy());
-    let bytes = plain.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        let drive = (bytes[0] as char).to_ascii_uppercase();
-        return PathBuf::from(format!("{drive}{}", &plain[1..]));
-    }
-    PathBuf::from(plain)
-}
-
 fn non_empty_title(row: &SummaryRow) -> Option<CliTitle> {
     let text = row.title.trim();
     (!text.is_empty()).then(|| CliTitle {
         text: text.to_owned(),
         custom: false,
     })
-}
-
-fn started_since(root: &Path, id: &str, row: &SummaryRow, since: SystemTime) -> bool {
-    let conv_db = root.join("conversations").join(format!("{id}.db"));
-    if let Ok(meta) = fs::metadata(conv_db)
-        && let Ok(at) = meta.created().or_else(|_| meta.modified())
-    {
-        return at + CLOCK_SLACK >= since;
-    }
-    parse_time(&row.last_modified_time).is_some_and(|at| at + CLOCK_SLACK >= since)
-}
-
-fn parse_time(raw: &str) -> Option<SystemTime> {
-    let trimmed = raw.trim();
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return Some(SystemTime::from(dt));
-    }
-    for format in ["%Y-%m-%d %H:%M:%S%.f%:z", "%Y-%m-%d %H:%M:%S%:z"] {
-        if let Ok(dt) = DateTime::parse_from_str(trimmed, format) {
-            return Some(SystemTime::from(dt));
-        }
-    }
-    for format in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"] {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, format) {
-            return Some(SystemTime::from(
-                DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc),
-            ));
-        }
-    }
-    None
 }
 
 pub(super) fn first_cwd(workspace_uris: &str) -> Option<PathBuf> {
@@ -456,10 +352,7 @@ fn summaries(root: &Path) -> Option<Arc<HashMap<String, SummaryRow>>> {
 fn read_summaries(db_path: &Path) -> Option<HashMap<String, SummaryRow>> {
     let conn = open_read_only(db_path)?;
     let mut stmt = conn
-        .prepare(
-            "SELECT conversation_id, title, workspace_uris, last_modified_time \
-             FROM conversation_summaries",
-        )
+        .prepare("SELECT conversation_id, title FROM conversation_summaries")
         .ok()?;
     let mapped = stmt
         .query_map([], |row| {
@@ -471,8 +364,6 @@ fn read_summaries(db_path: &Path) -> Option<HashMap<String, SummaryRow>> {
                 id,
                 SummaryRow {
                     title: col_string(row, 1),
-                    workspace_uris: col_string(row, 2),
-                    last_modified_time: col_string(row, 3),
                 },
             )))
         })

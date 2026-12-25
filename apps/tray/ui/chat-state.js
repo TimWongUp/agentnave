@@ -247,11 +247,6 @@ for (const query of [narrow, overlay, rail])
   });
 
 // ---------------------------------------------------------------- workspace list
-function sectionEl(id, text) {
-  const node = (state.sections[id] ||= h("div.gl-sec"));
-  setText(node, text);
-  return node;
-}
 function sidebarData() {
   return state.sidebar || { project_aliases: {}, pinned_projects: [], pinned_groups: [], project_order: [] };
 }
@@ -304,11 +299,10 @@ function createItem(g) {
   };
   rec.iso.addEventListener("click", openIsolated);
   rec.iso.addEventListener("keydown", (e) => {
-    const tag = String(e.target?.tagName || "").toUpperCase();
-    if (e.target?.isContentEditable || tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
+    if (AN.isEditableTarget?.(e.target)) return;
     if (e.key === "Enter" || e.key === " ") openIsolated(e);
   });
-  rec.el.addEventListener("contextmenu", (e) => ChatTerminal.menu(rec.id, e) || Actions.workspaceMenu(rec.id, e));
+  rec.el.addEventListener("contextmenu", (e) => Actions.workspaceMenu(rec.id, e));
   return rec;
 }
 // Sidebar highlight strictly tracks the office currently shown in the center canvas (ADR-0130).
@@ -384,7 +378,6 @@ function updateItem(rec, g, flat = false) {
   const cleaned = typeof ChatIsolatedCleanup !== "undefined" ? ChatIsolatedCleanup.doneCount(g.group) : 0;
   rec.bottom.hidden = rec.iso.hidden = !g.isolated_count && !cleaned;
   setText(rec.iso, g.isolated_count ? isolatedCount(g.isolated_count) : L(`已清理 ${cleaned} 个隔离目录`, `${cleaned} isolated dirs cleaned`));
-  ChatTerminal.decorate(rec, g);
   if (typeof ChatGit !== "undefined") ChatGit.decorateItem?.(rec, g);
 }
 // The boss, then the project when the item is pinned under awaiting handoff.

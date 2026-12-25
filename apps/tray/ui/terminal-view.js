@@ -155,8 +155,6 @@ window.TerminalView = (() => {
       if (this.notify) this.send(scheme(), false, true);
     }
 
-    hasSelection() { return this.term.hasSelection(); }
-
     // Keys go out in order; binary input (some mouse reports) keeps its bytes.
     send(data, binary = false, automatic = false, paste = false) {
       if (!this.running || this.replaying) return;
