@@ -60,7 +60,6 @@ from agentnave.t3_cache import (
 )
 from agentnave.t3_seats import (
     T3Candidate,
-    T3Option,
     T3OrchestrationMode,
     T3Seat,
     T3SeatsFile,
@@ -133,9 +132,10 @@ T3_IMAGE_ZH = "仅用自带生图工具，例外允许原生生图子代理。�
 
 T3_RECOMMEND_NEXT = (
     "For each selected item, call delegate_task with its first target and clientRequestId verbatim. "
-    "Append brief_suffix verbatim after the brief, keeping the separator. Switch only if (1) T3 rejects the target or options and creates no task: "
-    "reuse the same clientRequestId, or (2) the task ends with an explicit quota or usage limit: "
-    "use a new clientRequestId once a failed write worktree is clean or safe to continue. "
+    "Append item or top-level brief_suffix verbatim after the brief, keeping the separator. "
+    "Switch only if (1) T3 rejects target/options and creates no task: "
+    "reuse the same clientRequestId, or (2) the task ends on explicit quota or usage limit: "
+    "use a new clientRequestId once a failed write worktree is clean or safe. "
     "Report the candidate used or the blockage."
 )
 
@@ -161,7 +161,7 @@ T3_REMOTE_PEER_BOSS_NEXT = (
     "orchestrator_capabilities(environmentId) model list (user-named model first, then "
     "favorite: true, then a model suited to the task), and call delegate_task with explicit "
     "environmentId, providerInstanceId, model, and the returned clientRequestId verbatim. "
-    "Append brief_suffix verbatim after the brief, keeping the separator. Do not pass "
+    "Append item or top-level brief_suffix verbatim after the brief, keeping the separator. Do not pass "
     'isolation="worktree" (unsupported for cross-machine delegate_task). Remote tasks run '
     "as the target environment's supervisor with no local seat fallback; report the model used "
     "or the blockage."
@@ -301,45 +301,38 @@ class T3RecommendTask(BaseModel):
     ] = None
 
 
-class T3CandidateStatus(StrictModel):
-    instance: str
-    model: str
-    options: list[T3Option] = Field(default_factory=list[T3Option])
-    available: bool
-    reason: str | None = None
+class T3UnavailableReason(StrictModel):
+    reason: str
     resets_at: str | None = None
 
 
-class T3SeatStatus(StrictModel):
-    kind: str
+class T3SeatGroupEntry(StrictModel):
+    kind: Literal["image"] | None = None
     role: str
-    description: str
+    description: str | None = None
     access: Literal["read", "write"]
-    difficulty: CustomSeatDifficulty | None = None
-    candidates: list[T3CandidateStatus] = Field(default_factory=list[T3CandidateStatus])
+    seat: str | None = None
+    seats: dict[CustomSeatDifficulty, str] | None = None
     available: Literal[False] | None = None
     reason: str | None = None
+    resets_at: str | None = None
+    unavailable: dict[CustomSeatDifficulty, T3UnavailableReason] | None = None
 
 
-class T3ReviewRoleStatus(StrictModel):
-    configured: bool = True
-    source: Literal["review-slots.json", "t3-seats.json", "not_configured"] = "t3-seats.json"
-    inherited_from: ReviewSlot | None = None
-    derived_from: ReviewRole | None = None
-    candidates: list[T3CandidateStatus] = Field(default_factory=list[T3CandidateStatus])
-    available: Literal[False] | None = None
-    reason: str | None = None
+class T3ReviewUnavailable(StrictModel):
+    slot: ReviewSlot
+    available: Literal[False] = False
+    reason: str
+    resets_at: str | None = None
 
 
-class T3TargetOptionPayload(TypedDict):
-    id: str
-    value: str
+type T3ReviewCatalogItem = ReviewSlot | T3ReviewUnavailable
 
 
 class T3TargetPayload(TypedDict):
     providerInstanceId: str
     model: str
-    options: list[T3TargetOptionPayload]
+    options: dict[str, str]
 
 
 class T3TargetCandidatePayload(TypedDict):
@@ -370,11 +363,12 @@ class T3RecommendItemPayload(TypedDict):
 
 class T3RecommendSeatPayload(TypedDict):
     results: NotRequired[list[T3RecommendItemPayload]]
+    brief_suffix: NotRequired[str]
     picker: NotRequired[str]
     mode: NotRequired[T3OrchestrationMode]
     random_candidates: NotRequired[bool]
-    seats: NotRequired[dict[str, T3SeatStatus]]
-    review: NotRequired[dict[ReviewSlot, T3ReviewRoleStatus]]
+    seats: NotRequired[list[T3SeatGroupEntry]]
+    review: NotRequired[list[T3ReviewCatalogItem]]
     review_error: NotRequired[str]
     bots: NotRequired[list[BotSummary]]
     bots_error: NotRequired[str]
@@ -1097,7 +1091,7 @@ def _build_item_payload(
             "target": {
                 "providerInstanceId": cand.instance,
                 "model": target_model(cand),
-                "options": [{"id": opt.id, "value": opt.value} for opt in cand.options],
+                "options": {opt.id: opt.value for opt in cand.options},
             }
         }
         for cand in ordered
@@ -1394,10 +1388,19 @@ async def recommend_t3_seats(
         if any_specialist_selected:
             parts.append(T3_CHILD_SPECIALIST_NEXT if child else T3_SPECIALIST_NEXT)
         next_text = " ".join(parts)
-    return {
+    distinct_suffixes = {entry["brief_suffix"] for entry in results if "brief_suffix" in entry}
+    shared_suffix: str | None = None
+    if len(distinct_suffixes) == 1 and not any_specialist_selected:
+        shared_suffix = next(iter(distinct_suffixes))
+        for entry in results:
+            entry.pop("brief_suffix", None)
+    payload: T3RecommendSeatPayload = {
         "results": results,
         "next": next_text,
     }
+    if shared_suffix is not None:
+        payload["brief_suffix"] = shared_suffix
+    return payload
 
 
 def _record(
@@ -1483,33 +1486,20 @@ def _record_failure(
     )
 
 
-def _candidate_statuses(
+def _unavailable_reason(
     candidates: Sequence[T3Candidate], probe: Callable[[str, str], InstanceAvailability]
-) -> tuple[list[T3CandidateStatus], Literal[False] | None, str | None]:
+) -> T3UnavailableReason | None:
     if not candidates:
-        return [], False, "no candidates configured"
-    items: list[T3CandidateStatus] = []
-    reasons: list[str] = []
-    any_usable = False
-    for cand in candidates:
-        status = probe(cand.instance, cand.model)
-        if status.available:
-            any_usable = True
-        else:
-            reasons.append(f"{cand.instance}/{cand.model}: {status.reason or 'unavailable'}")
-        items.append(
-            T3CandidateStatus(
-                instance=cand.instance,
-                model=cand.model,
-                options=list(cand.options),
-                available=status.available,
-                reason=status.reason,
-                resets_at=format_utc(status.resets_at) if status.resets_at is not None else None,
-            )
-        )
-    if any_usable:
-        return items, None, None
-    return items, False, "; ".join(reasons[:4])
+        return T3UnavailableReason(reason="no candidates configured")
+    filtered = _filter_candidates(candidates, probe)
+    if filtered.usable:
+        return None
+    return T3UnavailableReason(
+        reason=_format_exclusions(filtered.excluded),
+        resets_at=format_utc(filtered.earliest_reset)
+        if filtered.earliest_reset is not None
+        else None,
+    )
 
 
 def catalog_t3_seats(
@@ -1532,22 +1522,50 @@ def catalog_t3_seats(
             cache[instance, model] = base_probe(instance, model)
         return cache[instance, model]
 
-    seat_statuses: dict[str, T3SeatStatus] = {}
+    grouped_entries: list[T3SeatGroupEntry] = []
+    group_index: dict[tuple[str, str, str, Literal["read", "write"]], int] = {}
     for seat in doc.seats:
         if child and seat.kind == IMAGE_KIND:
             continue
-        items, avail, reason = _candidate_statuses(seat.candidates, probe)
-        seat_statuses[t3_seat_name(seat)] = T3SeatStatus(
-            kind=seat.kind,
-            role=seat.role,
-            description=seat.description,
-            access=seat.access,
-            difficulty=seat.difficulty,
-            candidates=items,
-            available=avail,
-            reason=reason,
-        )
-    review_statuses: dict[ReviewSlot, T3ReviewRoleStatus] = {}
+        seat_name = t3_seat_name(seat)
+        unavail = _unavailable_reason(seat.candidates, probe)
+        desc = None if seat.description == seat.role else seat.description
+        if seat.kind == IMAGE_KIND or seat.difficulty is None:
+            grouped_entries.append(
+                T3SeatGroupEntry(
+                    kind="image" if seat.kind == IMAGE_KIND else None,
+                    role=seat.role,
+                    description=desc,
+                    access=seat.access,
+                    seat=seat_name,
+                    available=False if unavail is not None else None,
+                    reason=unavail.reason if unavail is not None else None,
+                    resets_at=unavail.resets_at if unavail is not None else None,
+                )
+            )
+            continue
+        group_key = (seat.kind, seat.role, seat.description, seat.access)
+        idx = group_index.get(group_key)
+        if idx is None:
+            entry = T3SeatGroupEntry(
+                role=seat.role,
+                description=desc,
+                access=seat.access,
+                seats={seat.difficulty: seat_name},
+                unavailable={seat.difficulty: unavail} if unavail is not None else None,
+            )
+            group_index[group_key] = len(grouped_entries)
+            grouped_entries.append(entry)
+        else:
+            existing = grouped_entries[idx]
+            assert existing.seats is not None
+            existing.seats[seat.difficulty] = seat_name
+            if unavail is not None:
+                if existing.unavailable is None:
+                    existing.unavailable = {}
+                existing.unavailable[seat.difficulty] = unavail
+
+    review_items: list[T3ReviewCatalogItem] = []
     review_error: str | None = None
     try:
         t3_slots = resolve_t3_slots(doc)
@@ -1557,25 +1575,24 @@ def catalog_t3_seats(
         for slot in REVIEW_SLOTS:
             slot_cfg = t3_slots[slot]
             if not slot_cfg.candidates:
-                review_statuses[slot] = T3ReviewRoleStatus(
-                    configured=False,
-                    source="not_configured",
-                    inherited_from=slot_cfg.inherited_from,
-                    candidates=[],
-                    available=False,
-                    reason=not_configured_message(slot, t3=True),
+                review_items.append(
+                    T3ReviewUnavailable(
+                        slot=slot,
+                        reason=not_configured_message(slot, t3=True),
+                    )
                 )
             else:
-                items, avail, reason = _candidate_statuses(slot_cfg.candidates, probe)
-                review_statuses[slot] = T3ReviewRoleStatus(
-                    configured=True,
-                    source=slot_cfg.source,
-                    inherited_from=slot_cfg.inherited_from,
-                    derived_from=slot_cfg.derived_from,
-                    candidates=items,
-                    available=avail,
-                    reason=reason,
-                )
+                unavail = _unavailable_reason(slot_cfg.candidates, probe)
+                if unavail is None:
+                    review_items.append(slot)
+                else:
+                    review_items.append(
+                        T3ReviewUnavailable(
+                            slot=slot,
+                            reason=unavail.reason,
+                            resets_at=unavail.resets_at,
+                        )
+                    )
     bots_doc, bots_error = read_bots_safe()
     listed_bots = [
         BotSummary.from_config(bot)
@@ -1586,10 +1603,11 @@ def catalog_t3_seats(
         "mode": mode,
         "picker": catalog.picker,
         "random_candidates": catalog.random_candidates,
-        "seats": seat_statuses,
+        "seats": grouped_entries,
         "next": T3_CHILD_CATALOG_NEXT if child else T3_CATALOG_NEXT,
     }
-    payload["review"] = review_statuses
+    if review_items:
+        payload["review"] = review_items
     if listed_bots:
         payload["bots"] = listed_bots
     if bots_error is not None:

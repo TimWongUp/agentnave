@@ -685,12 +685,8 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
             "image-generator"
         ] == {
             **seat,
-            "fallbacks": [],
-            "id": "image-generator",
-            "kind": "image",
             "role": "生图",
             "description": "生成图片",
-            "access": "write",
         }
         assert "worker" not in _payload(listed["orchestration"])
         assert "worker-easy" not in str(await client.list_tools())
@@ -3952,11 +3948,16 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         assert _seat_enums(start) in ([], [_REVIEW_SLOTS])
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         status = _payload(listed["orchestration"])
-        assert set(_payload(status["custom_seats"])) == {"write-a", "write-b", "read-d", "s-24df5a"}
+        custom_ids = {
+            tier["id"]
+            for group in cast(list[dict[str, Any]], status["custom_seats"])
+            for tier in cast(dict[str, dict[str, Any]], group["seats"]).values()
+        }
+        assert custom_ids == {"write-a", "write-b", "read-d", "s-24df5a"}
         assert status["picker"] == "decision"
         assert "worker_writing" not in status
         comic = _payload(_payload(status["image_generation"])["image-generator"])
-        assert comic["kind"] == "image" and comic["access"] == "write"
+        assert comic["role"] == "漫画风格"
         assert "difficulty" not in comic
 
         result = await _recommend(client)
@@ -4178,10 +4179,16 @@ async def test_spent_quota_in_the_snapshot_skips_a_candidate_until_it_resets_or_
         # A full weekly window with a later reset stops the account's primary choice.
         _write_quota([_quota_account("claude", [_full_window(3600)])])
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
-        seat = _payload(_payload(_payload(listed["orchestration"])["custom_seats"])["claude-w"])
+        custom_by_id = {
+            tier["id"]: tier
+            for group in cast(
+                list[dict[str, Any]], _payload(listed["orchestration"])["custom_seats"]
+            )
+            for tier in cast(dict[str, dict[str, Any]], group["seats"]).values()
+        }
+        seat = _payload(custom_by_id["claude-w"])
         assert seat["fallback_position"] == 1 and seat["provider"] == "grok"
-        primary = _payload(cast(list[object], seat["fallbacks"])[0])
-        assert primary["provider"] == "grok" and primary["available"] is True
+        assert "fallbacks" not in seat
         assert "blocked_by" not in json.dumps(listed) and "choices" not in seat
 
         picked = _payload((await _recommend(client)).structured_content)
@@ -4223,7 +4230,13 @@ async def test_spent_quota_in_the_snapshot_skips_a_candidate_until_it_resets_or_
 
         async def primary_usable() -> bool:
             members = _payload((await client.call_tool("list_members", {})).structured_content)
-            own = _payload(_payload(members["orchestration"])["custom_seats"])
+            own = {
+                tier["id"]: tier
+                for group in cast(
+                    list[dict[str, Any]], _payload(members["orchestration"])["custom_seats"]
+                )
+                for tier in cast(dict[str, dict[str, Any]], group["seats"]).values()
+            }
             seat = _payload(own["claude-w"])
             return seat.get("available") is None and seat["provider"] == "claude"
 
@@ -4849,7 +4862,14 @@ async def test_a_removed_decision_source_is_refused_and_never_falls_back_to_gemi
         assert "Settings → Orchestration & seats → Decision model" in text
         # The seats themselves stay in the catalog.
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
-        assert "a" in _payload(_payload(listed["orchestration"])["custom_seats"])
+        custom_ids = {
+            tier["id"]
+            for group in cast(
+                list[dict[str, Any]], _payload(listed["orchestration"])["custom_seats"]
+            )
+            for tier in cast(dict[str, dict[str, Any]], group["seats"]).values()
+        }
+        assert "a" in custom_ids
     assert decision.calls == [] and decision.batches == []
 
 
@@ -5277,7 +5297,14 @@ async def test_full_accounts_send_new_threads_to_the_next_seat_choice(
 
     async def listed(client: Client) -> dict[str, object]:
         members = _payload((await client.call_tool("list_members", {})).structured_content)
-        return _payload(_payload(_payload(members["orchestration"])["custom_seats"])["a"])
+        custom_by_id = {
+            tier["id"]: tier
+            for group in cast(
+                list[dict[str, Any]], _payload(members["orchestration"])["custom_seats"]
+            )
+            for tier in cast(dict[str, dict[str, Any]], group["seats"]).values()
+        }
+        return _payload(custom_by_id["a"])
 
     async with Client(mcp) as client:
         first = _payload(
@@ -5581,7 +5608,7 @@ async def test_review_seat_fallback_dispatch_and_resume(
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         seat = _payload(_payload(listed["review"])["review-main"])
         assert seat["model"] == "second" and seat["fallback_position"] == 1
-        assert _payload(cast(list[object], seat["fallbacks"])[0])["available"] is True
+        assert "fallbacks" not in seat
         started = await _start_and_wait(client, cwd=str(tmp_path), role="correctness-reviewer")
         assert started["model"] == "second"
         receipt = _payload(started["seat_fallback"])
@@ -5726,10 +5753,7 @@ async def test_image_fallback_skips_host_cli_and_hides_all_native(
         images = _payload(_payload(listing["orchestration"])["image_generation"])
         status = _payload(images["image-generator"])
         assert status["provider"] == "claude" and status["fallback_position"] == 1
-        fallback_status = cast(list[dict[str, object]], status["fallbacks"])
-        assert fallback_status[1]["available"] is False
-        assert "host's own CLI" in str(fallback_status[1]["reason"])
-        assert "effort" not in fallback_status[0]
+        assert "fallbacks" not in status and "effort" not in status
         started = await _start_and_wait(client, cwd=str(tmp_path), seat="image-generator")
         assert started["model"] == "other-image"
         receipt = _payload(started["seat_fallback"])
@@ -6059,7 +6083,7 @@ async def test_host_cli_modes_and_group_fallback(
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         status = _payload(_payload(listed["review"])["review-main"])
         assert status["available"] is False
-        assert "host's own CLI" in str(status["fallbacks"])
+        assert "host's own CLI" in str(status["reason"])
         monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
         monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset({"codex"}))
         (root / "orchestration.json").write_text(
@@ -7070,7 +7094,10 @@ async def test_t3_image_seat_keeps_its_saved_order_and_carries_the_image_brief(
     )
     alone = cast(list[dict[str, Any]], cast(dict[str, Any], only)["results"])[0]
     assert [item["target"]["model"] for item in alone["candidates"]] == ["m-a", "m-b"]
-    assert alone["brief_suffix"] == f"{T3_CHILD_IDENTITY_SUFFIX} {T3_IMAGE_BRIEF_SUFFIX}"
+    assert cast(dict[str, Any], only)["brief_suffix"] == (
+        f"{T3_CHILD_IDENTITY_SUFFIX} {T3_IMAGE_BRIEF_SUFFIX}"
+    )
+    assert "brief_suffix" not in alone
     assert draws == [2]
 
 
@@ -7324,17 +7351,30 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
                 catalog_payload = cast(dict[str, Any], catalog_res.structured_content)
                 assert catalog_payload["mode"] == expected_mode
                 assert catalog_payload["random_candidates"] is False
-                assert set(catalog_payload["seats"]) == {
+                catalog_seat_ids = {
+                    sid
+                    for group in cast(list[dict[str, Any]], catalog_payload["seats"])
+                    for sid in (
+                        cast(dict[str, str], group["seats"]).values()
+                        if "seats" in group
+                        else [cast(str, group["seat"])]
+                    )
+                }
+                assert catalog_seat_ids == {
                     "explorer-easy",
                     "worker-easy",
                     "worker-hard",
                     "write-dead",
                 }
-                assert set(catalog_payload["review"]) == {
+                review_slots = [
+                    item if isinstance(item, str) else cast(dict[str, Any], item)["slot"]
+                    for item in cast(list[Any], catalog_payload["review"])
+                ]
+                assert review_slots == [
                     "review-main",
                     "review-quick",
                     "review-verify",
-                }
+                ]
                 assert "results" not in catalog_payload
                 assert "Nothing was started" in str(catalog_payload["next"])
                 assert "tasks" in str(catalog_payload["next"])
@@ -7457,16 +7497,35 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         t3_cat = cast(dict[str, Any], catalog_res.structured_content)
         assert t3_cat["mode"] == "split" and t3_cat["picker"] == "decision"
         assert t3_cat["random_candidates"] is False
-        assert set(t3_cat["seats"]) == {
+        t3_cat_seat_ids = {
+            sid
+            for group in cast(list[dict[str, Any]], t3_cat["seats"])
+            for sid in (
+                cast(dict[str, str], group["seats"]).values()
+                if "seats" in group
+                else [cast(str, group["seat"])]
+            )
+        }
+        assert t3_cat_seat_ids == {
             "explorer-easy",
             "worker-easy",
             "worker-hard",
             "write-dead",
         }
-        assert t3_cat["seats"]["write-dead"]["available"] is False
-        assert set(t3_cat["review"]) == {"review-main", "review-quick", "review-verify"}
-        assert t3_cat["review"]["review-quick"]["inherited_from"] == "review-main"
-        assert t3_cat["review"]["review-verify"]["available"] is False
+        dead_group = next(
+            group
+            for group in cast(list[dict[str, Any]], t3_cat["seats"])
+            if "write-dead" in cast(dict[str, str], group.get("seats", {})).values()
+        )
+        assert "unavailable" in dead_group and "medium" in dead_group["unavailable"]
+        review_by_slot = {
+            (item if isinstance(item, str) else cast(dict[str, Any], item)["slot"]): item
+            for item in cast(list[Any], t3_cat["review"])
+        }
+        assert set(review_by_slot) == {"review-main", "review-quick", "review-verify"}
+        assert review_by_slot["review-main"] == "review-main"
+        assert review_by_slot["review-quick"] == "review-quick"
+        assert cast(dict[str, Any], review_by_slot["review-verify"])["available"] is False
         assert "clientRequestId" not in catalog_raw
         assert decision.batches == [] and decision.calls == []
 
@@ -7490,27 +7549,32 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         assert item0["status"] == "selected"
         assert item0["seat"] == "explorer-easy" and item0["role"] == "探索"
         assert item0["difficulty"] == "easy"
-        assert item0["brief_suffix"] == f"{t3_recommend.T3_CHILD_ZH} {t3_recommend.READ_ONLY_ZH}"
-        assert item0["brief_suffix"].startswith(TASK_SEPARATOR + "T3 员工")
+        assert "brief_suffix" not in item0
         assert (
-            "不提交、不推送" in item0["brief_suffix"] and "缓存和临时文件" in item0["brief_suffix"]
+            legacy_payload["brief_suffix"]
+            == f"{t3_recommend.T3_CHILD_ZH} {t3_recommend.READ_ONLY_ZH}"
+        )
+        assert legacy_payload["brief_suffix"].startswith(TASK_SEPARATOR + "T3 员工")
+        assert (
+            "不提交、不推送" in legacy_payload["brief_suffix"]
+            and "缓存和临时文件" in legacy_payload["brief_suffix"]
         )
         assert "keeping the separator" in legacy_payload["next"]
         uuid.UUID(str(item0["clientRequestId"]))
-        # Exhausted candidate was filtered; options: [] is preserved verbatim on the 2nd usable one.
+        # Exhausted candidate was filtered; options: {} is preserved verbatim on the 2nd usable one.
         assert item0["candidates"] == [
             {
                 "target": {
                     "providerInstanceId": "inst-ok-1",
                     "model": "claude-opus",
-                    "options": [{"id": "effort", "value": "high"}],
+                    "options": {"effort": "high"},
                 }
             },
             {
                 "target": {
                     "providerInstanceId": "inst-unknown",
                     "model": "codex-5",
-                    "options": [],
+                    "options": {},
                 }
             },
         ]
@@ -7559,7 +7623,7 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         assert r1["brief_suffix"] == (
             f"{t3_recommend.T3_CHILD_IDENTITY_SUFFIX} {READ_ONLY_INSTRUCTIONS}"
         )
-        assert r1["candidates"][0]["target"]["options"] == []
+        assert r1["candidates"][0]["target"]["options"] == {}
         assert r2["status"] == "unavailable" and r2["seat"] == "review-verify"
         assert r2["earliest_reset_at"] == future_a  # earliest of future_a and future_b
         # Both usable directions appear once (write-dead excluded).
@@ -7602,7 +7666,8 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         staged_payload = cast(dict[str, Any], staged_explicit.structured_content)
         staged_item = cast(list[dict[str, Any]], staged_payload["results"])[0]
         assert staged_item["seat"] == "worker-easy"
-        assert staged_item["brief_suffix"] == (
+        assert "brief_suffix" not in staged_item
+        assert staged_payload["brief_suffix"] == (
             f"{t3_recommend.T3_CHILD_IDENTITY_SUFFIX} "
             f"{t3_recommend.T3_STAGED_READ_ONLY_INSTRUCTIONS}"
         )
@@ -8390,8 +8455,8 @@ async def test_review_slots_v2_dispatch_inheritance_aliases_and_errors(
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         review_map = _payload(listed["review"])
         assert set(review_map) == {"review-main", "review-quick", "review-verify"}
-        assert _payload(review_map["review-main"])["configured"] is True
-        assert _payload(review_map["review-main"])["source"] == "review-slots.json"
+        assert "configured" not in _payload(review_map["review-main"])
+        assert _payload(review_map["review-main"])["model"] == "main-model"
         assert _payload(review_map["review-verify"])["inherited_from"] == "review-main"
 
         verified = await _start_and_wait(

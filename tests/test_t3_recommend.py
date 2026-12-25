@@ -5,7 +5,7 @@ import threading
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
@@ -20,10 +20,12 @@ from agentnave.decision_model import (
     Score,
     ScoreAnswer,
 )
+from agentnave.dispatch_prompt import READ_ONLY_ZH
 from agentnave.host import Host
 from agentnave.t3_cache import InstanceAvailability
 from agentnave.t3_recommend import (
     T3_CHILD_IDENTITY_SUFFIX,
+    T3_CHILD_ZH,
     T3_RECOMMEND_NEXT,
     T3_REMOTE_PEER_BOSS_NEXT,
     T3_REMOTE_PEER_BOSS_SUFFIX,
@@ -566,9 +568,10 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
     staged_item = staged_payload.get("results", [])[0]
     assert staged_item.get("seat") == "worker-hard"
     assert staged_item.get("note") == T3_STAGED_NOTE
-    assert staged_item.get("brief_suffix") == (
+    assert staged_payload.get("brief_suffix") == (
         f"{T3_CHILD_IDENTITY_SUFFIX} {T3_STAGED_READ_ONLY_INSTRUCTIONS}"
     )
+    assert "brief_suffix" not in staged_item
     assert T3_STAGED_NEXT in staged_payload["next"]
     assert T3_WRITE_NEXT in staged_payload["next"]
 
@@ -697,9 +700,8 @@ async def test_t3_remote_peer_boss_skips_local_seats_decision_and_validates_fiel
         probe_instance=fail_probe,
         read_models=fail_models,
     )
-    assert en_read.get("results", [])[0].get("brief_suffix") == (
-        f"{T3_REMOTE_PEER_BOSS_SUFFIX} {READ_ONLY_INSTRUCTIONS}"
-    )
+    assert en_read.get("brief_suffix") == (f"{T3_REMOTE_PEER_BOSS_SUFFIX} {READ_ONLY_INSTRUCTIONS}")
+    assert "brief_suffix" not in en_read.get("results", [])[0]
 
     # Reject local seat, review slot, auto, bot, and both swarm_role values with remote=True.
     for bad_task, match in (
@@ -837,11 +839,18 @@ async def test_t3_review_slots_inheritance_no_fallback_unconfigured_and_legacy_a
     def ok(_inst: str, _model: str) -> InstanceAvailability:
         return InstanceAvailability(available=True)
 
-    # 1. Completely unconfigured -> catalog reports all 3 as not_configured; dispatch raises not_configured.
+    # 1. Completely unconfigured -> catalog reports all 3 as unavailable with not_configured; dispatch raises not_configured.
     empty_cat = catalog_t3_seats(doc, mode="split", probe_instance=ok)
-    rev_cat = empty_cat.get("review", {})
-    assert set(rev_cat) == {"review-main", "review-quick", "review-verify"}
-    assert all(not rev_cat[s].configured and rev_cat[s].source == "not_configured" for s in rev_cat)
+    rev_cat = empty_cat.get("review", [])
+    assert [item if isinstance(item, str) else item.slot for item in rev_cat] == [
+        "review-main",
+        "review-quick",
+        "review-verify",
+    ]
+    assert all(
+        not isinstance(item, str) and item.available is False and "not_configured" in item.reason
+        for item in rev_cat
+    )
     for slot in ("review-main", "review-quick", "review-verify"):
         with pytest.raises(ToolError, match="not_configured"):
             await recommend_t3_seats(
@@ -863,10 +872,8 @@ async def test_t3_review_slots_inheritance_no_fallback_unconfigured_and_legacy_a
             }
         )
     )
-    inh_cat = catalog_t3_seats(doc, mode="split", probe_instance=ok).get("review", {})
-    assert inh_cat["review-main"].inherited_from is None
-    assert inh_cat["review-quick"].inherited_from == "review-main"
-    assert inh_cat["review-verify"].inherited_from == "review-main"
+    inh_cat = catalog_t3_seats(doc, mode="split", probe_instance=ok).get("review", [])
+    assert inh_cat == ["review-main", "review-quick", "review-verify"]
     inh_res = await recommend_t3_seats(
         [
             T3RecommendTask(task="quick pass", access="read", seat="review-quick"),
@@ -944,8 +951,8 @@ async def test_t3_review_slots_inheritance_no_fallback_unconfigured_and_legacy_a
     )
     (tmp_path / "review-slots.json").write_text("{broken")
     cat = catalog_t3_seats(task_doc, mode="split", probe_instance=ok)
-    assert "worker-medium" in cat.get("seats", {})
-    assert cat.get("review") == {}
+    assert any("worker-medium" in (entry.seats or {}).values() for entry in cat.get("seats", []))
+    assert "review" not in cat
     assert "review-slots.json" in cat.get("review_error", "")
     task_res = await recommend_t3_seats(
         [T3RecommendTask(task="edit file", access="write", seat="w1")],
@@ -1278,3 +1285,428 @@ async def test_t3_record_keeps_configured_order_and_blocked_seats(
         ("spent", "skipped"),
         ("ok", "first"),
     ]
+
+
+def test_slim_t3_catalog_grouping_boundaries_availability_child_and_pickers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave.t3_recommend import (
+        T3_CATALOG_NEXT,
+        T3_CHILD_CATALOG_NEXT,
+        catalog_t3_seats,
+    )
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    reset_at = datetime(2026, 12, 26, 8, 0, 0, tzinfo=UTC)
+    later_reset = reset_at + timedelta(hours=2)
+    doc = T3SeatsFile.model_validate(
+        {
+            "version": 1,
+            "enabled": True,
+            "seats": [
+                {
+                    "id": "w-easy",
+                    "kind": "worker",
+                    "role": "通用执行",
+                    "description": "通用执行",  # same as role -> omitted
+                    "access": "write",
+                    "difficulty": "easy",
+                    "candidates": [
+                        {
+                            "instance": "inst-ok",
+                            "model": "m-fast",
+                            "options": [{"id": "effort", "value": "low"}],
+                        }
+                    ],
+                },
+                {
+                    "id": "w-hard",
+                    "kind": "worker",
+                    "role": "通用执行",
+                    "description": "通用执行",
+                    "access": "write",
+                    "difficulty": "hard",
+                    "candidates": [
+                        {"instance": "inst-dead-1", "model": "m-1", "options": []},
+                        {"instance": "inst-dead-2", "model": "m-2", "options": []},
+                    ],
+                },
+                # Same role name across custom seats, but different description or access: must NOT merge.
+                {
+                    "id": "spec-a-easy",
+                    "kind": "custom",
+                    "role": "专项",
+                    "description": "前端页面",
+                    "access": "write",
+                    "difficulty": "easy",
+                    "candidates": [{"instance": "inst-ok", "model": "m-ui", "options": []}],
+                },
+                {
+                    "id": "spec-b-medium",
+                    "kind": "custom",
+                    "role": "专项",
+                    "description": "后端接口",
+                    "access": "write",
+                    "difficulty": "medium",
+                    "candidates": [{"instance": "inst-ok", "model": "m-be", "options": []}],
+                },
+                {
+                    "id": "spec-c-hard",
+                    "kind": "custom",
+                    "role": "专项",
+                    "description": "前端页面",
+                    "access": "read",
+                    "difficulty": "hard",
+                    "candidates": [{"instance": "inst-ok", "model": "m-ro", "options": []}],
+                },
+                # Same role/description/access as worker, but kind='custom': must NOT merge into worker.
+                {
+                    "id": "custom-worker-medium",
+                    "kind": "custom",
+                    "role": "通用执行",
+                    "description": "通用执行",
+                    "access": "write",
+                    "difficulty": "medium",
+                    "candidates": [{"instance": "inst-ok", "model": "m-cw", "options": []}],
+                },
+                {
+                    "id": "image-generator",
+                    "kind": "image",
+                    "role": "生图",
+                    "description": "生成海报",
+                    "access": "write",
+                    "candidates": [{"instance": "inst-dead-1", "model": "m-img", "options": []}],
+                },
+            ],
+            "review": {},
+        }
+    )
+    (tmp_path / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "t3": {
+                    "review-main": [{"instance": "inst-ok", "model": "m-rev", "options": []}],
+                    "review-quick": [],
+                    "review-verify": [{"instance": "inst-dead-1", "model": "m-v", "options": []}],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def probe(inst: str, _model: str) -> InstanceAvailability:
+        if inst == "inst-dead-1":
+            return InstanceAvailability(
+                available=False, reason="quota exhausted", resets_at=reset_at
+            )
+        if inst == "inst-dead-2":
+            return InstanceAvailability(
+                available=False, reason="rate limited", resets_at=later_reset
+            )
+        return InstanceAvailability(available=True)
+
+    for picker in ("boss", "decision"):
+        (tmp_path / "seats.json").write_text(
+            json.dumps({"version": 1, "picker": picker}), encoding="utf-8"
+        )
+        cat = catalog_t3_seats(doc, mode="split", probe_instance=probe, child=False)
+        assert cat.get("picker") == picker
+        assert cat["next"] == T3_CATALOG_NEXT
+        entries = cat.get("seats", [])
+        # 6 distinct entries: 1 worker group, 4 non-merged custom groups (diff desc/access/kind), 1 image seat.
+        assert len(entries) == 6
+        worker_entry = entries[0]
+        assert worker_entry.role == "通用执行" and worker_entry.description is None
+        assert worker_entry.seats == {"easy": "worker-easy", "hard": "worker-hard"}
+        assert worker_entry.unavailable is not None
+        assert set(worker_entry.unavailable) == {"hard"}
+        assert "quota exhausted" in worker_entry.unavailable["hard"].reason
+        assert worker_entry.unavailable["hard"].resets_at == "2026-12-26T08:00:00Z"
+        # Same-name custom seats with distinct description, access, or kind stay separate.
+        custom_entries = entries[1:5]
+        assert [(e.role, e.description, e.access, e.seats) for e in custom_entries] == [
+            ("专项", "前端页面", "write", {"easy": "spec-a-easy"}),
+            ("专项", "后端接口", "write", {"medium": "spec-b-medium"}),
+            ("专项", "前端页面", "read", {"hard": "spec-c-hard"}),
+            ("通用执行", None, "write", {"medium": "custom-worker-medium"}),
+        ]
+        assert all(e.unavailable is None for e in custom_entries)
+        # Image seat has kind="image", seat=<id>, no difficulty map, and unavailable details.
+        img_entry = entries[5]
+        assert img_entry.kind == "image" and img_entry.seat == "image-generator"
+        assert img_entry.seats is None and img_entry.available is False
+        assert img_entry.resets_at == "2026-12-26T08:00:00Z"
+        # Review slots: available ones are plain names; unavailable has slot, reason, resets_at.
+        rev = cat.get("review", [])
+        assert rev[0] == "review-main" and rev[1] == "review-quick"
+        assert not isinstance(rev[2], str)
+        assert rev[2].slot == "review-verify" and rev[2].available is False
+        assert rev[2].resets_at == "2026-12-26T08:00:00Z"
+
+    # child=True omits image seat and uses child catalog next.
+    child_cat = catalog_t3_seats(doc, mode="split", probe_instance=probe, child=True)
+    assert child_cat["next"] == T3_CHILD_CATALOG_NEXT
+    child_seats = child_cat.get("seats", [])
+    assert all(e.kind != "image" for e in child_seats)
+    assert len(child_seats) == 5
+
+
+@pytest.mark.asyncio
+async def test_slim_t3_recommend_shared_vs_mixed_brief_suffix_and_object_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "seats.json").write_text('{"version":1,"picker":"boss"}', encoding="utf-8")
+    doc = T3SeatsFile.model_validate(
+        {
+            "version": 1,
+            "enabled": True,
+            "seats": [
+                {
+                    "id": "w-easy",
+                    "kind": "worker",
+                    "role": "通用执行",
+                    "description": "写代码",
+                    "access": "write",
+                    "difficulty": "easy",
+                    "candidates": [
+                        {
+                            "instance": "inst-1",
+                            "model": "m-1",
+                            "options": [{"id": "effort", "value": "low"}],
+                        },
+                        {"instance": "inst-2", "model": "m-2", "options": []},
+                    ],
+                },
+                {
+                    "id": "img-1",
+                    "kind": "image",
+                    "role": "生图",
+                    "description": "画图",
+                    "access": "write",
+                    "candidates": [{"instance": "inst-1", "model": "m-img", "options": []}],
+                },
+            ],
+            "review": {},
+        }
+    )
+
+    def ok(_i: str, _m: str) -> InstanceAvailability:
+        return InstanceAvailability(available=True)
+
+    # 1. Identical brief_suffix across multiple items -> hoisted once to top-level brief_suffix.
+    same = await recommend_t3_seats(
+        [
+            T3RecommendTask(task="实现模块 A", access="write", seat="worker-easy"),
+            T3RecommendTask(task="实现模块 B", access="write", seat="worker-easy"),
+        ],
+        doc,
+        probe_instance=ok,
+        read_models=lambda _: None,
+    )
+    same_results = same.get("results", [])
+    assert same.get("brief_suffix") == T3_CHILD_ZH
+    assert all("brief_suffix" not in item for item in same_results)
+    assert same_results[0].get("candidates") == [
+        {"target": {"providerInstanceId": "inst-1", "model": "m-1", "options": {"effort": "low"}}},
+        {"target": {"providerInstanceId": "inst-2", "model": "m-2", "options": {}}},
+    ]
+
+    # 2. Mixed brief_suffixes (sub_boss + worker write + worker read + image + remote) -> per-item.
+    mixed = await recommend_t3_seats(
+        [
+            T3RecommendTask(
+                task="带队重构", access="write", seat="worker-easy", swarm_role="sub_boss"
+            ),
+            T3RecommendTask(task="修个小错", access="write", seat="worker-easy"),
+            T3RecommendTask(task="只读排查", access="read", seat="worker-easy"),
+            T3RecommendTask(task="画张海报", access="write", seat="img-1"),
+            T3RecommendTask(task="在远端跑测", access="read", remote=True),
+        ],
+        doc,
+        probe_instance=ok,
+        read_models=lambda _: None,
+    )
+    assert "brief_suffix" not in mixed
+    r_sub, r_write, r_read, r_img, r_remote = mixed.get("results", [])
+    assert "T3 组长" in r_sub.get("brief_suffix", "")
+    assert r_write.get("brief_suffix") == T3_CHILD_ZH
+    assert READ_ONLY_ZH in r_read.get("brief_suffix", "")
+    assert "原生生图子代理" in r_img.get("brief_suffix", "")
+    assert "T3 跨机主管" in r_remote.get("brief_suffix", "") and READ_ONLY_ZH in r_remote.get(
+        "brief_suffix", ""
+    )
+
+
+@pytest.mark.asyncio
+async def test_slim_non_t3_list_members_preserves_native_and_avoids_wrong_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave import adapters, host, mcp_history, mcp_runtime, members
+    from agentnave.mcp_projection import compact_json, without_empty_fields
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(mcp_runtime, "HOST", host.Host(name="claude", source="env"))
+    (tmp_path / "orchestration.json").write_text(
+        json.dumps({"version": 1, "preset": "split"}), encoding="utf-8"
+    )
+    (tmp_path / "seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "picker": "boss",
+                "enabled_roles": ["explorer"],
+                "seats": [
+                    {
+                        "id": "explorer-easy",
+                        "kind": "explorer",
+                        "role": "通用探索",
+                        "description": "通用探索",
+                        "access": "read",
+                        "difficulty": "easy",
+                        "provider": "claude",
+                        "model": "claude-haiku-4-5",
+                        "effort": "low",
+                    },
+                    {
+                        "id": "spec-1-easy",
+                        "kind": "custom",
+                        "role": "调研",
+                        "description": "网页调研",
+                        "access": "read",
+                        "difficulty": "easy",
+                        "provider": "claude",
+                        "model": "claude-sonnet-4-5",
+                        "effort": "medium",
+                    },
+                    {
+                        "id": "spec-1-hard",
+                        "kind": "custom",
+                        "role": "调研",
+                        "description": "网页调研",
+                        "access": "read",
+                        "difficulty": "hard",
+                        "provider": "codex",
+                        "model": "gpt-5",
+                        "effort": "high",
+                    },
+                    {
+                        "id": "spec-2-medium",
+                        "kind": "custom",
+                        "role": "调研",
+                        "description": "代码调研",
+                        "access": "write",
+                        "difficulty": "medium",
+                        "provider": "codex",
+                        "model": "gpt-5-mini",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "members.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {
+                    "claude": {
+                        "models": {
+                            "claude-haiku-4-5": {"efforts": ["low"]},
+                            "claude-sonnet-4-5": {"efforts": ["medium"]},
+                        }
+                    },
+                    "codex": {
+                        "models": {
+                            "gpt-5-mini": {},
+                            "gpt-5": {"efforts": ["high"]},
+                        }
+                    },
+                },
+                "modes": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    orig_get = adapters.get_adapter
+
+    class _Installed:
+        def __init__(self, inner: object) -> None:
+            self._inner = inner
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._inner, name)
+
+        def is_installed(self) -> bool:
+            return True
+
+    def _get_adapter(provider: str) -> object:
+        return _Installed(orig_get(provider))
+
+    monkeypatch.setattr(members, "get_adapter", _get_adapter)
+    payload = await mcp_history.list_members()
+    wire = cast(dict[str, Any], without_empty_fields(payload.model_dump(mode="json")))
+    orch = cast(dict[str, Any], wire["orchestration"])
+    # ADR-0037: same-CLI seat keeps native=True + provider/model/effort.
+    exp_easy = orch["explorer"]["easy"]
+    assert exp_easy == {
+        "provider": "claude",
+        "model": "claude-haiku-4-5",
+        "effort": "low",
+        "native": True,
+    }
+    # Custom seats merge only when (role, description, access) all match.
+    custom = orch["custom_seats"]
+    assert len(custom) == 2
+    assert custom[0]["role"] == "调研" and custom[0]["description"] == "网页调研"
+    assert custom[0]["seats"]["easy"] == {
+        "id": "spec-1-easy",
+        "provider": "claude",
+        "model": "claude-sonnet-4-5",
+        "effort": "medium",
+        "native": True,
+    }
+    assert custom[0]["seats"]["hard"] == {
+        "id": "spec-1-hard",
+        "provider": "codex",
+        "model": "gpt-5",
+        "effort": "high",
+    }
+    assert custom[1]["description"] == "代码调研" and custom[1]["access"] == "write"
+    assert '"fallbacks":[]' not in compact_json(wire)
+
+    # Image seat unavailable aggregates fallback reasons too (D3).
+    from agentnave import provider_health
+
+    (tmp_path / "seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "picker": "boss",
+                "enabled_roles": [],
+                "seats": [
+                    {
+                        "id": "image-generator",
+                        "kind": "image",
+                        "role": "生图",
+                        "description": "画图",
+                        "access": "write",
+                        "provider": "codex",
+                        "model": "gpt-5",
+                        "fallbacks": [{"provider": "grok", "model": "grok-img"}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    provider_health.record(tmp_path, "codex", "quota", "gpt-5")
+    provider_health.record(tmp_path, "grok", "auth", "grok-img")
+    img_payload = await mcp_history.list_members()
+    img_wire = cast(dict[str, Any], without_empty_fields(img_payload.model_dump(mode="json")))
+    img_status = img_wire["orchestration"]["image_generation"]["image-generator"]
+    assert img_status["available"] is False
+    assert "quota" in img_status["reason"] and "grok/grok-img" in img_status["reason"]

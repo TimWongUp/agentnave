@@ -42,7 +42,12 @@ from agentnave.mcp_runtime import (
 from agentnave.mcp_tasks import (
     _invocation_items,
 )
-from agentnave.member_summary import project_members
+from agentnave.member_summary import (
+    project_meeting,
+    project_members,
+    project_orchestration,
+    project_review,
+)
 from agentnave.members import (
     MemberFileError,
     ProviderName,
@@ -269,9 +274,10 @@ async def list_members(
     Omit provider for CLI summaries and seats, or pass it for only that CLI's model rows,
     permitted status and supported options. Missing modes means all modes; [] means none.
     A default account can be omitted. any_model allows a concrete unlisted model.
-    With dispatch enabled, orchestration lists the picker, group and custom seat IDs, duties,
-    access, difficulty and image seats. See review for slots and meeting for meeting seats. An unavailable seat
-    can include a reason and replacement. Check the dispatch receipt for the actual candidate.
+    With dispatch enabled, orchestration lists the picker, explorer/worker difficulty tiers
+    (seat `<group>-<difficulty>`), grouped custom seats with tier IDs/duties/access, and image
+    seats. See review for slots and meeting for meeting seats. An unavailable seat includes its
+    reason and optional replacement. Check the dispatch receipt for the actual candidate.
     """
     try:
         members = read_member_list(runtime.task_excluded_providers(), runtime.HOST)
@@ -286,6 +292,12 @@ async def list_members(
             meeting=None,
             permissions={key: tier for key, tier in members.permissions.items() if key == provider},
             accounts=[item for item in listed["accounts"] if item["provider"] == provider],
+        )
+    else:
+        listed.update(
+            review=project_review(members.review),
+            orchestration=project_orchestration(members.orchestration),
+            meeting=project_meeting(members.meeting),
         )
     bots_doc, bots_error = read_bots_safe()
     listed_bots = [
