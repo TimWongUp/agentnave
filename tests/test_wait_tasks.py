@@ -1684,6 +1684,59 @@ async def test_wait_three_layer_ordering_and_conflict_cap_protect_body_and_actio
         assert len(compact_json(without_empty_fields(inline_vs_files)).encode("utf-8")) <= 8000
         assert inline_vs_files["updates"][0].get("output") == "内联正文" * 400
 
+        # Case 4 (D1): If Layer 1 leaves no room for even file_conflicts_total, budget_wait rolls
+        # back the dedup mark for ALL conflicts (including items 6..10), not only the capped 5.
+        from agentnave.transport.artifacts import FileConflict
+
+        dedup = runtimes[0].conversations.file_conflict_dedup
+        scope = ("ws-tight", "/repo-tight")
+        ten_conflicts: list[FileConflict] = [
+            {"path": f"src/module_{i:03d}.py", "invocation_ids": ["inv-a", "inv-b"]}
+            for i in range(10)
+        ]
+        probe = {
+            "reason": "ready",
+            "pending_ids": [],
+            "all_finished": False,
+            "updates": [
+                {
+                    "invocation_id": "inv-tight",
+                    "status": "running",
+                    "reason": "execution_blocked",
+                    "error": {"code": "err", "message": "x"},
+                }
+            ],
+            "rounds": [],
+            "cursor": "0" * 32,
+            "cursor_lifetime": "process",
+        }
+        pad = 8000 - len(compact_json(without_empty_fields(probe)).encode("utf-8")) - 10
+        tight_payload = cast(
+            WaitPayload,
+            {
+                "reason": "ready",
+                "pending_ids": [],
+                "all_finished": False,
+                "updates": [
+                    {
+                        "invocation_id": "inv-tight",
+                        "status": "running",
+                        "reason": "execution_blocked",
+                        "error": {"code": "err", "message": "x" * (pad + 1)},
+                    }
+                ],
+                "rounds": [],
+            },
+        )
+        emitted = dedup.filter_new({scope}, {scope: ten_conflicts}, receipt_id=id(tight_payload))
+        tight_payload["file_conflicts_total"] = len(emitted)
+        tight_payload["file_conflicts"] = emitted[:5]
+        budget_wait(tight_payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+        assert "file_conflicts" not in tight_payload and "file_conflicts_total" not in tight_payload
+        # Next check with only items 6..10 still reports them because rollback restored full state.
+        rechecked = dedup.filter_new({scope}, {scope: ten_conflicts[5:]})
+        assert rechecked == ten_conflicts[5:]
+
 
 @pytest.mark.asyncio
 async def test_wait_file_conflicts_deduplicated_and_retriggered_on_new_overlap(

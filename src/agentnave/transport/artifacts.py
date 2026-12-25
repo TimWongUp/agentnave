@@ -126,80 +126,130 @@ def artifact_row(
     }
 
 
+class FileConflictDedup:
+    """Per-(workspace, repository) dedup cache for wait file_conflicts.
+
+    Deliberately outside restart_safe: losing this cache on restart only causes at most one
+    duplicate conflict reminder on the next wait, with no data loss or workflow break.
+    """
+
+    def __init__(self) -> None:
+        self._seen: dict[tuple[str, str], dict[str, frozenset[str]]] = {}
+        self._rollbacks: dict[
+            int, list[tuple[tuple[str, str], dict[str, frozenset[str]] | None]]
+        ] = {}
+
+    def filter_new(
+        self,
+        scopes: set[tuple[str, str]],
+        found: dict[tuple[str, str], list[FileConflict]],
+        *,
+        receipt_id: int | None = None,
+    ) -> list[FileConflict]:
+        emitted: list[FileConflict] = []
+        rollback: list[tuple[tuple[str, str], dict[str, frozenset[str]] | None]] = []
+        for scope in sorted(scopes):
+            scope_conflicts = found.get(scope, [])
+            prev = self._seen.get(scope)
+            if not scope_conflicts:
+                if prev is not None:
+                    self._seen.pop(scope, None)
+                continue
+            curr_map = {item["path"]: frozenset(item["invocation_ids"]) for item in scope_conflicts}
+            prev_map = prev or {}
+            new_items = [
+                item
+                for item in scope_conflicts
+                if item["path"] not in prev_map
+                or not (curr_map[item["path"]] <= prev_map[item["path"]])
+            ]
+            self._seen[scope] = curr_map
+            if not new_items:
+                continue
+            rollback.append((scope, prev))
+            if len(scope_conflicts) <= MAX_WAIT_FILE_CONFLICTS:
+                emitted.extend(scope_conflicts)
+            else:
+                new_paths = {item["path"] for item in new_items}
+                existing = [item for item in scope_conflicts if item["path"] not in new_paths]
+                emitted.extend(new_items)
+                emitted.extend(existing)
+        if receipt_id is not None and rollback:
+            self._rollbacks[receipt_id] = rollback
+        return emitted
+
+    def finish_delivery(self, receipt_id: int, *, delivered: bool) -> None:
+        rollback = self._rollbacks.pop(receipt_id, None)
+        if delivered or not rollback:
+            return
+        for scope, prev in rollback:
+            if prev is None:
+                self._seen.pop(scope, None)
+            else:
+                self._seen[scope] = prev
+
+
 async def wait_conflicts(
     conversations: Conversations,
     handles: set[str],
+    *,
+    receipt_id: int | None = None,
 ) -> list[FileConflict]:
     from agentnave.threaded import to_thread_uninterrupted
 
-    affected: set[str] = set()
-    pending: list[tuple[str, str, TaskRecord]] = []
+    affected_scopes: set[tuple[str, str]] = set()
+    pending: list[tuple[str, str, str, TaskRecord]] = []
     for invocation, (conv, task_id) in list(conversations.task_invocations.items()):
         record = conversations.records.get(conv)
         if record is None or record.state.manager_session is None:
             continue
         workspace = record.state.manager_session
         task = next((item for item in record.state.tasks if item.id == task_id), None)
-        if task is None or task.isolation_id is None:
+        if task is None or task.isolation_id is None or task.isolation_main_root is None:
             continue
+        scope = (workspace, task.isolation_main_root)
         if invocation in handles:
-            affected.add(workspace)
+            affected_scopes.add(scope)
         if invocation in handles or task.id in conversations.running_tasks:
-            pending.append((invocation, workspace, task))
-    if not affected:
+            pending.append((invocation, workspace, task.isolation_main_root, task))
+    if not affected_scopes:
         return []
-    work = [(inv, ws, task) for inv, ws, task in pending if ws in affected]
-    if len(work) < 2:
-        for ws in affected:
-            conversations.reported_file_conflicts.pop(ws, None)
-        return []
+    work_by_scope: dict[tuple[str, str], list[tuple[str, str, str, TaskRecord]]] = defaultdict(list)
+    for item in pending:
+        scope = (item[1], item[2])
+        if scope in affected_scopes:
+            work_by_scope[scope].append(item)
+    active_scopes = {scope for scope, items in work_by_scope.items() if len(items) >= 2}
+    if not active_scopes:
+        return conversations.file_conflict_dedup.filter_new(
+            affected_scopes, {}, receipt_id=receipt_id
+        )
 
-    def observe() -> dict[str, list[FileConflict]]:
-        by_workspace: dict[str, list[IsolationObservation]] = defaultdict(list)
-        for inv, workspace, task in work:
-            if task.isolation_id is None or task.isolation_main_root is None:
-                continue
-            summary = conversations.isolation_summaries.get(inv)
-            if summary is None:
-                summary = conversations.isolated.summarize_changes(
-                    task.isolation_id,
-                    fallback_path=task.isolation_path or "",
-                    fallback_branch=task.isolation_branch,
+    def observe() -> dict[tuple[str, str], list[FileConflict]]:
+        by_scope: dict[tuple[str, str], list[IsolationObservation]] = defaultdict(list)
+        for scope in active_scopes:
+            for inv, workspace, main_root, task in work_by_scope[scope]:
+                if task.isolation_id is None:
+                    continue
+                summary = conversations.isolation_summaries.get(inv)
+                if summary is None:
+                    summary = conversations.isolated.summarize_changes(
+                        task.isolation_id,
+                        fallback_path=task.isolation_path or "",
+                        fallback_branch=task.isolation_branch,
+                    )
+                by_scope[scope].append(
+                    IsolationObservation(
+                        inv,
+                        workspace,
+                        main_root,
+                        task.isolation_id,
+                        isolation_facts(summary),
+                    )
                 )
-            by_workspace[workspace].append(
-                IsolationObservation(
-                    inv,
-                    workspace,
-                    task.isolation_main_root,
-                    task.isolation_id,
-                    isolation_facts(summary),
-                )
-            )
-        return {ws: file_conflicts(obs) for ws, obs in by_workspace.items()}
+        return {scope: file_conflicts(obs) for scope, obs in by_scope.items()}
 
     found = await to_thread_uninterrupted(observe)
-    emitted: list[FileConflict] = []
-    for ws in sorted(affected):
-        ws_conflicts = found.get(ws, [])
-        if not ws_conflicts:
-            conversations.reported_file_conflicts.pop(ws, None)
-            continue
-        curr_map = {item["path"]: frozenset(item["invocation_ids"]) for item in ws_conflicts}
-        prev_map = conversations.reported_file_conflicts.get(ws, {})
-        new_items = [
-            item
-            for item in ws_conflicts
-            if item["path"] not in prev_map
-            or not (curr_map[item["path"]] <= prev_map[item["path"]])
-        ]
-        conversations.reported_file_conflicts[ws] = curr_map
-        if not new_items:
-            continue
-        if len(ws_conflicts) <= MAX_WAIT_FILE_CONFLICTS:
-            emitted.extend(ws_conflicts)
-        else:
-            new_paths = {item["path"] for item in new_items}
-            existing = [item for item in ws_conflicts if item["path"] not in new_paths]
-            emitted.extend(new_items)
-            emitted.extend(existing)
-    return emitted
+    return conversations.file_conflict_dedup.filter_new(
+        affected_scopes, found, receipt_id=receipt_id
+    )

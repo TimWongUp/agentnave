@@ -303,18 +303,16 @@ def _take_fields(
     return action_fields, diagnostic_fields, previews
 
 
-def _cap_file_conflicts(payload: WaitPayload) -> list[dict[str, object]]:
+def _cap_file_conflicts(payload: WaitPayload) -> None:
     """Keep file_conflicts as an array of at most 5 items plus total; never paged via cursor."""
     raw = payload.get("file_conflicts")
     if not raw:
-        return []
-    items = [cast(dict[str, object], item) for item in raw]
+        return
     existing_total = payload.get("file_conflicts_total")
-    total = max(existing_total if isinstance(existing_total, int) else 0, len(items))
+    total = max(existing_total if isinstance(existing_total, int) else 0, len(raw))
     payload["file_conflicts_total"] = total
     if len(raw) > MAX_WAIT_FILE_CONFLICTS:
         payload["file_conflicts"] = raw[:MAX_WAIT_FILE_CONFLICTS]
-    return items
 
 
 def _place_file_conflicts(
@@ -524,9 +522,15 @@ def budget_wait(
 ) -> None:
     runtime = ctx.request_context.lifespan_context
     conversations = runtime.conversations
-    orig_conflicts = _cap_file_conflicts(payload)
+    dedup = getattr(conversations, "file_conflict_dedup", None)
+    _cap_file_conflicts(payload)
     rows, bodies = _collect(payload, conversations.root)
     if _fits_inline(payload if outer is None else outer, bodies, delivery):
+        if dedup is not None:
+            dedup.finish_delivery(
+                id(payload),
+                delivered="file_conflicts" in payload or "file_conflicts_total" in payload,
+            )
         return
     receipt = _Receipt(payload, outer)
     action_fields, diagnostic_fields, previews = _take_fields(rows)
@@ -551,10 +555,11 @@ def budget_wait(
     for row, _, key, value in previews:
         if receipt.shown(row):
             receipt.place(row, {key: value})
-    if orig_conflicts and "file_conflicts" not in payload and "file_conflicts_total" not in payload:
-        unmark = getattr(conversations, "unmark_file_conflicts", None)
-        if callable(unmark):
-            unmark(orig_conflicts)
+    if dedup is not None:
+        dedup.finish_delivery(
+            id(payload),
+            delivered="file_conflicts" in payload or "file_conflicts_total" in payload,
+        )
     if receipt.overflow:
         owner = _owner(conversations, manager_session_id)
         payload["cursor"] = runtime.transport_snapshots.put(

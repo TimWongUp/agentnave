@@ -83,7 +83,7 @@ def _resolve_remote_name(wt_path: Path, actual_branch: str | None) -> str:
         res = run_git(
             ["config", "--get", "--", f"branch.{actual_branch}.remote"],
             cwd=wt_path,
-            allowed_exit_codes=(0, 1),
+            allowed_exit_codes=(0, 1, 128),
         )
         if res.returncode == 0:
             remote = res.stdout.strip().decode("utf-8", errors="replace")
@@ -102,7 +102,7 @@ def _default_branch_oids(wt_path: Path, actual_branch: str | None) -> list[str]:
         sym = run_git(
             ["symbolic-ref", "-q", remote_head],
             cwd=wt_path,
-            allowed_exit_codes=(0, 1),
+            allowed_exit_codes=(0, 1, 128),
         )
         if sym.returncode == 0 and sym.stdout.strip():
             full = decode_git_path(sym.line)
@@ -146,7 +146,7 @@ def _is_ancestor(wt_path: Path, ancestor: str, descendant: str) -> bool:
     res = run_git(
         ["merge-base", "--is-ancestor", ancestor, descendant],
         cwd=wt_path,
-        allowed_exit_codes=(0, 1),
+        allowed_exit_codes=(0, 1, 128),
     )
     return res.returncode == 0
 
@@ -169,43 +169,46 @@ def _resolve_diff_base_oid(wt_path: Path, base_oid: str, actual_branch: str | No
     """Most advanced merge-base between HEAD and default branch(es) that descends from base_oid."""
     if not _OID_RE.fullmatch(base_oid):
         return base_oid
-    candidates = _default_branch_oids(wt_path, actual_branch)
-    if not candidates:
-        return base_oid
-    best = base_oid
-    for cand in candidates:
-        res = run_git(
-            ["merge-base", "HEAD", cand],
-            cwd=wt_path,
-            allowed_exit_codes=(0, 1),
-        )
-        if res.returncode != 0:
-            continue
-        mb = res.stdout.strip().decode("ascii", errors="replace")
-        if not _OID_RE.fullmatch(mb) or mb in (base_oid, best):
-            continue
-        if not _is_ancestor(wt_path, base_oid, mb):
-            continue
-        if best == base_oid or _is_ancestor(wt_path, best, mb):
-            best = mb
-        elif _is_ancestor(wt_path, mb, best):
-            continue
-        else:
-            mb_to_head = _rev_count(wt_path, mb, "HEAD")
-            best_to_head = _rev_count(wt_path, best, "HEAD")
-            if mb_to_head is not None and best_to_head is not None:
-                if mb_to_head < best_to_head:
-                    best = mb
-                elif mb_to_head == best_to_head:
-                    mb_from_base = _rev_count(wt_path, base_oid, mb)
-                    best_from_base = _rev_count(wt_path, base_oid, best)
-                    if (
-                        mb_from_base is not None
-                        and best_from_base is not None
-                        and mb_from_base > best_from_base
-                    ):
+    try:
+        candidates = _default_branch_oids(wt_path, actual_branch)
+        if not candidates:
+            return base_oid
+        best = base_oid
+        for cand in candidates:
+            res = run_git(
+                ["merge-base", "HEAD", cand],
+                cwd=wt_path,
+                allowed_exit_codes=(0, 1, 128),
+            )
+            if res.returncode != 0:
+                continue
+            mb = res.stdout.strip().decode("ascii", errors="replace")
+            if not _OID_RE.fullmatch(mb) or mb in (base_oid, best):
+                continue
+            if not _is_ancestor(wt_path, base_oid, mb):
+                continue
+            if best == base_oid or _is_ancestor(wt_path, best, mb):
+                best = mb
+            elif _is_ancestor(wt_path, mb, best):
+                continue
+            else:
+                mb_to_head = _rev_count(wt_path, mb, "HEAD")
+                best_to_head = _rev_count(wt_path, best, "HEAD")
+                if mb_to_head is not None and best_to_head is not None:
+                    if mb_to_head < best_to_head:
                         best = mb
-    return best
+                    elif mb_to_head == best_to_head:
+                        mb_from_base = _rev_count(wt_path, base_oid, mb)
+                        best_from_base = _rev_count(wt_path, base_oid, best)
+                        if (
+                            mb_from_base is not None
+                            and best_from_base is not None
+                            and mb_from_base > best_from_base
+                        ):
+                            best = mb
+        return best
+    except IsolationError:
+        return base_oid
 
 
 def _changed_paths(wt_path: Path, base_oid: str, status_raw: bytes) -> list[str]:

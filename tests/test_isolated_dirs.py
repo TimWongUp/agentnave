@@ -2578,3 +2578,30 @@ def test_task_changed_files_tracks_mainline_merge_base_across_git_scenarios(
     assert s_master.diff_base_oid == master_tip
     assert s_master.task_changed_files == ("own_master.py",)
     master_dirs.close()
+
+
+def test_task_changed_files_falls_back_to_base_oid_on_merge_base_exit_128(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.isolated import summary as summary_mod
+    from agentnave.isolated.repo import GitResult
+
+    repo = _init_repo(tmp_path / "shallow-like")
+    dirs = IsolatedDirs(tmp_path / "data-shallow")
+    wt = dirs.create(repo, workspace_id="ws-s")
+    (wt.worktree_path / "own.py").write_text("x\n", encoding="utf-8")
+
+    real_run_git = summary_mod.run_git
+
+    def fake_run_git(args: Any, **kwargs: Any) -> GitResult:
+        if list(args)[:1] == ["merge-base"]:
+            assert 128 in kwargs.get("allowed_exit_codes", ())
+            return GitResult(returncode=128, stdout=b"", stderr="fatal: shallow")
+        return real_run_git(args, **kwargs)
+
+    monkeypatch.setattr(summary_mod, "run_git", fake_run_git)
+    got = dirs.summarize_changes(wt.id)
+    assert got.summary_status == "complete"
+    assert got.diff_base_oid == wt.base_oid
+    assert got.task_changed_files == ("own.py",)
+    dirs.close()

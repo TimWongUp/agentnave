@@ -1044,7 +1044,7 @@ async def finish_wait(
         | set(payload["pending_ids"])
         | set(ids or ())
     )
-    if conflicts := await wait_conflicts(_conversations(ctx), handles):
+    if conflicts := await wait_conflicts(_conversations(ctx), handles, receipt_id=id(payload)):
         payload["file_conflicts_total"] = len(conflicts)
         payload["file_conflicts"] = conflicts[:MAX_WAIT_FILE_CONFLICTS]
     ctx.request_context.lifespan_context.refresh_inbox()
