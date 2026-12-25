@@ -14,7 +14,7 @@ pub struct Item {
     pub updated: String,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overview {
     /// Most recently changed first.
     pub items: Vec<Item>,
@@ -46,6 +46,7 @@ impl Overview {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Snapshot {
     pub item: Item,
     pub view: Arc<Value>,

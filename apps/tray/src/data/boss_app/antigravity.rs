@@ -184,31 +184,52 @@ pub(super) fn find_by_key(roots: &[PathBuf], key: &str) -> Option<(String, PathB
     None
 }
 
-pub(super) fn title_for_workspace(
+/// Batch title lookup for all Antigravity workspaces in one request. Builds a single local
+/// `boss_key -> title` index over cached `summaries` only when a workspace has no `owner_file`
+/// (or no ID in its path), avoiding repeated linear scans and unnecessary `conversations/` /
+/// `brain/` directory reads (which can never supply a title absent from `summaries`).
+pub(super) fn titles_for_workspaces(
     roots: &[PathBuf],
-    owner: &str,
-    owner_file: Option<&Path>,
-) -> Option<CliTitle> {
-    if let Some(path) = owner_file {
-        if is_desktop_record(path) {
-            return None;
-        }
-        if let Some(id) = id_from_path(path) {
-            if let Some(root) = root_from_record(path)
-                && let Some(title) = title_for_id(&root, &id)
-            {
-                return Some(title);
+    rows: &[(String, String, Option<String>)],
+) -> Vec<(String, CliTitle)> {
+    let mut by_key: Option<HashMap<String, CliTitle>> = None;
+    let mut out = Vec::new();
+    for (workspace, owner, file) in rows {
+        if let Some(path) = file.as_deref().map(Path::new) {
+            if is_desktop_record(path) {
+                continue;
             }
-            return roots.iter().find_map(|root| title_for_id(root, &id));
+            if let Some(id) = id_from_path(path) {
+                let title = root_from_record(path)
+                    .and_then(|root| title_for_id(&root, &id))
+                    .or_else(|| roots.iter().find_map(|root| title_for_id(root, &id)));
+                if let Some(title) = title {
+                    out.push((workspace.clone(), title));
+                }
+                continue;
+            }
+        }
+        let index = by_key.get_or_insert_with(|| {
+            let mut map = HashMap::new();
+            for root in roots {
+                let Some(summaries) = summaries(root) else {
+                    continue;
+                };
+                for (id, row) in summaries.iter() {
+                    if is_uuid(id)
+                        && let Some(title) = non_empty_title(row)
+                    {
+                        map.entry(boss_key("antigravity", id)).or_insert(title);
+                    }
+                }
+            }
+            map
+        });
+        if let Some(title) = index.get(owner) {
+            out.push((workspace.clone(), title.clone()));
         }
     }
-    let (id, record) = find_by_key(roots, owner)?;
-    if let Some(root) = root_from_record(&record)
-        && let Some(title) = title_for_id(&root, &id)
-    {
-        return Some(title);
-    }
-    roots.iter().find_map(|root| title_for_id(root, &id))
+    out
 }
 
 fn non_empty_title(row: &SummaryRow) -> Option<CliTitle> {

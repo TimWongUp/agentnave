@@ -2522,4 +2522,5 @@ fn derived_route_and_drv_chat_id_return_404() {
 }
 
 mod cli_updates;
+mod idle_cpu;
 mod projects;

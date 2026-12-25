@@ -8,39 +8,56 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Hold the view as well as its projection, so unchanged inputs need no round JSON parsing.
-pub(super) type Cache = HashMap<String, (Arc<Value>, Vec<Observation>)>;
+#[derive(Default)]
+pub(super) struct Cache {
+    by_id: HashMap<String, (Arc<Value>, Vec<Observation>)>,
+    last_scan_gen: u64,
+    last_readings: Option<Readings>,
+}
 
 impl Reader {
     pub(crate) fn alert_observations(&self) -> Result<Readings, String> {
         // A failed database read must not establish an empty startup baseline.
-        let database = crate::db::read(&self.root);
-        let (overview, snapshots) = self.scan_with(&database);
-        let database = database?;
-        if let Some(error) = overview.scan_error {
-            return Err(error);
+        let scan = self.scan_snapshot(false);
+        if let Some(error) = &scan.db_error {
+            return Err(error.clone());
+        }
+        if let Some(error) = &scan.overview.scan_error {
+            return Err(error.clone());
         }
         let mut cache = self.alerts.lock().unwrap_or_else(|p| p.into_inner());
-        let mut events: Readings = overview
+        if scan.cacheable
+            && cache.last_scan_gen == scan.gen_id
+            && let Some(readings) = &cache.last_readings
+        {
+            return Ok(readings.clone());
+        }
+        let mut database: Option<rusqlite::Connection> = None;
+        let mut events: Readings = scan
+            .overview
             .unreadable
-            .into_iter()
-            .map(|id| (id, None))
+            .iter()
+            .map(|id| (id.clone(), None))
             .collect();
         let mut seen = HashSet::new();
-        for snapshot in &snapshots {
-            if super::snapshot::is_hidden_from_office(snapshot) {
-                continue;
-            }
+        let mut all_ok = true;
+        for snapshot in &scan.visible_snapshots {
             let id = &snapshot.item.id;
             seen.insert(id.clone());
             if !cache
+                .by_id
                 .get(id)
                 .is_some_and(|(view, _)| Arc::ptr_eq(view, &snapshot.view))
             {
                 let rounds = if snapshot.item.mode == "show" {
+                    if database.is_none() {
+                        database = crate::db::read(&self.root)?;
+                    }
                     match saved_rounds(database.as_ref(), id) {
                         Ok(rounds) => rounds,
                         Err(_) => {
-                            cache.remove(id);
+                            all_ok = false;
+                            cache.by_id.remove(id);
                             events.insert(id.clone(), None);
                             continue;
                         }
@@ -49,13 +66,22 @@ impl Reader {
                     Vec::new()
                 };
                 let observations = crate::alerts::observations(snapshot, &rounds);
-                cache.insert(id.clone(), (snapshot.view.clone(), observations));
+                cache
+                    .by_id
+                    .insert(id.clone(), (snapshot.view.clone(), observations));
             }
-            if let Some((_, observations)) = cache.get(id) {
+            if let Some((_, observations)) = cache.by_id.get(id) {
                 events.insert(id.clone(), Some(observations.clone()));
             }
         }
-        cache.retain(|id, _| seen.contains(id));
+        cache.by_id.retain(|id, _| seen.contains(id));
+        if scan.cacheable && all_ok {
+            cache.last_scan_gen = scan.gen_id;
+            cache.last_readings = Some(events.clone());
+        } else {
+            cache.last_scan_gen = 0;
+            cache.last_readings = None;
+        }
         Ok(events)
     }
 }

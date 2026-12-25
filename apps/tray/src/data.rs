@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,7 +22,12 @@ use serde_json::{Value, json};
 
 use crate::data_files::valid_id;
 use crate::response::Response;
-use boss_app::BossApps;
+use boss_app::{BossApps, BossRows};
+
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static DB_SCAN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 mod alerts;
 pub(crate) mod snapshot;
@@ -47,6 +53,67 @@ type Cached = (SystemTime, u64, u64, Option<Arc<Value>>);
 
 /// (view revision, parsed view) of one conversation.
 type CachedView = (i64, Arc<Value>);
+
+#[cfg(unix)]
+type DbIdentity = (u64, u64);
+#[cfg(not(unix))]
+type DbIdentity = Option<SystemTime>;
+
+fn db_identity(meta: &fs::Metadata) -> DbIdentity {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        meta.created().ok()
+    }
+}
+
+/// Persistent read-only SQLite connection used solely for O(1) `PRAGMA data_version` change
+/// detection. Never opens SQLite files via `std::fs::File` (which on POSIX releases the process's
+/// `fcntl` locks when closed). Cleared when uninstall starts so Windows can remove the DB file.
+pub(super) struct DbProbe {
+    conn: rusqlite::Connection,
+    identity: DbIdentity,
+    last_version: i64,
+}
+
+/// Logical fingerprint of `agentnave.db` (via `PRAGMA data_version`) and `live/` directory mtime.
+#[derive(Clone, PartialEq, Eq)]
+struct DbStamp {
+    db_epoch: u64,
+    live_dir: Option<SystemTime>,
+}
+
+impl DbStamp {
+    /// Live files can be created or updated within the same filesystem mtime tick, so only
+    /// trust a cached scan when `live/` does not exist or its mtime has settled past `RACY_CLEAN`.
+    fn live_settled(&self) -> bool {
+        self.live_dir.is_none_or(boss_app::is_settled)
+    }
+}
+
+/// One complete scan of `agentnave.db` and `live/`, shared across `overview()`,
+/// `alert_observations()`, and `route()`. `cacheable` decides only whether this snapshot is
+/// retained in `Reader::cached_scan`, never how callers project it.
+pub(super) struct ScanResult {
+    stamp: Option<DbStamp>,
+    pub(super) gen_id: u64,
+    pub(super) cacheable: bool,
+    pub(super) db_error: Option<String>,
+    pub(super) overview: Overview,
+    pub(super) visible_snapshots: Vec<Snapshot>,
+    handoffs: Vec<(String, crate::stage::Handoff)>,
+    handoff_map: HashMap<String, crate::stage::Handoff>,
+    links: Vec<crate::stage::WorkspaceLink>,
+    complete: bool,
+    boss_rows: BossRows,
+    origin_chats: BTreeSet<String>,
+    origin_fallback: BTreeMap<String, crate::stage::Origin>,
+    stage_ids: Vec<String>,
+}
 
 /// What identifies a route answer: snapshots, stage top-5 IDs (for single-group routes),
 /// whether the data root exists, the reuse window, office desk limit and the accounts' names, handoffs, boss apps, CLI titles and the titles the user renamed.
@@ -102,6 +169,10 @@ pub struct Reader {
     merged: Mutex<HashMap<String, Merged>>,
     routes: Mutex<HashMap<String, RouteAnswer>>,
     alerts: Mutex<alerts::Cache>,
+    db_probe: Mutex<Option<DbProbe>>,
+    db_epoch: AtomicU64,
+    cached_scan: Mutex<Option<Arc<ScanResult>>>,
+    scan_gen: AtomicU64,
     boss_apps: BossApps,
 }
 
@@ -128,7 +199,11 @@ impl Reader {
             live_files: Mutex::new(HashMap::new()),
             merged: Mutex::new(HashMap::new()),
             routes: Mutex::new(HashMap::new()),
-            alerts: Mutex::new(HashMap::new()),
+            alerts: Mutex::new(alerts::Cache::default()),
+            db_probe: Mutex::new(None),
+            db_epoch: AtomicU64::new(1),
+            cached_scan: Mutex::new(None),
+            scan_gen: AtomicU64::new(1),
             boss_apps: BossApps::new(),
         }
     }
@@ -284,10 +359,154 @@ impl Reader {
     }
 
     pub fn overview(&self) -> Overview {
-        self.scan().0
+        self.scan_snapshot(false).overview.clone()
     }
 
-    /// Share parsed saved views across all polling routes; live files are always reread.
+    /// Probe `agentnave.db` via a persistent read-only connection's `PRAGMA data_version` and
+    /// `live/` directory mtime. Returns `None` if uninstalling, the DB is absent, or probing fails.
+    fn probe_stamp(&self) -> Option<DbStamp> {
+        if self.uninstalling() {
+            *self.db_probe.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            return None;
+        }
+        let db_path = crate::db::path(&self.root);
+        let Ok(meta) = fs::metadata(&db_path) else {
+            *self.db_probe.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            return None;
+        };
+        let identity = db_identity(&meta);
+        let mut probe_guard = self.db_probe.lock().unwrap_or_else(|p| p.into_inner());
+        let needs_open = probe_guard
+            .as_ref()
+            .is_none_or(|probe| probe.identity != identity);
+        if needs_open {
+            *probe_guard = None;
+            let conn = crate::db::read(&self.root).ok()??;
+            let _ = conn.busy_timeout(Duration::from_millis(50));
+            let version: i64 = conn
+                .query_row("PRAGMA data_version", [], |row| row.get(0))
+                .ok()?;
+            *probe_guard = Some(DbProbe {
+                conn,
+                identity,
+                last_version: version,
+            });
+            self.db_epoch.fetch_add(1, Ordering::Relaxed);
+        } else if let Some(probe) = probe_guard.as_mut() {
+            let Ok(version) = probe
+                .conn
+                .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            else {
+                *probe_guard = None;
+                return None;
+            };
+            if version != probe.last_version {
+                probe.last_version = version;
+                self.db_epoch.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let db_epoch = self.db_epoch.load(Ordering::Relaxed);
+        let live_dir = fs::metadata(self.root.join("live"))
+            .and_then(|meta| meta.modified())
+            .ok();
+        Some(DbStamp { db_epoch, live_dir })
+    }
+
+    /// Return one `Arc<ScanResult>` for `overview()`, `alert_observations()`, and `route()`.
+    /// Reuses the cached idle scan when `DbStamp` is unchanged; otherwise scans once and stores
+    /// the result only when idle, error-free, and unchanged across the scan.
+    pub(super) fn scan_snapshot(&self, need_route: bool) -> Arc<ScanResult> {
+        let stamp_before = self.probe_stamp();
+        if let Some(ref stamp) = stamp_before
+            && stamp.live_settled()
+            && let Some(hit) = self
+                .cached_scan
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .filter(|cached| cached.stamp.as_ref() == Some(stamp))
+                .cloned()
+        {
+            return hit;
+        }
+        let database = crate::db::read(&self.root);
+        let db_error = database.as_ref().err().cloned();
+        let (overview, mut visible_snapshots, has_live, has_unfinished) =
+            self.scan_with_flags(&database);
+        visible_snapshots.retain(|s| !snapshot::is_hidden_from_office(s));
+        let idle_ok = matches!(&database, Ok(Some(_)))
+            && stamp_before.is_some()
+            && !has_live
+            && !has_unfinished
+            && !overview.missing
+            && overview.scan_error.is_none()
+            && overview.unreadable.is_empty();
+        let load_route = need_route || idle_ok;
+        let (handoffs_opt, links_opt, (boss_rows, boss_rows_ok)) = match (&database, load_route) {
+            (Ok(Some(connection)), true) => (
+                handoffs(connection),
+                links(connection),
+                BossRows::load(connection),
+            ),
+            _ => (None, None, (BossRows::default(), false)),
+        };
+        let complete = !overview.missing
+            && overview.scan_error.is_none()
+            && overview.unreadable.is_empty()
+            && handoffs_opt.is_some()
+            && links_opt.is_some();
+        let handoffs = handoffs_opt.unwrap_or_default();
+        let links = links_opt.unwrap_or_default();
+        let handoff_map: HashMap<_, _> = handoffs.iter().cloned().collect();
+        let (origin_chats, origin_fallback) = if load_route {
+            crate::stage::fallback_origins(&visible_snapshots)
+        } else {
+            Default::default()
+        };
+        let stage_ids = if load_route {
+            crate::stage::stage_ids_of(&visible_snapshots, &handoff_map)
+        } else {
+            Vec::new()
+        };
+        drop(database);
+        let stamp_after = if idle_ok && complete && boss_rows_ok {
+            self.probe_stamp()
+        } else {
+            None
+        };
+        let cacheable = idle_ok
+            && complete
+            && boss_rows_ok
+            && stamp_after.is_some()
+            && stamp_after == stamp_before
+            && stamp_after.as_ref().is_some_and(DbStamp::live_settled);
+        let gen_id = self.scan_gen.fetch_add(1, Ordering::Relaxed);
+        let result = Arc::new(ScanResult {
+            stamp: stamp_after,
+            gen_id,
+            cacheable,
+            db_error,
+            overview,
+            visible_snapshots,
+            handoffs,
+            handoff_map,
+            links,
+            complete,
+            boss_rows,
+            origin_chats,
+            origin_fallback,
+            stage_ids,
+        });
+        let mut slot = self.cached_scan.lock().unwrap_or_else(|p| p.into_inner());
+        if cacheable {
+            *slot = Some(result.clone());
+        } else {
+            *slot = None;
+        }
+        result
+    }
+
+    #[cfg(test)]
     fn scan(&self) -> (Overview, Vec<Snapshot>) {
         let database = crate::db::read(&self.root);
         self.scan_with(&database)
@@ -297,6 +516,17 @@ impl Reader {
         &self,
         database: &Result<Option<rusqlite::Connection>, String>,
     ) -> (Overview, Vec<Snapshot>) {
+        let (overview, snapshots, _, _) = self.scan_with_flags(database);
+        (overview, snapshots)
+    }
+
+    fn scan_with_flags(
+        &self,
+        database: &Result<Option<rusqlite::Connection>, String>,
+    ) -> (Overview, Vec<Snapshot>, bool, bool) {
+        #[cfg(test)]
+        DB_SCAN_COUNT.with(|c| c.set(c.get() + 1));
+
         let mut overview = Overview::default();
         let rows = match database {
             Ok(Some(connection)) => view_rows(connection),
@@ -314,6 +544,8 @@ impl Reader {
             Vec::new()
         });
         let mut live = self.live();
+        let has_live = !live.is_empty();
+        let mut has_unfinished = false;
         let mut merged = self.merged.lock().unwrap_or_else(|p| p.into_inner());
         let mut shown = HashSet::new();
         let mut cache = self.summaries.lock().unwrap_or_else(|p| p.into_inner());
@@ -360,10 +592,15 @@ impl Reader {
                 Some((view, updated_at)) => (Some(view), updated_at),
                 None => (
                     saved.map(|saved| {
-                        database.as_ref().ok().and_then(Option::as_ref).map_or_else(
-                            || saved.clone(),
-                            |connection| orphaned::view(self, connection, &id, &saved),
-                        )
+                        let recovered =
+                            database.as_ref().ok().and_then(Option::as_ref).map_or_else(
+                                || saved.clone(),
+                                |connection| orphaned::view(self, connection, &id, &saved),
+                            );
+                        if !Arc::ptr_eq(&recovered, &saved) || orphaned::unfinished(&saved) {
+                            has_unfinished = true;
+                        }
+                        recovered
                     }),
                     None,
                 ),
@@ -400,14 +637,12 @@ impl Reader {
             overview.running += running;
             overview.review += review;
         }
-        (overview, snapshots)
+        (overview, snapshots, has_live, has_unfinished)
     }
 
     /// Stage and chat answers, reused while relevant snapshots and the reuse window are unchanged.
     fn route(&self, path: &str) -> Response {
-        let database = crate::db::read(&self.root);
-        let (overview, mut snapshots) = self.scan_with(&database);
-        snapshots.retain(|s| !snapshot::is_hidden_from_office(s));
+        let scan = self.scan_snapshot(true);
         let window = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -415,31 +650,19 @@ impl Reader {
             / ROUTE_REUSE.as_secs();
         let limit = crate::settings::office_desk_limit(&self.root);
         let accounts = crate::accounts::Names::read(&self.root);
-        let (handoffs, links, apps, titles) = match &database {
-            Ok(Some(connection)) => (
-                handoffs(connection),
-                links(connection),
-                self.boss_apps.of(connection, || self.boss_homes()),
-                self.boss_apps.titles(connection, || self.boss_homes()),
-            ),
-            _ => (None, None, Vec::new(), Vec::new()),
-        };
-        // Records of directories are only forgotten when every workspace was read.
-        let complete = !overview.missing
-            && overview.scan_error.is_none()
-            && overview.unreadable.is_empty()
-            && handoffs.is_some()
-            && links.is_some();
-        let handoffs = handoffs.unwrap_or_default();
-        let links = links.unwrap_or_default();
-        let handoff_map: HashMap<_, _> = handoffs.iter().cloned().collect();
-        let app_map: HashMap<_, _> = apps.iter().cloned().collect();
-        let title_map: HashMap<_, _> = titles.iter().cloned().collect();
+        let (apps, titles, boss_cwds) = self
+            .boss_apps
+            .route_data_from(&scan.boss_rows, || self.boss_homes());
         let renamed = crate::manage::renamed_titles(&self.projects_dir);
         let data_exists = self.root.is_dir();
         let mut dirs = crate::isolated::read(&self.root);
-        let origins = self.workspace_origins(&database, &snapshots, &handoff_map);
-        let mut projects = crate::projects::lookup(&origins, complete);
+        let origins = crate::stage::origin_cwds_with_fallback(
+            &scan.origin_chats,
+            &scan.origin_fallback,
+            &scan.handoff_map,
+            &boss_cwds,
+        );
+        let mut projects = crate::projects::lookup(&origins, scan.complete);
         let (manual_projects, sidebar) = if path == "/app/chats" {
             (
                 crate::projects::manual::list(&self.projects_dir),
@@ -452,7 +675,8 @@ impl Reader {
             if let Some(group_id) = crate::stage::watched_group(path) {
                 let group_id = group_id.as_str();
                 dirs.retain(|dir| dir.workspace == group_id);
-                let rel_links: Vec<_> = links
+                let rel_links: Vec<_> = scan
+                    .links
                     .iter()
                     .filter(|l| {
                         l.source == group_id
@@ -469,36 +693,56 @@ impl Reader {
                     }
                 }
                 projects.retain(|id, _| watched.contains(id));
-                let stage_ids = crate::stage::stage_ids_of(&snapshots, &handoff_map);
                 let mut sources = Vec::new();
                 let mut views = Vec::new();
-                for s in &snapshots {
+                for s in &scan.visible_snapshots {
                     if crate::stage::chat_group(&s.item).is_some_and(|id| watched.contains(&id)) {
                         sources.push(crate::stage::source_key(s));
                         views.push(s.view.clone());
                     }
                 }
-                let h = handoffs
-                    .into_iter()
+                let h = scan
+                    .handoffs
+                    .iter()
                     .filter(|(id, _)| watched.contains(id))
+                    .cloned()
                     .collect();
                 let a = apps
-                    .into_iter()
+                    .iter()
                     .filter(|(id, _)| watched.contains(id))
+                    .cloned()
                     .collect();
                 let t = titles
-                    .into_iter()
+                    .iter()
                     .filter(|(id, _)| watched.contains(id))
+                    .cloned()
                     .collect();
                 let o = origins
                     .iter()
                     .filter(|(id, _)| watched.contains(*id))
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect();
-                (sources, stage_ids, h, a, t, rel_links, o, views)
+                (
+                    sources,
+                    scan.stage_ids.clone(),
+                    h,
+                    a,
+                    t,
+                    rel_links,
+                    o,
+                    views,
+                )
             } else {
-                let sources = snapshots.iter().map(crate::stage::source_key).collect();
-                let views = snapshots.iter().map(|s| s.view.clone()).collect();
+                let sources = scan
+                    .visible_snapshots
+                    .iter()
+                    .map(crate::stage::source_key)
+                    .collect();
+                let views = scan
+                    .visible_snapshots
+                    .iter()
+                    .map(|s| s.view.clone())
+                    .collect();
                 let o = origins
                     .iter()
                     .map(|(k, v)| (k.clone(), v.clone()))
@@ -506,10 +750,10 @@ impl Reader {
                 (
                     sources,
                     Vec::new(),
-                    handoffs,
-                    apps,
-                    titles,
-                    links.clone(),
+                    scan.handoffs.clone(),
+                    apps.clone(),
+                    titles.clone(),
+                    scan.links.clone(),
                     o,
                     views,
                 )
@@ -534,18 +778,20 @@ impl Reader {
         {
             return response.clone();
         }
+        let app_map: HashMap<_, _> = apps.into_iter().collect();
+        let title_map: HashMap<_, _> = titles.into_iter().collect();
         let response = crate::stage::respond(
             path,
-            snapshots,
+            scan.visible_snapshots.clone(),
             data_exists,
             limit,
-            &handoff_map,
+            &scan.handoff_map,
             &app_map,
             &crate::stage::Places {
                 dirs: &dirs,
                 origins: &origins,
                 projects: &projects,
-                links: &links,
+                links: &scan.links,
                 manual_projects: &manual_projects,
                 sidebar: &sidebar,
                 titles: &title_map,

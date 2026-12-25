@@ -6,14 +6,13 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde_json::Value;
 
 use super::{
-    Boss, BossApps, Found, Homes, NEGATIVE_TTL, antigravity, boss_key, file_name, is_uuid,
-    session_cwd,
+    Boss, BossApps, Found, Homes, antigravity, boss_key, file_name, files_at, is_uuid, session_cwd,
 };
 
 type Stamp = (u64, Option<SystemTime>);
@@ -41,11 +40,19 @@ pub(super) fn of(
     }
     let homes = homes();
     let mut found = apps.found.lock().unwrap_or_else(|p| p.into_inner());
-    refresh(&mut found, &bosses, &homes);
+    apps.refresh_all(&mut found, &[], &[], &bosses, &homes);
+    resolve_cwds(apps, &bosses, &found, &homes)
+}
 
+pub(super) fn resolve_cwds(
+    apps: &BossApps,
+    bosses: &[Boss],
+    found: &Found,
+    homes: &Homes,
+) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    for boss in &bosses {
-        if let Some(cwd) = boss_cwd(apps, boss, &found, &homes) {
+    for boss in bosses {
+        if let Some(cwd) = boss_cwd(apps, boss, found, homes) {
             out.insert(boss.workspace.clone(), cwd);
         }
     }
@@ -54,23 +61,43 @@ pub(super) fn of(
 
 /// The creating boss of each workspace (and older conversations before `workspaces`), skipping
 /// legacy handoffs whose original boss was overwritten without saving `previous_host`.
-fn bosses(connection: &Connection) -> Vec<Boss> {
+/// Returns `(bosses, all_ok)` so callers know whether transient query errors occurred.
+pub(super) fn bosses_checked(connection: &Connection) -> (Vec<Boss>, bool) {
     let mut bosses = HashMap::new();
-    let has_origin = has_column(connection, "workspaces", "origin");
-    let has_previous = has_column(connection, "workspaces", "previous_host")
-        && has_column(connection, "workspaces", "previous_file");
+    let mut ok = true;
+    let has_origin = match has_column(connection, "workspaces", "origin") {
+        Some(v) => v,
+        None => {
+            ok = false;
+            false
+        }
+    };
+    let has_prev_host = match has_column(connection, "workspaces", "previous_host") {
+        Some(v) => v,
+        None => {
+            ok = false;
+            false
+        }
+    };
+    let has_prev_file = match has_column(connection, "workspaces", "previous_file") {
+        Some(v) => v,
+        None => {
+            ok = false;
+            false
+        }
+    };
 
     let mut replaced = HashSet::new();
-    if let Ok(mut stmt) = connection.prepare("SELECT id FROM workspaces")
-        && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
-    {
-        for id in rows.flatten() {
-            replaced.insert(id);
-        }
+    match connection
+        .prepare("SELECT id FROM workspaces")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        }) {
+        Ok(ids) => replaced.extend(ids),
+        Err(_) => ok = false,
     }
 
-    // An older schema cannot tell the creating boss from one that took over, so its workspaces
-    // read no boss directory and fall back to their earliest dispatch.
     let ws_sql = "SELECT id, \
          CASE WHEN previous_host IS NOT NULL THEN coalesce(origin, id) ELSE owner END, \
          CASE WHEN previous_host IS NOT NULL THEN previous_host ELSE owner_host END, \
@@ -78,8 +105,14 @@ fn bosses(connection: &Connection) -> Vec<Boss> {
          FROM workspaces \
          WHERE (previous_host IS NOT NULL AND previous_host != '') \
             OR (owner = coalesce(origin, id) AND owner_host IS NOT NULL)";
-    let rows = if has_origin && has_previous {
-        query_boss_rows(connection, ws_sql)
+    let rows = if has_origin && has_prev_host && has_prev_file {
+        match query_boss_rows(connection, ws_sql) {
+            Ok(rows) => rows,
+            Err(_) => {
+                ok = false;
+                Vec::new()
+            }
+        }
     } else {
         Vec::new()
     };
@@ -95,129 +128,66 @@ fn bosses(connection: &Connection) -> Vec<Boss> {
     let older_sql = "SELECT DISTINCT manager_session, manager_session, host, NULL \
                      FROM conversations \
                      WHERE manager_session IS NOT NULL AND host IS NOT NULL";
-    for (workspace, key, host, file) in query_boss_rows(connection, older_sql) {
-        if !replaced.contains(&workspace) {
-            bosses.entry(workspace.clone()).or_insert(Boss {
-                workspace,
-                key,
-                host,
-                file: file.map(PathBuf::from),
-            });
+    match query_boss_rows(connection, older_sql) {
+        Ok(rows) => {
+            for (workspace, key, host, file) in rows {
+                if !replaced.contains(&workspace) {
+                    bosses.entry(workspace.clone()).or_insert(Boss {
+                        workspace,
+                        key,
+                        host,
+                        file: file.map(PathBuf::from),
+                    });
+                }
+            }
         }
+        Err(_) => ok = false,
     }
-    bosses.into_values().collect()
+    (bosses.into_values().collect(), ok)
 }
 
-fn has_column(connection: &Connection, table: &str, column: &str) -> bool {
+pub(super) fn bosses(connection: &Connection) -> Vec<Boss> {
+    bosses_checked(connection).0
+}
+
+fn has_column(connection: &Connection, table: &str, column: &str) -> Option<bool> {
     connection
         .prepare(&format!("PRAGMA table_info({table})"))
         .and_then(|mut stmt| {
             stmt.query_map([], |row| row.get::<_, String>(1))?
                 .collect::<Result<Vec<_>, _>>()
         })
-        .is_ok_and(|cols| cols.iter().any(|name| name == column))
+        .ok()
+        .map(|cols| cols.iter().any(|name| name == column))
 }
 
-fn query_boss_rows(
-    connection: &Connection,
-    sql: &str,
-) -> Vec<(String, String, String, Option<String>)> {
-    connection
-        .prepare(sql)
-        .and_then(|mut stmt| {
-            stmt.query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?
-            .collect()
-        })
-        .unwrap_or_default()
+type BossRowTuple = (String, String, String, Option<String>);
+
+fn query_boss_rows(connection: &Connection, sql: &str) -> rusqlite::Result<Vec<BossRowTuple>> {
+    connection.prepare(sql).and_then(|mut stmt| {
+        stmt.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect()
+    })
 }
 
 fn is_other_transcript_host(host: &str) -> bool {
     matches!(host, "codebuddy" | "workbuddy" | "pi" | "deepseek")
 }
 
-fn is_swept_host(host: &str) -> bool {
-    matches!(host, "claude" | "codex" | "grok")
-}
-
-fn refresh(found: &mut Found, bosses: &[Boss], homes: &Homes) {
-    let mut missing_swept = false;
-    let mut missing_other = HashSet::new();
-    let mut missing_keys = Vec::new();
-    for boss in bosses {
-        let host = boss.host.as_str();
-        if !is_swept_host(host) && !is_other_transcript_host(host) {
-            continue;
-        }
-        if boss.file.as_ref().is_some_and(|file| file.is_file()) {
-            continue;
-        }
-        let known = if is_other_transcript_host(host) {
-            found.other_transcripts.get(&boss.key)
-        } else {
-            found.transcripts.get(&boss.key)
-        };
-        if let Some(path) = known {
-            if path.is_file() {
-                continue;
-            }
-            found.searched.remove(&boss.key);
-        }
-        if is_other_transcript_host(host) {
-            missing_other.insert(boss.host.clone());
-        } else {
-            missing_swept = true;
-        }
-        missing_keys.push(boss.key.clone());
-    }
-    if missing_keys.is_empty() {
-        return;
-    }
-    let roots_changed = found.homes.as_ref() != Some(homes);
-    let now = Instant::now();
-    if !roots_changed
-        && missing_keys.iter().all(|key| {
-            found
-                .searched
-                .get(key)
-                .is_some_and(|at| now.duration_since(*at) < NEGATIVE_TTL)
-        })
-    {
-        return;
-    }
-    if roots_changed {
-        let antigravity_apps = std::mem::take(&mut found.antigravity);
-        *found = super::sweep(homes);
-        found.antigravity = antigravity_apps;
-        found.homes = Some(homes.clone());
-    } else {
-        found
-            .searched
-            .retain(|_, at| now.duration_since(*at) < NEGATIVE_TTL);
-        if missing_swept {
-            let swept = super::sweep(homes);
-            found.transcripts = swept.transcripts;
-            found.desktop = swept.desktop;
-            found.desktop_cwds = swept.desktop_cwds;
-        }
-    }
-    if !missing_other.is_empty() {
-        sweep_other(homes, &missing_other, &mut found.other_transcripts);
-    }
-    for key in missing_keys {
-        found.searched.insert(key, now);
-    }
-}
-
-fn sweep_other(homes: &Homes, wanted: &HashSet<String>, out: &mut HashMap<String, PathBuf>) {
+pub(super) fn sweep_other(
+    homes: &Homes,
+    wanted: &HashSet<String>,
+    out: &mut HashMap<String, PathBuf>,
+) {
     for (host, home) in &homes.other {
         if !wanted.contains(host) {
             continue;
         }
         match host.as_str() {
             "codebuddy" | "workbuddy" => {
-                super::files_at(&home.join("projects"), 1, &mut |path| {
+                files_at(&home.join("projects"), 1, &mut |path| {
                     let name = file_name(path);
                     if let Some(id) = name.strip_suffix(".jsonl").filter(|id| is_uuid(id)) {
                         super::keep_newest(out, boss_key(host, id), path);
@@ -225,7 +195,7 @@ fn sweep_other(homes: &Homes, wanted: &HashSet<String>, out: &mut HashMap<String
                 });
             }
             "pi" => {
-                super::files_at(&home.join("sessions"), 1, &mut |path| {
+                files_at(&home.join("sessions"), 1, &mut |path| {
                     let name = file_name(path);
                     if let Some(stem) = name.strip_suffix(".jsonl")
                         && let Some((_, id)) = stem.rsplit_once('_')
@@ -236,7 +206,7 @@ fn sweep_other(homes: &Homes, wanted: &HashSet<String>, out: &mut HashMap<String
                 });
             }
             "deepseek" => {
-                super::files_at(&home.join("sessions"), 2, &mut |path| {
+                files_at(&home.join("sessions"), 2, &mut |path| {
                     let name = file_name(path);
                     if name.starts_with("session")
                         && (name.ends_with(".jsonl")

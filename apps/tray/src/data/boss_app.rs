@@ -27,6 +27,20 @@ const WINDOW: u64 = 256 * 1024;
 const RECORD_LIMIT: u64 = 8 << 20;
 /// Retry missing transcripts periodically so sessions created slightly after workspace creation resolve.
 const NEGATIVE_TTL: Duration = Duration::from_secs(15);
+/// Only trust a `live/` directory mtime once its last write is older than this window, so
+/// same-tick writes on coarse filesystems (and fast tests) never see stale listings.
+const RACY_CLEAN: Duration = Duration::from_secs(2);
+
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static SWEEP_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn is_settled(modified: SystemTime) -> bool {
+    SystemTime::now()
+        .duration_since(modified)
+        .is_ok_and(|age| age >= RACY_CLEAN)
+}
 
 mod antigravity;
 mod cwd;
@@ -83,6 +97,12 @@ impl Homes {
     }
 }
 
+pub(super) type RouteData = (
+    Vec<(String, &'static str)>,
+    Vec<(String, CliTitle)>,
+    HashMap<String, String>,
+);
+
 /// What a sweep of the session folders found, by boss key.
 #[derive(Default)]
 struct Found {
@@ -99,6 +119,76 @@ struct Found {
 }
 
 type CachedCwd = (u64, Option<SystemTime>, Option<String>);
+
+/// All database rows `BossApps` needs for one route pass, loaded once per DB change.
+#[derive(Default)]
+pub(super) struct BossRows {
+    bosses: Vec<Boss>,
+    other_title_rows: Vec<(String, String, String)>,
+    missing_grok: Vec<(String, String)>,
+    agy_rows: Vec<(String, String, Option<String>)>,
+    cwd_bosses: Vec<Boss>,
+}
+
+impl BossRows {
+    /// Load all boss-related DB rows once; returns `(rows, all_ok)` so callers can still render
+    /// best-effort results on transient SQLite errors while refusing to cache incomplete data.
+    pub(super) fn load(connection: &rusqlite::Connection) -> (Self, bool) {
+        let hosts = other::HOSTS.map(|host| format!("'{host}'")).join(", ");
+        let sql = format!(
+            "SELECT id, owner_host, owner_file FROM workspaces \
+             WHERE owner_host IN ({hosts}) AND owner_file IS NOT NULL"
+        );
+        fn take<T>(ok: &mut bool, res: rusqlite::Result<Vec<T>>) -> Vec<T> {
+            match res {
+                Ok(rows) => rows,
+                Err(_) => {
+                    *ok = false;
+                    Vec::new()
+                }
+            }
+        }
+        let mut ok = true;
+        let other_title_rows = take(
+            &mut ok,
+            connection.prepare(&sql).and_then(|mut s| {
+                s.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect()
+            }),
+        );
+        let missing_grok = take(
+            &mut ok,
+            connection
+                .prepare(
+                    "SELECT id, owner FROM workspaces WHERE owner_host = 'grok' AND owner_file IS NULL",
+                )
+                .and_then(|mut s| s.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()),
+        );
+        let agy_rows = take(
+            &mut ok,
+            connection
+                .prepare(
+                    "SELECT id, owner, owner_file FROM workspaces WHERE owner_host = 'antigravity'",
+                )
+                .and_then(|mut s| {
+                    s.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                        .collect()
+                }),
+        );
+        let (bosses, bosses_ok) = bosses_checked(connection);
+        let (cwd_bosses, cwd_ok) = cwd::bosses_checked(connection);
+        (
+            Self {
+                bosses,
+                other_title_rows,
+                missing_grok,
+                agy_rows,
+                cwd_bosses,
+            },
+            ok && bosses_ok && cwd_ok,
+        )
+    }
+}
 
 pub(super) struct BossApps {
     /// The app a transcript names, by file and its length: transcripts only grow, so an
@@ -124,6 +214,37 @@ impl BossApps {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn clear_searched_for_test(&self) {
+        self.found
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .searched
+            .clear();
+    }
+
+    /// Single-pass lookup of boss apps, CLI titles, and origin working directories from pre-loaded
+    /// DB rows: resolves `homes`, locks `found`, and refreshes missing sessions once per request.
+    pub(super) fn route_data_from(
+        &self,
+        rows: &BossRows,
+        homes: impl FnOnce() -> Homes,
+    ) -> RouteData {
+        let homes = homes();
+        let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
+        self.refresh_all(
+            &mut found,
+            &rows.bosses,
+            &rows.missing_grok,
+            &rows.cwd_bosses,
+            &homes,
+        );
+        let apps = self.resolve_apps(&rows.bosses, &found);
+        let titles = resolve_titles(rows, &found, &homes);
+        let cwds = cwd::resolve_cwds(self, &rows.cwd_bosses, &found, &homes);
+        (apps, titles, cwds)
+    }
+
     /// Working directory of each workspace's original boss session, read from its session records.
     pub fn cwds(
         &self,
@@ -143,6 +264,10 @@ impl BossApps {
         let bosses = bosses(connection);
         let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
         self.refresh(&mut found, &bosses, homes);
+        self.resolve_apps(&bosses, &found)
+    }
+
+    fn resolve_apps(&self, bosses: &[Boss], found: &Found) -> Vec<(String, &'static str)> {
         let mut apps: Vec<_> = bosses
             .iter()
             .filter_map(|boss| {
@@ -157,7 +282,7 @@ impl BossApps {
                     };
                     return Some((boss.workspace.clone(), app));
                 }
-                let file = transcript(boss, &found);
+                let file = transcript(boss, found);
                 let named = file.and_then(|file| self.named_by(&boss.host, file));
                 let app = named.or_else(|| {
                     (boss.host == "claude" && found.desktop.contains(&boss.key))
@@ -172,50 +297,77 @@ impl BossApps {
 
     /// The CLI's own name for each workspace's boss chat, for the workspaces whose CLI keeps one
     /// where the App can read it (Claude Code and Codex); the rest are left out.
+    #[cfg(test)]
     pub fn titles(
         &self,
         connection: &rusqlite::Connection,
         homes: impl FnOnce() -> Homes,
     ) -> Vec<(String, CliTitle)> {
-        let bosses = bosses(connection);
+        let (rows, _) = BossRows::load(connection);
         let homes = homes();
         let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
-        self.refresh(&mut found, &bosses, || homes.clone());
-        let mut titles: Vec<_> = bosses
-            .iter()
-            .filter_map(|boss| {
-                if boss.host == "antigravity" {
-                    return None;
-                }
-                let title = match boss.host.as_str() {
-                    "claude" => title::claude(transcript(boss, &found)?),
-                    // Codex's index still names a chat whose rollout was archived or deleted, and
-                    // the saved path carries its ID.
-                    _ => {
-                        let file = boss
-                            .file
-                            .as_ref()
-                            .or_else(|| found.transcripts.get(&boss.key))?;
-                        title::codex(&homes.codex, &rollout_id(file)?)
-                    }
-                }?;
-                Some((boss.workspace.clone(), title))
-            })
-            .collect();
-        titles.extend(other_titles(connection, &homes));
-        titles.sort_unstable();
-        titles
+        self.refresh_all(&mut found, &rows.bosses, &rows.missing_grok, &[], &homes);
+        resolve_titles(&rows, &found, &homes)
     }
 
     /// Sweep again only for a boss not looked for yet, or whose transcript has since moved.
     fn refresh(&self, found: &mut Found, bosses: &[Boss], homes: impl FnOnce() -> Homes) {
-        let mut missing = Vec::new();
+        let needs_check = bosses.iter().any(|boss| {
+            if boss.host == "antigravity" {
+                boss.file.is_none() && !found.antigravity.contains_key(&boss.key)
+            } else if boss.file.as_ref().is_some_and(|file| file.is_file()) {
+                false
+            } else {
+                !found
+                    .transcripts
+                    .get(&boss.key)
+                    .is_some_and(|known| known.is_file())
+            }
+        });
+        if !needs_check {
+            return;
+        }
+        let homes = homes();
+        self.refresh_all(found, bosses, &[], &[], &homes);
+    }
+
+    /// Unified refresh across `of`, `titles`, and `cwds`: sweeps only the host groups that actually
+    /// have missing sessions, and never triggers a Claude/Codex/Desktop sweep for an Antigravity miss.
+    fn refresh_all(
+        &self,
+        found: &mut Found,
+        bosses: &[Boss],
+        missing_grok: &[(String, String)],
+        cwd_bosses: &[Boss],
+        homes: &Homes,
+    ) {
+        let roots_changed = found.homes.as_ref() != Some(homes);
+        if roots_changed {
+            found.searched.clear();
+            found.transcripts.clear();
+            found.desktop.clear();
+            found.desktop_cwds.clear();
+            found.other_transcripts.clear();
+            found.homes = Some(homes.clone());
+        }
+
+        let mut missing_swept = false;
+        let mut missing_agy = HashSet::new();
+        let mut missing_other = HashSet::new();
+        let mut missing_keys = Vec::new();
+        let mut record_missing = |key: &str| {
+            if !missing_keys.iter().any(|k| k == key) {
+                missing_keys.push(key.to_owned());
+            }
+        };
+
         for boss in bosses {
             if boss.host == "antigravity" {
                 if boss.file.is_some() || found.antigravity.contains_key(&boss.key) {
                     continue;
                 }
-                missing.push(boss.key.clone());
+                missing_agy.insert(boss.key.clone());
+                record_missing(&boss.key);
                 continue;
             }
             if boss.file.as_ref().is_some_and(|file| file.is_file()) {
@@ -227,16 +379,56 @@ impl BossApps {
                 }
                 found.searched.remove(&boss.key);
             }
-            missing.push(boss.key.clone());
+            missing_swept = true;
+            record_missing(&boss.key);
         }
-        if missing.is_empty() {
+
+        for (_, owner) in missing_grok {
+            if let Some(known) = found.transcripts.get(owner) {
+                if known.is_file() {
+                    continue;
+                }
+                found.searched.remove(owner);
+            }
+            missing_swept = true;
+            record_missing(owner);
+        }
+
+        for boss in cwd_bosses {
+            let host = boss.host.as_str();
+            let is_swept = matches!(host, "claude" | "codex" | "grok");
+            let is_other = matches!(host, "codebuddy" | "workbuddy" | "pi" | "deepseek");
+            if !is_swept && !is_other {
+                continue;
+            }
+            if boss.file.as_ref().is_some_and(|file| file.is_file()) {
+                continue;
+            }
+            let known = if is_other {
+                found.other_transcripts.get(&boss.key)
+            } else {
+                found.transcripts.get(&boss.key)
+            };
+            if let Some(path) = known {
+                if path.is_file() {
+                    continue;
+                }
+                found.searched.remove(&boss.key);
+            }
+            if is_other {
+                missing_other.insert(boss.host.clone());
+            } else {
+                missing_swept = true;
+            }
+            record_missing(&boss.key);
+        }
+
+        if missing_keys.is_empty() {
             return;
         }
-        let homes = homes();
-        let roots_changed = found.homes.as_ref() != Some(&homes);
         let now = Instant::now();
         if !roots_changed
-            && missing.iter().all(|key| {
+            && missing_keys.iter().all(|key| {
                 found
                     .searched
                     .get(key)
@@ -245,41 +437,40 @@ impl BossApps {
         {
             return;
         }
-        let mut searched = if roots_changed {
-            HashMap::new()
-        } else {
-            let mut kept = std::mem::take(&mut found.searched);
-            kept.retain(|_, at| now.duration_since(*at) < NEGATIVE_TTL);
-            kept
-        };
-        let mut antigravity_apps = std::mem::take(&mut found.antigravity);
-        let other_transcripts = if roots_changed {
-            HashMap::new()
-        } else {
-            std::mem::take(&mut found.other_transcripts)
-        };
-        let cli_roots = antigravity::roots(&homes);
-        let desktop_roots = antigravity::desktop_roots(&cli_roots);
-        for boss in bosses.iter().filter(|boss| {
-            boss.host == "antigravity" && boss.file.is_none() && missing.contains(&boss.key)
-        }) {
-            let app = if antigravity::find_by_key(&cli_roots, &boss.key).is_some() {
-                ANTIGRAVITY_CLI
-            } else if antigravity::find_by_key(&desktop_roots, &boss.key).is_some() {
-                ANTIGRAVITY_DESKTOP
-            } else {
-                continue;
-            };
-            antigravity_apps.insert(boss.key.clone(), app);
+
+        if !roots_changed {
+            found
+                .searched
+                .retain(|_, at| now.duration_since(*at) < NEGATIVE_TTL);
         }
-        for key in missing {
-            searched.insert(key, now);
+
+        if !missing_agy.is_empty() {
+            let cli_roots = antigravity::roots(homes);
+            let desktop_roots = antigravity::desktop_roots(&cli_roots);
+            for key in &missing_agy {
+                let app = if antigravity::find_by_key(&cli_roots, key).is_some() {
+                    ANTIGRAVITY_CLI
+                } else if antigravity::find_by_key(&desktop_roots, key).is_some() {
+                    ANTIGRAVITY_DESKTOP
+                } else {
+                    continue;
+                };
+                found.antigravity.insert(key.clone(), app);
+            }
         }
-        *found = sweep(&homes);
-        found.antigravity = antigravity_apps;
-        found.other_transcripts = other_transcripts;
-        found.homes = Some(homes);
-        found.searched = searched;
+
+        if missing_swept {
+            let swept = sweep(homes);
+            found.transcripts = swept.transcripts;
+            found.desktop = swept.desktop;
+            found.desktop_cwds = swept.desktop_cwds;
+        }
+        if !missing_other.is_empty() {
+            cwd::sweep_other(homes, &missing_other, &mut found.other_transcripts);
+        }
+        for key in missing_keys {
+            found.searched.insert(key, now);
+        }
     }
 
     fn named_by(&self, host: &str, file: &Path) -> Option<&'static str> {
@@ -317,67 +508,54 @@ impl BossApps {
     }
 }
 
-/// The names of the other CLIs' chats, from the session record each workspace saved (or from a
-/// sweep / summary DB for Grok and Antigravity CLI when `owner_file` is absent).
-fn other_titles(connection: &rusqlite::Connection, homes: &Homes) -> Vec<(String, CliTitle)> {
-    let hosts = other::HOSTS.map(|host| format!("'{host}'")).join(", ");
-    let sql = format!(
-        "SELECT id, owner_host, owner_file FROM workspaces \
-         WHERE owner_host IN ({hosts}) AND owner_file IS NOT NULL"
-    );
-    let rows: Vec<(String, String, String)> = connection
-        .prepare(&sql)
-        .and_then(|mut statement| {
-            statement
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut titles: Vec<(String, CliTitle)> = rows
-        .into_iter()
-        .filter_map(|(workspace, host, file)| {
-            Some((workspace, other::title_of(&host, Path::new(&file))?))
+fn resolve_titles(rows: &BossRows, found: &Found, homes: &Homes) -> Vec<(String, CliTitle)> {
+    let mut titles: Vec<_> = rows
+        .bosses
+        .iter()
+        .filter_map(|boss| {
+            if boss.host == "antigravity" {
+                return None;
+            }
+            let title = match boss.host.as_str() {
+                "claude" => title::claude(transcript(boss, found)?),
+                // Codex's index still names a chat whose rollout was archived or deleted, and
+                // the saved path carries its ID.
+                _ => {
+                    let file = boss
+                        .file
+                        .as_ref()
+                        .or_else(|| found.transcripts.get(&boss.key))?;
+                    title::codex(&homes.codex, &rollout_id(file)?)
+                }
+            }?;
+            Some((boss.workspace.clone(), title))
         })
         .collect();
+    titles.extend(other_titles_from(rows, found, homes));
+    titles.sort_unstable();
+    titles
+}
 
-    let missing_grok: Vec<(String, String)> = connection
-        .prepare(
-            "SELECT id, owner FROM workspaces WHERE owner_host = 'grok' AND owner_file IS NULL",
-        )
-        .and_then(|mut statement| {
-            statement
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect()
+/// The names of the other CLIs' chats, from the session record each workspace saved (or from the
+/// shared sweep / summary DB for Grok and Antigravity CLI when `owner_file` is absent).
+fn other_titles_from(rows: &BossRows, found: &Found, homes: &Homes) -> Vec<(String, CliTitle)> {
+    let mut titles: Vec<(String, CliTitle)> = rows
+        .other_title_rows
+        .iter()
+        .filter_map(|(workspace, host, file)| {
+            Some((workspace.clone(), other::title_of(host, Path::new(file))?))
         })
-        .unwrap_or_default();
-    if !missing_grok.is_empty() {
-        let swept = sweep(homes);
-        for (workspace, owner) in missing_grok {
-            if let Some(record) = swept.transcripts.get(&owner)
-                && let Some(title) = other::title_of("grok", record)
-            {
-                titles.push((workspace, title));
-            }
+        .collect();
+    for (workspace, owner) in &rows.missing_grok {
+        if let Some(record) = found.transcripts.get(owner)
+            && let Some(title) = other::title_of("grok", record)
+        {
+            titles.push((workspace.clone(), title));
         }
     }
-
-    let agy_rows: Vec<(String, String, Option<String>)> = connection
-        .prepare("SELECT id, owner, owner_file FROM workspaces WHERE owner_host = 'antigravity'")
-        .and_then(|mut statement| {
-            statement
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                .collect()
-        })
-        .unwrap_or_default();
-    if !agy_rows.is_empty() {
+    if !rows.agy_rows.is_empty() {
         let roots = antigravity::roots(homes);
-        for (workspace, owner, file) in agy_rows {
-            if let Some(title) =
-                antigravity::title_for_workspace(&roots, &owner, file.as_deref().map(Path::new))
-            {
-                titles.push((workspace, title));
-            }
-        }
+        titles.extend(antigravity::titles_for_workspaces(&roots, &rows.agy_rows));
     }
     titles
 }
@@ -402,28 +580,30 @@ fn rollout_id(path: &Path) -> Option<String> {
 
 /// The current boss of every workspace, and of older chats saved before workspaces were
 /// recorded, whose group id is their boss's key.
-fn bosses(connection: &rusqlite::Connection) -> Vec<Boss> {
-    let rows = |sql: &str| -> Vec<(String, String, String, Option<String>)> {
-        connection
-            .prepare(sql)
-            .and_then(|mut statement| {
-                statement
-                    .query_map([], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                    })?
-                    .collect()
-            })
-            .unwrap_or_default()
+type BossRowTuple = (String, String, String, Option<String>);
+
+fn bosses_checked(connection: &rusqlite::Connection) -> (Vec<Boss>, bool) {
+    let query = |sql: &str| -> rusqlite::Result<Vec<BossRowTuple>> {
+        connection.prepare(sql).and_then(|mut statement| {
+            statement
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect()
+        })
     };
-    let mut bosses = HashMap::new();
-    let older = rows(
+    let older_res = query(
         "SELECT manager_session, manager_session, host, NULL FROM conversations \
          WHERE manager_session IS NOT NULL AND host IN ('claude', 'codex')",
     );
-    let recorded = rows(
+    let recorded_res = query(
         "SELECT id, owner, owner_host, owner_file FROM workspaces \
          WHERE owner_host IN ('claude', 'codex', 'antigravity')",
     );
+    let ok = older_res.is_ok() && recorded_res.is_ok();
+    let older = older_res.unwrap_or_default();
+    let recorded = recorded_res.unwrap_or_default();
+    let mut bosses = HashMap::new();
     let replaced: HashSet<String> = recorded.iter().map(|row| row.0.clone()).collect();
     for (workspace, key, host, file) in older
         .into_iter()
@@ -437,10 +617,17 @@ fn bosses(connection: &rusqlite::Connection) -> Vec<Boss> {
             file: file.map(PathBuf::from),
         });
     }
-    bosses.into_values().collect()
+    (bosses.into_values().collect(), ok)
+}
+
+fn bosses(connection: &rusqlite::Connection) -> Vec<Boss> {
+    bosses_checked(connection).0
 }
 
 fn sweep(homes: &Homes) -> Found {
+    #[cfg(test)]
+    SWEEP_COUNT.with(|c| c.set(c.get() + 1));
+
     let mut found = Found::default();
     for claude in &homes.claude {
         files_at(&claude.join("projects"), 1, &mut |path| {
@@ -519,6 +706,17 @@ fn desktop_keys(homes: &Homes) -> (HashSet<String>, HashMap<String, String>) {
     (keys, cwds)
 }
 
+fn files_at(dir: &Path, depth: usize, each: &mut dyn FnMut(&Path)) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if depth > 0 {
+            files_at(&path, depth - 1, each);
+        } else {
+            each(&path);
+        }
+    }
+}
+
 /// The CLI sessions Claude Desktop counts as one of its chats.
 fn desktop_session_ids(record: &Value) -> Vec<&str> {
     let mut ids: Vec<&str> = [
@@ -544,17 +742,6 @@ fn desktop_session_ids(record: &Value) -> Vec<&str> {
         ids.push(id);
     }
     ids
-}
-
-fn files_at(dir: &Path, depth: usize, each: &mut dyn FnMut(&Path)) {
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if depth > 0 {
-            files_at(&path, depth - 1, each);
-        } else {
-            each(&path);
-        }
-    }
 }
 
 fn file_name(path: &Path) -> &str {

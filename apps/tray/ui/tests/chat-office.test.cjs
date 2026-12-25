@@ -2812,7 +2812,8 @@ test("dragging a column's border measures once, writes once a frame, holds the p
   listeners.lostpointercapture();
   assert.match(style["--conv-w"], /50\.00%/, "the last report counts even if its frame never came");
   assert.deepEqual([saved["agentnave.office.conv"], classes.size, said.join()], ["0.5000", 0, "agentnave:resized"]);
-  assert.match(source, /poll\(async \(\) => \{ if \(!el\.app\.classList\.contains\("resizing"\)\) await refresh\(\); \}\);/);
+  assert.match(source, /poll\(async \(\) => \{ if \(!el\.app\.classList\.contains\("resizing"\) && !el\.app\.inert\) await refresh\(\); \}\);/);
+  assert.match(source, /addEventListener\("agentnave:office-shown", \(\) => refresh\(\)\);/);
 });
 
 test("nothing on the office page restyles all of it: no inherited width, no size container around the canvas, no far-reaching :has", () => {

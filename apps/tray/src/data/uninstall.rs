@@ -15,6 +15,7 @@ impl Reader {
         // Set while holding the same lock used by startup repair and host actions. Once a
         // removal has begun this process never automatically reconnects a partially removed host.
         self.uninstalling.store(true, Ordering::SeqCst);
+        *self.db_probe.lock().unwrap_or_else(|p| p.into_inner()) = None;
         Ok(hosts.uninstall())
     }
 
