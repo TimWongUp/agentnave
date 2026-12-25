@@ -1275,3 +1275,93 @@ fn a_room_bot_seat_roots_its_tree_while_running_and_when_absent() {
         Value::Null
     );
 }
+
+#[test]
+fn running_seat_dispatched_layer3_reviewers_stay_on_desk_threads_with_reply_to_and_delegation() {
+    use serde_json::{Value, json};
+    let shared_cwd = "/tmp/repo/.agentnave-worktrees/wt-shared";
+    let lead = origin_snapshot(
+        "conv-lead",
+        "task",
+        json!({"mode": "task", "tasks": [{
+            "id": "t-lead", "provider": "claude", "model": "claude-opus-5-6",
+            "status": "succeeded", "swarm_role": "sub_boss", "swarm_phase": "waiting_children",
+            "role": "组长·CLI 冻结工具", "seat": null, "cwd": shared_cwd,
+            "time": "2026-12-25T10:00:00Z", "elapsed_ms": 5_000,
+            "prompt": "实现 CLI 冻结工具", "output": "已派两位评审者",
+            "invocation_id": "inv-lead", "root_invocation_id": "inv-lead", "delegation_depth": 1,
+            "identity": {"key": "thread:lead", "provider": "claude", "model": "claude-opus-5-6", "role": "组长·CLI 冻结工具"},
+        }]}),
+    );
+    let rev_main = origin_snapshot(
+        "conv-rev-main",
+        "task",
+        json!({"mode": "task", "tasks": [{
+            "id": "t-rev-main", "provider": "antigravity", "model": "gemini-4-neon-medium",
+            "status": "running", "swarm_role": "worker", "role": null, "seat": "review-main",
+            "cwd": shared_cwd, "time": "2026-12-25T10:01:00Z", "elapsed_ms": 1_000,
+            "prompt": "独立评审候选改动", "output": "正在检查锁边界",
+            "doing": "tool:Read", "tools": ["Read"],
+            "invocation_id": "inv-rev-main", "parent_invocation_id": "inv-lead",
+            "root_invocation_id": "inv-lead", "dispatched_by": "组长·CLI 冻结工具",
+            "delegation_depth": 2,
+            "identity": {"key": "thread:rev-main", "provider": "antigravity", "model": "gemini-4-neon-medium", "role": null},
+        }]}),
+    );
+    let rev_verify = origin_snapshot(
+        "conv-rev-verify",
+        "task",
+        json!({"mode": "task", "tasks": [{
+            "id": "t-rev-verify", "provider": "antigravity", "model": "gemini-4-neon-high",
+            "status": "running", "swarm_role": "worker", "role": null, "seat": "review-verify",
+            "cwd": shared_cwd, "time": "2026-12-25T10:01:05Z", "elapsed_ms": 1_000,
+            "prompt": "复核高危边界", "output": "",
+            "doing": "thinking", "tools": [],
+            "invocation_id": "inv-rev-verify", "parent_invocation_id": "inv-lead",
+            "root_invocation_id": "inv-lead", "dispatched_by": "组长·CLI 冻结工具",
+            "delegation_depth": 2,
+            "identity": {"key": "thread:rev-verify", "provider": "antigravity", "model": "gemini-4-neon-high", "role": null},
+        }]}),
+    );
+
+    let body = delegation_body(vec![lead, rev_main, rev_verify]);
+    let messages = body["messages"].as_array().unwrap();
+    for (cid, tid, inv, seat) in [
+        ("conv-rev-main", "t-rev-main", "inv-rev-main", "review-main"),
+        (
+            "conv-rev-verify",
+            "t-rev-verify",
+            "inv-rev-verify",
+            "review-verify",
+        ),
+    ] {
+        let typing = messages
+            .iter()
+            .find(|m| m["kind"] == "typing" && m["conversation"] == cid)
+            .unwrap_or_else(|| panic!("missing typing message for {seat}"));
+        assert_eq!(
+            typing["thread"]["kind"], "desk",
+            "{seat} must stay a desk thread"
+        );
+        assert_eq!(
+            typing["reply_to"],
+            format!("{cid}:task:{tid}:prompt"),
+            "{seat} must link to its prompt"
+        );
+        assert_eq!(typing["task_id"], tid);
+        assert_eq!(typing["delegation"]["invocation_id"], inv);
+        assert_eq!(typing["delegation"]["parent_invocation_id"], "inv-lead");
+        assert_eq!(typing["delegation"]["depth"], 2);
+        assert_eq!(typing.get("focus").unwrap_or(&Value::Null), &Value::Null);
+    }
+    let desks: Vec<_> = messages
+        .iter()
+        .filter(|m| m["kind"] == "typing")
+        .map(|m| m["desk"].as_str().unwrap())
+        .collect();
+    assert_eq!(desks.len(), 2);
+    assert_ne!(
+        desks[0], desks[1],
+        "two reviewers sharing a cwd must keep distinct desks"
+    );
+}

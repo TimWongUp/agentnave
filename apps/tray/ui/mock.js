@@ -1044,7 +1044,7 @@ All checks passed!
       messages.push({ ...prefix, id: reply_to, speaker, to, time: time(-600 + desks.length * 24), kind: "prompt", text: prompt, delegation: link, has_timeline: recorded(key) });
       if (result) messages.push({ ...prefix, id: id + ":result", speaker: member(d), time: time(-130 + desks.length), kind: "reply", text: result, status, delegation: link, reply_to });
       if (!result) messages.push({ ...prefix, id: "typing:" + key, speaker: member(d), time: time(-60), kind: "typing",
-        text: "已核对 " + (3 + Math.floor(w.s / 4)) + " 个文件，正在检查边界情况。", tools, reply_to });
+        text: "已核对 " + (3 + Math.floor(w.s / 4)) + " 个文件，正在检查边界情况。", tools, delegation: link, has_timeline: recorded(key), reply_to });
       if (question) messages.push({ ...prefix, id: id + ":approval:ask", speaker: member(d), time: time(-30), kind: "approval", text: "", reply_to,
         approval: { kind: "question", status: "pending", invocation_id: key, questions: [{ question, options: [{ label: "沿用现有设置" }, { label: "单独调整" }] }] } });
       if (key === "ui" || key === "palette" || (key === "windows" && w.s >= 4))
@@ -1481,8 +1481,8 @@ All checks passed!
     if (!prompt) throw Object.assign(new Error("404"), { status: 404 });
     const old = fault === "legacy" || !prompt.has_timeline;
     const second = tid === "2";
-    const finished = task.find(m => m.kind === "reply");
-    const end = finished?.text || (key === "ui" && !second ? "已收到员工回报。" : "已核对" + prompt.text.replace(/。$/, "") + "。");
+    const finished = task.find(m => m.kind === "reply" || m.kind === "notice");
+    const end = finished?.kind === "reply" ? finished.text : (key === "ui" && !second ? "已收到员工回报。" : "已核对" + prompt.text.replace(/。$/, "") + "。");
     const done = !!finished || now >= (second ? 18 : key === "ui" ? 10 : 15);
     const time = s => stamp(w, s + (second ? 10 : 0));
     const events = [];
@@ -1518,8 +1518,8 @@ All checks passed!
     const offset = Number(cursor || 0);
     return { v: 1, conversation_id: cid, task_id: tid, cursor: String(events.length), reset: false, has_more: false,
       incomplete: fault === "partial" || fault === "damaged", missing: old, events: events.slice(offset),
-      snapshot: { dispatch: { text: prompt.text, at: prompt.time }, turn_index: Number(tid), status: done ? "succeeded" : "running",
-        steers, prompts, final: done ? { output: end } : null } };
+      snapshot: { dispatch: { text: prompt.text, at: prompt.time }, turn_index: Number(tid), status: finished?.status || (done ? "succeeded" : "running"),
+        steers, prompts, final: done ? { output: finished?.kind === "notice" ? "" : end, error: finished?.detail || "" } : null } };
   }
 
   async function mockFetch(path) {

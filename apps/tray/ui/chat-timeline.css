@@ -1,17 +1,5 @@
-/* What a task did is folded under the bubble that answers it, or that it still writes in. Keep the surrounding chat's
-   theme and type. */
-.tp-im .msg .execution { order: 3; min-width: 0; max-width: 100%; margin-top: 4px; color: var(--im-member-ink); text-align: left; align-self: stretch; }
-.execution > button { display: flex; align-items: center; gap: 6px; padding: 4px 1px; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; background: none; border: 0; }
-.execution > button::before { content: ''; width: 5px; height: 5px; border-right: 1.5px solid; border-bottom: 1.5px solid; transform: rotate(-45deg); }
-.execution > button[aria-expanded="true"]::before { transform: translateY(-1px) rotate(45deg); }
-.execution > button:hover, .execution summary:hover { color: var(--accent); }
-.execution :is(summary, button):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.msg.boss .execution > button { margin-inline-start: auto; }
-.execution-flow { --pad: 11px; position: relative; box-sizing: border-box; width: fit-content; max-width: 100%; margin: 3px 0; padding: 4px var(--pad) 4px calc(var(--pad) + 17px); border-radius: 6px; background: var(--im-member); font-size: 12px; line-height: 1.55; font-variant-numeric: tabular-nums; }
-.execution-flow[hidden] { display: none; }
-.execution-flow::before { content: ''; position: absolute; top: 14px; bottom: 14px; left: calc(var(--pad) + 2.5px); width: 1px; background: var(--line-strong); }
-/* a running member's bubble: one line that rolls with each step, and the words below as they come. It keeps the
-   column's width, so no step moves its edges. */
+/* Running member bubble: one rolling line for the current tool/thinking step, and intermediate text below.
+   Finished bubble: intermediate text (visually softer), explicit divider, then final result or failure reason. */
 .tp-im .msg.typing-msg .bub { width: 100%; }
 .run-strip { display: flex; align-items: center; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .run-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--run); animation: run-dot 1.6s infinite var(--ease-loop); }
@@ -22,26 +10,44 @@
 .run-step[data-state="failed"] { color: var(--bad); }
 .run-since { flex: none; font-size: 11.5px; color: var(--muted); }
 /* Several members may run in one conversation, so a long run scrolls inside its bubble. */
-.run-text { max-height: min(44vh, 380px); margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line-strong); overflow: hidden auto; scrollbar-width: thin; }
+.run-text { max-height: min(44vh, 380px); margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line-strong); overflow: hidden auto; scrollbar-width: thin; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .run-text[hidden] { display: none; }
-.run-text > * + * { margin-top: 8px; }
+.run-text > * + * { margin-top: 6px; }
 @keyframes caret { to { visibility: hidden; } }
 .run-text > .tail::after, .run-text > .md:last-child > p:last-child::after { content: "\258D"; display: inline-block; width: 0; margin-left: 2px; color: var(--run); animation: caret 1s steps(2, start) infinite; }
-.execution-flow > * { position: relative; margin-block: 6px; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
-.execution-flow > *::before { content: ''; position: absolute; top: 6px; left: -17px; width: 6px; height: 6px; border-radius: 50%; background: var(--idle); box-shadow: 0 0 0 3px var(--im-member); }
-.execution-flow summary { cursor: pointer; width: fit-content; max-width: 100%; }
-.execution-flow summary::marker { font-size: .85em; }
-.execution-flow details > div { padding: 3px 0 2px 14px; }
-.execution-flow [data-state="running"]::before { background: var(--run); }
-.execution-flow [data-state="failed"], .execution-flow [data-kind="error"] { color: var(--bad); }
-.execution-flow [data-state="failed"]::before, .execution-flow [data-kind="error"]::before { background: var(--bad); }
-.execution-flow [data-state="waiting"] { color: var(--review); }
-.execution-flow [data-state="waiting"]::before { background: var(--review); }
-.execution-flow [data-kind="assistant"], .execution-flow [data-kind="final"] { color: inherit; font-size: 13px; line-height: 1.65; white-space: pre-wrap; user-select: text; }
-.execution-flow [data-kind="final"]::before { background: var(--accent); }
-.execution-flow [data-kind="steer"], .execution-flow [data-kind="prompt"] { padding: 7px 10px; background: color-mix(in srgb, currentColor 8%, transparent); border-radius: 6px; white-space: pre-wrap; }
-.execution-flow [data-kind="steer"] { color: inherit; background: color-mix(in srgb, var(--accent) 12%, transparent); }
-.execution-flow :is([data-kind="steer"], [data-kind="prompt"])::before { top: 14px; }
-.execution-flow small { display: block; font-size: 11px; font-weight: 550; color: var(--muted); }
-.execution-flow [data-kind="round"] { color: var(--soft); font-weight: 550; }
-.tp-im :is(.msg, .note)[data-timeline-covered], .execution > button[hidden] { display: none; }
+
+/* Finished bubble: intermediate text above an explicit divider, visually softer than the final result.
+   When folded, intermediate text caps separately with a subtle fade so the divider and start of the
+   final result (or failure reason) always remain visible. */
+.bub-progress { position: relative; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.bub-progress[hidden] { display: none; }
+.bub-progress.fold { max-height: 82px; overflow: hidden; }
+.bub-progress.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 28px; background: linear-gradient(to bottom, transparent, var(--im-bub, var(--im-member)) 88%); pointer-events: none; }
+.bub-progress > .md + .md { margin-top: 6px; }
+.bub-progress .md p { margin: 0; }
+.bub-progress .md p + p { margin-top: 4px; }
+.bub-divider { border: 0; border-top: 1px solid var(--line-strong); margin: 9px 0; }
+.bub-divider[hidden] { display: none; }
+.bub.has-progress.fold { max-height: none; overflow: visible; }
+.bub.has-progress.fold::after { display: none; }
+.bub.has-progress > .md { position: relative; }
+.bub.has-progress > .md.fold { max-height: 320px; overflow: hidden; }
+.bub.has-progress > .md.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: linear-gradient(to bottom, transparent, var(--im-bub, var(--im-member)) 78%); pointer-events: none; }
+
+/* Failed or cancelled task with recorded intermediate text keeps it in a member bubble above the reason. */
+.note:not(.has-progress) > .note-head,
+.note:not(.has-progress) > .bub { display: contents; }
+.tp-im .note.has-progress { display: flex; flex-direction: column; align-items: flex-start; width: auto; max-width: calc(100% - 42px); margin: 12px 0 0 42px; padding: 0; background: none; border-radius: 0; justify-content: flex-start; text-align: left; }
+.tp-im .note.has-progress > .note-head { position: relative; display: flex; align-items: center; gap: 6px; min-height: 12px; font-size: 11px; line-height: 12px; color: var(--muted); }
+.tp-im .note.has-progress > .note-head > .m-ava { display: inline-flex; position: absolute; top: 0; left: -42px; }
+.tp-im .note.has-progress > .note-head > .m-ava :is(.avatar, .head) { width: 34px; height: 34px; border-radius: 27%; font-size: 13px; }
+.tp-im .note.has-progress > .note-head > .m-ava .head { background: var(--im-member) center / cover; }
+.tp-im .note.has-progress > .bub { width: fit-content; max-width: 100%; box-sizing: border-box; margin: 5px 0 0; padding: 8px 11px; border-radius: 6px; background: var(--im-member); color: var(--im-member-ink); font-size: 13px; line-height: 1.6; text-align: left; }
+.tp-im .note.has-progress > .bub:has(~ .more:not([hidden])) { padding-bottom: 30px; }
+.tp-im .note.has-progress > .bub > .note-text { display: block; font-size: 13px; font-weight: 600; color: var(--tone, var(--bad)); }
+.tp-im .note.has-progress > .bub > .note-detail { display: block; margin-top: 2px; font-size: 12px; color: var(--soft); }
+.tp-im .note.has-progress > .bub > .note-detail.fold { position: relative; max-height: 320px; overflow: hidden; }
+.tp-im .note.has-progress > .bub > .note-detail.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: linear-gradient(to bottom, transparent, var(--im-member) 78%); pointer-events: none; }
+.tp-im .note.has-progress > .dlg-tree { order: 3; }
+.tp-im .note.has-progress.flash::before { display: none; }
+.tp-im .note.has-progress.flash > .bub::before { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); pointer-events: none; animation: flash-ring 1.5s var(--ease-out) forwards; }

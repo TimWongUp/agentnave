@@ -105,7 +105,8 @@ function tpSummary(m) {
   if (m.kind === "notice") return tpFirst(m.detail || m.text);
   if (m.kind === "typing") {
     const lines = plain(m.text).split("\n").filter((l) => l.trim());
-    return lines.at(-1) || typingStatus(m);
+    const tool = Array.isArray(m.tools) && m.tools.length ? String(m.tools.at(-1)) : "";
+    return lines.at(-1) || typingStatus(m) || tool;
   }
   return tpFirst(m.text);
 }
@@ -262,7 +263,7 @@ function renderDirectory(c, ctx) {
     document.documentElement.lang, c.group, c.handoff, AN.chatName(c),
     Array.isArray(c.conversations) ? c.conversations.length : Boolean(c.conversations),
     !!ctx.logo, ART.version(), new Date().toDateString(),
-    c.messages.map((m) => [m.id, m.status, m.kind === "typing" ? m.text : (m.text || "").length, m.detail, m.doing, m.speaker?.identity, m.speaker?.effort, m.speaker?.account, m.to?.[0]?.account]),
+    c.messages.map((m) => [m.id, m.status, m.kind === "typing" ? m.text : (m.text || "").length, m.detail, m.doing, m.kind === "typing" ? m.tools?.at(-1) : null, m.speaker?.identity, m.speaker?.effort, m.speaker?.account, m.to?.[0]?.account]),
     [...ctx.rooms.values()].map((r) => [r.id, r.title, r.status, r.pending_review]),
     [...ctx.desks.values()].map((d) => [d.key, deskName(d)]),
     c.omitted,

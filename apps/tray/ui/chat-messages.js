@@ -333,6 +333,22 @@ function createMessage(m) {
     rec.text_ = h("span.note-text");
     rec.detail = h("small.note-detail");
     rec.tree = m.kind === "notice" ? h("div.dlg-tree", { hidden: true }) : null;
+    if (m.kind === "notice") {
+      rec.progress = h("div.bub-progress", { hidden: true });
+      rec.divider = h("hr.bub-divider", { hidden: true });
+      rec.bub = h("div.bub", {}, rec.progress, rec.divider, rec.text_, rec.detail);
+      rec.more = h("button.more", { type: "button", hidden: true }, L("展开全文", "Show more"));
+      rec.more.addEventListener("click", () => toggleMessage(rec));
+      rec.el = h(
+        "div.note",
+        {},
+        h("div.note-head", {}, rec.ava, rec.role, rec.name, rec.who, rec.rank, rec.way, rec.time),
+        rec.bub,
+        rec.more,
+        rec.tree,
+      );
+      return rec;
+    }
     rec.el = h(
       "div.note",
       {},
@@ -368,6 +384,9 @@ function createMessage(m) {
     rec.since = h("span.run-since");
     rec.stream = h("div.run-text", { hidden: true });
     rec.said = new Map();
+  } else {
+    rec.progress = h("div.bub-progress", { hidden: true });
+    rec.divider = h("hr.bub-divider", { hidden: true });
   }
   rec.tree = h("div.dlg-tree", { hidden: true });
   const expanded = typeof state !== "undefined" && state?.expanded?.has?.(m.id);
@@ -375,7 +394,7 @@ function createMessage(m) {
     m.kind === "typing" || expanded ? "div.bub" : "div.bub.fold",
     {},
     // Read aloud, every step would be an announcement.
-    m.kind === "typing" ? [h("div.run-strip", { "aria-live": "off" }, h("i.run-dot"), h("div.run-window", {}, rec.roll), rec.since), rec.stream] : [rec.fwd, rec.to, rec.md, rec.quote],
+    m.kind === "typing" ? [h("div.run-strip", { "aria-live": "off" }, h("i.run-dot"), h("div.run-window", {}, rec.roll), rec.since), rec.stream] : [rec.fwd, rec.to, rec.progress, rec.divider, rec.md, rec.quote],
   );
   rec.metaFaces = h("span.tp-faces");
   rec.metaText = h("span");
@@ -452,6 +471,13 @@ function typingStatus(m) {
 const STEP_LINE = 20; // px: .run-window in chat-timeline.css
 function drawTyping(rec) {
   const m = rec.message, live = globalThis.ChatTimeline?.live(rec);
+  const turnKey = m.reply_to || m.task_id || "";
+  if (rec.turnKey !== turnKey) {
+    rec.turnKey = turnKey;
+    rec.settle?.();
+    rec.step = null;
+    rec.steps = 0;
+  }
   const tools = (Array.isArray(m.tools) ? m.tools : []).map(String);
   const own = typingDoing(m) || tools.at(-1);
   const steps = live?.steps.length ? live.steps : [{ id: JSON.stringify([m.doing, m.doing_since, tools]), state: "running", at: own ? m.doing_since : null,
@@ -578,7 +604,8 @@ async function toggleMessage(rec) {
   const id = rec.id;
   const m = rec.message;
   const render = () => {
-    renderMessageBody(rec, rec.message, state.peers?.has(id));
+    if (m.kind !== "notice") renderMessageBody(rec, rec.message, state.peers?.has(id));
+    globalThis.ChatTimeline?.syncBody?.(rec);
     applyFolds([rec]);
   };
   if (rec.bodyLoading) return;
@@ -689,9 +716,11 @@ function updateMessage(rec, m, ctx, id) {
     const approval = m.kind === "approval";
     const tone = approval ? "idle" : pick(AN.MEMBER, m.status)[1];
     showQuestion(rec, m.approval);
-    setClass(rec.el, `note tone-${tone}${!rec.pending.hidden ? " ask-card" : ""}${flashing}`);
+    const hasProgress = !approval && rec.el.classList?.contains?.("has-progress") ? " has-progress" : "";
+    setClass(rec.el, `note tone-${tone}${!rec.pending.hidden ? " ask-card" : ""}${hasProgress}${flashing}`);
     setText(rec.text_, approval ? approvalText(m) : m.text);
     setText(rec.detail, approval ? approvalInput(m) : humanNoticeDetail(m.detail));
+    if (!approval) globalThis.ChatTimeline?.sync(rec, m);
     if (rec.tree) renderDelegationTree(rec, m, ctx);
     return;
   }
@@ -733,10 +762,11 @@ function updateMessage(rec, m, ctx, id) {
     showForwards(rec, m, ctx);
   }
   if (m.kind === "typing") {
+    if (!peer) globalThis.ChatTimeline?.sync(rec, m);
     drawTyping(rec);
-  } else renderMessageBody(rec, m, peer);
-  if (!peer && ["prompt", "reply"].includes(m.kind)) {
-    globalThis.ChatTimeline?.sync(rec, m);
+  } else {
+    renderMessageBody(rec, m, peer);
+    if (!peer && m.kind === "reply") globalThis.ChatTimeline?.sync(rec, m);
   }
   if (rec.tree) renderDelegationTree(rec, m, ctx);
 }
@@ -828,5 +858,5 @@ function renderMessageBody(rec, m, peer) {
     renderMarkdown(rec.md, body);
   }
   rec.dirty = true;
-  rec.bub?.classList?.toggle?.("fold", !open);
+  rec.bub?.classList?.toggle?.("fold", !open && !rec.bub.classList?.contains?.("has-progress"));
 }

@@ -231,16 +231,22 @@ fn settle(value: &mut Value, places: &Places) {
     }
     rows(value, "/desks").for_each(name);
     rows(value, "/optimized/desks").for_each(name);
+    let mut recorded_cache = HashMap::<(String, String), bool>::new();
     for message in rows(value, "/messages") {
         message.get_mut("speaker").into_iter().for_each(name);
         rows(message, "/to").for_each(name);
         rows(message, "/recipients").for_each(name);
-        if message["kind"] == "prompt" && message["task_id"].is_string() {
-            message["has_timeline"] = json!(crate::data::timeline::recorded(
-                places.root,
-                text(message, "conversation"),
-                text(message, "task_id"),
-            ));
+        if matches!(
+            text(message, "kind"),
+            "prompt" | "reply" | "notice" | "typing"
+        ) && message["task_id"].is_string()
+        {
+            let cid = text(message, "conversation").to_owned();
+            let tid = text(message, "task_id").to_owned();
+            let has = *recorded_cache
+                .entry((cid.clone(), tid.clone()))
+                .or_insert_with(|| crate::data::timeline::recorded(places.root, &cid, &tid));
+            message["has_timeline"] = json!(has);
         }
     }
 }
