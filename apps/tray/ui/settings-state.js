@@ -171,9 +171,9 @@
     const section = $("provider-health-section");
     if (section) section.hidden = !active.length;
     const labels = Object.fromEntries([...accounts, ...cleanAccounts].map((account) => [account.id, account.label]));
-    const resume = async ({ provider, account, model, quotaGroup }) => {
+    const resume = async (row) => {
       try {
-        const res = await fetch("/app/provider-health/clear", { method: "POST", headers: { "Content-Type": "application/json", "X-AgentNave-Action": "1" }, body: JSON.stringify({ provider, account, model, group: quotaGroup }) });
+        const res = await fetch("/app/provider-health/clear", { method: "POST", headers: { "Content-Type": "application/json", "X-AgentNave-Action": "1" }, body: JSON.stringify(AN.providerHealth.clearBody(row)) });
         const data = await res.json();
         if (!res.ok || data.error) throw new Error(data.error || res.status);
         await apiGetMembers();

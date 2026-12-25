@@ -56,6 +56,17 @@ class MemberListPayload(MemberList):
     provider_details: ProviderDetails | None = None
 
 
+class FreezePayload(TypedDict):
+    frozen: str  # what no longer receives new work
+    until: str
+
+
+class ClearCooldownPayload(TypedDict):
+    cleared: bool  # nothing the clear covers is still stopped
+    # User freezes left on this CLI: a wider one, or another account's or model's.
+    still_frozen: NotRequired[list[str]]
+
+
 class SeatCandidatePayload(TypedDict):
     seat: NotRequired[str]  # absent for a specialist, which runs on its own seat
     role: str

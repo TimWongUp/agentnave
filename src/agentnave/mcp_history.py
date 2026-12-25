@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple
 
@@ -22,7 +23,9 @@ from agentnave.db import ConversationMeta, Workspace
 from agentnave.mcp_isolated import attach_handoff_isolated_dirs
 from agentnave.mcp_payloads import (
     BotSummary,
+    ClearCooldownPayload,
     ConversationSummary,
+    FreezePayload,
     InvocationListItem,
     ListPayload,
     MemberListPayload,
@@ -292,6 +295,7 @@ async def list_members(
             meeting=None,
             permissions={key: tier for key, tier in members.permissions.items() if key == provider},
             accounts=[item for item in listed["accounts"] if item["provider"] == provider],
+            frozen=provider_health.freeze_reasons(provider_health.active(), provider),
         )
     else:
         listed.update(
@@ -341,29 +345,100 @@ async def list_members(
     return payload
 
 
-async def clear_provider_cooldown(
-    provider: Annotated[ProviderName, Field(description="CLI whose cooldown should be cleared.")],
+async def set_provider_cooldown(
+    provider: Annotated[ProviderName, Field(description="CLI to freeze.")],
     model: Annotated[
         str | None,
         Field(
             min_length=1,
-            description="Model to clear; omit to clear all records of the account for this CLI.",
+            description=(
+                "Exact model id to freeze, as dispatches name it; omit for every model. A "
+                "dispatch that names no model is stopped only when every model is frozen."
+            ),
         ),
     ] = None,
     account: Annotated[
         str | None,
         Field(
             pattern=ACCOUNT_ID,
-            description="Named account id whose cooldown to clear; omit for the default account only.",
+            description=(
+                "Named account id to freeze alone; omit to freeze the CLI on all its accounts."
+            ),
+        ),
+    ] = None,
+    until: Annotated[
+        str | None,
+        Field(
+            description=(
+                "End time in ISO 8601 with a time zone, such as 2026-01-31T18:00:00+08:00, at "
+                "most 8 days ahead. Pass exactly one of until and minutes."
+            )
+        ),
+    ] = None,
+    minutes: Annotated[
+        int | None,
+        Field(ge=1, le=8 * 24 * 60, description="Length from now in minutes, instead of until."),
+    ] = None,
+    *,
+    ctx: Context[Runtime],
+) -> FreezePayload:
+    """Freeze a CLI, or one model or named account of it, until a set time, only when the user
+    explicitly requests it in this conversation. It holds for every supervisor session on this
+    machine: no new task, resume, meeting seat or seat pick uses the target. Running tasks are
+    not affected. It resumes automatically at that time; clear_provider_cooldown lifts it
+    earlier. A repeat for the same target replaces its end time.
+    """
+    root = _conversations(ctx).root
+    if (until is None) == (minutes is None):
+        raise ToolError("Pass exactly one of until and minutes.")
+    try:
+        accounts.resolve(provider, account)
+        if until is not None:
+            try:
+                end = datetime.fromisoformat(until)
+            except ValueError:
+                raise ValueError(f"until is not an ISO 8601 time: {until!r}") from None
+        else:
+            end = datetime.now(UTC).replace(microsecond=0) + timedelta(minutes=minutes or 0)
+        saved = provider_health.freeze(root, provider, end, model, account=account)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    if saved is None:
+        raise ToolError("Could not save the freeze; check the health file or retry when not busy.")
+    return {"frozen": provider_health.freeze_target(provider, account, model), "until": saved}
+
+
+async def clear_provider_cooldown(
+    provider: Annotated[ProviderName, Field(description="CLI whose cooldown should be cleared.")],
+    model: Annotated[
+        str | None,
+        Field(
+            min_length=1,
+            description=(
+                "Model to clear; omit to clear all records and freezes of the account for this CLI."
+            ),
+        ),
+    ] = None,
+    account: Annotated[
+        str | None,
+        Field(
+            pattern=ACCOUNT_ID,
+            description=(
+                "Named account id whose cooldown and freeze to clear; omit for the default "
+                "account's cooldown and the freezes set for all accounts."
+            ),
         ),
     ] = None,
     *,
     ctx: Context[Runtime],
-) -> dict[str, bool]:
-    """Clear CLI, account and model cooldown only when the user explicitly requests it in this
-    conversation, for example after signing in again or adding credits. Each account cools down
-    on its own: without account only the default account is cleared. App quota readings taken
-    before the clear stop blocking it too.
+) -> ClearCooldownPayload:
+    """Clear CLI, account and model cooldown, and freezes set by set_provider_cooldown, only when
+    the user explicitly requests it in this conversation, for example after signing in again or
+    adding credits. Each account cools down on its own: without account only the default
+    account's cooldown is cleared, together with the freezes set for all accounts. A freeze is
+    lifted by the same account and model it was set with; cleared=false means a wider freeze
+    still stops the target, and still_frozen lists what is left. App quota readings taken before
+    the clear stop blocking it too.
     """
     root = _conversations(ctx).root
     try:
@@ -373,11 +448,18 @@ async def clear_provider_cooldown(
     cleared = provider_health.clear(root, provider, model, account=account)
     # Snapshot blocks the tray checked before now no longer hold (ADR-0150).
     marked = provider_health.mark_quota_cleared(root, provider, model, account=account)
-    if not (cleared and marked):
+    lifted = provider_health.unfreeze(root, provider, model, account=account)
+    if not (cleared and marked and lifted):
         raise ToolError(
             "Could not clear cooldown; check the health file or retry when it is not busy."
         )
-    return {"cleared": True}
+    health = provider_health.active(root)
+    payload: ClearCooldownPayload = {
+        "cleared": not provider_health.any_frozen(health, provider, model, account)
+    }
+    if left := provider_health.freeze_reasons(health, provider):
+        payload["still_frozen"] = left
+    return payload
 
 
 def _workspace_label(item: Workspace, records: list[Record]) -> dict[str, Any]:
@@ -698,6 +780,7 @@ async def read_conversation(
 
 __all__ = [
     "clear_provider_cooldown",
+    "set_provider_cooldown",
     "list_all",
     "list_members",
     "_workspace_label",

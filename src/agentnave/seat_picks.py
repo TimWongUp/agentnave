@@ -21,7 +21,7 @@ _LOG = logging.getLogger(__name__)
 
 type Outcome = Literal["running", "picked", "unavailable", "failed"]
 type CandidateStatus = Literal["skipped", "first", "backup"]
-type BlockedBy = Literal["quota", "cooldown", "limit", "t3"]
+type BlockedBy = Literal["quota", "cooldown", "frozen", "limit", "t3"]
 
 
 class PickCandidate(TypedDict):

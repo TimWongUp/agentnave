@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,9 +20,12 @@ type Code = Literal["auth", "billing", "quota"]
 
 
 class Health(TypedDict):
-    code: Code
+    # "frozen" is the user's own stop, set by set_provider_cooldown; the others are observed.
+    code: Code | Literal["frozen"]
     until: str | None
     reset: NotRequired[str]
+    # A freeze that covers every account of the CLI, not only the one asked about.
+    all_accounts: NotRequired[bool]
 
 
 _MAX_TTL = timedelta(days=8)
@@ -110,8 +113,44 @@ def _entry(item: object, now: datetime) -> Health | None:
 
 
 # Active records by (provider, account, model): account None is the default account; the model
-# is None for a whole account, a model, or "\0group:<group>" for a quota group.
+# is None for a whole account, a model, or "\0group:<group>" for a quota group. A user freeze has
+# the model "\0frozen:<model>", with ANY for every account or every model.
 type Key = tuple[str, str | None, str | None]
+
+ANY = "*"
+_FREEZE = "\0frozen:"
+# User freezes, kept under the top-level "frozen" as provider -> account -> model -> end time, so
+# nothing that edits the observed records under "providers" can touch them, an older service's
+# or tray's writes included (ADR-0081).
+_FROZEN = "frozen"
+
+
+def _moment(raw: object) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(raw) if isinstance(raw, str) else None
+    except ValueError:
+        return None
+    return moment if moment is not None and moment.tzinfo is not None else None
+
+
+def _items(table: object) -> Iterable[tuple[str, Any]]:
+    return cast(dict[str, Any], table).items() if isinstance(table, dict) else ()
+
+
+def _live_freezes(document: dict[str, Any], now: datetime) -> dict[tuple[str, str, str], str]:
+    """The end time of each running freeze by (provider, account, model)."""
+    return {
+        (provider, account, model): until
+        for provider, levels in _items(document.get(_FROZEN))
+        for account, level in _items(levels)
+        for model, until in _items(level)
+        if (end := _moment(until)) is not None and now < end <= now + _MAX_TTL
+    }
+
+
+def record_name(target: str) -> str:
+    """The model or quota group a record's key names."""
+    return target.removeprefix("\0group:").removeprefix(_FREEZE)
 
 
 def _level(
@@ -154,6 +193,11 @@ def _active(document: dict[str, Any] | None, now: datetime) -> dict[Key, Health]
             for account, level in cast(dict[str, object], named).items():
                 if account and isinstance(level, dict):
                     result.update(_level(cast(dict[str, Any], level), provider, account, now))
+    for (provider, account, model), until in _live_freezes(document, now).items():
+        entry: Health = {"code": "frozen", "until": until}
+        if account == ANY:
+            entry["all_accounts"] = True
+        result[provider, account, _FREEZE + model] = entry
     return result
 
 
@@ -166,13 +210,39 @@ def matching(
 ) -> tuple[str | None, Health] | None:
     """The record that cools this account's model down, and what it names (None: the account).
 
-    A clean account is also cooled by its original's quota records (ADR-0144)."""
+    A user freeze comes first. A clean account is also cooled by its original's quota records
+    (ADR-0144)."""
+    if (stopped := frozen(health, provider, model, account)) is not None:
+        return stopped
     if (found := _matching(health, provider, model, account)) is not None:
         return found
     original = accounts.quota_account(provider, account)
     if original != account:
         return _matching(health, provider, model, original, quota_only=True)
     return None
+
+
+def frozen(
+    health: Mapping[Key, Health], provider: str, model: str | None, account: str | None = None
+) -> tuple[str | None, Health] | None:
+    """The user freeze that stops this account's model longest, and the model it names, if any."""
+    names = (ANY, *_spellings(provider, model)) if model else (ANY,)
+    found = [
+        (None if name == ANY else name, entry)
+        for owner in ((ANY,) if account is None else (ANY, account))
+        for name in names
+        if (entry := health.get((provider, owner, _FREEZE + name))) is not None
+    ]
+    return max(found, key=lambda item: cast(datetime, _moment(item[1]["until"])), default=None)
+
+
+def _spellings(provider: str, model: str) -> tuple[str, ...]:
+    from agentnave.adapters import get_adapter
+
+    try:
+        return get_adapter(provider).model_spellings(model)
+    except ValueError:
+        return (model,)
 
 
 def _matching(
@@ -306,6 +376,8 @@ def reason(
     health_map: Mapping[Key, Health] | None = None,
     blocked_model: str | None = None,
 ) -> str:
+    if health["code"] == "frozen":
+        return _frozen_reason(provider, health, model, account, resume=resume)
     target = (
         f"{provider} CLI"
         + (f" account {account}" if account else "")
@@ -336,6 +408,44 @@ def reason(
     )
 
 
+def freeze_target(provider: str, account: str | None, model: str | None) -> str:
+    return (
+        f"{provider} CLI "
+        + (f"account {account}" if account else "(all accounts)")
+        + (f" model {model}" if model else "")
+    )
+
+
+def _frozen_reason(
+    provider: str, health: Health, model: str | None, account: str | None, *, resume: bool
+) -> str:
+    owner = None if health.get("all_accounts") else account
+    if resume:
+        next_step = (
+            "To keep this thread's context, "
+            + (
+                "resume the same session_id with provider_options.model set to another model of "
+                "this CLI that is not frozen, or wait until then"
+                if model
+                else "wait until then"
+            )
+            + "; otherwise hand the work over to another CLI. "
+        )
+    else:
+        next_step = "See list_members for a replacement. "
+    scope = ", ".join(
+        f"{name}={value!r}"
+        for name, value in (("provider", provider), ("model", model), ("account", owner))
+        if value
+    )
+    return (
+        f"{freeze_target(provider, owner, model)} is frozen by the user until {health['until']} "
+        f"and resumes automatically then; this is not a quota or sign-in failure. {next_step}"
+        "The user can lift it earlier in App, or ask you to call "
+        f"clear_provider_cooldown({scope})."
+    )
+
+
 def model_option(options: dict[str, Any] | Any) -> str | None:
     model = options.get("model")
     return model if isinstance(model, str) and model else None
@@ -360,6 +470,14 @@ def check(
                     blocked_model=model,
                 )
             )
+
+
+def check_frozen(
+    root: Path, provider: str, account: str | None, model: str | None, *, resume: bool = False
+) -> None:
+    """Refuse to start work that was accepted before the user froze its target."""
+    if match := frozen(active(root), provider, model, account):
+        raise ValueError(reason(provider, match[1], match[0], resume=resume, account=account))
 
 
 def record(
@@ -449,15 +567,47 @@ def mark_quota_cleared(
     """Record a clear of this account's quota (its original's for a clean one); False when the
     health file could not be written."""
     owner = accounts.quota_account(provider, account)
-    base = _root(root)
-    path = base / "provider-health.json"
-    lock_path = base / "locks" / "provider-health.lock"
+
+    def edit(document: dict[str, Any]) -> None:
+        now = datetime.now(UTC)
+        kept: dict[str, Any] = {}
+        for name, levels in _items(document.get(_CLEARED)):
+            for key, level in _items(levels):
+                for target, at in _items(level):
+                    with suppress(TypeError, ValueError):
+                        if now - datetime.fromisoformat(at) < _CLEARED_KEPT:
+                            kept.setdefault(name, {}).setdefault(key, {})[target] = at
+        kept.setdefault(provider, {}).setdefault(owner or "", {})[model or ""] = _stamp(now)
+        document[_CLEARED] = kept
+
+    return _edit_document(_root(root), edit)
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _locked(root: Path, write: Callable[[Path], bool]) -> bool:
+    """Run `write` on the health file under its lock; False when it is busy or cannot be written."""
+    lock_path = root / "locks" / "provider-health.lock"
     try:
         lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         handle = lock_file(lock_path, "Provider health is busy")
     except (OSError, ValueError):
         return False
     try:
+        return write(root / "provider-health.json")
+    except OSError:
+        return False
+    finally:
+        with suppress(OSError):
+            release_and_remove(handle, lock_path)
+
+
+def _edit_document(root: Path, edit: Callable[[dict[str, Any]], None]) -> bool:
+    """Rewrite the health file under its lock; False when it could not be written."""
+
+    def write(path: Path) -> bool:
         document = _read(path)
         if document is None:
             if path.exists():
@@ -465,30 +615,100 @@ def mark_quota_cleared(
             document = cast(dict[str, Any], {"version": 1, "providers": {}})
         if type(document.get("version")) is not int or document["version"] != 1:
             return False
-        now = datetime.now(UTC)
-        raw = document.get(_CLEARED)
-        table = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
-        kept: dict[str, Any] = {}
-        for name, levels in table.items():
-            if not isinstance(levels, dict):
-                continue
-            for key, level in cast(dict[str, Any], levels).items():
-                if not isinstance(level, dict):
-                    continue
-                for target, at in cast(dict[str, Any], level).items():
-                    with suppress(TypeError, ValueError):
-                        if now - datetime.fromisoformat(at) < _CLEARED_KEPT:
-                            kept.setdefault(name, {}).setdefault(key, {})[target] = at
-        stamp = now.isoformat().replace("+00:00", "Z")
-        kept.setdefault(provider, {}).setdefault(owner or "", {})[model or ""] = stamp
-        document[_CLEARED] = kept
+        edit(document)
         write_file(path, json.dumps(document).encode())
         return True
-    except OSError:
-        return False
-    finally:
-        with suppress(OSError):
-            release_and_remove(handle, lock_path)
+
+    return _locked(root, write)
+
+
+def _set_freezes(document: dict[str, Any], freezes: Mapping[tuple[str, str, str], str]) -> None:
+    table: dict[str, dict[str, dict[str, str]]] = {}
+    for (provider, account, model), until in freezes.items():
+        table.setdefault(provider, {}).setdefault(account, {})[model] = until
+    if table:
+        document[_FROZEN] = table
+    else:
+        document.pop(_FROZEN, None)
+
+
+def freeze(
+    root: Path | None,
+    provider: str,
+    until: datetime,
+    model: str | None = None,
+    *,
+    account: str | None = None,
+) -> str | None:
+    """Stop new work on one account, or on every account when none is named, until a time the user
+    chose; a repeat replaces the earlier end. Returns the saved end, or None when the file could
+    not be written. Raises ValueError for a time that cannot be kept."""
+    now = datetime.now(UTC)
+    if until.tzinfo is None:
+        raise ValueError("until needs a time zone, for example 2026-01-31T18:00:00+08:00")
+    if until <= now:
+        raise ValueError(f"until {until.isoformat()} is not in the future (now {_stamp(now)})")
+    if until > now + _MAX_TTL:
+        raise ValueError(
+            f"until {until.isoformat()} is more than {_MAX_TTL.days} days away; the latest "
+            f"possible time is {_stamp(now + _MAX_TTL)}"
+        )
+    end = _stamp(until)
+
+    def edit(document: dict[str, Any]) -> None:
+        freezes = _live_freezes(document, now)
+        for name in _spellings(provider, model) if model else (ANY,):
+            freezes.pop((provider, account or ANY, name), None)
+        freezes[provider, account or ANY, model or ANY] = end
+        _set_freezes(document, freezes)
+
+    return end if _edit_document(_root(root), edit) else None
+
+
+def unfreeze(
+    root: Path | None, provider: str, model: str | None = None, *, account: str | None = None
+) -> bool:
+    """Lift the freezes set for exactly this account (every account when none is named): one
+    model's, or all of them. A wider freeze stays. False when the file could not be written."""
+    names = _spellings(provider, model) if model else None
+
+    def lifted(key: tuple[str, str, str]) -> bool:
+        return key[:2] == (provider, account or ANY) and (names is None or key[2] in names)
+
+    def edit(document: dict[str, Any]) -> None:
+        freezes = _live_freezes(document, datetime.now(UTC))
+        _set_freezes(document, {key: end for key, end in freezes.items() if not lifted(key)})
+
+    return _edit_document(_root(root), edit)
+
+
+def _is_freeze(key: Key) -> bool:
+    return key[2] is not None and key[2].startswith(_FREEZE)
+
+
+def any_frozen(
+    health: Mapping[Key, Health], provider: str, model: str | None, account: str | None
+) -> bool:
+    """Whether a freeze stops this model or, without one, any model of the account."""
+    if model:
+        return frozen(health, provider, model, account) is not None
+    return any(
+        _is_freeze(key) and key[0] == provider and key[1] in (ANY, account) for key in health
+    )
+
+
+def freeze_reasons(health: Mapping[Key, Health], provider: str | None = None) -> list[str]:
+    """Every running user freeze in words, of one CLI when named."""
+    return [
+        reason(
+            key[0],
+            entry,
+            None if (name := record_name(cast(str, key[2]))) == ANY else name,
+            account=key[1],
+        )
+        for key, entry in health.items()
+        if _is_freeze(key) and provider in (None, key[0])
+    ]
 
 
 def _update(
@@ -502,20 +722,12 @@ def _update(
     all_models: bool = False,
     quota_only: bool = False,
 ) -> bool:
-    path = root / "provider-health.json"
-    lock_path = root / "locks" / "provider-health.lock"
-    try:
-        lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        handle = lock_file(lock_path, "Provider health is busy")
-    except (OSError, ValueError):
-        return False
-    try:
-        return _update_locked(path, provider, account, code, model, reset, all_models, quota_only)
-    except OSError:
-        return False
-    finally:
-        with suppress(OSError):
-            release_and_remove(handle, lock_path)
+    return _locked(
+        root,
+        lambda path: _update_locked(
+            path, provider, account, code, model, reset, all_models, quota_only
+        ),
+    )
 
 
 def _update_locked(
@@ -681,7 +893,7 @@ def _merged_health(
     if previous:
         old_code = previous["code"]
         if _PRIORITY[old_code] > _PRIORITY[code]:
-            code = old_code
+            code = cast(Code, old_code)
         old_until = previous["until"]
         if old_until is None:
             until = None

@@ -10,6 +10,14 @@
     deepseek: "DeepSeek Harness",
     zcode: "ZCode",
   };
+  // The user's freezes of one CLI, by account and model; "*" is every one of them.
+  function freezes(result, provider, frozen) {
+    for (const [account, models] of Object.entries(frozen || {})) {
+      const all = account === "*";
+      for (const [model, until] of Object.entries(models || {}))
+        result.push({ provider, ...(all ? {} : { account }), ...(model === "*" ? {} : { model }), item: { code: "frozen", until, all } });
+    }
+  }
   // Each record of one CLI's entry, or of one named account's, which has the same shape; `account`
   // is the account's id and is absent for the default account.
   function collect(result, provider, group, account) {
@@ -22,13 +30,14 @@
     const result = [];
     for (const [provider, group] of Object.entries(providers || {})) {
       if (group?.code) result.push({ provider, item: group });
+      freezes(result, provider, group?.frozen);
       collect(result, provider, group);
       for (const [account, entry] of Object.entries(group?.accounts || {})) collect(result, provider, entry, account);
     }
     return result.filter(({ item }) => {
       if (item?.code === "auth" && item.until == null) return true;
       const end = Date.parse(item?.until), now = Date.now();
-      return ["auth", "billing", "quota"].includes(item?.code) && end > now && end <= now + 8 * 86400000;
+      return ["auth", "billing", "quota", "frozen"].includes(item?.code) && end > now && end <= now + 8 * 86400000;
     });
   }
   // The CLI's name, with the account's after it when the record is a named account's; `labels`
@@ -38,6 +47,7 @@
     return row.account ? `${base}（${labels?.[row.account] || row.account}）` : base;
   }
   function reason(item, L) {
+    if (item.code === "frozen") return item.all ? L("已冻结（全部账号）", "Frozen (all accounts)") : L("已冻结", "Frozen");
     return { quota: L("额度用完", "Quota exhausted"), billing: L("余额不足或欠费", "Insufficient balance or unpaid bill"), auth: L("未登录或登录失效", "Not signed in or session expired") }[item.code];
   }
   function recovery(item, L) {
@@ -45,10 +55,13 @@
     const date = new Date(item.until), now = new Date();
     const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
     const day = date.toDateString() === now.toDateString() ? "" : `${date.toLocaleDateString()} `;
+    if (item.code === "frozen") return L(`${day}${time} 自动恢复`, `Resumes automatically at ${day}${time}`);
     if (item.code === "billing")
       return L(`充值或处理账单后点“立即恢复”（否则约 ${day}${time} 自动重试）`, `Top up or settle billing, then select “Resume now” (otherwise retries around ${day}${time})`);
     return L(`约 ${day}${time} 恢复`, `Resumes around ${day}${time}`);
   }
+  // What the tray's clear route needs to take exactly this row away.
+  const clearBody = (row) => ({ provider: row.provider, account: row.account, model: row.model, group: row.quotaGroup, ...(row.item.code === "frozen" ? { frozen: true } : {}) });
   const DISMISSED = "agentnave.providerHealthDismissed";
   function dismissed() {
     try { return localStorage.getItem(DISMISSED); } catch { return null; }
@@ -92,5 +105,5 @@
       box.hidden = !texts.length || box.dataset.key === dismissed();
     } catch { /* Keep the previous warning when a refresh fails. */ }
   }
-  AN.providerHealth = { names: PROVIDER_NAMES, rows, name, reason, recovery, refresh };
+  AN.providerHealth = { names: PROVIDER_NAMES, rows, name, reason, recovery, clearBody, refresh };
 }

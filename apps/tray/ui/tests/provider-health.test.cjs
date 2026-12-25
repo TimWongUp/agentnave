@@ -59,3 +59,31 @@ test("billing pause tells user to top up and click Resume now instead of promisi
   assert.match(list.textContent, /余额不足或欠费/);
   assert.match(list.textContent, /充值或处理账单后点“立即恢复”/);
 });
+
+test("a user freeze says frozen with its end time and is lifted by its own scope", async () => {
+  const until = new Date(Date.now() + 3600000).toISOString();
+  const past = new Date(Date.now() - 1000).toISOString();
+  const providers = { codex: { default: { code: "quota", until }, frozen: { "*": { "*": until, gone: past }, a1: { gpt: until } } } };
+  const list = {};
+  const box = { hidden: true, dataset: {}, querySelector: (selector) => (selector === ".provider-health-lines" ? list : { dataset: {}, addEventListener() {} }) };
+  const context = vm.createContext({
+    AN: {}, localStorage: { getItem: () => null, setItem() {} }, document: { createElement: () => ({}) },
+    fetch: async () => ({ ok: true, json: async () => ({ providers, accounts: { a1: "工作" } }) }),
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../provider-health.js`, "utf8"), context);
+  const health = context.AN.providerHealth;
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const rows = health.rows(providers);
+  assert.deepEqual(plain(rows.map((row) => row.item.code)), ["frozen", "frozen", "quota"]);
+  assert.deepEqual(plain(rows.map(health.clearBody)), [
+    { provider: "codex", frozen: true },
+    { provider: "codex", account: "a1", model: "gpt", frozen: true },
+    { provider: "codex" },
+  ]);
+  await health.refresh(box);
+  const lines = list.title.split("\n");
+  assert.match(lines[0], /^Codex CLI 已冻结（全部账号），暂停派活，.*\d{2}:\d{2} 自动恢复$/);
+  assert.match(lines[1], /^Codex CLI（工作） 已冻结，1 个模型暂停派活/);
+  assert.match(lines[2], /额度用完/);
+  assert.doesNotMatch(lines[0], /额度/);
+});

@@ -6,17 +6,40 @@ use std::{
 };
 
 const FILE: &str = "provider-health.json";
+/// The user's freezes: provider -> account -> model -> end time, `ANY` for every account or model.
+const FROZEN: &str = "frozen";
+const ANY: &str = "*";
 
+/// Each CLI's records, with its user freezes beside them under `frozen`.
 pub fn read(root: &Path) -> Value {
     let document = fs::read(root.join(FILE))
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
     match document {
         Some(d) if d["version"].as_i64() == Some(1) && d["providers"].is_object() => {
-            d["providers"].clone()
+            with_freezes(d["providers"].clone(), &d[FROZEN])
         }
         _ => json!({}),
     }
+}
+
+fn with_freezes(mut providers: Value, frozen: &Value) -> Value {
+    for (provider, accounts) in frozen.as_object().into_iter().flatten() {
+        let entry = &mut providers[provider];
+        // A version 1 record is the CLI's own; keep it as the default beside the freezes.
+        if entry.get("code").is_some() {
+            let mut record = entry.take();
+            let accounts = record.as_object_mut().and_then(|r| r.remove("accounts"));
+            *entry = json!({"default": record});
+            if let Some(accounts) = accounts {
+                entry["accounts"] = accounts;
+            }
+        } else if !entry.is_object() {
+            *entry = json!({});
+        }
+        entry[FROZEN] = accounts.clone();
+    }
+    providers
 }
 
 /// Return only records that can currently block dispatch, without modifying the file.
@@ -51,7 +74,18 @@ fn filter_active(mut providers: Value, now: chrono::DateTime<chrono::Utc>) -> Va
         } else {
             object.remove("accounts");
         }
-        holds_records(object) || object.contains_key("accounts")
+        if let Some(frozen) = object.get_mut(FROZEN).and_then(Value::as_object_mut) {
+            frozen.retain(|_, models| {
+                models.as_object_mut().is_some_and(|models| {
+                    models.retain(|_, until| ends_soon(until, now));
+                    !models.is_empty()
+                })
+            });
+            if frozen.is_empty() {
+                object.remove(FROZEN);
+            }
+        }
+        holds_records(object) || object.contains_key("accounts") || object.contains_key(FROZEN)
     });
     Value::Object(providers.clone())
 }
@@ -90,7 +124,11 @@ fn is_active(record: &Value, now: chrono::DateTime<chrono::Utc>) -> bool {
     if !matches!(code, Some("auth" | "quota" | "billing")) {
         return false;
     }
-    record["until"]
+    ends_soon(&record["until"], now)
+}
+
+fn ends_soon(until: &Value, now: chrono::DateTime<chrono::Utc>) -> bool {
+    until
         .as_str()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .is_some_and(|end| end > now && end <= now + chrono::Duration::days(8))
@@ -115,9 +153,12 @@ pub enum Scope<'a> {
     Cli,
     Model(&'a str),
     Group(&'a str),
+    /// The user's freeze of one model, or of all of them.
+    Frozen(Option<&'a str>),
 }
 
-/// `account` names a named account's records under the CLI; None is the default account's.
+/// `account` names a named account's records under the CLI; None is the default account's, or for
+/// a freeze the one set for every account.
 pub fn clear(
     root: &Path,
     provider: &str,
@@ -186,6 +227,17 @@ fn clear_locked(
             path.display()
         ));
     }
+    if let Scope::Frozen(model) = scope {
+        if clear_freeze(
+            &mut document,
+            provider,
+            account.unwrap_or(ANY),
+            model.unwrap_or(ANY),
+        ) {
+            crate::data_files::write_atomic(root, FILE, &document)?;
+        }
+        return Ok(());
+    }
     let providers = document["providers"].as_object_mut().ok_or_else(|| {
         format!(
             "冷却状态文件（{}）格式损坏，删除该文件即可清除全部冷却",
@@ -206,6 +258,26 @@ fn clear_locked(
         crate::data_files::write_atomic(root, FILE, &document)?;
     }
     Ok(())
+}
+
+/// Take one freeze out of the file; the observed records and the other freezes stay.
+fn clear_freeze(document: &mut Value, provider: &str, account: &str, model: &str) -> bool {
+    let Some(frozen) = document.get_mut(FROZEN).and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let Some(accounts) = frozen.get_mut(provider).and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let removed = remove_entry(accounts, account, model);
+    if accounts.is_empty() {
+        frozen.remove(provider);
+    }
+    if frozen.is_empty()
+        && let Some(document) = document.as_object_mut()
+    {
+        document.remove(FROZEN);
+    }
+    removed
 }
 
 /// Take the scope's record out of one named account's entry; true when something was removed.
@@ -250,6 +322,7 @@ fn clear_item(item: &mut Value, scope: Scope) -> bool {
         Scope::Cli => object.remove("default").is_some(),
         Scope::Model(name) => remove_entry(object, "models", name),
         Scope::Group(name) => remove_entry(object, "groups", name),
+        Scope::Frozen(_) => false,
     }
 }
 
@@ -302,7 +375,10 @@ pub(crate) fn request(
             return Response::error(400, "需要有效的账号");
         }
         let account = payload["account"].as_str();
+        let frozen = payload["frozen"].as_bool() == Some(true);
         let scope = match (payload["model"].as_str(), payload["group"].as_str()) {
+            (model, None) if frozen => Scope::Frozen(model),
+            (_, Some(_)) if frozen => return Response::error(400, "冻结没有额度组"),
             (Some(_), Some(_)) => return Response::error(400, "模型与额度组只能选一个"),
             (Some(model), None) => Scope::Model(model),
             (None, Some(group)) => Scope::Group(group),
@@ -341,6 +417,64 @@ mod tests {
         assert_eq!(filtered["claude"]["models"].as_object().unwrap().len(), 1);
         assert!(filtered["claude"]["groups"].is_null());
         assert_eq!(fs::read(root.path().join(FILE)).unwrap(), bytes);
+    }
+    #[test]
+    fn freezes_are_listed_beside_records_and_lifted_on_their_own() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(FILE);
+        let now = chrono::Utc::now();
+        let live = (now + chrono::Duration::hours(1)).to_rfc3339();
+        let past = (now - chrono::Duration::hours(1)).to_rfc3339();
+        let document = json!({"version": 1,
+        "providers": {
+            "codex": {"code": "auth", "until": null},
+            "claude": {"default": {"code": "auth", "until": null}}
+        },
+        "quota_cleared": {"codex": {"": {"": past}}},
+        "frozen": {
+            "codex": {"*": {"*": live, "gpt": live}, "a1": {"*": live}},
+            "grok": {"*": {"*": live}},
+            "claude": {"*": {"*": past}}
+        }});
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        let shown = active(root.path());
+        assert_eq!(shown["codex"]["default"]["code"], "auth");
+        assert_eq!(shown["codex"]["frozen"], document["frozen"]["codex"]);
+        assert_eq!(shown["grok"], json!({"frozen": {"*": {"*": live}}}));
+        assert!(shown["claude"].get("frozen").is_none());
+        assert_eq!(shown["claude"]["default"]["code"], "auth");
+
+        // Lifting a freeze keeps the observed record, and clearing the record keeps the freezes.
+        let lift = |body: Value| {
+            let body = serde_json::to_vec(&body).unwrap();
+            request(root.path(), "POST", Some("1"), &body).status
+        };
+        assert_eq!(lift(json!({"provider": "codex", "frozen": true})), 200);
+        let left = read(root.path());
+        assert_eq!(
+            left["codex"]["frozen"],
+            json!({"*": {"gpt": live}, "a1": {"*": live}})
+        );
+        assert_eq!(left["codex"]["default"]["code"], "auth");
+        assert_eq!(lift(json!({"provider": "codex"})), 200);
+        let left = read(root.path());
+        assert!(left["codex"].get("default").is_none());
+        assert_eq!(left["codex"]["frozen"]["a1"]["*"], json!(live));
+        assert_eq!(
+            lift(json!({"provider": "codex", "group": "g", "frozen": true})),
+            400
+        );
+        for body in [
+            json!({"provider": "codex", "model": "gpt", "frozen": true}),
+            json!({"provider": "codex", "account": "a1", "frozen": true}),
+            json!({"provider": "grok", "frozen": true}),
+            json!({"provider": "claude", "frozen": true}),
+        ] {
+            assert_eq!(lift(body), 200);
+        }
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(saved.get("frozen").is_none());
+        assert_eq!(saved["quota_cleared"], document["quota_cleared"]);
     }
     #[test]
     fn clear_one_model_keeps_siblings() {

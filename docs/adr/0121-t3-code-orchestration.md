@@ -7,6 +7,7 @@
 - 由 [ADR-0155](0155-decision-model-in-front-and-one-seat-catalog.md) 修订：T3 里谁来挑工位改看全局开关，自定义档在 T3 也跟着开关走；第 8 节的 T3 工位页改为与 AgentNave 一侧相同的「通用 → 专项 → 自定义 → 生图」分段，每组一个开关（关掉即不保存该组），切换栏叫「AgentNave / T3 Code」。
 - 由 [ADR-0153](0153-specialist-identity-and-execution.md) 第三期修订：T3 主线程调 `recommend_seat` 只选位不启动，在本机同时考虑 T3 普通工位与 AGN 专业员工；混批逐项互斥输出 `target`（交 `delegate_task`）、`start_bot` 参数（原样交 `start_bot` 由服务复核）或阻塞（无执行目标），纯 T3 配置命中员工但缺本机 AGN 工位时指向 AGN 工位设置；远端（`remote=true`）排除本机专业员工与记忆并拒绝点名本机员工。
 - 由 [ADR-0150](0150-seat-pick-records-and-quota-aware-candidates.md) 修订：T3 模式下候选先按 T3 缓存判断，T3 缓存说可用或不知道时再按 `quota.json` 判断；T3 实例只在能确定对应哪个 AgentNave 账号时才查。
+- 由 [ADR-0081](0081-account-cooldown-duration.md) 2026-12-25 修订：T3 选位跳过用户冻结的 CLI。
 - 由 [ADR-0149](0149-generic-decision-scorer.md) 修订：T3 主线程可调用 `score`；T3 子线程在调用入口硬拒绝 `score`，工具列表与主线程保持一致。
 - 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：T3 主线程可以用 `start_bot` 派 bot，由 AgentNave 派发并写入历史；`start_agent` 仍隐藏。
 - 2026-12-08 修订：配置 Bot 后主、子线程同样发布 Bot 专用 `send_to_agent`。仅主线程可调用，且只限同工作区的活跃 `start_bot` 调用及其排队续接。子线程仍硬拒绝，`start_agent` 仍隐藏并拒绝。见 [ADR-0143](0143-layer2-controlled-collab-and-queue.md)。

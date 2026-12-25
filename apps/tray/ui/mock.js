@@ -24,6 +24,11 @@
   if (!enabled()) return;
 
   const mockHealth = q.has("health") ? { antigravity: { models: { "gemini-3.8-flash-high": { code: "quota", until: new Date(Date.now() + 3600000).toISOString() } } } } : {};
+  // User freezes, shown with `?frozen`: a whole CLI until tomorrow and one model for two hours.
+  if (q.has("frozen")) {
+    (mockHealth.codex ||= {}).frozen = { "*": { "*": new Date(Date.now() + 86400000).toISOString() } };
+    (mockHealth.claude ||= {}).frozen = { "*": { opus: new Date(Date.now() + 7200000).toISOString() } };
+  }
   // Named Claude accounts and clean accounts, shown with `?accounts`.
   const WORST = SCENE === "worst";
   const mockAccounts = q.has("accounts") || WORST ? [
@@ -2023,7 +2028,7 @@ All checks passed!
     if (path === "/app/voice/player") { mockPlayer = structuredClone(body); window.dispatchEvent(new CustomEvent("agentnave:voice-player", { detail: mockPlayer })); return { ok: true }; }
     if (path === "/app/voice/player/command") { window.dispatchEvent(new CustomEvent("agentnave:voice-command", { detail: body })); return { ok: true, opening: false }; }
     if (path.split("?")[0] === "/settings/members") return p3Fetch(path);
-    if (path === "/app/provider-health/clear") { const entry = mockHealth[body.provider]; if (entry) { if (body.model) delete entry.models?.[body.model]; else if (body.group) delete entry.groups?.[body.group]; else delete entry.default; } return { cleared: true }; }
+    if (path === "/app/provider-health/clear") { const entry = mockHealth[body.provider]; if (entry) { if (body.frozen) delete entry.frozen?.[body.account || "*"]?.[body.model || "*"]; else if (body.model) delete entry.models?.[body.model]; else if (body.group) delete entry.groups?.[body.group]; else delete entry.default; } return { cleared: true }; }
     if (path === "/app/members/toggle") {
       const { provider, enabled } = body || {};
       const doc = mockMembersData.document ||= { version: 1, clis: {}, modes: { task: {}, discussion: {} } };

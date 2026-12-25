@@ -592,14 +592,15 @@ not as part of a release. Keep the installed runtime's stable launcher registrat
 
 主管先调用 `list_members`，按 task／discussion 模式的组员及说明选择，再用 `list_members(provider=...)` 核对该 CLI 的允许状态与参数。App 将默认值存于数据根（`AGENTNAVE_DATA_DIR`，默认 `~/.agentnave`）下的 `members.json`；服务每次调用现读，未传的 model／effort／options 自动补齐并在 `defaults_applied` 中注明。显式参数优先，但超出模式范围会拒绝。未配置字段继续继承 CLI 原生设置，其中档位由服务按 CLI 自身设置显式传入并注明 `effort (CLI default)`；要请求完全原生的对应字段，须同时移除 App 默认值，单纯省略调用参数并不跳过默认值。
 
-配置文件缺失时保留原有行为、不创建目录；损坏时返回明确错误，需在 App 修复。工具为 11 个。已有 PATH 不需改写；排除宿主自身的遗留排除项由 App 自动去掉。
+配置文件缺失时保留原有行为、不创建目录；损坏时返回明确错误，需在 App 修复。工具为 17 个。已有 PATH 不需改写；排除宿主自身的遗留排除项由 App 自动去掉。
 
 After registration or upgrade:
 
 1. Use the host's MCP list/get interface to verify the command and environment.
 2. Restart the server/session and confirm `start_agent`, `wait`, `answer_prompt`, `cancel`, `list`,
-   `list_members`, `clear_provider_cooldown`, `run_round`, `decide_answers`, `handoff` and
-   `read_conversation` are visible (11 total).
+   `list_members`, `set_provider_cooldown`, `clear_provider_cooldown`, `run_round`,
+   `decide_answers`, `handoff`, `read_conversation`, `isolated_dirs`, `specialist_library`,
+   `send_to_agent`, `workspace_board` and `score` are visible (17 total).
    Confirm the host discovers the selected `agn-manager` or `agn-meeting` and
    `agn-handoff` in the intended scope and can read the selected Skill's nine CLI reference
    files. With `agn-manager`, also verify `agn-swarm` when bundled.

@@ -2458,6 +2458,16 @@ test("left list reflects cooldown, update available, unsaved changes, and accoun
   assert.match(JSON.stringify(codexRow()), /有更新/);
   const a1Toggle = app.run('findKey($("cli-cards").children, "claude/accounts/a1/toggle")');
   assert.match(JSON.stringify(a1Toggle), /冷却中/);
+  // A freeze of the whole CLI marks its row and every account; it is not called a cooldown.
+  app.run(`
+    globalThis.cooled = providerHealth;
+    providerHealth = { claude: { frozen: { "*": { "*": ${JSON.stringify(until)} } } } };
+    renderCards();
+  `);
+  assert.match(JSON.stringify(claudeRow()), /已冻结/);
+  assert.doesNotMatch(JSON.stringify(claudeRow()), /冷却中/);
+  assert.match(JSON.stringify(app.run('findKey($("cli-cards").children, "claude/accounts/a1/toggle")')), /已冻结/);
+  app.run("providerHealth = globalThis.cooled; renderCards();");
 
   // Unsaved rename draft and invalid empty rename draft mark the Claude Code row in the left list.
   app.run('findKey($("cli-cards").children, "claude/accounts/a1/toggle").listeners.click()');

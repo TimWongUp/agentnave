@@ -560,7 +560,7 @@ class SeatReplacement(StrictModel):
 
 
 # What stopped a candidate, kept for the seat-pick record and never serialized (ADR-0150).
-type BlockedBy = Literal["quota", "cooldown", "limit"]
+type BlockedBy = Literal["quota", "cooldown", "frozen", "limit"]
 
 
 class FallbackStatus(SeatChoice):
