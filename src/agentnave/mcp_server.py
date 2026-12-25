@@ -282,7 +282,7 @@ mcp.tool(
 )(workspace_board)
 
 mcp.tool(
-    title="Score text or local images with the decision engine",
+    title="Score text or local images, audio, video or PDFs with the decision engine",
     annotations=ToolAnnotations(
         read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
     ),
