@@ -13,9 +13,13 @@ from __future__ import annotations
 
 import argparse
 import ast
+import concurrent.futures
+import os
 import re
+import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -435,6 +439,186 @@ def length_hints(root: Path, base: str) -> list[str]:
     return hints
 
 
+MAX_FAILURE_LINES = 60
+
+
+@dataclass
+class CheckResult:
+    name: str
+    returncode: int
+    elapsed: float
+    output: str = ""
+    note: str = ""
+
+
+def _resolve_tool(name: str) -> str | None:
+    venv_bin = str(Path(sys.executable).parent)
+    return shutil.which(name, path=venv_bin) or shutil.which(name)
+
+
+def _strip_env_key(env: dict[str, str], target: str) -> dict[str, str]:
+    target_upper = target.upper()
+    return {k: v for k, v in env.items() if k.upper() != target_upper}
+
+
+def _find_cargo(env: dict[str, str], home: Path | None = None) -> tuple[str | None, dict[str, str]]:
+    clean = _strip_env_key(env, "CLAUDE_CONFIG_DIR")
+    existing = shutil.which("cargo", path=clean.get("PATH"))
+    if existing:
+        return existing, clean
+    base = home or Path.home()
+    candidates: list[Path] = [base / ".cargo" / "bin"]
+    toolchains = base / ".rustup" / "toolchains"
+    if toolchains.is_dir():
+        dirs = sorted(
+            (p / "bin" for p in toolchains.iterdir() if p.is_dir()),
+            key=lambda p: (not p.parent.name.startswith("stable"), p.parent.name),
+        )
+        candidates.extend(dirs)
+    for directory in candidates:
+        if not directory.is_dir():
+            continue
+        found = shutil.which("cargo", path=str(directory))
+        if found:
+            old_path = clean.get("PATH", "")
+            clean["PATH"] = f"{directory}{os.pathsep}{old_path}" if old_path else str(directory)
+            return found, clean
+    return None, clean
+
+
+def _tail_lines(text: str, max_lines: int = MAX_FAILURE_LINES) -> str:
+    lines = text.splitlines()
+    if len(lines) <= max_lines:
+        return "\n".join(lines)
+    omitted = len(lines) - max_lines
+    return "\n".join([f"... ({omitted} earlier lines omitted)", *lines[-max_lines:]])
+
+
+def _run_command_check(
+    name: str,
+    cmd: list[str],
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    *,
+    extract_note: bool = False,
+) -> CheckResult:
+    started = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except FileNotFoundError as exc:
+        return CheckResult(name, 127, time.monotonic() - started, f"{cmd[0]}: {exc}")
+    elapsed = time.monotonic() - started
+    parts = [part.rstrip() for part in (proc.stdout, proc.stderr) if part and part.strip()]
+    output = "\n".join(parts)
+    note = ""
+    if extract_note and proc.returncode == 0 and output:
+        note = output.splitlines()[-1].strip()
+    return CheckResult(name, proc.returncode, elapsed, output, note)
+
+
+def _run_review_static(
+    root: Path, base: str | None, strict_length: bool
+) -> tuple[CheckResult, list[str]]:
+    started = time.monotonic()
+    problems = check_adrs(root) + check_markdown_links(root)
+    hints = length_hints(root, base) if base else []
+    elapsed = time.monotonic() - started
+    lines = [*(f"error: {p}" for p in problems), *(f"hint: {h}" for h in hints)]
+    failed = bool(problems or (strict_length and hints))
+    return CheckResult("review_checks", 1 if failed else 0, elapsed, "\n".join(lines)), hints
+
+
+def _run_cargo_checks(root: Path, run_all: bool, cargo_tests: list[str]) -> list[CheckResult]:
+    tray_dir = root / "apps" / "tray"
+    cargo, env = _find_cargo(dict(os.environ))
+    steps: list[tuple[str, list[str]]] = []
+    if run_all:
+        steps.append(("cargo fmt", ["fmt", "--check"]))
+        steps.append(("cargo clippy", ["clippy", "--all-targets", "--", "-D", "warnings"]))
+    if cargo_tests:
+        for filt in cargo_tests:
+            steps.append((f"cargo test {filt}", ["test", filt]))
+    elif run_all:
+        steps.append(("cargo test", ["test"]))
+    if cargo is None:
+        msg = "cargo not found in PATH or ~/.cargo/bin or ~/.rustup/toolchains/*/bin"
+        return [CheckResult(name, 127, 0.0, msg) for name, _ in steps]
+    return [
+        _run_command_check(name, [cargo, *cargo_args], tray_dir, env=env)
+        for name, cargo_args in steps
+    ]
+
+
+def _run_parallel_checks(args: argparse.Namespace) -> int:
+    root: Path = args.root
+    ordered_keys: list[str] = ["review_checks"]
+    futures: dict[str, concurrent.futures.Future[list[CheckResult]]] = {}
+    hints_box: list[str] = []
+
+    def review_job() -> list[CheckResult]:
+        result, hints = _run_review_static(root, args.base, args.strict_length)
+        hints_box.extend(hints)
+        return [result]
+
+    def tool_job(
+        name: str, tool: str, tool_args: list[str], *, extract_note: bool = False
+    ) -> list[CheckResult]:
+        exe = _resolve_tool(tool)
+        if exe is None:
+            return [CheckResult(name, 127, 0.0, f"{tool}: executable not found")]
+        return [_run_command_check(name, [exe, *tool_args], root, extract_note=extract_note)]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        futures["review_checks"] = pool.submit(review_job)
+        if args.all:
+            for name, tool, tool_args in (
+                ("ruff format", "ruff", ["format", "--check", "."]),
+                ("ruff check", "ruff", ["check", "."]),
+                ("pyright", "pyright", []),
+            ):
+                ordered_keys.append(name)
+                futures[name] = pool.submit(tool_job, name, tool, tool_args)
+        if args.pytest:
+            pytest_args: list[str] = []
+            if args.xdist is not None:
+                pytest_args.extend(["-n", str(args.xdist), "--dist", "worksteal"])
+            pytest_args.extend(args.pytest)
+            ordered_keys.append("pytest")
+            futures["pytest"] = pool.submit(
+                tool_job, "pytest", "pytest", pytest_args, extract_note=True
+            )
+        if args.cargo or args.cargo_test:
+            ordered_keys.append("cargo")
+            futures["cargo"] = pool.submit(_run_cargo_checks, root, args.cargo, args.cargo_test)
+
+        results: list[CheckResult] = []
+        for key in ordered_keys:
+            results.extend(futures[key].result())
+
+    for hint in hints_box:
+        print(f"hint: {hint}")
+    failed: list[CheckResult] = []
+    for res in results:
+        status = "PASS" if res.returncode == 0 else "FAIL"
+        suffix = f" — {res.note}" if res.note else ""
+        print(f"[{status}] {res.name} (exit={res.returncode}, {res.elapsed:.1f}s){suffix}")
+        if res.returncode != 0:
+            failed.append(res)
+    for res in failed:
+        print(f"\n--- FAIL: {res.name} (exit={res.returncode}) ---")
+        if res.output:
+            print(_tail_lines(res.output))
+    return 1 if failed else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Deterministic checks run before dispatching reviewers."
@@ -444,7 +628,50 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--strict-length", action="store_true", help="fail when a length hint is reported"
     )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="run ruff format, ruff check, pyright, and review_checks in parallel",
+    )
+    parser.add_argument(
+        "--pytest",
+        nargs="+",
+        action="extend",
+        default=[],
+        metavar="TARGET",
+        help="run targeted pytest targets in parallel",
+    )
+    parser.add_argument(
+        "--xdist",
+        nargs="?",
+        const=4,
+        type=int,
+        default=None,
+        metavar="N",
+        help="pass `-n N --dist worksteal` to --pytest (default 4 when flag is bare)",
+    )
+    parser.add_argument(
+        "--cargo",
+        action="store_true",
+        help="run tray cargo fmt/clippy/test (auto-locating cargo and clearing CLAUDE_CONFIG_DIR)",
+    )
+    parser.add_argument(
+        "--cargo-test",
+        action="append",
+        default=[],
+        metavar="FILTER",
+        help="run `cargo test <FILTER>` in apps/tray (may be repeated)",
+    )
     args = parser.parse_args(argv)
+
+    if args.xdist is not None:
+        if not args.pytest:
+            parser.error("--xdist requires --pytest")
+        if args.xdist < 1:
+            parser.error("--xdist must be >= 1")
+
+    if args.all or args.pytest or args.cargo or args.cargo_test:
+        return _run_parallel_checks(args)
 
     problems = check_adrs(args.root) + check_markdown_links(args.root)
     for problem in problems:

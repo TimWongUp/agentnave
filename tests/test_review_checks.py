@@ -243,3 +243,127 @@ def test_rust_inline_test_lines_handles_cfg_all_and_trailing_prod_code(
     code, out = run(repo, capsys, "--base", "main~1", "--strict-length")
     assert code == 1
     assert "inline mod tests is 106 lines" in out
+
+
+def test_find_cargo_falls_back_to_rustup_and_strips_claude_config_dir(tmp_path: Path) -> None:
+    bin_dir = tmp_path / ".rustup" / "toolchains" / "stable-test" / "bin"
+    bin_dir.mkdir(parents=True)
+    for name in ("cargo", "cargo.exe"):
+        cargo_path = bin_dir / name
+        cargo_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        cargo_path.chmod(0o755)
+
+    env = {"PATH": str(tmp_path / "empty"), "CLAUDE_CONFIG_DIR": "/tmp/custom-claude"}
+    found, clean = review_checks._find_cargo(env, home=tmp_path)  # pyright: ignore[reportPrivateUsage]
+    assert found is not None
+    assert Path(found).parent.resolve() == bin_dir.resolve()
+    assert "CLAUDE_CONFIG_DIR" not in clean
+    assert clean["PATH"].split(review_checks.os.pathsep)[0] == str(bin_dir)
+
+
+def test_parallel_all_reports_per_check_exit_codes_and_failure_tail(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_repo(tmp_path)
+    recorded_cmds: list[tuple[str, list[str]]] = []
+
+    def fake_resolve(name: str) -> str:
+        return f"/fake/{name}"
+
+    def fake_run(
+        name: str,
+        cmd: list[str],
+        cwd: Path,
+        env: dict[str, str] | None = None,
+        *,
+        extract_note: bool = False,
+    ) -> review_checks.CheckResult:
+        del cwd, env
+        recorded_cmds.append((name, cmd))
+        if name == "pyright":
+            long_err = "\n".join(f"err line {i}" for i in range(80))
+            return review_checks.CheckResult(name, 2, 1.2, long_err)
+        if name == "pytest":
+            return review_checks.CheckResult(
+                name,
+                0,
+                0.5,
+                "test_a.py .\n1 passed in 0.10s",
+                "1 passed in 0.10s" if extract_note else "",
+            )
+        return review_checks.CheckResult(name, 0, 0.1, "")
+
+    monkeypatch.setattr(review_checks, "_resolve_tool", fake_resolve)
+    monkeypatch.setattr(review_checks, "_run_command_check", fake_run)
+
+    code, out = run(
+        tmp_path,
+        capsys,
+        "--all",
+        "--pytest",
+        "tests/test_a.py",
+        "--xdist",
+        "4",
+    )
+    assert code == 1
+    assert "[PASS] review_checks (exit=0," in out
+    assert "[PASS] ruff format (exit=0," in out
+    assert "[PASS] ruff check (exit=0," in out
+    assert "[FAIL] pyright (exit=2," in out
+    assert "[PASS] pytest (exit=0," in out
+    assert "1 passed in 0.10s" in out
+    assert "--- FAIL: pyright (exit=2) ---" in out
+    assert "... (20 earlier lines omitted)" in out
+    assert "err line 79" in out
+    assert "cargo" not in out
+    pytest_cmd = dict(recorded_cmds)["pytest"]
+    assert pytest_cmd == ["/fake/pytest", "-n", "4", "--dist", "worksteal", "tests/test_a.py"]
+
+
+def test_parallel_cargo_runs_only_when_requested_and_clears_claude_config_dir(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_repo(tmp_path)
+    (tmp_path / "apps" / "tray").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/tmp/leaked-claude")
+    seen: list[tuple[str, list[str], dict[str, str] | None]] = []
+
+    def fake_find_cargo(
+        env: dict[str, str], home: Path | None = None
+    ) -> tuple[str | None, dict[str, str]]:
+        del home
+        return "/fake/cargo", review_checks._strip_env_key(env, "CLAUDE_CONFIG_DIR")  # pyright: ignore[reportPrivateUsage]
+
+    def fake_run(
+        name: str,
+        cmd: list[str],
+        cwd: Path,
+        env: dict[str, str] | None = None,
+        *,
+        extract_note: bool = False,
+    ) -> review_checks.CheckResult:
+        del cwd, extract_note
+        seen.append((name, cmd, env))
+        return review_checks.CheckResult(name, 0, 0.2, "")
+
+    monkeypatch.setattr(review_checks, "_find_cargo", fake_find_cargo)
+    monkeypatch.setattr(review_checks, "_run_command_check", fake_run)
+
+    code, out = run(tmp_path, capsys, "--cargo", "--cargo-test", "reload_guidance")
+    assert code == 0, out
+    assert [name for name, _, _ in seen] == [
+        "cargo fmt",
+        "cargo clippy",
+        "cargo test reload_guidance",
+    ]
+    assert seen[2][1] == ["/fake/cargo", "test", "reload_guidance"]
+    assert all(env is not None and "CLAUDE_CONFIG_DIR" not in env for _, _, env in seen)
+
+
+def test_xdist_requires_pytest(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        review_checks.main(["--root", str(tmp_path), "--xdist", "4"])
