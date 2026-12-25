@@ -310,6 +310,10 @@ class ConversationStore(Groups):
 
         self.collab = CollabHub(cast("Conversations", self), self.root)
         self.isolation_summaries: dict[str, ChangeSummary] = {}
+        # Dedup cache for wait file_conflicts: workspace -> {path: frozenset(invocation_ids)}.
+        # Deliberately outside restart_safe: losing it on restart only causes at most one repeat
+        # conflict reminder on the next wait, with no data loss or workflow break.
+        self.reported_file_conflicts: dict[str, dict[str, frozenset[str]]] = {}
         self.settlement_warnings: dict[str, list[str]] = {}
         self.locks = self.root / "locks"
         # Runs hold their native session's lock here, so servers on one data root exclude
@@ -810,6 +814,27 @@ class ConversationStore(Groups):
         self.isolation_summaries.pop(invocation_id, None)
         self.settlement_warnings.pop(invocation_id, None)
         self._settlement_events.pop(invocation_id, None)
+
+    def unmark_file_conflicts(self, conflicts: list[dict[str, object]]) -> None:
+        """Undo dedup marks when the 8000-byte budget dropped all conflict notice from page 1."""
+        for ws, seen in list(self.reported_file_conflicts.items()):
+            for item in conflicts:
+                path = item.get("path")
+                raw_ids = item.get("invocation_ids")
+                if not isinstance(path, str) or not isinstance(raw_ids, list):
+                    continue
+                if path not in seen:
+                    continue
+                dropped_ids = {str(inv) for inv in cast(list[object], raw_ids)}
+                if not (seen[path] & dropped_ids):
+                    continue
+                remaining = seen[path] - dropped_ids
+                if len(remaining) < 2:
+                    seen.pop(path, None)
+                else:
+                    seen[path] = frozenset(remaining)
+            if not seen:
+                self.reported_file_conflicts.pop(ws, None)
 
     async def wait_settled(self, invocation_id: str) -> None:
         """Wait until _collect (including collab.on_task_settled) completes for a finished task."""

@@ -50,6 +50,7 @@ _REQUIRED_CONTAINERS = frozenset(
         "items",
         "isolated_dirs",
         "changed_files_from_base",
+        "task_changed_files",
         "latest",
         "toc",
         "refs",

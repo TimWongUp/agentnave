@@ -6612,6 +6612,8 @@ async def test_wait_reports_parallel_worktree_conflict_and_saves_artifact_facts(
         )
         (item,) = cast(list[dict[str, Any]], ledger["items"])
         assert item["isolation"]["changed_files_from_base"] == ["overlap.txt"]
+        assert item["isolation"]["task_changed_files"] == ["overlap.txt"]
+        assert item["isolation"]["diff_base_oid"]
         assert item["isolation"]["head_oid"] and item["isolation"]["branch"]
         assert item["isolation"]["uncommitted"] is True and item["content_sha"]
 

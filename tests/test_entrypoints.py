@@ -3063,7 +3063,7 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
         cancel_iso = _payload(cancelled["isolation"])
         assert (
             cancel_iso["summary_status"] == "complete"
-            and cancel_iso["changed_files_from_base"] == []
+            and cancel_iso["task_changed_files"] == []
             and cancel_iso["uncommitted"] is False
         )
 

@@ -101,7 +101,7 @@ from agentnave.task_start import (
     review_role,
     uses_random_candidates,
 )
-from agentnave.transport.artifacts import wait_conflicts
+from agentnave.transport.artifacts import MAX_WAIT_FILE_CONFLICTS, wait_conflicts
 from agentnave.transport.packer import Detail
 from agentnave.transport.references import ForwardMode, ForwardSpecs
 from agentnave.transport.wait_delivery import (
@@ -977,6 +977,9 @@ async def wait(
     wait_seconds=0 and include_output=false still receive ready items; only 0 includes running
     public progress heads and age. Inbox ends and round answers arrive once; output_returned means
     use read_conversation. Replies fit 8000 UTF-8 bytes; read attachment_path for overflow bodies.
+    file_conflicts lists at most 5 overlapping paths with file_conflicts_total (never paged via
+    cursor); inspect remaining overlaps with read_conversation(mode="artifacts") or git diff in
+    the isolated directories.
     If a cursor is present, collect remaining fields with wait(cursor=...). Join json_fragment
     values for the same item in part order to recover a field larger than one page.
     Unknown/expired/duplicate ids reject the whole call.
@@ -1042,7 +1045,8 @@ async def finish_wait(
         | set(ids or ())
     )
     if conflicts := await wait_conflicts(_conversations(ctx), handles):
-        payload["file_conflicts"] = conflicts
+        payload["file_conflicts_total"] = len(conflicts)
+        payload["file_conflicts"] = conflicts[:MAX_WAIT_FILE_CONFLICTS]
     ctx.request_context.lifespan_context.refresh_inbox()
     if seq is not None:
         payload["seq"] = seq

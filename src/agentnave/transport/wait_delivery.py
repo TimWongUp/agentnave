@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 from agentnave.locks import locked_conversations
 from agentnave.mcp_payloads import WaitPayload
 from agentnave.mcp_projection import compact_json, without_empty_fields
+from agentnave.transport.artifacts import MAX_WAIT_FILE_CONFLICTS
 from agentnave.transport.attachments import result_path, write_result_attachment
 from agentnave.transport.packer import Detail
 from agentnave.transport.sections import SectionLocation, index_message, wait_summary
@@ -33,18 +34,24 @@ _TERMINAL_FIELDS = (
     "output_age_ms",
 )
 _PREVIEW = "background_reply"
-_PRIORITY = (
+# Layer 1: items that require supervisor action or awareness before reading bodies.
+_ACTION_REQUIRED = (
     "error",
     "prompts",
     "worker_asks",
     "follow_up",
-    "file_conflicts",
     "warnings",
     "voided_queue",
     "queued_continuation",
-    "latest_milestone",
+)
+# Layer 3: diagnostics, file lists, and progress, placed after bodies/attachments/conclusions.
+_DIAGNOSTICS = (
+    "file_conflicts_total",
+    "file_conflicts",
+    "task_changed_files",
     "changed_files_from_base",
     "nested_repos",
+    "latest_milestone",
     "activity",
     "progress_heads",
     "progress_age_ms",
@@ -128,9 +135,7 @@ class _Receipt:
     ) -> None:
         if self.place(row, {key: value}):
             return
-        if key in ("prompts", "worker_asks", "follow_up", "file_conflicts") and isinstance(
-            value, list
-        ):
+        if key in ("prompts", "worker_asks", "follow_up") and isinstance(value, list):
             kept: list[object] = []
             for item in cast(list[object], value):
                 if self.place(row, {key: [*kept, item]}):
@@ -273,21 +278,62 @@ def _message_path(root: Path, reference: str) -> Path:
     return result_path(root, conversation, f"{kind}-{local}")
 
 
-def _take_fields(rows: list[tuple[dict[str, object], dict[str, object]]]) -> list[_Field]:
-    fields: list[_Field] = [
+def _take_fields(
+    rows: list[tuple[dict[str, object], dict[str, object]]],
+) -> tuple[list[_Field], list[_Field], list[_Field]]:
+    action_fields: list[_Field] = [
         (row, locator, key, row.pop(key))
-        for key in _PRIORITY
+        for key in _ACTION_REQUIRED
+        for row, locator in rows
+        if key in row
+    ]
+    diagnostic_fields: list[_Field] = [
+        (row, locator, key, row.pop(key))
+        for key in _DIAGNOSTICS
         for row, locator in rows
         if key in row
     ]
     for row, locator in rows:
         if row.get("status") == "running" and "output" in row:
-            fields.append((row, locator, "output", row.pop("output")))
+            diagnostic_fields.append((row, locator, "output", row.pop("output")))
     # Last and optional: a preview that does not fit is dropped, never paged (ADR-0114 §4).
-    fields.extend(
+    previews: list[_Field] = [
         (row, locator, _PREVIEW, row.pop(_PREVIEW)) for row, locator in rows if _PREVIEW in row
-    )
-    return fields
+    ]
+    return action_fields, diagnostic_fields, previews
+
+
+def _cap_file_conflicts(payload: WaitPayload) -> list[dict[str, object]]:
+    """Keep file_conflicts as an array of at most 5 items plus total; never paged via cursor."""
+    raw = payload.get("file_conflicts")
+    if not raw:
+        return []
+    items = [cast(dict[str, object], item) for item in raw]
+    existing_total = payload.get("file_conflicts_total")
+    total = max(existing_total if isinstance(existing_total, int) else 0, len(items))
+    payload["file_conflicts_total"] = total
+    if len(raw) > MAX_WAIT_FILE_CONFLICTS:
+        payload["file_conflicts"] = raw[:MAX_WAIT_FILE_CONFLICTS]
+    return items
+
+
+def _place_file_conflicts(
+    receipt: _Receipt, row: dict[str, object], key: str, value: object
+) -> None:
+    if not receipt.shown(row):
+        return
+    if key == "file_conflicts_total":
+        receipt.place(row, {key: value})
+        return
+    if key == "file_conflicts" and isinstance(value, list):
+        kept: list[object] = []
+        for item in cast(list[object], value):
+            if receipt.place(row, {key: [*kept, item]}):
+                kept.append(item)
+            else:
+                break
+        if kept:
+            row[key] = kept
 
 
 def _write(conversations: Conversations, path: Path, text: str) -> None:
@@ -478,28 +524,37 @@ def budget_wait(
 ) -> None:
     runtime = ctx.request_context.lifespan_context
     conversations = runtime.conversations
+    orig_conflicts = _cap_file_conflicts(payload)
     rows, bodies = _collect(payload, conversations.root)
     if _fits_inline(payload if outer is None else outer, bodies, delivery):
         return
     receipt = _Receipt(payload, outer)
-    fields = _take_fields(rows)
-    previews = [field for field in fields if field[2] == _PREVIEW]
-    required = [field for field in fields if field[2] != _PREVIEW]
+    action_fields, diagnostic_fields, previews = _take_fields(rows)
     _trim_score_tops(payload, outer)
-    # Reserve each kept row's attachment reference too, so shown rows are not left bare.
+    # Reserve each kept row's action items and attachment reference only; Layer 3 diagnostics
+    # must never push rows or attachment references off page 1.
     references: list[_Field] = [
         (body.row, body.locator, key, value)
         for body in bodies
         if body.path is not None
         for key, value in body.attachment.items()
     ]
-    receipt.spill_required([*required, *references])
-    for row, locator, key, value in required:
+    receipt.spill_required([*action_fields, *references])
+    for row, locator, key, value in action_fields:
         receipt.deliver(row, locator, key, value)
     _place_bodies(receipt, bodies, conversations, delivery)
+    for row, locator, key, value in diagnostic_fields:
+        if key in ("file_conflicts", "file_conflicts_total"):
+            _place_file_conflicts(receipt, row, key, value)
+        else:
+            receipt.deliver(row, locator, key, value)
     for row, _, key, value in previews:
         if receipt.shown(row):
             receipt.place(row, {key: value})
+    if orig_conflicts and "file_conflicts" not in payload and "file_conflicts_total" not in payload:
+        unmark = getattr(conversations, "unmark_file_conflicts", None)
+        if callable(unmark):
+            unmark(orig_conflicts)
     if receipt.overflow:
         owner = _owner(conversations, manager_session_id)
         payload["cursor"] = runtime.transport_snapshots.put(

@@ -1541,3 +1541,258 @@ async def test_explicit_gather_continues_only_pending_ids(tmp_path: Path) -> Non
         assert "omit ids" not in result["next"] and "seq=2" in result["next"]
         first.touch()
         second.touch()
+
+
+@pytest.mark.asyncio
+async def test_wait_three_layer_ordering_and_conflict_cap_protect_body_and_actions(
+    runtimes: list[mcp_runtime.Runtime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with Client(mcp):
+        ctx = cast(
+            Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=runtimes[0]))
+        )
+
+        def _no_write(*_args: object) -> None:
+            return None
+
+        monkeypatch.setattr(wait_delivery, "_write", _no_write)
+
+        # Case 1: 70 file_conflicts + 200 task_changed_files + long body + error + prompt.
+        # Layer 1 (error/prompts/follow_up) and Layer 2 (attachment_path/total_chars/conclusion)
+        # MUST stay on page 1; file_conflicts is capped at 5 with total=70 and never paged.
+        many_conflicts = [
+            {"path": f"src/module_{i:03d}.py", "invocation_ids": ["inv-a", "inv-b"]}
+            for i in range(70)
+        ]
+        many_changed = [f"pkg/sub/file_{i:03d}.py" for i in range(200)]
+        summary = "核心评审结论：主链路通过，仅一处边界需补测。"
+        body = f"## 结论\n{summary}\n\n## 细节\n" + ("正文" * 3000)
+        prompt_payload = {
+            "prompt_id": "p-1",
+            "kind": "question",
+            "tool_name": "AskUserQuestion",
+            "questions": [{"question": "需要确认方案 A 还是 B？"}],
+        }
+        payload = cast(
+            WaitPayload,
+            {
+                "reason": "ready",
+                "pending_ids": ["inv-run"],
+                "all_finished": False,
+                "updates": [
+                    {
+                        "invocation_id": "inv-review",
+                        "status": "succeeded",
+                        "reason": "finished",
+                        "message_id": "conv1:t:review",
+                        "output": body,
+                        "isolation": {
+                            "id": "wt-review",
+                            "path": "/tmp/wt-review",
+                            "branch": "agentnave/wt-review",
+                            "summary_status": "complete",
+                            "task_changed_files": many_changed,
+                        },
+                    },
+                    {
+                        "invocation_id": "inv-run",
+                        "status": "running",
+                        "reason": "prompt_pending",
+                        "error": {"code": "stall_warn", "message": "waiting on decision"},
+                        "prompts": [prompt_payload],
+                    },
+                ],
+                "rounds": [],
+                "file_conflicts": many_conflicts,
+            },
+        )
+        budget_wait(payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+        assert len(compact_json(without_empty_fields(payload)).encode("utf-8")) <= 8000
+        review_row = payload["updates"][0]
+        run_row = payload["updates"][1]
+        # Layer 1 preserved on page 1.
+        assert run_row.get("error") == {"code": "stall_warn", "message": "waiting on decision"}
+        assert run_row.get("prompts") == [prompt_payload]
+        # Layer 2 (attachment_path, total_chars, conclusion) preserved on page 1.
+        assert Path(str(review_row.get("attachment_path", ""))).name == "t-review.md"
+        assert review_row.get("total_chars") == len(body)
+        assert review_row.get("conclusion") == summary
+        # file_conflicts capped at 5 + total=70, and never placed into cursor overflow.
+        conflicts_shown = payload.get("file_conflicts")
+        assert isinstance(conflicts_shown, list) and len(conflicts_shown) <= 5
+        assert payload.get("file_conflicts_total") == 70
+        if "cursor" in payload:
+            # Verify no file_conflicts leaked into overflow pages.
+            owner = f"wait:{runtimes[0].conversations.boss_key_of(None) or ''}"
+            items, _ = runtimes[0].transport_snapshots.page(owner, payload["cursor"])
+            assert all("file_conflicts" not in item for item in items)
+
+        # Case 2: >5 file_conflicts alone with short body -> array of 5 + total, NO cursor!
+        short_payload = cast(
+            WaitPayload,
+            {
+                "reason": "ready",
+                "pending_ids": [],
+                "all_finished": True,
+                "updates": [
+                    {
+                        "invocation_id": "inv-short",
+                        "status": "succeeded",
+                        "reason": "finished",
+                        "message_id": "conv2:t:short",
+                        "output": "简短正文，直接内联。",
+                    }
+                ],
+                "rounds": [],
+                "file_conflicts": many_conflicts[:12],
+            },
+        )
+        budget_wait(short_payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+        assert len(compact_json(without_empty_fields(short_payload)).encode("utf-8")) <= 8000
+        assert short_payload["updates"][0].get("output") == "简短正文，直接内联。"
+        assert short_payload.get("file_conflicts") == many_conflicts[:5]
+        assert short_payload.get("file_conflicts_total") == 12
+        assert "cursor" not in short_payload
+
+        # Case 3: Short output + huge task_changed_files -> inline output stays on page 1!
+        inline_vs_files = cast(
+            WaitPayload,
+            {
+                "reason": "ready",
+                "pending_ids": [],
+                "all_finished": True,
+                "updates": [
+                    {
+                        "invocation_id": "inv-inline",
+                        "status": "succeeded",
+                        "reason": "finished",
+                        "message_id": "conv3:t:inline",
+                        "output": "内联正文" * 400,
+                        "isolation": {
+                            "id": "wt-big",
+                            "path": "/tmp/wt-big",
+                            "branch": "agentnave/wt-big",
+                            "summary_status": "complete",
+                            "task_changed_files": many_changed,
+                        },
+                    }
+                ],
+                "rounds": [],
+            },
+        )
+        budget_wait(inline_vs_files, DEFAULT_WAIT_DELIVERY, None, ctx)
+        assert len(compact_json(without_empty_fields(inline_vs_files)).encode("utf-8")) <= 8000
+        assert inline_vs_files["updates"][0].get("output") == "内联正文" * 400
+
+
+@pytest.mark.asyncio
+async def test_wait_file_conflicts_deduplicated_and_retriggered_on_new_overlap(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    import subprocess
+
+    repo = tmp_path / "conflict-repo"
+    repo.mkdir()
+    git = [
+        "git",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=t@example.com",
+    ]
+    subprocess.run([*git, "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        [*git, "commit", "--allow-empty", "-m", "base"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    gate_a = tmp_path / "gate_a"
+    gate_b = tmp_path / "gate_b"
+    async with Client(mcp) as client:
+        a = _data(
+            await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "provider": "claude",
+                            "prompt": f"WAIT:{gate_a}",
+                            "access": "write",
+                            "isolation": {},
+                        }
+                    ],
+                    "cwd": str(repo),
+                    "manager_session_id": "dedup-boss",
+                },
+            )
+        )
+        b = _data(
+            await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "provider": "claude",
+                            "prompt": f"WAIT:{gate_b}",
+                            "access": "write",
+                            "isolation": {},
+                        }
+                    ],
+                    "cwd": str(repo),
+                    "manager_session_id": "dedup-boss",
+                },
+            )
+        )
+        wt_a = Path(a["isolation"]["path"])
+        wt_b = Path(b["isolation"]["path"])
+        ids = sorted([str(a["invocation_id"]), str(b["invocation_id"])])
+        try:
+            (wt_a / "first.py").write_text("a\n", encoding="utf-8")
+            (wt_b / "first.py").write_text("b\n", encoding="utf-8")
+
+            # First wait sees the initial overlap.
+            w1 = _data(
+                await client.call_tool(
+                    "wait", {"wait_seconds": 0, "manager_session_id": "dedup-boss"}
+                )
+            )
+            assert w1.get("file_conflicts") == [{"path": "first.py", "invocation_ids": ids}]
+            assert w1.get("file_conflicts_total") == 1
+
+            # Second wait with identical overlap does NOT repeat file_conflicts.
+            w2 = _data(
+                await client.call_tool(
+                    "wait", {"wait_seconds": 0, "manager_session_id": "dedup-boss"}
+                )
+            )
+            assert "file_conflicts" not in w2 and "file_conflicts_total" not in w2
+
+            # New overlap appears -> reported again!
+            (wt_a / "second.py").write_text("a2\n", encoding="utf-8")
+            (wt_b / "second.py").write_text("b2\n", encoding="utf-8")
+            w3 = _data(
+                await client.call_tool(
+                    "wait", {"wait_seconds": 0, "manager_session_id": "dedup-boss"}
+                )
+            )
+            assert w3.get("file_conflicts_total") == 2
+            assert {item["path"] for item in w3.get("file_conflicts", [])} == {
+                "first.py",
+                "second.py",
+            }
+
+            # Subsequent unchanged wait stays quiet again.
+            w4 = _data(
+                await client.call_tool(
+                    "wait", {"wait_seconds": 0, "manager_session_id": "dedup-boss"}
+                )
+            )
+            assert "file_conflicts" not in w4 and "file_conflicts_total" not in w4
+        finally:
+            gate_a.touch()
+            gate_b.touch()
+            await runtimes[0].manager.wait(a["invocation_id"])
+            await runtimes[0].manager.wait(b["invocation_id"])

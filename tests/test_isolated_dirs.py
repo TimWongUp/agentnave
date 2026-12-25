@@ -2407,3 +2407,174 @@ def test_write_warning_reports_unreadable_external_leases(
     )
     assert len(warnings) == 1
     assert "Could not check" in warnings[0] and "wt-1" in warnings[0] and str(error) in warnings[0]
+
+
+def test_task_changed_files_tracks_mainline_merge_base_across_git_scenarios(
+    tmp_path: Path,
+) -> None:
+    from agentnave.transport.artifacts import IsolationObservation, file_conflicts, isolation_facts
+
+    def commit_file(repo_path: Path, rel: str, content: str, msg: str) -> str:
+        target = repo_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        _git(repo_path, "add", rel)
+        _git(repo_path, "commit", "-m", msg)
+        return _git(repo_path, "rev-parse", "HEAD")
+
+    # 1. Local-only mainline: merge main (with & without own changes), rebase, new branch,
+    #    squash merge staying on old branch, uncommitted/untracked, real overlap, and auto_release.
+    repo = _init_repo(tmp_path / "local-repo")
+    dirs = IsolatedDirs(tmp_path / "data-local")
+
+    wt_merged = dirs.create(repo, workspace_id="ws-1")
+    wt_merged_empty = dirs.create(repo, workspace_id="ws-1")
+    wt_rebased = dirs.create(repo, workspace_id="ws-1")
+    wt_new_branch = dirs.create(repo, workspace_id="ws-1")
+    wt_squashed = dirs.create(repo, workspace_id="ws-1")
+    wt_overlap_a = dirs.create(repo, workspace_id="ws-1")
+    wt_overlap_b = dirs.create(repo, workspace_id="ws-1")
+
+    # Advance local main with two files unrelated to the parallel tasks.
+    commit_file(repo, "main_one.py", "m1\n", "main 1")
+    main_tip = commit_file(repo, "main_two.py", "m2\n", "main 2")
+
+    # 1a. Merge main + own commit + untracked + unstaged edits.
+    commit_file(wt_merged.worktree_path, "own_merged.py", "a\n", "own")
+    _git(wt_merged.worktree_path, "merge", "--no-edit", "main")
+    (wt_merged.worktree_path / "untracked.txt").write_text("u\n", encoding="utf-8")
+    (wt_merged.worktree_path / "README.md").write_text("dirty\n", encoding="utf-8")
+    s_merged = dirs.summarize_changes(wt_merged.id)
+    assert s_merged.diff_base_oid == main_tip
+    assert s_merged.task_changed_files == ("README.md", "own_merged.py", "untracked.txt")
+    assert "main_one.py" in s_merged.changed_files_from_base
+    assert "main_two.py" in s_merged.changed_files_from_base
+
+    # 1b. Merge main with NO own changes: merge-base == HEAD -> task_changed_files is empty,
+    #     and auto_release MUST STILL keep the worktree (judges against base_oid).
+    _git(wt_merged_empty.worktree_path, "merge", "--ff-only", "main")
+    s_empty = dirs.summarize_changes(wt_merged_empty.id)
+    assert s_empty.diff_base_oid == main_tip
+    assert s_empty.task_changed_files == ()
+    assert set(s_empty.changed_files_from_base) == {"main_one.py", "main_two.py"}
+    settled_empty, _ = dirs.settle_task(
+        wt_merged_empty.id,
+        workspace_id="ws-1",
+        lease=wt_merged_empty.lease,
+        auto_release=True,
+    )
+    assert settled_empty.auto_released is False
+    assert wt_merged_empty.worktree_path.is_dir()
+
+    # 1c. Rebase onto main (plus staged uncommitted change).
+    commit_file(wt_rebased.worktree_path, "own_rebased.py", "r\n", "own rebase")
+    _git(wt_rebased.worktree_path, "rebase", "main")
+    (wt_rebased.worktree_path / "staged.txt").write_text("s\n", encoding="utf-8")
+    _git(wt_rebased.worktree_path, "add", "staged.txt")
+    s_rebased = dirs.summarize_changes(wt_rebased.id)
+    assert s_rebased.diff_base_oid == main_tip
+    assert s_rebased.task_changed_files == ("own_rebased.py", "staged.txt")
+    assert "main_one.py" in s_rebased.changed_files_from_base
+
+    # 1d. Same isolated worktree checks out a fresh branch from updated main.
+    _git(wt_new_branch.worktree_path, "checkout", "-b", "feat/new-task", "main")
+    commit_file(wt_new_branch.worktree_path, "fresh_branch.py", "f\n", "fresh")
+    s_new = dirs.summarize_changes(wt_new_branch.id)
+    assert s_new.diff_base_oid == main_tip
+    assert s_new.task_changed_files == ("fresh_branch.py",)
+    assert "main_one.py" in s_new.changed_files_from_base
+
+    # 1e. Squash-merged to main while worktree stays on old branch -> merge-base stays base_oid.
+    commit_file(wt_squashed.worktree_path, "squashed.py", "sq\n", "squash work")
+    _git(repo, "merge", "--squash", wt_squashed.branch)
+    _git(repo, "commit", "-m", "squash merge")
+    s_squashed = dirs.summarize_changes(wt_squashed.id)
+    assert s_squashed.diff_base_oid == wt_squashed.base_oid
+    assert s_squashed.task_changed_files == ("squashed.py",)
+
+    # 1f. Parallel overlap: both merge updated main, only real shared edit conflicts.
+    updated_main = _git(repo, "rev-parse", "HEAD")
+    _git(wt_overlap_a.worktree_path, "merge", "--no-edit", "main")
+    _git(wt_overlap_b.worktree_path, "merge", "--no-edit", "main")
+    commit_file(wt_overlap_a.worktree_path, "shared.py", "a\n", "a shared")
+    commit_file(wt_overlap_a.worktree_path, "only_a.py", "a\n", "a only")
+    commit_file(wt_overlap_b.worktree_path, "shared.py", "b\n", "b shared")
+    commit_file(wt_overlap_b.worktree_path, "only_b.py", "b\n", "b only")
+    sa = dirs.summarize_changes(wt_overlap_a.id)
+    sb = dirs.summarize_changes(wt_overlap_b.id)
+    assert sa.diff_base_oid == updated_main and sb.diff_base_oid == updated_main
+    conflicts = file_conflicts(
+        [
+            IsolationObservation("inv-a", "ws-1", str(repo), wt_overlap_a.id, isolation_facts(sa)),
+            IsolationObservation("inv-b", "ws-1", str(repo), wt_overlap_b.id, isolation_facts(sb)),
+        ]
+    )
+    assert conflicts == [{"path": "shared.py", "invocation_ids": ["inv-a", "inv-b"]}]
+    dirs.close()
+
+    # 2. Worktree created from a non-main feature branch -> merge-base with main is NOT a
+    #    descendant of base_oid, so diff_base_oid falls back to base_oid.
+    feat_repo = _init_repo(tmp_path / "feat-repo")
+    _git(feat_repo, "checkout", "-b", "feat/base")
+    feat_base = commit_file(feat_repo, "feat_parent.py", "fp\n", "feat parent")
+    feat_dirs = IsolatedDirs(tmp_path / "data-feat")
+    wt_feat = feat_dirs.create(feat_repo, workspace_id="ws-feat")
+    commit_file(wt_feat.worktree_path, "feat_child.py", "fc\n", "feat child")
+    s_feat = feat_dirs.summarize_changes(wt_feat.id)
+    assert s_feat.diff_base_oid == feat_base
+    assert s_feat.task_changed_files == ("feat_child.py",)
+    feat_dirs.close()
+
+    # 3. Remote default branch vs local default branch: stale remote ref and stale local ref.
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
+    clone_repo = _init_repo(tmp_path / "clone-repo")
+    _git(clone_repo, "remote", "add", "origin", str(origin))
+    _git(clone_repo, "push", "-u", "origin", "main")
+    _git(clone_repo, "remote", "set-head", "origin", "main")
+    remote_dirs = IsolatedDirs(tmp_path / "data-remote")
+
+    # 3a. Stale origin/main while local main advances: picks local main merge-base.
+    wt_stale_remote = remote_dirs.create(clone_repo, workspace_id="ws-r")
+    local_ahead = commit_file(clone_repo, "local_main.py", "lm\n", "local ahead")
+    commit_file(wt_stale_remote.worktree_path, "task_r1.py", "r1\n", "r1")
+    _git(wt_stale_remote.worktree_path, "merge", "--no-edit", "main")
+    s_stale_remote = remote_dirs.summarize_changes(wt_stale_remote.id)
+    assert s_stale_remote.diff_base_oid == local_ahead
+    assert s_stale_remote.task_changed_files == ("task_r1.py",)
+
+    # 3b. Stale local main while origin/main advances (pushed from another clone + fetched).
+    _git(clone_repo, "push", "origin", "main")
+    other = tmp_path / "other-clone"
+    _git(tmp_path, "clone", str(origin), str(other))
+    _git(other, "config", "user.email", "test@example.com")
+    _git(other, "config", "user.name", "Test")
+    _git(other, "config", "commit.gpgsign", "false")
+    remote_ahead = commit_file(other, "remote_main.py", "rm\n", "remote ahead")
+    _git(other, "push", "origin", "main")
+    _git(clone_repo, "fetch", "origin")
+    wt_stale_local = remote_dirs.create(clone_repo, workspace_id="ws-r")
+    commit_file(wt_stale_local.worktree_path, "task_r2.py", "r2\n", "r2")
+    _git(wt_stale_local.worktree_path, "merge", "--no-edit", "origin/main")
+    s_stale_local = remote_dirs.summarize_changes(wt_stale_local.id)
+    assert s_stale_local.diff_base_oid == remote_ahead
+    assert s_stale_local.task_changed_files == ("task_r2.py",)
+    remote_dirs.close()
+
+    # 4. Local master-only repo (no remote, default branch is master).
+    master_repo = tmp_path / "master-repo"
+    master_repo.mkdir()
+    _git(master_repo, "init", "-b", "master")
+    _git(master_repo, "config", "user.email", "test@example.com")
+    _git(master_repo, "config", "user.name", "Test")
+    _git(master_repo, "config", "commit.gpgsign", "false")
+    commit_file(master_repo, "README.md", "init\n", "init")
+    master_dirs = IsolatedDirs(tmp_path / "data-master")
+    wt_master = master_dirs.create(master_repo, workspace_id="ws-m")
+    master_tip = commit_file(master_repo, "master_only.py", "m\n", "master advance")
+    _git(wt_master.worktree_path, "merge", "--no-edit", "master")
+    commit_file(wt_master.worktree_path, "own_master.py", "o\n", "own")
+    s_master = master_dirs.summarize_changes(wt_master.id)
+    assert s_master.diff_base_oid == master_tip
+    assert s_master.task_changed_files == ("own_master.py",)
+    master_dirs.close()

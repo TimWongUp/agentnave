@@ -537,7 +537,7 @@ async def test_group_end_drops_worker_lineage(swarm: Path, monkeypatch: pytest.M
         result = await _result(client, handle)
         child = result["swarm"]["children"][0]
         assert child["status"] == "succeeded"
-        assert child["parent_invocation_id"] == handle
+        assert "parent_invocation_id" not in child
         (coordinator,) = coordinators
         assert not coordinator.is_child(child["invocation_id"])
         assert not coordinator.parents and not coordinator.groups
@@ -717,8 +717,7 @@ async def test_rework_group_boundary_and_role_exit(swarm: Path) -> None:
         first, again = result["swarm"]["children"]
         assert first["session_id"] == again["session_id"]
         assert first["conversation_id"] == again["conversation_id"]
-        assert first["dispatched_by"] == "worker-easy"
-        assert first["dispatched_by_invocation_id"] == start["invocation_id"]
+        assert "dispatched_by" not in first and "dispatched_by_invocation_id" not in first
         assert json.loads(result["output"])["events"][0]["output"] == "again"
         child_history = await _call(
             client, "read_conversation", conversation_id=first["conversation_id"]
@@ -1380,3 +1379,40 @@ async def test_sub_boss_retry_keeps_unsaved_record_locked_until_close(
         assert attempts == [2]
     # Closing retries the rolled-back state with its original lock and snapshots.
     assert attempts == [2, 1]
+
+
+async def test_swarm_receipt_children_omit_only_redundant_parent_lineage(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    main = {
+        "provider": "claude",
+        "model": "unavailable",
+        "fallbacks": [{"provider": "claude", "model": "opus"}],
+    }
+    (root / "review-slots.json").write_text(
+        json.dumps({"version": 1, "local": {"review-main": main}}), encoding="utf-8"
+    )
+    provider_health.record(root, "claude", "auth", "unavailable")
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "review-group review-quick", access="write")
+        handle = start["invocation_id"]
+        result = await _result(client, handle)
+        first, _resumed = result["swarm"]["children"]
+        for removed in (
+            "parent_invocation_id",
+            "root_invocation_id",
+            "dispatched_by",
+            "dispatched_by_invocation_id",
+        ):
+            assert removed not in first
+        assert first["invocation_id"]
+        assert first["conversation_id"]
+        assert first["session_id"]
+        assert first["model"] == "opus"
+        assert first["inherited_from"] == "review-main"
+        assert first["seat_fallback"]["position"] == 1
+        # Persisted lineage in read_conversation remains intact.
+        history = await _call(client, "read_conversation", conversation_id=first["conversation_id"])
+        task = history["tasks"][0]
+        assert task["parent_invocation_id"] == handle == task["root_invocation_id"]
+        assert task["dispatched_by_invocation_id"] == handle
+        assert task["dispatched_by"]
