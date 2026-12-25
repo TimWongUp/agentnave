@@ -118,8 +118,12 @@ def desktop(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
         if layout.app.exists():
             opened.append(layout.app)
 
+    def ok_tools(*_args: object, **_kwargs: object) -> None:
+        return None
+
     monkeypatch.setattr(local, "build_app", build)
     monkeypatch.setattr(local, "open_app", open_app)
+    monkeypatch.setattr(local, "require_build_tools", ok_tools)
     return opened
 
 
@@ -1167,3 +1171,69 @@ def test_from_env_cleanup_refuses_symlinked_app_data_root(
     assert local.main(["cleanup", "--dry-run"]) == 1
     assert "符号链接" in capsys.readouterr().err
     assert victim.is_dir()
+
+
+def _make_executable(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\nexit 0\n")
+    path.chmod(0o755)
+
+
+def test_require_build_tools_suggests_discovered_rustup_cargo_or_install_hint(
+    tmp_path: Path,
+) -> None:
+    bin_dir = tmp_path / "path-bin"
+    _make_executable(bin_dir / "npx")
+    home = tmp_path / "home"
+
+    # No cargo anywhere: generic install/PATH hint.
+    with pytest.raises(local.InstallError, match="未找到 cargo.*rustup"):
+        local.require_build_tools(str(bin_dir), home=home, system_dirs=())
+
+    # Discovered under ~/.rustup/toolchains: prefers stable-* and prints concrete export command.
+    nightly = home / ".rustup/toolchains/nightly-aarch64-apple-darwin/bin"
+    stable = home / ".rustup/toolchains/stable-aarch64-apple-darwin/bin"
+    _make_executable(nightly / "cargo")
+    _make_executable(stable / "cargo")
+    with pytest.raises(local.InstallError) as exc_info:
+        local.require_build_tools(str(bin_dir), home=home, system_dirs=())
+    message = str(exc_info.value)
+    assert str(stable) in message
+    assert f'export PATH={stable}:"$PATH"' in message
+
+    # Both cargo and npx on PATH: succeeds; missing npx fails clearly.
+    _make_executable(bin_dir / "cargo")
+    local.require_build_tools(str(bin_dir), home=home, system_dirs=())
+
+    cargo_only = tmp_path / "cargo-only"
+    _make_executable(cargo_only / "cargo")
+    with pytest.raises(local.InstallError, match="未找到 npx"):
+        local.require_build_tools(str(cargo_only), home=home, system_dirs=())
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_install_checks_cargo_before_building_including_dry_run(
+    example: tuple[local.Layout, str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dry_run: bool,
+) -> None:
+    layout, _, two = example
+    called = False
+
+    def fail_if_called(*_args: object, **_kwargs: object) -> Path:
+        nonlocal called
+        called = True
+        raise AssertionError("build_app must not run when cargo is missing")
+
+    empty_bin = tmp_path / "empty-bin"
+    empty_bin.mkdir()
+    git_path = local.shutil.which("git")
+    assert git_path is not None
+    (empty_bin / "git").symlink_to(git_path)
+    monkeypatch.setattr(local, "build_app", fail_if_called)
+    monkeypatch.setenv("PATH", str(empty_bin))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    with pytest.raises(local.InstallError, match="未找到 cargo"):
+        local.install(layout, two, False, dry_run)
+    assert not called

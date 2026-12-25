@@ -485,6 +485,53 @@ def open_app(layout: Layout) -> None:
         )
 
 
+def _find_cargo_dir(
+    *, home: Path | None = None, system_dirs: Sequence[Path] | None = None
+) -> Path | None:
+    """Locate a macOS cargo bin directory outside PATH so the error can suggest the exact export."""
+    user_home = home if home is not None else Path.home()
+    candidates: list[Path] = [user_home / ".cargo/bin"]
+    if system_dirs is None:
+        candidates.extend((Path("/opt/homebrew/opt/rustup/bin"), Path("/usr/local/opt/rustup/bin")))
+    else:
+        candidates.extend(system_dirs)
+    toolchains = user_home / ".rustup/toolchains"
+    with suppress(OSError):
+        if toolchains.is_dir():
+            dirs = sorted(
+                (p / "bin" for p in toolchains.iterdir() if p.is_dir()),
+                key=lambda p: (not p.parent.name.startswith("stable-"), p.parent.name),
+            )
+            candidates.extend(dirs)
+    for directory in candidates:
+        cargo = directory / "cargo"
+        if cargo.is_file() and os.access(cargo, os.X_OK):
+            return directory
+    return None
+
+
+def require_build_tools(
+    path: str | None = None,
+    *,
+    home: Path | None = None,
+    system_dirs: Sequence[Path] | None = None,
+) -> None:
+    """Verify build prerequisites exist on PATH before archiving or invoking Tauri CLI."""
+    search_path = os.environ.get("PATH") if path is None else path
+    if shutil.which("cargo", path=search_path) is None:
+        found = _find_cargo_dir(home=home, system_dirs=system_dirs)
+        if found is not None:
+            raise InstallError(
+                f"PATH 中未找到 cargo（本机已发现 {found}）。"
+                f'请先执行 export PATH={shlex.quote(str(found))}:"$PATH" 后重试'
+            )
+        raise InstallError(
+            "PATH 中未找到 cargo，请先安装 Rust 工具链（如 rustup）或将 cargo 所在目录加入 PATH 后重试"
+        )
+    if shutil.which("npx", path=search_path) is None:
+        raise InstallError("PATH 中未找到 npx，请先安装 Node.js 或将 npx 所在目录加入 PATH 后重试")
+
+
 def build_app(layout: Layout, commit: str, dogfood: str | None, workspace: Path) -> Path:
     archive = workspace / "source.tar"
     run("git", "-C", layout.repo, "archive", "-o", archive, commit)
@@ -621,6 +668,7 @@ def install(layout: Layout, ref: str, dogfood: bool, dry_run: bool) -> None:
     if dry_run:
         commit, schema = plan(layout, ref, dogfood)
         point = reusable_point(layout)
+        require_build_tools()
         print(
             json.dumps(
                 {
@@ -638,6 +686,7 @@ def install(layout: Layout, ref: str, dogfood: bool, dry_run: bool) -> None:
     with transaction_lock(layout), tempfile.TemporaryDirectory() as workspace:
         commit, _ = plan(layout, ref, dogfood)
         reusable_point(layout)  # Fail before the build; checked again after the App stops.
+        require_build_tools()
         label = f"{ref}@{commit[:7]}" if dogfood else None
         app = build_app(layout, commit, label, Path(workspace))
         build = build_info(app, commit, label)
