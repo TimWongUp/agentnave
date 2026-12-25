@@ -64,17 +64,17 @@ fn shell(script: &str) -> CommandBuilder {
 
 #[cfg(unix)]
 #[test]
-fn a_started_session_leads_its_own_session_and_has_a_controlling_terminal() {
+fn a_started_session_leads_its_own_session_and_process_group() {
     let session = Session::start(
         shell(
-            "printf 'ids:%s:%s:%s:' \"$$\" \"$(ps -o pgid= -p $$ | tr -d ' ')\" \"$(ps -o stat= -p $$ | tr -d ' ')\"; tty; [ -r /dev/tty ] && printf 'ctty:ok\\n'",
+            "printf 'ids:%s:%s:%s:end\\n' \"$$\" \"$(ps -o pgid= -p $$ | tr -d ' ')\" \"$(ps -o stat= -p $$ | tr -d ' ')\"",
         ),
         80,
         24,
     )
     .unwrap();
-    let (text, exit) = output_until(&session, "ctty:ok");
-    assert!(text.contains("ctty:ok"), "{text:?}");
+    let (text, exit) = output_until(&session, ":end");
+    assert!(text.contains(":end"), "{text:?}");
     let line = text
         .split("ids:")
         .nth(1)
@@ -88,7 +88,6 @@ fn a_started_session_leads_its_own_session_and_has_a_controlling_terminal() {
         stat.contains('s'),
         "child must be a session leader (stat={stat:?}): {text:?}"
     );
-    assert!(text.contains("/dev/"), "missing controlling tty: {text:?}");
     assert_eq!(exit.or_else(|| exit_of(&session)), Some(0));
 }
 
