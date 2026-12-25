@@ -121,7 +121,7 @@ impl Output {
 
 pub(crate) struct Session {
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    writer: Mutex<Option<Box<dyn Write + Send>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     #[cfg(any(unix, windows))]
     pid: Option<u32>,
@@ -162,7 +162,7 @@ impl Session {
             #[cfg(any(unix, windows))]
             pid: child.process_id(),
             master: Mutex::new(Some(pair.master)),
-            writer: Mutex::new(writer),
+            writer: Mutex::new(Some(writer)),
             output: Mutex::default(),
             changed: Condvar::new(),
         });
@@ -221,6 +221,9 @@ impl Session {
 
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), String> {
         let mut writer = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(writer) = writer.as_mut() else {
+            return Err("终端已关闭".into());
+        };
         writer
             .write_all(bytes)
             .and_then(|()| writer.flush())
@@ -243,10 +246,12 @@ impl Session {
     ///   ignore SIGHUP (such as `agy`) still exit.
     /// - Windows: terminate the process tree with `process::kill_tree` before falling back to
     ///   `ChildKiller::kill()` (which only kills the direct child `cmd.exe` and leaves descendants
-    ///   such as `claude.exe` alive), then drop `master` to invoke `ClosePseudoConsole` while
-    ///   `pump` is still draining `reader` so `OpenConsole.exe` exits and `pump` can finish and
-    ///   record `exit`. Avoid a `KILL_ON_JOB_CLOSE` Job Object here: OAuth login CLIs may launch
-    ///   the user's browser, which would inherit the Job and be killed when the login session ends.
+    ///   such as `claude.exe` alive), then unblock any pending ConPTY cursor-position query
+    ///   (`\x1b[6n` from `PSEUDOCONSOLE_INHERIT_CURSOR`) by writing `\x1b[1;1R` and closing the
+    ///   input pipe before dropping `master` (`ClosePseudoConsole`) on a helper thread so `stop()`
+    ///   never stalls UI close or tray `shutdown()`. Avoid a `KILL_ON_JOB_CLOSE` Job Object here:
+    ///   OAuth login CLIs may launch the user's browser, which would inherit the Job and be killed
+    ///   when the login session ends.
     pub(crate) fn stop(&self) {
         if self.exit().is_some() {
             return;
@@ -272,8 +277,23 @@ impl Session {
                 crate::process::kill_tree(pid);
             }
             let _ = self.killer.lock().unwrap_or_else(|p| p.into_inner()).kill();
-            let master = self.master.lock().unwrap_or_else(|p| p.into_inner()).take();
-            drop(master);
+            // Answer any pending `\x1b[6n` and close the input pipe without blocking on a stalled
+            // writer thread.
+            let writer = match self.writer.try_lock() {
+                Ok(mut guard) => guard.take(),
+                Err(std::sync::TryLockError::Poisoned(poison)) => poison.into_inner().take(),
+                Err(std::sync::TryLockError::WouldBlock) => None,
+            };
+            if let Some(mut writer) = writer {
+                let _ = writer.write_all(b"\x1b[1;1R");
+                let _ = writer.flush();
+                drop(writer);
+            }
+            if let Some(master) = self.master.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                let _ = thread::Builder::new()
+                    .name("pty-close".into())
+                    .spawn(move || drop(master));
+            }
         }
         #[cfg(not(windows))]
         let _ = self.killer.lock().unwrap_or_else(|p| p.into_inner()).kill();

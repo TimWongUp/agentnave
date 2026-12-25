@@ -248,6 +248,41 @@ fn stop_terminates_a_cmd_shell_and_its_child_process() {
     assert!(!alive, "child process {child_pid} must not survive stop()");
 }
 
+#[cfg(windows)]
+#[test]
+fn stop_returns_promptly_without_cursor_reply() {
+    use std::sync::mpsc;
+
+    let mut command = CommandBuilder::new("cmd.exe");
+    command.args([
+        "/c",
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Start-Sleep -Seconds 30",
+    ]);
+    command.cwd(std::env::temp_dir());
+
+    let session = Session::start(command, 80, 24).unwrap();
+    // Do NOT answer ConPTY's initial `\x1b[6n` cursor-position query before stopping.
+    let (done_tx, done_rx) = mpsc::channel();
+    let stopper = session.clone();
+    std::thread::spawn(move || {
+        stopper.stop();
+        let _ = done_tx.send(());
+    });
+    assert!(
+        done_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "stop() must return promptly even when \\x1b[6n was never answered"
+    );
+    let exit = wait_exit(&session, Duration::from_secs(5));
+    assert!(
+        exit.is_some(),
+        "session must record exit even when stop() runs before \\x1b[6n is answered"
+    );
+}
+
 #[test]
 fn old_output_is_dropped_past_the_limit() {
     let mut output = Output::default();
