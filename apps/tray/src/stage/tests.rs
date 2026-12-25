@@ -772,6 +772,50 @@ fn a_specialist_desk_names_the_specialist_and_an_interrupted_call_reads_as_unkno
 }
 
 #[test]
+fn a_desk_without_a_role_goes_by_the_title_its_boss_wrote() {
+    use serde_json::{Value, json};
+
+    let opening = "工作目录：/private/tmp/some/long/path/that/never/ends/here，先读代码再动手";
+    let snapshot = |id: &str, title: &str, extra: Value| {
+        let mut task = json!({"id": "t1", "provider": "antigravity", "model": "gemini",
+            "thread": id, "status": "succeeded", "time": "2026-12-07T01:00:00Z",
+            "invocation_id": format!("i-{id}"), "parent_invocation_id": "i-lead",
+            "prompt": opening});
+        task.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut snapshot = origin_snapshot(id, "task", json!({"mode": "task", "tasks": [task]}));
+        snapshot.item.title = title.to_owned();
+        snapshot
+    };
+    let snapshots = vec![
+        snapshot("titled", "宣传片场景插画", json!({})),
+        snapshot("both", "宣传片场景插画", json!({"role": "画场景"})),
+        snapshot("default", "antigravity 任务", json!({})),
+        snapshot("cut", &opening[..opening.find("/ends").unwrap()], json!({})),
+    ];
+    let mut group = super::Group::new("g".into());
+    for (index, snapshot) in snapshots.iter().enumerate() {
+        group.add(snapshot, index);
+    }
+    group.project(&snapshots, true);
+    let role = |id: &str| group.desks[&format!("thread:{id}")].value()["role"].clone();
+    assert_eq!(role("titled"), "宣传片场景插画");
+    assert_eq!(role("both"), "画场景");
+    // Neither the service's default nor the opening of a prompt says what the desk is for.
+    assert_eq!(role("default"), Value::Null);
+    assert_eq!(role("cut"), Value::Null);
+    let label = |id: &str| {
+        let invocation = format!("i-{id}");
+        let nodes = group.delegations();
+        let node = nodes.iter().find(|n| n["invocation_id"] == invocation);
+        node.unwrap()["label"].clone()
+    };
+    assert_eq!(label("titled"), "宣传片场景插画");
+    assert_eq!(label("default"), "gemini");
+}
+
+#[test]
 fn retired_bot_room_has_no_user_facing_label() {
     assert_ne!(super::label(Some("bot-room")), "Bot 房间");
 }

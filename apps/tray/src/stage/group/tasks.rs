@@ -10,11 +10,14 @@ struct TaskMessage<'a> {
     status: &'a str,
     message_id: Option<&'a str>,
     delegation: Option<&'a Value>,
+    // What the dispatch is for: its role, else the title its boss wrote.
+    name: Option<String>,
 }
 
 impl Group {
     pub(in crate::stage) fn tasks(&mut self, snapshot: &Snapshot) {
         let item = &snapshot.item;
+        let title = chosen_title(snapshot);
         for (index, task) in array(&snapshot.view["director"], "tasks").enumerate() {
             let task_id = task["id"]
                 .as_str()
@@ -46,6 +49,7 @@ impl Group {
                 status,
                 message_id: message_id.as_deref(),
                 delegation: delegation.as_ref(),
+                name: desk_role(task).or_else(|| title.map(str::to_owned)),
             };
             self.observe_task_desk(item, task, &task_id, raw_start, &message);
             self.record_delegation(
@@ -54,6 +58,7 @@ impl Group {
                 (&format!("{id}:prompt"), turn_order(task, index)),
                 raw_start,
                 (&desk, &time, status),
+                message.name.as_deref(),
             );
             self.task_approvals(item, task, &id, &desk, &time);
             // A run's closing record (it ended while waiting on its children) has no prompt.
@@ -168,7 +173,7 @@ impl Group {
                 started_at,
                 text(task, "model"),
                 opt_text(task, "effort"),
-                desk_role(task),
+                message.name.clone(),
             );
             if entry.labelled == Some(started_at) {
                 entry.bot = opt_text(task, "bot");
@@ -206,6 +211,7 @@ impl Group {
             status,
             message_id,
             delegation,
+            ..
         } = *message;
         let desk_ref = (!text(task, "provider").is_empty()).then_some(desk);
         if self.include_messages && status != "running" && status != "pending" {

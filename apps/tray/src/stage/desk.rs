@@ -14,6 +14,7 @@ pub(super) struct Desk {
     pub(super) provider: String,
     pub(super) model: String,
     pub(super) effort: Option<String>,
+    // What the latest call is for; a private call without a role goes by its dispatch's title.
     pub(super) role: Option<String>,
     // The specialist's stable id when the latest call was a specialist's; its name is `role`.
     pub(super) bot: Option<String>,

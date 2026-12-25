@@ -435,8 +435,7 @@ impl Group {
         if self.first_id.as_ref().is_none_or(|(c, _)| created < *c) {
             self.first_id = Some((created, item.id.clone()));
         }
-        if meaningful_title(&item.title)
-            && !cut_from_prompt(snapshot)
+        if chosen_title(snapshot).is_some()
             && self
                 .first_title
                 .as_ref()
@@ -810,6 +809,12 @@ fn handoff_card(id: String, time: &str, text: &str, detail: Value, status: Optio
         message["status"] = json!(status);
     }
     message
+}
+
+/// The title a boss wrote for a conversation, not one the service made up for it.
+fn chosen_title(snapshot: &Snapshot) -> Option<&str> {
+    let title = snapshot.item.title.trim();
+    (meaningful_title(title) && !cut_from_prompt(snapshot)).then_some(title)
 }
 
 /// Whether a task's title is only the opening of its prompt: the service names an untitled dispatch
