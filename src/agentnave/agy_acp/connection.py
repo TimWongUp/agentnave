@@ -136,10 +136,9 @@ class Connection:
             raise RuntimeError("Antigravity ACP closed before replying")
         return source, frame
 
-    def drain_agy(self, incoming: Callable[[Message], None]) -> list[Message | None]:
+    def drain_agy(self, incoming: Callable[[Message], None]) -> None:
         """Drain queued agy frames without losing any buffered stdin turns/answers."""
         deferred: list[Frame] = []
-        stdin_frames: list[Message | None] = []
         while True:
             try:
                 source, frame = self.inbox.get_nowait()
@@ -153,10 +152,8 @@ class Connection:
                 incoming(frame)
             else:
                 deferred.append((source, frame))
-                stdin_frames.append(frame)
         for item in deferred:
             self.inbox.put(item)
-        return stdin_frames
 
     def send(self, **message: Any) -> None:
         if self._closing.is_set():

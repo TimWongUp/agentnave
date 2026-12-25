@@ -14,11 +14,10 @@ from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from agentnave.adapters import get_adapter
-from agentnave.core import InvocationManager, TurnCompleteCallback, WorkerAskNotice
+from agentnave.core import InvocationManager, WorkerAskNotice
 from agentnave.isolated.manager import ClaimedIsolation, IsolatedDirs
 from agentnave.isolated.repo import WORKTREES_DIR_NAME
 from agentnave.models import (
-    BotMcpBridgeSpec,
     InvocationError,
     InvocationRequest,
     InvocationResult,
@@ -201,11 +200,6 @@ class Round:
     allow_pass: bool = False
     is_winding_down: bool = False
     speaker_label: str | None = None
-    seat_channels: dict[str, tuple[str, dict[str, str]]] = field(default_factory=lambda: {})
-    # Seat id -> (on_turn_complete, on_cancel) for bot seats that may dispatch (ADR-0144 §8).
-    seat_hooks: dict[str, tuple[TurnCompleteCallback, Callable[[str], None]]] = field(
-        default_factory=lambda: {}
-    )
     started_at: float = field(default_factory=time.monotonic)
     finished_at: float | None = None
     cancelling: bool = False
@@ -279,9 +273,6 @@ class Groups:
         self._groups: dict[str, Group] = {}
         self._rounds: dict[str, Round] = {}
         self.on_inbox_change: Callable[[], None] | None = None
-
-    def _seat_mcp_bridge(self, seat: GroupSeat) -> BotMcpBridgeSpec | None:
-        return None
 
     def open(self, cwd: Path, seats: list[GroupSeat], group_id: str | None = None) -> Group:
         if not cwd.is_absolute() or not cwd.is_dir():
@@ -401,8 +392,6 @@ class Groups:
         allow_pass: bool = False,
         is_winding_down: bool = False,
         speaker_label: str | None = None,
-        seat_channels: dict[str, tuple[str, dict[str, str]]] | None = None,
-        seat_hooks: dict[str, tuple[TurnCompleteCallback, Callable[[str], None]]] | None = None,
     ) -> Round:
         group = self._group(group_id)
         if group.active is not None:
@@ -430,8 +419,6 @@ class Groups:
             allow_pass=allow_pass,
             is_winding_down=is_winding_down,
             speaker_label=speaker_label,
-            seat_channels=dict(seat_channels) if seat_channels else {},
-            seat_hooks=dict(seat_hooks) if seat_hooks else {},
         )
         group.entries.append(
             Entry(
@@ -670,9 +657,6 @@ class Groups:
             if isinstance(exc, asyncio.CancelledError):
                 raise
         finally:
-            for reserved_id, _env in round_.seat_channels.values():
-                self._release_seat_channel(reserved_id)
-            round_.seat_channels.clear()
             round_.finished_at = time.monotonic()
             group.active = None
             self._changed(round_)
@@ -705,8 +689,6 @@ class Groups:
             self._discard_claim(prepared)
             if slot is not None:
                 slot.release()
-            if (unused := round_.seat_channels.pop(run.seat_id, None)) is not None:
-                self._release_seat_channel(unused[0])
             run.status = "not_started"
             return False
         seat = round_.group.seats[run.seat_id]
@@ -727,11 +709,8 @@ class Groups:
             self._discard_claim(prepared)
             if slot is not None:
                 slot.release()
-            if (unused := round_.seat_channels.pop(run.seat_id, None)) is not None:
-                self._release_seat_channel(unused[0])
             return False
         claimed = None
-        seat_channel = round_.seat_channels.pop(run.seat_id, None)
         try:
             # A seat whose cwd lies in an isolated directory only holds its lease while it runs;
             # the service adds no isolation instructions for seats. Failing to lease refuses it.
@@ -754,8 +733,6 @@ class Groups:
                     held.lease.release()
 
                 on_settled = release_seat
-            channel_id = seat_channel[0] if seat_channel is not None else None
-            channel_env = seat_channel[1] if seat_channel is not None else None
             seat_prompt = self._prompt(
                 round_.group,
                 run,
@@ -764,7 +741,6 @@ class Groups:
                 allow_pass=round_.allow_pass,
                 is_winding_down=round_.is_winding_down,
                 speaker_label=round_.speaker_label,
-                package_tag=channel_id,
             )
             if round_.board_context:
                 seat_prompt = f"{round_.board_context}\n\n{seat_prompt}"
@@ -780,14 +756,11 @@ class Groups:
                 account=seat.account,
                 bot_context=seat.bot_context,
                 user_direct=seat.room_id is not None,
-                mcp_bridge=self._seat_mcp_bridge(seat),
             )
             if slot is None:
                 slot = self._claim_accounts([seat])[0]
-            hooks = round_.seat_hooks.get(run.seat_id) if channel_id is not None else None
-            on_turn_complete, on_cancel = hooks if hooks is not None else (None, None)
             isolated = run.worktree_attachment is not None or on_settled is not None
-            reserved_id = channel_id or (
+            reserved_id = (
                 run.worktree_attachment.name if run.worktree_attachment is not None else None
             )
             run.invocation_id = self.manager.start(
@@ -795,24 +768,13 @@ class Groups:
                 on_settled=on_settled,
                 isolated=isolated,
                 reserved_id=reserved_id,
-                extra_env=channel_env,
-                on_turn_complete=on_turn_complete,
-                on_cancel=on_cancel,
             )
-            if channel_id is not None:
-
-                def _release_channel(cid: str = channel_id) -> None:
-                    self._release_seat_channel(cid)
-
-                self.manager.on_run_end(run.invocation_id, _release_channel)
             if slot is not None:
                 self.hold_run_slot(run.invocation_id, slot)
                 slot = None
             # Persist invocation_id immediately so running snapshots can root dispatch trees.
             self._changed(round_)
         except BaseException as exc:
-            if seat_channel is not None:
-                self._release_seat_channel(seat_channel[0])
             if (path := run.worktree_attachment) is not None:
                 drop_registered_package(path)
                 run.worktree_attachment = None
@@ -1103,9 +1065,6 @@ class Groups:
 
     def _on_change(self, round_: Round) -> None:
         """Called before a seat launches, after it ends, after each commit and at round end."""
-
-    def _release_seat_channel(self, invocation_id: str) -> None:
-        """Subclasses may revoke per-seat controlled worker channels on run end or cancel."""
 
     def _holds_answers(self, round_: Round) -> bool:
         """Whether successful answers wait for the host's review before they are committed."""

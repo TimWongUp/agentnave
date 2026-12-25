@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, Literal, cast
@@ -25,14 +25,7 @@ from agentnave.collab.dropbox import cleanup_invocation_dropbox
 from agentnave.collab.service import worker_channel_instruction
 from agentnave.collab.sidecar import ENV_PYTHON
 from agentnave.conversations_store import (
-    _CONNECTION_ID,
-    _LIVE_SECONDS,
-    _MANAGER_STARTED_AT,
     _MAX_FORWARD,
-    _RELAY_SESSION,
-    _ROLE_MAX_LENGTH,
-    _STALE_LIVE_SECONDS,
-    _UNRECEIVED_ROUND_SECONDS,
     Access,
     CommittedEntry,
     ConversationStore,
@@ -41,9 +34,6 @@ from agentnave.conversations_store import (
     TaskStart,
     _entry_source,
     _find,
-    _host_label,
-    _json,
-    _project,
     _task_source,
     entry_message_id,
     forwarded_prompt,
@@ -81,7 +71,6 @@ from agentnave.members import (
     validate_provider_options,
 )
 from agentnave.models import (
-    BotMcpBridgeSpec,
     InvocationRequest,
     InvocationResult,
     InvocationStatus,
@@ -143,7 +132,6 @@ class _TaskStartup:
     transport_warnings: tuple[str, ...] = ()
     worker_channel_env: dict[str, str] | None = None
     on_turn_complete: TurnCompleteCallback | None = None
-    on_cancel: Callable[[str], None] | None = None
     keep_warm: bool = True
     # The record was bound under native_lock, ownership checked; start_task reuses the binding.
     bound: bool = False
@@ -179,14 +167,6 @@ class Conversations(ConversationStore):
     Writes take the conversation's OS lock; idle conversations release it once saved.
     Running processes never survive a restart.
     """
-
-    def _seat_mcp_bridge(self, seat: GroupSeat) -> BotMcpBridgeSpec | None:
-        if seat.bot_id is None or seat.bot_id == STEWARD_BOT_ID:
-            return None
-        try:
-            return resolve_bot_mcp_bridge(self.root, seat.bot_id)
-        except LibraryConfigError as exc:
-            raise ValueError(str(exc)) from None
 
     def open_show(
         self,
@@ -313,17 +293,6 @@ class Conversations(ConversationStore):
             self.adopt(group)
         return super()._group(group_id)
 
-    def check_group_owner(self, group_id: str, manager_session_id: str | None) -> None:
-        """Reject a foreign workspace before acquiring any write lock or persisting crash recovery."""
-        existing = self.record(group_id)
-        session = self._manager_session(manager_session_id)
-        if session is not None and session != existing.state.manager_session:
-            raise ValueError(self._not_yours("Group", existing.state.manager_session))
-
-    def has_running_round(self, group_id: str) -> bool:
-        group = self._groups.get(group_id)
-        return group is not None and group.active is not None
-
     def run(
         self,
         group_id: str,
@@ -342,10 +311,6 @@ class Conversations(ConversationStore):
         allow_pass: bool = False,
         is_winding_down: bool = False,
         speaker_label: str | None = None,
-        bot_contexts: Mapping[str, str] | None = None,
-        bot_dirs: Mapping[str, str] | None = None,
-        seat_channels: dict[str, tuple[str, dict[str, str]]] | None = None,
-        seat_hooks: dict[str, tuple[TurnCompleteCallback, Callable[[str], None]]] | None = None,
     ) -> Round:
         with self._writing(group_id):
             group = self._group(group_id)
@@ -389,23 +354,6 @@ class Conversations(ConversationStore):
                 )
                 for item in self._resolve_forwards(forward, session)
             ]
-            previous_seats = dict(group.seats) if (bot_contexts or bot_dirs) else None
-            if bot_contexts or bot_dirs:
-                for sid in set(bot_contexts or ()) | set(bot_dirs or ()):
-                    if sid in group.seats:
-                        group.seats[sid] = replace(
-                            group.seats[sid],
-                            bot_context=(
-                                bot_contexts[sid]
-                                if bot_contexts and sid in bot_contexts
-                                else group.seats[sid].bot_context
-                            ),
-                            bot_dir=(
-                                bot_dirs[sid]
-                                if bot_dirs and sid in bot_dirs
-                                else group.seats[sid].bot_dir
-                            ),
-                        )
             group.entries.extend(added)
             try:
                 return super().run(
@@ -421,15 +369,10 @@ class Conversations(ConversationStore):
                     allow_pass=allow_pass,
                     is_winding_down=is_winding_down,
                     speaker_label=speaker_label,
-                    seat_channels=seat_channels,
-                    seat_hooks=seat_hooks,
                 )
             except BaseException:
                 # An input rejection happens before the task entry is appended; keep the rollback
                 # conservative so a later failure could never drop committed entries.
-                if previous_seats is not None:
-                    group.seats.clear()
-                    group.seats.update(previous_seats)
                 if added and group.entries[-len(added) :] == added:
                     del group.entries[-len(added) :]
                 raise
@@ -461,9 +404,6 @@ class Conversations(ConversationStore):
 
     def _claim_accounts(self, seats: list[GroupSeat]) -> list[AccountSlotClaim | None]:
         return claim_known_slots([(seat.provider, seat.account) for seat in seats])
-
-    def _release_seat_channel(self, invocation_id: str) -> None:
-        self.collab.revoke_worker_channel(invocation_id)
 
     def post(
         self,
@@ -919,7 +859,6 @@ class Conversations(ConversationStore):
         bot_project: BotProjectRecord | None = None,
         lineage: TaskLineage | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
-        on_cancel: Callable[[str], None] | None = None,
         keep_warm: bool = True,
         explicit_model: bool = False,
     ) -> TaskStart:
@@ -957,7 +896,6 @@ class Conversations(ConversationStore):
             reserved_id=reserved_id,
             worker_channel_env=worker_channel_env,
             on_turn_complete=on_turn_complete,
-            on_cancel=on_cancel,
             keep_warm=keep_warm,
         )
         try:
@@ -1268,7 +1206,6 @@ class Conversations(ConversationStore):
                 reserved_id=startup.reserved_id,
                 extra_env=startup.worker_channel_env,
                 on_turn_complete=startup.on_turn_complete,
-                on_cancel=startup.on_cancel,
                 keep_warm=startup.keep_warm,
             )
         except Exception:
@@ -1513,12 +1450,6 @@ class Conversations(ConversationStore):
         manager_session: str | None,
         title: str | None,
     ) -> Record:
-        if startup.record is None and conversation_id:
-            startup.record = self.writable(conversation_id)
-        if startup.record is not None and startup.record.state.manager_session != manager_session:
-            raise ValueError(
-                self._not_yours("Task conversation", startup.record.state.manager_session)
-            )
         if request.session_id:
             # Under the native-session lock, include other chats' active bindings.
             bound = self.session_records(request.session_id)
@@ -1563,8 +1494,6 @@ class Conversations(ConversationStore):
                 ),
                 manager_session,
             )
-        if startup.record.state.kind != "task":
-            raise ValueError("Tasks need a task conversation")
         return startup.record
 
     def set_swarm_phase(
@@ -1782,29 +1711,10 @@ def _memory_author(task: TaskRecord, invocation_id: str) -> str:
 
 __all__ = [
     "Conversations",
-    "normalize_role",
-    "normalize_access",
-    "TaskStart",
-    "ForwardError",
     "CommittedEntry",
-    "task_message_id",
-    "entry_message_id",
-    "forwarded_prompt",
-    "_host_label",
-    "_task_source",
-    "_entry_source",
-    "_project",
-    "_json",
-    "ConversationStore",
-    "_find",
     "Decision",
-    "Access",
-    "_ROLE_MAX_LENGTH",
-    "_MAX_FORWARD",
-    "_UNRECEIVED_ROUND_SECONDS",
-    "_LIVE_SECONDS",
-    "_STALE_LIVE_SECONDS",
-    "_RELAY_SESSION",
-    "_CONNECTION_ID",
-    "_MANAGER_STARTED_AT",
+    "ForwardError",
+    "TaskStart",
+    "entry_message_id",
+    "task_message_id",
 ]

@@ -314,7 +314,6 @@ class _InvocationRecord:
     private_secrets: tuple[str, ...] = ()
     timeline_sink: Callable[[Update, tuple[str, ...]], None] | None = None
     awaiting_delegates: bool = False
-    on_cancel: Callable[[str], None] | None = None
     # A later turn under the same invocation id: when it started and, once ended, its length.
     turn_started_at: float | None = None
     turn_ms: int | None = None
@@ -1211,7 +1210,6 @@ class InvocationManager:
         reserved_id: str | None = None,
         extra_env: dict[str, str] | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
-        on_cancel: Callable[[str], None] | None = None,
         keep_warm: bool = True,
     ) -> str:
         """Start one run; it owns claim (a reserve() result, taken here when omitted) from this
@@ -1239,7 +1237,6 @@ class InvocationManager:
                 keep_warm=keep_warm,
                 supports_steer=supports_steer,
                 private_secrets=private_secrets,
-                on_cancel=on_cancel,
             )
             if prepared.keep_stdin_open:
                 record.prompts.encode = adapter.encode_prompt_answer
@@ -1341,13 +1338,6 @@ class InvocationManager:
         if not session_id:
             return None
         return self._pool.peek_env(provider, session_id, ENV_AUTH)
-
-    async def evict_warm_session(self, invocation_id: str) -> None:
-        """End the process kept for this run's native session: its next turn launches
-        differently, so it could never be reused (ADR-0120)."""
-        record = self._records.get(invocation_id)
-        if record is not None and record.session_id:
-            await self._pool.release(record.request.provider, record.session_id)
 
     def cancel_event_of(self, invocation_id: str) -> asyncio.Event | None:
         record = self._records.get(invocation_id)
@@ -1819,9 +1809,6 @@ class InvocationManager:
                     "Could not deliver native prompt cancellation"
                 )
         record.cancel_event.set()
-        if record.on_cancel is not None:
-            with suppress(Exception):
-                record.on_cancel(invocation_id)
         result = await self.wait(invocation_id)
         if result is None:
             raise RuntimeError("cancelled invocation did not terminate")

@@ -469,7 +469,6 @@ class Turn:
         delivery_id: str | None = None,
         *,
         from_remove: bool = False,
-        from_attachment: bool = False,
         now: float | None = None,
     ) -> bool:
         if not fingerprint:
@@ -477,13 +476,6 @@ class Turn:
         if delivery_id and delivery_id in self._seen_steer_delivery_ids:
             return False
         current = time.monotonic() if now is None else now
-        if from_attachment and self._last_removed_steer is not None:
-            prev_fp, prev_at = self._last_removed_steer
-            if prev_fp == fingerprint and current - prev_at <= 1.0:
-                self._last_removed_steer = None
-                if delivery_id:
-                    self._seen_steer_delivery_ids.add(delivery_id)
-                return False
         try:
             self._queued_steers.remove(fingerprint)
         except ValueError:
@@ -714,7 +706,6 @@ class Turn:
                     self._consume_queued_steer(
                         matched_fp,
                         delivery_id,
-                        from_attachment=True,
                         now=current,
                     )
                 elif (

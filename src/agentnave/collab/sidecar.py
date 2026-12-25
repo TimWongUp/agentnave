@@ -352,9 +352,6 @@ class WorkerSidecar:
     def endpoint(self) -> str | None:
         return self._endpoint
 
-    def has_binding(self, invocation_id: str) -> bool:
-        return invocation_id in self._bindings or invocation_id in self._latest_milestones
-
     def restart_safe(self) -> bool:
         # Retained specs after revoke matter only to queued turns, which already block restart.
         return (

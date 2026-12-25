@@ -29,7 +29,6 @@ from agentnave.agy_acp import _check_turn  # pyright: ignore[reportPrivateUsage]
 from agentnave.agy_acp.protocol import open_session
 from agentnave.conversations import Conversations
 from agentnave.core import InvocationManager
-from agentnave.group import GroupSeat
 from agentnave.library import (
     LibraryConfigError,
     bridge_command,
@@ -991,19 +990,7 @@ def test_conversations_attaches_mcp_bridge_and_respects_boundaries(tmp_path: Pat
             )
         assert seen_requests[-1].mcp_bridge is None
 
-    # 4. GroupSeat hook attaches bridge for specialist seats only.
-    seat_spec = conversations._seat_mcp_bridge(  # pyright: ignore[reportPrivateUsage]
-        GroupSeat("s1", "claude", {}, work_dir, bot_id="editor")
-    )
-    assert seat_spec is not None and seat_spec.bot_id == "editor"
-    assert (
-        conversations._seat_mcp_bridge(  # pyright: ignore[reportPrivateUsage]
-            GroupSeat("s2", "claude", {}, work_dir, bot_id="steward")
-        )
-        is None
-    )
-
-    # 5. Corrupted library.json fails closed for specialists.
+    # 4. Corrupted library.json fails closed for specialists.
     (data_dir / "library.json").write_text("{corrupt", encoding="utf-8")
     with pytest.raises(ValueError, match="library.json"):
         conversations.start_task(

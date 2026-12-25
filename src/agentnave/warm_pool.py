@@ -260,26 +260,15 @@ class _Entry:
     timer: asyncio.TimerHandle
     on_exit: Callable[[asyncio.Task[ProviderCompletion]], None]
     keep_until: float
-    keep_until_wall: float | None = None
+    keep_until_wall: float
 
     def release(self) -> None:
         self.timer.cancel()
         self.kept.supervised.completion.remove_done_callback(self.on_exit)
 
 
-def _wall_now() -> float | None:
-    wall = getattr(time, "time", None)
-    if callable(wall):
-        value = wall()
-        if isinstance(value, (int, float)):
-            return float(value)
-    return None
-
-
-def _is_expired(entry: _Entry, now: float, wall: float | None) -> bool:
-    return now >= entry.keep_until or (
-        wall is not None and entry.keep_until_wall is not None and wall >= entry.keep_until_wall
-    )
+def _is_expired(entry: _Entry, now: float, wall: float) -> bool:
+    return now >= entry.keep_until or wall >= entry.keep_until_wall
 
 
 class WarmPool:
@@ -315,7 +304,7 @@ class WarmPool:
         if entry is None:
             return None
         entry.release()
-        if _is_expired(entry, time.monotonic(), _wall_now()) or not entry.kept.alive():
+        if _is_expired(entry, time.monotonic(), time.time()) or not entry.kept.alive():
             self._end(key, entry.kept)
             return None
         return entry.kept
@@ -328,7 +317,7 @@ class WarmPool:
         return (
             entry is not None
             and entry.kept.signature == signature
-            and not _is_expired(entry, time.monotonic(), _wall_now())
+            and not _is_expired(entry, time.monotonic(), time.time())
             and entry.kept.alive()
         )
 
@@ -338,7 +327,7 @@ class WarmPool:
         entry = self._entries.get((provider, session_id))
         if (
             entry is None
-            or _is_expired(entry, time.monotonic(), _wall_now())
+            or _is_expired(entry, time.monotonic(), time.time())
             or not entry.kept.alive()
         ):
             return None
@@ -429,7 +418,7 @@ class WarmPool:
             )
         return snapshot
 
-    def _prune_stale(self, now: float, wall: float | None) -> None:
+    def _prune_stale(self, now: float, wall: float) -> None:
         stale = [
             key
             for key, entry in self._entries.items()
@@ -494,7 +483,7 @@ class WarmPool:
             return False
 
         now = time.monotonic()
-        wall = _wall_now()
+        wall = time.time()
         previous = self._entries.pop(key, None)
         if previous is not None:
             previous.release()
@@ -526,7 +515,7 @@ class WarmPool:
             self._expire(key, kept)
 
         keep_until = now + self.keep_seconds
-        keep_until_wall = (wall + self.keep_seconds) if wall is not None else None
+        keep_until_wall = wall + self.keep_seconds
         timer = asyncio.get_running_loop().call_later(self.keep_seconds, self._expire, key, kept)
         kept.supervised.completion.add_done_callback(on_exit)
         self._entries[key] = _Entry(kept, timer, on_exit, keep_until, keep_until_wall)

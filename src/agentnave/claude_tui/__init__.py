@@ -214,7 +214,7 @@ class Startup:
         """True once ready, False when blocked, None to keep waiting."""
         now = time.monotonic()
         previous, self.previous = self.previous, screen
-        if self.terminal.screen.incomplete() or _has_pending_outgoing(self.terminal):
+        if self.terminal.screen.incomplete() or self.terminal.has_pending_outgoing():
             self.revision = None  # Start a fresh ready interval on the next complete frame.
             self.stable_since = now
             return None
@@ -335,39 +335,6 @@ def await_ready(
     return False
 
 
-def _poll_screen(terminal: Terminal) -> str:
-    if hasattr(terminal, "flush_outgoing"):
-        return terminal.poll(write=False)
-    return terminal.poll()
-
-
-def _flush_screen(terminal: Terminal) -> None:
-    if hasattr(terminal, "flush_outgoing"):
-        terminal.flush_outgoing()
-
-
-def _has_pending_outgoing(terminal: Terminal) -> bool:
-    if hasattr(terminal, "has_pending_outgoing"):
-        return terminal.has_pending_outgoing()
-    return bool(terminal.outgoing)
-
-
-def _cancel_pending_enter(terminal: Terminal) -> None:
-    if hasattr(terminal, "cancel_pending_enter"):
-        terminal.cancel_pending_enter()
-    elif bytes(terminal.outgoing) == b"\r":
-        terminal.outgoing.clear()
-
-
-def _cancel_unsent_paste(terminal: Terminal, expected: bytes) -> bool:
-    if hasattr(terminal, "cancel_unsent_paste"):
-        return terminal.cancel_unsent_paste(expected)
-    if expected and bytes(terminal.outgoing) == expected:
-        terminal.outgoing.clear()
-        return True
-    return False
-
-
 @dataclass(slots=True)
 class _SteerSender:
     """Delivers boss-authorized mid-turn steers via PTY paste without touching open dialogs."""
@@ -386,7 +353,6 @@ class _SteerSender:
     submitted_at: float | None = None
     last_submit_at: float | None = None
     retry_count: int = 0
-    retried: bool = False
     aborted_submit: bool = False
 
     def _reset(self) -> None:
@@ -404,7 +370,6 @@ class _SteerSender:
         self.submitted_at = None
         self.last_submit_at = None
         self.retry_count = 0
-        self.retried = False
         self.aborted_submit = False
 
     def _paste_in_input(self, screen: str) -> tuple[bool, bool]:
@@ -430,7 +395,7 @@ class _SteerSender:
         """
         if self.steer_id is None:
             return
-        if self.pasted_at is None and _cancel_unsent_paste(terminal, self.paste_frame):
+        if self.pasted_at is None and terminal.cancel_unsent_paste(self.paste_frame):
             turn.cancel_unsent_steer(self.steer_id)
             emit_steer_ack(
                 self.steer_id,
@@ -439,8 +404,8 @@ class _SteerSender:
             )
             self._reset()
             return
-        _cancel_pending_enter(terminal)
-        if self.pasted_at is None and _has_pending_outgoing(terminal):
+        terminal.cancel_pending_enter()
+        if self.pasted_at is None and terminal.has_pending_outgoing():
             # A multi-chunk paste was partially written: wait for the closing bracketed-paste
             # trailer to finish draining after the dialog closes, without sending blind Enter.
             self.aborted_submit = True
@@ -460,13 +425,13 @@ class _SteerSender:
         view = terminal.screen.text() if screen is None else screen
         if self.steer_id is not None:
             if self.aborted_submit:
-                if not _has_pending_outgoing(terminal):
+                if not terminal.has_pending_outgoing():
                     self._reset()
                 return
             if turn.is_steer_confirmed(self.steer_id):
                 self._reset()
             else:
-                if not _has_pending_outgoing(terminal) and self.pasted_at is None:
+                if not terminal.has_pending_outgoing() and self.pasted_at is None:
                     self.pasted_at = now
                 if self.submitted_at is None and self.pasted_at is not None:
                     size_delay = self.payload_len / (64 * 1024)
@@ -484,7 +449,7 @@ class _SteerSender:
                         terminal.outgoing.extend(b"\r")
                         self.submitted_at = now
                         self.last_submit_at = now
-                elif self.submitted_at is not None and not _has_pending_outgoing(terminal):
+                elif self.submitted_at is not None and not terminal.has_pending_outgoing():
                     last = self.submitted_at if self.last_submit_at is None else self.last_submit_at
                     present, _ = self._paste_in_input(view)
                     if present:
@@ -500,11 +465,10 @@ class _SteerSender:
                     ):
                         terminal.outgoing.extend(b"\r")
                         self.retry_count += 1
-                        self.retried = True
                         self.last_submit_at = now
                     elif now - self.submitted_at >= 3.5:
                         self._reset()
-        if self.steer_id is None and answers.steers and not _has_pending_outgoing(terminal):
+        if self.steer_id is None and answers.steers and not terminal.has_pending_outgoing():
             if turn.has_ending_hold():
                 answers.reject_all("Current turn is ending")
                 return
@@ -529,14 +493,6 @@ class _SteerSender:
             self.before_paste = input_text(view)
             self.before_history = input_history(view)
             self.allow_embedded_rules = RULE.search(cleaned) is not None
-            self.pasted_at = None
-            self.echoed_at = None
-            self.saw_echo = False
-            self.submitted_at = None
-            self.last_submit_at = None
-            self.retry_count = 0
-            self.retried = False
-            self.aborted_submit = False
 
 
 @dataclass(slots=True)
@@ -617,7 +573,7 @@ def await_turn(
     steer_sender = _SteerSender()
     last_bg: dict[str, object] | None = None
     while True:
-        screen = _poll_screen(terminal)
+        screen = terminal.poll(write=False)
         now = time.monotonic()
         read_hooks(directory, turn, now)
         answers.poll(directory, turn)
@@ -663,7 +619,7 @@ def await_turn(
             continue
         dialog_since = None
         if not terminal.screen.incomplete():
-            _flush_screen(terminal)
+            terminal.flush_outgoing()
         if not turn.user_seen:
             answers.reject_all("Initial prompt has not been confirmed in the transcript yet")
             if not delivery.step(terminal, turn, screen, now):
@@ -671,7 +627,7 @@ def await_turn(
         else:
             steer_sender.step(terminal, turn, answers, now, screen)
         if not terminal.screen.incomplete():
-            _flush_screen(terminal)
+            terminal.flush_outgoing()
 
 
 def run_attempt(
