@@ -151,11 +151,11 @@ $dt = ($t1 - $t0).TotalSeconds
 
 - **性质**：模拟（合成假配置，不依赖用户真实配置）
 - **平台**：macOS ARM64、Python 3.14
-- **受测版本**：基线 `origin/main`（`2dadd72c`）对比分支 `perf/slim-seat-catalog`
+- **受测版本**：基线 `origin/main`（`2dadd72c`）对比 PR `#791`（`perf/slim-seat-catalog`）
 - **测法与估法**：使用同一份接近真实规模的合成假配置（17 个岗位：通用探索 3 档、通用执行 3 档、3 个自定义专项各 3 档、1 个单档自定义专项、1 个生图岗位；3 个评审槽位；3 个会议席位各带备选；3 个 CLI 与 1 位专业员工），统计经 `without_empty_fields` + `compact_json` 序列化后的实际工具返回字符数；token 数为**经验估算**（ASCII 字符按 `4 字符/token`、非 ASCII 字符按 `1.5 字符/token` 折算后四舍五入）。
 
 | 工具返回 | 改前 `2dadd72c`（字符 / 估算 token） | 改后（字符 / 估算 token） | 变化 | 局限 |
 | --- | --- | --- | --- | --- |
 | T3 `recommend_seat()` 完整岗位列表 | 7,722 / ~2,038 | 1,302 / ~373 | -83.1% 字符 / -81.7% token | 全部候选可用；存在整档不可用或未配置槽位时会附原因与恢复时间 |
-| T3 `recommend_seat(tasks)`（3 项同附言写任务，每项 3 候选） | 2,798 / ~796 | 2,441 / ~652 | -12.8% 字符 / -18.1% token | 混合不同附言任务时每项保留各自 `brief_suffix`，收益主要来自对象格式 `target.options` |
-| 非 T3 `list_members()` | 6,008 / ~1,624 | 3,233 / ~871 | -46.2% 字符 / -46.4% token | 仅测省略 `provider` 的总览；保留 `native=true` 与模型/档位、不可用原因与替代 |
+| T3 `recommend_seat(tasks)`（3 项同附言写任务，每项 3 候选） | 2,798 / ~796 | 2,441 / ~652 | -12.8% 字符 / -18.1% token | 混合不同附言任务或含专业员工时每项保留各自 `brief_suffix`，收益主要来自对象格式 `target.options` |
+| 非 T3 `list_members()` | 6,008 / ~1,624 | 3,345 / ~899 | -44.3% 字符 / -44.6% token | 仅测省略 `provider` 的总览；保留 `native=true` 与模型/档位、会议精简备选、不可用原因与替代 |

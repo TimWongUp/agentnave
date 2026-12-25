@@ -8185,10 +8185,10 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         assert [
             seat.get("pinned") for seat in cast(dict[str, Any], pinned_listed["meeting"])["seats"]
         ] == [True, True, True, None]
-        assert all(
-            "fallbacks" not in seat
-            for seat in cast(dict[str, Any], pinned_listed["meeting"])["seats"]
-        )
+        assert [
+            fallback["pinned"]
+            for fallback in cast(dict[str, Any], pinned_listed["meeting"])["seats"][2]["fallbacks"]
+        ] == [True]
         pinned = await client.call_tool(
             "run_round", {"title": "Pinned", "cwd": str(tmp_path), "prompt": "x"}
         )
@@ -8337,7 +8337,7 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         )
         assert full_seats[0]["provider"] == "codex"
         assert full_seats[0]["fallback_position"] == 2
-        assert "fallbacks" not in full_seats[0]
+        assert "concurrency limit" in str(full_seats[0]["fallbacks"][0]["reason"])
         assert full_seats[1]["provider"] == "claude" and "account" not in full_seats[1]
         assert full_seats[1]["fallback_position"] == 1
 

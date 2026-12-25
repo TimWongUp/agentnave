@@ -473,8 +473,9 @@ async def test_t3_main_sub_boss_and_child_unified_recommend_seat(
             ).structured_content
         )
         assert mixed["results"][0]["candidates"][0]["target"]["model"] == "m-write"
-        assert mixed["brief_suffix"] == t3_recommend.T3_CHILD_IDENTITY_SUFFIX
-        assert "brief_suffix" not in mixed["results"][0]
+        assert "brief_suffix" not in mixed
+        assert mixed["results"][0]["brief_suffix"] == t3_recommend.T3_CHILD_IDENTITY_SUFFIX
+        assert "brief_suffix" not in mixed["results"][1]
         assert mixed["results"][1]["start_bot"] == {"bot": "analyst", "access": "read"}
         assert "before ending your current turn" in mixed["next"]
 

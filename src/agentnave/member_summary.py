@@ -211,6 +211,14 @@ class CompactReviewSlotStatus(StrictModel):
     replacement: SeatReplacement | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
+class CompactMeetingFallbackStatus(StrictModel):
+    provider: ProviderName
+    account: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    pinned: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
+    available: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
+    reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
 class CompactMeetingSeatStatus(StrictModel):
     provider: ProviderName
     account: str | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -220,6 +228,9 @@ class CompactMeetingSeatStatus(StrictModel):
     available: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
     reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
     fallback_position: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    fallbacks: list[CompactMeetingFallbackStatus] = Field(
+        default_factory=list[CompactMeetingFallbackStatus], exclude_if=lambda v: not v
+    )
 
 
 class CompactMeetingStatus(StrictModel):
@@ -310,7 +321,11 @@ def project_orchestration(status: OrchestrationStatus) -> CompactOrchestrationSt
                 account=card.account,
                 native=card.native,
                 available=card.available,
-                reason=card.reason,
+                reason=(
+                    _combined_unavailable_reason(card.reason, card.fallbacks)
+                    if card.available is False
+                    else card.reason
+                ),
                 fallback_position=card.fallback_position,
                 replacement=card.replacement,
             )
@@ -380,6 +395,16 @@ def project_meeting(meeting: MeetingStatus | None) -> CompactMeetingStatus | Non
                         else seat.reason
                     ),
                     fallback_position=seat.fallback_position,
+                    fallbacks=[
+                        CompactMeetingFallbackStatus(
+                            provider=fb.provider,
+                            account=fb.account,
+                            pinned=fb.pinned,
+                            available=False if not fb.available else None,
+                            reason=fb.reason,
+                        )
+                        for fb in seat.fallbacks
+                    ],
                 )
             )
     return CompactMeetingStatus(count=meeting.count, seats=seats)

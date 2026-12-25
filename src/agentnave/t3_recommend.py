@@ -1390,7 +1390,7 @@ async def recommend_t3_seats(
         next_text = " ".join(parts)
     distinct_suffixes = {entry["brief_suffix"] for entry in results if "brief_suffix" in entry}
     shared_suffix: str | None = None
-    if len(distinct_suffixes) == 1:
+    if len(distinct_suffixes) == 1 and not any_specialist_selected:
         shared_suffix = next(iter(distinct_suffixes))
         for entry in results:
             entry.pop("brief_suffix", None)

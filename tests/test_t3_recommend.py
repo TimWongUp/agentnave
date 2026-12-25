@@ -1677,3 +1677,36 @@ async def test_slim_non_t3_list_members_preserves_native_and_avoids_wrong_merge(
     }
     assert custom[1]["description"] == "代码调研" and custom[1]["access"] == "write"
     assert '"fallbacks":[]' not in compact_json(wire)
+
+    # Image seat unavailable aggregates fallback reasons too (D3).
+    from agentnave import provider_health
+
+    (tmp_path / "seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "picker": "boss",
+                "enabled_roles": [],
+                "seats": [
+                    {
+                        "id": "image-generator",
+                        "kind": "image",
+                        "role": "生图",
+                        "description": "画图",
+                        "access": "write",
+                        "provider": "codex",
+                        "model": "gpt-5",
+                        "fallbacks": [{"provider": "grok", "model": "grok-img"}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    provider_health.record(tmp_path, "codex", "quota", "gpt-5")
+    provider_health.record(tmp_path, "grok", "auth", "grok-img")
+    img_payload = await mcp_history.list_members()
+    img_wire = cast(dict[str, Any], without_empty_fields(img_payload.model_dump(mode="json")))
+    img_status = img_wire["orchestration"]["image_generation"]["image-generator"]
+    assert img_status["available"] is False
+    assert "quota" in img_status["reason"] and "grok/grok-img" in img_status["reason"]
