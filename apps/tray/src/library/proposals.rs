@@ -50,6 +50,19 @@ fn restore_snapshot(path: &Path, previous: Option<&[u8]>) {
 }
 
 pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u16, String)> {
+    confirm_proposal_with(root, payload, save_keys, save_library)
+}
+
+pub(super) fn confirm_proposal_with<FKeys, FLib>(
+    root: &Path,
+    payload: &Value,
+    write_keys: FKeys,
+    write_lib: FLib,
+) -> Result<Value, (u16, String)>
+where
+    FKeys: FnOnce(&Path, &super::LibraryKeysFile) -> Result<(), String>,
+    FLib: FnOnce(&Path, &super::LibraryFile) -> Result<(), String>,
+{
     let Some(id) = payload.get("id").and_then(Value::as_str) else {
         return Err((400, "缺少有效提议 ID".to_owned()));
     };
@@ -82,10 +95,12 @@ pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u
             library.skills.push(skill.clone());
         }
     }
+    let mut new_mcp_ids = std::collections::HashSet::new();
     for mcp in &proposal.mcps {
         if let Some(existing) = library.mcps.iter_mut().find(|m| m.id == mcp.id) {
             *existing = mcp.clone();
         } else {
+            new_mcp_ids.insert(mcp.id.clone());
             library.mcps.push(mcp.clone());
         }
     }
@@ -160,33 +175,45 @@ pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u
     }
 
     let mut keys_to_save = None;
-    if let Some(secret_values) = payload.get("secret_values").and_then(Value::as_object)
-        && !secret_values.is_empty()
-        && !crate::PREVIEW
-    {
+    let secret_values = payload.get("secret_values").and_then(Value::as_object);
+    let has_secret_values = secret_values.is_some_and(|v| !v.is_empty());
+    if !crate::PREVIEW && (has_secret_values || !new_mcp_ids.is_empty()) {
         let mut keys = read_keys(root).map_err(|e| (409, e))?;
-        for (mcp_id, entries) in secret_values {
-            let Some(mcp) = library.mcps.iter().find(|m| m.id == *mcp_id) else {
-                return Err((400, "提议包含未知 MCP 密钥".to_owned()));
-            };
-            let Some(entries_obj) = entries.as_object() else {
-                return Err((400, "密钥格式错误".to_owned()));
-            };
-            let target = keys.mcps.entry(mcp.id.clone()).or_default();
-            for (k, v) in entries_obj {
-                if !mcp.secret_env_keys.contains(k) {
-                    return Err((400, "提议包含未声明的密钥键".to_owned()));
-                }
-                if let Some(secret) = v.as_str().filter(|s| !s.is_empty()) {
-                    target.insert(k.clone(), secret.to_owned());
-                }
-            }
-            if target.is_empty() {
-                keys.mcps.remove(&mcp.id);
+        let mut keys_dirty = false;
+        for mcp_id in &new_mcp_ids {
+            if keys.mcps.remove(mcp_id).is_some() {
+                keys_dirty = true;
             }
         }
-        validate_keys(&keys).map_err(|e| (400, e))?;
-        keys_to_save = Some(keys);
+        if let Some(secret_values) = secret_values
+            && !secret_values.is_empty()
+        {
+            for (mcp_id, entries) in secret_values {
+                let Some(mcp) = library.mcps.iter().find(|m| m.id == *mcp_id) else {
+                    return Err((400, "提议包含未知 MCP 密钥".to_owned()));
+                };
+                let Some(entries_obj) = entries.as_object() else {
+                    return Err((400, "密钥格式错误".to_owned()));
+                };
+                let target = keys.mcps.entry(mcp.id.clone()).or_default();
+                for (k, v) in entries_obj {
+                    if !mcp.secret_env_keys.contains(k) {
+                        return Err((400, "提议包含未声明的密钥键".to_owned()));
+                    }
+                    if let Some(secret) = v.as_str().filter(|s| !s.is_empty()) {
+                        target.insert(k.clone(), secret.to_owned());
+                    }
+                }
+                if target.is_empty() {
+                    keys.mcps.remove(&mcp.id);
+                }
+            }
+            keys_dirty = true;
+        }
+        if keys_dirty {
+            validate_keys(&keys).map_err(|e| (400, e))?;
+            keys_to_save = Some(keys);
+        }
     }
 
     // Validate ALL target documents in memory BEFORE writing any file to disk.
@@ -205,7 +232,7 @@ pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u
     let mut wrote_bots = false;
 
     if let Some(keys) = keys_to_save {
-        save_keys(root, &keys).map_err(|e| (409, e))?;
+        write_keys(root, &keys).map_err(|e| (409, e))?;
         wrote_keys = true;
     }
     if touches_bot_skills && let Some(bots_file) = bots_file_opt {
@@ -218,7 +245,7 @@ pub(crate) fn confirm_proposal(root: &Path, payload: &Value) -> Result<Value, (u
         wrote_bots = true;
     }
     // Commit library.json last (its SHA-256 is the proposal commit anchor).
-    if let Err(err) = save_library(root, &library) {
+    if let Err(err) = write_lib(root, &library) {
         if wrote_bots {
             restore_snapshot(&bots_path, prev_bots.as_deref());
         }

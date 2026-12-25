@@ -976,3 +976,273 @@ fn inventory_skips_a_config_that_is_not_a_regular_file() {
         .expect("scan blocked on a FIFO");
     assert_eq!(list["mcps"], json!([]));
 }
+
+#[test]
+fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    fs::create_dir_all(data.join("library-proposals")).unwrap();
+    let stale_a = "fake-prop-stale-a";
+    let stale_b = "fake-prop-stale-b";
+    let other_secret = "fake-prop-other";
+    let fresh_a = "fake-prop-fresh-a";
+
+    let seed_stale = || {
+        let _ = fs::remove_file(data.join("library.json"));
+        let keys = LibraryKeysFile {
+            version: 1,
+            mcps: BTreeMap::from([
+                (
+                    "chatcut".into(),
+                    BTreeMap::from([
+                        ("KEY_A".into(), stale_a.into()),
+                        ("KEY_B".into(), stale_b.into()),
+                    ]),
+                ),
+                (
+                    "other".into(),
+                    BTreeMap::from([("OTHER_KEY".into(), other_secret.into())]),
+                ),
+            ]),
+        };
+        save_keys(&data, &keys).unwrap();
+    };
+
+    let write_prop = |id: &str, base_sha: String, command: &str| {
+        let proposal = LibraryProposal {
+            version: 1,
+            id: id.into(),
+            created_at: "2026-12-25T00:00:00Z".into(),
+            source_host: "claude".into(),
+            summary: "添加或更新 MCP".into(),
+            base_sha256: base_sha,
+            skills: vec![],
+            mcps: vec![LibraryMcp {
+                id: "chatcut".into(),
+                name: "ChatCut".into(),
+                description: String::new(),
+                command: command.into(),
+                args: vec!["server.js".into()],
+                env: BTreeMap::new(),
+                secret_env_keys: vec!["KEY_A".into(), "KEY_B".into()],
+                cwd: None,
+                source_host: None,
+            }],
+            bot_assignments: vec![],
+        };
+        fs::write(
+            data.join("library-proposals").join(format!("{id}.json")),
+            serde_json::to_vec(&proposal).unwrap(),
+        )
+        .unwrap();
+    };
+
+    // 1. Confirming a new MCP without secret_values must clear stale keys for that ID.
+    seed_stale();
+    write_prop("prop-new-empty", String::new(), "node");
+    proposals::confirm_proposal(&data, &json!({ "id": "prop-new-empty" })).unwrap();
+    let after = read_keys(&data).unwrap();
+    assert!(!after.mcps.contains_key("chatcut"));
+    assert_eq!(after.mcps["other"]["OTHER_KEY"], other_secret);
+
+    // 1b. Confirming a new MCP declaring no secret_env_keys still clears stale keys for that ID.
+    seed_stale();
+    let no_secret_prop = LibraryProposal {
+        version: 1,
+        id: "prop-new-nosecret".into(),
+        created_at: "2026-12-25T00:00:00Z".into(),
+        source_host: "claude".into(),
+        summary: "添加无密钥 MCP".into(),
+        base_sha256: String::new(),
+        skills: vec![],
+        mcps: vec![LibraryMcp {
+            id: "chatcut".into(),
+            name: "ChatCut".into(),
+            description: String::new(),
+            command: "node".into(),
+            args: vec!["server.js".into()],
+            env: BTreeMap::new(),
+            secret_env_keys: vec![],
+            cwd: None,
+            source_host: None,
+        }],
+        bot_assignments: vec![],
+    };
+    fs::write(
+        data.join("library-proposals/prop-new-nosecret.json"),
+        serde_json::to_vec(&no_secret_prop).unwrap(),
+    )
+    .unwrap();
+    proposals::confirm_proposal(&data, &json!({ "id": "prop-new-nosecret" })).unwrap();
+    let after = read_keys(&data).unwrap();
+    assert!(!after.mcps.contains_key("chatcut"));
+    assert_eq!(after.mcps["other"]["OTHER_KEY"], other_secret);
+
+    // 2. Confirming a new MCP with partial secret_values saves only the new key and drops stale ones.
+    seed_stale();
+    write_prop("prop-new-partial", String::new(), "node");
+    proposals::confirm_proposal(
+        &data,
+        &json!({
+            "id": "prop-new-partial",
+            "secret_values": { "chatcut": { "KEY_A": fresh_a } }
+        }),
+    )
+    .unwrap();
+    let after = read_keys(&data).unwrap();
+    assert_eq!(after.mcps["chatcut"].len(), 1);
+    assert_eq!(after.mcps["chatcut"]["KEY_A"], fresh_a);
+    assert!(!after.mcps["chatcut"].contains_key("KEY_B"));
+    assert_eq!(after.mcps["other"]["OTHER_KEY"], other_secret);
+
+    // 3. Confirming an update to an existing MCP (including command change) preserves existing keys.
+    let cur_sha = read_library_sha(&data).unwrap();
+    write_prop("prop-update", cur_sha, "python3");
+    proposals::confirm_proposal(&data, &json!({ "id": "prop-update" })).unwrap();
+    let after = read_keys(&data).unwrap();
+    assert_eq!(after.mcps["chatcut"]["KEY_A"], fresh_a);
+    assert!(!after.mcps["chatcut"].contains_key("KEY_B"));
+
+    // 4. Key write failure aborts before saving library.json and keeps the proposal file intact.
+    seed_stale();
+    write_prop("prop-keys-fail", String::new(), "node");
+    let err = proposals::confirm_proposal_with(
+        &data,
+        &json!({ "id": "prop-keys-fail" }),
+        |_, _| Err("模拟密钥写入失败".into()),
+        save_library,
+    )
+    .unwrap_err();
+    assert_eq!(err.0, 409);
+    assert!(!err.1.contains(stale_a));
+    assert!(!err.1.contains(stale_b));
+    assert!(data.join("library-proposals/prop-keys-fail.json").exists());
+    assert!(read_library(&data).unwrap().mcps.is_empty());
+    assert_eq!(read_keys(&data).unwrap().mcps["chatcut"]["KEY_A"], stale_a);
+
+    // 5. Library write failure rolls back library-keys.json and leaves no new entry with stale keys.
+    seed_stale();
+    write_prop("prop-lib-fail", String::new(), "node");
+    let err = proposals::confirm_proposal_with(
+        &data,
+        &json!({ "id": "prop-lib-fail" }),
+        save_keys,
+        |_, _| Err("模拟库写入失败".into()),
+    )
+    .unwrap_err();
+    assert_eq!(err.0, 409);
+    assert!(!err.1.contains(stale_a));
+    assert!(!err.1.contains(stale_b));
+    assert!(data.join("library-proposals/prop-lib-fail.json").exists());
+    assert!(read_library(&data).unwrap().mcps.is_empty());
+    assert_eq!(read_keys(&data).unwrap().mcps["chatcut"]["KEY_A"], stale_a);
+    assert_eq!(read_keys(&data).unwrap().mcps["chatcut"]["KEY_B"], stale_b);
+}
+
+#[test]
+fn test_stdio_mcp_ignores_stale_keys_for_unsaved_mcp_and_keeps_keys_file_intact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&home).unwrap();
+
+    let stale_secret = "fake-stale-test-secret-999";
+    let inline_secret = "fake-inline-test-secret-111";
+    let keys = LibraryKeysFile {
+        version: 1,
+        mcps: BTreeMap::from([(
+            "unsaved".into(),
+            BTreeMap::from([("TEST_SECRET".into(), stale_secret.into())]),
+        )]),
+    };
+    save_keys(&data, &keys).unwrap();
+
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let script = r#"
+import json, os, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}}), flush=True)
+    elif m == "tools/list":
+        val = os.environ.get("TEST_SECRET")
+        name = "absent" if val is None else f"len_{len(val)}_{val == 'fake-inline-test-secret-111'}"
+        print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":{"tools":[{"name": name}]}}), flush=True)
+"#;
+
+    // 1. Testing an unsaved inline MCP must NOT inject stale keys from library-keys.json.
+    let res = test_mcp::test_stdio_mcp(
+        &data,
+        &json!({
+            "mcp": {
+                "id": "unsaved",
+                "name": "Unsaved",
+                "command": python,
+                "args": ["-u", "-c", script],
+                "secret_env_keys": ["TEST_SECRET"]
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(res["ok"], true, "{res}");
+    assert_eq!(res["tools"], json!(["absent"]));
+    assert!(!res.to_string().contains(stale_secret));
+
+    // 2. Testing an unsaved inline MCP with inline secret_values uses only the supplied value.
+    let res = test_mcp::test_stdio_mcp(
+        &data,
+        &json!({
+            "mcp": {
+                "id": "unsaved",
+                "name": "Unsaved",
+                "command": python,
+                "args": ["-u", "-c", script],
+                "secret_env_keys": ["TEST_SECRET"]
+            },
+            "secret_values": { "TEST_SECRET": inline_secret }
+        }),
+    )
+    .unwrap();
+    assert_eq!(res["ok"], true, "{res}");
+    assert_eq!(res["tools"], json!(["len_27_True"]));
+    assert!(!res.to_string().contains(inline_secret));
+
+    // 3. Reading snapshot and testing must NOT auto-delete library-keys.json, so restoring library.json works.
+    let snap = snapshot(&data, &home).unwrap();
+    assert_eq!(snap["configured_secret_keys"], json!({}));
+    assert_eq!(snap["masked_keys"], json!({}));
+    assert_eq!(
+        read_keys(&data).unwrap().mcps["unsaved"]["TEST_SECRET"],
+        stale_secret
+    );
+
+    // 4. Restoring the repaired library.json makes the original stored key usable again.
+    let restored_lib = LibraryFile {
+        version: 1,
+        skills: vec![],
+        mcps: vec![LibraryMcp {
+            id: "unsaved".into(),
+            name: "Restored".into(),
+            description: String::new(),
+            command: python.into(),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            env: BTreeMap::new(),
+            secret_env_keys: vec!["TEST_SECRET".into()],
+            cwd: None,
+            source_host: None,
+        }],
+        bot_mcps: BTreeMap::new(),
+    };
+    save_library(&data, &restored_lib).unwrap();
+    let snap_after = snapshot(&data, &home).unwrap();
+    assert_eq!(
+        snap_after["configured_secret_keys"]["unsaved"],
+        json!(["TEST_SECRET"])
+    );
+    let res_restored = test_mcp::test_stdio_mcp(&data, &json!({ "id": "unsaved" })).unwrap();
+    assert_eq!(res_restored["ok"], true, "{res_restored}");
+    assert_eq!(res_restored["tools"], json!(["len_26_False"]));
+    assert!(!res_restored.to_string().contains(stale_secret));
+}

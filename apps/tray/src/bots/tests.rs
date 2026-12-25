@@ -3872,3 +3872,170 @@ fn scan_library_skill_folder_surfaces_picker_errors_and_keeps_cancel_quiet() {
     assert_eq!(body["cancelled"], false);
     assert_eq!(body["skills"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn save_new_mcp_clears_stale_keys_and_preserves_existing_mcp_keys() {
+    if crate::PREVIEW {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let stale_a = "fake-stale-secret-aaa";
+    let stale_b = "fake-stale-secret-bbb";
+    let other_secret = "fake-other-secret-ccc";
+    let fresh_a = "fake-fresh-secret-ddd";
+
+    let seed_stale_keys = || {
+        let _ = fs::remove_file(root.join("library.json"));
+        let keys = crate::library::LibraryKeysFile {
+            version: 1,
+            mcps: std::collections::BTreeMap::from([
+                (
+                    "chatcut".into(),
+                    std::collections::BTreeMap::from([
+                        ("KEY_A".into(), stale_a.into()),
+                        ("KEY_B".into(), stale_b.into()),
+                    ]),
+                ),
+                (
+                    "other".into(),
+                    std::collections::BTreeMap::from([("OTHER_KEY".into(), other_secret.into())]),
+                ),
+            ]),
+        };
+        crate::library::save_keys(&root, &keys).unwrap();
+    };
+
+    // 1. Adding a new MCP whose ID has stale keys must start from empty secrets and clear stale keys.
+    seed_stale_keys();
+    let resp = post(
+        &ctx,
+        "/app/bots/library/mcps/save",
+        &json!({
+            "mcp": {
+                "id": "chatcut",
+                "name": "New ChatCut",
+                "command": "node",
+                "args": ["new-server.js"],
+                "secret_env_keys": ["KEY_A", "KEY_B"]
+            },
+            "secret_values": {}
+        }),
+    );
+    assert_eq!(resp.status, 200);
+    let body = parse_body(&resp);
+    assert_eq!(body["masked_secrets"], json!({}));
+    let after = crate::library::read_keys(&root).unwrap();
+    assert!(!after.mcps.contains_key("chatcut"));
+    assert_eq!(after.mcps["other"]["OTHER_KEY"], other_secret);
+
+    // 2. Adding a new MCP with partial new secrets saves only the supplied keys and drops stale ones.
+    seed_stale_keys();
+    let resp = post(
+        &ctx,
+        "/app/bots/library/mcps/save",
+        &json!({
+            "mcp": {
+                "id": "chatcut",
+                "name": "New ChatCut",
+                "command": "node",
+                "args": ["new-server.js"],
+                "secret_env_keys": ["KEY_A", "KEY_B"]
+            },
+            "secret_values": { "KEY_A": fresh_a }
+        }),
+    );
+    assert_eq!(resp.status, 200);
+    let after = crate::library::read_keys(&root).unwrap();
+    assert_eq!(after.mcps["chatcut"].len(), 1);
+    assert_eq!(after.mcps["chatcut"]["KEY_A"], fresh_a);
+    assert!(!after.mcps["chatcut"].contains_key("KEY_B"));
+    assert_eq!(after.mcps["other"]["OTHER_KEY"], other_secret);
+
+    // 3. Updating an existing MCP (including changing its command) keeps its existing keys.
+    let resp = post(
+        &ctx,
+        "/app/bots/library/mcps/save",
+        &json!({
+            "mcp": {
+                "id": "chatcut",
+                "name": "Updated ChatCut",
+                "command": "python3",
+                "args": ["updated-server.py"],
+                "secret_env_keys": ["KEY_A", "KEY_B"]
+            },
+            "secret_values": {}
+        }),
+    );
+    assert_eq!(resp.status, 200);
+    let after = crate::library::read_keys(&root).unwrap();
+    assert_eq!(after.mcps["chatcut"]["KEY_A"], fresh_a);
+    assert!(!after.mcps["chatcut"].contains_key("KEY_B"));
+
+    // 4. Failing to write library-keys.json aborts before saving library.json (no new MCP with stale keys).
+    seed_stale_keys();
+    let payload = json!({
+        "mcp": {
+            "id": "chatcut",
+            "name": "New ChatCut",
+            "command": "node",
+            "args": ["new-server.js"],
+            "secret_env_keys": ["KEY_A", "KEY_B"]
+        },
+        "secret_values": {}
+    });
+    let keys_fail = super::request::save_library_mcp_with(
+        &root,
+        &payload,
+        |_, _| Err("模拟写入密钥失败".into()),
+        crate::library::save_library,
+    );
+    assert_eq!(keys_fail.status, 409);
+    let keys_fail_text = String::from_utf8_lossy(&keys_fail.body);
+    assert!(!keys_fail_text.contains(stale_a));
+    assert!(!keys_fail_text.contains(stale_b));
+    assert!(
+        !crate::library::read_library(&root)
+            .unwrap()
+            .mcps
+            .iter()
+            .any(|m| m.id == "chatcut")
+    );
+    assert_eq!(
+        crate::library::read_keys(&root).unwrap().mcps["chatcut"]["KEY_A"],
+        stale_a
+    );
+
+    // 5. Failing to write library.json rolls back library-keys.json to its previous contents.
+    seed_stale_keys();
+    let lib_fail = super::request::save_library_mcp_with(
+        &root,
+        &payload,
+        crate::library::save_keys,
+        |_, _| Err("模拟写入库文件失败".into()),
+    );
+    assert_eq!(lib_fail.status, 409);
+    let lib_fail_text = String::from_utf8_lossy(&lib_fail.body);
+    assert!(!lib_fail_text.contains(stale_a));
+    assert!(!lib_fail_text.contains(stale_b));
+    assert!(
+        !crate::library::read_library(&root)
+            .unwrap()
+            .mcps
+            .iter()
+            .any(|m| m.id == "chatcut")
+    );
+    assert_eq!(
+        crate::library::read_keys(&root).unwrap().mcps["chatcut"]["KEY_A"],
+        stale_a
+    );
+    assert_eq!(
+        crate::library::read_keys(&root).unwrap().mcps["chatcut"]["KEY_B"],
+        stale_b
+    );
+}
