@@ -120,7 +120,7 @@ impl Output {
 }
 
 pub(crate) struct Session {
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Box<dyn Write + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     #[cfg(any(unix, windows))]
@@ -161,7 +161,7 @@ impl Session {
             killer: Mutex::new(child.clone_killer()),
             #[cfg(any(unix, windows))]
             pid: child.process_id(),
-            master: Mutex::new(pair.master),
+            master: Mutex::new(Some(pair.master)),
             writer: Mutex::new(writer),
             output: Mutex::default(),
             changed: Condvar::new(),
@@ -230,6 +230,9 @@ impl Session {
 
     pub(crate) fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
         let master = self.master.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(master) = master.as_ref() else {
+            return Ok(());
+        };
         master
             .resize(size(cols, rows))
             .map_err(|error| error.to_string())
@@ -240,9 +243,10 @@ impl Session {
     ///   ignore SIGHUP (such as `agy`) still exit.
     /// - Windows: terminate the process tree with `process::kill_tree` before falling back to
     ///   `ChildKiller::kill()` (which only kills the direct child `cmd.exe` and leaves descendants
-    ///   such as `claude.exe` and `OpenConsole.exe` alive). Avoid a `KILL_ON_JOB_CLOSE` Job Object
-    ///   here: OAuth login CLIs may launch the user's browser, which would inherit the Job and be
-    ///   killed when the login session ends.
+    ///   such as `claude.exe` alive), then drop `master` to invoke `ClosePseudoConsole` while
+    ///   `pump` is still draining `reader` so `OpenConsole.exe` exits and `pump` can finish and
+    ///   record `exit`. Avoid a `KILL_ON_JOB_CLOSE` Job Object here: OAuth login CLIs may launch
+    ///   the user's browser, which would inherit the Job and be killed when the login session ends.
     pub(crate) fn stop(&self) {
         if self.exit().is_some() {
             return;
@@ -261,11 +265,18 @@ impl Session {
             return;
         }
         #[cfg(windows)]
-        if let Some(pid) = self.pid.filter(|&pid| pid > 0) {
-            // `self.killer` holds an open process handle for `Session`'s lifetime so `pid` cannot
-            // be reused here; walk the tree before killing the direct child so descendants are found.
-            crate::process::kill_tree(pid);
+        {
+            if let Some(pid) = self.pid.filter(|&pid| pid > 0) {
+                // `self.killer` holds an open process handle for `Session`'s lifetime so `pid` cannot
+                // be reused here; walk the tree before killing the direct child so descendants are found.
+                crate::process::kill_tree(pid);
+            }
+            let _ = self.killer.lock().unwrap_or_else(|p| p.into_inner()).kill();
+            let master = self.master.lock().unwrap_or_else(|p| p.into_inner()).take();
+            drop(master);
+            return;
         }
+        #[cfg(not(windows))]
         let _ = self.killer.lock().unwrap_or_else(|p| p.into_inner()).kill();
     }
 }
