@@ -20,6 +20,7 @@
   let busy = false;
   let login = null; // The open sign-in dialog: { dialog, session, id }.
   let addDialog = null; // The open 2-step add-account wizard dialog state.
+  let closingDialogs = 0; // Modals still playing their exit animation before dialog.close() clears inert.
 
   // Every account the page lists, named and clean alike; ids are unique across both.
   const allAccounts = () => [...(S.accounts || []), ...(S.clean || [])];
@@ -270,8 +271,23 @@
   }
 
   // Rebuilding inert #cli-cards behind an open modal dialog clears macOS WKWebView's AXWebArea
-  // children; hold card redraws while either account modal is open and flush once it closes.
-  const syncDialogDeferred = () => S.setAccountDialogOpen?.(Boolean(login || addDialog));
+  // children; hold card redraws while any account modal (including exit animation) keeps it inert.
+  const syncDialogDeferred = () => S.setAccountDialogOpen?.(Boolean(login || addDialog || closingDialogs > 0));
+
+  function dismissModal(dialog) {
+    closingDialogs += 1;
+    syncDialogDeferred();
+    let done = false;
+    const gone = () => {
+      if (done) return;
+      done = true;
+      dialog.remove();
+      closingDialogs = Math.max(0, closingDialogs - 1);
+      syncDialogDeferred();
+    };
+    if (dialog.open && globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog, gone);
+    else { if (dialog.open) dialog.close(); gone(); }
+  }
 
   // ------------------------------------------------------------------ standalone sign-in dialog
   function closeLogin() {
@@ -279,10 +295,7 @@
     const { dialog, ctrl, id } = login;
     login = null;
     ctrl.dispose();
-    const gone = () => { dialog.remove(); };
-    if (dialog.open && globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog, gone);
-    else { if (dialog.open) dialog.close(); gone(); }
-    syncDialogDeferred();
+    dismissModal(dialog);
     void readState(id, true);
   }
 
@@ -363,9 +376,7 @@
     } else if (session != null) {
       closeTerminal(session);
     }
-    if (dialog.open && globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog, () => dialog.remove());
-    else { if (dialog.open) dialog.close(); dialog.remove(); }
-    syncDialogDeferred();
+    dismissModal(dialog);
     if (account) {
       void readState(account.id, true);
       window.dispatchEvent(new CustomEvent("agentnave:accounts-changed", { detail: { account } }));
