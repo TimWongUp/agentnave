@@ -3565,3 +3565,95 @@ fn phase4_v3_validation_and_scoped_memory_overview_and_recall() {
     assert_eq!(v2_hits[0]["scope"], "private");
     assert_eq!(v2_hits[0]["fact_id"], "f-00000001");
 }
+
+#[test]
+fn delete_bot_keeps_bots_and_library_consistent_on_save_or_read_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    let bot_dir = home.join(".agentnave-bots/writer");
+    fs::create_dir_all(&bot_dir).unwrap();
+    fs::write(bot_dir.join("PERSONA.md"), "persona").unwrap();
+    seed_v3(
+        &root,
+        &home,
+        json!([{"id": "writer", "description": "写作"}]),
+    );
+
+    let seed_library = || {
+        let lib = crate::library::LibraryFile {
+            version: 1,
+            skills: vec![],
+            mcps: vec![crate::library::LibraryMcp {
+                id: "chatcut".into(),
+                name: "ChatCut".into(),
+                description: String::new(),
+                command: "npx".into(),
+                args: vec!["-y".into(), "@chatcut/mcp".into()],
+                env: Default::default(),
+                secret_env_keys: vec!["CHATCUT_API_KEY".into()],
+                cwd: None,
+                source_host: None,
+            }],
+            bot_mcps: std::collections::BTreeMap::from([("writer".into(), vec!["chatcut".into()])]),
+        };
+        crate::library::save_library(&root, &lib).unwrap();
+    };
+    seed_library();
+
+    // 1. Failing to save library.json must abort before deleting the bot or its directory.
+    let err = store::delete_bot_with(
+        &root,
+        &home,
+        "writer",
+        true,
+        |_, _| Err("模拟 library.json 写入失败".into()),
+        store::save_bots_doc,
+    )
+    .unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(store::find_bot(&root, "writer").is_ok());
+    assert!(bot_dir.is_dir());
+    assert_eq!(
+        crate::library::read_library(&root).unwrap().bot_mcps["writer"],
+        vec!["chatcut"]
+    );
+
+    // 2. Failing to save bots.json after library.json succeeded must roll back library.json.
+    let err = store::delete_bot_with(
+        &root,
+        &home,
+        "writer",
+        true,
+        crate::library::save_library,
+        |_, _| Err(store::StoreError::internal("模拟 bots.json 写入失败")),
+    )
+    .unwrap_err();
+    assert_eq!(err.status, 500);
+    assert!(store::find_bot(&root, "writer").is_ok());
+    assert!(bot_dir.is_dir());
+    assert_eq!(
+        crate::library::read_library(&root).unwrap().bot_mcps["writer"],
+        vec!["chatcut"]
+    );
+
+    // 3. Corrupted library.json must fail rather than silently leaving a dangling binding.
+    fs::write(root.join("library.json"), b"{corrupt").unwrap();
+    let err = store::delete_bot(&root, &home, "writer", true).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(store::find_bot(&root, "writer").is_ok());
+    assert!(bot_dir.is_dir());
+
+    // 4. When both files are healthy, deletion cleans bot_mcps, bots.json, and the folder.
+    seed_library();
+    let removed_dir = store::delete_bot(&root, &home, "writer", true).unwrap();
+    assert!(removed_dir);
+    assert!(store::find_bot(&root, "writer").is_err());
+    assert!(!bot_dir.exists());
+    assert!(
+        !crate::library::read_library(&root)
+            .unwrap()
+            .bot_mcps
+            .contains_key("writer")
+    );
+}

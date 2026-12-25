@@ -356,12 +356,17 @@ pub(crate) fn read_rooms(root: &Path) -> Result<BotRoomsFile, StoreError> {
         .map_err(|err| StoreError::conflict(format!("{ROOMS_FILE} 损坏：{err}")))
 }
 
-pub(crate) fn save_bots_doc(root: &Path, doc: &BotsFile) -> Result<(), StoreError> {
+fn encode_bots_doc(doc: &BotsFile) -> Result<Value, StoreError> {
     let value = serde_json::to_value(doc)
         .map_err(|err| StoreError::internal(format!("序列化 {BOTS_FILE} 失败：{err}")))?;
     let raw = serde_json::to_string_pretty(&value)
         .map_err(|err| StoreError::internal(format!("序列化 {BOTS_FILE} 失败：{err}")))?;
     validate(&raw).map_err(StoreError::bad_request)?;
+    Ok(value)
+}
+
+pub(crate) fn save_bots_doc(root: &Path, doc: &BotsFile) -> Result<(), StoreError> {
+    let value = encode_bots_doc(doc)?;
     write_atomic(root, BOTS_FILE, &value).map_err(StoreError::internal)
 }
 
@@ -1551,6 +1556,28 @@ pub(crate) fn delete_bot(
     id: &str,
     remove_dir: bool,
 ) -> Result<bool, StoreError> {
+    delete_bot_with(
+        root,
+        home,
+        id,
+        remove_dir,
+        crate::library::save_library,
+        save_bots_doc,
+    )
+}
+
+pub(super) fn delete_bot_with<FLib, FBots>(
+    root: &Path,
+    home: &Path,
+    id: &str,
+    remove_dir: bool,
+    save_lib: FLib,
+    save_bots: FBots,
+) -> Result<bool, StoreError>
+where
+    FLib: FnOnce(&Path, &crate::library::LibraryFile) -> Result<(), String>,
+    FBots: FnOnce(&Path, &BotsFile) -> Result<(), StoreError>,
+{
     let id = trim(id);
     if id.is_empty() {
         return Err(StoreError::bad_request("缺少 Bot ID"));
@@ -1574,11 +1601,38 @@ pub(crate) fn delete_bot(
     // Old rooms stay exactly as they were (ADR-0153): history only, exempt from cleanup.
     let removed = file.bots.remove(pos);
     team::forget(&mut file.bots, id);
-    save_bots_doc(root, &file)?;
-    if let Ok(mut library) = crate::library::read_library(root)
-        && library.bot_mcps.remove(id).is_some()
-    {
-        crate::library::save_library(root, &library).map_err(StoreError::conflict)?;
+    encode_bots_doc(&file)?;
+    // Clean dependent `bot_mcps` in `library.json` before committing `bots.json` so a library
+    // failure aborts cleanly without deleting the specialist or leaving an orphaned binding.
+    let mut library = crate::library::read_library(root).map_err(|err| {
+        StoreError::conflict(format!(
+            "无法读取 library.json，未能清理员工 MCP 绑定：{err}"
+        ))
+    })?;
+    let prev_library = if library.bot_mcps.remove(id).is_some() {
+        let prev = fs::read(root.join("library.json"))
+            .map_err(|err| StoreError::conflict(format!("无法读取 library.json：{err}")))?;
+        save_lib(root, &library).map_err(|err| {
+            StoreError::conflict(format!("无法更新 library.json，未删除员工：{err}"))
+        })?;
+        Some(prev)
+    } else {
+        None
+    };
+    if let Err(err) = save_bots(root, &file) {
+        if let Some(prev) = prev_library
+            && let Err(rollback_err) =
+                crate::data_files::write_atomic_bytes(root, "library.json", &prev)
+        {
+            return Err(StoreError {
+                status: err.status,
+                message: format!(
+                    "{}（且回滚 library.json 失败：{rollback_err}）",
+                    err.message
+                ),
+            });
+        }
+        return Err(err);
     }
 
     // A legacy `dir` lies outside the specialist root and is never deleted.
