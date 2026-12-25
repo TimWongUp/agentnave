@@ -55,8 +55,8 @@ pub(crate) struct Snapshot {
 }
 
 /// Count actual invocations, never conversations or merged desk identities.
-pub(crate) fn call_counts_value(view: &Value) -> (usize, usize) {
-    let view = &view["director"];
+pub(crate) fn call_counts(snapshot: &Snapshot) -> (usize, usize) {
+    let view = &snapshot.view["director"];
     let tasks = view["tasks"].as_array().into_iter().flatten();
     let seats = view["round"]["seats"].as_array().into_iter().flatten();
     let mut running = 0;
@@ -69,10 +69,6 @@ pub(crate) fn call_counts_value(view: &Value) -> (usize, usize) {
         }
     }
     (running, review)
-}
-
-pub(crate) fn call_counts(snapshot: &Snapshot) -> (usize, usize) {
-    call_counts_value(&snapshot.view)
 }
 
 /// Deterministic `boss_key(host, "tray-dream")` matching Python's `native_sessions.boss_key`:

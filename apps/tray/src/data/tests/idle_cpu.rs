@@ -17,9 +17,9 @@ fn synthetic_view_json(
     group_id: &str,
     host: &str,
     cwd: &str,
-    pad_kb: usize,
+    pad_bytes: usize,
 ) -> String {
-    let pad = "x".repeat(pad_kb * 1024);
+    let pad = "x".repeat(pad_bytes);
     json!({
         "version": 1,
         "summary": {
@@ -56,6 +56,10 @@ fn synthetic_view_json(
     .to_string()
 }
 
+/// Real-machine scale fixture: 2,424 views (~22 MB body), 467 workspaces (antigravity 113,
+/// claude 188 w/ 17 missing owner_file, codex 84 w/ 12 missing, workbuddy 53, grok 15, pi 14),
+/// 915 claude transcripts across 290 dirs, 800 codex + 248 archived, 1,524 grok summary.json,
+/// 135 Claude Desktop local_*.json.
 fn build_realistic_fixture() -> (tempfile::TempDir, Reader, String, u64, usize) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");
@@ -69,24 +73,31 @@ fn build_realistic_fixture() -> (tempfile::TempDir, Reader, String, u64, usize) 
     let desktop_dir = temp.path().join("claude_desktop");
     let grok_home = temp.path().join("grok_home");
     let agy_home = temp.path().join("agy_home");
+    let wb_home = temp.path().join("wb_home");
     let pi_home = temp.path().join("pi_home");
-    fs::create_dir_all(&claude_home).unwrap();
-    fs::create_dir_all(&codex_home).unwrap();
-    fs::create_dir_all(&desktop_dir).unwrap();
-    fs::create_dir_all(&grok_home).unwrap();
-    fs::create_dir_all(&agy_home).unwrap();
-    fs::create_dir_all(&pi_home).unwrap();
+    for d in [
+        &claude_home,
+        &codex_home,
+        &desktop_dir,
+        &grok_home,
+        &agy_home,
+        &wb_home,
+        &pi_home,
+    ] {
+        fs::create_dir_all(d).unwrap();
+    }
 
     let mut total_session_files = 0usize;
 
-    // 1) Claude transcripts: 30 project folders x 15 files = 450 files
+    // 1) Claude transcripts: 915 files across 290 project directories
     let mut claude_sessions = Vec::new();
-    for p in 0..30 {
-        let proj = claude_home.join("projects").join(format!("proj-{p:02}"));
+    for p in 0..290 {
+        let proj = claude_home.join("projects").join(format!("proj-{p:03}"));
         fs::create_dir_all(&proj).unwrap();
-        for f in 0..15 {
-            let idx = p * 15 + f;
-            let uuid = fake_uuid(1000 + idx);
+        let count = if p < 45 { 4 } else { 3 }; // 45*4 + 245*3 = 915
+        for _ in 0..count {
+            let idx = claude_sessions.len();
+            let uuid = fake_uuid(10_000 + idx);
             let path = proj.join(format!("{uuid}.jsonl"));
             let line = format!(
                 "{{\"type\":\"user\",\"entrypoint\":\"cli\",\"cwd\":{cwd}}}\n{{\"type\":\"ai-title\",\"aiTitle\":\"Claude Session {idx}\"}}\n",
@@ -98,15 +109,15 @@ fn build_realistic_fixture() -> (tempfile::TempDir, Reader, String, u64, usize) 
         }
     }
 
-    // 2) Codex rollouts: 25 days x 18 files = 450 files
+    // 2) Codex rollouts: 800 active across 25 days + 248 archived
     let mut codex_sessions = Vec::new();
     let mut codex_index = String::new();
     for d in 1..=25 {
         let day_dir = codex_home.join(format!("sessions/2026/12/{d:02}"));
         fs::create_dir_all(&day_dir).unwrap();
-        for f in 0..18 {
-            let idx = (d - 1) * 18 + f;
-            let uuid = fake_uuid(2000 + idx);
+        for f in 0..32 {
+            let idx = (d - 1) * 32 + f;
+            let uuid = fake_uuid(20_000 + idx);
             let path = day_dir.join(format!("rollout-2026-12-{d:02}T10-00-00-{uuid}.jsonl"));
             let line = format!(
                 "{{\"originator\":\"codex_cli_rs\",\"cwd\":{cwd}}}\n",
@@ -120,13 +131,28 @@ fn build_realistic_fixture() -> (tempfile::TempDir, Reader, String, u64, usize) 
             total_session_files += 1;
         }
     }
+    let arch_dir = codex_home.join("archived_sessions");
+    fs::create_dir_all(&arch_dir).unwrap();
+    for i in 0..248 {
+        let uuid = fake_uuid(25_000 + i);
+        let path = arch_dir.join(format!("rollout-2026-11-01T10-00-00-{uuid}.jsonl"));
+        fs::write(
+            &path,
+            format!(
+                "{{\"originator\":\"codex_cli_rs\",\"cwd\":{cwd}}}\n",
+                cwd = serde_json::to_string(&cwd_str).unwrap()
+            ),
+        )
+        .unwrap();
+        total_session_files += 1;
+    }
     fs::write(codex_home.join("session_index.jsonl"), codex_index).unwrap();
 
-    // 3) Claude Desktop local_*.json: 120 files (~3 KB each)
+    // 3) Claude Desktop local_*.json: 135 files (~3 KB each)
     let desktop_acct = desktop_dir.join("claude-code-sessions/org1/acct1");
     fs::create_dir_all(&desktop_acct).unwrap();
-    for i in 0..120 {
-        let uuid = fake_uuid(3000 + i);
+    for i in 0..135 {
+        let uuid = fake_uuid(30_000 + i);
         let path = desktop_acct.join(format!("local_{uuid}.json"));
         let body = json!({
             "sessionId": format!("local_{uuid}"),
@@ -138,11 +164,14 @@ fn build_realistic_fixture() -> (tempfile::TempDir, Reader, String, u64, usize) 
         total_session_files += 1;
     }
 
-    // 4) Grok sessions: 80 files
+    // 4) Grok summary.json: 1,524 files across 12 month folders
     let mut grok_sessions = Vec::new();
-    for i in 0..80 {
-        let uuid = fake_uuid(4000 + i);
-        let dir = grok_home.join("sessions/2026").join(&uuid);
+    for i in 0..1524 {
+        let uuid = fake_uuid(40_000 + i);
+        let month = (i % 12) + 1;
+        let dir = grok_home
+            .join(format!("sessions/2026-{month:02}"))
+            .join(&uuid);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("summary.json");
         let body = json!({
@@ -150,11 +179,13 @@ fn build_realistic_fixture() -> (tempfile::TempDir, Reader, String, u64, usize) 
             "info": { "cwd": cwd_str }
         });
         fs::write(&path, body.to_string()).unwrap();
-        grok_sessions.push((uuid, path));
+        if grok_sessions.len() < 20 {
+            grok_sessions.push((uuid, path));
+        }
         total_session_files += 1;
     }
 
-    // 5) Antigravity summaries DB (150 rows) + conversations/*.db (80) + brain/* (80)
+    // 5) Antigravity summaries DB (150 rows) + 113 conversations/*.db + 113 brain/*
     let agy_db_path = agy_home.join("conversation_summaries.db");
     let agy_conn = rusqlite::Connection::open(&agy_db_path).unwrap();
     agy_conn
@@ -174,91 +205,95 @@ fn build_realistic_fixture() -> (tempfile::TempDir, Reader, String, u64, usize) 
     };
     let uris_json = json!([uri]).to_string();
     for i in 0..150 {
-        let uuid = fake_uuid(5000 + i);
+        let uuid = fake_uuid(50_000 + i);
         agy_conn
             .execute(
                 "INSERT INTO conversation_summaries (conversation_id, title, workspace_uris) VALUES (?1, ?2, ?3)",
                 rusqlite::params![uuid, format!("Agy Chat {i}"), uris_json],
             )
             .unwrap();
-        if i < 80 {
+        if i < 113 {
             let db_file = agy_convs.join(format!("{uuid}.db"));
             fs::write(&db_file, b"").unwrap();
             let b_dir = agy_brain.join(&uuid);
             fs::create_dir_all(&b_dir).unwrap();
-            total_session_files += 2;
             agy_sessions.push((uuid, db_file));
         }
     }
     drop(agy_conn);
 
-    // 6) Build ~85 MB agentnave.db in WAL mode (600 conversations x ~140 KB views, 200 workspaces)
+    // 6) WorkBuddy (53) + Pi (14)
+    let wb_proj = wb_home.join("projects/wb-1");
+    fs::create_dir_all(&wb_proj).unwrap();
+    let mut wb_sessions = Vec::new();
+    for i in 0..53 {
+        let uuid = fake_uuid(60_000 + i);
+        let path = wb_proj.join(format!("{uuid}.jsonl"));
+        fs::write(
+            &path,
+            format!(
+                "{{\"type\":\"user\",\"cwd\":{}}}\n",
+                serde_json::to_string(&cwd_str).unwrap()
+            ),
+        )
+        .unwrap();
+        wb_sessions.push((uuid, path));
+    }
+
+    // 7) Build agentnave.db (2,424 views, ~22 MB body, 467 workspaces)
     let conn = crate::db::create(&root);
     let tx = conn.unchecked_transaction().unwrap();
     let mut groups: Vec<(String, &'static str, Option<String>)> = Vec::new();
 
-    // 80 claude (60 with file, 15 without file found by sweep, 5 missing/deleted)
-    for i in 0..80 {
-        let (uuid, path) = if i < 75 {
-            (
-                &claude_sessions[i].0,
-                Some(claude_sessions[i].1.to_string_lossy().into_owned()),
-            )
-        } else {
-            // missing session
-            (&claude_sessions[0].0, None)
-        };
-        let key = if i < 75 {
+    // 188 claude: 171 with owner_file, 12 without (found), 5 missing (triggers 15s TTL)
+    for (i, (uuid, path)) in claude_sessions.iter().enumerate().take(188) {
+        let key = if i < 183 {
             boss_app::boss_key("claude", uuid)
         } else {
-            boss_app::boss_key("claude", &fake_uuid(9000 + i))
+            boss_app::boss_key("claude", &fake_uuid(90_000 + i))
         };
-        let file = if i < 60 { path } else { None };
+        let file = (i < 171).then(|| path.to_string_lossy().into_owned());
         groups.push((key, "claude", file));
     }
-    // 60 codex (45 with file, 10 without file found by sweep, 5 missing)
-    for (i, (uuid, path)) in codex_sessions.iter().enumerate().take(60) {
-        let key = if i < 55 {
+    // 84 codex: 72 with owner_file, 8 without (found), 4 missing
+    for (i, (uuid, path)) in codex_sessions.iter().enumerate().take(84) {
+        let key = if i < 80 {
             boss_app::boss_key("codex", uuid)
         } else {
-            boss_app::boss_key("codex", &fake_uuid(9100 + i))
+            boss_app::boss_key("codex", &fake_uuid(91_000 + i))
         };
-        let file = if i < 45 {
-            Some(path.to_string_lossy().into_owned())
-        } else {
-            None
-        };
+        let file = (i < 72).then(|| path.to_string_lossy().into_owned());
         groups.push((key, "codex", file));
     }
-    // 30 antigravity (20 with file, 5 without file, 5 missing)
-    for (i, (uuid, path)) in agy_sessions.iter().enumerate().take(30) {
-        let key = if i < 25 {
+    // 113 antigravity: 100 with owner_file, 8 without (found), 5 missing
+    for (i, (uuid, path)) in agy_sessions.iter().enumerate().take(113) {
+        let key = if i < 108 {
             boss_app::boss_key("antigravity", uuid)
         } else {
-            boss_app::boss_key("antigravity", &fake_uuid(9200 + i))
+            boss_app::boss_key("antigravity", &fake_uuid(92_000 + i))
         };
-        let file = if i < 20 {
-            Some(path.to_string_lossy().into_owned())
-        } else {
-            None
-        };
+        let file = (i < 100).then(|| path.to_string_lossy().into_owned());
         groups.push((key, "antigravity", file));
     }
-    // 15 grok (10 with file, 5 without file -> triggers other_titles sweep!)
+    // 53 workbuddy
+    for (uuid, path) in &wb_sessions {
+        groups.push((
+            boss_app::boss_key("workbuddy", uuid),
+            "workbuddy",
+            Some(path.to_string_lossy().into_owned()),
+        ));
+    }
+    // 15 grok: 10 with owner_file, 5 without
     for (i, (uuid, path)) in grok_sessions.iter().enumerate().take(15) {
         let key = boss_app::boss_key("grok", uuid);
-        let file = if i < 10 {
-            Some(path.to_string_lossy().into_owned())
-        } else {
-            None
-        };
+        let file = (i < 10).then(|| path.to_string_lossy().into_owned());
         groups.push((key, "grok", file));
     }
-    // 15 pi (missing -> triggers other sweep)
-    for i in 0..15 {
-        let key = boss_app::boss_key("pi", &fake_uuid(9300 + i));
-        groups.push((key, "pi", None));
+    // 14 pi (total 467)
+    for i in 0..14 {
+        groups.push((boss_app::boss_key("pi", &fake_uuid(93_000 + i)), "pi", None));
     }
+    assert_eq!(groups.len(), 467);
 
     for (key, host, file) in &groups {
         tx.execute(
@@ -268,7 +303,7 @@ fn build_realistic_fixture() -> (tempfile::TempDir, Reader, String, u64, usize) 
         .unwrap();
     }
 
-    for c in 0..600 {
+    for c in 0..2424 {
         let (group_id, host, _) = &groups[c % groups.len()];
         let conv_id = format!("conv-{c:04}");
         tx.execute(
@@ -277,7 +312,7 @@ fn build_realistic_fixture() -> (tempfile::TempDir, Reader, String, u64, usize) 
             rusqlite::params![conv_id, format!("Conv {c}"), host, group_id, cwd_str],
         )
         .unwrap();
-        let body = synthetic_view_json(&conv_id, group_id, host, &cwd_str, 140);
+        let body = synthetic_view_json(&conv_id, group_id, host, &cwd_str, 8700);
         tx.execute(
             "INSERT INTO views (conversation_id, rev, written_ms, body) VALUES (?1, 1, 1766200000000, ?2)",
             rusqlite::params![conv_id, body],
@@ -299,6 +334,7 @@ fn build_realistic_fixture() -> (tempfile::TempDir, Reader, String, u64, usize) 
         other: vec![
             ("grok".to_owned(), grok_home),
             ("antigravity".to_owned(), agy_home),
+            ("workbuddy".to_owned(), wb_home),
             ("pi".to_owned(), pi_home),
         ],
     };
@@ -312,20 +348,15 @@ fn benchmark_idle_data_scan_realistic() {
     let (_temp, reader, selected, db_bytes, files) = build_realistic_fixture();
     let chat_path = format!("/app/chats/{selected}");
 
-    // Warm up once, then wait >2s so fixture mtimes represent an idle system.
-    let _ = reader.overview();
-    let _ = reader.alert_observations();
-    let _ = reader.request("GET", "/app/chats", None, &[]);
-    let _ = reader.request("GET", &chat_path, None, &[]);
+    // Wait >2s so fixture mtimes represent an idle system.
     std::thread::sleep(Duration::from_millis(2200));
 
-    // One more warm pass after quiet period settles.
     let _ = reader.overview();
     let _ = reader.alert_observations();
     let _ = reader.request("GET", "/app/chats", None, &[]);
     let _ = reader.request("GET", &chat_path, None, &[]);
 
-    let iters = 20;
+    let iters = 10;
     let measure = |f: &dyn Fn()| -> f64 {
         let start = Instant::now();
         for _ in 0..iters {
@@ -348,34 +379,25 @@ fn benchmark_idle_data_scan_realistic() {
         let resp = reader.request("GET", &chat_path, None, &[]);
         assert_eq!(resp.status, 200);
     });
+    let ttl_iters = 4;
+    let start = Instant::now();
+    for _ in 0..ttl_iters {
+        reader.boss_apps.clear_searched_for_test();
+        let resp = reader.request("GET", "/app/chats", None, &[]);
+        assert_eq!(resp.status, 200);
+    }
+    let chats_ttl_ms = start.elapsed().as_secs_f64() * 1000.0 / (ttl_iters as f64);
 
-    // Rates per minute:
-    // - overview: every 2s -> 30/min
-    // - alerts: every 2s -> 30/min
-    // - /app/chats: every 1.5s when open & focused -> 40/min (0 when hidden)
-    // - /app/chats/<id>: every 1.5s when open & focused -> 40/min (0 when hidden)
-    let hidden_cpu_s_per_min = (ov_ms * 30.0 + al_ms * 30.0) / 1000.0;
-    let open_cpu_s_per_min = hidden_cpu_s_per_min + (chats_ms * 40.0 + detail_ms * 40.0) / 1000.0;
-
+    let hidden_s = (ov_ms * 30.0 + al_ms * 30.0) / 1000.0;
+    let open_s = hidden_s + (chats_ms * 36.0 + chats_ttl_ms * 4.0 + detail_ms * 40.0) / 1000.0;
     println!(
-        "\n=== Realistic Idle Data Scan Benchmark ===\n\
-         DB size: {:.1} MB, Session files: {}\n\
-         overview()        (30/min): {:7.2} ms/call\n\
-         alert_obs()       (30/min): {:7.2} ms/call\n\
-         GET /app/chats    (40/min): {:7.2} ms/call\n\
-         GET /app/chats/id (40/min): {:7.2} ms/call\n\
-         Est. CPU (hidden): {:.3} s/min ({:.2}% of 1 core)\n\
-         Est. CPU (open)  : {:.3} s/min ({:.2}% of 1 core)\n",
+        "\n=== Real-Scale Idle Benchmark (DB {:.1} MB, 2424 views, 467 ws, {files} files, 4x/min 15s TTL sweep) ===\n\
+         ov={ov_ms:5.2}ms al={al_ms:5.2}ms chats={chats_ms:5.2}ms ttl={chats_ttl_ms:6.2}ms det={detail_ms:5.2}ms\n\
+         Est. CPU (hidden): {hidden_s:.3} s/min ({:.2}% of 1 core)\n\
+         Est. CPU (open)  : {open_s:.3} s/min ({:.2}% of 1 core)\n",
         db_bytes as f64 / (1024.0 * 1024.0),
-        files,
-        ov_ms,
-        al_ms,
-        chats_ms,
-        detail_ms,
-        hidden_cpu_s_per_min,
-        hidden_cpu_s_per_min / 60.0 * 100.0,
-        open_cpu_s_per_min,
-        open_cpu_s_per_min / 60.0 * 100.0,
+        hidden_s / 60.0 * 100.0,
+        open_s / 60.0 * 100.0,
     );
 }
 
@@ -383,7 +405,6 @@ fn reset_scan_counters() {
     DB_SCAN_COUNT.with(|c| c.set(0));
     boss_app::SWEEP_COUNT.with(|c| c.set(0));
     boss_app::DIR_READ_COUNT.with(|c| c.set(0));
-    boss_app::DESKTOP_PARSE_COUNT.with(|c| c.set(0));
 }
 
 fn small_view(
@@ -693,25 +714,21 @@ fn sweep_dir_cache_skips_unchanged_dirs_and_sees_new_session_files() {
     };
     let apps = boss_app::BossApps::new();
 
-    // First sweep reads the leaf dirs and parses the desktop record.
+    // First sweep reads the leaf dirs.
     reset_scan_counters();
     let _ = apps.of(&conn, || homes.clone());
     assert_eq!(boss_app::SWEEP_COUNT.with(|c| c.get()), 1);
     assert!(boss_app::DIR_READ_COUNT.with(|c| c.get()) >= 2);
-    assert_eq!(boss_app::DESKTOP_PARSE_COUNT.with(|c| c.get()), 1);
 
     // Expire negative cache to force another sweep while nothing on disk changed:
-    // settled leaf dirs and desktop records must not be re-read or re-parsed.
+    // settled leaf dirs must not be re-read.
     apps.clear_searched_for_test();
     reset_scan_counters();
     let _ = apps.of(&conn, || homes.clone());
     assert_eq!(boss_app::SWEEP_COUNT.with(|c| c.get()), 1);
     assert_eq!(boss_app::DIR_READ_COUNT.with(|c| c.get()), 0);
-    assert_eq!(boss_app::DESKTOP_PARSE_COUNT.with(|c| c.get()), 0);
 
-    // Advance the clock slightly or write a new file so proj_dir's mtime changes.
-    // To guarantee a distinct mtime even on coarse filesystems, restore the 2s racy window
-    // before writing the new session file (fresh mtimes always rescan).
+    // Restore the 2s racy window before writing the new session file (fresh mtimes always rescan).
     boss_app::RACY_WINDOW.with(|w| w.set(Duration::from_secs(2)));
     let new_file = proj_dir.join(format!("{missing_uuid}.jsonl"));
     fs::write(

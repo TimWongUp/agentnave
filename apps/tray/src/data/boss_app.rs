@@ -35,7 +35,6 @@ const RACY_CLEAN: Duration = Duration::from_secs(2);
 std::thread_local! {
     pub(crate) static SWEEP_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static DIR_READ_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static DESKTOP_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static RACY_WINDOW: std::cell::Cell<Duration> = const { std::cell::Cell::new(RACY_CLEAN) };
 }
 
@@ -108,24 +107,19 @@ impl Homes {
     }
 }
 
-type CachedDesktopFile = (u64, Option<SystemTime>, Vec<String>, Option<String>);
-
 pub(super) type RouteData = (
     Vec<(String, &'static str)>,
     Vec<(String, CliTitle)>,
     HashMap<String, String>,
 );
 
-/// Cached per-directory listings and parsed Claude Desktop records, keyed by mtime/size so
-/// periodic sweeps skip unchanged session directories and unchanged `local_*.json` files.
+/// Cached per-directory listings keyed by settled mtime so periodic sweeps skip unchanged folders.
 #[derive(Default)]
 struct SweepCache {
     /// Leaf session directory -> (settled mtime, extracted `(boss_key, path)` entries).
     dirs: HashMap<PathBuf, (SystemTime, Vec<(String, PathBuf)>)>,
     /// Leaf Claude Desktop directory -> (settled mtime, `local_*.json` paths).
     desktop_dirs: HashMap<PathBuf, (SystemTime, Vec<PathBuf>)>,
-    /// Claude Desktop `local_*.json` -> (len, mtime, extracted boss keys, cwd).
-    desktop_files: HashMap<PathBuf, CachedDesktopFile>,
 }
 
 /// What a sweep of the session folders found, by boss key.
@@ -157,93 +151,62 @@ pub(super) struct BossRows {
 }
 
 impl BossRows {
-    /// Strict load for cacheable scans: returns `None` if any query fails so transient SQLite
-    /// errors are never cached until the next DB write.
-    pub(super) fn load(connection: &rusqlite::Connection) -> Option<Self> {
+    /// Load all boss-related DB rows once; returns `(rows, all_ok)` so callers can still render
+    /// best-effort results on transient SQLite errors while refusing to cache incomplete data.
+    pub(super) fn load(connection: &rusqlite::Connection) -> (Self, bool) {
         let hosts = other::HOSTS.map(|host| format!("'{host}'")).join(", ");
         let sql = format!(
             "SELECT id, owner_host, owner_file FROM workspaces \
              WHERE owner_host IN ({hosts}) AND owner_file IS NOT NULL"
         );
-        let other_title_rows = connection
-            .prepare(&sql)
-            .and_then(|mut statement| {
-                statement
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                    .collect()
-            })
-            .ok()?;
-        let missing_grok = connection
-            .prepare(
-                "SELECT id, owner FROM workspaces WHERE owner_host = 'grok' AND owner_file IS NULL",
-            )
-            .and_then(|mut statement| {
-                statement
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect()
-            })
-            .ok()?;
-        let agy_rows = connection
-            .prepare(
-                "SELECT id, owner, owner_file FROM workspaces WHERE owner_host = 'antigravity'",
-            )
-            .and_then(|mut statement| {
-                statement
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                    .collect()
-            })
-            .ok()?;
-        Some(Self {
-            bosses: bosses_strict(connection)?,
-            other_title_rows,
-            missing_grok,
-            agy_rows,
-            cwd_bosses: cwd::bosses_strict(connection)?,
-        })
-    }
-
-    /// Best-effort load for uncached fallback paths.
-    pub(super) fn load_best_effort(connection: &rusqlite::Connection) -> Self {
-        let hosts = other::HOSTS.map(|host| format!("'{host}'")).join(", ");
-        let sql = format!(
-            "SELECT id, owner_host, owner_file FROM workspaces \
-             WHERE owner_host IN ({hosts}) AND owner_file IS NOT NULL"
-        );
-        let other_title_rows = connection
-            .prepare(&sql)
-            .and_then(|mut statement| {
-                statement
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                    .collect()
-            })
-            .unwrap_or_default();
-        let missing_grok = connection
-            .prepare(
-                "SELECT id, owner FROM workspaces WHERE owner_host = 'grok' AND owner_file IS NULL",
-            )
-            .and_then(|mut statement| {
-                statement
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect()
-            })
-            .unwrap_or_default();
-        let agy_rows = connection
-            .prepare(
-                "SELECT id, owner, owner_file FROM workspaces WHERE owner_host = 'antigravity'",
-            )
-            .and_then(|mut statement| {
-                statement
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                    .collect()
-            })
-            .unwrap_or_default();
-        Self {
-            bosses: bosses(connection),
-            other_title_rows,
-            missing_grok,
-            agy_rows,
-            cwd_bosses: cwd::bosses(connection),
+        fn take<T>(ok: &mut bool, res: rusqlite::Result<Vec<T>>) -> Vec<T> {
+            match res {
+                Ok(rows) => rows,
+                Err(_) => {
+                    *ok = false;
+                    Vec::new()
+                }
+            }
         }
+        let mut ok = true;
+        let other_title_rows = take(
+            &mut ok,
+            connection.prepare(&sql).and_then(|mut s| {
+                s.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect()
+            }),
+        );
+        let missing_grok = take(
+            &mut ok,
+            connection
+                .prepare(
+                    "SELECT id, owner FROM workspaces WHERE owner_host = 'grok' AND owner_file IS NULL",
+                )
+                .and_then(|mut s| s.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()),
+        );
+        let agy_rows = take(
+            &mut ok,
+            connection
+                .prepare(
+                    "SELECT id, owner, owner_file FROM workspaces WHERE owner_host = 'antigravity'",
+                )
+                .and_then(|mut s| {
+                    s.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                        .collect()
+                }),
+        );
+        let (bosses, bosses_ok) = bosses_checked(connection);
+        let (cwd_bosses, cwd_ok) = cwd::bosses_checked(connection);
+        (
+            Self {
+                bosses,
+                other_title_rows,
+                missing_grok,
+                agy_rows,
+                cwd_bosses,
+            },
+            ok && bosses_ok && cwd_ok,
+        )
     }
 }
 
@@ -360,7 +323,7 @@ impl BossApps {
         connection: &rusqlite::Connection,
         homes: impl FnOnce() -> Homes,
     ) -> Vec<(String, CliTitle)> {
-        let rows = BossRows::load_best_effort(connection);
+        let (rows, _) = BossRows::load(connection);
         let homes = homes();
         let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
         self.refresh_all(&mut found, &rows.bosses, &rows.missing_grok, &[], &homes);
@@ -648,28 +611,28 @@ fn rollout_id(path: &Path) -> Option<String> {
 /// recorded, whose group id is their boss's key.
 type BossRowTuple = (String, String, String, Option<String>);
 
-fn bosses_strict(connection: &rusqlite::Connection) -> Option<Vec<Boss>> {
-    let query = |sql: &str| -> Option<Vec<BossRowTuple>> {
-        connection
-            .prepare(sql)
-            .and_then(|mut statement| {
-                statement
-                    .query_map([], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                    })?
-                    .collect()
-            })
-            .ok()
+fn bosses_checked(connection: &rusqlite::Connection) -> (Vec<Boss>, bool) {
+    let query = |sql: &str| -> rusqlite::Result<Vec<BossRowTuple>> {
+        connection.prepare(sql).and_then(|mut statement| {
+            statement
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect()
+        })
     };
-    let mut bosses = HashMap::new();
-    let older = query(
+    let older_res = query(
         "SELECT manager_session, manager_session, host, NULL FROM conversations \
          WHERE manager_session IS NOT NULL AND host IN ('claude', 'codex')",
-    )?;
-    let recorded = query(
+    );
+    let recorded_res = query(
         "SELECT id, owner, owner_host, owner_file FROM workspaces \
          WHERE owner_host IN ('claude', 'codex', 'antigravity')",
-    )?;
+    );
+    let ok = older_res.is_ok() && recorded_res.is_ok();
+    let older = older_res.unwrap_or_default();
+    let recorded = recorded_res.unwrap_or_default();
+    let mut bosses = HashMap::new();
     let replaced: HashSet<String> = recorded.iter().map(|row| row.0.clone()).collect();
     for (workspace, key, host, file) in older
         .into_iter()
@@ -683,11 +646,11 @@ fn bosses_strict(connection: &rusqlite::Connection) -> Option<Vec<Boss>> {
             file: file.map(PathBuf::from),
         });
     }
-    Some(bosses.into_values().collect())
+    (bosses.into_values().collect(), ok)
 }
 
 fn bosses(connection: &rusqlite::Connection) -> Vec<Boss> {
-    bosses_strict(connection).unwrap_or_default()
+    bosses_checked(connection).0
 }
 
 fn sweep(homes: &Homes) -> Found {
@@ -765,13 +728,13 @@ fn dirs_at(dir: &Path, depth: usize, each: &mut dyn FnMut(&Path)) {
     }
 }
 
-/// Scan one leaf directory of session files, reusing cached `(boss_key, path)` pairs when the
-/// directory's mtime is unchanged and settled past `RACY_CLEAN`.
-fn scan_leaf_dir(
+/// Shared directory-mtime cache shell: reuses cached `(boss_key, path)` entries when `dir`'s
+/// mtime is unchanged and settled past `RACY_CLEAN`, otherwise calls `read_dir` via `collect`.
+fn cached_dir_scan(
     cache: &mut SweepCache,
     dir: &Path,
     transcripts: &mut HashMap<String, PathBuf>,
-    extract: impl Fn(&Path) -> Option<String>,
+    collect: impl FnOnce(&Path) -> (Vec<(String, PathBuf)>, bool),
 ) {
     let Some(modified) = dir_modified(dir) else {
         cache.dirs.remove(dir);
@@ -790,73 +753,87 @@ fn scan_leaf_dir(
     #[cfg(test)]
     DIR_READ_COUNT.with(|c| c.set(c.get() + 1));
 
-    let mut entries = Vec::new();
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if let Some(key) = extract(&path) {
-            keep_newest(transcripts, key.clone(), &path);
-            entries.push((key, path));
-        }
+    let (entries, cacheable) = collect(dir);
+    for (key, path) in &entries {
+        keep_newest(transcripts, key.clone(), path);
     }
-    if settled {
+    if settled && cacheable {
         cache.dirs.insert(dir.to_owned(), (modified, entries));
     }
 }
 
-/// Grok keeps `<sessions>/<group>/<uuid>/summary.json`; cache per `<group>` dir when settled.
+/// Scan one leaf directory of session files, reusing cached `(boss_key, path)` pairs when the
+/// directory's mtime is unchanged and settled past `RACY_CLEAN`.
+fn scan_leaf_dir(
+    cache: &mut SweepCache,
+    dir: &Path,
+    transcripts: &mut HashMap<String, PathBuf>,
+    extract: impl Fn(&Path) -> Option<String>,
+) {
+    cached_dir_scan(cache, dir, transcripts, |dir| {
+        let entries = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                Some((extract(&path)?, path))
+            })
+            .collect();
+        (entries, true)
+    });
+}
+
+/// Grok keeps `<sessions>/<group>/<uuid>/summary.json`; cache per `<group>` dir when settled
+/// and every UUID subdir already has its `summary.json`.
 fn scan_grok_parent(
     cache: &mut SweepCache,
     parent: &Path,
     transcripts: &mut HashMap<String, PathBuf>,
 ) {
-    let Some(modified) = dir_modified(parent) else {
-        cache.dirs.remove(parent);
-        return;
-    };
-    let settled = is_settled(modified);
-    if settled
-        && let Some((seen_mod, entries)) = cache.dirs.get(parent)
-        && *seen_mod == modified
-    {
-        for (key, path) in entries {
-            keep_newest(transcripts, key.clone(), path);
+    cached_dir_scan(cache, parent, transcripts, |parent| {
+        let mut entries = Vec::new();
+        let mut all_present = true;
+        for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+            let session_dir = entry.path();
+            let id = file_name(&session_dir);
+            if !is_uuid(id) {
+                continue;
+            }
+            let summary = session_dir.join("summary.json");
+            if summary.is_file() {
+                entries.push((boss_key("grok", id), summary));
+            } else if session_dir.is_dir() {
+                all_present = false;
+            }
         }
-        return;
-    }
+        (entries, all_present)
+    });
+}
+
+fn list_desktop_records(dir: &Path) -> Vec<PathBuf> {
     #[cfg(test)]
     DIR_READ_COUNT.with(|c| c.set(c.get() + 1));
-
-    let mut entries = Vec::new();
-    let mut all_present = true;
-    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
-        let session_dir = entry.path();
-        let id = file_name(&session_dir);
-        if !is_uuid(id) {
-            continue;
-        }
-        let summary = session_dir.join("summary.json");
-        if summary.is_file() {
-            let key = boss_key("grok", id);
-            keep_newest(transcripts, key.clone(), &summary);
-            entries.push((key, summary));
-        } else if session_dir.is_dir() {
-            all_present = false;
-        }
-    }
-    if settled && all_present {
-        cache.dirs.insert(parent.to_owned(), (modified, entries));
-    }
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            let name = file_name(path);
+            name.starts_with("local_") && name.ends_with(".json")
+        })
+        .collect()
 }
 
 /// The keys of the Claude chats Claude Desktop's own records count as its chats, and any startup
-/// directory each record names. Unchanged `local_*.json` files are reused without re-parsing.
+/// directory each record names.
 fn desktop_keys_cached(
     homes: &Homes,
     cache: &mut SweepCache,
 ) -> (HashSet<String>, HashMap<String, String>) {
     let mut keys = HashSet::new();
     let mut cwds = HashMap::new();
-    let mut seen_files = HashSet::new();
     for data in &homes.desktop {
         for kind in ["claude-code-sessions", "local-agent-mode-sessions"] {
             dirs_at(&data.join(kind), 2, &mut |dir| {
@@ -867,103 +844,42 @@ fn desktop_keys_cached(
                         {
                             cached_paths.clone()
                         } else {
-                            #[cfg(test)]
-                            DIR_READ_COUNT.with(|c| c.set(c.get() + 1));
-                            let listed: Vec<PathBuf> = fs::read_dir(dir)
-                                .into_iter()
-                                .flatten()
-                                .flatten()
-                                .map(|entry| entry.path())
-                                .filter(|path| {
-                                    let name = file_name(path);
-                                    name.starts_with("local_") && name.ends_with(".json")
-                                })
-                                .collect();
+                            let listed = list_desktop_records(dir);
                             cache
                                 .desktop_dirs
                                 .insert(dir.to_owned(), (modified, listed.clone()));
                             listed
                         }
                     }
-                    Some(_) => {
-                        #[cfg(test)]
-                        DIR_READ_COUNT.with(|c| c.set(c.get() + 1));
-                        fs::read_dir(dir)
-                            .into_iter()
-                            .flatten()
-                            .flatten()
-                            .map(|entry| entry.path())
-                            .filter(|path| {
-                                let name = file_name(path);
-                                name.starts_with("local_") && name.ends_with(".json")
-                            })
-                            .collect()
-                    }
+                    Some(_) => list_desktop_records(dir),
                     None => {
                         cache.desktop_dirs.remove(dir);
                         Vec::new()
                     }
                 };
                 for path in paths {
-                    let Ok(meta) = fs::metadata(&path) else {
-                        continue;
-                    };
-                    let len = meta.len();
-                    if len > RECORD_LIMIT {
-                        continue;
-                    }
-                    let modified = meta.modified().ok();
-                    seen_files.insert(path.clone());
-                    let settled = modified.is_some_and(is_settled);
-                    let cached = settled
-                        .then(|| cache.desktop_files.get(&path))
-                        .flatten()
-                        .filter(|(l, m, _, _)| *l == len && *m == modified)
-                        .map(|(_, _, ks, cwd)| (ks.clone(), cwd.clone()));
-                    let (file_keys, file_cwd) = match cached {
-                        Some(hit) => hit,
-                        None => {
-                            #[cfg(test)]
-                            DESKTOP_PARSE_COUNT.with(|c| c.set(c.get() + 1));
-                            let parsed = fs::read_to_string(&path)
-                                .ok()
-                                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                                .map(|record| {
-                                    let cwd = ["originCwd", "cwd"]
-                                        .iter()
-                                        .filter_map(|field| record[*field].as_str())
-                                        .map(str::trim)
-                                        .find(|dir| !dir.is_empty() && Path::new(dir).is_absolute())
-                                        .map(str::to_owned);
-                                    let ks: Vec<String> = desktop_session_ids(&record)
-                                        .into_iter()
-                                        .map(|id| boss_key("claude", id))
-                                        .collect();
-                                    (ks, cwd)
-                                })
-                                .unwrap_or_default();
-                            if settled {
-                                cache.desktop_files.insert(
-                                    path.clone(),
-                                    (len, modified, parsed.0.clone(), parsed.1.clone()),
-                                );
+                    if fs::metadata(&path).is_ok_and(|file| file.len() <= RECORD_LIMIT)
+                        && let Ok(text) = fs::read_to_string(&path)
+                        && let Ok(record) = serde_json::from_str::<Value>(&text)
+                    {
+                        let cwd = ["originCwd", "cwd"]
+                            .iter()
+                            .filter_map(|field| record[*field].as_str())
+                            .map(str::trim)
+                            .find(|dir| !dir.is_empty() && Path::new(dir).is_absolute())
+                            .map(str::to_owned);
+                        for id in desktop_session_ids(&record) {
+                            let key = boss_key("claude", id);
+                            if let Some(cwd) = &cwd {
+                                cwds.entry(key.clone()).or_insert_with(|| cwd.clone());
                             }
-                            parsed
+                            keys.insert(key);
                         }
-                    };
-                    for key in file_keys {
-                        if let Some(cwd) = &file_cwd {
-                            cwds.entry(key.clone()).or_insert_with(|| cwd.clone());
-                        }
-                        keys.insert(key);
                     }
                 }
             });
         }
     }
-    cache
-        .desktop_files
-        .retain(|path, _| seen_files.contains(path));
     (keys, cwds)
 }
 

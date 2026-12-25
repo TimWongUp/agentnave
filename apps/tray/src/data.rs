@@ -31,7 +31,7 @@ std::thread_local! {
 
 mod alerts;
 pub(crate) mod snapshot;
-use snapshot::{Item, Overview, Snapshot, call_counts_value};
+use snapshot::{Item, Overview, Snapshot, call_counts};
 pub(crate) mod boss_app;
 
 /// Studio rewrites live files every 1.5s; older ones were left by a server that crashed.
@@ -51,17 +51,7 @@ pub const TERMINAL_CSP: &str = "default-src 'none'; script-src 'self'; style-src
 /// (mtime, size, content hash, parsed value) of one JSON file.
 type Cached = (SystemTime, u64, u64, Option<Arc<Value>>);
 
-/// Pre-extracted immutable metadata for one saved view revision, so unchanged rows skip
-/// repeated JSON traversals (`summary`, `unfinished`, `call_counts`).
-struct ParsedView {
-    rev: i64,
-    view: Arc<Value>,
-    item: Item,
-    unfinished: bool,
-    counts: (usize, usize),
-}
-
-/// (view revision, parsed view) for orphaned recovery cache.
+/// (view revision, parsed view) of one conversation.
 type CachedView = (i64, Arc<Value>);
 
 #[cfg(unix)]
@@ -105,20 +95,14 @@ impl DbStamp {
     }
 }
 
-pub(super) enum ScanOutcome {
-    Cached(Arc<CachedScan>),
-    Fresh(
-        Result<Option<rusqlite::Connection>, String>,
-        Box<Overview>,
-        Vec<Snapshot>,
-    ),
-}
-/// Shared idle scan shared across `overview()`, `alert_observations()`, and `route()`.
-/// Only populated when there are no active live files, no unfinished conversations needing
-/// lock probes, and no scan errors.
-pub(super) struct CachedScan {
-    stamp: DbStamp,
+/// One complete scan of `agentnave.db` and `live/`, shared across `overview()`,
+/// `alert_observations()`, and `route()`. `cacheable` decides only whether this snapshot is
+/// retained in `Reader::cached_scan`, never how callers project it.
+pub(super) struct ScanResult {
+    stamp: Option<DbStamp>,
     pub(super) gen_id: u64,
+    pub(super) cacheable: bool,
+    pub(super) db_error: Option<String>,
     pub(super) overview: Overview,
     pub(super) visible_snapshots: Vec<Snapshot>,
     handoffs: Vec<(String, crate::stage::Handoff)>,
@@ -176,7 +160,7 @@ pub struct Reader {
     tools: Arc<Mutex<Option<crate::tool_dirs::ToolDirs>>>,
     /// Parsed views by conversation, keyed on the row's revision, so polling parses only
     /// views that changed.
-    summaries: Mutex<HashMap<String, ParsedView>>,
+    summaries: Mutex<HashMap<String, CachedView>>,
     /// Display-only recovery, reused by revision only after a fresh ownership probe.
     orphaned: Mutex<HashMap<String, CachedView>>,
     /// Parsed live files, keyed the same way; several routes poll within one publication.
@@ -187,7 +171,7 @@ pub struct Reader {
     alerts: Mutex<alerts::Cache>,
     db_probe: Mutex<Option<DbProbe>>,
     db_epoch: AtomicU64,
-    cached_scan: Mutex<Option<Arc<CachedScan>>>,
+    cached_scan: Mutex<Option<Arc<ScanResult>>>,
     scan_gen: AtomicU64,
     boss_apps: BossApps,
 }
@@ -375,10 +359,7 @@ impl Reader {
     }
 
     pub fn overview(&self) -> Overview {
-        match self.scan_or_cache() {
-            ScanOutcome::Cached(cached) => cached.overview.clone(),
-            ScanOutcome::Fresh(_, overview, _) => *overview,
-        }
+        self.scan_snapshot(false).overview.clone()
     }
 
     /// Probe `agentnave.db` via a persistent read-only connection's `PRAGMA data_version` and
@@ -431,11 +412,10 @@ impl Reader {
         Some(DbStamp { db_epoch, live_dir })
     }
 
-    /// Scan `agentnave.db` once and store a shared `CachedScan` when the database is idle
-    /// (no active live files, no unfinished conversations needing lock probes, and no errors).
-    /// When the scan cannot be cached, returns the already-computed fresh result so callers
-    /// never scan twice.
-    pub(super) fn scan_or_cache(&self) -> ScanOutcome {
+    /// Return one `Arc<ScanResult>` for `overview()`, `alert_observations()`, and `route()`.
+    /// Reuses the cached idle scan when `DbStamp` is unchanged; otherwise scans once and stores
+    /// the result only when idle, error-free, and unchanged across the scan.
+    pub(super) fn scan_snapshot(&self, need_route: bool) -> Arc<ScanResult> {
         let stamp_before = self.probe_stamp();
         if let Some(ref stamp) = stamp_before
             && stamp.live_settled()
@@ -444,50 +424,68 @@ impl Reader {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .as_ref()
-                .filter(|cached| cached.stamp == *stamp)
+                .filter(|cached| cached.stamp.as_ref() == Some(stamp))
                 .cloned()
         {
-            return ScanOutcome::Cached(hit);
+            return hit;
         }
         let database = crate::db::read(&self.root);
-        let (overview, snapshots, has_live, has_unfinished) = self.scan_with_flags(&database);
-        let can_cache = matches!(&database, Ok(Some(_)))
+        let db_error = database.as_ref().err().cloned();
+        let (overview, mut visible_snapshots, has_live, has_unfinished) =
+            self.scan_with_flags(&database);
+        visible_snapshots.retain(|s| !snapshot::is_hidden_from_office(s));
+        let idle_ok = matches!(&database, Ok(Some(_)))
             && stamp_before.is_some()
             && !has_live
             && !has_unfinished
             && !overview.missing
             && overview.scan_error.is_none()
             && overview.unreadable.is_empty();
-        if !can_cache {
-            *self.cached_scan.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            return ScanOutcome::Fresh(database, Box::new(overview), snapshots);
-        }
-        let Ok(Some(connection)) = &database else {
-            return ScanOutcome::Fresh(database, Box::new(overview), snapshots);
+        let load_route = need_route || idle_ok;
+        let (handoffs_opt, links_opt, (boss_rows, boss_rows_ok)) = match (&database, load_route) {
+            (Ok(Some(connection)), true) => (
+                handoffs(connection),
+                links(connection),
+                BossRows::load(connection),
+            ),
+            _ => (None, None, (BossRows::default(), false)),
         };
-        let handoffs_opt = handoffs(connection);
-        let links_opt = links(connection);
-        let boss_rows_opt = BossRows::load(connection);
-        let complete = handoffs_opt.is_some() && links_opt.is_some();
-        let (Some(handoffs), Some(links), Some(boss_rows)) =
-            (handoffs_opt, links_opt, boss_rows_opt)
-        else {
-            *self.cached_scan.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            return ScanOutcome::Fresh(database, Box::new(overview), snapshots);
-        };
+        let complete = !overview.missing
+            && overview.scan_error.is_none()
+            && overview.unreadable.is_empty()
+            && handoffs_opt.is_some()
+            && links_opt.is_some();
+        let handoffs = handoffs_opt.unwrap_or_default();
+        let links = links_opt.unwrap_or_default();
         let handoff_map: HashMap<_, _> = handoffs.iter().cloned().collect();
-        let mut visible_snapshots = snapshots;
-        visible_snapshots.retain(|s| !snapshot::is_hidden_from_office(s));
-        let (origin_chats, origin_fallback) = crate::stage::fallback_origins(&visible_snapshots);
-        let stage_ids = crate::stage::stage_ids_of(&visible_snapshots, &handoff_map);
+        let (origin_chats, origin_fallback) = if load_route {
+            crate::stage::fallback_origins(&visible_snapshots)
+        } else {
+            Default::default()
+        };
+        let stage_ids = if load_route {
+            crate::stage::stage_ids_of(&visible_snapshots, &handoff_map)
+        } else {
+            Vec::new()
+        };
         drop(database);
-        let stamp_after = self.probe_stamp();
+        let stamp_after = if idle_ok && complete && boss_rows_ok {
+            self.probe_stamp()
+        } else {
+            None
+        };
+        let cacheable = idle_ok
+            && complete
+            && boss_rows_ok
+            && stamp_after.is_some()
+            && stamp_after == stamp_before
+            && stamp_after.as_ref().is_some_and(DbStamp::live_settled);
         let gen_id = self.scan_gen.fetch_add(1, Ordering::Relaxed);
-        let cached = Arc::new(CachedScan {
-            stamp: stamp_after
-                .clone()
-                .unwrap_or_else(|| stamp_before.clone().unwrap()),
+        let result = Arc::new(ScanResult {
+            stamp: stamp_after,
             gen_id,
+            cacheable,
+            db_error,
             overview,
             visible_snapshots,
             handoffs,
@@ -499,10 +497,13 @@ impl Reader {
             origin_fallback,
             stage_ids,
         });
-        if stamp_after.is_some() && stamp_after == stamp_before && cached.stamp.live_settled() {
-            *self.cached_scan.lock().unwrap_or_else(|p| p.into_inner()) = Some(cached.clone());
+        let mut slot = self.cached_scan.lock().unwrap_or_else(|p| p.into_inner());
+        if cacheable {
+            *slot = Some(result.clone());
+        } else {
+            *slot = None;
         }
-        ScanOutcome::Cached(cached)
+        result
     }
 
     #[cfg(test)]
@@ -556,37 +557,28 @@ impl Reader {
                 continue;
             }
             seen.insert(id.clone());
-            let cached_hit = cache.get(&id).is_some_and(|entry| entry.rev == rev);
-            if !cached_hit {
-                let parsed = database
-                    .as_ref()
-                    .ok()
-                    .and_then(Option::as_ref)
-                    .and_then(|connection| view_body(connection, &id))
-                    .and_then(|body| serde_json::from_str::<Value>(&body).ok())
-                    .filter(|value| version(value) == Some(VERSION))
-                    .and_then(|value| {
-                        let item = summary(&value).filter(|item| item.id == id)?;
-                        let unfinished = orphaned::unfinished(&value);
-                        let counts = call_counts_value(&value);
-                        Some(ParsedView {
-                            rev,
-                            view: Arc::new(value),
-                            item,
-                            unfinished,
-                            counts,
-                        })
-                    });
-                if let Some(entry) = parsed {
-                    cache.insert(id.clone(), entry);
-                } else {
-                    cache.remove(&id);
+            let saved = match cache.get(&id) {
+                Some((cached, value)) if *cached == rev => Some(value.clone()),
+                _ => {
+                    let value = database
+                        .as_ref()
+                        .ok()
+                        .and_then(Option::as_ref)
+                        .and_then(|connection| view_body(connection, &id))
+                        .and_then(|body| serde_json::from_str::<Value>(&body).ok())
+                        .filter(|value| version(value) == Some(VERSION))
+                        .filter(|value| summary(value).is_some_and(|item| item.id == id))
+                        .map(Arc::new);
+                    if let Some(value) = &value {
+                        cache.insert(id.clone(), (rev, value.clone()));
+                    } else {
+                        cache.remove(&id);
+                    }
+                    value
                 }
-            }
-            let saved_entry = cache.get(&id);
-            let saved_view = saved_entry.map(|entry| entry.view.clone());
+            };
             let current = live.remove(&id).and_then(|live| {
-                let view = live_view(&mut merged, &id, saved_view.as_ref(), &live)?;
+                let view = live_view(&mut merged, &id, saved.as_ref(), &live)?;
                 shown.insert(id.clone());
                 Some((view, live.updated_at))
             });
@@ -596,57 +588,40 @@ impl Reader {
             } else {
                 UNIX_EPOCH + Duration::from_millis(u64::try_from(written_ms).unwrap_or(0))
             };
-            if let Some((view, live_updated)) = current {
-                if let Some(item) = summary(&view).filter(|item| item.id == id) {
-                    let (running, review) = call_counts_value(&view);
-                    overview.running += running;
-                    overview.review += review;
-                    items.push((modified, item.clone()));
-                    snapshots.push(Snapshot {
-                        item,
-                        view,
-                        live: true,
-                        live_updated,
-                    });
-                    continue;
-                }
-            } else if let Some(entry) = saved_entry {
-                if !entry.unfinished {
-                    overview.running += entry.counts.0;
-                    overview.review += entry.counts.1;
-                    items.push((modified, entry.item.clone()));
-                    snapshots.push(Snapshot {
-                        item: entry.item.clone(),
-                        view: entry.view.clone(),
-                        live: false,
-                        live_updated: None,
-                    });
-                    continue;
-                }
-                has_unfinished = true;
-                let view = database.as_ref().ok().and_then(Option::as_ref).map_or_else(
-                    || entry.view.clone(),
-                    |connection| orphaned::view(self, connection, &id, &entry.view),
-                );
-                if let Some(item) = summary(&view).filter(|item| item.id == id) {
-                    let (running, review) = call_counts_value(&view);
-                    overview.running += running;
-                    overview.review += review;
-                    items.push((modified, item.clone()));
-                    snapshots.push(Snapshot {
-                        item,
-                        view,
-                        live: false,
-                        live_updated: None,
-                    });
-                    continue;
-                }
+            let (view, live_updated) = match current {
+                Some((view, updated_at)) => (Some(view), updated_at),
+                None => (
+                    saved.map(|saved| {
+                        let recovered =
+                            database.as_ref().ok().and_then(Option::as_ref).map_or_else(
+                                || saved.clone(),
+                                |connection| orphaned::view(self, connection, &id, &saved),
+                            );
+                        if !Arc::ptr_eq(&recovered, &saved) || orphaned::unfinished(&saved) {
+                            has_unfinished = true;
+                        }
+                        recovered
+                    }),
+                    None,
+                ),
+            };
+            if let Some(view) = view
+                && let Some(item) = summary(&view).filter(|item| item.id == id)
+            {
+                items.push((modified, item.clone()));
+                snapshots.push(Snapshot {
+                    item,
+                    view,
+                    live: is_live,
+                    live_updated,
+                });
+            } else {
+                overview.unreadable.insert(id.clone());
+                overview.unavailable.push((
+                    format!("{}#{id}", crate::db::path(&self.root).display()),
+                    "视图快照无法读取或版本不受支持".to_owned(),
+                ));
             }
-            overview.unreadable.insert(id.clone());
-            overview.unavailable.push((
-                format!("{}#{id}", crate::db::path(&self.root).display()),
-                "视图快照无法读取或版本不受支持".to_owned(),
-            ));
         }
         merged.retain(|id, _| shown.contains(id));
         cache.retain(|id, _| seen.contains(id));
@@ -657,173 +632,17 @@ impl Reader {
         items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
         overview.items = items.into_iter().map(|(_, item)| item).collect();
         overview.unavailable.sort();
+        for snapshot in &snapshots {
+            let (running, review) = call_counts(snapshot);
+            overview.running += running;
+            overview.review += review;
+        }
         (overview, snapshots, has_live, has_unfinished)
     }
 
     /// Stage and chat answers, reused while relevant snapshots and the reuse window are unchanged.
     fn route(&self, path: &str) -> Response {
-        let (database, overview, mut snapshots) = match self.scan_or_cache() {
-            ScanOutcome::Cached(cached) => return self.route_from_cached(path, &cached),
-            ScanOutcome::Fresh(database, overview, snapshots) => (database, overview, snapshots),
-        };
-        snapshots.retain(|s| !snapshot::is_hidden_from_office(s));
-        let window = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            / ROUTE_REUSE.as_secs();
-        let limit = crate::settings::office_desk_limit(&self.root);
-        let accounts = crate::accounts::Names::read(&self.root);
-        let (handoffs, links, apps, titles, boss_cwds) = match &database {
-            Ok(Some(connection)) => {
-                let h = handoffs(connection);
-                let l = links(connection);
-                let rows = BossRows::load_best_effort(connection);
-                let (apps, titles, cwds) =
-                    self.boss_apps.route_data_from(&rows, || self.boss_homes());
-                (h, l, apps, titles, cwds)
-            }
-            _ => (None, None, Vec::new(), Vec::new(), HashMap::new()),
-        };
-        // Records of directories are only forgotten when every workspace was read.
-        let complete = !overview.missing
-            && overview.scan_error.is_none()
-            && overview.unreadable.is_empty()
-            && handoffs.is_some()
-            && links.is_some();
-        let handoffs = handoffs.unwrap_or_default();
-        let links = links.unwrap_or_default();
-        let handoff_map: HashMap<_, _> = handoffs.iter().cloned().collect();
-        let app_map: HashMap<_, _> = apps.iter().cloned().collect();
-        let title_map: HashMap<_, _> = titles.iter().cloned().collect();
-        let renamed = crate::manage::renamed_titles(&self.projects_dir);
-        let data_exists = self.root.is_dir();
-        let mut dirs = crate::isolated::read(&self.root);
-        let origins = crate::stage::origin_cwds(&snapshots, &handoff_map, &boss_cwds);
-        let mut projects = crate::projects::lookup(&origins, complete);
-        let (manual_projects, sidebar) = if path == "/app/chats" {
-            (
-                crate::projects::manual::list(&self.projects_dir),
-                crate::projects::sidebar::load(&self.projects_dir),
-            )
-        } else {
-            (Vec::new(), Default::default())
-        };
-        let (sources, stage_ids, key_handoffs, key_apps, key_titles, key_links, key_origins, views) =
-            if let Some(group_id) = crate::stage::watched_group(path) {
-                let group_id = group_id.as_str();
-                dirs.retain(|dir| dir.workspace == group_id);
-                let rel_links: Vec<_> = links
-                    .iter()
-                    .filter(|l| {
-                        l.source == group_id
-                            || l.target.as_deref() == Some(group_id)
-                            || (l.target.is_none() && l.target_boss == group_id)
-                    })
-                    .cloned()
-                    .collect();
-                let mut watched = HashSet::from([group_id.to_owned()]);
-                for l in &rel_links {
-                    watched.insert(l.source.clone());
-                    if let Some(target) = &l.target {
-                        watched.insert(target.clone());
-                    }
-                }
-                projects.retain(|id, _| watched.contains(id));
-                let stage_ids = crate::stage::stage_ids_of(&snapshots, &handoff_map);
-                let mut sources = Vec::new();
-                let mut views = Vec::new();
-                for s in &snapshots {
-                    if crate::stage::chat_group(&s.item).is_some_and(|id| watched.contains(&id)) {
-                        sources.push(crate::stage::source_key(s));
-                        views.push(s.view.clone());
-                    }
-                }
-                let h = handoffs
-                    .into_iter()
-                    .filter(|(id, _)| watched.contains(id))
-                    .collect();
-                let a = apps
-                    .into_iter()
-                    .filter(|(id, _)| watched.contains(id))
-                    .collect();
-                let t = titles
-                    .into_iter()
-                    .filter(|(id, _)| watched.contains(id))
-                    .collect();
-                let o = origins
-                    .iter()
-                    .filter(|(id, _)| watched.contains(*id))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                (sources, stage_ids, h, a, t, rel_links, o, views)
-            } else {
-                let sources = snapshots.iter().map(crate::stage::source_key).collect();
-                let views = snapshots.iter().map(|s| s.view.clone()).collect();
-                let o = origins
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                (
-                    sources,
-                    Vec::new(),
-                    handoffs,
-                    apps,
-                    titles,
-                    links.clone(),
-                    o,
-                    views,
-                )
-            };
-        let key = (
-            sources,
-            stage_ids,
-            data_exists,
-            window,
-            (limit, accounts.clone()),
-            key_handoffs,
-            key_apps,
-            (key_titles, renamed.clone()),
-            dirs.clone(),
-            (key_origins, projects.clone().into_iter().collect()),
-            key_links,
-            (manual_projects.clone(), sidebar.clone()),
-        );
-        let mut routes = self.routes.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some((saved, _, response)) = routes.get(path)
-            && *saved == key
-        {
-            return response.clone();
-        }
-        let response = crate::stage::respond(
-            path,
-            snapshots,
-            data_exists,
-            limit,
-            &handoff_map,
-            &app_map,
-            &crate::stage::Places {
-                dirs: &dirs,
-                origins: &origins,
-                projects: &projects,
-                links: &links,
-                manual_projects: &manual_projects,
-                sidebar: &sidebar,
-                titles: &title_map,
-                renamed: &renamed,
-                root: &self.root,
-                accounts: &accounts,
-            },
-        );
-        // Focus routes vary; keep the few most recently asked for, not every group ever opened.
-        if routes.len() >= 8 && !routes.contains_key(path) {
-            routes.clear();
-        }
-        routes.insert(path.to_owned(), (key, views, response.clone()));
-        response
-    }
-
-    fn route_from_cached(&self, path: &str, cached: &CachedScan) -> Response {
+        let scan = self.scan_snapshot(true);
         let window = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -833,17 +652,17 @@ impl Reader {
         let accounts = crate::accounts::Names::read(&self.root);
         let (apps, titles, boss_cwds) = self
             .boss_apps
-            .route_data_from(&cached.boss_rows, || self.boss_homes());
+            .route_data_from(&scan.boss_rows, || self.boss_homes());
         let renamed = crate::manage::renamed_titles(&self.projects_dir);
         let data_exists = self.root.is_dir();
         let mut dirs = crate::isolated::read(&self.root);
         let origins = crate::stage::origin_cwds_with_fallback(
-            &cached.origin_chats,
-            &cached.origin_fallback,
-            &cached.handoff_map,
+            &scan.origin_chats,
+            &scan.origin_fallback,
+            &scan.handoff_map,
             &boss_cwds,
         );
-        let mut projects = crate::projects::lookup(&origins, cached.complete);
+        let mut projects = crate::projects::lookup(&origins, scan.complete);
         let (manual_projects, sidebar) = if path == "/app/chats" {
             (
                 crate::projects::manual::list(&self.projects_dir),
@@ -856,7 +675,7 @@ impl Reader {
             if let Some(group_id) = crate::stage::watched_group(path) {
                 let group_id = group_id.as_str();
                 dirs.retain(|dir| dir.workspace == group_id);
-                let rel_links: Vec<_> = cached
+                let rel_links: Vec<_> = scan
                     .links
                     .iter()
                     .filter(|l| {
@@ -876,13 +695,13 @@ impl Reader {
                 projects.retain(|id, _| watched.contains(id));
                 let mut sources = Vec::new();
                 let mut views = Vec::new();
-                for s in &cached.visible_snapshots {
+                for s in &scan.visible_snapshots {
                     if crate::stage::chat_group(&s.item).is_some_and(|id| watched.contains(&id)) {
                         sources.push(crate::stage::source_key(s));
                         views.push(s.view.clone());
                     }
                 }
-                let h = cached
+                let h = scan
                     .handoffs
                     .iter()
                     .filter(|(id, _)| watched.contains(id))
@@ -905,7 +724,7 @@ impl Reader {
                     .collect();
                 (
                     sources,
-                    cached.stage_ids.clone(),
+                    scan.stage_ids.clone(),
                     h,
                     a,
                     t,
@@ -914,12 +733,12 @@ impl Reader {
                     views,
                 )
             } else {
-                let sources = cached
+                let sources = scan
                     .visible_snapshots
                     .iter()
                     .map(crate::stage::source_key)
                     .collect();
-                let views = cached
+                let views = scan
                     .visible_snapshots
                     .iter()
                     .map(|s| s.view.clone())
@@ -931,10 +750,10 @@ impl Reader {
                 (
                     sources,
                     Vec::new(),
-                    cached.handoffs.clone(),
+                    scan.handoffs.clone(),
                     apps.clone(),
                     titles.clone(),
-                    cached.links.clone(),
+                    scan.links.clone(),
                     o,
                     views,
                 )
@@ -963,16 +782,16 @@ impl Reader {
         let title_map: HashMap<_, _> = titles.into_iter().collect();
         let response = crate::stage::respond(
             path,
-            cached.visible_snapshots.clone(),
+            scan.visible_snapshots.clone(),
             data_exists,
             limit,
-            &cached.handoff_map,
+            &scan.handoff_map,
             &app_map,
             &crate::stage::Places {
                 dirs: &dirs,
                 origins: &origins,
                 projects: &projects,
-                links: &cached.links,
+                links: &scan.links,
                 manual_projects: &manual_projects,
                 sidebar: &sidebar,
                 titles: &title_map,
@@ -981,6 +800,7 @@ impl Reader {
                 accounts: &accounts,
             },
         );
+        // Focus routes vary; keep the few most recently asked for, not every group ever opened.
         if routes.len() >= 8 && !routes.contains_key(path) {
             routes.clear();
         }

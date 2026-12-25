@@ -60,18 +60,43 @@ pub(super) fn resolve_cwds(
     out
 }
 
-/// Strict load for cacheable scans: returns `None` if any query fails.
-pub(super) fn bosses_strict(connection: &Connection) -> Option<Vec<Boss>> {
+/// The creating boss of each workspace (and older conversations before `workspaces`), skipping
+/// legacy handoffs whose original boss was overwritten without saving `previous_host`.
+/// Returns `(bosses, all_ok)` so callers know whether transient query errors occurred.
+pub(super) fn bosses_checked(connection: &Connection) -> (Vec<Boss>, bool) {
     let mut bosses = HashMap::new();
-    let has_origin = has_column(connection, "workspaces", "origin");
-    let has_previous = has_column(connection, "workspaces", "previous_host")
-        && has_column(connection, "workspaces", "previous_file");
+    let mut ok = true;
+    let has_origin = match has_column(connection, "workspaces", "origin") {
+        Some(v) => v,
+        None => {
+            ok = false;
+            false
+        }
+    };
+    let has_prev_host = match has_column(connection, "workspaces", "previous_host") {
+        Some(v) => v,
+        None => {
+            ok = false;
+            false
+        }
+    };
+    let has_prev_file = match has_column(connection, "workspaces", "previous_file") {
+        Some(v) => v,
+        None => {
+            ok = false;
+            false
+        }
+    };
 
     let mut replaced = HashSet::new();
-    let mut stmt = connection.prepare("SELECT id FROM workspaces").ok()?;
-    let id_rows = stmt.query_map([], |row| row.get::<_, String>(0)).ok()?;
-    for id in id_rows {
-        replaced.insert(id.ok()?);
+    match connection
+        .prepare("SELECT id FROM workspaces")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        }) {
+        Ok(ids) => replaced.extend(ids),
+        Err(_) => ok = false,
     }
 
     let ws_sql = "SELECT id, \
@@ -81,8 +106,14 @@ pub(super) fn bosses_strict(connection: &Connection) -> Option<Vec<Boss>> {
          FROM workspaces \
          WHERE (previous_host IS NOT NULL AND previous_host != '') \
             OR (owner = coalesce(origin, id) AND owner_host IS NOT NULL)";
-    let rows = if has_origin && has_previous {
-        query_boss_rows_strict(connection, ws_sql)?
+    let rows = if has_origin && has_prev_host && has_prev_file {
+        match query_boss_rows(connection, ws_sql) {
+            Ok(rows) => rows,
+            Err(_) => {
+                ok = false;
+                Vec::new()
+            }
+        }
     } else {
         Vec::new()
     };
@@ -98,47 +129,48 @@ pub(super) fn bosses_strict(connection: &Connection) -> Option<Vec<Boss>> {
     let older_sql = "SELECT DISTINCT manager_session, manager_session, host, NULL \
                      FROM conversations \
                      WHERE manager_session IS NOT NULL AND host IS NOT NULL";
-    for (workspace, key, host, file) in query_boss_rows_strict(connection, older_sql)? {
-        if !replaced.contains(&workspace) {
-            bosses.entry(workspace.clone()).or_insert(Boss {
-                workspace,
-                key,
-                host,
-                file: file.map(PathBuf::from),
-            });
+    match query_boss_rows(connection, older_sql) {
+        Ok(rows) => {
+            for (workspace, key, host, file) in rows {
+                if !replaced.contains(&workspace) {
+                    bosses.entry(workspace.clone()).or_insert(Boss {
+                        workspace,
+                        key,
+                        host,
+                        file: file.map(PathBuf::from),
+                    });
+                }
+            }
         }
+        Err(_) => ok = false,
     }
-    Some(bosses.into_values().collect())
+    (bosses.into_values().collect(), ok)
 }
 
-/// The creating boss of each workspace (and older conversations before `workspaces`), skipping
-/// legacy handoffs whose original boss was overwritten without saving `previous_host`.
 pub(super) fn bosses(connection: &Connection) -> Vec<Boss> {
-    bosses_strict(connection).unwrap_or_default()
+    bosses_checked(connection).0
 }
 
-fn has_column(connection: &Connection, table: &str, column: &str) -> bool {
+fn has_column(connection: &Connection, table: &str, column: &str) -> Option<bool> {
     connection
         .prepare(&format!("PRAGMA table_info({table})"))
         .and_then(|mut stmt| {
             stmt.query_map([], |row| row.get::<_, String>(1))?
                 .collect::<Result<Vec<_>, _>>()
         })
-        .is_ok_and(|cols| cols.iter().any(|name| name == column))
+        .ok()
+        .map(|cols| cols.iter().any(|name| name == column))
 }
 
 type BossRowTuple = (String, String, String, Option<String>);
 
-fn query_boss_rows_strict(connection: &Connection, sql: &str) -> Option<Vec<BossRowTuple>> {
-    connection
-        .prepare(sql)
-        .and_then(|mut stmt| {
-            stmt.query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?
-            .collect()
-        })
-        .ok()
+fn query_boss_rows(connection: &Connection, sql: &str) -> rusqlite::Result<Vec<BossRowTuple>> {
+    connection.prepare(sql).and_then(|mut stmt| {
+        stmt.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect()
+    })
 }
 
 fn is_other_transcript_host(host: &str) -> bool {

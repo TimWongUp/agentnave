@@ -18,80 +18,22 @@ pub(super) struct Cache {
 impl Reader {
     pub(crate) fn alert_observations(&self) -> Result<Readings, String> {
         // A failed database read must not establish an empty startup baseline.
-        let (database, overview, snapshots) = match self.scan_or_cache() {
-            super::ScanOutcome::Cached(cached) => {
-                let cache = self.alerts.lock().unwrap_or_else(|p| p.into_inner());
-                if cache.last_scan_gen == cached.gen_id
-                    && let Some(readings) = &cache.last_readings
-                {
-                    return Ok(readings.clone());
-                }
-                drop(cache);
-                if let Some(error) = &cached.overview.scan_error {
-                    return Err(error.clone());
-                }
-                return self.project_alert_observations(&cached, None);
-            }
-            super::ScanOutcome::Fresh(database, overview, snapshots) => {
-                (database, overview, snapshots)
-            }
-        };
-        let database = database?;
-        if let Some(error) = overview.scan_error {
-            return Err(error);
+        let scan = self.scan_snapshot(false);
+        if let Some(error) = &scan.db_error {
+            return Err(error.clone());
+        }
+        if let Some(error) = &scan.overview.scan_error {
+            return Err(error.clone());
         }
         let mut cache = self.alerts.lock().unwrap_or_else(|p| p.into_inner());
-        cache.last_scan_gen = 0;
-        cache.last_readings = None;
-        let mut events: Readings = overview
-            .unreadable
-            .into_iter()
-            .map(|id| (id, None))
-            .collect();
-        let mut seen = HashSet::new();
-        for snapshot in &snapshots {
-            if super::snapshot::is_hidden_from_office(snapshot) {
-                continue;
-            }
-            let id = &snapshot.item.id;
-            seen.insert(id.clone());
-            if !cache
-                .by_id
-                .get(id)
-                .is_some_and(|(view, _)| Arc::ptr_eq(view, &snapshot.view))
-            {
-                let rounds = if snapshot.item.mode == "show" {
-                    match saved_rounds(database.as_ref(), id) {
-                        Ok(rounds) => rounds,
-                        Err(_) => {
-                            cache.by_id.remove(id);
-                            events.insert(id.clone(), None);
-                            continue;
-                        }
-                    }
-                } else {
-                    Vec::new()
-                };
-                let observations = crate::alerts::observations(snapshot, &rounds);
-                cache
-                    .by_id
-                    .insert(id.clone(), (snapshot.view.clone(), observations));
-            }
-            if let Some((_, observations)) = cache.by_id.get(id) {
-                events.insert(id.clone(), Some(observations.clone()));
-            }
+        if scan.cacheable
+            && cache.last_scan_gen == scan.gen_id
+            && let Some(readings) = &cache.last_readings
+        {
+            return Ok(readings.clone());
         }
-        cache.by_id.retain(|id, _| seen.contains(id));
-        Ok(events)
-    }
-
-    fn project_alert_observations(
-        &self,
-        cached: &super::CachedScan,
-        mut database: Option<rusqlite::Connection>,
-    ) -> Result<Readings, String> {
-        let mut cache = self.alerts.lock().unwrap_or_else(|p| p.into_inner());
-        let mut events: Readings = cached
+        let mut database: Option<rusqlite::Connection> = None;
+        let mut events: Readings = scan
             .overview
             .unreadable
             .iter()
@@ -99,7 +41,7 @@ impl Reader {
             .collect();
         let mut seen = HashSet::new();
         let mut all_ok = true;
-        for snapshot in &cached.visible_snapshots {
+        for snapshot in &scan.visible_snapshots {
             let id = &snapshot.item.id;
             seen.insert(id.clone());
             if !cache
@@ -133,8 +75,8 @@ impl Reader {
             }
         }
         cache.by_id.retain(|id, _| seen.contains(id));
-        if all_ok {
-            cache.last_scan_gen = cached.gen_id;
+        if scan.cacheable && all_ok {
+            cache.last_scan_gen = scan.gen_id;
             cache.last_readings = Some(events.clone());
         } else {
             cache.last_scan_gen = 0;
