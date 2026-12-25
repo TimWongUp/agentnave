@@ -129,6 +129,33 @@ pub(crate) struct Session {
     changed: Condvar,
 }
 
+/// Completes `libsystem_notify`'s lazy `_os_alloc_once` initialization before the first `fork()`.
+///
+/// `portable-pty` registers a `pre_exec` hook (`setsid`, `TIOCSCTTY`, fd cleanup), which forces
+/// `std::process::Command` down the `fork` + `exec` path. On macOS, `libSystem_atfork_child` calls
+/// `_notify_fork_child` without a matching `atfork_prepare` hook; if another thread is inside
+/// `libsystem_notify`'s first `_os_alloc_once` at the moment of `fork()`, the child aborts
+/// pre-exec (`BUG IN CLIENT OF LIBPLATFORM: os_once_t is corrupt` / `SIGKILL`), closing the
+/// error pipe with EOF so `spawn_command` mistakenly reports success.
+///
+/// `notify_is_valid_token` is a public `<notify.h>` API exported by `libSystem` with no IPC or
+/// side effects that enters the exact same `_os_alloc_once` slot as `_notify_fork_child`.
+#[cfg(target_os = "macos")]
+pub(super) fn ensure_libnotify_initialized() {
+    use std::sync::Once;
+
+    unsafe extern "C" {
+        fn notify_is_valid_token(val: libc::c_int) -> bool;
+    }
+
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        // SAFETY: `notify_is_valid_token` is a thread-safe public C function in `<notify.h>`
+        // (`libSystem`) that accepts any integer token and allocates no caller-owned resources.
+        let _ = unsafe { notify_is_valid_token(0) };
+    });
+}
+
 impl Session {
     pub(crate) fn spawn(launch: &Launch) -> Result<Arc<Self>, String> {
         let mut command = command(&launch.program, &launch.args, &launch.cwd);
@@ -143,6 +170,9 @@ impl Session {
         cols: u16,
         rows: u16,
     ) -> Result<Arc<Self>, String> {
+        #[cfg(target_os = "macos")]
+        ensure_libnotify_initialized();
+
         let pair = native_pty_system()
             .openpty(size(cols, rows))
             .map_err(|error| format!("无法创建终端：{error}"))?;
