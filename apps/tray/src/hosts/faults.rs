@@ -88,11 +88,6 @@ impl Hosts {
             .sort_by_key(|(_, _, value)| std::cmp::Reverse(value["fault_ms"].as_u64()));
         faults
     }
-    pub(super) fn fault_state(&self, host: &Host) -> Value {
-        let rows = self.registry();
-        let doc = host.read().ok();
-        self.fault_state_in(&rows, host, doc.as_ref().and_then(|d| d.entry.as_ref()))
-    }
     pub(super) fn fault_state_in(
         &self,
         rows: &[Host],

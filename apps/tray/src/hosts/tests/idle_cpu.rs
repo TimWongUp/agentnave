@@ -63,32 +63,32 @@ fn synthetic_claude_json(target_bytes: usize, launcher: &Path, row_id: &str) -> 
     serde_json::to_string_pretty(&root).unwrap()
 }
 
-fn idle_benchmark_fixture() -> (TempDir, Reader, usize, usize, usize) {
+fn idle_benchmark_fixture() -> (TempDir, Reader, String, usize, usize, usize) {
     let (temp, hosts) = fixture();
+    // Stop project-layer ancestor walks at the test project root; on Windows, temp dirs sit under
+    // the real user's home directory, which otherwise leaks real host configs into the test.
+    fs::create_dir_all(hosts.context.project.join(".git")).unwrap();
     for cli in ["claude", "codex", "agy", "pi", "hermes", "dsh"] {
         executable_file(&hosts.context.search[0].join(cli), "#!/bin/sh\nexit 99\n");
     }
-    let launcher = hosts
-        .context
-        .home
-        .join(".local/share/uv/tools/agentnave/bin/agentnave-mcp");
+    let launcher = launcher_in(&hosts.context.home.join(".local/share/uv/tools"));
     let account =
         crate::accounts::create(&hosts.context.data, &hosts.context.home, "工作").unwrap();
+    let acct_id = format!("claude@{}", account.id);
 
     let main_claude = synthetic_claude_json(450 * 1024, &launcher, "claude");
     let main_bytes = main_claude.len();
     save(&hosts.context.home.join(".claude.json"), &main_claude);
 
-    let acct_claude =
-        synthetic_claude_json(318 * 1024, &launcher, &format!("claude@{}", account.id));
+    let acct_claude = synthetic_claude_json(318 * 1024, &launcher, &acct_id);
     let acct_bytes = acct_claude.len();
     save(&account.dir.join(".claude.json"), &acct_claude);
 
+    let toml_launcher = toml::Value::String(launcher.to_string_lossy().into_owned());
     save(
         &hosts.context.home.join(".codex/config.toml"),
         &format!(
-            "[mcp_servers.agentnave]\ncommand = \"{}\"\nargs = []\n\n[mcp_servers.agentnave.env]\nAGENTNAVE_HOST = \"codex\"\nAGENTNAVE_HOST_APP = \"codex\"\n",
-            launcher.display()
+            "[mcp_servers.agentnave]\ncommand = {toml_launcher}\nargs = []\n\n[mcp_servers.agentnave.env]\nAGENTNAVE_HOST = \"codex\"\nAGENTNAVE_HOST_APP = \"codex\"\n",
         ),
     );
     save(
@@ -123,18 +123,18 @@ fn idle_benchmark_fixture() -> (TempDir, Reader, usize, usize, usize) {
         }))
         .unwrap(),
     );
+    let yaml_launcher = serde_json::to_string(&launcher).unwrap();
     save(
         &hosts.context.home.join(".hermes/config.yaml"),
         &format!(
-            "mcp_servers:\n  agentnave:\n    command: \"{}\"\n    args: []\n    enabled: true\n",
-            launcher.display()
+            "mcp_servers:\n  agentnave:\n    command: {yaml_launcher}\n    args: []\n    enabled: true\n",
         ),
     );
 
     let row_count = hosts.registry().len();
     let reader = Reader::new(hosts.context.data.clone());
     reader.use_hosts(hosts);
-    (temp, reader, main_bytes, acct_bytes, row_count)
+    (temp, reader, acct_id, main_bytes, acct_bytes, row_count)
 }
 
 fn host_row(response: &crate::response::Response, id: &str) -> Value {
@@ -150,7 +150,7 @@ fn host_row(response: &crate::response::Response, id: &str) -> Value {
 
 #[test]
 fn single_request_parses_each_host_config_at_most_once() {
-    let (_temp, reader, _, _, row_count) = idle_benchmark_fixture();
+    let (_temp, reader, acct_id, _, _, row_count) = idle_benchmark_fixture();
 
     // Building the host registry alone parses zero config files when each host has one user layer.
     reset_counters();
@@ -172,7 +172,21 @@ fn single_request_parses_each_host_config_at_most_once() {
         hosts_cleans, 4,
         "GET /app/hosts ran clean_json {hosts_cleans} times (expected 4)"
     );
-    assert_eq!(host_row(&resp, "claude")["status"], "connected");
+    for id in [
+        "claude",
+        acct_id.as_str(),
+        "codex",
+        "antigravity",
+        "pi",
+        "hermes",
+    ] {
+        let row = host_row(&resp, id);
+        assert_eq!(
+            row["status"], "connected",
+            "expected {id} to be connected, got status={} attention={}",
+            row["status"], row["attention"]
+        );
+    }
 
     // One GET /app/orchestration checks only installed/eligible hosts and parses each at most once.
     reset_counters();
@@ -192,6 +206,7 @@ fn single_request_parses_each_host_config_at_most_once() {
 #[test]
 fn external_and_write_updates_are_immediately_visible_on_next_refresh() {
     let (_temp, hosts) = fixture();
+    fs::create_dir_all(hosts.context.project.join(".git")).unwrap();
     executable_file(
         &hosts.context.search[0].join("claude"),
         "#!/bin/sh\nexit 99\n",
@@ -240,7 +255,7 @@ fn external_and_write_updates_are_immediately_visible_on_next_refresh() {
 #[test]
 #[ignore]
 fn bench_idle_cpu_requests() {
-    let (_temp, reader, main_bytes, acct_bytes, _) = idle_benchmark_fixture();
+    let (_temp, reader, _, main_bytes, acct_bytes, _) = idle_benchmark_fixture();
     // Warm up once (e.g. process probe cache).
     let _ = reader.request("GET", "/app/hosts", None, &[]);
     let _ = reader.request("GET", "/app/orchestration", None, &[]);

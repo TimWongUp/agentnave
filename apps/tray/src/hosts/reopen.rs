@@ -138,15 +138,18 @@ impl Hosts {
                 })
             })
         };
+        let rows = self.registry();
+        let doc = host.read().ok();
+        let entry = doc.as_ref().and_then(|d| d.entry.as_ref());
         if let Some(token) = self.reload_token(host) {
-            let reload = self.reload_state(host, &token);
+            let reload = self.reload_state_in(&rows, host, entry, &token);
             if matches!(reload["state"].as_str(), Some("required"))
                 && matches_cli(&reload["copies"])
             {
                 return true;
             }
         }
-        matches_cli(&self.fault_state(host)["copies"])
+        matches_cli(&self.fault_state_in(&rows, host, entry)["copies"])
     }
 
     fn run_copy_action(

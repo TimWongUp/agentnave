@@ -47,6 +47,7 @@ impl Hosts {
             &serde_json::to_vec(&json!({"entries":entries})).ok()?,
         ))
     }
+    #[cfg(test)]
     pub(super) fn reload_state(&self, host: &Host, token: &str) -> Value {
         let rows = self.registry();
         let doc = host.read().ok();
