@@ -213,14 +213,16 @@ pub(crate) fn request_with(
 fn post_library_skill_scan(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let root = match payload.get("root").and_then(Value::as_str) {
         Some(value) => PathBuf::from(value),
-        None => match ctx
-            .picker
-            .and_then(|picker| picker.pick_root().ok())
-            .flatten()
-        {
-            Some(value) => value,
-            None => return Response::json(&json!({"cancelled": true, "skills": []})),
-        },
+        None => {
+            let Some(picker) = ctx.picker else {
+                return Response::error(500, "无法打开技能库文件夹选择器");
+            };
+            match picker.pick_root() {
+                Ok(Some(value)) => value,
+                Ok(None) => return Response::json(&json!({"cancelled": true, "skills": []})),
+                Err(error) => return Response::error(500, &error),
+            }
+        }
     };
     let root_meta = match std::fs::symlink_metadata(&root) {
         Ok(meta) => meta,

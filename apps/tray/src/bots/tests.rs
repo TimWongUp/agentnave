@@ -3808,3 +3808,66 @@ fn delete_library_mcp_reports_key_errors_rolls_back_and_never_leaks_secrets() {
     assert!(!after_keys.mcps.contains_key("chatcut"));
     assert_eq!(after_keys.mcps["other"]["OTHER_KEY"], "other-secret-value");
 }
+
+#[test]
+fn scan_library_skill_folder_surfaces_picker_errors_and_keeps_cancel_quiet() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    let lib = temp.path().join("skills-lib");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(lib.join("demo")).unwrap();
+    fs::write(lib.join("demo/SKILL.md"), "---\nname: Demo\n---\nBody\n").unwrap();
+
+    let runtime = BotRuntime::default();
+    let mut ctx = test_ctx(&root, &home, &runtime);
+
+    // 1. Missing picker is a 500 error, not a user cancel.
+    let no_picker = post(&ctx, "/app/bots/library/skills/scan-folder", &json!({}));
+    assert_eq!(no_picker.status, 500);
+    assert!(
+        parse_body(&no_picker)["error"]
+            .as_str()
+            .unwrap()
+            .contains("文件夹选择器")
+    );
+
+    // 2. Picker error must return 500 with the underlying reason.
+    let err_picker = FakeSkillPicker {
+        root_result: Err("打开文件夹选择器失败：COM 异常".into()),
+        files_result: Ok(vec![]),
+    };
+    ctx.picker = Some(&err_picker);
+    let failed = post(&ctx, "/app/bots/library/skills/scan-folder", &json!({}));
+    assert_eq!(failed.status, 500);
+    assert_eq!(
+        parse_body(&failed)["error"],
+        "打开文件夹选择器失败：COM 异常"
+    );
+
+    // 3. User cancel remains quiet 200 with cancelled: true.
+    let cancel_picker = FakeSkillPicker {
+        root_result: Ok(None),
+        files_result: Ok(vec![]),
+    };
+    ctx.picker = Some(&cancel_picker);
+    let cancelled = post(&ctx, "/app/bots/library/skills/scan-folder", &json!({}));
+    assert_eq!(cancelled.status, 200);
+    assert_eq!(
+        parse_body(&cancelled),
+        json!({"cancelled": true, "skills": []})
+    );
+
+    // 4. Picked folder scans normally.
+    let ok_picker = FakeSkillPicker {
+        root_result: Ok(Some(lib)),
+        files_result: Ok(vec![]),
+    };
+    ctx.picker = Some(&ok_picker);
+    let scanned = post(&ctx, "/app/bots/library/skills/scan-folder", &json!({}));
+    assert_eq!(scanned.status, 200);
+    let body = parse_body(&scanned);
+    assert_eq!(body["cancelled"], false);
+    assert_eq!(body["skills"].as_array().unwrap().len(), 1);
+}
