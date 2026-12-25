@@ -631,16 +631,17 @@ mod tests {
             .expect("write root script");
 
             let mut sibling = spawn_ps_file(&sibling_ps);
-            let sibling_pid = wait_pid_file(&sibling_file, Duration::from_secs(5));
-            let sibling_guard = PidGuard::open(sibling_pid);
+            let sibling_guard = PidGuard::open(sibling.id());
+            let sibling_pid = wait_pid_file(&sibling_file, Duration::from_secs(8));
+            assert_eq!(sibling_pid, sibling.id());
 
             let mut root = spawn_ps_file(&root_ps);
+            let mut root_guard = PidGuard::open(root.id());
             let root_pid = wait_pid_file(&root_file, Duration::from_secs(8));
+            assert_eq!(root_pid, root.id());
             let mid_pid = wait_pid_file(&mid_file, Duration::from_secs(8));
-            let gc_pid = wait_pid_file(&gc_file, Duration::from_secs(8));
-
-            let mut root_guard = PidGuard::open(root_pid);
             let mut mid_guard = PidGuard::open(mid_pid);
+            let gc_pid = wait_pid_file(&gc_file, Duration::from_secs(8));
             let mut gc_guard = PidGuard::open(gc_pid);
 
             kill_tree(root.id());
@@ -709,19 +710,34 @@ mod tests {
             .expect("write root script");
 
             let mut root = spawn_ps_file(&root_ps);
+            let mut root_guard = PidGuard::open(root.id());
             let mid_pid = wait_pid_file(&mid_file, Duration::from_secs(8));
             let gc_pid = wait_pid_file(&gc_file, Duration::from_secs(8));
-            let mid_guard = PidGuard::open(mid_pid);
             let gc_guard = PidGuard::open(gc_pid);
 
-            assert!(
-                mid_guard.wait_exit(Duration::from_secs(5)),
-                "intermediate parent should have exited before kill_tree"
-            );
+            // If `mid` has already exited and its handle was released, opening it fails; that also
+            // satisfies the precondition that the intermediate parent is gone.
+            let access =
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+            if let Ok(raw_mid) = unsafe { OpenProcess(access, false, mid_pid) } {
+                let mid_guard = PidGuard {
+                    handle: WinProcessHandle(raw_mid),
+                    active: true,
+                };
+                assert!(
+                    mid_guard.wait_exit(Duration::from_secs(5)),
+                    "intermediate parent should have exited before kill_tree"
+                );
+            }
             assert!(gc_guard.is_alive(), "detached grandchild should be alive");
 
             kill_tree(root.id());
+            assert!(
+                root_guard.wait_exit(Duration::from_secs(3)),
+                "root should exit promptly after kill_tree"
+            );
             let _ = root.wait();
+            root_guard.disarm();
 
             assert!(
                 gc_guard.is_alive(),
@@ -731,20 +747,51 @@ mod tests {
         }
 
         #[test]
-        fn kill_tree_handles_already_exited_root_without_panic() {
-            let mut root = Command::new("cmd.exe")
-                .args(["/C", "exit 0"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("spawn cmd exit helper");
-            let exited_pid = root.id();
+        fn kill_tree_cleans_surviving_child_when_root_exited_with_held_handle() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let child_file = dir.path().join("child.pid");
+            let child_ps = dir.path().join("child.ps1");
+            let root_ps = dir.path().join("root.ps1");
+
+            std::fs::write(
+                &child_ps,
+                format!(
+                    "Set-Content -Path '{}' -Value $PID\nStart-Sleep -Seconds 60\n",
+                    ps_path(&child_file)
+                ),
+            )
+            .expect("write child script");
+            std::fs::write(
+                &root_ps,
+                format!(
+                    "Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','{}' -WindowStyle Hidden | Out-Null\n",
+                    ps_path(&child_ps)
+                ),
+            )
+            .expect("write root script");
+
+            // Keep `root` alive as an open handle even after the process exits (matches
+            // `kill_group(&mut child)` and `Session::stop()`).
+            let mut root = spawn_ps_file(&root_ps);
+            let root_guard = PidGuard::open(root.id());
+            let child_pid = wait_pid_file(&child_file, Duration::from_secs(8));
+            let mut child_guard = PidGuard::open(child_pid);
+
+            assert!(
+                root_guard.wait_exit(Duration::from_secs(5)),
+                "root should have exited before kill_tree"
+            );
+            assert!(child_guard.is_alive(), "child should still be alive");
+
+            kill_tree(root.id());
+            assert!(
+                child_guard.wait_exit(Duration::from_secs(3)),
+                "surviving child {child_pid} of exited root with held handle must be terminated"
+            );
+            child_guard.disarm();
             let _ = root.wait();
-            drop(root);
-            // Root is exited and no handle is held; must return quickly and safely.
-            kill_tree(exited_pid);
-            // Protected PIDs must also be ignored.
+
+            // Protected PIDs must be ignored without panic or self-termination.
             kill_tree(0);
             kill_tree(4);
             kill_tree(std::process::id());
