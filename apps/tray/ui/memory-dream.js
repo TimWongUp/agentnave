@@ -1484,6 +1484,7 @@
   const controlsKey = (d) => JSON.stringify({ schedule: d?.schedule || null, seats: d?.seats || null, error: d?.error || null });
 
   function watch() {
+    wasVisible = visible();
     clearTimeout(pollTimer);
     pollTimer = 0;
     if (shouldPoll()) {
@@ -1528,14 +1529,21 @@
     }
   }
 
+  let wasVisible = visible();
   function onVisibilityOrRoute() {
-    if (visible()) void refresh();
+    const nowVisible = visible();
+    if (nowVisible === wasVisible) return;
+    wasVisible = nowVisible;
+    if (nowVisible) void refresh();
     else watch();
   }
 
   (AN.onVisibility || ((fn) => document.addEventListener("visibilitychange", fn)))(onVisibilityOrRoute);
   addEventListener("focus", () => visible() && void refresh());
-  addEventListener("hashchange", () => { if (!visible()) watch(); });
+  addEventListener("hashchange", () => {
+    wasVisible = visible();
+    if (!wasVisible) watch();
+  });
   addEventListener("agentnave:accounts-changed", () => render());
   addEventListener("agentnave:model-names", () => render());
   addEventListener("agentnave:memory-apps-changed", () => render());

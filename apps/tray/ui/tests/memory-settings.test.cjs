@@ -1195,14 +1195,19 @@ test("memory-dream stops polling when AN.isHidden() is true even while document.
     },
     isHidden: () => windowHidden,
     onVisibility: (fn) => visListeners.push(fn),
-    onLoad: async (_path, snapshot) => {
-      loadCount += 1;
+    onLoad: async (path, snapshot) => {
+      if (path === "/app/memory/dream") loadCount += 1;
       return snapshot();
     },
   });
   await harness.flush();
   assert.equal(harness.timers.length, 1);
   const beforeHide = loadCount;
+
+  // Unchanged visibility (e.g. window blur firing agentnave:visibility) does not trigger extra fetches.
+  for (const fn of visListeners) fn();
+  await harness.flush();
+  assert.equal(loadCount, beforeHide);
 
   // Embedded settings iframe hidden (data-window-hidden="true") while document.hidden stays false.
   windowHidden = true;
@@ -1211,11 +1216,12 @@ test("memory-dream stops polling when AN.isHidden() is true even while document.
   assert.equal(harness.timers.length, 0);
   assert.equal(loadCount, beforeHide);
 
-  // Returning to visible resumes refresh and re-arms timer.
+  // Returning to visible resumes refresh once even if multiple visibility listeners fire back-to-back.
   windowHidden = false;
   for (const fn of visListeners) fn();
+  for (const fn of visListeners) fn();
   await harness.flush();
-  assert.ok(loadCount > beforeHide);
+  assert.equal(loadCount, beforeHide + 1);
   assert.equal(harness.timers.length, 1);
 });
 

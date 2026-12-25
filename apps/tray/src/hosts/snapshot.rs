@@ -221,30 +221,45 @@ impl Hosts {
                 break;
             }
         }
-        if host.boss == "claude"
-            && document.as_ref().is_ok_and(|summary| {
-                summary
+        if host.boss == "claude" {
+            let project_has_entry = match document {
+                Ok(summary) => summary
                     .claude_project_entries
-                    .contains(self.context.project.to_string_lossy().as_ref())
-            })
-        {
-            layers.push(json!({"path":host.config,"scope":"project","has_entry":true}));
+                    .contains(self.context.project.to_string_lossy().as_ref()),
+                Err(_) => {
+                    safe_path(&host.config, &self.context.home).is_ok()
+                        && read_regular(&host.config).ok().is_some_and(|raw| {
+                            serde_json::from_str::<Value>(&raw).ok().is_some_and(|value| {
+                                value["projects"][self.context.project.to_string_lossy().as_ref()]
+                                    ["mcpServers"]
+                                    .get("agentnave")
+                                    .is_some()
+                            })
+                        })
+                }
+            };
+            if project_has_entry {
+                layers.push(json!({"path":host.config,"scope":"project","has_entry":true}));
+            }
         }
         layers
     }
-    fn host_core_state(&self, rows: &[Host], host: &Host) -> HostCoreState {
+    fn host_core_state(&self, rows: &[Host], host: &Host, use_cache: bool) -> HostCoreState {
         let (installed, source, app_path) = self.detect_in(rows, host);
-        let layer_summaries: Vec<_> = host
-            .user_layers
-            .iter()
-            .map(|p| self.read_path_summary(p, host.format, host.key))
-            .collect();
+        let read_path = |p: &Path| {
+            if use_cache {
+                self.read_path_summary(p, host.format, host.key)
+            } else {
+                self.read_path_summary_fresh(p, host.format, host.key)
+            }
+        };
+        let layer_summaries: Vec<_> = host.user_layers.iter().map(|p| read_path(p)).collect();
         let document = host
             .user_layers
             .iter()
             .position(|p| p == &host.config)
             .map(|idx| layer_summaries[idx].clone())
-            .unwrap_or_else(|| self.read_host_summary(host));
+            .unwrap_or_else(|| read_path(&host.config));
         let entry = document.as_ref().ok().and_then(|d| d.entry.as_ref());
         let command_state = entry.map(|e| self.command_state(host, e));
         let has_entry = entry.is_some()
@@ -308,15 +323,15 @@ impl Hosts {
             status,
         }
     }
-    pub(super) fn is_connected(&self, rows: &[Host], host: &Host) -> bool {
-        self.host_core_state(rows, host).status == "connected"
+    pub(super) fn is_connected(&self, rows: &[Host], host: &Host, use_cache: bool) -> bool {
+        self.host_core_state(rows, host, use_cache).status == "connected"
     }
     pub(super) fn state(&self, host: &Host) -> Value {
         let rows = self.registry();
         self.state_in(&rows, host)
     }
     pub(super) fn state_in(&self, rows: &[Host], host: &Host) -> Value {
-        let core = self.host_core_state(rows, host);
+        let core = self.host_core_state(rows, host, true);
         let clients = self.clients_in(rows, host);
         let entry = core.document.as_ref().ok().and_then(|d| d.entry.as_ref());
         let command = entry.and_then(|e| host.command(e));
@@ -330,7 +345,7 @@ impl Hosts {
             .find(|l| l["scope"] == "project" && l["has_entry"] == true)
             .map(|l| l["path"].clone());
         let meeting = self
-            .main_skill_is_meeting_in(rows, host)
+            .main_skill_is_meeting_cached(rows, host)
             .unwrap_or_else(|| {
                 host.optional("agn-meeting").is_some_and(|p| {
                     skill::state(&p, &self.context.home, skill::MEETING)["state"] == "app"

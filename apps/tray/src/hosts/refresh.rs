@@ -127,7 +127,7 @@ impl Hosts {
         for (path, _) in layers {
             let mut layer = host.clone();
             layer.config = (*path).clone();
-            let layer_changed = transaction::edit(
+            let result = transaction::edit(
                 transaction::Target {
                     path,
                     home: &self.context.home,
@@ -154,11 +154,11 @@ impl Hosts {
                     }
                     Ok(())
                 },
-            )?;
-            if layer_changed {
+            );
+            if !matches!(result, Ok(false)) {
                 self.invalidate_read_cache(path);
             }
-            changed |= layer_changed;
+            changed |= result?;
         }
         // Require an AgentNave entry both before and after the transaction; the
         // post-transaction check prevents a concurrently removed entry from being revived.

@@ -415,6 +415,14 @@ impl Hosts {
             .as_ref()
             .map(|shell| ToolDirs::resolve(&self.context, shell))
     }
+    fn read_path_summary_fresh(
+        &self,
+        path: &Path,
+        format: Format,
+        key: &'static str,
+    ) -> Result<read_cache::ReadSummary, String> {
+        read_cache::read_fresh(&self.context.home, path, format, key)
+    }
     fn read_path_summary(
         &self,
         path: &Path,
@@ -516,8 +524,13 @@ impl Hosts {
         }
     }
     /// The installed boss apps that are connected, which alone get the orchestration block.
+    /// Read-only routes (`rule_files`) reuse the read summary cache; write-time syncs call
+    /// `connected_rule_apps_fresh` to inspect the disk directly.
     pub fn connected_rule_apps(&self) -> Vec<crate::rules::App> {
-        self.rule_apps_where(|rows, host| self.is_connected(rows, host))
+        self.rule_apps_where(|rows, host| self.is_connected(rows, host, true))
+    }
+    pub(super) fn connected_rule_apps_fresh(&self) -> Vec<crate::rules::App> {
+        self.rule_apps_where(|rows, host| self.is_connected(rows, host, false))
     }
     /// Write the orchestration block into the connected apps' rules and take it out of the rest,
     /// backing up each file first. Returns the files that could not be written.
@@ -526,7 +539,7 @@ impl Hosts {
         let connected = if self.uninstalling {
             Vec::new()
         } else {
-            self.connected_rule_apps()
+            self.connected_rule_apps_fresh()
         };
         let document = crate::rules::rules_document(document, &self.context.data);
         let memory_root = crate::memory::effective_root(&self.context.data, &self.context.home);
@@ -566,7 +579,7 @@ impl Hosts {
         let connected = if self.uninstalling {
             Vec::new()
         } else {
-            self.connected_rule_apps()
+            self.connected_rule_apps_fresh()
         };
         let memory_root = crate::memory::effective_root(&self.context.data, &self.context.home);
         let l0 = crate::memory::current_l0(&self.context.data, &self.context.home);

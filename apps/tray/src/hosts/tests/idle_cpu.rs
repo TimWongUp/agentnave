@@ -224,14 +224,100 @@ fn read_cache_sees_same_second_same_length_inplace_overwrite() {
     );
 }
 
-fn set_old_mtime(path: &Path) {
-    let old_time = SystemTime::now() - Duration::from_secs(600);
+fn set_mtime(path: &Path, time: SystemTime) {
     fs::OpenOptions::new()
         .write(true)
         .open(path)
         .unwrap()
-        .set_modified(old_time)
+        .set_modified(time)
         .unwrap();
+}
+
+#[test]
+fn read_cache_rechecks_after_racy_window_for_same_tick_overwrite() {
+    let (_temp, hosts) = fixture();
+    let config_path = hosts.context.home.join(".claude.json");
+    let first = serde_json::to_string_pretty(&json!({
+        "mcpServers": {
+            "agentnave": {
+                "command": "/usr/local/bin/agentnave-mcp-aaa",
+                "args": [],
+            }
+        }
+    }))
+    .unwrap();
+    let second = serde_json::to_string_pretty(&json!({
+        "mcpServers": {
+            "agentnave": {
+                "command": "/usr/local/bin/agentnave-mcp-bbb",
+                "args": [],
+            }
+        }
+    }))
+    .unwrap();
+    assert_eq!(first.len(), second.len());
+
+    save(&config_path, &first);
+    // Capture the file's real mtime (and on Unix its ctime is also ~now) and read inside the 2s
+    // racy window, simulating a poll right after a write.
+    let mtime = fs::metadata(&config_path).unwrap().modified().unwrap();
+    let t_inside_window = mtime + Duration::from_millis(50);
+    let r1 = hosts
+        .read_cache
+        .read_at(
+            &hosts.context.home,
+            &config_path,
+            Format::Json,
+            "mcpServers",
+            t_inside_window,
+        )
+        .unwrap();
+    assert_eq!(
+        r1.entry.unwrap()["command"],
+        "/usr/local/bin/agentnave-mcp-aaa"
+    );
+
+    // Overwrite in place with identical byte length and restore the exact same mtime,
+    // simulating a second write inside the same filesystem timestamp tick (e.g. HFS+/NTFS tick).
+    fs::write(&config_path, &second).unwrap();
+    set_mtime(&config_path, mtime);
+
+    // Read *after* the 2s racy window has elapsed (e.g. next 10s poll). Because the cached entry
+    // was written while racy, it must re-verify bytes and observe the second write instead of
+    // returning stale data forever.
+    let t_after_window = SystemTime::now() + Duration::from_secs(10);
+    let r2 = hosts
+        .read_cache
+        .read_at(
+            &hosts.context.home,
+            &config_path,
+            Format::Json,
+            "mcpServers",
+            t_after_window,
+        )
+        .unwrap();
+    assert_eq!(
+        r2.entry.unwrap()["command"],
+        "/usr/local/bin/agentnave-mcp-bbb"
+    );
+
+    // Once verified outside the racy window, a further unchanged poll hits metadata fast-path (0 parses).
+    reset_counters();
+    let r3 = hosts
+        .read_cache
+        .read_at(
+            &hosts.context.home,
+            &config_path,
+            Format::Json,
+            "mcpServers",
+            t_after_window + Duration::from_secs(10),
+        )
+        .unwrap();
+    assert_eq!(
+        r3.entry.unwrap()["command"],
+        "/usr/local/bin/agentnave-mcp-bbb"
+    );
+    assert_eq!(read_counters(), (0, 0));
 }
 
 #[test]
@@ -242,6 +328,8 @@ fn read_cache_sees_atomic_rename_replacement_even_outside_racy_window() {
         "#!/bin/sh\nexit 99\n",
     );
     let config_path = hosts.context.home.join(".claude.json");
+    // Use the exact same historical timestamp for both files so only file identity / ctime / ChangeTime differ.
+    let old_time = SystemTime::now() - Duration::from_secs(600);
     let first = serde_json::to_string_pretty(&json!({
         "mcpServers": {
             "agentnave": {
@@ -263,7 +351,7 @@ fn read_cache_sees_atomic_rename_replacement_even_outside_racy_window() {
     assert_eq!(first.len(), second.len());
 
     save(&config_path, &first);
-    set_old_mtime(&config_path);
+    set_mtime(&config_path, old_time);
     let reader = Reader::new(hosts.context.data.clone());
     reader.use_hosts(hosts);
 
@@ -273,10 +361,10 @@ fn read_cache_sees_atomic_rename_replacement_even_outside_racy_window() {
         "/usr/local/bin/agentnave-mcp-111"
     );
 
-    // Atomic replacement via a new file + rename (even with an older mtime).
+    // Atomic replacement via a new file + rename with the exact same older mtime.
     let staged = config_path.with_extension("json.new");
     fs::write(&staged, &second).unwrap();
-    set_old_mtime(&staged);
+    set_mtime(&staged, old_time);
     fs::rename(&staged, &config_path).unwrap();
 
     let r2 = reader.request("GET", "/app/hosts", None, &[]);
@@ -310,10 +398,11 @@ fn read_cache_sees_home_symlink_target_change_and_blocks_introduced_config_symli
         "mcpServers": { "agentnave": { "command": "/usr/local/bin/agentnave-mcp-bbb", "args": [] } }
     }))
     .unwrap();
+    let old_time = SystemTime::now() - Duration::from_secs(600);
     save(&home_a.join(".claude.json"), &cfg_a);
     save(&home_b.join(".claude.json"), &cfg_b);
-    set_old_mtime(&home_a.join(".claude.json"));
-    set_old_mtime(&home_b.join(".claude.json"));
+    set_mtime(&home_a.join(".claude.json"), old_time);
+    set_mtime(&home_b.join(".claude.json"), old_time);
 
     symlink(&home_a, &home_link).unwrap();
     let context = Context {
