@@ -1830,27 +1830,51 @@ host.read_process_argv = denied
 from agentnave.mcp_server import main
 main()
 """
-    probe = f"""
-import asyncio, json, os, sys
-from mcp import Client, StdioServerParameters
-async def main():
-    parameters = StdioServerParameters(
-        command=sys.executable,
-        args=['-c', {bootstrap!r}],
-        env={{'AGENTNAVE_SUPERVISOR': str(os.getppid()),
-              'AGENTNAVE_DATA_DIR': {str(tmp_path / "data")!r}}},
+    supervised = await spawn_process(
+        (sys.executable, "-c", bootstrap),
+        tmp_path,
+        extra_env={"AGENTNAVE_DATA_DIR": str(tmp_path / "data")},
     )
-    async with Client(parameters) as client:
-        print(json.dumps([tool.name for tool in (await client.list_tools()).tools]))
-asyncio.run(main())
-"""
-    supervised = await spawn_process((sys.executable, "-c", probe), tmp_path)
     try:
+        assert supervised.process.stdin is not None
+        assert supervised.process.stdout is not None
+        stdin, stdout = supervised.process.stdin, supervised.process.stdout
+
+        async def send(message: dict[str, object]) -> None:
+            stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode("utf-8") + b"\n")
+            await stdin.drain()
+
+        async def receive(expected_id: int) -> dict[str, Any]:
+            while True:
+                line = await stdout.readline()
+                assert line, "MCP server closed stdout before replying"
+                message = cast(dict[str, Any], json.loads(line))
+                if message.get("id") == expected_id:
+                    return message
+
         async with asyncio.timeout(15):
+            await send(
+                {
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "1"},
+                    },
+                }
+            )
+            init_reply = await receive(1)
+            assert "result" in init_reply, init_reply
+            await send({"method": "notifications/initialized"})
+            await send({"id": 2, "method": "tools/list", "params": {}})
+            tools_reply = await receive(2)
+            assert "result" in tools_reply, tools_reply
+            assert [tool["name"] for tool in tools_reply["result"]["tools"]] == EXPECTED_TOOLS
+        async with asyncio.timeout(15):
+            stdin.close()
             completion = await supervised.completion
             assert completion.returncode == 0
-            assert supervised.process.stdout is not None
-            assert json.loads(await supervised.process.stdout.readline()) == EXPECTED_TOOLS
     finally:
         await terminate_process_tree(supervised.process, grace_seconds=0.01)
     assert not list(tmp_path.iterdir())

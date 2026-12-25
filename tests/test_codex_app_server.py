@@ -141,6 +141,7 @@ def fake_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(codex, "_DESKTOP_CODEX_PATHS", ())
     monkeypatch.setattr(codex, "_WINDOWS_DESKTOP_CODEX_PATHS", ())
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
     log = tmp_path / "app-server.jsonl"
     monkeypatch.setenv("FAKE_CODEX_LOG", str(log))
     return log
@@ -280,10 +281,24 @@ async def test_codex_manager_steers_and_keeps_final_answer(
             invocation_id = manager.start(
                 replace(request, session_id=session_id), isolated=run_kind == "isolated"
             )
-            async with asyncio.timeout(5):
-                while (snapshot := manager.snapshot(invocation_id)).last_activity is None or (
-                    snapshot.last_activity.event_type != "turn.started"
-                ):
+            async with asyncio.timeout(15):
+                while True:
+                    snapshot = manager.snapshot(invocation_id)
+                    if (
+                        snapshot.last_activity is not None
+                        and snapshot.last_activity.event_type == "turn.started"
+                    ):
+                        break
+                    listing = next(
+                        item
+                        for item in manager.list_invocations()
+                        if item.invocation_id == invocation_id
+                    )
+                    if listing.status is not None:
+                        pytest.fail(
+                            f"invocation ended before turn.started: "
+                            f"status={listing.status}, error={listing.error}"
+                        )
                     await asyncio.sleep(0.01)
             expected = "native-resume" if run_kind == "cold_resume" else "native-start"
             assert manager.reported_model(invocation_id) == expected
