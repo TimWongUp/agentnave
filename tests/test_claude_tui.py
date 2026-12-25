@@ -4268,13 +4268,12 @@ def test_await_turn_blocks_when_lsp_dialog_refuses_to_close(
 
     rule = "─" * 60
     outgoing = bytearray()
-    esc_count = 0
+    esc_times: list[float] = []
     screen_obj = tui.Screen()
 
     def flush_outgoing() -> None:
-        nonlocal esc_count
         if bytes(outgoing) == b"\x1b":
-            esc_count += 1
+            esc_times.append(clock)
             outgoing.clear()
 
     def poll(*, write: bool = True) -> str:
@@ -4295,7 +4294,9 @@ def test_await_turn_blocks_when_lsp_dialog_refuses_to_close(
     # Start after prompt already seen; simulate stubborn LSP dialog.
     tui.await_turn(terminal, turn, transcript, tmp_path, "work")
     assert turn.error is not None
-    assert esc_count == tui.STARTUP_TRIES
+    assert len(esc_times) == tui.STARTUP_TRIES
+    assert esc_times[1] - esc_times[0] >= tui.DISMISS_RETRY_INTERVAL - 1e-6
+    assert esc_times[2] - esc_times[1] >= tui.DISMISS_RETRY_INTERVAL - 1e-6
     assert any(
         w.startswith("Claude interactive runtime screen:") and "LSP plugin recommendation" in w
         for w in turn.warnings
@@ -4663,10 +4664,14 @@ def test_long_nfd_echo_evidence_and_steer_confirmation_with_nfc_transcript() -> 
     long_nfc = "a" * 1040 + "café 한"
     evidence = tui.echo_evidence(long_nfd, short=False)
     assert evidence in tui.normalized_echo(long_nfc)
-    # Combining mark right at the 40-char slice boundary is stripped cleanly.
-    hindi_like = "x" * 1020 + "क\u093e" * 30
-    tail = tui.echo_evidence(hindi_like, short=False)
-    assert tail and tui.normalized_echo(hindi_like).endswith(tail)
+    # Combining marks (Mn and Mc) right at the 40-char slice boundary are stripped cleanly.
+    for mark in ("\u094d", "\u093e"):
+        hindi_like = "x" * 1020 + ("क" + mark) * 20 + "y"
+        normalized = tui.normalized_echo(hindi_like)
+        assert normalized[-40] == mark
+        tail = tui.echo_evidence(hindi_like, short=False)
+        assert len(tail) == 39 and not tail.startswith(mark)
+        assert normalized.endswith(tail)
 
     # Mid-turn steer sent in NFD matches NFC queue-operation in transcript.
     turn = tui.Turn("sid-steer-nfd")

@@ -54,7 +54,7 @@ def echo_evidence(paste: str, *, short: bool) -> str:
     tail = normalized[-40:]
     # Avoid starting the tail on a combining mark whose base character was sliced off.
     i = 0
-    while i < len(tail) and unicodedata.category(tail[i]) in ("Mn", "Me"):
+    while i < len(tail) and unicodedata.category(tail[i]) in ("Mn", "Me", "Mc"):
         i += 1
     return tail[i:] or tail
 

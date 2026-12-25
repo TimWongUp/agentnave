@@ -160,6 +160,9 @@ READY_SETTLE = 0.35
 # permission dialogs when Python hook cold start slows down under load while still failing fast
 # on truly unhandled modals.
 UNHANDLED_DIALOG_TIMEOUT = 5.0
+# Wait longer after an Esc dismiss attempt so a busy Ink redraw never lets a retry Esc land on
+# the running turn and trigger `esc to interrupt`.
+DISMISS_RETRY_INTERVAL = 1.0
 
 
 # Onboarding screens answered with their default, and the key that answers each.
@@ -594,7 +597,8 @@ class _LspDialogDismisser:
             self.region = current_region
             self.stable_since = now
             return True
-        if now - self.stable_since < SETTLE:
+        wait = DISMISS_RETRY_INTERVAL if self.tries > 0 else SETTLE
+        if now - self.stable_since < wait:
             return True
         self.tries += 1
         if self.tries > STARTUP_TRIES:
