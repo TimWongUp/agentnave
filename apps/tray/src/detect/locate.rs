@@ -119,6 +119,7 @@ pub(super) fn find_on_path(name: &str) -> Option<PathBuf> {
 
 /// Resolves `name` in `path_env` in exact `PATH` order, returning an absolute path when found.
 /// Only inspects the filesystem; never spawns a subprocess.
+#[cfg(any(unix, test))]
 pub(crate) fn resolve_on_path(name: &str, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let path_env = path_env?;
     let mut cwd: Option<Option<PathBuf>> = None;
