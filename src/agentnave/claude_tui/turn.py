@@ -102,9 +102,15 @@ def emit_steer_ack(
 
 
 def steer_fingerprint(text: str) -> str:
-    """Whitespace- and Unicode-Cf-normalized text used to match steered transcript rows."""
-    stripped = "".join(c for c in text if unicodedata.category(c) != "Cf")
-    return " ".join(stripped.split())
+    """NFC-, whitespace-, and invisible-char-normalized text used to match steered transcript rows
+    (NFC composition adapted from yetone/magpie, MIT, 540eb47d)."""
+    stripped = "".join(
+        c
+        for c in text
+        if unicodedata.category(c) != "Cf"
+        and not (0xFE00 <= ord(c) <= 0xFE0F or 0xE0100 <= ord(c) <= 0xE01EF or ord(c) == 0x034F)
+    )
+    return " ".join(unicodedata.normalize("NFC", stripped).split())
 
 
 def _steer_fingerprints(text: str) -> tuple[str, ...]:

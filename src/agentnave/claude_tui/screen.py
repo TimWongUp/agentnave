@@ -25,6 +25,40 @@ def _strip_format(text: str) -> str:
     return "".join(c for c in text if unicodedata.category(c) != "Cf")
 
 
+def _is_unshown(c: str) -> bool:
+    """Characters Claude Code or the terminal may omit when echoing pasted text."""
+    cp = ord(c)
+    if cp < 0x80:
+        return False
+    return (
+        unicodedata.category(c) == "Cf"
+        or 0xFE00 <= cp <= 0xFE0F
+        or 0xE0100 <= cp <= 0xE01EF
+        or cp == 0x034F
+    )
+
+
+def normalized_echo(text: str) -> str:
+    """NFC-composed text without invisible format/variation chars or whitespace, for matching
+    pasted text against Claude Code's echoed input (adapted from yetone/magpie, MIT, 540eb47d)."""
+    composed = unicodedata.normalize("NFC", "".join(c for c in text if not _is_unshown(c)))
+    return "".join(composed.split())
+
+
+def echo_evidence(paste: str, *, short: bool) -> str:
+    """Normalized needle used to detect `paste` in Claude Code's input box without altering what
+    is sent to Claude Code (adapted from yetone/magpie, MIT, 540eb47d)."""
+    normalized = normalized_echo(paste) or "".join(paste.split())
+    if short or len(normalized) <= 40:
+        return normalized
+    tail = normalized[-40:]
+    # Avoid starting the tail on a combining mark whose base character was sliced off.
+    i = 0
+    while i < len(tail) and unicodedata.category(tail[i]) in ("Mn", "Me", "Mc"):
+        i += 1
+    return tail[i:] or tail
+
+
 def _keep_paste_char(c: str) -> bool:
     if c in "\n\t":
         return True
@@ -231,8 +265,92 @@ def dialog_open(text: str) -> bool:
     )
 
 
+_LSP_OPTION_PREFIX = re.compile(r"^\d+\.\s*")
+_LSP_CHOICES = frozenset(
+    {
+        "not now",
+        "yes, install",
+        "never for this plugin",
+        "disable all lsp recommendations",
+    }
+)
+
+
+def _lsp_dialog_lines(text: str) -> tuple[list[str], int] | None:
+    """Locate Claude Code's bottom LSP plugin recommendation modal, or return None.
+
+    Anchored strictly to the dialog footer, its four choices, its question line, and its title
+    above them inside `dialog_region`, so quoted text in prose, the input box, or a real
+    permission dialog's preview can never match.
+    """
+    if in_input_box(text):
+        return None
+    lines = [
+        line.strip() for line in ANSI.sub("", dialog_region(text)).splitlines() if line.strip()
+    ]
+    if len(lines) < 7:
+        return None
+    footer = lines[-1].lower()
+    if not (footer.startswith("enter to confirm") and "esc to cancel" in footer):
+        return None
+    option_lines = lines[-5:-1]
+    if not any("❯" in line for line in option_lines):
+        return None
+    labels = frozenset(
+        _LSP_OPTION_PREFIX.sub("", line.replace("❯", "").strip()).lower() for line in option_lines
+    )
+    if labels != _LSP_CHOICES:
+        return None
+    if lines[-6].lower() != "install this lsp plugin?":
+        return None
+    search_start = max(0, len(lines) - 20)
+    title_idx = next(
+        (
+            i
+            for i in range(len(lines) - 7, search_start - 1, -1)
+            if lines[i].lower() == "lsp plugin recommendation"
+        ),
+        -1,
+    )
+    return (lines, title_idx) if title_idx >= 0 else None
+
+
+def is_lsp_recommendation(text: str) -> bool:
+    """Whether the bottom dialog region is Claude Code's non-permission LSP recommendation modal."""
+    return _lsp_dialog_lines(text) is not None
+
+
+def lsp_recommendation_warning(text: str) -> str:
+    found = _lsp_dialog_lines(text)
+    plugin = ""
+    triggered = ""
+    if found is not None:
+        lines, title_idx = found
+        for line in lines[title_idx + 1 : -6]:
+            lowered = line.lower()
+            if lowered.startswith("plugin:") and not plugin:
+                plugin = line.split(":", 1)[1].strip()
+            elif lowered.startswith("triggered by:") and not triggered:
+                triggered = line.split(":", 1)[1].strip()
+    details = ", ".join(
+        part
+        for part in (
+            plugin,
+            f"triggered by {triggered}" if triggered else "",
+        )
+        if part
+    )
+    suffix = f" ({details})" if details else ""
+    return (
+        f"Claude Code showed an LSP plugin recommendation{suffix}; "
+        "dismissed with Esc without installing or changing Claude settings"
+    )
+
+
 def classify_screen(text: str) -> str:
     """Dialogs take precedence over the prompt, including the prompt inside a menu."""
+    if is_lsp_recommendation(text):
+        return "lsp_recommendation"
     lowered = dialog_region(text).lower()
     if "allow external claude.md file imports?" in lowered:
         return "external_imports"
