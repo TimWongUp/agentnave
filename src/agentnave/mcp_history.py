@@ -42,7 +42,12 @@ from agentnave.mcp_runtime import (
 from agentnave.mcp_tasks import (
     _invocation_items,
 )
-from agentnave.member_summary import project_members
+from agentnave.member_summary import (
+    project_meeting,
+    project_members,
+    project_orchestration,
+    project_review,
+)
 from agentnave.members import (
     MemberFileError,
     ProviderName,
@@ -286,6 +291,12 @@ async def list_members(
             meeting=None,
             permissions={key: tier for key, tier in members.permissions.items() if key == provider},
             accounts=[item for item in listed["accounts"] if item["provider"] == provider],
+        )
+    else:
+        listed.update(
+            review=project_review(members.review),
+            orchestration=project_orchestration(members.orchestration),
+            meeting=project_meeting(members.meeting),
         )
     bots_doc, bots_error = read_bots_safe()
     listed_bots = [

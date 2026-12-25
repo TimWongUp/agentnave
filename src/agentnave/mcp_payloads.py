@@ -8,10 +8,15 @@ from typing import Literal, NotRequired, TypedDict
 from pydantic import BaseModel, Field
 
 from agentnave.bots import BotConfig
-from agentnave.member_summary import MemberRow
+from agentnave.member_summary import (
+    CompactMeetingStatus,
+    CompactOrchestrationStatus,
+    CompactReviewSlotStatus,
+    MemberRow,
+)
 from agentnave.members import MemberList, ProviderName
 from agentnave.native_prompts import PromptPayload
-from agentnave.orchestration_roles import CustomSeatDifficulty, OrchestrationStatus
+from agentnave.orchestration_roles import CustomSeatDifficulty, ReviewSlot
 from agentnave.seat_fallbacks import SeatFallback
 from agentnave.store import Unavailable
 from agentnave.transport.artifacts import FileConflict
@@ -27,30 +32,25 @@ class ProviderDetails(BaseModel):
 
 class BotSummary(BaseModel):
     id: str
-    name: str | None = None
+    name: str | None = Field(default=None, exclude_if=lambda v: v is None)
     description: str
-    provider: ProviderName | None = None
-    account: str | None = None
-    model: str | None = None
-    effort: str | None = None
 
     @classmethod
     def from_config(cls, bot: BotConfig) -> BotSummary:
+        name = bot.name if bot.name and bot.name != bot.id else None
         return cls(
             id=bot.id,
-            name=bot.name,
+            name=name,
             description=bot.description,
-            provider=bot.provider,
-            account=bot.account,
-            model=bot.model,
-            effort=bot.effort,
         )
 
 
 class MemberListPayload(MemberList):
     # Summary rows per CLI; the expanded provider's model rows (member_summary).
     members: list[MemberRow]  # pyright: ignore[reportIncompatibleVariableOverride]
-    orchestration: OrchestrationStatus | None = None  # pyright: ignore[reportIncompatibleVariableOverride]
+    review: dict[ReviewSlot, CompactReviewSlotStatus] = {}  # pyright: ignore[reportIncompatibleVariableOverride]
+    orchestration: CompactOrchestrationStatus | None = None  # pyright: ignore[reportIncompatibleVariableOverride]
+    meeting: CompactMeetingStatus | None = None  # pyright: ignore[reportIncompatibleVariableOverride]
     bots: list[BotSummary] = Field(default_factory=list[BotSummary])
     bots_error: str | None = None
     provider_details: ProviderDetails | None = None

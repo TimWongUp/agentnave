@@ -921,7 +921,8 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
     assert "candidates" not in remote_item
     assert "start_bot" not in remote_item
     assert "clientRequestId" in remote_item
-    assert "T3 跨机主管" in remote_item.get("brief_suffix", "")
+    assert "T3 跨机主管" in remote_res.get("brief_suffix", "")
+    assert "brief_suffix" not in remote_item
     assert "orchestrator_capabilities(environmentId)" in remote_res["next"]
 
     # Disabled auto-matching excludes local specialists while explicit bot still resolves.

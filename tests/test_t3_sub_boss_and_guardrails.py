@@ -278,7 +278,14 @@ async def test_t3_child_can_call_selected_catalog_from_an_unselected_cli(
         assert mcp_runtime.t3_active_mode() is None
         response = await client.call_tool("recommend_seat", {})
         assert not response.is_error, response.content
-        assert "worker-easy" in _payload(response.structured_content)["seats"]
+        seat_ids = {
+            sid
+            for group in _payload(response.structured_content)["seats"]
+            for sid in (
+                group.get("seats", {}).values() if "seats" in group else [group.get("seat")]
+            )
+        }
+        assert "worker-easy" in seat_ids
         listed = await client.call_tool("list_members", {})
         assert "task" in _payload(listed.structured_content)["restricted"]
         for preset, allowed in (("meetings", False), ("off", True)):
@@ -341,7 +348,8 @@ async def test_t3_main_sub_boss_and_child_unified_recommend_seat(
                 )
             ).structured_content
         )
-        assert main_sub["results"][0]["brief_suffix"] == t3_recommend.T3_SUB_BOSS_ZH
+        assert main_sub["brief_suffix"] == t3_recommend.T3_SUB_BOSS_ZH
+        assert "brief_suffix" not in main_sub["results"][0]
 
         for bad_item, expected in (
             (
@@ -419,7 +427,8 @@ async def test_t3_main_sub_boss_and_child_unified_recommend_seat(
         remote_item = remote_ok["results"][0]
         assert remote_item["status"] == "selected"
         assert "candidates" not in remote_item and "seat" not in remote_item
-        assert remote_item["brief_suffix"] == t3_recommend.T3_REMOTE_PEER_BOSS_ZH
+        assert remote_ok["brief_suffix"] == t3_recommend.T3_REMOTE_PEER_BOSS_ZH
+        assert "brief_suffix" not in remote_item
         assert remote_ok["next"] == t3_recommend.T3_REMOTE_PEER_BOSS_NEXT
 
     # 2. T3 child thread: unified recommend_seat (ordinary T3 seat + specialist), hard refusals on forbidden scopes.
@@ -427,19 +436,27 @@ async def test_t3_main_sub_boss_and_child_unified_recommend_seat(
     t3.reset_t3_mode_cache()
     async with Client(mcp) as client:
         catalog = _payload((await client.call_tool("recommend_seat", {})).structured_content)
-        assert "worker-easy" in catalog["seats"]
-        assert "image-generator" not in catalog["seats"]
-        assert set(catalog["review"]) == {"review-main", "review-quick", "review-verify"}
-        assert catalog["review"]["review-quick"]["inherited_from"] == "review-main"
+        cat_seat_ids = {
+            sid
+            for group in catalog["seats"]
+            for sid in (
+                group.get("seats", {}).values() if "seats" in group else [group.get("seat")]
+            )
+        }
+        assert "worker-easy" in cat_seat_ids
+        assert "image-generator" not in cat_seat_ids
+        assert catalog["review"] == ["review-main", "review-quick", "review-verify"]
         review_task = {"task": "review", "access": "read", "seat": "review-main"}
         for slot in catalog["review"]:
             task = dict(review_task, seat=slot)
             review = await client.call_tool("recommend_seat", {"tasks": [task]})
             assert not review.is_error, review.content
-            picked = _payload(review.structured_content)["results"][0]
+            review_payload = _payload(review.structured_content)
+            picked = review_payload["results"][0]
             assert picked["candidates"][0]["target"]["model"] == "m-rev"
-            assert "No delegation" in picked["brief_suffix"]
-            assert t3_recommend.READ_ONLY_INSTRUCTIONS in picked["brief_suffix"]
+            assert "No delegation" in review_payload["brief_suffix"]
+            assert t3_recommend.READ_ONLY_INSTRUCTIONS in review_payload["brief_suffix"]
+            assert "brief_suffix" not in picked
         assert any(b["id"] == "analyst" for b in catalog["bots"])
 
         mixed = _payload(
@@ -456,7 +473,8 @@ async def test_t3_main_sub_boss_and_child_unified_recommend_seat(
             ).structured_content
         )
         assert mixed["results"][0]["candidates"][0]["target"]["model"] == "m-write"
-        assert mixed["results"][0]["brief_suffix"] == t3_recommend.T3_CHILD_IDENTITY_SUFFIX
+        assert mixed["brief_suffix"] == t3_recommend.T3_CHILD_IDENTITY_SUFFIX
+        assert "brief_suffix" not in mixed["results"][0]
         assert mixed["results"][1]["start_bot"] == {"bot": "analyst", "access": "read"}
         assert "before ending your current turn" in mixed["next"]
 

@@ -17,7 +17,12 @@ from agentnave.accounts import AccountListing
 from agentnave.bots import STEWARD_BOT_ID, read_bots_safe
 from agentnave.host import HostName, HostSource
 from agentnave.mcp_payloads import BotSummary, ProviderDetails
-from agentnave.member_summary import MemberRow, project_members
+from agentnave.member_summary import (
+    CompactMeetingStatus,
+    MemberRow,
+    project_meeting,
+    project_members,
+)
 from agentnave.members import (
     ListedMember,
     MemberFileError,
@@ -27,7 +32,6 @@ from agentnave.members import (
     read_members,
 )
 from agentnave.members import list_members as read_member_list
-from agentnave.orchestration_roles import MeetingStatus
 from agentnave.read_snapshot import shared_reads
 from agentnave.t3 import current_t3_mode
 from agentnave.t3_recommend import (
@@ -80,7 +84,7 @@ class T3MemberListPayload(BaseModel):
     restricted: list[Mode] = Field(default_factory=list[Mode])
     members: list[MemberRow]
     orchestration_error: str | None = None
-    meeting: MeetingStatus | None = None
+    meeting: CompactMeetingStatus | None = None
     permissions: dict[ProviderName, PermissionTier] = {}
     permissions_error: str | None = None
     accounts: list[AccountListing] = Field(default_factory=list[AccountListing])
@@ -190,7 +194,7 @@ async def t3_list_members(
         restricted=restricted,
         members=project_members(_discussion_only_members(base.members), provider),
         orchestration_error=base.orchestration_error,
-        meeting=base.meeting,
+        meeting=project_meeting(base.meeting),
         permissions=base.permissions,
         permissions_error=base.permissions_error,
         accounts=base.accounts,
