@@ -100,7 +100,7 @@ body.chat-page { --u: 1px; height: 100vh; display: flex; flex-direction: column;
 .pill.tone-run::after { content: ""; position: absolute; z-index: -1; left: 8px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: color-mix(in srgb, var(--run) 70%, transparent); animation: an-pulse 1.6s var(--ease-out) infinite; }
 .pill[hidden] { display: none; }
 .presence { position: absolute; right: -3px; bottom: -3px; width: 9px; height: 9px; border-radius: 50%; background: var(--bg); box-shadow: inset 0 0 0 1.5px var(--idle); transition: background-color var(--dur-in) var(--ease-out); }
-.presence.on { background: var(--done); box-shadow: 0 0 0 2px var(--bg); }
+.presence.on { background: var(--run); box-shadow: 0 0 0 2px var(--bg); }
 .presence[hidden] { display: none; }
 
 
@@ -295,19 +295,6 @@ html:has(body.chat-page) { scrollbar-gutter: auto; }
 .laptop .lid .cli-mark.mono > img { filter: none; }
 .lid > img { display: block; }
 .lid > * { width: 100% !important; height: 100% !important; border-radius: 3px !important; box-shadow: none !important; font-size: 7px !important; }
-.say { position: absolute; top: 2px; right: 4px; z-index: 6; max-width: 70%; padding: 3px 8px; border-radius: 10px 10px 10px 3px; background: var(--card-hover); color: var(--muted); font-size: 10.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.say:empty { display: none; }
-[data-mood="speaking"] > .say, [data-mood="working"] > .say { background: var(--say-bg); color: var(--say-ink); }
-[data-mood="review"] > .say { background: color-mix(in srgb, var(--review) 20%, var(--surface)); color: var(--review); }
-[data-mood="failed"] .say { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
-.say .dots { display: inline-flex; gap: 3px; margin-left: 3px; vertical-align: middle; }
-.say .dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; animation: dot 1.2s var(--ease-loop) infinite; }
-.say .dots i:nth-child(2) { animation-delay: 0.2s; }
-.say .dots i:nth-child(3) { animation-delay: 0.4s; }
-@keyframes dot { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
-.zz { display: inline-block; animation: zz 2.4s ease-in-out infinite; }
-@keyframes zz { 50% { transform: translate(2px, -3px); opacity: 0.5; } }
-
 /* character frames: one image per state; the nearest data-mood picks it. Only transform/opacity move. */
 .fig { display: block; }
 .fig video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: 50% 100%; }
@@ -574,12 +561,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 /* ---- meetings beside the boss ---- */
 .td-h { display: flex; align-items: center; gap: 5px; margin: 0 0 2px; padding: 0 6px; font-size: 11px; font-weight: 650; color: var(--muted); }
 .td-h b { font-weight: 650; color: var(--faint); }
-.td-row.run .td-sub { color: var(--run); } .td-row.review .td-sub { color: var(--review); } .td-row.bad .td-sub { color: var(--bad); }
-.td-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 5px 6px; border: 0; border-radius: 9px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.td-row:hover { background: var(--card-hover); }
-.td-row.sel { background: var(--card-hover); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
-.td-heads { flex: none; display: flex; padding-right: 7px; }
-.td-heads .head { width: 24px; height: 24px; margin-right: -7px; border-radius: 27%; background: var(--surface) center / cover; box-shadow: 0 0 0 2px var(--surface); }
 .td-main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .td-name, .td-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .td-name { font-size: 12.5px; font-weight: 650; }
@@ -624,31 +605,13 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .desk.away .scene > .fig { opacity: 0; }
 .desk-tags { position: absolute; top: 7px; left: 8px; z-index: 7; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; max-width: 46%; pointer-events: none; }
 .desk-tags .tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-/* the bubble sits in the card's top-right corner, above the figure like the tags opposite it */
-.desk > .say { top: 7px; right: 8px; max-width: 50%; }
 .boss-mid { position: relative; padding-top: 0; }
 /* the scene fills its card, so figure and desk grow and shrink together with the row; the 170px
    minimum card keeps them at least the size of --fig */
 .desk > .scene { width: 100%; max-width: var(--desk-scene, none); }
 
-/* ---- meeting rooms: each seat brings its own stretch of table; layoutRooms() sets --S ---- */
-.mscene { --S: var(--fig); display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; gap: 22px 0; margin: 28px auto 4px; }
-.seat { position: relative; flex: none; width: var(--S); height: calc(var(--S) * 1.104 + 24px); }
-.seat::after { content: ""; position: absolute; left: 0; right: 0; top: calc(var(--S) * 0.684); height: calc(var(--S) * 0.42); z-index: 2; will-change: transform; background: url(/art/office/meeting-strip.webp) repeat-x var(--x, 0) top / auto 100%; }
-.seat .l-chair { left: 0; width: 100%; }
-.seat > .fig { position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; z-index: 1; transition: opacity var(--dur-in) var(--ease-out); }
-.seat.empty > .fig { opacity: 0; }
-/* An ended room: its seats walk back, it fades cleanly, then surviving zones FLIP upward on removal. */
-.room.closing { overflow: hidden; transform-origin: top center; }
-.room.closing .seat > .fig { opacity: 0; transition: none; }
-/* centred on the table's front panel (0.835–1.096 of the seat size), clear of the table top */
-.plate { position: absolute; z-index: 3; left: 50%; top: calc(var(--S) * 0.955); transform: translate(-50%, -50%); max-width: 94%; overflow: hidden; text-overflow: ellipsis; }
-.plate[hidden] { display: none; }
-/* on the wooden table the role tag needs a solid ground; same hue as the desk tags */
-.plate.tag-role { background: color-mix(in srgb, var(--show) 16%, var(--surface)); }
-.seat-nm { position: absolute; z-index: 3; left: 0; right: 0; top: calc(var(--S) * 1.104 + 6px); line-height: 16px; font-size: 11.5px; font-weight: 650; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.seat .say { top: -24px; right: auto; left: 50%; transform: translateX(-35%); max-width: none; }
-.seat.empty .plate, .seat.empty .seat-nm { opacity: 0.6; }
+/* An ended room fades where it stands. */
+.room.closing { pointer-events: none; }
 
 /* ---- ticker and envelopes ---- */
 .ticker { flex: none; display: flex; align-items: center; gap: 10px; box-sizing: border-box; height: var(--foot-h); padding: 0 20px; border-top: 1px solid var(--line); background: var(--bg); font-size: 12px; color: var(--soft); }
@@ -657,10 +620,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .tick time { margin-right: 8px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .tick b { color: var(--ink); font-weight: 650; }
 .fx { position: absolute; inset: 0; z-index: 8; overflow: hidden; pointer-events: none; }
-.token { position: absolute; width: 18px; height: 13px; border-radius: 3px; background: #fff; box-shadow: 0 3px 10px #0005, inset 0 0 0 1px #0001; }
-.token::after { content: ""; position: absolute; left: 1px; right: 1px; top: 1px; border-left: 8px solid transparent; border-right: 8px solid transparent; border-top: 6px solid var(--accent); }
-.token-return::after { border-top-color: var(--run); }
-.token-forward::after { border-top-color: var(--show); }
 /* Open floor. The office shares the appearance preference, but has its own paper
    and ink. Settings and usage pages keep the standard window palette. */
 :root:has(body.chat-page) {
@@ -719,7 +678,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .hive-map .c { fill: color-mix(in srgb, var(--t) 20%, var(--bg)); stroke: color-mix(in srgb, var(--t) 70%, var(--bg)); stroke-width: .14; transition: opacity .25s, fill .3s; }
 .hive-map .c[data-s="run"] { fill: var(--office-run); stroke: var(--office-run); }
 .hive-map .c[data-s="ask"] { fill: var(--office-ask); stroke: var(--office-ask); }
-.hive-map .c[data-s="bad"] { fill: var(--bad); stroke: var(--bad); }
+.hive-map .c[data-s="bad"] { fill: color-mix(in srgb, var(--office-bad-line) 34%, var(--bg)); stroke: var(--office-bad-line); stroke-width: .3; stroke-dasharray: 2.1 .8; }
 .hive-map .c[data-s="queue"] { fill: none; stroke-dasharray: .45 .3; }
 .hive-map .c:is([data-s="off"], [data-s="idle"], [data-s="none"]) { fill: none; stroke: var(--office-edge); }
 .hive-map .c.boss { fill: var(--ink); stroke: var(--ink); }
@@ -734,13 +693,10 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .hive-only button { display: flex; align-items: center; gap: 6px; min-width: 0; height: 24px; padding: 0 7px; border: 0; border-radius: 7px; background: none; font: inherit; font-size: 12px; color: var(--soft); cursor: pointer; }
 .hive-only button:hover { background: var(--office-hover); color: var(--ink); }
 .hive-only button:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
-.hive-only i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--office-rest); }
-.hive-only [data-k="run"] i { background: var(--office-run); }
-.hive-only [data-k="ask"] i { background: var(--office-ask); }
-.hive-only [data-k="bad"] i { background: var(--bad); }
+.hive-only .sign { flex: none; }
 .hive-only b { margin-left: auto; color: var(--ink); font-variant-numeric: tabular-nums; }
 .hive-only .nil, .hive-only .nil b { color: var(--muted); font-weight: 400; }
-.hive-only .nil i { opacity: .45; }
+.hive-only .nil .sign { opacity: .45; }
 .hive-only button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
 .hive-only [aria-pressed="true"] b { color: inherit; }
 /* the picked state is the only one left standing on the floor too */
@@ -753,7 +709,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .desks-zone > h2, #direct[hidden] { display: none; }
 .floor .zone:not(.boss-zone) { margin: 0; }
 .floor .boss-mid { min-width: 0; max-width: 100%; }
-.floor :is(.pod-talk,.pod-ask), .boss-side .td-row {
+.floor :is(.pod-talk,.pod-ask) {
   height: calc(26 * var(--u));
   padding: 0 calc(10 * var(--u));
   border-radius: 99px;
@@ -764,7 +720,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
   line-height: 1.25;
   letter-spacing: 0;
 }
-.floor :is(.pod-talk,.pod-ask):hover, .boss-side .td-row:is(:hover,.sel) { color: var(--ink); background: var(--office-active); box-shadow: none; }
+.floor :is(.pod-talk,.pod-ask):hover { color: var(--ink); background: var(--office-active); box-shadow: none; }
 .floor .pod-ask { margin: 0; }
 .floor .pod-ask:not(:hover) { color: var(--office-amber); background: color-mix(in srgb, currentColor 12%, transparent); }
 .floor .pod-name { font-size: calc(14 * var(--u)); }
@@ -773,12 +729,11 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .floor .desk { color: var(--ink); }
 .floor .desk .label { max-width: 100%; display: flex; flex-direction: column; }
 .floor .desk .role:empty { display: none; }
-.floor .say .dots { margin: 0 1px; vertical-align: 2px; }
-.floor .say .dots i { width: calc(3 * var(--u)); height: calc(3 * var(--u)); }
 .desk-tags [hidden] { display: none !important; }
 .floor .finished-face { display: none; }
 .floor .compact .finished-face { display: block; position: relative; flex: none; }
-.floor .compact :is(.say,.cli,.tag-effort) { display: none; }
+.floor .compact :is(.say,.cli) { display: none; }
+.stage .compact .tag-effort { display: none; }
 .floor .desk { --dot: var(--muted); }
 .floor [data-tone="run"] { --dot: var(--run); }
 .floor [data-tone="ask"] { --dot: var(--office-amber); }
@@ -810,7 +765,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage #direct .zone-h { display: none; }
 #wires { display: none; }
 .stage :is(#wires, .fx) { display: block; position: absolute; inset: 0 auto auto 0; width: 0; height: 0; pointer-events: none; }
-.stage .fx { z-index: 8; }
+.stage .fx { z-index: 8; overflow: visible; } /* the canvas itself has no size: what flies over it must not be cut off */
 
 /* ---- layers. The world itself paints nothing. WebKit cuts a layer of more than some 2000px into tiles and paints only
    those in sight, and while the camera moves on its own and the page is busy nobody paints the rest: all but the
@@ -822,30 +777,27 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage > .floor .held { z-index: 3 !important; }
 .stage > .floor .boss-zone { z-index: 4; } /* whoever joins comes out from behind it */
 .stage > .floor .pod .desk { isolation: auto; transform: none; transition: none; }
-.stage > .floor :is(.say, .desk-tags, .boss-usage, .plate, .seat-nm) { z-index: auto; }
-.stage > .floor :is(.scene, .mscene) { z-index: 6; isolation: isolate; }
-.stage > .floor .mscene { position: relative; }
-.stage > .floor .say :is(.dots i, .zz) { animation: none; }
-.stage > .floor .say .dots i { opacity: .7; }
+.stage > .floor :is(.desk-tags, .boss-usage) { z-index: auto; }
+.stage > .floor .scene { z-index: 6; isolation: isolate; }
 
-/* ---- colour is state: green works, amber waits for an answer, red has failed, a quiet grey rests ---- */
+/* ---- colour is state, and so is form, so neither has to be made out alone: work moves (office-look.css), a question is a
+   heavy ring with a mark on it, a failure a broken one, whoever has finished a plain one and whoever was stopped a dashed one ---- */
 .stage [data-tone="run"] { --state: var(--office-run-line); }
 .stage [data-tone="ask"] { --state: var(--office-ask); }
 .stage [data-tone="bad"] { --state: var(--office-bad-line); }
+.stage [data-tone="done"] { --state: var(--office-done); }
 .stage .desk:is(:hover, .sel):not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) { --state: var(--muted); }
 .stage .desk:focus-visible { --state: var(--ink); outline: none; }
-/* a line is solid while there is work on it, faint dots at rest */
-.strand { --wire: var(--office-wire); position: absolute; left: 0; top: calc(-1 * var(--u)); height: calc(2 * var(--u)); transform-origin: 0 50%; border-radius: 9px; background: var(--wire); }
-.strand.run { --wire: var(--office-run-line); }
-.strand.ask { --wire: var(--office-ask); }
-.strand.rest { background: radial-gradient(circle closest-side, var(--wire) 86%, transparent) 0 0 / calc(7 * var(--u)) 100%; opacity: .55; }
 
-/* ---- form is identity. A lead has a second, fine ring within the first and its members' fan behind it; a specialist an
-   inner ring of violet beads; a direct report one plain ring; the supervisor the large double one. ---- */
+/* ---- form is identity as well. A lead has a second, fine ring within the first and its members' fan behind it; a
+   specialist an inner ring of beads; a direct report one plain ring; a meeting a table in a closed round of seats; the
+   supervisor the large double one. ---- */
 .frame, .slice { display: none; }
 .stage :is(.frame, .slice) { display: block; position: absolute; overflow: visible; pointer-events: none; }
 .stage .frame { inset: 0; width: 100%; height: 100%; }
 .frame circle { fill: none; stroke: var(--state, var(--office-cell)); }
+[data-tone="bad"] > .frame .line { stroke-dasharray: 118 9 170 36 27 0; } /* the wider gap is where the mark stands */
+[data-tone="off"] > .frame .line { stroke-dasharray: 5 5; }
 .frame .mark { visibility: hidden; }
 [data-kind] > .frame .mark, .worker[data-kind] .frame .mark { visibility: visible; }
 [data-kind="lead"] > .frame .mark { stroke-width: .7; opacity: .75; }
@@ -857,7 +809,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage > .floor .desk > :is(.frame, .slice) .line { pointer-events: all; }
 
 /* the supervisor has the centre and by far the largest ring, in a colour that is no state; the fine one around it is
-   theirs. What stands in a ring is placed by chat-office.js (--say --top --name: where the status, the scene and the text begin). */
+   theirs. What stands in a ring is placed by chat-office.js (--top --name: where the scene and the text begin). */
 .stage .boss-zone { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; width: max-content; min-width: calc(2 * var(--R)); padding: calc(2 * var(--R) + var(--gap)) 0 0; border: 0; border-radius: 0; background: none; box-shadow: none; --gap: 34px; }
 .stage .boss-zone :is(.zone-h, .boss-row, .boss-mid, .label) { display: contents; }
 .stage .zone-name { display: none; }
@@ -867,25 +819,16 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .boss-ring { z-index: -1; --halo: color-mix(in srgb, var(--ink) 30%, var(--bg)); top: 0; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); border: 3.5px solid var(--ink); border-radius: 50%;
   background: radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--disc) var(--office-aura), var(--bg)) 12%, var(--office-ground) 68%);
   box-shadow: 0 0 0 8px var(--bg), 0 0 0 9.6px var(--halo), 0 0 0 20.6px var(--bg), 0 0 0 21.6px color-mix(in srgb, var(--halo) 34%, var(--bg)); }
-.stage [data-mood="working"] .boss-ring { --halo: var(--office-run-line); }
-.stage [data-mood="review"] .boss-ring { --halo: var(--office-ask); }
+.stage .boss-zone .frame { left: 0; right: 0; bottom: auto; z-index: -1; width: calc(2 * var(--R)); height: calc(2 * var(--R)); margin: 0 auto; }
+.stage .boss-zone .frame > circle { display: none; }
 .stage .boss-zone :is(.st, .cli, .zone-h .r) { width: max-content; max-width: calc(1.3 * var(--R)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stage .boss-zone .st { top: var(--say); }
+.stage .boss-zone .st { top: var(--R); z-index: -2; width: 1px; height: 1px; opacity: 0; } /* the ring says it; this is for whoever cannot see it */
 .stage .boss-zone .cli { top: var(--name); display: block; font-size: calc(18 * var(--u)); line-height: calc(24 * var(--u)); font-weight: 700; letter-spacing: -.01em; color: var(--ink); }
 .stage .boss-zone .zone-h .r { top: calc(var(--name) + 24 * var(--u)); font-size: calc(12.5 * var(--u)); line-height: calc(18 * var(--u)); font-weight: 450; }
 .stage .boss-usage { order: 4; margin: 0 0 8px; }
 .stage .boss-usage[hidden] { display: none !important; }
-.stage .boss-side:not([hidden]) { order: 6; width: 0; min-width: 100%; margin-top: 8px; padding: 0; border: 0; }
-.stage .side-sec:not([hidden]) { flex-flow: row wrap; justify-content: center; gap: 6px; max-height: calc(122 * var(--u)); overflow-y: auto; scrollbar-width: thin; }
-.stage .td-h { flex: none; margin: 0 2px 0 0; padding: 0; line-height: calc(26 * var(--u)); font-size: calc(12 * var(--u)); font-weight: 500; }
-.stage .side-rows { display: contents; }
-.boss-side .td-row { width: auto; max-width: calc(150 * var(--u)); gap: 6px; padding: 0 10px 0 4px; }
-.boss-side .td-row .td-name { font: inherit; }
-.boss-side .td-row :is(.td-sub, .td-time) { display: none; }
-.stage .td-heads { padding-right: 6px; }
-.stage .td-heads .head { width: calc(20 * var(--u)); height: calc(20 * var(--u)); margin-right: -6px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bg); }
 
-/* level two: a figure at its desk, filling the ring; its status over the hair, the name of the team or the task and its model under the desk */
+/* level two: a figure at its desk, filling the ring; the name of the team or the task and its model under the desk */
 .stage :is(.pod, #direct) .desk:not(.compact) { position: absolute; display: block; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); padding: 0; border: 0; border-radius: 50%; background: none; text-align: center; }
 .stage .desk:not(.compact) > .frame { z-index: -1; }
 .stage .desk:not(.compact) .line { fill: var(--office-ground); stroke-width: 1; }
@@ -893,10 +836,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .desk:not(.compact):hover .line { fill: color-mix(in srgb, var(--ink) 4%, var(--office-ground)); }
 .stage .desk:not(.compact).sel .line { stroke-width: 2.4; }
 .stage :is(.desk:not(.compact), .boss-zone) .scene { position: absolute; left: 0; right: 0; top: var(--top); width: var(--scene); max-width: none; height: calc(var(--foot) + 3px); margin: 0 auto; aspect-ratio: auto; }
-.stage [data-mood="failed"] { --rim: var(--bad); }
-.stage :is(.desk:not(.compact) > .say, .boss-zone .st) { display: block; box-sizing: border-box; height: calc(20 * var(--u)); padding: 0 calc(8 * var(--u)); border-radius: 99px; font-size: calc(12 * var(--u)); font-weight: 600; line-height: calc(20 * var(--u)); color: var(--tint, var(--rim, var(--muted))); background: color-mix(in srgb, var(--rim, var(--muted)) 14%, var(--bg)); }
-.stage .desk:not(.compact) > .say { position: absolute; left: 0; right: 0; top: var(--say); width: max-content; max-width: calc(1.1 * var(--R)); margin: 0 auto; }
-.stage .desk > .say:empty { visibility: hidden; }
 .stage .desk:not(.compact) .desk-tags, .stage .desk .cli { display: none; }
 .stage .desk:not(.compact) .label { display: contents; }
 .stage .desk:not(.compact) .label > * { position: absolute; left: 0; right: 0; width: max-content; min-height: 0; margin: 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -904,7 +843,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .desk:not(.compact) .nm { top: calc(var(--name) + 18 * var(--u)); max-width: calc(1.12 * var(--R)); font-size: calc(11 * var(--u)); line-height: calc(14 * var(--u)); font-weight: 450; color: var(--muted); }
 /* without a name of its own the model is what stands under the desk, and one line less keeps the middle */
 .stage .desk:not(.compact, [data-named]) .nm { top: var(--name); max-width: calc(1.36 * var(--R)); font-size: calc(13 * var(--u)); line-height: calc(18 * var(--u)); font-weight: 650; color: var(--ink); }
-.stage .desk:not(.compact, [data-named]) :is(.scene, .nm) { margin-top: calc(7 * var(--u)); }
+.stage .desk:not(.compact, [data-named]) :is(.scene, .nm) { margin-top: calc(6 * var(--u)); }
 .stage > .floor .worker .nm { display: none; } /* a member's model: in the card on hover and over the conversation */
 
 /* a team: the lead's ring nearest the supervisor (--lx --ly: its middle) and its members behind it in one or more bands
@@ -914,17 +853,11 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .pod-grid:not([hidden]) { display: contents; }
 .stage .pod .desk:not(.worker) { left: calc(var(--lx) - var(--R)); top: calc(var(--ly) - var(--R)); }
 .stage .pod .desk:not(.worker) .role { visibility: hidden; } /* the team's name stands here */
-.stage .pod-h { position: absolute; left: calc(var(--lx) - var(--R)); top: calc(var(--ly) - var(--R)); display: block; width: calc(2 * var(--R)); height: 0; pointer-events: none; }
+.stage .pod-h { position: absolute; left: calc(var(--lx) - var(--R)); top: calc(var(--ly) - var(--R)); display: block; width: calc(2 * var(--R)); height: calc(2 * var(--R)); pointer-events: none; }
 .stage .pod-toggle { position: absolute; left: 0; right: 0; top: var(--name); display: block; width: max-content; max-width: calc(1.36 * var(--R)); min-height: 0; margin: 0 auto; padding: 0; border-radius: 6px; background: none; text-align: center; pointer-events: none; }
 .stage .pod-name { display: block; max-width: none; font-size: calc(13 * var(--u)); line-height: calc(18 * var(--u)); }
-.stage .pod .pod-ask { position: absolute; left: 0; right: 0; top: var(--say); width: max-content; height: calc(20 * var(--u)); min-height: 0; margin: 0 auto; padding: 0 calc(8 * var(--u)); font-size: calc(12 * var(--u)); line-height: calc(20 * var(--u)); white-space: nowrap; pointer-events: auto; }
-.stage .pod[data-asking] > .pod-grid > .desk:not(.worker) > .say { visibility: hidden; } /* the question's button takes its place */
 .stage .pod :is(.pod-talk, .pod-tally) { display: none; } /* the whole team opens the talk, and its fan shows how many are at what */
-.stage .side-rows .td-row { font-size: calc(12 * var(--u)); }
-/* a line to someone below passes behind the meetings, a little clear of them */
-.stage > .floor .boss-zone :is(.td-row, .td-h, .boss-usage) { --pill: transparent; border-radius: 99px; background: linear-gradient(var(--pill), var(--pill)) var(--bg); box-shadow: 0 0 0 4px var(--bg); }
-.stage > .floor .boss-zone .td-row { --pill: var(--hover); }
-.stage > .floor .boss-zone .td-row:is(:hover, .sel) { --pill: var(--office-active); }
+.stage > .floor .boss-usage { border-radius: 99px; background: var(--bg); box-shadow: 0 0 0 4px var(--bg); } /* a line to someone below passes behind it */
 .stage .pod-n { display: inline-flex; align-items: center; gap: calc(4 * var(--u, 1px)); color: var(--soft); }
 .stage .pod-n b { font-weight: 600; }
 .stage .pod-n span { display: none; }
@@ -943,9 +876,12 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .worker .frame .mark { r: 106px; }
 .stage .slice { left: 50%; top: 50%; width: 1px; height: 1px; }
 .slice .line { --tint: color-mix(in srgb, var(--ink) 5%, var(--bg)); fill: var(--tint); stroke: var(--tint); stroke-width: 6; stroke-linejoin: round; } /* which rounds its corners */
-:is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .slice .line { --tint: color-mix(in srgb, var(--state) 12%, var(--bg)); }
-.stage .worker:is(:hover, .sel) > .slice .line { --tint: color-mix(in srgb, var(--state, var(--ink)) 24%, var(--bg)); }
+:is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .slice .line { --tint: color-mix(in srgb, var(--state) 11%, var(--bg)); }
+.stage :is(.worker, .seat):is(:hover, .sel) > .slice .line { --tint: color-mix(in srgb, var(--state, var(--ink)) 24%, var(--bg)); }
 .slice .lit { fill: none; stroke: var(--state, var(--office-edge)); stroke-width: 4; stroke-linecap: round; }
+[data-tone="done"] > .slice .lit { stroke-width: 2; }
+[data-tone="bad"] > .slice .lit { stroke-dasharray: 38 9 100; }
+:is([data-tone="off"], [data-tone="wait"], [data-tone="none"]) > .slice .lit { stroke-width: 2; stroke-dasharray: 2 4; }
 .stage .worker.sel > .slice .lit { stroke-width: 6; }
 /* Up close a member with a name of their own has it across the shoulders at the bottom of the round, never over the head:
    on the team the camera has gone to, from the moment it sets off. Like a name on a map it keeps clear by an outline. */
@@ -957,7 +893,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 /* whoever has finished waits in the corner, opposite the camera's buttons: off the canvas, so neither the list
    nor its length ever moves or shrinks it */
 .corner { display: none; }
-.stage > .corner { --u: 1px; position: absolute; z-index: 13; left: 16px; bottom: 14px; display: block; cursor: default; }
+.stage > .corner { --u: 1px; position: absolute; z-index: 13; left: 16px; bottom: 14px; display: flex; gap: 6px; cursor: default; }
 .corner .optimized { padding: 0; border: 0; }
 .corner .optimized-h { width: auto; height: 32px; gap: 6px; padding: 0 13px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 94%, transparent); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--muted); font-size: 12px; font-weight: 550; line-height: 32px; white-space: nowrap; }
 .corner .optimized-h:is(:hover, [aria-expanded="true"]) { color: var(--ink); }
@@ -995,18 +931,53 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .folded-head { display: flex; align-items: center; gap: 10px; }
 .stage .zone-empty { left: -170px; width: 340px; }
 
-/* a meeting in session is a room of its own: straight walls among round rugs */
-.stage .room { width: max-content; min-width: 280px; max-width: 490px; padding: 12px 16px 14px; border: 1.5px solid var(--line-strong); border-radius: 22px; background: var(--bg); box-shadow: none; }
-.stage .room:is(:hover, .sel) { border-color: color-mix(in srgb, var(--show) 60%, var(--bg)); }
-.stage .room .zone-h { font-size: calc(13 * var(--u)); letter-spacing: 0; color: var(--ink); }
-.stage .room .zone-kind { display: none; }
-.stage .room .zone-h .r { font-size: calc(12 * var(--u)); color: var(--muted); }
-.stage .mscene { gap: calc(20 * var(--u) + 14px) 0; margin: calc(20 * var(--u) + 18px) auto 0; }
-.stage .seat { height: calc(var(--S) * 1.104 + 8px + 34 * var(--u)); }
-.stage .seat::after { left: -.5px; right: -.5px; } /* no seam between two stretches of table at any zoom */
-.stage .seat-nm { font-size: calc(12 * var(--u)); line-height: calc(16 * var(--u)); }
-.stage .seat .say { top: calc(-20 * var(--u) - 12px); height: calc(20 * var(--u)); padding: 0 9px; border-radius: 99px; font-size: calc(12 * var(--u)); font-weight: 600; line-height: calc(20 * var(--u)); color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 14%, var(--bg)); transform: translateX(-50%); }
-.stage .seat .plate { top: calc(var(--S) * 1.104 + 7px + 16 * var(--u)); font-size: calc(12 * var(--u)); font-weight: 500; line-height: calc(18 * var(--u)); color: var(--muted); background: none; transform: translateX(-50%); }
+/* a meeting in session is the same figure closed: a table, and its seats all the way round it */
+.stage .room { min-width: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; pointer-events: none; }
+.stage .room:focus-visible { outline: none; }
+.stage .seats { display: contents; }
+.stage .table { position: absolute; left: calc(var(--lx) - var(--R)); top: calc(var(--ly) - var(--R)); display: flex; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); text-align: center; }
+.stage .table .frame { z-index: -1; }
+.stage .table .line { fill: var(--office-ground); stroke-width: 1.6; pointer-events: all; }
+.stage .room:is(:hover, .sel, :focus-visible) .table .line { fill: color-mix(in srgb, var(--ink) 5%, var(--office-ground)); }
+.stage .room.sel .table .line { stroke-width: 3; }
+.stage .table-art { width: 34%; margin: -3% 0 2%; -webkit-user-drag: none; }
+.stage .room .zone-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 78%; overflow: hidden; font-size: min(calc(13 * var(--u)), 24px); line-height: 1.25; font-weight: 650; color: var(--ink); overflow-wrap: anywhere; }
+.stage .room .r { max-width: 76%; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: min(calc(11 * var(--u)), 19px); line-height: 1.35; color: var(--muted); }
+.stage .seat { position: absolute; width: var(--face); height: var(--face); }
+.stage .seat .slice .line { pointer-events: all; }
+.stage .seat .finished-face { position: absolute; inset: 0; display: block; width: auto; height: auto; }
+.stage .seat[data-tone="wait"] .finished-face { opacity: .62; }
+.stage .seat[data-tone="none"] .finished-face { opacity: .25; }
+.stage .seat .label { position: absolute; z-index: 1; left: -14px; right: -14px; bottom: -6px; margin: 0; }
+.stage .room:not(.sel) .seat .label { visibility: hidden; } /* as with a team: its names are for up close */
+.stage .seat .role { display: block; min-height: 0; margin: 0; padding: 0 3px; overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; font-size: min(calc(11 * var(--u)), 18px); line-height: 1.3; font-weight: 650; color: var(--ink); -webkit-text-stroke: 3.5px var(--bg); paint-order: stroke fill; }
+
+/* the one mark that stands on a ring: a question or a failure, never the usual course of things */
+.floor .say { display: none; }
+.stage .desk:not([data-tone="ask"], [data-tone="bad"]) > .say, .say:empty, .stage .pod[data-asking] > .pod-grid > .desk:not(.worker) > .say { visibility: hidden; }
+.stage :is(.desk, .table) > .say, .stage .pod .pod-ask { --size: min(calc(14 * var(--u)), 25px); position: absolute; z-index: 9; left: 85.4%; top: 14.6%; display: block; box-sizing: border-box; width: auto; min-width: var(--size); height: var(--size); min-height: 0; margin: calc(var(--size) / -2) 0 0 calc(var(--size) / -2); padding: 0 calc(3 * var(--u)); border-radius: 99px; background: var(--office-ask); color: #1b1204; box-shadow: 0 0 0 calc(2 * var(--u)) var(--bg); font-size: calc(.72 * var(--size)); font-weight: 750; line-height: var(--size); text-align: center; white-space: nowrap; will-change: transform; }
+.stage [data-tone="bad"] > .say { border-radius: 26%; background: var(--office-bad-line); color: #240503; }
+.stage .worker > .say { --size: min(calc(12 * var(--u)), 21px); left: 92%; top: 6%; }
+.stage .pod .desk:not(.worker) > .say { left: var(--mx); top: var(--my); }
+.stage .pod .pod-ask { left: var(--mx); top: var(--my); pointer-events: auto; }
+.stage .pod .desk:not(.worker) > .frame .line { transform: rotate(var(--crack)); }
+.stage > [data-near] :is(.say, .pod-ask) { transform: scale(.62); }
+.stage .pod .pod-ask:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--office-ask) 82%, var(--ink)); color: #1b1204; outline: none; }
+
+/* a list of meetings: in the canvas's corner, and under the supervisor in linear */
+.td-row { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 36px; padding: 4px 10px; border: 0; border-radius: 9px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.td-row:hover { background: var(--office-selection); }
+.td-row.sel { background: var(--office-active); }
+.td-row:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
+.td-head { position: relative; display: block; margin-left: -5px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--office-pop); }
+.td-head[data-tone="run"] { box-shadow: 0 0 0 1.5px var(--office-pop), 0 0 0 3px var(--office-run-line); }
+.td-head[data-tone="done"] { box-shadow: 0 0 0 1.5px var(--office-pop), 0 0 0 2.5px var(--office-done); }
+.td-head[data-tone="wait"] { opacity: .5; }
+.td-heads { flex: none; display: flex; align-items: center; gap: 5px; padding: 0 2px 0 8px; }
+.td-heads small { font-size: 11px; color: var(--muted); }
+.td-heads .head { display: block; width: 20px; height: 20px; margin: 0; border-radius: 50%; background: var(--surface) center / cover; box-shadow: none; }
+.corner .meets .optimized-rows { width: 340px; }
+.corner .side-rows { gap: 0; max-height: none; overflow: visible; scrollbar-gutter: auto; }
 
 /* the camera's buttons, and the card that shows on resting the pointer on someone */
 .cam, .peek { display: none; }
@@ -1042,13 +1013,20 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 [data-layout="linear"] .boss-zone .st { order: 4; margin: 0; font-size: 12px; }
 [data-layout="linear"] .boss-zone .st::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 7px 1px 0; border-radius: 50%; background: currentColor; }
 [data-layout="linear"] .boss-usage { order: 5; margin: 0; }
-[data-layout="linear"] .boss-side:not([hidden]) { order: 7; flex: 1 0 100%; width: auto; margin-top: 8px; padding: 0; border: 0; }
-[data-layout="linear"] .side-sec:not([hidden]) { flex-direction: row; align-items: flex-start; gap: 10px; }
-[data-layout="linear"] .td-h { flex: none; margin: 0; padding: 0; font-size: 12px; font-weight: 500; line-height: 26px; }
-[data-layout="linear"] .side-rows { flex-direction: row; flex-wrap: wrap; gap: 6px; max-height: 90px; scrollbar-gutter: auto; }
-[data-layout="linear"] .td-heads { flex-wrap: wrap; gap: 2px; min-width: 0; padding: 0; }
-[data-layout="linear"] .td-heads .model-logo, [data-layout="linear"] .td-heads .model-logo > * { width: 16px; height: 16px; }
-[data-layout="linear"] .boss-side .td-row { padding-left: 8px; max-width: 220px; }
+[data-layout="linear"] .boss-side:not([hidden]) { order: 7; flex: 1 0 100%; width: auto; margin-top: 12px; padding: 0; border: 0; }
+[data-layout="linear"] .side-sec:not([hidden]) { display: block; }
+[data-layout="linear"] .td-h { margin: 0; padding: 0; font-size: 12px; font-weight: 500; line-height: 24px; }
+[data-layout="linear"] .side-rows { gap: 0; max-height: 180px; margin: 0 -10px; scrollbar-gutter: auto; }
+[data-layout="linear"] .td-row { gap: 11px; padding: 4px 14px 4px 10px; color: var(--ink); }
+[data-layout="linear"] .td-row .sign { flex: none; width: 14px; height: 14px; margin: 0 2px; }
+[data-layout="linear"] .td-main { flex-direction: row; align-items: baseline; gap: 12px; }
+[data-layout="linear"] .td-name { flex: none; max-width: 60%; font-size: 13px; font-weight: 550; line-height: 20px; }
+[data-layout="linear"] .td-sub { font-size: 12px; color: var(--muted); }
+[data-layout="linear"] .td-heads { gap: 9px; }
+[data-layout="linear"] .td-head { margin: 0; border-radius: 5px; box-shadow: none; }
+[data-layout="linear"] .td-head[data-tone="run"] { box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--office-run-line); }
+[data-layout="linear"] .td-head[data-tone="done"] { box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 2.5px var(--office-done); }
+[data-layout="linear"] .td-time { min-width: 52px; font-size: 12px; color: var(--muted); text-align: right; }
 /* one team: the lead's row carries the team's tally and its buttons */
 .floor[data-layout="linear"] .pod { display: grid; align-items: center; grid-template-columns: minmax(280px,1fr) auto; column-gap: 8px; }
 [data-layout="linear"] .pod-h { grid-column: 2; grid-row: 1; justify-content: end; gap: 6px; padding-right: 6px; }
@@ -1072,9 +1050,9 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 [data-layout="linear"] .desk-tags .tag-access:not([hidden]) { background: none; padding-inline: 4px; }
 [data-layout="linear"] .tone-word { order: 1; margin-left: auto; padding-left: 12px; font-size: 12px; color: var(--muted); }
 [data-layout="linear"] .desk:not([data-tone="done"], [data-tone="off"]) .tone-word { color: var(--dot); }
-[data-layout="linear"] .tone-word::before, [data-layout="linear"] .desk-tags:has(> .tone-word[hidden])::after { content: ""; display: inline-block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--dot); }
-[data-layout="linear"] .tone-word::before { margin: 0 7px 1px 0; }
-[data-layout="linear"] .desk .desk-tags::after { margin-left: 3px; }
+[data-layout="linear"] .tone-word .sign { margin: 0 7px -2px 0; }
+[data-layout="linear"] .tone-word.bare { order: 0; margin: 0; padding: 0 0 0 3px; }
+[data-layout="linear"] .tone-word.bare .sign { margin-right: 0; }
 .floor[data-layout="linear"] .worker { --name: 138px; margin-left: 30px; width: calc(100% - 30px); }
 [data-layout="linear"] .worker::before { content: ""; position: absolute; left: -11px; top: -50%; height: 100%; width: 11px; border-left: 1px solid var(--line-strong); border-bottom: 1px solid var(--line-strong); border-bottom-left-radius: 7px; opacity: .7; }
 [data-layout="linear"] .worker:first-child::before { top: -6px; height: calc(50% + 6px); }
@@ -1102,13 +1080,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
   .floor[data-layout="linear"] .worker { --name: 66px; }
   .floor[data-layout="linear"] .desk .label:has(.role:not(:empty)) .nm { width: auto; }
 }
-.token { top: 0; left: 0; offset-rotate: 0deg; background: var(--mail,var(--task)); outline: 1px solid var(--bg); }
-.token.token-return { --mail: var(--run); }
-.token.token-forward { --mail: var(--show); }
-.token.token-ask { --mail: #ffae35; }
-.token.token-failed { --mail: var(--bad); }
-.token[class]::after { border-top-color: #151517; }
-
 /* ---- conversation column ---- */
 .conv { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); }
 .conv-head { flex: none; display: flex; align-items: center; gap: 10px; min-height: 54px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
@@ -1204,7 +1175,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .fwd[hidden] { display: none; }
 .more { margin: 3px 0 0 28px; padding: 1px 6px; border-radius: 6px; font-size: 11.5px; font-weight: 600; color: var(--accent); cursor: pointer; }
 .more[hidden] { display: none; }
-.typing-msg .bub { background: transparent; border: 1px dashed color-mix(in srgb, var(--run) 55%, transparent); }
+.typing-msg .bub { position: relative; background: transparent; }
 .tail { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
 /* Jump highlight ring animates pure opacity on a pseudo-element instead of per-frame box-shadow repaint. */
 .note { position: relative; }
@@ -1398,14 +1369,8 @@ dialog.act::backdrop { background: #0006; }
 .tp-im .msg[data-peer] .bub.fold::after { display: none; }
 .msg[data-peer] .bub.fold .md { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .msg[data-peer] .tail { -webkit-line-clamp: 1; }
-/* a desk's effort: the harder it tries, the warmer the tag */
-.tag-effort { --effort: var(--idle); color: var(--effort); border-color: color-mix(in srgb, var(--effort) 45%, transparent); background: color-mix(in srgb, var(--effort) 14%, transparent); }
-.tag-effort:is([data-effort="minimal"], [data-effort="low"]) { --effort: var(--done); }
-.tag-effort[data-effort="medium"] { --effort: var(--task); }
-.tag-effort[data-effort="high"] { --effort: var(--review); }
-.tag-effort[data-effort="xhigh"] { --effort: var(--warn); }
-.tag-effort[data-effort="max"] { --effort: var(--bad); }
-.tag-effort[data-effort="ultra"] { --effort: var(--show); }
+/* how hard a desk tries: the look's drawing of it (office-look.js) and the level by its CLI's own name */
+.tag-effort { display: inline-flex; align-items: center; gap: 5px; color: var(--soft); background: none; }
 
 .tp-im .voice-read { color: inherit; opacity: .7; }
 .tp-im .voice-read:not(:disabled):hover, .tp-im .voice-read[aria-pressed="true"] { opacity: 1; }

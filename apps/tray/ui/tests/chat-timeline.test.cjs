@@ -625,6 +625,7 @@ test("layer-3 reviewers (depth=2, role=null, seat=review-main/verify) work in le
     ART: { ...context.AN.art, character: () => "antigravity", head: () => add("span"), version: () => 1 },
   });
   context.AN.fetchJson = (url, { signal }) => new Promise((resolve) => requests.push({ url, signal, resolve }));
+  pageObj.load("office-look.js");
   pageObj.load("chat-swarm.js");
   pageObj.load("chat-topics.js");
   pageObj.load("chat-messages.js");

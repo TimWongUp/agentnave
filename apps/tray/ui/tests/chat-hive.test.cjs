@@ -26,6 +26,7 @@ function hive({ orbit = false } = {}) {
     openScope: (scope) => { calls.push(["open", { ...scope }]); state.drawer = scope; },
     ANMotion: { scrollBehavior: () => "smooth" } });
   if (orbit) context.Orbit = { on: () => true, wide: () => calls.push(["wide"]) };
+  page.load("office-look.js");
   page.load("chat-swarm.js");
   const swarm = page.run("ChatSwarm");
   const draw = (desks, { rooms = [], group = "ws", asks = [] } = {}) => {
@@ -80,7 +81,7 @@ test("no two cells overlap: the supervisor in the middle, direct reports a cell 
   }
   const o = hive();
   o.draw(team("lead", ...names("w", 9)));
-  assert.equal(o.unit("lead").style["--t"], "var(--m4)", "team color uses CSSOM under style-src self");
+  assert.equal(o.unit("lead").style["--t"], undefined, "a team is told by its place and its frame: colour is for states alone");
   assert.equal(o.unit("lead").hasAttribute("style"), false);
   assert.equal(o.unit("lead").querySelectorAll(".ld").length, 1, "the lead's cell carries the team's dot");
   assert.equal(o.el.hive.querySelectorAll(".hull").length, 2, "ten people take a second flower");

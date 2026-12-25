@@ -8,6 +8,7 @@ pub fn validate(field: &str, value: &Value) -> Result<(), String> {
         "language" => super::one_of(value, &["system", "zh", "en"], &name),
         "theme" => super::one_of(value, &["system", "light", "dark"], &name),
         "motion" => super::one_of(value, &["system", "reduce", "full"], &name),
+        "office_theme" => super::one_of(value, &["clockwork", "tide"], &name),
         "tray_click" => super::one_of(value, &["panel", "office"], &name),
         "tray_font" => super::one_of(
             value,
@@ -30,7 +31,7 @@ pub fn validate(field: &str, value: &Value) -> Result<(), String> {
 
 pub fn effective(document: &Value, autostart: bool) -> Value {
     let mut result = json!({
-        "language": "system", "theme": "system", "motion": "system", "scale": 100,
+        "language": "system", "theme": "system", "office_theme": "clockwork", "motion": "system", "scale": 100,
         "autostart": autostart, "open_on_start": true, "tray_click": "panel",
         "tray_count": true, "tray_font": "baskerville", "keep_awake": false, "battery_still": false, "pause_unfocused": true, "character_style": "static",
     });

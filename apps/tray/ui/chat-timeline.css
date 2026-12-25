@@ -2,9 +2,7 @@
    Finished bubble: intermediate text (visually softer), explicit divider, then final result or failure reason. */
 .tp-im .msg.typing-msg .bub { width: 100%; }
 .run-strip { display: flex; align-items: center; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.run-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--run); animation: run-dot 1.6s infinite var(--ease-loop); }
-@keyframes run-dot { 50% { opacity: .35; } }
-[data-state="waiting"] > .run-strip .run-dot { background: var(--review); }
+.run-dot { flex: none; }
 .run-window { flex: 1; min-width: 0; height: 20px; overflow: hidden; }
 .run-step { height: 20px; line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
 .run-step[data-state="failed"] { color: var(--bad); }

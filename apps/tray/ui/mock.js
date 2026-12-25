@@ -1004,10 +1004,15 @@ All checks passed!
   const displayTitleOf = (g) => g.convs.find((c) => c.mode === "task")?.title || g.convs[0]?.title || "";
 
   // preview.html?mock&page=chat&scene=swarm&theme=dark&restart
+  // Also &style=clockwork|tide · &busy (direct reports hand in after 8 s, fail after 11 s, start after 14 s) · &busy=12 (twelve at
+  // work, nobody ends) · &effort (every level at once, under a supervisor whose model names one) · &asks (several questions) ·
+  // &long (long names) · &meet=3,6 (a meeting for each number of seats) with &phase=run|review|idle, or all of them in turn.
   // The first steer is already visible. A second one arrives, then gets a late ACK.
   function swarmOffice(w) {
     const group = "swarm-office";
-    const manager = { role: "manager", provider: "claude", model: "claude-opus-4-6", label: "Claude Code" };
+    const levels = q.has("effort"), ladder = ["low", "medium", "high", "xhigh", "max"];
+    const manager = levels ? { role: "manager", provider: "antigravity", model: "gemini-4-argon-high", label: "Antigravity" }
+      : { role: "manager", provider: "claude", model: "claude-opus-4-6", label: "Claude Code" };
     const desks = [], messages = [], delegations = [], rooms = [];
     const models = [["claude", "claude-opus-4-6"], ["codex", "gpt-5.4"], ["antigravity", "gemini-3.1-pro"], ["deepseek", "deepseek-v4"]];
     const time = s => stamp(w, s);
@@ -1015,11 +1020,16 @@ All checks passed!
     const accounts = { ui: { name: "Gmail", clean: true }, palette: null, menu: { name: "Hotmail", clean: true }, audit: { name: "Northwind 平台基础设施组的共享工作账号" },
       notes: { name: null, default: true }, review: { name: "Tur", clean: true }, icon: { name: "Tur", clean: true }, bench: { name: null, default: true }, docs: { name: "Tur", clean: true }, windows: { name: "GG", clean: true }, shots: { name: "GG", clean: true } };
     const recorded = key => !["notes", "design", "audit", "wide"].includes(key); // tasks from before there was a record have none
+    const LONG = { ui: "办公室界面与无障碍体验整体重绘小组", palette: "Accessibility-first contrast palette", trace: "跨平台偶发超时日志排查与归因分析", theme: "深浅色主题与状态配色方案第三次评审会" };
+    const named = (key, name) => (q.has("long") && LONG[key]) || name;
     const create = (key, role, index, status, room = null) => {
-      const [provider, model] = models[index];
+      role = named(key, role);
+      const nth = desks.filter(d => !d.room).length, level = ladder[nth % ladder.length];
+      let [provider, model] = models[index];
+      if (levels && provider === "antigravity") model = `gemini-4-argon-${level === "max" ? "xhigh" : level}`; // its level is in the name
       const identity = identityOf({ desk: key, role, provider, model });
       const activities = status === "running" ? [{ kind: room ? "meeting" : "private", room, seat: key, status }] : [];
-      const d = { key, kind: room ? "seat" : "task", provider, model, role, identity, room, status, activities, effort: index === 0 ? "xhigh" : null, account: accounts[key] ?? null,
+      const d = { key, kind: room ? "seat" : "task", provider, model, role, identity, room, status, activities, effort: levels ? (provider === "antigravity" ? null : level) : index === 0 ? "xhigh" : null, account: accounts[key] ?? null,
         access: null, first_seen: time(-600), last_active: time(-20), aliases: [] };
       desks.push(d);
       return d;
@@ -1081,6 +1091,39 @@ All checks passed!
       Object.assign(messages.at(-1), { kind: "notice", status: "failed", text: "失败", detail: "缩放测试未通过。" });
     }
     task("menu", "菜单项", 0, win, "检查快捷键。", "快捷键和菜单顺序都已确认。");
+    if (q.has("busy") || levels) {
+      const many = q.get("busy") !== "" || levels, end = (key, role, index, prompt, at, result, bot) => {
+        const over = !many && w.s >= at, d = task(key, role, index, null, prompt, over ? result : null, { bot, question: q.has("asks") && key === "copy" ? "按钮用“保存”还是“应用”？" : undefined });
+        if (over && key === "import") {
+          d.status = delegations.at(-1).status = "failed";
+          Object.assign(messages.at(-1), { kind: "notice", status: "failed", text: "失败", detail: "样例文件缺少表头。" });
+        }
+      };
+      end("trace", "日志排查", 1, "查清偶发超时的来源。", Infinity);
+      end("copy", "界面文案", 0, "核对按钮与提示用词。", 8, "用词已统一。", "writer");
+      end("import", "数据导入", 2, "导入上周的样例。", 11, "样例文件缺少表头。");
+      if (many || w.s >= 14) end("lint", "静态检查", 3, "跑一遍静态检查。", Infinity);
+      if (many) for (const [i, [key, role]] of [["fonts", "字体核对"], ["zoom", "缩放回归"], ["focus", "键盘焦点"], ["motion", "动效核对"]].entries())
+        task(key, role, i, i % 2 ? win : ui, role + "。", null, { question: q.has("asks") && i < 2 ? "先核对哪一屏？" : undefined });
+    }
+    // Meetings in session: they speak in turn or all at once, then their answers wait for the supervisor, then it is over.
+    const TALKS = [["theme-live", "配色评审"], ["ship", "发版前的风险清单"], ["perf", "性能取舍"]], DUTY = ["体验", "工程", "无障碍", "性能", "发布", "安全", "文档", "测试"];
+    (q.get("meet") || "").split(",").map(Number).filter(Boolean).forEach((size, k) => {
+      const [id, name] = TALKS[k % TALKS.length], serial = k % 2 === 1, tick = (w.s + k * 5) % 30;
+      const phase = q.get("phase") || (tick < 16 ? "run" : tick < 24 ? "review" : "idle"), step = Math.floor((w.s + k * 5) / 3) % size;
+      const seats = Array.from({ length: size }, (_, i) => {
+        const now = phase === "idle" ? "succeeded" : phase === "review" ? "review" : (serial ? i === step : i >= Math.ceil(size / 3)) ? "running" : !serial || i < step ? "review" : null;
+        const d = create(`${id}-${i}`, DUTY[i % DUTY.length], i % 4, now === "running" ? "running" : now === "review" ? "review" : "idle", id);
+        d.activities = now && now !== "succeeded" ? [{ kind: "meeting", room: id, seat: d.key, status: now }] : [];
+        d.last_prompted = time(-60 - k * 90);
+        return d;
+      });
+      const title = named(id === "theme-live" ? "theme" : id, name);
+      rooms.push({ id, title, status: { run: "running", review: "review", idle: "idle" }[phase], round: { number: 1 + (k % 3), order: serial ? "serial" : "parallel" },
+        pending_review: phase === "review" ? size : 0, board: 3, last_active: time(-20), seats: seats.map(d => ({ seat: d.key, desk: d.key, identity: d.identity })) });
+      const base = { round: 1, conversation: id, thread: { kind: "room", id }, visibility: "public" };
+      messages.push({ ...base, id: id + "1", kind: "prompt", time: time(-300 + k), speaker: manager, text: `${name}：各自先列最大的风险。`, to: [{ key: "@all" }] });
+    });
     for (const [id, title] of [["theme", "配色评审"], ["release", "发布检查"]]) {
       const seats = [create(id + "-a", "体验", 2, "idle", id), create(id + "-b", "工程", 0, "idle", id)];
       rooms.push({ id, title, status: "idle", round: { number: 2 }, seats: seats.map(d => ({ seat: d.key, desk: d.key })) });
@@ -1094,7 +1137,7 @@ All checks passed!
       }
     }
     messages.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
-    return { group, label: manager.label, host: "claude", title: "办公室重绘与发布验收", project: "agentnave",
+    return { group, label: manager.label, host: manager.provider, title: "办公室重绘与发布验收", project: "agentnave",
       project_key: "/work/agentnave", project_label: "agentnave", project_path: "/work/agentnave", status: "running",
       updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], ...limited(desks), rooms, delegations, messages,
       isolated: [], members: [] };
@@ -1645,6 +1688,7 @@ All checks passed!
   const mockPrefs = {
     general: {
       theme: q.get("theme") || "system",
+      office_theme: q.get("style") || "clockwork",
       motion: "system",
       scale: 100,
       autostart: false,

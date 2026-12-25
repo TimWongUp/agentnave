@@ -41,7 +41,7 @@ const ChatSwarm = (() => {
 
   // ---- rings. Whoever answers to the supervisor sits in a disc of radius `R`; a lead's members fan out behind it
   // in bands around the same middle. A fan is worked out pointing along +x, away from the supervisor.
-  const BAND = { open: 6, thick: 92, slit: 3, face: 78, arc: 100, least: 84, half: 1.36 }; // px; `half`: a fan's widest half angle
+  const BAND = { open: 6, thick: 102, slit: 3, arc: 104, least: 84, half: 1.36 }; // px; `half`: a fan's widest half angle
   // For n members: each one's piece of a band [middle angle, half its angle, inner radius, outer radius], from one
   // end of the fan to the other, the near band first; and the round parts neighbours keep clear of.
   function fan(n, R) {
@@ -61,6 +61,12 @@ const ChatSwarm = (() => {
       for (const side of [-1, 1]) for (const by of [-1, 1]) { const R = r + by * (BAND.thick / 2 - 14), a = side * (half - 14 / R); parts.push([R * Math.cos(a), R * Math.sin(a), 0, 0, 18]); } // its corners
     });
     return { cells, parts, half, reach: bands ? mid(bands - 1) + BAND.thick / 2 : R };
+  }
+  // A meeting is the same figure closed: n pieces all the way round a table of radius `R`, the first at twelve. The
+  // table grows when they are too many for it.
+  function round(n, R) {
+    const table = Math.max(R, (n * BAND.least) / (2 * Math.PI) - BAND.open - BAND.thick / 2), near = table + BAND.open, step = (2 * Math.PI) / Math.max(1, n);
+    return { table, reach: near + BAND.thick, cells: Array.from({ length: n }, (_, i) => [i * step - Math.PI / 2, step / 2, near, near + BAND.thick]) };
   }
   // A part is a box with round corners [x, y, half its width, half its height, corner]: a disc has no box, a box no
   // corner. How far part b, moved by (x, y), is from part a.
@@ -109,18 +115,27 @@ const ChatSwarm = (() => {
     if (d.swarm?.asking || d.status === "review") return "ask";
     if (open(d)) return "run";
     if (d.status === "idle" && (!d.swarm || d.swarm.status === "succeeded")) return "done";
-    return d.status === "failed" || d.swarm?.status === "failed" ? "bad" : "off";
+    return d.status === "failed" || ["failed", "blocked"].includes(d.swarm?.status) ? "bad" : "off";
+  }
+
+  // Where a seat is in its round: at work on its answer, answered, or not yet asked.
+  function seatTone(r, d) {
+    const act = d && activities(d).find((a) => a.kind === "meeting" && a.room === r.id);
+    if (act?.status === "running") return "run";
+    if (d?.status === "failed") return "bad";
+    return act || !urgent(r.status) ? "done" : "wait";
   }
 
   // What a team adds to a desk's usual mood: a question waiting for an answer, a cancelled call,
   // or a lead whose own turn is over while its workers go on.
   function mood(s, d, team) {
     if (s.away) return s;
-    if (d.swarm.asking) return { mood: "review", say: L("待答复", "Needs answer"), word: L("等待答复", "Waiting for an answer"), away: null };
+    if (d.swarm.asking) return { mood: "review", word: L("等待答复", "Waiting for an answer"), away: null };
+    if (d.swarm.status === "blocked") return { mood: "failed", word: L("受阻", "Blocked"), away: null };
     if (d.status !== "idle") return s;
     const waiting = d.key === team.lead.key ? team.workers.filter(open).length : 0;
-    if (waiting) return { mood: "idle", say: L(`等 ${waiting} 位`, `Waiting on ${waiting}`), word: L(`等 ${waiting} 位员工`, `Waiting on ${waiting} workers`), away: null, held: true };
-    if (d.swarm.status === "cancelled") return { mood: "idle", say: L("已取消", "Cancelled"), word: L("已取消", "Cancelled"), away: null, held: true };
+    if (waiting) return { mood: "idle", word: L(`等 ${waiting} 位员工`, `Waiting on ${waiting} workers`), away: null, held: true };
+    if (d.swarm.status === "cancelled") return { mood: "idle", word: L("已取消", "Cancelled"), away: null, held: true };
     return s;
   }
 
@@ -246,7 +261,6 @@ const ChatSwarm = (() => {
     const asking = askers(team).length;
     const inside = shut && [lead, ...team.workers].some((d) => d.key === selected);
     setClass(rec.el, `pod${shut ? " shut" : ""}${inside ? " sel" : ""}`);
-    rec.el.style.setProperty("--team", `var(--m${deskHash(lead.key) % 8})`);
     setText(rec.name, canvas() ? lead.role || "" : name); // a figure without a name is its model already
     setAttr(rec.talk, "aria-label", L(`打开${name}小组群聊`, `Open ${name} team chat`));
     const who = L(`组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
@@ -262,7 +276,9 @@ const ChatSwarm = (() => {
     if (!asking && globalThis.document?.activeElement === rec.ask) rec.toggle.focus({ preventScroll: true });
     setHidden(rec.ask, !asking);
     setAttr(rec.el, "data-asking", asking ? "" : null);
-    setText(rec.ask, L(`${asking} 待答复`, `${asking} to answer`));
+    // On the canvas it is a small round mark on the lead's ring: what waits is the lead's own question, or so many of the team's.
+    setText(rec.ask, !canvas() ? L(`${asking} 待答复`, `${asking} to answer`) : asking === 1 && lead.swarm.asking ? "?" : String(asking));
+    setAttr(rec.ask, "title", canvas() ? L(`${asking} 个待答复`, `${asking} to answer`) : null);
     setAttr(rec.ask, "aria-label", L(`${asking} 个工位待答复，查看`, `${asking} desks waiting for an answer, view`));
   }
 
@@ -336,7 +352,7 @@ const ChatSwarm = (() => {
     if (el.hive.firstChild) return el.hive.parts;
     const parts = { map: h("div.hive-map"), cap: h("p.hive-cap"), only: h("div.hive-only", { role: "group" }), names: new Map(), summary: "", on: null };
     for (const [state_] of KEYS()) {
-      const button = h("button", { type: "button", "data-k": state_ }, h("i"), h("span"), h("b"));
+      const button = h("button", { type: "button", "data-k": state_ }, OfficeLook.sign(h("i"), state_), h("span"), h("b"));
       button.onclick = () => { only = only === state_ ? null : state_; sift(); };
       parts.only.append(button);
     }
@@ -372,7 +388,7 @@ const ChatSwarm = (() => {
     const solo = desks.filter(d => !ctx.teams.has(d.key));
     const rooms = [...ctx.rooms.values()].filter(r => ctx.fullRooms.has(r.id));
     const pending = new Set(ctx.c.messages.filter(m => m.approval?.status === "pending").map(m => m.desk));
-    const status = d => pending.has(d.key) ? "ask" : tone(d);
+    const status = d => pending.has(d.key) ? "ask" : d.room && ctx.fullRooms.has(d.room) ? seatTone(ctx.rooms.get(d.room), d) : tone(d);
     const kind = d => status(d) === "off" ? "bad" : status(d); // what it counts as below
     const at = state.drawer || {}, order = clock(ctx);
     const looked = at.kind === "room" ? `room:${at.id}` : at.lead || ctx.desks.get(at.key)?.swarm?.lead || at.key || (at.kind === "all" ? "@boss" : null);
@@ -381,7 +397,7 @@ const ChatSwarm = (() => {
     const lang = document.documentElement.lang;
     const key = JSON.stringify([ctx.c.group, lang, looked, boss, order,
       desks.map(d => [d.key, d.role, d.swarm?.lead, status(d), d.status]),
-      rooms.map(r => [r.id, r.title, r.seats.map(s => ctx.desks.get(s.desk)).map(d => d && status(d))])]);
+      rooms.map(r => [r.id, r.title, r.pending_review, r.seats.map(s => ctx.desks.get(s.desk)).map(d => d && status(d))])]);
     if (sifted !== ctx.c.group) { sifted = ctx.c.group; only = null; }
     if (el.hive.dataset.key === key && parts.map.firstChild) return;
     el.hive.dataset.key = key;
@@ -393,7 +409,7 @@ const ChatSwarm = (() => {
       const busy = open(lead) || back < workers.length;
       const word = busy || kind(lead) === "ask" ? workers.length ? L(`${back}/${workers.length} 交回`, `${back}/${workers.length} back`) : L("还没派人", "No workers yet")
         : { bad: L("未成功", "Unsuccessful"), off: L("已取消", "Cancelled") }[tone(lead)] || L("已交付", "Delivered");
-      seat({ id, lead: true, title: channelName(ctx, id), say: `${channelName(ctx, id)} · ${word}`, color: `var(--m${deskHash(id) % 8})`, scope: { kind: "channel", lead: id, key: id } }, [lead, ...workers]);
+      seat({ id, lead: true, title: channelName(ctx, id), say: `${channelName(ctx, id)} · ${word}`, scope: { kind: "channel", lead: id, key: id } }, [lead, ...workers]);
     }
     for (const r of rooms)
       seat({ id: `room:${r.id}`, title: r.title, say: L(`会议 · ${r.title}`, `Meeting · ${r.title}`), scope: { kind: "room", id: r.id } }, [null, ...r.seats.map(s => ctx.desks.get(s.desk) || null)]);
@@ -427,9 +443,8 @@ const ChatSwarm = (() => {
       const s = !d ? "none" : d.room && ["done", "off"].includes(status(d)) ? "idle" : d.status === "pending" && status(d) === "run" ? "queue" : status(d);
       return sv("polygon", { points: hex(x, y, extra ? 1.02 : .9), class: `c${extra}`, "data-s": extra ? null : s, "data-k": extra ? null : ["none", "idle"].includes(s) ? "" : kind(d) });
     };
-    const hit = ({ id, title, say, scope, color }, extra, ...children) => {
+    const hit = ({ id, title, say, scope }, extra, ...children) => {
       const g = sv("g", { class: `u${extra}${looked === id ? " cur" : ""}`, role: "button", tabindex: "0", title, "aria-label": say, "data-unit": id }, ...children);
-      if (color) g.style.setProperty("--t", color);
       g.onclick = () => visit(ctx, id, scope, g);
       parts.names.set(id, say);
       return g;
@@ -440,6 +455,11 @@ const ChatSwarm = (() => {
       if (u.lead) kin.push(sv("circle", { class: "ld", cx: x.toFixed(2), cy: y.toFixed(2), r: .42 }));
       const hulls = u.one ? [] : put.filter((_, i) => i % 7 === 0).map((at) => sv("polygon", { class: "hull", points: hex(...at, 2.86, 0) }));
       kids.push(hit(u, u.one ? " one" : "", ...hulls, ...kin));
+    }
+    // A meeting whose answers wait asks as one, from its middle.
+    for (const r of rooms) {
+      const u = units.find(({ id }) => id === `room:${r.id}`);
+      if (r.pending_review && !r.seats.some(s => status(ctx.desks.get(s.desk) || {}) === "run")) for (const name of ["rise b", "rise"]) kids.push(sv("polyline", { class: name, points: [u.spot, [0, 0]].map((p) => p.map((v) => v.toFixed(2)).join()).join(" ") }));
     }
     // A question goes from whoever asks through their lead to the supervisor, who answers it.
     for (const d of ctx.floor) {
@@ -483,5 +503,5 @@ const ChatSwarm = (() => {
     const node = scope.id ? state.roomRecs?.get(scope.id)?.el : key ? state.deskRecs?.get(key)?.el : el.boss;
     (node?.closest?.(".pod") || node)?.scrollIntoView?.({ block: "nearest", behavior: globalThis.ANMotion?.scrollBehavior?.() || "auto" });
   }
-  return { clock, hours, fan, ring, teams, tone, mood, arrange, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
+  return { clock, hours, fan, round, ring, teams, tone, seatTone, mood, arrange, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
 })();

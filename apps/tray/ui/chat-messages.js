@@ -394,7 +394,7 @@ function createMessage(m) {
     m.kind === "typing" || expanded ? "div.bub" : "div.bub.fold",
     {},
     // Read aloud, every step would be an announcement.
-    m.kind === "typing" ? [h("div.run-strip", { "aria-live": "off" }, h("i.run-dot"), h("div.run-window", {}, rec.roll), rec.since), rec.stream] : [rec.fwd, rec.to, rec.progress, rec.divider, rec.md, rec.quote],
+    m.kind === "typing" ? [h("div.run-strip", { "aria-live": "off" }, (rec.sign = h("i.run-dot")), h("div.run-window", {}, rec.roll), rec.since), rec.stream] : [rec.fwd, rec.to, rec.progress, rec.divider, rec.md, rec.quote],
   );
   rec.metaFaces = h("span.tp-faces");
   rec.metaText = h("span");
@@ -523,6 +523,9 @@ function rollSteps(rec, steps) {
   rec.step = now;
   rec.steps = steps.length;
   setAttr(rec.bub, "data-state", now.state);
+  const tone = now.state === "waiting" ? "ask" : "run", look = globalThis.OfficeLook;
+  look?.sign(rec.sign, tone);
+  look?.wear(rec.bub, { kind: "bub", tone });
 }
 // The only part that moves with the clock.
 function tickTyping(rec) {

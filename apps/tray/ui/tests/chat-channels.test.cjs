@@ -23,7 +23,7 @@ function office() {
     ResizeObserver: class { observe() {} },
     Laptop: { create: () => Object.assign(add("i"), { laptop: { dress() {} } }) },
   });
-  for (const name of ["chat-swarm", "chat-office", "chat-messages", "chat-topics"]) page.load(name + ".js");
+  for (const name of ["office-look", "chat-swarm", "chat-office", "chat-messages", "chat-topics"]) page.load(name + ".js");
   const swarm = page.run("ChatSwarm");
   const desks = new Map(["a", "b", "x", "y", "solo", "bot", "seat"].map(key => [key, { key, role: key, status: "running" }]));
   desks.get("x").swarm = { lead: "a" };

@@ -103,6 +103,7 @@ test("foldRoom animates compositor-only transform and opacity without height/mar
     setTimeout() {},
     FOLD_MS: 500, WALK_MS: 900, HOLD_MS: 500,
   });
+  context.OfficeLook = require("./helpers/look.cjs")();
   vm.runInContext(read("chat-office.js"), context);
   context.foldRoom({
     offsetHeight: 120,

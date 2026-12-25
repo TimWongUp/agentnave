@@ -48,6 +48,7 @@ function office(routes = {}) {
   };
   context.renderAll = draw;
   context.openScope = (scope, opener) => { state.drawer = scope; state.opener = opener; draw(); };
+  page.load("office-look.js");
   page.load("chat-swarm.js");
   page.load("chat-office.js");
   const desk = (key) => state.deskRecs.get(key)?.el;
@@ -77,7 +78,8 @@ test("a team stands in one frame at its lead's place and ordinary desks stay as 
   assert.deepEqual(inside, ["lead", "w1", "w2"].map(o.desk), "the lead first, then workers as they joined");
   assert.equal(pod.querySelector(".pod-name").textContent, "职责 lead");
   assert.equal(pod.querySelector(".pod-tally").textContent, "1 进行中1 完成");
-  assert.equal(o.state.deskRecs.get("lead").say.textContent, "等 1 位");
+  assert.equal(o.state.deskRecs.get("lead").say.textContent, "", "nothing stands over a lead in the usual course of things");
+  assert.match(o.desk("lead").getAttribute("aria-label"), /等 1 位员工/, "it is read out all the same");
   assert.equal(o.state.deskRecs.get("lead").lead.hidden, false);
   assert.equal(o.state.deskRecs.get("lead").lead.textContent, "组长");
   assert.match(pod.querySelector(".pod-toggle").getAttribute("aria-label"), /组长 @lead · 2 位员工/);
@@ -121,8 +123,11 @@ test("progress counts every worker by how its call really ended, also those past
   const [pod] = o.pods();
   assert.equal(pod.querySelector(".pod-tally").textContent, "1 完成2 未成功");
   assert.equal(pod.querySelector(".pod-ask").textContent, "1 待答复");
-  assert.equal(o.state.deskRecs.get("ask").say.textContent, "待答复");
-  assert.equal(o.state.deskRecs.get("stop").say.textContent, "已取消");
+  assert.match(pod.querySelector(".pod-ask").getAttribute("aria-label"), /1 个工位待答复/);
+  assert.equal(o.state.deskRecs.get("ask").say.textContent, "?");
+  assert.match(o.desk("ask").getAttribute("aria-label"), /等待答复/);
+  assert.equal(o.state.deskRecs.get("stop").say.textContent, "");
+  assert.match(o.desk("stop").getAttribute("aria-label"), /已取消/);
   const retired = o.desk("gone");
   assert.equal(retired.closest(".pod"), pod);
   assert.equal(retired.querySelector(".role").textContent, "职责 gone");
@@ -360,7 +365,8 @@ test("a member sitting in a meeting still reads as in the meeting", () => {
   const o = office();
   const seated = { ...lead(), room: "r", activities: [{ kind: "meeting", room: "r", seat: "s", status: "running" }] };
   o.draw(chat([worker("w", "running"), seated], { rooms: [{ id: "r", title: "评审", status: "running", seats: [{ seat: "s", desk: "lead" }], round: null }] }), true);
-  assert.equal(o.state.deskRecs.get("lead").say.textContent, "去开会了");
+  assert.equal(o.state.deskRecs.get("lead").say.textContent, "");
+  assert.match(o.desk("lead").getAttribute("aria-label"), /在会议室「评审」/);
   assert.equal(o.desk("lead").classList.contains("away"), true);
   assert.equal(o.el.rooms.children.length, 1);
 });
