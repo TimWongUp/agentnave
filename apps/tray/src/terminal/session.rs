@@ -235,16 +235,22 @@ impl Session {
             .map_err(|error| error.to_string())
     }
 
-    /// Ends the CLI with its whole process group: hang up first, as closing a terminal would.
+    /// Ends the CLI with its whole process group: hang up first, as closing a terminal would,
+    /// then follow with SIGTERM so CLIs that ignore SIGHUP (such as `agy`) still exit.
     pub(crate) fn stop(&self) {
         if self.exit().is_some() {
             return;
         }
         #[cfg(unix)]
-        if let Some(pid) = self.pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) {
+        if let Some(pid) = self
+            .pid
+            .and_then(|pid| libc::pid_t::try_from(pid).ok())
+            .filter(|&pid| pid > 0)
+        {
             // The CLI leads its own session and process group; the negative pid names the group.
             unsafe {
                 libc::kill(-pid, libc::SIGHUP);
+                libc::kill(-pid, libc::SIGTERM);
             }
             return;
         }

@@ -38,6 +38,22 @@ fn exit_of(session: &Session) -> Option<u32> {
     output_until(session, "\u{0}").1
 }
 
+/// Waits up to `limit` for the CLI to exit, draining any remaining output.
+#[cfg(unix)]
+fn wait_exit(session: &Session, limit: Duration) -> Option<u32> {
+    let deadline = Instant::now() + limit;
+    let mut from = 0;
+    while Instant::now() < deadline {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let chunk = session.read_view(from, left.min(Duration::from_millis(100)), None);
+        from = chunk.end;
+        if chunk.exit.is_some() {
+            return chunk.exit;
+        }
+    }
+    session.exit()
+}
+
 #[cfg(unix)]
 fn shell(script: &str) -> CommandBuilder {
     let mut command = CommandBuilder::new("/bin/sh");
@@ -71,6 +87,47 @@ fn stop_hangs_up_the_cli_with_its_children() {
     assert!(
         exit_of(&session).is_some(),
         "the CLI and the sleep holding the terminal must both end"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_terminates_a_cli_and_children_that_ignore_sighup() {
+    struct KillGroupOnDrop(Option<libc::pid_t>);
+    impl Drop for KillGroupOnDrop {
+        fn drop(&mut self) {
+            if let Some(pgid) = self.0.filter(|&pid| pid > 0) {
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+
+    let session = Session::start(
+        shell("trap '' HUP; sleep 30 & printf 'started:%s:end\\n' \"$$\"; wait"),
+        80,
+        24,
+    )
+    .unwrap();
+    let (text, _) = output_until(&session, ":end");
+    let pgid: libc::pid_t = text
+        .split("started:")
+        .nth(1)
+        .and_then(|rest| rest.split(":end").next())
+        .and_then(|raw| raw.trim().parse().ok())
+        .unwrap_or_else(|| panic!("missing shell pid in {text:?}"));
+    let mut cleanup = KillGroupOnDrop(Some(pgid));
+
+    session.stop();
+    let exit = wait_exit(&session, Duration::from_secs(3));
+    if exit.is_some() {
+        // Already reaped by `Session::pump`; disarm the fallback killer.
+        cleanup.0 = None;
+    }
+    assert!(
+        exit.is_some(),
+        "a CLI and child ignoring SIGHUP must still exit after stop()"
     );
 }
 
