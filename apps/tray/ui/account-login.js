@@ -212,6 +212,7 @@
     let url = null;
     let terminalOpen = false;
     let submitting = false;
+    let codeSubmitted = false;
     let disposed = false;
     let copiedTimer = null;
     let fallbackTimer = null;
@@ -346,17 +347,17 @@
       }
     }
 
-    async function copyValidatedUrl(btn) {
+    async function copyValidatedUrl(labelEl) {
       if (!url || !isValidLoginUrl(provider, url)) return;
       try {
         await globalThis.navigator?.clipboard?.writeText?.(url);
-        if (btn) {
-          btn.replaceChildren(L("已复制", "Copied"));
+        if (labelEl) {
+          labelEl.textContent = L("已复制", "Copied");
           clearTimer(copiedTimer); copiedTimer = null;
           if (typeof setTimeout === "function") {
             copiedTimer = setTimeout(() => {
               copiedTimer = null;
-              if (!disposed) btn.replaceChildren(L("复制链接", "Copy link"));
+              if (!disposed) labelEl.textContent = L("复制链接", "Copy link");
             }, 1500);
           }
         }
@@ -366,12 +367,24 @@
       }
     }
 
+    function stableButton(attrs, activeText, ...variants) {
+      const labelEl = el("span", { className: "account-login-stable-label" }, activeText);
+      const measures = variants.map((text) => el("span", {
+        className: "account-login-stable-measure",
+        "aria-hidden": "true",
+      }, text));
+      const className = attrs.className ? `account-login-stable-btn ${attrs.className}` : "account-login-stable-btn";
+      const btn = el("button", { ...attrs, className }, labelEl, ...measures);
+      return { btn, labelEl };
+    }
+
     async function submitCode() {
       if (disposed || submitting || session == null) return;
       if (phase !== "waiting") return;
       const cleaned = sanitizeCode(codeDraft);
       if (!cleaned) return;
       submitting = true;
+      codeSubmitted = true;
       parser.markCodeSubmitted();
       codeDraft = "";
       setPhase("verifying", "");
@@ -388,6 +401,7 @@
       } catch {
         if (disposed || phase !== "verifying") return;
         submitting = false;
+        codeSubmitted = false;
         setPhase("waiting", L("验证码发送失败，请重试。", "Could not send the code. Please try again."));
       }
     }
@@ -399,6 +413,7 @@
       closeTerminalSession(prevSession);
       url = null;
       submitting = false;
+      codeSubmitted = false;
       codeDraft = "";
       parser = createParser(provider);
       setPhase("starting", "");
@@ -516,23 +531,28 @@
             onClick: () => openValidatedUrl(),
           }, L("重新打开登录页", "Reopen sign-in page"));
 
-          const copyBtn = el("button", {
+          const copyText = L("复制链接", "Copy link");
+          const copiedText = L("已复制", "Copied");
+          const copy = stableButton({
             type: "button",
             dataset: { loginRole: "copy-url" },
             disabled: phase === "verifying",
-            onClick: () => void copyValidatedUrl(copyBtn),
-          }, L("复制链接", "Copy link"));
+            onClick: () => void copyValidatedUrl(copy.labelEl),
+          }, copyText, copyText, copiedText);
 
-          rows.push(el("div", { className: "account-login-row" }, openBtn, copyBtn));
+          rows.push(el("div", { className: "account-login-row" }, openBtn, copy.btn));
         }
 
         if (showCodeInput) {
-          const submitBtn = el("button", {
+          const submitText = L("提交", "Submit");
+          const verifyingText = L("校验中…", "Verifying…");
+          const submit = stableButton({
             type: "button",
             dataset: { loginRole: "code-submit" },
             disabled: phase === "verifying" || !sanitizeCode(codeDraft),
             onClick: () => void submitCode(),
-          }, phase === "verifying" ? L("校验中…", "Verifying…") : L("提交", "Submit"));
+          }, phase === "verifying" ? verifyingText : submitText, submitText, verifyingText);
+          const submitBtn = submit.btn;
 
           const codeInput = el("input", {
             type: "text",
@@ -586,8 +606,14 @@
       if (disposed || phase === "succeeded" || phase === "cancelled") return;
       submitting = false;
       const exitCode = code == null || code === "" ? null : Number(code);
+      const codeFailedReason = () => L(
+        "验证码没有通过，可能填错或已过期，请重试。",
+        "The code was not accepted. It may be wrong or expired — please try again.",
+      );
       if (exitCode != null && Number.isFinite(exitCode) && exitCode !== 0) {
-        const reason = L(`登录进程已退出（退出码 ${exitCode}），请重试。`, `Sign-in exited (code ${exitCode}). Please try again.`);
+        const reason = codeSubmitted
+          ? codeFailedReason()
+          : L(`登录进程已退出（退出码 ${exitCode}），请重试。`, `Sign-in exited (code ${exitCode}). Please try again.`);
         setPhase("failed", reason);
         return;
       }
@@ -598,7 +624,10 @@
         if (st?.logged_in && (!reauth || exitCode === 0)) {
           enterSucceeded();
         } else {
-          setPhase("failed", L("尚未检测到登录状态，请重试。", "Sign-in was not detected. Please try again."));
+          const reason = codeSubmitted
+            ? codeFailedReason()
+            : L("尚未检测到登录状态，请重试。", "Sign-in was not detected. Please try again.");
+          setPhase("failed", reason);
         }
         return;
       }
@@ -606,7 +635,10 @@
       if (exitCode === 0) {
         enterSucceeded();
       } else {
-        setPhase("failed", L("登录未完成，请重试。", "Sign-in did not complete. Please try again."));
+        const reason = codeSubmitted
+          ? codeFailedReason()
+          : L("登录未完成，请重试。", "Sign-in did not complete. Please try again.");
+        setPhase("failed", reason);
       }
     }
 

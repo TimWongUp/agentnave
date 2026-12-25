@@ -558,3 +558,74 @@ test("in-flight code submit failure after terminal exit does not revert succeede
   await submitPromise;
   assert.equal(ctrl.phase(), "succeeded");
 });
+
+test("copy and submit buttons keep stable width via stacked aria-hidden measures in Chinese and English", async () => {
+  for (const [lang, copyIdle, copyDone, submitIdle, submitBusy] of [
+    ["zh-CN", "复制链接", "已复制", "提交", "校验中…"],
+    ["en-US", "Copy link", "Copied", "Submit", "Verifying…"],
+  ]) {
+    const env = createEnv({ lang });
+    const ctrl = env.api.mount({
+      account: { id: "a3", provider: "antigravity", label: "Work" },
+      session: 91,
+      tellsState: false,
+      onClose: () => {},
+    });
+    env.emitMessage({ type: "agentnave:terminal", action: "output", session: 91, text: fixtures.antigravity.output });
+
+    const copyBtn = findByRoleOrKey(ctrl.root, "copy-url");
+    assert.match(copyBtn.className, /account-login-stable-btn/);
+    const copyMeasures = walk(copyBtn, (n) => n.className === "account-login-stable-measure");
+    assert.deepEqual(copyMeasures.map((n) => textOf(n).trim()), [copyIdle, copyDone]);
+    assert.ok(copyMeasures.every((n) => n.attrs["aria-hidden"] === "true"));
+    const copyLabel = walk(copyBtn, (n) => n.className === "account-login-stable-label")[0];
+    assert.equal(textOf(copyLabel).trim(), copyIdle);
+    copyBtn.listeners.click[0]();
+    await flush();
+    assert.equal(copyLabel.textContent, copyDone);
+    env.runTimers(1500);
+    assert.equal(copyLabel.textContent, copyIdle);
+
+    const submitBtn = findByRoleOrKey(ctrl.root, "code-submit");
+    assert.match(submitBtn.className, /account-login-stable-btn/);
+    const submitMeasures = walk(submitBtn, (n) => n.className === "account-login-stable-measure");
+    assert.deepEqual(submitMeasures.map((n) => textOf(n).trim()), [submitIdle, submitBusy]);
+    assert.ok(submitMeasures.every((n) => n.attrs["aria-hidden"] === "true"));
+  }
+});
+
+test("exit failure after code submission shows friendly code-rejected copy, while failure without submission keeps exit-code copy", async () => {
+  for (const [lang, codeMsgRe, exitMsgRe] of [
+    ["zh-CN", /验证码没有通过，可能填错或已过期，请重试/, /登录进程已退出（退出码 1），请重试/],
+    ["en-US", /code was not accepted/i, /Sign-in exited \(code 1\)/],
+  ]) {
+    const env = createEnv({ lang });
+    let nextSession = 102;
+    const ctrl = env.api.mount({
+      account: { id: "a3", provider: "antigravity", label: "Work" },
+      session: 101,
+      tellsState: false,
+      onRetry: async () => nextSession++,
+      onClose: () => {},
+    });
+    env.emitMessage({ type: "agentnave:terminal", action: "output", session: 101, text: fixtures.antigravity.output });
+
+    // Submit a code, then CLI exits non-zero -> friendly code-rejected message
+    const input = findByRoleOrKey(ctrl.root, "code-input");
+    input.value = "4/0WRONG";
+    input.listeners.input[0]({ target: input });
+    await findByRoleOrKey(ctrl.root, "code-submit").listeners.click[0]();
+    env.emitMessage({ type: "agentnave:terminal", action: "exited", session: 101, code: 1 });
+    await flush();
+    assert.equal(ctrl.phase(), "failed");
+    assert.match(textOf(ctrl.root), codeMsgRe);
+
+    // Retry resets codeSubmitted; failing without submitting a code keeps original exit-code copy
+    await findByRoleOrKey(ctrl.root, "retry").listeners.click[0]();
+    await flush();
+    env.emitMessage({ type: "agentnave:terminal", action: "exited", session: 102, code: 1 });
+    await flush();
+    assert.equal(ctrl.phase(), "failed");
+    assert.match(textOf(ctrl.root), exitMsgRe);
+  }
+});

@@ -159,16 +159,22 @@
     return { text: parts.join(" · "), tone: "run" };
   }
 
-  async function readState(id, force = false) {
+  async function readState(id, force = false, { quiet = false } = {}) {
     if (!tellsState(id) || (!force && states.has(id))) return states.get(id)?.state || null;
-    states.set(id, { loading: true });
+    const prev = states.get(id);
+    const prevKey = prev && !prev.loading ? JSON.stringify(prev) : null;
+    if (!quiet) states.set(id, { loading: true });
+    let next;
     try {
       const state = await (await fetch(`/app/accounts/status?id=${encodeURIComponent(id)}`, { cache: "no-store" })).json();
-      states.set(id, state.error ? { error: state.error } : { state });
+      next = state.error ? { error: state.error } : { state };
     } catch (error) {
-      states.set(id, { error: String(error?.message || error) });
+      next = { error: String(error?.message || error) };
     }
-    S.renderCards();
+    states.set(id, next);
+    // Rebuilding inert #cli-cards behind an open showModal() dialog clears WKWebView's AXWebArea
+    // children on macOS; skip redundant card re-renders while a quiet poll sees no state change.
+    if (!quiet || JSON.stringify(next) !== prevKey) S.renderCards();
     renderWizardStatus();
     return states.get(id)?.state || null;
   }
@@ -289,7 +295,7 @@
       session,
       tellsState: tellsState(account.id),
       reauth: Boolean(states.get(account.id)?.state?.logged_in),
-      readState: () => readState(account.id, true),
+      readState: () => readState(account.id, true, { quiet: true }),
       onRetry: async () => (await post("/app/accounts/login", { id: account.id, cols: 96, rows: 22 })).session,
       onClose: closeLogin,
       onTerminalToggle: (open) => {
@@ -360,7 +366,7 @@
     if (dialog.open && globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog, () => dialog.remove());
     else { if (dialog.open) dialog.close(); dialog.remove(); }
     if (account) {
-      void readState(account.id, true);
+      void readState(account.id, true, { quiet: true });
       window.dispatchEvent(new CustomEvent("agentnave:accounts-changed", { detail: { account } }));
     }
   }
@@ -379,7 +385,7 @@
       session: null,
       isWizard: true,
       tellsState: tellsState(account.id),
-      readState: () => readState(account.id, true),
+      readState: () => readState(account.id, true, { quiet: true }),
       onRetry: async () => {
         const next = (await post("/app/accounts/login", { id: account.id, cols: 96, rows: 22 })).session;
         if (addDialog && addDialog.account?.id === account.id) addDialog.session = next;
@@ -411,7 +417,7 @@
       if (!addDialog || addDialog.account?.id !== account.id) return;
       ctrl.setFailed(`${L("无法启动登录：", "Could not start sign-in: ")}${error.message}`);
     }
-    void readState(account.id, true);
+    void readState(account.id, true, { quiet: true });
   }
 
   async function createFromDialog() {
