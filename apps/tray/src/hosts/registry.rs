@@ -161,20 +161,24 @@ impl Hosts {
             }
             let mut unique = HashSet::new();
             paths.retain(|p| unique.insert(p.clone()));
-            let config = paths
-                .iter()
-                .rev()
-                .find(|p| {
-                    if safe_path(p, &self.context.home).is_err() {
-                        return p.exists() || p.is_symlink();
-                    }
-                    read_regular(p).is_ok_and(|raw| match Document::parse(&raw, format, key) {
-                        Ok(d) => d.entry.is_some(),
-                        Err(_) => true,
+            let config = if paths.len() == 1 {
+                paths[0].clone()
+            } else {
+                paths
+                    .iter()
+                    .rev()
+                    .find(|p| {
+                        if safe_path(p, &self.context.home).is_err() {
+                            return p.exists() || p.is_symlink();
+                        }
+                        read_regular(p).is_ok_and(|raw| match Document::parse(&raw, format, key) {
+                            Ok(d) => d.entry.is_some(),
+                            Err(_) => true,
+                        })
                     })
-                })
-                .unwrap_or_else(|| paths.last().unwrap())
-                .clone();
+                    .unwrap_or_else(|| paths.last().unwrap())
+                    .clone()
+            };
             let skill = Some(skill_path(id, &root.path, h));
             Host {
                 home: self.context.home.clone(),

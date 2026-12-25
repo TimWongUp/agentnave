@@ -548,7 +548,9 @@ test("memory-dream shows only auto toggle, model controls, last change summary +
   assert.doesNotMatch(textOf(card), /手动触发一次/);
 });
 
-function createDreamHarness({ state, settings = {}, lang = "zh", onLoad = null, onPost = null }) {
+function createDreamHarness({
+  state, settings = {}, lang = "zh", onLoad = null, onPost = null, isHidden = null, onVisibility = null,
+}) {
   const root = h("div"), notice = h("div"), pane = h("section");
   root.contains = (target) => root.findAll((n) => n === target).length > 0;
   const posts = [];
@@ -582,6 +584,8 @@ function createDreamHarness({ state, settings = {}, lang = "zh", onLoad = null, 
       $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
       L: (zh, en) => (lang === "en" ? en : zh),
       modelName: (id) => id.replace(/^codex\//, ""),
+      isHidden: isHidden || (() => doc.hidden),
+      onVisibility: onVisibility || ((fn) => doc.addEventListener("visibilitychange", fn)),
       settings: S,
       load: async (path) => {
         if (onLoad) return onLoad(path, () => structuredClone(current));
@@ -1168,6 +1172,59 @@ test("memory-dream polls when visible with auto-organize enabled, avoids unchang
   assert.equal(loadCount, loadsBeforeHide);
 });
 
+test("memory-dream stops polling when AN.isHidden() is true even while document.hidden is false", async () => {
+  let loadCount = 0;
+  let windowHidden = false;
+  const visListeners = [];
+  const baseSchedule = {
+    version: 1, enabled: true,
+    seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null,
+  };
+  const harness = createDreamHarness({
+    state: {
+      schedule: baseSchedule,
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+      last_effective: null,
+    },
+    settings: {
+      detected: { codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["medium"] }] } },
+    },
+    isHidden: () => windowHidden,
+    onVisibility: (fn) => visListeners.push(fn),
+    onLoad: async (path, snapshot) => {
+      if (path === "/app/memory/dream") loadCount += 1;
+      return snapshot();
+    },
+  });
+  await harness.flush();
+  assert.equal(harness.timers.length, 1);
+  const beforeHide = loadCount;
+
+  // Unchanged visibility (e.g. window blur firing agentnave:visibility) does not trigger extra fetches.
+  for (const fn of visListeners) fn();
+  await harness.flush();
+  assert.equal(loadCount, beforeHide);
+
+  // Embedded settings iframe hidden (data-window-hidden="true") while document.hidden stays false.
+  windowHidden = true;
+  for (const fn of visListeners) fn();
+  await harness.flush();
+  assert.equal(harness.timers.length, 0);
+  assert.equal(loadCount, beforeHide);
+
+  // Returning to visible resumes refresh once even if multiple visibility listeners fire back-to-back.
+  windowHidden = false;
+  for (const fn of visListeners) fn();
+  for (const fn of visListeners) fn();
+  await harness.flush();
+  assert.equal(loadCount, beforeHide + 1);
+  assert.equal(harness.timers.length, 1);
+});
+
 test("memory-dream formats changed specialist summary in zh/en while showing raw failures in error note", async () => {
   const scope = "p-0123456789abcdef01234567";
   const items = [
@@ -1451,6 +1508,8 @@ test("memory-dream renders structured runs timeline with filter, diffs, reject r
       $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
       L: (zh) => zh,
       modelName: (id) => id,
+      isHidden: () => false,
+      onVisibility() {},
       settings: {
         PROVIDERS: ["codex"],
         PROVIDER_NAMES: { codex: "Codex" },
@@ -1621,6 +1680,8 @@ test("memory dream audit renders split items with moved lines and supports undo"
       $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
       L: (zh) => zh,
       modelName: (id) => id,
+      isHidden: () => false,
+      onVisibility() {},
       settings: {
         PROVIDERS: ["codex"],
         PROVIDER_NAMES: { codex: "Codex" },
@@ -1778,6 +1839,8 @@ test("memory-dream shows 24h newly added memories with delete button, keeps unad
       $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
       L: (zh) => zh,
       modelName: (id) => id,
+      isHidden: () => false,
+      onVisibility() {},
       settings: {
         PROVIDERS: ["codex"],
         PROVIDER_NAMES: { codex: "Codex" },
@@ -2035,6 +2098,8 @@ test("memory-dream pins pending proposals above the block, moves an adopted one 
       $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
       L: (zh) => zh,
       modelName: (id) => id,
+      isHidden: () => false,
+      onVisibility() {},
       settings: {
         PROVIDERS: ["codex"],
         PROVIDER_NAMES: { codex: "Codex" },

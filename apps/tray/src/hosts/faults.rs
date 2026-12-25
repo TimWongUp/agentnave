@@ -21,9 +21,9 @@ fn fault_parent_pid(value: &Value) -> Option<u32> {
 
 impl Hosts {
     /// Fresh fault records under this row's data root, whoever wrote them.
-    fn fault_records(&self, host: &Host) -> Vec<(PathBuf, SystemTime, Value)> {
+    fn fault_records_from(&self, entry: Option<&Value>) -> Vec<(PathBuf, SystemTime, Value)> {
         let Some(dir) = self
-            .connection_root(host)
+            .connection_root_from(entry)
             .map(|root| root.join("connection-faults"))
             .filter(|dir| !dir.is_symlink())
         else {
@@ -42,17 +42,14 @@ impl Hosts {
             .collect()
     }
     /// Whether this row's entry names the row its relays write, as the App's takeover does.
-    pub(super) fn labelled(&self, host: &Host) -> bool {
-        host.read()
-            .ok()
-            .and_then(|document| document.entry)
-            .is_some_and(|entry| entry["env"]["AGENTNAVE_HOST_APP"].is_string())
+    pub(super) fn labelled_from(entry: Option<&Value>) -> bool {
+        entry.is_some_and(|entry| entry["env"]["AGENTNAVE_HOST_APP"].is_string())
     }
-    fn faults(&self, host: &Host) -> Faults {
+    fn faults_in(&self, rows: &[Host], host: &Host, entry: Option<&Value>) -> Faults {
         // A labelled row's relays label their records, so an unlabelled one is not its own.
-        let unambiguous = self.sole_row(host) && !self.labelled(host);
-        let healthy = self.healthy_since(host);
-        let records = self.fault_records(host);
+        let unambiguous = Self::sole_row_in(rows, host) && !Self::labelled_from(entry);
+        let healthy = self.healthy_since_in(rows, host, entry);
+        let records = self.fault_records_from(entry);
         let mut probe = self.processes.lock().unwrap_or_else(|p| p.into_inner());
         let mut faults = Faults::default();
         for (path, modified, value) in records {
@@ -91,8 +88,13 @@ impl Hosts {
             .sort_by_key(|(_, _, value)| std::cmp::Reverse(value["fault_ms"].as_u64()));
         faults
     }
-    pub(super) fn fault_state(&self, host: &Host) -> Value {
-        let faults = self.faults(host);
+    pub(super) fn fault_state_in(
+        &self,
+        rows: &[Host],
+        host: &Host,
+        entry: Option<&Value>,
+    ) -> Value {
+        let faults = self.faults_in(rows, host, entry);
         let Some((_, _, latest)) = faults.open.first() else {
             return Value::Null;
         };
@@ -127,7 +129,9 @@ impl Hosts {
     }
     /// The user has seen the notice; only records this host's relays wrote are removed.
     pub(super) fn dismiss_faults(&mut self, host: &Host) -> Result<Value, String> {
-        let faults = self.faults(host);
+        let rows = self.registry();
+        let doc = host.read().ok();
+        let faults = self.faults_in(&rows, host, doc.as_ref().and_then(|d| d.entry.as_ref()));
         let paths = faults.open.into_iter().map(|(path, _, _)| path);
         for path in paths.chain(faults.recovered) {
             match fs::remove_file(path) {
@@ -143,14 +147,21 @@ impl Hosts {
     /// answered, and unlabelled ones once every connected row of their boss labels its own.
     pub(super) fn prune_faults(&self) {
         let rows = self.registry();
-        for host in &rows {
-            let mut stale = self.faults(host).recovered;
-            let connected = |row: &&Host| {
-                row.boss == host.boss && row.read().ok().and_then(|d| d.entry).is_some()
-            };
-            if self.labelled(host) && rows.iter().filter(connected).all(|row| self.labelled(row)) {
+        let entries: Vec<Option<Value>> = rows
+            .iter()
+            .map(|row| row.read().ok().and_then(|d| d.entry))
+            .collect();
+        for (host, entry) in rows.iter().zip(entries.iter()) {
+            let mut stale = self.faults_in(&rows, host, entry.as_ref()).recovered;
+            if Self::labelled_from(entry.as_ref())
+                && rows
+                    .iter()
+                    .zip(entries.iter())
+                    .filter(|(row, row_entry)| row.boss == host.boss && row_entry.is_some())
+                    .all(|(_, row_entry)| Self::labelled_from(row_entry.as_ref()))
+            {
                 stale.extend(
-                    self.fault_records(host)
+                    self.fault_records_from(entry.as_ref())
                         .into_iter()
                         .filter(|(_, _, value)| {
                             value["host"] == host.boss && value["host_app"].is_null()

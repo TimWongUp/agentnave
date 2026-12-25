@@ -6,7 +6,7 @@
 // proposals already on top), so a memory never shows twice. Manual run stays beside the view switch.
 // Repository lessons live apart in a folded "Project lessons" block with their own switch.
 {
-  const { h, $, L, load, post } = AN;
+  const { h, $, L, load, post, isHidden, onVisibility } = AN;
   const S = AN.settings ||= {};
   const root = $("memory-dream");
   const POLL_MS = 3000;
@@ -1479,11 +1479,12 @@
     );
   }
 
-  const visible = () => !$("pane-memory")?.hidden && !document.hidden;
+  const visible = () => !$("pane-memory")?.hidden && !isHidden();
   const shouldPoll = () => visible() && Boolean(data?.running || data?.schedule?.enabled || usage?.scanning);
   const controlsKey = (d) => JSON.stringify({ schedule: d?.schedule || null, seats: d?.seats || null, error: d?.error || null });
 
   function watch() {
+    wasVisible = visible();
     clearTimeout(pollTimer);
     pollTimer = 0;
     if (shouldPoll()) {
@@ -1528,14 +1529,21 @@
     }
   }
 
+  let wasVisible = visible();
   function onVisibilityOrRoute() {
-    if (visible()) void refresh();
+    const nowVisible = visible();
+    if (nowVisible === wasVisible) return;
+    wasVisible = nowVisible;
+    if (nowVisible) void refresh();
     else watch();
   }
 
-  document.addEventListener("visibilitychange", onVisibilityOrRoute);
+  onVisibility(onVisibilityOrRoute);
   addEventListener("focus", () => visible() && void refresh());
-  addEventListener("hashchange", () => { if (!visible()) watch(); });
+  addEventListener("hashchange", () => {
+    wasVisible = visible();
+    if (!wasVisible) watch();
+  });
   addEventListener("agentnave:accounts-changed", () => render());
   addEventListener("agentnave:model-names", () => render());
   addEventListener("agentnave:memory-apps-changed", () => render());

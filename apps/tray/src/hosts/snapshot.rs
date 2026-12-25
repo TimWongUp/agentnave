@@ -1,7 +1,21 @@
 use super::*;
 
+pub(super) fn read_user_layers(host: &Host) -> Vec<Result<Document, String>> {
+    host.user_layers.iter().map(|p| host.read_at(p)).collect()
+}
+
+pub(super) fn config_doc<'a>(
+    host: &Host,
+    layer_docs: &'a [Result<Document, String>],
+) -> Option<&'a Result<Document, String>> {
+    host.user_layers
+        .iter()
+        .position(|p| p == &host.config)
+        .map(|idx| &layer_docs[idx])
+}
+
 impl Hosts {
-    fn clients(&self, host: &Host) -> Vec<Value> {
+    fn clients_in(&self, rows: &[Host], host: &Host) -> Vec<Value> {
         let mut clients = Vec::new();
         // An extra Codex home or T3 Antigravity profile is read by that specific runtime,
         // not the generic desktop app or PATH CLI.
@@ -12,7 +26,7 @@ impl Hosts {
         let desktop_reads = !split::is_account_row(host.id);
         let live_profile = dirs::home_dir().as_deref() == Some(&self.context.home);
         let separate_desktop =
-            host.id == "claude" && self.registry().iter().any(|row| row.id == "claude-desktop");
+            host.id == "claude" && rows.iter().any(|row| row.id == "claude-desktop");
         let desktop = if separate_desktop || !desktop_reads {
             None
         } else {
@@ -54,6 +68,13 @@ impl Hosts {
         clients
     }
     pub(super) fn detect(&self, host: &Host) -> (bool, &'static str, Option<PathBuf>) {
+        self.detect_in(&self.registry(), host)
+    }
+    pub(super) fn detect_in(
+        &self,
+        rows: &[Host],
+        host: &Host,
+    ) -> (bool, &'static str, Option<PathBuf>) {
         if host.id == "claude-desktop" {
             if let Some((source, path)) = installed::desktop(&self.context, "claude") {
                 return (true, source, path);
@@ -73,7 +94,7 @@ impl Hosts {
             };
         }
         let separate_desktop =
-            host.id == "claude" && self.registry().iter().any(|row| row.id == "claude-desktop");
+            host.id == "claude" && rows.iter().any(|row| row.id == "claude-desktop");
         // An extra Codex home is read by the CLI alone; desktop apps keep the default one.
         if !separate_desktop
             && !host.id.starts_with("codex@")
@@ -145,7 +166,36 @@ impl Hosts {
         if unknown { "unknown" } else { "missing" }
     }
     pub(super) fn layers(&self, host: &Host) -> Vec<Value> {
-        let mut layers:Vec<_>=host.user_layers.iter().enumerate().map(|(i,p)|json!({"path":p,"scope":if i==0{"user"}else{"override"},"has_entry":host.read_at(p).is_ok_and(|d|d.entry.is_some())})).collect();
+        let layer_docs = read_user_layers(host);
+        let extra;
+        let document = match config_doc(host, &layer_docs) {
+            Some(doc) => doc,
+            None => {
+                extra = host.read();
+                &extra
+            }
+        };
+        self.layers_with(host, &layer_docs, document)
+    }
+    fn layers_with(
+        &self,
+        host: &Host,
+        layer_docs: &[Result<Document, String>],
+        document: &Result<Document, String>,
+    ) -> Vec<Value> {
+        let mut layers: Vec<_> = host
+            .user_layers
+            .iter()
+            .zip(layer_docs.iter())
+            .enumerate()
+            .map(|(i, (p, doc))| {
+                json!({
+                    "path": p,
+                    "scope": if i == 0 { "user" } else { "override" },
+                    "has_entry": doc.as_ref().is_ok_and(|d| d.entry.is_some())
+                })
+            })
+            .collect();
         for dir in self.context.project.ancestors() {
             let relative: &[&str] = match host.boss {
                 "codex" => &[".codex/config.toml"],
@@ -158,46 +208,48 @@ impl Hosts {
             for relative in relative {
                 let p = dir.join(relative);
                 if !host.user_layers.contains(&p) && p.exists() {
-                    layers.push(json!({"path":p,"scope":"project","has_entry":host.read_at(&p).is_ok_and(|d|d.entry.is_some())}));
+                    layers.push(json!({
+                        "path": p,
+                        "scope": "project",
+                        "has_entry": host.read_at(&p).is_ok_and(|d| d.entry.is_some())
+                    }));
                 }
             }
             if dir.join(".git").exists() {
                 break;
             }
         }
-        if host.boss == "claude"
-            && safe_path(&host.config, &self.context.home).is_ok()
-            && let Ok(raw) = read_regular(&host.config)
-            && let Ok(value) = serde_json::from_str::<Value>(&raw)
-            && value["projects"][self.context.project.to_string_lossy().as_ref()]["mcpServers"]
-                .get("agentnave")
-                .is_some()
-        {
-            layers.push(json!({"path":host.config,"scope":"project","has_entry":true}));
+        if host.boss == "claude" {
+            let project_key = self.context.project.to_string_lossy();
+            let project_has_entry = match document {
+                Ok(doc) => doc.rest["projects"][project_key.as_ref()]["mcpServers"]
+                    .get("agentnave")
+                    .is_some(),
+                Err(_) => {
+                    safe_path(&host.config, &self.context.home).is_ok()
+                        && read_regular(&host.config).ok().is_some_and(|raw| {
+                            serde_json::from_str::<Value>(&raw)
+                                .ok()
+                                .is_some_and(|value| {
+                                    value["projects"][project_key.as_ref()]["mcpServers"]
+                                        .get("agentnave")
+                                        .is_some()
+                                })
+                        })
+                }
+            };
+            if project_has_entry {
+                layers.push(json!({"path":host.config,"scope":"project","has_entry":true}));
+            }
         }
         layers
     }
-    pub(super) fn state(&self, host: &Host) -> Value {
-        let (installed, source, app_path) = self.detect(host);
-        let clients = self.clients(host);
-        let document = host.read();
-        let entry = document.as_ref().ok().and_then(|d| d.entry.as_ref());
-        let command = entry.and_then(|e| host.command(e));
-        let kind = command.map(entry_kind);
-        let command_state = entry.map(|e| self.command_state(host, e));
-        let has_env = entry.is_some_and(|e| {
-            e["env"]["AGENTNAVE_HOST"] == host.boss && e["env"]["AGENTNAVE_HOST_APP"] == host.id
-        });
-        let layers = self.layers(host);
-        let has_entry = entry.is_some()
-            || layers
-                .iter()
-                .any(|l| l["has_entry"] == true && l["scope"] != "project");
+    fn pre_read_attention(&self, host: &Host) -> Option<Value> {
         let unsafe_path = host
             .user_layers
             .iter()
             .find_map(|p| safe_path(p, &self.context.home).err());
-        let attention = if let Some(error) = unsafe_path {
+        if let Some(error) = unsafe_path {
             Some(error_attention(&error, "write_failed"))
         } else if let Some(error) = &self.settings_error {
             Some(error_attention(error, "root_unconfirmed"))
@@ -211,18 +263,89 @@ impl Hosts {
                 "root_unconfirmed",
                 "还没确认配置目录，暂不自动接入。点「刷新检测」重试，或在「更多信息」里指定根目录",
             ))
-        } else if let Err(error) = &document {
-            Some(error_attention(error, "parse_failed"))
-        } else if let Some(failed) = self.failures.get(host.id) {
-            Some(failed.clone())
-        } else if command_state == Some("missing") {
-            Some(attention(
-                "command_missing",
-                "配置里的 agentnave 启动命令不存在或不可执行，点「重试接入」可自动修复",
-            ))
         } else {
             None
+        }
+    }
+    pub(super) fn is_connected(&self, rows: &[Host], host: &Host) -> bool {
+        if !self.detect_in(rows, host).0
+            || self.pre_read_attention(host).is_some()
+            || self.failures.contains_key(host.id)
+        {
+            return false;
+        }
+        let layer_docs = read_user_layers(host);
+        let extra;
+        let document = match config_doc(host, &layer_docs) {
+            Some(doc) => doc,
+            None => {
+                extra = host.read();
+                &extra
+            }
         };
+        let Ok(doc) = document else {
+            return false;
+        };
+        let entry = doc.entry.as_ref();
+        if entry.is_some_and(|e| self.command_state(host, e) == "missing") {
+            return false;
+        }
+        entry.is_some()
+            || layer_docs
+                .iter()
+                .any(|d| d.as_ref().is_ok_and(|d| d.entry.is_some()))
+    }
+    pub(super) fn state(&self, host: &Host) -> Value {
+        let rows = self.registry();
+        let layer_docs = read_user_layers(host);
+        self.state_with_docs(&rows, None, host, &layer_docs)
+    }
+    fn state_with_docs(
+        &self,
+        rows: &[Host],
+        all_layer_docs: Option<&[Vec<Result<Document, String>>]>,
+        host: &Host,
+        layer_docs: &[Result<Document, String>],
+    ) -> Value {
+        let (installed, source, app_path) = self.detect_in(rows, host);
+        let clients = self.clients_in(rows, host);
+        let extra;
+        let document = match config_doc(host, layer_docs) {
+            Some(doc) => doc,
+            None => {
+                extra = host.read();
+                &extra
+            }
+        };
+        let entry = document.as_ref().ok().and_then(|d| d.entry.as_ref());
+        let command = entry.and_then(|e| host.command(e));
+        let kind = command.map(entry_kind);
+        let command_state = entry.map(|e| self.command_state(host, e));
+        let has_env = entry.is_some_and(|e| {
+            e["env"]["AGENTNAVE_HOST"] == host.boss && e["env"]["AGENTNAVE_HOST_APP"] == host.id
+        });
+        let layers = self.layers_with(host, layer_docs, document);
+        let has_entry = entry.is_some()
+            || layer_docs
+                .iter()
+                .any(|doc| doc.as_ref().is_ok_and(|d| d.entry.is_some()));
+        let attention = self
+            .pre_read_attention(host)
+            .or_else(|| {
+                document
+                    .as_ref()
+                    .err()
+                    .map(|error| error_attention(error, "parse_failed"))
+            })
+            .or_else(|| self.failures.get(host.id).cloned())
+            .or_else(|| {
+                (command_state == Some("missing")).then(|| {
+                    attention(
+                        "command_missing",
+                        "配置里的 agentnave 启动命令不存在或不可执行，点「重试接入」可自动修复",
+                    )
+                })
+            });
         let has_config = host
             .user_layers
             .iter()
@@ -242,11 +365,13 @@ impl Hosts {
             .iter()
             .find(|l| l["scope"] == "project" && l["has_entry"] == true)
             .map(|l| l["path"].clone());
-        let meeting = self.main_skill_is_meeting(host).unwrap_or_else(|| {
-            host.optional("agn-meeting").is_some_and(|p| {
-                skill::state(&p, &self.context.home, skill::MEETING)["state"] == "app"
-            })
-        });
+        let meeting = self
+            .main_skill_is_meeting_in(rows, all_layer_docs, host)
+            .unwrap_or_else(|| {
+                host.optional("agn-meeting").is_some_and(|p| {
+                    skill::state(&p, &self.context.home, skill::MEETING)["state"] == "app"
+                })
+            });
         let path = if meeting {
             host.optional("agn-meeting")
         } else {
@@ -282,21 +407,36 @@ impl Hosts {
         }
         let reload = if !has_entry || !installed {
             json!({"state":"not_connected","copies":[]})
-        } else if let Some(token) = self.reload_token(host) {
-            self.reload_state(host, &token)
+        } else if let Some(token) = self.reload_token_from(host, layer_docs) {
+            self.reload_state_in(rows, host, entry, &token)
         } else {
             json!({"state":"unknown","copies":[]})
         };
         json!({"id":host.id,"boss":host.boss,"default_host_cli":crate::providers::default_host_cli(host.id),"mark":host.id.split('@').next(),"label":host.label,"installed":installed,"detect_source":source,"app_path":app_path,"clients":clients,"status":status,
             "entry":kind,"command":command,"command_state":command_state,"has_host_env":has_env,"config_path":host.config,"root":{"path":host.root.path,"source":host.root.source},
-            "layers":layers,"shadowed_by":shadowed,"tested":matches!(host.boss, "codex" | "claude" | "codebuddy" | "workbuddy" | "grok" | "antigravity" | "pi" | "deepseek" | "hermes"),"skill":skill,"skills":skills,"reload":reload,"fault":self.fault_state(host),
-            "reload_hint":reload_hint(host.id),"reopen":reopen::instructions(host),"copy_actions":reopen::copy_actions(host),"cli_copy_stop":cfg!(unix),"trust":trust_hint(host.boss).trim_start_matches('；'),"launcher":self.launcher_note(host),"attention":attention,"last_action":self.actions.get(host.id),"first_seen":self.settings[host.id]["first_seen"].as_str().unwrap_or(&self.detected_at)})
+            "layers":layers,"shadowed_by":shadowed,"tested":matches!(host.boss, "codex" | "claude" | "codebuddy" | "workbuddy" | "grok" | "antigravity" | "pi" | "deepseek" | "hermes"),"skill":skill,"skills":skills,"reload":reload,"fault":self.fault_state_in(rows, host, entry),
+            "reload_hint":reload_hint(host.id),"reopen":reopen::instructions(host),"copy_actions":reopen::copy_actions(host),"cli_copy_stop":cfg!(unix),"trust":trust_hint(host.boss).trim_start_matches('；'),"launcher":self.launcher_note_from(host, layer_docs),"attention":attention,"last_action":self.actions.get(host.id),"first_seen":self.settings[host.id]["first_seen"].as_str().unwrap_or(&self.detected_at)})
     }
     pub fn cached_snapshot(&self) -> &Value {
         &self.cached
     }
     pub fn snapshot(&self) -> Value {
-        let states: Vec<_> = self.registry().iter().map(|h| self.state(h)).collect();
+        let rows = self.registry();
+        let all_docs: Vec<_> = rows.iter().map(read_user_layers).collect();
+        self.snapshot_with(&rows, &all_docs)
+    }
+    pub(crate) fn remember_reloads_and_snapshot(&mut self) -> Value {
+        let rows = self.registry();
+        let all_docs: Vec<_> = rows.iter().map(read_user_layers).collect();
+        self.remember_reloads_with(&rows, &all_docs);
+        self.snapshot_with(&rows, &all_docs)
+    }
+    fn snapshot_with(&self, rows: &[Host], all_docs: &[Vec<Result<Document, String>>]) -> Value {
+        let states: Vec<_> = rows
+            .iter()
+            .zip(all_docs.iter())
+            .map(|(h, docs)| self.state_with_docs(rows, Some(all_docs), h, docs))
+            .collect();
         // Supported bosses not found on this machine: the page lists them by name only.
         let mut absent: Vec<Value> = Vec::new();
         for state in states.iter().filter(|h| h["status"] == "absent") {

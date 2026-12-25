@@ -240,7 +240,8 @@ impl Hosts {
         };
 
         let mut targets: Vec<TargetEntry> = Vec::new();
-        for host in self.registry() {
+        let rows = self.registry();
+        for host in &rows {
             if !host.root.confirmed && !self.uninstalling {
                 continue;
             }
@@ -253,7 +254,7 @@ impl Hosts {
                 _ => continue,
             };
             let enabled = !self.uninstalling
-                && self.state(&host)["status"] == "connected"
+                && self.is_connected(&rows, host)
                 && switches.get(host.id).and_then(Value::as_bool) == Some(true);
             if let Some(existing) = targets
                 .iter_mut()

@@ -29,8 +29,18 @@ pub struct Document {
     key: &'static str,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(in crate::hosts) static PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(in crate::hosts) static CLEAN_JSON_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Document {
     pub fn parse(raw: &str, format: Format, key: &'static str) -> Result<Self, String> {
+        #[cfg(test)]
+        if !raw.trim().is_empty() {
+            PARSE_COUNT.with(|c| c.set(c.get() + 1));
+        }
         if matches!(format, Format::Zcode) {
             return Self::parse_zcode(raw, format, key);
         }
@@ -40,9 +50,10 @@ impl Document {
                 let mut all = if raw.trim().is_empty() {
                     json!({})
                 } else if matches!(format, Format::Json) {
-                    let value = serde_json::from_str(&clean_json(raw)?)
+                    let clean = clean_json(raw)?;
+                    let value = serde_json::from_str(&clean)
                         .map_err(|_| "配置文件的 JSON 格式有误，请先修复该文件后重试")?;
-                    validate_json_servers(raw, key)?;
+                    validate_json_servers_cleaned(&clean, key)?;
                     value
                 } else {
                     let value: toml::Value = toml::from_str(raw)
@@ -127,13 +138,22 @@ impl Document {
     }
 
     fn parse_zcode(raw: &str, format: Format, key: &'static str) -> Result<Self, String> {
-        let raw_object = if raw.trim().is_empty() { "{}" } else { raw };
-        let mut rest: Value = serde_json::from_str(&clean_json(raw_object)?)
+        if raw.trim().is_empty() {
+            return Ok(Self {
+                raw: raw.into(),
+                entry: None,
+                rest: json!({}),
+                format,
+                key,
+            });
+        }
+        let clean = clean_json(raw)?;
+        let mut rest: Value = serde_json::from_str(&clean)
             .map_err(|_| "配置文件的 JSON 格式有误，请先修复该文件后重试")?;
-        let fields = json_fields(raw_object)?;
+        let fields = json_fields_cleaned(&clean)?;
         let nested = fields.iter().find(|f| f.0 == "mcp");
         let document = Self::parse(
-            nested.map_or("{}", |f| &raw_object[f.1.clone()]),
+            nested.map_or("{}", |f| &raw[f.1.clone()]),
             Format::Json,
             "servers",
         )?;

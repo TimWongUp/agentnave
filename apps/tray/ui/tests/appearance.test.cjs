@@ -617,3 +617,32 @@ test("settings tab switches load each section once without duplicate hashchange 
   assert.equal(app.count("/app/storage"), 1, "visibilitychange still refreshes visible #storage pane");
   assert.equal(app.count("/app/preferences"), 1, "visibilitychange still refreshes visible isolated-cleanup");
 });
+
+test("avatars.js loads avatar-settings once on startup without registering a polling interval", async () => {
+  const fetches = [];
+  let intervals = 0;
+  const ctx = {
+    window: null,
+    document: {
+      hidden: false,
+      currentScript: { src: "http://127.0.0.1/avatars.js" },
+      querySelectorAll: () => [],
+      createElement: () => ({ style: {}, dataset: {}, replaceChildren() {}, append() {} }),
+    },
+    URL,
+    Event: class { constructor(t) { this.type = t; } },
+    setInterval() { intervals += 1; return intervals; },
+    async fetch(url) {
+      fetches.push(String(url));
+      return { ok: true, json: async () => ({}) };
+    },
+  };
+  ctx.window = ctx;
+  ctx.window.dispatchEvent = () => {};
+  vm.createContext(ctx);
+  vm.runInContext(readFileSync(`${__dirname}/../avatars/avatars.js`, "utf8"), ctx);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(fetches.length, 1);
+  assert.match(fetches[0], /\/avatar-settings$/);
+  assert.equal(intervals, 0);
+});

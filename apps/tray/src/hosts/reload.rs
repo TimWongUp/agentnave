@@ -22,11 +22,19 @@ impl Hosts {
     /// Only the MCP entries a relay starts from matter. Agents read the Skill from disk on use,
     /// and release numbers do not change what a connection runs.
     pub(super) fn reload_token(&self, host: &Host) -> Option<String> {
+        let docs = snapshot::read_user_layers(host);
+        self.reload_token_from(host, &docs)
+    }
+    pub(super) fn reload_token_from(
+        &self,
+        host: &Host,
+        layer_docs: &[Result<Document, String>],
+    ) -> Option<String> {
         let mut entries = Vec::new();
-        for path in &host.user_layers {
-            let document = host.read_at(path).ok()?;
-            if let Some(entry) = document.entry {
-                if !managed_entry(host, &entry) {
+        for (path, doc) in host.user_layers.iter().zip(layer_docs.iter()) {
+            let doc = doc.as_ref().ok()?;
+            if let Some(entry) = &doc.entry {
+                if !managed_entry(host, entry) {
                     return None;
                 }
                 entries.push(json!({"path":path,"entry":entry}));
@@ -39,7 +47,35 @@ impl Hosts {
             &serde_json::to_vec(&json!({"entries":entries})).ok()?,
         ))
     }
+    #[cfg(test)]
     pub(super) fn reload_state(&self, host: &Host, token: &str) -> Value {
+        let rows = self.registry();
+        let doc = host.read().ok();
+        self.reload_state_in(
+            &rows,
+            host,
+            doc.as_ref().and_then(|d| d.entry.as_ref()),
+            token,
+        )
+    }
+    pub(super) fn reload_state_in(
+        &self,
+        rows: &[Host],
+        host: &Host,
+        entry: Option<&Value>,
+        token: &str,
+    ) -> Value {
+        let install = self.install();
+        self.reload_state_with(rows, host, entry, token, &install)
+    }
+    fn reload_state_with(
+        &self,
+        rows: &[Host],
+        host: &Host,
+        entry: Option<&Value>,
+        token: &str,
+        install: &Install,
+    ) -> Value {
         // Records from before the MCP-only token (v4) describe another token format.
         let record = |name: &str| {
             let value = &self.settings[host.id][name];
@@ -63,8 +99,8 @@ impl Hosts {
         let changed_at = changed["at_ms"]
             .as_u64()
             .filter(|_| changed["token"] == token);
-        let install = self.install();
-        let upgrade_at = self.tools_upgrade(host, &install);
+        let sole = Self::sole_row_in(rows, host);
+        let upgrade_at = self.tools_upgrade(host, install, sole);
         let proof_at = if pending && changed_at.is_none() {
             None
         } else {
@@ -73,7 +109,7 @@ impl Hosts {
                 .chain(upgrade_at)
                 .max()
         };
-        let receipts = self.receipts(host, now, proof_at.or(changed_at));
+        let receipts = self.owned_receipts(host, entry, now, proof_at.or(changed_at), sole);
         let base = if pending {
             ("required", "config")
         } else if manual {
@@ -89,13 +125,13 @@ impl Hosts {
                         .iter()
                         .all(|c| c["started_ms"].as_u64().is_some_and(|start| start > at))
                 });
-            live_state(&receipts.live, &install, !pending || newly_connected, base)
-        } else if receipts.proves_reload(proof_at.or(changed_at), &install, now) {
+            live_state(&receipts.live, install, !pending || newly_connected, base)
+        } else if receipts.proves_reload(proof_at.or(changed_at), install, now) {
             ("current", "connection")
         } else if receipts.lingering {
             base
         } else {
-            self.idle_state(host, pending, changed, upgrade_at)
+            self.idle_state(host, sole, pending, changed, upgrade_at)
         };
         let copies: Vec<_> = self
             // The last recorded change, as idle_state judges an old process by it too.
@@ -103,7 +139,7 @@ impl Hosts {
                 host,
                 reason,
                 &receipts,
-                &install,
+                install,
                 if reason == "tools_upgrade" {
                     upgrade_at
                 } else {
@@ -154,18 +190,16 @@ impl Hosts {
     /// that for up to 105 seconds. A relay whose host closed normally marks its receipt ended and
     /// keeps it as proof; one silent for longer, or known to have exited, is treated as ended at
     /// its last write (ADR-0097).
-    fn receipts(&self, host: &Host, now: SystemTime, changed_at: Option<u64>) -> Receipts {
-        self.owned_receipts(host, now, changed_at, self.sole_row(host))
-    }
     fn owned_receipts(
         &self,
         host: &Host,
+        entry: Option<&Value>,
         now: SystemTime,
         changed_at: Option<u64>,
         legacy_unambiguous: bool,
     ) -> Receipts {
         let mut receipts = Receipts::default();
-        let root = self.connection_root(host);
+        let root = self.connection_root_from(entry);
         let faults = root
             .as_ref()
             .map(|root| root.join("connection-faults"))
@@ -210,9 +244,14 @@ impl Hosts {
     /// The latest start of this row's connections that loaded their tools: one running now, or
     /// one that ended, marked or not, with the tools it was given (ADR-0096, ADR-0097).
     /// Ownership follows the fault records': a labelled row does not count unlabelled receipts.
-    pub(super) fn healthy_since(&self, host: &Host) -> Option<u64> {
-        let unambiguous = self.sole_row(host) && !self.labelled(host);
-        let receipts = self.owned_receipts(host, SystemTime::now(), None, unambiguous);
+    pub(super) fn healthy_since_in(
+        &self,
+        rows: &[Host],
+        host: &Host,
+        entry: Option<&Value>,
+    ) -> Option<u64> {
+        let unambiguous = Self::sole_row_in(rows, host) && !Self::labelled_from(entry);
+        let receipts = self.owned_receipts(host, entry, SystemTime::now(), None, unambiguous);
         let closed = receipts.ended.iter().filter(|c| {
             valid_hash(&c["runtime_tools_hash"]) && c["runtime_tools_hash"] == c["host_tools_hash"]
         });
@@ -247,6 +286,7 @@ impl Hosts {
     fn idle_state(
         &self,
         host: &Host,
+        sole: bool,
         pending: bool,
         changed: &Value,
         upgrade_at: Option<u64>,
@@ -259,7 +299,7 @@ impl Hosts {
         } else {
             processes::State::Unknown
         };
-        let old_process = self.sole_row(host)
+        let old_process = sole
             && matches!(process, processes::State::Running(started)
             if started > 0 && changed["at_ms"].as_u64().is_some_and(|at| started.saturating_mul(1000) <= at));
         if old_process {
@@ -280,13 +320,27 @@ impl Hosts {
     }
     /// A new connection proves the current entry loaded; keep that proof once it closes.
     pub(crate) fn remember_reloads(&mut self) {
+        let rows = self.registry();
+        let all_docs: Vec<_> = rows.iter().map(snapshot::read_user_layers).collect();
+        self.remember_reloads_with(&rows, &all_docs);
+    }
+    pub(super) fn remember_reloads_with(
+        &mut self,
+        rows: &[Host],
+        all_docs: &[Vec<Result<Document, String>>],
+    ) {
         let mut settings = self.settings.clone();
         let mut proved = false;
-        for host in self.registry() {
-            let install = self.install();
-            if let Some(at) = self.tools_upgrade(&host, &install)
+        let install = self.install();
+        for (host, layer_docs) in rows.iter().zip(all_docs.iter()) {
+            let entry = snapshot::config_doc(host, layer_docs)
+                .and_then(|doc| doc.as_ref().ok())
+                .and_then(|doc| doc.entry.as_ref());
+            let sole = Self::sole_row_in(rows, host);
+            if let Some(at) = self.tools_upgrade(host, &install, sole)
                 && {
-                    let receipts = self.receipts(&host, SystemTime::now(), Some(at));
+                    let receipts =
+                        self.owned_receipts(host, entry, SystemTime::now(), Some(at), sole);
                     receipts.live.is_empty()
                         && receipts.proves_reload(Some(at), &install, SystemTime::now())
                 }
@@ -294,14 +348,14 @@ impl Hosts {
                 settings[host.id]["reload_tools_confirmed"] = json!(at);
                 proved = true;
             }
-            let Some(token) = self.reload_token(&host) else {
+            let Some(token) = self.reload_token_from(host, layer_docs) else {
                 continue;
             };
             let record = &self.settings[host.id];
             if record["reload_changed"]["v"] != RELOAD_FORMAT
                 || record["reload_changed"]["token"] != token.as_str()
                 || record["reload_confirmed"]["token"] == token.as_str()
-                || self.reload_state(&host, &token)["state"] != "current"
+                || self.reload_state_with(rows, host, entry, &token, &install)["state"] != "current"
             {
                 continue;
             }
@@ -313,8 +367,8 @@ impl Hosts {
             self.settings = settings;
         }
     }
-    fn tools_upgrade(&self, host: &Host, install: &Install) -> Option<u64> {
-        if !crate::update::has_tool_history(&self.context.app) || !self.sole_row(host) {
+    fn tools_upgrade(&self, host: &Host, install: &Install, sole: bool) -> Option<u64> {
+        if !crate::update::has_tool_history(&self.context.app) || !sole {
             return None;
         }
         let processes::State::Running(started) = self
@@ -333,15 +387,11 @@ impl Hosts {
         )
     }
     /// Whether no other row runs as this host's boss, so an unlabelled receipt can only be its own.
-    pub(super) fn sole_row(&self, host: &Host) -> bool {
-        self.registry()
-            .iter()
-            .filter(|row| row.boss == host.boss)
-            .count()
-            == 1
+    pub(super) fn sole_row_in(rows: &[Host], host: &Host) -> bool {
+        rows.iter().filter(|row| row.boss == host.boss).count() == 1
     }
-    pub(super) fn connection_root(&self, host: &Host) -> Option<PathBuf> {
-        let entry = host.read().ok()?.entry?;
+    pub(super) fn connection_root_from(&self, entry: Option<&Value>) -> Option<PathBuf> {
+        let entry = entry?;
         let explicit = entry["env"]["AGENTNAVE_DATA_DIR"]
             .as_str()
             .map(str::to_owned)

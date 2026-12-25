@@ -1,6 +1,6 @@
 "use strict";
 setInterval(() => {
-  if (document.hidden) return;
+  if (AN.isHidden()) return;
   for (const rec of state.nodes.values()) {
     if (rec.kind === "typing" && rec.el.isConnected) tickTyping(rec);
   }
