@@ -7,7 +7,7 @@ const { createPage } = require("./helpers/dom.cjs");
 // `delegations` of /app/chats/:id.
 function drawer(chat) {
   const page = createPage({});
-  const chatSource = readFileSync(`${__dirname}/../chat.js`, "utf8");
+  const chatSource = readFileSync(`${__dirname}/../chat.js`, "utf8").replace(/\r\n/g, "\n");
   const start = chatSource.indexOf("function delegationContext");
   const end = chatSource.indexOf("\n}\n", start) + 3;
   page.run(`

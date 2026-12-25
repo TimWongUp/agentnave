@@ -9,6 +9,7 @@ from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
+from fs_links import link_dir
 from mcp.server.mcpserver.exceptions import ToolError
 
 from agentnave import decision_engine, seat_recommendation
@@ -1167,7 +1168,7 @@ def test_t3_instance_with_its_own_home_maps_by_directory_only(
     default_dir.mkdir()
     work_dir.mkdir()
     # The home is compared as a real path, so a link to the account's folder is that account.
-    (tmp_path / "link-to-work").symlink_to(work_dir)
+    link_dir(tmp_path / "link-to-work", work_dir)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(default_dir))
     (home / "caches" / "claudeAgent.json").write_text(
         json.dumps({"instanceId": "claudeAgent", "driver": "claudeAgent"})

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from fs_links import link_dir
 from mcp.client import Client
 
 from agentnave import bots as bots_mod
@@ -311,13 +312,18 @@ def test_verify_bot_skills_runtime_checks_and_context_injection(tmp_path: Path) 
     skill_file = skill_dir / "SKILL.md"
     skill_file.write_text("# Video Edit Skill\nUse ffmpeg.\n", encoding="utf-8")
 
-    # Escaping symlink outside library root must be rejected.
-    outside = tmp_path / "outside.md"
-    outside.write_text("# Outside\n", encoding="utf-8")
+    # Escaping link outside library root must be rejected.
     escape_dir = lib_a / "escape"
-    escape_dir.mkdir(parents=True)
-    escape_link = escape_dir / "SKILL.md"
-    escape_link.symlink_to(outside)
+    if os.name == "nt":
+        outside_dir = tmp_path / "outside"
+        outside_dir.mkdir()
+        (outside_dir / "SKILL.md").write_text("# Outside\n", encoding="utf-8")
+        link_dir(escape_dir, outside_dir)
+    else:
+        outside = tmp_path / "outside.md"
+        outside.write_text("# Outside\n", encoding="utf-8")
+        escape_dir.mkdir(parents=True)
+        (escape_dir / "SKILL.md").symlink_to(outside)
 
     # Directory named SKILL.md (not regular file) must be rejected.
     dir_skill = lib_a / "dir-skill" / "SKILL.md"
@@ -362,7 +368,7 @@ def test_verify_bot_skills_runtime_checks_and_context_injection(tmp_path: Path) 
         verify_bot_skills(bad_bot)
     msg = str(exc_info.value)
     assert "missing/SKILL.md" in msg
-    assert "escape/SKILL.md" in msg
+    assert "escape/SKILL.md (link escapes the selected skill library root)" in msg
     assert "dir-skill/SKILL.md" in msg
     assert "win/SKILL.md" in msg
 
