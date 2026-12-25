@@ -3,7 +3,7 @@ use super::*;
 
 const ERROR: &str = "owner_exited; previous invocation cannot resume";
 
-fn unfinished(view: &Value) -> bool {
+pub(super) fn unfinished(view: &Value) -> bool {
     let director = &view["director"];
     director["round"]["status"] == "running"
         || director["tasks"]

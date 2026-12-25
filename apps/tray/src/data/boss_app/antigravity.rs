@@ -28,10 +28,17 @@ struct CachedSummaries {
     db: Stamp,
     wal: Option<Stamp>,
     rows: Arc<HashMap<String, SummaryRow>>,
+    by_key: Arc<HashMap<String, String>>,
+}
+
+struct CachedDir {
+    modified: SystemTime,
+    by_key: Arc<HashMap<String, (String, PathBuf)>>,
 }
 
 static SUMMARIES: LazyLock<Mutex<HashMap<PathBuf, CachedSummaries>>> =
     LazyLock::new(Mutex::default);
+static DIR_ENTRIES: LazyLock<Mutex<HashMap<PathBuf, CachedDir>>> = LazyLock::new(Mutex::default);
 
 pub(super) fn home() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".gemini/antigravity-cli"))
@@ -139,46 +146,84 @@ pub(super) fn root_from_record(record: &Path) -> Option<PathBuf> {
 }
 
 pub(super) fn title_for_id(root: &Path, id: &str) -> Option<CliTitle> {
-    let rows = summaries(root)?;
+    let (rows, _) = summaries(root)?;
     non_empty_title(rows.get(id)?)
+}
+
+fn cached_dir_map(
+    dir: &Path,
+    scan: impl FnOnce(&Path) -> HashMap<String, (String, PathBuf)>,
+) -> Arc<HashMap<String, (String, PathBuf)>> {
+    let modified = fs::metadata(dir).and_then(|meta| meta.modified()).ok();
+    let cacheable = modified.filter(|m| super::is_settled(*m));
+    if let Some(m) = cacheable {
+        let cache = DIR_ENTRIES.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = cache.get(dir)
+            && entry.modified == m
+        {
+            return entry.by_key.clone();
+        }
+    }
+    let map = Arc::new(scan(dir));
+    if let Some(m) = cacheable {
+        DIR_ENTRIES
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                dir.to_owned(),
+                CachedDir {
+                    modified: m,
+                    by_key: map.clone(),
+                },
+            );
+    }
+    map
 }
 
 pub(super) fn find_by_key(roots: &[PathBuf], key: &str) -> Option<(String, PathBuf)> {
     for root in roots {
-        if let Some(rows) = summaries(root) {
-            for id in rows.keys() {
-                if is_uuid(id) && boss_key("antigravity", id) == key {
-                    return Some((id.clone(), root.join("conversation_summaries.db")));
+        if let Some((_, by_key)) = summaries(root)
+            && let Some(id) = by_key.get(key)
+        {
+            return Some((id.clone(), root.join("conversation_summaries.db")));
+        }
+        let convs_dir = root.join("conversations");
+        let convs = cached_dir_map(&convs_dir, |dir| {
+            let mut out = HashMap::new();
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("db")
+                    && let Some(id) = path.file_stem().and_then(|stem| stem.to_str())
+                    && is_uuid(id)
+                {
+                    out.insert(boss_key("antigravity", id), (id.to_owned(), path));
                 }
             }
+            out
+        });
+        if let Some(hit) = convs.get(key) {
+            return Some(hit.clone());
         }
-        for entry in fs::read_dir(root.join("conversations"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) == Some("db")
-                && let Some(id) = path.file_stem().and_then(|stem| stem.to_str())
-                && is_uuid(id)
-                && boss_key("antigravity", id) == key
-            {
-                return Some((id.to_owned(), path));
+        let brain_dir = root.join("brain");
+        let brains = cached_dir_map(&brain_dir, |dir| {
+            let mut out = HashMap::new();
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let id = file_name(&path);
+                if path.is_dir() && is_uuid(id) {
+                    out.insert(
+                        boss_key("antigravity", id),
+                        (
+                            id.to_owned(),
+                            path.join(".system_generated/logs/transcript_full.jsonl"),
+                        ),
+                    );
+                }
             }
-        }
-        for entry in fs::read_dir(root.join("brain"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let path = entry.path();
-            let id = file_name(&path);
-            if path.is_dir() && is_uuid(id) && boss_key("antigravity", id) == key {
-                return Some((
-                    id.to_owned(),
-                    path.join(".system_generated/logs/transcript_full.jsonl"),
-                ));
-            }
+            out
+        });
+        if let Some(hit) = brains.get(key) {
+            return Some(hit.clone());
         }
     }
     None
@@ -323,7 +368,12 @@ fn stamp(path: &Path) -> Option<Stamp> {
     Some((meta.len(), meta.modified().ok()))
 }
 
-fn summaries(root: &Path) -> Option<Arc<HashMap<String, SummaryRow>>> {
+type SummaryCacheValue = (
+    Arc<HashMap<String, SummaryRow>>,
+    Arc<HashMap<String, String>>,
+);
+
+fn summaries(root: &Path) -> Option<SummaryCacheValue> {
     let db_path = root.join("conversation_summaries.db");
     let db_stamp = stamp(&db_path)?;
     let wal_stamp = stamp(&db_path.with_file_name("conversation_summaries.db-wal"));
@@ -333,20 +383,27 @@ fn summaries(root: &Path) -> Option<Arc<HashMap<String, SummaryRow>>> {
             && entry.db == db_stamp
             && entry.wal == wal_stamp
         {
-            return Some(entry.rows.clone());
+            return Some((entry.rows.clone(), entry.by_key.clone()));
         }
     }
     let rows = read_summaries(&db_path)?;
+    let by_key: HashMap<String, String> = rows
+        .keys()
+        .filter(|id| is_uuid(id))
+        .map(|id| (boss_key("antigravity", id), id.clone()))
+        .collect();
     let rows = Arc::new(rows);
+    let by_key = Arc::new(by_key);
     SUMMARIES.lock().unwrap_or_else(|p| p.into_inner()).insert(
         db_path,
         CachedSummaries {
             db: db_stamp,
             wal: wal_stamp,
             rows: rows.clone(),
+            by_key: by_key.clone(),
         },
     );
-    Some(rows)
+    Some((rows, by_key))
 }
 
 fn read_summaries(db_path: &Path) -> Option<HashMap<String, SummaryRow>> {

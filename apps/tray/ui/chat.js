@@ -958,6 +958,8 @@ addEventListener("agentnave:voice", () => {
   if (state.chat) renderConv(state.chat, state.ctx);
 });
 sync();
-// A border being dragged has the page to itself: what changes meanwhile is drawn when it is let go.
-poll(async () => { if (!el.app.classList.contains("resizing")) await refresh(); });
+// A border being dragged or an overlay page (Settings/Usage/Scoring) covering the office
+// pauses background office polls; returning to the office refreshes right away.
+poll(async () => { if (!el.app.classList.contains("resizing") && !el.app.inert) await refresh(); });
 addEventListener("agentnave:resized", () => refresh());
+addEventListener("agentnave:office-shown", () => refresh());

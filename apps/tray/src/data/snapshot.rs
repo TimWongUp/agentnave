@@ -14,7 +14,7 @@ pub struct Item {
     pub updated: String,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overview {
     /// Most recently changed first.
     pub items: Vec<Item>,
@@ -46,6 +46,7 @@ impl Overview {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Snapshot {
     pub item: Item,
     pub view: Arc<Value>,
@@ -54,8 +55,8 @@ pub(crate) struct Snapshot {
 }
 
 /// Count actual invocations, never conversations or merged desk identities.
-pub(crate) fn call_counts(snapshot: &Snapshot) -> (usize, usize) {
-    let view = &snapshot.view["director"];
+pub(crate) fn call_counts_value(view: &Value) -> (usize, usize) {
+    let view = &view["director"];
     let tasks = view["tasks"].as_array().into_iter().flatten();
     let seats = view["round"]["seats"].as_array().into_iter().flatten();
     let mut running = 0;
@@ -68,6 +69,10 @@ pub(crate) fn call_counts(snapshot: &Snapshot) -> (usize, usize) {
         }
     }
     (running, review)
+}
+
+pub(crate) fn call_counts(snapshot: &Snapshot) -> (usize, usize) {
+    call_counts_value(&snapshot.view)
 }
 
 /// Deterministic `boss_key(host, "tray-dream")` matching Python's `native_sessions.boss_key`:
@@ -126,6 +131,15 @@ pub(crate) fn is_background_dream(snapshot: &Snapshot) -> bool {
 
 pub(crate) fn is_retired_bot_room_host(host: Option<&str>) -> bool {
     host == Some("bot-room")
+}
+
+pub(crate) fn is_hidden_from_office_parts(item: &Item, view: &Value) -> bool {
+    is_background_dream_parts(
+        &item.mode,
+        item.host.as_deref(),
+        item.manager_session.as_deref(),
+        Some(view),
+    ) || is_retired_bot_room_host(item.host.as_deref())
 }
 
 pub(crate) fn is_hidden_from_office(snapshot: &Snapshot) -> bool {

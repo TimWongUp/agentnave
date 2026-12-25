@@ -82,21 +82,22 @@ fn urgency(status: &str) -> usize {
     }
 }
 
-fn conversation_status(snapshot: &Snapshot) -> &'static str {
-    let view = &snapshot.view["director"];
-    let statuses = [
-        snapshot.item.status.as_str(),
-        text(&view["round"], "status"),
-    ]
-    .into_iter()
-    .chain(array(view, "tasks").map(|task| text(task, "status")))
-    .chain(array(&view["round"], "seats").map(|seat| {
-        if seat["review"] == "pending" {
-            "review"
-        } else {
-            text(seat, "status")
-        }
-    }));
+pub(crate) fn conversation_status(snapshot: &Snapshot) -> &'static str {
+    conversation_status_parts(&snapshot.item.status, &snapshot.view)
+}
+
+pub(crate) fn conversation_status_parts(item_status: &str, view: &Value) -> &'static str {
+    let view = &view["director"];
+    let statuses = [item_status, text(&view["round"], "status")]
+        .into_iter()
+        .chain(array(view, "tasks").map(|task| text(task, "status")))
+        .chain(array(&view["round"], "seats").map(|seat| {
+            if seat["review"] == "pending" {
+                "review"
+            } else {
+                text(seat, "status")
+            }
+        }));
     ["idle", "failed", "review", "running"][statuses.map(urgency).max().unwrap_or(0)]
 }
 
@@ -501,52 +502,51 @@ pub(crate) fn requested_group(path: &str) -> Option<&str> {
 }
 
 /// Top five workspace IDs in stage display order, used to keep single-group cache keys exact.
+/// Computes only each group's `(status, at)` without full `Group::add` projection.
 pub(crate) fn stage_ids_of(
     snapshots: &[Snapshot],
     handoffs: &HashMap<String, Handoff>,
 ) -> Vec<String> {
-    let mut order: Vec<usize> = (0..snapshots.len()).collect();
-    order.sort_by(|&a, &b| {
-        (
-            timestamp(&snapshots[a].item.updated).unwrap_or_default(),
-            &snapshots[a].item.id,
-        )
-            .cmp(&(
-                timestamp(&snapshots[b].item.updated).unwrap_or_default(),
-                &snapshots[b].item.id,
-            ))
-    });
-    let mut groups = BTreeMap::new();
-    for index in order {
-        let snapshot = &snapshots[index];
+    let mut groups: BTreeMap<String, (&'static str, i64)> = BTreeMap::new();
+    for snapshot in snapshots {
         if crate::data::snapshot::is_hidden_from_office(snapshot) {
             continue;
         }
         let Some(id) = chat_group(&snapshot.item) else {
             continue;
         };
-        groups
-            .entry(id.clone())
-            .or_insert_with(|| Group::new(id))
-            .add(snapshot, index);
+        let at = timestamp(&snapshot.item.updated).unwrap_or_default();
+        let status = conversation_status(snapshot);
+        let entry = groups.entry(id).or_insert(("idle", i64::MIN));
+        if at >= entry.1 {
+            entry.1 = at;
+        }
+        if urgency(status) > urgency(entry.0) {
+            entry.0 = status;
+        }
     }
     for (id, handoff) in handoffs {
         if crate::data::snapshot::is_retired_bot_room_host(handoff.host.as_deref()) {
             continue;
         }
         if handoff.title.is_some() && valid_id(id) && !groups.contains_key(id) {
-            groups.insert(id.clone(), Group::only_boss(id.clone(), handoff));
+            let at = handoff
+                .released
+                .as_deref()
+                .map_or(i64::MIN, |released| timestamp(released).unwrap_or_default());
+            groups.insert(id.clone(), ("idle", at));
         }
     }
     let tier = |status: &str| match status {
         "running" | "review" => 0,
         _ => 1,
     };
-    let mut groups: Vec<_> = groups.into_values().collect();
-    groups.sort_by(|a, b| {
-        (tier(a.status), Reverse(a.at), &a.id).cmp(&(tier(b.status), Reverse(b.at), &b.id))
-    });
-    groups.into_iter().take(5).map(|g| g.id).collect()
+    let mut ranked: Vec<(String, &'static str, i64)> = groups
+        .into_iter()
+        .map(|(id, (status, at))| (id, status, at))
+        .collect();
+    ranked.sort_by(|a, b| (tier(a.1), Reverse(a.2), &a.0).cmp(&(tier(b.1), Reverse(b.2), &b.0)));
+    ranked.into_iter().take(5).map(|(id, _, _)| id).collect()
 }
 
 /// What the answer shows besides sessions: isolated directories, projects and workspace links.
@@ -566,7 +566,7 @@ pub(crate) struct Places<'a> {
     pub accounts: &'a Names,
 }
 
-pub(crate) use origin::origin_cwds;
+pub(crate) use origin::{Origin, fallback_origins, origin_cwds, origin_cwds_with_fallback};
 
 /// Single workspace ID whose snapshots determine the answer for `/app/chats/:id`.
 pub(crate) fn watched_group(path: &str) -> Option<String> {

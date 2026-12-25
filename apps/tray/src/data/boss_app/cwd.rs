@@ -6,14 +6,14 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde_json::Value;
 
 use super::{
-    Boss, BossApps, Found, Homes, NEGATIVE_TTL, antigravity, boss_key, file_name, is_uuid,
-    session_cwd,
+    Boss, BossApps, Found, Homes, SweepCache, antigravity, boss_key, dirs_at, file_name, is_uuid,
+    scan_leaf_dir, session_cwd,
 };
 
 type Stamp = (u64, Option<SystemTime>);
@@ -41,11 +41,19 @@ pub(super) fn of(
     }
     let homes = homes();
     let mut found = apps.found.lock().unwrap_or_else(|p| p.into_inner());
-    refresh(&mut found, &bosses, &homes);
+    apps.refresh_all(&mut found, &[], &[], &bosses, &homes);
+    resolve_cwds(apps, &bosses, &found, &homes)
+}
 
+pub(super) fn resolve_cwds(
+    apps: &BossApps,
+    bosses: &[Boss],
+    found: &Found,
+    homes: &Homes,
+) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    for boss in &bosses {
-        if let Some(cwd) = boss_cwd(apps, boss, &found, &homes) {
+    for boss in bosses {
+        if let Some(cwd) = boss_cwd(apps, boss, found, homes) {
             out.insert(boss.workspace.clone(), cwd);
         }
     }
@@ -54,7 +62,7 @@ pub(super) fn of(
 
 /// The creating boss of each workspace (and older conversations before `workspaces`), skipping
 /// legacy handoffs whose original boss was overwritten without saving `previous_host`.
-fn bosses(connection: &Connection) -> Vec<Boss> {
+pub(super) fn bosses(connection: &Connection) -> Vec<Boss> {
     let mut bosses = HashMap::new();
     let has_origin = has_column(connection, "workspaces", "origin");
     let has_previous = has_column(connection, "workspaces", "previous_host")
@@ -137,119 +145,55 @@ fn is_other_transcript_host(host: &str) -> bool {
     matches!(host, "codebuddy" | "workbuddy" | "pi" | "deepseek")
 }
 
-fn is_swept_host(host: &str) -> bool {
-    matches!(host, "claude" | "codex" | "grok")
-}
-
-fn refresh(found: &mut Found, bosses: &[Boss], homes: &Homes) {
-    let mut missing_swept = false;
-    let mut missing_other = HashSet::new();
-    let mut missing_keys = Vec::new();
-    for boss in bosses {
-        let host = boss.host.as_str();
-        if !is_swept_host(host) && !is_other_transcript_host(host) {
-            continue;
-        }
-        if boss.file.as_ref().is_some_and(|file| file.is_file()) {
-            continue;
-        }
-        let known = if is_other_transcript_host(host) {
-            found.other_transcripts.get(&boss.key)
-        } else {
-            found.transcripts.get(&boss.key)
-        };
-        if let Some(path) = known {
-            if path.is_file() {
-                continue;
-            }
-            found.searched.remove(&boss.key);
-        }
-        if is_other_transcript_host(host) {
-            missing_other.insert(boss.host.clone());
-        } else {
-            missing_swept = true;
-        }
-        missing_keys.push(boss.key.clone());
-    }
-    if missing_keys.is_empty() {
-        return;
-    }
-    let roots_changed = found.homes.as_ref() != Some(homes);
-    let now = Instant::now();
-    if !roots_changed
-        && missing_keys.iter().all(|key| {
-            found
-                .searched
-                .get(key)
-                .is_some_and(|at| now.duration_since(*at) < NEGATIVE_TTL)
-        })
-    {
-        return;
-    }
-    if roots_changed {
-        let antigravity_apps = std::mem::take(&mut found.antigravity);
-        *found = super::sweep(homes);
-        found.antigravity = antigravity_apps;
-        found.homes = Some(homes.clone());
-    } else {
-        found
-            .searched
-            .retain(|_, at| now.duration_since(*at) < NEGATIVE_TTL);
-        if missing_swept {
-            let swept = super::sweep(homes);
-            found.transcripts = swept.transcripts;
-            found.desktop = swept.desktop;
-            found.desktop_cwds = swept.desktop_cwds;
-        }
-    }
-    if !missing_other.is_empty() {
-        sweep_other(homes, &missing_other, &mut found.other_transcripts);
-    }
-    for key in missing_keys {
-        found.searched.insert(key, now);
-    }
-}
-
-fn sweep_other(homes: &Homes, wanted: &HashSet<String>, out: &mut HashMap<String, PathBuf>) {
+pub(super) fn sweep_other(
+    homes: &Homes,
+    wanted: &HashSet<String>,
+    out: &mut HashMap<String, PathBuf>,
+    cache: &mut SweepCache,
+) {
     for (host, home) in &homes.other {
         if !wanted.contains(host) {
             continue;
         }
         match host.as_str() {
             "codebuddy" | "workbuddy" => {
-                super::files_at(&home.join("projects"), 1, &mut |path| {
-                    let name = file_name(path);
-                    if let Some(id) = name.strip_suffix(".jsonl").filter(|id| is_uuid(id)) {
-                        super::keep_newest(out, boss_key(host, id), path);
-                    }
+                let host_name = host.as_str();
+                dirs_at(&home.join("projects"), 1, &mut |dir| {
+                    scan_leaf_dir(cache, dir, out, |path| {
+                        let id = file_name(path)
+                            .strip_suffix(".jsonl")
+                            .filter(|id| is_uuid(id))?;
+                        Some(boss_key(host_name, id))
+                    });
                 });
             }
             "pi" => {
-                super::files_at(&home.join("sessions"), 1, &mut |path| {
-                    let name = file_name(path);
-                    if let Some(stem) = name.strip_suffix(".jsonl")
-                        && let Some((_, id)) = stem.rsplit_once('_')
-                        && is_uuid(id)
-                    {
-                        super::keep_newest(out, boss_key("pi", id), path);
-                    }
+                dirs_at(&home.join("sessions"), 1, &mut |dir| {
+                    scan_leaf_dir(cache, dir, out, |path| {
+                        let stem = file_name(path).strip_suffix(".jsonl")?;
+                        let (_, id) = stem.rsplit_once('_')?;
+                        is_uuid(id).then(|| boss_key("pi", id))
+                    });
                 });
             }
             "deepseek" => {
-                super::files_at(&home.join("sessions"), 2, &mut |path| {
-                    let name = file_name(path);
-                    if name.starts_with("session")
-                        && (name.ends_with(".jsonl")
-                            || name.ends_with(".jsonl.zstd")
-                            || name.ends_with(".jsonl.zst"))
-                        && let Some(id) = path
+                dirs_at(&home.join("sessions"), 2, &mut |dir| {
+                    scan_leaf_dir(cache, dir, out, |path| {
+                        let name = file_name(path);
+                        if !(name.starts_with("session")
+                            && (name.ends_with(".jsonl")
+                                || name.ends_with(".jsonl.zstd")
+                                || name.ends_with(".jsonl.zst")))
+                        {
+                            return None;
+                        }
+                        let id = path
                             .parent()
                             .and_then(Path::file_name)
                             .and_then(|dir| dir.to_str())
-                            .filter(|id| !id.is_empty())
-                    {
-                        super::keep_newest(out, boss_key("deepseek", id), path);
-                    }
+                            .filter(|id| !id.is_empty())?;
+                        Some(boss_key("deepseek", id))
+                    });
                 });
             }
             _ => {}

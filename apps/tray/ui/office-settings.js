@@ -83,6 +83,7 @@
     document.getElementById("app").inert = false;
     highlight();
     AN.onboarding?.cover(false);
+    if (typeof Event === "function") window.dispatchEvent?.(new Event("agentnave:office-shown"));
   }
   function navigate(path) {
     const target = targetOf(path);

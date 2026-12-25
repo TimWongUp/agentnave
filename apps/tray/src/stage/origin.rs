@@ -6,7 +6,7 @@ use super::*;
 
 /// (time, conversation, call number, directory); the smallest is the earliest. A call without a
 /// readable time sorts last so it never claims the origin from a dated one.
-pub(super) type Origin = (i64, String, usize, String);
+pub(crate) type Origin = (i64, String, usize, String);
 
 /// A private chat's calls each have a directory and a time; a meeting has one directory and
 /// the time it was created.
@@ -28,33 +28,14 @@ pub(super) fn snapshot_origin(snapshot: &Snapshot) -> Option<Origin> {
     }
 }
 
-/// The directory each workspace belongs to: handoff directory for boss-only handoffs, else
-/// the boss session's own working directory when readable, falling back to the earliest surviving
-/// dispatch.
-pub(crate) fn origin_cwds(
-    snapshots: &[Snapshot],
+pub(crate) fn origin_cwds_with_fallback(
+    chats: &BTreeSet<String>,
+    fallback: &BTreeMap<String, Origin>,
     handoffs: &HashMap<String, Handoff>,
     boss_cwds: &HashMap<String, String>,
 ) -> BTreeMap<String, String> {
-    let mut found: BTreeMap<String, Origin> = BTreeMap::new();
-    let chats: BTreeSet<String> = snapshots
-        .iter()
-        .filter_map(|snapshot| chat_group(&snapshot.item))
-        .collect();
-    for snapshot in snapshots {
-        let (Some(group), Some(origin)) = (chat_group(&snapshot.item), snapshot_origin(snapshot))
-        else {
-            continue;
-        };
-        match found.get(&group) {
-            Some(known) if *known <= origin => {}
-            _ => {
-                found.insert(group, origin);
-            }
-        }
-    }
     let mut cwds = BTreeMap::new();
-    for group in &chats {
+    for group in chats {
         let boss = boss_cwds
             .get(group)
             .map(String::as_str)
@@ -62,7 +43,7 @@ pub(crate) fn origin_cwds(
             .filter(|cwd| !cwd.is_empty());
         if let Some(cwd) = boss {
             cwds.insert(group.clone(), cwd.to_owned());
-        } else if let Some(origin) = found.get(group) {
+        } else if let Some(origin) = fallback.get(group) {
             cwds.insert(group.clone(), origin.3.clone());
         }
     }
@@ -76,4 +57,39 @@ pub(crate) fn origin_cwds(
         }
     }
     cwds
+}
+
+pub(crate) fn fallback_origins(
+    snapshots: &[Snapshot],
+) -> (BTreeSet<String>, BTreeMap<String, Origin>) {
+    let mut found: BTreeMap<String, Origin> = BTreeMap::new();
+    let mut chats = BTreeSet::new();
+    for snapshot in snapshots {
+        let Some(group) = chat_group(&snapshot.item) else {
+            continue;
+        };
+        chats.insert(group.clone());
+        let Some(origin) = snapshot_origin(snapshot) else {
+            continue;
+        };
+        match found.get(&group) {
+            Some(known) if *known <= origin => {}
+            _ => {
+                found.insert(group, origin);
+            }
+        }
+    }
+    (chats, found)
+}
+
+/// The directory each workspace belongs to: handoff directory for boss-only handoffs, else
+/// the boss session's own working directory when readable, falling back to the earliest surviving
+/// dispatch.
+pub(crate) fn origin_cwds(
+    snapshots: &[Snapshot],
+    handoffs: &HashMap<String, Handoff>,
+    boss_cwds: &HashMap<String, String>,
+) -> BTreeMap<String, String> {
+    let (chats, found) = fallback_origins(snapshots);
+    origin_cwds_with_fallback(&chats, &found, handoffs, boss_cwds)
 }
