@@ -1690,6 +1690,10 @@ def _land_page(
                     plan.manifest_seq -= 1
                     return False
                 os.replace(staged.name, target)
+        elif _read_page(target) != before:
+            manifest_path.unlink(missing_ok=True)
+            plan.manifest_seq -= 1
+            return False
         else:
             write_file(target, encoded)
     except BaseException:
@@ -1894,6 +1898,9 @@ def _land_split(plan: DreamPlan, op: _Op, snapshot: Mapping[str, str]) -> str | 
             sub_manifest = _prewrite_manifest(
                 plan, [{"file": subpage, "added": sub_added_m, "removed": sub_removed_m}]
             )
+        if sub_target.exists() if created else _read_page(sub_target) != sub_before:
+            _cleanup_sub_and_manifests()
+            return "页面在整理期间被修改，已跳过拆页"
         sub_target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_file(sub_target, sub_bytes)
         sub_written = True
@@ -2011,11 +2018,13 @@ def _land(
                 )
             continue
         current = _read_page(resolve_within_dir(plan.memory_root, page))
-        if current is None or current != snapshot.get(page):
+        if (
+            current is None
+            or current != snapshot.get(page)
+            or not _land_page(plan, page, current, page_ops)
+        ):
             plan.store["pending_ops"] += [_pending_of(plan, op) for op in page_ops]
             plan.deferred += len(page_ops)
-            continue
-        _land_page(plan, page, current, page_ops)
     split_pages: set[str] = set()
     for op in splits:
         if op.page in by_page or op.subpage in by_page or op.page in split_pages:
@@ -3041,6 +3050,9 @@ def _undo_adopted_proposal(
         by=f"dream-undo:{run_id}",
     )
     try:
+        if _read_page(target) != current:
+            manifest_path.unlink(missing_ok=True)
+            return {"status": "conflict", "summary": f"{page} 在撤销期间已被修改。"}
         write_file(target, restored_bytes)
     except BaseException:
         with suppress(OSError):

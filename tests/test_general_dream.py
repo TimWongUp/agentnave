@@ -1376,6 +1376,109 @@ def test_undo_adopted_proposal_removes_line_and_marks_reverted(
     )
 
 
+def _edit_once_after_manifest(
+    monkeypatch: pytest.MonkeyPatch, page: Path, line: bytes = b"- user edit\n"
+) -> list[Path]:
+    """The user saves page right after the next manifest is written, before the page itself."""
+    import agentnave.general_dream as gd
+
+    write_manifest = gd.write_landed_manifest
+    manifests: list[Path] = []
+
+    def edit(*args: Any, **kwargs: Any) -> Path:
+        path = write_manifest(*args, **kwargs)
+        if not manifests:
+            page.parent.mkdir(exist_ok=True)
+            page.write_bytes((page.read_bytes() if page.exists() else b"") + line)
+        manifests.append(path)
+        return path
+
+    monkeypatch.setattr(gd, "write_landed_manifest", edit)
+    return manifests
+
+
+def test_undo_adopted_proposal_keeps_an_edit_saved_meanwhile(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.general_dream import adopt_proposal
+
+    text = "- [stated] 以后默认用短句回复 [2026-12-14]"
+    result = _run(
+        _plan(data, memory, [_source(_one_session(tmp_path, text="以后默认用短句回复"))]),
+        _reply(["S1"], [_add("preferences.md", text, ["S1#1"], stated=True)]),
+    )
+    assert result.run_id
+    kwargs: dict[str, Any] = {
+        "data_root": data,
+        "memory_root": memory,
+        "run_id": result.run_id,
+        "proposal_index": 0,
+    }
+    assert adopt_proposal(**kwargs)["status"] == "completed"
+    page = memory / "preferences.md"
+    adopted = page.read_bytes()
+    with monkeypatch.context() as patch:
+        manifests = _edit_once_after_manifest(patch, page)
+        assert undo_run(**kwargs)["status"] == "conflict"
+    assert page.read_bytes() == adopted + b"- user edit\n"
+    assert manifests and not any(path.exists() for path in manifests)
+    assert not _run_record(data, result)["unapplied"][0].get("reverted")
+    # Nothing was marked as undone, so the user can simply undo again.
+    assert undo_run(**kwargs)["status"] == "completed"
+    assert "短句回复" not in page.read_text("utf-8") and "- user edit" in page.read_text("utf-8")
+
+
+def test_landing_a_page_keeps_an_edit_saved_meanwhile_and_retries(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = memory / "environment.md"
+    before = page.read_bytes()
+    plan = _plan(data, memory, [_source(_one_session(tmp_path))])
+    with monkeypatch.context() as patch:
+        manifests = _edit_once_after_manifest(patch, page)
+        result = _run(plan, _reply(["S1"], [_add("environment.md", "换了 ThinkPad", ["S1#1"])]))
+    assert result.status == "conflict"
+    assert page.read_bytes() == before + b"- user edit\n"
+    assert manifests and not any(path.exists() for path in manifests)
+    assert len(read_state(data)["pending_ops"]) == 1
+    assert _run(_plan(data, memory, [])).status == "completed"
+    text = page.read_text("utf-8")
+    assert "- user edit\n" in text and "- 换了 ThinkPad [2026-12-14]\n" in text
+
+
+@pytest.mark.parametrize("existing", [True, False], ids=["existing", "new"])
+def test_split_keeps_a_subpage_saved_meanwhile(
+    tmp_path: Path, data: Path, memory: Path, monkeypatch: pytest.MonkeyPatch, existing: bool
+) -> None:
+    page, subpage = memory / "environment.md", memory / "environment" / "macos.md"
+    moved = "- 本地包管理器使用 uv [2026-12-10]"
+    filler = "\n".join(f"- 额外环境条目 {i}：{'x' * 120}" for i in range(45))
+    page.write_text(f"---\ndescription: 环境\n---\n{moved}\n{filler}\n", encoding="utf-8")
+    if existing:
+        subpage.parent.mkdir()
+        subpage.write_text("---\ndescription: macOS\n---\n- 旧条目\n", encoding="utf-8")
+    page_before = page.read_bytes()
+    sub_before = subpage.read_bytes() if existing else b""
+    split: dict[str, object] = {
+        "action": "split",
+        "page": "environment.md",
+        "subpage": "environment/macos.md",
+        "description": "macOS",
+        "lines": [{"line": 4, "old_text": moved}],
+        "refs": ["S1#1"],
+        "reason": "按平台拆出",
+    }
+    plan = _plan(data, memory, [_source(_one_session(tmp_path))])
+    with monkeypatch.context() as patch:
+        manifests = _edit_once_after_manifest(patch, subpage)
+        result = _run(plan, _reply(["S1"], [split]))
+    assert subpage.read_bytes() == sub_before + b"- user edit\n"
+    assert page.read_bytes() == page_before
+    assert manifests and not any(path.exists() for path in manifests)
+    [skipped] = _run_record(data, result)["unapplied"]
+    assert "被修改" in skipped["reject_reason"]
+
+
 def test_split_existing_subpage_dedup_undo_preserves_original_and_rejects_under_threshold(
     tmp_path: Path, data: Path, memory: Path
 ) -> None:
