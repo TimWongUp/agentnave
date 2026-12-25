@@ -212,7 +212,7 @@ impl Hosts {
                 if !path.exists() {
                     continue;
                 }
-                if let Err(error) = transaction::edit(
+                match transaction::edit(
                     transaction::Target {
                         path,
                         home: &self.context.home,
@@ -260,7 +260,9 @@ impl Hosts {
                         Ok(())
                     },
                 ) {
-                    failures.push(json!({"path": path, "error": error}));
+                    Ok(true) => self.invalidate_read_cache(path),
+                    Ok(false) => {}
+                    Err(error) => failures.push(json!({"path": path, "error": error})),
                 }
             }
         }

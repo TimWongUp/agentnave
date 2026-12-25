@@ -72,5 +72,4 @@
   window.Avatars = { create, family, families, key, load,
     custom: (kind, provider, model) => Boolean(overrides[key(kind, provider, model)]) };
   load().catch(() => {});
-  setInterval(() => { if (!document.hidden) load().catch(() => {}); }, 5000);
 })();

@@ -13,6 +13,7 @@ mod faults;
 mod hooks;
 pub(crate) use decision::decision_request;
 mod permissions;
+mod read_cache;
 mod t3;
 pub(crate) use t3::t3_request;
 mod installed;
@@ -314,6 +315,7 @@ pub struct Hosts {
     detected_at: String,
     cached: Value,
     processes: Mutex<processes::Probe>,
+    read_cache: read_cache::ReadCache,
 }
 impl Hosts {
     #[cfg(test)]
@@ -343,6 +345,7 @@ impl Hosts {
             detected_at: timestamp(),
             cached: Value::Null,
             processes: Mutex::default(),
+            read_cache: read_cache::ReadCache::default(),
         };
         hosts.codex_homes = hosts.other_codex_homes();
         hosts.t3_antigravity_homes = hosts.other_t3_antigravity_homes();
@@ -412,15 +415,33 @@ impl Hosts {
             .as_ref()
             .map(|shell| ToolDirs::resolve(&self.context, shell))
     }
+    fn read_path_summary(
+        &self,
+        path: &Path,
+        format: Format,
+        key: &'static str,
+    ) -> Result<read_cache::ReadSummary, String> {
+        self.read_cache.read(&self.context.home, path, format, key)
+    }
+    fn read_host_summary(&self, host: &Host) -> Result<read_cache::ReadSummary, String> {
+        self.read_path_summary(&host.config, host.format, host.key)
+    }
+    fn invalidate_read_cache(&self, path: &Path) {
+        self.read_cache.invalidate(path);
+    }
     /// What a connected host's entry points at, when a versioned install expects another
     /// launcher. Rewriting someone else's hand-edited entry is worse than saying so.
-    fn launcher_note(&self, host: &Host) -> Value {
+    fn launcher_note_from(
+        &self,
+        host: &Host,
+        layer_summaries: &[Result<read_cache::ReadSummary, String>],
+    ) -> Value {
         let Some(expected) = crate::update::active_launcher(&self.context.app) else {
             return Value::Null;
         };
-        let current = host.user_layers.iter().find_map(|path| {
-            let document = host.read_at(path).ok()?;
-            host.command(&document.entry?).map(str::to_owned)
+        let current = layer_summaries.iter().find_map(|summary| {
+            let entry = summary.as_ref().ok()?.entry.as_ref()?;
+            host.command(entry).map(str::to_owned)
         });
         let Some(current) = current else {
             return Value::Null;
@@ -465,15 +486,15 @@ impl Hosts {
     }
     /// The boss apps installed here with their resolved roots, for the global rules list.
     pub fn rule_apps(&self) -> Vec<crate::rules::App> {
-        self.rule_apps_where(|host| self.detect(host).0)
+        self.rule_apps_where(|rows, host| self.detect_in(rows, host).0)
     }
     /// Include removed CLIs when removing stale managed blocks from their rules files.
     fn all_rule_apps(&self) -> Vec<crate::rules::App> {
-        self.rule_apps_where(|_| true)
+        self.rule_apps_where(|_, _| true)
     }
-    fn rule_apps_where(&self, keep: impl Fn(&Host) -> bool) -> Vec<crate::rules::App> {
+    fn rule_apps_where(&self, keep: impl Fn(&[Host], &Host) -> bool) -> Vec<crate::rules::App> {
         let hosts = self.registry();
-        let kept: Vec<bool> = hosts.iter().map(keep).collect();
+        let kept: Vec<bool> = hosts.iter().map(|host| keep(&hosts, host)).collect();
         let mut apps: Vec<_> = hosts.into_iter().map(Self::rule_app).collect();
         crate::rules::share_linked(&mut apps, &self.context.home);
         let apps = apps.into_iter().zip(kept);
@@ -496,7 +517,7 @@ impl Hosts {
     }
     /// The installed boss apps that are connected, which alone get the orchestration block.
     pub fn connected_rule_apps(&self) -> Vec<crate::rules::App> {
-        self.rule_apps_where(|host| self.state(host)["status"] == "connected")
+        self.rule_apps_where(|rows, host| self.is_connected(rows, host))
     }
     /// Write the orchestration block into the connected apps' rules and take it out of the rest,
     /// backing up each file first. Returns the files that could not be written.
@@ -939,6 +960,7 @@ fn scan_places(
         detected_at: String::new(),
         cached: Value::Null,
         processes: Mutex::default(),
+        read_cache: read_cache::ReadCache::default(),
     };
     let mut out = Vec::new();
     for host in hosts.registry() {

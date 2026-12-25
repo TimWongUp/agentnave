@@ -1479,7 +1479,7 @@
     );
   }
 
-  const visible = () => !$("pane-memory")?.hidden && !document.hidden;
+  const visible = () => !$("pane-memory")?.hidden && !(AN.isHidden ? AN.isHidden() : document.hidden);
   const shouldPoll = () => visible() && Boolean(data?.running || data?.schedule?.enabled || usage?.scanning);
   const controlsKey = (d) => JSON.stringify({ schedule: d?.schedule || null, seats: d?.seats || null, error: d?.error || null });
 
@@ -1533,7 +1533,7 @@
     else watch();
   }
 
-  document.addEventListener("visibilitychange", onVisibilityOrRoute);
+  (AN.onVisibility || ((fn) => document.addEventListener("visibilitychange", fn)))(onVisibilityOrRoute);
   addEventListener("focus", () => visible() && void refresh());
   addEventListener("hashchange", () => { if (!visible()) watch(); });
   addEventListener("agentnave:accounts-changed", () => render());

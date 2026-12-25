@@ -2,6 +2,8 @@ use super::*;
 
 /// Remove JSONC comments/trailing commas while retaining byte offsets for surgical edits.
 pub(super) fn clean_json(raw: &str) -> Result<String, String> {
+    #[cfg(test)]
+    super::CLEAN_JSON_COUNT.with(|c| c.set(c.get() + 1));
     let mut bytes = raw.as_bytes().to_vec();
     let mut i = 0;
     let mut string = false;
@@ -66,6 +68,10 @@ pub(super) fn clean_json(raw: &str) -> Result<String, String> {
 pub(super) type JsonField = (String, Range<usize>, Range<usize>);
 pub(super) fn json_fields(raw: &str) -> Result<Vec<JsonField>, String> {
     let clean = clean_json(raw)?;
+    json_fields_cleaned(&clean)
+}
+
+pub(super) fn json_fields_cleaned(clean: &str) -> Result<Vec<JsonField>, String> {
     let b = clean.as_bytes();
     let mut i = b
         .iter()
@@ -113,7 +119,8 @@ pub(super) fn json_fields(raw: &str) -> Result<Vec<JsonField>, String> {
             i += 1;
         }
         let value_start = i;
-        let mut stream = serde_json::Deserializer::from_str(&clean[i..]).into_iter::<Value>();
+        let mut stream =
+            serde_json::Deserializer::from_str(&clean[i..]).into_iter::<serde::de::IgnoredAny>();
         stream
             .next()
             .ok_or("JSON 值缺失")?
@@ -268,18 +275,18 @@ pub(super) fn json_set(
     Ok(out)
 }
 
-pub(super) fn validate_json_servers(raw: &str, key: &str) -> Result<(), String> {
+pub(super) fn validate_json_servers_cleaned(clean: &str, key: &str) -> Result<(), String> {
     // Duplicate keys would make a scoped edit ambiguous even if a permissive
     // JSON parser accepts their last occurrence.
-    let root = json_fields(raw)?;
+    let root = json_fields_cleaned(clean)?;
     if let Some(parent) = root.iter().find(|f| f.0 == key) {
-        let servers = &raw[parent.1.clone()];
-        let fields = json_fields(servers)?;
+        let servers = &clean[parent.1.clone()];
+        let fields = json_fields_cleaned(servers)?;
         if let Some(server) = fields.iter().find(|f| f.0 == "agentnave") {
             let entry = &servers[server.1.clone()];
-            for field in json_fields(entry)? {
+            for field in json_fields_cleaned(entry)? {
                 if matches!(field.0.as_str(), "env" | "environment") {
-                    json_fields(&entry[field.1])?;
+                    json_fields_cleaned(&entry[field.1])?;
                 }
             }
         }
