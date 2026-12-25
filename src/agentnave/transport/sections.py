@@ -11,7 +11,9 @@ from typing import Literal, TypedDict
 _HEAD = re.compile(r"^ {0,3}#{1,4}[ \t]+(.+?)\s*$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _FAILURE = re.compile(r"\b(?:Traceback|ERROR|FAILED|exit(?:ed)? (?:with )?code)\b", re.I)
-_REF = re.compile(r"(?<![\w/])((?:[\w./\\-]+[/\\])?[\w.-]+\.[\w-]+):([1-9]\d*)")
+_PATH_RUN = re.compile(r"[\w./\\-]+")
+_PATH_START = re.compile(r"(?<![\w/])[\w./\\-]")
+_LINE_NUMBER = re.compile(r":[1-9]\d*")
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\U00020000-\U000323af]")
 _DELIVERY_HEADINGS = {"交付头", "summary", "结论", "delivery summary"}
 _MEMORY_LINE = re.compile(r"(?:记忆|memory)\s*((?:\[[^\[\]]*\]\s*)*)[:：]\s*(.*)", re.I)
@@ -260,6 +262,34 @@ def _boundaries(lines: list[str]) -> list[tuple[int, str]]:
     return boundaries
 
 
+def _refs(text: str) -> list[str]:
+    r"""Each distinct `path/name.ext:line`, in order.
+
+    `(?<![\w/])((?:[\w./\\-]+[/\\])?[\w.-]+\.[\w-]+):([1-9]\d*)` finds the same ones, but starts
+    over at every backslash of a long run and takes quadratic time. A path always ends where its
+    run of path characters does, so each run is read once instead.
+    """
+    refs: dict[str, None] = {}
+    pos = 0
+    while run := _PATH_RUN.search(text, pos):
+        begin, pos = run.span()
+        number = _LINE_NUMBER.match(text, pos)
+        if number is None:
+            continue
+        name = max(text.rfind("/", begin, pos), text.rfind("\\", begin, pos)) + 1
+        dot = text.rfind(".", begin, pos)
+        if not name < dot < pos - 1:
+            continue
+        start = _PATH_START.search(text, begin, dot)
+        if start is not None and start.start() == name - 1:
+            # Nothing before the last separator can start the path, so only the name is left.
+            start = _PATH_START.search(text, name, dot)
+        if start is not None:
+            pos = number.end()
+            refs[text[start.start() : pos]] = None
+    return list(refs)
+
+
 def _sections(lines: list[str]) -> list[Section]:
     boundaries = _boundaries(lines)
     sections: list[Section] = []
@@ -277,7 +307,7 @@ def _sections(lines: list[str]) -> list[Section]:
                 "char_end": offset + len(body),
                 "chars": len(body),
                 "est_tokens": estimate_tokens(body),
-                "refs": list(dict.fromkeys(f"{path}:{line}" for path, line in _REF.findall(body))),
+                "refs": _refs(body),
             }
         )
         offset += len(body)
