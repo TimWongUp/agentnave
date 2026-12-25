@@ -1606,14 +1606,16 @@ where
     // failure aborts cleanly without deleting the specialist or leaving an orphaned binding.
     let mut library = crate::library::read_library(root).map_err(|err| {
         StoreError::conflict(format!(
-            "无法读取 library.json，未能清理员工 MCP 绑定：{err}"
+            "未删除员工：{err}。请修复或移走 {} 后重试，移走会清空技能库和 MCP 库",
+            root.join("library.json").display()
         ))
     })?;
     let prev_library = if library.bot_mcps.remove(id).is_some() {
-        let prev = fs::read(root.join("library.json"))
-            .map_err(|err| StoreError::conflict(format!("无法读取 library.json：{err}")))?;
+        let prev = fs::read(root.join("library.json")).map_err(|err| {
+            StoreError::conflict(format!("未删除员工：无法读取 library.json：{err}"))
+        })?;
         save_lib(root, &library).map_err(|err| {
-            StoreError::conflict(format!("无法更新 library.json，未删除员工：{err}"))
+            StoreError::conflict(format!("未删除员工：无法更新 library.json：{err}"))
         })?;
         Some(prev)
     } else {
@@ -1645,8 +1647,12 @@ where
             .iter()
             .any(|other| dirs_overlap(&target, &other.home(&bots_root)))
     {
-        fs::remove_dir_all(&target)
-            .map_err(|err| StoreError::internal(format!("无法删除 Bot 目录：{err}")))?;
+        fs::remove_dir_all(&target).map_err(|err| {
+            StoreError::internal(format!(
+                "员工已删除，但目录没有删掉，请手动删除 {}：{err}",
+                target.display()
+            ))
+        })?;
         return Ok(true);
     }
     Ok(false)

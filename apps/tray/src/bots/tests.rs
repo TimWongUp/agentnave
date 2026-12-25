@@ -3641,6 +3641,7 @@ fn delete_bot_keeps_bots_and_library_consistent_on_save_or_read_failure() {
     fs::write(root.join("library.json"), b"{corrupt").unwrap();
     let err = store::delete_bot(&root, &home, "writer", true).unwrap_err();
     assert_eq!(err.status, 409);
+    assert!(err.message.starts_with("未删除员工"), "{}", err.message);
     assert!(store::find_bot(&root, "writer").is_ok());
     assert!(bot_dir.is_dir());
 
