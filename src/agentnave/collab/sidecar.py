@@ -1392,6 +1392,7 @@ class WorkerSidecar:
                 slot.managed_parent,
                 max_bytes=MAX_REQUEST_BYTES,
             )
+            first_error: Exception | None = None
             for req_id, raw, err in claimed:
                 if not binding.active or slot.active_binding is not binding:
                     break
@@ -1404,19 +1405,25 @@ class WorkerSidecar:
                         },
                         ensure_ascii=False,
                     ).encode("utf-8")
-                    await asyncio.to_thread(
-                        write_dropbox_response,
-                        slot.dropbox_dir,
-                        slot.managed_parent,
-                        req_id,
-                        resp,
-                    )
+                    try:
+                        await asyncio.to_thread(
+                            write_dropbox_response,
+                            slot.dropbox_dir,
+                            slot.managed_parent,
+                            req_id,
+                            resp,
+                        )
+                    except Exception as exc:
+                        if first_error is None:
+                            first_error = exc
                     continue
                 task = asyncio.create_task(
                     self._run_dropbox_request(slot, binding, req_id, raw, err)
                 )
                 binding.inflight_tasks.add(task)
                 task.add_done_callback(binding.inflight_tasks.discard)
+            if first_error is not None:
+                raise first_error
 
     async def _run_dropbox_request(
         self,
