@@ -14,6 +14,51 @@ pub(crate) const WORKTREES_DIR_NAME: &str = ".agentnave-worktrees";
 const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_GIT_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
+/// Resolves `git` to an absolute path from `PATH` on Unix so macOS `posix_spawnp` does not spawn
+/// a throwaway process per non-matching `PATH` entry. Falls back to `"git"` when missing so error
+/// handling stays identical; Windows keeps bare `"git"` unchanged.
+pub(crate) fn git_program() -> PathBuf {
+    #[cfg(unix)]
+    {
+        git_program_from_path(std::env::var_os("PATH").as_deref())
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from("git")
+    }
+}
+
+#[cfg(any(unix, test))]
+pub(crate) fn git_program_from_path(path_env: Option<&OsStr>) -> PathBuf {
+    crate::detect::resolve_on_path("git", path_env).unwrap_or_else(|| PathBuf::from("git"))
+}
+
+/// Builds a `Command` targeting the resolved `git` executable.
+pub(crate) fn git_command() -> Command {
+    Command::new(git_program())
+}
+
+#[cfg(test)]
+pub(crate) fn run_test_git(cwd: &Path, args: &[&str]) -> String {
+    let out = git_command()
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "Tester")
+        .env("GIT_AUTHOR_EMAIL", "tester@example.com")
+        .env("GIT_COMMITTER_NAME", "Tester")
+        .env("GIT_COMMITTER_EMAIL", "tester@example.com")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
 const NO_FILTER_COMMANDS: &[&str] = &[
     "config",
     "var",
@@ -149,7 +194,7 @@ impl GitRunner {
         timeout: Duration,
         filters_from: &[&Path],
     ) -> Result<GitOutput, String> {
-        let mut cmd = Command::new("git");
+        let mut cmd = git_command();
         cmd.stdin(Stdio::null());
         cmd.current_dir(crate::temp_dir::usable());
         crate::temp_dir::strip_child_env(&mut cmd);
@@ -389,4 +434,71 @@ pub(crate) fn never_checked_out(git: &GitRunner, wt_path: &Path) -> Result<bool,
     )?;
     let index = bytes_to_path(trim_line_end(&res.stdout));
     Ok(!index.exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn write_entry(path: &Path, executable: bool) {
+        fs::write(path, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if executable { 0o755 } else { 0o644 };
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let _ = executable;
+    }
+
+    #[test]
+    fn resolves_git_by_path_order_skipping_missing_dirs_and_non_executables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("does-not-exist");
+        let dir_with_subdir = tmp.path().join("subdir-as-git");
+        fs::create_dir_all(dir_with_subdir.join("git")).unwrap();
+        let non_exec_dir = tmp.path().join("non-exec");
+        fs::create_dir_all(&non_exec_dir).unwrap();
+        #[cfg(unix)]
+        write_entry(&non_exec_dir.join("git"), false);
+        let first_bin = tmp.path().join("first-bin");
+        let second_bin = tmp.path().join("second-bin");
+        fs::create_dir_all(&first_bin).unwrap();
+        fs::create_dir_all(&second_bin).unwrap();
+        write_entry(&first_bin.join("git"), true);
+        write_entry(&second_bin.join("git"), true);
+
+        let path = std::env::join_paths([
+            missing.as_path(),
+            dir_with_subdir.as_path(),
+            non_exec_dir.as_path(),
+            first_bin.as_path(),
+            second_bin.as_path(),
+        ])
+        .unwrap();
+        assert_eq!(git_program_from_path(Some(&path)), first_bin.join("git"));
+
+        let reversed = std::env::join_paths([second_bin.as_path(), first_bin.as_path()]).unwrap();
+        assert_eq!(
+            git_program_from_path(Some(&reversed)),
+            second_bin.join("git")
+        );
+    }
+
+    #[test]
+    fn falls_back_to_bare_git_when_missing_from_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let empty = tmp.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let missing = tmp.path().join("missing");
+        let path = std::env::join_paths([missing.as_path(), empty.as_path()]).unwrap();
+
+        assert_eq!(git_program_from_path(Some(&path)), PathBuf::from("git"));
+        assert_eq!(
+            git_program_from_path(Some(OsStr::new(""))),
+            PathBuf::from("git")
+        );
+        assert_eq!(git_program_from_path(None), PathBuf::from("git"));
+    }
 }

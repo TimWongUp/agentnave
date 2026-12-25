@@ -2,7 +2,6 @@ use super::*;
 use crate::data::Reader;
 use rusqlite::Connection;
 use std::fs;
-use std::process::Command;
 
 mod cleanup;
 
@@ -120,23 +119,7 @@ fn real(path: &Path) -> std::path::PathBuf {
 }
 
 fn git_cmd(cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(args)
-        .env("GIT_AUTHOR_NAME", "Tester")
-        .env("GIT_AUTHOR_EMAIL", "tester@example.com")
-        .env("GIT_COMMITTER_NAME", "Tester")
-        .env("GIT_COMMITTER_EMAIL", "tester@example.com")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {:?} failed: {}",
-        args,
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    git::run_test_git(cwd, args)
 }
 
 struct RepoFixture {
@@ -283,7 +266,7 @@ fn clean_isolated_directory_is_deleted_along_with_branch_ignored_files_and_regis
     assert!(!fx.wt_path.exists());
     assert!(!marker.exists(), "repo hooks must never run");
     assert!(read(&fx.root).is_empty());
-    let check_ref = Command::new("git")
+    let check_ref = git::git_command()
         .arg("-C")
         .arg(&fx.main_root)
         .args(["show-ref", "--verify", "--quiet", &fx.branch_ref])
@@ -456,14 +439,14 @@ fn symref_managed_branch_to_main_keeps_main_and_tampered_branch_ref_is_blocked()
     );
     assert_eq!(deleted["status"], "deleted");
     assert!(!fx.wt_path.exists());
-    let main_exists = Command::new("git")
+    let main_exists = git::git_command()
         .arg("-C")
         .arg(&fx.main_root)
         .args(["show-ref", "--verify", "--quiet", "refs/heads/main"])
         .status()
         .unwrap();
     assert!(main_exists.success(), "refs/heads/main must still exist");
-    let managed_exists = Command::new("git")
+    let managed_exists = git::git_command()
         .arg("-C")
         .arg(&fx.main_root)
         .args(["show-ref", "--verify", "--quiet", &fx.branch_ref])
@@ -579,7 +562,7 @@ fn rollback_checks_container_prunes_missing_dir_and_blocks_deleting_without_oid(
     );
     assert_eq!(deleted3["status"], "deleted");
     assert!(read(&fx3.root).is_empty());
-    let managed_exists = Command::new("git")
+    let managed_exists = git::git_command()
         .arg("-C")
         .arg(&fx3.main_root)
         .args(["show-ref", "--verify", "--quiet", &fx3.branch_ref])
@@ -796,7 +779,7 @@ fn inspect_ignores_log_signature_and_blocks_non_utf8_filter_keys() {
     git_cmd(&fx.wt_path, &["add", "README.md"]);
     git_cmd(&fx.wt_path, &["commit", "-m", "feat: signed commit"]);
 
-    let raw_commit = Command::new("git")
+    let raw_commit = git::git_command()
         .arg("-C")
         .arg(&fx.wt_path)
         .args(["cat-file", "commit", "HEAD"])
@@ -808,7 +791,7 @@ fn inspect_ignores_log_signature_and_blocks_non_utf8_filter_keys() {
     let signed = format!(
         "{headers}\ngpgsig -----BEGIN PGP SIGNATURE-----\n fake\n -----END PGP SIGNATURE-----\n\n{body}"
     );
-    let mut hash_cmd = Command::new("git")
+    let mut hash_cmd = git::git_command()
         .arg("-C")
         .arg(&fx.wt_path)
         .args(["hash-object", "-t", "commit", "-w", "--stdin"])

@@ -109,7 +109,7 @@ fn kept(why: &str) -> (String, String) {
 }
 
 fn branch_exists(fx: &RepoFixture) -> bool {
-    Command::new("git")
+    git::git_command()
         .arg("-C")
         .arg(&fx.main_root)
         .args(["show-ref", "--verify", "--quiet", &fx.branch_ref])
