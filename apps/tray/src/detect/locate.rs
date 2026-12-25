@@ -117,6 +117,34 @@ pub(super) fn find_on_path(name: &str) -> Option<PathBuf> {
     search_path(&[name.to_owned()])
 }
 
+/// Resolves `name` in `path_env` in exact `PATH` order, returning an absolute path when found.
+/// Only inspects the filesystem; never spawns a subprocess.
+#[cfg(any(unix, test))]
+pub(crate) fn resolve_on_path(name: &str, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let path_env = path_env?;
+    let mut cwd: Option<Option<PathBuf>> = None;
+    for dir in std::env::split_paths(path_env) {
+        let abs_dir = if dir.is_absolute() {
+            dir
+        } else {
+            let current = cwd.get_or_insert_with(|| std::env::current_dir().ok());
+            let Some(base) = current.as_deref() else {
+                continue;
+            };
+            if dir.as_os_str().is_empty() {
+                base.to_path_buf()
+            } else {
+                base.join(dir)
+            }
+        };
+        let candidate = abs_dir.join(name);
+        if executable(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn search_path(names: &[String]) -> Option<PathBuf> {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&inherited)

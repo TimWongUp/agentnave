@@ -963,3 +963,16 @@ def test_bundled_and_host_skill_lists_stay_in_sync() -> None:
         assert re.search(rf"\b{re.escape(constant)}\b", skill_rs), (
             f"apps/tray/build.rs embeds {constant} ({name}) not referenced in hosts/skill.rs"
         )
+
+
+def test_tray_never_spawns_bare_git_command() -> None:
+    """Tray Rust code must resolve `git` to an absolute path via `isolated::git::git_command()`."""
+    bare_git = re.compile(r'\bCommand::new\s*\(\s*"git"\s*\)')
+    offenders: list[str] = []
+    for path in sorted(TRAY_SRC.rglob("*.rs")):
+        text = _strip_rust_comments(path.read_text(encoding="utf-8"))
+        if bare_git.search(text):
+            offenders.append(str(path.relative_to(ROOT)))
+    assert not offenders, (
+        f'Use `isolated::git::git_command()` instead of bare `Command::new("git")`: {offenders}'
+    )
