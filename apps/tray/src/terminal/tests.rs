@@ -13,7 +13,7 @@ use super::session::Session;
 use super::session::{KEPT, Output, parent_session_names};
 
 /// Reads until `wanted` shows up in the output or the CLI exits, within a few seconds.
-#[cfg(any(unix, windows))]
+#[cfg(unix)]
 fn output_until(session: &Session, wanted: &str) -> (String, Option<u32>) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let (mut text, mut from) = (String::new(), 0);
@@ -132,13 +132,43 @@ fn stop_terminates_a_cli_and_children_that_ignore_sighup() {
 }
 
 #[cfg(windows)]
+fn output_until_answering_dsr(session: &Session, wanted: &str) -> (String, Option<u32>) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (mut text, mut from, mut replied) = (String::new(), 0, 0usize);
+    while Instant::now() < deadline {
+        let chunk = session.read_view(from, Duration::from_millis(200), None);
+        text.push_str(&String::from_utf8_lossy(&chunk.bytes));
+        from = chunk.end;
+        // ConPTY with PSEUDOCONSOLE_INHERIT_CURSOR asks for cursor position (`\x1b[6n`) and waits
+        // for a reply before flushing child output; xterm.js answers this in the real UI.
+        let queries = text.matches("\x1b[6n").count();
+        while replied < queries {
+            let _ = session.write(b"\x1b[1;1R");
+            replied += 1;
+        }
+        if text.contains(wanted) || chunk.exit.is_some() {
+            return (text, chunk.exit);
+        }
+    }
+    (text, session.exit())
+}
+
+#[cfg(windows)]
 #[test]
 fn stop_terminates_a_cmd_shell_and_its_child_process() {
+    use std::sync::Arc;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, STILL_ACTIVE};
     use windows::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
         TerminateProcess,
     };
+
+    struct StopSessionOnDrop(Arc<Session>);
+    impl Drop for StopSessionOnDrop {
+        fn drop(&mut self) {
+            self.0.stop();
+        }
+    }
 
     struct ChildHandleGuard {
         handle: HANDLE,
@@ -193,7 +223,9 @@ fn stop_terminates_a_cmd_shell_and_its_child_process() {
     command.cwd(std::env::temp_dir());
 
     let session = Session::start(command, 80, 24).unwrap();
-    let (text, _) = output_until(&session, ":end");
+    // Armed immediately on start so an early panic before reading child_pid still stops cmd.exe.
+    let _session_guard = StopSessionOnDrop(session.clone());
+    let (text, _) = output_until_answering_dsr(&session, ":end");
     let child_pid: u32 = text
         .split("child:")
         .nth(1)
