@@ -718,20 +718,17 @@ impl Group {
                 &tail,
             );
             crate::data::copy_progress(&mut message, identity);
-            if !text(identity, "seat").is_empty() {
-                message["focus"] = json!(format!(
-                    "seat:{}:{}",
-                    snapshot.item.id,
-                    text(identity, "seat")
-                ));
+            let is_task = snapshot.item.mode == "task";
+            let room_seat = if is_task { "" } else { text(identity, "seat") };
+            if !room_seat.is_empty() {
+                message["focus"] = json!(format!("seat:{}:{room_seat}", snapshot.item.id));
             }
-            let seat = text(identity, "seat");
-            let thread = if seat.is_empty() {
+            let thread = if is_task || room_seat.is_empty() {
                 desk_thread(desk)
             } else {
                 room_thread(&snapshot.item.id)
             };
-            let message_id = if seat.is_empty() {
+            let message_id = if is_task || room_seat.is_empty() {
                 opt_text(identity, "message_id")
             } else {
                 None
@@ -745,16 +742,21 @@ impl Group {
                 None,
             );
             message["round"] = snapshot.view["director"]["round"]["number"].clone();
-            if seat.is_empty() {
+            if is_task {
                 message["reply_to"] = json!(format!(
                     "{}:task:{}:prompt",
                     snapshot.item.id,
                     text(identity, "id")
                 ));
+                message["task_id"] = identity["id"].clone();
+                message["turn_index"] = json!(identity["turn_index"].as_u64().unwrap_or(1));
+                if let Some(delegation) = delegation::lineage(identity) {
+                    message["delegation"] = delegation;
+                }
             }
             // One bubble per running thread: desks sharing a provider/model, or one desk's private
             // and meeting work running together, must not overwrite each other.
-            let typing_key = format!("typing:{desk}:{}:{seat}", snapshot.item.id);
+            let typing_key = format!("typing:{desk}:{}:{room_seat}", snapshot.item.id);
             message["id"] = json!(typing_key);
             Some((typing_key, message))
         } else {

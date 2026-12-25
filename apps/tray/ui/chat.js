@@ -9,7 +9,7 @@ function applyFolds(records) {
   // Keep geometry reads together: alternating styles and scrollHeight for each message
   // forces the browser to lay out the whole conversation again for every bubble.
   const visible = [...records]
-    .filter((rec) => rec.more && rec.el.isConnected && rec.el.offsetParent)
+    .filter((rec) => rec.more && rec.bub && (rec.kind !== "notice" || rec.el.classList?.contains?.("has-progress")) && rec.el.isConnected && rec.el.offsetParent)
     .map((rec) => ({ rec, open: state.expanded.has(rec.id) }));
   for (const { rec, open } of visible)
     rec.bub.classList.toggle("fold", !open);

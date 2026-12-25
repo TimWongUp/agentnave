@@ -246,6 +246,8 @@ impl Group {
                     text(task, "output"),
                 );
                 output["status"] = json!(status);
+                output["task_id"] = task["id"].clone();
+                output["turn_index"] = json!(task["turn_index"].as_u64().unwrap_or(1));
                 if let Some(delegation) = delegation {
                     output["delegation"] = delegation.clone();
                 }
