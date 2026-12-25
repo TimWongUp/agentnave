@@ -114,6 +114,19 @@ def isolate_worker_channel() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True, scope="session")
+def isolate_git_config(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    # Never let the host's system or global Git config (e.g. preinstalled LFS filters on CI
+    # images) leak into tests or trigger filter-driver index refreshes. Use an empty file
+    # rather than os.devnull so Windows Git never trips on device-path handling.
+    empty_config = tmp_path_factory.mktemp("git-config") / "gitconfig"
+    empty_config.write_text("", encoding="utf-8")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        patch.setenv("GIT_CONFIG_GLOBAL", str(empty_config))
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
 def real_bots_root_untouched() -> Iterator[None]:
     """Fail the run when a test (or a process it starts, beyond isolate_bots_root's reach)
     creates the real ~/.agentnave-bots or ~/.agentnave-memory. Nothing in them is removed: a
