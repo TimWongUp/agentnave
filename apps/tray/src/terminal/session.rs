@@ -120,10 +120,10 @@ impl Output {
 }
 
 pub(crate) struct Session {
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    writer: Mutex<Option<Box<dyn Write + Send>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pid: Option<u32>,
     output: Mutex<Output>,
     changed: Condvar,
@@ -159,10 +159,10 @@ impl Session {
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let session = Arc::new(Self {
             killer: Mutex::new(child.clone_killer()),
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             pid: child.process_id(),
-            master: Mutex::new(pair.master),
-            writer: Mutex::new(writer),
+            master: Mutex::new(Some(pair.master)),
+            writer: Mutex::new(Some(writer)),
             output: Mutex::default(),
             changed: Condvar::new(),
         });
@@ -221,6 +221,9 @@ impl Session {
 
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), String> {
         let mut writer = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(writer) = writer.as_mut() else {
+            return Err("终端已关闭".into());
+        };
         writer
             .write_all(bytes)
             .and_then(|()| writer.flush())
@@ -230,24 +233,69 @@ impl Session {
 
     pub(crate) fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
         let master = self.master.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(master) = master.as_ref() else {
+            return Ok(());
+        };
         master
             .resize(size(cols, rows))
             .map_err(|error| error.to_string())
     }
 
-    /// Ends the CLI with its whole process group: hang up first, as closing a terminal would.
+    /// Ends the CLI with its whole process group or tree:
+    /// - Unix: hang up first, as closing a terminal would, then follow with SIGTERM so CLIs that
+    ///   ignore SIGHUP (such as `agy`) still exit.
+    /// - Windows: terminate the process tree with `process::kill_tree` before falling back to
+    ///   `ChildKiller::kill()` (which only kills the direct child `cmd.exe` and leaves descendants
+    ///   such as `claude.exe` alive), then unblock any pending ConPTY cursor-position query
+    ///   (`\x1b[6n` from `PSEUDOCONSOLE_INHERIT_CURSOR`) by writing `\x1b[1;1R` and closing the
+    ///   input pipe before dropping `master` (`ClosePseudoConsole`) on a helper thread so `stop()`
+    ///   never stalls UI close or tray `shutdown()`. Avoid a `KILL_ON_JOB_CLOSE` Job Object here:
+    ///   OAuth login CLIs may launch the user's browser, which would inherit the Job and be killed
+    ///   when the login session ends.
     pub(crate) fn stop(&self) {
         if self.exit().is_some() {
             return;
         }
         #[cfg(unix)]
-        if let Some(pid) = self.pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) {
+        if let Some(pid) = self
+            .pid
+            .and_then(|pid| libc::pid_t::try_from(pid).ok())
+            .filter(|&pid| pid > 0)
+        {
             // The CLI leads its own session and process group; the negative pid names the group.
             unsafe {
                 libc::kill(-pid, libc::SIGHUP);
+                libc::kill(-pid, libc::SIGTERM);
             }
             return;
         }
+        #[cfg(windows)]
+        {
+            if let Some(pid) = self.pid.filter(|&pid| pid > 0) {
+                // `self.killer` holds an open process handle for `Session`'s lifetime so `pid` cannot
+                // be reused here; walk the tree before killing the direct child so descendants are found.
+                crate::process::kill_tree(pid);
+            }
+            let _ = self.killer.lock().unwrap_or_else(|p| p.into_inner()).kill();
+            // Answer any pending `\x1b[6n` and close the input pipe without blocking on a stalled
+            // writer thread.
+            let writer = match self.writer.try_lock() {
+                Ok(mut guard) => guard.take(),
+                Err(std::sync::TryLockError::Poisoned(poison)) => poison.into_inner().take(),
+                Err(std::sync::TryLockError::WouldBlock) => None,
+            };
+            if let Some(mut writer) = writer {
+                let _ = writer.write_all(b"\x1b[1;1R");
+                let _ = writer.flush();
+                drop(writer);
+            }
+            if let Some(master) = self.master.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                let _ = thread::Builder::new()
+                    .name("pty-close".into())
+                    .spawn(move || drop(master));
+            }
+        }
+        #[cfg(not(windows))]
         let _ = self.killer.lock().unwrap_or_else(|p| p.into_inner()).kill();
     }
 }

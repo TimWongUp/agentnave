@@ -233,7 +233,7 @@ fn spawn_windows_job_tree(command: &mut Command) -> io::Result<(Child, ProcessTr
     Ok((child, ProcessTreeGuard { job: Some(job) }))
 }
 
-fn kill_tree(id: u32) {
+pub(crate) fn kill_tree(id: u32) {
     #[cfg(unix)]
     kill_posix_group(id);
     #[cfg(windows)]

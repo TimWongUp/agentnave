@@ -2824,6 +2824,8 @@ test("clean accounts sit apart in each CLI's detail, are added by name and read 
   assert.deepEqual(calls.at(-1), ["/app/accounts/remove", { id: "a2", delete_dir: true }]);
   assert.equal(calls.some(([u]) => u.includes("status?id=a2")), true);
   assert.deepEqual(app.run("AN.settings.clean"), []);
+  assert.equal(app.run('findKey($("cli-cards").children, "codex/accounts/a2/toggle")'), null);
+  assert.doesNotMatch(JSON.stringify(rows()[1]), /干净 Codex/);
 });
 
 test("a clean account picks the account it shares quota with, the default one unless chosen", async () => {
@@ -2940,6 +2942,7 @@ test("account removal confirmation shows folder deletion only for managed accoun
   await new Promise(setImmediate);
   await new Promise(setImmediate);
   assert.deepEqual(calls[1], { id: "a1", delete_dir: true });
+  assert.equal(app.run('findKey($("cli-cards").children, "claude/accounts/a1/toggle")'), null);
 });
 
 // What a select shows as chosen, among its options and the options inside its groups.

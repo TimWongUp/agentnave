@@ -238,14 +238,17 @@
 
   async function remove(account) {
     const { deleteDir } = removing;
-    const data = await act(() => post("/app/accounts/remove", { id: account.id, delete_dir: deleteDir }), L("移除失败：", "Could not remove: "));
+    const data = await act(async () => {
+      const result = await post("/app/accounts/remove", { id: account.id, delete_dir: deleteDir });
+      if (expandedAccountId === account.id) expandedAccountId = null;
+      removing = null;
+      renameDraft = null;
+      states.delete(account.id);
+      revealedEmails.delete(account.id);
+      take(result);
+      return result;
+    }, L("移除失败：", "Could not remove: "));
     if (!data) return;
-    if (expandedAccountId === account.id) expandedAccountId = null;
-    removing = null;
-    renameDraft = null;
-    states.delete(account.id);
-    revealedEmails.delete(account.id);
-    take(data);
     if (data.delete_error) S.showNotice(L(`账号已移除，但目录没有删除：${data.delete_error}`, `Account removed, but its folder was not deleted: ${data.delete_error}`), true);
   }
 
