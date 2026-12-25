@@ -859,6 +859,8 @@ class MemberList(StrictModel):
     # The named accounts a seat or dispatch may use by id; the default account is not listed.
     accounts: list[AccountListing] = []
     accounts_error: str | None = None
+    # The user's running freezes (set_provider_cooldown); empty when there is none.
+    frozen: list[str] = []
 
 
 def _member_modes(
@@ -1022,14 +1024,14 @@ def _account_listings(
                 provider_health.reason(
                     item.provider,
                     health,
-                    target.removeprefix("\0group:"),
+                    provider_health.record_name(target),
                     account=item.id,
                 )
                 for (provider, account, target), health in active_health.items()
                 if provider == item.provider
                 and target is not None
                 and (
-                    account == item.id
+                    account in (item.id, provider_health.ANY)
                     or (account == original != item.id and health["code"] == "quota")
                 )
             ]
@@ -1186,6 +1188,7 @@ def list_members(
         permissions_error=permissions_error,
         accounts=listed,
         accounts_error=accounts_error,
+        frozen=provider_health.freeze_reasons(active_health),
     )
 
 
@@ -1364,7 +1367,7 @@ def single_review_status[Role: str](
             active_health, seat.provider, seat.model, seat.account
         ):
             reason = provider_health.reason(seat.provider, match[1], match[0], account=seat.account)
-            blocked_by = "cooldown"
+            blocked_by = "frozen" if match[1]["code"] == "frozen" else "cooldown"
             blocked_until = _health_end(match[1])
         elif block := quota_snapshot.blocking(data_root(), seat.provider, seat.account, seat.model):
             reason = block.reason

@@ -2073,6 +2073,7 @@ async def test_write_receipts_are_small_and_list_reads_old_history(
             "cancel",
             "list",
             "list_members",
+            "set_provider_cooldown",
             "clear_provider_cooldown",
             "decide_answers",
             "answer_prompt",

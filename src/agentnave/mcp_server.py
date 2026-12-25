@@ -11,6 +11,7 @@ from agentnave.mcp_history import (
     list_all,
     list_members,
     read_conversation,
+    set_provider_cooldown,
 )
 from agentnave.mcp_isolated import isolated_dirs
 from agentnave.mcp_library import specialist_library
@@ -50,6 +51,7 @@ __all__ = [
     "run_round",
     "score",
     "send_to_agent",
+    "set_provider_cooldown",
     "specialist_library",
     "start_agent",
     "start_bot",
@@ -116,6 +118,13 @@ mcp.tool(
         read_only_hint=True, destructive_hint=False, idempotent_hint=False, open_world_hint=True
     ),
 )(recommend_seat)
+
+mcp.tool(
+    title="Freeze a CLI until a set time",
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+    ),
+)(set_provider_cooldown)
 
 mcp.tool(
     title="Clear a CLI cooldown",

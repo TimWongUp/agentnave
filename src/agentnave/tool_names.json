@@ -11,6 +11,7 @@
   "run_round",
   "score",
   "send_to_agent",
+  "set_provider_cooldown",
   "specialist_library",
   "start_agent",
   "wait",

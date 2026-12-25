@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from agentnave import provider_health
 from agentnave.account_limits import acquire_slot
 from agentnave.adapters import get_adapter
 from agentnave.bot_projects import resolve_project
@@ -510,6 +511,16 @@ class SwarmCoordinator:
         )
         return request, hold, env, None
 
+    def _refuse_frozen(self, target: Target) -> None:
+        """A queued worker may have been accepted before the user froze its CLI."""
+        provider_health.check_frozen(
+            self.conversations.root,
+            target.provider,
+            target.account,
+            provider_health.model_option(target.options),
+            resume=target.resumed is not None,
+        )
+
     async def _launch(self, group: _Group, child: _Child) -> None:
         conversations = self.conversations
         req, target = child.request, child.target
@@ -645,6 +656,7 @@ class SwarmCoordinator:
                 if running >= limit:
                     continue
                 try:
+                    self._refuse_frozen(child.target)
                     await self._launch(group, child)
                 except CapacityError:
                     continue

@@ -1042,6 +1042,7 @@ async def test_t3_candidates_follow_the_tray_snapshot_only_when_t3_allows_and_th
     import os
     from datetime import UTC, datetime, timedelta
 
+    from agentnave import provider_health
     from agentnave.t3_cache import probe_for
 
     now = datetime.now(UTC)
@@ -1094,6 +1095,18 @@ async def test_t3_candidates_follow_the_tray_snapshot_only_when_t3_allows_and_th
     # What T3's cache rules out stays T3's verdict.
     broken = probe("broken-codex", "gpt-5.5")
     assert broken.by == "t3" and broken.reason == "instance status is error"
+    # A user freeze of the CLI also stops the instance whose account is unknown; one account's
+    # freeze only the instance known to run as it.
+    until = now + timedelta(hours=3)
+    provider_health.freeze(root, "claude", until)
+    stopped = probe("stranger", "claude-opus-4-6")
+    assert stopped.by == "frozen" and stopped.resets_at == until
+    assert "frozen by the user" in str(stopped.reason)
+    provider_health.unfreeze(root, "claude")
+    provider_health.freeze(root, "claude", until, account="work")
+    assert probe("work", "claude-opus-4-6").by == "frozen"
+    assert probe("stranger", "claude-opus-4-6").available is True
+    provider_health.unfreeze(root, "claude", account="work")
 
     doc = T3SeatsFile.model_validate(
         {

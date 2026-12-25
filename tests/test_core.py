@@ -1955,6 +1955,173 @@ def test_each_account_cools_down_on_its_own_and_clears_apart(tmp_path: Path) -> 
     assert provider_health.active(tmp_path) == {}
 
 
+def _refused(root: Path, account: str | None, model: str | None) -> str | None:
+    try:
+        provider_health.check(root, [("codex", account, model)])
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def test_a_freeze_stops_only_what_it_names(tmp_path: Path) -> None:
+    until = datetime.now(UTC) + timedelta(hours=2)
+    # One account: the default account, the others and other CLIs stay open.
+    provider_health.freeze(tmp_path, "codex", until, account="a1")
+    refused = _refused(tmp_path, "a1", "gpt")
+    assert refused is not None and "account a1 is frozen by the user until" in refused
+    assert "clear_provider_cooldown(provider='codex', account='a1')" in refused
+    assert _refused(tmp_path, None, "gpt") is None and _refused(tmp_path, "a2", None) is None
+    # One model on every account, under either name the CLI takes; the other models stay open.
+    assert provider_health.unfreeze(tmp_path, "codex", account="a1")
+    provider_health.freeze(tmp_path, "codex", until, "gpt")
+    for account in (None, "a1"):
+        for model in ("gpt", "codex/gpt"):
+            refused = _refused(tmp_path, account, model)
+            assert refused is not None and "(all accounts) model gpt" in refused
+        assert _refused(tmp_path, account, "other") is None
+        assert _refused(tmp_path, account, None) is None
+    # The whole CLI: every account, whatever the model.
+    provider_health.freeze(tmp_path, "codex", until + timedelta(hours=1))
+    for account in (None, "a1", "a2"):
+        for model in (None, "gpt", "other"):
+            refused = _refused(tmp_path, account, model)
+            assert refused is not None and "codex CLI (all accounts) is frozen" in refused
+            assert "quota" not in refused.replace("not a quota or sign-in failure", "")
+    provider_health.check(tmp_path, [("claude", None, "gpt")])
+
+
+def test_a_clean_account_is_not_frozen_with_the_account_it_shares(tmp_path: Path) -> None:
+    from agentnave.members import data_root
+
+    root = data_root()
+    root.mkdir(parents=True)
+    accounts = [
+        {"id": "work", "provider": "codex", "label": "W", "dir": str(tmp_path / "w")},
+        {
+            "id": "clean",
+            "provider": "codex",
+            "label": "C",
+            "dir": str(tmp_path / "c"),
+            "kind": "clean",
+            "shares": "work",
+        },
+    ]
+    document = {"version": 1, "accounts": [{**item, "managed": False} for item in accounts]}
+    (root / "accounts.json").write_text(json.dumps(document))
+    until = datetime.now(UTC) + timedelta(hours=1)
+    provider_health.freeze(root, "codex", until, account="work")
+    assert _refused(root, "work", None) is not None and _refused(root, "clean", None) is None
+    provider_health.freeze(root, "codex", until)
+    assert _refused(root, "clean", None) is not None
+
+
+def test_observed_records_and_freezes_do_not_touch_each_other(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    until = now + timedelta(hours=2)
+    provider_health.record(tmp_path, "codex", "auth", account="a1")
+    provider_health.record(tmp_path, "codex", "quota", "gpt", now + timedelta(hours=5))
+    observed = provider_health.active(tmp_path)
+    assert len(observed) == 2
+    saved = provider_health.freeze(tmp_path, "codex", until)
+    provider_health.freeze(tmp_path, "codex", until, "gpt", account="a1")
+    freezes = {k: v for k, v in provider_health.active(tmp_path).items() if k not in observed}
+    assert len(freezes) == 2 and saved == until.isoformat().replace("+00:00", "Z")
+
+    def frozen_now() -> dict[provider_health.Key, provider_health.Health]:
+        return {k: v for k, v in provider_health.active(tmp_path).items() if v["code"] == "frozen"}
+
+    # New blockers, a later reset, a success and a quota clear all leave the freezes alone.
+    provider_health.record(tmp_path, "codex", "billing")
+    provider_health.record(tmp_path, "codex", "quota", "gpt", now + timedelta(days=3))
+    result = core.InvocationResult(InvocationStatus.SUCCEEDED, "codex", "ok", None, 0)
+    for account in (None, "a1"):
+        provider_health.observe_result(tmp_path, result, None, [], "gpt", account=account)
+    provider_health.mark_quota_cleared(tmp_path, "codex")
+    provider_health.clear(tmp_path, "codex")
+    assert frozen_now() == freezes == provider_health.active(tmp_path)
+
+    # Lifting the freezes brings back whatever was observed meanwhile, under its own rules.
+    provider_health.record(tmp_path, "codex", "auth", account="a1")
+    kept = {k: v for k, v in provider_health.active(tmp_path).items() if k not in freezes}
+    assert provider_health.unfreeze(tmp_path, "codex", "gpt", account="a1")
+    assert provider_health.unfreeze(tmp_path, "codex")
+    assert provider_health.active(tmp_path) == kept != {}
+    refused = _refused(tmp_path, "a1", "gpt")
+    assert refused is not None and "recently reported auth" in refused
+    assert "quota_cleared" in json.loads((tmp_path / "provider-health.json").read_text())
+
+
+def test_a_freeze_ends_on_its_own_and_only_accepts_times_it_can_keep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    for until, words in (
+        (now - timedelta(seconds=1), "not in the future"),
+        (now.replace(tzinfo=None) + timedelta(hours=1), "time zone"),
+        (now + timedelta(days=8, minutes=1), "more than 8 days"),
+    ):
+        with pytest.raises(ValueError, match=words):
+            provider_health.freeze(tmp_path, "codex", until)
+    assert not (tmp_path / "provider-health.json").exists()
+
+    provider_health.record(tmp_path, "codex", "auth", "gpt")
+    provider_health.freeze(tmp_path, "codex", now + timedelta(hours=1))
+    # A repeat is the user's latest word, also when it ends earlier.
+    provider_health.freeze(tmp_path, "codex", now + timedelta(minutes=30))
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return now + timedelta(minutes=31)
+
+    monkeypatch.setattr(provider_health, "datetime", Later)
+    assert set(provider_health.active(tmp_path)) == {("codex", None, "gpt")}
+    assert _refused(tmp_path, "a1", "gpt") is None and _refused(tmp_path, None, "other") is None
+
+
+def test_a_freeze_at_the_limit_outlives_a_clock_that_steps_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    provider_health.freeze(tmp_path, "codex", now + timedelta(days=8))
+
+    class Earlier(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return now - timedelta(minutes=5)
+
+    monkeypatch.setattr(provider_health, "datetime", Earlier)
+    assert _refused(tmp_path, None, "gpt") is not None
+    # Editing another CLI's freeze meanwhile keeps this one in the file.
+    provider_health.freeze(tmp_path, "claude", now + timedelta(hours=1))
+    assert provider_health.unfreeze(tmp_path, "claude")
+    monkeypatch.undo()
+    assert _refused(tmp_path, None, "gpt") is not None
+
+
+@pytest.mark.parametrize("model", ["*", "codex/*"])
+def test_a_wildcard_is_not_a_model_to_freeze(tmp_path: Path, model: str) -> None:
+    until = datetime.now(UTC) + timedelta(hours=1)
+    provider_health.freeze(tmp_path, "codex", until)
+    before = (tmp_path / "provider-health.json").read_bytes()
+    with pytest.raises(ValueError, match="omit model"):
+        provider_health.freeze(tmp_path, "codex", until, model)
+    assert (tmp_path / "provider-health.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("document", [{"version": 1}, {"version": 1, "providers": []}])
+def test_a_freeze_is_not_reported_saved_in_a_file_nobody_can_read(
+    tmp_path: Path, document: dict[str, Any]
+) -> None:
+    path = tmp_path / "provider-health.json"
+    path.write_text(json.dumps(document))
+    until = datetime.now(UTC) + timedelta(hours=1)
+    assert provider_health.freeze(tmp_path, "codex", until) is None
+    assert provider_health.unfreeze(tmp_path, "codex") is False
+    assert provider_health.mark_quota_cleared(tmp_path, "codex") is False
+    assert json.loads(path.read_text()) == document
+
+
 def test_recent_tools_count_each_call_once_and_keep_five(tmp_path: Path) -> None:
     def feed(record: _InvocationRecord, adapter: Any, *events: dict[str, Any]) -> None:
         for event in events:
@@ -2123,6 +2290,8 @@ def test_provider_health_bad_data_and_busy_lock_fail_open(
     try:
         provider_health.clear(tmp_path, "claude")
         provider_health.record(tmp_path, "grok", "auth")
+        assert provider_health.freeze(tmp_path, "grok", now + timedelta(hours=1)) is None
+        assert provider_health.unfreeze(tmp_path, "grok") is False
         assert path.read_bytes() == before
     finally:
         release_and_remove(handle, lock)

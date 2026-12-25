@@ -1153,6 +1153,37 @@ async def test_swarm_review_resume_cooldown_reports_to_parent(swarm: Path) -> No
         assert "provider_options" not in error and "another CLI" not in error
 
 
+async def test_swarm_frozen_reviewer_is_refused_on_resume_and_when_queued(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave import swarm as swarm_module
+
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+
+    def freeze() -> None:
+        provider_health.freeze(root, "claude", datetime.now(UTC) + timedelta(minutes=10), "opus")
+
+    async with Client(mcp) as client:
+        result = await _review_after_change(client, swarm, freeze, "cooled")
+        error = result["resume"]["error"]
+        assert "frozen by the user until" in error and "supervisor" in error
+        provider_health.unfreeze(root, "claude", "opus")
+
+        # Accepted first, frozen before it starts: the queued worker does not start.
+        resolve = swarm_module.resolve_target
+
+        def resolve_then_freeze(*args: Any) -> Any:
+            target = resolve(*args)
+            freeze()
+            return target
+
+        monkeypatch.setattr(swarm_module, "resolve_target", resolve_then_freeze)
+        start = await _start(client, swarm, "review-probe")
+        [child] = (await _result(client, start["invocation_id"]))["swarm"]["children"]
+        assert "frozen by the user until" in child["error"] and "session_id" not in child
+        await _assert_all_released(client)
+
+
 async def test_swarm_review_blocks_without_config_or_usable_slot(swarm: Path) -> None:
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     slots = root / "review-slots.json"

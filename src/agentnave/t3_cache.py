@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
 
-from agentnave import accounts, quota_snapshot
+from agentnave import accounts, provider_health, quota_snapshot
 from agentnave.read_snapshot import shared
 from agentnave.t3 import t3_home
 from agentnave.t3_quota import exhausted_windows
@@ -42,8 +42,8 @@ class InstanceAvailability:
     available: bool
     reason: str | None = None
     resets_at: datetime | None = None
-    # What judged it unavailable: T3's own cache, or the tray's quota snapshot.
-    by: Literal["t3", "quota"] | None = None
+    # What judged it unavailable: T3's own cache, a user freeze, or the tray's quota snapshot.
+    by: Literal["t3", "frozen", "quota"] | None = None
 
 
 _UNKNOWN = InstanceAvailability(available=True)
@@ -289,8 +289,20 @@ def _check_with_state(
     if not verdict.available:
         return replace(verdict, by="t3")
     # T3 says it can run or does not know: the tray's snapshot may still know it is spent.
-    driver = data.get("driver") if data is not None else None
-    target = _account_of(instance, driver if isinstance(driver, str) else None, state)
+    listed = data.get("driver") if data is not None else None
+    driver = (listed if isinstance(listed, str) else None) or state.drivers.get(instance)
+    target = _account_of(instance, driver, state)
+    # A freeze of the whole CLI holds even when the instance's account is unknown.
+    provider = DRIVER_PROVIDERS.get(driver or instance, driver or instance)
+    account = target[1] if target is not None else None
+    if stopped := provider_health.frozen(provider_health.active(), provider, model, account):
+        name, entry = stopped
+        return InstanceAvailability(
+            available=False,
+            reason=provider_health.reason(provider, entry, name, account=account),
+            resets_at=datetime.fromisoformat(cast(str, entry["until"])),
+            by="frozen",
+        )
     if target is None:
         return verdict
     block = quota_snapshot.blocking(None, target[0], target[1], model, now=moment)

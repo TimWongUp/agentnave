@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
+from agentnave import provider_health
 from agentnave.collab.board import (
     confirm_fact,
     handoff_board_overview,
@@ -683,6 +684,14 @@ class CollabHub:
                     self._build_continuation_request(record, task, session_id, queued.message),
                     launch_probe=probed.launch_probe,
                 )
+                if queued.source != "steer_restart":  # that one is still the running task
+                    provider_health.check_frozen(
+                        self._conversations.root,
+                        next_request.provider,
+                        next_request.account,
+                        provider_health.model_option(next_request.provider_options),
+                        resume=True,
+                    )
                 worker_env: dict[str, str] | None = None
                 next_general_memory = task.bot_general_memory
                 bot_config = None

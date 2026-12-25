@@ -17,7 +17,7 @@ description: AgentNave（AGN）会议室（仅开会档）：用户要求多 CLI
 
 ## 工具与参考
 
-会议室用 `run_round`（答案在席位间共享），用 `wait` 收结果。其余工具：`answer_prompt` 代答弹框，`cancel` 取消席位，`decide_answers` 审核会议答案，`list`、`read_conversation` 读历史，`list_members` 查会议组员，`clear_provider_cooldown` 解除冷却，`handoff` 转交和接手。
+会议室用 `run_round`（答案在席位间共享），用 `wait` 收结果。其余工具：`answer_prompt` 代答弹框，`cancel` 取消席位，`decide_answers` 审核会议答案，`list`、`read_conversation` 读历史，`list_members` 查会议组员，`set_provider_cooldown` 与 `clear_provider_cooldown` 按用户要求冻结 CLI 与解除冷却，`handoff` 转交和接手。
 
 下面的情况先读对应参考，同一上下文只读一次：
 

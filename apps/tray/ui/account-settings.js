@@ -144,11 +144,12 @@
     void readState(account.id);
     const provider = account.provider || PROVIDER;
     const healthRows = (AN.providerHealth?.rows?.(S.providerHealth || {}) || [])
-      .filter((row) => row.provider === provider && (account.isDefault ? !row.account : row.account === account.id));
+      .filter((row) => row.provider === provider && (row.item.all || (account.isDefault ? !row.account : row.account === account.id)));
     const entry = states.get(account.id);
     if (healthRows.length) {
       const plan = entry?.state?.logged_in ? entry.state.plan : null;
-      return { text: plan ? L(`冷却中 · ${plan}`, `Cooldown · ${plan}`) : L("冷却中", "Cooldown"), tone: "warn" };
+      const state = healthRows.some((row) => row.item.code === "frozen") ? L("已冻结", "Frozen") : L("冷却中", "Cooldown");
+      return { text: plan ? `${state} · ${plan}` : state, tone: "warn" };
     }
     if (!tellsState(account.id)) return null;
     if (!entry || entry.loading) return { text: L("读取中…", "Reading…"), tone: "muted" };

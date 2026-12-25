@@ -56,6 +56,7 @@ EXPECTED_TOOLS = [
     "cancel",
     "list",
     "list_members",
+    "set_provider_cooldown",
     "clear_provider_cooldown",
     "run_round",
     "decide_answers",
@@ -6031,6 +6032,148 @@ async def test_decision_image_fallback_skips_host_cli(
 
 
 @pytest.mark.asyncio
+async def test_a_user_freeze_stops_every_way_to_start_work_until_it_is_lifted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave import provider_health
+
+    _install_fake_claude(tmp_path, monkeypatch)
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    root.mkdir(parents=True, exist_ok=True)
+    account_dir = tmp_path / "work"
+    account_dir.mkdir()
+    account = {"id": "work", "provider": "claude", "label": "W", "dir": str(account_dir)}
+    (root / "accounts.json").write_text(
+        json.dumps({"version": 1, "accounts": [{**account, "managed": False}]})
+    )
+    grok = {"provider": "grok", "model": "g"}
+    claude = {"provider": "claude", "model": "c"}
+    (root / "review.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seats": {"correctness-reviewer": {**grok, "fallbacks": [claude]}},
+            }
+        )
+    )
+    _write_own_seats(
+        [_own_seat("mix", "grok", "write", fallbacks=[claude, {**grok, "model": "g2"}])],
+        random_candidates=True,
+    )
+    _write_decision_key()
+    decision.result = ChoiceAnswer("custom:role mix", {"custom:role mix": 0.9}, confidence=0.9)
+    named = {"provider": "claude", "prompt": "ok", "cwd": str(tmp_path)}
+
+    async def refused(client: Client, tool: str, args: dict[str, Any]) -> str:
+        response = await client.call_tool(tool, args)
+        assert response.is_error, response.structured_content
+        return str(response.content)
+
+    async with Client(mcp) as client:
+
+        async def call(tool: str, **kwargs: Any) -> dict[str, object]:
+            response = await client.call_tool(tool, kwargs)
+            assert not response.is_error, response.content
+            return _payload(response.structured_content)
+
+        # Times that cannot be kept are refused, never cut to fit.
+        ahead = datetime.now(UTC) + timedelta(hours=1)
+        for bad in (
+            {},
+            {"until": ahead.isoformat(), "minutes": 5},
+            {"until": ahead.replace(tzinfo=None).isoformat()},
+            {"until": "tomorrow"},
+            {"until": (ahead - timedelta(hours=2)).isoformat()},
+            {"until": (ahead + timedelta(days=8)).isoformat()},
+            {"minutes": 0},
+            {"minutes": 8 * 24 * 60 + 1},
+        ):
+            await refused(client, "set_provider_cooldown", {"provider": "grok", **bad})
+        assert "not registered" in await refused(
+            client, "set_provider_cooldown", {"provider": "claude", "account": "x", "minutes": 5}
+        )
+        assert provider_health.active(root) == {}
+
+        # Fallback order and the random draw both leave the frozen CLI out.
+        receipt = await call("set_provider_cooldown", provider="grok", until=ahead.isoformat())
+        assert receipt["frozen"] == "grok CLI (all accounts)"
+        reviewed = await _start_and_wait(
+            client, cwd=str(tmp_path), role="correctness-reviewer", prompt="ok"
+        )
+        assert reviewed["provider"] == "claude"
+        assert "frozen by the user" in str(reviewed["seat_fallback"])
+        drawn = await _start_and_wait(
+            client, cwd=str(tmp_path), seat="auto", access="write", prompt="ok"
+        )
+        assert drawn["provider"] == "claude"
+        [mix] = _seat_picks()[-1]["seats"]
+        assert [(c["status"], c["by"]) for c in mix["candidates"]] == [
+            ("skipped", "frozen"),
+            ("first", None),
+            ("skipped", "frozen"),
+        ]
+
+        # Without an account every account is out: named, default, resumed, seated and in meetings.
+        await call("set_provider_cooldown", provider="claude", minutes=60)
+        starts: list[dict[str, Any]] = [
+            named,
+            {**named, "account": "work"},
+            {"session_id": "session-e2e", "prompt": "ok"},
+            {"cwd": str(tmp_path), "role": "correctness-reviewer", "prompt": "ok"},
+        ]
+        for args in starts:
+            reason = await refused(client, "start_agent", dispatch_args(args))
+            assert "frozen by the user until" in reason and "cooling down" not in reason
+        assert "frozen by the user" in await refused(
+            client, "recommend_seat", {"task": "do", "access": "write"}
+        )
+        assert "frozen by the user" in await refused(
+            client,
+            "run_round",
+            {
+                "title": "M",
+                "cwd": str(tmp_path),
+                "members": [
+                    {"id": "a", "provider": "claude", "account": "work"},
+                    {"id": "b", "provider": "codex"},
+                ],
+                "seats": ["a"],
+                "prompt": "compare",
+            },
+        )
+        listed = await call("list_members")
+        assert len(cast(list[str], listed["frozen"])) == 2
+        seat = _payload(_payload(listed["review"])["review-main"])
+        assert seat["available"] is False and "frozen by the user" in str(seat["reason"])
+        [work] = cast(list[dict[str, object]], listed["accounts"])
+        assert work["available"] is False and "frozen by the user" in str(work["reason"])
+        [own] = cast(list[str], (await call("list_members", provider="claude"))["frozen"])
+        assert "clear_provider_cooldown(provider='claude')" in own
+
+        # A narrower clear cannot lift the wider freeze, and says so.
+        for narrower in ({"account": "work"}, {"model": "c"}):
+            answer = await call("clear_provider_cooldown", provider="claude", **narrower)
+            assert answer["cleared"] is False
+            assert "frozen by the user" in str(answer["still_frozen"])
+        await refused(client, "start_agent", dispatch_args(named))
+        assert await call("clear_provider_cooldown", provider="claude") == {"cleared": True}
+        await _start_and_wait(client, **named)
+
+        # One account alone: the default one runs, and clearing without it leaves it frozen.
+        await call("set_provider_cooldown", provider="claude", account="work", minutes=60)
+        assert (await _start_and_wait(client, **named))["provider"] == "claude"
+        assert "account work is frozen" in await refused(
+            client, "start_agent", dispatch_args({**named, "account": "work"})
+        )
+        answer = await call("clear_provider_cooldown", provider="claude")
+        assert answer["cleared"] is True and "account work" in str(answer["still_frozen"])
+        answer = await call("clear_provider_cooldown", provider="claude", account="work")
+        assert answer == {"cleared": True}
+
+
+@pytest.mark.asyncio
 async def test_host_cli_modes_and_group_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_agy: str
 ) -> None:
@@ -8296,6 +8439,27 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         assert t3_meeting["count"] == 2
         assert t3_seats_out[0]["provider"] == "codex"
         assert "task" in cast(list[str], t3_listed["restricted"])
+
+        # A user freeze is named here too, with how to lift it, and follows the CLI asked about.
+        assert "frozen" not in t3_listed
+        for cli in ("grok", "pi"):
+            frozen = await client.call_tool(
+                "set_provider_cooldown", {"provider": cli, "minutes": 60}
+            )
+            assert not frozen.is_error, frozen.content
+        for args, clis in (({}, ["grok", "pi"]), ({"provider": "grok"}, ["grok"])):
+            t3_listed = _payload((await client.call_tool("list_members", args)).structured_content)
+            reasons = cast(list[str], t3_listed["frozen"])
+            assert [reason.split()[0] for reason in reasons] == clis
+            assert all("clear_provider_cooldown(" in reason for reason in reasons)
+        for tool in ("set_provider_cooldown", "clear_provider_cooldown"):
+            wildcard: dict[str, Any] = {"provider": "grok", "model": "*"}
+            if tool == "set_provider_cooldown":
+                wildcard["minutes"] = 60
+            assert "omit model" in str((await client.call_tool(tool, wildcard)).content)
+        for cli in ("grok", "pi"):
+            cleared = await client.call_tool("clear_provider_cooldown", {"provider": cli})
+            assert cleared.structured_content == {"cleared": True}
 
         # t3_only: orchestration.json preset="off", still exposes meeting for selected T3 host.
         orch_doc = json.loads((root / "orchestration.json").read_text())

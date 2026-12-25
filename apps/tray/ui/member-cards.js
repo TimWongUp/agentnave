@@ -320,7 +320,9 @@
       }
     }
     if (group.provider) {
-      const health = providerHealthRows(group.provider);
+      const rows = providerHealthRows(group.provider);
+      const health = rows.filter((r) => r.item?.code !== "frozen");
+      if (rows.length > health.length) add(L("已冻结", "Frozen"), "warn");
       if (health.some((r) => r.item?.code === "auth")) {
         add(L("登录失效", "Sign-in expired"), "warn");
       } else if (health.length) {
@@ -468,7 +470,7 @@
               const res = await fetch("/app/provider-health/clear", {
                 method: "POST",
                 headers: { "Content-Type": "application/json", "X-AgentNave-Action": "1" },
-                body: JSON.stringify({ provider: row.provider, account: row.account, model: row.model, group: row.quotaGroup }),
+                body: JSON.stringify(AN.providerHealth.clearBody(row)),
               });
               const data = await res.json();
               if (!res.ok || data.error) throw new Error(data.error || res.status);

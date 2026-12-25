@@ -403,7 +403,10 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
         # The controlled channel cannot override a session's model or CLI.
         health = provider_health.active(conversations.root)
         if match := provider_health.matching(health, args.provider, model, args.account):
-            _, entry = match
+            named, entry = match
+            if entry["code"] == "frozen":
+                stopped = provider_health.reason(args.provider, entry, named, account=args.account)
+                raise ValueError(f"{args.seat}: {stopped} Report to the supervisor.")
             until = entry.get("reset") or entry["until"] or "cleared"
             raise ValueError(
                 f"{args.seat} ({args.provider}/{model}): {entry['code']}, cooling down "

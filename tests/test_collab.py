@@ -2056,6 +2056,71 @@ async def test_m1_and_m2_failed_continuation_voids_head_and_wait_settled_barrier
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["queue", "steer"])
+async def test_a_freeze_voids_a_queued_turn_but_not_a_running_task_being_steered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: Literal["queue", "steer"]
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave import provider_health
+    from agentnave.mcp_runtime import update_payload
+
+    gate = tmp_path / "gate"
+    script = tmp_path / "worker.py"
+    script.write_text(
+        "import pathlib, sys, time\n"
+        "prompt = sys.stdin.read()\n"
+        f"while 'turn1' in prompt and not pathlib.Path({str(gate)!r}).exists():\n"
+        "    time.sleep(0.02)\n"
+        "print('done', flush=True)\n",
+        encoding="utf-8",
+    )
+    fake = _ConfigurableSessionAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _ConfigurableSessionAdapter:
+        return fake
+
+    for mod in ("core", "conversations", "members"):
+        monkeypatch.setattr(f"agentnave.{mod}.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data")
+    try:
+        first = conv.start_task(
+            InvocationRequest(provider="claude", prompt="turn1", cwd=tmp_path),
+            "freeze",
+            None,
+            manager_session_id="boss",
+            access="read",
+        ).invocation_id
+        for _ in range(500):
+            if manager.snapshot(first).phase.value == "running":
+                break
+            await asyncio.sleep(0.02)
+        provider_health.freeze(conv.root, "claude", datetime.now(UTC) + timedelta(minutes=5))
+        receipt = await conv.collab.send_to_agent(
+            invocation_id=first, mode=mode, manager_session_id="boss", message="turn2"
+        )
+        gate.touch()
+        result = await manager.wait(first, timeout_seconds=15)
+        assert result is not None
+        await conv.wait_settled(first)
+        payload = update_payload(manager, conv, first, result)
+        if mode == "queue":
+            voided = payload.get("voided_queue")
+            assert isinstance(voided, list) and len(voided) == 1
+            assert "frozen by the user until" in str(voided[0]["reason"])
+            assert first not in conv.collab.continuations
+        else:
+            assert not payload.get("voided_queue")
+            second = str(receipt["next_invocation_id"])
+            assert await manager.wait(second, timeout_seconds=15) is not None
+    finally:
+        await manager.shutdown()
+        await conv.close()
+
+
+@pytest.mark.asyncio
 async def test_m5_bind_conversation_updates_workspace_after_handoff(tmp_path: Path) -> None:
     """M5: bind_conversation updates workspace_id to the actual ws_new allocated after handoff."""
     db = MailDB(tmp_path)

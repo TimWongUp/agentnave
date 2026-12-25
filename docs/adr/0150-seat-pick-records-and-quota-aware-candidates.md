@@ -2,6 +2,7 @@
 
 - 状态：部分修订
 - 由 [ADR-0155](0155-decision-model-in-front-and-one-seat-catalog.md) 修订：菜单栏决策条在开关为「决策模型帮挑」时显示。
+- 由 [ADR-0081](0081-account-cooldown-duration.md) 2026-12-25 修订：候选另看用户冻结（T3 模式同样），选位记录的 `by` 增加 `frozen`。
 - 日期：2026-12-10
 - 修订 [ADR-0145](0145-tray-subscription-quota.md)：「不做」里的「不按额度高低调整派发或冷却」改为：托盘把查到的额度写成数据根 `quota.json`，服务选位时把已用满、尚未重置的账号当作不可用。高低额度仍不影响排序，只有用满才挡。查询节奏不变（页面或菜单面板打开时查，不加后台轮询）。
 - 修订 [ADR-0087](0087-decision-model-recommends-seats.md)、[ADR-0089](0089-seat-fallback-order.md)、[ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md)：候选可用性除冷却、账号并发上限外，再看 `quota.json`。
@@ -67,12 +68,12 @@
    "seats": [{"id": "…", "name": "…", "kind": "worker|image|…", "probability": 0.82,
      "candidates": [{"provider": "codex", "instance": null, "model": "…", "effort": "high",
        "account": null, "status": "skipped|first|backup",
-       "reason": "额度用尽（每周）", "resets_at": 1765500000000, "by": "quota|cooldown|limit|t3"}]}]}
+       "reason": "额度用尽（每周）", "resets_at": 1765500000000, "by": "quota|cooldown|frozen|limit|t3"}]}]}
   ```
 
   - 只有一个可用工位、没调决策模型时，`decider` 为 `null`，`probability` 为 `null`。
   - `failed` 时 `error` 是决策调用的原始错误码和原文；`unavailable` 时 `seats` 写出每个工位为什么没有可用候选。
-  - `first` 是这次实际排第一、boss 会先派的候选；`backup` 是可用的后备；`skipped` 是被挡下的，`by` 说明挡它的是额度快照、冷却、账号并发上限还是 T3 缓存。
+  - `first` 是这次实际排第一、boss 会先派的候选；`backup` 是可用的后备；`skipped` 是被挡下的，`by` 说明挡它的是额度快照、冷却、用户冻结、账号并发上限还是 T3 缓存。
 - 要调决策模型的选位，调用前先追加一行 `outcome: "running"`：同一个 `id`，`decider` 已填，`seats` 写出这次参与的工位和候选（被挡的为 `skipped`，其余为 `backup`），`picked`、`error`、`probability` 为 `null`。结果出来后追加同一 `id` 的结果行，读的一方以结果行为准。不调决策模型的选位立刻出结果，只写结果行。
 - 记录只含任务摘要，不存完整提示词、密钥或登录信息。只留最近 7 天，按日文件整个删除，不跟历史保留天数。
 

@@ -23,7 +23,8 @@
 
 - 工位 `available` 省略即可用。新派发默认由服务按主选和备选顺位取第一个可用（开启同档随机时，分组与自建工位改为每次在当前可用候选中按用户设的权重独立随机挑一个，可能连续挑中同一个，见 [决策模型选位](decision.md)），只在启动前挑选，任务启动后才失败的不重试；`available=false` 只在全部顺位都不可用时出现。派发被拒绝、因 CLI 未安装启动失败或全部顺位不可用时，按主文件「CLI 与模型」用 `reason` 和 `replacement` 处理。`list_members` 始终确定性展示首个可用顺位：生效的是备选时工位带 `fallback_position`，全部顺位都不可用时 `reason` 会汇总各顺位的不可用原因。
 - CLI 或模型在冷却时该顺位不可用，同额度组的模型一起冷却：认证冷却持续到解除，配额按重置时间冷却（最长 8 天，取不到时冷却 1 小时），计费冷却 30 分钟。
-- 用户可在 App 解除冷却；仅当用户在当前对话明确要求解除时，调 `clear_provider_cooldown(provider=..., model=..., account=...)`，省略 `model` 解除该账号全部冷却；每个账号独立冷却，具名账号用 `list_members` 的 `accounts` 里的 id 指定，省略 `account` 只作用于默认账号。
+- 用户在当前对话明确要求停用某个 CLI、模型或账号一段时间时，调 `set_provider_cooldown(provider=..., model=..., account=..., until=... 或 minutes=...)`，最长 8 天，到期自动恢复；省略 `account` 冻结全部账号，对本机所有主管会话生效，不影响运行中的任务。不自行推断时长，用户没说到什么时候就先问。报错写「frozen by the user」是用户冻结，不是额度用尽，换别的 CLI，不擅自解除。
+- 用户可在 App 解除冷却；仅当用户在当前对话明确要求解除时，调 `clear_provider_cooldown(provider=..., model=..., account=...)`，省略 `model` 解除该账号全部冷却；每个账号独立冷却，具名账号用 `list_members` 的 `accounts` 里的 id 指定，省略 `account` 清默认账号的冷却和对全部账号设的冻结。返回 `cleared: false` 表示还有范围更大的冻结，按 `still_frozen` 里的范围再解除。
 
 ## 配额阻断后的同 CLI 换模型续接
 

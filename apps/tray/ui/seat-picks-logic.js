@@ -54,6 +54,7 @@ window.SeatPickLogic = (() => {
     if (FIXED[raw]) return L(...FIXED[raw]);
     const status = raw.match(/^instance status is (\S+)/);
     if (status) return L(`状态是 ${status[1]}`, `status ${status[1]}`);
+    if (candidate?.by === "frozen") return L("已冻结", "frozen");
     if (candidate?.by === "cooldown") return L("冷却中", "cooling down");
     if (candidate?.by === "limit") return L("同时运行已满", "at its run limit");
     return raw || L("不可用", "unavailable");

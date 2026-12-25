@@ -37,6 +37,7 @@ test("reset times read as a person says them, and reasons in the page's language
   assert.equal(logic.why({ reason: "quota exhausted (five_hour, seven_day)", by: "t3" }, zh), "5 小时、每周额度用尽");
   assert.equal(logic.why({ reason: "instance is unauthenticated", by: "t3" }, zh), "没有登录");
   assert.equal(logic.why({ reason: "codex cooling down until …", by: "cooldown" }, zh), "冷却中");
+  assert.equal(logic.why({ reason: "codex CLI (all accounts) is frozen by the user until …", by: "frozen" }, zh), "已冻结");
   assert.equal(logic.why({ reason: "something new", by: "t3" }, zh), "something new");
   assert.equal(logic.blockedText(quota, zh, now), "每周额度用尽 · 周六 07:01 恢复 · 还有 43 小时");
   assert.equal(logic.blockedText(cand("codex", "gpt-6", "skipped"), en, now), "unavailable");
