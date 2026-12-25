@@ -389,6 +389,7 @@ async def _acquire_and_start_bot_task(
             account=target.account,
         )
         validate_provider_options(base_request)
+        base_request = await conversations.probe_launch(base_request)
         if resumed_acquired is not None:
             assert resumed is not None
             hold = conversations.bind_resumed_isolation(base_request, resumed_acquired, resumed)

@@ -876,6 +876,18 @@ class Conversations(ConversationStore):
             None,
         )
 
+    async def probe_launch(self, request: InvocationRequest) -> InvocationRequest:
+        """Ask the CLI what its launch needs, off the event loop, before the synchronous
+        start_task. Call it before taking slots or directories: cancelling here holds nothing."""
+        probe = get_adapter(request.provider).launch_probe(request)
+        if probe is None:
+            return request
+        self._launch_probes += 1
+        try:
+            return replace(request, launch_probe=await asyncio.to_thread(probe))
+        finally:
+            self._launch_probes -= 1
+
     def start_task(
         self,
         request: InvocationRequest,
@@ -1009,6 +1021,8 @@ class Conversations(ConversationStore):
                 if bridge is not None:
                     request = replace(request, mcp_bridge=bridge)
             prepared = self.manager.prepare(request)
+            # Later turns copy this request and must not reuse the answer.
+            request = replace(request, launch_probe=None)
             startup.cleanup_paths = tuple(Path(path) for path in prepared.cleanup_paths)
             # Held by the run until it ends: no other server can resume this session meanwhile.
             if startup.native_lock is None:

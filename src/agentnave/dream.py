@@ -377,6 +377,7 @@ async def run_dream_target(
     conversations = _conversations(ctx)
     manager = _manager(ctx)
     request = _build_dream_request(ctx, target=target, prompt=prompt, cwd=cwd, access=access)
+    request = await conversations.probe_launch(request)
     try:
         hold = await conversations.acquire_task_isolation(
             request,

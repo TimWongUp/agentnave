@@ -7,9 +7,10 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 from agentnave.adapters.base import (
     AdapterHooks,
@@ -83,7 +84,10 @@ def _scalar(raw: str) -> str:
     return raw
 
 
-def profile_routes(executable: str) -> tuple[tuple[str, str] | None, dict[str, str]]:
+type ProfileRoutes = tuple[tuple[str, str] | None, dict[str, str]]
+
+
+def profile_routes(executable: str) -> ProfileRoutes:
     """The headless profile's composed agent-default-model (route, model), if readable, and
     the route of each model its configured providers declare (first declaration wins).
 
@@ -235,6 +239,11 @@ class DeepSeekAdapter(AdapterHooks):
             rows.extend(f"- id: {row}\n  disabled: false\n" for row in _STORED_CREDENTIAL_ROWS)
         return tuple(rows)
 
+    def launch_probe(self, request: InvocationRequest) -> Callable[[], ProfileRoutes] | None:
+        if "provider" in request.provider_options:
+            return None
+        return lambda: profile_routes(self.executable())
+
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
         options = dict(request.provider_options)
         route = options.get("provider")
@@ -244,7 +253,8 @@ class DeepSeekAdapter(AdapterHooks):
             # The profile's default model keeps its own route (a gateway, say), a model a
             # configured provider declares takes that provider's route, and any other bare
             # model is one of dsh's bundled official models.
-            default, routes = profile_routes(self.executable())
+            probed = cast(ProfileRoutes | None, request.launch_probe)
+            default, routes = probed or profile_routes(self.executable())
             model = options.get("model")
             if model is None:
                 route = default[0] if default is not None else None

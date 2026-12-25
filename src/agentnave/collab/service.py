@@ -676,6 +676,7 @@ class CollabHub:
                 next_request = self._build_continuation_request(
                     record, task, session_id, queued.message
                 )
+                next_request = await self._conversations.probe_launch(next_request)
                 worker_env: dict[str, str] | None = None
                 next_general_memory = task.bot_general_memory
                 bot_config = None

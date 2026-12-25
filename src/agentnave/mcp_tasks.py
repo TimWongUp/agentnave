@@ -414,6 +414,7 @@ async def _acquire_and_start_task(
             swarm_role="sub_boss" if launch.sub_boss else None,
         )
         validate_provider_options(request)
+        request = await conversations.probe_launch(request)
         if resumed_acquired is not None:
             assert arguments.resumed_task is not None
             hold = conversations.bind_resumed_isolation(
