@@ -3657,3 +3657,154 @@ fn delete_bot_keeps_bots_and_library_consistent_on_save_or_read_failure() {
             .contains_key("writer")
     );
 }
+
+#[test]
+fn delete_library_mcp_reports_key_errors_rolls_back_and_never_leaks_secrets() {
+    if crate::PREVIEW {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let secret = "sk-secret-do-not-leak-9999";
+
+    let seed = || {
+        let lib = crate::library::LibraryFile {
+            version: 1,
+            skills: vec![],
+            mcps: vec![
+                crate::library::LibraryMcp {
+                    id: "chatcut".into(),
+                    name: "ChatCut".into(),
+                    description: String::new(),
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "@chatcut/mcp".into()],
+                    env: Default::default(),
+                    secret_env_keys: vec!["CHATCUT_API_KEY".into()],
+                    cwd: None,
+                    source_host: None,
+                },
+                crate::library::LibraryMcp {
+                    id: "other".into(),
+                    name: "Other".into(),
+                    description: String::new(),
+                    command: "npx".into(),
+                    args: vec![],
+                    env: Default::default(),
+                    secret_env_keys: vec!["OTHER_KEY".into()],
+                    cwd: None,
+                    source_host: None,
+                },
+            ],
+            bot_mcps: std::collections::BTreeMap::from([("writer".into(), vec!["chatcut".into()])]),
+        };
+        crate::library::save_library(&root, &lib).unwrap();
+        let keys = crate::library::LibraryKeysFile {
+            version: 1,
+            mcps: std::collections::BTreeMap::from([
+                (
+                    "chatcut".into(),
+                    std::collections::BTreeMap::from([("CHATCUT_API_KEY".into(), secret.into())]),
+                ),
+                (
+                    "other".into(),
+                    std::collections::BTreeMap::from([(
+                        "OTHER_KEY".into(),
+                        "other-secret-value".into(),
+                    )]),
+                ),
+            ]),
+        };
+        crate::library::save_keys(&root, &keys).unwrap();
+    };
+    seed();
+
+    // 1. Unreadable/corrupted library-keys.json must fail without deleting MCP or leaking secrets.
+    fs::write(
+        root.join("library-keys.json"),
+        format!("{{\"version\":1,\"mcps\":{{\"chatcut\":{{\"CHATCUT_API_KEY\":\"{secret}\""),
+    )
+    .unwrap();
+    let corrupt_resp = post(
+        &ctx,
+        "/app/bots/library/mcps/delete",
+        &json!({ "id": "chatcut" }),
+    );
+    assert_eq!(corrupt_resp.status, 409);
+    let corrupt_text = String::from_utf8_lossy(&corrupt_resp.body);
+    assert!(corrupt_text.contains("密钥"), "{corrupt_text}");
+    assert!(!corrupt_text.contains(secret), "{corrupt_text}");
+    assert!(
+        crate::library::read_library(&root)
+            .unwrap()
+            .mcps
+            .iter()
+            .any(|m| m.id == "chatcut")
+    );
+
+    // 2. Failing to write library-keys.json must fail without deleting MCP or leaking secrets.
+    seed();
+    let save_keys_fail = super::request::delete_library_mcp_with(
+        &root,
+        "chatcut",
+        |_, _| Err("无法保存 library-keys.json".into()),
+        crate::library::save_library,
+    );
+    assert_eq!(save_keys_fail.status, 409);
+    let fail_text = String::from_utf8_lossy(&save_keys_fail.body);
+    assert!(fail_text.contains("密钥"), "{fail_text}");
+    assert!(!fail_text.contains(secret), "{fail_text}");
+    assert!(
+        crate::library::read_library(&root)
+            .unwrap()
+            .mcps
+            .iter()
+            .any(|m| m.id == "chatcut")
+    );
+    assert_eq!(
+        crate::library::read_keys(&root).unwrap().mcps["chatcut"]["CHATCUT_API_KEY"],
+        secret
+    );
+
+    // 3. Failing to write library.json after clearing keys must roll back library-keys.json.
+    seed();
+    let save_lib_fail = super::request::delete_library_mcp_with(
+        &root,
+        "chatcut",
+        crate::library::save_keys,
+        |_, _| Err("模拟 library.json 写入失败".into()),
+    );
+    assert_eq!(save_lib_fail.status, 409);
+    let lib_fail_text = String::from_utf8_lossy(&save_lib_fail.body);
+    assert!(!lib_fail_text.contains(secret), "{lib_fail_text}");
+    assert_eq!(
+        crate::library::read_keys(&root).unwrap().mcps["chatcut"]["CHATCUT_API_KEY"],
+        secret
+    );
+    assert!(
+        crate::library::read_library(&root)
+            .unwrap()
+            .mcps
+            .iter()
+            .any(|m| m.id == "chatcut")
+    );
+
+    // 4. Healthy deletion removes the MCP, its bot bindings, and only its saved keys.
+    seed();
+    let ok_resp = post(
+        &ctx,
+        "/app/bots/library/mcps/delete",
+        &json!({ "id": "chatcut" }),
+    );
+    assert_eq!(ok_resp.status, 200);
+    let after_lib = crate::library::read_library(&root).unwrap();
+    assert!(!after_lib.mcps.iter().any(|m| m.id == "chatcut"));
+    assert!(after_lib.bot_mcps["writer"].is_empty());
+    let after_keys = crate::library::read_keys(&root).unwrap();
+    assert!(!after_keys.mcps.contains_key("chatcut"));
+    assert_eq!(after_keys.mcps["other"]["OTHER_KEY"], "other-secret-value");
+}
