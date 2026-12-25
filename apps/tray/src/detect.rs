@@ -10,6 +10,8 @@ pub(crate) mod update;
 use probe::*;
 pub(crate) use probe::{login_exec, search_path};
 
+#[cfg(any(unix, test))]
+pub(crate) use locate::resolve_on_path;
 pub(crate) use locate::standalone_codex;
 #[cfg(windows)]
 pub(crate) use locate::store_packages;
