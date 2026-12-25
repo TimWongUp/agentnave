@@ -7,7 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::Digest;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) const API: &str = "https://api.openai.com/v1";
 const ISSUER: &str = "https://auth.openai.com";
@@ -23,6 +23,8 @@ const CALLBACK: &str = "127.0.0.1:1455";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 /// Refresh this long before a token expires, so no request starts with one about to.
 const MARGIN_SECONDS: u64 = 180;
+/// Reuse an account's model list briefly during summaries; settings refresh still hits the network.
+const MODELS_CACHE_TTL: Duration = Duration::from_secs(300);
 /// Refusals of a refresh token that will never work again.
 const DEAD: [&str; 6] = [
     "invalid_grant",
@@ -45,6 +47,35 @@ static FLOW: Mutex<Flow> = Mutex::new(Flow {
     error: None,
 });
 static REFRESH: Mutex<()> = Mutex::new(());
+type CachedModels = (Instant, Vec<SummaryModel>);
+static MODELS: LazyLock<Mutex<HashMap<String, CachedModels>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(super) struct Account {
+    pub token: String,
+    id: String,
+}
+
+impl Account {
+    fn from(account: &Value, token: &str) -> Self {
+        let id = storage::hash(
+            &json!([
+                account["user"].as_str().unwrap_or(""),
+                account["client"].as_str().unwrap_or(""),
+                account["plan"].as_str().unwrap_or(""),
+            ])
+            .to_string(),
+        );
+        Self {
+            token: token.to_string(),
+            id,
+        }
+    }
+}
+
+fn models_cache_key(base: &str, account: &Account) -> String {
+    storage::hash(&json!([base, &account.id]).to_string())
+}
 
 fn flow() -> std::sync::MutexGuard<'static, Flow> {
     FLOW.lock().unwrap_or_else(|e| e.into_inner())
@@ -375,7 +406,7 @@ fn account_from(reply: &Value, client: &str, host: &str, user: &str) -> Result<V
 }
 
 /// A token that isn't about to expire. The refresh token rotates, so only one refresh runs.
-pub(super) fn access_token(root: &Path) -> Result<String, String> {
+pub(super) fn access_token(root: &Path) -> Result<Account, String> {
     let _guard = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
     let account = storage::read_keys(root)?["chatgpt"].clone();
     let (Some(access), Some(refresh), Some(client)) = (
@@ -386,7 +417,7 @@ pub(super) fn access_token(root: &Path) -> Result<String, String> {
         return Err("请先用 ChatGPT 账号登录".into());
     };
     if account["expires"].as_u64().unwrap_or(0) > now() + MARGIN_SECONDS {
-        return Ok(access.to_string());
+        return Ok(Account::from(&account, access));
     }
     let reply = post_token(
         TOKEN,
@@ -407,7 +438,7 @@ pub(super) fn access_token(root: &Path) -> Result<String, String> {
         }
         // A hiccup: the token in hand still works until it expires.
         Err(_) if account["expires"].as_u64().unwrap_or(0) > now() => {
-            return Ok(access.to_string());
+            return Ok(Account::from(&account, access));
         }
         Err(error) => return Err(format!("ChatGPT 令牌刷新失败：{error}")),
     };
@@ -425,7 +456,10 @@ pub(super) fn access_token(root: &Path) -> Result<String, String> {
         json!(renewed)
     };
     save_refresh(root, refresh, &fresh)?;
-    Ok(fresh["access"].as_str().unwrap_or("").to_string())
+    Ok(Account::from(
+        &fresh,
+        fresh["access"].as_str().unwrap_or(""),
+    ))
 }
 
 fn save_refresh(root: &Path, refresh: &str, fresh: &Value) -> Result<(), String> {
@@ -488,7 +522,8 @@ fn revoke(refresh: &str, client: &str) -> Result<(), String> {
 }
 
 /// Sign in with ChatGPT takes Responses only: stored nowhere, streamed, with no token limit.
-pub(super) fn respond(
+pub(super) fn respond_at(
+    base: &str,
     token: &str,
     model: &str,
     message: &str,
@@ -509,10 +544,16 @@ pub(super) fn respond(
     if let Some(effort) = reasoning_effort {
         body["reasoning"] = json!({"effort":effort});
     }
+    let http_client =
+        if reqwest::Url::parse(base).is_ok_and(|url| crate::endpoint::is_loopback_url(&url)) {
+            LOCAL_SUMMARY_CLIENT.clone()?
+        } else {
+            client()?
+        };
     // OpenAI finds a conversation's cached prompt by these headers, not by the body's key.
     let bytes = http(
-        client()?
-            .post(format!("{API}/responses"))
+        http_client
+            .post(format!("{base}/responses"))
             .bearer_auth(token)
             .header("session-id", session)
             .header("thread-id", session)
@@ -571,9 +612,28 @@ fn explain(error: String) -> String {
 
 /// The account's list for pickers, then the models Codex lists for a ChatGPT plan that it leaves
 /// out: the token is served as Codex on the plan and runs Codex's newest models too.
-pub(super) fn models(token: &str) -> Result<Vec<SummaryModel>, String> {
+pub(super) fn models(account: &Account) -> Result<Vec<SummaryModel>, String> {
+    models_at(API, account)
+}
+
+pub(super) fn models_at(base: &str, account: &Account) -> Result<Vec<SummaryModel>, String> {
+    let models = fetch_models(base, &account.token)?;
+    let mut cache = MODELS.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|_, (at, _)| at.elapsed() < MODELS_CACHE_TTL);
+    cache.insert(
+        models_cache_key(base, account),
+        (Instant::now(), models.clone()),
+    );
+    Ok(models)
+}
+
+fn fetch_models(base: &str, token: &str) -> Result<Vec<SummaryModel>, String> {
     let value = response_value(
-        request(summary_client()?.get(format!("{API}/models")), token, API),
+        request(
+            summary_client_for(base)?.get(format!("{base}/models")),
+            token,
+            base,
+        ),
         token,
     )
     .map_err(explain)?;
@@ -595,6 +655,24 @@ pub(super) fn models(token: &str) -> Result<Vec<SummaryModel>, String> {
         return Err("ChatGPT 没有为这个账号列出模型".into());
     }
     Ok(models)
+}
+
+fn cached_models(
+    base: &str,
+    account: &Account,
+    ttl: Duration,
+) -> Result<Vec<SummaryModel>, String> {
+    let key = models_cache_key(base, account);
+    if let Some(models) = MODELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .filter(|(at, _)| at.elapsed() < ttl)
+        .map(|(_, models)| models.clone())
+    {
+        return Ok(models);
+    }
+    models_at(base, account)
 }
 
 /// The models Codex CLI last cached, in its order.
@@ -619,8 +697,23 @@ fn codex_models() -> Vec<SummaryModel> {
 }
 
 /// The effort to ask for: the user's pick when the model has it, else its lowest.
-pub(super) fn effort(token: &str, model: &str, selected: &str) -> Result<Option<String>, String> {
-    let levels = models(token)
+pub(super) fn effort_at(
+    base: &str,
+    account: &Account,
+    model: &str,
+    selected: &str,
+) -> Result<Option<String>, String> {
+    effort_with_ttl(base, account, model, selected, MODELS_CACHE_TTL)
+}
+
+pub(super) fn effort_with_ttl(
+    base: &str,
+    account: &Account,
+    model: &str,
+    selected: &str,
+    ttl: Duration,
+) -> Result<Option<String>, String> {
+    let levels = cached_models(base, account, ttl)
         .ok()
         .and_then(|models| models.into_iter().find(|m| m.id == model))
         .map(|m| m.reasoning_levels);
@@ -753,5 +846,21 @@ mod tests {
         let keys = json!({"chatgpt":{"access":"secret-a","refresh":"secret-r","user":"a@b.c"}});
         let shown = state(&keys).to_string();
         assert!(shown.contains("a@b.c") && !shown.contains("secret"));
+    }
+
+    #[test]
+    fn account_id_ignores_rotating_access_token_and_distinguishes_accounts() {
+        let first = json!({"user":"u@example.com","client":"c1","plan":"plus","access":"tok-1"});
+        let rotated = json!({"user":"u@example.com","client":"c1","plan":"plus","access":"tok-2"});
+        let other_user =
+            json!({"user":"v@example.com","client":"c1","plan":"plus","access":"tok-1"});
+        let other_plan =
+            json!({"user":"u@example.com","client":"c1","plan":"pro","access":"tok-1"});
+        let a1 = Account::from(&first, "tok-1");
+        let a2 = Account::from(&rotated, "tok-2");
+        assert_eq!(a1.id, a2.id);
+        assert_ne!(a1.id, Account::from(&other_user, "tok-1").id);
+        assert_ne!(a1.id, Account::from(&other_plan, "tok-1").id);
+        assert!(!a1.id.contains("tok-1"));
     }
 }

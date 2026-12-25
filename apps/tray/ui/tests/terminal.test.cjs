@@ -138,7 +138,7 @@ function createDomNode(tag, doc) {
   return node;
 }
 
-function createHarness({ theme = "dark", lang = "zh", useRealXterm = false, openRealDom = false, deferWrite = false, transport } = {}) {
+function createHarness({ theme = "dark", lang = "zh", useRealXterm = false, openRealDom = false, deferWrite = false, platform = "MacIntel", userAgent = "Mac", stream = false, transport } = {}) {
   const docListeners = {};
   const winListeners = {};
   const observers = [];
@@ -198,7 +198,7 @@ function createHarness({ theme = "dark", lang = "zh", useRealXterm = false, open
       removeEventListener() {},
       getComputedStyle: () => ({ getPropertyValue: () => "10px" }),
       matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }),
-      navigator: { userAgent: "Mac", platform: "MacIntel", language: "en-US" },
+      navigator: { userAgent, platform, language: "en-US" },
       performance: { now: () => Date.now() },
       devicePixelRatio: 2,
     });
@@ -231,10 +231,16 @@ function createHarness({ theme = "dark", lang = "zh", useRealXterm = false, open
   };
 
   const context = vm.createContext({
+    TextDecoder,
+    navigator: { userAgent, platform, language: "en-US" },
     URLSearchParams: class {
-      get(key) { return key === "session" ? "42" : null; }
+      get(key) {
+        if (key === "session") return "42";
+        if (key === "stream") return stream ? "1" : null;
+        return null;
+      }
     },
-    location: { search: "?session=42", origin: "http://agentnave.localhost" },
+    location: { search: stream ? "?session=42&stream=1" : "?session=42", origin: "http://agentnave.localhost" },
     document: {
       documentElement: root,
       createElement: tag => domDoc ? createDomNode(tag, domDoc) : ({ className: "", offsetWidth: 800, offsetHeight: 600 }),
@@ -686,5 +692,111 @@ test("macOS IME Shift+punctuation delivers ？ once on first press and once on s
   assert.deepEqual(app.inputs, ["？", "？"]);
 
   hold(makeResponse({ body: "", headers: { "X-Terminal-Start": 0, "X-Terminal-End": 0, "X-Terminal-Exit": "0" } }));
+  await flush();
+});
+
+test("Windows Ctrl+V and Ctrl+Shift+V let browser paste run without duplicate or \\x16, Ctrl+C copies selection or sends SIGINT, macOS Cmd+V unaffected", async () => {
+  let holdWin;
+  let winStep = 0;
+  const winApp = createHarness({
+    useRealXterm: true,
+    openRealDom: true,
+    platform: "Win32",
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    transport: async () => {
+      if (++winStep === 1) {
+        return makeResponse({ body: "\x1b[?2004h", headers: { "X-Terminal-Start": 0, "X-Terminal-End": 8, "X-Terminal-Appearance": 0 } });
+      }
+      return new Promise(resolve => { holdWin = resolve; });
+    },
+  });
+  await winApp.start();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const winTerm = winApp.term();
+  const winTa = winTerm.textarea;
+  assert.ok(winTa);
+
+  const keyEvent = (extra) => ({ getModifierState: () => false, ...extra });
+  // Ctrl+V should NOT emit \x16 (let browser native paste fire)
+  winTa.dispatchEvent(keyEvent({ type: "keydown", key: "v", keyCode: 86, which: 86, ctrlKey: true, shiftKey: false, altKey: false, metaKey: false }));
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(winApp.inputs, []);
+
+  // Native paste event following Ctrl+V delivers bracketed paste exactly once
+  winTa.dispatchEvent({
+    type: "paste",
+    clipboardData: { getData: () => "PASTE_CODE" },
+  });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(winApp.inputs, ["\x1b[200~PASTE_CODE\x1b[201~"]);
+
+  // Ctrl+Shift+V also does not emit control char
+  winTa.dispatchEvent(keyEvent({ type: "keydown", key: "V", keyCode: 86, which: 86, ctrlKey: true, shiftKey: true, altKey: false, metaKey: false }));
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(winApp.inputs.length, 1);
+
+  // Ctrl+C with NO selection sends \x03 (SIGINT)
+  winTerm.hasSelection = () => false;
+  winTa.dispatchEvent(keyEvent({ type: "keydown", key: "c", keyCode: 67, which: 67, ctrlKey: true, shiftKey: false, altKey: false, metaKey: false }));
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(winApp.inputs, ["\x1b[200~PASTE_CODE\x1b[201~", "\x03"]);
+
+  // Ctrl+C WITH selection does NOT send \x03 (lets browser copy run)
+  winTerm.hasSelection = () => true;
+  winTa.dispatchEvent(keyEvent({ type: "keydown", key: "c", keyCode: 67, which: 67, ctrlKey: true, shiftKey: false, altKey: false, metaKey: false }));
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(winApp.inputs, ["\x1b[200~PASTE_CODE\x1b[201~", "\x03"]);
+
+  holdWin(makeResponse({ body: "", headers: { "X-Terminal-Start": 8, "X-Terminal-End": 8, "X-Terminal-Exit": "0" } }));
+  await flush();
+
+  // macOS: Cmd+V (metaKey) and Ctrl+C unaffected
+  let holdMac;
+  let macStep = 0;
+  const macApp = createHarness({
+    useRealXterm: true,
+    openRealDom: true,
+    platform: "MacIntel",
+    userAgent: "Macintosh",
+    transport: async () => {
+      if (++macStep === 1) return makeResponse({ body: "", headers: { "X-Terminal-Start": 0, "X-Terminal-End": 0, "X-Terminal-Appearance": 0 } });
+      return new Promise(resolve => { holdMac = resolve; });
+    },
+  });
+  await macApp.start();
+  const macTerm = macApp.term();
+  macTerm.hasSelection = () => true;
+  macTerm.textarea.dispatchEvent({ type: "keydown", key: "v", keyCode: 86, which: 86, ctrlKey: false, metaKey: true, altKey: false, shiftKey: false });
+  macTerm.textarea.dispatchEvent({ type: "keydown", key: "c", keyCode: 67, which: 67, ctrlKey: true, metaKey: false, altKey: false, shiftKey: false });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(macApp.inputs, ["\x03"]);
+
+  holdMac(makeResponse({ body: "", headers: { "X-Terminal-Start": 0, "X-Terminal-End": 0, "X-Terminal-Exit": "0" } }));
+  await flush();
+});
+
+test("terminal frame forwards raw output chunks to parent when stream=1 and handles layout message", async () => {
+  let step = 0;
+  let hold;
+  const app = createHarness({
+    stream: true,
+    transport: async () => {
+      if (++step === 1) {
+        return makeResponse({
+          body: "Open https://accounts.google.com/o/oauth2/auth\r\n",
+          headers: { "X-Terminal-Start": 0, "X-Terminal-End": 48, "X-Terminal-Appearance": 0 },
+        });
+      }
+      return new Promise(resolve => { hold = resolve; });
+    },
+  });
+  await app.start();
+  await flush();
+  const outMsg = app.posted.find(p => p.message?.action === "output");
+  assert.ok(outMsg, "output chunk forwarded to parent");
+  assert.equal(outMsg.message.session, 42);
+  assert.match(outMsg.message.text, /accounts\.google\.com/);
+
+  hold(makeResponse({ body: "", headers: { "X-Terminal-Start": 48, "X-Terminal-End": 48, "X-Terminal-Exit": "0" } }));
   await flush();
 });

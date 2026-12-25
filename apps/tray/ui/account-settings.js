@@ -20,6 +20,7 @@
   let busy = false;
   let login = null; // The open sign-in dialog: { dialog, session, id }.
   let addDialog = null; // The open 2-step add-account wizard dialog state.
+  let closingDialogs = 0; // Modals still playing their exit animation before dialog.close() clears inert.
 
   // Every account the page lists, named and clean alike; ids are unique across both.
   const allAccounts = () => [...(S.accounts || []), ...(S.clean || [])];
@@ -160,7 +161,7 @@
   }
 
   async function readState(id, force = false) {
-    if (!tellsState(id) || (!force && states.has(id))) return;
+    if (!tellsState(id) || (!force && states.has(id))) return states.get(id)?.state || null;
     states.set(id, { loading: true });
     try {
       const state = await (await fetch(`/app/accounts/status?id=${encodeURIComponent(id)}`, { cache: "no-store" })).json();
@@ -170,6 +171,7 @@
     }
     S.renderCards();
     renderWizardStatus();
+    return states.get(id)?.state || null;
   }
 
   function take(data) {
@@ -252,93 +254,83 @@
     if (data.delete_error) S.showNotice(L(`账号已移除，但目录没有删除：${data.delete_error}`, `Account removed, but its folder was not deleted: ${data.delete_error}`), true);
   }
 
-  function createLoginFrame(session, label) {
-    const frame = el("iframe", {
-      className: "account-login-frame",
-      src: `/terminal/?session=${session}`,
-      title: L(`${label} 的登录终端`, `Sign-in terminal of ${label}`),
-    });
-    AN.onMockTerminalFrame?.(frame, session, label);
-    return frame;
-  }
-
-  // `agy acp --login` waits for the code the Google page shows; its own prompt is easy to miss.
-  function loginHint(provider) {
-    return provider === "antigravity"
-      ? el("p", { className: "account-login-hint" }, L(
-        "在浏览器打开下面的链接并登录，把网页显示的验证码粘贴到终端里，按回车。",
-        "Open the link below in a browser and sign in, then paste the code the page shows into the terminal and press Enter."))
-      : null;
-  }
-
   function closeTerminal(session) {
     fetch(`/app/terminal/close?session=${session}`, { method: "POST", headers: { "X-AgentNave-Action": "1" } }).catch(() => {});
+  }
+
+  function loginSuccessMeta(id, focusKey) {
+    if (!tellsState(id)) return null;
+    const entry = states.get(id);
+    if (!entry?.state?.logged_in) return null;
+    const emailBtn = emailToggleButton(id, entry.state.email, focusKey);
+    const tag = statusTag(entry.state);
+    if (!emailBtn && !tag) return null;
+    return el("span", { className: "account-login-success-meta" },
+      emailBtn,
+      tag ? el("span", { className: "member-muted" }, `· ${tag}`) : null);
+  }
+
+  // Rebuilding inert #cli-cards behind an open modal dialog clears macOS WKWebView's AXWebArea
+  // children; hold card redraws while any account modal (including exit animation) keeps it inert.
+  const syncDialogDeferred = () => S.setAccountDialogOpen?.(Boolean(login || addDialog || closingDialogs > 0));
+
+  function dismissModal(dialog) {
+    closingDialogs += 1;
+    syncDialogDeferred();
+    let done = false;
+    const gone = () => {
+      if (done) return;
+      done = true;
+      dialog.remove();
+      closingDialogs = Math.max(0, closingDialogs - 1);
+      syncDialogDeferred();
+    };
+    if (dialog.open && globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog, gone);
+    else { if (dialog.open) dialog.close(); gone(); }
   }
 
   // ------------------------------------------------------------------ standalone sign-in dialog
   function closeLogin() {
     if (!login) return;
-    const { dialog, session, id } = login;
+    const { dialog, ctrl, id } = login;
     login = null;
-    closeTerminal(session);
-    const gone = () => { dialog.remove(); };
-    if (dialog.open && globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog, gone);
-    else { if (dialog.open) dialog.close(); gone(); }
+    ctrl.dispose();
+    dismissModal(dialog);
     void readState(id, true);
   }
 
   function openLogin(account, session) {
     closeLogin();
-    const frame = createLoginFrame(session, account.label);
-    const done = el("button", { type: "button", className: "primary", onClick: closeLogin }, L("完成", "Done"));
-    const dialog = el("dialog", { className: "upd account-login", "aria-label": L(`登录 ${account.label}`, `Sign in ${account.label}`) },
-      el("h2", {}, account.label), loginHint(account.provider), frame, el("div", { className: "upd-row" }, done));
+    const dialog = el("dialog", { className: "upd account-login", "aria-label": L(`登录 ${account.label}`, `Sign in ${account.label}`) });
+    const ctrl = AN.accountLogin.mount({
+      account,
+      session,
+      tellsState: tellsState(account.id),
+      reauth: Boolean(states.get(account.id)?.state?.logged_in),
+      readState: () => readState(account.id, true),
+      onRetry: async () => (await post("/app/accounts/login", { id: account.id, cols: 96, rows: 22 })).session,
+      onClose: closeLogin,
+      onTerminalToggle: (open) => {
+        dialog.className = `upd account-login${open ? " is-terminal-open" : ""}`;
+      },
+      statusLineRender: () => loginSuccessMeta(account.id, `${account.provider || PROVIDER}/accounts/${account.id}/login-email`),
+    });
+    dialog.replaceChildren(el("h2", {}, account.label), ctrl.root);
     dialog.addEventListener("cancel", (event) => { event.preventDefault(); closeLogin(); });
     document.body.appendChild(dialog);
-    login = { dialog, session, id: account.id };
+    login = { dialog, session, ctrl, id: account.id };
+    syncDialogDeferred();
     dialog.showModal();
     globalThis.ANMotion?.dialogEnter?.(dialog);
   }
 
-  // The login CLI ends by itself once the browser step is done; the state is read again then.
-  window.addEventListener("message", (event) => {
-    if (event.data?.type !== "agentnave:terminal" || event.data.action !== "exited") return;
-    if (login && event.data.session === login.session) {
-      void readState(login.id, true);
-    }
-    if (addDialog?.step === 2 && addDialog.account && event.data.session === addDialog.session) {
-      void readState(addDialog.account.id, true);
-    }
-  });
-
   // ------------------------------------------------------------------ 2-step add-account wizard dialog
   function renderWizardStatus() {
+    if (login?.ctrl) {
+      login.ctrl.refreshState(states.get(login.id)?.state || null);
+    }
     if (!addDialog || addDialog.step !== 2 || !addDialog.account) return;
-    const { account, statusBox, finishBtn } = addDialog;
-    const entry = states.get(account.id);
-    const told = tellsState(account.id);
-    const signedIn = !told || Boolean(entry?.state?.logged_in);
-    if (statusBox?.replaceChildren) {
-      statusBox.replaceChildren(...(told ? [statusLine(account.id, `claude/accounts/${account.id}/wizard-email`)] : []));
-    }
-    if (finishBtn) {
-      finishBtn.replaceChildren(signedIn ? L("完成", "Done") : L("稍后登录", "Sign in later"));
-      finishBtn.className = signedIn ? "primary" : "";
-    }
-  }
-
-  function scheduleWizardPoll(accountId) {
-    if (!addDialog || addDialog.step !== 2 || addDialog.account?.id !== accountId) return;
-    if (typeof setTimeout !== "function" || !tellsState(accountId)) return;
-    if (addDialog.pollTimer) clearTimeout(addDialog.pollTimer);
-    addDialog.pollTimer = setTimeout(async () => {
-      if (!addDialog || addDialog.step !== 2 || addDialog.account?.id !== accountId) return;
-      if (states.get(accountId)?.state?.logged_in) return;
-      await readState(accountId, true);
-      if (addDialog && addDialog.step === 2 && !states.get(accountId)?.state?.logged_in) {
-        scheduleWizardPoll(accountId);
-      }
-    }, 3000);
+    addDialog.loginCtrl?.refreshState(states.get(addDialog.account.id)?.state || null);
   }
 
   function addSubmittable() {
@@ -377,14 +369,14 @@
 
   function closeAddDialog() {
     if (!addDialog || addDialog.dialogBusy) return;
-    const { dialog, session, account, pollTimer } = addDialog;
-    if (pollTimer && typeof clearTimeout === "function") clearTimeout(pollTimer);
+    const { dialog, session, account, loginCtrl } = addDialog;
     addDialog = null;
-    if (session != null) {
+    if (loginCtrl) {
+      loginCtrl.dispose();
+    } else if (session != null) {
       closeTerminal(session);
     }
-    if (dialog.open && globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog, () => dialog.remove());
-    else { if (dialog.open) dialog.close(); dialog.remove(); }
+    dismissModal(dialog);
     if (account) {
       void readState(account.id, true);
       window.dispatchEvent(new CustomEvent("agentnave:accounts-changed", { detail: { account } }));
@@ -400,20 +392,29 @@
     addDialog.step1Badge.className = "account-wizard-step is-done";
     addDialog.step2Badge.className = "account-wizard-step is-active";
 
-    const statusBox = el("div", { className: "account-wizard-status" });
-    const frameSlot = el("div", { className: "account-wizard-frame-slot" });
-    const finishBtn = el("button", {
-      type: "button",
-      dataset: { focusKey: `${PROVIDER}/accounts/wizard-finish` },
-      onClick: closeAddDialog,
-    }, L("稍后登录", "Sign in later"));
+    const ctrl = AN.accountLogin.mount({
+      account,
+      session: null,
+      isWizard: true,
+      tellsState: tellsState(account.id),
+      readState: () => readState(account.id, true),
+      onRetry: async () => {
+        const next = (await post("/app/accounts/login", { id: account.id, cols: 96, rows: 22 })).session;
+        if (addDialog && addDialog.account?.id === account.id) addDialog.session = next;
+        return next;
+      },
+      onClose: closeAddDialog,
+      onTerminalToggle: (open) => {
+        if (addDialog) addDialog.dialog.className = `upd account-add-dialog is-login-step${open ? " is-terminal-open" : ""}`;
+      },
+      statusLineRender: () => loginSuccessMeta(account.id, `claude/accounts/${account.id}/wizard-email`),
+    });
 
-    addDialog.statusBox = statusBox;
-    addDialog.finishBtn = finishBtn;
-    addDialog.stepBody.replaceChildren(...[statusBox, loginHint(account.provider), frameSlot].filter(Boolean));
-    addDialog.footer.replaceChildren(finishBtn);
+    addDialog.loginCtrl = ctrl;
+    addDialog.stepBody.replaceChildren(ctrl.root);
+    addDialog.footer.replaceChildren();
+    addDialog.footer.hidden = true;
     setDialogError("");
-    renderWizardStatus();
 
     try {
       const data = await post("/app/accounts/login", { id: account.id, cols: 96, rows: 22 });
@@ -423,11 +424,10 @@
         return;
       }
       addDialog.session = data.session;
-      frameSlot.replaceChildren(createLoginFrame(data.session, account.label));
-      scheduleWizardPoll(account.id);
+      ctrl.setSession(data.session);
     } catch (error) {
       if (!addDialog || addDialog.account?.id !== account.id) return;
-      setDialogError(`${L("无法打开登录终端：", "Could not open the sign-in terminal: ")}${error.message}`);
+      ctrl.setFailed(`${L("无法启动登录：", "Could not start sign-in: ")}${error.message}`);
     }
     void readState(account.id, true);
   }
@@ -683,6 +683,7 @@
       candidates: null, pickedDir: "", pick: null, cleanProvider, shares: "",
     };
     document.body.appendChild(dialog);
+    syncDialogDeferred();
     dialog.showModal();
     globalThis.ANMotion?.dialogEnter?.(dialog);
     input.focus?.({ preventScroll: true });

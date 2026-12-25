@@ -531,16 +531,25 @@
   // while the primary button is pressed on a non-select control—and through pointerup microtasks
   // until native click dispatch finishes—redraws are coalesced and flushed once against live state.
   let pointerPressed = false;
+  let accountDialogOpen = false;
   let pressReleaseTimer = null;
   let pressCapTimer = null;
   const deferredRenders = new Map();
 
+  function shouldDefer(key) {
+    return pointerPressed || (accountDialogOpen && (key === "cards" || key === "hosts"));
+  }
   function flushDeferredRenders() {
     if (!deferredRenders.size) return;
-    if (deferredRenders.has("hosts")) deferredRenders.delete("cards"); // It draws the cards too.
-    const renders = [...deferredRenders.values()];
-    deferredRenders.clear();
-    for (const render of renders) render();
+    if (deferredRenders.has("hosts") && !shouldDefer("hosts")) deferredRenders.delete("cards"); // It draws the cards too.
+    const ready = [];
+    for (const [key, render] of deferredRenders) {
+      if (!shouldDefer(key)) {
+        ready.push(render);
+        deferredRenders.delete(key);
+      }
+    }
+    for (const render of ready) render();
   }
   function releasePress() {
     if (pressReleaseTimer) { clearTimeout(pressReleaseTimer); pressReleaseTimer = null; }
@@ -548,6 +557,12 @@
     if (!pointerPressed) return;
     pointerPressed = false;
     flushDeferredRenders();
+  }
+  function setAccountDialogOpen(open) {
+    const next = Boolean(open);
+    if (accountDialogOpen === next) return;
+    accountDialogOpen = next;
+    if (!accountDialogOpen) flushDeferredRenders();
   }
   function isNativeMenuControl(target) {
     if (!target) return false;
@@ -573,7 +588,7 @@
     window.addEventListener("blur", releasePress);
   }
   function deferIfPressed(key, fn) {
-    if (!pointerPressed) return false;
+    if (!shouldDefer(key)) return false;
     deferredRenders.set(key, fn);
     return true;
   }
@@ -1004,7 +1019,7 @@
     $, L, el, textNode, settingTip, PROVIDERS, PROVIDER_NAMES, apiGetMembers,
     apiGetReviewSlots, postJson, takeReview, renderPermission, apiPostMembers, apiPostMemberToggle, apiGetStatus, apiCheckUpdate, SCENES,
     bossMode, withModes, memberValidationError, TABS, MOVED_TABS,
-    showNotice, enqueueMemberOp, isMemberOpBusy, rebaseMembers, applyServerMembers, formatDroppedNotice, deferIfPressed, isPointerPressed, syncHosts, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, configurationErrors,
+    showNotice, enqueueMemberOp, isMemberOpBusy, rebaseMembers, applyServerMembers, formatDroppedNotice, deferIfPressed, isPointerPressed, setAccountDialogOpen, syncHosts, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, configurationErrors,
     updateControls, limitChanged, loadLimit, saveLimit, saveLimitImmediate, saveOfficeLimit, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF
   });
   S.share({
