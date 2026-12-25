@@ -418,9 +418,9 @@ def test_macos_info_reads_privileged_ancestors() -> None:
         pytest.skip("macOS proc_pidinfo flavors")
     # Root-owned processes (launchd, a Terminal `login`) deny full BSD info to us. Their ppid
     # must still be readable for best-effort host identification.
-    assert process_info._macos_info(1).uid == 0  # pyright: ignore[reportPrivateUsage]
+    assert process_info._macos_info(1).ppid == 0  # pyright: ignore[reportPrivateUsage]
     own = process_info._macos_info(os.getpid())  # pyright: ignore[reportPrivateUsage]
-    assert own == _ProcessInfo(os.getppid(), os.geteuid())
+    assert own == _ProcessInfo(os.getppid())
 
 
 def test_zcode_reads_only_native_assistant_model(

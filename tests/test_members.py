@@ -456,7 +456,7 @@ def test_legacy_scorer_section_is_ignored(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     from agentnave.members import (
-        read_account_concurrency,
+        read_account_concurrencies,
         read_history_retention_days,
         read_memory_settings,
     )
@@ -477,7 +477,7 @@ def test_legacy_scorer_section_is_ignored(
 
     caplog.clear()
     assert read_max_running() == 4
-    assert read_account_concurrency("claude") == 2
+    assert read_account_concurrencies()["claude"] == 2
     assert read_history_retention_days(tmp_path) == 30
     assert "History cleanup is disabled" not in caplog.text
     assert read_memory_settings().root is None
@@ -487,7 +487,7 @@ def test_office_limit_never_affects_service_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agentnave.members import (
-        read_account_concurrency,
+        read_account_concurrencies,
         read_history_retention_days,
         read_memory_settings,
     )
@@ -499,7 +499,7 @@ def test_office_limit_never_affects_service_settings(
         settings["office_desk_limit"] = limit
         (tmp_path / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
         assert read_max_running() == 4
-        assert read_account_concurrency("claude") == 2
+        assert read_account_concurrencies()["claude"] == 2
         assert read_history_retention_days(tmp_path) == 30
         assert read_memory_settings().root is None
 
@@ -2110,7 +2110,7 @@ def test_t3_seats_file_strict_validation_and_activation(
         T3SeatsFileError,
         effective_t3_seats,
         read_t3_seats,
-        t3_orchestration_active,
+        t3_call_state,
     )
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
@@ -2121,7 +2121,7 @@ def test_t3_seats_file_strict_validation_and_activation(
     monkeypatch.setenv("T3CODE_THREAD_ID", "main-1")
     t3.reset_t3_mode_cache()
     assert effective_t3_seats(codex) is None
-    assert not t3_orchestration_active(codex)
+    assert t3_call_state(codex)[0] is None
 
     # Valid file with task seat, 0-candidate draft seat, image seat, and review role.
     valid: dict[str, Any] = {
@@ -2306,13 +2306,13 @@ def test_t3_seats_file_strict_validation_and_activation(
     (tmp_path / "t3-seats.json").write_text("{broken json", encoding="utf-8")
     # Missing orchestration.json or off/meetings -> never touches t3-seats.json.
     assert effective_t3_seats(codex) is None
-    assert not t3_orchestration_active(codex)
+    assert t3_call_state(codex)[0] is None
     for inactive_mode in ("off", "meetings"):
         (tmp_path / "orchestration.json").write_text(
             json.dumps({"version": 1, "preset": inactive_mode}), encoding="utf-8"
         )
         assert effective_t3_seats(codex) is None
-        assert not t3_orchestration_active(codex)
+        assert t3_call_state(codex)[0] is None
     # Active T3 modes (split, parallel, decision, custom) surface broken t3-seats.json.
     for active_mode in ("split", "parallel", "decision", "custom"):
         (tmp_path / "orchestration.json").write_text(
@@ -2327,7 +2327,7 @@ def test_t3_seats_file_strict_validation_and_activation(
             json.dumps({"version": 1, "preset": active_mode}), encoding="utf-8"
         )
         assert effective_t3_seats(codex) is not None
-        assert t3_orchestration_active(codex)
+        assert t3_call_state(codex)[0] is not None
     # effective_apps without host app_id reads as None -> inactive.
     (tmp_path / "orchestration.json").write_text(
         json.dumps({"version": 1, "preset": "split", "effective_apps": {"codex": "split"}}),
@@ -2470,13 +2470,16 @@ def test_t3_cache_filtering_unknown_passthrough_path_safety_and_privacy(
 ) -> None:
     from datetime import UTC, datetime
 
-    from agentnave.t3_cache import check_instance
+    from agentnave.t3_cache import InstanceAvailability, probe_for
 
     home = tmp_path / "t3-home"
     caches = home / "caches"
     caches.mkdir(parents=True)
     monkeypatch.setenv("T3CODE_HOME", str(home))
     now = datetime(2026, 11, 24, 10, 0, 0, tzinfo=UTC)
+
+    def check_instance(instance: str, model: str, *, now: datetime = now) -> InstanceAvailability:
+        return probe_for(now=now)(instance, model)
 
     def write(name: str, payload: object) -> None:
         (caches / f"{name}.json").write_text(json.dumps(payload), encoding="utf-8")
@@ -2597,7 +2600,7 @@ def test_t3_cache_excludes_disabled_removed_and_stale_instances(
 ) -> None:
     from datetime import UTC, datetime
 
-    from agentnave.t3_cache import check_instance, probe_for
+    from agentnave.t3_cache import probe_for
 
     home = tmp_path / "t3-home"
     caches = home / "caches"
@@ -2706,15 +2709,15 @@ def test_t3_cache_excludes_disabled_removed_and_stale_instances(
     assert probe("grok", "grok-4.7").available is False
     # Fallback > 24h staleness still excludes even when server-runtime.json is removed.
     (userdata / "server-runtime.json").unlink()
-    assert check_instance("aged_builtin", "m", now=now).available is False
+    assert probe_for(now=now)("aged_builtin", "m").available is False
     # Within 24h and without server-runtime.json, grok stays available until > 24h.
-    assert check_instance("grok", "grok-4.7", now=now).available is True
+    assert probe_for(now=now)("grok", "grok-4.7").available is True
     # A long-running T3 checked aged_builtin after it started and stopped polling it -> current.
     (userdata / "server-runtime.json").write_text(
         json.dumps({"startedAt": "2026-12-03T09:00:00Z"}),
         encoding="utf-8",
     )
-    assert check_instance("aged_builtin", "m", now=now).available is True
+    assert probe_for(now=now)("aged_builtin", "m").available is True
 
 
 @pytest.mark.parametrize(

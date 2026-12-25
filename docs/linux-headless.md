@@ -51,7 +51,7 @@ npm 全局目录若无写权限：`npm config set prefix ~/.local`。
 }
 ```
 
-可选环境变量（`src/agentnave/host.py` `detect_host()`、`mcp_server.py` `_read_excluded_providers()`）：
+可选环境变量（`src/agentnave/host.py` `detect_host()`、`mcp_runtime.py` `_read_excluded_providers()`）：
 
 - `AGENTNAVE_HOST`：宿主名，只能取 `codex|claude|codebuddy|workbuddy|grok|antigravity|pi|deepseek|hermes|zcode`。bot 不属于这些，**不要设**；这时 `list_members` 报 `"host_source":"unknown"`，属正常。（`grok` 指 Grok CLI，不是 Grok Bot。）
 - `AGENTNAVE_HOST_SESSION_ID`：当前聊天的会话 ID，优先于宿主原生环境变量；只能按聊天注入，不能给多个聊天共用同一个值。设置后可省略调用中的 `manager_session_id`。
@@ -194,7 +194,7 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 
 ### 3.5 其余可选文件
 
-- `settings.json`：`{"version":1,"max_running":12}`，同时运行的 CLI 数量上限，取值 1–32，默认 12；`history_retention_days` 取 30、90 或 180，省略或写 `null` 表示永久保留（`read_max_running`、`read_history_retention_days`）；`account_concurrency` 可选，按 CLI 设单账号跨服务进程的并发上限（`{"claude":2,"codex":null}`），取 1–10 或 `null`（不限），未写的 CLI 默认 6（`read_account_concurrency`）。
+- `settings.json`：`{"version":1,"max_running":12}`，同时运行的 CLI 数量上限，取值 1–32，默认 12；`history_retention_days` 取 30、90 或 180，省略或写 `null` 表示永久保留（`read_max_running`、`read_history_retention_days`）；`account_concurrency` 可选，按 CLI 设单账号跨服务进程的并发上限（`{"claude":2,"codex":null}`），取 1–10 或 `null`（不限），未写的 CLI 默认 6（`read_account_concurrencies`）。
 - `cli-defaults.json`：App 检测到的各 CLI 默认模型，可以不写。
 
 Codex 在非 Git 目录也可直接派发，无需额外配置；1.0 忽略旧的 `cli-options.json`。

@@ -16,16 +16,13 @@ from typing import Protocol, cast
 @dataclass(frozen=True)
 class _ProcessInfo:
     ppid: int
-    uid: int
 
 
 def _linux_info(pid: int) -> _ProcessInfo:
     root = Path(f"/proc/{pid}")
     # comm can contain spaces and parentheses; fields after the last ')' are fixed.
     fields = (root / "stat").read_text().rsplit(")", 1)[-1].split()
-    status = (root / "status").read_text()
-    uid = next(line.split()[2] for line in status.splitlines() if line.startswith("Uid:"))
-    return _ProcessInfo(int(fields[1]), int(uid))
+    return _ProcessInfo(int(fields[1]))
 
 
 def _linux_argv(pid: int) -> Sequence[str]:
@@ -83,13 +80,13 @@ def _macos_info(pid: int) -> _ProcessInfo:
     )
     libproc.proc_pidinfo.restype = ctypes.c_int
     # The short flavor also answers for setuid ancestors such as `login` or launchd, whose full
-    # PROC_PIDTBSDINFO is denied to us; both flavors report the effective uid compared below.
+    # PROC_PIDTBSDINFO is denied to us.
     info = _ProcBsdShortInfo()
     size = ctypes.sizeof(info)
     if libproc.proc_pidinfo(pid, 13, 0, ctypes.byref(info), size) != size:
         error = ctypes.get_errno() or errno.EIO
         raise OSError(error, os.strerror(error))
-    return _ProcessInfo(info.ppid, info.uid)
+    return _ProcessInfo(info.ppid)
 
 
 def _macos_argv(pid: int) -> Sequence[str]:

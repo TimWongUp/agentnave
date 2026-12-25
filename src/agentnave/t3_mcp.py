@@ -109,7 +109,6 @@ async def t3_recommend_seat(
         payload = await recommend_t3_seats(
             tasks,
             doc,
-            host=runtime.HOST.name,
             host_obj=runtime.HOST,
             excluded=runtime.task_excluded_providers(),
             child=child,

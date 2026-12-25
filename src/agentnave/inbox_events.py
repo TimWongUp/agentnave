@@ -183,15 +183,6 @@ def _add_scores(entry: BossInboxState, scores: ScoreManager, workspace: str) -> 
             entry.in_flight += 1
 
 
-def inbox_events(
-    conversations: Conversations,
-    waiting: set[str | None],
-    cancelling: set[str],
-    scores: ScoreManager | None = None,
-) -> dict[str, BossInbox]:
-    return InboxTracker().project(collect_inbox_state(conversations, waiting, cancelling, scores))
-
-
 def _item(key: str, kind: str, role: str | None, status: str) -> InboxItem:
     return {"key": key, "kind": kind, "role": role, "status": status}
 

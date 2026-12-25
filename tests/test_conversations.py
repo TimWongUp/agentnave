@@ -22,7 +22,7 @@ from mcp_types import TextContent
 
 import agentnave.conversations_store as conversations_module
 import agentnave.group as group_module
-from agentnave import mcp_history, mcp_runtime, mcp_server, views
+from agentnave import mcp_history, mcp_runtime, mcp_server, views, wait_guidance
 from agentnave.account_limits import AccountCapacityError, acquire_slot, full_accounts
 from agentnave.adapters.base import PreparedCommand
 from agentnave.adapters.claude import ClaudeAdapter
@@ -487,9 +487,10 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
         assert ready["all_finished"] is False
         # Ends are not pushed, so every reply that leaves work pending points at wait.
         assert (
-            sleeping["next"] == mcp_runtime.WAIT_NEXT and started["next"] == mcp_runtime.WAIT_NEXT
+            sleeping["next"] == wait_guidance.WAIT_NEXT
+            and started["next"] == wait_guidance.WAIT_NEXT
         )
-        assert ready["next"] == mcp_runtime.WAIT_AGAIN
+        assert ready["next"] == wait_guidance.WAIT_AGAIN
         (finished,) = cast(list[dict[str, object]], ready["rounds"])
         assert finished["round_id"] == round_["round_id"] and finished["status"] == "finished"
         # The inbox skips the round already delivered and keeps the running task.
@@ -547,7 +548,7 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
         )
         assert (
             cast(dict[str, object], still_pending["wait"])["all_finished"] is True
-            and still_pending["next"] == mcp_runtime.WAIT_AGAIN
+            and still_pending["next"] == wait_guidance.WAIT_AGAIN
         )
         cancelled = await _cancel(client, sleeping["invocation_id"])
         assert cancelled["status"] == "cancelled"
@@ -5805,7 +5806,7 @@ async def test_codex_receipt_and_inbox_event_lifecycle(
                 "manager_session_id": "boss-session",
             },
         )
-        assert started["next"] == mcp_runtime.CODEX_WAIT_NEXT
+        assert started["next"] == wait_guidance.CODEX_WAIT_NEXT
         async with asyncio.timeout(30):
             while True:
                 if path.exists():
@@ -5829,7 +5830,7 @@ async def test_codex_receipt_and_inbox_event_lifecycle(
             client, "wait", {"manager_session_id": "boss-session", "wait_seconds": 0}
         )
         assert result["all_finished"] is False
-        expected_again = mcp_runtime.CODEX_WAIT_AGAIN
+        expected_again = wait_guidance.CODEX_WAIT_AGAIN
         assert result["next"] == expected_again
         after_entry = json.loads(path.read_text())["bosses"][key]
         assert after_entry["in_flight"] == 1
@@ -5936,7 +5937,7 @@ async def test_inbox_snapshot_tracks_review_until_decided(
                 "manager_session_id": "review-chat",
             },
         )
-        assert started["next"] == mcp_runtime.CODEX_WAIT_NEXT
+        assert started["next"] == wait_guidance.CODEX_WAIT_NEXT
         round_id = _data(started["round"])["round_id"]
         # Wait for the actual review instead of assuming a CLI launch finishes in four seconds.
         async with asyncio.timeout(30):

@@ -628,7 +628,7 @@ def test_install_succeeds_when_cleanup_fails(
     layout, one, two = example
     local.install(layout, one, False, False)
 
-    def broken(layout: local.Layout, dry_run: bool) -> list[str]:
+    def broken(layout: local.Layout, dry_run: bool, **_kwargs: object) -> list[str]:
         raise OSError("disk hiccup")
 
     monkeypatch.setattr(local, "collect_backups", broken)

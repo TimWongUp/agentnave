@@ -895,7 +895,6 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
         doc,
         probe_instance=probe,
         read_models=read_models,
-        host="claude",
         host_obj=Host(name="claude", source="env"),
     )
     item = res.get("results", [])[0]
@@ -915,7 +914,6 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
         doc,
         probe_instance=probe,
         read_models=read_models,
-        host="claude",
         host_obj=Host(name="claude", source="env"),
     )
     remote_item = remote_res.get("results", [])[0]
@@ -941,7 +939,7 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
         doc,
         probe_instance=probe,
         read_models=read_models,
-        host="claude",
+        host_obj=Host(name="claude", source="env"),
     )
     plain, named = local.get("results", [])
     assert plain.get("seat") == "worker-easy"
@@ -965,7 +963,6 @@ async def test_t3_pure_t3_blocked_specialist_and_remote_exclusion(
                 doc,
                 probe_instance=probe,
                 read_models=read_models,
-                host="claude",
                 host_obj=Host(name="claude", source="env"),
             )
 

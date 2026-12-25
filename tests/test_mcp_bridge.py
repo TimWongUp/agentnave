@@ -31,7 +31,6 @@ from agentnave.conversations import Conversations
 from agentnave.core import InvocationManager
 from agentnave.library import (
     LibraryConfigError,
-    bridge_command,
     resolve_bot_mcp_bridge,
     resolve_bot_mcps,
 )
@@ -266,7 +265,7 @@ def test_resolve_bot_mcp_bridge_fingerprint_and_fail_closed(tmp_path: Path) -> N
     spec1 = resolve_bot_mcp_bridge(tmp_path, "editor")
     assert spec1 is not None
     assert spec1.server_name == "agentnave-lib"
-    cmd, args = bridge_command(spec1)
+    cmd, args = spec1.bridge_command()
     assert cmd == sys.executable
     assert "top-secret-1" not in " ".join((cmd, *args, spec1.fingerprint))
 
@@ -321,7 +320,7 @@ def test_mcp_bridge_stdio_e2e_isolation_redaction_large_payload_and_cleanup(tmp_
 
     spec = resolve_bot_mcp_bridge(tmp_path, "editor")
     assert spec is not None
-    cmd, bridge_args = bridge_command(spec)
+    cmd, bridge_args = spec.bridge_command()
     proc = subprocess.Popen(
         [cmd, *bridge_args],
         stdin=subprocess.PIPE,
@@ -456,7 +455,7 @@ def test_mcp_bridge_stdin_eof_cancels_inflight_call_and_cleans_children(tmp_path
     )
     spec = resolve_bot_mcp_bridge(tmp_path, "editor")
     assert spec is not None
-    cmd, bridge_args = bridge_command(spec)
+    cmd, bridge_args = spec.bridge_command()
     proc = subprocess.Popen(
         [cmd, *bridge_args],
         stdin=subprocess.PIPE,
@@ -664,7 +663,7 @@ def test_mcp_bridge_sigterm_cancels_inflight_call_and_cleans_children(tmp_path: 
     )
     spec = resolve_bot_mcp_bridge(tmp_path, "editor")
     assert spec is not None
-    cmd, bridge_args = bridge_command(spec)
+    cmd, bridge_args = spec.bridge_command()
     proc = subprocess.Popen(
         [cmd, *bridge_args],
         stdin=subprocess.PIPE,

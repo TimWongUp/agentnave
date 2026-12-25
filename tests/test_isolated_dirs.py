@@ -1629,7 +1629,7 @@ def test_rebuild_auto_released_recreates_in_place_with_include_and_guards(
     assert summary.auto_released is True and warnings == []
     assert not created.worktree_path.exists()
 
-    rebuilt = dirs.rebuild_auto_released(
+    rebuilt = dirs.rebuild_resumed(
         isolation_id=created.id,
         worktree_path=created.worktree_path,
         cwd=created.execution_cwd,
@@ -1637,6 +1637,7 @@ def test_rebuild_auto_released_recreates_in_place_with_include_and_guards(
         main_root=created.main_root,
         source_root=created.source_root,
         workspace_id="ws-1",
+        auto_released=True,
     )
     try:
         assert rebuilt.worktree_path == created.worktree_path
@@ -1654,7 +1655,7 @@ def test_rebuild_auto_released_recreates_in_place_with_include_and_guards(
         assert rec is not None and rec.state == "ready"
 
         # Concurrent rebuild sees existing ready state and falls back to claiming it.
-        concurrent = dirs.rebuild_auto_released(
+        concurrent = dirs.rebuild_resumed(
             isolation_id=created.id,
             worktree_path=created.worktree_path,
             cwd=created.execution_cwd,
@@ -1662,6 +1663,7 @@ def test_rebuild_auto_released_recreates_in_place_with_include_and_guards(
             main_root=created.main_root,
             source_root=created.source_root,
             workspace_id="ws-1",
+            auto_released=True,
         )
         try:
             assert concurrent.id == created.id
@@ -1677,7 +1679,7 @@ def test_rebuild_auto_released_recreates_in_place_with_include_and_guards(
     orphan_dir = repo / WORKTREES_DIR_NAME / "wt-aaaa00000001"
     orphan_dir.mkdir(parents=True)
     with pytest.raises(IsolationError, match="already exists"):
-        dirs.rebuild_auto_released(
+        dirs.rebuild_resumed(
             isolation_id="wt-aaaa00000001",
             worktree_path=orphan_dir,
             cwd=orphan_dir,
@@ -1685,10 +1687,11 @@ def test_rebuild_auto_released_recreates_in_place_with_include_and_guards(
             main_root=repo,
             source_root=repo,
             workspace_id="ws-1",
+            auto_released=True,
         )
     _git(repo, "branch", "agentnave/wt-bbbb00000002", created.base_oid)
     with pytest.raises(IsolationError, match="already exists"):
-        dirs.rebuild_auto_released(
+        dirs.rebuild_resumed(
             isolation_id="wt-bbbb00000002",
             worktree_path=repo / WORKTREES_DIR_NAME / "wt-bbbb00000002",
             cwd=repo / WORKTREES_DIR_NAME / "wt-bbbb00000002",
@@ -1696,6 +1699,7 @@ def test_rebuild_auto_released_recreates_in_place_with_include_and_guards(
             main_root=repo,
             source_root=repo,
             workspace_id="ws-1",
+            auto_released=True,
         )
 
     orphan = dirs.create(sub, workspace_id="ws-1")
@@ -1714,7 +1718,7 @@ def test_rebuild_auto_released_recreates_in_place_with_include_and_guards(
     _git(repo, "reflog", "expire", "--expire=all", "--all")
     _git(repo, "prune", "--expire=now")
     with pytest.raises(IsolationError, match="no longer available"):
-        dirs.rebuild_auto_released(
+        dirs.rebuild_resumed(
             isolation_id="wt-cccc00000003",
             worktree_path=repo / WORKTREES_DIR_NAME / "wt-cccc00000003",
             cwd=repo / WORKTREES_DIR_NAME / "wt-cccc00000003",
@@ -1722,6 +1726,7 @@ def test_rebuild_auto_released_recreates_in_place_with_include_and_guards(
             main_root=repo,
             source_root=repo,
             workspace_id="ws-1",
+            auto_released=True,
         )
     dirs.close()
 
@@ -1813,7 +1818,7 @@ def test_rebuild_refuses_a_released_path_taken_by_a_dangling_link(tmp_path: Path
     target = tmp_path / "outside" / "wt"
     created.worktree_path.symlink_to(target, target_is_directory=True)
     with pytest.raises(IsolationError, match="occupied by a link"):
-        dirs.rebuild_auto_released(
+        dirs.rebuild_resumed(
             isolation_id=created.id,
             worktree_path=created.worktree_path,
             cwd=created.execution_cwd,
@@ -1821,6 +1826,7 @@ def test_rebuild_refuses_a_released_path_taken_by_a_dangling_link(tmp_path: Path
             main_root=created.main_root,
             source_root=created.source_root,
             workspace_id="ws-1",
+            auto_released=True,
         )
     assert not target.parent.exists()
     assert dirs.store.get(created.id) is None

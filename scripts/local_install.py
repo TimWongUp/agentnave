@@ -663,11 +663,7 @@ def tidy_after_install(layout: Layout, *, preserved: str | None = None) -> None:
     extra = (preserved,) if preserved else ()
     try:
         slots = collect_slots(layout, False)
-        backups = (
-            collect_backups(layout, False, extra_protected=extra)
-            if extra
-            else collect_backups(layout, False)
-        )
+        backups = collect_backups(layout, False, extra_protected=extra)
     except Exception as exc:
         print(f"警告：安装已完成，但清理旧槽位或备份失败：{exc}", file=sys.stderr)
         return

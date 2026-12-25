@@ -949,7 +949,7 @@ def _watch_outcomes(*, gather: bool = False) -> str:
 def watch_guidance(
     command: str,
     *,
-    cli: WatchHostName = "antigravity",
+    cli: WatchHostName,
     again: bool = False,
     gather: bool = False,
 ) -> str:
@@ -971,7 +971,7 @@ def watch_guidance(
             "away; if the tool is rejected, fails, or cannot run in the background, fall back to "
             f"{fallback} instead of ending your turn. {outcomes}"
         )
-    elif cli == "deepseek":
+    else:
         body = (
             "run this command verbatim via bash with run_in_background=true (do not call a "
             f"blocking wait, and do not poll or call job_output): {command}. Only end your turn "
@@ -979,12 +979,6 @@ def watch_guidance(
             "foreground, handle its output right away; if the tool is rejected, fails, or cannot "
             f"run in the background, fall back to {fallback} instead of ending your turn. "
             f"{outcomes}"
-        )
-    else:
-        body = (
-            "run this command verbatim (it moves to the background automatically after 10s; do "
-            f"not call a blocking wait): {command}. If it returns in the foreground within 10s, "
-            f"handle its output immediately without waiting for a background wake-up. {outcomes}"
         )
     if again:
         return (

@@ -134,8 +134,6 @@ def _still_prunable(
     fresh_tag = fresh.get("tag_name")
     if fresh_tag != expected_tag:
         return False, f"tag changed from {expected_tag!r} to {fresh_tag!r}"
-    if fresh_tag in protected or (protect_latest and latest_release_tag(repo) == fresh_tag):
-        return False, f"tag {fresh_tag!r} is protected"
     return True, None
 
 

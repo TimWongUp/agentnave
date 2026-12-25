@@ -29,7 +29,7 @@ from agentnave.dispatch_prompt import (
     TASK_SEPARATOR,
     chinese_task,
 )
-from agentnave.host import Host, HostName
+from agentnave.host import Host
 from agentnave.mcp_payloads import BotSummary
 from agentnave.members import (
     MemberFileError,
@@ -861,11 +861,6 @@ def _resolve_explicit_specialist(
 ) -> _Outcome:
     """A task that names its specialist: only that specialist's own seat can run it."""
     assert item.bot is not None
-    if item.remote:
-        raise ToolError(
-            f"Specialist {item.bot!r} cannot run on a remote machine (remote=true); local "
-            "specialists and local memory stay on this machine."
-        )
     if item.seat is not None:
         raise ToolError(
             f"bot cannot be combined with seat; specialist {item.bot!r} runs only on the seat the "
@@ -1155,14 +1150,6 @@ def _build_item_payload(
     return payload, ordered
 
 
-def _effective_host(host: str | None, host_obj: Host | None) -> Host:
-    if host_obj is not None:
-        return host_obj
-    if host in ("claude", "codex", "antigravity", "codebuddy", "pi", "grok"):
-        return Host(name=cast(HostName, host), source="env")
-    return Host(name=None, source="unknown")
-
-
 async def recommend_t3_seats(
     tasks: Sequence[T3RecommendTask],
     doc: T3SeatsFile,
@@ -1170,7 +1157,6 @@ async def recommend_t3_seats(
     probe_instance: Callable[[str, str], InstanceAvailability] | None = None,
     read_models: Callable[[str], InstanceModels | None] | None = None,
     randrange: Callable[[int], int] | None = None,
-    host: str | None = None,
     host_obj: Host | None = None,
     excluded: frozenset[str] = frozenset(),
     child: bool = False,
@@ -1178,7 +1164,7 @@ async def recommend_t3_seats(
     """Core T3 seat recommendation across 1-8 tasks (jointly evaluates T3 seats & local specialists)."""
     for item in tasks:
         _validate_t3_task(item, child=child)
-    effective_host = _effective_host(host, host_obj)
+    effective_host = host_obj if host_obj is not None else Host(name=None, source="unknown")
     has_local = any(not item.remote for item in tasks)
     if has_local:
         try:
@@ -1337,7 +1323,7 @@ async def recommend_t3_seats(
         def started(decider: tuple[str, str]) -> None:
             for index, item, usable in pending:
                 pick_ids[index] = _record_start(
-                    host,
+                    effective_host.name,
                     item,
                     considered[index],
                     decider,
@@ -1351,7 +1337,7 @@ async def recommend_t3_seats(
             # The call fails as a whole: every pick that started ends, not only the one at fault.
             for index, item, usable in pending if pick_ids else exc.pending:
                 _record_failure(
-                    host,
+                    effective_host.name,
                     item,
                     considered[index],
                     exc,
@@ -1375,7 +1361,7 @@ async def recommend_t3_seats(
         results.append(entry)
         if not isinstance(outcome, _RemotePeerBossSelection):
             _record(
-                host,
+                effective_host.name,
                 item,
                 outcome,
                 ordered,

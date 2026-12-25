@@ -718,11 +718,6 @@ def resolve_bot_mcp_bridge(data_dir: Path | str, bot_id: str) -> BotMcpBridgeSpe
     )
 
 
-def bridge_command(spec: BotMcpBridgeSpec) -> tuple[str, tuple[str, ...]]:
-    """Executable and arguments for launching the per-task local stdio MCP bridge."""
-    return spec.bridge_command()
-
-
 __all__ = [
     "LibraryConfigError",
     "LibraryFile",
@@ -740,5 +735,4 @@ __all__ = [
     "create_proposal",
     "resolve_bot_mcps",
     "resolve_bot_mcp_bridge",
-    "bridge_command",
 ]

@@ -97,7 +97,6 @@ class ReleaseResult:
 @dataclass(frozen=True, slots=True)
 class RecoveryOutcome:
     id: str
-    previous_state: str
     status: RecoveryStatus
     reason: str | None = None
 
@@ -903,12 +902,12 @@ def recover_record(store: WorktreeStore, record: IsolatedRecord) -> RecoveryOutc
             reason=reason,
             updated_at=now(),
         )
-        return RecoveryOutcome(record.id, record.state, "needs_attention", reason)
+        return RecoveryOutcome(record.id, "needs_attention", reason)
     try:
         with repo_lock(common_dir):
             return _recover_locked(store, record)
     except (IsolationError, OSError, ValueError) as exc:
-        return RecoveryOutcome(record.id, record.state, "skipped", str(exc))
+        return RecoveryOutcome(record.id, "skipped", str(exc))
 
 
 def _recover_locked(store: WorktreeStore, record: IsolatedRecord) -> RecoveryOutcome:
@@ -916,7 +915,6 @@ def _recover_locked(store: WorktreeStore, record: IsolatedRecord) -> RecoveryOut
     if latest is None:
         return RecoveryOutcome(
             record.id,
-            record.state,
             "rolled_back" if record.state == "creating" else "deleted",
         )
     if latest.state == "creating":
@@ -929,30 +927,27 @@ def _recover_locked(store: WorktreeStore, record: IsolatedRecord) -> RecoveryOut
             rollback_rebuilding_collapsed_locked(store, latest)
             after = store.get(record.id)
             if after is not None and after.state == "collapsed":
-                return RecoveryOutcome(record.id, "creating", "rolled_back")
+                return RecoveryOutcome(record.id, "rolled_back")
             return RecoveryOutcome(
                 record.id,
-                "creating",
                 "needs_attention",
                 after.attention if after is not None else "Collapsed rebuild vanished",
             )
         rollback_creating_locked(store, latest)
         after = store.get(record.id)
         if after is None:
-            return RecoveryOutcome(record.id, "creating", "rolled_back")
-        return RecoveryOutcome(record.id, "creating", "needs_attention", after.attention)
+            return RecoveryOutcome(record.id, "rolled_back")
+        return RecoveryOutcome(record.id, "needs_attention", after.attention)
     if latest.state == "deleting":
         return _recover_deleting_locked(store, latest)
     if latest.state in ("ready", "collapsed"):
         return RecoveryOutcome(
             record.id,
-            latest.state,
             "skipped",
             f"Directory is already {latest.state}",
         )
     return RecoveryOutcome(
         record.id,
-        latest.state,
         "needs_attention",
         latest.attention or f"Unexpected state {latest.state}",
     )
@@ -967,7 +962,7 @@ def _recover_deleting_locked(store: WorktreeStore, latest: IsolatedRecord) -> Re
             reason=reason,
             updated_at=now(),
         )
-        return RecoveryOutcome(latest.id, "deleting", "needs_attention", reason)
+        return RecoveryOutcome(latest.id, "needs_attention", reason)
 
     wt_path = Path(latest.worktree_path)
     if wt_path.exists() or is_link(wt_path):
@@ -987,4 +982,4 @@ def _recover_deleting_locked(store: WorktreeStore, latest: IsolatedRecord) -> Re
         )
     except (IsolationError, OSError, ValueError) as exc:
         return fail(str(exc))
-    return RecoveryOutcome(latest.id, "deleting", "deleted", note)
+    return RecoveryOutcome(latest.id, "deleted", note)

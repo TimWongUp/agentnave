@@ -479,8 +479,9 @@ def check_mcp_reply_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     ) -> CallToolResult | InputRequiredResult:
         result = await call_tool(name, arguments, context)
         if isinstance(result, CallToolResult) and not result.is_error:
-            if name in ("recommend_seat", "list_members") and t3_seats.t3_orchestration_active(
-                mcp_runtime.HOST
+            if (
+                name in ("recommend_seat", "list_members")
+                and t3_seats.t3_call_state(mcp_runtime.HOST)[0] is not None
             ):
                 if name not in t3_validators:
                     from agentnave.t3_mcp import T3_LIST_MEMBERS_TOOL, T3_RECOMMEND_SEAT_TOOL

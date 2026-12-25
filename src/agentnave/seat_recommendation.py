@@ -467,7 +467,6 @@ def _options_for_task(
     access: Access,
     staged: bool = False,
     *,
-    allow_bots: bool = True,
     allow_images: bool = True,
     sub_boss: bool = False,
 ) -> dict[str, _DecisionOption] | RecommendationError:
@@ -476,7 +475,7 @@ def _options_for_task(
     usable_normal = {} if isinstance(usable_or_err, RecommendationError) else usable_or_err
     spec_opts = (
         specialist_options(catalog.bots, catalog.host, catalog.excluded, queued=catalog.queued)
-        if allow_bots and catalog.host is not None
+        if catalog.host is not None
         else {}
     )
 
@@ -621,7 +620,6 @@ async def recommend(
             pick.catalog,
             access,
             staged,
-            allow_bots=allow_bots and not sub_boss,
             allow_images=pick.allow_images,
             sub_boss=sub_boss,
         )
@@ -692,7 +690,6 @@ async def recommend_many(
             item_catalog,
             access,
             staged[index],
-            allow_bots=not is_sub_boss,
             allow_images=picks[index].allow_images,
             sub_boss=is_sub_boss,
         )
@@ -701,10 +698,7 @@ async def recommend_many(
         else:
             picks[index].options = options
             if len(options) == 1:
-                try:
-                    results[index] = _only(next(iter(options.values())))
-                except RecommendationError as exc:
-                    results[index] = exc
+                results[index] = _only(next(iter(options.values())))
             else:
                 picks[index].start()
                 pending.append((index, options))

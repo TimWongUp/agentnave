@@ -140,11 +140,6 @@ def native_seat_dispatch(host: Host, model: str | None, effort: str | None) -> N
     return builder(model, effort)
 
 
-def native_seat_guidance(host: Host, model: str | None, effort: str | None) -> str:
-    """Return built-in subagent invocation and model-mapping guidance for the boss host."""
-    return native_seat_dispatch(host, model, effort)[1]
-
-
 def default_host_cli_mode(host: Host) -> Literal["subagent", "launch"]:
     if not host.provider:
         return "subagent"

@@ -552,10 +552,6 @@ def read_account_concurrencies() -> dict[str, int | None]:
     }
 
 
-def read_account_concurrency(provider: str) -> int | None:
-    return read_account_concurrencies().get(provider, DEFAULT_ACCOUNT_CONCURRENCY)
-
-
 def read_memory_settings(root: Path | None = None) -> MemorySettings:
     """The memory root and per-host switches from settings.json under `root` (the process data
     root by default); a broken `memory` section raises here alone and never invalidates the other
