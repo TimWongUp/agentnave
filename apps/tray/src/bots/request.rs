@@ -428,30 +428,53 @@ fn post_library_skill_save(ctx: &RequestContext<'_>, payload: &Value) -> Respons
 }
 
 fn post_library_mcp_save(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    save_library_mcp_with(
+        ctx.root,
+        payload,
+        crate::library::save_keys,
+        crate::library::save_library,
+    )
+}
+
+pub(super) fn save_library_mcp_with<FKeys, FLib>(
+    root: &Path,
+    payload: &Value,
+    save_keys: FKeys,
+    save_lib: FLib,
+) -> Response
+where
+    FKeys: FnOnce(&Path, &crate::library::LibraryKeysFile) -> Result<(), String>,
+    FLib: FnOnce(&Path, &crate::library::LibraryFile) -> Result<(), String>,
+{
     let mcp: crate::library::LibraryMcp =
         match serde_json::from_value(payload.get("mcp").unwrap_or(payload).clone()) {
             Ok(value) => value,
             Err(_) => return Response::error(400, "MCP 库条目格式错误"),
         };
-    let mut library = match crate::library::read_library(ctx.root) {
+    let mut library = match crate::library::read_library(root) {
         Ok(value) => value,
         Err(error) => return Response::error(409, &error),
     };
-    if let Some(existing) = library.mcps.iter_mut().find(|item| item.id == mcp.id) {
+    let is_new = if let Some(existing) = library.mcps.iter_mut().find(|item| item.id == mcp.id) {
         *existing = mcp.clone();
+        false
     } else {
         library.mcps.push(mcp.clone());
-    }
+        true
+    };
     if let Err(error) = crate::library::validate_library(&library) {
         return Response::error(400, &error);
     }
 
     let keys_to_save = if !crate::PREVIEW {
-        let mut keys = match crate::library::read_keys(ctx.root) {
+        let mut keys = match crate::library::read_keys(root) {
             Ok(value) => value,
             Err(error) => return Response::error(409, &error),
         };
         let target = keys.mcps.entry(mcp.id.clone()).or_default();
+        if is_new {
+            target.clear();
+        }
         if let Some(values) = payload.get("secret_values").and_then(Value::as_object) {
             for key in &mcp.secret_env_keys {
                 match values.get(key).and_then(Value::as_str) {
@@ -478,17 +501,17 @@ fn post_library_mcp_save(ctx: &RequestContext<'_>, payload: &Value) -> Response 
         None
     };
 
-    let keys_path = ctx.root.join("library-keys.json");
+    let keys_path = root.join("library-keys.json");
     let prev_keys = std::fs::symlink_metadata(&keys_path)
         .ok()
         .filter(|m| m.is_file() && !m.file_type().is_symlink())
         .and_then(|_| std::fs::read(&keys_path).ok());
     if let Some(keys) = keys_to_save.as_ref()
-        && let Err(error) = crate::library::save_keys(ctx.root, keys)
+        && let Err(error) = save_keys(root, keys)
     {
         return Response::error(409, &error);
     }
-    if let Err(error) = crate::library::save_library(ctx.root, &library) {
+    if let Err(error) = save_lib(root, &library) {
         if keys_to_save.is_some() {
             match prev_keys {
                 Some(bytes) => {
@@ -501,7 +524,7 @@ fn post_library_mcp_save(ctx: &RequestContext<'_>, payload: &Value) -> Response 
         }
         return Response::error(409, &error);
     }
-    let masked = crate::library::read_keys(ctx.root)
+    let masked = crate::library::read_keys(root)
         .ok()
         .and_then(|keys| {
             keys.mcps.get(&mcp.id).map(|values| {

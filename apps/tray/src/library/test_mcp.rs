@@ -39,10 +39,11 @@ fn resolve_target(root: &Path, payload: &Value) -> Result<TestTarget, (u16, Stri
         let mcp: LibraryMcp = serde_json::from_value(mcp_val.clone())
             .map_err(|_| (400, "MCP 配置格式错误".to_owned()))?;
         valid_mcp(&mcp).map_err(|e| (400, e))?;
+        let in_library = library.mcps.iter().any(|item| item.id == mcp.id);
         let mut merged_env = mcp.env.clone();
         let mut secrets = Vec::new();
         if !crate::PREVIEW {
-            if let Some(stored) = keys.mcps.get(&mcp.id) {
+            if in_library && let Some(stored) = keys.mcps.get(&mcp.id) {
                 for key in &mcp.secret_env_keys {
                     if let Some(val) = stored.get(key) {
                         merged_env.insert(key.clone(), val.clone());
