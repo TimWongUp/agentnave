@@ -33,7 +33,8 @@
     },
   };
 
-  const OSC8_RE = /\x1b\]8;[^;\x07\x1b]*;(https:\/\/[^\x07\x1b]+)(?:\x07|\x1b\\)/g;
+  const OSC8_PAIR_RE = /\x1b\]8;[^;\x07\x1b]*;(https:\/\/[^\x07\x1b]+)(?:\x07|\x1b\\)[\s\S]*?\x1b\]8;;(?:\x07|\x1b\\)/g;
+  const OSC8_OPEN_RE = /\x1b\]8;[^;\x07\x1b]*;(https:\/\/[^\x07\x1b]+)(?:\x07|\x1b\\)/g;
   const OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
   const CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
   const ESC_RE = /\x1b[@-Z\\-_]/g;
@@ -62,6 +63,14 @@
     if (parsed.username || parsed.password) return false;
     const allowed = providerConfig(provider).hosts;
     return allowed.includes(parsed.hostname.toLowerCase());
+  }
+
+  function normalizeOsc8(provider, text) {
+    const emit = (_full, href) => {
+      const cleaned = href.replace(TRAILING_PUNCT_RE, "");
+      return isValidLoginUrl(provider, cleaned) ? `\n${cleaned}\n` : " ";
+    };
+    return text.replace(OSC8_PAIR_RE, emit).replace(OSC8_OPEN_RE, emit);
   }
 
   function stripAnsi(text) {
@@ -117,21 +126,15 @@
     let codeRejected = false;
 
     function scan() {
-      clean = stripAnsi(raw);
-      const candidates = [];
-      let match;
-      OSC8_RE.lastIndex = 0;
-      while ((match = OSC8_RE.exec(raw)) !== null) {
-        const u = match[1].replace(TRAILING_PUNCT_RE, "");
-        if (isValidLoginUrl(provider, u)) candidates.push({ pos: match.index, url: u });
-      }
+      // Replace OSC 8 hyperlinks in place with their full target URL before stripping ANSI so
+      // OSC 8 and plain URLs keep exact stream order and wrapped OSC 8 labels cannot shadow href.
+      clean = stripAnsi(normalizeOsc8(provider, raw));
       const plainUrls = extractWrappedUrls(clean);
+      let nextUrl = null;
       for (const u of plainUrls) {
-        if (isValidLoginUrl(provider, u)) candidates.push({ pos: raw.length, url: u });
+        if (isValidLoginUrl(provider, u)) nextUrl = u;
       }
-      if (candidates.length) {
-        latestUrl = candidates[candidates.length - 1].url;
-      }
+      if (nextUrl) latestUrl = nextUrl;
       if (BROWSER_OPENED_RE.test(clean)) browserOpenedByCli = true;
       if (CODE_PROMPT_RE.test(clean)) codePrompted = true;
       if (INTERACTIVE_PROMPT_RE.test(clean)) needsFallbackPrompt = true;
@@ -193,6 +196,7 @@
     const {
       account,
       tellsState = false,
+      reauth = false,
       readState,
       onRetry,
       onClose,
@@ -292,7 +296,7 @@
 
     function schedulePoll() {
       clearTimer(pollTimer); pollTimer = null;
-      if (disposed || !tellsState || !readState || typeof setTimeout !== "function") return;
+      if (disposed || !tellsState || reauth || !readState || typeof setTimeout !== "function") return;
       if (phase !== "starting" && phase !== "waiting" && phase !== "verifying") return;
       pollTimer = setTimeout(async () => {
         pollTimer = null;
@@ -333,15 +337,16 @@
         renderError();
         return;
       }
+      if (typeof globalThis.window?.open !== "function") {
+        errorMessage = L("无法打开登录页，请复制链接在浏览器中打开。", "Could not open the sign-in page. Copy the link and open it in your browser.");
+        renderError();
+        return;
+      }
       try {
-        const opened = globalThis.window?.open?.(url, "_blank", "noopener,noreferrer");
-        if (opened === null) {
-          errorMessage = L("无法打开登录页，请复制链接在浏览器中打开。", "Could not open the sign-in page. Copy the link and open it in your browser.");
-          renderError();
-        } else {
-          errorMessage = "";
-          renderError();
-        }
+        // `noopener,noreferrer` and Tauri's on_new_window handler both legitimately return null.
+        globalThis.window.open(url, "_blank", "noopener,noreferrer");
+        errorMessage = "";
+        renderError();
       } catch {
         errorMessage = L("无法打开登录页，请复制链接在浏览器中打开。", "Could not open the sign-in page. Copy the link and open it in your browser.");
         renderError();
@@ -388,7 +393,7 @@
         });
         if (!res.ok) throw new Error("send_failed");
       } catch {
-        if (disposed) return;
+        if (disposed || phase !== "verifying") return;
         submitting = false;
         setPhase("waiting", L("验证码发送失败，请重试。", "Could not send the code. Please try again."));
       }
@@ -589,17 +594,19 @@
       if (disposed || phase === "succeeded" || phase === "cancelled") return;
       submitting = false;
       const exitCode = code == null || code === "" ? null : Number(code);
+      if (exitCode != null && Number.isFinite(exitCode) && exitCode !== 0) {
+        const reason = L(`登录进程已退出（退出码 ${exitCode}），请重试。`, `Sign-in exited (code ${exitCode}). Please try again.`);
+        setPhase("failed", reason);
+        return;
+      }
       if (tellsState && readState) {
         setPhase("verifying", "");
         const st = await readState();
         if (disposed || phase === "cancelled") return;
-        if (st?.logged_in) {
+        if (st?.logged_in && (!reauth || exitCode === 0)) {
           enterSucceeded();
         } else {
-          const reason = exitCode != null && Number.isFinite(exitCode) && exitCode !== 0
-            ? L(`登录进程已退出（退出码 ${exitCode}），请重试。`, `Sign-in exited (code ${exitCode}). Please try again.`)
-            : L("尚未检测到登录状态，请重试。", "Sign-in was not detected. Please try again.");
-          setPhase("failed", reason);
+          setPhase("failed", L("尚未检测到登录状态，请重试。", "Sign-in was not detected. Please try again."));
         }
         return;
       }
@@ -607,10 +614,7 @@
       if (exitCode === 0) {
         enterSucceeded();
       } else {
-        const reason = exitCode != null && Number.isFinite(exitCode)
-          ? L(`登录进程已退出（退出码 ${exitCode}），请重试。`, `Sign-in exited (code ${exitCode}). Please try again.`)
-          : L("登录未完成，请重试。", "Sign-in did not complete. Please try again.");
-        setPhase("failed", reason);
+        setPhase("failed", L("登录未完成，请重试。", "Sign-in did not complete. Please try again."));
       }
     }
 
@@ -671,7 +675,7 @@
       },
       refreshState(state) {
         if (disposed) return;
-        if (state?.logged_in && phase !== "succeeded" && phase !== "cancelled") {
+        if (!reauth && state?.logged_in && phase !== "succeeded" && phase !== "cancelled") {
           enterSucceeded();
         } else if (phase === "succeeded") {
           render();

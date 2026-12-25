@@ -146,7 +146,8 @@ function createEnv({ lang = "zh-CN", fetchImpl, clipboardImpl } = {}) {
       },
       open(url, target, features) {
         opened.push({ url, target, features });
-        return {};
+        // Real browsers with noopener,noreferrer and Tauri on_new_window both return null on success.
+        return null;
       },
       dispatchEvent() {},
     },
@@ -278,6 +279,7 @@ test("Antigravity flow (Mode A): open link, copy link, submit trimmed code once,
   openBtn.listeners.click[0]();
   assert.equal(env.opened.length, 1);
   assert.equal(env.opened[0].url, fixtures.antigravity.expectedUrl);
+  assert.equal(walk(ctrl.root, (n) => n.className === "account-login-error")[0].hidden, true);
 
   // Copy link copies validated URL
   await findByRoleOrKey(ctrl.root, "copy-url").listeners.click[0]();
@@ -481,4 +483,76 @@ test("cancel/dispose stops session and English copy renders cleanly", async () =
   ctrl.dispose();
   assert.equal(ctrl.phase(), "cancelled");
   assert.ok(closed.includes("/app/terminal/close?session=61"));
+});
+
+test("parser preserves stream order between plain and OSC 8 URLs and prevents wrapped OSC 8 label from shadowing href", () => {
+  const { api } = createEnv();
+  // Plain URL first, newer OSC 8 URL with short label second -> must pick newer OSC 8 URL
+  const p1 = api.createParser("claude");
+  p1.feed("Visit https://claude.ai/oauth/authorize?attempt=1\r\n");
+  p1.feed("\x1b]8;;https://claude.ai/oauth/authorize?attempt=2\x07Sign in\x1b]8;;\x07\r\n");
+  assert.equal(p1.snapshot().url, "https://claude.ai/oauth/authorize?attempt=2");
+
+  // OSC 8 with indented wrapped visible text -> full OSC 8 href must win over truncated visible text
+  const p2 = api.createParser("claude");
+  p2.feed("\x1b]8;;https://claude.ai/oauth/authorize?client_id=ABC&state=XYZ\x07  https://claude.ai/oauth/authorize?client_id=A\r\n  BC&state=XYZ\x1b]8;;\x07\r\n");
+  assert.equal(p2.snapshot().url, "https://claude.ai/oauth/authorize?client_id=ABC&state=XYZ");
+});
+
+test("reauth mode ignores stale logged_in=true during polling/refresh and fails on non-zero exit", async () => {
+  const env = createEnv();
+  const ctrl = env.api.mount({
+    account: { id: "a1", provider: "claude", label: "工作账号" },
+    session: 71,
+    tellsState: true,
+    reauth: true,
+    readState: async () => ({ logged_in: true }),
+    onClose: () => {},
+  });
+  env.emitMessage({ type: "agentnave:terminal", action: "output", session: 71, text: fixtures.claude.output });
+  assert.equal(ctrl.phase(), "waiting");
+
+  // Running timers and external refreshState with stale logged_in=true must NOT flip reauth to succeeded
+  env.runTimers(0);
+  await flush();
+  ctrl.refreshState({ logged_in: true });
+  assert.equal(ctrl.phase(), "waiting");
+
+  // Non-zero exit fails even when stale status still reports logged_in=true
+  env.emitMessage({ type: "agentnave:terminal", action: "exited", session: 71, code: 1 });
+  await flush();
+  assert.equal(ctrl.phase(), "failed");
+});
+
+test("in-flight code submit failure after terminal exit does not revert succeeded state back to waiting", async () => {
+  let rejectInput;
+  const env = createEnv({
+    fetchImpl: async (url) => {
+      if (url.startsWith("/app/terminal/input")) {
+        return new Promise((_resolve, reject) => { rejectInput = reject; });
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+  const ctrl = env.api.mount({
+    account: { id: "a3", provider: "antigravity", label: "工作账号" },
+    session: 81,
+    tellsState: false,
+    onClose: () => {},
+  });
+  env.emitMessage({ type: "agentnave:terminal", action: "output", session: 81, text: fixtures.antigravity.output });
+  const input = findByRoleOrKey(ctrl.root, "code-input");
+  input.value = "4/0CODE";
+  input.listeners.input[0]({ target: input });
+  const submitPromise = findByRoleOrKey(ctrl.root, "code-submit").listeners.click[0]();
+  assert.equal(ctrl.phase(), "verifying");
+
+  // CLI exits cleanly before fetch rejects
+  env.emitMessage({ type: "agentnave:terminal", action: "exited", session: 81, code: 0 });
+  await flush();
+  assert.equal(ctrl.phase(), "succeeded");
+
+  rejectInput(new Error("session closed"));
+  await submitPromise;
+  assert.equal(ctrl.phase(), "succeeded");
 });

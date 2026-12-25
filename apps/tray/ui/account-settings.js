@@ -288,6 +288,7 @@
       account,
       session,
       tellsState: tellsState(account.id),
+      reauth: Boolean(states.get(account.id)?.state?.logged_in),
       readState: () => readState(account.id, true),
       onRetry: async () => (await post("/app/accounts/login", { id: account.id, cols: 96, rows: 22 })).session,
       onClose: closeLogin,
