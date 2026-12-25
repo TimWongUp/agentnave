@@ -61,7 +61,6 @@ include = ["src", "tests"]
 extraPaths = ["src"]
 
 [tool.pytest.ini_options]
-addopts = "-q"
 testpaths = ["tests"]
 # A test stuck this long prints every thread's stack; the CI job limit then ends the run.
 faulthandler_timeout = 300
