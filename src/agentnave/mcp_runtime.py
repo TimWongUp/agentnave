@@ -306,19 +306,19 @@ def task_excluded_providers() -> frozenset[str]:
     return EXCLUDED_PROVIDERS
 
 
-_STARTUP_EXCLUDED = task_excluded_providers()
-PROVIDER_SELECTION = (
-    "Providers permitted by this host configuration: "
-    + (
-        ", ".join(
-            name for name in get_args(ProviderName.__value__) if name not in _STARTUP_EXCLUDED
-        )
-        or "none"
+def provider_selection() -> str:
+    """The CLIs a private task may use now; the App's choice can change while this server runs."""
+    excluded = task_excluded_providers()
+    permitted = [name for name in get_args(ProviderName.__value__) if name not in excluded]
+    return (
+        f"Providers permitted by this host configuration: {', '.join(permitted) or 'none'}. "
+        f"Excluded providers: {', '.join(sorted(excluded)) or 'none'}. "
+        "Host defaults or App settings decide whether private tasks launch the host's own CLI; "
+        "environment exclusions apply to other providers only. Meetings follow discussion member "
+        "limits without host exclusions."
     )
-    + ". Excluded providers: "
-    + (", ".join(sorted(_STARTUP_EXCLUDED)) or "none")
-    + ". Host defaults or App settings decide whether private tasks launch the host's own CLI; environment exclusions apply to other providers only. Meetings follow discussion member limits without host exclusions."
-)
+
+
 ACCESS = (
     "Declared read/write access shown in App (read adds a prompt note, not native permissions); "
     "seats supply defaults, explicit wins, never inherited on resume."
@@ -1018,7 +1018,7 @@ def invocation_request_error(provider: ProviderName, exc: ValueError) -> ToolErr
     ):
         return ToolError(str(exc))
     if isinstance(exc, ProviderExcludedError):
-        return ToolError(str(exc) + ". " + PROVIDER_SELECTION)
+        return ToolError(f"{exc}. {provider_selection()}")
     if isinstance(exc, ForwardError):
         return ToolError(f"{exc}. Correct the arguments and retry.")
     supported = (
@@ -1527,7 +1527,7 @@ __all__ = [
     "LONG_WAIT_SECONDS",
     "INBOX_WAIT_SLICE_SECONDS",
     "EXCLUDED_PROVIDERS",
-    "PROVIDER_SELECTION",
+    "provider_selection",
     "ACCESS",
     "_HIDDEN_TOOLS",
     "_CHAT_TOOLS",

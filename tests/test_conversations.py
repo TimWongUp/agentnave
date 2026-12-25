@@ -3399,7 +3399,9 @@ async def test_studio_enforces_discussion_defaults_before_saving(
             "start_agent", {"tasks": [{"provider": "claude", "prompt": "x"}], "cwd": str(tmp_path)}
         )
         assert result.is_error and "excluded by this host" in str(result.content)
-        assert mcp_server.PROVIDER_SELECTION in str(result.content)
+        assert mcp_runtime.provider_selection() in str(result.content)
+        # The list names what the refusal was based on, not what was allowed at startup.
+        assert "Excluded providers: claude." in str(result.content)
         # Existing records retain their creator's manager identity when another server reads them.
         old = Conversation.model_validate(
             {
