@@ -265,6 +265,9 @@ class Groups:
         self.active_lease_paths: set[Path] = set()
         # Leases taken ahead of a seat's synchronous launch (see claim_seats), or why not.
         self._seat_claims: dict[tuple[str, str], ClaimedIsolation | Exception] = {}
+        # Launch-probe answers gathered off the event loop ahead of synchronous seat launch.
+        self._seat_probes: dict[tuple[str, str], object] = {}
+        self._launch_probes = 0  # Starts waiting for their CLI's answer, not yet a run.
         # Account slots of seats admitted with their round and about to launch.
         self._account_claims: dict[tuple[str, str], AccountSlotClaim] = {}
         # Invocation id -> the account slot its run holds now; a run waiting on delegated
@@ -274,6 +277,21 @@ class Groups:
         self._rounds: dict[str, Round] = {}
         self.on_inbox_change: Callable[[], None] | None = None
 
+    async def probe_launch(self, request: InvocationRequest) -> InvocationRequest:
+        """Ask the CLI what its launch needs, off the event loop, before synchronous launch.
+        Call it before taking slots or directories: cancelling here holds nothing."""
+        probe = get_adapter(request.provider).launch_probe(request)
+        if probe is None:
+            return request
+        running = asyncio.ensure_future(asyncio.to_thread(probe))
+        self._launch_probes += 1
+        # Counted until the thread ends: a cancelled dispatch leaves it, and its CLI, running.
+        running.add_done_callback(self._launch_probe_ended)
+        return replace(request, launch_probe=await asyncio.shield(running))
+
+    def _launch_probe_ended(self, _running: asyncio.Future[object]) -> None:
+        self._launch_probes -= 1
+
     def open(self, cwd: Path, seats: list[GroupSeat], group_id: str | None = None) -> Group:
         if not cwd.is_absolute() or not cwd.is_dir():
             raise ValueError(f"group cwd must be an existing absolute directory: {cwd}")
@@ -281,31 +299,46 @@ class Groups:
         if len({seat.id for seat in seats}) != len(seats):
             raise ValueError("seat ids must be unique")
         for seat in seats:
-            # Prepare only validates without launching; its only side effect is a protocol
-            # temp file (Grok prompt) outside the project, removed here at once.
+            # Validate options without launching or probing the CLI; a missing CLI or
+            # launch-time probe error fails when its seat launches.
             request = InvocationRequest(
                 seat.provider, "validate", seat.cwd, None, seat.provider_options
             )
-            try:
-                prepared = get_adapter(seat.provider).prepare(request)
-            except FileNotFoundError:
-                continue  # a missing CLI fails when its seat launches, as an uninstalled one does
-            for path in prepared.cleanup_paths:
-                Path(path).unlink(missing_ok=True)
+            get_adapter(seat.provider).option_args(request)
         group = Group(group_id or uuid.uuid4().hex, cwd, {seat.id: seat for seat in seats})
         group.states = {seat.id: SeatState() for seat in seats}
         return self.adopt(group)
 
     async def claim_seats(self, group_id: str, seat_ids: list[str]) -> None:
-        """Lease the isolated directories seats are about to run in, on worker threads.
+        """Probe CLIs and lease isolated directories seats are about to run in, on worker threads.
 
-        Launching a seat is synchronous so its invocation id is cancellable at once; leasing
-        takes repository locks and runs git, so it happens here first. A seat launched without
-        this falls back to leasing in the launch itself.
+        Launching a seat is synchronous so its invocation id is cancellable at once; probing and
+        leasing run external commands or take repository locks, so they happen here first (probes
+        before leases, so cancelling a probe holds nothing). A seat launched without this falls
+        back to probing and leasing in the launch itself.
         """
         group = self._group(group_id)
+        probed: list[tuple[str, str]] = []
         taken: list[tuple[str, str]] = []
         try:
+            for seat_id in seat_ids:
+                seat = group.seats.get(seat_id)
+                if seat is None:
+                    continue
+                key = (group_id, seat_id)
+                self._seat_probes.pop(key, None)
+                probe_req = InvocationRequest(
+                    seat.provider,
+                    "probe",
+                    seat.cwd,
+                    None,
+                    seat.provider_options,
+                    account=seat.account,
+                )
+                result = await self.probe_launch(probe_req)
+                if result.launch_probe is not None:
+                    self._seat_probes[key] = result.launch_probe
+                    probed.append(key)
             for seat_id in seat_ids:
                 seat = group.seats.get(seat_id)
                 if seat is None:
@@ -324,15 +357,23 @@ class Groups:
                     self._seat_claims[key] = claimed
                     taken.append(key)
         except BaseException:
-            # All or nothing: a cancelled or failed claim leaves no lease behind.
+            # All or nothing: a cancelled or failed claim leaves no probe or lease behind.
+            for key in probed:
+                self._seat_probes.pop(key, None)
             for key in taken:
                 self._discard_claim(self._seat_claims.pop(key, None))
+            self._on_claim_abandoned(group_id)
             raise
 
     def drop_seat_claims(self, group_id: str, seat_ids: list[str]) -> None:
-        """Give back leases taken by claim_seats for a round that did not start."""
+        """Give back probes and leases taken by claim_seats for a round that did not start."""
         for seat_id in seat_ids:
+            self._seat_probes.pop((group_id, seat_id), None)
             self._discard_claim(self._seat_claims.pop((group_id, seat_id), None))
+        self._on_claim_abandoned(group_id)
+
+    def _on_claim_abandoned(self, group_id: str) -> None:
+        """Hook for subclasses to release idle locks acquired while preparing a claim."""
 
     @staticmethod
     def _discard_claim(claim: ClaimedIsolation | Exception | None) -> None:
@@ -604,7 +645,8 @@ class Groups:
             else:
                 for run in round_.runs:
                     if run.status == "pending":
-                        await self.claim_seats(group.id, [run.seat_id])
+                        if not round_.cancelling:
+                            await self.claim_seats(group.id, [run.seat_id])
                         self._launch(round_, run, len(group.entries))
                     await self._finish(round_, run)
                     approved = (
@@ -664,9 +706,10 @@ class Groups:
 
     def _launch(self, round_: Round, run: SeatRun, snapshot: int) -> None:
         prepared = self._seat_claims.pop((round_.group.id, run.seat_id), None)
+        probe = self._seat_probes.pop((round_.group.id, run.seat_id), None)
         slot = self._account_claims.pop((round_.group.id, run.seat_id), None)
         try:
-            notify = self._launch_seat(round_, run, snapshot, prepared, slot)
+            notify = self._launch_seat(round_, run, snapshot, prepared, slot, probe)
         except BaseException:
             self._discard_claim(prepared)  # whatever went wrong, no lease stays behind
             if slot is not None:
@@ -682,6 +725,7 @@ class Groups:
         snapshot: int,
         prepared: ClaimedIsolation | Exception | None,
         slot: AccountSlotClaim | None,
+        launch_probe: object = None,
     ) -> bool:
         """Start one seat; True when waiters should be woken. slot: the account slot taken
         when the round was admitted; this call releases it unless the seat's run now owns it."""
@@ -756,6 +800,7 @@ class Groups:
                 account=seat.account,
                 bot_context=seat.bot_context,
                 user_direct=seat.room_id is not None,
+                launch_probe=launch_probe,
             )
             if slot is None:
                 slot = self._claim_accounts([seat])[0]

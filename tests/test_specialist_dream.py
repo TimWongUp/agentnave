@@ -1597,3 +1597,249 @@ def test_subpage_noop_replace_and_concurrent_new_subpage_and_rollback_safety(
     state_path = data_root / "dreams" / "specialist-state" / f"{bot.id}.json"
     saved = json.loads(state_path.read_text(encoding="utf-8"))
     assert scope in saved.get("pending_commits", {})
+
+
+def test_reconcile_diverged_partial_write_abandons_checkpoint_and_unblocks_future_dreams(
+    tmp_path: Path,
+) -> None:
+    """Interrupted write followed by an external edit must not wedge the (bot, scope) forever."""
+    data_root, _, bots = _make_v3_env(tmp_path, ("reviewer",))
+    bot = bots["reviewer"]
+    scope = _seed_project(
+        bot,
+        "/repos/alpha/.git",
+        "/repos/alpha",
+        [("2026-12-13", "f-aaaa1111", "task:t-1", "Check build outputs before packaging.")],
+    )
+    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prepared is not None
+
+    def _crash(stage: str) -> None:
+        if stage == "after_methods_write":
+            raise RuntimeError("simulated crash after methods write")
+
+    payload = _envelope(
+        prepared,
+        [
+            {
+                "action": "promote",
+                "text": "Check deterministic build outputs before packaging.",
+                "sources": [f"{scope}/f-aaaa1111"],
+                "reason": "Reusable release check",
+            }
+        ],
+    )
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        finish_specialist_dream(
+            bot, prepared, payload, data_root=data_root, now=NOW, _fault_hook=_crash
+        )
+
+    # Another project or the user edits that line before reconciliation runs.
+    methods_path = bot.local_dir() / "methods.md"
+    user_edited = methods_path.read_text(encoding="utf-8").replace(
+        "Check deterministic build outputs before packaging.",
+        "User-edited release check kept verbatim.",
+    )
+    methods_path.write_text(user_edited, encoding="utf-8")
+
+    # Three consecutive reconciliations must not repeat the same conflict forever:
+    # the first records the divergence and drops the stale checkpoint; later ones see clean state.
+    first = reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW)
+    second = reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW)
+    third = reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW)
+
+    assert first is not None and first.status == "conflict"
+    assert "partial_write_diverged" in first.summary
+    assert second is None and third is None
+    # User/other-project content is untouched.
+    assert methods_path.read_text(encoding="utf-8") == user_edited
+    # No fabricated bot-change history entry.
+    assert _read_history(data_root, bot.id) == []
+    # Pending checkpoint cleared, and the observation was NOT falsely marked consumed.
+    state_path = data_root / "dreams" / "specialist-state" / f"{bot.id}.json"
+    saved = json.loads(state_path.read_text(encoding="utf-8"))
+    assert scope not in saved.get("pending_commits", {})
+    assert saved.get("scopes", {}).get(scope, {}).get("consumed_facts", {}) == {}
+    # An auditable conflict run record exists with applied=[] and the abandoned proposal in unapplied.
+    assert first.run_id is not None
+    run_file = data_root / "dreams" / "runs" / f"{first.run_id}.json"
+    assert run_file.is_file()
+    record = json.loads(run_file.read_text(encoding="utf-8"))
+    assert record["status"] == "conflict"
+    assert "可能已有部分生效" in record["summary"]
+    assert record["applied"] == []
+    assert len(record["unapplied"]) == 1
+    assert record["unapplied"][0]["adoptable"] is False
+    assert "可能已有部分生效" in record["unapplied"][0]["reject_reason"]
+
+    # Subsequent dreaming for the same (bot, scope) works normally on top of the user's edit.
+    next_prep = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert next_prep is not None
+    next_res = finish_specialist_dream(
+        bot,
+        next_prep,
+        _envelope(
+            next_prep,
+            [
+                {
+                    "action": "promote",
+                    "text": "Verify artifact checksums after packaging.",
+                    "sources": [f"{scope}/f-aaaa1111"],
+                    "reason": "Follow-up release check",
+                }
+            ],
+        ),
+        data_root=data_root,
+        now=NOW,
+    )
+    assert next_res.status == "completed"
+    final_methods = methods_path.read_text(encoding="utf-8")
+    assert "User-edited release check kept verbatim." in final_methods
+    assert "Verify artifact checksums after packaging." in final_methods
+
+
+def test_reconcile_diverged_subpage_write_does_not_overwrite_or_consume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interrupted multi-subpage write with failed rollback clears cleanly on reconcile."""
+    import agentnave.specialist_dream as sd
+
+    data_root, _, bots = _make_v3_env(tmp_path, ("reviewer",))
+    bot = bots["reviewer"]
+    home = bot.local_dir()
+    methods_dir = home / "methods"
+    methods_dir.mkdir(parents=True, exist_ok=True)
+    (methods_dir / "a.md").write_text("---\ndescription: A\n---\n- Existing method\n", "utf-8")
+    (methods_dir / "b.md").write_text("---\ndescription: B\n---\n- Old rule\n", "utf-8")
+    (home / "methods.md").write_text(
+        "# 方法\n\n## 专题子页\n- `methods/a.md` — A\n- `methods/b.md` — B\n",
+        encoding="utf-8",
+    )
+    scope = _seed_project(
+        bot,
+        "/repos/alpha/.git",
+        "/repos/alpha",
+        [("2026-12-13", "f-22222222", "task:t-2", "Retract both old items")],
+    )
+    prep = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prep is not None
+    m_a = next(m for m in prep.snapshot.known_methods if m.page == "methods/a.md")
+    m_b = next(m for m in prep.snapshot.known_methods if m.page == "methods/b.md")
+    orig_write = sd.write_file
+    calls = 0
+
+    def fail_second_and_rollback(path: Path, data: bytes) -> None:
+        nonlocal calls
+        if path.parent != methods_dir:
+            orig_write(path, data)
+            return
+        calls += 1
+        if calls == 1:
+            orig_write(path, data)
+            return
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sd, "write_file", fail_second_and_rollback)
+        with pytest.raises(OSError, match="disk full"):
+            finish_specialist_dream(
+                bot,
+                prep,
+                _envelope(
+                    prep,
+                    proposals=[
+                        {
+                            "action": "retract",
+                            "target": m_a.ref,
+                            "old_text": "Existing method",
+                            "sources": [f"{scope}/f-22222222"],
+                            "reason": "撤回A",
+                        },
+                        {
+                            "action": "retract",
+                            "target": m_b.ref,
+                            "old_text": "Old rule",
+                            "sources": [f"{scope}/f-22222222"],
+                            "reason": "撤回B",
+                        },
+                    ],
+                ),
+                data_root=data_root,
+                now=NOW,
+            )
+
+    a_after_crash = (methods_dir / "a.md").read_text(encoding="utf-8")
+    b_after_crash = (methods_dir / "b.md").read_text(encoding="utf-8")
+
+    first = reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW)
+    second = reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW)
+    assert first is not None and first.status == "conflict"
+    assert "partial_write_diverged" in first.summary
+    assert second is None
+    # Neither subpage was overwritten during reconciliation.
+    assert (methods_dir / "a.md").read_text(encoding="utf-8") == a_after_crash
+    assert (methods_dir / "b.md").read_text(encoding="utf-8") == b_after_crash
+    # Observation remains unconsumed so a later run can re-evaluate against current files.
+    assert prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root) is not None
+
+
+def test_reconcile_after_completed_record_written_does_not_overwrite_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Crash after writing the completed run record but before _save_state keeps the record."""
+    import agentnave.specialist_dream as sd
+
+    data_root, _, bots = _make_v3_env(tmp_path, ("reviewer",))
+    bot = bots["reviewer"]
+    scope = _seed_project(
+        bot,
+        "/repos/alpha/.git",
+        "/repos/alpha",
+        [("2026-12-13", "f-aaaa1111", "task:t-1", "Complete run before state save.")],
+    )
+    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prepared is not None
+
+    orig_save = sd._save_state  # pyright: ignore[reportPrivateUsage]
+    saves = 0
+
+    def fail_final_state_save(root: Path, bot_id: str, state: dict[str, object]) -> None:
+        nonlocal saves
+        saves += 1
+        # Save 1 writes pending_commits; save 2 clears pending_commits after writing run record.
+        if saves == 2:
+            raise RuntimeError("crash before final state save")
+        orig_save(root, bot_id, state)
+
+    payload = _envelope(
+        prepared,
+        [
+            {
+                "action": "promote",
+                "text": "Completed run method line.",
+                "sources": [f"{scope}/f-aaaa1111"],
+                "reason": "Completed check",
+            }
+        ],
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(sd, "_save_state", fail_final_state_save)
+        with pytest.raises(RuntimeError, match="crash before final state save"):
+            finish_specialist_dream(bot, prepared, payload, data_root=data_root, now=NOW)
+
+    # User edits the landed line before reconciliation runs.
+    methods_path = bot.local_dir() / "methods.md"
+    user_text = methods_path.read_text(encoding="utf-8").replace(
+        "Completed run method line.", "User refined completed line."
+    )
+    methods_path.write_text(user_text, encoding="utf-8")
+
+    res = reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW)
+    assert res is not None and res.status == "completed" and res.run_id is not None
+    record = json.loads(
+        (data_root / "dreams" / "runs" / f"{res.run_id}.json").read_text(encoding="utf-8")
+    )
+    assert record["status"] == "completed"
+    assert len(record["applied"]) == 1
+    assert methods_path.read_text(encoding="utf-8") == user_text
+    assert reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW) is None

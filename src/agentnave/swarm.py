@@ -706,6 +706,8 @@ class SwarmCoordinator:
         group.sleeping = True
         self.manager.set_awaiting_delegates(handle, True, doing="waiting_children")
         events: list[dict[str, object]] = []
+        probed = False
+        probed_launch: object = None
         while not cancel.is_set():
             events.extend(await self._events(group))
             pending_asks = sum(
@@ -717,8 +719,20 @@ class SwarmCoordinator:
             conversations.set_swarm_phase(handle, "waiting_children", pending_asks=pending_asks)
             head = conversations.collab.queue.peek_next(handle)
             guided = head is not None and head.queue_id in group.guidance_ids
-            if (events or guided) and not cancel.is_set() and self._claim(handle):
-                break
+            if (events or guided) and not cancel.is_set():
+                if not probed:
+                    ready, probed_launch = await _probe_or_cancel(conversations, request, cancel)
+                    if not ready:
+                        break
+                    probed = True
+                    # Re-check events and queue head: queued guidance may have been withdrawn
+                    # while probing, so never wake the sub-boss with an empty update.
+                    continue
+                if self._claim(handle):
+                    break
+            else:
+                probed = False
+                probed_launch = None
             await _pause(cancel)
         if cancel.is_set():
             await self.settle(handle)
@@ -764,12 +778,42 @@ class SwarmCoordinator:
             resume_session=(request.provider, result.session_id),
         )
         next_request = replace(
-            request, prompt=message, session_id=result.session_id, context_data=""
+            request,
+            prompt=message,
+            session_id=result.session_id,
+            context_data="",
+            launch_probe=probed_launch,
         )
         await conversations.append_turn_task(handle, next_request, message)
         conversations.timelines.phase(handle, "processing_updates")
         conversations.set_swarm_phase(handle, "processing_updates")
         return TurnContinuation(request=next_request, extra_env=env)
+
+
+async def _probe_or_cancel(
+    conversations: Conversations, request: InvocationRequest, cancel: asyncio.Event
+) -> tuple[bool, object]:
+    """Probe the CLI off the event loop before taking a slot; stop waiting at once on cancel."""
+    if get_adapter(request.provider).launch_probe(request) is None:
+        return True, None
+    probe_task = asyncio.create_task(conversations.probe_launch(request))
+    cancel_task = asyncio.create_task(cancel.wait())
+    try:
+        done, pending = await asyncio.wait(
+            (probe_task, cancel_task), return_when=asyncio.FIRST_COMPLETED
+        )
+        for task in pending:
+            task.cancel()
+        if probe_task in done and not cancel.is_set():
+            return True, probe_task.result().launch_probe
+        with suppress(asyncio.CancelledError):
+            await probe_task
+        return False, None
+    finally:
+        if not cancel_task.done():
+            cancel_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await cancel_task
 
 
 async def _pause(cancel: asyncio.Event) -> None:

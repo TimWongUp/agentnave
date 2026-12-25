@@ -719,6 +719,11 @@ class Relay:
             child.retiring = True  # the host left; the child's exit is expected
             self._release_held()
             child.close()
+        # Wait briefly for any in-flight reply flush (held under out_lock) to finish updating
+        # host_tools_hash before writing the ended receipt; bound the wait so a stalled host
+        # stdout cannot block host_left() from recording ended_ms.
+        if self.out_lock.acquire(timeout=1):
+            self.out_lock.release()
         self._end_connection()
         self.code = child.process.wait()
         self.stopped.set()

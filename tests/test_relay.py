@@ -734,6 +734,85 @@ def test_host_eof_ends_observation_and_prevents_swap_while_child_exits(tmp_path:
     assert [json.loads(p.read_bytes()) for p in data.glob("connections/*.json")] == [receipt]
 
 
+def test_host_eof_right_after_tools_list_flush_still_writes_ended_receipt(tmp_path: Path) -> None:
+    """Closing stdin after tools/list flushes but before host_tools_hash is stored must not drop
+    the ended connection receipt."""
+    data = tmp_path / "data"
+    host = Host(
+        tmp_path,
+        env={**os.environ, "AGENTNAVE_HOST": "codex", "AGENTNAVE_DATA_DIR": str(data)},
+    )
+    flushed = threading.Event()
+    release = threading.Event()
+    raw_out = host.relay.stdout
+
+    class _PauseAfterToolsFlush:
+        def __init__(self) -> None:
+            self._hold_next_flush = False
+
+        def write(self, chunk: bytes) -> int:
+            if b'"tools"' in chunk:
+                self._hold_next_flush = True
+            return raw_out.write(chunk)
+
+        def flush(self) -> None:
+            raw_out.flush()
+            if self._hold_next_flush:
+                self._hold_next_flush = False
+                flushed.set()
+                assert release.wait(5)
+
+    try:
+        host.call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
+        host.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        host.relay.stdout = _PauseAfterToolsFlush()  # type: ignore[assignment]
+        host.call("tools/list")
+        assert flushed.wait(5)
+        # Host closes immediately after reading the flushed tools/list reply, while _from_child
+        # has not yet acquired self.lock to assign host_tools_hash.
+        host.writer.close()
+        assert host.relay.closing.wait(5)
+        time.sleep(0.05)
+        release.set()
+    finally:
+        release.set()
+        host.writer.close()
+        host.thread.join(10)
+    assert host.code == [0]
+    (path,) = data.glob("connections/*.json")
+    receipt = json.loads(path.read_bytes())
+    assert receipt["ended_ms"] >= receipt["started_ms"]
+    assert receipt["runtime_tools_hash"] == receipt["host_tools_hash"]
+
+
+def test_host_eof_with_stalled_stdout_still_writes_ended_receipt(tmp_path: Path) -> None:
+    """A stalled stdout write holding out_lock must not block host_left() from writing ended_ms."""
+    data = tmp_path / "data"
+    host = Host(
+        tmp_path,
+        env={**os.environ, "AGENTNAVE_HOST": "codex", "AGENTNAVE_DATA_DIR": str(data)},
+    )
+    try:
+        host.call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
+        host.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        host.call("tools/list")
+        # Simulate a reply write blocked on a host that stopped reading stdout.
+        assert host.relay.out_lock.acquire(timeout=5)
+        try:
+            host.writer.close()
+            assert host.relay.left.wait(5)
+        finally:
+            host.relay.out_lock.release()
+    finally:
+        host.writer.close()
+        host.thread.join(10)
+    assert host.code == [0]
+    (path,) = data.glob("connections/*.json")
+    receipt = json.loads(path.read_bytes())
+    assert receipt["ended_ms"] >= receipt["started_ms"]
+    assert receipt["runtime_tools_hash"] == receipt["host_tools_hash"]
+
+
 def test_server_child_starts_without_an_inherited_worker_channel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -788,6 +788,9 @@ def _write_specialist_run_record(
     prune_old_records(data_root, when)
 
 
+_DIVERGED_RECONCILE_NOTE = "写入中断且内容已被改动，可能已有部分生效，请核对"
+
+
 def _reconcile_locked(
     bot: BotConfig,
     scope: str,
@@ -812,6 +815,32 @@ def _reconcile_locked(
     current_sha = _sha256(current_bytes)
     current_lines = set((current_bytes or b"").decode("utf-8", "ignore").splitlines())
     pending_commits = cast(dict[str, object], state.setdefault("pending_commits", {}))
+    consumed_ids = tuple(
+        f"{fid}@{meta.get('source', '')}" for fid, meta in sorted(consume_facts.items())
+    )
+
+    # Completed run record already on disk: finish state bookkeeping without overwriting it.
+    raw_run_id = pending.get("run_id")
+    existing_record: dict[str, object] | None = None
+    if isinstance(raw_run_id, str) and raw_run_id:
+        with suppress(ValueError):
+            existing_record = read_run_record(data_root, raw_run_id)
+    if existing_record is not None and existing_record.get("status") == "completed":
+        assert isinstance(raw_run_id, str)
+        _mark_consumed(state, scope, consume_facts)
+        pending_commits.pop(scope, None)
+        _save_state(data_root, bot.id, state)
+        return True, SpecialistDreamResult(
+            status="completed",
+            summary=f"completed: recovered_partial_commit (scope={scope})",
+            bot_id=bot.id,
+            scope=scope,
+            day=day,
+            consumed_sources=consumed_ids,
+            recovered=True,
+            new_methods_sha=current_sha,
+            run_id=raw_run_id,
+        )
 
     # A subpage-only commit leaves methods.md unchanged. Distinguish all-before,
     # all-after and interrupted multi-file writes before consuming observations.
@@ -838,9 +867,48 @@ def _reconcile_locked(
         and all(line not in current_lines for line in removed)
     )
     if not landed or not sub_after:
-        return True, _status_result(
-            "conflict", "partial_write_diverged", bot_id=bot.id, scope=scope, day=day
+        # Never touch memory files, consume observations, or overwrite an existing run record.
+        conflict_run_id = (
+            raw_run_id
+            if isinstance(raw_run_id, str) and raw_run_id and existing_record is None
+            else _new_run_id(bot.id, day)
         )
+        raw_applied = pending.get("applied")
+        listed_items: list[dict[str, object]] = [
+            {
+                **cast(dict[str, object], entry),
+                "adoptable": False,
+                "reject_reason": _DIVERGED_RECONCILE_NOTE,
+            }
+            for entry in (cast(list[object], raw_applied) if isinstance(raw_applied, list) else [])
+            if isinstance(entry, dict)
+        ]
+        result = SpecialistDreamResult(
+            status="conflict",
+            summary=f"conflict: partial_write_diverged (scope={scope}) — {_DIVERGED_RECONCILE_NOTE}",
+            bot_id=bot.id,
+            scope=scope,
+            day=day,
+            run_id=conflict_run_id,
+        )
+        _write_specialist_run_record(
+            data_root,
+            run_id=conflict_run_id,
+            bot_id=bot.id,
+            scope=scope,
+            day=day,
+            when=now,
+            status=result.status,
+            summary=result.summary,
+            sources=consumed_ids,
+            digests=[],
+            applied=[],
+            unapplied=listed_items,
+            files=[],
+        )
+        pending_commits.pop(scope, None)
+        _save_state(data_root, bot.id, state)
+        return True, result
     if (added or removed) and not _history_has_entry(
         data_root, bot.id, by=by, file=rel_file, added=added, removed=removed
     ):
@@ -876,9 +944,6 @@ def _reconcile_locked(
                         new=sub_new,
                         now=now,
                     )
-    consumed_ids = tuple(
-        f"{fid}@{meta.get('source', '')}" for fid, meta in sorted(consume_facts.items())
-    )
     run_id = str(pending.get("run_id") or _new_run_id(bot.id, day))
     recovered_applied = (
         [
