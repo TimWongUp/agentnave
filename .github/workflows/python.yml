@@ -172,7 +172,7 @@ jobs:
     # macOS on a main push runs on the maintainer's self-hosted runner (ADR-0157); the label keeps
     # the job name. Checked here rather than trusted from scope, whose script a pull request can edit.
     runs-on: ${{ github.event_name == 'push' && matrix.os == 'macos-latest' && fromJSON('["self-hosted", "agentnave-mac"]') || matrix.os }}
-    # A full run takes about 15 minutes; a stuck test must not hold the runner for the default 6 hours.
+    # A stuck test must not hold the runner for the default 6 hours.
     timeout-minutes: 45
     env:
       UV_PYTHON: "3.12"
@@ -268,19 +268,9 @@ jobs:
     name: Publish version release
     outputs:
       draft: ${{ steps.prepare.outputs.draft }}
-    needs: [release-metadata, scope, lint, verify]
-    # Because `lint` is skipped when scope.outputs.lint != 'true', `!cancelled()` suppresses the
-    # implicit success() check; gate every dependency explicitly so a failed or unexpectedly
-    # skipped check can never publish a release.
-    if: >-
-      !cancelled() &&
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.release-metadata.result == 'success' &&
-      needs.release-metadata.outputs.changed == 'true' &&
-      needs.scope.result == 'success' &&
-      needs.verify.result == 'success' &&
-      (needs.lint.result == 'success' ||
-      (needs.lint.result == 'skipped' && needs.scope.outputs.lint != 'true'))
+    needs: [release-metadata, lint, verify]
+    # A release always lints (scripts/ci_scope.py), so the implicit success() covers every need.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-metadata.outputs.changed == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write

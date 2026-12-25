@@ -353,6 +353,31 @@ def test_custom_filter_runs_on_create_and_an_untouched_worktree_is_released(
     dirs.close()
 
 
+def test_line_ending_conversion_is_not_mistaken_for_a_change(tmp_path: Path) -> None:
+    # Git for Windows sets this system-wide, which conftest hides from every test.
+    repo = _init_repo(tmp_path / "repo")
+    _git(repo, "config", "core.autocrlf", "true")
+    dirs = IsolatedDirs(tmp_path / "data")
+    edited = dirs.create(repo, workspace_id="ws-1")
+    readme = edited.worktree_path / "README.md"
+    assert readme.read_bytes() == b"base\r\n"
+    readme.write_bytes(b"edited\r\n")
+    summary, _ = dirs.settle_task(
+        edited.id, workspace_id="ws-1", lease=edited.lease, auto_release=True
+    )
+    assert summary.changed_files_from_base == ("README.md",)
+    assert summary.auto_released is False and edited.worktree_path.exists()
+
+    untouched = dirs.create(repo, workspace_id="ws-1")
+    summary, warnings = dirs.settle_task(
+        untouched.id, workspace_id="ws-1", lease=untouched.lease, auto_release=True
+    )
+    assert warnings == []
+    assert summary.changed_files_from_base == ()
+    assert summary.auto_released is True and not untouched.worktree_path.exists()
+    dirs.close()
+
+
 def test_uninitialized_submodule_does_not_hold_up_release(tmp_path: Path) -> None:
     sub_repo = _init_repo(tmp_path / "sub")
     repo = _init_repo(tmp_path / "repo")
