@@ -13,6 +13,7 @@ from mcp_types import Tool as MCPTool
 from mcp_types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
+from agentnave import provider_health
 from agentnave.accounts import AccountListing
 from agentnave.bots import STEWARD_BOT_ID, read_bots_safe
 from agentnave.host import HostName, HostSource
@@ -89,6 +90,7 @@ class T3MemberListPayload(BaseModel):
     permissions_error: str | None = None
     accounts: list[AccountListing] = Field(default_factory=list[AccountListing])
     accounts_error: str | None = None
+    frozen: list[str] = Field(default_factory=list[str])
     bots: list[BotSummary] = Field(default_factory=list[BotSummary])
     bots_error: str | None = None
     provider_details: ProviderDetails | None = None
@@ -199,6 +201,7 @@ async def t3_list_members(
         permissions_error=base.permissions_error,
         accounts=base.accounts,
         accounts_error=base.accounts_error,
+        frozen=provider_health.freeze_reasons(provider_health.active(), provider),
         bots=listed_bots,
         bots_error=bots_error,
         provider_details=provider_details,

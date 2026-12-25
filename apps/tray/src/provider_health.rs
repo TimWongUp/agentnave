@@ -77,13 +77,15 @@ fn filter_active(mut providers: Value, now: chrono::DateTime<chrono::Utc>) -> Va
         if let Some(frozen) = object.get_mut(FROZEN).and_then(Value::as_object_mut) {
             frozen.retain(|_, models| {
                 models.as_object_mut().is_some_and(|models| {
-                    models.retain(|_, until| ends_soon(until, now));
+                    models.retain(|_, until| end_time(until).is_some_and(|end| end > now));
                     !models.is_empty()
                 })
             });
             if frozen.is_empty() {
                 object.remove(FROZEN);
             }
+        } else {
+            object.remove(FROZEN);
         }
         holds_records(object) || object.contains_key("accounts") || object.contains_key(FROZEN)
     });
@@ -124,14 +126,12 @@ fn is_active(record: &Value, now: chrono::DateTime<chrono::Utc>) -> bool {
     if !matches!(code, Some("auth" | "quota" | "billing")) {
         return false;
     }
-    ends_soon(&record["until"], now)
+    end_time(&record["until"])
+        .is_some_and(|end| end > now && end <= now + chrono::Duration::days(8))
 }
 
-fn ends_soon(until: &Value, now: chrono::DateTime<chrono::Utc>) -> bool {
-    until
-        .as_str()
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .is_some_and(|end| end > now && end <= now + chrono::Duration::days(8))
+fn end_time(until: &Value) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_rfc3339(until.as_str()?).ok()
 }
 
 #[cfg(unix)]
@@ -227,7 +227,7 @@ fn clear_locked(
             path.display()
         ));
     }
-    if let Scope::Frozen(model) = scope {
+    if let (Scope::Frozen(model), true) = (scope, document["providers"].is_object()) {
         if clear_freeze(
             &mut document,
             provider,
@@ -436,6 +436,19 @@ mod tests {
             "grok": {"*": {"*": live}},
             "claude": {"*": {"*": past}}
         }});
+        // A freeze set at the 8-day limit still shows after the clock steps back; a malformed one
+        // does not, and a file without readable records is refused unchanged.
+        let far = (now + chrono::Duration::days(8) + chrono::Duration::minutes(5)).to_rfc3339();
+        let odd = json!({"frozen": {"codex": {"*": {"*": far}}, "grok": "bad"}});
+        assert_eq!(
+            filter_active(with_freezes(json!({}), &odd["frozen"]), now),
+            json!({"codex": {"frozen": {"*": {"*": far}}}})
+        );
+        let broken = serde_json::to_vec(&json!({"version": 1, "frozen": odd["frozen"]})).unwrap();
+        fs::write(&path, &broken).unwrap();
+        assert!(clear(root.path(), "codex", None, Scope::Frozen(None)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), broken);
+
         fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
         let shown = active(root.path());
         assert_eq!(shown["codex"]["default"]["code"], "auth");

@@ -37,7 +37,8 @@
     return result.filter(({ item }) => {
       if (item?.code === "auth" && item.until == null) return true;
       const end = Date.parse(item?.until), now = Date.now();
-      return ["auth", "billing", "quota", "frozen"].includes(item?.code) && end > now && end <= now + 8 * 86400000;
+      if (item?.code === "frozen") return end > now;
+      return ["auth", "billing", "quota"].includes(item?.code) && end > now && end <= now + 8 * 86400000;
     });
   }
   // The CLI's name, with the account's after it when the record is a named account's; `labels`

@@ -86,4 +86,8 @@ test("a user freeze says frozen with its end time and is lifted by its own scope
   assert.match(lines[1], /^Codex CLI（工作） 已冻结，1 个模型暂停派活/);
   assert.match(lines[2], /额度用完/);
   assert.doesNotMatch(lines[0], /额度/);
+  // Set at the 8-day limit, then the clock stepped back: still shown, unlike an observed record.
+  const far = new Date(Date.now() + 8 * 86400000 + 300000).toISOString();
+  const late = { codex: { default: { code: "quota", until: far }, frozen: { "*": { "*": far } } } };
+  assert.deepEqual(plain(health.rows(late).map((row) => row.item.code)), ["frozen"]);
 });

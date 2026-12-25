@@ -443,6 +443,7 @@ async def clear_provider_cooldown(
     root = _conversations(ctx).root
     try:
         accounts.check_choice(provider, account)
+        provider_health.check_model(provider, model)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
     cleared = provider_health.clear(root, provider, model, account=account)

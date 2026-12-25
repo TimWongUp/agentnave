@@ -2030,6 +2030,49 @@ def test_a_freeze_ends_on_its_own_and_only_accepts_times_it_can_keep(
     assert _refused(tmp_path, "a1", "gpt") is None and _refused(tmp_path, None, "other") is None
 
 
+def test_a_freeze_at_the_limit_outlives_a_clock_that_steps_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    provider_health.freeze(tmp_path, "codex", now + timedelta(days=8))
+
+    class Earlier(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return now - timedelta(minutes=5)
+
+    monkeypatch.setattr(provider_health, "datetime", Earlier)
+    assert _refused(tmp_path, None, "gpt") is not None
+    # Editing another CLI's freeze meanwhile keeps this one in the file.
+    provider_health.freeze(tmp_path, "claude", now + timedelta(hours=1))
+    assert provider_health.unfreeze(tmp_path, "claude")
+    monkeypatch.undo()
+    assert _refused(tmp_path, None, "gpt") is not None
+
+
+@pytest.mark.parametrize("model", ["*", "codex/*"])
+def test_a_wildcard_is_not_a_model_to_freeze(tmp_path: Path, model: str) -> None:
+    until = datetime.now(UTC) + timedelta(hours=1)
+    provider_health.freeze(tmp_path, "codex", until)
+    before = (tmp_path / "provider-health.json").read_bytes()
+    with pytest.raises(ValueError, match="omit model"):
+        provider_health.freeze(tmp_path, "codex", until, model)
+    assert (tmp_path / "provider-health.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("document", [{"version": 1}, {"version": 1, "providers": []}])
+def test_a_freeze_is_not_reported_saved_in_a_file_nobody_can_read(
+    tmp_path: Path, document: dict[str, Any]
+) -> None:
+    path = tmp_path / "provider-health.json"
+    path.write_text(json.dumps(document))
+    until = datetime.now(UTC) + timedelta(hours=1)
+    assert provider_health.freeze(tmp_path, "codex", until) is None
+    assert provider_health.unfreeze(tmp_path, "codex") is False
+    assert provider_health.mark_quota_cleared(tmp_path, "codex") is False
+    assert json.loads(path.read_text()) == document
+
+
 def test_recent_tools_count_each_call_once_and_keep_five(tmp_path: Path) -> None:
     def feed(record: _InvocationRecord, adapter: Any, *events: dict[str, Any]) -> None:
         for event in events:

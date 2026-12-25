@@ -8440,6 +8440,27 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         assert t3_seats_out[0]["provider"] == "codex"
         assert "task" in cast(list[str], t3_listed["restricted"])
 
+        # A user freeze is named here too, with how to lift it, and follows the CLI asked about.
+        assert "frozen" not in t3_listed
+        for cli in ("grok", "pi"):
+            frozen = await client.call_tool(
+                "set_provider_cooldown", {"provider": cli, "minutes": 60}
+            )
+            assert not frozen.is_error, frozen.content
+        for args, clis in (({}, ["grok", "pi"]), ({"provider": "grok"}, ["grok"])):
+            t3_listed = _payload((await client.call_tool("list_members", args)).structured_content)
+            reasons = cast(list[str], t3_listed["frozen"])
+            assert [reason.split()[0] for reason in reasons] == clis
+            assert all("clear_provider_cooldown(" in reason for reason in reasons)
+        for tool in ("set_provider_cooldown", "clear_provider_cooldown"):
+            wildcard: dict[str, Any] = {"provider": "grok", "model": "*"}
+            if tool == "set_provider_cooldown":
+                wildcard["minutes"] = 60
+            assert "omit model" in str((await client.call_tool(tool, wildcard)).content)
+        for cli in ("grok", "pi"):
+            cleared = await client.call_tool("clear_provider_cooldown", {"provider": cli})
+            assert cleared.structured_content == {"cleared": True}
+
         # t3_only: orchestration.json preset="off", still exposes meeting for selected T3 host.
         orch_doc = json.loads((root / "orchestration.json").read_text())
         orch_doc["preset"] = "off"

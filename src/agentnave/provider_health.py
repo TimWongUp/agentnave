@@ -138,13 +138,14 @@ def _items(table: object) -> Iterable[tuple[str, Any]]:
 
 
 def _live_freezes(document: dict[str, Any], now: datetime) -> dict[tuple[str, str, str], str]:
-    """The end time of each running freeze by (provider, account, model)."""
+    """The end time of each running freeze by (provider, account, model). `freeze` limits how far
+    ahead an end is; checking it again here would drop a freeze whenever the clock steps back."""
     return {
         (provider, account, model): until
         for provider, levels in _items(document.get(_FROZEN))
         for account, level in _items(levels)
         for model, until in _items(level)
-        if (end := _moment(until)) is not None and now < end <= now + _MAX_TTL
+        if (end := _moment(until)) is not None and now < end
     }
 
 
@@ -615,6 +616,8 @@ def _edit_document(root: Path, edit: Callable[[dict[str, Any]], None]) -> bool:
             document = cast(dict[str, Any], {"version": 1, "providers": {}})
         if type(document.get("version")) is not int or document["version"] != 1:
             return False
+        if not isinstance(document.get("providers"), dict):
+            return False  # `active` reads nothing from such a file, so an edit would not hold.
         edit(document)
         write_file(path, json.dumps(document).encode())
         return True
@@ -630,6 +633,12 @@ def _set_freezes(document: dict[str, Any], freezes: Mapping[tuple[str, str, str]
         document[_FROZEN] = table
     else:
         document.pop(_FROZEN, None)
+
+
+def check_model(provider: str, model: str | None) -> None:
+    """Refuse a model name that would stand for every model in the file."""
+    if model and ANY in _spellings(provider, model):
+        raise ValueError(f"{model!r} is not a model id; omit model to mean every model")
 
 
 def freeze(
@@ -653,6 +662,7 @@ def freeze(
             f"until {until.isoformat()} is more than {_MAX_TTL.days} days away; the latest "
             f"possible time is {_stamp(now + _MAX_TTL)}"
         )
+    check_model(provider, model)
     end = _stamp(until)
 
     def edit(document: dict[str, Any]) -> None:
