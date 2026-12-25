@@ -594,11 +594,16 @@ test("settings tab switches load each section once without duplicate hashchange 
   assert.equal(app.count("/app/preferences"), 3, "switching to #general calls language/general/alerts once each");
   await app.goHash("#avatars");
   assert.equal(app.count("/app/preferences"), 1, "switching #general -> #avatars refreshes only general-settings once");
+  const timersBeforeMemory = new Set(app.timers.keys());
   await app.goHash("#memory");
   assert.equal(app.count("/app/memory"), 1, "switching to #memory loads memory-settings once");
   assert.equal(app.count("/app/memory/dream"), 1, "switching to #memory loads memory-dream once");
-  assert.ok(app.timers.size > 0, "memory-dream arms polling timer while #memory is visible");
+  const dreamTimerIds = [...app.timers.entries()]
+    .filter(([id, entry]) => !timersBeforeMemory.has(id) && (entry.ms === 3000 || entry.ms === 5000))
+    .map(([id]) => id);
+  assert.equal(dreamTimerIds.length, 1, "memory-dream arms its polling timer while #memory is visible");
   await app.goHash("#storage");
+  assert.equal(dreamTimerIds.some((id) => app.timers.has(id)), false, "leaving #memory clears memory-dream polling timer");
   assert.equal(app.count("/app/memory"), 0, "leaving #memory does not re-fetch memory");
   assert.equal(app.count("/app/memory/dream"), 0, "leaving #memory does not re-fetch dream");
   assert.equal(app.count("/app/storage"), 1, "switching to #storage loads storage-settings once");

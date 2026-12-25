@@ -697,16 +697,26 @@ test("Round 2 #3 & #4: Advanced host entries collapse technical details by defau
   assert.match(textOf(expandedDetails[0]), /config\.json/);
   assert.match(textOf(expandedDetails[0]), /已写入的配置/);
 
-  // #4: CodeBuddy has "需要处理" badge -> NO duplicate red "!" icon and NO duplicate "需要处理" in subtitle.
+  // #4: CodeBuddy has "需要处理" badge -> NO duplicate "需要处理" in subtitle; Claude suppresses red "!" once a bad badge is already shown.
   assert.equal(walk(claudeItem, (n) => n.className?.includes("app-row-sub")).length, 1, "subtitle class .app-row-sub is rendered on app rows");
   const cbItem = walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-item") && n.dataset.app === "codebuddy")[0];
   const cbMain = walk(cbItem, (n) => n.className?.includes("app-row-main"))[0];
   const cbBadBadges = walk(cbMain, (n) => n.className?.includes("badge-bad"));
   assert.equal(cbBadBadges.length, 1);
   assert.equal(textOf(cbBadBadges[0]), "需要处理");
-  assert.equal(walk(cbMain, (n) => n.className?.includes("member-item-flag") && n.className?.includes("is-error")).length, 0);
   const cbSub = walk(cbMain, (n) => n.className?.includes("app-row-sub"))[0];
   assert.doesNotMatch(textOf(cbSub), /需要处理/);
+
+  const errFlags = (appKey) => {
+    const item = walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-item") && n.dataset.app === appKey)[0];
+    return walk(item, (n) => n.className?.includes("member-item-flag") && n.className?.includes("is-error"));
+  };
+  app.context.AN.settings.accountHasError = () => true;
+  app.context.AN.settings.renderCards();
+  assert.equal(errFlags("claude").length, 1, "unlabeled Claude account error shows red ! flag");
+  app.context.AN.hosts.data.hosts[0].status = "needs_attention";
+  app.context.AN.settings.renderCards();
+  assert.equal(errFlags("claude").length, 0, "red ! flag is suppressed when a bad badge is already shown");
 });
 
 test("review #1: switch stays disabled and ignores clicks before initial /settings/members GET completes", async () => {
