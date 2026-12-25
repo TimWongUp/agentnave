@@ -7,13 +7,12 @@
   // autosave.js. A card or source not complete yet stays on the page and out of the file.
 
   const S = AN.settings ||= {};
-  const { $, el, sameJson } = S;
+  const { $, DIFFICULTIES, el, sameJson } = S;
   const L = (zh, en) => (AN.L ? AN.L(zh, en) : zh);
 
   const CUSTOM = "custom";
   const IMAGE = "image";
   const PICKERS = ["boss", "decision"];
-  const DIFFICULTIES = [["easy", L("简单", "Easy")], ["medium", L("中等", "Medium")], ["hard", L("困难", "Hard")]];
   const LEVELS = DIFFICULTIES.map(([level]) => level);
   const MAX_SEATS = 255;
   const ROLE_MAX = 40;

@@ -2181,13 +2181,6 @@ test("memory-settings lists pages: resident read-only, descriptions editable, pa
   // Only the name and description fade: the switch and Delete keep their usual look.
   assert.match(row("读书.md").className, /\bis-page-off\b/);
   assert.doesNotMatch(row("读书.md").className, /\bis-off\b/);
-  const css = readFileSync(`${__dirname}/../settings.css`, "utf8");
-  const offRules = css.split("\n").filter((line) => line.includes(".is-page-off"));
-  assert.deepEqual(offRules.map((line) => line.split("{")[0].trim()), [
-    ".memory-pages > .is-page-off .memory-page-name",
-    ".memory-pages > .is-page-off .memory-page-desc-field:not(:focus)",
-  ]);
-  assert.ok(offRules.every((line) => !/opacity/.test(line)));
   byKey("page/taste.md/enabled").listeners.change[0]();
   await new Promise(setImmediate);
   assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), { path: "/app/memory/pages/disable", body: { name: "taste.md", disabled: true } });

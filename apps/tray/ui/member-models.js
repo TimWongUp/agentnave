@@ -312,7 +312,6 @@
   // Change one scene, or both while the card is not split.
   function changeSlot(provider, scene, change) {
     if (S.isProviderLocked?.(provider)) return;
-    if (S.pendingDisable === provider) S.pendingDisable = null;
     const scenes = scene ? [scene] : SCENE_IDS;
     // A joined card shows the private-task row, so both scenes take it.
     const shown = slot(scene || "task", provider);
@@ -332,12 +331,6 @@
     edited();
   }
 
-  // Whether leaving the CLI out of both scenes drops settings that adding it again does not restore.
-  const dropsSettings = (provider, doc = S.currentDoc) => SCENE_IDS.some((s) => {
-    const conf = doc.modes?.[s]?.[provider];
-    return conf && (conf.models?.length || conf.default || Object.keys(conf.overrides || {}).length);
-  }) || SCENE_IDS.some((s) => doc.defaults?.[s]?.[provider]);
-
   // The CLI joins or leaves the document's scenes (pure document helper; the row switch in
   // member-cards.js posts directly to /app/members/toggle so stash/restore lives only in Rust).
   function useProvider(provider, enabled) {
@@ -352,7 +345,6 @@
 
   function setProviderEnabled(provider, enabled) {
     if (S.isProviderLocked?.(provider)) return;
-    S.pendingDisable = null;
     useProvider(provider, enabled);
     edited();
   }
@@ -384,7 +376,7 @@
   Object.assign(S, {
     isRestricted, hasPool, listedPool, outOfPool, unlisted, modelKey, modelText, modelChoice, sameModel, findModel, hasModel, nativeDefault, cliEffort, effortLevels,
     savedEffort, getAllModelIds, sceneEffort, slot, shownPool, isSplit, known, restrict,
-    confirmScenes, writePool, edited, setDeepSeekRoute, changeSlot, dropsSettings, useProvider, setProviderEnabled, setSplit
+    confirmScenes, writePool, edited, setDeepSeekRoute, changeSlot, useProvider, setProviderEnabled, setSplit
   });
   S.share({
     pickerOpen: [() => pickerOpen, (v) => { pickerOpen = v; }],

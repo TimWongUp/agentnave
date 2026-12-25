@@ -510,7 +510,6 @@
   const visible = () => !$("pane-memory")?.hidden && !document.hidden;
   document.addEventListener("visibilitychange", () => visible() && refresh());
   addEventListener("focus", () => visible() && refresh());
-  addEventListener("hashchange", () => visible() && refresh());
   window.AgentNaveMemorySettings = { load: refresh };
   if (!$("pane-memory")?.hidden) void refresh();
 }

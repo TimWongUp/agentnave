@@ -938,7 +938,6 @@
           ), true);
           return;
         }
-        S.pendingDisable = null;
         const versionAtStart = S.docVersion;
         const data = await S.apiPostMemberToggle(provider, enabled);
         togglingProviders.delete(provider);

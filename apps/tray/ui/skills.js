@@ -1,6 +1,5 @@
 "use strict";
 {
-"use strict";
 // Settings -> 编排与工位 -> 评审规则. Optional Skills from GET /app/skills, switched per host with
 // POST /app/hosts/skill through the page's runner (autosave.js); S.want holds a switch until its save ends.
 // The review gate's seats are drawn by advanced.js (renderReviewSeats) into the card built here.

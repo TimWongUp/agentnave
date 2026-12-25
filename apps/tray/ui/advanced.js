@@ -23,7 +23,7 @@
     custom: AN.L("把「高级」里你自己写的规则写入主管的全局规则。", "Writes the rules you wrote under Advanced to the supervisors' global rules."),
   };
   // Medium is optional: a group without it leaves the row unset and its rules line without it.
-  const DIFFICULTIES = [["easy", AN.L("简单", "Easy")], ["medium", AN.L("中等", "Medium")], ["hard", AN.L("困难", "Hard")]];
+  const { DIFFICULTIES } = S;
   const ROLE_ACCESS = { read: AN.L("只读", "Read-only"), write: AN.L("可写", "Writable") };
   const SEAT_UNSET = AN.L("未配置", "Not configured");
   const orchestrationSeat = (doc, role, difficulty) => difficulty ? doc[role]?.[difficulty] : doc[role];

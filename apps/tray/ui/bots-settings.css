@@ -9,17 +9,11 @@
 
 .bot-library-tabs { margin: 0 0 12px; }
 .bot-library-panel { margin: 0 0 12px; }
-.bot-library-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px var(--row-pad); border-top: 1px solid var(--line); }
-.bot-library-row:first-child { border-top: 0; }
-.bot-library-row code { font: 11.5px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
-.bot-library-actions { display: flex; gap: 8px; padding: 12px var(--row-pad); border-bottom: 1px solid var(--line); }
-.bot-library-empty { padding: 18px var(--row-pad); }
 .bot-list { overflow: hidden; }
 .bot-empty { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px var(--row-pad); }
 .bot-row { display: flex; align-items: center; gap: 14px; min-width: 0; padding: 14px var(--row-pad); border-top: 1px solid var(--line); transition: background-color var(--dur-hover) var(--ease-out); }
 .bot-row:first-child { border-top: 0; }
 .bot-row:hover { background: var(--hover); }
-.bot-row.is-readonly { opacity: .88; }
 
 .bot-avatar { position: relative; display: block; flex: none; width: 40px; height: 40px; overflow: hidden; border-radius: 10px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
 .bot-avatar .head { display: block; width: 100%; height: 100%; background: center / cover no-repeat; }
@@ -157,7 +151,6 @@ dialog.bot-dialog { width: min(580px, 94vw); max-height: 88vh; }
 .bot-lib-check-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; flex: 1; }
 .bot-lib-pick-list { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow-y: auto; }
 .bot-lib-pick-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-size: 12.5px; }
-.bot-lib-pick-row.is-skipped { opacity: .75; align-items: center; }
 .bot-lib-pick-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .bot-lib-pick-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .bot-lib-secret-inputs { display: flex; flex-direction: column; gap: 8px; }

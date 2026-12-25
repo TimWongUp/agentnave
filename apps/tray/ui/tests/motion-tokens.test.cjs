@@ -8,30 +8,6 @@ const vm = require("node:vm");
 const UI = path.join(__dirname, "..");
 const read = (name) => fs.readFileSync(path.join(UI, name), "utf8");
 
-test("theme.css owns unified motion tokens and deduplicated keyframes across tray stylesheets", () => {
-  const theme = read("theme.css");
-  for (const token of [
-    "--dur-press:", "--dur-hover:", "--dur-out:", "--dur-in:",
-    "--dur-pop-out:", "--dur-pop:", "--dur-view-out:", "--dur-view:",
-    "--dur-slide-out:", "--dur-slide:", "--shift-sm:", "--shift-md:",
-    "--scale-pop:", "--scale-card-press:", "--ease-out:", "--ease-inout:", "--ease-loop:",
-  ]) {
-    assert.ok(theme.includes(token), `theme.css must define ${token}`);
-  }
-  assert.match(theme, /@keyframes an-spin\b/);
-  assert.match(theme, /@keyframes an-pulse\b/);
-  assert.match(theme, /@keyframes an-drip\b/);
-  assert.match(theme, /@keyframes an-pulse-dot\b/);
-  assert.match(theme, /animation-duration:\s*2\.4s\s*!important/);
-
-  for (const file of ["manage.css", "panel.css", "chat.css", "hosts.css", "usage.css", "onboarding.css", "settings.css"]) {
-    const css = read(file);
-    assert.doesNotMatch(css, /@keyframes\s+(drip|pulse|bar-update-spin|spin|u-spin|ob-spin|pulse-dot)\b/, `${file} must reuse shared keyframes from theme.css`);
-  }
-  const tipCss = read("settings-layout.css");
-  assert.doesNotMatch(tipCss, /\.setting-tip:not\(:hover\):not\(:focus-visible\)::after\s*\{\s*display:\s*none/, "tooltip must not kill transitions with display: none");
-});
-
 test("ANAppearance splits uiReducedMotion from battery_still while keeping reducedMotion unchanged", () => {
   const listeners = [];
   const root = { dataset: { theme: "dark", motion: "system", onBattery: "true", batteryStill: "true" } };

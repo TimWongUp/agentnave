@@ -15,7 +15,7 @@
   window.addEventListener("hashchange", () => setTab(tabFromHash()));
   setTab(tabFromHash());
 
-  const refreshBtn = $("refresh-apps") || $("refresh-detection");
+  const refreshBtn = $("refresh-apps");
   refreshBtn?.addEventListener("click", () => {
     if (typeof S.refreshAllApps === "function") void S.refreshAllApps();
     else void refreshDetection();

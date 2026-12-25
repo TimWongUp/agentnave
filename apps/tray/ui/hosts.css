@@ -64,7 +64,6 @@ button.sum-chip:hover:enabled { text-decoration: underline; }
 .app-detail .member-picker { margin-left: 0; margin-right: 0; }
 
 /* ---- host status & notices ---- */
-.member-item-status.is-busy .member-status-dot { animation: an-pulse-dot 1.4s infinite var(--ease-loop); }
 .hc-status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .hc-status .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .hc-status.tone-run { color: var(--run); } .hc-status.tone-warn { color: var(--warn); } .hc-status.tone-bad { color: var(--bad); } .hc-status.tone-muted { color: var(--muted); }

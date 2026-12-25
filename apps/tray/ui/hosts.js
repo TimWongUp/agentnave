@@ -1,11 +1,10 @@
 "use strict";
 {
-"use strict";
 // Host integration state and per-host detail helpers for Settings -> Apps.
 // Pure DOM construction (h() = createElement/textContent), no innerHTML, no inline style.
 // Data comes from GET /app/hosts; every write is a POST with X-AgentNave-Action (AN.post).
 const { h, $, load, post, installService, relTime, L } = AN;
-const { copyAct, sameCopy, cliCopyAction, cliCopyCwd, copyConfirmState, stopCopy } = AN.hostCopies;
+const { copyAct, sameCopy, cliCopyAction, cliCopyCwd, copyConfirmState, stopCopy, shortPath } = AN.hostCopies;
 
 
 const STATUS = {
@@ -27,7 +26,6 @@ const S = {
   localErr: new Map(), // host id -> message when a request itself failed
   newIds: new Set(),
   seen: new Set(),
-  firstRun: false, // nothing was ever seen: no per-host "新检测到" badges, the callout covers it
   refreshing: false,
   batch: false,
   install: { busy: false, error: null },
@@ -51,8 +49,6 @@ const say = (text, bad = false) => {
   notice.textContent = text;
   notice.classList.toggle("error", bad);
 };
-const shortPath = (p) =>
-  String(p || "").replace(/^(\/Users|\/home)\/[^/]+|^[A-Za-z]:\\Users\\[^\\/]+/, "~");
 const reloadPending = (host) => ["required", "unverified"].includes(host.reload?.state);
 function showHost(match) {
   const host = S.data?.hosts?.find(match);
@@ -557,7 +553,7 @@ function renderSummary() {
   }
   const refreshResult = $("refresh-result");
   if (refreshResult) refreshResult.textContent = S.refreshing ? "" : S.refreshResult;
-  const hostsBadge = $("apps-badge") || $("hosts-badge");
+  const hostsBadge = $("apps-badge");
   if (hostsBadge) {
     const badgeParts = [];
     if (attention) badgeParts.push(L(`${attention} 个应用需要处理`, `${attention} app needs attention`));
@@ -1273,7 +1269,6 @@ AN.hosts = {
   const pane = $("pane-apps") || $("pane-hosts");
   if (pane && !pane.hidden) say(L("正在读取接入状态…", "Loading connection status…"));
   S.seen = loadSeen();
-  S.firstRun = S.seen.size === 0;
   try {
     const [hosts, status, roles] = await Promise.all([
       load("/app/hosts"),

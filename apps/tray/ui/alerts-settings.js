@@ -185,7 +185,6 @@
   const visible = () => !$("pane-general")?.hidden && !document.hidden;
   document.addEventListener("visibilitychange", () => visible() && refresh());
   addEventListener("focus", () => visible() && refresh());
-  addEventListener("hashchange", () => visible() && refresh());
   window.AgentNaveAlertsSettings = { load: refresh };
   if (!$("pane-general")?.hidden) void refresh();
 }
