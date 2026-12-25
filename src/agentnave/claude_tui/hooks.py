@@ -235,13 +235,21 @@ def hook_main(directory: Path) -> int:
         path = directory / f"prompt-{prompt_id}.json"
         atomic_json(path, {**event, "hook_pid": os.getpid()})
         answer_path = directory / f"answer-{prompt_id}.json"
+        answered_path = directory / f"answered-{prompt_id}"
         deadline = time.monotonic() + 604790
         while directory.is_dir() and time.monotonic() < deadline:
             if answer_path.exists():
                 answer = object_dict(json.loads(answer_path.read_text(encoding="utf-8")))
                 emit(hook_reply(event, answer))
-                path.unlink(missing_ok=True)
-                answer_path.unlink(missing_ok=True)
+                try:
+                    path.unlink(missing_ok=True)
+                except PermissionError:
+                    # Windows rejects unlinking a prompt file while read_hooks has it open;
+                    # leave a marker so read_hooks closes it without recording a denial.
+                    with suppress(OSError):
+                        answered_path.write_bytes(b"")
+                with suppress(PermissionError):
+                    answer_path.unlink(missing_ok=True)
                 return 0
             time.sleep(0.05)
         return 1  # Claude's onFailure=block closes a timed-out or disconnected hook.
@@ -323,10 +331,13 @@ def read_hooks(
     if include_prompts:
         for path in sorted(directory.glob("prompt-*.json")):
             prompt_id = path.stem.removeprefix("prompt-")
-            if prompt_id not in turn.pending_prompts:
+            if (
+                prompt_id not in turn.pending_prompts
+                and not (directory / f"answered-{prompt_id}").exists()
+            ):
                 try:
                     event = object_dict(json.loads(path.read_text(encoding="utf-8")))
-                except FileNotFoundError:
+                except (FileNotFoundError, PermissionError):
                     continue
                 emit(prompt_event(prompt_id, event))
                 turn.pending_prompts.add(prompt_id)
@@ -337,18 +348,31 @@ def read_hooks(
         return
     for prompt_id in list(turn.pending_prompts):
         path = directory / f"prompt-{prompt_id}.json"
+        answered_path = directory / f"answered-{prompt_id}"
         try:
             event = object_dict(json.loads(path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             event = None  # Answered: the hook removed its prompt before replying.
-        if event is not None:
+        except PermissionError:
+            continue
+        if event is not None and not answered_path.exists():
             pid = event.get("hook_pid")
             if not isinstance(pid, int) or _process_alive(pid):
                 continue
-            # Gone unanswered (timeout or killed): Claude's onFailure=block refused the call.
-            turn.denials.append(
-                {"tool_name": event.get("tool_name"), "tool_input": event.get("tool_input")}
-            )
+            # Re-check after the hook has exited so a concurrent answer is never miscounted.
+            if not answered_path.exists() and path.exists():
+                # Gone unanswered (timeout or killed): Claude's onFailure=block refused the call.
+                turn.denials.append(
+                    {"tool_name": event.get("tool_name"), "tool_input": event.get("tool_input")}
+                )
         turn.pending_prompts.remove(prompt_id)
         emit({"type": "agentnave_prompt_closed", "prompt_id": prompt_id})
-        path.unlink(missing_ok=True)
+        try:
+            path.unlink(missing_ok=True)
+        except PermissionError:
+            # Keep the prompt suppressed if Windows still holds a handle on it.
+            with suppress(OSError):
+                answered_path.write_bytes(b"")
+            continue
+        with suppress(PermissionError):
+            answered_path.unlink(missing_ok=True)

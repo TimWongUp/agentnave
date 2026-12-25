@@ -108,3 +108,59 @@ async def test_an_unreadable_channel_neither_stops_the_others_nor_close(
     finally:
         await sidecar.close()
     assert sidecar.endpoint is None  # close() ran to its end: the local server is gone too.
+
+
+@pytest.mark.asyncio
+async def test_busy_reply_error_does_not_drop_remaining_claimed_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    real_claim = sidecar_module.claim_dropbox_requests
+    real_write = sidecar_module.write_dropbox_response
+    sidecar = _sidecar(tmp_path, "ok")
+    fail_ids = {"req-1", "req-3"}
+
+    def flaky_write(dropbox: Path, managed_parent: Path, req_id: str, data: bytes) -> bool:
+        if req_id in fail_ids:
+            raise OSError(f"write failed for {req_id}")
+        return real_write(dropbox, managed_parent, req_id, data)
+
+    try:
+        token = await _register(sidecar, "worker")
+        location = sidecar.binding_dropbox("worker")
+        assert location is not None
+        outbox = location[0] / "outbox"
+        envelope = json.dumps(
+            {"invocation_id": "worker", "token": token, "payload": _FETCH}
+        ).encode("utf-8")
+        # Deliver two deterministic back-to-back batches so 0.2s poll jitter cannot split a batch
+        # or insert an empty success tick that resets failing deduplication between batches.
+        batches: list[list[tuple[str, bytes | None, str | None]]] = [
+            [("req-1", envelope, None), ("req-2", envelope, None)],
+            [("req-3", envelope, None), ("req-4", envelope, None)],
+        ]
+
+        def scripted_claim(
+            dropbox: Path, managed_parent: Path, *, max_bytes: int
+        ) -> list[tuple[str, bytes | None, str | None]]:
+            if batches:
+                return batches.pop(0)
+            return real_claim(dropbox, managed_parent, max_bytes=max_bytes)
+
+        monkeypatch.setattr(sidecar_module, "MAX_INFLIGHT_DROPBOX_TASKS", 0)
+        monkeypatch.setattr(sidecar_module, "claim_dropbox_requests", scripted_claim)
+        monkeypatch.setattr(sidecar_module, "write_dropbox_response", flaky_write)
+        with caplog.at_level(logging.WARNING, logger=sidecar_module.__name__):
+            reply2 = outbox / "req-2.json"
+            reply4 = outbox / "req-4.json"
+            async with asyncio.timeout(5):
+                while not (reply2.exists() and reply4.exists()):
+                    await asyncio.sleep(0.02)
+            assert json.loads(reply2.read_text(encoding="utf-8"))["code"] == "busy"
+            assert json.loads(reply4.read_text(encoding="utf-8"))["code"] == "busy"
+        assert [record.levelname for record in caplog.records] == ["WARNING"]
+
+        # Once capacity is available again, normal requests recover and succeed.
+        monkeypatch.setattr(sidecar_module, "MAX_INFLIGHT_DROPBOX_TASKS", 8)
+        assert (await _ask_by_file(sidecar, "worker", token, "req-5"))["ok"] is True
+    finally:
+        await sidecar.close()
