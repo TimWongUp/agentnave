@@ -278,7 +278,10 @@ async def _spawn_windows_process(
         cleanup.result()
         raise
     finally:
-        ready_path.unlink(missing_ok=True)
+        # The supervisor may not have closed the marker yet. Leaving an empty file behind is
+        # harmless; raising here would abandon the provider that has just started.
+        with suppress(PermissionError):
+            ready_path.unlink(missing_ok=True)
 
 
 async def _cancel_windows_startup(

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
 import sys
 from collections.abc import Generator
@@ -278,14 +280,14 @@ def test_a_busy_gate_gives_up_without_a_slot(monkeypatch: pytest.MonkeyPatch) ->
 
 
 _HOLDER = """
-import sys
+import os, sys
 from agentnave.account_limits import AccountCapacityError, acquire_slot
 try:
     claim = acquire_slot("codex", None)
 except AccountCapacityError:
     print("full", flush=True)
 else:
-    print("held", flush=True)
+    print("held", os.getpid(), flush=True)
     sys.stdin.read()
 """
 
@@ -313,10 +315,13 @@ def test_slots_count_across_processes_and_a_dead_one_gives_them_back() -> None:
         assert answer == "full"
     own.release()
     with other_server() as (process, answer):
-        assert answer == "held"
+        held, holder = answer.split()
+        assert held == "held"
         with pytest.raises(AccountCapacityError):
             acquire_slot("codex", None)
-        process.kill()  # no cleanup of its own: the kernel drops the lock
+        # No cleanup of its own: the kernel drops the lock. Kill the holder itself: on Windows
+        # `process` is only the venv launcher, which ends once the real interpreter is gone.
+        os.kill(int(holder), signal.SIGTERM)
         process.wait(timeout=30)
         [stale] = slot_files("codex")
         assert full_accounts([("codex", None)]) == {}
