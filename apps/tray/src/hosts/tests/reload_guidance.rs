@@ -107,6 +107,12 @@ fn a_killed_relay_that_delivered_the_tools_still_confirms_a_reload() {
 #[test]
 fn native_copy_actions_use_resolved_fake_clis_and_preserve_host_files() {
     let (_temp, mut hosts) = fixture();
+    // Override inherited host root vars on the child process; empty values remain unset for
+    // `roots::env_value` so the default-root and shell-root assertions stay independent of the
+    // outer AI host session.
+    for var in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "HERMES_HOME"] {
+        hosts.context.env.insert(var.into(), String::new());
+    }
     let capture = hosts.context.home.join("args");
     for (id, kind, args) in [
         ("claude", "daemon", "daemon\nstop\n--any\n\n"),
