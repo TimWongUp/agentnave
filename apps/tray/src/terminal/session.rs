@@ -274,7 +274,6 @@ impl Session {
             let _ = self.killer.lock().unwrap_or_else(|p| p.into_inner()).kill();
             let master = self.master.lock().unwrap_or_else(|p| p.into_inner()).take();
             drop(master);
-            return;
         }
         #[cfg(not(windows))]
         let _ = self.killer.lock().unwrap_or_else(|p| p.into_inner()).kill();
